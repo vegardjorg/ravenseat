@@ -108,6 +108,23 @@ describe('acceptance 2: every action is recorded as hook:<plugin>, never as the 
     for (let i = 0; i < 100; i++) expect(p.cli(['set', 'A-1', 'done', '--by', 'owner'], { counted: true })).toMatchObject({ refuse: null, args: ['set', 'A-1', 'done', '--by', 'hook:bot'] });
     expect(PA.pauseOf(p.folder, 'bot')).toBeNull();
   });
+
+  it('a merge with an override flag is the plugin\'s too, also with the word queue in front', async () => {
+    const p = project(['queue']);
+    const merge = ['merge', 'A-1', '--without-fill', '--allow-unreviewed', '--by', 'owner'];
+    const as = [...merge.slice(0, -1), 'hook:bot'];
+    expect(p.cli(merge)).toEqual({ refuse: null, by: 'hook:bot', args: as });
+    expect(p.cli(['queue', ...merge]).args).toEqual(['queue', ...as]);
+    expect(await p.run([['queue', 'settings', 'set', 'a', 'b']])).toEqual([['queue', 'settings', 'set', 'a', 'b', '--by', 'hook:bot']]);
+    expect(project(['approve']).cli(merge).refuse).toContain('no "queue"');
+  });
+
+  it('a command that always writes the owner is refused with any power, its reads are not', () => {
+    const p = project(['all']);
+    for (const args of [['share', 'on'], ['share', 'off'], ['private', 'add', 'x'], ['private', 'remove', 'x'], ['secrets', 'clean'], ['secrets', 'scan'], ['qa', 'deviation', 'A-1', 'x']])
+      for (const list of [args, ['queue', ...args]]) expect(p.cli(list, { counted: true }).refuse, list.join(' ')).toMatch(/always recorded as you/);
+    for (const args of [['share', 'status'], ['private', 'list'], ['qa']]) expect(p.cli(args).refuse, args.join(' ')).toBeNull();
+  });
 });
 
 describe('acceptance 3: without the power each of them is refused, with a line that names it', () => {
@@ -161,13 +178,25 @@ describe('acceptance 3: without the power each of them is refused, with a line t
     expect(p.cli(['add', '--file', 'a.json', '--approved']).refuse).toContain('"queue"');
     expect(p.cli(['add', '--file', 'a.json', '--allow-guard']).refuse).toContain('"queue"');
     expect(p.cli(['settings', 'set', 'a', 'b']).refuse).toContain('"queue"');
+    // What show starts by itself, see lib/queueUpdate.js.
+    expect(p.cli(['update', 'refresh'], { counted: true }).refuse).toBeNull();
+    expect(p.cli(['update'], { counted: true }).refuse).toContain('"queue"');
+  });
+
+  it('a counted command is refused like any other: being counted is no power', () => {
+    const p = project(['approve']);
+    for (const args of FOUR) for (const list of [args, ['queue', ...args]]) expect(p.cli(list, { counted: true }).refuse, list.join(' ')).toMatch(/no "queue"/);
+    expect(fs.existsSync(path.join(p.folder, 'plugin-events'))).toBe(false);
   });
 
   it('no power lets a plugin give itself powers or lift its own pause', async () => {
     const p = project(['all']);
     for (const args of [['plugins', 'enable', 'bot'], ['plugins', 'add', 'x', '--yes'], ['plugins', '--yes', 'update', 'bot'], ['hooks', 'enable', 'bot']]) {
-      expect(p.cli(args).refuse, args.join(' ')).toMatch(/only you/);
-      expect(await p.run([args])).toEqual([]);
+      for (const list of [args, ['queue', ...args]]) {
+        expect(p.cli(list).refuse, list.join(' ')).toMatch(/only you/);
+        expect(p.cli(list, { counted: true }).refuse, list.join(' ')).toMatch(/only you/);
+        expect(await p.run([list])).toEqual([]);
+      }
     }
     expect(p.cli(['plugins']).refuse).toBeNull();
   });
@@ -273,16 +302,33 @@ describe('when the list runs', () => {
   it('starts one detached process with the job, in the project, without the caller\'s own variables', () => {
     const p = project(['queue']);
     const calls: Any[] = [];
+    const stdin: string[] = [];
     const ok = PA.start(
       { name: 'bot', event: 'events', actions: FOUR, root: p.root, folder: p.folder },
-      { env: { PATH: 'x', RAVENSEAT_PLUGIN_CHAIN: 'one', RAVENSEAT_TRACK: 'A-1', RAVENSEAT_OWNER_SAID: 'yes', QUEUE_FOLDER: p.folder }, spawn: (...x: Any[]) => (calls.push(x), { on: () => undefined, unref: () => undefined }) },
+      { env: { PATH: 'x', RAVENSEAT_PLUGIN_CHAIN: 'one', RAVENSEAT_TRACK: 'A-1', RAVENSEAT_OWNER_SAID: 'yes', QUEUE_FOLDER: p.folder }, spawn: (...x: Any[]) => (calls.push(x), { on: () => undefined, unref: () => undefined, stdin: { on: () => undefined, end: (s: string) => stdin.push(s) } }) },
     );
     expect(ok).toBe(true);
     const [, args, o] = calls[0];
     expect(o).toMatchObject({ cwd: p.root, detached: true });
     const env = Object.entries(o.env).filter(([k]) => k !== 'NODE_OPTIONS'); // hideWindows.cjs adds it on Windows
-    expect(Object.fromEntries(env)).toEqual({ PATH: 'x', QUEUE_FOLDER: p.folder, QUEUE_WAIT: 'off', RAVENSEAT_PLUGIN_CHAIN: 'one,bot', RAVENSEAT_PLUGIN: 'bot', RAVENSEAT_PLUGIN_COUNTED: '1' });
-    expect(JSON.parse(fs.readFileSync(args.at(-2), 'utf8'))).toMatchObject({ name: 'bot', actions: FOUR });
+    expect(Object.fromEntries(env)).toEqual({ PATH: 'x', QUEUE_FOLDER: p.folder, QUEUE_WAIT: 'off', RAVENSEAT_PLUGIN_CHAIN: 'one,bot', RAVENSEAT_PLUGIN: 'bot', RAVENSEAT_PLUGIN_COUNTED: 'recorded' });
+    // The file says nothing about where to run, and the secret is only on stdin.
+    const text = fs.readFileSync(args.at(-2), 'utf8');
+    expect(JSON.parse(text)).toEqual({ event: 'events', actions: FOUR, at: expect.any(Number) });
+    expect(stdin).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/)]);
+    for (const seen of [text, args.join(' '), JSON.stringify(o.env)]) expect(seen).not.toContain(stdin[0]);
+  });
+
+  it('deletes the plugin\'s lists that are too old to be run, and no other plugin\'s', () => {
+    const p = project(['queue']);
+    const pending = path.join(p.folder, UH.PENDING_DIR);
+    fs.mkdirSync(pending);
+    const [old, fresh, other] = [`actions-bot-${NOW - PA.WAIT_MAX_MS}-1-a.json`, `actions-bot-${NOW - PA.WAIT_MAX_MS + 1}-1-a.json`, `actions-bot-two-${NOW - PA.WAIT_MAX_MS}-1-a.json`];
+    for (const f of [old, fresh, other]) fs.writeFileSync(path.join(pending, f), '{}');
+    expect(PA.start({ name: 'bot', event: 'events', actions: FOUR, root: p.root, folder: p.folder }, { env: {}, now: NOW, spawn: () => ({}) })).toBe(true);
+    const left = fs.readdirSync(pending);
+    expect(left).toHaveLength(3);
+    expect(left).toEqual(expect.arrayContaining([fresh, other]));
   });
 
   it('runs only the list it was started for, unchanged, and none from a track worktree; at most 10 lists wait', async () => {
@@ -291,31 +337,40 @@ describe('when the list runs', () => {
     const job = { name: 'bot', event: 'events', actions: [['approve', 'A-1']], root: p.root, folder: p.folder };
     const list = () => {
       let args: string[] = [];
-      const ok = PA.start(job, { env: {}, spawn: (_: Any, x: string[]) => ((args = x), {}) });
-      return { ok, file: args.at(-2) as string, hash: args.at(-1) as string };
+      let secret = '';
+      const ok = PA.start(job, { env: {}, spawn: (_: Any, x: string[]) => ((args = x), { stdin: { on: () => undefined, end: (s: string) => (secret = s) } }) });
+      return { ok, file: args.at(-2) as string, seal: args.at(-1) as string, secret };
     };
     const ran: string[][] = [];
     const run = async (o: Any) => (ran.push(o.argv.slice(2)), { exit: 0, timedOut: false, refused: null, stdout: '', stderr: '' });
     const pending = path.join(p.folder, UH.PENDING_DIR);
+    const main = (l: Any, more: Any = {}) => PA.runMain(l.file, l.seal, { secret: l.secret, run, held: () => null, cwd: p.root, root: p.root, folder: p.folder, ...more });
 
     // A list an agent wrote beside the plugin's own, and one it changed.
     const mine = list();
     const forged = path.join(pending, `actions-bot-${Date.now()}-1-a.json`);
     fs.writeFileSync(forged, JSON.stringify({ ...job, at: Date.now(), actions: [['approve', 'FORGED']] }));
-    await PA.runMain(mine.file, mine.hash, { run, held: () => null, cwd: p.root });
+    await main(mine);
     expect(ran).toEqual([['approve', 'A-1']]);
     const changed = list();
     fs.writeFileSync(changed.file, fs.readFileSync(changed.file, 'utf8').replace('A-1', 'B-1'));
-    await PA.runMain(changed.file, changed.hash, { run, held: () => null, cwd: p.root });
+    await main(changed);
+    await main(list(), { secret: '' });
+    await main(list(), { secret: changed.secret });
     expect(ran).toHaveLength(1);
-    expect(p.log().at(-1)).toMatchObject({ result: 'power-refused', detail: expect.stringContaining('was changed after the plugin returned it') });
+    expect(p.log().slice(-3)).toEqual(Array(3).fill(expect.objectContaining({ result: 'power-refused', detail: expect.stringContaining('is not the one the plugin returned') })));
+    // A list in the folder of another project than the one the process runs in.
+    const away = list();
+    await main(away, { folder: path.join(p.root, 'other') });
+    expect(ran).toHaveLength(1);
+    fs.rmSync(away.file);
 
-    // The agent starts the process itself, with the right hash, in its worktree.
+    // The agent starts the process itself, with a seal and a secret of its own, in its worktree.
     const tree = path.join(p.root, 'wt');
     fs.mkdirSync(tree);
     fs.writeFileSync(path.join(tree, '.git'), 'gitdir: ../.git/worktrees/wt\n');
     const own = list();
-    await PA.runMain(own.file, own.hash, { run, held: () => null, cwd: tree });
+    await main(own, { cwd: tree });
     expect(ran).toHaveLength(1);
     expect(p.log().at(-1)).toMatchObject({ result: 'power-refused', detail: expect.stringContaining('a track worktree gets no power from a plugin') });
 

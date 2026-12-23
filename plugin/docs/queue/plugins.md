@@ -291,7 +291,8 @@ A plugin with the power `queue` or `all` can run `ravenseat` commands, in two wa
 
 - It works on every event, direct and watched. The script must end with exit 0.
 - The commands run in the background after the script has ended, in order, each when no merge is running. One list of a plugin
-  runs at a time, and up to 10 wait. A list that has waited for more than 60 minutes is not run.
+  runs at a time, and up to 10 wait. A list that has waited for more than 60 minutes is not run, and its file is deleted at
+  the plugin's next list.
 - A command that fails gets a line in `hooks.log`, and the next one still runs.
 - A list has 1 to 60 commands, and the whole answer at most 64 KB. If one command has the wrong shape, none is run.
 
@@ -312,8 +313,14 @@ Both ways follow the same rules:
   else is refused, with a line in `hooks.log` that names the missing power.
 - The powers are read from the project's `queue.config.json` before each command. Setting the variables gives nobody a power,
   and a track agent in its worktree is refused.
+- What a command starts, such as `heavy -- <command>`, follows the same rules. The gate commands of a merge do not get the
+  plugin's name: they are the project's own.
+- `merge` works with its override flags, such as `--allow-unreviewed`: the merge logs the override as it does for you, and
+  `hooks.log` names the plugin.
 - No power lets a plugin add, update or turn on a plugin.
-- Steps that record your own word still refuse a plugin, such as `decide`, `relay` and accepting a plan.
+- Steps that record your own word still refuse a plugin, such as `decide`, `relay` and accepting a plan. So do commands that
+  always write you as the one who ran them: `share on` and `off`, `private add` and `remove`, `secrets clean` and `scan`, and
+  `qa deviation`.
 
 ### The limit
 
@@ -321,8 +328,8 @@ A plugin can run 60 commands in a minute. Returned commands and those it starts 
 more pauses the plugin: its commands are refused and it gets no watched events. `ravenseat plugins` says why, and
 `ravenseat plugins enable <name>` starts it again.
 
-The limit stops a loop, not a program that wants to get around it: a plugin runs as you, and can remove the variables that
-name it. Scripts that are no queue command, such as `ravenseat gates`, are not counted when the plugin starts them itself.
+The limit stops a loop, not a program that wants to get around it: a plugin runs as you, and can remove or change the
+variables that name it. `RAVENSEAT_PLUGIN_COUNTED` only says that a command is counted already, never what it may do. Scripts that are no queue command, such as `ravenseat gates`, are not counted when the plugin starts them itself.
 
 ## What is refused
 

@@ -7,18 +7,20 @@
 // can do less than without it, never more. So a track agent gains nothing by setting them, and in a linked worktree (a
 // track's tree) the name of a plugin is refused.
 // RECORDED: as hook:<plugin>. Any other --by is replaced, and an owner's yes in the environment is taken away, so a step that
-// needs the owner's own word still refuses a plugin.
+// needs the owner's own word still refuses a plugin, and so are the commands that always write the owner (OWNER_ONLY).
 // NOT ALLOWED WITH ANY POWER: to add, update or turn on a plugin. That would let one give itself powers or lift its pause.
 // THE LIMIT: LIMIT commands in LIMIT_MS per plugin, returned ones and those it starts itself counted together (one line per
 // command in <data folder>/plugin-events/<name>.actions). One more pauses the plugin (<name>.paused) until the user turns it
 // on again. A command that cannot be counted is refused.
 // WHEN: each list runs in its own detached process, one list of a plugin at a time, each command when no merge holds the merge
-// lock. A failed command is logged and the next one runs. The list goes to that process as a file in <data folder>/hooks-pending/
-// with its hash in the arguments, so a file an agent puts there is never run.
+// lock. A failed command is logged and the next one runs. The list goes to that process as a file in <data folder>/hooks-pending/,
+// sealed with a secret the process gets on stdin, so a file an agent puts or changes there is never run.
+// WHAT A COMMAND STARTS (heavy, the steps of a merge) is judged the same way, but not counted again. The gate commands of a
+// merge do not get the plugin's name (lib/gateEnv.js).
 //
-// LIMITS: a program that runs as the user can drop the variables and then is a plain caller, as before: this is a recorded
-// way for a plugin to act, not a wall around it. Scripts that are no queue command (gates, setup, board) do not come by here
-// when the plugin starts them itself.
+// LIMITS: a program that runs as the user can drop the variables and then is a plain caller, as before, or set COUNTED_ENV and
+// be neither counted nor logged here: this is a recorded way for a plugin to act, not a wall around it. Scripts that are no
+// queue command (gates, setup, board) do not come by here when the plugin starts them itself.
 //
 // Used by: userHookPowers.js (start), cli/context.mjs (atCli), pluginPump.js and hookCatalog.js (the pause). Tested in
 // tests/orchestrator/lib/__tests__/pluginActions.test.ts and tests/orchestrator/__tests__/statusCli.test.ts.
@@ -42,6 +44,9 @@ const LISTS_MAX = 10;
 /** One command's time limit: a merge with its gates can be long. */
 const RUN_MS = 3 * 60 * 60_000;
 const KEEP_BYTES = 8 * 1024;
+
+/** COUNTED_ENV below a command that has its row in hooks.log, so its own steps (a merge sets the task done) get none. */
+const RECORDED = 'recorded';
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
 const minutes = (ms) => Math.round(ms / 60_000);
@@ -126,8 +131,14 @@ function agentMay(args) {
   return Array.isArray(rule) ? rule.includes(rest[0]) : rule === true;
 }
 
+/** What a command such as show starts itself when its note of the newest version is old. It takes no power. */
+const isRefresh = (args) => args[0] === 'update' && args[1] === 'refresh';
+
 /** Flags that go past a check or an approval. */
 const STRONG_FLAG = /^--(allow-|force|approved|i-understand|owner-said)/;
+
+/** Commands that write the user as the one who ran them, whoever did: a plugin's would not be recorded as the plugin's. */
+const OWNER_ONLY = Object.freeze({ share: ['on', 'off'], private: ['add', 'remove'], secrets: ['clean', 'scan'], qa: ['deviation'] });
 
 /** The powers a plugin has now: every word on any entry of it. */
 function mayOf(hooks, name) {
@@ -140,50 +151,57 @@ function mayOf(hooks, name) {
  * May this command run, and as whom?
  * @param {{ args: string[], name: string|null, cwd: string, root: string, main: string, folder: string, hooks: object,
  *   counted?: boolean, now?: number }} o name: the plugin the environment names; root: the tree the command runs in; main: the
- *   main tree; hooks: the main tree's config; counted: started by a command that was counted
+ *   main tree; hooks: the main tree's config; counted: started by a command that was counted, so only the count and the pause
+ *   are skipped, never what the plugin may do
  * @returns {{ refuse: string|null, by?: string|null, args?: string[], paused?: boolean, quiet?: boolean }} by: hook:<plugin>, or null for a
  *   caller that is no plugin; paused: the limit; quiet: it was already paused, so it is not logged again
  */
 function admit({ args, name, cwd, root, main, folder, hooks, counted = false, now = Date.now() }) {
   const plain = { refuse: null, by: null, args };
-  const shown = `ravenseat ${args[0] ?? ''}`.trim();
+  // As ravenseat.mjs reads it: one "queue" in front is only another way to write the command after it.
+  const lead = args[0] === 'queue' ? 1 : 0;
+  const own = args.slice(lead);
+  const shown = `ravenseat ${own[0] ?? ''}`.trim();
   const { inWorktree, realPath } = require('./clients/trust.cjs');
   const here = realPath(cwd);
   // inWorktree looks from a file's folder. A folder that cannot be read counts as a worktree.
   if (path.resolve(root) !== path.resolve(main) || !here || inWorktree(path.join(here, 'x'))) {
     const claimed = byValues(args).find((v) => /^hook:/i.test(v.trim()) || (name && /^(owner|theBoard)$/i.test(v.trim())));
     if (claimed !== undefined) return { refuse: `"${shown}" cannot be recorded as ${claimed} from a track worktree. Nothing was changed.` };
-    if (name && !agentMay(args) && args[0] !== 'add' && !(args[0] === 'edit' && args.includes('--add-files')))
+    if (name && !agentMay(own) && own[0] !== 'add' && !(own[0] === 'edit' && own.includes('--add-files')))
       return { refuse: `"${shown}" is refused: a track worktree gets no power from a plugin. A plugin acts from the project's main folder, or returns "actions". Nothing was changed.` };
     return plain;
   }
   if (!name) return plain;
   if (!NAME.test(name)) return { refuse: `"${shown}" is refused: the environment names a plugin that cannot exist. Nothing was changed.` };
   const by = require('./userHookPowers.js').byOf(name);
-  if (counted) return { refuse: null, by, args: recordedArgs(args, by) };
+  const go = (list) => ({ refuse: null, by, args: [...args.slice(0, lead), ...recordedArgs(list, by)] });
 
-  const pausedText = (why) => `${name} is paused: ${why}. "${shown}" was not run. Start it again with: ravenseat plugins enable ${name}`;
-  const paused = pauseOf(folder, name);
-  if (paused) return { refuse: pausedText(paused.reason), paused: true, quiet: true };
-  try {
-    const why = count(folder, name, now);
-    if (why) return { refuse: pausedText(why), paused: true };
-  } catch (e) {
-    return { refuse: `"${shown}" of ${name} could not be counted (${e?.code ?? 'error'}), so it was not run.` };
+  if (!counted) {
+    const pausedText = (why) => `${name} is paused: ${why}. "${shown}" was not run. Start it again with: ravenseat plugins enable ${name}`;
+    const paused = pauseOf(folder, name);
+    if (paused) return { refuse: pausedText(paused.reason), paused: true, quiet: true };
+    try {
+      const why = count(folder, name, now);
+      if (why) return { refuse: pausedText(why), paused: true };
+    } catch (e) {
+      return { refuse: `"${shown}" of ${name} could not be counted (${e?.code ?? 'error'}), so it was not run.` };
+    }
   }
-  if (/^(plugins|hooks)$/.test(args[0]) && args.some((x) => /^(add|update|enable)$/i.test(x)))
+  if (/^(plugins|hooks)$/.test(own[0]) && own.some((x) => /^(add|update|enable)$/i.test(x)))
     return { refuse: `${name} may not run "${shown}" to add, update or turn on a plugin: only you can. Nothing was changed.` };
-  if (require('./userHookPowers.js').hasPower(mayOf(hooks, name), 'queue')) return { refuse: null, by, args: recordedArgs(args, by) };
-  const free = agentMay(args) || args[0] === 'status' || args[0] === 'add';
-  if (!free || args.some((x) => STRONG_FLAG.test(x)))
+  if (Object.hasOwn(OWNER_ONLY, own[0] ?? '') && own.some((x) => OWNER_ONLY[own[0]].includes(x)))
+    return { refuse: `${name} may not run "${shown} ${OWNER_ONLY[own[0]].join('|')}": it is always recorded as you. Nothing was changed.` };
+  if (require('./userHookPowers.js').hasPower(mayOf(hooks, name), 'queue')) return go(own);
+  const free = agentMay(own) || own[0] === 'status' || own[0] === 'add' || isRefresh(own);
+  if (!free || own.some((x) => STRONG_FLAG.test(x)))
     return { refuse: `${name} may not run "${shown}"${free ? ' with these flags' : ''}: its may list has no "queue" (add "may": ["queue"] to the plugin's entry in queue.config.json to allow it). Nothing was changed.` };
-  const proposed = args[0] === 'add' && !args.includes('--proposed') ? [...args, '--proposed'] : args;
-  return { refuse: null, by, args: recordedArgs(proposed, by) };
+  return go(own[0] === 'add' && !own.includes('--proposed') ? [...own, '--proposed'] : own);
 }
 
 /**
- * A queue command's own question, before it reads its arguments (cli/context.mjs). What it starts is not counted again. Prints
- * the refusal and ends the process, else gives { args, by }.
+ * A queue command's own question, before it reads its arguments (cli/context.mjs). What it starts is judged like any other
+ * command, and not counted again. Prints the refusal and ends the process, else gives { args, by }.
  */
 function atCli({ args, cwd = process.cwd(), root, main, folder, hooks, env = process.env }) {
   const name = env[UH.ACTOR_ENV] || null;
@@ -194,11 +212,12 @@ function atCli({ args, cwd = process.cwd(), root, main, folder, hooks, env = pro
     process.exit(1);
   }
   // Not every command writes who ran it (merge does not), so one that took a power is in hooks.log too, like a returned one.
-  if (r.by && !env[UH.COUNTED_ENV] && !agentMay(args))
+  const tookPower = Boolean(r.by) && !agentMay(args) && !isRefresh(args);
+  if (tookPower && env[UH.COUNTED_ENV] !== RECORDED)
     logRow({ folder, name, event: env.RAVENSEAT_HOOK_EVENT || 'command', result: 'power', detail: `ravenseat ${args.slice(0, 2).join(' ')}, started by the plugin itself` });
   if (name) {
     for (const k of [UH.CLI_ENV, UH.DIR_ENV, 'RAVENSEAT_OWNER_SAID', ...(r.by ? [] : [UH.ACTOR_ENV, UH.COUNTED_ENV])]) delete env[k];
-    if (r.by) env[UH.COUNTED_ENV] = '1';
+    if (r.by) env[UH.COUNTED_ENV] = tookPower ? RECORDED : '1';
   }
   return { args: r.args, by: r.by };
 }
@@ -209,13 +228,17 @@ function logRow({ folder, name, event, result, detail, now = Date.now() }) {
 
 // ---- A returned list --------------------------------------------------------------------------------------------------------
 
-/** How many lists of one plugin wait. One left by a process that was ended counts until it is too old to be run. */
+/** How many lists of one plugin wait. One that is too old to be run, left by a process that was ended, is deleted. */
 function waitingOf(folder, name, now) {
   const mine = new RegExp(`^actions-${name}-(\\d+)-\\d+-[a-z0-9]+\\.json$`);
-  return fs.readdirSync(path.join(folder, UH.PENDING_DIR)).filter((f) => now - Number(mine.exec(f)?.[1] ?? 0) < WAIT_MAX_MS).length;
+  const dir = path.join(folder, UH.PENDING_DIR);
+  const lists = fs.readdirSync(dir).filter((f) => mine.test(f));
+  const old = lists.filter((f) => now - Number(mine.exec(f)[1]) >= WAIT_MAX_MS);
+  for (const f of old) fs.rmSync(path.join(dir, f), { force: true });
+  return lists.length - old.length;
 }
 
-const hashOf = (text) => require('node:crypto').createHash('sha256').update(text).digest('hex');
+const sealOf = (text, secret) => require('node:crypto').createHmac('sha256', secret).update(text).digest('hex');
 
 /**
  * Puts a plugin's list in the waiting folder and starts the process that runs it. Never waits and never throws.
@@ -230,24 +253,27 @@ function start({ name, event, actions, root, folder }, { env = process.env, spaw
     fs.mkdirSync(dir, { recursive: true });
     if (waitingOf(folder, name, now) >= LISTS_MAX) return false;
     const file = path.join(dir, `actions-${name}-${now}-${process.pid}-${Math.random().toString(36).slice(2, 8) || '0'}.json`);
-    const text = JSON.stringify({ name, event, actions, root, at: now });
+    const text = JSON.stringify({ event, actions, at: now });
+    const secret = require('node:crypto').randomBytes(32).toString('hex');
     fs.writeFileSync(file, text);
     const { RAVENSEAT_OWNER_SAID: _said, ...own } = require('./pluginPump.js').readerEnv(env);
     const child = (spawn ?? require('node:child_process').spawn)(
       process.execPath,
-      // The folder can be written by an agent, so the process runs only the text this one wrote.
-      [__filename, 'run', file, hashOf(text)],
+      // The folder can be written by an agent, so the process runs only the text this one sealed. The secret goes on stdin.
+      [__filename, 'run', file, sealOf(text, secret)],
       require('./hideWindows.cjs').hiddenStart({
         cwd: root,
         detached: true,
-        stdio: 'ignore',
+        stdio: ['pipe', 'ignore', 'ignore'],
         // QUEUE_WAIT off: a merge is done when its command ends, so the next command of the list comes after it.
-        env: { ...own, QUEUE_WAIT: 'off', [PE.CHAIN_ENV]: PE.nextChain(env[PE.CHAIN_ENV], name), [UH.ACTOR_ENV]: name, [UH.COUNTED_ENV]: '1' },
+        env: { ...own, QUEUE_WAIT: 'off', [PE.CHAIN_ENV]: PE.nextChain(env[PE.CHAIN_ENV], name), [UH.ACTOR_ENV]: name, [UH.COUNTED_ENV]: RECORDED },
       }),
     );
-    child?.on?.('error', () => {
-      /* error-ignored: the list is not run */
-    });
+    for (const x of [child, child?.stdin])
+      x?.on?.('error', () => {
+        /* error-ignored: the list is not run */
+      });
+    child?.stdin?.end(secret);
     child?.unref?.();
     return true;
   } catch {
@@ -287,18 +313,18 @@ async function runActions({ name, event, actions, root, folder }, deps) {
 }
 
 /**
- * The detached process (`node pluginActions.js run <file> <hash>`): runs that one list, after the plugin's list before it. Never
- * a list it only finds in the folder, and the commands are judged by the folder this process was started in, not by the one the
- * file names: a track agent that writes a list, or starts this itself in its worktree, runs nothing.
+ * The detached process (`node pluginActions.js run <file> <seal>`, the secret on stdin): runs that one list, after the plugin's
+ * list before it. Never a list it only finds in the folder. The project, its data folder and so the powers are those of the
+ * folder this process was started in, never what the file says: a track agent that starts this in its worktree runs nothing.
+ * @param {{ secret: string, cwd?: string, root?: string, folder?: string }} o and the deps of runActions
  */
-async function runMain(file, hash, deps = {}) {
+async function runMain(file, seal, { secret, cwd = process.cwd(), root = require('./projectRoot.js').roots().main, folder = require('./queueConfig.js').dataFolder(), ...deps }) {
   const name = /^actions-(.+)-\d+-\d+-[a-z0-9]+\.json$/.exec(path.basename(file))?.[1];
-  if (!name || !NAME.test(name)) return;
-  const folder = path.dirname(path.dirname(path.resolve(file)));
+  if (!name || !NAME.test(name) || path.dirname(path.resolve(file)) !== path.resolve(folder, UH.PENDING_DIR)) return;
   const text = fs.readFileSync(file, 'utf8');
-  if (hashOf(text) !== hash) {
+  if (!secret || sealOf(text, secret) !== seal) {
     fs.rmSync(file, { force: true });
-    return logRow({ folder, name, event: 'command', result: 'power-refused', detail: 'a list of commands was changed after the plugin returned it: none was run' });
+    return logRow({ folder, name, event: 'command', result: 'power-refused', detail: 'a list of commands is not the one the plugin returned: none was run' });
   }
   const job = parseJson(text);
   const QL = require('./queueLock.js');
@@ -309,10 +335,10 @@ async function runMain(file, hash, deps = {}) {
     if (!got.ok || !(Date.now() - job.at < WAIT_MAX_MS))
       return logRow({ folder, name, event: job.event, result: 'power-failed', detail: `the list waited for more than ${minutes(WAIT_MAX_MS)} minutes: ${job.actions.length} command(s) were not run` });
     const hooks = () => {
-      const c = require('./queueConfig.js').config({ root: job.root });
+      const c = require('./queueConfig.js').config({ root });
       return c.configError ? null : c.hooks;
     };
-    return await runActions({ ...job, name, folder }, { hooks, cwd: process.cwd(), ...deps });
+    return await runActions({ event: job.event, actions: job.actions, name, root, folder }, { hooks, cwd, ...deps });
   } finally {
     if (got.ok) QL.release(lock, got.me);
   }
@@ -321,8 +347,15 @@ async function runMain(file, hash, deps = {}) {
 module.exports = { LIMIT, LIMIT_MS, WAIT_MAX_MS, pauseOf, clearPause, admit, atCli, start, runActions, runMain };
 
 // After the exports: lib/pluginPump.js requires this file while the list runs, and must not get an empty module.
-if (require.main === module && process.argv[2] === 'run' && process.argv[3])
-  runMain(process.argv[3], process.argv[4]).then(
+if (require.main === module && process.argv[2] === 'run' && process.argv[3]) {
+  let secret = '';
+  try {
+    secret = fs.readFileSync(0, 'utf8');
+  } catch {
+    // error-ignored: without the secret nothing is run
+  }
+  runMain(process.argv[3], process.argv[4], { secret }).then(
     () => process.exit(0),
     () => process.exit(1),
   );
+}
