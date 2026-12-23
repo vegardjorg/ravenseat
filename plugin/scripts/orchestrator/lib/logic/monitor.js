@@ -121,6 +121,7 @@ function infoView(o, { fixedBy = [], costEstimate = null, minutes = null } = {})
     for (const l of WI.itemLines(o)) out.push(`  ${l}`);
   }
   if (o.result?.line) out.push(`result: ${o.result.line}`);
+  if (o.plugin_model || o.review_choice) out.push(...require('../pluginDecide.js').choiceLines(o));
   if (unmeasured && (o.cost || o.status === 'done' || recorded)) out.push(`cost: ${CM.notMeasuredText(unmeasured, recorded)}`);
   else if (o.cost)
     out.push(

@@ -1,6 +1,7 @@
 // =============================================================
 // runOnce.test.ts: stateless ravenseat run --once supervisor rules, exit codes and lock (HL-0 & SEAM-5), and the
-// tracks.autoMerge on/off for --auto-merge with tracks.launch (AM-1).
+// tracks.autoMerge on/off for --auto-merge with tracks.launch (AM-1), a plugin picked as the launcher and the tasks a
+// launcher started before (PLUGIN-DECIDE-2).
 // =============================================================
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -120,6 +121,50 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
     };
     expect(SUP.findReadyToMerge(queue)).toEqual(['LAUNCHED-DPLUS', 'IN-CHAT-K']);
   });
+
+  // PLUGIN-DECIDE-2: the tracks a plugin started are still there when it cannot start more.
+  it.each(['on', 'off', 'paused', 'without the decide power', 'gone'])('a plugin picked as the launcher that is %s: refused, and the STOP text names it', async (state) => {
+    const { autoMergeRefusal } = await load();
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-runonce-plugin-')));
+    temps.push(root);
+    const dir = path.join(root, '.ravenseat', 'hooks', 'mine');
+    if (state !== 'gone') {
+      fs.mkdirSync(dir, { recursive: true });
+      const needs = state === 'without the decide power' ? [] : ['decide'];
+      fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'mine', version: '1.0.0', title: 'Mine', run: ['node', 'index.mjs'], events: ['after.merge'], needs }));
+      fs.writeFileSync(path.join(dir, 'index.mjs'), '// plugin\n');
+    }
+    if (state === 'paused') {
+      fs.mkdirSync(path.join(root, 'plugin-events'));
+      fs.writeFileSync(path.join(root, 'plugin-events', 'mine.paused'), JSON.stringify({ at: '2026-12-23T12:00:00.000Z', reason: 'too slow' }));
+    }
+    const config = { root, hooks: state === 'off' ? {} : { 'after.merge': [{ cmd: ['node', '.ravenseat/hooks/mine/index.mjs'] }] }, pluginDecides: { launch: 'mine' } };
+    const stop = autoMergeRefusal(config, true);
+    expect(stop).toMatch(/^STOP: .* run --once --auto-merge is refused while the plugin mine is picked to start tracks \(pluginDecides\.launch\)/);
+    expect(stop).toMatch(/settings set tracks\.autoMerge on --i-understand --by owner/);
+    expect(autoMergeRefusal(config, false)).toBeNull();
+    expect(autoMergeRefusal({ ...config, tracks: { autoMerge: true } }, true)).toBeNull();
+    expect(autoMergeRefusal({ ...config, pluginDecides: {} }, true)).toBeNull(); // unpicked: launchedHeld holds its tasks
+  });
+
+  it('a task any launcher started is held, whatever the config says now, and only tracks.autoMerge lets it through', async () => {
+    const { launchedHeld } = await load();
+    const at = '2026-12-23T12:00:00.000Z';
+    const tasks = [
+      { id: 'OWN-PROGRAM', attempts: [{ launched: { at, mode: 'local' } }] },
+      { id: 'EARLIER-ROUND', attempts: [{ launched: { at, mode: 'local' } }, { state: 'ended' }] }, // the last round ran in chat
+      { id: 'IN-CHAT', attempts: [{ state: 'ended' }] },
+      { id: 'NO-ATTEMPT' },
+      { id: 'NOT-READY', attempts: [{ launched: { at, mode: 'local' } }] },
+      // cloud send makes no attempt, and a launcher that timed out leaves only launch-failed: the task has the mark.
+      { id: 'CLOUD', launcher_started: { at, mode: 'cloud' } },
+      { id: 'TIMED-OUT', attempts: [{ state: 'ended', outcome: 'launch-failed' }], launcher_started: { at, mode: 'local' } },
+      { id: 'NEVER-RAN', attempts: [{ state: 'ended', outcome: 'launch-failed' }] },
+    ];
+    const ids = ['OWN-PROGRAM', 'EARLIER-ROUND', 'IN-CHAT', 'NO-ATTEMPT', 'CLOUD', 'TIMED-OUT', 'NEVER-RAN'];
+    for (const config of [{}, { tracks: { autoMerge: 'on' } }, { pluginDecides: { order: 'mine' } }]) expect(launchedHeld(config, tasks, ids)).toEqual(['OWN-PROGRAM', 'EARLIER-ROUND', 'CLOUD', 'TIMED-OUT']);
+    expect(launchedHeld({ tracks: { autoMerge: true } }, tasks, ids)).toEqual([]);
+  });
 });
 
 /**
@@ -128,7 +173,7 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
  * Not covered (AM-1 review L2): the `launcher.command` setting and `supervise --auto-merge` on the parked
  * feat/extension-seams branch; autoMergeRefusal reads only tracks.launch, so that branch needs its own refusal.
  */
-function tick(tracks: object, { args: argsFor = null, drain = null }: { args?: string[] | null; drain?: object | null } = {}) {
+function tick(tracks: object, { args: argsFor = null, drain = null, more = [] }: { args?: string[] | null; drain?: object | null; more?: object[] } = {}) {
   const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-runonce-am-')));
   temps.push(folder);
   const repo = path.join(folder, 'repo');
@@ -140,7 +185,7 @@ function tick(tracks: object, { args: argsFor = null, drain = null }: { args?: s
   git(['add', 'README.md']);
   git(['commit', '-q', '-m', 'init']);
   const queue = {
-    tasks: [{ id: 'LAUNCHED-K', title: 'Launched', domain: 'core', class: 'K', status: 'review', branch: 'queue/LAUNCHED-K', waiting_on: [], attempts: [{ id: 'a1', launched: { mode: 'local' } }] }],
+    tasks: [{ id: 'LAUNCHED-K', title: 'Launched', domain: 'core', class: 'K', status: 'review', branch: 'queue/LAUNCHED-K', waiting_on: [], attempts: [{ id: 'a1', launched: { mode: 'local' } }] }, ...more],
     question: {},
     resolved: [],
     resolutions: {},
@@ -189,6 +234,14 @@ describe('run --once --auto-merge --dry-run through the CLI (AM-1b)', { concurre
     expect(summary.schema).toBe('ravenseat.runOnce.v1');
     expect(summary.merged).toEqual([{ id: 'LAUNCHED-K', dryRun: true }]);
     expect(fs.existsSync(path.join(r.folder, SUP.LOCK_FILE))).toBe(false);
+  });
+
+  it('no launcher any more: the task one started is held with a line, and the in-chat one is merged (PLUGIN-DECIDE-2)', async () => {
+    const more = [{ id: 'IN-CHAT-K', title: 'In chat', domain: 'other', class: 'K', status: 'review', branch: 'queue/IN-CHAT-K', waiting_on: [], attempts: [{ id: 'a1' }] }];
+    const r = await tick({}, { more });
+    const summary = JSON.parse(r.out.slice(r.out.indexOf('{'), r.out.lastIndexOf('}') + 1));
+    expect(summary.merged).toEqual([{ id: 'IN-CHAT-K', dryRun: true }]);
+    expect(summary.held).toEqual([expect.stringMatching(/^HELD LAUNCHED-K: a launcher started it, .*tracks\.autoMerge/)]);
   });
 
   // KS-S7-REST-1 (STALL-1 review L1): run --once itself on a drained queue, not stopped earlier by the stale path.
