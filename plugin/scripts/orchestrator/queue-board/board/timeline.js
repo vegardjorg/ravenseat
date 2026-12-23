@@ -765,5 +765,9 @@ function restoreTimelineFocus(view) {
   if (!tlFocus) return;
   const a = document.activeElement;
   if (a && a !== document.body && !view.contains(a)) return;
-  view.querySelector(`[data-focus="${CSS.escape(tlFocus)}"]`)?.focus({ preventScroll: true });
+  const at = (key) => view.querySelector(`[data-focus="${CSS.escape(key)}"]:not([disabled])`);
+  // A task moved to the first or last place cannot go further that way: its other Move button, or the task itself.
+  const [, id, dir] = /^tl:mv:(.+):(up|down)$/.exec(tlFocus) ?? [];
+  const next = at(tlFocus) ?? (id ? (at(`tl:mv:${id}:${dir === 'up' ? 'down' : 'up'}`) ?? at(`tl:row:${id}`)) : null);
+  next?.focus({ preventScroll: true });
 }

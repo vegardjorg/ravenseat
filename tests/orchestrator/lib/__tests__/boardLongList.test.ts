@@ -431,6 +431,8 @@ describe('reasonInWords and reasonGroups', () => {
     ['waiting on A-1 (review)', 'Waiting on A-1 (review)'],
     // The owner's own words stay, also when they look a little like ours.
     ['parked by owner: caused by unknown errors (waiting for ravenseat 0.32)', 'On hold by owner: caused by unknown errors (waiting for ravenseat 0.32)'],
+    // A bracket with no start is no command.
+    ['parked by owner: ravenseat 0.32 first :)', 'On hold by owner: ravenseat 0.32 first :)'],
     ['', 'No reason given'],
     [null, 'No reason given'],
     ['  ', 'No reason given'],
@@ -487,11 +489,20 @@ describe('the Timeline', () => {
       reason: i < 12 ? `${HOLD} (ravenseat continue H-${i + 1})` : i < 16 ? `waiting on P-${i} (waiting)` : '',
     }));
 
-  /** The Timeline tab with the real files; draw() throws the old one away and draws it again. */
-  const tab = (display: 'chart' | 'table', data: any, { width = 1000, later: laterPart = {} as any } = {}) => {
+  /**
+   * The Timeline tab with the real files; draw() throws the old one away and draws it again. `order` is the step's order
+   * (board/timelinemove.js tlSetRows fills tlPlace from it on each draw) and `moved` what the Move buttons asked for.
+   */
+  const tab = (
+    display: 'chart' | 'table',
+    data: any,
+    { width = 1000, later: laterPart = {} as any, order = [] as string[], drag = order.length > 0 } = {},
+  ) => {
     const main = board();
     main.clientWidth = width;
     const opened: string[] = [];
+    const moved: [string, number][] = [];
+    const tlPlace = new Map<string, unknown>();
     const globals: Record<string, unknown> = {
       ...PAGE,
       t: { data: { boardTimeline: { on: true } }, view: 'timeline', marked: new Set(), timeline: { data, later: laterPart } },
@@ -500,21 +511,26 @@ describe('the Timeline', () => {
       openPanel: (id: string) => opened.push(id),
       toggletip: () => null,
       lazyPending: (text: string) => Object.assign(document.createElement('p'), { textContent: text }),
-      tlSetRows: () => undefined,
-      tlDragOn: () => false,
+      tlPlace,
+      tlSetRows: () => {
+        tlPlace.clear();
+        for (const id of order) tlPlace.set(id, { rowKey: 'plan', order: [...order], stepText: 'the plan' });
+      },
+      tlTableMove: (id: string, delta: number) => moved.push([id, delta]),
+      tlDragOn: () => drag,
       tlMovable: () => false,
       tlBarTitle: () => '',
       tlSetChart: () => undefined,
       draw: () => undefined,
     };
-    const src = `let tlChart = null; const tlPlace = new Map(); const tlSteps = [];\n${EL}\n${read('board/longlist.js')}\n${read('board/timeline.js').replace("'use strict';", '')}\nreturn drawTimeline;`;
+    const src = `let tlChart = null; const tlSteps = [];\n${EL}\n${read('board/longlist.js')}\n${read('board/timeline.js').replace("'use strict';", '')}\nreturn drawTimeline;`;
     const drawTimeline = new Function(...Object.keys(globals), src)(...Object.values(globals)) as () => void;
     const draw = () => {
       main.replaceChildren();
       drawTimeline();
       return main;
     };
-    return { draw, opened };
+    return { draw, opened, moved };
   };
   const cannot = (main: El) => main.querySelector('.tl-cannot') as El;
 
@@ -604,6 +620,90 @@ describe('the Timeline', () => {
     const row = main.querySelector('[data-row="P-1"]') as El;
     expect(row.querySelector('button')?.textContent).toBe('P-1 Title of P-1');
     expect(row.querySelector('.ll-meta')?.textContent).toMatch(/^in about 1 h/);
+  });
+
+  it('the switch from two-line rows to a table is at 900 px', () => {
+    expect(tab('table', payload([]), { width: 899 }).draw().querySelector('.ll-table')).toBeNull();
+    expect(tab('table', payload([]), { width: 900 }).draw().querySelector('.ll-table')).not.toBeNull();
+  });
+
+  describe.each([
+    ['wide', 1440, ['Move up', 'Move down']],
+    ['narrow', 390, ['Up', 'Down']],
+  ] as const)('the Move buttons, %s', (_, width, words) => {
+    const button = (id: string, dir: string) => board().querySelector(`[data-focus="tl:mv:${id}:${dir}"]`) as El;
+    const planned = () => Array.from({ length: 12 }, (_x, i) => `P-${i + 1}`);
+    /** A tab with the drag on, and move(): press the button, confirm in a dialog outside the list, draw the new order. */
+    const moving = () => {
+      const data = payload([]);
+      const order = planned();
+      const { draw, moved } = tab('table', data, { width, order });
+      draw();
+      const move = async (id: string, dir: 'up' | 'down') => {
+        button(id, dir).focus();
+        button(id, dir).click();
+        const save = new El('button');
+        body.append(save);
+        save.focus();
+        body.replaceChildren(board());
+        const i = order.indexOf(id);
+        const j = i + (dir === 'up' ? -1 : 1);
+        const [a, b] = [order[i], order[j]].map((x) => data.schedule.tasks.find((task) => task.id === x)!);
+        [a.start, b.start, a.end, b.end] = [b.start, a.start, b.end, a.end];
+        [order[i], order[j]] = [order[j], order[i]];
+        draw();
+        await later();
+      };
+      return { move, moved };
+    };
+    const inPlan = () => rowIds().filter((id) => id?.startsWith('P-'));
+
+    it('only a task with a place has them, with a full name; the first cannot go up; without the drag there are none', () => {
+      const main = tab('table', payload([]), { width, order: planned() }).draw();
+      expect([button('P-1', 'up'), button('P-1', 'down')].map((b) => b.textContent)).toEqual(words);
+      expect(button('P-2', 'up').getAttribute('aria-label')).toBe('Move P-2 up');
+      expect([button('P-1', 'up'), button('P-1', 'down'), button('P-2', 'up')].map((b) => b.hasAttribute('disabled'))).toEqual([true, false, false]);
+      expect(button('R-1', 'up')).toBeNull();
+      expect(main.querySelectorAll('thead th').some((h) => h.textContent === 'Order')).toBe(width === 1440);
+
+      const off = tab('table', payload([]), { width }).draw();
+      expect(off.querySelector('[data-focus="tl:mv:P-2:up"]')).toBeNull();
+      expect(off.textContent).not.toContain('Order');
+    });
+
+    it('a task moved past row 10 keeps its row and the focus on its button', async () => {
+      const { move, moved } = moving();
+      expect(inPlan()).toHaveLength(10);
+      await move('P-10', 'down');
+      expect(moved).toEqual([['P-10', 1]]);
+      expect(inPlan().slice(8)).toEqual(['P-9', 'P-11', 'P-10']);
+      expect(document.activeElement).toBe(button('P-10', 'down'));
+    });
+
+    it('a task moved to the last or the first place keeps the focus, on the button that still works', async () => {
+      const { move } = moving();
+      await move('P-10', 'down');
+      await move('P-10', 'down');
+      expect(inPlan().at(-1)).toBe('P-10');
+      expect(button('P-10', 'down').hasAttribute('disabled')).toBe(true);
+      expect(document.activeElement.dataset.focus).toBe('tl:mv:P-10:up');
+      await move('P-2', 'up');
+      expect(inPlan()[0]).toBe('P-2');
+      expect(document.activeElement.dataset.focus).toBe('tl:mv:P-2:down');
+    });
+  });
+
+  it('the notes say how to drag only when the drag is on', () => {
+    const order = ['P-1', 'P-2'];
+    const said = (drag: boolean) => {
+      const main = tab('chart', payload([]), { order, drag }).draw();
+      const fold = byText('Legend and notes');
+      expect(main.textContent).not.toContain('Drag a bar');
+      fold.click();
+      return main.textContent;
+    };
+    expect(said(true)).toContain('Drag a bar up or down to change its place in the step');
+    expect(said(false)).not.toContain('Drag a bar');
   });
 
   it('a redraw of the Timeline keeps an open fold and the focus in it', async () => {
