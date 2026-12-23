@@ -127,12 +127,14 @@ describe('receive prints the folded parts', () => {
     expect(r.out).toContain('Parts of A done: A.2.');
     expect(r.out).toMatch(/UNFOLDED: part A\.3 is a waiting task again \(M\): not reported in track-result\.md/);
     // The UNFOLDED line comes at the end of the output: last before receive's summary block (RECEIVE-SUMMARY-1), and
-    // copied into that block as its last key line.
+    // copied into that block as its last key line, right above the reviewer start block (OUTPUT-REPEAT-1).
     const lines = r.out.trimEnd().split(/\r?\n/);
     expect(lines[lines.length - 1]).toBe('END SUMMARY A');
-    expect(lines[lines.length - 2]).toMatch(/^UNFOLDED: part A\.3/);
+    const last = lines.lastIndexOf('Start these in the SAME turn:') - 1;
+    expect(lines[last]).toMatch(/^UNFOLDED: part A\.3/);
     const start = lines.findIndex((l) => l.startsWith('SUMMARY A ('));
-    expect(lines[start - 1]).toBe(lines[lines.length - 2]);
+    expect(last).toBeGreaterThan(start);
+    expect(lines[start - 1]).toBe(lines[last]);
     const m = p.tasks().find((t) => t.id === 'M')!;
     expect(m.status).toBe('waiting');
     expect(m.folded_into).toBeUndefined();
@@ -163,8 +165,8 @@ describe('receive prints the folded parts', () => {
   });
 
   // KS-S61 review (tests#2:L2): a real receive run. The summary block copies the real gates verdict and RESULT lines,
-  // and every line in it is a line printed above it.
-  it('a real receive ends with a summary of its gates verdict and RESULT line, each a copy of a line above', () => {
+  // and every such line is a line printed above it. OUTPUT-REPEAT-1: the reviewer start block after them is only there.
+  it('a real receive ends with a summary of its gates verdict and RESULT line, each a copy of a line above, then the start lines once', () => {
     // A tiny quick gate (the queueGateEvidence tests' form), so receive runs it and prints its verdict.
     const p = project([], { gates: { quick: [`node -e "process.exit(0)"`] } });
     p.report([RES, '', '# Report A', ''].join('\n'));
@@ -178,6 +180,16 @@ describe('receive prints the folded parts', () => {
     const above = new Set(lines.slice(0, start));
     expect(block.find((l) => /\bRESULT status=DONE\b/.test(l)), r.out).toBeDefined();
     expect(block.find((l) => /^(Gates (GREEN|RED|green) at|(BATCH|MERGE) GATE DECIDES:)/.test(l)), r.out).toBeDefined();
-    for (const l of block) expect(above.has(l), l).toBe(true);
+    const at = block.indexOf('Start these in the SAME turn:');
+    expect(at, r.out).toBeGreaterThan(0);
+    for (const l of block.slice(0, at)) expect(above.has(l), l).toBe(true);
+    const starts = block.slice(at + 1, -1);
+    expect(starts.length).toBeGreaterThan(0);
+    for (const l of starts) {
+      expect(l).toMatch(/subagent_type=ravenseat:reviewer/);
+      expect(lines.filter((x) => x === l)).toHaveLength(1);
+    }
+    expect(block.at(-1)).toMatch(/^Merge \(after an approved review, from Bash\): .* merge A /);
+    expect(above.has(block.at(-1)!)).toBe(false);
   });
 });
