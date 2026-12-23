@@ -9,9 +9,9 @@
 // waits: the start is one detached process.
 // ONE READER PER PROJECT: the reader holds <data folder>/plugin-events.lock (lib/queueLock.js, taken over when its holder is
 // dead); one that does not get it ends at once.
-// WHEN IT ENDS: no watching plugin is left, the log was quiet for QUIET_MS, it lost the lock, or it is LIFE_MS old (so an
-// updated Ravenseat takes over). The next queue command starts a new one. On an error or a lost lock the runs that are
-// going are ended first (stop), so no plugin runs without its time limit or beside the next reader's run.
+// WHEN IT ENDS: no watching plugin is left, the log and the queue were quiet for QUIET_MS, it lost the lock, or it is
+// LIFE_MS old (so an updated Ravenseat takes over). The next queue command starts a new one. On an error or a lost lock the
+// runs that are going are ended first (stop), so no plugin runs without its time limit or beside the next reader's run.
 //
 // THE LOG IS ONLY READ. Every LOOK_MS its files' sizes and times are looked at; when they changed, the new whole lines are
 // read once per plugin. Rows a plugin does not watch, and rows it caused itself (`via`), are passed over.
@@ -20,6 +20,11 @@
 // that was cut or rewritten no longer has that line at that offset: the line is then looked for in the files, and when it is
 // gone only rows later than the latest time are read. So no row is sent twice, and none is sent from before the start.
 // A plugin starts from now: enable writes the position (startFromNow), and so does the reader for an entry without one.
+// THE QUEUE (PLUGIN-EVENTS-2): at the same looks queue.json and plans.json are compared with each plugin's last copy of them
+// (lib/queueDiff.js), and what changed goes in the same waiting list. They are only read, without the queue lock, when a
+// plugin watches such an event and a file changed. The copy is <data folder>/plugin-events/<name>.queue, tied to the state
+// by `from`; it moves with the position, after exit 0. No copy, or one that is broken: the plugin starts from now. Queue
+// events have no `via`, so a plugin gets the changes it made itself.
 // TURNED OFF: the position is forgotten (dropState) by disable, by the reader at its next look, and by the next queue command
 // or board look when no reader runs (forgetOff), so a plugin that is put back starts from now. `from` in the state tells
 // the reader that enable gave the plugin a new start.
@@ -32,8 +37,8 @@
 // A RUN: no shell, the script checked as any user hook's (clients/trust.cjs), its own time limit. At the limit the whole
 // process tree is ended (lib/treeRun.js killTree). The answer on stdout is not read.
 //
-// Used by: queue.mjs, queue-board.mjs, lib/hookCatalog.js. Tested in tests/orchestrator/lib/__tests__/pluginPump.test.ts and
-// tests/orchestrator/__tests__/statusCli.test.ts.
+// Used by: queue.mjs, queue-board.mjs, lib/hookCatalog.js. Tested in tests/orchestrator/lib/__tests__/pluginPump.test.ts,
+// queueDiff.test.ts (the queue) and tests/orchestrator/__tests__/statusCli.test.ts.
 // =============================================================
 'use strict';
 
@@ -41,6 +46,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const PE = require('./pluginEvents.js');
+const QD = require('./queueDiff.js');
 const UH = require('./userHooks.js');
 const TLA = require('./timeLogArchive.js');
 const { parseJson } = require('./stateFile.js');
@@ -240,6 +246,8 @@ function readRows(log, pos, onRow, now = Date.now()) {
 // ---- State per plugin -------------------------------------------------------------------------------------------------
 
 const stateFile = (folder, name) => path.join(folder, STATE_DIR, `${name}.json`);
+/** Apart from the state, which is read at every look. */
+const copyFile = (folder, name) => path.join(folder, STATE_DIR, `${name}.queue`);
 const isPos = (p) => p !== null && typeof p === 'object' && (p.head === null || typeof p.head === 'string') && Number.isInteger(p.offset) && p.offset >= 0 && Number.isInteger(p.len) && Number.isFinite(p.at);
 
 /** A plugin's saved state, or null when there is none (or it is broken: the plugin then starts from now). */
@@ -258,20 +266,39 @@ function writeState(folder, name, state) {
   require('./store/fileBackend.js').writeText(stateFile(folder, name), `${JSON.stringify(state)}\n`);
 }
 
-/** A plugin's start: from the end of the log, nothing failed, not paused. Written by enable. */
+/** A plugin's last copy of the queue, or null when there is none from this start (it then starts from now). */
+function readCopy(folder, name, from) {
+  try {
+    const s = parseJson(fs.readFileSync(copyFile(folder, name), 'utf8'));
+    return s?.from === from && QD.isCopy(s.copy) ? s.copy : null;
+  } catch {
+    return null; // error-ignored: no copy
+  }
+}
+
+/** copy null: the plugin has none any more. */
+function writeCopy(folder, name, from, copy) {
+  if (copy) require('./store/fileBackend.js').writeText(copyFile(folder, name), `${JSON.stringify({ from, copy })}\n`);
+  else fs.rmSync(copyFile(folder, name), { force: true });
+}
+
+/** A plugin's start: from the end of the log and the queue as it is, nothing failed, not paused. Written by enable. */
 function startFromNow({ folder, log, name, now = Date.now() }) {
   const state = { from: now, pos: endOf(log, now), fails: 0, skipped: 0, paused: null };
   writeState(folder, name, state);
+  const seen = QD.read(folder);
+  if (seen) writeCopy(folder, name, now, QD.diff(null, seen, now).copy);
   return state;
 }
 
-/** Forgets a plugin's position: it was turned off. Never throws. */
+/** Forgets a plugin's position and its copy of the queue: it was turned off. Never throws. */
 function dropState(folder, name) {
-  try {
-    fs.rmSync(stateFile(folder, name), { force: true });
-  } catch {
-    // error-ignored: tried again at the next queue command
-  }
+  for (const file of [stateFile(folder, name), copyFile(folder, name)])
+    try {
+      fs.rmSync(file, { force: true });
+    } catch {
+      // error-ignored: tried again at the next queue command
+    }
 }
 
 /**
@@ -281,7 +308,7 @@ function dropState(folder, name) {
 function forgetOff({ folder, hooks, configFile }) {
   let names;
   try {
-    names = fs.readdirSync(path.join(folder, STATE_DIR)).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -'.json'.length));
+    names = [...new Set(fs.readdirSync(path.join(folder, STATE_DIR)).filter((f) => /\.(json|queue)$/.test(f)).map((f) => path.parse(f).name))];
   } catch {
     return; // error-ignored: no state, nothing to forget
   }
@@ -391,6 +418,9 @@ function makePump({ root, folder, log, hooks, runOne = null, now = Date.now }) {
   const plugins = new Map();
   const runs = new Set();
   let seen = null;
+  /** The queue's files at the last whole read, and the mark of what was read. */
+  let queueSeen = null;
+  let queueMark = null;
   let newsAt = began;
   let stopped = false;
   const send = runOne ?? ((w, batch, via, onStop) => runBatch(w, batch, via, { root, onStop }));
@@ -398,6 +428,8 @@ function makePump({ root, folder, log, hooks, runOne = null, now = Date.now }) {
   const save = (p) => {
     p.savedAt = now();
     try {
+      if (p.copy !== p.savedCopy) writeCopy(folder, p.watcher.name, p.from, p.copy);
+      p.savedCopy = p.copy;
       writeState(folder, p.watcher.name, { from: p.from, pos: p.pos, fails: p.fails, skipped: p.skipped, paused: p.paused });
       p.unsaved = false;
     } catch {
@@ -407,32 +439,70 @@ function makePump({ root, folder, log, hooks, runOne = null, now = Date.now }) {
 
   const load = (watcher) => {
     const s = readState(folder, watcher.name) ?? { from: now(), pos: endOf(log, now()), fails: 0, skipped: 0, paused: null };
+    const copy = readCopy(folder, watcher.name, s.from);
+    // pos and copy: what the plugin has got; read and copyRead: what is in its waiting list.
     // gone: turned off, or given a new start by enable; it is loaded again when its run has ended.
-    const p = { watcher, ...s, read: s.pos, waiting: [], over: 0, batch: null, tries: 0, sentAt: -Infinity, retryAt: 0, running: false, stop: null, gone: false, fresh: true, unsaved: false, savedAt: now() };
+    const p = { watcher, ...s, copy, savedCopy: copy, read: s.pos, copyRead: copy, waiting: [], over: 0, batch: null, tries: 0, sentAt: -Infinity, retryAt: 0, running: false, stop: null, gone: false, fresh: true, unsaved: false, savedAt: now() };
     save(p);
     return p;
   };
 
-  /** Reads what is new for one plugin into its waiting list. */
+  /** pos and copy: where the plugin is when it has got the event. */
+  const wait = (p, event, pos, copy) => {
+    p.waiting.push({ event, pos, copy });
+    if (p.waiting.length > WAIT_MAX) {
+      p.waiting.shift();
+      p.over += 1;
+    }
+  };
+
+  /** Reads the rows that are new for one plugin into its waiting list. */
   const collect = (p) => {
     p.fresh = false;
     p.read = readRows(
       log,
       p.read,
       (row, id, pos) => {
-        if (!PE.matches(p.watcher.watch, row) || PE.viaOf(row).includes(p.watcher.name)) return;
-        p.waiting.push({ event: PE.eventOf(row, id), pos });
-        if (p.waiting.length > WAIT_MAX) {
-          p.waiting.shift();
-          p.over += 1;
-        }
+        if (PE.matches(p.watcher.watch, row) && !PE.viaOf(row).includes(p.watcher.name)) wait(p, PE.eventOf(row, id), pos, p.copyRead);
       },
       now(),
     );
-    if (!p.batch && !p.waiting.length && p.pos !== p.read) {
-      p.pos = p.read;
-      p.unsaved = true;
+  };
+
+  /** Puts what changed in the queue since each plugin's own copy into its waiting list. */
+  const collectQueue = (live) => {
+    const watching = live.filter((p) => PE.takesQueue(p.watcher.watch));
+    // A copy that is not kept up would give old changes when the plugin watches the queue again.
+    for (const p of live) if (!watching.includes(p)) p.copy = p.copyRead = null;
+    if (!watching.length) return;
+    const sig = QD.signature(folder);
+    if (sig === queueSeen && watching.every((p) => p.copyRead?.mark === queueMark)) return;
+    queueSeen = null;
+    const queue = QD.read(folder);
+    if (!queue) return; // half written or locked: nothing is known, so it is read again at the next look
+    if (queueMark !== null && queue.mark !== queueMark) newsAt = now();
+    queueMark = queue.mark;
+    if (queue.whole) queueSeen = sig;
+    for (const p of watching) {
+      const { events, copy } = QD.diff(p.copyRead, queue, now());
+      const mine = events.filter((e) => PE.takes(p.watcher.watch, e.name));
+      // Only the last event of a look moves the copy: a kill between two batches gives the look's events again.
+      mine.forEach((e, i) => wait(p, e, p.read, i === mine.length - 1 ? copy : p.copyRead));
+      const first = p.copyRead === null;
+      p.copyRead = copy;
+      if (first) {
+        p.copy = copy;
+        save(p);
+      }
     }
+  };
+
+  /** Nothing waits: the plugin is where the reader is. */
+  const catchUp = (p) => {
+    if (p.batch || p.waiting.length || (p.pos === p.read && p.copy === p.copyRead && p.copy === p.savedCopy)) return;
+    p.pos = p.read;
+    p.copy = p.copyRead;
+    p.unsaved = true;
   };
 
   /** The next batch: from the front, all with the same via. */
@@ -470,7 +540,9 @@ function makePump({ root, folder, log, hooks, runOne = null, now = Date.now }) {
       p.skipped -= batch.skipped;
       p.over -= batch.over;
     }
-    p.pos = p.waiting.length || p.paused ? batch.items.at(-1).pos : p.read;
+    const got = p.waiting.length || p.paused ? batch.items.at(-1) : { pos: p.read, copy: p.copyRead };
+    p.pos = got.pos;
+    p.copy = got.copy ?? p.copy; // null: the event is older than the first copy
     p.batch = null;
     p.tries = 0;
     save(p);
@@ -523,6 +595,8 @@ function makePump({ root, folder, log, hooks, runOne = null, now = Date.now }) {
       if (news && seen !== null) newsAt = now();
       for (const p of live) if (news || p.fresh) collect(p);
       seen = sig;
+      collectQueue(live);
+      for (const p of live) catchUp(p);
       for (const p of live) offer(p);
       for (const p of live) if (p.unsaved && !p.batch && now() - p.savedAt >= SAVE_MS) save(p);
       const busy = runs.size > 0 || live.some((p) => p.batch || p.waiting.length);
