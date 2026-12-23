@@ -549,6 +549,26 @@ describe('EVIDENCE-SIMPLIFY-2: a sealed green on the tip runs the gate at merge'
     expect(p.mergeLog()).not.toContain('REUSED');
     expect(p.entries().slice(n0)).toHaveLength(1);
   }, 180_000);
+
+  // cicd-RV133 (cicd-RV129 tests#3:L2): the other side of the case above, in merge-track.mjs's own gateReuseLine.
+  // e2e-ok: merge-track.mjs reads the variable from its own environment; only its process shows it
+  it('merge-track.mjs reuses a sealed green on the tip only when the id is one of this merge\'s own runs', () => {
+    const ident = { GIT_AUTHOR_NAME: 'Merge Once', GIT_AUTHOR_EMAIL: 'merge-once@test.local', GIT_COMMITTER_NAME: 'Merge Once', GIT_COMMITTER_EMAIL: 'merge-once@test.local' };
+    const p = repoRootProject({ gates: { quick: [GATE] } });
+    p.commitOk();
+    p.receive();
+    p.seal(p.tip());
+    const before = p.head();
+    const own = p.entries().filter((e) => e.sha === p.tip()).map((e) => String(e.id)).join(',');
+    const mergeTrack = (ids: string) => {
+      p.g(['reset', '-q', '--hard', before]);
+      const r = runNode(path.join(ORCH, 'merge-track.mjs'), ['queue/A', '--keep-worktree'], { env: { ...p.env, ...ident, QUEUE_MERGE_OWN_RUNS: ids }, cwd: p.repo });
+      expect(r.code, r.out).toBe(0);
+      return r.out;
+    };
+    expect(mergeTrack('someone-else')).not.toContain('REUSED');
+    expect(mergeTrack(own)).toContain(`REUSED RECEIVE EVIDENCE ${p.tip()}`);
+  }, 180_000);
 });
 
 /** stagedProject with the repo itself as the project root (the helper's root is no checkout, where no row is path-skipped). */
@@ -575,7 +595,7 @@ function repoRootProject(config: Record<string, unknown>) {
     expect(r.code, r.out + r.error).toBe(0);
     return r;
   };
-  return { ...p, run, receive, extraEnv };
+  return { ...p, run, receive, extraEnv, env };
 }
 
 describe('MERGE-RECEIVE-RUNNING-1 (FR-165): merge waits for a running receive', () => {

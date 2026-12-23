@@ -285,7 +285,7 @@ describe('ravenseat heavy from a track waits in slices', () => {
     const job = path.join(folder, 'job.cjs');
     fs.writeFileSync(
       job,
-      "const fs=require('fs');const f=process.argv[2];fs.appendFileSync(f+'.ran','x');const t=Date.now();" +
+      "const fs=require('fs');const f=process.argv[2];console.log('job-started');fs.appendFileSync(f+'.ran','x');const t=Date.now();" +
         "const i=setInterval(()=>{if(!fs.existsSync(f+'.go')&&Date.now()-t<60000)return;clearInterval(i);" +
         "console.log('job-said-this');process.exitCode=Number(fs.readFileSync(f+'.go','utf8'))},50);\n",
     );
@@ -337,7 +337,9 @@ describe('ravenseat heavy from a track waits in slices', () => {
     const one = running(first);
     // The same command, and another one, while the first runs: each its own run.
     const two = running(await p.heavy(cmd));
-    const other = running(await p.heavy(['--', 'node', p.job, p.name('b')]));
+    // --verbose prints the job's lines as they come, so this call shows `job-started` before its slice ends.
+    const loud = await p.heavy(['--verbose', '--', 'node', p.job, p.name('b')], { QUEUE_WAIT_BLOCK_SEC: '5' });
+    const other = running(loud);
     expect(new Set([one.id, two.id, other.id]).size).toBe(3);
     await until('both runs started the job', () => fs.existsSync(p.name('a.ran')) && fs.readFileSync(p.name('a.ran'), 'utf8') === 'xx');
     p.go('a', 7);
@@ -348,7 +350,32 @@ describe('ravenseat heavy from a track waits in slices', () => {
     expect(end.out).toMatch(/ravenseat heavy: command exit 7/);
     expect(`${end.out}${end.err}`).not.toMatch(/RUNNING|GATE QUEUE: off/);
     expect((await p.heavy(two.next, LONG)).code).toBe(7);
-    expect((await p.heavy(other.next, LONG)).code).toBe(0);
+    // Next leaves out what an earlier call printed (cicd-RV133, HEAVY-WAIT-SLICES-1 gap#1:L1).
+    const rest = await p.heavy(other.next, LONG);
+    expect(rest.code).toBe(0);
+    expect(loud.out).toContain('job-started');
+    expect(rest.out).toContain('job-said-this');
+    expect(rest.out).not.toContain('job-started');
+  }, 120_000);
+
+  // cicd-RV133 (HEAVY-WAIT-SLICES-1 gap#1:L2): --now goes through the same slices, and stays a run without a slot.
+  it('heavy --now in a track: a targeted run longer than the slice gives RUNNING, and Next ends with its exit code', async () => {
+    const p = track();
+    fs.writeFileSync(path.join(p.tree, 'vitest.config.mjs'), 'export default { test: { globals: true, testTimeout: 60000 } };\n');
+    fs.writeFileSync(
+      path.join(p.tree, 'slow.test.js'),
+      `it('waits for go, then fails', async () => { const fs = await import('node:fs'); while (!fs.existsSync(${JSON.stringify(`${p.name('n')}.go`)})) await new Promise((r) => setTimeout(r, 50)); expect(1).toBe(2); });\n`,
+    );
+    const plain = { VITEST: '', VITEST_MODE: '', VITEST_POOL_ID: '', VITEST_WORKER_ID: '' };
+    const first = await p.heavy(['--now', '--', 'node', VITEST, 'run', 'slow.test.js'], plain);
+    expect(first.code, first.err).toBe(0);
+    const { next } = running(first);
+    p.go('n', 0);
+    const end = await p.heavy(next, LONG);
+    expect(end.code, `${end.out}${end.err}`).toBe(1);
+    expect(end.out).toContain('waits for go, then fails');
+    expect(`${first.out}${first.err}${end.out}${end.err}`).toContain('DIRECT RUN (--now)');
+    expect(`${first.out}${first.err}${end.out}${end.err}`).not.toMatch(/GATE QUEUE: waiting/);
   }, 120_000);
 
   it('acceptance 3: a run that ends within the slice prints and exits as with QUEUE_WAIT=off, exit 75 too', async () => {

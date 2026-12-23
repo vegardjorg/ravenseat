@@ -617,7 +617,7 @@ async function runGuards() {
  * reporter (guardFileLines, its default export). guardFilesAtOnce says how many files run at the same time, from the cores
  * and this run's `width` (TEST-WIDTH-1). The slowest file starts first; without it the rest run as they are. Pure.
  */
-export function guardTestsStep(files, { cores = os.availableParallelism(), root = ROOT, width = null } = {}) {
+export function guardTestsStep(files, { cores = os.availableParallelism(), root = ROOT, width = null, platform = process.platform } = {}) {
   const own = process.stdout.isTTY || Number(process.versions.node.split('.')[0]) >= 23 ? 'spec' : 'tap';
   const to = '--test-reporter-destination=stdout';
   const slow = (f) => path.basename(f) === SLOWEST_GUARD;
@@ -625,7 +625,9 @@ export function guardTestsStep(files, { cores = os.availableParallelism(), root 
   // nothing, and a full path (C:\ or /) sorts before tests/. If Node stops sorting, the order here still puts it first.
   // From Node 21 the arguments are glob patterns, and one that matches nothing is dropped without a word when another
   // matches. So a root with a glob character keeps the relative path: GATE-40 then runs in its place by name, never not at all.
-  const full = (f) => (GLOB_CHARS.test(root) ? f : path.resolve(root, f));
+  // A backslash counts too where a folder name can hold one (not on Windows, where it is the separator).
+  const glob = GLOB_CHARS.test(root) || (platform !== 'win32' && root.includes('\\'));
+  const full = (f) => (glob ? f : path.resolve(root, f));
   const ordered = [...files.filter(slow).map(full), ...files.filter((f) => !slow(f))];
   return { name: 'the guard tests', args: ['--test', `--test-concurrency=${guardFilesAtOnce({ cores, width })}`, `--test-reporter=${own}`, to, `--test-reporter=${pathToFileURL(SELF).href}`, to, ...ordered] };
 }

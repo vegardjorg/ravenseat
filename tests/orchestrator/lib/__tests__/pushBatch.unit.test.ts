@@ -499,6 +499,24 @@ describe('OWNER-LINE-AGE-1: a mid-turn row that is word for word a scheduled pro
       expect(check([source], [owner('push', 3), midTurn(PROMPT, 5)]).skip).toBe(true);
     });
 
+    // The part before the tail is read in steps of 8 MB (scheduledBefore): one row lies across the edge, cut at each place.
+    it.each([
+      ['its CronCreate call', cron, 'CronCreate'],
+      ['an earlier scheduled turn', turn, '"scheduled"'],
+    ])('%s across the edge of two read steps is still found (cicd-RV133)', (_name, source, mark) => {
+      const STEP = 8 * 1024 * 1024;
+      const pad = (bytes: number) => {
+        const empty = J({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: '' }] } });
+        return empty.replace('"content":""', `"content":"${'x'.repeat(bytes - empty.length)}"`);
+      };
+      // The edge falls inside the mark, then in the row before it.
+      for (const cut of [source.indexOf(mark) + 4, 5]) {
+        const before = pad(STEP - cut - 1);
+        expect(before.length + 1 + cut).toBe(STEP);
+        expect(check([before, source], [owner('push', 3), midTurn(PROMPT, 5)]).skip, String(cut)).toBe(true);
+      }
+    });
+
     it('an ordinary mid-turn push still counts, with and without another schedule before it', () => {
       expect(check([cron], [midTurn('push', 5)]).skip).toBe(true);
       expect(check([], [midTurn('push', 5)]).skip).toBe(true);

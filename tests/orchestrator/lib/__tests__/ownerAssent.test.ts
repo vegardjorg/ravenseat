@@ -177,6 +177,7 @@ describe('HF-FLOW-C: a bare assent answers the question right before it', () => 
     ['a full-width mark', 'Merge T-12？I recommend yes.'],
     ['an Arabic mark', 'Merge T-12؟ I recommend yes.'],
     ['an emoji mark', 'Merge T-12 ❓ I recommend yes.'],
+    ['a Greek mark (cicd-RV132)', 'Merge T-12\u{37e} I recommend yes.'],
     ['a URL right before the mark','Merge T-12 as in https://x.example/pr/7?'],
     ['a linked id right before the mark', 'Merge [T-12](https://x.example/pr/7)?**Recommend: yes**'],
     ['a URL with a query beside the question', 'T-12 (merge it?): see https://x.example/?tab=1'],
@@ -196,6 +197,16 @@ describe('HF-FLOW-C: a bare assent answers the question right before it', () => 
     expect(mergeAfter(rows, 'T-15')).toBe('allow');
     expect(mergeAfter(rows, 'T-12')).toBe('deny');
     expect(mergeAfter(rows.slice(1), 'T-12'), 'the status text alone').toBe('deny');
+  });
+
+  it('SHORT-YES-ANY-1: a newer question set as a block quote is the newest one: a yes passes neither task (cicd-RV132)', () => {
+    const rows = (newer: string) => [assistant('Merge T-15?', 'm-1'), assistant(newer, 'm-2')];
+    for (const newer of ['My question:\n\n> Merge T-12?', '  > T-12: merge it？\n']) {
+      expect(mergeAfter(rows(newer), 'T-15'), newer).toBe('deny');
+      expect(mergeAfter(rows(newer), 'T-12'), newer).toBe('deny');
+    }
+    // A quoted line that asks nothing hides no question.
+    for (const status of ['> T-12 is merged.', '> see https://x.example/?id=T-12']) expect(mergeAfter(rows(status), 'T-15'), status).toBe('allow');
   });
 
   it('SHORT-YES-ANY-1: a merge override passes on a question, a status line and yes; a task of the status line never, nor after a hand-back', () => {

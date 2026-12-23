@@ -14,8 +14,9 @@
 //   ci               a red CI run or a known flake.
 //   architecture     a finding of kind architecture or design, or one the reviewer tags `[architecture]`.
 //   security-design  a finding of kind security-design, one tagged `[security-design]` (also `route: security-design`),
-//                    or an access-control or scope-drift finding, or one of a class not listed here (a project's own),
-//                    whose sentence says the fix changes what a guard allows or denies.
+//                    or an access-control or scope-drift finding whose sentence says the fix changes what a guard allows
+//                    or denies, or one of a class not listed here (a project's own) whose sentence has a guard and allow
+//                    or deny in it.
 //   unknown          anything else. Routed like code, but it keeps its name in the notes, so it can be counted.
 // A finding's class is normalized to the taxonomy by lib/findingLine.js (an unknown id becomes `other`), so the tag in
 // the sentence is the reliable way for a reviewer to ask for an owner call.
@@ -81,6 +82,8 @@ const SOURCE_CLASS = Object.freeze({
 
 const TAG = /\[(architecture|security-design)\]|\broute:\s*(architecture|security-design)\b/i;
 const GUARD_CHANGE = /\bchanges?\s+what\s+(?:a|the)\s+(?:[\w-]+\s+)?guard\s+(?:allows|denies)\b/i;
+/** A sentence with a guard and what it allows or denies, in either order: enough for a class only the project knows. */
+const GUARD_WORDS = /\bguards?\b[^.]*\b(?:allow|den(?:y|ie))|\b(?:allow|den(?:y|ie))[^.]*\bguards?\b/i;
 // FINDING <code> <sev> <mark> <class> [@ <place>] [| <sentence>]
 const FINDING_LINE = /^\s*FINDING\s+\S+\s+\S+\s+\S+\s+([\w-]+)\s*(?:@[^|]*)?(?:\|\s*(.*))?$/;
 
@@ -102,7 +105,7 @@ function classifyFinding(kind, text) {
   if (GUARD_KINDS.has(k)) return GUARD_CHANGE.test(t) ? 'security-design' : 'code';
   if (CODE_KINDS.has(k)) return 'code';
   // A class only the project knows (docs/queue/failure-classes.json) has no tag rule of its own, so its sentence decides.
-  return GUARD_CHANGE.test(t) ? 'security-design' : 'unknown';
+  return GUARD_WORDS.test(t) ? 'security-design' : 'unknown';
 }
 
 /**

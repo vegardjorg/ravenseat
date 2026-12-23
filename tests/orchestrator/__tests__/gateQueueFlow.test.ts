@@ -104,8 +104,13 @@ async function until(what: string, ok: () => boolean, ms = 30_000) {
 const holderFile = (p: ReturnType<typeof project>) => path.join(p.queueRoot, 'slot-0', 'holder.json');
 
 describe('two concurrent heavy runs', () => {
+  it('a signal that never comes fails the wait within its limit and says what it waited for', async () => {
+    await expect(until('a slot nobody frees', () => false, 100)).rejects.toThrow('timed out waiting for: a slot nobody frees');
+  });
+
   it('the second one waits, says for whom, and has wait_sec in its row', async () => {
-    const p = project({ quick: [sleepGate(4000)] });
+    // The gate ends when the test makes ../go (at most 60 s), so the first run holds the slot until the second one waits.
+    const p = project({ quick: [`node -e "const t=Date.now();const i=setInterval(()=>{if(require('fs').existsSync('../go')||Date.now()-t>60000)clearInterval(i)},50)"`] });
     const first = start(p, '--quick', '--track', 'FIRST');
     await until('the first run holds the slot', () => fs.existsSync(holderFile(p)));
     const firstPid = JSON.parse(fs.readFileSync(holderFile(p), 'utf8')).pid;
@@ -115,6 +120,7 @@ describe('two concurrent heavy runs', () => {
     await until('the second run says it waits', () => second.output().includes('GATE QUEUE'));
     expect(second.output()).toContain(`pid ${firstPid}`);
     expect(second.output()).toContain('(FIRST)');
+    fs.writeFileSync(path.join(p.folder, 'go'), '');
 
     const [a, b] = await Promise.all([first.done, second.done]);
     expect(a.status).toBe(0);
@@ -183,12 +189,18 @@ describe('the time budget', () => {
     const run = start(p, '--quick', '--timeout-sec', '2');
     await until('the run says it waits', () => run.output().includes('GATE QUEUE'));
     expect(run.output()).toContain('does not count against the time budget');
-    await new Promise((r) => setTimeout(r, 4000)); // twice the budget
+    // A run that gives up takes its ticket out of line, so its ticket still there after the 2 s budget shows that it waits on.
+    const line = path.join(p.queueRoot, 'waiting');
+    await until('the run still waits past its 2 s budget', () =>
+      fs.readdirSync(line).filter((f) => f.endsWith('.json')).some((f) => {
+        const { pid, arrived } = JSON.parse(fs.readFileSync(path.join(line, f), 'utf8'));
+        return pid === run.child.pid && Date.now() - Date.parse(arrived) > 2200;
+      }));
     fs.rmSync(path.join(p.queueRoot, 'slot-0'), { recursive: true });
     const r = await run.done;
     expect(r.status, r.out).toBe(0);
     expect(r.out).not.toMatch(/^NOT COMPLETED:/m);
-    expect(p.lastRow().wait_sec).toBeGreaterThanOrEqual(3);
+    expect(p.lastRow().wait_sec).toBeGreaterThan(2); // longer than the budget
   }, 60_000);
 });
 

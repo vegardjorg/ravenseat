@@ -691,6 +691,19 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
       expect(q.text).toContain('Finding r#1:H9: Moves the lock to another layer.');
     });
 
+    it('a long title is cut, so the fullest question stays within what a question may hold (reviewer-security#3:L1)', () => {
+      const all = ['security-design', 'architecture'].flatMap((cls) =>
+        Array.from({ length: 9 }, (_, i) => design({ key: `reviewer-security#12:${cls[0]}M${i}`, class: cls, text: 'word '.repeat(200) })));
+      const o = { id: 'A', title: 'T'.repeat(900), resumed: fix(8), review_items: all };
+      const strict = L.setQuestion as unknown as (q: object, i: object, now: string, x: object) => { error: string[] };
+      for (const items of [all, all.filter((x) => (x as unknown as { class: string }).class === 'architecture'), []]) {
+        const t = { ...o, review_items: items };
+        const q = DC.capQuestion(t, cap(t));
+        expect(strict({}, q, '2026-12-22T08:00:00.000Z', { strict: true }).error).toEqual([]);
+        expect(q['A.fixcap8'].text).toContain(`A (${'T'.repeat(97)}...)`);
+      }
+    });
+
     it("an architecture cause alone and mode 'ask' keep today's question", () => {
       expect(ask([design({ class: 'architecture', text: 'x' })]).text).toMatch(/needs your call \(architecture\)\. Should the queue start another fix round/);
       const old = ask([design()], 3, { errorRoute: { mode: 'ask' } });

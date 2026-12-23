@@ -413,7 +413,8 @@ function greenDeltaCloses(o, reports) {
     if (![last, ...newestPerClient(current)].every(isGreen)) continue;
     green.set(type, { round, tip });
   }
-  const cameLate = (x) => x.late && timeOf({ time: x.added }) > timeOf({ time: o.review_at });
+  // `late` is the time when a late HIGH joined an older item (mergeItems), else the item's own time counts.
+  const cameLate = (x) => x.late && timeOf({ time: typeof x.late === 'string' ? x.late : x.added }) > timeOf({ time: o.review_at });
   for (const [type, { round, tip }] of green)
     for (const x of openItems(o))
       if (
@@ -490,7 +491,7 @@ function mergeItems(existing, incoming, { now } = {}) {
     }
     if (known?.stray && !raw.stray && known.status === 'open') {
       delete known.stray;
-      Object.assign(known, { severity: raw.severity, mark: raw.mark, text: raw.text });
+      Object.assign(known, { severity: raw.severity, mark: raw.mark, text: raw.text, ...(raw.late ? { late: now ?? true } : {}) });
       reviewedAgain(known, raw);
     }
     if (known) continue;
@@ -513,6 +514,7 @@ function mergeItems(existing, incoming, { now } = {}) {
     if (same) {
       same.also = [...(same.also ?? []), p.key];
       byKey.set(k, same);
+      if (p.late) same.late = now ?? true;
       if (joined) raiseToJoined(joined, p);
       if (repeat && repeat.status !== 'open' && repeat.disposition?.kind === 'fixed') reopen(repeat, p, now);
       if (repeat?.status === 'open') reviewedAgain(repeat, p);

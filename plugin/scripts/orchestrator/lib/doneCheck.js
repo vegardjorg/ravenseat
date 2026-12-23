@@ -747,6 +747,12 @@ const DESIGN_CHOICES = Object.freeze(['Keep the guard as it is today', 'Change t
  */
 const DESIGN_QUOTED = 5;
 const DESIGN_TEXT_MAX = 300;
+/** The task title in a round question, cut so the fullest question stays within the question limit (logic/questions.js). */
+const TITLE_MAX = 100;
+const titleOf = (o) => {
+  const t = String(o.title ?? '');
+  return t.length > TITLE_MAX ? `${t.slice(0, TITLE_MAX - 3)}...` : t;
+};
 
 /**
  * One finding in plain words: its key and its sentence on one line, without the routing tag. Double quotes become single:
@@ -777,7 +783,7 @@ function designQuestion(o, cap, calls, { lastFailure = null } = {}) {
   const words = (list) => list.map(findingWords).join(' ');
   return {
     text:
-      `${o.id} (${o.title ?? ''}): the fix would change what a guard allows or denies, and that choice is yours. ${words(security)} ` +
+      `${o.id} (${titleOf(o)}): the fix would change what a guard allows or denies, and that choice is yours. ${words(security)} ` +
       `Should the guard keep the rule it has today, or change as the finding says?` +
       (architecture.length ? ` Say in your answer what to do about the architecture too. ${words(architecture)}` : ''),
     recommendation: DESIGN_CHOICES[0],
@@ -926,7 +932,7 @@ function capQuestion(o, cap, { lastFailure = null } = {}) {
     [cap.questionId]: {
       type: 'question',
       text:
-        `${o.id} (${o.title ?? ''}) has had ${cap.used} fix round(s) (the cap is ${cap.max}) and is still not done.${why} ` +
+        `${o.id} (${titleOf(o)}) has had ${cap.used} fix round(s) (the cap is ${cap.max}) and is still not done.${why} ` +
         `Should the queue start another fix round, or do you take it over, split it or cancel it?${calls.map((x) => ` ${findingWords(x)}`).join('')}${about}`,
       recommendation: STUCK_CHOICES[0],
       choices: [...STUCK_CHOICES],

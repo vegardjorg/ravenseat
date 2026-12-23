@@ -477,8 +477,9 @@ function repoRealPath(task, { roots, lsTree = branchModes, linkText = branchText
       const link = linkOn(root, at);
       if (!link) return at;
       const text = link.mode === '120000' ? linkText(root, branch, link.path) : null;
-      if (!text || posix.isAbsolute(text)) return null;
-      at = posix.join(posix.dirname(link.path), text, at.slice(link.path.length));
+      const to = text ? inRepo(root, text) : null;
+      if (to == null) return null;
+      at = posix.join(to.abs ? '.' : posix.dirname(link.path), to.path, at.slice(link.path.length));
       if (at === '..' || at.startsWith('../')) return null;
     }
     return null;
@@ -496,6 +497,19 @@ function repoRealPath(task, { roots, lsTree = branchModes, linkText = branchText
       return null; // error-ignored: fails closed, a path that cannot be resolved asks the owner
     }
   };
+}
+
+/**
+ * A link's text as { path, abs }: with "/" separators, and an absolute one inside the repo (any case, as Windows and macOS
+ * read it) as its path from the root. null for an absolute one outside it.
+ */
+function inRepo(root, text) {
+  const { posix } = require('node:path');
+  const t = text.replace(/\\/g, '/');
+  if (!/^(?:\/|[a-z]:)/i.test(t)) return { path: t, abs: false };
+  const at = posix.normalize(t);
+  const top = `${posix.normalize(String(root).replace(/\\/g, '/')).replace(/\/+$/, '')}/`;
+  return at.toLowerCase().startsWith(top.toLowerCase()) ? { path: at.slice(top.length), abs: true } : null;
 }
 
 /** The repo-relative real path of `p` under `root` (its nearest existing parent resolved), or null when it leads outside. */
@@ -1093,11 +1107,13 @@ function grantDecision(task, path, ctx = {}) {
       return own.decision === GRANT ? linkGrant(real, d) : own;
     }
   }
-  // The same for a link that is only on the task's branch, asked right before a grant by the path's own name. Any other
-  // target, and one that cannot be read, keeps that grant (no new question). A path that is no link costs one git read.
+  // The same for a link that is only on the task's branch, asked right before a grant by the path's own name. A target the
+  // owner would be asked about is a review-grant too: no new question, but reviewer-security sees it. Any other target, and
+  // one that cannot be read, keeps that grant. A path that is no link costs one git read.
   const granted = (own) => {
     const to = realPath(s, { branch: true, follow: true });
     const d = isLink(to) ? grantDecision(task, to, asNamed) : null;
+    if (d?.decision === ASK) return { decision: GRANT, reason: `${REVIEW_GRANT_RULE}: a link to ${to}: ${d.reason}; checked by reviewer-security at receive`, rule: REVIEW_GRANT_RULE };
     return d?.rule === REVIEW_GRANT_RULE ? linkGrant(to, d) : own;
   };
   // GRANT-AUTO-3: the text of a mission that is a file, so the rules read what it names and forbids.

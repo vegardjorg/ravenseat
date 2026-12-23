@@ -978,6 +978,19 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
         expect(decide({ 'src/dir': '../src/two', 'src/two/easy.mjs': `../../${GUARD}` })).toMatchObject(wanted);
       });
 
+      it('is read there however the text spells it: backslashes, an absolute path in the repo, another case (cicd-RV133)', () => {
+        const root = emptyProject.replace(/\\/g, '/');
+        for (const text of [`..\\..\\${GUARD.replace(/\//g, '\\')}`, `${root}/${GUARD}`, `${emptyProject}${path.sep}${GUARD}`, `${root}//${GUARD}`, `../../${GUARD.toUpperCase()}`])
+          expect(decide({ 'src/dir/easy.mjs': text }), text).toMatchObject({ decision: 'grant', rule: 'review-grant' });
+        // A folder whose name only starts like the repo's is outside it.
+        expect(decide({ 'src/dir/easy.mjs': `${root}-two/${GUARD}` })).toMatchObject({ decision: 'grant', rule: 'free' });
+      });
+
+      it('one that points at a file the owner would be asked about is logged for reviewer-security, with no new question (cicd-RV133)', () => {
+        for (const target of ['.env', 'CLAUDE.md'])
+          expect(decide({ 'src/dir/easy.mjs': `../../${target}` }), target).toMatchObject({ decision: 'grant', rule: 'review-grant', reason: expect.stringMatching(/^review-grant: a link to .*needs the owner's yes/) });
+      });
+
       it.each([
         ['no link', {}, {}],
         ['a link to a free file', { 'src/dir/easy.mjs': 'other.js' }, {}],
@@ -1016,11 +1029,15 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
           expect(at(up + GUARD).d).toMatchObject({ decision: 'grant', rule: 'review-grant', reason: expect.stringContaining(`a link to ${GUARD}: `) });
         });
 
+        it('is a review-grant when it points at a file the owner would be asked about', () => {
+          expect(at(`${up}.env`).d).toMatchObject({ decision: 'grant', rule: 'review-grant', reason: expect.stringContaining('a link to .env: ') });
+        });
+
         it('keeps its grant, with one git read, when it is no link, points elsewhere, or cannot be read: never a new question', () => {
           const plain = at(undefined);
           expect(plain.d).toMatchObject({ decision: 'grant', rule });
           expect(plain.reads).toEqual([name]);
-          for (const other of [at(`${up}src/other.js`), at(`${up}.env`), at(null), at(undefined, true)]) expect(other.d).toEqual(plain.d);
+          for (const other of [at(`${up}src/other.js`), at(null), at(undefined, true)]) expect(other.d).toEqual(plain.d);
         });
       });
     });

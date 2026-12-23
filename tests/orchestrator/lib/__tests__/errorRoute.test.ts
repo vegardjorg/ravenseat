@@ -94,7 +94,12 @@ describe('decide: at the cap code, ci and unknown go on, the rest asks, the hard
     const own = (text: string) => ({ source: 'finding', class: 'tenant-isolation', text });
     expect(ER.classify(own('The fix changes what the guard allows.'))).toBe('security-design');
     expect(ER.classify('FINDING M1 M fix-round tenant-isolation @ a.js:3 | This changes what the push guard denies.')).toBe('security-design');
-    expect(ER.classify(own('A query misses the tenant filter.'))).toBe('unknown');
+    // Any sentence about a guard and what it allows or denies, since such a class has no tag rule (cicd-RV133).
+    for (const text of ['The push guard would now allow a force push.', 'Denies more than today in the write guard.', 'Two guards then allow the delete.'])
+      expect(ER.classify(own(text)), text).toBe('security-design');
+    // A known class keeps its own rule, so an ordinary guard bug is still code.
+    expect(ER.classify({ source: 'finding', class: 'access-control', text: 'The push guard allows a branch name with a space.' })).toBe('code');
+    for (const text of ['A query misses the tenant filter.', 'The guard has no test.', 'The list allows two rows.']) expect(ER.classify(own(text)), text).toBe('unknown');
     expect(ER.decide([own('The fix changes what the guard allows.')], { used: 0, max: 3 }).route).toBe('owner');
   });
 

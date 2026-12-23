@@ -224,4 +224,36 @@ describe('V2: a trial merge of the tip before the real one', () => {
     expect(r.stdout).toContain('MUST BE RESOLVED BY HAND');
     expect(mergeHead()).toBe(true);
   });
+
+  // cicd-RV133 (MERGE-GATE-GIT-1 tests#1:L2): no QUEUE_GIT_VERSION, so the refused trial itself leads to the question.
+  it('an older git refuses the trial (exit 129): the version is asked only then, and the old way goes on with the note', () => {
+    const { repo, run, mergeHead } = conflict();
+    const log = path.join(repo, '.queue-data', 'git-calls.log');
+    // The real git answers everything but the two calls an older git answers differently.
+    const old = path.join(repo, '.queue-data', 'old-git.cjs');
+    fs.writeFileSync(
+      old,
+      [
+        "const cp = require('node:child_process');",
+        "const fs = require('node:fs');",
+        'const real = cp.spawnSync;',
+        'cp.spawnSync = (cmd, args, ...rest) => {',
+        "  const is = (w) => cmd === 'git' && Array.isArray(args) && args.includes(w);",
+        `  const note = (w) => fs.appendFileSync(${JSON.stringify(log)}, w + '\\n');`,
+        "  const answer = (status, stdout, stderr) => ({ pid: 1, status, signal: null, stdout, stderr, output: [null, stdout, stderr] });",
+        "  if (is('merge-tree')) return note('trial'), answer(129, '', 'usage: git merge-tree <base-tree> <branch1> <branch2>');",
+        "  if (is('--version')) return note('version'), answer(0, 'git version 2.30.0', '');",
+        '  return real(cmd, args, ...rest);',
+        '};',
+        "require('node:module').syncBuiltinESMExports();",
+        '',
+      ].join('\n'),
+    );
+    const r = run([], { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require "${old.replace(/\\/g, '/')}"` });
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(1);
+    expect(fs.readFileSync(log, 'utf8').trim().split('\n').slice(0, 2)).toEqual(['trial', 'version']);
+    expect(r.stdout.match(/NOTE: git 2\.30\.0 is older than 2\.38/g)).toHaveLength(1);
+    expect(r.stdout).toContain('MUST BE RESOLVED BY HAND');
+    expect(mergeHead()).toBe(true);
+  });
 });

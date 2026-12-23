@@ -627,6 +627,21 @@ describe('the review binding: tip, commit and round', () => {
           expect(R.greenDeltaCloses(added(at(T2, -1)), [green2]).map((x: { key: string }) => x.key)).toEqual(['reviewer#1:H1']);
         });
 
+        it.each([
+          ['joins a finding of another reviewer', [{ ...MINE, type: 'reviewer-tests', report: h(3, 'M') }], ['reviewer', 'reviewer-tests']],
+          ['takes over the item of a stray report', [{ ...NONE, report: h(3) }], ['reviewer']],
+        ])('a late HIGH that %s is still late: a green later review does not close it unseen (cicd-RV133)', (_label, first, types) => {
+          const old = '2026-01-01T00:00:00.000Z';
+          const before = register(round1, first).review_items.map((x) => ({ ...x, added: old }));
+          const o = next([{ sha: A, round: 1 }], [LATE], { ...round2, review_items: before });
+          expect(o.review_items).toHaveLength(1);
+          expect(o.review_items).toMatchObject([{ severity: 'H', status: 'open', added: old }]);
+          const greens = types.map((type) => ({ ...green2, type }));
+          const at2 = (min: number) => ({ ...o, review_at: at(NOW, min) });
+          expect(R.greenDeltaCloses(at2(-1), greens.map((g) => ({ ...g, time: at(NOW, 1) })))).toEqual([]);
+          expect(R.greenDeltaCloses(at2(1), greens.map((g) => ({ ...g, time: at(NOW, 2) })))).toHaveLength(1);
+        });
+
         it('noteReview keeps each review of the task once, and nothing without a commit and a round', () => {
           const o: { review_rounds?: object[] } = { ...round1 };
           expect([R.noteReview(o), R.noteReview(o), R.noteReview(o, { sha: B, round: 2 }), R.noteReview(o, { sha: null, round: 2 }), R.noteReview(o, { sha: B, round: null })]).toEqual([true, false, true, false, false]);
