@@ -221,13 +221,52 @@ describe('scheduleUncertainty: the backtest', () => {
     expect(after).toMatchObject({ checked: 8, byEnd: 7, late: 1, leftOut: 0 });
   });
 
+  it('on a day that already has an open task, one more that never finishes never raises the rate or drops a late day', () => {
+    const day1 = { added_at: iso(cut(1) - 5 * MIN) };
+    const old = { added_at: iso(cut(10) - 60 * MIN) };
+    const running = (o: Record<string, unknown>, k: number) => ({ ...o, status: 'running', started: iso(cut(k) - 5 * MIN) });
+    const had = {
+      none: [],
+      'short, day 1': [task('X', day1)],
+      'long, day 1': [task('X', { content_min: 6000, ...day1 })],
+      'short, running': [running(task('X', day1), 1)],
+      'short, every day': [task('X', old)],
+    };
+    const added = {
+      'long, day 1': task('Y', { content_min: 6000, ...day1 }),
+      'very long, day 1': task('Y', { content_min: 60_000, ...day1 }),
+      'long, running': running(task('Y', { content_min: 6000, ...day1 }), 1),
+      'short, day 1': task('Y', day1),
+      'long, every day': task('Y', { content_min: 6000, ...old }),
+      blocked: task('Y', { depends_on: ['NO-SUCH'], ...old }),
+      'blocked by X': task('Y', { depends_on: ['X'], ...day1 }),
+    };
+    // Also with only two finished tasks a day, where the added one makes the third.
+    const few = history([]).filter((_, i) => i % 3 < 2 || i > 24);
+    for (const [dName, days] of Object.entries({ 'none late': history([]), 'some late': history([1, 4]), 'two a day': few }))
+      for (const [xName, xs] of Object.entries(had)) {
+        // Every length here has the same ratio, so a few runs give the same band as many.
+        const before = U.backtest(queueOf([...days, ...xs]), { now: NOW, tz: 'UTC', days: 10, runs: 3 });
+        for (const [yName, y] of Object.entries(added)) {
+          const after = U.backtest(queueOf([...days, ...xs, y]), { now: NOW, tz: 'UTC', days: 10, runs: 3 });
+          const name = `${dName}; has: ${xName}; added: ${yName}`;
+          expect(after.late, name).toBeGreaterThanOrEqual(before.late);
+          expect(after.byEnd, name).toBeLessThanOrEqual(before.byEnd);
+          expect(after.rate ?? 0, name).toBeLessThanOrEqual(before.rate ?? 0);
+        }
+      }
+    // The case itself: X is overdue on day 1, and the band of X and Y together ends after now.
+    const both = U.backtest(queueOf([...history([]), ...had['short, day 1'], added['long, day 1']]), { now: NOW, tz: 'UTC', days: 10 });
+    expect(both).toMatchObject({ checked: 8, byEnd: 7, late: 1, leftOut: 0 });
+  });
+
   it('a day whose open task still has time is left out, and the line says how many', () => {
     const long = task('LONG', { content_min: 6000, added_at: iso(cut(1) - 5 * MIN) });
     const b = U.backtest(queueOf([...history([]), long]), { now: NOW, tz: 'UTC', days: 10 });
     expect(b).toMatchObject({ checked: 7, byEnd: 7, late: 0, leftOut: 1 });
     expect(b.text).toBe(
       "Backtest: about 10 of 10 steps were done by the end of their band (7 past days checked, played with today's limits; " +
-        '1 day left out: a task is still open and the band has not ended).',
+        '1 day left out: a task is still open and still has time).',
     );
   });
 

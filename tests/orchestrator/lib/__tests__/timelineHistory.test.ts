@@ -67,6 +67,25 @@ function builder(dir: string, extra: Record<string, unknown> = {}) {
     TIME_LOG: path.join(dir, 'times.jsonl'), revertedNow: () => new Set(),
   }) as any) as any;
 }
+/** A clock for the builder that stands still: a test moves `time` and runs what is held back in `timers` itself. */
+function fakeClock() {
+  const timers: { fn: () => void; ms: number }[] = [];
+  const clock = {
+    time: Math.floor(NOW / (5 * MIN)) * 5 * MIN,
+    timers,
+    now: () => clock.time,
+    later(fn: () => void, ms: number) {
+      const timer = { fn, ms };
+      timers.push(timer);
+      return () => void (timers.includes(timer) && timers.splice(timers.indexOf(timer), 1));
+    },
+  };
+  return clock;
+}
+/** Every write of a file gets the same time (whole seconds, so it can be set again): with the same size, the same stamp. */
+const keepStamp = (file: string) => fs.utimesSync(file, new Date(Math.floor(NOW / 1000) * 1000), new Date(Math.floor(NOW / 1000) * 1000));
+/** Lets what is ready run (promises and the event loop), without a wait. */
+const tick = () => new Promise((ok) => setImmediate(ok));
 /** One part through the real route: { status, body }. */
 async function route(st: any, part: string) {
   let got: any = null;
@@ -133,6 +152,40 @@ describe('the Timeline on the queue with its archive', () => {
     expect(st.schedulePart('bars').data.schedule.precision).toMatch(/^Rough:/);
     st.resetStatistics();
   });
+
+  it('an archive that could not be read is read again the next minute, also when its time and size are the same', () => {
+    const { done, waiting } = tasksOf(12, 2);
+    const good = JSON.stringify({ version: 1, tasks: done });
+    const dir = folderOf(waiting, '{'.padEnd(good.length));
+    const file = path.join(dir, 'queue-archive.json');
+    keepStamp(file);
+    const CLOCK = fakeClock();
+    const st = builder(dir, { STAT_WORKER: false, CLOCK });
+    expect(st.schedulePart('bars').data.schedule.precision).toMatch(/^The archive of finished tasks could not be read/);
+    fs.writeFileSync(file, good);
+    keepStamp(file);
+    CLOCK.time += MIN;
+    expect(st.schedulePart('bars').data.schedule.precision).toMatch(/^Rough:/);
+  });
+
+  it("a drop's preview plays the same lengths whether the done tasks are in the queue or in the archive", () => {
+    const { done, waiting } = tasksOf(60, 4);
+    // One slot, so the order decides every start; W-0 depends on a task that is in the archive.
+    const one = (tasks: unknown[]) => ({ ...queueOf(tasks), limits: { maxConcurrent: 1 } });
+    const effect = (kept: unknown[], archived: unknown[] | null) => {
+      const live = one([...kept, ...waiting]);
+      const copy = one([...kept, ...waiting.map((o) => (o.id === 'W-0' ? { ...o, value: 500 } : o))]);
+      const before = JSON.stringify([live, copy]);
+      const r = builder(folderOf([], archived), { STAT_WORKER: false }).planEffectOf(live, copy, ['W-0']);
+      expect(JSON.stringify([live, copy])).toBe(before);
+      return r;
+    };
+    const whole = effect(done, null);
+    expect(whole.sentence).toMatch(/W-0 starts first/);
+    expect(effect(done.slice(0, 2), done.slice(2))).toEqual(whole);
+    // Without the archive the preview is another one: W-0 waits for a task nobody knows.
+    expect(effect(done.slice(0, 2), null)).not.toEqual(whole);
+  });
 });
 
 describe('the range and the backtest in the worker', () => {
@@ -167,6 +220,90 @@ describe('the range and the backtest in the worker', () => {
     expect(await route(st, 'band')).toEqual(band);
     expect(st.scheduleData().uncertainty.reason).toMatch(/could not be worked out: .*was stopped/);
     st.resetStatistics();
+  });
+
+  it('one part that takes too long says so for itself only: the other one gets its own time, and its answer', async () => {
+    const { done, waiting } = tasksOf(60, 3);
+    const CLOCK = fakeClock();
+    const st = builder(folderOf([...done, ...waiting]), { CLOCK });
+    const band = route(st, 'band');
+    const backtest = route(st, 'backtest');
+    await tick();
+    // Only the part that is counted has a time limit running.
+    expect(CLOCK.timers.map((x) => x.ms)).toEqual([180_000]);
+    CLOCK.timers[0].fn();
+    expect(await band).toMatchObject({ status: 503, body: { message: expect.stringMatching(/it took more than 180 s and was stopped/) } });
+    expect(await backtest).toMatchObject({ status: 200, body: { updating: false, data: { backtest: { days: 14 } } } });
+    expect(CLOCK.timers).toEqual([]);
+    st.resetStatistics();
+  });
+
+  it('a reset while a part waits for its turn: it is refused, and starts no worker on the old paths', async () => {
+    const { done, waiting } = tasksOf(60, 3);
+    const CLOCK = fakeClock();
+    const st = builder(folderOf([...done, ...waiting]), { CLOCK });
+    const both = [route(st, 'band'), route(st, 'backtest')];
+    await tick();
+    st.resetStatistics();
+    const [band, backtest] = await Promise.all(both);
+    expect(band.body.message).toMatch(/the timeline worker stopped/);
+    expect(backtest).toMatchObject({ status: 503, body: { message: expect.stringMatching(/the board changed its queue/) } });
+    expect(CLOCK.timers).toEqual([]);
+  });
+
+  it('a refused part is tried again after 5 minutes, and a good build answers from then on', async () => {
+    const { done, waiting } = tasksOf(20, 2);
+    const dir = folderOf([...done, ...waiting]);
+    const file = path.join(dir, 'queue.json');
+    keepStamp(file);
+    const good = fs.readFileSync(file, 'utf8');
+    const CLOCK = fakeClock();
+    const st = builder(dir, { STAT_WORKER: false, CLOCK });
+    st.schedulePart('bars');
+    fs.writeFileSync(file, '{'.padEnd(good.length));
+    keepStamp(file);
+    const refused = await route(st, 'band');
+    expect(refused.status).toBe(503);
+    fs.writeFileSync(file, good);
+    keepStamp(file);
+    CLOCK.time += 5 * MIN - 1;
+    expect(await route(st, 'band')).toEqual(refused);
+    CLOCK.time += 1;
+    expect(await route(st, 'band')).toMatchObject({ status: 200, body: { updating: false, data: { uncertainty: { enough: true, sample: 20 } } } });
+    expect(st.scheduleData().uncertainty).toMatchObject({ enough: true, sample: 20 });
+  });
+
+  it('a changed queue: the old answer at once, marked as updating, and one new build 5 minutes after the last', async () => {
+    const { done, waiting } = tasksOf(20, 2);
+    const dir = folderOf([...done.slice(0, 15), ...waiting]);
+    const file = path.join(dir, 'queue.json');
+    const CLOCK = fakeClock();
+    const st = builder(dir, { STAT_WORKER: false, CLOCK });
+    const first = await st.schedulePart('band');
+    expect(first).toMatchObject({ updating: false, data: { uncertainty: { sample: 15 } } });
+    SF.writeState(file, JSON.stringify(queueOf([...done, ...waiting])));
+    CLOCK.time += MIN;
+    for (let i = 0; i < 3; i += 1) expect(st.schedulePart('band')).toEqual({ ...first, updating: true });
+    // Three asks, one build held back until 5 minutes have gone.
+    expect(CLOCK.timers.map((x) => x.ms)).toEqual([4 * MIN]);
+    CLOCK.time += 4 * MIN;
+    CLOCK.timers.shift()!.fn();
+    await tick();
+    const next = st.schedulePart('band');
+    expect(next).toMatchObject({ updating: false, data: { uncertainty: { sample: 20 } } });
+
+    // The held-back build fails: the part is refused with the reason, not shown as current.
+    CLOCK.time += 5 * MIN;
+    expect(st.schedulePart('band')).toEqual({ ...next, updating: true });
+    fs.writeFileSync(file, '{ not json');
+    CLOCK.timers.shift()!.fn();
+    fs.writeFileSync(file, JSON.stringify(queueOf([...done, ...waiting])));
+    await tick();
+    expect((await route(st, 'band')).status).toBe(503);
+    // 5 minutes later the last answer is served again while a new build waits.
+    CLOCK.time += 5 * MIN;
+    expect(st.schedulePart('band')).toEqual({ ...next, updating: true });
+    expect(CLOCK.timers).toHaveLength(1);
   });
 
   it('a worker whose build fails: the bars are drawn, the range is refused with the reason', async () => {

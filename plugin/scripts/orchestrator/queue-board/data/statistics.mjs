@@ -1438,6 +1438,15 @@ export function statisticsData(ctx) {
   // from their last result at once ("updating") while a fresh one is built at most once per BAND_MINUTES. Without ?part=
   // the whole payload, with a line in their place until they are counted.
   let scheduleInput = { key: null, value: null };
+  /** The Timeline's clock: now(), and later(fn, ms), which gives the function that calls it off. A test passes its own. */
+  const clock = ctx.CLOCK ?? {
+    now: () => Date.now(),
+    later(fn, ms) {
+      const timer = setTimeout(fn, ms);
+      timer.unref?.();
+      return () => clearTimeout(timer);
+    },
+  };
   /**
    * The inputs of every part: the settings, the queue's stamp, the moment, the minute key, the queue and its caps (read
    * once per key). { off: true, settings } while board.timeline is off (nothing is read).
@@ -1446,7 +1455,7 @@ export function statisticsData(ctx) {
     const settings = KK.boardTimeline(KK.config({ fresh: true }));
     if (!settings.on) return { off: true, settings };
     const stamp = `${fileStamp(ctx.FILE)}|${fileStamp(QARCH.archiveFile(ctx.FOLDER))}`;
-    const now = Date.now();
+    const now = clock.now();
     const key = QT.cacheKey({ queueStamp: stamp, settings, now });
     if (scheduleInput.key !== key) {
       const { queue, note } = joinedQueue(stamp);
@@ -1498,25 +1507,44 @@ export function statisticsData(ctx) {
     }
     return barsCache.data;
   }
-  /** Per slow part: the last answer (have: { key, data, at }), the build that runs, the one held back, the last failure. */
+  /**
+   * Per slow part: the last answer (have: { key, data, at }), the build that runs (job), what calls off the one held back
+   * (timer) and the last failure (fail).
+   */
   const freshSlow = () => Object.fromEntries(SLOW_PARTS.map((p) => [p, { have: null, job: null, timer: null, fail: null }]));
   let slow = freshSlow();
-  /** One slow part in the worker, given up (and the worker stopped) after SCHEDULE_TIMEOUT_MS. */
+  /** Settled when the worker is free: the slow parts run one at a time. */
+  let slowTurn = Promise.resolve();
+  /**
+   * One slow part in the worker, when it is its turn. The worker has one thread, so a part sent while the other is counted
+   * would only wait there, with its time limit running, and be stopped with the other one.
+   */
   async function countSlow(name, b) {
     const input = { FILE: ctx.FILE, FOLDER: ctx.FOLDER, now: b.now, caps: b.caps };
     if (ctx.STAT_WORKER === false) return timelinePart(name, input);
+    const mine = slow;
+    const run = slowTurn.then(() => {
+      // A reset came first (demo mode): the paths are old, and the answer would be dropped.
+      if (slow !== mine) throw new Error('the board changed its queue');
+      return countInWorker(name, input);
+    });
+    slowTurn = run.catch(() => {}); // error-ignored: the caller of countSlow gets it
+    return run;
+  }
+  /** The part counted in the worker, given up (and the worker stopped) SCHEDULE_TIMEOUT_MS after it was sent there. */
+  async function countInWorker(name, input) {
     const w = theWorker('timeline');
     // Never here instead: it would hold every other request for as long as it takes.
     if (!w) throw new Error('the timeline worker did not start');
     const limit = Number.isFinite(ctx.SCHEDULE_TIMEOUT_MS) ? ctx.SCHEDULE_TIMEOUT_MS : SCHEDULE_TIMEOUT_MS;
-    const timer = setTimeout(() => {
+    const callOff = clock.later(() => {
       w.fail(new Error(`it took more than ${Math.round(limit / 1000)} s and was stopped`));
       w.worker.terminate().catch(() => {}); // error-ignored: its builds are failed already
     }, limit);
     try {
       return await askWorker(w, { timeline: name, input });
     } finally {
-      clearTimeout(timer);
+      callOff();
     }
   }
   /** Starts the build of a slow part (or gives the one that runs): it resolves with the kept answer. */
@@ -1527,11 +1555,11 @@ export function statisticsData(ctx) {
         const key = SLOW_KEY[name](b);
         const data = await countSlow(name, b);
         // Another `slow` since a reset: this one is dropped with its answer.
-        st.have = { key, data, at: Date.now() };
+        st.have = { key, data, at: clock.now() };
         st.fail = null;
         return st.have;
       } catch (e) {
-        st.fail = { error: pageError(e), at: Date.now() };
+        st.fail = { error: pageError(e), at: clock.now() };
         throw new Error(st.fail.error);
       } finally {
         st.job = null;
@@ -1551,19 +1579,18 @@ export function statisticsData(ctx) {
     const answer = (c, updating = false) => ({ version: c.key, data: { [field]: c.data }, updating });
     if (st.have?.key === SLOW_KEY[name](b)) return answer(st.have);
     const gap = BAND_MINUTES * 60_000;
-    if (st.fail && !st.job && Date.now() - st.fail.at < gap) return Promise.reject(new Error(st.fail.error));
+    if (st.fail && !st.job && clock.now() - st.fail.at < gap) return Promise.reject(new Error(st.fail.error));
     if (!st.have) return buildSlow(name, b).then((c) => answer(c));
     if (!st.job && !st.timer) {
-      st.timer = setTimeout(() => {
+      st.timer = clock.later(() => {
         st.timer = null;
         try {
           const fresh = scheduleBase();
           if (!fresh.off) buildSlow(name, fresh).catch(() => {}); // error-ignored: kept in st.fail and said on the next ask
         } catch (e) {
-          st.fail = { error: pageError(e), at: Date.now() };
+          st.fail = { error: pageError(e), at: clock.now() };
         }
-      }, Math.max(0, gap - (Date.now() - st.have.at)));
-      st.timer.unref?.();
+      }, Math.max(0, gap - (clock.now() - st.have.at)));
     }
     return answer(st.have, true);
   }
@@ -1712,8 +1739,9 @@ export function statisticsData(ctx) {
       scheduleInput = { key: null, value: null };
       joined = { stamp: null, value: null };
       barsCache = { key: null, data: null };
-      for (const st of Object.values(slow)) clearTimeout(st.timer);
+      for (const st of Object.values(slow)) st.timer?.();
       slow = freshSlow();
+      slowTurn = Promise.resolve();
     },
   };
 }

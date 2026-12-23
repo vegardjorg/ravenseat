@@ -33,10 +33,12 @@
 // kept), the band is played with the ratios known then and the limits of TODAY (the old ones are not kept; the line says
 // so), and the tasks open at that moment are the "step": its real finish is their last done time. A day counts when it
 // had at least minTasks such tasks and enough measured tasks before it. byEnd = finished at or before the band's end
-// (P85); late = after it. A step with a task that is STILL open is never byEnd: it is late once the band's end has
-// passed, or when the tasks that did finish were late on their own; else the day is left out and the line says how many
-// were (leftOut). A still open task the play never starts (on hold, say) has no end and is not in the step. That gives
-// the precision line "about N of 10 steps were done by the end of their band". Pure reading.
+// (P85); late = after it. A step with a task that is STILL open is never byEnd: it is late when the tasks that did
+// finish were late on their own, or when one open task is past both their band's end and its own P85 end; else the day is
+// left out and the line says how many were (leftOut). No open task is judged with another one, so a task that never
+// finishes can only lower the rate (dayVerdict). A still open task the play never starts (on hold, say) has no end and
+// is not in the step. That gives the precision line "about N of 10 steps were done by the end of their band". Pure
+// reading.
 //
 // THE HISTORY (withHistory): both need the finished tasks, and most of them are in the archive, so every caller joins it
 // first. Only it and archiveNote read a file here.
@@ -70,8 +72,8 @@ const MIN_RUNS = 40;
 const WORK_CAP = 6000;
 /**
  * The backtest: days back, runs per day, the least tasks that make a step, the least checked days for a number. A day
- * with many open tasks costs most (each run grows with the square of them), and the end of many tasks spreads less, so
- * its runs are cut to workCap / open tasks, never below minRuns (backtestRuns).
+ * with many tasks costs most (each run grows with the square of them), and the end of many tasks spreads less, so its
+ * runs are cut to workCap / the tasks finished since, never below minRuns (backtestRuns).
  */
 const BACKTEST = Object.freeze({ days: 14, runs: 40, minTasks: 3, minDays: 5, minRuns: 12, workCap: 1000 });
 /** The statuses that are open (as in queueSchedule). */
@@ -91,8 +93,8 @@ function runsFor(open) {
   return Math.max(MIN_RUNS, Math.min(RUNS, Math.floor(WORK_CAP / n)));
 }
 
-/** The runs for one past day with `open` open tasks (BACKTEST). */
-const backtestRuns = (open) => Math.max(BACKTEST.minRuns, Math.min(BACKTEST.runs, Math.floor(BACKTEST.workCap / Math.max(1, open))));
+/** The runs for one past day with `n` tasks to play (BACKTEST). */
+const backtestRuns = (n) => Math.max(BACKTEST.minRuns, Math.min(BACKTEST.runs, Math.floor(BACKTEST.workCap / Math.max(1, n))));
 
 /**
  * The line to show when the archive could not be read, else null (a missing one is no error: nothing archived yet).
@@ -131,11 +133,11 @@ function poolsOf(queue, { now, windowDays = WINDOW_DAYS }) {
 }
 
 /** The words of a text a task id can be (the whole text too), into `out`. */
-function wordsOf(v, out) {
+function idWordsOf(v, out) {
   if (typeof v === 'string') {
     out.add(v);
     for (const w of v.split(/[^\w.+-]+/)) out.add(w);
-  } else if (v && typeof v === 'object') for (const x of Object.values(v)) wordsOf(x, out);
+  } else if (v && typeof v === 'object') for (const x of Object.values(v)) idWordsOf(x, out);
 }
 
 /**
@@ -147,25 +149,30 @@ function playQueue(queue) {
   const tasks = queue?.tasks ?? [];
   const closed = (o) => o?.status === 'done' || o?.status === 'cancelled';
   const named = new Set();
-  wordsOf([queue?.focus, queue?.projects], named);
+  idWordsOf([queue?.focus, queue?.projects], named);
   for (const o of tasks) {
     if (!o || closed(o)) continue;
-    for (const [k, v] of Object.entries(o)) if (!HEAVY_TASK_KEYS.has(k)) wordsOf(v, named);
+    for (const [k, v] of Object.entries(o)) if (!HEAVY_TASK_KEYS.has(k)) idWordsOf(v, named);
   }
   return { ...queue, tasks: tasks.filter((o) => o && (!closed(o) || o.qa_status === 'waiting' || named.has(String(o.id)))) };
 }
 
 /**
- * The drawn length of one task for queueSchedule's minutesOf: the pool as durationFor picks its basis (class + size,
- * class, else all), a running task only among the lengths longer than it has run.
+ * The ratios one task's length is drawn from (`pick`, times `wall` minutes): the pool as durationFor picks its basis
+ * (class + size, class, else all), a running task only among the lengths longer than it has run.
  */
+function lengthsFor(pools, minSample, o, d, elapsed = 0) {
+  const bucket = pools.perBucket.get(`${o?.class}/${CE.sizeBucket(o)}`) ?? [];
+  const cls = pools.perClass.get(o?.class) ?? [];
+  const pool = bucket.length >= minSample ? bucket : cls.length >= minSample ? cls : pools.all;
+  const wall = d.wall > 0 ? d.wall : d.minutes;
+  return { wall, pick: elapsed > 0 ? pool.filter((r) => wall * r > elapsed) : pool };
+}
+
+/** The drawn length of one task for queueSchedule's minutesOf (lengthsFor). */
 function drawer(pools, minSample, rng) {
   return (o, d, elapsed = 0) => {
-    const bucket = pools.perBucket.get(`${o?.class}/${CE.sizeBucket(o)}`) ?? [];
-    const cls = pools.perClass.get(o?.class) ?? [];
-    const pool = bucket.length >= minSample ? bucket : cls.length >= minSample ? cls : pools.all;
-    const wall = d.wall > 0 ? d.wall : d.minutes;
-    const pick = elapsed > 0 ? pool.filter((r) => wall * r > elapsed) : pool;
+    const { wall, pick } = lengthsFor(pools, minSample, o, d, elapsed);
     if (!pick.length) return elapsed;
     const r = pick[Math.min(pick.length - 1, Math.floor(rng() * pick.length))];
     return Math.max(1, Math.round(wall * r));
@@ -384,25 +391,50 @@ function asOf(queue, t) {
   return { copy, scored, stillOpen };
 }
 
+/** The queue of a past day without the tasks that are still open today (a dependency on one of them goes too). */
+function withoutOpen(copy, stillOpen) {
+  if (!stillOpen.length) return copy;
+  const gone = new Set(stillOpen);
+  const tasks = copy.tasks
+    .filter((o) => !gone.has(o.id))
+    .map((o) => (Array.isArray(o.depends_on) ? { ...o, depends_on: o.depends_on.filter((id) => !gone.has(id)) } : o));
+  return { ...copy, tasks };
+}
+
+/** The P85 end of one task that starts at `t` with nothing in its way (a running one: from its own start). */
+function ownEnd(o, t, pools) {
+  const started = o.status === 'running' ? msOf(o.started) : null;
+  const elapsed = started == null ? 0 : (t - started) / MIN;
+  const { wall, pick } = lengthsFor(pools, MIN_SAMPLE, o, SC.durationFor(o, NO_MODEL), elapsed);
+  return pick.length ? (started ?? t) + wall * percentile(pick, 85) * MIN : t;
+}
+
 /**
- * One past day's verdict: 'byEnd', 'late', 'leftOut' (a task is still open and the band's end has not passed) or
- * 'skipped' (nothing in the step could start in the play).
- * @param {(queue: object, ids: string[]) => { scored: number[], started: Set<string> }} playFrom plays a copy from that day
+ * One past day's verdict: 'byEnd', 'late', 'leftOut' (a task is still open and still has time), 'skipped' (nothing in
+ * the step could start in the play) or null (fewer than minTasks in the step).
+ *
+ * Each part is judged on its own, so a stuck task can only make a day late, never take a late one out of the count or
+ * put one in as on time: the finished tasks against the band played without the open ones, and each open task against
+ * the later of that band's end and its own P85 end. In doubt that says late: the wait behind other open tasks is not
+ * counted.
+ * @param {{ now: number, t: number, pools: object, playFrom: (queue: object, ids: string[], runs?: number) =>
+ *   { scored: number[], started: Set<string> } }} o playFrom plays a copy from that day
  */
-function dayVerdict({ copy, scored, stillOpen }, now, playFrom) {
-  const doneIds = scored.map((x) => x.id);
-  const actual = scored.length ? Math.max(...scored.map((x) => x.done)) : null;
-  const p = playFrom(copy, [...doneIds, ...stillOpen]);
-  if (!p.scored.length) return 'skipped';
-  const end = percentile(p.scored, 85);
-  const open = new Set(stillOpen.filter((id) => p.started.has(id)));
-  if (!open.size) return actual == null ? 'skipped' : actual <= end ? 'byEnd' : 'late';
-  if (now > end || (actual != null && actual > end)) return 'late';
-  // Not over yet. The open tasks also push the band's end out, so the finished ones are checked without them: a day that
-  // was late never leaves the count because something else is stuck.
-  if (actual == null) return 'leftOut';
-  const alone = playFrom({ ...copy, tasks: copy.tasks.filter((o) => !open.has(o.id)) }, doneIds);
-  return alone.scored.length && actual > percentile(alone.scored, 85) ? 'late' : 'leftOut';
+function dayVerdict({ copy, scored, stillOpen }, { now, t, pools, playFrom }) {
+  // One run says which open tasks can start at all; a blocked one has no end and is not in the step.
+  const can = stillOpen.length ? playFrom(copy, stillOpen, 1).started : new Set();
+  const open = copy.tasks.filter((o) => can.has(o.id));
+  if (scored.length + open.length < BACKTEST.minTasks) return null;
+  let end = t;
+  if (scored.length) {
+    const ends = playFrom(withoutOpen(copy, stillOpen), scored.map((x) => x.id)).scored;
+    if (ends.length) {
+      end = percentile(ends, 85);
+      if (Math.max(...scored.map((x) => x.done)) > end) return 'late';
+    } else if (!open.length) return 'skipped';
+  }
+  if (!open.length) return 'byEnd';
+  return open.some((o) => now > Math.max(end, ownEnd(o, t, pools))) ? 'late' : 'leftOut';
 }
 
 /**
@@ -427,18 +459,18 @@ function backtest(queue, option = {}) {
     const t = anchor - k * DAY;
     if (t >= now) continue;
     const day = asOf(queue, t);
-    const step = day.scored.length + day.stillOpen.length;
-    if (step < BACKTEST.minTasks) continue;
-    const runs = fixedRuns > 0 ? fixedRuns : backtestRuns(step);
+    if (day.scored.length + day.stillOpen.length < BACKTEST.minTasks) continue;
+    // By the finished tasks only: a stuck one must not change the runs, and so the band, of a day.
+    const dayRuns = fixedRuns > 0 ? fixedRuns : backtestRuns(day.scored.length);
     // Once per day played: the pools are the same for every run and for both plays of the day.
     const pools = poolsOf(day.copy, { now: t });
     if (pools.all.length < MIN_SAMPLE) {
       skipped += 1;
       continue;
     }
-    const verdict = dayVerdict(day, now, (copy, scoredIds) =>
-      play(copy, { now: t, tz, runs, seed: option.seed ?? SEED, pools, scoredIds, host, config }),
-    );
+    const playFrom = (copy, scoredIds, runs = dayRuns) => play(copy, { now: t, tz, runs, seed: option.seed ?? SEED, pools, scoredIds, host, config });
+    const verdict = dayVerdict(day, { now, t, pools, playFrom });
+    if (verdict == null) continue;
     if (verdict === 'skipped') skipped += 1;
     else if (verdict === 'leftOut') leftOut += 1;
     else {
@@ -447,7 +479,7 @@ function backtest(queue, option = {}) {
     }
   }
   const open =
-    leftOut > 0 ? `${leftOut} day${leftOut === 1 ? '' : 's'} left out: a task is still open and the band has not ended` : null;
+    leftOut > 0 ? `${leftOut} day${leftOut === 1 ? '' : 's'} left out: a task is still open and still has time` : null;
   const enough = checked >= BACKTEST.minDays;
   const rate = checked ? byEnd / checked : null;
   const tenths = enough ? Math.round(rate * 10) : null;
