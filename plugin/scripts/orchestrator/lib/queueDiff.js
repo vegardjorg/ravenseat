@@ -139,6 +139,13 @@ function taskEvents(o, was, now, add) {
   }
 }
 
+/** An event's data with every text in it redacted, as the time log's remark is (lib/storeText.js). */
+function redacted(v) {
+  if (typeof v === 'string') return require('./storeText.js').storeText(v);
+  if (Array.isArray(v)) return v.map(redacted);
+  return isObject(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redacted(x)])) : v;
+}
+
 const questionData = (id, q) => ({
   question: id,
   type: text(q?.type),
@@ -163,7 +170,7 @@ function diff(before, seen, at = Date.now()) {
   const events = [];
   const adder = (time, task) => (name, key, data) =>
     // The id is made from the copy it was compared with, so a change that is found again after a kill has the same id.
-    void (first || events.push(PE.queueEventOf({ id: `${old.mark}-${sha(JSON.stringify([name, task, key]))}`, time, name, task, data })));
+    void (first || events.push(PE.queueEventOf({ id: `${old.mark}-${sha(JSON.stringify([name, task, key]))}`, time, name, task, data: redacted(data) })));
   const timeOf = (v) => (Number.isFinite(Date.parse(v)) ? v : new Date(at).toISOString());
 
   const time = timeOf(queue.changed);

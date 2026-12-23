@@ -134,6 +134,35 @@ describe('acceptance 2: a question event has the text and the choices', () => {
   });
 });
 
+it('texts in the data are redacted as in the time log: titles, reasons, questions, answers, findings and plans', () => {
+  const value = `fake-${'a1'.repeat(10)}`;
+  const leak = `see api_key=${value}`;
+  const commit = 'c0ffee12'.repeat(5);
+  const q = ask({ text: leak, choices: [leak, 'B'], recommendation: leak, context: leak });
+  const finding = item('rev-core#1:M1', { text: leak, disposition: { kind: 'fixed', note: leak } });
+  const { events } = between(
+    queueOf({ question: { 'Q-1': q } }),
+    queueOf({
+      tasks: [task('A-1', { title: leak, status: 'review', merge_commit: commit, hold: { reason: leak }, review_items: [finding] }), task('A-2'), task('A-3', { title: leak })],
+      question: { 'Q-1': q, 'Q-2': q },
+      resolved: ['Q-1'],
+      resolutions: { 'Q-1': { answer: leak, by: 'owner' } },
+    }),
+    [planOf(), planOf({ id: 'PL-A', title: leak })],
+  );
+  expect(new Set(events.map((e: Any) => e.name)).size).toBe(8);
+  expect(JSON.stringify(events)).not.toContain(value);
+  const of = (name: string) => events.find((e: Any) => e.name === name).data;
+  const masked = 'see api_key=[REDACTED:generic-secret]';
+  expect(of('task.created').title).toBe(masked);
+  expect(of('task.on-hold').reason).toBe(masked);
+  expect(of('question.opened')).toMatchObject({ question: 'Q-2', text: masked, choices: [masked, 'B'], recommendation: masked, context: masked });
+  expect(of('question.answered')).toMatchObject({ answer: masked, by: 'owner' });
+  expect(of('review.finding-opened')).toMatchObject({ finding: 'rev-core#1:M1', item: { text: masked, disposition: { kind: 'fixed', note: masked } } });
+  expect(of('plan.changed').title).toBe(masked);
+  expect(of('task.merged').commit).toBe(commit);
+});
+
 describe('acceptance 3: archiving a task gives no deleted event', () => {
   const OLD = '2026-01-01T10:00:00.000Z';
   const ended = queueOf({
@@ -189,7 +218,12 @@ function project(watch: Record<string, string[]>, queue: Any = queueOf()) {
       for (const e of events) (p.hooks[e] ??= []).push({ plugin: name, cmd: ['node', `.ravenseat/hooks/${name}/index.mjs`], timeoutSec: 5, required: false });
   };
   p.setHooks(watch);
-  p.write = (q: Any) => fs.writeFileSync(p.file, JSON.stringify({ ...q, changed: new Date(p.now + ++p.n).toISOString() }));
+  p.write = (q: Any) => {
+    const at = new Date(p.now + ++p.n);
+    fs.writeFileSync(p.file, JSON.stringify({ ...q, changed: at.toISOString() }));
+    // The test's clock: two real writes can fall in one tick of the disk's clock, and look like one file.
+    fs.utimesSync(p.file, at, at);
+  };
   p.write(queue);
   p.pump = () => PP.makePump({ root, folder, log: p.log, hooks: () => p.hooks, now: () => p.now, runOne: async (w: Any, batch: Any) => (p.sent.push({ to: w.name, batch }), p.answer(w, batch)) });
   p.look = async (pump: Any, times = 1) => {
@@ -411,6 +445,114 @@ describe('the reader gives queue events', () => {
     pump.tick();
     await pump.settle();
     expect(p.sent.map((s: Any) => short(s.batch.events))).toEqual(['A-1', 'A-2', 'A-3'].map((id) => [['task.status-changed', id]]));
+  });
+
+  describe('the copy a batch was compared from is on disk while the batch is sent', () => {
+    const three = (more: Any = {}) => ['A-1', 'A-2', 'A-3'].map((id) => task(id, more));
+    /** A look at a queue that was written, but where nothing a plugin hears about changed. */
+    const quietStep = async (p: Any, pump: Any, ms: number, ...running: string[]) => {
+      p.now += ms;
+      p.write(queueOf({ tasks: three().map((o) => ({ ...o, title: 'New title', ...(running.includes(o.id) ? { status: 'running' } : {}) })) }));
+      pump.tick();
+      await new Promise((r) => setImmediate(r));
+    };
+    /** The reader was killed during its last batch: does the next one send that batch again as it was? */
+    const sameAgain = async (p: Any, id: string) => {
+      const killed = p.sent.at(-1).batch.events;
+      expect(short(killed)).toEqual([['task.status-changed', id]]);
+      p.sent = [];
+      p.answer = () => OK;
+      await p.look(p.pump(), 2);
+      expect(p.events('all').map((e: Any) => e.id)).toEqual(killed.map((e: Any) => e.id));
+    };
+    const hang = () => new Promise(() => {}); // the kill: no answer ever comes
+
+    it('a write without events before the change, then a kill', async () => {
+      const p = project({ all: ['*'] }, queueOf({ tasks: three() }));
+      const pump = p.pump();
+      await p.look(pump);
+      await quietStep(p, pump, 2_000);
+      p.answer = hang;
+      await step(p, pump, 2_000, 'A-1');
+      await sameAgain(p, 'A-1');
+    });
+
+    it('a look without events between two looks that wait, then a kill after the first batch', async () => {
+      const p = project({ all: ['*'] }, queueOf({ tasks: three() }));
+      const pump = p.pump();
+      await p.look(pump);
+      await step(p, pump, 2_000, 'A-1'); // sent at once; the next batch waits 5 seconds
+      await step(p, pump, 1_000, 'A-1', 'A-2');
+      await quietStep(p, pump, 1_000, 'A-1', 'A-2');
+      await step(p, pump, 1_000, 'A-1', 'A-2', 'A-3');
+      p.now += 2_000;
+      pump.tick();
+      await pump.settle();
+      expect(p.got('all')).toEqual([['task.status-changed', 'A-1'], ['task.status-changed', 'A-2']]);
+      p.answer = hang;
+      p.now += 2_000;
+      pump.tick();
+      await new Promise((r) => setImmediate(r));
+      await sameAgain(p, 'A-3');
+    });
+
+    it('when the copy cannot be saved the batch waits, and goes at the first look where it can', async () => {
+      const p = project({ all: ['*'] }, queueOf({ tasks: three() }));
+      const pump = p.pump();
+      await p.look(pump);
+      const dir = path.join(p.folder, 'plugin-events');
+      fs.renameSync(dir, `${dir}-away`);
+      fs.writeFileSync(dir, 'in the way');
+      await quietStep(p, pump, 2_000);
+      p.answer = hang;
+      await step(p, pump, 2_000, 'A-1');
+      for (let i = 0; i < 2; i++) {
+        p.now += 10_000;
+        expect(pump.tick()).toBeNull();
+        await new Promise((r) => setImmediate(r));
+      }
+      expect(p.sent).toEqual([]);
+      fs.rmSync(dir);
+      fs.renameSync(`${dir}-away`, dir);
+      p.now += 2_000;
+      pump.tick();
+      await new Promise((r) => setImmediate(r));
+      expect(p.sent).toHaveLength(1);
+      await sameAgain(p, 'A-1');
+    });
+
+    it('a plugin that stops watching the queue and takes it up again during a run, then a kill', async () => {
+      const p = project({ all: ['*'] }, queueOf({ tasks: three() }));
+      const pump = p.pump();
+      await p.look(pump);
+      p.answer = hang;
+      await step(p, pump, 2_000, 'A-1');
+      for (const events of [['gate.*'], ['*']]) {
+        p.setHooks({ all: events });
+        p.now += 2_000;
+        pump.tick();
+      }
+      await sameAgain(p, 'A-1');
+    });
+
+    it('a run that ends after the plugin was turned off and on again does not write over the new start', async () => {
+      const p = project({ all: ['*'] }, queueOf({ tasks: three() }));
+      const pump = p.pump();
+      await p.look(pump);
+      let end: (r: Any) => void = () => {};
+      p.answer = () => new Promise((r) => (end = r));
+      await step(p, pump, 2_000, 'A-1');
+      PP.dropState(p.folder, 'all');
+      const { from } = PP.startFromNow({ folder: p.folder, log: p.log, name: 'all', now: p.now + 1 });
+      end(OK);
+      await pump.settle();
+      expect(PP.readState(p.folder, 'all').from).toBe(from);
+      expect(JSON.parse(fs.readFileSync(path.join(p.folder, 'plugin-events', 'all.queue'), 'utf8')).from).toBe(from);
+      p.answer = () => OK;
+      p.sent = [];
+      await step(p, pump, 6_000, 'A-1', 'A-2');
+      expect(p.got('all')).toEqual([['task.status-changed', 'A-2']]);
+    });
   });
 
   it('a batch that keeps failing is left out, and the next change still comes', async () => {

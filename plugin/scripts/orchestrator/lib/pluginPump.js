@@ -23,8 +23,9 @@
 // THE QUEUE (PLUGIN-EVENTS-2): at the same looks queue.json and plans.json are compared with each plugin's last copy of them
 // (lib/queueDiff.js), and what changed goes in the same waiting list. They are only read, without the queue lock, when a
 // plugin watches such an event and a file changed. The copy is <data folder>/plugin-events/<name>.queue, tied to the state
-// by `from`; it moves with the position, after exit 0. No copy, or one that is broken: the plugin starts from now. Queue
-// events have no `via`, so a plugin gets the changes it made itself.
+// by `from`; it moves with the position, after exit 0. While a batch with queue events is sent, the copy they were found
+// against is on disk (copyOnDisk). No copy, or one that is broken: the plugin starts from now. Queue events have no `via`, so
+// a plugin gets the changes it made itself.
 // TURNED OFF: the position is forgotten (dropState) by disable, by the reader at its next look, and by the next queue command
 // or board look when no reader runs (forgetOff), so a plugin that is put back starts from now. `from` in the state tells
 // the reader that enable gave the plugin a new start.
@@ -285,9 +286,10 @@ function writeCopy(folder, name, from, copy) {
 /** A plugin's start: from the end of the log and the queue as it is, nothing failed, not paused. Written by enable. */
 function startFromNow({ folder, log, name, now = Date.now() }) {
   const state = { from: now, pos: endOf(log, now), fails: 0, skipped: 0, paused: null };
-  writeState(folder, name, state);
+  // The state last: a reader takes the new start from it, and must not have its own copy written over after that.
   const seen = QD.read(folder);
   if (seen) writeCopy(folder, name, now, QD.diff(null, seen, now).copy);
+  writeState(folder, name, state);
   return state;
 }
 
@@ -447,6 +449,12 @@ function makePump({ root, folder, log, hooks, runOne = null, now = Date.now }) {
     return p;
   };
 
+  /** Did enable give the plugin a new start since it was loaded? Then the files are the new start's, and are not written. */
+  const startedAgain = (p) => {
+    const saved = readState(folder, p.watcher.name);
+    return saved !== null && saved.from !== p.from;
+  };
+
   /** pos and copy: where the plugin is when it has got the event. look: the copy a queue event was found against. */
   const wait = (p, event, pos, copy, look = null) => {
     p.waiting.push({ event, pos, copy, look });
@@ -490,7 +498,8 @@ function makePump({ root, folder, log, hooks, runOne = null, now = Date.now }) {
       mine.forEach((e, i) => wait(p, e, p.read, i === mine.length - 1 ? copy : p.copyRead, p.copyRead));
       const first = p.copyRead === null;
       p.copyRead = copy;
-      if (first) {
+      // Events from before it stopped watching the queue may still be on their way: their copy stays until they are given.
+      if (first && !p.batch?.look && !p.waiting.some((x) => x.look)) {
         p.copy = copy;
         save(p);
       }
@@ -523,12 +532,26 @@ function makePump({ root, folder, log, hooks, runOne = null, now = Date.now }) {
       n += 1;
     }
     const items = p.waiting.splice(0, n);
-    return { items, via, skipped: p.skipped, over: p.over };
+    return { items, via, look, skipped: p.skipped, over: p.over };
+  };
+
+  /**
+   * THE RULE for queue events: while a batch with them is sent, the copy they were found against is the one on disk. Only then
+   * does the next reader find them again with the same ids. Looks without an event move the copy in memory only, so it is
+   * saved here, before every send. False: it could not be saved, and the batch waits for the next look.
+   */
+  const copyOnDisk = (p) => {
+    const { look } = p.batch;
+    if (!look) return true;
+    p.copy = look;
+    if (p.copy !== p.savedCopy || p.unsaved) save(p);
+    return !p.unsaved;
   };
 
   const done = (p, r) => {
     p.running = false;
     p.stop = null;
+    if (startedAgain(p)) p.gone = true;
     if (stopped || p.gone) return; // ended by the reader, or turned off: neither given nor failed
     const { batch } = p;
     const good = r.exit === 0 && !r.timedOut && !r.refused;
@@ -566,6 +589,7 @@ function makePump({ root, folder, log, hooks, runOne = null, now = Date.now }) {
       if (!p.waiting.length || (!p.cut && p.waiting.length < BATCH_MAX && now() - p.sentAt < BATCH_MS)) return;
       p.batch = take(p);
     }
+    if (!copyOnDisk(p)) return;
     p.running = true;
     p.sentAt = now();
     const { batch } = p;
@@ -593,10 +617,7 @@ function makePump({ root, folder, log, hooks, runOne = null, now = Date.now }) {
       }
       for (const w of watchers) {
         const p = plugins.get(w.name);
-        if (p && !p.gone) {
-          const saved = readState(folder, w.name);
-          if (saved && saved.from !== p.from) p.gone = true; // turned on again
-        }
+        if (p && !p.gone && startedAgain(p)) p.gone = true;
         if (!p || (p.gone && !p.running)) plugins.set(w.name, load(w));
         else if (!p.gone) p.watcher = w;
       }

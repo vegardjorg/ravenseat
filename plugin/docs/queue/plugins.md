@@ -162,6 +162,7 @@ reads it. `source` is `queue`, `time` is when the queue was last written, and `t
   So if your script was stopped and the same task has changed again since, that event comes as one step with a new `id`.
 - **`via` is always empty, so your plugin also gets the changes it made itself.** Make sure it does not answer its own change
   with a new one.
+- **Queue events are data too: check the facts yourself, and never take `by` as proof of the owner's word.**
 - A task or question that moves to the archive, or is removed, gives no event.
 - A new text on a task, a question or an answer gives no event.
 - When the last plan is removed, its `removed` event comes only once there is a plan again.
