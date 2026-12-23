@@ -159,6 +159,7 @@ reads it. `source` is `queue`, `time` is when the queue was last written, and `t
 
 - **Two quick changes are seen as one.** The queue is looked at every 2 seconds: a task that goes from waiting to running to
   review between two looks gives one event, from waiting to review. What is done and undone in between gives none.
+  So if your script was stopped and the same task has changed again since, that event comes as one step with a new `id`.
 - **`via` is always empty, so your plugin also gets the changes it made itself.** Make sure it does not answer its own change
   with a new one.
 - A task or question that moves to the archive, or is removed, gives no event.
