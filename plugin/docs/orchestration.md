@@ -682,7 +682,7 @@ A new rule gets both cells, so a rule that no longer prevents anything can be fo
 | No network calls | push guard `network-call`, `network-code`, `network-variable`, `network-unread`, `npx-unknown`, `npx-registry` | data sent out or code fetched by a steered agent; an unknown `npx` package mid-track (tc1, owner 05.12) | never: safety floor |
 | Only the queue commands a track may run | push guard `queue-command` | a track approving, editing or merging its own task (read-only commands stay allowed, FR-7) | never: safety floor |
 | No dev server or preview | text only | origin unknown | origin unknown |
-| Never kill by pattern | text only | killing another track's processes (they run the same scripts) | never: safety floor |
+| Never kill by pattern | taskkill and Stop-Process: the command shape hook (guards.promptShape); the rest text only | killing another track's processes (they run the same scripts) | never: safety floor |
 | Commit with `git commit -- <files>`, in `&&` chains, after a conflict-marker search | text only; conflict markers: `merge-track.mjs` validates the merged files | committing files staged by another session; conflict markers merged | never: cheap |
 | Commit as soon as the quick gates are green, before any clean-up | text only | a working state lost at a compaction or a cut-off | never: cheap |
 | Never Read `CLAUDE.md` or memory; large files in excerpts | read guard `auto-loaded`, `large-file`, `long-file` (`lib/trackGuard.js`, `hook-read-guard.mjs`) | track cost that grows with the context, paid again every turn | turns no longer pay for the whole context |
