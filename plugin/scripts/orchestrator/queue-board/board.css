@@ -96,8 +96,8 @@ textarea {
    flipping the switch moves row 2's left edge and nothing else; the top's height never changes.
    Fixed tracks, not auto (B16): Plans hides row 2, and with auto rows a tall zone was spread over one row instead of
    two, so row 1 moved in Plans and the top changed height with what wrapped in each room.
-   The rows never wrap from 721 px up: what varies in length gives way (the title and the status clip, the search
-   shrinks, the view tabs scroll in their row below 1200 px); only the phone rule (720 px) lets them grow.
+   Row 1 never wraps from 721 px up: what varies in length gives way (the title and the status clip). Row 2 is one row
+   from 1200 px; below that its tools take a row of their own when they do not fit beside the view tabs.
    The figure sits in the LEFT corner. To move it right, change the areas here and in .top.figure-mascot (and the
    column order) to the mirror image (the bubble does not follow automatically; see .bubble). */
 .top {
@@ -1130,6 +1130,7 @@ details[open] > summary > .fold-chevron::before {
   color: inherit;
   font: inherit;
   text-align: left;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 
@@ -1460,6 +1461,26 @@ a.badge.issue-badge:hover {
   font-size: var(--text-sm);
   font-weight: 600;
   color: var(--color-on-surface);
+}
+
+/* The same chevron as .fold-chevron (display: flex takes the browser's own arrow away). */
+.panel-details > summary::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 var(--distance-xs);
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: translateX(-1px) rotate(-45deg);
+}
+
+.panel-details[open] > summary::before {
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.panel-details > summary:hover {
+  background-image: linear-gradient(var(--state-hover), var(--state-hover));
 }
 
 .panel-details-hint {
@@ -2109,6 +2130,13 @@ a.issue-link:hover {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
   gap: var(--distance-md);
+}
+
+/* A wide table scrolls in its own box instead of stretching the column past the screen, and a long file name or
+   command in the text breaks (break-word: the columns of a table keep their width). */
+.graphs > * {
+  min-width: 0;
+  overflow-wrap: break-word;
 }
 
 .graph {
@@ -2946,7 +2974,7 @@ input.switch:disabled {
 }
 
 body.with-option-line .toaster {
-  bottom: 96px;
+  bottom: calc(var(--option-line-height) + 2 * var(--distance-md));
 }
 
 .message {
@@ -3049,6 +3077,9 @@ body.with-option-line .toaster {
   .status-line > .focusLine {
     flex: 1 1 0;
   }
+  .status-line:has(.chain-line) > .stripe {
+    max-width: 60%;
+  }
 }
 
 /* With no focus set the focus part is only the small "Set focus" pill. */
@@ -3094,24 +3125,29 @@ body.room-plans .status-line {
   }
 }
 
-/* One row of fixed height (B27): "Next up" on the left and, while a card is chosen, the chain line on the right of the
-   same row. Opening a card used to add a second row and push the whole board 38 px down. The "Next up" chips give
-   way (they shrink and clip); the chain line keeps its text. */
+/* One row (B27): "Next up" on the left and, while a card is chosen, the chain line on the right of the same row, so
+   opening a card does not push the board down: both give way (the chips clip, the chain line wraps its text). Below
+   1200 px the chain line takes a row of its own. Nothing in the strip is ever wider than the page. */
 .stripe-row {
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
-  gap: var(--distance-sm) var(--distance-sm);
-  height: 36px;
+  gap: 0 var(--distance-sm);
+  min-height: 36px;
 }
 
 .stripe-next {
-  flex: 0 1 auto;
+  flex: 0 1000 auto;
   min-width: 0;
   display: flex;
   align-items: center;
   gap: var(--distance-sm);
   overflow: hidden;
+}
+
+/* "+N more" pressed: every waiting task shows, on as many rows as it takes. */
+.stripe-next.is-all {
+  flex-wrap: wrap;
+  gap: var(--distance-xs) var(--distance-sm);
 }
 
 .stripe-next .stripe-name {
@@ -3120,12 +3156,14 @@ body.room-plans .status-line {
 }
 
 .chain-line {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--distance-sm);
+  gap: 0 var(--distance-sm);
   margin-left: auto;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .stripe-name {
@@ -3139,6 +3177,11 @@ body.room-plans .status-line {
 
 .stripe .link-button {
   margin: 0;
+}
+
+.next-more {
+  flex: none;
+  white-space: nowrap;
 }
 
 .next-summary {
@@ -3166,13 +3209,19 @@ body.room-plans .status-line {
   background-image: linear-gradient(var(--state-press), var(--state-press));
 }
 
+/* The title gives way first; only an id longer than the chip is cut. */
 .next-id {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 600;
   color: var(--color-primary);
 }
 
 .next-title {
+  flex: 0 1000 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3545,9 +3594,9 @@ body.room-plans .status-line {
 }
 
 /* ---- Medium width: the compact top and narrower columns below 1200 px (B26) ----
-   A half-screen window on a PC (1000 to 1199 px) is not a phone: the top keeps its two fixed rows and the columns stay
-   side by side. Row 1 drops the room icons and clips the status sooner; in row 2 the search starts at 160 px and the
-   view tabs scroll in their own row (with room for the focus ring) before anything could wrap. Four columns fit at
+   A half-screen window on a PC (1000 to 1199 px) is not a phone: the columns stay side by side. Row 1 drops the room
+   icons and clips the status sooner; in row 2 the search starts at 160 px and the view tabs always show whole: the
+   search, Filter, Add task and grouping move to a row of their own when they do not fit. Four columns fit at
    1000 px (4 x 220 + 3 x 16 + 2 x 24 = 976). After the base rules and before the phone rules, so both cascade right. */
 @media (max-width: 1199px) {
   .room-option .icon {
@@ -3559,16 +3608,36 @@ body.room-plans .status-line {
   .top .search {
     flex-basis: 160px;
   }
+  .top {
+    grid-template-rows: 40px auto;
+  }
+  .top-row2 {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 40px;
+  }
   .top-row2 .toggles {
     flex: 0 1 auto;
+    flex-wrap: wrap;
     min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: thin;
-    padding: var(--distance-xs);
-    margin: 0 calc(-1 * var(--distance-xs));
   }
   .top-row2 .toggles-button {
     flex: none;
+  }
+  /* A chosen chain takes a full row of its own under the focus and Next up. */
+  .status-line:has(.chain-line) {
+    flex-wrap: wrap;
+  }
+  .status-line:has(.chain-line) > .stripe {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+  .stripe-row {
+    flex-wrap: wrap;
+  }
+  .chain-line {
+    flex-basis: 100%;
+    margin-left: 0;
   }
   .board.flat {
     grid-template-columns: repeat(var(--columns, 4), minmax(220px, 480px));
@@ -3605,16 +3674,9 @@ body.room-plans .status-line {
     height: auto;
     min-height: 48px;
   }
-  /* The strip may take a second row on a phone: the chain line goes below "Next up". */
-  .stripe-row {
-    flex-wrap: wrap;
-    height: auto;
-    min-height: 36px;
-  }
-  .chain-line {
-    flex-wrap: wrap;
-    margin-left: 0;
-    white-space: normal;
+  /* The row of tabs scrolls sideways, which also clips what sticks out at the top: the count stays inside it. */
+  .room-option .toggles-button.has-marker[data-count]::after {
+    margin-top: 0;
   }
   .top .toggles {
     flex: 1 1 100%;
@@ -3870,6 +3932,15 @@ body.room-plans .status-line {
 .graph-sweep .link-button { margin: 0; color: inherit; font-weight: 600; }
 .graph-sweep-list { flex-basis: 100%; margin: var(--distance-xs) 0 0; padding-left: var(--distance-lg); font-weight: 400; }
 .graph-sweep-list[hidden] { display: none; }
+.graph-sweep-list li { overflow-wrap: anywhere; }
+/* On a phone there is no tooltip to read the rest in, so the warning and the summary line wrap. */
+@media (max-width: 720px) {
+  .graph-lead,
+  .graph-sweep-text {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
 .graph-surface { position: relative; } .graph-chain-pill { position: absolute; z-index: 2; top: var(--distance-sm); left: 50%; transform: translateX(-50%); width: auto; max-width: calc(100% - 2 * var(--distance-lg)); height: auto; padding: var(--distance-xs) var(--distance-md); border: 1px solid var(--color-outline-variant); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: 0 2px 8px rgb(0 0 0 / 0.16); cursor: auto; }
 .graph-question { position: absolute; z-index: 3; top: var(--distance-lg); right: var(--distance-lg); max-width: min(90%, 30rem); padding: var(--distance-md); border: 1px solid var(--color-outline-variant); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: 0 4px 12px rgb(0 0 0 / 0.2); cursor: auto; } .graph-question-text { margin: 0 0 var(--distance-xs); font-weight: 600; } .graph-question-meta { margin: 0 0 var(--distance-sm); font-size: var(--text-sm); color: var(--color-on-surface-variant); } .graph-question-actions { display: flex; gap: var(--distance-sm); }
 .graph-fold { position: relative; } .graph-fold > summary { list-style: none; display: inline-flex; align-items: center; }
@@ -4451,9 +4522,67 @@ body.room-plans .status-line {
   display: none;
 }
 
-/* Space below the last card, so the selection bar never covers it (the bar layout only; the menu floats). */
+/* Under the modal task panel (below 1200 px, panel.js) the bar cannot be used, so it does not cover the panel. */
+.optionLine[inert] {
+  visibility: hidden;
+}
+
+/* Space below the last card, so the selection bar never covers it (the bar layout only; the menu floats). select.js
+   sets --option-line-height to the bar's own height each time it draws. */
 body.with-option-line .board {
-  padding-bottom: 96px;
+  padding-bottom: calc(var(--option-line-height) + 2 * var(--distance-md));
+}
+
+/* The bar on a phone: one row with the count, two actions, More and the clear button; the rest opens above it. */
+.optionLine.is-compact {
+  flex-wrap: nowrap;
+  gap: var(--distance-sm);
+  width: auto;
+  padding: var(--distance-sm);
+}
+
+.is-compact > .option-tall {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+}
+
+.is-compact > .option-buttons {
+  flex: none;
+  flex-wrap: nowrap;
+  gap: var(--distance-xs);
+}
+
+.is-compact > .option-buttons .button {
+  padding: 0 var(--distance-sm);
+}
+
+.option-more {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + var(--distance-xs));
+  width: min(280px, 100%);
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: var(--distance-xs);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-container-lowest);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.16); /* shadow: black in both modes */
+}
+
+.option-more[hidden] {
+  display: none;
+}
+
+.option-more-count {
+  margin: 0;
+  padding: var(--distance-xs) var(--distance-sm);
+  font-size: var(--text-xs);
+  color: var(--color-on-surface-variant);
 }
 
 .option-tall {
@@ -5374,7 +5503,9 @@ body.with-option-line .board {
   border-style: dashed;
 }
 
+/* position: the hidden full text inside is absolute, so it is clipped here and never widens the page. */
 .stat-attention-label {
+  position: relative;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

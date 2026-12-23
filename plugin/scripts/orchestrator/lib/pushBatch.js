@@ -627,7 +627,9 @@ function heldLine({ commits, base, cfg = {} }) {
 //     ("push on green", "ingen push", "push in 2 days") is the orchestrator model's call before it runs the push;
 //   - for a word not used yet: no newer owner line came after it, or the push line names each one as read
 //     (PUSH-WORD-HOLD-1, pushReadingOf). A row the reader cannot tell from a hand-back (BLIND) always asks; one still
-//     waiting in the input queue holds the push until it is read, with no question to the owner; loop prompts and messages Claude Code queues itself are no owner lines;
+//     waiting in the input queue holds the push until it is read, with no question to the owner, or until it is over 10
+//     minutes old and a later owner message has come in (PUSH-WAIT-STALE-1: its queue row was lost); loop prompts and
+//     messages Claude Code queues itself are no owner lines;
 //   - it is under 24 hours old (the outer limit: owner 16.12, it stays valid across long test runs);
 //   - it is not spent: from its first push it also covers the re-pushes (the CI fixes) while CI on a tip it pushed is
 //     red or pending, and it is spent once CI is green there (lib/ciWatch.js chatWordCi; acceptance 2 as written,
@@ -825,7 +827,7 @@ function showsMark(e, mark) {
  * no word: whether there is any owner line). Rows in file order. A queued (enqueue) row is only a newer line, never a
  * word: the session has not read it yet. A BLIND row is a newer line too. `pos` is the word row's UTF-8 byte offset in
  * the text (exact when the text starts at a row). `earlier`: the scheduled prompts from before the text
- * (scheduledBefore). Pure.
+ * (scheduledBefore). `now` ends the wait for a queue entry that lost its dequeue. Pure.
  * PUSH-WORD-HOLD-1: with a word and newer lines also `later`, those lines ({ key, text: pushWords, typed: when the owner
  * typed it, ms or NaN }), `unread`: one more cannot be named, and `waiting`: because it is still in the input queue or on
  * its way in (else BLIND). With `holdMark` (a secret hold's code) `hold` is the same for the owner lines after the first
@@ -834,7 +836,7 @@ function showsMark(e, mark) {
  *   later?: { key: string, text: string, typed: number }[], unread?: boolean, waiting?: boolean,
  *   hold?: { later: object[], unread: boolean, waiting: boolean, at: number }|null }}
  */
-function chatWordScan(jsonlText, earlier = [], holdMark = null) {
+function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()) {
   const { scheduledPrompts } = require('./clients/claude/entries.js');
   const { isScheduledText } = require('./approval/transcript.js');
   const { QUEUED_MAX_MS, takeQueued } = require('./clients/claude/ownerPending.js');
@@ -854,6 +856,7 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null) {
   };
   const take = (e, line, words, at, typed, start) => {
     if (words === null) return;
+    if (words !== BLIND) for (const q of queued) q.passed = true; // an owner message came in after it was queued
     const key = typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hash(line)}`;
     const add = (s) => {
       if (words === BLIND) s.blind = true;
@@ -935,8 +938,12 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null) {
       dropOwner((q) => q.at <= typed + 5); // NaN drops nothing, so the entries keep waiting
     }
   }
-  const waiting = taken.length > 0 || queued.some((q) => !q.system && !q.blind);
-  const blind = queued.some((q) => !q.system && q.blind);
+  // PUSH-WAIT-STALE-1: an entry has lost its dequeue, and holds nothing, only when it is over QUEUED_MAX_MS old now AND an
+  // owner message came in after it was queued. Age alone never ends the wait: a stop typed during a long agent call is
+  // unread for as long as the call runs. An entry whose time (or `now`) is no number keeps waiting.
+  const left = queued.filter((q) => !q.system && !(q.passed && now - q.at > QUEUED_MAX_MS));
+  const waiting = taken.length > 0 || left.some((q) => !q.blind);
+  const blind = left.some((q) => q.blind);
   const newer = since.later.length > 0 || since.blind || blind || waiting;
   const state = (s) => ({ later: s.later, unread: s.blind || blind || waiting, waiting });
   return {
@@ -1164,10 +1171,10 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
     const at = active?.wordOffset;
     if (active && active.transcript === own && Number.isInteger(at) && at < from && size - at <= CHAT_WORD_REGION_MAX && wordRowAt(fs, own, at, size, active)) from = at;
     const rows = rowsFrom(fs, own, from, size);
-    let scan = chatWordScan(rows.text);
+    let scan = chatWordScan(rows.text, [], null, now);
     // The rest of the file is read only when there is a word it could change.
     const earlier = scan.word && rows.start > 0 ? scheduledBefore(fs, own, rows.start) : null;
-    if (earlier?.size) scan = chatWordScan(rows.text, earlier);
+    if (earlier?.size) scan = chatWordScan(rows.text, earlier, null, now);
     // Fix round 2 M1: whether the word was used or spent is its marker in the guarded owner-said-spent/ folder.
     const markDir = path.join(folder, CHAT_WORD_MARK_DIR);
     const markFile = scan.word ? path.join(markDir, chatWordMarkName(scan.word.key)) : null;
@@ -1263,7 +1270,7 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
  *   said: the lines typed after the hold; named: every owner line the reading must name; waiting: the push names the
  *   code, and an owner message is still in the input queue
  */
-function secretYesCheck({ transcript = null, code, reading = null, fsImpl = null }) {
+function secretYesCheck({ transcript = null, code, reading = null, now = Date.now(), fsImpl = null }) {
   const no = { ok: false, named: null, answered: false };
   if (typeof transcript !== 'string' || !transcript || typeof code !== 'string' || !code) return no;
   try {
@@ -1272,7 +1279,7 @@ function secretYesCheck({ transcript = null, code, reading = null, fsImpl = null
     const size = fs.statSync(own).size;
     const rows = rowsFrom(fs, own, Math.max(0, size - CHAT_WORD_REGION_MAX), size);
     if (!rows.text.includes(code)) return no;
-    const hold = chatWordScan(rows.text, rows.start > 0 ? scheduledBefore(fs, own, rows.start) : [], code).hold;
+    const hold = chatWordScan(rows.text, rows.start > 0 ? scheduledBefore(fs, own, rows.start) : [], code, now).hold;
     if (!hold) return no;
     const named = pushReadingText(hold.later) || null;
     const answers = hold.later.filter((l) => l.typed > hold.at); // false when either time is missing

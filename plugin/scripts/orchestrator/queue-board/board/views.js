@@ -269,12 +269,12 @@ function focusHowBox() {
     {
       type: 'button',
       id: 'focus-how-toggle',
-      class: 'checks-how-toggle',
+      class: 'fold-button',
       'aria-expanded': String(focusHowOpen),
       'aria-controls': 'focus-how-body',
     },
+    el('span', { class: 'fold-chevron', 'aria-hidden': 'true' }),
     el('span', { text: 'How focus works' }),
-    icon('focus-chevron'),
   );
   const body = el(
     'div',

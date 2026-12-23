@@ -745,13 +745,15 @@ remembered per browser. On in lite and full mode.
 
 A tab with the plan from `ravenseat schedule` (`GET /api/schedule`, cached a minute). What finished in the last 6 hours
 (**Show the whole last day** shows the rest, and this browser remembers it) and what runs come first, then one row per focus step (or per project). Bars give a rough band, never a promised time;
-a wait on you is hatched, a review is the thin end of a bar, and tasks that cannot start are listed with the reason.
-**Table** shows the same tasks with headers; the chart scrolls sideways inside its box. A click on a bar opens the card.
+a wait on you is hatched, a review is the thin end of a bar, and tasks that cannot start are listed by reason, the
+first 10 and then **Show all**. The legend and the notes are in one closed line, **Legend and notes**.
+**Table** shows the same tasks, folded by Running, Planned, Cannot start and Finished (closed at first), with a header
+that stays in view; on a phone each task is two lines. The chart scrolls sideways inside its box. A click on a bar opens the card.
 `board.timeline` (on in full, off in lite), 3 days ahead, rows by focus step.
 
 Each focus step has a shaded band from P50 to P85: the plan is played many times with lengths drawn from the measured
 actual-to-estimate ratios (the last 28 days, at least 5 measured tasks), so the row says "done around X (likely by Y)".
-Under the chart a backtest line says how often past steps were done by the end of their band. Tasks get no band of
+Finished tasks count from the archive too. Under the chart a backtest line says how often past steps were done by the end of their band, played with today's limits: a past day with an overdue open task is late, and one whose open tasks still have time is left out and counted in the line. The band and the backtest are worked out in the background; if that fails, the chart is drawn without them and says why. Tasks get no band of
 their own, only their one rough bar; in a step with a band that bar drops its likely-range line, since the step's band
 shows the same doubt. The band can start after the step's last bar: the bars use typical lengths and some tasks take
 longer, so the chart says so in one line. The table view has a step table with the same numbers. With too little data
@@ -943,9 +945,12 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
 'self'`, no inline script).
 
 - `index.html`, `board.css` and `theme.css` (built by the server): the page.
-- `board/`: the board itself, 28 classic scripts that `index.html` loads in this order with `defer`:
+- `board/longlist.js` and `board/longlist.css`: the one long list (`longList`: groups, 10 rows first, **Show all**), long
+  text (`longText`), fold (`longFold`) and queue reason in plain words (`reasonInWords`). Use them on every page with
+  many rows or a long text, never a "show more" of the page's own.
+- `board/`: the board itself, 35 classic scripts that `index.html` loads in this order with `defer`:
   `core.js` (constants, the state, helpers, toasts), `helptexts.js` (the `HELP_TEXTS` registry), `tips.js` (tips and
-  toggletips, see below), `api.js` (key, API calls, fetching, the warning dialog),
+  toggletips, see below), `api.js` (key, API calls, fetching, the warning dialog), `lazyParts.js` (a view in parts), `longlist.js` (above),
   `cards.js` (filters, search, the card), `draw.js` (the columns, the chain, the strip), `views.js` (Focus wiring,
   grouping, saved views), `menus.js` (help, project lanes, the Filter menu), `statistics.js`, `statsPrint.js` (Print report), `settings.js` (the
   gear), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and the "Waiting on you" button), `checks.js` (the Checks tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),

@@ -1,0 +1,278 @@
+/* =============================================================
+   longlist.css: the board's one long list, long text and fold (board/longlist.js, BOARD-LISTS-1). Loaded after
+   board.css: colours, type and spacing only from its tokens, and the fold button is its .fold-button.
+   ============================================================= */
+
+.ll,
+.ll-body {
+  min-width: 0;
+}
+
+.ll-list,
+.ll-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--distance-sm);
+}
+
+.ll-search {
+  width: 100%;
+  max-width: 24rem;
+  min-height: 36px;
+  padding: 0 var(--distance-sm);
+  border: 1px solid var(--color-outline);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-on-surface);
+  font: inherit;
+}
+
+/* ---- A group: its heading with the count, then the rows on a card ---- */
+.ll-group + .ll-group {
+  margin-top: var(--distance-sm);
+}
+
+.ll-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--distance-sm);
+  margin: 0 0 var(--distance-xs);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-on-surface);
+}
+
+.ll-head .section-count {
+  flex: none;
+  color: var(--color-on-surface-variant);
+}
+
+.ll-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-container-lowest);
+}
+
+.ll-rows[hidden] {
+  display: none;
+}
+
+.ll-row {
+  padding: var(--distance-xs) var(--distance-sm);
+  font-size: var(--text-sm);
+}
+
+.ll-row + .ll-row {
+  border-top: 1px solid var(--color-outline-variant);
+}
+
+.ll-row:focus,
+.ll-table tr:focus {
+  outline: var(--focus);
+  outline-offset: -2px;
+}
+
+/* The id and the title, which open the card. The whole title is there: it wraps, it is never cut. */
+.ll-open {
+  display: block;
+  width: 100%;
+  min-height: 28px;
+  margin: 0;
+  padding: var(--distance-xs);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--color-on-surface);
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.ll-open:hover {
+  background-image: linear-gradient(var(--state-hover), var(--state-hover));
+}
+
+.ll-open:active {
+  background-image: linear-gradient(var(--state-press), var(--state-press));
+}
+
+.ll-open:focus-visible,
+.ll-more:focus-visible {
+  outline: var(--focus);
+  outline-offset: -2px;
+}
+
+.ll-id {
+  font-weight: 600;
+  color: var(--color-primary);
+}
+
+/* The second line of a two-line row: the words, and any buttons at its end. */
+.ll-second {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-xs) var(--distance-sm);
+  padding: 0 var(--distance-xs) var(--distance-xs);
+}
+
+.ll-meta {
+  flex: 1 1 8rem;
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--color-on-surface-variant);
+}
+
+.ll-row .ll-long {
+  padding: 0 var(--distance-xs);
+  font-size: var(--text-xs);
+  color: var(--color-on-surface-variant);
+}
+
+.ll-row-buttons {
+  display: flex;
+  gap: var(--distance-xs);
+}
+
+/* ---- A long text: two or three lines until it is opened ---- */
+.ll-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  max-width: 80ch;
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
+  overflow-wrap: anywhere;
+}
+
+.ll-text.three {
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+.ll-text.open {
+  display: block;
+  overflow: visible;
+}
+
+.ll-pager {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--distance-xs) var(--distance-sm);
+  margin-top: var(--distance-xs);
+}
+
+.ll-more {
+  min-height: 32px;
+  margin: 0;
+  padding: 0 var(--distance-sm);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ll-more[hidden] {
+  display: none;
+}
+
+.ll-more:hover {
+  background-image: linear-gradient(var(--state-hover), var(--state-hover));
+}
+
+.ll-more:active {
+  background-image: linear-gradient(var(--state-press), var(--state-press));
+}
+
+.ll-long .ll-more {
+  margin-inline-start: calc(-1 * var(--distance-sm));
+}
+
+/* ---- The table: one header for all the groups, kept in view while the page (.board) scrolls. So its own box must not
+   scroll. Flush at the top as .sticky-tabs in board.css: top is minus the page's padding. ---- */
+.board.timeline {
+  --sticky-pad: var(--distance-lg);
+}
+
+.ll-table {
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-lowest);
+}
+
+.ll-table table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--text-sm);
+}
+
+.ll-table caption {
+  padding: var(--distance-sm);
+  text-align: start;
+  color: var(--color-on-surface-variant);
+  font-size: var(--text-xs);
+}
+
+.ll-table th,
+.ll-table td {
+  padding: var(--distance-xs) var(--distance-sm);
+  border-top: 1px solid var(--color-outline-variant);
+  text-align: start;
+  vertical-align: top;
+  font-weight: 400;
+}
+
+/* On one line with the task's id, whose button has its own padding. */
+.ll-table tbody td {
+  padding-top: var(--distance-sm);
+}
+
+.ll-table thead th {
+  position: sticky;
+  top: calc(-1 * var(--sticky-pad, 0px));
+  z-index: 2;
+  background: var(--color-surface-container-low);
+  color: var(--color-on-surface);
+  border-bottom: 1px solid var(--color-outline-variant);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ll-table .ll-table-group {
+  background: var(--color-surface-container-low);
+  font-weight: 600;
+}
+
+.ll-table .tl-nowrap {
+  white-space: nowrap;
+}
+
+.ll-fold-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--distance-sm);
+  padding: var(--distance-xs) 0 0;
+}
+
+.ll-fold-body[hidden] {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .ll-open,
+  .ll-more,
+  .ll-search {
+    min-height: 44px;
+  }
+}

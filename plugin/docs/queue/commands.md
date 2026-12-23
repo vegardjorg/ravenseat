@@ -46,7 +46,7 @@ Part of the [work queue reference](../queue.md). The command table, forecast, sc
 | `settings set <key> <value> [--i-understand --by owner]` | Changes one setting with edit `set` in the file its row names: queue.config.json keeps its form (key order, indentation, the rest of the text), queue.json is written under the lock. A value that weakens a guard (for example `secretScan.enabled off` or `gitSurface warn`) prints what the guard protects against, why not, and what changes, writes nothing and exits 1, unless you add `--i-understand --by owner`; then a `setting-weakened` row (key, old and new value, who) goes to the time log. A stronger value needs no flag. Refused from a track worktree, and the push guard denies it to queue agents. The older commands that write a setting follow the same rule through the same code: `proposals auto on` needs `--i-understand --by owner` too (also logged as `setting-weakened`), and so would `limit` or `cloud set` for a value whose row weakens a guard (none does today). `ravenseat doctor` names every guard that is weaker than its default on its `settings` row |
 | `limit [<name> <value>]` | Limits: `maxConcurrent`, `maxDPlus`, `maxPerDomain`, `dailyBudget`, night window, `minFreeMemoryPct`, `allSlotsFreeMemoryPct` (the free memory at which all slots open), `silentMin` (minutes before a running track is SILENT; default 20, 0 = off), `noAgentMin` (minutes before a track marked running with no agent is NO AGENT; default 15, 0 = off) |
 | `block <id> <code> [--note "…"]` / `unblock <id>` | Opens / closes a blocker reason on the task (`blocks`; one open at a time). Codes: `merge-conflict`, `merge-guard`, `merge-stopped`, `gate-red`, `context`, `quota`, `owner-question`, `track-question`, `dependency`, `no-agent`, `silent`, `other`. `merge` opens `merge-conflict` or `gate-red` when it stops in that step and closes the open one after a successful merge |
-| `blockers [--days 7] [--json]` | Per blocker code: count and blocked time in the period, top first |
+| `blockers [--days 7] [--json]` | Per blocker code: count and blocked time in the period, with the median and the largest block, top first. Archived tasks count too |
 | `next-migr [<n>]` / `migr move <id> <block>` | Migration flow only: show or set the next number / move a task's block in the queue and its prompt files |
 | `cost [--since 7d] [--max 10] [--json]` | USD per merged change for the window first (see [Cost estimates and calibration](#cost-estimates-and-calibration)), then cost per task with all its runs (track, fix rounds, continuations, reviewers, fix tasks) by cost, then where the cost went (the orchestrator session as its own line, the unknown share by its source), week over week with n, per turn against the 14-day median per agent type (the 2x warning), and cost per class (n, median, sum, build/review/fix) by start date from the measured track sessions |
 | `cost --reads [--since 7d] [--limit 15] [--json]` | Only the files tracks most often read whole (a Read with no offset, limit or pages), across tracks: per file the tracks, the whole and excerpt reads and the size now, by tracks then reads. Candidates for a catalog excerpt or a split; see [Whole-file reads](../costs.md#whole-file-reads). Display only |
@@ -94,13 +94,14 @@ Part of the [work queue reference](../queue.md). The command table, forecast, sc
 ### Forecast
 
 `ravenseat forecast` answers "when will the remaining tasks be done?" in one paragraph, for example: `Focus "X": 14 tasks
-left. 50 %: by Tue 4 Nov (4 days), 85 %: Thu 6 Nov, 95 %: Fri 7 Nov. Based on 31 done in the last 28 days. Expected
-cost about 42 USD.` The remaining tasks are the open ones in the current focus steps (with the dependencies they pull
+left. 50 %: by Tue 4 Nov (4 days), 85 %: Thu 6 Nov, 95 %: Fri 7 Nov. Based on 31 done in 20 full
+days (Sat 11 Oct to Thu 30 Oct). New tasks are not counted. Expected cost about 42 USD.` The remaining tasks are the open ones in the current focus steps (with the dependencies they pull
 along) when a focus applies, otherwise every waiting, running, picked and review task; proposals, the done and the
 cancelled never count. `--project <pid>` narrows it to one project. The method is Monte Carlo: each of 2000 runs draws
-a day's throughput (done per calendar day in the last `--days` days, zero days included) with replacement until the
-remaining count is reached, and the 50/85/95 % answers are the day counts that share of runs finished within (day 1 is
-today). The expected cost is the sum of the calibrated cost estimate of each remaining task (see below), left out when
+a day's throughput (done per calendar day in the last `--days` full days, zero days included; today and the days before
+the queue's first done task are left out) with replacement until the remaining count is reached, and the 50/85/95 %
+answers are the day counts that share of runs finished within (day 1 ends tomorrow). Archived done tasks count; when the
+archive cannot be read, the answer rests on the live queue and says so. The expected cost is the sum of the calibrated cost estimate of each remaining task (see below), left out when
 nothing in the window has a measured cost. With fewer than 5 done in the window it says "not enough data".
 The throughput is the whole queue's, also with `--project`. The board shows the same paragraph in the Focus view and
 in Statistics. The logic is `lib/queueForecast.js`.

@@ -25,6 +25,23 @@ const MAIN = path.resolve('/no-such-ark-root/Users/Me/Proj');
 const lower = (p: string) => p.toLowerCase();
 const upperName = (p: string, name: string) => path.join(path.dirname(p), name);
 
+describe('localPath and localPaths', () => {
+  it('reads /c/x as drive c on win32 only, and as a folder on the base drive too when that folder is there', () => {
+    expect(PK.localPath('/c/x', 'win32')).toBe('c:/x');
+    expect(PK.localPath('C:', 'win32')).toBe('C:/');
+    expect(PK.localPath('/c/x', 'linux')).toBe('/c/x');
+    const at = (there: boolean) => PK.localPaths('/a/f', 'D:\\w', { platform: 'win32', exists: () => there });
+    expect(at(true)).toEqual(['a:\\f', 'D:\\a\\f']);
+    expect(at(false)).toEqual(['a:\\f']);
+    expect(PK.localPaths('/a/f', '/w', { platform: 'linux', exists: () => true })).toEqual(['/a/f']);
+  });
+  it('the secret guard reads them from here, not through the Antigravity policy', () => {
+    const src = fs.readFileSync(require.resolve('../../../../plugin/scripts/orchestrator/lib/secretReads.js'), 'utf8');
+    expect(src).toContain('PK().localPaths');
+    expect(src).not.toContain('antigravity/policy.js');
+  });
+});
+
 describe('key', () => {
   it('folds case on win32 and darwin, not on linux', () => {
     for (const platform of ['win32', 'darwin']) expect(PK.key(path.join(MAIN, 'A.md'), { platform })).toBe(PK.key(lower(path.join(MAIN, 'a.md')), { platform }));

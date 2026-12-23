@@ -272,7 +272,7 @@
           "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
         },
         "timeline": {
-          "description": "Timeline tab. A Timeline tab: what ran in the last day and what runs now, then the plan played forward as rough bars per focus step (or per project), with a now line, a table view, and the tasks that cannot start with the reason. Read only. On in full mode, off in lite.",
+          "description": "Timeline tab. A Timeline tab: what finished in the last 6 hours (one button shows the whole last day) and what runs now, then the plan played forward as rough bars per focus step (or per project), with a now line, a table view, and the tasks that cannot start with the reason. Read only. On in full mode, off in lite.",
           "default": true,
           "type": "boolean"
         },

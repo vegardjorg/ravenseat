@@ -24,9 +24,9 @@ const ROWS = Object.freeze([
   // only reads the schedule (the same simulation as ravenseat schedule) and never changes the queue, costs no tokens.
   // On in full since it answers "when is this step done"; off in lite, where there are no focus steps to show.
   row('board.timeline', 'board', 'onoff', 'Timeline tab',
-    'A Timeline tab: what ran in the last day and what runs now, then the plan played forward as rough bars per focus ' +
-    'step (or per project), with a now line, a table view, and the tasks that cannot start with the reason. Read only. ' +
-    'On in full mode, off in lite.', { defaultByMode: { lite: false, full: true } }),
+    'A Timeline tab: what finished in the last 6 hours (one button shows the whole last day) and what runs now, then the ' +
+    'plan played forward as rough bars per focus step (or per project), with a now line, a table view, and the tasks that ' +
+    'cannot start with the reason. Read only. On in full mode, off in lite.', { defaultByMode: { lite: false, full: true } }),
   row('limits.autocompact', 'board', 'onoff', 'Automatic compaction',
     'On: Claude Code compacts the orchestrator session itself and the queue continues. Off: a ready /compact line; ' +
     'then also turn off auto-compaction in Claude Code ("autoCompactEnabled": false), or it compacts anyway.',

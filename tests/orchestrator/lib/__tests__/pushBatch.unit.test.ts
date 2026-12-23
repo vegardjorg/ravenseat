@@ -457,7 +457,7 @@ describe('OWNER-LINE-AGE-1: a mid-turn row that is word for word a scheduled pro
   const midTurn = (text: string, min: number) =>
     J({ type: 'attachment', uuid: `a-${min}`, timestamp: at(min), attachment: { type: 'queued_command', prompt: text, humanTurn: true, timestamp: at(min) } });
   const enqueue = (text: string, min: number) => J({ type: 'queue-operation', operation: 'enqueue', timestamp: at(min), content: text });
-  const scan = (...rows: string[]) => PB.chatWordScan(rows.join('\n'));
+  const scan = (...rows: string[]) => PB.chatWordScan(rows.join('\n'), [], null, Date.parse(at(6)));
 
   it.each([
     ['its CronCreate call', cron],

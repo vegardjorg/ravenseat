@@ -12,6 +12,7 @@ import { pinHardLocks } from './hardLocks';
 
 // Two tasks on one file run one after the other: the hard lock (LOCK-SOFT-2).
 pinHardLocks();
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -460,6 +461,33 @@ describe('ravenseat schedule (CLI)', () => {
     expect(cli('schedule', '--next', '0').code).toBe(2);
     expect(JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'))).toEqual(seeded);
   });
+
+  it('reads the archive too, and says so when it cannot (TIMELINE-HISTORY-1)', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-schedule-'));
+    folders.push(folder);
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const done = Array.from({ length: 12 }, (_, i) => {
+      const end = Date.now() - (i + 1) * 3_600_000;
+      return { ...task(`H-${i}`), domain: 'd', mission: 'Done work.', status: 'done', added_at: iso(end - 3_600_000), started: iso(end - 1_800_000), done: iso(end) };
+    });
+    seedQueue(folder, { limits: { maxConcurrent: 2 }, projects: {}, tasks: [...done.slice(0, 2), { ...task('A'), domain: 'd', mission: 'Open work.' }] } as any);
+    const configFile = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(configFile, '{}');
+    const childEnv = cleanEnvNoGit({
+      QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_GIT: folder,
+      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'), QUEUE_LOAD: 'free=90',
+    });
+    const archive = path.join(folder, 'queue-archive.json');
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, [path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs'), 'schedule', ...args], { encoding: 'utf8', env: childEnv });
+    fs.writeFileSync(archive, JSON.stringify({ version: 1, tasks: done.slice(2) }));
+    expect(JSON.parse(run('--json').stdout).uncertainty).toMatchObject({ enough: true, sample: 12 });
+    fs.writeFileSync(archive, '{ not json');
+    const broken = run();
+    expect(broken.status).toBe(0);
+    expect(broken.stdout).toMatch(/The archive of finished tasks could not be read, .*queue-archive\.json does not parse/);
+    expect(broken.stdout).toMatch(/No band yet: 2 finished tasks/);
+  }, 60_000);
 
   it('slimQueueForSchedule preserves areas, resolutions, done qa_status/title and active review_items', () => {
     const now = Date.parse('2026-12-20T12:00:00.000Z');

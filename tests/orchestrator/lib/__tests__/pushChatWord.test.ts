@@ -18,6 +18,8 @@ const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js')
 const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const WG = require('../../../../plugin/scripts/orchestrator/lib/writeGuard.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { QUEUED_MAX_MS } = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending.js');
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -63,6 +65,8 @@ describe('the push word (isPushWord)', () => {
 });
 
 describe('chatWordScan (the transcript)', () => {
+  /** The scan with the clock at NOW: an entry in the input queue counts only while it is young. */
+  const scanAt = (text: string) => PB.chatWordScan(text, [], null, NOW);
   it('finds the newest owner line with push, its key and time; assistant text and tool output are no owner lines', () => {
     const s = PB.chatWordScan(jsonl(owner('push', NOW - 5 * MIN), said('Pushing.'), toolOutput(1000)));
     expect(s.newer).toBe(false);
@@ -108,45 +112,125 @@ describe('chatWordScan (the transcript)', () => {
   });
   it('a message still waiting in the input queue is a newer line, never a word; a pure system one is neither', () => {
     const enqueue = (content: unknown) => JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: iso(NOW - MIN), content });
-    expect(PB.chatWordScan(jsonl(owner('push'), enqueue('wait')))).toMatchObject({ newer: true });
-    expect(PB.chatWordScan(jsonl(owner('push'), enqueue('<task-notification>done</task-notification>')))).toMatchObject({ newer: false });
-    expect(PB.chatWordScan(jsonl(enqueue('push'))).word).toBeNull();
+    expect(scanAt(jsonl(owner('push'), enqueue('wait')))).toMatchObject({ newer: true });
+    expect(scanAt(jsonl(owner('push'), enqueue('<task-notification>done</task-notification>')))).toMatchObject({ newer: false });
+    expect(scanAt(jsonl(enqueue('push'))).word).toBeNull();
     // PUSH-CHAT-2 (review tests L2): content that is no string (a block list) cannot be read: BLIND, so newer.
-    expect(PB.chatWordScan(jsonl(owner('push'), enqueue([{ type: 'text', text: 'push' }])))).toMatchObject({ newer: true, word: { line: 'push' } });
+    expect(scanAt(jsonl(owner('push'), enqueue([{ type: 'text', text: 'push' }])))).toMatchObject({ newer: true, word: { line: 'push' } });
   });
   it('a mid-turn owner message (queued_command attachment) counts as the owner', () => {
     const row = JSON.stringify({ type: 'attachment', uuid: 'q1', timestamp: iso(NOW - MIN), attachment: { type: 'queued_command', prompt: 'push', origin: { kind: 'human' } } });
-    expect(PB.chatWordScan(jsonl(row)).word).toMatchObject({ key: 'uuid:q1', line: 'push' });
+    expect(scanAt(jsonl(row)).word).toMatchObject({ key: 'uuid:q1', line: 'push' });
   });
   it('fix round 3 tests L3: a mid-turn owner message (queued_command attachment) after the word is newer', () => {
     const wait = JSON.stringify({ type: 'attachment', uuid: 'q2', timestamp: iso(NOW - MIN), attachment: { type: 'queued_command', prompt: 'wait', origin: { kind: 'human' } } });
-    expect(PB.chatWordScan(jsonl(owner('push', NOW - 5 * MIN), wait))).toMatchObject({ newer: true });
+    expect(scanAt(jsonl(owner('push', NOW - 5 * MIN), wait))).toMatchObject({ newer: true });
   });
   it('fix round 7: a loop or pulse prompt newer than the push line, or a pure task notification, does not count as newer', () => {
     const loop = 'Run ravenseat pulse-check --until 2026-12-17T14:00Z, then stop and wait';
-    expect(PB.chatWordScan(jsonl(owner('push', NOW - 5 * MIN), owner(loop, NOW - MIN)))).toMatchObject({ newer: false, word: { line: 'push' } });
+    expect(scanAt(jsonl(owner('push', NOW - 5 * MIN), owner(loop, NOW - MIN)))).toMatchObject({ newer: false, word: { line: 'push' } });
     const queued = (content: string) => JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: iso(NOW - MIN), content });
-    expect(PB.chatWordScan(jsonl(owner('push', NOW - 5 * MIN), queued(loop))).newer).toBe(false);
-    expect(PB.chatWordScan(jsonl(owner('push', NOW - 5 * MIN), owner('<task-notification>done</task-notification>'), owner(loop)))).toMatchObject({ newer: false });
-    expect(PB.chatWordScan(jsonl(owner('push pulse-check --until x'))).word).toBeNull();
+    expect(scanAt(jsonl(owner('push', NOW - 5 * MIN), queued(loop))).newer).toBe(false);
+    expect(scanAt(jsonl(owner('push', NOW - 5 * MIN), owner('<task-notification>done</task-notification>'), owner(loop)))).toMatchObject({ newer: false });
+    expect(scanAt(jsonl(owner('push pulse-check --until x'))).word).toBeNull();
   });
   it('PUSH-WORD-HOLD-1: the lines after the word are given as plain words, and one still in the queue is unread', () => {
-    const scan = PB.chatWordScan(jsonl(owner('push'), owner('How is  it going?!'), owner("Hva med CI'en – går det?")));
+    const scan = scanAt(jsonl(owner('push'), owner('How is  it going?!'), owner("Hva med CI'en – går det?")));
     expect(scan).toMatchObject({ newer: true, unread: false, later: [{ text: 'how is it going' }, { text: 'hva med ci en går det' }] });
     const row = (operation: string, minutes: number, extra: object = {}) => JSON.stringify({ type: 'queue-operation', operation, timestamp: iso(NOW - minutes * MIN), ...extra });
     const midTurn = JSON.stringify({ type: 'attachment', uuid: 'q9', timestamp: iso(NOW - 3 * MIN), attachment: { type: 'queued_command', prompt: 'status', origin: { kind: 'human' } } });
-    expect(PB.chatWordScan(jsonl(owner('push'), row('enqueue', 3), row('remove', 2), midTurn))).toMatchObject({ unread: false, later: [{ text: 'status' }] });
-    expect(PB.chatWordScan(jsonl(owner('push'), row('enqueue', 3), row('enqueue', 1), row('remove', 1), midTurn))).toMatchObject({ unread: true, waiting: true });
-    expect(PB.chatWordScan(jsonl(owner('push'), owner('[Subagent hand-back] go on')))).toMatchObject({ unread: true, waiting: false });
+    expect(scanAt(jsonl(owner('push'), row('enqueue', 3), row('remove', 2), midTurn))).toMatchObject({ unread: false, later: [{ text: 'status' }] });
+    expect(scanAt(jsonl(owner('push'), row('enqueue', 3), row('enqueue', 1), row('remove', 1), midTurn))).toMatchObject({ unread: true, waiting: true });
+    expect(scanAt(jsonl(owner('push'), owner('[Subagent hand-back] go on')))).toMatchObject({ unread: true, waiting: false });
     // A symbol is part of the line: "ok" and a thumbs down is not "ok".
-    expect(PB.chatWordScan(jsonl(owner('push'), owner('ok \u{1F44E}'), owner('100% & <b>'))).later).toMatchObject([{ text: 'ok u1f44e' }, { text: '100 u25 u3c b u3e' }]);
+    expect(scanAt(jsonl(owner('push'), owner('ok \u{1F44E}'), owner('100% & <b>'))).later).toMatchObject([{ text: 'ok u1f44e' }, { text: '100 u25 u3c b u3e' }]);
   });
   it('PUSH-WORD-HOLD-1: an owner turn takes its own queue entry; a later one stays unread', () => {
     const row = (operation: string, minutes: number, extra: object = {}) => JSON.stringify({ type: 'queue-operation', operation, timestamp: iso(NOW - minutes * MIN), ...extra });
-    expect(PB.chatWordScan(jsonl(owner('push'), row('enqueue', 4), row('enqueue', 2), row('dequeue', 1), owner('status')))).toMatchObject({ waiting: true, later: [{ text: 'status' }] });
-    expect(PB.chatWordScan(jsonl(owner('push'), row('enqueue', 4, { content: 'status' }), row('enqueue', 2, { content: 'stop' }), owner('status')))).toMatchObject({ waiting: true });
+    expect(scanAt(jsonl(owner('push'), row('enqueue', 4), row('enqueue', 2), row('dequeue', 1), owner('status')))).toMatchObject({ waiting: true, later: [{ text: 'status' }] });
+    expect(scanAt(jsonl(owner('push'), row('enqueue', 4, { content: 'status' }), row('enqueue', 2, { content: 'stop' }), owner('status')))).toMatchObject({ waiting: true });
     // Typed at rest: what is left in the queue has lost its dequeue row.
-    expect(PB.chatWordScan(jsonl(owner('push'), row('enqueue', 4), owner('status')))).toMatchObject({ waiting: false, unread: false });
+    expect(scanAt(jsonl(owner('push'), row('enqueue', 4), owner('status')))).toMatchObject({ waiting: false, unread: false });
+  });
+  describe('PUSH-WAIT-STALE-1: an entry left in the input queue stops holding a push once it is old and a later owner line came in', () => {
+    const queuedAt = (timestamp: string, extra: object = {}) => JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp, ...extra });
+    const folders: string[] = [];
+    afterAll(() => {
+      for (const d of folders) fs.rmSync(d, { recursive: true, force: true });
+    });
+    const file = (text: string) => {
+      const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'push-wait-stale-'));
+      folders.push(folder);
+      const transcript = path.join(folder, 'session.jsonl');
+      fs.writeFileSync(transcript, text);
+      return { folder, transcript };
+    };
+    const AGES: [string, string, boolean][] = [
+      ['just under the limit', iso(NOW - QUEUED_MAX_MS), true],
+      ['just over the limit', iso(NOW - QUEUED_MAX_MS - 1), false],
+      ['a time that does not parse', 'later', true],
+    ];
+
+    // The status line takes the first entry; the second was 5 minutes old or less then, so only the clock can end it.
+    it.each(AGES)('two lost dequeues, the second entry %s', (_name, timestamp, waits) => {
+      const text = jsonl(owner('push', NOW - 60 * MIN), queuedAt(iso(NOW - 40 * MIN)), queuedAt(timestamp), owner('status', NOW - QUEUED_MAX_MS + 5 * MIN));
+      expect(scanAt(text)).toMatchObject({ waiting: waits, unread: waits, later: [{ text: 'status' }] });
+      const { folder, transcript } = file(text);
+      const w = PB.chatWordCheck({ cfg: {}, transcript, folder, now: NOW, reading: 'status' });
+      expect({ skip: w.skip, waiting: 'waiting' in w }).toEqual({ skip: !waits, waiting: waits });
+    });
+
+    // A scheduled prompt from before the part that is read makes chatWordCheck scan a second time.
+    it.each(AGES)('the same after the second scan (a scheduled prompt before the tail), the second entry %s', (_name, timestamp, waits) => {
+      const cron = JSON.stringify({ type: 'assistant', timestamp: iso(NOW - 90 * MIN), message: { content: [{ type: 'tool_use', name: 'CronCreate', input: { prompt: 'check CI' } }] } });
+      const loop = JSON.stringify({ type: 'attachment', uuid: 'q-loop', timestamp: iso(NOW - 50 * MIN), attachment: { type: 'queued_command', prompt: 'check CI', humanTurn: true } });
+      const { folder, transcript } = file(
+        jsonl(cron, toolOutput(BIG, NOW - 80 * MIN), owner('push', NOW - 60 * MIN), loop, queuedAt(iso(NOW - 40 * MIN)), queuedAt(timestamp), owner('status', NOW - QUEUED_MAX_MS + 5 * MIN)),
+      );
+      const w = PB.chatWordCheck({ cfg: {}, transcript, folder, now: NOW, reading: 'status' });
+      expect({ skip: w.skip, waiting: 'waiting' in w }).toEqual({ skip: !waits, waiting: waits });
+    });
+
+    it('an entry no owner line came in after holds however old it is; a row that may be an agent\'s is no such line', () => {
+      for (const extra of [{}, { content: 'stop' }, { content: '[Subagent hand-back] go on' }])
+        for (const age of [1, 13, 50]) expect(scanAt(jsonl(owner('push', NOW - 60 * MIN), queuedAt(iso(NOW - age * MIN), extra))).newer, `${JSON.stringify(extra)} ${age}`).toBe(true);
+      const text = jsonl(owner('push', NOW - 60 * MIN), queuedAt(iso(NOW - 14 * MIN)), queuedAt(iso(NOW - 13 * MIN)), owner('[Subagent hand-back] go on', NOW - 12 * MIN));
+      expect(scanAt(text)).toMatchObject({ waiting: true });
+    });
+
+    it.each(AGES)('a held secret check with the owner\'s answer after two lost dequeues, the second entry %s', (_name, timestamp, waits) => {
+      const code = 'secret 0123456789ab';
+      const deny = JSON.stringify({
+        type: 'user', uuid: 'h', timestamp: iso(NOW - 30 * MIN), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', is_error: true, content: `push-guard: ${code}` }] },
+      });
+      const check = (...rows: string[]) => {
+        const { transcript } = file(jsonl(owner('push', NOW - 60 * MIN), deny, ...rows));
+        const yes = PB.secretYesCheck({ transcript, code, reading: `${code} / false alarm`, now: NOW });
+        return { ok: yes.ok, waiting: 'waiting' in yes };
+      };
+      expect(check(queuedAt(iso(NOW - 20 * MIN)), queuedAt(timestamp), owner('false alarm', NOW - QUEUED_MAX_MS + 5 * MIN))).toEqual({ ok: !waits, waiting: waits });
+      // With no owner line after the entry, it holds at any age.
+      expect(check(owner('false alarm', NOW - 20 * MIN), queuedAt(timestamp))).toEqual({ ok: false, waiting: true });
+    });
+
+    it('with no clock given the current one counts; one that is no number keeps waiting', () => {
+      const ago = (minutes: number) => Date.now() - minutes * MIN;
+      const text = (minutes: number) => jsonl(owner('push', ago(60)), queuedAt(iso(ago(40))), queuedAt(iso(ago(minutes))), owner('status', ago(minutes / 2)));
+      expect(PB.chatWordScan(text(1)).waiting).toBe(true);
+      expect(PB.chatWordScan(text(12)).waiting).toBe(false);
+      expect(PB.chatWordScan(text(12), [], null, NaN).waiting).toBe(true);
+    });
+
+    // The other limit: how old the second entry was when the owner line that took the first came in. An entry dropped then
+    // no longer dates the owner's next line.
+    it.each([
+      ['just under', QUEUED_MAX_MS, true],
+      ['just over', QUEUED_MAX_MS + 1, false],
+    ])('at the owner line that came in with no dequeue, the entry left is %s the limit', (_name, age, kept) => {
+      const cameIn = NOW - 9 * MIN;
+      const text = jsonl(owner('push', NOW - 60 * MIN), queuedAt(iso(NOW - 40 * MIN)), queuedAt(iso(cameIn - age)), owner('status', cameIn), owner('go on', NOW - MIN));
+      expect(scanAt(text).later?.[1]).toMatchObject({ text: 'go on', typed: kept ? cameIn - age : NOW - MIN });
+    });
   });
   it('a broken or cut line is skipped', () => {
     expect(PB.chatWordScan(`{"type":"us\n${owner('push')}\nnot json\n`).word?.line).toBe('push');

@@ -11,10 +11,16 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A short yes no longer answers an older question when the newest one is written as a quote or with a Greek question mark
 - A report from before a resume is no longer received again while the new agent works
 - A finished task's label on the Timeline no longer runs over the light review part, where it was hard to read
+- A push no longer keeps waiting for a chat message that was lost in the input queue, once a later message of yours has come in and the lost one is over 10 minutes old
+- The Plan forecast, `ravenseat forecast` and `ravenseat blockers` count archived tasks too, so Plan and Statistics give the same dates; the forecast uses full days only and says which days it is built from
+- On the Statistics page the median answer time starts at the question itself and counts only the chosen window, and time with nothing logged and nothing running no longer counts as work or review
+- On a phone or in half a window the board no longer slides sideways: Statistics, a chosen chain, long names and the queue lock warning fit the screen, and the selection bar is one row that shows only where cards can be ticked.
+- The Timeline and `ravenseat schedule` build their dates, likely range and backtest on the whole 28 days, archived tasks included; the backtest counts tasks that are still open as late; and the board answers while they are counted.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
 - The Timeline opens on the finished work of the last 6 hours, with a button for the whole last day
+- The Timeline is easier to read, most of all on a phone: tasks that cannot start are grouped by reason with their titles, the table folds by Running, Planned, Cannot start and Finished with a header that stays in view, and the legend and notes are one closed line.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive

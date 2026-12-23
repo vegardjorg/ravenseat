@@ -1,8 +1,8 @@
 /**
  * @vitest-environment jsdom
  */
-// queueBoardTips.test.ts: board pieces drawn alone in jsdom (the whole board is not mounted): the tips and the views and
-// settings pieces around them, then the Statistics chart cards. Each block resets the window first.
+// queueBoardTips.test.ts: board pieces drawn alone in jsdom: the tips and the views and settings pieces around them, then
+// the Statistics chart cards; last, the whole board on a phone (BOARD-PHONE-1). Each block resets the window first.
 //
 // TIP-1: the board's tooltip engine (queue-board/board/tips.js) and its registry (board/helptexts.js).
 //   - a hover tip shows after 400 ms, keyboard focus shows it at once, a focus right after a pointer press does not,
@@ -17,7 +17,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } 
 import { readFileSync } from 'fs';
 import { createRequire } from 'module';
 import { join } from 'path';
-import { CLIENT, boardScripts, boardSource, resetBoardWindow } from './boardClient';
+import { CLIENT, boardScripts, boardSource, mountBoard, resetBoardWindow } from './boardClient';
 
 // The window as it was before the first block, so no listener, timer or global of the last one is left.
 afterAll(() => resetBoardWindow());
@@ -2418,4 +2418,219 @@ describe('The Statistics chart cards', () => {
     });
   });
   /* eslint-enable @typescript-eslint/no-explicit-any */
+});
+
+// BOARD-PHONE-1: the whole board client at 390 px with a small synthetic queue. The CSS rules and the selection bar's
+// states without a DOM are in boardPhone.test.ts.
+describe('The board on a phone', () => {
+  /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-require-imports */
+  const require = createRequire(import.meta.url);
+  const B = require('../../../../plugin/scripts/orchestrator/lib/queueBoard.js') as { board: (queue: unknown) => any };
+  const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
+  const iso = new Date(Date.now() - 86_400_000).toISOString();
+  const LONG = 'EX-A-VERY-LONG-TASK-ID-THAT-GOES-ON-AND-ON-FOR-MORE-THAN-A-PHONE-1';
+  const task = (id: string, over: Record<string, unknown> = {}) => ({
+    id,
+    title: `Task ${id}`,
+    domain: `d${id}`,
+    class: 'K',
+    value: 5,
+    content_min: 90,
+    status: 'waiting',
+    depends_on: [],
+    waiting_on: [],
+    owned_files: [`file/${id}.ts`],
+    owner_db: [],
+    shared_patch: [],
+    mission: `scripts/.queue/mission/${id}.md`,
+    added_by: 'test',
+    added_at: iso,
+    ...over,
+  });
+  const queue = {
+    created: iso,
+    limits: { maxConcurrent: 1, maxDPlus: 2, maxPerDomain: 5, maxDb: 2 },
+    tasks: [
+      task('EX-0', { status: 'running', started: iso }),
+      task('EX-1'),
+      task(LONG, { depends_on: ['EX-1'] }),
+      task('EX-3', { depends_on: [LONG] }),
+      task('EX-4'),
+      task('EX-5'),
+    ],
+    projects: { ex: { title: 'Example', prefixes: ['EX-'] } },
+    areas: {},
+    question: [],
+    resolutions: [],
+    changelog: [],
+  };
+  const data = B.board(queue);
+  const state = { version: 'v1', data: { ...data, gitError: null, logo: false, features: KK.features(KK.STANDARD) } };
+  let width = 390;
+  const w = window as any;
+  const flush = async () => {
+    for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+  };
+  const $ = (id: string) => document.getElementById(id) as HTMLElement;
+  const click = async (e: Element | null) => {
+    (e as HTMLElement).click();
+    await flush();
+  };
+  const view = (name: string) => click($(`show-${name}`));
+  const mark = async (id: string) => {
+    const box = document.querySelector(`.summary[data-id="${id}"] .mark-box input`) as HTMLInputElement;
+    box.checked = true;
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+    await flush();
+  };
+  const resize = async (to: number) => {
+    width = to;
+    window.dispatchEvent(new Event('resize'));
+    await flush();
+  };
+  const escape = async (from: Element = document.body) => {
+    from.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await flush();
+  };
+  const bar = () => $('optionLine');
+  const inBar = (action: string) => bar().querySelector<HTMLElement>(`[data-action="${action}"]`);
+  const moreBox = () => bar().querySelector<HTMLElement>('.option-more')!;
+  const actionsInBar = () => [...bar().querySelectorAll<HTMLElement>('[data-action]')].map((b) => b.dataset.action).sort();
+  const noBar = () => {
+    expect(bar().hidden).toBe(true);
+    expect(bar().childElementCount).toBe(0);
+    expect(document.body.classList.contains('with-option-line')).toBe(false);
+    expect(document.body.style.getPropertyValue('--option-line-height')).toBe('');
+  };
+
+  beforeAll(async () => {
+    resetBoardWindow();
+    mountBoard({
+      scripts: ['a11y.js', '../lib/queueGraph.js', 'graph.js', 'plan.js', 'performance.js', '../lib/queueDecisions.js', 'board/'],
+      before() {
+        w.matchMedia = (query: string) => ({
+          get matches() {
+            const max = /max-width: (\d+)px/.exec(query);
+            return !!max && width <= Number(max[1]);
+          },
+          addEventListener() {},
+          removeEventListener() {},
+        });
+        w.fetch = async (filePath: string) => ({
+          ok: true,
+          status: 200,
+          json: async () =>
+            filePath.startsWith('/api/state')
+              ? filePath.includes('version=v1')
+                ? { version: 'v1', unchanged: true }
+                : state
+              : { ok: false, message: 'not in this test' },
+        });
+      },
+    });
+    await flush();
+  }, 60_000);
+
+  it('nothing selected: no bar and no extra space', () => {
+    expect($('show-flat').getAttribute('aria-selected')).toBe('true');
+    noBar();
+  });
+
+  it('the selection bar shows only in views with tick boxes; a view change keeps the selection and the bar comes back', async () => {
+    await mark('EX-1');
+    expect(bar().hidden).toBe(false);
+    expect(document.body.style.getPropertyValue('--option-line-height')).toMatch(/^\d+px$/);
+    for (const name of ['graph', 'plan', 'statistics', 'decisions']) {
+      await view(name);
+      noBar();
+    }
+    // Esc in a view that does not show the selection leaves it alone.
+    await view('graph');
+    await escape();
+    await view('lanes');
+    expect(bar().hidden).toBe(false);
+    await view('flat');
+    expect(bar().hidden).toBe(false);
+    expect(document.querySelector<HTMLInputElement>('.summary[data-id="EX-1"] .mark-box input')!.checked).toBe(true);
+  });
+
+  it('on a phone the bar is one row, and every action of the wide bar can still be reached', async () => {
+    const row = [...bar().querySelectorAll<HTMLElement>('.option-buttons > button')];
+    expect(row.map((b) => b.dataset.action)).toEqual(['project', 'park', 'more', 'clear']);
+    expect(row.map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual([
+      'Move to project',
+      'Put on hold',
+      'More',
+      'Clear selection',
+    ]);
+    const phone = actionsInBar().filter((a) => a !== 'more');
+    await resize(1440);
+    expect(inBar('more')).toBeNull();
+    expect(phone).toEqual(actionsInBar());
+    expect(phone).toContain('batch-in');
+    await resize(390);
+  });
+
+  it('More opens above the bar, stays open over a redraw, and Esc closes it but keeps the selection', async () => {
+    expect(moreBox().hidden).toBe(true);
+    inBar('more')!.focus();
+    await click(inBar('more'));
+    expect(inBar('more')!.getAttribute('aria-expanded')).toBe('true');
+    expect(moreBox().hidden).toBe(false);
+    await resize(389);
+    expect(moreBox().hidden).toBe(false);
+    expect((document.activeElement as HTMLElement).dataset.action).toBe('more');
+    await escape(inBar('more')!);
+    expect(moreBox().hidden).toBe(true);
+    expect(bar().hidden).toBe(false);
+  });
+
+  it('an action under More opens its dialog and closes More; a press outside closes it too', async () => {
+    await click(inBar('more'));
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    expect(moreBox().hidden).toBe(true);
+    await click(inBar('more'));
+    await click(inBar('label'));
+    expect(document.getElementById('bulk-label')).not.toBeNull();
+    expect(moreBox().hidden).toBe(true);
+    await escape($('bulk-label'));
+  });
+
+  it('Clear selection empties the selection and takes the bar and its space away', async () => {
+    await click(inBar('clear'));
+    noBar();
+    expect(document.querySelector('.summary.marked')).toBeNull();
+  });
+
+  it('a chosen chain says the id and the counts in short, with a Clear button', async () => {
+    // Pressing a card opens its panel and chooses its chain.
+    await click(document.querySelector(`.summary[data-id="${LONG}"] .summary-button`));
+    const line = document.querySelector('.chain-line')!;
+    expect(line.querySelector('.stripe-name')!.textContent).toBe(`Chain of ${LONG}: 1 before, 1 after`);
+    expect(line.textContent).not.toMatch(/faded|Esc/);
+    await click(line.querySelector('[aria-label="Clear chain"]'));
+    expect(document.querySelector('.chain-line')).toBeNull();
+  });
+
+  it('When a slot frees up shows the first task whole and the rest behind "+N more"', async () => {
+    const waiting = data.next.whenAvailable.length as number;
+    expect(waiting).toBeGreaterThan(1);
+    const shown = () => document.querySelectorAll('.stripe-next .next-summary').length;
+    const more = () => document.querySelector('.next-more')!;
+    expect(shown()).toBe(1);
+    expect(more().textContent).toBe(`+${waiting - 1} more`);
+    await click(more());
+    expect(shown()).toBe(waiting);
+    expect(more().getAttribute('aria-expanded')).toBe('true');
+    await click(more());
+    expect(shown()).toBe(1);
+  });
+
+  it('"How focus works" is a fold button with a chevron', async () => {
+    await view('plan');
+    const toggle = $('focus-how-toggle');
+    expect(toggle.className).toBe('fold-button');
+    expect(toggle.firstElementChild!.className).toBe('fold-chevron');
+  });
+  /* eslint-enable @typescript-eslint/no-explicit-any, @typescript-eslint/no-require-imports */
 });

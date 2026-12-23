@@ -21,6 +21,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { CLIENT, boardScripts, boardSource } from './boardClient';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 // The board never prints its key (0l bolk 5): it writes the link to this file.
 const KF = keyFileArgs();
@@ -548,6 +549,43 @@ describe('the board server: the Timeline (T-A) is read only', () => {
     expect(fs.readFileSync(queueFile).equals(before)).toBe(true);
     expect(fs.statSync(queueFile).mtimeMs).toBe(stamp);
   }, 60_000);
+
+  // TIMELINE-HISTORY-1: the backtest is counted in a worker. On the server's own thread it held every request for as long
+  // as it took (about 30 s on a queue this size with its archive). The test above has turned the Timeline on.
+  it('answers /api/state while the backtest of a 1,000 task queue is counted', async () => {
+    const folder = path.join(root, 'q');
+    const queueFile = path.join(folder, 'queue.json');
+    const archive = path.join(folder, 'queue-archive.json');
+    const before = fs.readFileSync(queueFile);
+    const now = Date.now();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const row = (id: string, i: number, extra: object) => ({
+      id, title: id, class: ['K', 'D', 'U'][i % 3], domain: `d${i % 7}`, mission: 'Work.', content_min: 20 + (i % 4) * 20, value: 5, owned_files: [`f${i % 30}.js`], ...extra,
+    });
+    const done = Array.from({ length: 960 }, (_, i) => {
+      const end = now - 3_600_000 - Math.floor((i / 960) * 13.5 * 86_400_000);
+      const start = end - (15 + ((i * 37) % 90)) * 60_000;
+      return row(`H-${i}`, i, { status: 'done', added_at: iso(start - ((i * 13) % 20) * 3_600_000), started: iso(start), done: iso(end) });
+    });
+    const open = Array.from({ length: 40 }, (_, i) => row(`W-${i}`, i, { status: 'waiting', added_at: iso(now - 3_600_000) }));
+    const get = async (p: string) => (await (await fetch(`${base}${p}`, { headers: { 'x-queue-key': key } })).json()) as any;
+    try {
+      seedQueue(folder, { limits: { maxConcurrent: 3 }, projects: {}, tasks: [...done.slice(0, 100), ...open] } as any);
+      fs.writeFileSync(archive, JSON.stringify({ version: 1, tasks: done.slice(100) }));
+      await get('/api/state');
+      expect((await get('/api/schedule?part=bars')).data.enabled).toBe(true);
+      let counted = false;
+      const backtest = get('/api/schedule?part=backtest').finally(() => (counted = true));
+      for (let i = 0; i < 3; i += 1) {
+        expect((await get('/api/state')).version).toBeTruthy();
+        expect(counted, `state answer ${i + 1} came before the backtest`).toBe(false);
+      }
+      expect((await backtest).data.backtest.checked).toBeGreaterThan(5);
+    } finally {
+      fs.writeFileSync(queueFile, before);
+      fs.rmSync(archive, { force: true });
+    }
+  }, 180_000);
 });
 
 // ---- Kept from the cut board UI tests (TC-1a): the key, the text-only client and the plan write routes ----

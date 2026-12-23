@@ -377,9 +377,18 @@ describe('ARCHIVE-READERS-1: readers of queue.resolutions still see an archived 
     const q = archived();
     expect(S.responseTimesOf(q)).toEqual([]);
     expect(S.responseTimesOf(QA.withArchive(q, folder))).toEqual(before);
-    // withArchivedQuestions alone is not enough here: the wait counts from the first task waiting on the question, and
-    // D moved too (so a statistics caller reads withArchive, as queue-board/data/statistics.mjs does).
-    expect(S.responseTimesOf(QA.withArchivedQuestions(q, folder))).not.toEqual(before);
+    // TIME-HONEST-1: the wait counts from the question's own time, so the archived questions alone are enough.
+    expect(S.responseTimesOf(QA.withArchivedQuestions(q, folder))).toEqual(before);
+    // A question with no time counts from the first task waiting on it, and D moved too: then only withArchive will do
+    // (what queue-board/data/statistics.mjs reads).
+    const noTime = (x: any) => {
+      delete x.question.OLDQ.added_at;
+      return x;
+    };
+    const old = S.responseTimesOf(noTime(live()));
+    expect(old).toHaveLength(2);
+    expect(S.responseTimesOf(noTime(QA.withArchive(q, folder)))).toEqual(old);
+    expect(S.responseTimesOf(noTime(QA.withArchivedQuestions(q, folder)))).toHaveLength(1);
   });
 
   it('eventStatistics ownerActionTimes and ownerTouched (the autonomy figures): the same over withArchive', () => {
