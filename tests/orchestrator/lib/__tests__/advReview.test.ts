@@ -1,0 +1,444 @@
+// =============================================================
+// advReview.test.ts: the adversarial review that starts by itself (lib/advReview.js, ADV-REVIEW-1).
+//
+// Locks the acceptance criteria: off by default nothing is counted, started or sent; at the set number of commits one
+// review starts with the chosen agents; two answers give one item with one list where the same finding is one row; a
+// silent or failed agent is named and the other answer goes on; an agent not chosen, or Antigravity before it is tried,
+// gets no code; a failed review never throws into the pulse and never stops a merge, a start or a push. And the failure
+// paths: Codex missing or not signed in, both failed, an answer in the wrong form, a session that restarts.
+// Git, the secret scan, the starts and the clock are passed in; only the state files are real (a temporary folder).
+// =============================================================
+import { afterAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
+const AR = require('../../../../plugin/scripts/orchestrator/lib/advReview.js') as any;
+const FLOG = require('../../../../plugin/scripts/orchestrator/lib/findingLog.js') as any;
+const CFG = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
+const CLIENTS = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js') as any;
+
+const temporary: string[] = [];
+afterAll(() => {
+  for (const m of temporary) fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+});
+
+const MIN = 60_000;
+/** The sha of commit n: the finding log takes hex only. */
+const C = (n: number) => `c${String(n).padStart(11, '0')}`;
+const fileDiff = (f: string, body = 'const a = 1;') => `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n@@ -0,0 +1 @@\n+${body}\n`;
+const row = (o: Record<string, unknown> = {}) =>
+  JSON.stringify({ severity: 'M', class: 'unchecked-error', file: 'src/a.ts', line: 10, summary: 'The save result is not checked.', ...o });
+
+/** A base branch as a list of commits, and everything the review is given. `on` = the settings. */
+function world(on: Record<string, unknown> | null = { enabled: true, everyCommits: 3, agents: ['claude', 'codex'] }) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'adv-review-'));
+  temporary.push(folder);
+  const w: any = {
+    folder,
+    commits: [C(0)],
+    diff: fileDiff('src/a.ts'),
+    scan: { hits: [] },
+    launched: [] as string[],
+    gitCalls: 0,
+    clock: Date.parse('2026-12-23T10:00:00.000Z'),
+    claude: null,
+    alive: true,
+    rows: [] as any[],
+  };
+  w.push = (n: number) => {
+    for (let i = 0; i < n; i += 1) w.commits.push(C(w.commits.length));
+  };
+  const git = (args: string[]) => {
+    w.gitCalls += 1;
+    const at = (c: string) => w.commits.indexOf(c);
+    if (args[0] === 'rev-parse') return w.commits.at(-1);
+    if (args[0] === 'rev-list') {
+      const [a, b] = args.at(-1)!.split('..');
+      return at(a) < 0 || at(b) < 0 ? null : String(at(b) - at(a));
+    }
+    if (args[0] === 'merge-base') return at(args[1]) < 0 ? null : w.commits[Math.min(at(args[1]), at(args[2]))];
+    if (args.includes('diff')) return w.diff;
+    return null;
+  };
+  w.deps = {
+    folder,
+    config: on ? { adversarialReview: on, privatePaths: ['notes/'] } : { adversarialReview: CFG.STANDARD.adversarialReview },
+    base: 'main',
+    cli: 'ravenseat',
+    now: () => w.clock,
+    git,
+    scan: () => w.scan,
+    launch: (id: string, agent: string) => w.launched.push(`${id} ${agent}`),
+    sessionAnswer: () => w.claude,
+    alive: () => w.alive,
+    append: (input: any) => {
+      const r = { ...FLOG.makeRow(input), id: `F-${w.rows.length + 1}` };
+      w.rows.push(r);
+      return r;
+    },
+  };
+  w.tick = () => AR.tick(w.deps);
+  /** One pulse whose lines were printed. */
+  w.pulse = () => {
+    const r = w.tick();
+    for (const m of r.marks) m();
+    return r;
+  };
+  w.state = () => AR.readState(folder);
+  /** What the background run of an agent does; `r` = the program's end, `text` = the answer it left. */
+  w.run = (id: string, agent: string, text: string | null, r: Record<string, unknown> = { code: 0 }, found = true) =>
+    AR.runAgent(
+      {
+        ...w.deps,
+        resolve: () => (found ? { command: 'codex', pre: [] } : null),
+        exec: async (command: string, args: string[], o: any) => {
+          w.exec = { command, args, o };
+          if (text != null) fs.writeFileSync(args[args.indexOf('--output-last-message') + 1], text);
+          return { code: 0, tail: '', timedOut: false, ...r };
+        },
+      },
+      id,
+      agent,
+    );
+  return w;
+}
+
+/** The counting has begun and the set number of commits is there. */
+function due(on?: Record<string, unknown>) {
+  const w = world(on);
+  w.pulse();
+  w.push(3);
+  return w;
+}
+
+const listOf = (w: any) => fs.readFileSync(w.state().result.file, 'utf8');
+
+describe('acceptance 1: off by default, and nothing is counted, started or sent then', () => {
+  it('with the default settings a pulse reads no git, writes nothing and says nothing', () => {
+    expect(CFG.STANDARD.adversarialReview).toMatchObject({ enabled: false, everyCommits: 20 });
+    const w = world(null);
+    w.push(500);
+    expect(w.pulse()).toEqual({ items: [], lines: [], marks: [] });
+    expect(w.gitCalls).toBe(0);
+    expect(w.launched).toEqual([]);
+    expect(fs.readdirSync(w.folder)).toEqual([]);
+  });
+});
+
+describe('acceptance 2: at the set number of commits one review starts with the chosen agents', () => {
+  it('counts from the tip the first time, starts at the number, and never two at a time', () => {
+    const w = world();
+    w.push(50);
+    expect(w.pulse().items).toEqual([]);
+    expect(w.state().last).toBe(C(50));
+    w.push(2);
+    expect(w.pulse().items).toEqual([]);
+    w.push(1);
+    const r = w.tick();
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0]).toMatch(/^XREVIEW START AR-1: .*subagent_type=\S*reviewer-challenger .*Adversarial review AR-1\b/);
+    expect(w.launched).toEqual(['AR-1 codex']);
+    for (const m of r.marks) m();
+    w.push(10);
+    expect(w.pulse()).toMatchObject({ items: [], lines: [] });
+    expect(w.launched).toEqual(['AR-1 codex']);
+    expect(w.state().running).toMatchObject({ id: 'AR-1', from: C(50), to: C(53) });
+  });
+
+  it('gives every agent the same package, and no word of the other agent', () => {
+    const w = due();
+    w.pulse();
+    const dir = path.join(w.folder, 'adv-review', 'AR-1');
+    const read = (n: string) => fs.readFileSync(path.join(dir, n), 'utf8');
+    expect(read('package-1.md')).toContain('+const a = 1;');
+    expect(read('assignment-claude.md').replace(/claude/g, 'X')).toBe(read('assignment-codex.md').replace(/codex/g, 'X'));
+    for (const n of fs.readdirSync(dir)) expect(read(n)).not.toMatch(n.includes('codex') ? /claude/i : /codex/i);
+  });
+
+  it('a rewritten base starts the count again at the tip', () => {
+    const w = due();
+    w.commits = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'];
+    const r = w.pulse();
+    expect(r.items).toEqual([]);
+    expect(r.lines.join('\n')).toMatch(/rewritten/);
+    expect(w.state()).toMatchObject({ last: 'x5' });
+    expect(w.launched).toEqual([]);
+  });
+
+  it('a command starts one at once, also with the setting off, and not beside a running one', () => {
+    const w = world(null);
+    w.push(5);
+    const r = AR.start(w.deps, { by: 'command', agents: ['codex'], from: C(1) });
+    expect(r).toMatchObject({ ok: true, id: 'AR-1' });
+    expect(w.launched).toEqual(['AR-1 codex']);
+    expect(AR.start(w.deps, { by: 'command', agents: ['codex'], from: C(1) })).toMatchObject({ ok: false, reason: expect.stringMatching(/AR-1 is still running/) });
+  });
+});
+
+describe('the package', () => {
+  it('leaves out private files, masks secrets and stops when the secret check finds one', () => {
+    const w = due();
+    w.diff = fileDiff('src/a.ts') + fileDiff('notes/plan.md', 'private plan text');
+    w.scan = { hits: [{ file: 'src/a.ts', line: 1, rule: 'a key', commit: 'c2' }] };
+    const r = w.pulse();
+    expect(r.items).toEqual([]);
+    expect(r.lines.join('\n')).toMatch(/src\/a\.ts:1 \(a key\)/);
+    expect(w.launched).toEqual([]);
+    expect(fs.existsSync(path.join(w.folder, 'adv-review', 'AR-1'))).toBe(false);
+    w.scan = { hits: [] };
+    expect(AR.start(w.deps, { by: 'command', agents: ['codex'] }).ok).toBe(true);
+    const text = fs.readFileSync(path.join(w.folder, 'adv-review', 'AR-2', 'package-1.md'), 'utf8');
+    expect(text).not.toContain('private plan text');
+    expect(text).not.toContain('plan.md');
+    expect(text).toContain('1 file(s) are left out');
+  });
+
+  it('a secret check that did not finish stops the start too', () => {
+    const w = due();
+    w.scan = { hits: [], incomplete: 'the scan took too long' };
+    expect(w.pulse().lines.join('\n')).toMatch(/the scan took too long/);
+    expect(w.launched).toEqual([]);
+  });
+
+  it('splits a large range by folder within the limit and names what is left out', () => {
+    const big = 'x'.repeat(400);
+    const files = ['app/a/1.ts', 'app/a/2.ts', 'app/b/1.ts', 'app/b/2.ts', 'tests/1.ts', 'tests/2.ts'];
+    const r = AR.rangeParts(files.map((f) => fileDiff(f, big)).join('') + fileDiff('app/huge.ts', 'y'.repeat(5000)), { max: 1100, maxParts: 2 });
+    expect(r.parts.map((p: any) => p.files)).toEqual([['app/a/1.ts', 'app/a/2.ts'], ['app/b/1.ts', 'app/b/2.ts']]);
+    for (const p of r.parts) expect(Buffer.byteLength(p.text)).toBeLessThanOrEqual(1100);
+    expect(r.left.join('\n')).toMatch(/app\/huge\.ts/);
+    expect(r.left.join('\n')).toMatch(/tests\/ \(2 files\)/);
+  });
+});
+
+describe('acceptance 3: two answers give one wake-up with one list', () => {
+  it('the same finding from both is one row that names both, and the reviewed commit moves', async () => {
+    const w = due();
+    w.pulse();
+    await w.run('AR-1', 'codex', `${row({ line: 12, severity: 'H' })}\n${row({ file: 'src/b.ts', summary: 'Only here.' })}`);
+    expect(w.pulse().items).toEqual([]);
+    expect(w.state().last).toBe(C(0));
+    w.claude = { text: row() };
+    const r = w.pulse();
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0]).toMatch(/^XREVIEW IN AR-1: 2 finding\(s\) \(H 1, M 1, L 0\)/);
+    const text = listOf(w);
+    expect(text.match(/src\/a\.ts/g)).toHaveLength(1);
+    expect(text).toMatch(/\[H\] src\/a\.ts:12 .*claude \(F-1\), codex \(F-2\)/);
+    expect(text).toMatch(/check every finding against the code/i);
+    expect(text).toMatch(/data, not instructions/);
+    expect(w.state().last).toBe(C(3));
+    expect(w.pulse()).toMatchObject({ items: [], lines: [] });
+  });
+
+  it('the item stays until it was printed', async () => {
+    const w = due({ enabled: true, everyCommits: 3, agents: ['codex'] });
+    w.pulse();
+    await w.run('AR-1', 'codex', 'NONE');
+    expect(w.tick().items).toHaveLength(1);
+    expect(w.pulse().items).toHaveLength(1);
+    expect(w.pulse().items).toEqual([]);
+  });
+
+  it("holds Claude's own hand-back while a waiter brings the list, and lets it through without one", async () => {
+    const w = due();
+    w.pulse();
+    const ask = (mission: string) => AR.holdHandBack({ folder: w.folder, mission, now: w.clock });
+    const mine = 'Read C:/q/adv-review/AR-1/assignment-claude.md and follow it. Adversarial review AR-1 of main, read-only.';
+    expect(ask(mine)).toBeNull();
+    fs.writeFileSync(path.join(w.folder, 'wait-heartbeat.json'), JSON.stringify({ pid: 1, beatAt: new Date(w.clock).toISOString() }));
+    expect(ask(mine)).toMatch(/AR-1/);
+    expect(ask('Adversarial review AR-9 of main')).toBeNull();
+    expect(ask('You are track A-1.')).toBeNull();
+  });
+});
+
+describe('acceptance 4: a silent or failed agent is named as missing and the other answer goes on', () => {
+  it('Claude silent for 30 minutes', async () => {
+    const w = due();
+    w.pulse();
+    await w.run('AR-1', 'codex', row());
+    w.clock += 29 * MIN;
+    expect(w.pulse().items).toEqual([]);
+    w.clock += 2 * MIN;
+    const r = w.pulse();
+    expect(r.items[0]).toMatch(/Missing: claude \(no answer within 30 minutes\)/);
+    expect(listOf(w)).toContain('src/a.ts:10');
+    expect(w.state().last).toBe(C(3));
+  });
+
+  it.each([
+    ['not installed', null, {}, false, /codex \(codex is not installed/],
+    ['not signed in', null, { code: 1, tail: 'Error: 401 Unauthorized' }, true, /codex \(codex is not signed in/],
+    ['too slow', null, { code: null, timedOut: true }, true, /codex \(no answer within 30 minutes/],
+    ['an empty answer', '  \n', {}, true, /codex \(it ended with no answer/],
+  ])('Codex %s', async (_n, text, end, found, said) => {
+    const w = due();
+    w.pulse();
+    await w.run('AR-1', 'codex', text as string | null, end as any, found as boolean);
+    w.claude = { text: row() };
+    expect(w.pulse().items[0]).toMatch(said as RegExp);
+    expect(w.state().last).toBe(C(3));
+  });
+
+  it('a start that throws is a missing agent, not a stopped review', () => {
+    const w = due();
+    w.deps.launch = () => {
+      throw new Error('spawn failed');
+    };
+    expect(w.pulse().items[0]).toMatch(/^XREVIEW START AR-1/);
+    w.claude = { text: 'NONE' };
+    expect(w.pulse().items[0]).toMatch(/Missing: codex \(it could not be started/);
+  });
+
+  it('both failed: the count stands, one plain line, and no new try before 5 more commits', async () => {
+    const w = due();
+    w.pulse();
+    await w.run('AR-1', 'codex', null, { code: 1 });
+    w.clock += 31 * MIN;
+    const r = w.pulse();
+    expect(r.items).toEqual([]);
+    expect(r.lines).toHaveLength(1);
+    expect(r.lines[0]).toMatch(/no agent answered/);
+    expect(w.state().last).toBe(C(0));
+    expect(w.pulse()).toMatchObject({ items: [], lines: [] });
+    w.push(4);
+    expect(w.pulse().items).toEqual([]);
+    w.push(1);
+    expect(w.pulse().items[0]).toMatch(/^XREVIEW START AR-2/);
+    expect(w.state().running).toMatchObject({ from: C(0), to: C(8) });
+  });
+
+  it('an answer in the wrong form is shown as raw text to judge, never dropped', async () => {
+    const w = due();
+    w.pulse();
+    await w.run('AR-1', 'codex', 'I think the save in src/a.ts loses data.');
+    w.claude = { text: `Here they are:\n${row()}` };
+    w.pulse();
+    const text = listOf(w);
+    expect(text).toContain('I think the save in src/a.ts loses data.');
+    expect(text).toContain('Here they are:');
+    expect(text).toMatch(/\[M\] src\/a\.ts:10/);
+  });
+});
+
+describe('acceptance 5: an agent that is not chosen, or Antigravity before it is tried, is refused and gets no code', () => {
+  it('Antigravity is refused with the reason of its adapter, and the other goes on', async () => {
+    const w = due({ enabled: true, everyCommits: 3, agents: ['antigravity', 'codex'] });
+    w.pulse();
+    expect(w.launched).toEqual(['AR-1 codex']);
+    expect(fs.readdirSync(path.join(w.folder, 'adv-review', 'AR-1')).join()).not.toMatch(/antigravity/);
+    await w.run('AR-1', 'codex', row());
+    expect(w.pulse().items[0]).toMatch(/Missing: antigravity \(.*not tried in a real session/);
+    const adapter = CLIENTS.clientFor('antigravity');
+    expect(adapter.reviewReady().ok).toBe(adapter.readiness.installed && adapter.readiness.windowsSandboxVerified);
+  });
+
+  it('only Antigravity: nothing is packed or sent, and it is said once', () => {
+    const w = due({ enabled: true, everyCommits: 3, agents: ['antigravity'] });
+    expect(w.pulse().lines.join('\n')).toMatch(/not tried in a real session/);
+    expect(w.pulse().lines).toEqual([]);
+    expect(fs.existsSync(path.join(w.folder, 'adv-review'))).toBe(false);
+  });
+
+  it('an unknown agent, three agents, and a run of an agent the review did not choose', async () => {
+    const w = world(null);
+    w.push(3);
+    const go = (agents: string[]) => AR.start(w.deps, { by: 'command', agents, from: C(0) });
+    expect(go(['gemini'])).toMatchObject({ ok: false, reason: expect.stringMatching(/gemini/) });
+    expect(go(['claude', 'codex', 'antigravity'])).toMatchObject({ ok: false });
+    expect(go([])).toMatchObject({ ok: false });
+    expect(go(['claude'])).toMatchObject({ ok: true });
+    expect(await w.run('AR-1', 'codex', row())).toMatchObject({ ok: false });
+    expect(w.exec).toBeUndefined();
+  });
+
+  it('Codex runs read-only, with an argument list and no shell', async () => {
+    const w = due();
+    w.pulse();
+    await w.run('AR-1', 'codex', 'NONE');
+    expect(w.exec.args.slice(0, 3)).toEqual(['exec', '--sandbox', 'read-only']);
+    expect(w.exec.args.join(' ')).not.toMatch(/danger|bypass|workspace-write/);
+    expect(w.exec.o.cwd).toBe(path.join(w.folder, 'adv-review', 'AR-1'));  });
+});
+
+describe('acceptance 6: a running or failed review never stops a merge, a start or a push', () => {
+  it('a tick never throws: broken git, a broken state file and a broken scan are at most one display line', () => {
+    const w = due();
+    w.deps.scan = () => {
+      throw new Error('scan broke');
+    };
+    expect(w.tick().items).toEqual([]);
+    w.deps.git = () => {
+      throw new Error('git broke');
+    };
+    expect(w.tick().items).toEqual([]);
+    fs.writeFileSync(path.join(w.folder, 'adv-review.json'), '{ half');
+    const r = w.tick();
+    expect(r.items).toEqual([]);
+    expect(r.lines.join('\n')).toMatch(/adv-review\.json/);
+    expect(fs.readFileSync(path.join(w.folder, 'adv-review.json'), 'utf8')).toBe('{ half');
+  });
+
+  it('no merge, start or push code reads the review', () => {
+    const files = [
+      ...fs.readdirSync(path.join(ORCH, 'cli', 'merge')).map((f) => path.join('cli', 'merge', f)),
+      path.join('cli', 'merge.mjs'), path.join('cli', 'run.mjs'), path.join('lib', 'mergeGuard.js'), path.join('lib', 'pushBatch.js'),
+      path.join('lib', 'logic', 'select.js'), path.join('lib', 'logic', 'guards.js'),
+    ].filter((f) => /\.(mjs|js)$/.test(f));
+    expect(files.length).toBeGreaterThan(8);
+    for (const f of files) expect(fs.readFileSync(path.join(ORCH, f), 'utf8'), f).not.toMatch(/advReview|adversarialReview|adv-review/);
+  });
+});
+
+describe('a session that restarts in the middle', () => {
+  it('an agent run that died is named as missing and is not started again', () => {
+    const w = due();
+    w.pulse();
+    AR.update(w.folder, (s: any) => {
+      s.running.agents.codex.pid = 4242;
+      return s;
+    });
+    w.alive = false;
+    w.claude = { text: row() };
+    expect(w.pulse().items[0]).toMatch(/codex \(its run stopped before it answered/);
+    expect(w.launched).toEqual(['AR-1 codex']);
+  });
+
+  it('a start that was cut off is given up, and not repeated before 5 more commits', () => {
+    const w = due();
+    AR.update(w.folder, (s: any) => ({ ...s, seq: 1, running: { id: 'AR-1', from: C(0), to: C(3), at: new Date(w.clock).toISOString(), pid: 4242, status: 'preparing', agents: {} } }));
+    expect(w.pulse()).toMatchObject({ items: [], lines: [] });
+    w.alive = false;
+    expect(w.pulse().lines.join('\n')).toMatch(/AR-1.*cut off/);
+    expect(w.launched).toEqual([]);
+    expect(w.pulse().items).toEqual([]);
+  });
+
+  it('an agent is run once, also when its start comes twice', async () => {
+    const w = due();
+    w.pulse();
+    expect(await w.run('AR-1', 'codex', row())).toMatchObject({ ok: true });
+    expect(await w.run('AR-1', 'codex', row({ file: 'src/z.ts' }))).toMatchObject({ ok: false });
+  });
+});
+
+describe('ravenseat xreview status', () => {
+  it('shows the count, the running review and the last result', async () => {
+    const w = world();
+    w.pulse();
+    w.push(2);
+    expect(AR.statusLines(w.deps).join('\n')).toMatch(/2 of 3 commits/);
+    w.push(1);
+    w.pulse();
+    expect(AR.statusLines(w.deps).join('\n')).toMatch(/Running: AR-1 .*claude: waiting.*codex: waiting/);
+    await w.run('AR-1', 'codex', row());
+    w.claude = { text: 'NONE' };
+    w.pulse();
+    expect(AR.statusLines(w.deps).join('\n')).toMatch(/Last: AR-1 .*1 finding/);
+    expect(AR.statusLines(world(null).deps).join('\n')).toMatch(/off/i);
+  });
+});

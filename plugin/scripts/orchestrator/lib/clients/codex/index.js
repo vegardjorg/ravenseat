@@ -142,6 +142,17 @@ function dispatch(d) {
   return { command: FLAGS.bin, args, cwd: worktree, report, sandbox: FLAGS.readOnly, line: commandLine(FLAGS.bin, args) };
 }
 
+/**
+ * ADV-REVIEW-1 (lib/advReview.js): may the adversarial review send code here, and the run it starts by itself: read-only,
+ * as an argument list. Whether Codex is installed and signed in shows when it runs. --skip-git-repo-check (in `codex exec
+ * --help`, codex-cli 0.179.0): `cwd` is the package folder, which is outside a repo when the data folder is.
+ */
+const reviewReady = () => ({ ok: true, reason: null });
+const reviewRun = ({ cwd, report, prompt }) => ({
+  command: FLAGS.bin,
+  args: [FLAGS.exec, FLAGS.sandbox, FLAGS.readOnly, '--skip-git-repo-check', FLAGS.cd, cwd, FLAGS.lastMessage, report, prompt],
+});
+
 /** The printed command, or the argument list when one argument cannot be quoted for both shells. */
 function printable(x) {
   return x.line ?? `${x.command} with the arguments ${JSON.stringify(x.args)}`;
@@ -335,4 +346,6 @@ module.exports = {
   readiness,
   createConnection,
   readOutput,
+  reviewReady,
+  reviewRun,
 };
