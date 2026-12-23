@@ -7,6 +7,9 @@
 // are not counted in the times, and the number excluded is in the answer.
 // =============================================================
 import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 type Task = {
   id: string;
@@ -264,6 +267,45 @@ describe('TIME-HONEST-1: quiet time is not work', () => {
   it('a gap across two tasks is named once', () => {
     const task = { started: at(0), delivered: at(140), done: at(160) };
     expect(run([task, task], log(20, 120)).excluded.quiet).toEqual({ gaps: 1, minutes: 100 });
+  });
+
+  it('a gap that starts before a task: only the part inside it leaves its times, and excluded.quiet names the whole gap', () => {
+    // Quiet from 20 to 120; the task started at 100, so 20 of the 100 minutes are its own.
+    const s = run([{ started: at(100), delivered: at(150), done: at(170) }], log(20, 120));
+    expect(times(s)).toEqual({ cycle: 50, work: 30, review: 20 });
+    expect(s.excluded.quiet).toEqual({ gaps: 1, minutes: 100 });
+  });
+
+  it('the Statistics page passes the whole time log, so the quiet time leaves its times', async () => {
+    const { statisticsData } = (await import('../../../../plugin/scripts/orchestrator/queue-board/data/statistics.mjs')) as any;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'statistics-quiet-'));
+    const saved = process.env.QUEUE_CONFIG;
+    try {
+      const file = (name: string, text: string) => (fs.writeFileSync(path.join(dir, name), text), path.join(dir, name));
+      process.env.QUEUE_CONFIG = file('queue.config.json', '{}');
+      const from = Date.now() - 300 * 60_000;
+      const ago = (min: number) => new Date(from + min * 60_000).toISOString();
+      const rows = log(20, 120).map((r) => ({ ...r, time: new Date(Date.parse(r.time) - Date.parse(at(0)) + from).toISOString(), event: 'fill' }));
+      const page = statisticsData({
+        ROOT: dir, MAIN_TREE: dir, FOLDER: dir, REAL: { FOLDER: dir }, PLAN_FILE: path.join(dir, 'plans.json'), revertedNow: () => new Set(),
+        FILE: file('queue.json', JSON.stringify({ tasks: [{ id: 'T', class: 'K', status: 'done', content_min: 30, started: ago(0), delivered: ago(140), done: ago(160) }] })),
+        TIME_LOG: file('times.jsonl', rows.map((r) => `${JSON.stringify(r)}\n`).join('')),
+      }).statistics().data as Quiet;
+      expect(times(page)).toEqual({ cycle: 60, work: 40, review: 20 });
+      expect(page.excluded.quiet).toEqual({ gaps: 1, minutes: 100 });
+    } finally {
+      if (saved === undefined) delete process.env.QUEUE_CONFIG;
+      else process.env.QUEUE_CONFIG = saved;
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it('responseTimesOf: an answer late in the evening UTC belongs to the next day in Oslo', () => {
+    const RT = S as unknown as { responseTimesOf: (queue: object, option: object) => number[] };
+    const queue = { question: { Q: { added_at: '2026-09-29T22:30:00Z' } }, resolutions: { Q: { time: '2026-09-29T23:30:00Z' } } };
+    expect(RT.responseTimesOf(queue, { days: ['2026-09-30'], tz: 'Europe/Oslo' })).toEqual([60]);
+    expect(RT.responseTimesOf(queue, { days: ['2026-09-29'], tz: 'Europe/Oslo' })).toEqual([]);
+    expect(RT.responseTimesOf(queue, { days: ['2026-09-29'], tz: 'UTC' })).toEqual([60]);
   });
 
   it('M10: a second delivery after a fix round keeps the first delivery time, so review never counts as work', () => {

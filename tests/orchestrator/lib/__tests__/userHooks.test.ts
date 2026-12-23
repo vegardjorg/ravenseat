@@ -133,6 +133,75 @@ describe('readHooks', () => {
   });
 });
 
+describe('readWatchers (PLUGIN-EVENTS-1)', () => {
+  const own = (name: string, more = {}) => ({ plugin: name, cmd: ['node', `.ravenseat/hooks/${name}/index.mjs`], timeoutSec: 5, ...more });
+
+  it('gives one row per plugin with all its names, and never a direct event or a watched one in hooks', () => {
+    const cfg = { hooks: { 'gate.*': [own('a')], 'push.finished': [own('a'), own('b')], 'after.merge': [own('b')] } };
+    expect(UH.readWatchers(cfg)).toEqual({
+      watchers: [
+        { name: 'a', watch: ['gate.*', 'push.finished'], cmd: own('a').cmd, timeoutSec: 5 },
+        { name: 'b', watch: ['push.finished'], cmd: own('b').cmd, timeoutSec: 5 },
+      ],
+    });
+    expect(Object.keys(UH.readHooks(cfg).hooks)).toEqual(['after.merge']);
+    expect(UH.readWatchers({})).toEqual({ watchers: [] });
+  });
+
+  it('refuses an entry that is no plugin, and one with powers, with a plain error', () => {
+    const cfg = { hooks: { '*': [entry, own('a', { may: ['approve'] })], 'before.*': [own('a')] } };
+    expect(UH.readWatchers(cfg)).toEqual({ watchers: [] });
+    const { hooks, errors } = UH.readHooks(cfg);
+    expect(hooks).toEqual({});
+    expect(errors).toHaveLength(3);
+    expect(errors.join('\n')).toMatch(/only a plugin can watch \*[\s\S]*has no powers[\s\S]*hooks\.before\.\*: unknown event/);
+  });
+});
+
+describe('the plugin chain on what a plugin starts (PLUGIN-EVENTS-1)', () => {
+  const UP = require(`${LIB}/userHookPowers.js`);
+  const chainOf = (o: { env?: Record<string, string> }) => o.env?.RAVENSEAT_PLUGIN_CHAIN;
+  type Call = { program: string; args: string[]; chain?: string };
+  const spawnInto = (calls: Call[]) => (program: string, args: string[], o: { env?: Record<string, string> }) => {
+    calls.push({ program, args, chain: chainOf(o) });
+    return { status: 0, stdout: '', stderr: '' };
+  };
+
+  it('the queue command of a grant answer and the push carry the plugin; those of a plain hook carry nothing', async () => {
+    const task = { id: 'A-1', status: 'review', owned_files: ['src/a.js'], file_requests: [{ files: ['src/new.js'] }] };
+    const answers = async (who: object) => {
+      const calls: Call[] = [];
+      const entry = { ...who, may: ['grant-files', 'push'] };
+      const o = { cfg: { baseBranch: 'main', remote: 'origin' }, root: '/p', task, queue: { tasks: [task] }, decide: () => null, log: () => undefined, spawn: spawnInto(calls) };
+      UP.applySync('worktree.created', [{ entry, stdout: '{"grant":["src/new.js"]}' }], o);
+      await UP.applyAll('after.merge', [{ entry, stdout: '{"push":true}' }], o);
+      return calls;
+    };
+    const own = await answers({ name: 'one', plugin: 'one' });
+    expect(own.map((c) => c.program)).toEqual([process.execPath, 'git']);
+    expect(own[0].args.slice(1)).toContain('src/new.js');
+    expect(own.map((c) => c.chain)).toEqual(['one', 'one']);
+    expect((await answers({ name: 'x.mjs' })).map((c) => c.chain)).toEqual([undefined, undefined]);
+  });
+
+  it('runQueue and gitPush on their own', () => {
+    const calls: Call[] = [];
+    const o = { root: '/p', entry: { plugin: 'two' }, spawn: spawnInto(calls) };
+    UP.runQueue(['show'], o);
+    UP.gitPush(['push', 'origin', 'main'], o);
+    expect(calls.map((c) => c.chain)).toEqual(['two', 'two']);
+  });
+
+  it('merge.hooks, tracks.launch and events.onEventCommand get it too, and still no token or track', () => {
+    const { outsideEnv } = require(`${LIB}/outsideEnv.js`);
+    const from = { PATH: 'p', RAVENSEAT_PLUGIN_CHAIN: 'one,two', RAVENSEAT_TRACK: 'A-1', QUEUE_FOLDER: 'q', SOME_KEY: 'fake-key' };
+    expect(outsideEnv({ from, extra: { RAVENSEAT_SHA: 'abc' } })).toEqual({ PATH: 'p', RAVENSEAT_PLUGIN_CHAIN: 'one,two', RAVENSEAT_SHA: 'abc' });
+    expect(outsideEnv({ from: { PATH: 'p' } })).toEqual({ PATH: 'p' });
+    const MH = require(`${LIB}/mergeHooks.js`);
+    expect(MH.buildHookEnv({ task_id: 'A-1' }, { from }).RAVENSEAT_PLUGIN_CHAIN).toBe('one,two');
+  });
+});
+
 describe('the answer', () => {
   it('reads a note, ignores unknown keys, calls anything but one JSON object junk', () => {
     expect(UH.parseAnswer('')).toEqual({ note: null, junk: false, ignored: [] });

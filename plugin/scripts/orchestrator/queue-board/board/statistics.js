@@ -270,6 +270,19 @@ function barGraphAt({ rows, series, tipsFor, format, stroke, summary, line, empt
 /** The width of a value text in the charts' units: about 7.2 a character at the 12 unit font (an estimate). */
 const textWidth = (text) => String(text ?? '').length * 7.2;
 
+/** A label as lines of at most `max` characters, broken at a space when there is one: nothing of it is left out. */
+function labelLines(label, max) {
+  const lines = [];
+  let rest = String(label ?? '');
+  while (rest.length > max) {
+    const space = rest.lastIndexOf(' ', max);
+    const end = space > 0 ? space : max;
+    lines.push(rest.slice(0, end));
+    rest = rest.slice(end).trimStart();
+  }
+  return [...lines, rest];
+}
+
 /**
  * Where a value text starts so no vertical line runs through it (S1): right after the bar, and past every line that
  * would cross it (`lineXs`, the x of the lines in the same rows). Pushed against the right edge `edge` it is drawn
@@ -286,8 +299,8 @@ function valuePlace(barEnd, text, lineXs, edge) {
  * Horizontal bars (charts 2 and 4). `rows`: [{ label, strong?, parts: [{ val, css }], tips, text }]. `axisEnd` (optional)
  * is the end of the axis; without it the axis ends at a round number at or above `max`. The value texts are drawn
  * last, so a text lies on top of the lines, and they move past a line that would cross them. `fitText` (optional) makes
- * room for long labels and value texts, up to a third of the width each; a label that is still too long is cut, and its
- * whole text is the tip.
+ * room for long labels and value texts, up to a third of the width each. When a label does not fit beside its bar, every
+ * label of the chart stands whole on its own line above its bar: a cut one can lose the part that tells two rows apart.
  */
 function horizontalGraphAt({ groups, max, axisEnd, strokes = [], summary, format, empty, fitText = false }) {
   if (!groups.some((g) => g.rows.some((r) => r.parts.some((d) => d.val > 0)))) return emptyChart(empty);
@@ -297,16 +310,18 @@ function horizontalGraphAt({ groups, max, axisEnd, strokes = [], summary, format
     const widest = Math.max(...groups.flatMap((g) => g.rows.map((r) => textWidth(r[key])))) + 14;
     return Math.max(least, Math.min(widest, Math.round(B / 3)));
   };
-  const V = room('label', GW < 450 ? 72 : 96);
+  const beside = room('label', GW < 450 ? 72 : 96);
+  const above = groups.some((g) => g.rows.some((r) => textWidth(r.label) > beside - 8));
+  // Above the bars the left margin only has to hold half of the axis' first number.
+  const V = above ? 24 : beside;
   const HO = room('text', GW < 450 ? 64 : 84);
-  const fits = Math.floor((V - 8) / textWidth('x'));
-  const cut = (label) => (fitText && label.length > fits ? `${label.slice(0, fits - 1)}…` : label);
   const TO = 6;
   const BU = 22;
   const ROW = 14;
   const BETWEEN = 4;
   const GROUP = 14;
-  const height = (g) => g.rows.length * (ROW + BETWEEN) - BETWEEN;
+  const linesOf = (r) => (above ? labelLines(r?.label, Math.floor((B - 8) / textWidth('x'))) : []);
+  const height = (g) => g.rows.reduce((sum, r) => sum + (linesOf(r).length + 1) * ROW + BETWEEN, 0) - BETWEEN;
   const H = TO + groups.reduce((sum, g) => sum + height(g) + GROUP, 0) - GROUP + BU;
   const top = axisEnd > 0 ? axisEnd : format ? axisTop(max, format) : roundUp(max);
   const pw = B - V - HO;
@@ -328,20 +343,23 @@ function horizontalGraphAt({ groups, max, axisEnd, strokes = [], summary, format
   // The x of the lines that cross the rows: the global ones (all rows) plus the group's own.
   const globalXs = strokes.map((st) => x(st.val));
   for (const g of groups) {
-    const y0 = y;
+    // The group's own lines start at its first bar, below a label that stands above it.
+    const y0 = y + linesOf(g.rows[0]).length * ROW;
     const lineXs = [...globalXs, ...(g.strokes ?? []).map((st) => x(st.val))];
     for (const r of g.rows) {
-      svg.append(
+      const label = (text, at) =>
         s('text', {
-          x: V - 8,
-          y: y + ROW - 3,
-          'text-anchor': 'end',
-          class: r.strong ? 'label-strong' : null,
-          text: cut(r.label),
+          ...at,
+          class: [r.strong && 'label-strong', above && 'label-above'].filter(Boolean).join(' ') || null,
+          text,
           // STATS-THINKING-BOX-1: a class label's meaning on hover (classTip).
-          ...(r.labelTip ? tips(r.labelTip) : cut(r.label) !== r.label ? tips(r.label) : {}),
-        }),
-      );
+          ...(r.labelTip ? tips(r.labelTip) : {}),
+        });
+      for (const text of linesOf(r)) {
+        svg.append(label(text, { x: 4, y: y + ROW - 3 }));
+        y += ROW;
+      }
+      if (!above) svg.append(label(r.label, { x: V - 8, y: y + ROW - 3, 'text-anchor': 'end' }));
       const chunk = s('g', tips(r.tips));
       let from = 0;
       for (const d of r.parts) {
@@ -555,7 +573,7 @@ function tile(name, val, under, detail, tone) {
   return el(
     'div',
     // BOARD-STATS-COMPACT-1: one compact line (name and value); the lines under it are read by a screen reader in place
-    // and shown to the eye in the tile's tooltip (hover, or keyboard focus: tabindex), with the name, as it may be cut.
+    // and shown to the eye in the tile's tooltip (hover, or keyboard focus: tabindex). A long name takes two lines.
     { class: tone ? `tile tile-${tone}` : 'tile', tabindex: '0', 'data-tip': tileTip(name, under, detail) },
     el('p', { class: 'tile-name', text: name }),
     // A value in words ("too few answers yet", "no reading") has no digit: the smaller text style, so it does not wrap
@@ -600,15 +618,17 @@ function costAllInTile(d) {
   const under =
     [
       c.direct_median != null ? `direct median ${usd(c.direct_median)}` : null,
+      c.direct_day_priced ? `${counts(c.direct_day_priced)} at the price of their day` : null,
       c.share_pct != null ? `orchestrator ${pctText(c.share_pct)}` : null,
     ]
       .filter(Boolean)
-      .join(' · ') || `${usd(c.total_usd)} / ${counts(c.merged)} merged`;
+      .join(' · ') || `${c.usd == null ? '' : `${usd(c.total_usd)} / `}${counts(c.merged)} merged`;
+  // A cost nobody measured (null) is no $0.00, and has no trend.
   const trend =
-    c.previous != null
+    c.previous != null && c.usd != null
       ? `${c.usd > c.previous ? '↑' : c.usd < c.previous ? '↓' : '→'} ${usd(c.previous)} the ${w} days before`
       : null;
-  return tile(name, usd(c.usd), `all in · ${under}`, trend);
+  return tile(name, c.usd == null ? 'not measured' : usd(c.usd), `all in · ${under}`, trend);
 }
 
 /** ST-B tile 2: done against added per day over the window, with the direction in words and an arrow. */
@@ -1241,6 +1261,12 @@ function reviewerChart(rows) {
     const dismissed = Math.min(x.dismissed, x.runs - fix);
     return [fix, dismissed, x.runs - fix - dismissed];
   };
+  // Every reviewer's name starts the same: without "reviewer-" the part that differs is read first. The tip has it all.
+  const names = rows.map((x) => String(x.type));
+  const short = (type) => {
+    const name = String(type).replace(/^reviewer-(?=.)/, '');
+    return names.includes(name) ? type : name;
+  };
   const value = (x) => (x.fixes === 0 && x.runs >= 10 ? `${plural(x.runs, 'run')} (no fix in ${counts(x.runs)} runs)` : `${plural(x.runs, 'run')}, ${plural(x.fixes, 'fix', 'fixes')}`);
   return graph(
     'Which reviewers pay off',
@@ -1250,7 +1276,7 @@ function reviewerChart(rows) {
           rows: rows.map((x) => {
             const [fix, dismissed, none] = parts(x);
             return {
-              label: x.type,
+              label: short(x.type),
               parts: [{ val: fix, css: 's-fix' }, { val: dismissed, css: 's-review' }, { val: none, css: 's-input' }],
               text: value(x),
               tips: `${x.type}: ${plural(x.runs, 'run')}, ${counts(x.with_findings)} with findings, ${counts(x.fixes)} led to a fix, ${counts(x.dismissed)} dismissed`,
@@ -1733,7 +1759,6 @@ function cache1hAttention(x) {
   if (!x?.attention) return null;
   return {
     text: `The 1h cache: only ${counts(x.read_after_5m_pct, Number.isInteger(Number(x.read_after_5m_pct)) ? 0 : 1)} % of reads come after 5 min, so the 5m cache is likely cheaper.`,
-    label: `1h cache ${counts(x.read_after_5m_pct, Number.isInteger(Number(x.read_after_5m_pct)) ? 0 : 1)} % read after 5 min`,
     tab: 'cost',
   };
 }
@@ -1777,8 +1802,8 @@ function toolErrorsBody(m) {
 const oneDecimal = (x) => counts(x, Number.isInteger(Number(x)) ? 0 : 1);
 
 /**
- * The per-turn check's Needs attention item: one line for all its warnings (the first one's agent type, metric, factor
- * and Claude Code version, then how many more), null when none fires.
+ * The per-turn check's Needs attention item: one line for all its warnings (what it means in plain words, then the first
+ * one's agent type, metric, factor and Claude Code version, and how many more), null when none fires.
  */
 function turnSpikeAttention(t) {
   const w = t?.state === 'ok' && Array.isArray(t.warnings) ? t.warnings : [];
@@ -1786,10 +1811,11 @@ function turnSpikeAttention(t) {
   const x = w[0];
   return {
     text:
-      `${x.type} ${x.metric} per turn is ${oneDecimal(x.ratio)}x its ${t.days}-day median` +
+      `Agents ${x.metric === 'thinking' ? 'think' : 'write'} more per turn than usual: ` +
+      `${x.type} ${x.metric} is ${oneDecimal(x.ratio)}x its ${t.days}-day median` +
       (x.version ? ` on Claude Code ${x.version}` : '') +
       (w.length > 1 ? ` (and ${plural(w.length - 1, 'more warning')})` : '') +
-      ': a model or Claude Code update may have changed it.',
+      '. A model or Claude Code update may have changed it.',
     // The per-type table sits in the Machine tab's Tool errors fold; openStatTab opens and scrolls to it.
     tab: 'errors',
   };
@@ -1845,20 +1871,39 @@ function ciPassRow(ci) {
   };
 }
 
-/** The check load lines of Machine and health (`l` is sections.machine.gateLoad; { text, help } for remarkLine); none without data. */
-function gateLoadLines(l) {
-  const out = [];
+/**
+ * The check load of Machine and health (`l` is sections.machine.gateLoad), as a list of nodes: a table of the commands
+ * that got slower (worst calm load first), then any other command that is slow now (a busy machine, not measured), and
+ * the rest folded under "N checks as usual". Only the reading 'ok' folds, so a slow or unknown reading is never hidden.
+ */
+function gateLoadPart(l) {
+  if (l?.state === 'error') return [el('p', { class: 'empty', text: 'Could not build the check load; reload the board.' })];
+  if (l?.state !== 'ok' || !l.rows?.length) return [el('p', { class: 'empty', text: 'No check has enough timed green runs in the window yet.' })];
   const word = { slower: 'the check itself got slower', busy: 'a busy machine, not a slower check', ok: 'as usual' };
-  if (l?.state === 'error') out.push({ text: 'Could not build the check load; reload the board.' });
-  else if (l?.state === 'ok' && l.rows?.length) {
-    // cicd-RV108: one line per command, so many commands stay easy to scan.
-    out.push({ text: 'Load, the latest green time against the best (calm: enough free memory):', help: 'stat.health.load', label: 'Load' });
-    for (const r of l.rows)
-      out.push({
-        text: `${r.command}: x ${oneDecimal(r.loadNow)} now, ${r.loadCalm == null ? 'under 3 calm runs' : `x ${oneDecimal(r.loadCalm)} calm`}; ${word[r.reading] ?? r.reading}.`,
-      });
-  }
-  return out;
+  const table = (rows) =>
+    scrollBox(
+      metricsTableOf(
+        ['Command', 'Now', 'Calm', 'Reading'],
+        rows.map((r) => [
+          r.command,
+          `x ${oneDecimal(r.loadNow)}`,
+          r.loadCalm == null ? 'under 3 calm runs' : `x ${oneDecimal(r.loadCalm)}`,
+          word[r.reading] ?? r.reading,
+        ]),
+      ),
+    );
+  const slower = l.rows.filter((r) => r.reading === 'slower').sort((a, b) => b.loadCalm - a.loadCalm || b.loadNow - a.loadNow);
+  const other = l.rows.filter((r) => r.reading !== 'slower' && r.reading !== 'ok').sort((a, b) => b.loadNow - a.loadNow);
+  const usual = l.rows.filter((r) => r.reading === 'ok');
+  const shown = [...slower, ...other];
+  return [
+    remarkLine({ text: 'Load, the latest green time against the best (calm: enough free memory):', help: 'stat.health.load', label: 'Load' }),
+    slower.length
+      ? null
+      : el('p', { class: 'graph-remark', text: `No check got slower on a calm machine.${other.length ? ' These were slow in their latest run:' : ''}` }),
+    shown.length ? table(shown) : null,
+    usual.length ? deepFold('load', `${plural(usual.length, 'check')} as usual`, table(usual)) : null,
+  ].filter(Boolean);
 }
 
 /** Guard decisions' slow line (lib/guardLog.js counts().slow): how many, from what time, per guard and the slowest; null when none. */
@@ -2192,27 +2237,26 @@ function statFocusLine(d) {
 }
 
 /**
- * ST-B: the Needs attention items. Each function returns null (nothing to say) or { text, label?, tab }: the line, its
- * short chip label (BOARD-STATS-COMPACT-1; attentionLabel cuts one from the text when none is given) and the sub-tab
- * its link opens (a Statistics section id, or 'decisions' for the Decisions room). Later tasks add items at the END.
+ * ST-B: the Needs attention items. Each function returns null (nothing to say) or { text, tab }: the line (shown whole,
+ * so it says what is wrong in plain words) and the sub-tab its link opens (a Statistics section id, or 'decisions' for
+ * the Decisions room). Later tasks add items at the END.
  */
 const ATTENTION_ITEMS = [
   // The 7-day quota runs out before it resets at this pace (weekQuota.warn: pace over 100 % after the first hours).
   (d) => {
     const q = d.sections?.top?.quota;
     return q?.warn
-      ? { text: `Quota pace ${pctText(q.pace_pct)}: at this rate the weekly quota runs out before it resets.`, label: `Quota pace ${pctText(q.pace_pct)}`, tab: 'cost' }
+      ? { text: `Quota pace ${pctText(q.pace_pct)}: at this rate the weekly quota runs out before it resets.`, tab: 'cost' }
       : null;
   },
   // More added than done in each of the last two weeks.
-  (d) => (d.sections?.top?.growing ? { text: 'More tasks added than done two weeks running: the queue grows.', label: 'Queue grows 2 weeks', tab: 'flow' } : null),
+  (d) => (d.sections?.top?.growing ? { text: 'More tasks added than done two weeks running: the queue grows.', tab: 'flow' } : null),
   // An open owner question older than the open-question warning.
   (d) => {
     const w = d.sections?.top?.waiting;
     return w?.oldest_warn
       ? {
           text: `An owner question has waited ${statDuration(w.oldest_min)} (the warning is at ${statDuration(w.oldest_warn_min)}).`,
-          label: `Question waits ${statDuration(w.oldest_min)}`,
           tab: 'decisions',
         }
       : null;
@@ -2223,7 +2267,6 @@ const ATTENTION_ITEMS = [
     return c?.warn
       ? {
           text: `The orchestrator is ${pctText(c.share_pct)} of all measured cost (the warning is at ${pctText(c.warn_pct)}).`,
-          label: `Orchestrator ${pctText(c.share_pct)} of cost`,
           tab: 'cost',
         }
       : null;
@@ -2277,75 +2320,31 @@ function attentionTargetOk(tab, targets) {
   if (tab === 'decisions') return typeof openDecisions === 'function';
   return targets == null || targets.has(tab);
 }
-/** BOARD-STATS-COMPACT-1: chips shown in the one row before the rest fold into "+N more". */
-const ATTENTION_SHOWN = 3;
-/** "+N more" pressed: the rest of the chips show (the row wraps) through the redraws while the page is open. */
-let attentionAllOpen = false;
-/**
- * A chip's short label: the item's own, else its text up to the first ": " or " (" (the figure is in that part), else
- * the whole text (the chip cuts it with an ellipsis; the tooltip has it all).
- */
-function attentionLabel(x) {
-  if (x?.label) return String(x.label);
-  const s = String(x?.text ?? '');
-  const cuts = [s.indexOf(': '), s.indexOf(' (')].filter((i) => i > 0);
-  return cuts.length ? s.slice(0, Math.min(...cuts)) : s;
-}
-/**
- * One chip: the short label to the eye, the full text to a screen reader in place and to the eye in the tooltip (hover
- * or keyboard focus), and an "Open" link to its tab when that is on the page.
- */
-function attentionChip(x, targets, hidden) {
+/** One chip: the whole line (it wraps, never cut), and an "Open" link to its tab when that is on the page. */
+function attentionChip(x, targets) {
   const where = `Open ${STAT_TAB_NAMES[x.tab] ?? x.tab}`;
   return el(
     'li',
-    { class: 'stat-attention-chip', hidden: hidden || null },
-    el(
-      'span',
-      { class: 'stat-attention-label', tabindex: '0', 'data-tip': x.text },
-      el('span', { 'aria-hidden': 'true', text: attentionLabel(x) }),
-      el('span', { class: 'hidden-for-eye', text: x.text }),
-    ),
+    { class: 'stat-attention-chip' },
+    el('span', { class: 'stat-attention-label', text: x.text }),
     ...(attentionTargetOk(x.tab, targets)
       ? [el('button', { type: 'button', class: 'link-button stat-attention-open', text: 'Open', 'aria-label': where, 'data-tip': where, onclick: () => openStatTab(x.tab) })]
       : []),
   );
 }
 /**
- * The Needs attention strip: null (nothing drawn, 0 px) when no item fires, else ONE row of chips (BOARD-STATS-COMPACT-1):
- * the first ATTENTION_SHOWN, then "+N more" (its tooltip names the rest; a press shows them, the row then wraps). An
- * item's link is left out when its target is missing (the chip stays), so no button leads nowhere.
+ * The Needs attention strip: null (nothing drawn, 0 px) when no item fires, else a chip for EVERY item: a warning is
+ * never folded away to save space. An item's link is left out when its target is missing (the chip stays), so no button
+ * leads nowhere.
  */
 function attentionStrip(d, targets = null) {
   const items = attentionItems(d);
   if (!items.length) return null;
-  const rest = items.slice(ATTENTION_SHOWN);
-  const chips = items.map((x, i) => attentionChip(x, targets, i >= ATTENTION_SHOWN && !attentionAllOpen));
-  const more = rest.length
-    ? el('button', {
-        type: 'button',
-        class: 'stat-attention-more',
-        'aria-expanded': attentionAllOpen ? 'true' : 'false',
-        'aria-controls': 'stat-attention-list',
-        'data-tip': `Also: ${rest.map(attentionLabel).join('; ')}`,
-        text: attentionAllOpen ? 'Show less' : `+${rest.length} more`,
-        onclick: (e) => {
-          attentionAllOpen = !attentionAllOpen;
-          const b = e.currentTarget;
-          b.setAttribute('aria-expanded', attentionAllOpen ? 'true' : 'false');
-          b.textContent = attentionAllOpen ? 'Show less' : `+${rest.length} more`;
-          b.closest('.stat-attention')?.classList.toggle('is-all', attentionAllOpen);
-          chips.slice(ATTENTION_SHOWN).forEach((c) => {
-            c.hidden = !attentionAllOpen;
-          });
-        },
-      })
-    : null;
   return el(
     'section',
-    { class: attentionAllOpen && rest.length ? 'stat-attention is-all' : 'stat-attention', 'aria-labelledby': 'stat-attention-title' },
+    { class: 'stat-attention', 'aria-labelledby': 'stat-attention-title' },
     el('h3', { id: 'stat-attention-title', class: 'stat-attention-title', text: 'Needs attention' }),
-    el('ul', { id: 'stat-attention-list', class: 'stat-attention-list' }, chips, more ? el('li', { class: 'stat-attention-chip stat-attention-rest' }, more) : null),
+    el('ul', { class: 'stat-attention-list' }, items.map((x) => attentionChip(x, targets))),
   );
 }
 
@@ -3284,7 +3283,7 @@ function machineSectionOf(d) {
         ),
       ),
       // ST-INSIGHT-HEALTH: a slower check or a busy machine, per command.
-      ...gateLoadLines(m.gateLoad).map(remarkLine),
+      ...gateLoadPart(m.gateLoad),
       el('p', {
         class: 'graph-remark',
         text: d.sections.settings?.machineSampleMin

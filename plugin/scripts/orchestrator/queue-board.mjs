@@ -1184,4 +1184,12 @@ server.on('listening', () => {
   // SLEEP-SIGNAL-1: a sleep row in the time log after the machine slept, so the sleep leaves the task times.
   const SLEEP = require('./lib/sleepSignal.js');
   setInterval(SLEEP.sleepSignal({ file: () => TIME_LOG }), SLEEP.EVERY_MS).unref();
+  // PLUGIN-EVENTS-1: the reader for plugins that watch the time log, also while no queue command runs. Never in demo mode.
+  const watchPlugins = () => {
+    if (demoOn) return;
+    const cfg = KK.config({ fresh: true });
+    require('./lib/pluginPump.js').ensureReader({ root: MAIN_TREE, folder: FOLDER, log: TIME_LOG, configFile: KK.configFile(), hooks: cfg.hooks });
+  };
+  watchPlugins();
+  setInterval(watchPlugins, 60_000).unref();
 });

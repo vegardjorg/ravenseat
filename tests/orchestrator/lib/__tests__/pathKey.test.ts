@@ -19,6 +19,7 @@ const CF = require('../../../../plugin/scripts/orchestrator/lib/controlFiles.js'
 const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
 const WG = require('../../../../plugin/scripts/orchestrator/lib/writeGuard.js');
 const PP = require('../../../../plugin/scripts/orchestrator/lib/privatePaths.js');
+const SR = require('../../../../plugin/scripts/orchestrator/lib/secretReads.js');
 
 // A main tree that does not exist (so no real path changes it), in mixed case.
 const MAIN = path.resolve('/no-such-ark-root/Users/Me/Proj');
@@ -35,10 +36,14 @@ describe('localPath and localPaths', () => {
     expect(at(false)).toEqual(['a:\\f']);
     expect(PK.localPaths('/a/f', '/w', { platform: 'linux', exists: () => true })).toEqual(['/a/f']);
   });
-  it('the secret guard reads them from here, not through the Antigravity policy', () => {
-    const src = fs.readFileSync(require.resolve('../../../../plugin/scripts/orchestrator/lib/secretReads.js'), 'utf8');
-    expect(src).toContain('PK().localPaths');
-    expect(src).not.toContain('antigravity/policy.js');
+  it('the secret guard finds the stored board key through both readings of a path without a drive', () => {
+    // The second reading counts only when its top folder is there, so the data folder is in the temp folder.
+    const folder = path.join(os.tmpdir(), 'no-such-ark-data');
+    const reads = (dir: string) => SR.shellReadsBoardKey(`cat "${dir.replace(/\\/g, '/')}/board.key"`, { folder, cwd: os.tmpdir() });
+    expect(reads(folder)).toBe(true);
+    expect(reads(path.join(os.tmpdir(), 'no-such-ark-other'))).toBe(false);
+    // `/q/../x` is q:/x in Git Bash and x on this drive in PowerShell: only the second one names the key.
+    if (process.platform === 'win32') expect(reads(`/q/..${folder.slice(2)}`)).toBe(true);
   });
 });
 

@@ -180,7 +180,8 @@ The Queue workspace has these tabs:
   **Review** and **Built**. Each card shows class, estimate, value, blockers and owner questions. Click a card for
   its details and actions (to the top of the queue, pick, put on hold, add to the batch queue, edit, cancel task,
   and decline for a proposal). Drag cards to reorder them. Under **Ready now**, **Blocked**, **Proposed** and **Batch queue** are folds: a button with an arrow before the name and
-  the count ("Blocked (5)"), opened and closed with a click, Enter or Space. Blocked is open from the start when it
+  the count ("Blocked (5)", or "Blocked or on hold (5)" when some of them are on hold, which the overview's Blocked leaves
+  out), opened and closed with a click, Enter or Space. Blocked is open from the start when it
   has 20 cards or fewer and closed above that (its cards are then built only when you open it), Proposed and the
   batch queue are closed; your own choice holds for the rest of the visit. Clicking a card with a chain
   highlights the tasks before and after it and fades the rest. The chain line above the columns says so ("Showing
@@ -422,8 +423,8 @@ answer starts the next round at once; otherwise "Answers are picked up the next 
 The **Plans** workspace is the plan register. It opens on the **Roadmap**, which reads top to
 bottom: one section per horizon, **Inbox** (plans captured with **+ New plan** and findings a track reported, that nobody has sorted), **Waiting on you**,
 **Now** (in the queue, partly built or worked on), **Next**, **Later** and **Done**, each with its count. A plan is its
-title, one plain sentence (the summary, or when there is none the lead of its plan document, in italics with "From the
-plan document" as the tooltip) and a muted line with the status in words, the area and the next step ("Being built: 3
+title, its text (the summary, or when there is none the lead of its plan document, in italics with "From the
+plan document" as the tooltip; two lines, then **Show more**) and a muted line with the status in words, the area and the next step ("Being built: 3
 of 7 tasks done · Account · AUTH-3 is running"), and for a plan with tasks a small bar with the percent in words
 ("43% done"). On a wide screen (from 1200 px) the horizons sit side by side as
 columns; below that they are one list, and below 700 px always a list. **Columns** and **List** override the width
@@ -445,6 +446,8 @@ marked and the heading it sits under. A line under the toolbar says how many the
 
 <p align="center"><img src="../../assets/screenshots/light-35-new-plan.jpg" alt="The + New plan form: a title and what and why in your own words, added to the Inbox" width="800"></p>
 
+The **Inbox** tab lists what nobody has sorted, 50 at a time, with the whole title and the summary (**Show more** when it is long). **Group by project** puts the items under a fold per project, the biggest first and **Without project** last. **Drop selected** takes only the ticked items you can see: closing a group unticks what is in it.
+
 **Inbox proposals**: after `/plans inbox`, each Inbox row on the Roadmap and on its plan page says what Claude suggests ("Claude suggests: App · Now (important) · Investigated · size M"), why, the new summary, the plan it looks like and a folded **Suggested outline**. Nothing is applied until you choose: **Accept** (key `1`, saves at once), **Edit** (key `2`, a small form with the proposal's values, then Accept), **Decline** (key `3`, drops it with an optional reason, or merges it into any other plan) and **Merge into PL-…** (key `4`, when a duplicate was found). The keys work on the row with focus and on the open plan page. Each save goes through the board's write guard, a register changed since you looked answers in words (409), and the toast offers **Undo**. A row without a proposal offers Edit and Drop. `plans.inboxTriage` (`on-request`) and `plans.inboxAutoApply` (off) are in Settings.
 
 The toolbar has the same **Filter** and **Sort** menus as the Tasks room, on the Roadmap and on Plan entries. The
@@ -459,10 +462,11 @@ closes it with focus back on its button, and the arrow keys move between its row
 
 A click on a title opens the **plan page**: the title, the status with the next step ("Next: AUTH-3 is running"), the
 progress in words with a small bar, the summary, **Open in Plan
-entries** and **More** (the start line and the `/add-to-queue` line as CLI chips), the plan document itself (its plan
-source at its anchor, other sources under "Also"), the tasks, and last **Details** with the priority, maturity, size,
-id and history (closed by default, remembered). From 1200 px the document keeps a readable line length and the tasks
-and Details sit in a column beside it. Escape or **Back to the roadmap** returns to the same card. "Also" lists only
+entries** and **More** (the start line and the `/add-to-queue` line as CLI chips), the tasks, **Details** with the
+priority, maturity, size, id and history (closed by default, remembered), and the plan document itself (its plan
+source at its anchor, other sources under "Also"). A long document shows its first part, with **Contents** (its
+headings) above it and **Read the whole document** under it. From 1200 px the document keeps a readable line length and
+the tasks and Details sit in a column beside it. Escape or **Back to the roadmap** returns to the same card. "Also" lists only
 the sources that are not open. A plan without a document says so in a short box, with what to do next.
 
 <p align="center"><img src="../../assets/screenshots/light-31-plan-page.jpg" alt="A plan page: status and progress, the plan document beside the tasks" width="800"></p>
@@ -740,6 +744,13 @@ the last day; your edits on the board (moving a card too) or with `ravenseat edi
 **Older than usual** and **Red gate** (an open task whose gates or done command failed). One click turns a button on or
 off; several combine. They filter every column, and the empty state's Clear filters turns them off too. What is pressed is
 remembered per browser. On in lite and full mode.
+
+**Without project (N)** stands beside them while there are tasks without a project, with an uncertain proposal, or whose
+project conflicts with the files or the plan. It shows only those cards and opens the list where you accept the proposals.
+
+From 1200 px wide, the numbers above the columns count **Running**, **Waiting on you**, **Done, last 7 days**, **Blocked**
+and, when there is any, **On hold**. Work on hold waits by choice, so it is never in the red Blocked number. Press a number
+to see the cards it counts.
 
 ## Timeline
 

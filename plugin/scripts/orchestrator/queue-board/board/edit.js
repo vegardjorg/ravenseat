@@ -36,7 +36,10 @@ function taskEditActions(k) {
   const open = (mode) => {
     t.taskForm = f?.mode === mode ? null : { id: k.id, mode, values: {} };
     drawPanel(true);
-    panel.querySelector(mode === 'edit' ? '#edit-value' : '#cancel-reason')?.focus();
+    // The form can open far down under a long text: its top goes to the top of the panel, with the focus in its field.
+    const field = panel.querySelector(mode === 'edit' ? '#edit-value' : '#cancel-reason');
+    field?.focus({ preventScroll: true });
+    field?.closest('form')?.scrollIntoView?.({ block: 'start' });
   };
   const parts = [
     el('button', {

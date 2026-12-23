@@ -896,11 +896,21 @@ const QUICK_FILTERS = [
     title: 'Open tasks whose gates or done command failed',
     matches: (k) => k.gate_red === true,
   },
+  // BOARD-TOP-1: drawn by sortChip (board/decide.js), since it also opens the list with the proposals.
+  { id: 'noProject', chip: true, matches: (k) => sortRows().some((r) => r.id === k.id) },
+  // BOARD-TOP-1: set by the overview numbers Blocked and On hold, and drawn only while on, so a press takes it off.
+  { id: 'notHeld', name: 'Not on hold', title: 'Leaves out the tasks that are on hold', overview: true, matches: (k) => !onHold(k) },
+  { id: 'onHold', name: 'On hold', title: 'Only the tasks that are on hold', overview: true, matches: (k) => onHold(k) },
 ];
+
+/** Is an open card on hold by choice: parked (Put on hold) or the owner's hold? The same two as the card's label. */
+function onHold(k) {
+  return !!(k.parked || k.held) && k.status !== 'done' && k.status !== 'cancelled';
+}
 t.quick = (() => {
   try {
     const x = JSON.parse(store.getItem(QUICK_STORAGE) ?? '[]');
-    return new Set(Array.isArray(x) ? x.filter((id) => QUICK_FILTERS.some((q) => q.id === id)) : []);
+    return new Set(Array.isArray(x) ? x.filter((id) => QUICK_FILTERS.some((q) => q.id === id && !q.overview)) : []);
   } catch {
     return new Set();
   }
@@ -915,6 +925,13 @@ function quickMatch(k) {
 /** How many quick filter buttons filter now (the empty state counts them with the filters). */
 function quickCount() {
   return t.quick.size;
+}
+
+/** One quick filter on or off, remembered in this browser. */
+function toggleQuick(id) {
+  if (!t.quick.delete(id)) t.quick.add(id);
+  saveLocally(QUICK_STORAGE, [...t.quick]);
+  draw();
 }
 
 /** Turns all quick filter buttons off (the empty state's "Clear filters"). */
@@ -943,20 +960,24 @@ function anythingFilters() {
 /**
  * The four overview numbers: { running, waiting, done7, blocked }. null = the board has no data for it, which reads "not
  * measured", never 0: a missing column or inbox, or no done task with a time. `waiting` is the decide list's length;
- * `search` is QueueSearch, so running and blocked count by the same rule as the search their click sets. Pure.
+ * `search` is QueueSearch, so running and blocked count by the same rule as the search their click sets. `held` says
+ * which cards are on hold by choice: they are never in `blocked`, but in `onHold`, which is left out when there are
+ * none (BOARD-TOP-1). Pure.
  */
-function overviewNumbers(d, waiting, search, now) {
+function overviewNumbers(d, waiting, search, now, held = () => false) {
   const cols = d?.columns;
   // The batch queue is left out: its tasks wait to be packed, and the board does not call them Blocked.
   const all = Object.entries(cols ?? {}).flatMap(([col, c]) => (col !== 'batch' && Array.isArray(c) ? c : []));
-  const count = (col, text) =>
-    search && Array.isArray(cols?.[col]) ? all.filter((k) => search.matches(k, search.parse(text), { now })).length : null;
+  const count = (col, text, cards = all) =>
+    search && Array.isArray(cols?.[col]) ? cards.filter((k) => search.matches(k, search.parse(text), { now })).length : null;
+  const onHold = Object.values(cols ?? {}).flat().filter((k) => k && held(k)).length;
   const done = (cols?.built ?? []).map((k) => Date.parse(k.done ?? '')).filter(Number.isFinite); // node-safety-ok: the filter drops NaN
   return {
     running: count('inProgress', 'status:running'),
     waiting: d?.inbox ? waiting : null,
     done7: done.length ? done.filter((at) => now - at <= 7 * QUICK_DAY_MS).length : null,
-    blocked: count('queue', 'status:blocked'),
+    blocked: count('queue', 'status:blocked', all.filter((k) => !held(k))),
+    ...(onHold ? { onHold } : {}),
   };
 }
 
@@ -972,10 +993,12 @@ function drawOverview() {
   overviewRow.hidden = !t.data || !BOARD_VIEWS.includes(t.view);
   if (overviewRow.hidden) return;
   const focused = overviewRow.contains(document.activeElement) ? document.activeElement.dataset.overview : null;
-  const n = overviewNumbers(t.data, waitingCount(), window.QueueSearch, boardNow());
-  // A number shows what it counts: every other filter off, then the search that lists the same cards on Flat.
-  const show = (key, search) => () => {
+  const n = overviewNumbers(t.data, waitingCount(), window.QueueSearch, boardNow(), onHold);
+  // A number shows what it counts: every other filter off, then the search (and quick filter) that lists the same cards
+  // on Flat.
+  const show = (key, search, quick) => () => {
     clearQuick();
+    if (quick) t.quick.add(quick);
     t.showMore = false; // Built shows its last 7 days, as the number says
     useView({ name: null, view: 'flat', search });
     overviewRow.querySelector(`[data-overview="${CSS.escape(key)}"]`)?.focus();
@@ -994,7 +1017,9 @@ function drawOverview() {
     tile('running', 'Running', 'Agents at work now', show('running', 'status:running')),
     tile('waiting', 'Waiting on you', 'Answers, checks and approvals', () => openDecisions(), true),
     tile('done7', 'Done, last 7 days', 'Finished tasks', show('done7', 'status:done')),
-    tile('blocked', 'Blocked', 'Cannot go on or start yet', show('blocked', 'status:blocked'), true),
+    tile('blocked', 'Blocked', 'Cannot go on or start yet', show('blocked', 'status:blocked', 'notHeld'), true),
+    // BOARD-TOP-1: neutral (never `attention`), since work on hold waits by choice.
+    ...(n.onHold ? [tile('onHold', 'On hold', 'Waits by choice', show('onHold', '', 'onHold'))] : []),
   );
   if (focused) overviewRow.querySelector(`[data-overview="${CSS.escape(focused)}"]`)?.focus();
 }
@@ -1010,6 +1035,12 @@ function drawQuickFilters() {
   const focused = row.contains(document.activeElement)
     ? (document.activeElement.dataset.quick ?? (document.activeElement.classList.contains('quick-clear') ? 'clear' : null))
     : null;
+  // BOARD-TOP-1: "Without project (N)" is one more quick filter. With none left it goes, and stops filtering with it.
+  // Its open list keeps the scroll and the focus through a redraw (a tick on a row redraws the board).
+  const listScroll = row.querySelector('.decide-sort > .decide-list')?.scrollTop ?? 0;
+  const listFocus = document.activeElement?.closest('.decide-sort') ? document.activeElement.dataset.focus : null;
+  const chip = sortChip();
+  if (!chip && t.quick.delete('noProject')) saveLocally(QUICK_STORAGE, [...t.quick]);
   // UX-1: one Clear all for the whole filter row while anything filters (the same as Clear all in the Filter menu).
   const clear = anythingFilters()
     ? el('button', {
@@ -1021,7 +1052,7 @@ function drawQuickFilters() {
       })
     : null;
   row.replaceChildren(
-    ...QUICK_FILTERS.map((q) =>
+    ...QUICK_FILTERS.filter((q) => !q.chip && (!q.overview || t.quick.has(q.id))).map((q) =>
       el('button', {
         type: 'button',
         class: `button button-outline quick-filter${t.quick.has(q.id) ? ' active' : ''}`,
@@ -1029,18 +1060,16 @@ function drawQuickFilters() {
         'data-quick': q.id,
         title: q.title,
         text: q.name,
-        onclick: () => {
-          if (t.quick.has(q.id)) t.quick.delete(q.id);
-          else t.quick.add(q.id);
-          saveLocally(QUICK_STORAGE, [...t.quick]);
-          draw();
-        },
+        onclick: () => toggleQuick(q.id),
       }),
     ),
-    ...(clear ? [clear] : []), ...[typeof sortChip === 'function' ? sortChip() : null].filter(Boolean),
+    ...[chip, clear].filter(Boolean),
   );
-  if (focused === 'clear') (clear ?? row.querySelector('[data-quick]'))?.focus();
-  else if (focused) row.querySelector(`[data-quick="${CSS.escape(focused)}"]`)?.focus();
+  if (listScroll && chip) chip.querySelector('.decide-list').scrollTop = listScroll;
+  if (listFocus) chip?.querySelector(`[data-focus="${CSS.escape(listFocus)}"]`)?.focus({ preventScroll: true });
+  const first = row.querySelector('[data-quick]');
+  if (focused === 'clear') (clear ?? first)?.focus();
+  else if (focused) (row.querySelector(`[data-quick="${CSS.escape(focused)}"]`) ?? first)?.focus();
 }
 
 function ownViews() {

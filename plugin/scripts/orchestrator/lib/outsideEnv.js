@@ -27,6 +27,12 @@ const OS_BASIC_ALLOWLIST = Object.freeze([
 
 const OS_BASIC_UPPER = new Set(OS_BASIC_ALLOWLIST.map((k) => k.toUpperCase()));
 
+/**
+ * Passed on when it is set (PLUGIN-EVENTS-1): the names of the plugins that led to this command (lib/pluginEvents.js), so
+ * rows written below it say so and no plugin is sent what it caused. Plugin names only, no secret.
+ */
+const { CHAIN_ENV: PLUGIN_CHAIN } = require('./pluginEvents.js');
+
 /** Prefixes and exact names that are ALWAYS stripped, even if listed in allowPass. */
 function isAlwaysStripped(name) {
   const up = String(name ?? '').toUpperCase();
@@ -40,7 +46,7 @@ function isAlwaysStripped(name) {
 
 /**
  * Builds a clean environment for an external command:
- *   - Platform OS basics from `from`
+ *   - Platform OS basics from `from`, and RAVENSEAT_PLUGIN_CHAIN when it is set there
  *   - Optional opt-in names in `allowPass` (for tracks.launchEnvPass), minus always-stripped keys
  *   - Explicit seam scalar vars in `extra` (null/undefined values are omitted)
  */
@@ -55,7 +61,7 @@ function outsideEnv({ extra = {}, allowPass = [], from = process.env } = {}) {
     if (v === undefined) continue;
     if (isAlwaysStripped(k)) continue;
     const up = k.toUpperCase();
-    if (OS_BASIC_UPPER.has(up) || passUpper.has(up)) env[k] = v;
+    if (OS_BASIC_UPPER.has(up) || up === PLUGIN_CHAIN || passUpper.has(up)) env[k] = v;
   }
   for (const [k, v] of Object.entries(extra ?? {})) {
     if (v === undefined || v === null) continue;

@@ -2030,14 +2030,15 @@ a.issue-link:hover {
   margin-bottom: var(--distance-md);
 }
 
-/* BOARD-STATS-COMPACT-1: a key figure is one line, name then value (about 30 px, a quarter of the old four-line tile).
+/* BOARD-STATS-COMPACT-1: a key figure is one line, name then value (about 30 px; a long name takes two lines).
    The lines under it are .hidden-for-eye (a screen reader reads them in place) and show in the tile's tooltip
    (data-tip, on hover or keyboard focus). position: relative holds that screen-reader text inside the tile. */
 .tile {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--distance-sm);
+  gap: 0 var(--distance-sm);
   min-width: 0;
   padding: var(--distance-xs) var(--distance-sm);
   border-radius: var(--radius-md);
@@ -2054,13 +2055,11 @@ a.issue-link:hover {
   margin: 0;
 }
 
-/* The name gives way first (cut with an ellipsis; the tooltip starts with the whole name), the value never wraps. */
+/* The name gives way first: it wraps onto a second line between words, never cut. The value never wraps; when not even
+   the name's longest word fits beside it, the value takes the next line (.tile wraps). */
 .tile-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  flex: 1 1 min-content;
+  min-width: min-content;
   font-size: var(--text-xs);
   line-height: 20px;
   color: var(--color-on-surface-variant);
@@ -2184,6 +2183,13 @@ a.issue-link:hover {
 .graph-svg text.label-strong {
   fill: var(--color-on-surface);
   font-weight: 600;
+}
+
+/* A label above its bar crosses the axis lines: an edge in the card's colour keeps them out of the letters. */
+.graph-svg text.label-above {
+  paint-order: stroke;
+  stroke: var(--color-surface-container-lowest);
+  stroke-width: 4px;
 }
 
 .graph-svg .axis {
@@ -3144,6 +3150,31 @@ body.room-plans .status-line {
 
 .top-row2[hidden] {
   display: none;
+}
+
+/* Decisions and Checks hide row 2 (board/top.js), so the top is one row there, as in Plans (plans/plans.css):
+   4 + 40 + 4 + the 1 px border = 49 px. */
+body:has(.top-row2[hidden]) {
+  --top-height: 49px;
+}
+
+body:has(.top-row2[hidden]) .top,
+body:has(.top-row2[hidden]) .top.figure-mascot {
+  grid-template: 'mascot row1' 40px / auto minmax(0, 1fr);
+  row-gap: 0;
+}
+
+body:has(.top-row2[hidden]) .top.figure-mascot .mascot {
+  align-self: center;
+  width: 32px;
+  height: 40px;
+}
+
+@media (max-width: 720px) {
+  body:has(.top-row2[hidden]) .top,
+  body:has(.top-row2[hidden]) .top.figure-mascot {
+    grid-template-rows: auto;
+  }
 }
 
 /* On a phone the status line may wrap (focus above Next up), and the palette button drops its key cap. */
@@ -5473,12 +5504,11 @@ body.with-option-line .board {
   color: var(--color-on-surface-variant);
 }
 
-/* The Needs attention strip: drawn only when an item fires (no element at all otherwise). BOARD-STATS-COMPACT-1: ONE
-   row, the title then the chips; a chip cuts a long label with an ellipsis (the tooltip has the whole line), and the
-   chips past the third wait behind "+N more" (.is-all: shown, the row then wraps). */
+/* The Needs attention strip: drawn only when an item fires (no element at all otherwise). The title, then a chip for
+   every item: the chips wrap onto new rows and a long line wraps inside its chip, so no warning is cut or hidden. */
 .stat-attention {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: var(--distance-sm);
   min-width: 0;
   margin-bottom: var(--distance-sm);
@@ -5498,17 +5528,13 @@ body.with-option-line .board {
 
 .stat-attention-list {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: var(--distance-xs);
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   margin: 0;
   padding: 0;
   list-style: none;
-}
-
-.stat-attention.is-all .stat-attention-list {
-  flex-wrap: wrap;
 }
 
 .stat-attention-chip {
@@ -5518,7 +5544,7 @@ body.with-option-line .board {
   gap: var(--distance-xs);
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 24em;
+  max-width: 100%;
   padding: 0 var(--distance-sm);
   border: 1px solid currentColor;
   border-radius: var(--radius-md);
@@ -5526,31 +5552,14 @@ body.with-option-line .board {
   line-height: 20px;
 }
 
-.stat-attention-chip[hidden] {
-  display: none;
-}
-
-.stat-attention-rest {
-  flex: none;
-  border-style: dashed;
-}
-
-/* position: the hidden full text inside is absolute, so it is clipped here and never widens the page. */
+/* A very long word breaks too, so the line never widens the page. */
 .stat-attention-label {
   position: relative;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
-.stat-attention-label:focus-visible {
-  outline: var(--focus);
-  outline-offset: 2px;
-}
-
-.stat-attention .link-button,
-.stat-attention-more {
+.stat-attention .link-button {
   flex: none;
   padding: 0;
   border: 0;
@@ -7091,7 +7100,11 @@ body.stale .summary.stuck::before {
   flex-direction: column;
   gap: var(--distance-xs);
 }
-.decide-done-list li {
+.decide-done > .ll {
+  margin-top: var(--distance-sm);
+}
+.decide-done-list li,
+.decide-done-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -7113,11 +7126,13 @@ body.stale .summary.stuck::before {
   font-size: var(--text-xs);
   color: var(--color-on-surface-variant);
 }
-.decide-done-list li.decide-for-item {
+.decide-for-item {
+  display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: calc(var(--distance-xs) / 2);
-  padding-bottom: var(--distance-xs);
+  font-size: var(--text-xs);
+  color: var(--color-on-surface-variant);
 }
 .decide-for-head {
   display: flex;
@@ -7241,13 +7256,8 @@ body.stale .summary.stuck::before {
   font-size: var(--text-sm);
   color: var(--color-on-surface-variant);
 }
-.since-list {
-  list-style: none;
-  margin: var(--distance-sm) 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--distance-xs);
+.since-events > .ll {
+  margin-top: var(--distance-sm);
 }
 .since-event {
   display: flex;
@@ -7884,18 +7894,38 @@ body.stale .summary.stuck::before {
   border-color: transparent;
 }
 
+/* "Without project (N)" (board/decide.js sortPart): the summary is a quick filter like the others. While it is on, its
+   list opens under it, at most a third of the window high, so the filtered cards stay in view. */
+.quick-filters:has(.decide-sort[open]) {
+  align-items: flex-start;
+}
+
+.decide-sort[open] {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.decide-sort > .quick-filter {
+  display: flex;
+  align-items: center;
+  width: fit-content;
+}
+
+.decide-sort > .decide-list {
+  max-height: 33vh;
+  overflow-y: auto;
+}
+
 @media (max-width: 720px) {
   .quick-filters {
     padding: var(--distance-xs) var(--distance-md);
   }
 }
 
-/* ---- The wide board only (from 1200 px): the overview numbers (board/views.js), the Decisions list (board/decide.js),
-   the progress bars and the late mark on a Flat card (board/cards.js), and the Timeline's range and Today. Below 1200 px
+/* ---- The wide board only (from 1200 px): the overview numbers (board/views.js), the progress bars and the late mark on a Flat card (board/cards.js), and the Timeline's range and Today. Below 1200 px
    none of them shows, so the narrow layout is as it was. ---- */
 @media (max-width: 1199.98px) {
   .overview,
-  .decide-inbox,
   .wide-only {
     display: none !important;
   }
@@ -7904,7 +7934,8 @@ body.stale .summary.stuck::before {
 .overview {
   flex: none;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-flow: column; /* four numbers, and On hold when something is */
+  grid-auto-columns: minmax(0, 1fr);
   gap: var(--distance-sm);
   padding: var(--distance-sm) var(--distance-lg);
   background: var(--color-surface-container-low);
@@ -8028,13 +8059,17 @@ body.room-plans .overview {
   .board.decisions:has(> .decide-inbox) > .decide {
     margin: 0;
   }
+
+  .decide-inbox {
+    position: sticky;
+    top: 0;
+    max-height: calc(100vh - var(--top-height) - 2 * var(--distance-lg));
+    overflow-y: auto;
+  }
 }
 
+/* The list stands beside the cards from 1200 px. Below that it is the page, and one card is open at a time. */
 .decide-inbox {
-  position: sticky;
-  top: 0;
-  max-height: calc(100vh - var(--top-height) - 2 * var(--distance-lg));
-  overflow-y: auto;
   border: 1px solid var(--color-outline-variant);
   border-radius: var(--radius-lg);
   background: var(--color-surface-container-lowest);
@@ -8062,15 +8097,57 @@ body.room-plans .overview {
   list-style: none;
 }
 
+.decide-inbox-list li {
+  display: flex;
+  align-items: center;
+  border-top: 1px solid var(--color-outline-variant);
+}
+
+.decide-inbox-list .decide-check {
+  margin: 0 0 0 var(--distance-sm);
+}
+
+.decide-inbox > .decide-bulk {
+  padding: var(--distance-sm);
+  border-top: 1px solid var(--color-outline-variant);
+}
+
+.decide-one {
+  display: flex;
+  align-items: center;
+  gap: var(--distance-sm);
+}
+
+.decide-one-at {
+  margin-inline-start: auto;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-on-surface-variant);
+}
+
+.decide-notice {
+  padding: var(--distance-sm) var(--distance-md);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-container-lowest);
+  font-size: var(--text-sm);
+  color: var(--color-on-surface);
+  overflow-wrap: anywhere;
+}
+
+.decide-notice p {
+  margin: 0;
+}
+
 .decide-inbox-row {
   display: grid;
   grid-template-columns: 8px minmax(0, 1fr) auto;
   gap: var(--distance-2xs) var(--distance-sm);
   align-items: center;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   padding: var(--distance-sm);
   border: 0;
-  border-top: 1px solid var(--color-outline-variant);
   background: transparent;
   color: var(--color-on-surface);
   text-align: start;

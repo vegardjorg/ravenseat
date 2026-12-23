@@ -13,6 +13,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 type Task = Record<string, unknown> & { id: string; status: string };
@@ -265,6 +266,33 @@ describe('perMergedChange', () => {
   });
 });
 
+describe('what counts as measured, and as this project (COST-SAME-1)', () => {
+  it('isMeasured: only a finite USD above 0', () => {
+    const { isMeasured } = CE as unknown as { isMeasured: (cost: unknown) => boolean };
+    for (const cost of [{ usd: 0.01 }, { usd: 20 }, { usd: '3' }]) expect(isMeasured(cost), JSON.stringify(cost)).toBe(true);
+    for (const cost of [null, undefined, {}, { usd: null }, { usd: 0 }, { usd: -1 }, { usd: NaN }, { usd: Infinity }, { usd: 'x' }]) expect(isMeasured(cost), String(cost?.usd)).toBe(false);
+  });
+
+  it('projectRoots: the main tree and every worktree git names, each once; the main tree alone when git fails', () => {
+    const { projectRoots } = require('../../../../plugin/scripts/orchestrator/lib/statisticsSections') as { projectRoots: (main: string, git: (args: string[]) => string | null) => string[] };
+    const listed = 'worktree /p/main\nHEAD a\nbranch refs/heads/main\n\nworktree /p/with space\r\nHEAD b\ndetached\n';
+    expect(projectRoots('/p/main', () => listed)).toEqual(['/p/main', '/p/with space']);
+    expect(projectRoots('/p/main', () => null)).toEqual(['/p/main']);
+  });
+
+  it("neutralFolders: the temp folder and Claude's own, with the default one beside a moved one", () => {
+    const { neutralFolders } = require('../../../../plugin/scripts/orchestrator/lib/statisticsSections') as { neutralFolders: () => string[] };
+    const saved = process.env.CLAUDE_CONFIG_DIR;
+    try {
+      process.env.CLAUDE_CONFIG_DIR = path.join(os.tmpdir(), 'moved-claude');
+      expect(neutralFolders()).toEqual([os.tmpdir(), path.join(os.tmpdir(), 'moved-claude'), path.join(os.homedir(), '.claude')]);
+    } finally {
+      if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = saved;
+    }
+  });
+});
+
 describe('taskTotals (cost per task, all runs)', () => {
   const ev = (track: string, usd: number, h: number, agent = track, output = 1000) => ({
     track,
@@ -320,7 +348,7 @@ describe('taskTotals (cost per task, all runs)', () => {
       ['B', 11, 2, 'mixed'], // B measured $9 + its fix task C from the time log $2
       ['A', 5, 3, 'measured'], // the $50 time-log row is already in the measurement
     ]);
-    expect(CE.taskTotalLines(rows)[2]).toMatch(/\$5\.00\s+2\.0M tok\s+3 run\(s\)$/);
+    expect(CE.taskTotalLines(rows)[2]).toMatch(/\$5\.00\s+2\.0M tok\s+3 run\(s\) {2}\(at the price of its day\)$/); // no agent ids: nothing to price again
     // B was done 40 days ago, but its fix task ran 2 hours ago: B stays in a 7-day window, A (done 24 h ago) too.
     expect(CE.taskTotals({ queue: { tasks }, events, since: NOW - 7 * 86_400_000 }).map((r) => r.id)).toEqual(['B', 'A']);
     expect(CE.taskTotals({ queue: { tasks }, events, since: NOW - 3 * 3_600_000 }).map((r) => r.id)).toEqual(['B']);
@@ -457,6 +485,65 @@ describe('queue.mjs calibrate, cost, next, show, info and state (against a tempo
     expect(cost.out).toMatch(/^ {2}C-1\s+K\s+cancelled\s+\$4\.00 .*1 run\(s\) {2}\(time log, not measured yet\)$/m);
     const perTask = JSON.parse(run('cost', '--json').out).perTask;
     expect(perTask.map((r: { id: string }) => r.id).slice(0, 2)).toEqual(['C-1', 'K-4']);
+  }, 120_000);
+
+  it('COST-SAME-1: with one session from another repo, the board and `cost` give the same orchestrator cost', async () => {
+    // @ts-expect-error a JavaScript module without types
+    const D = await import('../../../../plugin/scripts/orchestrator/queue-board/data/statistics.mjs');
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-same-'));
+    temporary.push(folder);
+    const iso = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+    const write = (name: string, text: string) => {
+      fs.writeFileSync(path.join(folder, name), text);
+      return path.join(folder, name);
+    };
+    const lines = (rows: object[]) => rows.map((r) => JSON.stringify(r)).join('\n') + '\n';
+    /** A main transcript with 12 file reads under `root`. */
+    const transcript = (root: string) =>
+      lines(Array.from({ length: 12 }, (_, i) => ({
+        type: 'assistant', timestamp: iso(4), uuid: `u${i}`,
+        message: {
+          id: `m${i}`, role: 'assistant', model: 'claude-opus-5-6', usage: { input_tokens: 1, output_tokens: 1 },
+          content: [{ type: 'tool_use', id: `t${i}`, name: 'Read', input: { file_path: `${root}/file.js` } }],
+        },
+      })));
+    const session = (id: string, usd: number) => ({
+      event: 'session', time: iso(3), usage_at: iso(3), session_id: id, orchestrator: true, usd, own_usd: usd, cost_by_kind: { output: usd },
+    });
+    const transcripts = path.join(folder, 'transcripts');
+    fs.mkdirSync(transcripts);
+    write('transcripts/s-own.jsonl', transcript(folder.replace(/\\/g, '/')));
+    write('transcripts/s-away.jsonl', transcript('/somewhere/else/repo'));
+    const queueFile = write('queue.json', JSON.stringify({ tasks: [{ id: 'A', title: 'A', class: 'K', status: 'done', started: iso(10), done: iso(4), cost: { usd: 20, tokens: { sum: 1e6 }, agents: [] } }] }));
+    const log = write('times.jsonl', lines([session('s-own', 10), session('s-away', 5), session('s-gone', 2)]));
+    const env: Record<string, string> = {
+      QUEUE_CONFIG: write('queue.config.json', '{}'), QUEUE_TRANSCRIPTS: transcripts, QUEUE_FOLDER: folder, QUEUE_ROOT: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: log,
+    };
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'cost', '--json'], {
+      encoding: 'utf8', env: cleanEnvNoGit(env), windowsHide: true,
+    });
+    expect(r.status, r.stderr).toBe(0);
+    const cli = JSON.parse(r.stdout);
+    const saved = Object.keys(env).map((n) => [n, process.env[n]] as const);
+    Object.assign(process.env, env);
+    try {
+      const { data } = D.statisticsData({
+        ROOT: folder, MAIN_TREE: folder, FOLDER: folder, REAL: { FOLDER: folder }, FILE: queueFile,
+        PLAN_FILE: path.join(folder, 'plans.json'), TIME_LOG: log, revertedNow: () => new Set(),
+      }).statistics(28);
+      const { cost, top, efficiency } = data.sections;
+      expect(cli.orchestratorSplit.usd).toBe(12); // s-own and s-gone (its transcript is gone: kept)
+      expect(cost.orchestrator.usd).toBe(12);
+      expect(top.costAllIn.orchestrator_usd).toBe(12);
+      const overhead = (items: { key: string; value: number }[]) => items.find((x) => x.key === 'overhead')?.value;
+      expect(overhead(efficiency.items)).toBe(overhead(cli.efficiency.items));
+      expect(cost.sessionsElsewhere).toMatchObject({ other: [{ session: 's-away' }], unknown: ['s-gone'] });
+      expect(cli.sessionsElsewhere).toEqual(cost.sessionsElsewhere);
+      expect(cli.turnsAndTools.otherRepo.map((o: { session: string }) => o.session)).toEqual(['s-away']);
+    } finally {
+      for (const [n, v] of saved) if (v === undefined) delete process.env[n];
+        else process.env[n] = v;
+    }
   }, 120_000);
 
   it('the daily budget used up (red team 18): next and fill start nothing and say why', () => {

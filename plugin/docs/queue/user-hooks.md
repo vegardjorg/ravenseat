@@ -75,6 +75,8 @@ change, for example for Discord or Teams.
 
 ## The events
 
+A [plugin](plugins.md#watched-events) can also watch everything Ravenseat logs, in batches.
+
 | Event | When | Runs |
 |---|---|---|
 | `after.merge` | a task's merge commit is on the base branch | in the background, fail-open |

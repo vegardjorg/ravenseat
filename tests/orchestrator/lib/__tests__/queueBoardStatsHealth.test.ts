@@ -4,7 +4,7 @@
 //     ciWatch rows), gateLoad (lib/gateHealth.js load factors), compactionCounts (tracks and main sessions apart) and
 //     unlinkedReasons (costMeasures.unknownSources), from fixture rows, with their empty and error states,
 //   - board/statistics.js: the Needs attention item (none when quiet), the per-turn table, the CI figure of "Does the
-//     work land right?" (too few under 5), the check load lines, the flaky files of the checks card, the slow guard line, the compaction line
+//     work land right?" (too few under 5), the check load table, the flaky files of the checks card, the slow guard line, the compaction line
 //     and the cost with no task by reason, each with its empty and error state.
 // A unit file: the board functions run alone with a stub `el` (a plain tree), no DOM and no process.
 // =============================================================
@@ -53,7 +53,7 @@ const NAMES = [
   'missedLine',
   'classTable',
   'deliveryCard',
-  'gateLoadLines',
+  'gateLoadPart',
   'fixesLinked',
   'termLine',
   'gateHealthCard',
@@ -130,11 +130,12 @@ describe('the per-turn token check (acceptance 1)', () => {
   it('the Needs attention item names the agent type, factor and version; nothing when none fires', () => {
     const t = D.turnSpikes(doneRows(300), { now });
     expect(B.turnSpikeAttention(t)).toEqual({
-      text: 'track output per turn is 3x its 14-day median on Claude Code 2.2.0: a model or Claude Code update may have changed it.',
+      text: 'Agents write more per turn than usual: track output is 3x its 14-day median on Claude Code 2.2.0. A model or Claude Code update may have changed it.',
       tab: 'errors',
     });
     const two = { ...t, warnings: [...t.warnings, { ...t.warnings[0], metric: 'thinking', ratio: 2.4 }] };
     expect(B.turnSpikeAttention(two).text).toContain('(and 1 more warning)');
+    expect(B.turnSpikeAttention({ ...t, warnings: [two.warnings[1]] }).text).toMatch(/^Agents think more per turn than usual: track thinking is 2\.4x /);
     expect(B.turnSpikeAttention(D.turnSpikes(doneRows(150), { now }))).toBeNull();
     expect(B.turnSpikeAttention({ state: 'error' })).toBeNull();
     expect(B.turnSpikeAttention(undefined)).toBeNull();
@@ -254,7 +255,7 @@ describe('CI pass rate, gate load, flaky files and slow guards (acceptance 2)', 
     // STATS-BOARD-NOISE-1: slow now with no calm run to compare is not measured, never busy; the board prints the word.
     const unknown = D.gateLoad([10, 10, 30].map((s) => gate('lint', s, 5)), {});
     expect(unknown.rows).toEqual([{ command: 'lint', loadNow: 3, loadCalm: null, reading: 'not measured' }]);
-    expect(B.gateLoadLines(unknown)[1].text).toMatch(new RegExp(`^lint: x 3 now, ${NO_CALM}; not measured\\.$`));
+    expect(table(B.gateLoadPart(unknown))!.rows).toEqual([['lint', 'x 3', expect.stringMatching(new RegExp(`^${NO_CALM}$`)), 'not measured']]);
     expect(D.gateLoad([10, 10, 11].map((s) => gate('lint', s, 5)), {}).rows[0].reading).toBe('ok');
     // The project's own all-slots level when it is set; not set or off: the load guard's default.
     const at20 = [10, 10, 10, 30].map((s) => gate('lint', s, 20));
@@ -301,13 +302,14 @@ describe('CI pass rate, gate load, flaky files and slow guards (acceptance 2)', 
 
   it('the check load reads against the calm load; the checks card names the top flaky files', () => {
     const load = { state: 'ok', rows: [{ command: 'lint', loadNow: 3, loadCalm: 1, reading: 'busy' }, { command: 'test', loadNow: 2, loadCalm: null, reading: 'busy' }] };
-    // cicd-RV108: one line per command after the heading line.
-    const lines = B.gateLoadLines(load);
-    expect(lines[0].help).toBe('stat.health.load');
-    expect(lines.slice(1).map((x: { text: string }) => x.text)).toEqual(['lint: x 3 now, x 1 calm; a busy machine, not a slower check.', expect.stringMatching(new RegExp(`^test: x 2 now, ${NO_CALM}; a busy machine, not a slower check\\.$`))]);
-    expect(B.gateLoadLines({ state: 'error' })[0].text).toContain('Could not build the check load');
-    expect(B.gateLoadLines({ state: 'empty', rows: [] })).toEqual([]);
-    expect(B.gateLoadLines(undefined)).toEqual([]);
+    // One table row per command (BOARD-STATS-PHONE-1; order, fold and empty state: boardStatsPhone.test.ts).
+    const part = B.gateLoadPart(load);
+    expect(find(part, (x) => x.tag === 'button')[0].attrs!['data-toggletip-id']).toBe('stat.health.load');
+    expect(table(part)!.rows).toEqual([
+      ['lint', 'x 3', 'x 1', 'a busy machine, not a slower check'],
+      ['test', 'x 2', expect.stringMatching(new RegExp(`^${NO_CALM}$`)), 'a busy machine, not a slower check'],
+    ]);
+    expect(textOf(B.gateLoadPart({ state: 'error' }))).toContain('Could not build the check load');
     const g = {
       runs: 7,
       minRuns: 50,

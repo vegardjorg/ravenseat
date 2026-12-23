@@ -17,6 +17,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - On a phone or in half a window the board no longer slides sideways: Statistics, a chosen chain, long names and the queue lock warning fit the screen, and the selection bar is one row that shows only where cards can be ticked.
 - The Timeline and `ravenseat schedule` build their dates, likely range and backtest on the whole 28 days, archived tasks included; the backtest counts tasks that are still open as late; and the board answers while they are counted.
 - The cycle, work and review times no longer include time the computer slept while an agent was open, when the board or `ravenseat wait` was running (Windows and macOS)
+- The board and `ravenseat cost` leave out the same main sessions that worked in another repo, take every saved task cost at today's prices (or say it is at the price of its day), and never show a cost that was not measured as $0
+- A push waits for a message of yours that is still unread, also when an older one of yours has just been read.
+- Checks no longer folds a repeated failure away as "Guard built" when its guard stayed green on sabotage.
+- `ravenseat blockers` says so when the archive could not be read, instead of only showing lower counts.
+- A search in Plan entries shows every match, the In queue fold says when it counts tasks on hold, a hook entry you wrote by hand stays when a plugin update drops its event (not one with `"required": false` that enable has put the plugin's name on), enable starts a paused plugin also when its copy of the queue cannot be written, and queue events send ids and statuses unmasked.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
@@ -25,6 +30,12 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Settings on the board starts closer to the first setting: the weakened guards are one red line that opens, long lists show five entries and "Show all", and the search finds Hooks by words such as jira, slack or plugin.
 - Guards and failures on the Checks tab shows 10 rows of each with a search, failures without a guard first, and each row opens for its log, command and explanation.
 - Built on the board is grouped by day with only Today open (a search or filter opens the days it finds cards in), a combined track's card starts with what it contains, and the task panel says each hold, block and question once, without a terminal command.
+- Statistics shows every Needs attention warning as a whole sentence, wraps long tile names, and lists the checks that got slower first with the usual ones folded.
+- Plans: Inbox titles and summaries can be read in full, the Inbox can be grouped by project, and in a narrow window a plan shows its tasks before a long document, which now opens on its first part with a contents list.
+- Decisions in a window narrower than 1200 px shows the list first and one question at a time, with Next and Back to the list; Since last seen is grouped by kind with every event in reach, and the Decided lists show 10 first.
+- Plan entries on the board opens on the first project's entries, 10 at a time, without an area row when there is only one area, and the list no longer jumps when the document check answers.
+- Chart labels in Statistics are never cut, a cost that was not measured says so instead of $0.00, the printed report shows the 20 tasks with the most guard denials and says how many it left out, Edit opens with its form in view, and Checks has a "?" for each explanation and a ready command per guard kind.
+- On the board, work on hold has its own neutral number and is no longer counted in the red Blocked number, "Without project" is a quick filter beside the others, and the search over the cards says "Filter cards".
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive
@@ -33,6 +44,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Added
 - A hook can be a plugin in its own folder with a title, version, events and the environment names it needs; `ravenseat plugins` lists them and turns them on and off, and `ravenseat hooks --help` now answers.
+- A plugin can follow everything Ravenseat logs, one group (`gate.*`) or single events, in batches from a background reader that no command waits for.
+- A plugin can add its own commands, run as `ravenseat <plugin> <command>` and listed under Plugins in `ravenseat --help`; a plugin can no longer have the name of a built-in command.
+- Plugins can watch changes in the queue: a task that is new, merged, put on hold or released, or gets another status or priority, a question that opens or is answered, review findings and plans.
 
 ## 0.34.0 (2026-12-22)
 

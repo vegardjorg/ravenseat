@@ -441,7 +441,8 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
       cycle: excludedCycle,
       class: excludedClass,
       context: inWindowTrack.length - contexts.length,
-      // The quiet stretches taken out of at least one task's times, each counted once.
+      // The quiet stretches that touched at least one task's times, each counted once and with its whole length, also when
+      // a task ran in a part of it only (its own times lose just that part).
       quiet: { gaps: quietHit.size, minutes: round([...quietHit].reduce((s, q) => s + TG.gapMinutes(q.from, q.to, [q]), 0)) },
     },
     models: [...models.entries()]

@@ -150,6 +150,12 @@ describe('the event list', () => {
     expect(s.events.find((e: { kind: string }) => e.kind === 'question')).toMatchObject({ task: 'EX-4', ref: 'Q1' });
   });
 
+  it('gives every event without a `max`, as the board asks for them', () => {
+    const rows = Array.from({ length: 30 }, (_, i) => ({ time: at(1 + i / 100), event: 'push', task_count: 1 }));
+    const s = AW.awaySummary({ queue: null, rows, from: NOW - 10 * H, to: NOW });
+    expect([s.events.length, s.total_events, s.more]).toEqual([30, 30, 0]);
+  });
+
   it('keeps the newest `max` and counts the rest', () => {
     const { queue, rows } = night();
     const s = AW.awaySummary({ queue, rows, from: NOW - 10 * H, to: NOW, max: 3 });
@@ -277,6 +283,13 @@ describe('CI events', () => {
     expect(events([ci(2, 'check'), ci(-1, 'green'), { ...ci(1, 'green'), time: 'x' }])).toHaveLength(1);
     // Another commit's green run hides nothing either.
     expect(events([ci(2, 'check'), ci(1, 'green', 'fedcba9876')])).toHaveLength(1);
+  });
+
+  it('the last row wins whatever it says: a red run hides behind a later time-out, trouble or no run', () => {
+    const last = (verdict: string) => events([ci(3, 'check'), ci(2, verdict)]).map((e) => [e.kind, e.text, e.fail]);
+    expect(last('timeout')).toEqual([['ci', 'CI watch timed out on abcdef1', true]]);
+    expect(last('infra')).toEqual([['ci', 'CI infrastructure trouble on abcdef1', true]]);
+    expect(last('none')).toEqual([['ci', 'CI had no run on abcdef1', false]]);
   });
 
   it('a commit that ended green is no event', () => {

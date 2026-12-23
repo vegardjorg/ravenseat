@@ -1,15 +1,13 @@
 // =============================================================
 // queueBoardStatsCompact.test.ts (BOARD-STATS-COMPACT-1): the top of the Statistics page takes little height.
-//   - Needs attention is ONE row of chips: a short label to the eye, the full line in a tooltip (data-tip, keyboard
-//     focusable) and to a screen reader in place; past three chips the rest wait behind "+N more" (its tooltip names
-//     them, a press shows them); no item -> no row at all; a very long item is cut with an ellipsis (CSS) and whole
-//     in the tooltip,
-//   - the five key figures are one line each (name and value), the lines under them in the tooltip and read in place,
+//   - Needs attention: no item -> no row at all; else one chip per item with its link (the whole lines are in
+//     boardStatsPhone.test.ts),
+//   - the five key figures are one line each (name and value; a long name wraps), the lines under them in the tooltip and
+//     read in place,
 //   - the Statistics sub-tabs and the Settings tabs share one sticky class (.sticky-tabs) with a background, flush at the
 //     top of their scroll box (never under the board's top bar, which sits outside that box).
-// A unit file: statistics.js runs with a stub `el` (a plain tree), no DOM and no process (the "+N more" press runs in
-// queueBoardTips.test.ts). The CSS is read as text (tracks start no browser): the checks name the rules the layout
-// rests on.
+// A unit file: statistics.js runs with a stub `el` (a plain tree), no DOM and no process. The CSS is read as text (tracks
+// start no browser): the checks name the rules the layout rests on.
 // =============================================================
 import { describe, it, expect, beforeEach } from 'vitest';
 import { readFileSync } from 'fs';
@@ -65,12 +63,11 @@ const all = (n: Node | string, ok: (x: Node) => boolean): Node[] =>
 const cls = (n: Node, c: string) => String(n.attr.class ?? '').split(' ').includes(c);
 const byClass = (n: Node, c: string) => all(n, (x) => cls(x, c));
 const text = (n: Node | string): string => (typeof n === 'string' ? n : String(n.attr.text ?? '') + n.children.map(text).join(''));
-const isHidden = (n: Node) => (n.hidden ?? n.attr.hidden) === true;
 
 let S: Record<string, any>;
 const opened: string[] = [];
 
-/** statistics.js on its own, with the given `el`; each call has its own module state ("+N more" pressed or not). */
+/** statistics.js on its own, with the given `el`; each call has its own module state. */
 const load = (elOf: unknown): Record<string, any> =>
   // eslint-disable-next-line no-new-func
   new Function(
@@ -82,7 +79,7 @@ const load = (elOf: unknown): Record<string, any> =>
     'getStatistics',
     'window',
     'document',
-    `${source}\nreturn { attentionStrip, attentionLabel, topRow, statTabList, ATTENTION_SHOWN };`,
+    `${source}\nreturn { attentionStrip, topRow, statTabList };`,
   )(
     elOf,
     (id: string) => el('button', { class: 'room-help', 'data-toggletip-id': id }),
@@ -112,61 +109,27 @@ const data = (over: Record<string, any> = {}) => ({
 });
 const quiet = () =>
   data({ costAllIn: { ...top.costAllIn, warn: false }, waiting: { ...top.waiting, oldest_warn: false }, quota: { ...top.quota, warn: false }, growing: false });
-const chipsOf = (strip: Node) => all(strip, (x) => x.tag === 'li' && !cls(x, 'stat-attention-rest'));
-const visibleLabel = (chip: Node) => text(all(chip, (x) => x.attr['aria-hidden'] === 'true')[0]);
+const chipsOf = (strip: Node) => all(strip, (x) => x.tag === 'li');
 
-describe('Needs attention: one row of chips (BOARD-STATS-COMPACT-1)', () => {
+describe('Needs attention: one chip per item', () => {
   it('no item fires: no row and no empty space (nothing is drawn)', () => {
     expect(S.attentionStrip(quiet())).toBeNull();
   });
 
-  it('each chip shows a short label, keeps the full line in its tooltip and for a screen reader, and is focusable', () => {
+  it('each chip shows its whole line and keeps its link', () => {
     const chips = chipsOf(S.attentionStrip(data()));
-    expect(chips).toHaveLength(4);
-    const label = byClass(chips[0], 'stat-attention-label')[0];
-    expect(label.attr.tabindex).toBe('0');
-    expect(label.attr['data-tip']).toBe('Quota pace 130 %: at this rate the weekly quota runs out before it resets.');
-    expect(text(byClass(label, 'hidden-for-eye')[0])).toBe(label.attr['data-tip']);
-    expect(chips.map(visibleLabel)).toEqual(['Quota pace 130 %', 'Queue grows 2 weeks', 'Question waits 2.1 d', 'Orchestrator 40 % of cost']);
+    expect(chips.map((c) => text(byClass(c, 'stat-attention-label')[0]))).toEqual([
+      'Quota pace 130 %: at this rate the weekly quota runs out before it resets.',
+      'More tasks added than done two weeks running: the queue grows.',
+      'An owner question has waited 2.1 d (the warning is at 24.0 h).',
+      'The orchestrator is 40 % of all measured cost (the warning is at 35 %).',
+    ]);
     // The link keeps its accessible name ("Open Decisions" is what the board QA flow presses).
     const open = all(chips[2], (x) => x.tag === 'button')[0];
     expect(open.attr['aria-label']).toBe('Open Decisions');
     expect(open.attr['data-tip']).toBe('Open Decisions');
     open.attr.onclick();
     expect(opened).toContain('decisions');
-  });
-
-  it('past three chips the rest fold into "+N more", and its tooltip names them', () => {
-    const strip = S.attentionStrip(data());
-    const chips = chipsOf(strip);
-    expect(S.ATTENTION_SHOWN).toBe(3);
-    expect(chips.map(isHidden)).toEqual([false, false, false, true]);
-    const more = byClass(strip, 'stat-attention-more')[0];
-    expect(text(more)).toBe('+1 more');
-    expect(more.attr['aria-expanded']).toBe('false');
-    expect(more.attr['data-tip']).toBe('Also: Orchestrator 40 % of cost');
-  });
-
-  it('three or fewer items: no "+N more"', () => {
-    const strip = S.attentionStrip(data({ costAllIn: { ...top.costAllIn, warn: false } }));
-    expect(chipsOf(strip)).toHaveLength(3);
-    expect(byClass(strip, 'stat-attention-more')).toEqual([]);
-  });
-
-  it('a very long item: the label is cut by an ellipsis on one line, the whole text stays in the tooltip', () => {
-    const long = { text: `${'word '.repeat(60)}end`, tab: 'cost' };
-    expect(S.attentionLabel(long)).toBe(long.text);
-    expect(S.attentionLabel({ text: 'A thing 12 %: why it matters.', tab: 'cost' })).toBe('A thing 12 %');
-    expect(S.attentionLabel({ text: 'A thing waited 2 d (the warning is at 1 d).', tab: 'cost' })).toBe('A thing waited 2 d');
-    expect(rule('.stat-attention-label')).toMatch(/text-overflow:\s*ellipsis/);
-    expect(rule('.stat-attention-label')).toMatch(/white-space:\s*nowrap/);
-    expect(rule('.stat-attention-chip')).toMatch(/max-width:/);
-    expect(rule('.stat-attention-chip')).toMatch(/min-width:\s*0/);
-    // One row: the title and the list side by side, and the list does not wrap until "+N more" opens it.
-    expect(rule('.stat-attention')).toMatch(/display:\s*flex/);
-    expect(rule('.stat-attention-list')).toMatch(/flex-wrap:\s*nowrap/);
-    expect(rule('.stat-attention.is-all .stat-attention-list')).toMatch(/flex-wrap:\s*wrap/);
-    expect(rule('.stat-attention-chip[hidden]')).toMatch(/display:\s*none/);
   });
 });
 
@@ -213,7 +176,9 @@ describe('the five key figures: one compact line each', () => {
     expect(rule('.tile-value')).toMatch(/line-height:\s*20px/);
     expect(rule('.tile-value')).toMatch(/font-size:\s*var\(--text-sm\)/);
     expect(rule('.tile-name')).toMatch(/line-height:\s*20px/);
-    expect(rule('.tile-name')).toMatch(/text-overflow:\s*ellipsis/);
+    // A long name wraps between words; the value drops under it only when the longest word does not fit beside it.
+    expect(rule('.tile-name')).toMatch(/flex:\s*1 1 min-content/);
+    expect(tile).toMatch(/flex-wrap:\s*wrap/);
     expect(css).not.toMatch(/\.tile-value\s*\{[^}]*--text-(lg|xl)/);
   });
 });

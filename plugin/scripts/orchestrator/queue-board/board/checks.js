@@ -204,7 +204,7 @@ function checksExpand(key, text, controls, name = null) {
   return b;
 }
 
-/** A row's name with its long help (checksHelp: title plus aria-describedby); without help just the name. */
+/** A name with its long help behind a "?" (checksHelp); without help just the name. */
 function checksName(text, help, id) {
   const name = el('span', { class: 'checks-name', text });
   return help ? checksHelp(name, id, help) : [name];
@@ -741,8 +741,9 @@ function checksGuardRow(g) {
 
 /** A section heading in a panel, with the section's explanation as its help (no paragraph that pushes the rows down). */
 function checksSectionTitle(text, help, id) {
-  const h = el('h3', { class: 'decide-group-title', text });
-  return help ? checksHelp(h, id, help) : [h];
+  if (!help) return [el('h3', { class: 'decide-group-title', text })];
+  // The "?" stands on the heading's own line.
+  return [el('h3', { class: 'decide-group-title' }, ...checksHelp(el('span', { text }), id, help))];
 }
 
 /** The Guards section: the tracked guard registry. */
@@ -866,32 +867,42 @@ function checksNoGuard(e, guards) {
   if (!own.length || own.some((g) => g.kind !== 'none' && g.status !== 'retired')) return null;
   return own.some((g) => g.kind !== 'none') ? 'guard retired' : 'no guard';
 }
-/** The failure has its guard: only then may its row be folded away. A built one without its registry entry still needs a step. */
-const checksHasGuard = (e) => e.status === 'built' && !e.unregistered && !e.noGuard;
+/** Every guard that stands for the failure stayed green on sabotage, so nothing is known to catch it. */
+function checksBlindGuard(e, guards) {
+  const own = e.status === 'built' && e.proposal ? guards.filter((g) => g.task === e.proposal && g.kind !== 'none' && g.status !== 'retired') : [];
+  return own.length > 0 && own.every((g) => g.measures?.proof?.result === 'BLIND');
+}
+/** The failure has its guard: only then may its row be folded away. A blind one, or one not in the registry, needs a step. */
+const checksHasGuard = (e) => e.status === 'built' && !e.unregistered && !e.noGuard && !e.blind;
 const checksFailureKey = (e) => String(e.id ?? e.key ?? e.name);
 
 /** One repeated failure (report.inspection.entries, lib/inspection.js boardData) as a row; its proposal is a task link. */
 function checksInspectionRow(e) {
   const linked = e.proposal && ['proposed', 'approved', 'built'].includes(e.status);
   const where = (e.sources ?? []).map((x) => (x === 'ci' ? 'CI' : 'gates')).join(', ');
-  // The kind is the owner's choice (lib/guardRegistry.js KINDS), so this is no command to copy as it is (review L2): the
-  // code names the placeholder and the line lists the kinds, with no Copy button.
-  const command = `ravenseat guards add --from-task ${e.proposal} --kind <kind>`;
+  // The kind is the owner's choice and the board never writes the registry: one command to copy per kind (GUARD_KIND, the
+  // kinds of lib/guardRegistry.js). --explain is required, and left empty the command is refused, never run half filled.
+  const command = (kind) => `ravenseat guards add --from-task ${e.proposal} --kind ${kind} --explain ""`;
   const key = `checks:failure:${checksFailureKey(e)}`;
   const line = (...inside) => el('p', { class: 'checks-source' }, ...inside);
   return checksFoldRow({
     key,
     focus: key,
     name: e.name || checksFailureKey(e),
-    badge: e.unregistered ? 'needs' : e.noGuard ? 'off' : (INSPECTION_BADGE[e.status] ?? 'off'),
-    state: e.unregistered ? 'Built, not in the guard registry' : [INSPECTION_STATUS[e.status] ?? e.status, e.noGuard].filter(Boolean).join(', '),
+    badge: e.unregistered || e.blind ? 'needs' : e.noGuard ? 'off' : (INSPECTION_BADGE[e.status] ?? 'off'),
+    state: e.unregistered ? 'Built, not in the guard registry' : [INSPECTION_STATUS[e.status] ?? e.status, e.noGuard ?? (e.blind ? 'guard stayed green on sabotage' : null)].filter(Boolean).join(', '),
     count: checksPlural(e.count, 'red run'),
     build: () => [
       e.excerpt ? longText({ key: `${key}:log`, text: e.excerpt, tag: 'code', lines: 3 }) : null,
       line(`${checksPlural(e.count, 'red run')}, ${checksPlural(e.incidents, 'incident')}${where ? ` (${where})` : ''}.`),
       line(`Last seen ${checksDay(e.lastSeen)}${e.snoozedUntil ? `, snoozed until ${checksDay(e.snoozedUntil)}` : ''}.`),
       linked ? line('Proposal: ', checksTaskLink(e.proposal)) : null,
-      e.unregistered ? line('Add it to the guard registry: ', el('code', { text: command }), '. Kind: gate, instruction, review or none.') : null,
+      ...(e.unregistered
+        ? [
+            line('Add it to the guard registry: copy the command for its kind, and write one sentence about the guard between the quotes.'),
+            ...Object.entries(GUARD_KIND).map(([kind, name]) => line(`${name}: `, checksCommand(command(kind)))),
+          ]
+        : []),
     ],
   });
 }
@@ -904,7 +915,7 @@ function checksInspectionSection(insp, guards = []) {
   // UXD-5: inspection.mode is not in Settings (an internal key), so the line names the command, not a dead place.
   if (insp.mode === 'off')
     return [...title, el('p', { class: 'checks-text' }, 'The inspection queue is off. Turn it on: ', checksCommand('ravenseat settings set inspection.mode on'))];
-  const list = (insp.entries ?? []).filter((e) => e.status !== 'watching').map((e) => ({ ...e, noGuard: checksNoGuard(e, guards) }));
+  const list = (insp.entries ?? []).filter((e) => e.status !== 'watching').map((e) => ({ ...e, noGuard: checksNoGuard(e, guards), blind: checksBlindGuard(e, guards) }));
   if (!list.length) return [...title, el('p', { class: 'checks-text', text: 'Nothing has gone red the same way more than once.' })];
   const rank = (e) => (e.noGuard ? INSPECTION_ORDER.length : INSPECTION_ORDER.indexOf(e.status));
   const open = list.filter((e) => !checksHasGuard(e)).sort((a, b) => rank(a) - rank(b));
@@ -1043,14 +1054,16 @@ function checksAge(iso) {
 }
 
 /**
- * Help text on a trigger: the title for the mouse and the same text in a visually hidden span tied with
- * aria-describedby, so the keyboard and a screen reader get it too. One helper, so moving to the shared tooltip engine
- * (TIP-1) is a change here only. Returns the trigger and the span to append.
+ * Help text on a trigger: the board's "?" beside it (toggletip, board/tips.js), and the same text in a visually hidden
+ * span tied with aria-describedby for a screen reader. The text goes in as the popup's own content, since some of it
+ * holds the project's numbers and so cannot stand in helptexts.js. `label` names what the "?" is about. Returns the
+ * trigger, the "?" and the span to append.
  */
-function checksHelp(node, id, text) {
-  node.title = text;
+function checksHelp(node, id, text, label = node.textContent) {
   node.setAttribute('aria-describedby', id);
-  return [node, el('span', { id, class: 'hidden-for-eye', text })];
+  const help = toggletip(id, { label, extra: [el('p', { class: 'toggletip-text', text })] });
+  help.setAttribute('data-focus', `checks:help:${id}`);
+  return [node, ' ', help, el('span', { id, class: 'hidden-for-eye', text })];
 }
 
 /**
@@ -1069,7 +1082,7 @@ function checksCopy(command, short = false) {
         await navigator.clipboard.writeText(command);
         message(`Copied: ${command}`);
       } catch {
-        message(`Could not copy automatically: type ${command} yourself.`, true);
+        message(`Could not copy automatically. Select the command and copy it yourself: ${command}`, true);
       }
     },
   });

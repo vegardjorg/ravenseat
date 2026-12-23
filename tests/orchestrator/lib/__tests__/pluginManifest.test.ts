@@ -5,8 +5,9 @@
 // Locks: (1) a folder plugin is listed, turned on, run on its event and turned off; (2) a broken or missing file, a higher
 // format, a script outside the folder, a link and a second plugin with the same name each give one plain line and the
 // others are still listed; (3) wants and may in the file never give a power, board is never run, an env value is never
-// shown; (4) open for later: unknown events, groups, "*", needs and wants words are no error, "*" and groups never reach a
-// step that waits; (5) the plugin's name, not index.mjs, is its name in the list and the log.
+// shown; (4) open for later: unknown events, needs and wants words are no error; (5) the plugin's name, not index.mjs, is its
+// name in the list and the log; (6) a plugin that watches the time log is turned on from now, "*" and groups never reach a
+// step that waits, and a paused one says why.
 // Unit level: temp folders and a stubbed runner, no child process.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
@@ -150,6 +151,43 @@ describe('a folder plugin from the list to off (acceptance 1)', () => {
     plugin(p.root, 'slack-merged', base);
     expect(cli(p, ['enable', 'slack-merged']).text).toMatch(/Can stop a step: before\.merge/);
     expect(readConfig(p.configFile).hooks['before.merge']).toEqual([byHand]);
+  });
+
+  it('an entry the user wrote by hand on a listed event gets the name, and stays when an update drops that event', () => {
+    const byHand = { cmd: ['node', '.ravenseat/hooks/slack-merged/index.mjs'] };
+    const p = project({ hooks: { 'before.merge': [byHand] } });
+    plugin(p.root, 'slack-merged', { ...base, events: ['after.merge', 'before.merge'] });
+    cli(p, ['enable', 'slack-merged']);
+    expect(readConfig(p.configFile).hooks['before.merge']).toEqual([{ ...byHand, plugin: 'slack-merged' }]);
+    plugin(p.root, 'slack-merged', base);
+    const again = cli(p, ['enable', 'slack-merged']);
+    expect(again.text).toMatch(/Can stop a step: before\.merge/);
+    expect(again.text).not.toMatch(/no longer runs/);
+    expect(readConfig(p.configFile).hooks['before.merge']).toEqual([{ ...byHand, plugin: 'slack-merged' }]);
+  });
+
+  it('enable says one line for each event where an entry of the user\'s own stays, whatever the event', () => {
+    const byHand = { cmd: ['node', '.ravenseat/hooks/slack-merged/index.mjs'] };
+    const p = project({ hooks: { '*': [byHand], 'after.push': [byHand], 'before.merge': [byHand], 'after.merge': [byHand] } });
+    plugin(p.root, 'slack-merged', base);
+    const r = cli(p, ['enable', 'slack-merged']);
+    expect(r.code).toBe(0);
+    const kept = r.text.split('\n').filter((l: string) => l.includes('keeps the entry you wrote'));
+    expect(kept.map((l: string) => l.trim().split(' ')[0])).toEqual(['hooks.*', 'hooks.after.push', 'hooks.before.merge']);
+    const { hooks } = readConfig(p.configFile);
+    for (const ev of ['*', 'after.push', 'before.merge']) expect(hooks[ev], ev).toEqual([byHand]);
+  });
+
+  it('a hand-written entry with required false counts as the plugin\'s own once enable put the name on it', () => {
+    const byHand = { cmd: ['node', '.ravenseat/hooks/slack-merged/index.mjs'], required: false };
+    const p = project({ hooks: { 'before.merge': [byHand] } });
+    plugin(p.root, 'slack-merged', { ...base, events: ['after.merge', 'before.merge'] });
+    cli(p, ['enable', 'slack-merged']);
+    plugin(p.root, 'slack-merged', base);
+    const again = cli(p, ['enable', 'slack-merged']);
+    expect(again.text).toMatch(/hooks\.before\.merge no longer runs/);
+    expect(again.text).not.toMatch(/keeps the entry you wrote/);
+    expect(readConfig(p.configFile).hooks['before.merge']).toBeUndefined();
   });
 
   it('the board shows a plugin that is on under its own name, with its last run from the log', () => {
@@ -326,34 +364,138 @@ describe('no power, no board, no env value (acceptance 3)', () => {
   });
 });
 
-describe('open for later', () => {
-  it('an unknown event, a group and "*" are valid and shown as needing a newer Ravenseat', () => {
-    const r = check({ events: ['after.merge', 'task.merged', 'gate.*', '*'] });
-    expect(r.error).toBeNull();
-    expect(r.plugin).toMatchObject({ events: ['after.merge'], laterEvents: ['task.merged', 'gate.*', '*'] });
-    for (const bad of [[], [''], ['a b'], ['*.merge'], [1], 'after.merge']) expect(check({ events: bad }).error).toMatch(/events/);
+describe('watched events (PLUGIN-EVENTS-1)', () => {
+  const PP = require(`${LIB}/pluginPump.js`);
+  const watcher = { ...base, events: ['*'], needs: ['events.all'] };
+
+  it('a plugin that only watches is listed, turned on with one entry per name, and turned off', () => {
     const p = project();
-    plugin(p.root, 'slack-merged', { ...base, events: ['after.merge', 'gate.*'] });
-    expect(cli(p, [])).toMatchObject({ code: 0 });
-    expect(cli(p, []).text).toMatch(/Needs a newer Ravenseat.*event gate\.\*/);
+    plugin(p.root, 'slack-merged', { ...base, events: ['*', 'gate.*', 'log.undone'], needs: ['events.all'] });
+    const on = cli(p, ['enable', 'slack-merged']);
+    expect(on.code).toBe(0);
+    expect(on.text).not.toMatch(/newer Ravenseat|hooks test/);
+    expect(on.lines).toContain('It gets every new event it watches from now on, in batches. Nothing older is sent.');
+    const { hooks } = readConfig(p.configFile);
+    const entry = { plugin: 'slack-merged', cmd: ['node', '.ravenseat/hooks/slack-merged/index.mjs'], required: false };
+    expect(hooks).toEqual({ '*': [entry], 'gate.*': [entry], 'log.undone': [entry] });
+    expect(UH.readHooks({ hooks })).toEqual({ hooks: {}, errors: [] });
+    expect(cli(p, []).code).toBe(0);
+    expect(cli(p, []).text).toContain('on for *, gate.*, log.undone');
+    expect(cli(p, ['disable', 'slack-merged']).code).toBe(0);
+    expect(readConfig(p.configFile).hooks).toBeUndefined();
+  });
+
+  it('enable writes the start position in the project\'s own data folder; a second enable leaves it', () => {
+    const p = project({ dataFolder: 'q' });
+    plugin(p.root, 'slack-merged', watcher);
+    const folder = path.join(p.root, 'q');
+    fs.mkdirSync(folder);
+    const log = path.join(folder, 'times.jsonl');
+    fs.writeFileSync(log, '{"time":"2026-12-23T10:00:00.000Z","event":"gate"}\n');
     cli(p, ['enable', 'slack-merged']);
-    expect(Object.keys(readConfig(p.configFile).hooks)).toEqual(['after.merge']);
+    const first = PP.readState(folder, 'slack-merged');
+    expect(first.pos.offset).toBe(fs.statSync(log).size);
+    fs.appendFileSync(log, '{"time":"2026-12-23T10:00:01.000Z","event":"gate"}\n');
+    cli(p, ['enable', 'slack-merged']);
+    expect(PP.readState(folder, 'slack-merged')).toEqual(first);
+  });
+
+  it('the list shows why a plugin is paused, and enable starts it again from now', () => {
+    const p = project({ dataFolder: 'q' });
+    plugin(p.root, 'slack-merged', watcher);
+    cli(p, ['enable', 'slack-merged']);
+    const folder = path.join(p.root, 'q');
+    const file = path.join(folder, 'plugin-events', 'slack-merged.json');
+    fs.writeFileSync(file, JSON.stringify({ ...readConfig(file), fails: 5, paused: { at: 'x', reason: '5 batches in a row failed, the last one: exit 1' } }));
+    expect(cli(p, []).lines).toContain('    Paused, gets no events: 5 batches in a row failed, the last one: exit 1. Start it again with: ravenseat plugins enable slack-merged');
+    expect(cli(p, ['enable', 'slack-merged']).code).toBe(0);
+    expect(PP.readState(folder, 'slack-merged')).toMatchObject({ paused: null, fails: 0 });
+    expect(cli(p, []).text).not.toMatch(/Paused/);
+  });
+
+  it('turned off and on again: it starts at the end of the log, not where it was', () => {
+    const p = project({ dataFolder: 'q' });
+    plugin(p.root, 'slack-merged', watcher);
+    const folder = path.join(p.root, 'q');
+    const log = path.join(folder, 'times.jsonl');
+    const row = '{"time":"2026-12-23T10:00:00.000Z","event":"gate"}\n';
+    fs.mkdirSync(folder);
+    fs.writeFileSync(log, row);
+    cli(p, ['enable', 'slack-merged']);
+    const old = PP.readState(folder, 'slack-merged');
+    cli(p, ['disable', 'slack-merged']);
+    expect(PP.readState(folder, 'slack-merged')).toBeNull();
+    fs.appendFileSync(log, row);
+    // Also when an older state is still there (it was taken out by hand).
+    fs.writeFileSync(path.join(folder, 'plugin-events', 'slack-merged.json'), JSON.stringify(old));
+    cli(p, ['enable', 'slack-merged']);
+    expect(PP.readState(folder, 'slack-merged').pos.offset).toBe(2 * row.length);
+  });
+
+  it('a config that cannot be written: the position and the pause stay as they were', () => {
+    const p = project({ dataFolder: 'q' });
+    plugin(p.root, 'slack-merged', watcher);
+    cli(p, ['enable', 'slack-merged']);
+    const folder = path.join(p.root, 'q');
+    const file = path.join(folder, 'plugin-events', 'slack-merged.json');
+    const paused = JSON.stringify({ ...readConfig(file), fails: 5, paused: { at: 'x', reason: 'why' } });
+    fs.writeFileSync(file, paused);
+    fs.writeFileSync(p.configFile, JSON.stringify({ dataFolder: 'q' }));
+    const write = () => {
+      throw new Error('disk full');
+    };
+    expect(HC.enableSample('slack-merged', { ...p, write })).toMatchObject({ code: 1 });
+    expect(fs.readFileSync(file, 'utf8')).toBe(paused);
+  });
+
+  it('enable says that a watcher gets whole log rows and texts from the queue; a plugin with only direct events gets no such line', () => {
+    const p = project();
+    plugin(p.root, 'slack-merged', watcher);
+    const said = [
+      'It gets whole rows of the time log, also owner decisions, setting values and reasons.',
+      '"*" and the task, question, review and plan events also send task titles, question texts, the owner\'s answers and review findings.',
+    ];
+    expect(cli(p, ['enable', 'slack-merged']).lines).toEqual(expect.arrayContaining(said));
+    const q = project();
+    plugin(q.root, 'slack-merged', base);
+    const direct = cli(q, ['enable', 'slack-merged']).lines;
+    for (const line of said) expect(direct).not.toContain(line);
   });
 
   it('"*" and groups only watch: they never put a plugin on a step that waits for it', () => {
     const p = project();
     plugin(p.root, 'slack-merged', { ...base, events: ['*', 'before.*', 'worktree.*', 'task.*'] });
+    const on = cli(p, ['enable', 'slack-merged']);
+    expect(on.code).toBe(0);
+    expect(on.text).not.toMatch(/Can stop a step/);
+    expect(on.text).toMatch(/Needs a newer Ravenseat.*event before\.\*, event worktree\.\*/);
+    const cfg = readConfig(p.configFile);
+    expect(Object.keys(cfg.hooks)).toEqual(['*', 'task.*']);
+    expect(UH.readHooks(cfg).hooks).toEqual({});
+    expect(check({ events: ['*', 'before.merge'] }).plugin.events).toEqual(['*', 'before.merge']);
+  });
+});
+
+describe('open for later', () => {
+  it('an event this version does not know is valid and shown as needing a newer Ravenseat', () => {
+    const r = check({ events: ['after.merge', 'task.nope', 'gate.*', '*'] });
+    expect(r.error).toBeNull();
+    expect(r.plugin).toMatchObject({ events: ['after.merge', 'gate.*', '*'], laterEvents: ['task.nope'] });
+    for (const bad of [[], [''], ['a b'], ['*.merge'], [1], 'after.merge']) expect(check({ events: bad }).error).toMatch(/events/);
+    const p = project();
+    plugin(p.root, 'slack-merged', { ...base, events: ['task.nope'] });
+    expect(cli(p, [])).toMatchObject({ code: 0 });
+    expect(cli(p, []).text).toMatch(/Needs a newer Ravenseat.*event task\.nope/);
     expect(cli(p, ['enable', 'slack-merged']).text).toMatch(/needs a newer Ravenseat/);
     expect(readConfig(p.configFile).hooks).toBeUndefined();
-    expect(check({ events: ['*', 'before.merge'] }).plugin.events).toEqual(['before.merge']);
   });
 
   it('a needs word this version does not know: listed, but not turned on, with a plain line', () => {
     const p = project();
-    plugin(p.root, 'slack-merged', { ...base, needs: ['events.all'] });
+    plugin(p.root, 'slack-merged', { ...base, needs: ['events.all', 'pages'] });
     expect(cli(p, [])).toMatchObject({ code: 0 });
     const r = cli(p, ['enable', 'slack-merged']);
-    expect(r).toMatchObject({ code: 1, lines: ['slack-merged needs a newer Ravenseat (it needs events.all). Nothing was changed.'] });
+    expect(r).toMatchObject({ code: 1, lines: ['slack-merged needs a newer Ravenseat (it needs pages). Nothing was changed.'] });
     expect(readConfig(p.configFile).hooks).toBeUndefined();
     expect(check({ needs: 'events.all' }).error).toMatch(/needs/);
   });

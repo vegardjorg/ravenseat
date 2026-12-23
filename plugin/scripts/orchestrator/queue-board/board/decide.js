@@ -20,6 +20,10 @@
 // Landing (QUEUE-NO-AUTOJUMP-1): the board stays on the queue view the owner opened (never auto-jumping to Decisions);
 // the Decisions tab in row 1 carries the red count badge whenever anything waits on the owner.
 //
+// Below 1200 px (a PC window of half a screen, BOARD-DECIDE-LIST-1): the list comes first and one card is open at a
+// time, with Next and Back to the list (t.decide.openKey, narrowOpen). One question only opens at once. Opening a card
+// never answers it, and what was written on a card is kept until it is sent.
+//
 // One of the board's classic scripts in queue-board/board/ (see docs/board.md). They load in order with defer and
 // share the page's global scope, so a top-level name in one is visible in all of them, as when they were one
 // board.js. Code that runs while a script loads may only use names from the scripts before it.
@@ -34,13 +38,19 @@ t.decide = {
   hidden: new Set(), // keys taken out of the list on this page: waiting to be written, or "keep"
   form: null, // { key, option: index or 'free' } the open text field
   draft: new Map(), // key → text written so far
+  formOf: new Map(), // key → the option its text was written for, so the form opens again with the card
+  openKey: null, // below 1200 px: the one open card (null: the list)
+  drawnKey: null, // the open card as it was last drawn
+  openedAt: 0, // when it was opened (ms), see the double click below
+  listShown: false, // the list has been on screen on this visit, so a single question left in it does not open by itself
+  listScroll: 0, // where the list was, for Back to the list
+  notice: null, // { id, draft }: the open question was answered elsewhere
   keep: new Set(), // keys with "Keep as design choice" pressed (catalog.captureAnswers, roadmap 0z Z-A)
   doneOpen: false, // "Decided today" is open
   forYouOpen: false, // "Decided for you" is open
   nbOpen: false, // "Not building" is open (roadmap 0f)
   nbQuery: '', // its search, kept across the redraws
   catOpen: false, // "Project catalog" is open (roadmap 0å KD-0)
-  sortOpen: false, // "Without project (N)" is open (UXD-3: closed by default, it is cleanup; on the Queue view since BOARD-DECIDE-TIDY-1)
   earlierOpen: false, // "Earlier decisions" is open (BOARD-DECIDE-TIDY-1)
   earlierQuery: '', // its search
   earlierPage: 1, // its page
@@ -103,11 +113,14 @@ function drawRoomTabs() {
 function openDecisions(key) {
   window.QueuePlans?.showQueue?.();
   if (t.selected || t.setting || t.help) closePanel();
-  if (key) t.decide.focusKey = key;
+  if (key) {
+    t.decide.focusKey = key;
+    t.decide.openKey = key;
+  }
   if (t.view !== 'decisions') setView('decisions');
   draw();
   drawRoomTabs();
-  main.querySelector('.decide-card[tabindex="0"]')?.focus();
+  decideTarget()?.focus();
 }
 decideTab?.addEventListener('click', () => openDecisions());
 // QUEUE-NO-AUTOJUMP-1: "Queue" leaves Plans first (if open) and returns to the queue view the owner had,
@@ -177,13 +190,16 @@ function scheduleDecision(item, option, text) {
   if (keep) write.keep = true;
   const kept = kind === 'not-building' ? ', kept as a proposed "not building" entry' : ', kept as a proposed design choice';
   const label = `${D.doneText(item, option, text)}${keep ? kept : ''}`;
-  // The next card gets focus before this one leaves (j/k order).
-  const order = D.walkOrder(decisionItems()).map((x) => x.key);
+  // The next card gets focus before this one leaves (j/k order). Below 1200 px it opens; after the last, the list.
+  const order = decideNarrow() ? listOrder(decisionItems(), item.key) : D.walkOrder(decisionItems()).map((x) => x.key);
   const i = order.indexOf(item.key);
   t.decide.focusKey = order[i + 1] ?? order[i - 1] ?? null;
+  t.decide.openKey = order[i + 1] ?? null;
+  t.decide.listShown = false;
   t.decide.hidden.add(item.key);
   t.decide.form = null;
   t.decide.draft.delete(item.key);
+  t.decide.formOf.delete(item.key);
   if (write.type === 'keep') {
     drawDecisionsTab();
     drawDecisions(true);
@@ -268,6 +284,7 @@ function undoDecision() {
   t.decide.pending = null;
   t.decide.hidden.delete(p.item.key);
   t.decide.focusKey = p.item.key;
+  t.decide.openKey = p.item.key;
   closeDecisionToast();
   message(`Undone: ${p.label}. Nothing was written.`);
   drawDecisionsTab();
@@ -465,6 +482,7 @@ function pickOption(item, i) {
 
 function openForm(item, option) {
   t.decide.form = { key: item.key, option };
+  t.decide.formOf.set(item.key, option);
   t.decide.focusKey = item.key;
   drawDecisions(true);
   main.querySelector(`#decide-text`)?.focus();
@@ -476,6 +494,7 @@ function decisionForm(item) {
   const option = f.option === 'free' ? null : item.options[f.option];
   const close = () => {
     t.decide.form = null;
+    t.decide.formOf.delete(item.key);
     drawDecisions(true);
   };
   return answerForm(item, {
@@ -519,7 +538,119 @@ function markDecision(key) {
   }
 }
 
-// ---- The inbox list beside the cards (from 1200 px, board.css) ----
+// ---- One card at a time below 1200 px (BOARD-DECIDE-LIST-1) ----
+
+const DECIDE_NARROW = window.matchMedia?.('(max-width: 1199.98px)');
+/** Is the window too narrow for the list beside the cards? Then the list comes first and one card is open. */
+const decideNarrow = () => DECIDE_NARROW?.matches === true;
+/** A second click this soon after a card opened belongs to the click that opened it. */
+const DOUBLE_CLICK_MS = 600;
+
+/** The current decision on screen: its card, or its row when only the list is shown. */
+function decideTarget() {
+  const key = t.decide.focusKey ?? '';
+  return (
+    main.querySelector(`.decide-card[data-key="${CSS.escape(key)}"]`) ?? main.querySelector(`.decide-inbox-row[data-row="${CSS.escape(key)}"]`)
+  );
+}
+
+/** The filter tab in use: back to All when its last item was answered. */
+const inboxTabOf = (items) => (items.some((x) => x.verb === t.decide.inboxTab) ? t.decide.inboxTab : 'all');
+const inboxRows = (items) => inboxGroups(items.map((item) => ({ item, ...inboxFacts(item) })), boardNow());
+
+/** The keys as the list shows them, under its filter; all of them when `key` is not in the filter. */
+function listOrder(items, key = null) {
+  const keys = (list) => inboxRows(list).flatMap((g) => g.rows.map((r) => r.item.key));
+  const tab = inboxTabOf(items);
+  const shown = keys(tab === 'all' ? items : items.filter((x) => x.verb === tab));
+  return key == null || shown.includes(key) ? shown : keys(items);
+}
+
+/** The card to draw below 1200 px, or null for the list. A card that is gone gives the list and a line that says so. */
+function narrowOpen(items) {
+  const d = t.decide;
+  const has = (key) => items.some((x) => x.key === key);
+  if (d.openKey && !has(d.openKey)) {
+    // Taken away by the owner's own answer: nothing to tell.
+    if (!d.hidden.has(d.openKey)) d.notice = { id: d.openKey.slice(d.openKey.indexOf(':') + 1), draft: d.draft.get(d.openKey)?.trim() || null };
+    if (d.form?.key === d.openKey) d.form = null;
+    d.openKey = null;
+    // Never another card in its place: the next key or click was meant for the one that is gone.
+    d.listShown = true;
+  }
+  if (!d.openKey && items.length === 1 && !d.listShown) d.openKey = items[0].key;
+  if (!d.openKey) {
+    d.listShown ||= items.length > 0;
+    return null;
+  }
+  d.notice = null;
+  if (d.openKey !== d.drawnKey) {
+    d.openedAt = Date.now();
+    // What was written on this card before comes back with it.
+    if (d.form?.key !== d.openKey && d.formOf.has(d.openKey) && d.draft.get(d.openKey)?.trim())
+      d.form = { key: d.openKey, option: d.formOf.get(d.openKey) };
+  }
+  return d.openKey;
+}
+
+/** Opens one card below 1200 px, or the list (`key` null). Writes nothing. */
+function openCard(key) {
+  if (!t.decide.openKey) t.decide.listScroll = main.scrollTop;
+  t.decide.openKey = key;
+  if (key == null) t.decide.listShown = true;
+  drawDecisions(true);
+}
+
+/** "Back to the list", where the card is in the list, and "Next". */
+function oneCardBar(order, key) {
+  const i = order.indexOf(key);
+  const next = order[i + 1] ?? null;
+  return el(
+    'div',
+    { class: 'decide-one', role: 'group', 'aria-label': 'Go through the decisions' },
+    el('button', { type: 'button', class: 'button button-outline', 'data-focus': 'decide-back', text: 'Back to the list', onclick: () => openCard(null) }),
+    el('span', { class: 'decide-one-at', text: `${i + 1} of ${order.length}` }),
+    el('button', { type: 'button', class: 'button button-outline', 'data-focus': 'decide-next', text: 'Next', disabled: next == null, onclick: () => openCard(next) }),
+  );
+}
+
+/** The line over the list when the open question was answered elsewhere, with the owner's text that was not sent. */
+function goneNotice({ id, draft }) {
+  return el(
+    'div',
+    { class: 'decide-notice', role: 'status' },
+    el('p', { text: `${id} was answered or closed elsewhere, so it is no longer in the list.` }),
+    draft ? el('p', { text: `Your text was not sent: ${draft}` }) : null,
+  );
+}
+
+// The second click of a double click on a row or on an answer lands on what the card that just opened has put under the
+// pointer, maybe one of its answers or "Mark seen": it must not press it.
+main.addEventListener(
+  'click',
+  (e) => {
+    if (e.detail < 2 || t.view !== 'decisions' || !decideNarrow() || Date.now() - t.decide.openedAt > DOUBLE_CLICK_MS) return;
+    // Next pressed quickly several times is meant.
+    if (e.target.closest?.('.decide-one')) return;
+    e.preventDefault();
+    e.stopPropagation();
+  },
+  true,
+);
+
+// The width can cross 1200 px while the room is open. Drawn also under a text field with focus: its text is the draft.
+DECIDE_NARROW?.addEventListener?.('change', () => {
+  t.decide.openKey = t.decide.form?.key ?? null;
+  t.decide.listShown = false;
+  if (t.view !== 'decisions') return;
+  const was = document.activeElement;
+  drawDecisions(main.contains(was));
+  if (t.decide.openKey) decideTarget()?.scrollIntoView?.({ block: 'nearest' });
+  const now = document.activeElement;
+  if (was?.id === 'decide-text' && now?.id === 'decide-text') now.setSelectionRange(was.selectionStart, was.selectionEnd);
+});
+
+// ---- The inbox list (beside the cards from 1200 px, alone and first below, board.css) ----
 // One row per decision, newest first under Today, Yesterday and Older, with filter tabs over it. It is an index: a row
 // goes to its card, where the answer is given. The cards keep their own order (most impact first).
 
@@ -555,7 +686,8 @@ function inboxFacts(item) {
   return { at: at ?? null, project: k?.project ?? null };
 }
 
-function inboxRow({ item, at, project: pid }, focusKey) {
+/** One row; `before`: the checkbox for many at once, when the list has it. */
+function inboxRow({ item, at, project: pid }, focusKey, before = null) {
   // New: it came after the last visit (the same rule as the preset view "New since last visit": no visit, nothing new).
   const cut = lastVisitCut();
   const came = Date.parse(at ?? '');
@@ -563,6 +695,7 @@ function inboxRow({ item, at, project: pid }, focusKey) {
   return el(
     'li',
     {},
+    before,
     el(
       'button',
       {
@@ -574,6 +707,7 @@ function inboxRow({ item, at, project: pid }, focusKey) {
         // The row with focus is the current decision, so j and k go on from it.
         onfocus: () => markDecision(item.key),
         onclick: () => {
+          if (decideNarrow()) return openCard(item.key);
           const card = main.querySelector(`.decide-card[data-key="${CSS.escape(item.key)}"]`);
           card?.focus({ preventScroll: true });
           card?.scrollIntoView?.({ block: 'start' });
@@ -588,16 +722,20 @@ function inboxRow({ item, at, project: pid }, focusKey) {
   );
 }
 
-/** Draws the list before the cards; `groups` is QueueDecisions.groupItems. Keeps its scroll position. */
-function drawInbox(groups) {
+/**
+ * Draws the list before the cards, or below 1200 px alone under the head with the checkboxes and buttons for many;
+ * `groups` is QueueDecisions.groupItems, `open` the one open card (then no list). Keeps its scroll position.
+ */
+function drawInbox(groups, open = null) {
   const old = t.decide.inbox;
   const scroll = old?.scrollTop ?? 0;
   old?.remove();
   t.decide.inbox = null;
-  if (!groups.length || !t.decide.root) return;
+  if (!groups.length || !t.decide.root || open) return;
+  const narrow = decideNarrow();
   const items = groups.flatMap((g) => g.items);
-  // A tab whose last item was answered is gone: back to All.
-  const tab = groups.some((g) => g.verb === t.decide.inboxTab) ? t.decide.inboxTab : 'all';
+  const tab = inboxTabOf(items);
+  const bars = new Map(narrow ? groups.filter((g) => tab === 'all' || g.verb === tab).map((g) => [g.verb, bulkBar(g)]) : []);
   const shown = tab === 'all' ? items : items.filter((x) => x.verb === tab);
   const button = (verb, title, n) =>
     el('button', {
@@ -612,7 +750,7 @@ function drawInbox(groups) {
         main.querySelector(`[data-focus="inbox-tab:${CSS.escape(verb)}"]`)?.focus();
       },
     });
-  const list = inboxGroups(shown.map((item) => ({ item, ...inboxFacts(item) })), boardNow());
+  const list = inboxRows(shown);
   t.decide.inbox = el(
     'nav',
     { class: 'decide-inbox', 'aria-label': 'Decisions list' },
@@ -624,10 +762,13 @@ function drawInbox(groups) {
     ),
     list.map((g) => [
       el('h3', { class: 'decide-inbox-day', text: `${g.title} (${g.rows.length})` }),
-      el('ol', { class: 'decide-inbox-list', 'data-day': g.day }, g.rows.map((r) => inboxRow(r, t.decide.focusKey))),
+      el('ol', { class: 'decide-inbox-list', 'data-day': g.day }, g.rows.map((r) => inboxRow(r, t.decide.focusKey, bars.get(r.item.verb) ? bulkCheck(r.item) : null))),
     ]),
+    [...bars.values()],
   );
-  t.decide.root.before(t.decide.inbox);
+  const root = t.decide.root;
+  if (narrow) (root.querySelector(':scope > .decide-notice') ?? root.querySelector(':scope > .decide-head')).after(t.decide.inbox);
+  else root.before(t.decide.inbox);
   t.decide.inbox.scrollTop = scroll;
 }
 
@@ -811,13 +952,17 @@ const redrawSort = () => (t.view === 'decisions' ? drawDecisions(true) : draw())
 
 /**
  * BOARD-DECIDE-TIDY-1: the Sort list left Decisions: what the auto-accept leaves (conflicts and uncertain proposals)
- * stands as one closed line "Without project (N)" in the Queue view's filter row (board/views.js drawQuickFilters).
+ * stands as the quick filter "Without project (N)" in the Queue view's filter row (board/views.js drawQuickFilters).
  * Starts the auto-accept for the strong proposals first. Null when nothing is left.
  */
 function sortChip() {
   autoAcceptSort();
-  const rows = (t.data?.inbox?.sort ?? []).filter((r) => !(sortAutoBusy && sortAutoTried.has(r.id) && r.type === 'move'));
-  return sortPart(rows);
+  return sortPart(sortRows());
+}
+
+/** The Sort rows left for the owner: what "Without project (N)" counts, filters on and lists (not those on their way). */
+function sortRows() {
+  return (t.data?.inbox?.sort ?? []).filter((r) => !(sortAutoBusy && sortAutoTried.has(r.id) && r.type === 'move'));
 }
 
 /**
@@ -879,11 +1024,22 @@ function sortPart(rows) {
           )
         : null,
     );
-  // UXD-3: one closed line by default ("Sort (N)"); it opens on a click and stays as the owner left it.
-  const box = el(
+  // BOARD-TOP-1: a quick filter that also opens this list: on = only these cards on the board, and the list open.
+  const on = t.quick.has('noProject');
+  return el(
     'details',
-    { class: 'decide-done decide-sort', open: t.decide.sortOpen },
-    el('summary', { id: 'decide-sort', text: `Without project (${rows.length})`, title: 'Tasks without a project, with an uncertain proposal, or whose project conflicts with the files or the plan' }),
+    { class: 'decide-sort', open: on },
+    el('summary', {
+      id: 'decide-sort',
+      class: `button button-outline quick-filter${on ? ' active' : ''}`,
+      'data-quick': 'noProject',
+      text: `Without project (${rows.length})`,
+      title: 'Only tasks without a project, with an uncertain proposal, or whose project conflicts with the files or the plan, and the list with the proposals',
+      onclick: (e) => {
+        e.preventDefault(); // the filter opens and closes the list
+        toggleQuick('noProject');
+      },
+    }),
     el('p', {
       class: 'decide-hint',
       text: 'Cleanup, not something that stops the queue: the project decides the area and the focus step a task ends up in.',
@@ -916,8 +1072,6 @@ function sortPart(rows) {
         )
       : null,
   );
-  box.addEventListener('toggle', () => (t.decide.sortOpen = box.open));
-  return box;
 }
 
 // ---- "Since you left" (roadmap 3e AW-2, AW-3, AW-8; plans/borte-flate-vurdering-2026-11-21.md) ----
@@ -999,7 +1153,7 @@ function sinceEvent(e) {
   const task = e.task && typeof e.text === 'string' && e.text.startsWith(e.task) ? e.task : null;
   const link = task && typeof routeHash === 'function' ? routeHash({ view: 'flat', task }) : '';
   return el(
-    'li',
+    'div',
     { class: `since-event${e.fail ? ' fail' : ''}` },
     el('time', { class: 'since-time', datetime: e.time, text: sinceClock(e.time) }),
     e.fail ? el('span', { class: 'badge since-fail', text: 'Failed' }) : null,
@@ -1010,6 +1164,21 @@ function sinceEvent(e) {
       task ? e.text.slice(task.length) : e.text,
     ),
   );
+}
+
+/** The kinds of events (lib/awaySummary.js) as groups, in the order they are shown; the last takes the rest. */
+const SINCE_GROUPS = [
+  ['needs', 'Waiting or blocked', (e) => e.kind === 'question' || e.kind === 'blocked'],
+  ['failed', 'Failed', (e) => e.fail],
+  ['merged', 'Merged', (e) => e.kind === 'merged'],
+  ['fix', 'Fix rounds', (e) => e.kind === 'fix-round'],
+  ['other', 'Other', () => true],
+];
+/** The events in one group per kind, each in the order given; "Other" starts closed unless it is all there is. Pure. */
+function sinceGroups(events) {
+  const of = (e) => SINCE_GROUPS.find(([, , is]) => is(e))[0];
+  const groups = SINCE_GROUPS.map(([key, label]) => ({ key, label, fold: true, rows: events.filter((e) => of(e) === key) })).filter((g) => g.rows.length);
+  return groups.map((g) => ({ ...g, open: g.key !== 'other' || groups.length === 1 }));
 }
 
 /** Sets the seen mark (POST /api/seen). `fresh`: "Mark seen", so the band starts from now. */
@@ -1088,7 +1257,7 @@ function sinceBand() {
     'details',
     { class: 'since-events', open: s.listOpen },
     el('summary', { text: d.summary.more ? `Latest events (${events.length} of ${d.summary.total_events})` : `Events (${events.length})` }),
-    el('ol', { class: 'since-list' }, events.map(sinceEvent)),
+    longList({ key: 'since', label: 'Events by kind', groups: sinceGroups(events), per: 'group', row: sinceEvent, rowKey: (e) => `${e.time} ${e.kind} ${e.text}` }),
   );
   list.addEventListener('toggle', () => (s.listOpen = list.open));
   const select = el(
@@ -1239,6 +1408,9 @@ function issuesPart() {
   return box;
 }
 
+/** The name of a row in the two Decided lists (one id can be decided more than once). */
+const decidedKey = (d) => `${d.at} ${d.id} ${d.what}`;
+
 /** "Decided today" at the bottom, closed unless the owner opened it. With the band on, it follows the band's window (AW-8). */
 function decidedPart() {
   const sd = t.since.data;
@@ -1251,20 +1423,21 @@ function decidedPart() {
     'details',
     { class: 'decide-done', open: t.decide.doneOpen },
     el('summary', { text: `${title} (${list.length})` }),
-    el(
-      'ul',
-      { class: 'decide-done-list' },
-      list.map((d) =>
+    longList({
+      key: 'decided',
+      label: title,
+      rows: list,
+      rowKey: decidedKey,
+      row: (d) =>
         el(
-          'li',
-          null,
+          'div',
+          { class: 'decide-done-row' },
           el('span', { class: 'decide-done-time', text: windowed ? sinceClock(d.at) : new Date(d.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) }),
           el('span', { class: 'badge', text: verbName[d.verb] ?? d.verb }),
           el('span', { class: 'sp-id', text: d.id }),
           el('span', { class: 'decide-done-what', text: d.what }),
         ),
-      ),
-    ),
+    }),
   );
   box.addEventListener('toggle', () => (t.decide.doneOpen = box.open));
   return box;
@@ -1291,12 +1464,14 @@ function decidedForYouPart() {
     { class: 'decide-done decide-for', open: t.decide.forYouOpen },
     el('summary', { text: `Decided for you (${list.length})` }),
     el('p', { class: 'decide-for-note', text: 'Not waiting on you. Undo is cheapest before a task starts or merges.' }),
-    el(
-      'ul',
-      { class: 'decide-done-list' },
-      list.map((d) =>
+    longList({
+      key: 'decided-for-you',
+      label: 'Decided for you',
+      rows: list,
+      rowKey: decidedKey,
+      row: (d) =>
         el(
-          'li',
+          'div',
           { class: 'decide-for-item' },
           el(
             'span',
@@ -1325,8 +1500,7 @@ function decidedForYouPart() {
             d.undo_parts?.note ? ` (${d.undo_parts.note})` : null,
           ),
         ),
-      ),
-    ),
+    }),
   );
   box.addEventListener('toggle', () => (t.decide.forYouOpen = box.open));
   return box;
@@ -1783,14 +1957,18 @@ function drawDecisions(fresh) {
   const reattached = !!root && !main.contains(root);
   const scroll = root ? (reattached ? (t.decide.scroll ?? 0) : main.scrollTop) : 0;
   // Put the kept section back first, so the room never stands empty, not even for one paint.
-  if (reattached) main.replaceChildren(...[t.decide.inbox, root].filter(Boolean));
+  // Below 1200 px the list is inside it.
+  if (reattached) main.replaceChildren(...[root.contains(t.decide.inbox) ? null : t.decide.inbox, root].filter(Boolean));
   main.className = 'board decisions';
   const active = document.activeElement;
   // Where focus is, or was before draw() emptied the board area (then it fell to the page).
   const lost = (!active || active === document.body) && (root?.contains(t.decide.lastFocus) || t.decide.inbox?.contains(t.decide.lastFocus));
   const focused = main.contains(active) && active !== main ? active : lost ? t.decide.lastFocus : null;
+  const narrow = decideNarrow();
+  // The open card is gone (answered elsewhere): never leave its form up, the answer would go nowhere.
+  const gone = narrow && !!t.decide.openKey && !!t.data?.inbox && !decisionItems().some((x) => x.key === t.decide.openKey);
   // A text field with focus is not redrawn under the owner's hands (the answer, and the "Not building" search).
-  if (!fresh && focused && (focused.tagName === 'TEXTAREA' || focused.id === 'decide-nb-search' || focused.id === 'decide-earlier-search')) {
+  if (!fresh && !gone && focused && (focused.tagName === 'TEXTAREA' || focused.id === 'decide-nb-search' || focused.id === 'decide-earlier-search')) {
     if (focused !== active) focused.focus({ preventScroll: true });
     main.scrollTop = scroll;
     return;
@@ -1817,7 +1995,13 @@ function drawDecisions(fresh) {
   const items = decisionItems();
   const groups = D.groupItems(items);
   const order = groups.flatMap((g) => g.items.map((x) => x.key));
-  if (!order.includes(t.decide.focusKey)) t.decide.focusKey = order[0] ?? null;
+  const open = narrow ? narrowOpen(items) : null;
+  // Another card, or the list, than what was on screen: from its top, or where the list was.
+  const turned = narrow && open !== t.decide.drawnKey;
+  const top = !turned ? scroll : open ? 0 : t.decide.listScroll;
+  t.decide.drawnKey = open;
+  if (open) t.decide.focusKey = open;
+  else if (!order.includes(t.decide.focusKey)) t.decide.focusKey = (narrow ? listOrder(items) : order)[0] ?? null;
   const focusKey = t.decide.focusKey;
   // The keys hint names only the numbers that exist on the cards now, and never more than the keys that work.
   const most = Math.min(D.NUMBER_KEYS, Math.max(0, ...items.map((x) => x.options.length)));
@@ -1837,8 +2021,8 @@ function drawDecisions(fresh) {
           kbd('k'),
           ' move · ',
           kbd('Enter'),
-          ' recommended',
-          ...(most ? [' · ', kbd('1'), ...(most > 1 ? [' to ', kbd(String(most))] : []), ' choose'] : []),
+          narrow && !open ? ' open' : ' recommended',
+          ...(most && (!narrow || open) ? [' · ', kbd('1'), ...(most > 1 ? [' to ', kbd(String(most))] : []), ' choose'] : []),
           ' · ',
           kbd('u'),
           ' undo',
@@ -1853,8 +2037,11 @@ function drawDecisions(fresh) {
   );
   const attention = attentionLine();
   if (attention) head.append(attention);
-  // "Since you left" (AW-2) under the head, above the groups: one closed line (UXD-3).
-  const parts = [head, sinceBand(), issuesPart()];
+  // "Since you left" (AW-2) under the head, above the groups: one closed line (UXD-3). Below 1200 px the list or the
+  // open card comes before it.
+  const band = [sinceBand(), issuesPart()];
+  const parts = [head, ...(narrow ? [t.decide.notice ? goneNotice(t.decide.notice) : null] : band)];
+  if (open && items.length > 1) parts.push(oneCardBar(listOrder(items, open), open));
   const kept = keptCards(root);
   // Held back or waiting on a cancelled task: the head says so, so the room never says "Nothing waiting on you" then.
   if (!items.length && !attention)
@@ -1866,7 +2053,10 @@ function drawDecisions(fresh) {
       }),
     );
   for (const g of groups) {
-    const bar = bulkBar(g);
+    const shown = narrow ? g.items.filter((x) => x.key === open) : g.items;
+    if (!shown.length) continue;
+    // Below 1200 px the checkboxes and the button for many are in the list.
+    const bar = narrow ? null : bulkBar(g);
     const hint =
       g.verb === 'decide' && t.data.inbox?.focus_sorted
         ? `${g.hint} Sorted by how much the answer unlocks in focus: step 1 first, then the minutes.`
@@ -1882,11 +2072,12 @@ function drawDecisions(fresh) {
           el('span', { class: 'inbox-count', text: String(g.items.length) }),
         ),
         el('p', { class: 'decide-hint', text: hint }),
-        el('ol', { class: 'decide-list' }, g.items.map((x) => keyedCard(x, focusKey, !!bar, kept))),
+        el('ol', { class: 'decide-list' }, shown.map((x) => keyedCard(x, focusKey, !!bar, kept))),
         bar,
       ),
     );
   }
+  if (narrow) parts.push(...band);
   // BOARD-DECIDE-TIDY-1: Sort left the room (sortChip, the Queue view); its strong proposals are accepted by themselves.
   autoAcceptSort();
   parts.push(decidedPart(), decidedForYouPart(), referencePart(), earlierPart());
@@ -1898,37 +2089,56 @@ function drawDecisions(fresh) {
   root.removeAttribute('aria-busy');
   root.replaceChildren(...parts.filter((x) => x != null && x !== false));
   if (!main.contains(root)) main.replaceChildren(root);
-  drawInbox(groups);
-  main.scrollTop = scroll;
+  drawInbox(groups, open);
+  main.scrollTop = top;
   t.decide.scroll = main.scrollTop;
   if (!hadFocus) return;
   // Focus goes back without scrolling the room (preventScroll); an answer only brings the next card into view.
   const put = (node) => node?.focus({ preventScroll: true });
-  const card = () => main.querySelector(`.decide-card[data-key="${CSS.escape(focusKey ?? '')}"]`);
+  const text = t.decide.form && main.querySelector('#decide-text');
   const again = focusData ? main.querySelector(`[data-focus="${CSS.escape(focusData)}"]`) : null;
   if (!fresh && focused && main.contains(focused)) {
     // A poll: the focused element is still on the page (its card was unchanged), so it simply keeps the focus.
     if (focused !== document.activeElement) put(focused);
   } else if (again && !fresh) put(again);
+  else if (!fresh && focused?.closest('.ll')) {
+    // A row of a long list: the new list takes the focus back itself (board/longlist.js).
+  }
   else if (again && focusData.startsWith('select:')) put(again); // a checkbox keeps focus while ticking
   else if (again && (focusData.startsWith('bulk') || focusData.startsWith('sort') || focusData.startsWith('keep:'))) put(again);
-  else if (t.decide.form) put(main.querySelector('#decide-text'));
-  else {
-    put(card());
+  else if (text) {
+    put(text);
+    if (turned) {
+      text.scrollIntoView?.({ block: 'nearest' });
+      return;
+    }
+  } else {
+    put(decideTarget());
+    if (turned && open) return;
     // Also when a poll took the focused list row or filter tab away: the card that gets the focus may be out of view.
     // A focused card that was only built anew stays where the owner had it.
     if (fresh || focused?.closest('.decide-card')?.dataset.key !== focusKey) {
-      card()?.scrollIntoView?.({ block: 'nearest' });
+      decideTarget()?.scrollIntoView?.({ block: 'nearest' });
       return;
     }
   }
-  if (!fresh) main.scrollTop = scroll;
+  if (!fresh) main.scrollTop = top;
 }
 
 // ---- Keys ----
 
-/** Moves focus to the next (+1) or previous (-1) card. */
+/** Moves focus to the next (+1) or previous (-1) card; below 1200 px to the next row, or opens the next card. */
 function moveDecision(step) {
+  if (decideNarrow()) {
+    const open = t.decide.openKey;
+    const order = listOrder(decisionItems(), open);
+    const to = order[order.indexOf(open ?? t.decide.focusKey) + step];
+    if (!to) return;
+    if (open) return openCard(to);
+    markDecision(to);
+    decideTarget()?.focus();
+    return;
+  }
   const cards = [...main.querySelectorAll('.decide-card')];
   if (!cards.length) return;
   const i = cards.findIndex((c) => c.dataset.key === t.decide.focusKey);
@@ -1966,6 +2176,8 @@ document.addEventListener('keydown', (e) => {
   if (e.repeat) return;
   // In the list the keys only move and open; the answer is given on the card, where its options are in view.
   if (t.decide.inbox?.contains(document.activeElement)) return;
+  // The same with the focus on the page while only the list is shown.
+  if (decideNarrow() && !t.decide.openKey) return;
   const item = decisionItems().find((x) => x.key === t.decide.focusKey);
   if (!item) return;
   // Enter on a button presses that button (the browser does it); on the card it is the recommendation.
@@ -2053,6 +2265,12 @@ function drawNextStep() {
   if (t.view !== 'decisions') {
     t.decide.root = null;
     t.decide.lastFocus = null;
+    // Below 1200 px the room opens on its list again; what was written is kept (draft).
+    t.decide.openKey = null;
+    t.decide.drawnKey = null;
+    t.decide.listShown = false;
+    t.decide.listScroll = 0;
+    t.decide.notice = null;
   }
   // UX-1 (owner 17.12): the bar is gone. The Decisions tab has the red count and Next up shows the next task, so the
   // row only repeated them. The draw path stays (draw, the room tabs and the plans register still call it), and so

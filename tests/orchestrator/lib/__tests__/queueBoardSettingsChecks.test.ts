@@ -279,6 +279,30 @@ describe('UXD-5 Checks: one line on the model, one tab row with dots, five badge
     expect(words).toContain('ravenseat settings set inspection.mode on');
   });
 
+  it('a failure whose guard stayed green on sabotage is not folded as built: it needs a step', () => {
+    const { checksInspectionSection } = load(
+      CHECKS,
+      ['INSPECTION_BADGE', 'INSPECTION_STATUS', 'INSPECTION_ORDER', 'checksNoGuard', 'checksBlindGuard', 'checksHasGuard', 'checksFailureKey', 'checksPlural', 'checksInspectionRow', 'checksInspectionSection'],
+      {
+        el,
+        checksSectionTitle: () => [],
+        checksLongList: (o: unknown) => o,
+        checksFoldRow: (o: unknown) => o,
+      },
+    );
+    const guard = (n: number, result: string | null, extra: object = {}) => ({ id: `G-${n}`, task: `INSP-${n}`, kind: 'gate', status: 'active', measures: result ? { proof: { result } } : {}, ...extra });
+    const guards = [guard(1, 'BLIND'), guard(2, 'CATCHES'), guard(3, null), guard(4, 'BLIND'), { ...guard(4, 'CATCHES'), id: 'G-4b' }, guard(5, 'BLIND', { status: 'retired' })];
+    const built = [1, 2, 3, 4, 5].map((n) => ({ id: `S-${n}`, name: `F ${n}`, status: 'built', proposal: `INSP-${n}`, count: 2, incidents: 1 }));
+    const list = checksInspectionSection({ mode: 'on', minRepeats: 2, windowDays: 30, entries: [...built, { id: 'S-6', name: 'F 6', status: 'snoozed', count: 2, incidents: 1 }] }, guards)[0];
+    const ids = (key: string) => list.groups.find((g: { key: string }) => g.key === key).rows.map((e: { id: string }) => e.id);
+    // Another guard of the same task that catches it is enough; a retired one is no guard, blind or not.
+    expect(ids('built')).toEqual(['S-2', 'S-3', 'S-4']);
+    expect(ids('open')).toEqual(['S-1', 'S-6', 'S-5']);
+    const row = (id: string) => list.row(list.groups[0].rows.find((e: { id: string }) => e.id === id));
+    expect(row('S-1')).toMatchObject({ badge: 'needs', state: 'Built, guard stayed green on sabotage' });
+    expect(row('S-5')).toMatchObject({ badge: 'off', state: 'Built, guard retired' });
+  });
+
   it('3.3 UI fixes (U1-U7): high-contrast dots, inline code, no-task plain text, dep-fix effort, proof badge, folded history, accurate counts', () => {
     // U4: CHECKS_DOT uses foreground --color-on-tone-* tokens rather than pale --color-tone-* backgrounds.
     const { CHECKS_DOT, checksInlineCode } = load(CHECKS, ['CHECKS_DOT', 'checksInlineCode'], { el });

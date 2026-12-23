@@ -238,6 +238,27 @@ describe('the range and the backtest in the worker', () => {
     st.resetStatistics();
   });
 
+  it('a part whose worker was stopped is tried again in a worker after 5 minutes, and then answers', async () => {
+    const { done, waiting } = tasksOf(60, 3);
+    const CLOCK = fakeClock();
+    const st = builder(folderOf([...done, ...waiting]), { CLOCK });
+    const first = route(st, 'band');
+    await tick();
+    CLOCK.timers[0].fn();
+    const refused = await first;
+    expect(refused).toMatchObject({ status: 503, body: { message: expect.stringMatching(/was stopped/) } });
+    CLOCK.time += 5 * MIN - 1;
+    expect(await route(st, 'band')).toEqual(refused);
+    expect(CLOCK.timers).toEqual([]);
+    CLOCK.time += 1;
+    const again = route(st, 'band');
+    await tick();
+    // The new build is counted in a worker too: its time limit runs.
+    expect(CLOCK.timers.map((x) => x.ms)).toEqual([180_000]);
+    expect(await again).toMatchObject({ status: 200, body: { updating: false, data: { uncertainty: { enough: true, sample: 60 } } } });
+    st.resetStatistics();
+  });
+
   it('a reset while a part waits for its turn: it is refused, and starts no worker on the old paths', async () => {
     const { done, waiting } = tasksOf(60, 3);
     const CLOCK = fakeClock();

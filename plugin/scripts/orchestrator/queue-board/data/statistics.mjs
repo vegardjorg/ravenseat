@@ -911,11 +911,38 @@ export function statisticsData(ctx) {
    */
   const TRANSCRIPTS_DIR = () => require('../../lib/eventStatistics.js').hostTranscripts().transcriptsDir(ctx.MAIN_TREE);
 
+  // COST-SAME-1: the verdict per main transcript (did the session work in another repo), kept between builds.
+  const repoVerdicts = new Map();
+  /**
+   * The event rows without the main sessions that worked in another repo, by the filter `ravenseat cost` uses
+   * (statisticsSections.sessionRowsHere), over the window and the one before it. On an error every session is kept, as
+   * unknown.
+   */
+  function sessionsHere(log, windowDays) {
+    const rows = log.events ?? [];
+    try {
+      const now = Date.now();
+      return SX.sessionRowsHere({
+        rows,
+        from: now - Math.max(2 * windowDays, SX.EFFICIENCY_DAYS) * 86_400_000,
+        to: now + 1,
+        reader: ES.hostTranscripts(),
+        folder: TRANSCRIPTS_DIR(),
+        roots: () => SX.projectRoots(ctx.MAIN_TREE, require('../../lib/queueGit.js').makeGit(ctx.MAIN_TREE)),
+        neutral: SX.neutralFolders(),
+        cache: repoVerdicts,
+      });
+    } catch (e) {
+      console.error(`the main sessions' repo check failed: ${e?.message ?? e}`);
+      return { rows, other: [], unknown: [...new Set(rows.filter((r) => r?.event === 'session' && r.session_id).map((r) => r.session_id))] };
+    }
+  }
+
   /**
    * The reworked sections (lib/statisticsSections.js: top row, Cost and tokens, Machine, Quality); an error leaves them
    * out and the older charts still show.
    */
-  function boardSections(queue, log, stat, cap, costQueue = null, windowDays = S.WINDOW_DAYS) {
+  function boardSections(queue, log, stat, cap, costQueue = null, windowDays = S.WINDOW_DAYS, sessions = sessionsHere(log, windowDays)) {
     try {
       let findings = [];
       try {
@@ -952,6 +979,7 @@ export function statisticsData(ctx) {
         // EFF-0b: the Efficiency block reads the flow and session rows and the same inputs as `ravenseat cost`
         // (cli/cost.mjs), so the board and the command give the same numbers.
         eventRows: log.events ?? [],
+        sessionRows: sessions.rows,
         efficiency: {
           plans: flowPlans(),
           reviewerTypes: L.REVIEWER_TYPES,
@@ -962,6 +990,8 @@ export function statisticsData(ctx) {
       });
       const from = Date.now() - windowDays * 86_400_000;
       out.cost.context.source = cap.source;
+      // COST-SAME-1: the main sessions left out (another repo) and the ones counted without a readable transcript.
+      out.cost.sessionsElsewhere = { other: sessions.other, unknown: sessions.unknown };
       // The tracks' compactions as before; the main sessions' (ST-DATA-1) apart, the orchestrator's among them.
       const inWin = (log.compacts ?? []).filter((c) => {
         const t = Date.parse(c.time ?? '');
@@ -1073,10 +1103,13 @@ export function statisticsData(ctx) {
         read: (folder, q, o) => CA.statisticsQueue(folder, q, { ...o, read: cachedReadSince }),
       });
       const queue = qs.queue;
+      // COST-SAME-1: one price rule and the CLI's main session filter for every cost figure of the page.
+      qs.costQueue = require('../../lib/costEstimate.js').repricedQueue(qs.costQueue ?? queue, usage());
+      const sessions = sessionsHere(log, g.win);
       // The context cap follows the compaction window (roadmap B13) instead of a fixed 300k.
       const cap = SX.compactWindow(COMPACT_FILES.map(([name, file]) => ({ name, settings: jsonOrNull(file) })));
-      const stat = S.statistics(queue, log.rows, { cap: cap.cap, costQueue: qs.costQueue, activityRows: log.activity, sessionRows: (log.events ?? []).filter((r) => r?.event === 'session'), windowDays: g.win });
-      Object.assign(g, { log, qs, queue, cap, stat });
+      const stat = S.statistics(queue, log.rows, { cap: cap.cap, costQueue: qs.costQueue, activityRows: log.activity, sessionRows: sessions.rows.filter((r) => r?.event === 'session'), windowDays: g.win });
+      Object.assign(g, { log, qs, queue, cap, stat, sessions });
       g.cards = {
         // "Blockers" (queueLogic.blockerSummary) and "Guard decisions" (lib/guardLog.js counts) over the page window
         // (ST-C-WINDOW-1), like the other cards.
@@ -1092,7 +1125,7 @@ export function statisticsData(ctx) {
     },
     // The reworked sections (lib/statisticsSections.js; the largest step).
     sections(g) {
-      g.sections = boardSections(g.queue, g.log, g.stat, g.cap, g.qs.costQueue, g.win);
+      g.sections = boardSections(g.queue, g.log, g.stat, g.cap, g.qs.costQueue, g.win, g.sessions);
     },
     // The flow figures (lib/eventStatistics.js and the reverted commits).
     flow(g) {

@@ -28,10 +28,14 @@
 //     USD per role, file adds against automatic grants per day, and the top guard rules;
 //   - briefs (BR-3): fix rounds per accepted task by the brief set stamped at start, the same 28 days (briefSetSection).
 // The context cap is the compaction window from Claude Code's settings files (`compactWindow`), 300k when none sets it.
-// Pure functions without I/O. Tested in lib/__tests__/statisticsSections.test.ts.
+// Pure functions without I/O, except sessionRowsHere (it reads the main transcripts). Tested in
+// lib/__tests__/statisticsSections.test.ts and costSame.test.ts.
 // =============================================================
 'use strict';
 
+const fs = require('node:fs');
+const TW = require('./transcriptWindow.js');
+const TT = require('./turnTools.js');
 const TK = require('./timeCost.js');
 const CE = require('./costEstimate.js');
 const GH = require('./gateHealth.js');
@@ -159,26 +163,32 @@ function allInCost({ queue, events, rows, from, to }) {
   }
   const orchUsd = orch?.sessions ? Number(orch.usd) || 0 : 0;
   const total = (Number(pm.total_usd) || 0) + orchUsd;
+  // A merged cloud task brought no measured cost along, so it does not divide either (as perMergedChange counts).
+  const divisor = (pm.merged ?? 0) - (pm.merged_cloud ?? 0);
   return {
     merged: pm.merged ?? 0,
     total_usd: round(total, 2),
-    usd: pm.merged ? round(total / pm.merged, 2) : null,
-    orchestrator_usd: round(orchUsd, 2),
+    usd: divisor > 0 && total > 0 ? round(total / divisor, 2) : null,
+    orchestrator_usd: orch?.sessions ? round(orchUsd, 2) : null,
     share_pct: orch?.sessions ? (orch.share_pct ?? null) : null,
     warn: Boolean(orch?.sessions && orch.warn),
     warn_pct: orch?.warn_pct ?? null,
   };
 }
 
-/** ST-B: the median of the merged root tasks' own cost in [from, to) (costEstimate.taskTotals), null without one. */
+/**
+ * ST-B: the median of the merged root tasks' own cost in [from, to) (costEstimate.taskTotals), null without one, and how
+ * many of them are (partly) at the price of their day, since the log has no tokens to price again (COST-SAME-1).
+ */
 function directMedian({ queue, events, from, to }) {
   const tasks = (queue?.tasks ?? []).filter((o) => o && !L.isExternalRow(o));
   const byId = new Map(tasks.map((o) => [o.id, o]));
   const inWin = (t) => Number.isFinite(t) && t >= from && t < to;
   const accepted = tasks.filter((o) => o.status === 'done' && inWin(Date.parse(o.done ?? '')) && CE.rootOf(o, byId) === o);
   const totals = new Map(CE.taskTotals({ queue, events }).map((r) => [r.id, r]));
-  const m = S.median(accepted.map((o) => totals.get(o.id)).filter((r) => r && r.usd > 0).map((r) => r.usd));
-  return m == null ? null : round(m, 2);
+  const own = accepted.map((o) => totals.get(o.id)).filter((r) => r && r.usd > 0);
+  const m = S.median(own.map((r) => r.usd));
+  return { direct_median: m == null ? null : round(m, 2), direct_day_priced: own.filter((r) => r.priced !== 'today').length };
 }
 
 /** The top row's own figures (the rest come from queueStatistics and the flow figures). */
@@ -199,13 +209,13 @@ function topFigures({ queue, costQueue = null, events, rows = [], inOutPerDay, r
     // ST-B: the first top tile, all in over the page's window, with the direct median and the previous window.
     costAllIn: {
       ...allIn,
-      direct_median: directMedian({ queue: cq, events, from: now - win, to: now + 1 }),
+      ...directMedian({ queue: cq, events, from: now - win, to: now + 1 }),
       // STATS-BOARD-NOISE-1: null (the board draws no trend) when either window has too few merged tasks to compare.
       previous: Math.min(allIn.merged, before.merged) >= TREND_MIN_MERGED ? before.usd : null,
     },
     costTrend: {
-      this: thisWeek.merged ? round(thisWeek.usd_per_merged, 2) : null,
-      last: lastWeek.merged ? round(lastWeek.usd_per_merged, 2) : null,
+      this: thisWeek.usd_per_merged == null ? null : round(thisWeek.usd_per_merged, 2),
+      last: lastWeek.usd_per_merged == null ? null : round(lastWeek.usd_per_merged, 2),
     },
     waiting: {
       median: responseTime?.median ?? null,
@@ -300,7 +310,7 @@ function costSection({ queue, rows, events, days, cap, tz, now }) {
       id: x.id,
       class: x.class,
       usd: round(x.usd, 2),
-      fix_rounds: byTask.get(x.id)?.cost?.phases?.fix_rounds ?? (byTask.get(x.id)?.resumed ?? []).length,
+      fix_rounds: byTask.get(x.id)?.cost?.phases?.fix_rounds ?? ES.fixRounds(byTask.get(x.id)),
       context_max: contextOf.get(x.id) ?? null,
     }));
 
@@ -604,6 +614,74 @@ function costFigures({ queue, rows = [], sessionRows = null, events = [], from, 
   return { merged, orchestration, breakdown, flow, bySession: bySession ?? new Map() };
 }
 
+// ---- COST-SAME-1: the main sessions that worked in another repo ----------------------------------------------------
+/**
+ * The bytes read per main transcript (its last ones) and per call. A fixed part, not the window: the verdict is then the
+ * same for every window and for both readers, and a transcript of several hundred MB does not use up the whole budget.
+ */
+const REPO_READ_FILE = 32 * 1024 ** 2;
+const REPO_READ_BUDGET = 256 * 1024 ** 2;
+/** A verdict holds until the transcript has grown by this share (or got smaller). */
+const REPO_REREAD_GROWTH = 0.1;
+
+/**
+ * The time log rows without the session rows of main sessions that worked in another repo (turnTools.otherRepoCheck):
+ * the one filter behind the board's and `ravenseat cost`'s main session figures. A session whose transcript is gone,
+ * unreadable or over the budget is kept and named in `unknown`. The one function here that reads files.
+ * @param {{ rows: object[], from?: number, to?: number, reader: object, folder: string, roots: () => string[],
+ *   neutral?: string[], cache?: Map<string, object> }} x  reader = eventStatistics.hostTranscripts; roots = the paths
+ *   inside the project, asked only when a transcript is read; cache = the verdicts per file, kept by the caller
+ * @returns {{ rows: object[], other: { session: string, root: string|null, outside: number, considered: number }[],
+ *   unknown: string[], here: string[] }}
+ */
+function sessionRowsHere({ rows, from = -Infinity, to = Infinity, reader, folder, roots, neutral = [], cache = new Map() }) {
+  const inWin = inWindowOf(from, to);
+  const ids = new Set((rows ?? []).filter((r) => r?.event === 'session' && r.session_id && inWin(r.time)).map((r) => r.session_id));
+  const verdicts = new Map();
+  const files = [];
+  for (const f of ids.size ? reader.listTranscripts(folder) : []) {
+    if (!f.main || !ids.has(f.session)) continue;
+    try {
+      const st = fs.statSync(f.file);
+      const kept = cache.get(f.file);
+      if (kept && st.size >= kept.size && st.size <= kept.size * (1 + REPO_REREAD_GROWTH)) verdicts.set(f.session, kept.check);
+      else files.push({ ...f, size: st.size, mtime: st.mtimeMs });
+    } catch {
+      // error-ignored: a transcript that vanished leaves its session in `unknown`
+    }
+  }
+  if (files.length) {
+    files.sort((a, b) => b.mtime - a.mtime);
+    const inside = roots();
+    const analyze = (f, start) => TT.otherRepoCheck(TK.analyzeTranscript(reader.readLines(f.file, { strict: true, start }), { detail: true }).detail, { roots: inside, neutral });
+    const scan = { files: 0, bytes: 0, skipped: 0 };
+    for (const { f, out } of TW.readEach(files, { from: -Infinity, maxFile: REPO_READ_FILE, budget: REPO_READ_BUDGET, scan, analyze })) {
+      cache.set(f.file, { size: f.size, check: out });
+      verdicts.set(f.session, out);
+    }
+  }
+  const other = [...verdicts]
+    .filter(([, v]) => v.other)
+    .map(([session, v]) => ({ session, root: v.root, outside: v.outside, considered: v.considered }))
+    .sort((a, b) => a.session.localeCompare(b.session));
+  const away = new Set(other.map((o) => o.session));
+  return {
+    rows: away.size ? rows.filter((r) => !(r?.event === 'session' && away.has(r.session_id))) : (rows ?? []),
+    other,
+    unknown: [...ids].filter((id) => !verdicts.has(id)).sort(),
+    here: [...verdicts.keys()].filter((id) => !away.has(id)),
+  };
+}
+
+/** The paths inside the project: the main tree and its git worktrees (`git` = a runner that gives null on an error). */
+function projectRoots(mainTree, git) {
+  const roots = [mainTree];
+  for (const l of String(git(['worktree', 'list', '--porcelain']) ?? '').split('\n')) if (l.startsWith('worktree ')) roots.push(l.slice(9).trim());
+  return [...new Set(roots.filter(Boolean))];
+}
+/** The folders that say nothing about the repo: the temp folder and Claude's own. */
+const neutralFolders = () => [require('node:os').tmpdir(), ...require('./clients/claude/folder.js').claudeDirs()];
+
 /** One item of the block. */
 const item = (key, label, value, text, help, { tokens = null, estimate = false, detail = null } = {}) => ({
   key,
@@ -640,13 +718,13 @@ function efficiencyBlock({ queue, events = [], from, to, figures }) {
     item(
       'costAllIn',
       'Cost per accepted task, all in',
-      measured ? round(allUsd / measured, 2) : null,
-      measured ? `${$(allUsd / measured)} at list price` : `no accepted task (${$(allUsd)} measured)`,
+      measured && allUsd > 0 ? round(allUsd / measured, 2) : null,
+      !measured ? `no accepted task (${$(allUsd)} measured)` : allUsd > 0 ? `${$(allUsd / measured)} at list price` : 'not measured',
       'All measured cost in the window (agents, the orchestrator session\'s own cost without its subagents, unlinked work) / root tasks done in it; a fix task counts with the task it fixes. Estimate: $ is list price from the tokens, not the invoice.',
       {
-        tokens: measured ? `${tokenText(allTokens / measured)} (agents only)` : null,
+        tokens: measured && allUsd > 0 ? `${tokenText(allTokens / measured)} (agents only)` : null,
         estimate: true,
-        detail: `${$(allUsd)} / ${measured} accepted`,
+        detail: allUsd > 0 ? `${$(allUsd)} / ${measured} accepted` : `${measured} accepted`,
       },
     ),
   );
@@ -655,6 +733,7 @@ function efficiencyBlock({ queue, events = [], from, to, figures }) {
   const own = accepted.map((o) => totals.get(o.id)).filter((r) => r && r.usd > 0);
   const medUsd = S.median(own.map((r) => r.usd));
   const medTok = S.median(own.map((r) => r.tokens ?? 0));
+  const dayPriced = own.filter((r) => r.priced !== 'today').length;
   items.push(
     item(
       'costDirect',
@@ -662,7 +741,7 @@ function efficiencyBlock({ queue, events = [], from, to, figures }) {
       medUsd == null ? null : round(medUsd, 2),
       medUsd == null ? 'no accepted task with a measured cost' : `${$(medUsd)} at list price`,
       "The median of each accepted task's own cost: its track, fix rounds, continuations, reviewers and fix tasks, without the orchestrator or unlinked work. Estimate: list price from the tokens.",
-      { tokens: medUsd == null || !(medTok > 0) ? null : tokenText(medTok), estimate: true, detail: `${own.length} task(s) measured` },
+      { tokens: medUsd == null || !(medTok > 0) ? null : tokenText(medTok), estimate: true, detail: `${own.length} task(s) measured` + (dayPriced ? `, ${dayPriced} at the price of its day` : '') },
     ),
   );
   // 2. First-pass acceptance and right first time (eventStatistics.flowStatistics).
@@ -806,13 +885,14 @@ function efficiencyLines(b, label) {
  * The Efficiency block for the board over the last EFFICIENCY_DAYS days, the same window and inputs as `ravenseat cost`.
  * An error leaves only this block out ({ error }), so the other sections still show.
  */
-function efficiencySection({ queue, eventRows, events, now, efficiency = {} }) {
+function efficiencySection({ queue, eventRows, sessionRows = null, events, now, efficiency = {} }) {
   try {
     const from = now - EFFICIENCY_DAYS * DAY_MS;
     const to = now + 1;
     const figures = costFigures({
       queue,
       rows: eventRows ?? [],
+      sessionRows,
       events,
       from,
       to,
@@ -905,7 +985,7 @@ const inWindowOf = (from, to) => (time) => {
  */
 function fixBuckets({ queue, from, to }) {
   const inWin = inWindowOf(from, to);
-  const tasks = (queue?.tasks ?? []).filter((o) => o?.status === 'done' && !o.cloud && !L.isExternalRow(o) && inWin(o.done) && num(o.cost?.usd) != null);
+  const tasks = (queue?.tasks ?? []).filter((o) => o?.status === 'done' && !o.cloud && !L.isExternalRow(o) && inWin(o.done) && CE.isMeasured(o.cost));
   const per = new Map(['0', '1', '2+'].map((b) => [b, { bucket: b, tasks: 0, usd: 0 }]));
   for (const o of tasks) {
     const n = ES.fixRounds(o) || num(o.cost.phases?.fix_rounds) || 0;
@@ -1063,22 +1143,25 @@ function thinkingCost(events, { from, to, types = null }) {
  *   `costQueue` (ST-DATA-1): the queue for the cost figures (lib/costMeasures.js measuredQueue), default `queue`;
  *   `cost.orchestrator` is orchestratorCost over the session rows in `eventRows`
  *   `fileRows` (STATS-INSIGHTS-2): the time log's files-added and files-auto-granted rows, for `filesAdded`
+ *   `sessionRows` (COST-SAME-1): the rows for the main sessions' cost, without the sessions that worked in another repo
+ *   (sessionRowsHere), default `eventRows`; every saved task cost is taken at today's prices (costEstimate.repricedQueue)
  */
-function sections({ queue, costQueue = null, rows, eventRows = null, gateRows = [], loadRows = [], fileRows = [], findings = [], observed = null, cap = S.CONTEXT_CAP, statistics, plans = null, efficiency = {}, now = Date.now(), tz = TK.TZ, windowDays = S.WINDOW_DAYS }) {
+function sections({ queue, costQueue = null, rows, eventRows = null, sessionRows = null, gateRows = [], loadRows = [], fileRows = [], findings = [], observed = null, cap = S.CONTEXT_CAP, statistics, plans = null, efficiency = {}, now = Date.now(), tz = TK.TZ, windowDays = S.WINDOW_DAYS }) {
   // ST-B: the page's window (7, 14 or 28 days); Efficiency keeps its own EFFICIENCY_DAYS (ravenseat cost parity).
   const win = S.windowOf(windowDays);
   const days = S.daysBackward(now, win, tz);
   const events = TK.usageEvents(rows ?? [], tz);
   // ST-DATA-1: the cost figures read the measured queue (lib/costMeasures.js measuredQueue), the rest the whole queue.
-  const cq = costQueue ?? queue;
+  const cq = CE.repricedQueue(costQueue ?? queue, events);
+  const sRows = sessionRows ?? eventRows ?? rows;
   return {
     windowDays: win,
-    efficiency: efficiencySection({ queue: cq, eventRows: eventRows ?? rows, events, now, efficiency }),
+    efficiency: efficiencySection({ queue: cq, eventRows: eventRows ?? rows, sessionRows: sRows, events, now, efficiency }),
     top: topFigures({
       queue,
       costQueue: cq,
       events,
-      rows: eventRows ?? rows,
+      rows: sRows,
       inOutPerDay: statistics?.inOutPerDay,
       responseTime: statistics?.keyFigures?.responseTime,
       observed,
@@ -1088,7 +1171,7 @@ function sections({ queue, costQueue = null, rows, eventRows = null, gateRows = 
     }),
     cost: {
       ...costSection({ queue: cq, rows, events, days, cap, tz, now }),
-      orchestrator: orchestratorCost({ queue: cq, rows: eventRows ?? rows, events, from: now - win * DAY_MS, to: now + 1 }),
+      orchestrator: orchestratorCost({ queue: cq, rows: sRows, events, from: now - win * DAY_MS, to: now + 1 }),
       // STATS-INSIGHTS-2: what fix rounds cost, how build agents start, and effort inside each class.
       fixBuckets: fixBuckets({ queue: cq, from: now - win * DAY_MS, to: now + 1 }),
       buildStart: buildStart({ rows, from: now - win * DAY_MS, to: now + 1 }),
@@ -1127,6 +1210,9 @@ module.exports = {
   sections,
   EFFICIENCY_DAYS,
   costFigures,
+  sessionRowsHere,
+  projectRoots,
+  neutralFolders,
   efficiencyBlock,
   efficiencyLines,
   tokenText,

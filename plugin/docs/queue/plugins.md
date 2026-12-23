@@ -23,9 +23,10 @@ no change.
   is kept unless you say yes to deleting it (`--discard-edits` without a terminal).
 - `ravenseat plugins enable <name>` adds one entry per event to `queue.config.json`. Nothing runs. Add `--block` for a
   plugin with `canBlock`. Run it again after an update that changes `events`: it adds the new entries and removes its own
-  on events the file no longer names.
+  on events the file no longer names. An entry you wrote by hand stays, unless it has `"required": false`: enable puts
+  the plugin's name on it, and it then counts as the plugin's.
 - `ravenseat plugins disable <name>` removes those entries and keeps the folder.
-- `ravenseat plugins test <event>` runs the event's hooks now.
+- `ravenseat plugins test <event>` runs the event's hooks now. It takes the seven direct events, not a watched one.
 
 `ravenseat hooks` is the same command. The names of the shipped samples work with `enable`, `disable` and `test`. A queue
 agent in a track cannot run `add`, `update`, `remove`, `enable` or `disable`.
@@ -61,6 +62,8 @@ are not the commit you were shown.
 for a folder) and `digest`, a hash of the files that shows if you have edited them. `disable` keeps the powers there, and
 `enable` gives those back.
 
+A plugin can also add commands of its own: see [Plugin commands](#plugin-commands).
+
 ## The file: `ravenseat-plugin.json`
 
 ```json
@@ -90,7 +93,8 @@ for a folder) and `digest`, a hash of the files that shows if you have edited th
 | `category` | no | `notify`, `issues`, `checks`, `setup` or `other` (the default). |
 | `env` | no | The environment variables it reads: `name`, `required` (default false) and `help`. Never put a value here. |
 | `canBlock` | no | `true` when the script reads `--block` and then answers `block`. It is a description, not a limit: a plugin on `before.merge` or `worktree.created` can stop that step with or without it, and the list and `enable` say so. |
-| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows none yet. |
+| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows `["events.all", "commands"]`: [watched events](#watched-events) and [plugin commands](#plugin-commands). |
+| `commands` | no | Its own commands: a list of `{ "name", "run", "help" }`. See [Plugin commands](#plugin-commands). |
 | `wants` | no | The powers it would like: `"approve"` or `{ "power": "approve", "why": "..." }`. See [Powers](#powers). |
 | `board` | no | Reserved: `{ "panels": [], "pages": [] }`. Parts here are never run by this version. |
 
@@ -98,13 +102,127 @@ Unknown fields are ignored.
 
 ## Events
 
-- A name, such as `after.merge`: one of [the events](user-hooks.md#the-events).
-- A group, such as `gate.*`, or `"*"` for everything. These only watch. A step that waits for the plugin (`before.merge`,
-  `worktree.created`, `task.added`) must be named in full.
+- A direct event, such as `after.merge`: one of [the seven events](user-hooks.md#the-events), sent when it happens. A step
+  that waits for the plugin (`before.merge`, `worktree.created`, `task.added`) must be named in full.
+- A watched event: a row of the time log or a change in the queue, by its name (`gate.finished`, `task.merged`), its group
+  (`gate.*`) or `"*"` for every one. These only watch, and never include a direct event. See
+  [Watched events](#watched-events).
 
-This version sends only the events in that list, by name. Any other name, a group or `"*"` is allowed and is shown as
-needing a newer Ravenseat. The plugin still gets the events that are named and known; with none of those it cannot be
-turned on.
+Any other name is allowed and is shown as needing a newer Ravenseat. The plugin still gets the events that are known; with
+none of those it cannot be turned on.
+
+## Watched events
+
+Ravenseat writes what happens to its time log, and keeps the tasks and questions in the queue. A plugin that watches gets the
+new rows and [the changes in the queue](#changes-in-the-queue) in batches, a few seconds later:
+
+| Group | Names |
+|---|---|
+| `agent.*` | `started`, `finished`, `compacted` |
+| `task.*` | `delivered`, `fix-round`, `triaged`, `files-added`, `files-granted`, `parked`, `unstuck`, `partial`; from the queue: `created`, `status-changed`, `merged`, `on-hold`, `released`, `priority-changed` |
+| `question.*` | from the queue: `opened`, `answered` |
+| `review.*` | from the queue: `finding-opened`, `finding-closed` |
+| `plan.*` | from the queue: `changed` |
+| `gate.*` | `finished`, `layer`, `base`, `flaky` |
+| `merge.*` | `conflict`, `red`, `culprit`, `batch`, `step` |
+| `push.*` | `finished` |
+| `ci.*` | `finished` |
+| `owner.*` | `decision`, `dialog`, `permission` |
+| `guard.*` | `denied`, `asked`, `logged`, `slow` |
+| `machine.*` | `load`, `slept`, `session` |
+| `queue.*` | `started`, `went-idle` |
+| `setting.*` | `changed`, `weakened`, `changed-outside` |
+| `log.*` | every other row, by its event word, such as `undone` |
+
+The full name is the group and the name with a dot between: `gate.finished`, `log.undone`.
+
+A row that has no name yet comes as `log.<word>`. If it gets a name later, a plugin that asked for `log.<word>` still gets it.
+
+One batch on stdin is one JSON object on one line:
+
+```json
+{
+  "schema": "ravenseat.events.v1",
+  "plugin": "my-stats",
+  "dropped": 0,
+  "events": [
+    { "id": "3f1c09ab12de-5120", "time": "2026-12-23T10:00:00.000Z", "name": "gate.finished", "task": "A-1", "source": "log", "via": [], "data": { "event": "gate", "track": "A-1" } }
+  ]
+}
+```
+
+- `schema`, `plugin`, `dropped`, `events`, and in an event `id`, `time`, `name`, `task` (or null), `source` and `via` only
+  grow: none is removed or renamed in v1. `source` is `log` or `queue`. `data` is the row as it lies in the log, or what
+  changed in the queue, and may change with any version.
+- **The time log can be written by any agent, so check the facts yourself before you act on an event.**
+- A batch has at most 200 events, in the log's order. The plugin runs once at a time.
+- The script says it got the batch with exit 0. Its answer on stdout is not read. If it is stopped before that, it gets the same events
+  again with the same `id`.
+- After another exit code, or at `timeoutSec` (the script and what it started are ended), the batch is tried 3 times and then
+  left out, with a row in `hooks.log`. After 5 such batches in a row that plugin is paused: `ravenseat plugins` says why, and
+  `ravenseat plugins enable <name>` starts it again. Other plugins go on.
+- With more than 5,000 events waiting, the oldest are left out. `dropped` is how many the plugin did not get since its last
+  batch.
+- **Events can be missing.** Batches are left out as said above, and a program that sets `RAVENSEAT_PLUGIN_CHAIN` hides its
+  own rows from the plugins it names. So a plugin that watches is no audit trail: read the time log itself for that.
+- A plugin gets whole rows in `data`, also owner decisions, setting values and reasons. `"*"` and the `task`, `question`,
+  `review` and `plan` events also send task titles, question texts, the owner's answers and review findings. Think about that
+  before the script sends them anywhere.
+- A plugin starts from the moment you turn it on. Older rows are never sent, and none from while it was off. A plugin you
+  take out of `queue.config.json` by hand counts as off from the next queue command or board look.
+- A plugin never gets a log row it caused itself, also not through another plugin: `RAVENSEAT_PLUGIN_CHAIN` names the plugins
+  that led to a run, what the script starts must keep that variable, and `via` shows it on the event. The direct events are
+  always sent. A change in the queue does not say who made it: see [below](#changes-in-the-queue).
+- A plugin can tell a batch from a direct event by `schema`; `RAVENSEAT_HOOK_EVENT` is `events`.
+
+One background process per project reads the log and the queue. A queue command or the board starts it when a plugin watches (also the
+receive that starts by itself when an agent stops), and no command waits for it. It ends after 15 quiet minutes, and with no plugin that watches it never starts. Write `"needs": ["events.all"]`
+in the file, so that an older Ravenseat says it cannot turn the plugin on.
+
+### Changes in the queue
+
+These events are no log rows. The background process compares the queue with the copy it kept for your plugin, and only
+reads it. `source` is `queue`, `time` is when the queue was last written, and `task` is the task's id.
+
+| Event | When | In `data` |
+|---|---|---|
+| `task.created` | a new task, also a proposed one (`task.added` is a direct event) | `title`, `status`, `class`, `project`, `added_by` |
+| `task.status-changed` | another status, also `done` and `cancelled` | `title`, `from`, `to` |
+| `task.merged` | the task has a new merge commit; its status is an event of its own | `title`, `commit`, `branch` |
+| `task.on-hold`, `task.released` | a hold or a parking is set or lifted. A task that ends is not released | `title`, `kind` (`hold` or `parked`), `reason` |
+| `task.priority-changed` | another `value` or `priority_bonus` | `title`, `from`, `to` |
+| `question.opened` | you can answer it now. `task` is the task that asked, or null | `question` (its id), `type`, `text`, `choices`, `recommendation`, `context` |
+| `question.answered` | it is resolved | the same, and `answer`, `by` |
+| `review.finding-opened`, `review.finding-closed` | a review finding on the task | `finding` (its key), `item` |
+| `plan.changed` | a plan entry. `task` is null | `plan` (its id), `title`, `change` (`added`, `changed`, `merged`, `removed`) |
+
+- **Two quick changes are seen as one.** The queue is looked at every 2 seconds: a task that goes from waiting to running to
+  review between two looks gives one event, from waiting to review. What is done and undone in between gives none.
+  So if your script was stopped and the same task has changed again since, that event comes as one step with a new `id`.
+- **`via` is always empty, so your plugin also gets the changes it made itself.** Make sure it does not answer its own change
+  with a new one.
+- **Queue events are data too: check the facts yourself, and never take `by` as proof of the owner's word.**
+- A task or question that moves to the archive, or is removed, gives no event.
+- A new text on a task, a question or an answer gives no event.
+- Secrets in the texts are masked as [REDACTED:...], so a title or an answer can differ from the queue's. Ids, statuses,
+  branches and a task's class, type and project are not masked.
+- When the last plan is removed, its `removed` event comes only once there is a plan again.
+
+## Plugin commands
+
+```json
+"needs": ["commands"],
+"commands": [{ "name": "report", "run": ["node", "report.mjs"], "help": "Prints this week's numbers" }]
+```
+
+With the plugin on, `ravenseat my-stats report --since 7d` runs `report.mjs` in the plugin's folder:
+
+- `name` is lower case letters, digits and `-`. `run` follows the same rules as the plugin's own `run`. `help` is one line.
+- The script gets the arguments in `run`, then the ones you typed, as they are. Its output and its exit code are the
+  command's. The working folder is the one you typed the command in, and there is no time limit.
+- `ravenseat --help` lists the commands under Plugins, and `ravenseat my-stats` lists the plugin's own.
+- A plugin that is off has no commands. A plugin still needs at least one event to be turned on.
+- A built-in command always wins, and never reads the plugins.
 
 ## What is refused
 
@@ -113,7 +231,7 @@ A plugin with an error gets one line in `ravenseat plugins`, cannot be turned on
 - the file is missing or is not valid JSON, or a field is wrong
 - the script is an absolute path, is outside the plugin's folder, is missing, or is reached through a link
 - `run` holds control, format or invisible characters, such as escape codes, line breaks or text direction marks
-- another plugin already has the name
+- another plugin already has the name, or it is the name of a `ravenseat` command, such as `stats`
 
 The check is made when you list and turn on. A plugin that is already on runs from its entry in `queue.config.json`, so
 `disable` works also when the file is broken.
