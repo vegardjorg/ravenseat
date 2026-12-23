@@ -1,0 +1,1 @@
+Fixed: the board and `ravenseat cost` leave out the same main sessions that worked in another repo, take every saved task cost at today's prices (or say it is at the price of its day), and never show a cost that was not measured as $0

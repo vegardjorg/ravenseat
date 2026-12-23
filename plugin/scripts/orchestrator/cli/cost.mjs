@@ -14,7 +14,6 @@
 // =============================================================
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {
   a, BASE, CE, CH, CLI, CONFIG, cut, D, die, edit, FC, FOLDER, git, HELP, L, MAIN_TREE, positional, read, readPlans, require, TK,
@@ -261,7 +260,10 @@ export function cmdCost() {
     // moves to the archive.
     const fullQueue = require('./lib/queueArchive.js').withArchive(read(), FOLDER);
     const since = sinceTime(val('--since'));
-    const s = L.costStatistics(fullQueue, { since });
+    // COST-SAME-1: every saved task cost at today's prices (lib/costEstimate.js repricedQueue), as the usage events are.
+    const rows = readTimeLog();
+    const events = TK.usageEvents(rows);
+    const s = L.costStatistics(CE.repricedQueue(fullQueue, events), { since });
     if (s.cloudNotMeasured && !a.includes('--json')) console.log(`Not measured: ${s.cloudNotMeasured} task(s) ran in the cloud. Their use is not on this machine, so they are left out of the figures below.\n`);
     // CLW-4: the tasks run in a client that reports no token use are left out of every figure below (lib/costMeasures.js
     // measuredQueue): their cost is unknown, and as $0 or as a merged change without cost they would pull the
@@ -271,22 +273,24 @@ export function cmdCost() {
     const from = since ? Date.parse(since) : Date.now() - CE.WINDOW_DAYS * 86_400_000;
     // ST-DATA-1: joined with the archived changelog of the window (a copy, never written), so the owner interventions
     // and reopens are the board's (queue-board/data/statistics.mjs reads the same).
-    const { queue, notMeasured } = CM.measuredQueue(require('./lib/changelogArchive.js').statisticsQueue(FOLDER, fullQueue, { from }).queue);
+    const { queue: measured, notMeasured } = CM.measuredQueue(require('./lib/changelogArchive.js').statisticsQueue(FOLDER, fullQueue, { from }).queue);
+    const queue = CE.repricedQueue(measured, events);
     const unmeasuredLine = CM.notMeasuredLine(notMeasured, { since });
     if (unmeasuredLine && !a.includes('--json')) console.log(`${unmeasuredLine}\n`);
-    const rows = readTimeLog();
-    const events = TK.usageEvents(rows);
     const to = Date.now() + 1;
-    // Turns and tools (lib/turnTools.js), read from the transcripts of the same window. A main session that worked in
-    // another repo is listed there, and its status line cost is left out of the orchestration figures below (rowsHere).
+    const weeksFrom = Date.now() - 14 * 86_400_000;
+    // A main session that worked in another repo is left out of the orchestration figures below (rowsHere), by the same
+    // filter as the board (lib/statisticsSections.js sessionRowsHere, COST-SAME-1).
+    const { rows: rowsHere, here, ...sessionsElsewhere } = SX.sessionRowsHere({
+      rows, from: Math.min(from, weeksFrom), to, reader: TR, folder: TRANSCRIPTS, roots: () => SX.projectRoots(MAIN_TREE, git), neutral: SX.neutralFolders(),
+    });
+    // Turns and tools (lib/turnTools.js), read from the transcripts of the same window; it lists the same sessions.
     const turnsTools = turnsAndToolsFor({ rows, from, to });
-    const otherIds = new Set(turnsTools.otherRepo.map((o) => o.session));
-    const rowsHere = otherIds.size ? rows.filter((r) => !(r?.event === 'session' && otherIds.has(r.session_id))) : rows;
+    turnsTools.otherRepo = otherRepoList({ listed: turnsTools.otherRepo, other: sessionsElsewhere.other, here, rows, from, to });
     // The orchestration overhead (the main sessions' own cost, own_usd, else the status line minus their subagents) and the flow
     // figures over the SAME window, shown apart from the headline (lib/eventStatistics.js).
     // The session ids of the window and of the last two weeks (week over week below), so the transcripts folder is
     // listed once for both.
-    const weeksFrom = Date.now() - 14 * 86_400_000;
     const sessionIds = [
       ...new Set(ES.sessionCosts(rowsHere, { from: Math.min(from, weeksFrom), to }).map((x) => x.session_id)),
     ];
@@ -352,6 +356,7 @@ export function cmdCost() {
             turns,
             measures,
             turnsAndTools: turnsTools,
+            sessionsElsewhere,
             flow,
             efficiency,
             perTask,
@@ -372,6 +377,8 @@ export function cmdCost() {
     const label = since ? `since ${since.slice(0, 10)}` : `last ${CE.WINDOW_DAYS} days`;
     for (const l of CE.perMergedLines(merged, label)) console.log(l);
     for (const l of ES.overheadLines(orchestration, label)) console.log(cut(l, WIDTH));
+    if (sessionsElsewhere.unknown.length)
+      console.log(cut(`  ${sessionsElsewhere.unknown.length} main session(s) counted without knowing their repo (no readable transcript): ${sessionsElsewhere.unknown.map((x) => String(x).slice(0, 8)).join(', ')}`, WIDTH));
     for (const l of CM.orchestratorSplitLines(orchestratorSplit, label)) console.log(cut(l, WIDTH));
     for (const l of CM.breakdownLines(where, label)) console.log(cut(l, WIDTH));
     for (const l of CM.agentTypeLines(agentTypes, label)) console.log(cut(l, WIDTH));
@@ -433,7 +440,9 @@ function cmdCostByModel() {
   const key = a.includes('--split') ? val('--split') : 'model';
   if (!key || key.startsWith('--') || !/^[A-Za-z_][\w.]*$/.test(key)) die('--split <row field>, e.g. --split effort');
   // CLW-4: without the tasks run in a client that reports no token use (lib/costMeasures.js measuredQueue).
-  const { queue, notMeasured } = CM.measuredQueue(require('./lib/queueArchive.js').withArchive(read(), FOLDER));
+  const { queue: measured, notMeasured } = CM.measuredQueue(require('./lib/queueArchive.js').withArchive(read(), FOLDER));
+  const rows = readTimeLog();
+  const queue = CE.repricedQueue(measured, TK.usageEvents(rows));
   const since = sinceTime(val('--since'));
   // The post-merge defects per merged task, as the right-first-time figure counts them (lib/eventStatistics.js).
   let plans = null;
@@ -449,7 +458,7 @@ function cmdCostByModel() {
   const defects = new Map(rft.misses.map((m) => [m.id, m.defects.length]));
   const split = CM.splitBy({
     queue,
-    rows: readTimeLog(),
+    rows,
     key,
     isReviewer: (t) => L.REVIEWER_TYPES.includes(t),
     from: since ? Date.parse(since) : null,
@@ -504,12 +513,17 @@ function contextThresholdK() {
   return Number.isFinite(k) && k > 0 ? k : TT.DEFAULT_THRESHOLD_K;
 }
 
-/** The main tree and the git worktrees: a path under any of them is inside the project (turnTools.otherRepoCheck). */
-function projectRoots() {
-  const roots = [MAIN_TREE];
-  for (const l of String(git(['worktree', 'list', '--porcelain']) ?? '').split('\n'))
-    if (l.startsWith('worktree ')) roots.push(l.slice(9).trim());
-  return [...new Set(roots.filter(Boolean))];
+/**
+ * The "worked in another repo" list of the report, in step with the cost filter (SX.sessionRowsHere): a session the
+ * filter counts here is not listed, and one it left out that the turns reader did not reach (its read budget) is added.
+ */
+function otherRepoList({ listed, other, here, rows, from, to }) {
+  const known = new Set(listed.map((o) => o.session));
+  const costs = new Map(ES.sessionCosts(rows, { from, to }).map((x) => [x.session_id, x.usd]));
+  const added = other
+    .filter((o) => !known.has(o.session) && costs.has(o.session))
+    .map((o) => ({ ...o, group: 'main session', usd: costs.get(o.session), usd_source: 'status line', turns: null }));
+  return [...listed.filter((o) => !here.includes(o.session)), ...added].sort((x, y) => y.usd - x.usd);
 }
 
 /**
@@ -570,8 +584,8 @@ function turnsAndToolsFor({ rows, from, to }) {
   const sessionUsd = new Map(ES.sessionCosts(rows, { from, to }).map((x) => [x.session_id, x.usd]));
   const result = TT.turnsAndTools({
     transcripts: transcripts(),
-    roots: projectRoots(),
-    neutral: [os.tmpdir(), ...require('./lib/clients/claude/folder.js').claudeDirs()],
+    roots: SX.projectRoots(MAIN_TREE, git),
+    neutral: SX.neutralFolders(),
     thresholdK: contextThresholdK(),
     from,
     to,
@@ -779,7 +793,7 @@ function cmdCostReads() {
   };
   const rep = WR.wholeReads({
     transcripts: transcripts(),
-    roots: projectRoots(),
+    roots: SX.projectRoots(MAIN_TREE, git),
     exists,
     sizeOf,
     from,
@@ -862,7 +876,11 @@ export function cmdCalibrate() {
   const min = a.includes('--min') ? Number(val('--min')) : CE.MIN_SAMPLE;
   if (!Number.isInteger(min) || min < 1) die('--min must be a whole number >= 1');
   // CLW-4: an older $0 stored for a task whose client reports no token use is no cost sample (its times still count).
-  const c = CE.calibration(CM.measuredQueue(read(), { drop: false }).queue, { windowDays: days, minSample: min });
+  const queue = CE.repricedQueue(CM.measuredQueue(read(), { drop: false }).queue, TK.usageEvents(readTimeLog()));
+  const c = CE.calibration(queue, { windowDays: days, minSample: min });
   if (a.includes('--json')) console.log(JSON.stringify(c, null, 2));
-  else for (const l of CE.calibrationLines(c)) console.log(l);
+  else {
+    for (const l of CE.calibrationLines(c)) console.log(l);
+    if (c.rows.some((r) => r.n_cost)) console.log("  Median USD is at today's prices; the ~$ estimates still learn from each task's cost at the price of its day.");
+  }
 }
