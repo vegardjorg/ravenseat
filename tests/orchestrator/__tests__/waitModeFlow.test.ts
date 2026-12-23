@@ -314,7 +314,9 @@ describe('GATE-WRAPPERS-1: the processes around one precheck', () => {
 // for what the orchestrator must handle and exits only then, naming it; wait-only states keep it waiting.
 // Locks: (1) a SILENT pulse, a gate run still going and an owner question open at the start keep it waiting until the
 // timeout, and the pulses did run (wait-pulse-seen.json); (2) a delivery exits it (exit 0, not 13 or 11) with the
-// RECEIVE line and `run: ravenseat pulse-check`, and a restarted waiter does not wake again on the same delivery.
+// RECEIVE line and `run: ravenseat pulse-check`, and a restarted waiter does not wake again on the same delivery;
+// (3) WAKE-ONCE-1: the end of an automatic receive wakes it within 10 s with the reviewer lines, once, and it prints
+// READY TO MERGE as pulse-check does.
 describe('wait --pulse: the event pulse', () => {
   const RES = 'RESULT status=DONE branch=queue/A commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-';
   const CLI_NAME = '(?:ravenseat|node \\S*ravenseat\\.mjs)';
@@ -428,6 +430,77 @@ describe('wait --pulse: the event pulse', () => {
     expect(r.out).toMatch(/^QUESTION Q2: a new owner question\./m);
     expect(r.out).not.toContain('QUESTION Q1');
   }, 60_000);
+
+  // WAKE-ONCE-1: a delivered task A whose automatic receive runs (this test's own pid stands in for the run).
+  const receiving = () => {
+    const p = pulseProject([]);
+    const git = (args: string[]) => execFileSync('git', ['-C', p.repo, ...ID, ...args], { env: p.env, encoding: 'utf8' }).trim();
+    git(['checkout', '-q', '-b', 'queue/A']);
+    fs.writeFileSync(path.join(p.repo, 'b.txt'), 'b\n');
+    git(['add', 'b.txt']);
+    git(['commit', '-q', '-m', 'A']);
+    const tip = git(['rev-parse', 'HEAD']);
+    git(['checkout', '-q', 'main']);
+    const now = new Date().toISOString();
+    seedQueue(p.folder, {
+      projects: {},
+      tasks: [task('A', { status: 'review', branch: 'queue/A', started: now, scratchpad: p.scratch, result: { status: 'DONE', head: tip.slice(0, 12) }, review_sha: tip })],
+    });
+    fs.writeFileSync(p.env.QUEUE_CONFIG!, JSON.stringify({ baseBranch: 'main', mode: 'lite', gates: { quick: [], full: [] }, autonomy: { transitions: 'safe' } }));
+    const id = 'receive-ab12';
+    const file = (ext: string) => path.join(p.folder, 'runs', `${id}${ext}`);
+    fs.mkdirSync(path.dirname(file('')));
+    fs.writeFileSync(
+      file('.json'),
+      JSON.stringify({ id, command: 'receive', args: ['A'], what: 'ravenseat receive A', startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(), hardSec: 3600 }),
+    );
+    fs.writeFileSync(file('.pid'), String(process.pid));
+    const state = path.join(p.folder, 'auto-transitions.json');
+    const entry = { schema: 'ravenseat.transition.v1', idempotency_key: `receive:A:${tip}`, kind: 'auto-receive', task_id: 'A', head_sha: tip, status: 'started', run: id };
+    const begin = () => fs.writeFileSync(state, JSON.stringify({ schema: 'ravenseat.transition.v1', entries: [entry] }));
+    begin();
+    const end = (out: string, exit = 0) => {
+      fs.writeFileSync(file('.out'), out);
+      fs.writeFileSync(file('.err'), '');
+      fs.writeFileSync(file('.done.json'), JSON.stringify({ exit }));
+    };
+    return { p, begin, end, file };
+  };
+
+  it('WAKE-ONCE-1: a receive that ends wakes the waiter within 10 s with the reviewer lines, once', async () => {
+    const { p, end } = receiving();
+    let ended = 0;
+    let woke = 0;
+    // The timed check is 5 min away: only the end of the run can wake it.
+    const r = await startWait(p.env, p.repo, ['--pulse', '--timeout', '0.02'], (all) => {
+      if (/PULSE ACTION/.test(all)) woke ||= Date.now();
+      if (ended || !/Waiting for the owner/.test(all)) return;
+      ended = Date.now();
+      end(['Start these in the SAME turn:', '  subagent_type=reviewer · message: the content of review-A.md', 'Merge (after an approved review, from Bash): ravenseat merge A', ''].join('\n'));
+    });
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toMatch(/^PULSE ACTION: 1\r?\nAUTO RECEIVE A: received at head \S+ \(run receive-ab12\); start the reviewers:\r?\nStart these in the SAME turn:\r?\n {2}subagent_type=reviewer · message: the content of review-A\.md$/m);
+    expect(woke - ended).toBeLessThan(10_000);
+    // One delivery, one wake-up: neither a new waiter nor the next pulse-check says it again.
+    const again = p.run(['wait', '--pulse', '--check-min', '0.01', '--timeout', '0.0005']);
+    expect(again.out).toContain('TIMEOUT, nothing changed');
+    expect(again.out).not.toContain('PULSE ACTION');
+    const pulse = p.run(['pulse-check']);
+    expect(pulse.out).not.toMatch(/start the reviewers|RUN receive-ab12|output was read already/);
+  }, 90_000);
+
+  it('WAKE-ONCE-1: pulse-check and the waiter both print READY TO MERGE for the same task, and a receive that ended while no waiter ran is told at the start', () => {
+    const { p, begin, end, file } = receiving();
+    end(['Class K: no review (config().reviewers has none for the class, and no helper agent is on and hits).', 'Merge (from Bash): ravenseat merge A  (by hand: x)', ''].join('\n'));
+    const READY = /^READY TO MERGE A: .+$/m;
+    const pulse = p.run(['pulse-check']);
+    begin(); // the same moment for the waiter
+    fs.rmSync(file('.shown.json'), { force: true });
+    const wait = p.run(['wait', '--pulse', '--timeout', '0.01']);
+    expect(wait.code, wait.err).toBe(0);
+    expect(pulse.out.match(READY)?.[0]).toBeTruthy();
+    expect(wait.out.match(READY)?.[0]).toBe(pulse.out.match(READY)?.[0]);
+  }, 90_000);
 });
 
 // HN-5: `wait` and `rescue` print the running host's text from its adapter (wakeLines, scheduleLines; the host is

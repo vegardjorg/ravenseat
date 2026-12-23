@@ -19,6 +19,10 @@ type Wake = { keys: string[]; fresh: Item[] };
 const PW = require('../../../../plugin/scripts/orchestrator/lib/pulseWake.js') as {
   REVIEWERS_GRACE_MIN: number;
   pulseWake: (facts: object, opts?: object) => Wake;
+  receiveEnds: (names: string[], known: Map<string, boolean> | null, stateOf: (id: string) => object, opts?: { open?: string[] }) => { known: Map<string, boolean>; ended: string[] };
+  wakeKey: (line: string) => { key: string; sig: string; kind: string };
+  actedLines: (lines: string[]) => string[];
+  receiveNote: (o: object) => string | null;
   inflightReceives: (deliveries: { id: string }[], runs: object[]) => { keep: { id: string }[]; receiving: { id: string; run: string; line: string }[] };
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -101,6 +105,60 @@ describe('pulseWake: the items that wake the orchestrator', () => {
     expect(lines(other)[0]).toMatch(/^RECEIVE A-1:/);
     expect(PW.inflightReceives([delivery], [recv])).toEqual({ keep: [], receiving: [{ id: 'A-1', run: 'receive-x1', line: 'RECEIVING A-1 (run receive-x1, 7 min)' }] });
     expect(PW.inflightReceives([delivery], [{ ...recv, running: false }]).keep).toEqual([delivery]);
+  });
+});
+
+describe('WAKE-ONCE-1: one wake-up per delivery', () => {
+  it('receiveEnds: a receive that ends is named once; one that had ended at the start only when nobody has ended its entry', () => {
+    const running = (...ids: string[]) => (id: string) => ({ running: ids.includes(id) });
+    const start = PW.receiveEnds(['receive-a.json', 'receive-old.json', 'receive-old.done.json', 'gates-g.json'], null, running('receive-a'));
+    expect(start.ended).toEqual([]);
+    const names = ['receive-a.json', 'receive-a.done.json', 'receive-old.json', 'receive-old.done.json', 'receive-b.json'];
+    const next = PW.receiveEnds(names, start.known, running('receive-b'));
+    expect(next.ended).toEqual(['receive-a']);
+    expect(PW.receiveEnds(names, next.known, running('receive-b')).ended).toEqual([]);
+    // Ended between two waiters: the entry is still open, so the new waiter tells it.
+    expect(PW.receiveEnds(['receive-old.json', 'receive-old.done.json'], null, running(), { open: ['receive-old'] }).ended).toEqual(['receive-old']);
+  });
+
+  it('the receive run dies: the poll sees it, and the line says it is gone with the command to run it again', () => {
+    const start = PW.receiveEnds(['receive-a.json'], null, () => ({ running: true }));
+    expect(PW.receiveEnds(['receive-a.json'], start.known, () => ({ running: false, lost: true })).ended).toEqual(['receive-a']);
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const AU = require('../../../../plugin/scripts/orchestrator/lib/autonomy.js') as { receiveFinish: (e: object, run: object, o: object) => { line: string; display: boolean } };
+    const fin = AU.receiveFinish({ kind: 'auto-receive', status: 'started', task_id: 'A-1', head_sha: 'a'.repeat(40), run: 'receive-a' }, { lost: true }, { now: NOW });
+    expect(fin.display).toBe(false);
+    expect(fin.line).toMatch(/ended without a result \(lost\).*ravenseat receive A-1 by hand/);
+  });
+
+  it('wakeKey: only the age changed is the same item; other text is not', () => {
+    const a = PW.wakeKey('HUNG A-1: run receive-x quiet for 31 min');
+    expect(PW.wakeKey('HUNG A-1: run receive-x quiet for 36 min')).toEqual(a);
+    expect(PW.wakeKey('HUNG A-1: run receive-y quiet for 36 min').sig).not.toBe(a.sig);
+  });
+
+  it('actedLines: what a step did now, not what a pulse repeats', () => {
+    const did = ['AUTO RECEIVE A-1: receive started at head abc (run receive-x).', 'AUTO-CONTINUE A-1: answered'];
+    expect(PW.actedLines([...did, 'NOOP AUTO RECEIVE A-1: already handled', '(auto defer: off)', 'AUTO-CONTINUE WAITS A-1: files'])).toEqual(did);
+  });
+
+  describe('receiveNote: the line with a track report', () => {
+    const prompt = '<agent-message from="a1">\nRESULT status=DONE branch=queue/A-1 head=abc1234 commits=1\n</agent-message>';
+    const tasks = [{ id: 'A-1', branch: 'queue/A-1' }, { id: 'B-1' }];
+    const run = { id: 'receive-x', running: true, command: 'receive', args: ['A-1'] };
+    const note = (o: object) => PW.receiveNote({ prompt, tasks, now: NOW, ...o });
+    it('says the receive runs while a run is live or its start is on its way', () => {
+      expect(note({ runs: [run] })).toMatch(/^The receive of A-1 runs already: do not start your own\. ravenseat wait --pulse wakes you .*ravenseat receive A-1 by hand\.$/);
+      expect(note({ starts: [{ id: 'A-1', at: NOW - 1000, text: '' }] })).toMatch(/A-1 runs already/);
+    });
+    it('says nothing when no receive runs, its start failed or is old, or the report is not DONE', () => {
+      expect(note({})).toBeNull();
+      expect(note({ runs: [{ ...run, running: false }] })).toBeNull();
+      expect(note({ runs: [{ ...run, args: ['B-1'] }] })).toBeNull();
+      expect(note({ starts: [{ id: 'A-1', at: NOW - 1000, text: 'auto-receive A-1: spawn error in /x: ENOENT' }] })).toBeNull();
+      expect(note({ starts: [{ id: 'A-1', at: NOW - 10 * MIN, text: '' }] })).toBeNull();
+      expect(note({ runs: [run], prompt: prompt.replace('DONE', 'PARTIAL') })).toBeNull();
+    });
   });
 });
 

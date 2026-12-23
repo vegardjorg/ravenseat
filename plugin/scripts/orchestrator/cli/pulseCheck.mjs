@@ -151,6 +151,9 @@
 // (never an item: a pulse with only unchanged lines is SILENT plus that line). Shown is not handled: it comes back in full
 // on any change, after 60 min, in a new session and with --full; RECEIVE, blocks, RUN and every other line are never
 // filtered. Memory: <dataFolder>/pulse-check-shown.json (written only when it changed; never on a run --once tick).
+// WAKE-ONCE-1: a line that only waits on the owner (cli/pulse/collect.mjs ownerOnlyLines: OWNER CALL, a WIRING line on
+// protected files or with an open owner question, a JAMMED holder with one) is said once and again only on change, with
+// no 60 min reminder; the Unchanged line counts it (`N waiting on the owner`).
 // Exit codes: 0 SILENT, 13 ACTION, 2 usage error (nothing is written then). --agent (TOKEN-5, for a model's pulse
 // prompt): ACTION exits 0 too, the status is the first line; 2 stays the usage error. Scripts keep 13.
 //
@@ -175,7 +178,7 @@ import { pulseAutoSync } from './sync.mjs';
 import { findDeliveries, findGone, findSilent, readTimeLog } from './tracks.mjs';
 import {
   batchItems, beginPulseRound, busyIds, deliveryItems, endPulseRound, refreshPulseRound, endedItems, fixRouteItems, gateQueueLine, gateSnapshot, gateWaiting,
-  grantStartItems, hungItems, inspectionItems, jammedFor, notDeliveredReports, autoAcceptItems, pulseLog, quotaLine, scratchText,
+  grantStartItems, hungItems, inspectionItems, jammedFor, notDeliveredReports, autoAcceptItems, ownerOnlyLines, pulseLog, quotaLine, scratchText,
   startItems, wiringItems,
 } from './pulse/collect.mjs';
 import {
@@ -209,7 +212,8 @@ const WITH_VALUE = {
   '--reason': 'reason',
 };
 // TOKEN-5: --agent (ACTION exits 0, for a model's pulse prompt) and --full (every line in full, no Unchanged line).
-const FLAGS = { '--include-owner': 'includeOwner', '--agent': 'agent', '--full': 'full' };
+// --wake (WAKE-ONCE-1): started by `wait --pulse` only, not in the usage (wakeRound).
+const FLAGS = { '--include-owner': 'includeOwner', '--agent': 'agent', '--full': 'full', '--wake': 'wake' };
 const B = require('./lib/logic/base.js');
 
 /** The arguments after the command word, or the reason they are wrong. */
@@ -258,6 +262,15 @@ export function cmdPulseCheck() {
     process.exitCode = bad ? EXIT_USAGE : 0;
     return;
   }
+  if (args.wake) {
+    beginPulseRound();
+    try {
+      wakeRound(args);
+    } finally {
+      endPulseRound();
+    }
+    return;
+  }
   // The away loop has ended: one line and nothing else (no marker, no items), so the session stops the loop.
   const end = awayLoopEnd(args);
   if (end) {
@@ -285,13 +298,13 @@ export function cmdPulseCheck() {
   }
 }
 
-/** The pulse itself, inside the round cmdPulseCheck opened. */
-function pulseRound(args, ciRecheckLine) {
-  const queue = read();
-  // The marker, as orchestrator pulse writes it (--session, otherwise QUEUE_SESSION, otherwise the previous name).
-  pulseCursor('pulse-check');
-  const scratch = scratchText(args.scratchpad);
-  const cloud = cloudPulseItems(queue);
+/**
+ * WAKE-ONCE-1: the reads and the automatic steps every pulse runs, pulse-check and the event pulse (wakeRound) alike, in
+ * one place so neither lacks a step: the end of an automatic receive (its reviewer lines or READY TO MERGE), auto
+ * receive, the stuck sweep, auto defer, auto fix, the auto batch and merge of one, the HUNG blocks, auto unblock, auto
+ * hold and the reentry fix round. Returns what each step gave and the queue as it is after them (`live`).
+ */
+function automaticSteps(queue, args, scratch) {
   // PULSE-HOLD-1: the tracks the owner holds are out of the delivery, hung, sweep and auto-batch reads (one HELD line).
   const held = B.heldTasks(queue);
   const heldIds = new Set(held.map((h) => h.id));
@@ -345,6 +358,73 @@ function pulseRound(args, ciRecheckLine) {
     : { started: false, active: false, lines: ['(auto fix and auto batch: queue.json could not be read again after the auto defer; nothing more automatic this pulse)'], quiet: [] };
   if (auto.started) refreshPulseRound(); // an inline batch run (test seam) may have moved the base
   const hungLines = hungBlockLines(queue, heldIds); // SLOT-FREE-2 A4: a hung receive or merge run gets an open block and is named
+  // AUTO-UNBLOCK-1: a review task that waits on the owner and blocks waiting work is parked (its files released) and
+  // continued once answered; START and JAMMED then read the queue as it is after that step.
+  // GATE-AUTO-HOLD (autonomy.transitions safe or full): resume idle merged partials, after AUTO-UNBLOCK-1.
+  // AUTONOMY-FINISH-1 (review H1): both steps read the queue as it is after the auto defer.
+  // PARK-MERGE-1B: auto-unblock is the one park engine and runs first (always on); the hold step then only resumes an
+  // idle merged partial, on the queue as the unblock step left it.
+  const unblock = autoUnblockStep(steps.unblock, { heldIds, gone: goneFacts, gateWaiting: waiting.ids, reviewRows: log.rows });
+  const afterUnblock = unblock.changed ? read() : steps.unblock;
+  const hold = steps.hold
+    ? autoHoldStep(afterUnblock, { heldIds, scratch, rows: log.rows })
+    : { items: [], lines: ['(auto hold: queue.json could not be read again after the auto defer; nothing is resumed this pulse)'], quiet: [], changed: false };
+  const afterHold = hold.changed ? read() : afterUnblock;
+  // REENTRY-AUTO-RESUME-1: a REENTRY CONFLICT's fix round prepared (one START REENTRY FIX item), or a round of it no
+  // agent took given back after its TTL; START, JAMMED and the REENTRY CONFLICT lines read the queue after it.
+  const reentryAuto = steps.hold ? autoReentryStep(afterHold, { heldIds, scratch }) : { items: [], lines: [], changed: false };
+  const live = reentryAuto.changed ? read() : afterHold;
+  if (unblock.changed || hold.changed || reentryAuto.changed) refreshPulseRound(); // the queue moved: read the heads again if asked
+  // AUTO-MERGE-ONE-1: a READY TO MERGE wake whose task the auto merge took this pulse is left out (its AUTO MERGE line says it).
+  const recvItems = recvEnd.items.filter((l) => !auto.merging?.has(String(l).match(/^READY TO MERGE (\S+):/)?.[1]));
+  return {
+    held, heldIds, seen, found, log, sleepLine, silentAll, goneList, waiting, badReports, entries, recvEnd, recvItems, autoRecv, sweep,
+    autoDefer, autoFix, auto, hungLines, unblock, hold, reentryAuto, live,
+  };
+}
+
+/**
+ * WAKE-ONCE-1: `pulse-check --wake`, the event pulse's half that acts (cli/wait.mjs starts it, not for people): the same
+ * automaticSteps, then only what is new. Nothing new: exit 0, and only what a step did by itself is printed. Something
+ * new: PULSE ACTION: <n>, the items, exit EXIT_ACTION. An item a step made by acting is new by nature; a STUCK, HUNG or
+ * auto batch line is new until a pulse has said it (lib/pulseSaid.js). It writes no orchestrator marker and marks no
+ * run said, and it prints straight to the waiter's own output, so what it says is not lost if the waiter dies.
+ */
+function wakeRound(args) {
+  const s = automaticSteps(read(), args, scratchText(args.scratchpad));
+  const PW = require('./lib/pulseWake.js');
+  const repeated = [...s.hungLines, ...(s.auto.items ?? [])];
+  const once = new Map(repeated.map((l) => [l, PW.wakeKey(l)]));
+  // This caller's own keys; a STUCK display line of the sweep is not printed here, so its memory is only kept.
+  const display = new Set(s.sweep.lines.map((l) => PS.describe(l)?.key));
+  const keep = (key) => display.has(key) || !(key.startsWith('wake ') || key.startsWith('stuck '));
+  const all = [
+    ...withoutHeld([...s.recvItems, ...s.sweep.items, ...repeated, ...s.autoFix.items, ...s.hold.items, ...s.reentryAuto.items], s.heldIds).items,
+    ...(s.unblock.items ?? []),
+  ];
+  const said = PS.apply(FOLDER, all, { cursor: readCursor(), cli: CLI, once, keep, remindMin: Infinity }); // the hourly reminder is pulse-check's
+  const items = all.filter((l) => !said.hidden.has(l));
+  const did = PW.actedLines([
+    ...s.autoRecv.lines, ...s.autoDefer.lines, ...s.sweep.lines, ...s.auto.lines, ...s.hold.lines, ...s.unblock.lines, ...s.reentryAuto.lines,
+    ...autonomyLogLines({ session: 'wait-pulse' }),
+  ]);
+  const lines = [...(items.length ? [`PULSE ACTION: ${items.length}`, ...items] : []), ...did];
+  if (lines.length) console.log(lines.join('\n'));
+  for (const mark of s.recvEnd.show) mark(); // printed: only now is the receive's output marked read
+  process.exitCode = items.length ? EXIT_ACTION : 0;
+}
+
+/** The pulse itself, inside the round cmdPulseCheck opened. */
+function pulseRound(args, ciRecheckLine) {
+  const queue = read();
+  // The marker, as orchestrator pulse writes it (--session, otherwise QUEUE_SESSION, otherwise the previous name).
+  pulseCursor('pulse-check');
+  const scratch = scratchText(args.scratchpad);
+  const cloud = cloudPulseItems(queue);
+  const {
+    held, heldIds, seen, found, log, sleepLine, silentAll, goneList, waiting, badReports, entries, recvEnd, recvItems, autoRecv, sweep,
+    autoDefer, autoFix, auto, hungLines, unblock, hold, reentryAuto, live,
+  } = automaticSteps(queue, args, scratch);
   // TRACK-ENDQ-1: an ENDED line replaces the task's RECEIVE line (receive alone would refuse it); a task a hung or sweep
   // line already names keeps that line only.
   const hung = hungItems(seen, scratch, { silentAll, goneList, drop: sweep.drop, waiting: waiting.ids, rows: log.rows, badReports });
@@ -364,8 +444,7 @@ function pulseRound(args, ciRecheckLine) {
     ...sweep.items,
     ...hungLines,
     ...cloud.action,
-    // AUTO-MERGE-ONE-1: a READY TO MERGE wake whose task the auto merge took this pulse is left out (its AUTO MERGE line says it).
-    ...recvEnd.items.filter((l) => !auto.merging?.has(String(l).match(/^READY TO MERGE (\S+):/)?.[1])),
+    ...recvItems,
     ...(auto.items ?? []),
     ...runItems().filter((l) => !recvEnd.runIds.has(String(l).split(' ')[1])),
     ...processItems(),
@@ -377,23 +456,6 @@ function pulseRound(args, ciRecheckLine) {
   // (open wiring, a delivery) is not listed twice.
   const named = (id) => head.some((l) => new RegExp(`(^|\\s)${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[:\\s]`).test(l));
   // PULSE-IDLE-1: start first (its slot reading feeds JAMMED); a JAMMED holder line replaces that task's IDLE line.
-  // AUTO-UNBLOCK-1: a review task that waits on the owner and blocks waiting work is parked (its files released) and
-  // continued once answered; START and JAMMED then read the queue as it is after that step.
-  // GATE-AUTO-HOLD (autonomy.transitions safe or full): resume idle merged partials, after AUTO-UNBLOCK-1.
-  // AUTONOMY-FINISH-1 (review H1): both steps read the queue as it is after the auto defer.
-  // PARK-MERGE-1B: auto-unblock is the one park engine and runs first (always on); the hold step then only resumes an
-  // idle merged partial, on the queue as the unblock step left it.
-  const unblock = autoUnblockStep(steps.unblock, { heldIds, gone: goneFacts, gateWaiting: waiting.ids, reviewRows: log.rows });
-  const afterUnblock = unblock.changed ? read() : steps.unblock;
-  const hold = steps.hold
-    ? autoHoldStep(afterUnblock, { heldIds, scratch, rows: log.rows })
-    : { items: [], lines: ['(auto hold: queue.json could not be read again after the auto defer; nothing is resumed this pulse)'], quiet: [], changed: false };
-  const afterHold = hold.changed ? read() : afterUnblock;
-  // REENTRY-AUTO-RESUME-1: a REENTRY CONFLICT's fix round prepared (one START REENTRY FIX item), or a round of it no
-  // agent took given back after its TTL; START, JAMMED and the REENTRY CONFLICT lines read the queue after it.
-  const reentryAuto = steps.hold ? autoReentryStep(afterHold, { heldIds, scratch }) : { items: [], lines: [], changed: false };
-  const live = reentryAuto.changed ? read() : afterHold;
-  if (unblock.changed || hold.changed || reentryAuto.changed) refreshPulseRound(); // the queue moved: read the heads again if asked
   const startState = {};
   const starts = startItems(live, scratch, startState);
   require('./lib/lifecycle.js').pulse(live, startState); // HOOKS-1 owner.needed and queue.idle, fail-open
@@ -455,6 +517,7 @@ function pulseRound(args, ciRecheckLine) {
     full: args.full,
     skip: process.env.QUEUE_TICK === 'run-once',
     cli: CLI,
+    once: ownerOnlyLines(live, allItems), // WAKE-ONCE-1: what only waits on the owner is said once, until it changes
   });
   const items = allItems.filter((l) => !said.hidden.has(l));
   const lines = items.length ? [`ACTION: ${items.length}`, ...items] : ['SILENT'];

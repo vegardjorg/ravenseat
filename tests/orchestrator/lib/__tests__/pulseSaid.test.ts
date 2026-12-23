@@ -21,7 +21,10 @@ type Filtered = { hidden: Set<string>; counts: Counts; memory: Memory };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const PS = require('../../../../plugin/scripts/orchestrator/lib/pulseSaid.js') as {
   SHOWN_FILE: string;
-  filter: (lines: string[], opts?: { memory?: Memory; epoch?: string; now?: number; remindMin?: number; full?: boolean }) => Filtered;
+  filter: (
+    lines: string[],
+    opts?: { memory?: Memory; epoch?: string; now?: number; remindMin?: number; full?: boolean; once?: Map<string, object>; keep?: (key: string) => boolean },
+  ) => Filtered;
   unchangedLine: (counts: Counts, opts?: { cli?: string }) => string | null;
   apply: (folder: string, lines: string[], opts?: object) => { hidden: Set<string>; line: string | null };
   forget: (folder: string) => boolean;
@@ -45,6 +48,26 @@ function twice(first: string[], second: string[], { gapMin = 5, epoch = 's|1', e
   const one = PS.filter(first, { epoch, now: NOW });
   return PS.filter(second, { memory: one.memory, epoch: epoch2, now: NOW + gapMin * MIN, full });
 }
+
+describe('WAKE-ONCE-1: lines the caller judges (once), and the keys of the other caller (keep)', () => {
+  const once = (line: string, kind: string) => new Map([[line, { key: `${kind} A`, sig: 'x', kind }]]);
+  it('an owner line has no reminder; a wake line has; a new session and full say both', () => {
+    for (const [kind, later] of [['owner', 1], ['wake', 0]] as const) {
+      const one = PS.filter(['L'], { epoch: 's', now: NOW, once: once('L', kind) });
+      expect(one.hidden.size).toBe(0);
+      const at = (o: object) => PS.filter(['L'], { memory: one.memory, epoch: 's', now: NOW + 5 * MIN, once: once('L', kind), ...o }).hidden.size;
+      expect(at({})).toBe(1);
+      expect(at({ now: NOW + 600 * MIN })).toBe(later);
+      expect(at({ epoch: 't' })).toBe(0);
+      expect(at({ full: true })).toBe(0);
+    }
+  });
+  it("pulse-check keeps the event pulse's keys and forgets its own", () => {
+    const memory = { epoch: 's', shown: { 'wake HUNG A': { sig: 'x', at: new Date(NOW).toISOString() }, 'owner WIRING A': { sig: 'x', at: new Date(NOW).toISOString() } } };
+    expect(Object.keys(PS.filter([], { memory, epoch: 's', now: NOW }).memory.shown ?? {})).toEqual(['wake HUNG A']);
+    expect(Object.keys(PS.filter([], { memory, epoch: 's', now: NOW, keep: (k) => !k.startsWith('wake ') }).memory.shown ?? {})).toEqual(['owner WIRING A']);
+  });
+});
 
 describe('pulseSaid: conflicts said once, then on change', () => {
   it('a second pulse with the same conflicts hides the line and counts it for one Unchanged line', () => {

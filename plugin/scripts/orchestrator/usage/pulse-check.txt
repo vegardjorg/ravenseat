@@ -14,7 +14,9 @@ node scripts/orchestrator/queue.mjs pulse-check [--session "<name>"] [--scratchp
       owner's rules would take), INSPECTION (a proposal the hourly scan would add). --include-owner adds FOR THE
       OWNER: open questions and finished cloud tracks waiting on a yes, never ACTION. CONFLICTS, INSPECTION and STUCK
       lines are shown in full once and on change; unchanged ones give one line "Unchanged: N conflicts, M
-      inspections" (TOKEN-5, <dataFolder>/pulse-check-shown.json; again in full after 60 min or in a new session);
+      inspections" (TOKEN-5, <dataFolder>/pulse-check-shown.json; again in full after 60 min or in a new session).
+      A line that only waits on the owner (OWNER CALL, WIRING on protected files, a task with an open owner question)
+      is said once and again only on change or in a new session; the Unchanged line counts it.
       --full shows every line in full. --agent (for a model's pulse prompt): ACTION exits 0, the status is the first
       line. Writes only the orchestrator marker and that memory; never starts, receives, merges, accepts or
       collects. Exit 2 on a usage error. cli/pulseCheck.mjs)

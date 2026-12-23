@@ -503,6 +503,43 @@ export function fixRouteItems(queue, facts = {}) {
   return out;
 }
 
+/**
+ * WAKE-ONCE-1: the lines that only wait on the owner, for lib/pulseSaid.js (`once`): said once, and again when the item
+ * changes. An OWNER CALL; a WIRING line whose task has an open owner question, or whose every open target file is
+ * protected (its change needs the owner's yes); a JAMMED holder with an open owner question. A line for anything the
+ * session can do itself (an unprotected wiring item, a holder that waits for a merge) is not here, so it is said on every
+ * pulse. The signature is the item itself, not the line: how many tasks a holder blocks changes without news for the owner.
+ * @returns {Map<string, { key: string, sig: string, kind: 'owner' }>}
+ */
+export function ownerOnlyLines(queue, lines, { cfg = CONFIG } = {}) {
+  const out = new Map();
+  try {
+    const MG = require('./lib/mergeGuard.js');
+    const WI = require('./lib/wiringItems.js');
+    const waitOf = require('./lib/autoUnblock.js').ownerWaitOf;
+    const byId = new Map((queue?.tasks ?? []).map((o) => [o.id, o]));
+    const guarded = MG.withPaths(cfg?.protectedPaths);
+    for (const line of lines ?? []) {
+      const m = /^(WIRING|JAMMED|OWNER CALL) (\S+): /.exec(String(line));
+      const o = m ? byId.get(m[2]) : null;
+      if (!o) continue;
+      const wait = waitOf(o, queue);
+      const asked = (wait?.ids ?? []).map((id) => [id, queue.question?.[id]?.text ?? null]);
+      let sig = null;
+      if (m[1] === 'OWNER CALL') sig = [(o.review_items ?? []).filter((x) => x?.status === 'open').map((x) => [x.key, x.sha, x.text]), asked];
+      else if (m[1] === 'WIRING') {
+        const open = WI.openItems(o);
+        const guardedOnly = open.length > 0 && open.every((x) => x.file && MG.isProtected(x.file, guarded));
+        if (wait || guardedOnly) sig = [open.map((x) => [x.id, x.file, x.text]), o.status, asked];
+      } else if (wait) sig = [o.status, wait.why, asked];
+      if (sig) out.set(line, { key: `owner ${m[1]} ${o.id}`, sig: JSON.stringify(sig), kind: 'owner' });
+    }
+  } catch {
+    return new Map(); // error-ignored: unknown is not the owner's, so every line is said
+  }
+  return out;
+}
+
 /** Proposals the pulse's auto-accept would take now, tried on a copy so nothing is accepted here. */
 export function autoAcceptItems(queue) {
   // PERF (11.12): the copy of a 5 MB queue took about 57 ms on every pulse; without a proposal there is nothing to try.

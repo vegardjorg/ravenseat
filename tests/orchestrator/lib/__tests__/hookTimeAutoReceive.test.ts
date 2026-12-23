@@ -202,6 +202,52 @@ describe('startAutoReceive (AUTORECEIVE-CWD-1)', () => {
   });
 });
 
+// WAKE-ONCE-1 (the orchestrator's criterion): a message from a track or a reviewer is never held back or refused. The
+// message hook runs in process as a library on a temporary data folder, with a context far above every limit.
+describe('WAKE-ONCE-1: agent messages while a receive runs', () => {
+  const KEYS = ['QUEUE_FOLDER', 'CONTEXT_WARN_STATE', 'RAVENSEAT_CLAUDE_DIR', 'RAVENSEAT_INSTRUCTIONS_TOP'];
+  const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
+  let dir = '';
+  afterEach(() => {
+    for (const k of KEYS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+    delete (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY;
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('a report, a reviewer answer and a failed track pass unblocked; only the report gets the line that its receive runs', async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'recv-note-'));
+    for (const k of KEYS) process.env[k] = dir;
+    (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
+    const now = new Date().toISOString();
+    const J = JSON.stringify;
+    fs.writeFileSync(path.join(dir, 'queue.json'), J({ tasks: [{ id: 'T1', title: 'T1', status: 'running', branch: 'queue/T1' }] }));
+    fs.writeFileSync(path.join(dir, 'orchestrator.json'), J({ session: 'q', updated: now, event: 'pulse', session_id: 's1' }));
+    startAutoReceive({ id: 'T1', cwd: dir }, { runs: path.join(dir, 'runs'), spawnFn: () => Object.assign(new EventEmitter(), { unref() {} }) });
+    const tr = path.join(dir, 't.jsonl');
+    fs.writeFileSync(tr, J({ type: 'assistant', timestamp: now, message: { content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 1, cache_read_input_tokens: 950_000 } } }) + '\n');
+    const { main } = await import('../../../../plugin/scripts/orchestrator/hook-context.mjs');
+    const answer = async (text: string) => {
+      const real = process.stdout.write;
+      let out = '';
+      process.stdout.write = ((s: string | Uint8Array) => ((out += String(s)), true)) as typeof process.stdout.write;
+      try {
+        await main({ session_id: 's1', transcript_path: tr, prompt: `<agent-message from="a1">\n${text}\n</agent-message>`, cwd: dir });
+      } finally {
+        process.stdout.write = real;
+      }
+      return out;
+    };
+    const report = await answer(DONE);
+    expect(report).toContain('The receive of T1 runs already: do not start your own.');
+    const others = [await answer('VERDICT: APPROVED, no findings'), await answer(DONE.replace('status=DONE', 'status=RED'))];
+    for (const out of others) expect(out).not.toContain('runs already');
+    for (const out of [report, ...others]) expect(out).not.toMatch(/"decision"|"continue":false|"deny"/);
+  });
+});
+
 describe('receiveLockHeld', () => {
   let dir = '';
   afterEach(() => {

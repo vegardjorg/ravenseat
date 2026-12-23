@@ -764,7 +764,7 @@ function liftReceiveLines(text, taskId = null) {
  * as the queue holds it now. Returns { patch, line, lift, show, kind }:
  *   patch  the entry's final fields (status completed | failed | lost, finished_at, exit)
  *   line   the one pulse item naming the end; `lift` the reviewer lines that follow it
- *   display  true when the line is for display only (the output was read already, `read`: nothing is lifted twice)
+ *   display  true when the output was read already (`read`): the line is for the autonomy log only, no pulse says it
  *   show   true only when the output's instruction is in the pulse (reviewer lines or READY TO MERGE): the caller then
  *          marks the output read (.shown.json), after the pulse is printed; otherwise the output stays unread and the line names --wait.
  * Every doubt (an output not read, closing lines not in receive's own form, an open block, a task not in review, a
@@ -786,7 +786,7 @@ function receiveFinish(entry, run, { text = null, read = false, task = null, cli
   if (run.exit !== 0)
     return end('failed', `AUTO RECEIVE ${id}: the receive run ${runId} at head ${short} failed (exit ${run.exit}${run.timedOut ? ', timed out' : ''}); not tried again on this head.${wait}`);
   const doubt = (why) => end('completed', `AUTO RECEIVE ${id}: the receive run ${runId} at head ${short} finished (exit 0), ${why}.${wait}`);
-  // Its output was read already (receive --wait): completed, a display line only, nothing lifted twice.
+  // Its output was read already (receive --wait): completed, for the log only, nothing said twice.
   if (read) return end('completed', `AUTO RECEIVE ${id}: the receive run ${runId} at head ${short} finished (exit 0); its output was read already.`, { display: true });
   if (text == null) return doubt('but its output could not be read');
   const block = openBlock(task);

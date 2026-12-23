@@ -4,6 +4,7 @@
 // deep-copied the whole 1.65 MB queue for a dry run that could change nothing. Pure logic only: no process starts.
 // PULSE-WIRING-TEST-1: the pulse's call sites autoReentryStep and autoUnblockStep with injected doubles and a temporary
 // data folder (autonomy off, a held lock, a state file that does not parse, a prepared round, the dry run's facts).
+// WAKE-ONCE-1: which lines only wait on the owner (cli/pulse/collect.mjs ownerOnlyLines), said once through pulseSaid.js.
 // =============================================================
 import fs from 'node:fs';
 import os from 'node:os';
@@ -55,6 +56,84 @@ describe('PERF-SMALL-1: the auto-unblock dry run skips the queue copy when nothi
     const before = JSON.stringify(queue);
     AU.dryStep(queue, facts(), { clone: copy });
     expect(JSON.stringify(queue)).toBe(before);
+  });
+});
+
+describe('WAKE-ONCE-1: an item that only waits on the owner is said once, and again when it changes', () => {
+  const PS = require('../../../../plugin/scripts/orchestrator/lib/pulseSaid') as any;
+  const WIRING = 'WIRING W: 1 open item(s) (w1 .github/workflows/ci.yml). Apply each on the base branch and commit it.';
+  const OPEN = 'WIRING F: 1 open item(s) (w1 src/routes.ts). Apply each on the base branch and commit it.';
+  const jammed = (n: number) => `JAMMED J: in review with no agent, holds 2 file(s) that block ${n} waiting task(s).`;
+  const CALL = "OWNER CALL C: an open finding needs the owner's call (security-design).";
+  const SILENT = 'SILENT J: no sign of life for 40 min. Next: ravenseat explain J';
+  const queue = () => ({
+    resolved: [] as string[],
+    question: { Q1: { text: 'Which one?' } } as Record<string, { text: string }>,
+    tasks: [
+      task('W', { status: 'done', wiring: [{ id: 'w1', status: 'open', file: '.github/workflows/ci.yml', text: 'add a step' }] }),
+      task('F', { status: 'done', wiring: [{ id: 'w1', status: 'open', file: 'src/routes.ts', text: 'add a route' }] }),
+      task('J', { status: 'review', waiting_on: ['Q1'] }),
+      task('C', { status: 'review', review_items: [{ key: 'r1', status: 'open', sha: 'aaa', text: 'x' }] }),
+    ] as any[],
+  });
+  let folder = '';
+  beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-owner-'));
+  });
+  afterEach(() => fs.rmSync(folder, { recursive: true, force: true }));
+  /** One pulse as pulse-check says it: the lines printed and the Unchanged line. */
+  const pulse = async (q: object, lines: string[], now = Date.now()) => {
+    const { ownerOnlyLines } = await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs');
+    const said = PS.apply(folder, lines, { cursor: { session_id: 's' }, once: ownerOnlyLines(q, lines, { cfg: {} }), now });
+    return { printed: lines.filter((l) => !said.hidden.has(l)), line: said.line };
+  };
+
+  it('printed in the first pulse, not in the second (nor an hour later), and counted; the session own work is said every time', async () => {
+    const all = [WIRING, OPEN, jammed(3), CALL];
+    expect((await pulse(queue(), all)).printed).toEqual(all);
+    const second = await pulse(queue(), [WIRING, OPEN, jammed(4), CALL], Date.now() + 3 * 3_600_000);
+    expect(second.printed).toEqual([OPEN]);
+    expect(second.line).toMatch(/3 waiting on the owner/);
+  });
+
+  it('an item that changes after it was said is said again', async () => {
+    const lines = [WIRING, jammed(3), CALL];
+    await pulse(queue(), lines);
+    const q = queue();
+    q.tasks[0].wiring[0].text = 'add another step';
+    expect((await pulse(q, lines)).printed).toEqual([WIRING]);
+    q.question.Q1.text = 'Which one of the three?';
+    expect((await pulse(q, lines)).printed).toEqual([jammed(3)]);
+    q.tasks[3].review_items[0].sha = 'bbb';
+    expect((await pulse(q, lines)).printed).toEqual([CALL]);
+    // Answered: the task is the session's own work again, so its line comes every pulse.
+    q.resolved.push('Q1');
+    expect((await pulse(q, lines)).printed).toEqual([jammed(3)]);
+    expect((await pulse(q, lines)).printed).toEqual([jammed(3)]);
+  });
+
+  it('the file with what was said cannot be read: everything is said', async () => {
+    const lines = [WIRING, jammed(3), CALL];
+    await pulse(queue(), lines);
+    fs.writeFileSync(path.join(folder, PS.SHOWN_FILE), '{ not json');
+    expect((await pulse(queue(), lines)).printed).toEqual(lines);
+  });
+
+  it('a silent track is printed in every pulse, also when it has an open owner question', async () => {
+    for (let i = 0; i < 3; i++) expect((await pulse(queue(), [SILENT])).printed).toEqual([SILENT]);
+  });
+
+  it('the waiter dies while a receive runs: the next pulse-check names the finished receive', () => {
+    const PR = require('../../../../plugin/scripts/orchestrator/lib/pulseRuns') as any;
+    const runs = path.join(folder, 'runs');
+    fs.mkdirSync(runs);
+    const meta = { id: 'receive-a1', command: 'receive', args: ['J'], what: 'ravenseat receive J', startedAt: new Date().toISOString() };
+    fs.writeFileSync(path.join(runs, 'receive-a1.json'), JSON.stringify(meta));
+    fs.writeFileSync(path.join(runs, 'receive-a1.out'), 'done\n');
+    fs.writeFileSync(path.join(runs, 'receive-a1.done.json'), JSON.stringify({ exit: 0 }));
+    // What the dead waiter kept is its own file, which pulse-check does not read.
+    fs.writeFileSync(path.join(folder, 'wait-pulse-seen.json'), JSON.stringify({ keys: ['run receive-a1'] }));
+    expect(PR.runItems(folder)).toEqual([expect.stringMatching(/^RUN receive-a1 finished \(exit 0\): ravenseat receive J/)]);
   });
 });
 
