@@ -213,6 +213,53 @@ describe('chatWordScan (the transcript)', () => {
       expect(check(owner('false alarm', NOW - 20 * MIN), queuedAt(timestamp))).toEqual({ ok: false, waiting: true });
     });
 
+    describe('PUSH-WAIT-NEWER-1: a message that came in says nothing about one queued after it', () => {
+      const op = (operation: string, minutes: number, extra: object = {}) => JSON.stringify({ type: 'queue-operation', operation, timestamp: iso(NOW - minutes * MIN), ...extra });
+      const midTurn = (text: string, typed: number | null) =>
+        JSON.stringify({ type: 'attachment', uuid: `m-${++n}`, timestamp: iso(NOW - 11 * MIN), attachment: { type: 'queued_command', prompt: text, origin: { kind: 'human' }, ...(typed == null ? {} : { timestamp: iso(NOW - typed * MIN) }) } });
+      const status = owner('status', NOW - 11 * MIN);
+      /** The status message queued 14 minutes ago and the stop 12 minutes ago; only the status came in. */
+      const ONLY_STATUS: [string, string[]][] = [
+        ['its dequeue after the stop was queued', [op('enqueue', 14), op('enqueue', 12), op('dequeue', 11), status]],
+        ['its dequeue before the stop was queued', [op('enqueue', 14), op('dequeue', 13), op('enqueue', 12), status]],
+        ['known by its text', [op('enqueue', 14, { content: 'status' }), op('enqueue', 12, { content: 'stop' }), status]],
+        ['mid-turn, with its remove row', [op('enqueue', 14), op('enqueue', 12), op('remove', 11), midTurn('status', null)]],
+        ['mid-turn, known by its own time', [op('enqueue', 14), op('enqueue', 12), midTurn('status', 14)]],
+        ['its own queue time does not parse', [queuedAt('later'), op('enqueue', 12), op('dequeue', 11), status]],
+      ];
+      it.each(ONLY_STATUS)('queued status at 14 min and stop at 12 min, only status read: the push is denied (%s)', (_name, rows) => {
+        const text = jsonl(owner('push', NOW - 60 * MIN), ...rows);
+        expect(scanAt(text)).toMatchObject({ waiting: true, unread: true, later: [{ text: 'status' }] });
+        const { folder, transcript } = file(text);
+        expect(PB.chatWordCheck({ cfg: {}, transcript, folder, now: NOW, reading: 'status' })).toMatchObject({ skip: false, waiting: true });
+      });
+
+      it('the same case with a secret yes is held', () => {
+        const code = 'secret 0123456789ab';
+        const deny = JSON.stringify({
+          type: 'user', uuid: 'h', timestamp: iso(NOW - 30 * MIN), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', is_error: true, content: `push-guard: ${code}` }] },
+        });
+        const { transcript } = file(jsonl(owner('push', NOW - 60 * MIN), deny, op('enqueue', 14), op('enqueue', 12), op('dequeue', 11), owner('false alarm', NOW - 11 * MIN)));
+        expect(PB.secretYesCheck({ transcript, code, reading: `${code} / false alarm`, now: NOW })).toMatchObject({ ok: false, waiting: true });
+      });
+
+      it('two lost dequeues with a later message still release', () => {
+        for (const later of [owner('status', NOW - 11 * MIN), midTurn('status', null), midTurn('status', 11)]) {
+          const text = jsonl(owner('push', NOW - 60 * MIN), op('enqueue', 14), op('enqueue', 12), later);
+          expect(scanAt(text), later).toMatchObject({ waiting: false, unread: false, later: [{ text: 'status' }] });
+          const { folder, transcript } = file(text);
+          expect(PB.chatWordCheck({ cfg: {}, transcript, folder, now: NOW, reading: 'status' }).skip, later).toBe(true);
+        }
+      });
+
+      it('the stop stops holding when it comes in, and an older entry with a lost dequeue holds no longer than 10 minutes', () => {
+        const read = [op('enqueue', 14), op('enqueue', 12), op('dequeue', 11), status, op('dequeue', 2), owner('stop', NOW - 2 * MIN)];
+        expect(scanAt(jsonl(owner('push', NOW - 60 * MIN), ...read))).toMatchObject({ waiting: false, later: [{ text: 'status' }, { text: 'stop' }] });
+        // The remove row took the older entry whose own was lost; the message's own time still says both are older.
+        expect(scanAt(jsonl(owner('push', NOW - 60 * MIN), op('enqueue', 40), op('enqueue', 12), op('remove', 11), midTurn('status', 12))).waiting).toBe(false);
+      });
+    });
+
     it('with no clock given the current one counts; one that is no number keeps waiting', () => {
       const ago = (minutes: number) => Date.now() - minutes * MIN;
       const text = (minutes: number) => jsonl(owner('push', ago(60)), queuedAt(iso(ago(40))), queuedAt(iso(ago(minutes))), owner('status', ago(minutes / 2)));
