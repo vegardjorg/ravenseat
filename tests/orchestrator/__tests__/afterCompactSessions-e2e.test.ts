@@ -354,6 +354,29 @@ describe('the session log size warning after a compaction reaches the owner (M4)
   }, 120_000);
 });
 
+// REPORT-JOIN-1: the text and its limit are unit tested in lib/__tests__/reportJoin.test.ts; here that the hook passes it on.
+describe('the held reviewer reports after a compaction (REPORT-JOIN-1)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'after-compact-held-'));
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+
+  it('the orchestrator session gets which reports are in and which reviewer is waited for', () => {
+    const put = (name: string, value: object) => fs.writeFileSync(path.join(dir, name), JSON.stringify(value));
+    const at = new Date().toISOString();
+    const sha = 'a'.repeat(40);
+    const chosen = ['reviewer', 'reviewer-tests'];
+    put('orchestrator.json', { session_id: 'orch' });
+    put('queue.json', { tasks: [{ id: 'A-4', title: 'A-4', status: 'review', review_reviewers: chosen, review_sha: sha, review_at: at }] });
+    const held = { agent: 'r1', type: 'reviewer', path: '/t/r1.jsonl', counts: { H: 0, M: 0, L: 1 }, lines: [], at };
+    put('report-join.json', {
+      records: { [`A-4|1|${sha}`]: { task: 'A-4', round: 1, sha, chosen, arrived: [{ agent: 'r1', type: 'reviewer', at }], held: [held], given: [], updated: at } },
+    });
+    const out = run('hook-after-compact.mjs', [], JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact', session_id: 'orch', cwd: dir }), dir);
+    const text = JSON.parse(out).hookSpecificOutput.additionalContext;
+    expect(text).toContain('HELD REVIEWER REPORTS: in, not dead.');
+    expect(text).toContain('- A-4: 1 of 2 in, waiting for reviewer-tests. reviewer: FINDINGS H=0 M=0 L=1');
+  }, 60_000);
+});
+
 // BATCH-S31: the few checks of autonomi-RV14 and autonomi-RV15 that need a real process or a real git repo, here so the
 // batch adds no E2E file. The rules are unit tested in tests/orchestrator/lib/__tests__ (morningBrief, ownershipHints,
 // precheckGuardTests).
