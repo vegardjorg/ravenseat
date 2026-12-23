@@ -14,7 +14,7 @@
 //   - tipPlace() clamps into the viewport and flips when there is no room,
 //   - the registry: every key used in the board's scripts exists, keys are <room>.<thing>, no tip over 200 characters.
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { createRequire } from 'module';
 import { join } from 'path';
 import { CLIENT, boardScripts, boardSource, mountBoard, resetBoardWindow } from './boardClient';
@@ -256,6 +256,24 @@ describe('Tips and the pieces around them', () => {
         expect(text).toContain('The badges on a card say what it waits on');
       }
       button.click();
+    });
+
+    it('WHY-HINT-1: the "?" of the task panel names the ask command as plain text, and only once it is pressed', () => {
+      const ASK = 'To ask how a finished task was done, write /ravenseat:ask <task id> <question> in the chat. It answers from what was stored, and says unknown when that is not enough.';
+      const head = document.createElement('div');
+      head.append(T.toggletip('panel.task', { label: 'the task panel' }));
+      document.body.append(head);
+      expect(document.body.innerHTML).not.toContain('ravenseat:ask');
+      (head.firstElementChild as HTMLButtonElement).click();
+      const popup = head.querySelector('.toggletip')!;
+      expect([...popup.querySelectorAll('p')].map((p) => p.textContent)).toEqual([T.HELP_TEXTS['panel.task'].tip, ASK]);
+      // "<task id>" is text, not a tag; the help button is still the only one.
+      expect(popup.querySelector('task, question')).toBeNull();
+      expect(popup.innerHTML).toContain('&lt;task id&gt;');
+      expect(popup.querySelectorAll('button')).toHaveLength(typeof (globalThis as any).openHelp === 'function' ? 1 : 0);
+      (head.firstElementChild as HTMLButtonElement).click();
+      // The skill the text names ships with the plugin.
+      expect(existsSync(join(CLIENT, '..', '..', '..', 'skills', 'ask', 'SKILL.md'))).toBe(true);
     });
 
     // cicd-RV76 (UX-3 review tests#1 M1): "More in the help" closes the toggletip with focus back on the "?" before the
