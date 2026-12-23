@@ -13,7 +13,7 @@
 // The network is a local stand-in (github() below): it answers from an object, and any other address throws. No child
 // process and no real network.
 // =============================================================
-import { describe, it, expect, afterAll, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -847,25 +847,25 @@ describe('the diff of an update hides no code', () => {
 });
 
 describe('a rollback never loses the old version', () => {
-  afterEach(() => vi.restoreAllMocks());
+  const heldError = () => Object.assign(new Error('held open'), { code: 'EIO' });
 
   /** An update whose config write fails while `calls` on the plugin's folder fail too, as when a file in it is held open. */
   async function heldOpen(calls: ('rmSync' | 'renameSync')[]) {
     const p = project();
     await cli(p, ['add', LINK, '--yes'], oneCommit());
     const gh = github({ refs: { HEAD: SHA2 }, trees: { [SHA2]: { ...treeOf(base), 'index.mjs': '// two\n' } } });
+    let held = false;
     const write = () => {
-      for (const c of calls) {
-        const real = fs[c] as Any;
-        vi.spyOn(fs, c).mockImplementation(((at: string, ...rest: Any[]) => {
-          if (path.resolve(at) === pluginDir(p)) throw Object.assign(new Error('held open'), { code: 'EIO' });
-          return real(at, ...rest);
-        }) as Any);
-      }
+      held = true;
       throw new Error('config is locked');
     };
-    const r = await cli(p, ['update', NAME, '--yes'], null, null, { io: { fetchImpl: gh.fetchImpl, write } });
-    vi.restoreAllMocks();
+    const fsImpl: Any = { ...fs };
+    for (const c of calls)
+      fsImpl[c] = (at: string, ...rest: Any[]) => {
+        if (held && path.resolve(at) === pluginDir(p)) throw heldError();
+        return (fs[c] as Any)(at, ...rest);
+      };
+    const r = await cli(p, ['update', NAME, '--yes'], null, null, { io: { fetchImpl: gh.fetchImpl, write, fsImpl } });
     expect(r.code).toBe(1);
     return { p, r };
   }
@@ -898,14 +898,13 @@ describe('a rollback never loses the old version', () => {
   it('an old version that could not be deleted after a good update goes with the next command', async () => {
     const p = project();
     await cli(p, ['add', LINK, '--yes'], oneCommit());
-    const real = fs.rmSync;
-    vi.spyOn(fs, 'rmSync').mockImplementation(((at: string, o: Any) => {
-      if (at.includes('.old-')) throw Object.assign(new Error('held open'), { code: 'EIO' });
-      return real(at, o);
-    }) as Any);
+    const rmSync = (at: string, o: Any) => {
+      if (at.includes('.old-')) throw heldError();
+      return fs.rmSync(at, o);
+    };
     const gh = github({ refs: { HEAD: SHA2 }, trees: { [SHA2]: { ...treeOf(base), 'index.mjs': '// two\n' } } });
-    expect((await cli(p, ['update', NAME, '--yes'], gh)).code).toBe(0);
-    vi.restoreAllMocks();
+    expect((await cli(p, ['update', NAME, '--yes'], null, null, { io: { fetchImpl: gh.fetchImpl, fsImpl: { ...fs, rmSync } } })).code).toBe(0);
+    expect(fs.readdirSync(path.join(p.root, '.ravenseat', 'hooks'))).toHaveLength(2);
     await cli(p, ['update', NAME], gh);
     expect(script(p)).toBe('// two\n');
     expect(fs.readdirSync(path.join(p.root, '.ravenseat', 'hooks'))).toEqual([NAME]);

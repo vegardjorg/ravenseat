@@ -687,7 +687,6 @@ const kindOf = (p) => {
   const s = fs.lstatSync(p, { throwIfNoEntry: false });
   return !s ? 'none' : s.isDirectory() ? 'folder' : 'other';
 };
-const drop = (p) => fs.rmSync(p, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 const tmpName = (name, what) => `.${name}.${what}-${crypto.randomBytes(6).toString('hex')}.tmp`;
 
 /** The part of a digest that an old version's folder name holds: which files were to take its place. */
@@ -758,16 +757,16 @@ function place(name, root, files, io, then) {
       // error-ignored: said in the line below. An add has no old version, and its files are off: the same add finishes it.
       if (moved) refuse(`It could not be done (${shown(e?.message ?? e)}), and a file in ${PM.PLUGIN_DIR}/${name} is held open. The old version is kept in ${old}, and the next ravenseat plugins update ${name} puts it back`, { changed: true });
     }
-    dropLater(fresh);
+    dropLater(fresh, f);
     throw e;
   }
-  if (moved) dropLater(old);
+  if (moved) dropLater(old, f);
 }
 
 /** Removes a folder that is already out of use; one that is held open now is removed by the next command (tidyUp). */
-function dropLater(p) {
+function dropLater(p, f = fs) {
   try {
-    drop(p);
+    f.rmSync(p, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     return true;
   } catch {
     return false; // error-ignored: the folder has a dot name, so nothing reads it
