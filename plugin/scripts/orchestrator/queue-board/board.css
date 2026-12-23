@@ -2185,6 +2185,13 @@ a.issue-link:hover {
   font-weight: 600;
 }
 
+/* A label above its bar crosses the axis lines: an edge in the card's colour keeps them out of the letters. */
+.graph-svg text.label-above {
+  paint-order: stroke;
+  stroke: var(--color-surface-container-lowest);
+  stroke-width: 4px;
+}
+
 .graph-svg .axis {
   stroke: var(--color-outline-variant);
   stroke-width: 1;
