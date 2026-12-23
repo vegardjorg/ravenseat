@@ -9,7 +9,7 @@ const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
 const { flagName, byValues, OWNER_ANSWER_COMMANDS, builtIn } = require('./calls.js');
 const { hashOf, OWNER_SAID_FLAG, ownerLineKey, quoteFolded, plainWords, splitSaid, readingOf, flagOwnerCall } = require('./ownerSaid.js');
-const { applyFileIds, applyFileNamed, callIds, lineTokens, namesId, ownWords, BARE_ASSENTS, URL_WORD } = require('./ownerLine.js');
+const { applyFileIds, applyFileNamed, unnamedFileIds, callIds, lineTokens, namesId, ownWords, BARE_ASSENTS, URL_WORD } = require('./ownerLine.js');
 const { ASK_ID, bulkDecideBlocked, recommendedOwnerCall, editGrantsProtected, grantsProtected, grantUnreadable, grantFiles, lineFileWords, lineNamesGrant, lineNamesGrantTask, readingNamesGrantIds } = require('./grants.js');
 
 /**
@@ -186,14 +186,15 @@ const SHORT_CHARS = 40;
  * OWNER-NUMBERS-READY-1: words (plainWords form) and, for scripts that write no space between words, parts of words that
  * say no, wait or except. A line with one gets no ready --reading. They only take a text away, never pass a call, so a
  * word that also means something else is safe here. Known limit: a no in a word not listed still gets the ready step,
- * whose text says not to run it on a no.
+ * whose text says not to run it on a no; a yes with a listed word ("Inga problem") gets the general text. Romanian "nu"
+ * is left out: in Danish and Swedish it means now ("Ja, nu").
  */
 const NO_WORDS = new Set(
   (
-    'no nope nah not non none never nothing dont don t cannot cant wont neither nor without except but wait stop hold pause later skip drop cancel reject decline refuse deny ' +
-    'nei nej ikke ikkje inte ingen inga intet ingenting aldri aldrig verken uten uden utan unntatt unntak men vent vänta stopp stans avslå avslår avslag avvis avbryt utsett hopp dropp senere seinere senare ' +
-    'nein nicht nichts kein keine keinen nie niemals ohne außer aber warte warten später ablehnen nee niet geen nooit maar wacht zonder ' +
-    'pas jamais rien aucun sauf sans mais attends attendez refuser nada nunca ningún ninguno sin pero salvo espera não nao nem mas sem espere niente mai ma senza aspetta nu ' +
+    'no nope nah not non none never nothing dont don t cannot cant wont neither nor without except but wait stop hold pause later skip drop cancel reject decline refuse deny only unless postpone defer exclude excluding forget ignore ' +
+    'nei nej ikke ikkje inte ingen inga intet ingenting aldri aldrig verken uten uden utan unntatt unntak men vent vänta stopp stans avslå avslår avslag avvis avbryt utsett hopp dropp senere seinere senare avvent avvente vente venter utenom bortsett glem neppe kun bare utelat ekskluder ignorer endast bara ' +
+    'nein nicht nichts kein keine keinen nie niemals ohne außer aber warte warten später ablehnen nee niet geen nooit maar wacht zonder nur alleen ' +
+    'pas jamais rien aucun sauf sans mais attends attendez refuser nada nunca ningún ninguno sin pero salvo espera não nao nem mas sem espere niente mai ma senza aspetta seulement solo sólo ' +
     'nie ne нет не ни ні стоп подожди ei älä hayır hayir değil όχι δεν μη لا ليس לא नहीं मत tidak jangan bukan không đừng 안 👎 ❌ ⛔ 🛑 ✋ 🚫'
   ).split(' '),
 );
@@ -221,34 +222,71 @@ function shortAnswer(said) {
 }
 
 /**
- * SHORT-YES-ANY-1: one ready --reading to copy, for a call with none whose owner line is short and in words the code does
- * not know ("Ja", "Som anbefalt", OWNER-NUMBERS-READY-1: "1,3 som anbefalt"): the call's ids and the whole line quoted.
- * `said` is the line as shown. null when the line is long, an English assent, a question, only numbers ("1 og 4"), has a
- * known no (saysNo), another number, a character a shell may change or a secret-looking value, or when the call's ids
- * cannot be read. The line may still be a no: the texts say so. Never throws.
+ * What the ready texts read from a short owner line: { said, reading, picks }. reading: the flag to copy, or null when
+ * the line has a known no (saysNo); picks: the line has numbers. null when the line is long, an English assent, a
+ * question, only numbers ("1 og 4"), has another number, a character a shell may change or a secret-looking value, or
+ * when the call has a --reading or its ids cannot be read. Never throws.
  */
-function readyReading(call, line) {
+function readyOf(call, line) {
   try {
     const said = ownerLineKey(line?.text);
     const words = plainWords(said);
     if (splitSaid((call.args ?? []).map(String)).reading != null || !words || BARE_ASSENTS.has(words)) return null;
-    if (!shortAnswer(said) || saysNo(words) || /[?？؟\u{37e}"“”„`$\\%@]/u.test(said)) return null;
+    if (!shortAnswer(said) || /[?？؟\u{37e}"“”„`$\\%@]/u.test(said)) return null;
     if (require('../askBundle.js').redact(said).text !== said) return null;
     const c = callIds(call);
     const ids = applyFileIds(call) ?? (c.unreadable ? [] : c.ids);
     if (!ids.length) return null;
-    return { said, flag: `--reading "${ids.map((id) => String(id).toUpperCase()).join(', ')}: yes to this call because '${said}'"` };
+    const reading = saysNo(words) ? null : `--reading "${ids.map((id) => String(id).toUpperCase()).join(', ')}: yes to this call because '${said}'"`;
+    return { said, reading, picks: /\p{N}/u.test(said) };
   } catch {
     return null; // error-ignored: the text keeps its general --reading form
   }
 }
 
-/** SHORT-YES-ANY-1: the next step with readyReading's flag, or null; withSaid: the --owner-said to add beside it. */
-function readyStep(call, line, withSaid = false) {
-  const r = readyReading(call, line);
+/** The --reading form to fill in, for a line with no ready one. */
+const GENERAL_READING = `--reading "<ID>: <choice> because '<the owner's words>'"`;
+
+/**
+ * SHORT-YES-ANY-1: one ready --reading to copy, for a call with none whose owner line is short and in words the code does
+ * not know ("Ja", "Som anbefalt", OWNER-NUMBERS-READY-1: "1,3 som anbefalt"), or null (readyOf). A short line with a
+ * known no gives the general form, never a ready yes, so the note about a call that ran (findings.js) keeps its "if it is
+ * a no, undo this call". The line may be a no in other words too: the texts say so. Never throws.
+ */
+function readyReading(call, line) {
+  const r = readyOf(call, line);
   if (!r) return null;
-  const flags = `${withSaid ? `${OWNER_SAID_FLAG} "${r.said}" ` : ''}${r.flag}`;
-  return `if the owner's line "${r.said}" says yes to this call, run it again with ${flags}; if it is a no or about something else, do not run it`;
+  if (!r.reading) return { said: r.said, flag: GENERAL_READING };
+  return { said: r.said, flag: `${r.reading}${r.picks ? ' (only when this call is one of the items its numbers pick)' : ''}` };
+}
+
+/** SHORT-YES-ANY-1: the next step with the ready --reading, or null; withSaid: the --owner-said to add beside it. */
+function readyFlagStep(call, line, withSaid = false) {
+  const r = readyOf(call, line);
+  if (!r?.reading) return null;
+  const flags = `${withSaid ? `${OWNER_SAID_FLAG} "${r.said}" ` : ''}${r.reading}`;
+  const which = r.picks ? ', which must be one of the items its numbers pick' : '';
+  return `if the owner's line "${r.said}" says yes to this call${which}, run it again with ${flags}; if it is a no or about something else, do not run it`;
+}
+
+/**
+ * The next step for a held call: readyFlagStep, else the general --reading with the same warning, so a hold on any known
+ * owner line says what to do on a no. null with no owner line. Never throws.
+ */
+function readyStep(call, line) {
+  const ready = readyFlagStep(call, line);
+  if (ready) return ready;
+  if (!plainWords(line?.text)) return null;
+  let ids = [];
+  try {
+    // For an answer file only the ids nothing names yet, as the hold lists them (findings.js 'unnamed').
+    const c = callIds(call);
+    ids = applyFileIds(call) ? unnamedFileIds(call, line.text) : c.unreadable ? [] : c.ids;
+  } catch {
+    ids = []; // error-ignored: the text keeps the placeholder
+  }
+  const flag = ids.length ? `--reading "${ids.map((id) => `${String(id).toUpperCase()}: <choice>`).join(', ')}"` : GENERAL_READING;
+  return `add ${flag} only if the owner's line answers this call; if it is a no or about something else, do not run it`;
 }
 
 /**
@@ -804,7 +842,7 @@ function ownerLineSpentDeny(entries, line) {
  * (flagOwnerCall) that has no line to pass on: no --owner-said, no owner line known, a quote that is none of the owner's
  * lines, or a line that does not name the task. The call does not run and no dialog is raised. why: 'missing',
  * 'noline', 'stale', 'unnamed' or 'quotes' (saidNeedsSingleQuotes). line: the owner line a ready --reading quotes
- * (readyStep). Never throws.
+ * (readyFlagStep). Never throws.
  */
 function ownerFlagLineDeny(call, why, line = null) {
   let ids = [];
@@ -824,12 +862,13 @@ function ownerFlagLineDeny(call, why, line = null) {
     unnamed: `no owner line of the last 30 minutes names ${shown}`,
     quotes: SINGLE_QUOTES_WHY,
   }[why] ?? 'no owner line passes it';
-  const ready = why === 'quotes' ? null : readyStep(call, line, why !== 'unnamed');
+  const ready = why === 'quotes' ? null : readyFlagStep(call, line, why !== 'unnamed');
   const next =
     why === 'quotes'
       ? `I${SINGLE_QUOTES_FIX.slice(1)}.`
       : `${ready ? `I${ready.slice(1)}. Else ask` : 'Ask'} the owner in chat for a line that names ${shown}, then run the merge once with --owner-said "<their line, word for word>" ` +
-        '(batch several answers into one owner line where you can).';
+        '(batch several answers into one owner line where you can).' +
+        (!ready && plainWords(line?.text) ? " If the owner's line is a no to this call, do not run it." : '');
   // refusal: owner-flag-line
   return {
     decision: 'deny',

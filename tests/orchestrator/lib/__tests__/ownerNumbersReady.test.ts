@@ -3,12 +3,16 @@
 // and a line that says no gets no ready step. Unit level: the guard's own decision function, no process is started.
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const require = createRequire(import.meta.url);
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
 const AA = require(`${LIB}/approvalAsk.js`);
 const OC = require(`${LIB}/approval/ownerCall.js`);
 const PG = require(`${LIB}/pushGuard.js`);
+const OB = require(`${LIB}/opsBatch.js`);
 
 const R = 'raven' + 'seat';
 const MERGE = `${R} merge T-1 ${'--allow' + '-guard'}`;
@@ -28,7 +32,11 @@ const merge = (line: string, more = '', extra: Record<string, unknown> = {}) =>
 const ready = (text: string) => OC.readyReading({ name: 'merge', args: ['T-1', '--allow' + '-guard'] }, { text });
 
 const PICKS = ['1,3 som anbefalt', 'Som anbefalt på 1,2', '1 og 3 som anbefalt', '1, 2 og 4: ja takk', '1-3 comme conseillé', 'Ja 2.', '1,3 はい', '1,3 👍'];
-const NOS = ['nei til 1,3', 'Nei 1', '1,3 nei', '1 ja, 2 nei', 'ikke 2', 'vent med 1,3', 'avslå 1 og 3', 'no to 1,3', "don't do 2", 'nein zu 1', 'pas le 2', '1,3 いいえ', '不要 1', '1,3 👎'];
+const NOS = ['nei til 1,3', 'Nei 1', '1,3 nei', '1 ja, 2 nei', 'ikke 2', 'vent med 1,3', 'avslå 1 og 3', 'no to 1,3', "don't do 2", 'nein zu 1', 'pas le 2', '1,3 いいえ', '不要 1', '1,3 👎',
+  'alle utenom 2', 'alt bortsett fra 2', 'kun 1', 'bare 1', 'glem 2', 'neppe 2', 'avvent 1,3', 'vente med 2', 'only 1', 'all unless 2', 'postpone 2', 'defer 1', 'exclude 2'];
+/** Stands in every hold on a known owner line. */
+const NO_WARNING = 'if it is a no or about something else, do not run it';
+const READY_YES = 'yes to this call because';
 
 describe('OWNER-NUMBERS-READY-1: a numbered owner answer gets a ready next step', () => {
   it.each(PICKS)('merge with a guard override on "%s" is refused with one ready --reading, which works as printed', (line) => {
@@ -57,11 +65,50 @@ describe('OWNER-NUMBERS-READY-1: a numbered owner answer gets a ready next step'
     expect(f?.decision).toBe('deny');
     expect(f!.reason).not.toContain('--reading');
     expect(f!.reason).toContain('Ask the owner in chat for a line that names T-1');
-    expect(ready(line)).toBeNull();
+    expect(f!.reason).toContain("If the owner's line is a no to this call, do not run it.");
+    expect(ready(line)?.flag ?? '').not.toContain(READY_YES);
   });
 
   it.each(['Nei', 'Nein, danke', 'Vent', '👎'])('a no without numbers ("%s") gets none either', (line) => {
-    expect(ready(line)).toBeNull();
+    expect(ready(line).flag).not.toContain(READY_YES);
+  });
+
+  it('a numbered line says the call must be one of the picked items; "Ja, nu" keeps the plain ready step', () => {
+    expect(merge('1,3 som anbefalt')!.reason).toContain('says yes to this call, which must be one of the items its numbers pick, run it again');
+    expect(merge('Ja, nu')!.reason).toContain(`--reading "T-1: yes to this call because 'Ja, nu'"`);
+    expect(merge('Ja, nu')!.reason).not.toContain('its numbers pick');
+  });
+
+  it.each(['Nei', 'nei til 1,3'])('"%s" on resolve: the note on the call that ran says to undo it on a no, and a hold says not to run it', (line) => {
+    const command = `${R} resolve A-1 --choice 1 --by owner --owner-said "${line}"`;
+    AA.takeOwnerLineNotes();
+    expect(AA.overrideFinding(command, opts(line))?.decision ?? 'none').not.toMatch(/deny|ask/);
+    const note = AA.takeOwnerLineNotes().join('\n');
+    expect(note).toContain('if it is a no, undo this call');
+    expect(note).not.toContain(READY_YES);
+    const held = AA.overrideFinding(command, opts(line, { ownerLineMode: 'ask' })) as F;
+    expect(held?.decision).toBe('ask');
+    expect(held!.reason).toContain(NO_WARNING);
+    expect(held!.reason).not.toContain(READY_YES);
+  });
+
+  it.each(['Nei', 'nei til 1,3', 'Nei, ikke i dag, vi tar det en annen gang'])('"%s" on decide --apply: the hold says not to run it on a no', (line) => {
+    const dir = mkdtempSync(join(tmpdir(), 'owner-numbers-'));
+    try {
+      const file = join(dir, 'answers.json').replace(/\\/g, '/');
+      writeFileSync(file, JSON.stringify(['A-1', 'B-2'].map((id) => ({ id, answer: 'recommended' }))));
+      const { digest } = OB.boundEntries(readFileSync(file), undefined);
+      const f = AA.overrideFinding(
+        `${R} decide --apply "${file}" --digest ${digest} --by owner --owner-said "${line}"`,
+        opts(line, { questionOf: () => ({ choices: ['Yes', 'No'] }) }),
+      ) as F;
+      expect(f?.decision).toBe('ask');
+      expect(f!.reason).toContain('add --reading "A-1: <choice>, B-2: <choice>"');
+      expect(f!.reason).toContain(NO_WARNING);
+      expect(f!.reason).not.toContain(READY_YES);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it.each([
@@ -86,7 +133,7 @@ describe('OWNER-NUMBERS-READY-1: a numbered owner answer gets a ready next step'
       const ctx = { baseBranch: 'main', branchPrefix: 'queue/', mainSession: false, agentType, tool: 'Bash', branch: 'queue/T-9' };
       const line = '1,3 som anbefalt';
       const plain = PG.assess(`${MERGE} --owner-said "${line}"`, ctx);
-      const withReading = PG.assess(`${MERGE} --owner-said "${line}" ${ready(line)!.flag}`, ctx);
+      const withReading = PG.assess(`${MERGE} --owner-said "${line}" --reading "T-1: ${READY_YES} '${line}'"`, ctx);
       for (const f of [plain, withReading]) {
         expect(f?.decision, agentType).toBe('deny');
         expect(f.reason, agentType).toContain('a queue agent never passes it');
