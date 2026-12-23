@@ -951,6 +951,8 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
             [KEEP, { owner_said: "1 ja, 2 nei [read as: A.fixcap1: 1 because '1 ja', B.fixcap0: 3 because '2 nei']" }],
             [KEEP, { owner_said: "1. nei, 2. ja og 3 nei [read as: A.FIXCAP1: 1 because '2. ja']" }],
             [KEEP, { owner_said: "1-3 ja, 4 ja men bare i kveld [read as: A.fixcap1: choice 1 because '1-3 ja']" }],
+            [KEEP, { owner_said: "1 til 3 ja, 4 nei [read as: A.fixcap1: 1 because '1 til 3 ja']" }],
+            [KEEP, { owner_said: "1 nei, 2 til 4 ja [read as: A.fixcap1: 1 because '2 til 4 ja']" }],
           ])('"%s" %j is a batch answer and leaves the older one as it is', (text, over) => {
             expect(cap(o([design()], 2), newer(text, over))).toMatchObject({ allowed: true, questionId: expect.stringContaining('A.fixcap0') });
           });
@@ -972,6 +974,8 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
             "1 ja, 2 ja. Bare i kveld [read as: A.fixcap1: 1 because '1 ja']",
             "1 ja, 2 runder til [read as: A.fixcap1: 1 because '1 ja']",
             "1 ja, 1 nei [read as: A.fixcap1: 1 because '1 ja']",
+            "1 til 3 nei, 4 ja [read as: A.fixcap1: 1 because '1 til 3 nei']",
+            "1 til 3 dager ja, 4 ja [read as: A.fixcap1: 1 because '4 ja']",
             // A range that is no question numbers.
             '1 til 8 dager ja', 'ja, til 8', 'ja, fra 6 til 8', '8 til 1 ja', '1 til ja',
           ])('the chat line "%s" still ends it', (line) => {
@@ -993,6 +997,15 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
             // Other own words say nothing about the older ones, and the round it was given for starts.
             expect(cap(o([design(), later], 1), newer('Yes, keep it'))).toMatchObject({ allowed: true, questionId: 'A.fixcap0, A.fixcap1' });
             expect(cap(o([later], 1), newer('Yes, only this once'))).toMatchObject({ allowed: true, questionId: 'A.fixcap1' });
+          });
+
+          it('an answer to this round\'s own question that lasts ends no older answer (reviewer#1:L2)', () => {
+            const both = { allowed: true, questionId: 'A.fixcap0, A.fixcap1' };
+            expect(cap(o([design(), later], 1), newer(KEEP, { owner_said: 'A.fixcap1: 1 til 8 som anbefalt' }))).toMatchObject(both);
+            // An answer from before owner answers were stored in resolutions.
+            const old = newer(KEEP);
+            delete (old.resolutions as Record<string, unknown>)['A.fixcap1'];
+            expect(cap(o([design(), later], 1), old)).toMatchObject(both);
           });
 
           it('a word in the task id is no limit', () => {

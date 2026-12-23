@@ -132,8 +132,8 @@ const TERMINAL_WORD = /\b(?:winpty|unbuffer|conpty|node-pty|pty)\b/i;
 const QUOTED_HEREDOC = /<<(-?)[ \t]*(['"])([A-Za-z_][\w-]*)\2(?=[ \t;&|)\n])([^\n'"`\\$<#(]*)\n/;
 /** PLUGIN-ASK-1: all that stands beside `cat` when it writes its heredoc to one path with nothing the shell fills in. */
 const CAT_TARGET = /^[ \t]*>>?[ \t]*(?:([\w./:-]+)|(['"])([\w ./:-]+)\2)[ \t]*$/;
-/** PLUGIN-ASK-1: a note. Another file can run with its name nowhere on the line, as a Makefile or a git hook does. */
-const NOTE_FILE = /\.(?:md|txt)$/i;
+/** PLUGIN-ASK-1: a note. Another file can run with its name nowhere on the line, as a Makefile, a CMakeLists.txt or a git hook does. */
+const NOTE_FILE = /(?<!(?:^|\/)CMakeLists)\.(?:md|txt)$/i;
 
 /**
  * PLUGIN-PUSH-1: the line without its first quoted heredoc, when that is the message of a `git commit -F -` or (PLUGIN-ASK-1)
@@ -217,15 +217,18 @@ function withoutDataText(text, read) {
 /**
  * PLUGIN-PUSH-1: a line that may give a plugin an ASKED_POWERS word in a part the reading cannot see into: why, as the step
  * that is missing, or null. (1) It is not read in full (SC.fullyRead), and names the CLI, plugins or hooks, and update or
- * --may: a brace list, xargs, a pipe into a shell, an alias. (2) An add or update that something gives a terminal: its
- * questions are then answered by the line, so no --yes and no --may stands in it. Whole words only, so a path is none.
+ * --may: a brace list, xargs, a pipe into a shell, an alias, or a heredoc withoutDataText left in it: SC.fullyRead takes a
+ * cat into a file as text, also when make or git commit on the line can run that file. (2) An add or update that something
+ * gives a terminal: its questions are then answered by the line, so no --yes and no --may stands in it. Whole words only, so
+ * a path is none.
  */
 function powerUnread(line, lineRead) {
   const { text, read } = withoutDataText(line, lineRead);
   const forms = [text.replace(/\\[nrt]/g, ' '), text.replace(/\\/g, ''), text.replace(/\\/g, '/')].map((s) => s.replace(/["'`^]/g, ''));
   const has = (re) => forms.some((s) => re.test(s));
   if (!has(POWER_WORDS.cli) || !has(POWER_WORDS.name)) return null;
-  if ((has(POWER_WORDS.gives) || has(GLUED_LIST)) && !SC.fullyRead(text, read) && !onlyLiteralCalls(text, read)) return 'write the command out on its own line, with nothing around it';
+  const inFull = !text.includes('<<') && SC.fullyRead(text, read);
+  if ((has(POWER_WORDS.gives) || has(GLUED_LIST)) && !inFull && !onlyLiteralCalls(text, read)) return 'write the command out on its own line, with nothing around it';
   if (has(POWER_WORDS.asks) && (read.commands.some((c) => TERMINALS.has(c.word)) || (TERMINAL_WORD.test(text) && !onlyLiteralCalls(text, read)))) return 'run it with no terminal around it, with --yes and each power in --may';
   return null;
 }

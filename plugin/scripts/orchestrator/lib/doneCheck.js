@@ -716,14 +716,14 @@ function saidAbout(said, id) {
   const { plainWords } = require('./approval/ownerSaid.js');
   const [, line, reading] = /^(.*) \[read as: (.*)\]$/s.exec(said) ?? [];
   if (!line) return said;
-  const parts = line.replace(/[.!]$/, '').split(/[,;] ?| (?:og|and) |(?<=\p{L})[.!] /u);
+  const parts = line.replace(/[.!]$/, '').split(/[,;] ?| (?:og|and) |(?<=\p{L})[.!] /u).map(rangesRead);
   if (parts.length < 2 || !parts.every((p) => BATCH_PART.test(p))) return said;
   const name = String(id).replaceAll('.', '\\.');
   const own = [...reading.matchAll(new RegExp(`(?<![\\p{L}\\p{N}._-])${name}: ([^'":,;]*)because '([^']+)'`, 'giu'))];
   const named = reading.match(new RegExp(`(?<![\\p{L}\\p{N}._-])${name}(?![\\p{L}\\p{N}_-])`, 'giu')) ?? [];
   if (own.length !== 1 || named.length !== 1) return said;
   const number = (p) => /^\d{1,2}(?:[-–]\d{1,2})?/.exec(p)[0];
-  const hit = parts.filter((p) => plainWords(p) === plainWords(own[0][2]));
+  const hit = parts.filter((p) => plainWords(p) === plainWords(rangesRead(own[0][2])));
   return hit.length === 1 && new Set(parts.map(number)).size === parts.length ? `${hit[0]} [read as: ${own[0][1]}]` : said;
 }
 
@@ -864,8 +864,9 @@ function ownerCallYes(o, queue, cfg, used, causes) {
     said.push(questionId);
     questionId = capQuestionId(o?.id, used, said.length + 1);
   }
-  // A refusal or a limit given to this round's own question ends the older answers at once, as one in an earlier round does.
-  const before = said.some((id) => endsOlder(o, queue, id)) ? { refused: null, asked: new Map() } : earlierAnswers(o, queue, used);
+  // A refusal or a limit given to this round's own question ends the older answers at once, as one in an earlier round does:
+  // never an answer that lasts. endsOlder first: it takes a question with no stored answer, answerLasts does not.
+  const before = said.some((id) => endsOlder(o, queue, id) && !answerLasts(o, queue, id)) ? { refused: null, asked: new Map() } : earlierAnswers(o, queue, used);
   if (!said.length && before.refused) return { yes: null, questionId: before.refused, covered: [] };
   const belowHardCap = used < ER.setup(cfg).hardCap;
   const calls = ER.ownerCalls(o);

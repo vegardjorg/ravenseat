@@ -3409,6 +3409,28 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     expect(find(command, { pluginMay }), command).toMatchObject(ASKS);
   });
 
+  // reviewer#1:M1: a text with no word such as Start or source in it, which SC.fullyRead alone lets through.
+  const plain = (head: string, tail = '') => `${head}\nx:\n\t${R} plugins update slack --yes\nEOF${tail}`;
+  it.each([
+    plain("cat > Makefile <<'EOF'", '\nmake'),
+    plain("cd /repo && cat > Makefile <<'EOF'", '\nmake x'),
+    plain("cat > Makefil\\e <<'EOF'", '\nmake'),
+    plain("cat > .git/hooks/pre-commit <<'EOF'", '\ngit commit -m x'),
+    plain("cat > CMakeLists.txt <<'EOF'", '\ncmake .'),
+    doc("cat > lib/CMakeLists.txt <<'EOF'", '\ncmake lib'),
+  ])('a plain text in a file that something on the line can run asks: %s', (command) => {
+    expect(find(command, { pluginMay }), command).toMatchObject(ASKS);
+  });
+
+  it.each([
+    plain("cat > plans/x.md <<'EOF'"),
+    plain("cat >> plans/x.txt <<'EOF'", '\nnpm run build'),
+    plain("cat > Makefile <<'EOF'"),
+    plain("cat > lib/CMakeLists.txt <<'EOF'", '\nls lib'),
+  ])('and a plain note, or a file nothing on the line can run, asks nothing: %s', (command) => {
+    expect(find(command, { pluginMay }), command).toBeNull();
+  });
+
   it.each([
     `printf '\\na\\n' | script -qc "${R} plugins add ${LINK}" /dev/null`,
     `printf '\\ny\\n' | script -qc '${R} hooks update slack' /dev/null`,
