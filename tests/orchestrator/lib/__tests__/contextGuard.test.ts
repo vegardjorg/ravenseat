@@ -713,7 +713,7 @@ describe('OUTPUT-REPEAT-1: the text after a compaction', () => {
   it('a transcript that cannot be read gives no notice and no error', () => {
     const dir = mkdtempSync(join(tmpdir(), 'skill-notice-'));
     try {
-      for (const transcript of [join(dir, 'missing.jsonl'), dir, null]) {
+      for (const transcript of [join(dir, 'missing.jsonl'), join(dir, 'no-folder', 'x.jsonl'), null]) {
         const n = KV.foreignSkillNotice({ transcript, sessionId: 's1', folder: dir });
         expect(n.text).toBe('');
         expect(() => n.save()).not.toThrow();
