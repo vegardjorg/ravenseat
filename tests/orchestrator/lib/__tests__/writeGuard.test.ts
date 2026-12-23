@@ -107,11 +107,21 @@ describe('writeGuard (pure)', () => {
     }
   });
 
+  // ADV-REVIEW-1: the state, a package and an answer of the adversarial review; a project folder of that name is free.
+  it('denies a queue agent the state and the folder of the adversarial review', () => {
+    const ask = (agentType: string | null, filePath: string) => WG.assessWrite({ agentType, filePath, folder: FOLDER, guardedTypes: types });
+    for (const f of ['adv-review.json', 'adv-review.json.9.ab12cd.tmp', 'adv-review/AR-1-codex.md', 'adv-review/AR-1/package-1.md']) {
+      expect(ask('track', path.join(FOLDER, f))?.reason, f).toMatch(/adversarial review/);
+      expect(ask(null, path.join(FOLDER, f)), f).toBeNull();
+    }
+    expect(ask('track', path.join(os.tmpdir(), 'app', 'adv-review', 'a.md'))).toBeNull();
+  });
+
   // GUARD-MSG-1: a state-file deny cost the agent a turn of guessing (47 such denials in agents, 02.12-11.12). Every reason
   // now ends with one line that names the next step, so the agent's next call is the right one.
   it('every state-file reason ends with one line: the exact next step', () => {
     const P = (WG as unknown as { PROTECTED: { re: RegExp }[] }).PROTECTED;
-    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'prepush-evidence.json', 'owner-mark.key', 'gate-budget-runs.jsonl', 'quarantine.json', 'secret-scan-ignore.json', 'push-chat-word.json', 'outbound-preview.json', 'statusline-run.mjs', 'git-surface-watched.json', 'issues/poll.json', 'antigravity/backups/x/install.json', 'codex/backups/x/apply.json', 'board.key'];
+    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'prepush-evidence.json', 'owner-mark.key', 'gate-budget-runs.jsonl', 'quarantine.json', 'secret-scan-ignore.json', 'push-chat-word.json', 'outbound-preview.json', 'statusline-run.mjs', 'git-surface-watched.json', 'issues/poll.json', 'adv-review.json', 'antigravity/backups/x/install.json', 'codex/backups/x/apply.json', 'board.key'];
     expect(names.length).toBe(P.length);
     for (const name of names) {
       const reason = WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, name), folder: FOLDER, guardedTypes: types })?.reason ?? '';

@@ -1,6 +1,6 @@
 // =============================================================
 // cli/xreview.mjs: `ravenseat xreview`, a neutral change package for a review the owner runs by hand, and the way its
-// findings come back in a fixed form (XR-1).
+// findings come back in a fixed form (XR-1), and the adversarial review of the base branch (ADV-REVIEW-1).
 //
 //   ravenseat xreview pack <id> [--out <dir>] [--max-bytes <n>] [--scratchpad <dir>]
 //        writes <dir>/<id>-<sha12>.md (default <dataFolder>/xreview/): the track branch's diff against the base, bound
@@ -14,17 +14,28 @@
 //        per task the packages and imports (source, date, sha, H/M/L) and the owner's verdict per finding. --fix-file
 //        (with an id) writes the findings not judged false-positive or duplicate as plain file:line lines, with nothing
 //        about where they came from, for `ravenseat resume <id> --reason fix --findings-file <file>`.
-//   ravenseat xreview judge <F-id> accepted|false-positive|duplicate
-//        the owner's verdict on an imported finding, a follow-up row in the finding log (lib/findingLog.js setVerdict).
+//   ravenseat xreview judge <F-id> accepted|false-positive|duplicate [--reason "<why>"]
+//        the verdict on an imported finding or one from an adversarial review, a follow-up row in the finding log
+//        (lib/findingLog.js setVerdict). --reason goes with the two that reject it, and is kept as its outcome `left`.
 //   ravenseat xreview list --sources [--json]
 //        per review source: H/M findings, unique, overlap with other sources, false positives and duplicates from the
 //        verdicts, and the time and cost entered by hand (lib/xreview.js sourceStats). For the owner only.
 //   ravenseat xreview cost <source> --minutes N [--usd X]
 //        appends the owner's time (and money) for a run to <dataFolder>/xreview/costs.jsonl, never to the queue.
 //
-// pack, import and judge refuse inside a track worktree: the package and the finding log are the owner's. list only
-// reads. Friction note: all of it is manual, nothing runs on its own and nothing costs tokens, so there is no setting
-// (a switch would turn off a command nobody runs unasked).
+// The adversarial review of the base branch (ADV-REVIEW-1; cli/advReview.mjs, rules in lib/advReview.js):
+//   ravenseat xreview now [--agents <a>[,<b>]] [--from <commit>]
+//        starts one at once with claude, codex or antigravity, one or two of them. With adversarialReview.enabled off,
+//        --agents is required. --from: the commit it starts after (default the last reviewed one).
+//   ravenseat xreview status
+//        the count of commits, the running review and the last result. Only reads.
+//   ravenseat xreview run <id> <agent>
+//        the background process of an agent outside this session; the review starts it, not for people.
+//
+// pack, import, judge, cost, now and run refuse inside a track worktree: the packages, the finding log and the review
+// are the main session's. list and status only read. Friction note: pack, import, list, judge and cost are manual and
+// cost no tokens, so they have no setting. The adversarial review costs agent runs: `now` runs only when typed, and what
+// starts by itself is off until adversarialReview.enabled is on.
 //
 // Used by: queue.mjs (dispatch). Tested in: __tests__/xreviewFlow.test.ts, lib/__tests__/xreview.test.ts.
 // =============================================================
@@ -222,25 +233,42 @@ function list() {
   }
 }
 
-/** `xreview judge <F-id> accepted|false-positive|duplicate`. */
+/** The value of a flag, undefined without the flag; a flag with no value is refused. */
+function valueOf(flag) {
+  const v = val(flag);
+  if (a.includes(flag) && (!String(v ?? '').trim() || v.startsWith('--'))) die(`${flag} needs a value.`);
+  return v;
+}
+
+/** `xreview judge <F-id> accepted|false-positive|duplicate [--reason "<why>"]`. */
 function judge() {
-  const [fid, verdict] = positional(2, []);
-  if (!fid || !FLOG.VERDICTS.includes(verdict)) die(`Use: ${CLI} xreview judge <F-id> ${FLOG.VERDICTS.join('|')}`);
+  const [fid, verdict] = positional(2, ['--reason']);
+  if (!fid || !FLOG.VERDICTS.includes(verdict)) die(`Use: ${CLI} xreview judge <F-id> ${FLOG.VERDICTS.join('|')} [--reason "<why>"]`);
+  const reason = valueOf('--reason');
+  if (reason && verdict === 'accepted') die('--reason goes with false-positive and duplicate; an accepted finding becomes a task.');
   const row = FLOG.read(null, { includeArchive: true }).rows.find((r) => r.id === fid);
   if (!row) die(`Unknown finding ${fid}.`);
-  if (!XR.sourceOf(row)) die(`${fid} was not imported with ${CLI} xreview import; judge only those.`);
+  if (!XR.sourceOf(row)) die(`${fid} is not from ${CLI} xreview import or an adversarial review; judge only those.`);
+  // The reason first: one that cannot be stored throws before the verdict is written.
+  if (reason) FLOG.setOutcome(null, fid, 'left', reason);
   FLOG.setVerdict(null, fid, verdict);
   console.log(`${fid}: ${verdict}.`);
 }
 
 /** `ravenseat xreview` (the usage is at the top of queue.mjs). */
-export function cmdXreview() {
+export async function cmdXreview() {
   const sub = a[1];
-  if (['pack', 'import', 'judge', 'cost'].includes(sub)) refuseInTrack(`${CLI} xreview ${sub}`);
+  if (['pack', 'import', 'judge', 'cost', 'now', 'run'].includes(sub)) refuseInTrack(`${CLI} xreview ${sub}`);
+  if (['now', 'status', 'run'].includes(sub)) {
+    const AV = await import('./advReview.mjs'); // only here: it brings the pulse's modules
+    if (sub === 'now') return AV.xreviewNow({ agents: valueOf('--agents'), from: valueOf('--from') });
+    if (sub === 'status') return AV.xreviewStatus();
+    return AV.xreviewRun(...positional(2));
+  }
   if (sub === 'pack') return pack();
   if (sub === 'import') return importCmd();
   if (sub === 'list') return list();
   if (sub === 'judge') return judge();
   if (sub === 'cost') return cost();
-  die(`Use: ${CLI} xreview pack|import|list|judge|cost (${CLI} help xreview).`);
+  die(`Use: ${CLI} xreview pack|import|list|judge|cost|now|status (${CLI} help xreview).`);
 }

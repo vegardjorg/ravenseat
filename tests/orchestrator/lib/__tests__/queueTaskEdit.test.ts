@@ -96,6 +96,12 @@ describe('the rules (pure)', () => {
     expect(TE.editFields({ status: 'done' }).error[0]).toMatch(/unknown field status/);
   });
 
+  it('editFields: a known client is taken; empty or the default client removes the field; an unknown one is refused', () => {
+    expect(TE.editFields({ client: ' Codex ' })).toEqual({ error: [], field: { client: 'codex' } });
+    for (const client of ['', 'claude', null]) expect(TE.editFields({ client })).toEqual({ error: [], field: { client: null } });
+    expect(TE.editFields({ client: 'nobody' })).toMatchObject({ error: [expect.stringContaining('client')], field: {} });
+  });
+
   it('editPlan: only waiting and proposed, only the fields that change, and queueLogic.validate on the result', () => {
     const queue = { tasks: [task('A', 'waiting'), task('R', 'running'), task('B', 'proposed', { title: '' })], projects: {} };
     expect(TE.editPlan(queue, 'A', { value: '7', content_min: '90', class: 'K' })).toEqual({ error: [], field: { value: 7 } });
@@ -104,6 +110,15 @@ describe('the rules (pure)', () => {
     expect(TE.editPlan(queue, 'X', { value: '7' }).error[0]).toMatch(/unknown task X/);
     // The same check as add/edit: a task without a title is refused.
     expect(TE.editPlan(queue, 'B', { value: '7' }).error).toContain('title missing');
+  });
+
+  it('editPlan: a task stored with the alias runner can be given another client, or the default one', () => {
+    const queue = { tasks: [task('A', 'waiting', { runner: 'codex' }), task('C', 'waiting', { client: 'claude' })], projects: {} };
+    expect(TE.editPlan(queue, 'A', { client: '' })).toEqual({ error: [], field: { client: null } });
+    expect(TE.editPlan(queue, 'A', { client: 'antigravity' })).toEqual({ error: [], field: { client: 'antigravity' } });
+    // The client it already has is no change, by either name.
+    expect(TE.editPlan(queue, 'A', { client: 'codex' }).error).toEqual(['nothing changed']);
+    expect(TE.editPlan(queue, 'C', { client: '' }).error).toEqual(['nothing changed']);
   });
 
   it('undo rolls back a logged cancel of a waiting/proposed task, but still not other status changes', () => {
