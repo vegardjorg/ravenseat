@@ -421,8 +421,7 @@ document.addEventListener('keydown', (e) => {
     t.view !== 'statistics' &&
     t.view !== 'cloud' &&
     t.view !== 'plan' && // the plan has no cards to select
-    t.view !== 'decisions' && // nor the Decisions view
-    t.view !== 'checks' && // nor the Checks view
+    !ROOM_VIEWS.includes(t.view) && // nor Decisions, Checks and Plugins
     !document.body.classList.contains('room-plans') // the Queue room is hidden
   ) {
     e.preventDefault();

@@ -109,8 +109,8 @@ function settings(o: { demo?: boolean; stored?: Map<string, string> } = {}) {
     settingLink: (_: string, text: string) => text,
     tabOfPart: () => '',
     openSafety: () => opened.push('safety'),
-    openHooks: () => opened.push('hooks'),
-    hooksLink: () => (o.demo ? null : new N('p')),
+    openPlugins: () => opened.push('plugins'),
+    pluginsLink: () => (o.demo ? null : new N('p')),
   };
   const src = read('board/settings.js');
   const el = /^function el\([\s\S]*?^\}/m.exec(read('board/core.js'))![0];
@@ -212,11 +212,11 @@ describe('the banner for the weakened guards is one line that opens', () => {
   });
 });
 
-describe('the search in Settings finds the Hooks page', () => {
+describe('the search in Settings finds the Plugins tab', () => {
   const registry = SV.settingsView({ config: {}, queue: {}, publicOnly: true }).categories.flatMap((c: any) => c.rows);
   /** The sections a search finds among the real settings, mapped as searchResults does; it draws the first 40. */
   const found = (S: any, query: string) => {
-    const sections = S.SEARCH_SECTIONS.filter((s: any) => s.part === 'hooks' && s.when({})).map((s: any) => ({ key: `section:${s.part}`, title: s.title, explanation: s.what, keywords: s.keywords, level: 'basic', section: s }));
+    const sections = S.SEARCH_SECTIONS.filter((s: any) => s.part === 'plugins' && s.when({})).map((s: any) => ({ key: `section:${s.part}`, title: s.title, explanation: s.what, keywords: s.keywords, level: 'basic', section: s }));
     return S.settingsSearch([...registry, ...sections], query).slice(0, 40).flatMap((h: any) => (h.row.section ? [h.row.section] : []));
   };
   const WORDS = ['plugin', 'plugins', 'module', 'integration', 'extension', 'hook', 'jira', 'slack', 'catalog'];
@@ -224,9 +224,9 @@ describe('the search in Settings finds the Hooks page', () => {
   it.each(WORDS)('%s finds it, and the hit opens it', (word) => {
     const { S, opened } = settings();
     const [hit] = found(S, word);
-    expect(hit?.title).toBe('Hooks');
+    expect(hit?.title).toBe('Plugins');
     S.sectionHit(hit).querySelector('a').click();
-    expect(opened).toEqual(['hooks']);
+    expect(opened).toEqual(['plugins']);
   });
 
   it('no hit in demo mode, where there is no link', () => {

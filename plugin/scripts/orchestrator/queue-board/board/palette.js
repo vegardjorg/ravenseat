@@ -46,6 +46,7 @@ const PALETTE_VIEWS = [
   { tab: 'show-cloud', what: 'Tasks that can run in the cloud', cmd: 'ravenseat cloud-bundles' },
   { tab: 'show-statistics', what: 'Throughput, lead time and usage', cmd: 'ravenseat cost' },
   { tab: 'show-checks', what: 'What the project has for checking its code', cmd: 'ravenseat checks' },
+  { tab: 'show-plugins', what: 'Installed plugins, the catalog, add from a link and make your own', cmd: 'ravenseat plugins' },
   { tab: 'room-plans', what: 'The plan register', cmd: 'ravenseat plan show' },
 ];
 

@@ -1,0 +1,295 @@
+/* =============================================================
+   plugins.css: the Plugins tab (board/hooks.js, PLUGIN-TAB-1). Loaded after board.css: colours, type and spacing only from
+   its tokens; the lists are longlist.css, the dialog is board.css .guard.
+   ============================================================= */
+
+.board.plugins {
+  padding: var(--distance-md) var(--distance-lg);
+}
+
+.plugins-view {
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
+.plugins-view p,
+.plugin-dialog p {
+  margin: 0;
+}
+
+.plugins-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--distance-xs);
+  margin-bottom: var(--distance-md);
+}
+
+.plugins-head h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.plugins-jump {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--distance-xs) var(--distance-md);
+}
+
+.plugins-busy:empty {
+  display: none;
+}
+
+.plugins-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--distance-lg);
+}
+
+@media (min-width: 1200px) {
+  .plugins-columns {
+    grid-template-columns: minmax(0, 1fr) 380px;
+  }
+}
+
+.plugins-main,
+.plugins-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--distance-lg);
+  min-width: 0;
+}
+
+.plugins-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--distance-sm);
+  min-width: 0;
+}
+
+.plugins-section h3,
+.plugins-section h4 {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.plugins-section h3:focus {
+  outline: none;
+}
+
+/* The forms and the guide stand on a card, as the lists do. */
+.plugins-side .plugins-section,
+.plugins-start {
+  padding: var(--distance-md);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-container-lowest);
+}
+
+/* ---- A plugin, a sample or an own hook ---- */
+.plugin-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--distance-xs);
+  min-width: 0;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.plugin-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-xs) var(--distance-sm);
+}
+
+.plugin-title {
+  font-weight: 600;
+}
+
+.plugin-row-head > .button,
+.plugin-switch {
+  margin-left: auto;
+}
+
+.plugin-switch,
+.plugin-block {
+  display: flex;
+  align-items: center;
+  gap: var(--distance-sm);
+}
+
+.plugin-version,
+.plugin-meta,
+.plugin-why {
+  color: var(--color-on-surface-variant);
+  font-size: var(--text-xs);
+}
+
+.plugin-warning {
+  color: var(--color-error);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.plugin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-sm);
+  margin-top: var(--distance-xs);
+}
+
+.plugin-powers,
+.plugin-files {
+  display: flex;
+  flex-direction: column;
+  gap: var(--distance-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plugin-row .plugin-powers li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-sm);
+}
+
+.plugin-output {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--distance-sm);
+  margin-top: var(--distance-xs);
+  padding: var(--distance-sm) var(--distance-md);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.plugin-output.is-error {
+  color: var(--color-error);
+}
+
+.plugin-output pre,
+.plugin-dialog pre {
+  box-sizing: border-box;
+  width: 100%;
+  max-height: 24rem;
+  margin: 0;
+  overflow: auto;
+  font-size: var(--text-xs);
+}
+
+/* ---- The forms and the guide ---- */
+.plugin-form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--distance-sm);
+  font-size: var(--text-sm);
+}
+
+.plugin-form input,
+.plugin-form select,
+.plugin-form textarea,
+#plugin-test-event {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  padding: var(--distance-xs) var(--distance-sm);
+  border: 1px solid var(--color-outline);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-on-surface);
+  font: inherit;
+}
+
+#plugins-guide {
+  font-size: var(--text-sm);
+}
+
+.plugin-points {
+  display: flex;
+  flex-direction: column;
+  gap: var(--distance-sm);
+  margin: 0;
+  padding-left: var(--distance-lg);
+}
+
+.plugin-points span {
+  display: block;
+  color: var(--color-on-surface-variant);
+}
+
+#plugins-guide a {
+  color: var(--color-primary);
+}
+
+/* ---- The dialog ---- */
+.guard.plugin-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(640px, 100%);
+  max-height: calc(100vh - 2 * var(--distance-md));
+}
+
+.plugin-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--distance-sm);
+  min-height: 0;
+  margin-bottom: var(--distance-md);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
+}
+
+.plugin-dialog h3 {
+  margin: var(--distance-xs) 0 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.plugin-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--distance-xs) var(--distance-md);
+  margin: 0;
+}
+
+.plugin-facts dt {
+  max-width: 11rem;
+  color: var(--color-on-surface-variant);
+}
+
+.plugin-facts dd {
+  margin: 0;
+}
+
+.plugin-dialog .plugin-powers label {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--distance-sm);
+}
+
+.plugin-dialog .plugin-powers input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--color-primary);
+}
+
+.plugin-dialog .plugin-why {
+  display: block;
+}
+
+.plugin-powers.is-strong {
+  padding: var(--distance-sm);
+  border: 1px solid var(--color-error);
+  border-radius: var(--radius-md);
+}
