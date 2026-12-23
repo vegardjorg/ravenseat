@@ -253,6 +253,14 @@ describe('the panels of plugins', () => {
     expect(shownIn('statistics')).toEqual([]);
   });
 
+  it('a plugin whose file does not say that it needs panels has no place to pick, and its row says why', async () => {
+    panelRows = [];
+    installed = [plugin({ panels: [MERGES], panelsRun: false })];
+    await board();
+    expect(pluginRow()).toContain('Panels that are not run: Merges today. The plugin\'s file must have "needs": ["panels"].');
+    expect(main().querySelector('[data-focus="panel-place:ping/merges"]')).toBeNull();
+  });
+
   it('demo mode asks for no panel', async () => {
     demo = true;
     await board({ open: false });

@@ -266,6 +266,7 @@ function pluginFacts(p, env) {
     run: p.run.join(' '),
     commands: commands.map((c) => ({ name: c.name, help: c.help })),
     panels: panels.map((x) => ({ name: x.name, title: x.title, run: x.run.join(' ') })),
+    panelsRun: PP.mayRun(p),
     env: p.env.map((e) => ({ ...e, set: typeof env[e.name] === 'string' && env[e.name] !== '' })),
   };
 }
@@ -534,6 +535,8 @@ function pluginRoutes(ctx, where, { run, ensureReader = (o) => require('../../li
     ensureReader({ root, folder, log: ctx.TIME_LOG, configFile, hooks: QC.config({ fresh: true }).hooks });
   };
   return {
+    /** Ends the running panels when the board ends. Called once, by the server. */
+    stopPanelsAtExit: () => PP.stopAtExit(panels.stopAll),
     getPlugins: get((q) => ({ answer: q.has('panels') ? panelRows(panels, q, where()) : pluginsList(where()) })),
     getPluginFile: get(async (q) => {
       const { root } = where();

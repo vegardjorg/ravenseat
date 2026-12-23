@@ -7,6 +7,7 @@
 // page is in boardPlugins.test.ts, and real processes on a running board are in __tests__/pluginRoutes.test.ts.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -228,6 +229,57 @@ describe('the route: GET /api/plugins?panels=1', () => {
     expect(JSON.stringify(r)).not.toContain(FAKE);
     s.ctx.demoOn = true;
     expect(await s.ask()).toMatchObject({ status: 409 });
+  });
+
+  it('a plugin whose file does not say "needs": ["panels"], or needs something newer, has its panels listed and never run', async () => {
+    for (const needs of [undefined, ['commands'], ['panels', 'from-a-later-version']]) {
+      const p = project({ plugin: manifest({ needs }) });
+      const s = server(p, async () => N(1));
+      expect((await s.ask()).body.panels, String(needs)).toEqual([]);
+      await rest();
+      expect(s.calls).toHaveLength(0);
+      expect((pluginsList({ ...p, env: {} }) as Any).installed[0]).toMatchObject({ panelsRun: false, panels: [{ name: 'merges' }] });
+    }
+    expect((pluginsList({ ...project(), env: {} }) as Any).installed[0].panelsRun).toBe(true);
+  });
+
+  it('a token the script read from a file is taken out of the data, and an env value out of a thrown error', async () => {
+    const token = ['ghp', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('_'); // a made-up token in the real form
+    const kinds = [
+      { kind: 'number', value: token, unit: token, note: token },
+      { kind: 'list', items: [`x ${token}`] },
+      { kind: 'table', columns: [token], rows: [[token]] },
+      { kind: 'chart', points: [{ label: token, value: 2 }] },
+    ];
+    for (const a of kinds) {
+      const r = PP.readAnswer(JSON.stringify(a));
+      expect(r.data.kind).toBe(a.kind);
+      expect(JSON.stringify(r)).not.toContain(token);
+    }
+    const FAKE = 'fake-token-value-0123456789';
+    const s = server(project({ plugin: manifest({ env: [{ name: 'PING_PLACE' }] }) }), async () => { throw new Error(`boom ${FAKE} ${token}`); }, { PING_PLACE: FAKE });
+    await s.ask();
+    await rest();
+    const { error } = (await s.ask()).body.panels[0];
+    expect(error).toMatch(/boom \[the value of PING_PLACE\]/);
+    expect(error).not.toContain(token);
+  });
+
+  it('the running panels are stopped when the board ends, also at Ctrl+C', async () => {
+    for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]] as const) {
+      let stopped = 0;
+      const p = project();
+      const panels = PP.makePanels({ run: (o: Any) => new Promise(() => o.onStop(() => (stopped += 1))), env: {} });
+      const proc = Object.assign(new EventEmitter(), { exit: (c: number) => (codes.push(c), proc.emit('exit', c)) }) as Any;
+      const codes: number[] = [];
+      PP.stopAtExit(panels.stopAll, proc);
+      const plugins = PM.readPlugins(p.root).plugins.map((x: Any) => ({ ...x, on: ['after.merge'] }));
+      expect(panels.look(plugins, { root: p.root })).toHaveLength(1);
+      await rest();
+      expect(stopped).toBe(0);
+      proc.emit(signal);
+      expect([stopped, codes]).toEqual([1, [code]]);
+    }
   });
 
   it('the list of the Plugins tab names the panels and what each one runs', () => {

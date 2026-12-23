@@ -96,7 +96,7 @@ describe('the plugin routes on a running board', () => {
     const config = fs.readFileSync(configFile, 'utf8');
     fs.mkdirSync(dir, { recursive: true });
     const panel = (name: string) => ({ name, title: name, run: ['node', `${name}.mjs`] });
-    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'ping', version: '1.0.0', title: 'Ping', run: ['node', 'good.mjs'], events: ['after.merge'], board: { panels: [panel('good'), panel('hung')] } }));
+    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'ping', version: '1.0.0', title: 'Ping', run: ['node', 'good.mjs'], events: ['after.merge'], needs: ['panels'], board: { panels: [panel('good'), panel('hung')] } }));
     fs.writeFileSync(
       path.join(dir, 'good.mjs'),
       "let input = '';\nprocess.stdin.on('data', (d) => (input += d));\nprocess.stdin.on('end', () => console.log(JSON.stringify({ kind: 'list', items: [JSON.parse(input).panel, process.env.RAVENSEAT_PLUGIN_PANEL] })));\n",

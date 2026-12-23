@@ -222,8 +222,10 @@ function pluginPanelLines() {
 function pluginPanelPicker(p, installed) {
   const panels = p.panels ?? [];
   if (!panels.length) return null;
-  if (!p.on.length) return el('p', { class: 'plugin-meta', text: `Panels for the board: ${panels.map((x) => x.title).join(', ')}. Turn the plugin on to show them.` });
-  const ids = installed.filter((x) => x.on.length).flatMap((x) => (x.panels ?? []).map((y) => `${x.name}/${y.name}`));
+  const titles = panels.map((x) => x.title).join(', ');
+  if (p.panelsRun === false) return el('p', { class: 'plugin-meta', text: `Panels that are not run: ${titles}. The plugin's file must have "needs": ["panels"].` });
+  if (!p.on.length) return el('p', { class: 'plugin-meta', text: `Panels for the board: ${titles}. Turn the plugin on to show them.` });
+  const ids = installed.filter((x) => x.on.length && x.panelsRun !== false).flatMap((x) => (x.panels ?? []).map((y) => `${x.name}/${y.name}`));
   const picks = pluginPanelPicks();
   return el(
     'div',

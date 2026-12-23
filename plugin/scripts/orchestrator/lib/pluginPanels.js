@@ -15,7 +15,11 @@
 //
 // NEVER WAITED FOR: look() gives what is kept and returns at once; a run that is due starts after it, with a time limit. The
 // last good answer is kept with its age while a later run fails. In memory only: a board that is started again asks again.
-// A plugin that is off, gone or changed loses what was kept, and its run is stopped.
+// A plugin that is off, gone or changed loses what was kept, and its run is stopped; so is every run when the board ends
+// (stopAtExit), as the time limit lives in the board's process.
+//
+// ONLY WITH THE WORD: a plugin's panels run when its `needs` has "panels" and nothing this version does not know (mayRun, the
+// rule pluginDecide.js has for "decide"), so a plugin from before panels were run does not start them after an update.
 //
 // Used by: queue-board/api/hooks.mjs (GET /api/plugins?panels=1). Tested in tests/orchestrator/lib/__tests__/
 // pluginPanels.test.ts, and with real processes in tests/orchestrator/__tests__/pluginRoutes.test.ts.
@@ -25,6 +29,8 @@
 const PM = require('./pluginManifest.js');
 const UH = require('./userHooks.js');
 
+/** The word a plugin with panels has in `needs` (lib/pluginManifest.js FEATURES). */
+const FEATURE = 'panels';
 const KINDS = Object.freeze(['number', 'list', 'table', 'chart']);
 const MAX_BYTES = 16 * 1024;
 const TEXT_MAX = 200;
@@ -42,11 +48,18 @@ const refuse = (why) => {
   throw new Wrong(why);
 };
 
+/** May this plugin's panels run? (Whether it is on is asked beside this.) */
+const mayRun = (p) => p.needs.includes(FEATURE) && !p.unknownNeeds.length;
+
+/** A text from a plugin as one plain line, without env values (mask) and without anything that looks like a secret. */
+const line = (text, mask) => PM.clean(require('./storeText.js').storeText(mask(String(text))));
+const maskOf = (plugin, env) => require('./pluginCreate.js').masker(plugin.env.map((e) => e.name), env);
+
 /** One text or number of an answer, as one plain line. */
 function cell(v, what, mask) {
   if (!(typeof v === 'string' || Number.isFinite(v))) refuse(`${what} must be a text or a number`);
   if (String(v).length > TEXT_MAX) refuse(`${what} can have at most ${TEXT_MAX} characters`);
-  return PM.clean(mask(String(v)));
+  return line(v, mask);
 }
 function listOf(v, what, max) {
   if (!Array.isArray(v)) refuse(`${what} must be a list`);
@@ -104,8 +117,7 @@ async function runPanel(plugin, panel, { root, env, run, onStop }) {
   if (problem) return { error: problem };
   const rel = `${PM.PLUGIN_DIR}/${plugin.name}/${panel.script}`;
   if (!require('./clients/trust.cjs').trustedProjectPath(rel, root)) return { error: `the script ${panel.script} is not a file inside the project` };
-  const mask = require('./pluginCreate.js').masker(plugin.env.map((e) => e.name), env);
-  const line = (text) => PM.clean(require('./storeText.js').storeText(mask(text)));
+  const mask = maskOf(plugin, env);
   const PUMP = require('./pluginPump.js');
   const r = await (run ?? PUMP.runProgram)({
     argv: [panel.run[0], rel, ...panel.run.slice(2)],
@@ -116,13 +128,13 @@ async function runPanel(plugin, panel, { root, env, run, onStop }) {
     keepOut: MAX_BYTES + 1024, // more than an answer may have, so a longer one is seen as too long
     onStop,
   });
-  if (r.refused) return { error: line(r.refused) };
+  if (r.refused) return { error: line(r.refused, mask) };
   if (r.timedOut) return { error: `it did not answer in ${TIMEOUT_MS / 1000} seconds` };
   if (r.exit !== 0) {
     // Masked before it is split in lines, as a value can have more than one.
     const lines = mask(r.stderr ?? '').split(/\r?\n/).filter((l) => l.trim());
     const why = lines.find((l) => /^[\w.]*(Error|Exception)\b/.test(l)) ?? lines.at(-1);
-    return { error: `it stopped with exit ${r.exit ?? 'unknown'}${why ? ` (${line(why).slice(0, TEXT_MAX)})` : ''}` };
+    return { error: `it stopped with exit ${r.exit ?? 'unknown'}${why ? ` (${line(why, mask).slice(0, TEXT_MAX)})` : ''}` };
   }
   return readAnswer(r.stdout, mask);
 }
@@ -130,13 +142,24 @@ async function runPanel(plugin, panel, { root, env, run, onStop }) {
 /**
  * The panels of one board server.
  * @param {{ run?: Function, now?: () => number, env?: object }} [o] run: pluginPump.js runProgram (tests swap it)
- * @returns {{ look: (plugins: object[], o: { root: string, only?: string[]|null, not?: string[] }) => object[] }} look: the
- *   panels of the plugins that are on (hookCatalog.js installedPlugins), of which `only` (ids "plugin/panel") are asked for, less
+ * @returns {{ look: (plugins: object[], o: { root: string, only?: string[]|null, not?: string[] }) => object[], stopAll: () => void }}
+ *   stopAll: ends every run at once. look: the panels of the plugins that are on and may run them (hookCatalog.js
+ *   installedPlugins, mayRun), of which `only` (ids "plugin/panel") are asked for, less
  *   `not`: [{ id, plugin, pluginTitle, name, title, data, ageSec, error, running }]. Never waits for a plugin.
  */
 function makePanels({ run = null, now = Date.now, env = process.env } = {}) {
   const kept = new Map();
   let runs = 0;
+
+  /** Forgets a panel and ends its run at once. */
+  const drop = (id, s) => {
+    s.gone = true;
+    s.stop?.();
+    kept.delete(id);
+  };
+  const stopAll = () => {
+    for (const [id, s] of kept) drop(id, s);
+  };
 
   const start = (s, plugin, panel, root) => {
     s.running = true;
@@ -147,7 +170,7 @@ function makePanels({ run = null, now = Date.now, env = process.env } = {}) {
       try {
         r = s.gone ? { error: 'turned off' } : await runPanel(plugin, panel, { root, env, run, onStop: (stop) => (s.stop = stop) });
       } catch (e) {
-        r = { error: PM.clean(`could not run: ${e?.message ?? e}`) };
+        r = { error: line(`could not run: ${e?.message ?? e}`, maskOf(plugin, env)) };
       }
       runs -= 1;
       Object.assign(s, { running: false, stop: null, endedAt: now(), error: r.error ?? null }, r.data ? { data: r.data, at: now() } : {});
@@ -155,12 +178,10 @@ function makePanels({ run = null, now = Date.now, env = process.env } = {}) {
   };
 
   const look = (plugins, { root, only = null, not = [] }) => {
-    const live = plugins.filter((p) => p.on.length).flatMap((plugin) => plugin.panels.map((panel) => ({ plugin, panel, id: `${plugin.name}/${panel.name}`, mark: JSON.stringify([plugin.version, panel]) })));
+    const live = plugins.filter((p) => p.on.length && mayRun(p)).flatMap((plugin) => plugin.panels.map((panel) => ({ plugin, panel, id: `${plugin.name}/${panel.name}`, mark: JSON.stringify([plugin.version, panel]) })));
     for (const [id, s] of kept) {
       if (live.some((x) => x.id === id && x.mark === s.mark)) continue;
-      s.gone = true;
-      s.stop?.();
-      kept.delete(id);
+      drop(id, s);
     }
     return live
       .filter(({ id }) => (!only || only.includes(id)) && !not.includes(id))
@@ -173,7 +194,19 @@ function makePanels({ run = null, now = Date.now, env = process.env } = {}) {
         return { id, plugin: plugin.name, pluginTitle: plugin.title, name: panel.name, title: panel.title, data: s.data, ageSec, error: s.error, running: s.running || s.endedAt === null };
       });
   };
-  return { look };
+  return { look, stopAll };
 }
 
-module.exports = { KINDS, MAX_BYTES, TIMEOUT_MS, FRESH_MS, RUNS_MAX, readAnswer, makePanels };
+/**
+ * Stops the running panels when the board ends: at its own exit, Ctrl+C or a plain kill. On POSIX a panel's script is in a
+ * process group of its own, so Ctrl+C does not reach it. SIGHUP is left as it is: a handler would end a board started with
+ * nohup when its terminal closes.
+ * @param {() => void} stopAll makePanels' @param {NodeJS.Process} [proc] tests swap it
+ */
+function stopAtExit(stopAll, proc = process) {
+  proc.once('exit', stopAll);
+  proc.once('SIGINT', () => proc.exit(130));
+  proc.once('SIGTERM', () => proc.exit(143));
+}
+
+module.exports = { KINDS, MAX_BYTES, TIMEOUT_MS, FRESH_MS, RUNS_MAX, mayRun, readAnswer, makePanels, stopAtExit };

@@ -920,7 +920,8 @@ const { planCapture, planProposal, planBulk, planUndo, lawyerPackageWrite, planT
 const { action, getCloudPackage, getCloudBundles, getIssues } = actionRoutes(ctx);
 const { updateDismiss, setupRecord, limit, setting, guidance, checks, helper, proposals, proposalsUndo, helperAdd, getChecks, getSettings } =
   settingRoutes(ctx);
-const { getHooks, hooks: hooksWrite, getPlugins, getPluginFile, getPluginLog, plugin } = hookRoutes(ctx);
+const { getHooks, hooks: hooksWrite, getPlugins, getPluginFile, getPluginLog, plugin, stopPanelsAtExit } = hookRoutes(ctx);
+stopPanelsAtExit();
 const { pluginPower } = powerRoutes(ctx);
 
 const server = http.createServer(async (req, res) => {
