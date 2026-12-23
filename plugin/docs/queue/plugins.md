@@ -240,8 +240,11 @@ one, and when `update --yes` gives new code to a plugin that already has one. Cl
 `--by owner --owner-said "<your line>"`. The step follows `approvals.dialog` as the other owner steps do. Your own terminal
 and the board ask nothing extra, and an add with other powers asks nothing new.
 
-- A clear yes names the plugin and each power, such as "Yes, give slack-merged push-force". With a no, a question or the word
-  "all" in your line, or when it names less, Claude must also write how it reads the line (`--reading`), and you are shown that.
+- A clear yes has a yes word, names the plugin and each power, and says nothing else: "Yes, give slack-merged push-force" or
+  "Ja, gi slack-merged push-force". For every other line, such as a plain "yes", one with other words in it or one with the word
+  "all", Claude must also write how it reads the line (`--reading`), and you are shown that.
+- An `update --yes` that runs after a `cd` to another project, or with `QUEUE_ROOT` or `QUEUE_CONFIG` on the line, is asked
+  about too: the guard does not know which powers the plugin has there.
 - The question says where the plugin comes from, `acme/slack-merged` or the folder. When your line does not name that, Claude
   is told to show it to you.
 - A command the guard cannot read in full (`xargs`, a list in `{}`, a pipe into a shell) is asked about when it names
@@ -620,6 +623,13 @@ the rules. A plugin prints one of these and ends with exit 0:
   `git fetch` and look first. A branch that is not known here is not deleted.
 - Your project's own `pre-push` git hook and the remote's rules, such as a protected branch, still count.
 - Claude and the track agents get nothing from these powers: their pushes are judged as before.
+
+**Two limits.** Your yes in the chat is asked for when Claude runs a `ravenseat plugins` command, not in these two cases:
+
+- **The config file.** Claude's main session can write `push-override`, `push-force` or `all` straight into
+  `queue.config.json`, and no question about the power comes up. Look at the `may` lists when that file changes.
+- **The plugin's files.** The files of a plugin that is on can be edited in place. It keeps its powers, `push-force` too, with no
+  question and no check when it runs: only `ravenseat plugins enable` compares the files with the ones that were added.
 
 An event is data, and an agent can cause one or write its text. A plugin with one of these powers should check the facts itself
 before it pushes, and never take a branch name from a text.

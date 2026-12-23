@@ -776,6 +776,27 @@ function knownPackage(command, cwd) {
 }
 
 /**
+ * PLUGIN-PUSH-1: does each folder a line moves to (the words of its cd commands, in order, from cwd) belong to the project at
+ * root, as the CLI finds it (lib/projectRoot.js resolveRoots)? A folder that is not there yet, or is not one literal word, is
+ * not known: false.
+ */
+function staysInProject(moves, cwd, root, env) {
+  const PR = require('./lib/projectRoot.js');
+  let dir = cwd;
+  try {
+    return moves.every((words) => {
+      const to = words.filter((w) => !w.startsWith('-'));
+      if (to.length !== 1 || /[$~*?`%[\]{}]/.test(to[0])) return false;
+      const target = process.platform === 'win32' ? to[0].replace(/^\/([a-z])(?=\/|$)/i, '$1:/') : to[0];
+      dir = require('node:fs').realpathSync.native(path.resolve(dir, target));
+      return PR.samePath(dir, root) || PR.samePath(PR.resolveRoots({ cwd: dir, env }).main, root);
+    });
+  } catch {
+    return false; // error-ignored: fail closed, the owner is asked
+  }
+}
+
+/**
  * The real context of decideShell: the project's config, git through this run's budget, the data folder, the plugin's
  * own scripts and the push questions above. decideShell's `ctx` overrides any of it (the tests pass a config of their
  * own, no git and no guard log).
@@ -1117,6 +1138,7 @@ export function decideShell(p, ctx = {}) {
             // PERM-12D: an edit --by owner that grants one of the project's protected files keeps its dialog.
             protectedPaths: Array.isArray(k.protectedPaths) ? k.protectedPaths : [],
             pluginMay: (name) => require('./lib/pluginFetch.js').powersNow(k, name, k.root),
+            sameProject: (moves) => staysInProject(moves, cwd, k.root, c.env),
             boardPort: Number(k.board?.port ?? 2000),
             tipOf: (id) => c.git(cwd, ['rev-parse', '-q', '--verify', '--short=7', `refs/heads/${k.branchPrefix}${id}`]),
             // A GitHub write's --post (cli/ghWrite.mjs): the saved preview's targets and visibility for the question.

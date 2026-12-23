@@ -8,7 +8,9 @@
 //                                                                                old commit is logged BEFORE it runs
 // The power push (one push that follows every rule) is not here: userHookPowers.js judgePush.
 //
-// WHO MAY: only a plugin with the word in its "may" list in the main folder's queue.config.json, which only the user writes.
+// WHO MAY: only a plugin with the word in its "may" list in the main folder's queue.config.json.
+// LIMITS (plugins.md): Claude's main session can write the word straight into that file, and the files of a plugin that is on
+// can be edited in place. Nobody is asked about either (owner 23.12): the push guard asks only about `ravenseat plugins`.
 // The main folder is the one git names (homeOf), and the list, the log, the lock and the pause are read there: not through
 // QUEUE_CONFIG, QUEUE_FOLDER or QUEUE_ROOT, which whoever starts a queue command can set, and git gets neither GIT_DIR nor
 // GIT_CONFIG_* (gitOwnEnv). A clone is a project of its own.

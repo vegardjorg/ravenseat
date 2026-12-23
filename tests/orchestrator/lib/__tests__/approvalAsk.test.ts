@@ -3322,6 +3322,16 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     `node -e "require('child_process').spawnSync('${R}',['plugins','update','slack','--yes'])"`,
     `eval "${R} plugins update notes --yes"`,
     `eval "${R} plugins add ${LINK} --yes --may approve"`,
+    // The CLI by a Windows path.
+    'echo slack | xargs node C:\\x\\queue.mjs plugins update --yes',
+    'node "C:\\x\\queue.mjs" plugins {update,slack} --yes',
+    // A commit text the shell runs parts of, or that something else on the line can run.
+    `git commit -F - <<EOF\n$(echo slack | xargs ${R} plugins update --yes)\nEOF`,
+    `git add x && git commit -m "$(cat <<EOF\n$(echo slack | xargs ${R} plugins update --yes)\nEOF\n)"`,
+    `git commit -F - <<'EOF'\ndocs: ${R} plugins update\nEOF\ngit log -1 --format=%B | sh`,
+    `sh <<'EOF'\necho slack | xargs ${R} plugins update --yes\nEOF`,
+    `echo 'a\ngit commit -F - <<'EOF'\n'; echo slack | xargs ${R} plugins update --yes; echo '\nEOF\n'`,
+    `echo "${R} plugins update slack --yes" | tail -1 | sh`,
   ])('a line it cannot read in full, with the CLI, plugins or hooks, and update or --may, asks: %s', (command) => {
     expect(find(command, { pluginMay: () => ['queue'] }), command).toMatchObject(ASKS);
     expect(find(command, { ask: true })?.decision, command).toBe('ask');
@@ -3334,6 +3344,12 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     `eval "$(cat x)"; ${R} show Q-1`,
     `cd /work/${R} && bash scripts/build.sh .ravenseat/hooks/update.mjs`,
     `for f in a b; do ${R} show "$f"; done; cat .claude/hooks/update.md`,
+    `grep -rn "${R} plugins update" . | head`,
+    `cd /repo && ${R} finding "start the plugins update dialog" | tail -5`,
+    `echo "source: ${R} plugins update"; ls . ; cat notes.md`,
+    `git commit -F - <<'EOF'\ndocs: ${R} plugins update asks\n\nIt's the start of "hooks" and --may.\nEOF`,
+    `git add x && git commit -F - <<'EOF' && git status\ndocs: ${R} plugins update asks, see source\nEOF\ngit log -1`,
+    `git add x && git commit -m "$(cat <<'EOF'\ndocs: ${R} plugins update asks\n\nThe start of hooks and --may.\nEOF\n)"`,
   ])('but not when the line is all literal words, or the words are not there: %s', (command) => {
     expect(find(command), command).toBeNull();
   });
@@ -3365,6 +3381,29 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
       throw new Error('fake-unreadable');
     };
     expect(find(`${R} plugins update notes --yes`, { pluginMay: broken })).toMatchObject(ASKS);
+  });
+
+  // reviewer-security#3:M2: the powers an update keeps are those of the project it runs in.
+  const update = `${R} plugins update notes --yes`;
+  const sameProject = (moves: string[][]) => moves.every(([to]) => to === '/repo');
+  it.each([
+    `cd /other && ${update}`,
+    `pushd ../other; ${update}`,
+    `(cd /other; ${update})`,
+    `cd && ${update}`,
+    `cd - && ${update}`,
+    `QUEUE_ROOT=/other ${update}`,
+    `QUEUE_CONFIG=/other/queue.config.json ${update}`,
+    `export QUEUE_ROOT=/other; ${update}`,
+    `env -C /other ${update}`,
+    `for d in a b; do ${update}; cd /other; done`,
+  ])('asks when an update runs with another folder or config: %s', (command) => {
+    const f = find(command, { sameProject });
+    expect(f, command).toMatchObject(ASKS);
+    expect(f.reason, command).toMatch(/run it from the project's own folder/);
+  });
+  it.each([`cd /repo && ${update}`, `${update} && cd /other`, `cd /other && ${R} plugins update notes`, `cd /other && ${R} plugins add ${LINK} --yes --may push`])('but not for these: %s', (command) => {
+    expect(find(command, { sameProject }), command).toBeNull();
   });
 
   it('the question names the plugin, the power and what cannot be undone, and no link', () => {
@@ -3439,6 +3478,15 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     ['push-force', 'slack push-force？'],
     ['all', 'Yes to all, and slack looks good'],
     ['all', 'Yes, give slack all'],
+    ['push-force', 'Remove push-force from slack'],
+    ['push-force', 'Fjern push-force fra slack'],
+    ['push-force', 'Revoke slack push-force'],
+    ['push-force', 'slack push-force is dangerous'],
+    ['push-force', 'slack push-force'],
+    ['push-force', 'Yes, remove push-force from slack'],
+    ['push-force', 'Ja, ta push-force fra slack'],
+    ['push-force', 'Yes, slack push-force?'],
+    ['push-force', "Don't say yes to slack push-force"],
   ])('is no clear yes, so only a reading passes, with a note to the owner: %s, %s', (word, text) => {
     const add = `${R} plugins add ${LINK} --yes --may ${word} --by owner --owner-said "${text}"`;
     const f = find(add, { ownerLine: said(text) });
@@ -3449,8 +3497,18 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     expect(AA.takeOwnerLineNotes().join('\n')).toMatch(/read as: .*Show the owner this reading/);
   });
 
-  it.each(['Yes, give slack push-force', 'ja, gi slack push-force', 'Go ahead: push-force for slack, please', 'OK slack push-force 👍'])('a plain clear yes needs no reading: %s', (text) => {
+  it.each(['Yes, give slack push-force', 'ja, gi slack push-force', 'Go ahead: push-force for slack, please', 'OK slack push-force 👍', 'yes to slack with push-force', 'Som anbefalt, slack med push-force.', 'slack push-force: godkjent'])('a plain clear yes needs no reading: %s', (text) => {
     expect(passes(find(`${ADD} --by owner --owner-said "${text}"`, { ownerLine: said(text) }))).toBe(true);
+  });
+
+  it('a plugin named as a yes word gives no yes of its own', () => {
+    const add = (text: string) => find(`${R} plugins add https://github.com/acme/go --yes --may push-force --by owner --owner-said "${text}"`, { ownerLine: said(text) });
+    expect(add('go push-force')).toMatchObject(ASKS);
+    expect(passes(add('Yes, give go push-force'))).toBe(true);
+  });
+
+  it.each(['ja', 'Som anbefalt'])('a short yes passes with a reading: %s', (text) => {
+    expect(passes(find(`${ADD} --by owner --owner-said "${text}" --reading "slack push-force: yes because '${text}'"`, { ownerLine: said(text) }))).toBe(true);
   });
 
   it('an earlier line of the owner counts too, while it is fresh', () => {
@@ -3515,6 +3573,24 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     });
     it.each([`${R} plugins add ${LINK} --yes`, `${R} plugins add ${LINK} --yes --may push,queue`, `${R} plugins update notes --yes`, `${R} plugins update slack`])('no answer: %s', async (command) => {
       expect((await decide(command)).decision).toBeNull();
+    });
+    it('an update after a cd asks, except to a folder of this project', async () => {
+      const other = mkdtempSync(join(tmpdir(), 'aa-other-'));
+      const sh = (p: string) => p.replace(/\\/g, '/');
+      try {
+        for (const dir of [join(root, '.git'), join(root, 'sub'), join(other, '.git')]) mkdirSync(dir);
+        const ask = async (line: string) => (await decide(`${line} && ${R} plugins update notes --yes`)).decision;
+        expect(await ask(`cd "${sh(root)}"`)).toBeNull();
+        expect(await ask('cd sub')).toBeNull();
+        expect(await ask('cd sub && cd ..')).toBeNull();
+        expect(await ask(`cd "${sh(other)}"`)).toBe('ask');
+        expect(await ask(`cd sub && cd "${sh(other)}"`)).toBe('ask');
+        expect(await ask('cd not-there')).toBe('ask');
+        expect(await ask('cd "$D"')).toBe('ask');
+        expect(await ask(`export QUEUE_CONFIG="${sh(other)}/queue.config.json"`)).toBe('ask');
+      } finally {
+        rmSync(other, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      }
     });
     it('goes through on the owner line in the transcript', async () => {
       const file = join(root, 'chat.jsonl');

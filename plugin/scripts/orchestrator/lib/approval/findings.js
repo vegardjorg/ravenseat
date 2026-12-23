@@ -8,11 +8,11 @@
 const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
 const { TAIL, MERGE, valueOf, idsOf, callAt, overrideOf, ownerFlagOf, OWNER_ANSWER_COMMANDS, singleQuotedLiteral, byValues, builtIn, POWER_TOKEN, pluginPowerOf } = require('./calls.js');
-const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall, ownerLineKey, plainWords, splitSaid } = require('./ownerSaid.js');
+const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall, ownerLineKey, splitSaid } = require('./ownerSaid.js');
 const { groupsOf } = require('./setup.js');
 const { CHAT_PATH_NOTE } = require('./awayBridge.js');
-const { callIds, readingCovers, lineNamesCall, assentNamesCall, applyFileIds, readApplyFile, unnamedFileIds, lineTokens } = require('./ownerLine.js');
-const { assentMode, ASSENT_KEEP_MS, looseAssentNamesCall, lineMode } = require('./assent.js');
+const { callIds, readingCovers, lineNamesCall, assentNamesCall, applyFileIds, readApplyFile, unnamedFileIds } = require('./ownerLine.js');
+const { assentMode, ASSENT_KEEP_MS, ASSENT_WORDS,looseAssentNamesCall, lineMode } = require('./assent.js');
 const { grantText, GRANT_TOKEN, ALWAYS_RULES, QUEUE_WORK_TOKEN, queueWorkNote, coveringGroup, answerGroup, keptRule, trustCall, unsafeNeighbour, bulkDecideBlocked, recommendedOwnerCall, grantDialogOn, GRANT_DIALOG_NOTE } = require('./grants.js');
 const { bareOwnerLine, callKey, variantKey, ownerLineFrom, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny, ownerFlagLineDeny } = require('./ownerCall.js');
 const { ownerLineLateDeny, ownerLineIdsDeny, answerIds, lateQuestions, spendKeys, spendAll, keysSpentWhy, wordGrant, wordGrantDeny, quotesPart, sameOwnerLine } = require('./ownerCall.js');
@@ -128,13 +128,63 @@ const GLUED_LIST = /[\w-]\{[^{}\s]*,[^{}\s]*\}|\{[^{}\s]*,[^{}\s]*\}[\w-]/;
 const TERMINALS = new Set(['script', 'expect', 'tmux', 'screen', 'dtach', 'abduco', 'socat', 'ssh', 'winpty', 'unbuffer']);
 const TERMINAL_WORD = /\b(?:winpty|unbuffer|conpty|node-pty|pty)\b/i;
 
+/** The first heredoc with a quoted delimiter: its operator, the rest of that line with nothing quoted or built in it, and its text. */
+const QUOTED_HEREDOC = /<<(-?)[ \t]*(['"])([A-Za-z_][\w-]*)\2([^\n'"`\\$<#(]*)\n/;
+
+/** PLUGIN-PUSH-1: the line without the quoted heredoc that is the message of its first `git commit -F -`, or null. */
+function withoutMessageFile(text) {
+  const m = QUOTED_HEREDOC.exec(text);
+  // The strict reading of what stands before it: a quote or another heredoc still open there gives null.
+  const words = m && strictCommands(text.slice(0, m.index), process.platform)?.at(-1)?.words;
+  if (!words || !words.every(lit)) return null;
+  const [git, commit, ...rest] = words.map((x) => x.value);
+  if (git !== 'git' || commit !== 'commit' || !/(?:^| )(?:-F ?|--file[ =])-(?: |$)/.test(rest.join(' '))) return null;
+  const lines = text.slice(m.index + m[0].length).split('\n');
+  const end = lines.findIndex((l) => (m[1] ? l.replace(/^\t+/, '') : l) === m[3]);
+  return end < 0 ? null : [text.slice(0, m.index) + m[4], ...lines.slice(end + 1)].join('\n');
+}
+
+/** PLUGIN-PUSH-1: the line with each `git commit -m "$(cat <<'EOF' ...)"` message as the word TEXT; as it is when none can be read. */
+function withoutMessageWords(text) {
+  let out = text;
+  for (const { words } of [...(strictCommands(text, process.platform) ?? [])].reverse()) {
+    if (!lit(words[0]) || words[0].value !== 'git' || words[1]?.value !== 'commit') continue;
+    for (let k = words.length - 1; k > 1; k--) {
+      const x = words[k];
+      const quoted = x.subs === 1 && !x.built && /^"\$\([ \t]*cat[ \t]+<<-?[ \t]*['"]/.test(text.slice(x.start, x.end));
+      if (quoted && ['-m', '--message', '-am'].includes(words[k - 1].value)) out = `${out.slice(0, x.start)}TEXT${out.slice(x.end)}`;
+    }
+  }
+  return out;
+}
+
+/**
+ * PLUGIN-PUSH-1: the line and its reading without the heredoc text it gives to git commit, which the shell runs nothing of. Only
+ * when the rest is read in full: a pipe into a shell can run what git prints of a message. Otherwise the line as it is.
+ */
+function withoutCommitMessages(text, read) {
+  const asIs = { text, read };
+  if (!text.includes('<<')) return asIs;
+  try {
+    let bare = text;
+    for (let next = text; next != null; next = withoutMessageFile(bare)) bare = next;
+    bare = withoutMessageWords(bare);
+    if (bare === text) return asIs;
+    const bareRead = SC.commandList(bare);
+    return SC.fullyRead(bare, bareRead) || onlyLiteralCalls(bare, bareRead) ? { text: bare, read: bareRead } : asIs;
+  } catch {
+    return asIs; // error-ignored: fail closed, the message counts as part of the line
+  }
+}
+
 /**
  * PLUGIN-PUSH-1: a line that may give a plugin an ASKED_POWERS word in a part the reading cannot see into: why, as the step
  * that is missing, or null. (1) It is not read in full (SC.fullyRead), and names the CLI, plugins or hooks, and update or
  * --may: a brace list, xargs, a pipe into a shell, an alias. (2) An add or update that something gives a terminal: its
  * questions are then answered by the line, so no --yes and no --may stands in it. Whole words only, so a path is none.
  */
-function powerUnread(text, read) {
+function powerUnread(line, lineRead) {
+  const { text, read } = withoutCommitMessages(line, lineRead);
   const forms = [text.replace(/\\[nrt]/g, ' '), text.replace(/\\/g, ''), text.replace(/\\/g, '/')].map((s) => s.replace(/["'`^]/g, ''));
   const has = (re) => forms.some((s) => re.test(s));
   if (!has(POWER_WORDS.cli) || !has(POWER_WORDS.name)) return null;
@@ -160,27 +210,55 @@ function powerCallAt(t, i0, line, held) {
   return inner && { ...inner, inner: true };
 }
 
+/** Commands that change the folder the next ones run in, and the variables that name the project (projectRoot.js, queueConfig.js). */
+const MOVES = new Set(['cd', 'pushd', 'popd', 'chdir', 'sl', 'set-location', 'push-location', 'pop-location']);
+const PROJECT_VARS = /\b(?:QUEUE_ROOT|QUEUE_CONFIG|RAVENSEAT_PROJECT_DIR|CLAUDE_PROJECT_DIR)\b/i;
+
 /**
- * PLUGIN-PUSH-1: does a line hold a word that says no, wait or except (ownerCall.js saysNo, which that file keeps to itself)?
- * readyReading writes a ready yes for a short line with no such word, so it is asked about one word at a time. A word too long
- * for it, as in a script without spaces, counts as one that does.
+ * PLUGIN-PUSH-1: may the call c run in another project than the session's, so that what its plugins hold is not known? The line
+ * names a PROJECT_VARS variable, env gives the call a folder, or a folder change stands before it (anywhere, in a line with a
+ * loop) that sameProject does not take for this project. Read as the shell of the tool does, or as every shell when it is not known.
  */
-function holdsNo(text) {
-  const words = plainWords(text).split(' ').filter(Boolean);
-  return words.some((w) => {
-    if (w.length > 40) return true;
-    const ready = readyReading({ name: 'merge', args: ['T-1'] }, { text: w });
-    return ready != null && !ready.flag.includes('yes to this call');
+function runsElsewhere(c, read, text, { tool, sameProject }) {
+  if (PROJECT_VARS.test(text.replace(/["'`\\^]/g, '')) || c.t.slice(0, c.i0).some((w) => /^(?:-\w*C|--chdir)/.test(w))) return true;
+  const otherShell = { Bash: 'ps', PowerShell: 'posix' }[tool];
+  const key = JSON.stringify(c.t);
+  return (read.readings ?? [read.commands]).some((list, i) => {
+    if (otherShell && read.kinds?.[i] === otherShell) return false;
+    const at = read.unsure.length ? -1 : list.map((x) => JSON.stringify(x.t)).lastIndexOf(key);
+    const moves = (at < 0 ? list : list.slice(0, at)).filter((x) => MOVES.has(x.word));
+    return moves.length > 0 && !sameProject(moves.map((x) => x.t.slice(x.i0 + 1).map(String)));
   });
 }
 
+/** What an update keeps when runsElsewhere: not known, so calls.js pluginPowerOf takes it as unread. */
+const heldUnknown = () => {
+  throw new Error('the plugins of another project');
+};
+
+/** The words that say yes: the English assent heads (assent.js) and the Norwegian ones, the longest first. */
+const YES_HEADS = [...ASSENT_WORDS.heads, ['som', 'anbefalt'], ...'ja jo jepp japp greit gjerne godkjent godkjenn kjør'.split(' ').map((w) => [w])];
+/** The words that may stand beside them. Never add one that can turn a yes around (from, take, remove, all, can). */
+const YES_BESIDE = new Set('give gi gir to til with med for the and og plugin pluginen power powers please thanks takk 👍 ✅'.split(' '));
+
 /**
- * PLUGIN-PUSH-1 (owner 23.12): a yes that needs no --reading: the line names the plugin and each power, asks nothing, and has
- * neither a no nor the word all, which is an everyday word.
+ * PLUGIN-PUSH-1 (owner 23.12): a yes that needs no --reading: the line names the plugin and each power, has a yes word, and holds
+ * nothing but YES_BESIDE words and where the plugin comes from. So a no, a question or any other word needs a reading, in every
+ * language. The word all is an everyday word and is never clear.
  */
-function clearYes(text, names) {
-  const said = lineTokens(text);
-  return names.every((n) => said.has(n)) && !said.has('all') && !/[?？؟\u{37e}]/u.test(text) && !holdsNo(text);
+function clearYes(text, names, from) {
+  const source = String(from ?? '').toLowerCase().split(' ').filter(Boolean);
+  const said = quoteFolded(text).normalize('NFC').toLowerCase().split(/[\s,;:!()]+/).map((w) => w.replace(/\.+$/, '')).filter(Boolean);
+  if (names.includes('all') || !names.every((n) => said.includes(n))) return false;
+  const words = said.filter((w, i) => !names.includes(w) && !source.includes(w) && !(['from', 'fra'].includes(w) && source.includes(said[i + 1])));
+  let yes = false;
+  for (let i = 0; i < words.length; ) {
+    const head = YES_HEADS.find((h) => h.every((w, k) => words[i + k] === w));
+    if (!head && !YES_BESIDE.has(words[i])) return false;
+    yes ||= Boolean(head);
+    i += head?.length ?? 1;
+  }
+  return yes;
 }
 
 /**
@@ -191,6 +269,7 @@ function clearYes(text, names) {
 function powerYes(power, newest, now) {
   const { call, plugin, powers } = power;
   if (power.inner) return { why: 'run it alone, not behind another command' };
+  if (power.unread && power.elsewhere) return { why: "run it from the project's own folder, with no other folder and no QUEUE_ROOT or QUEUE_CONFIG on the line" };
   if (power.unread || !plugin) return { why: 'write the plugin and each power out, with nothing the shell fills in' };
   const { raw } = splitSaid(call.args);
   const by = byValues(call.args);
@@ -200,9 +279,9 @@ function powerYes(power, newest, now) {
   if (builtIn(call, raw)) return { why: `${SINGLE_QUOTES_WHY}: ${SINGLE_QUOTES_FIX}` };
   const line = [newest, ...(newest?.loose?.earlier ?? [])].find((x) => x && !lineIsOld(x, now) && sameOwnerLine(raw, x.text));
   if (!line) return { why: "its --owner-said is not one of the owner's whole chat lines of the last 30 minutes: ask the owner in chat" };
-  if (clearYes(line.text, names)) return { line, byReading: false };
+  if (clearYes(line.text, names, power.from)) return { line, byReading: false };
   if (readingBindsLine(readingOf(call), line.text, names)) return { line, byReading: true };
-  return { why: `the owner's line is no clear yes to ${names.join(' and ')} (it must name each, with no question, no "no" and no "all" in it): if it says yes to this, run it again with ${flags}; if it is a no or about something else, do not run it` };
+  return { why: `the owner's line is no clear yes to ${names.join(' and ')} (alone it counts only with a yes, each name and no other words of its own, and never with "all"): if it says yes to this, run it again with ${flags}; if it is a no or about something else, do not run it` };
 }
 
 /**
@@ -227,7 +306,7 @@ function powerText({ sub, plugin, from, powers, unread }, why) {
   const who = plugin ? `the plugin ${plugin}` : 'a plugin';
   const what = powers.map((w) => (texts[w] ? `${w} (${texts[w]})` : w)).join(' and ');
   const does = !powers.length
-    ? `may give ${who} push-override, push-force or all: the guard cannot read which powers it names`
+    ? `may give ${who} push-override, push-force or all: the guard cannot read which powers it names or has`
     : sub === 'update'
       ? `gives new code to ${who}, which has ${what} or gets it now`
       : `gives ${who} ${what}`;
@@ -657,9 +736,12 @@ function onlyLiteralQueueCalls(text) {
   }
 }
 
+/** PLUGIN-PUSH-1: programs that only read, print or change the folder, by their plain name. */
+const READS_ONLY = new Set(['cd', 'echo', 'ls', 'cat', ...INERT_TAIL]);
+
 /**
- * PLUGIN-PUSH-1: is every command of the line a queue call that runs no words of its own, or git, with only literal words and
- * nothing the reading cannot follow? Then a word such as "start" or "source" in it is text, although SC.fullyRead stops at it.
+ * PLUGIN-PUSH-1: is every command of the line a queue call that runs no words of its own, git or one of READS_ONLY, with only
+ * literal words and nothing the reading cannot follow? Then a word such as "start" or "source" in it is text, although SC.fullyRead stops at it.
  */
 function onlyLiteralCalls(text, read) {
   if (read.unsure.length || read.commands.some((c) => c.opaque || c.built)) return false;
@@ -668,7 +750,7 @@ function onlyLiteralCalls(text, read) {
     return Boolean(commands?.length) && commands.every(({ words }) => {
       const t = words.map((x) => x.value);
       const call = callAt(t, 0);
-      return words.every(lit) && (call ? !RUNS_WORDS.has(String(call.name ?? '')) : SC.commandWord(t[0]) === 'git');
+      return words.every(lit) && (call ? !RUNS_WORDS.has(String(call.name ?? '')) : SC.commandWord(t[0]) === 'git' || READS_ONLY.has(t[0]));
     });
   } catch {
     return false; // error-ignored: fail closed, the line counts as not read in full
@@ -882,6 +964,7 @@ function findingOf(
     decideList = null,
     tool = undefined,
     pluginMay = () => [],
+    sameProject = () => false,
   } = {},
   cleanOnly = false,
 ) {
@@ -929,8 +1012,10 @@ function findingOf(
   let ownerSeen = null; // DECIDE-APPLY-NODIALOG-1: ownerFlagSeen, read once per line
   for (const c of read.commands) {
     // PLUGIN-PUSH-1 (owner 23.12): asks whatever approvals.ask says, and passes on the owner's line as the other owner steps.
-    const power = powerCallAt(c.t, c.i0, String(command ?? ''), pluginMay);
+    const elsewhere = callAt(c.t, c.i0) != null && runsElsewhere(c, read, String(command ?? ''), { tool, sameProject });
+    const power = powerCallAt(c.t, c.i0, String(command ?? ''), elsewhere ? heldUnknown : pluginMay);
     if (power) {
+      power.elsewhere = elsewhere;
       const yes = !outboundOnly
         ? { why: 'approvals.ask is on, so the owner answers here' }
         : unsafeBeside(c)
