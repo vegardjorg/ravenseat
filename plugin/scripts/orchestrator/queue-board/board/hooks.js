@@ -134,6 +134,22 @@ function pluginsKept() {
   return !!root && root.parentElement === main && root.dataset.demo === String(demoOn());
 }
 
+/** The page is what the user looks at now (Plans hides it without taking it away). */
+const pluginsOnScreen = () => pluginsKept() && !document.body.classList.contains('room-plans');
+
+/** May a dialog open now, after a wait? Not over another tab: then a message says that it is ready, and what to press. */
+function pluginMayAsk(title, press) {
+  if (pluginsOnScreen()) return true;
+  message(`${title} is ready to review: open Plugins and press ${press} again`);
+  return false;
+}
+
+/** A refusal is drawn on the page; when the user has left it, it is said where the user is. Answers its text. */
+function pluginRefusal(e) {
+  if (!pluginsOnScreen()) message(e.message, true);
+  return e.message;
+}
+
 /** The link in Settings (settingsLinks, under the tabs). Not drawn in demo mode or while the tab is off. */
 function pluginsLink() {
   if ((typeof demoOn === 'function' && demoOn()) || !featureOn('plugins')) return null;
@@ -152,13 +168,15 @@ function pluginsLink() {
   );
 }
 
-/** Opens the tab (from Plans, a card or Settings too). */
+/** Opens the tab (from Plans, a card or Settings too). A page that is kept reads its list again, so a second press is a refresh. */
 function openPlugins() {
   window.QueuePlans?.showQueue?.();
   if (t.selected || t.setting || t.help) closePanel();
   if (t.view !== 'plugins') setView('plugins');
+  const kept = pluginsKept();
   draw();
   drawRoomTabs();
+  if (kept && !demoOn()) readPlugins();
 }
 
 /** Draws the page in the board's main element (draw.js), and reads the list. */
@@ -217,14 +235,14 @@ async function pluginWork(words, work) {
   }
 }
 
-/** A write about one plugin: a refusal is shown in its row. Answers null when it was refused. */
+/** A write about one plugin: a refusal is shown in its row (pluginRefusal). Answers null when it was refused. */
 async function pluginPost(name, body, filePath = '/api/plugin') {
   try {
     const answer = await api(filePath, body);
     pluginsPage.out.delete(name);
     return answer;
   } catch (e) {
-    pluginsPage.out.set(name, { error: true, lines: [e.message], ask: e.answer?.ask ?? null });
+    pluginsPage.out.set(name, { error: true, lines: [pluginRefusal(e)], ask: e.answer?.ask ?? null });
     return null;
   }
 }
@@ -280,31 +298,44 @@ function pluginDialog({ title, body, buttons }) {
 const pluginFact = (label, ...value) => [el('dt', { text: label }), el('dd', null, value)];
 
 /**
- * The powers to say yes to, all ticked, each can be unticked; push-force stands in a list of its own. Answers
- * { nodes, may }: may() is what is ticked now. A power this version cannot give is named, with no box.
+ * The powers to say yes to: all ticked, each can be unticked. push-force stands in a list of its own and is not ticked
+ * (owner 23.12): the user ticks it. Answers { nodes, may }: may() is what is ticked now. A power this version cannot give
+ * is named, with no box.
  */
 function powerChoices(powers) {
   const boxes = [];
+  const force = (p) => p.power === 'push-force';
   const row = (p) => {
     const words = [el('strong', { text: p.power }), p.what ? `: ${p.what}` : '', p.why ? el('span', { class: 'plugin-why', text: `The plugin says why: ${p.why}` }) : null];
     if (!p.known) return el('li', null, words, el('span', { class: 'plugin-why', text: 'This version of Ravenseat cannot give it.' }));
-    const box = el('input', { type: 'checkbox', value: p.power, checked: true });
+    const box = el('input', { type: 'checkbox', value: p.power, checked: !force(p) });
     boxes.push(box);
     return el('li', null, el('label', null, box, el('span', null, words)));
   };
-  const force = (p) => p.power === 'push-force';
   const list = (rows, extra = '') => (rows.length ? el('ul', { class: `plugin-powers${extra}` }, rows.map(row)) : null);
-  return { nodes: [list(powers.filter((p) => !force(p))), list(powers.filter(force), ' is-strong')], may: () => boxes.filter((b) => b.checked).map((b) => b.value) };
+  const strong = powers.filter(force);
+  return {
+    nodes: [
+      list(powers.filter((p) => !force(p))),
+      strong.some((p) => p.known) ? el('p', { text: 'push-force is not ticked. Tick it yourself if you want to give it.' }) : null,
+      list(strong, ' is-strong'),
+    ],
+    may: () => boxes.filter((b) => b.checked).map((b) => b.value),
+  };
 }
 
-const eventList = (events) => events.map((e, i) => [i ? ', ' : null, eventWords(e), ' ', el('code', { text: e })]);
+/** The events in words; later: the ones the plugin asks for that this version does not send. */
+const eventList = (events, later = []) => [
+  events.map((e, i) => [i ? ', ' : null, eventWords(e), ' ', el('code', { text: e })]),
+  later.map((e, i) => [i || events.length ? ', ' : null, el('code', { text: e }), ' (needs a newer Ravenseat)']),
+];
 const forkWarning = (l) =>
   l.mayBeFork ? el('p', { class: 'plugin-warning', text: 'This commit may come from a fork of that repository: GitHub shows the commits of forks at the same address, and this one was not found on its main branch.' }) : null;
 
 /** The one dialog of an add. Resolves { on, may } or null. */
 function trustDialog(l) {
   const powers = powerChoices(l.cannotTurnOn ? [] : l.powers);
-  const events = [...l.events, ...(l.laterEvents ?? [])];
+  const later = l.laterEvents ?? [];
   return pluginDialog({
     title: `Do you trust the source of ${l.title}?`,
     body: [
@@ -313,11 +344,15 @@ function trustDialog(l) {
       el(
         'dl',
         { class: 'plugin-facts' },
+        // The title is the plugin's own choice; the name is its folder and what the commands use.
+        pluginFact('Name', el('code', { text: l.name })),
+        pluginFact('Author', l.author || 'not named'),
         pluginFact('Source', el('code', { text: l.source })),
         pluginFact('Commit', l.commit ? el('code', { text: l.commit }) : 'None: a folder on this machine, copied as it is now'),
         pluginFact('Version', l.version),
+        pluginFact('Files', Number.isInteger(l.fileCount) ? String(l.fileCount) : 'unknown'),
         pluginFact('Runs', el('code', { text: l.run })),
-        pluginFact('When', events.length ? eventList(events) : 'Never'),
+        pluginFact('When', l.events.length + later.length ? eventList(l.events, later) : 'Never'),
         pluginFact('Reads from your environment', l.env.length ? l.env.map((e, i) => [i ? ', ' : null, el('code', { text: e.name }), `${e.help ? ` (${e.help})` : ''}${e.set ? ', set' : e.required ? ', not set' : ', optional'}`]) : 'Nothing'),
       ),
       forkWarning(l),
@@ -344,11 +379,11 @@ async function addFromLink() {
   }
   pluginsPage.linkError = null;
   const failed = (e) => {
-    pluginsPage.linkError = e.message;
+    pluginsPage.linkError = pluginRefusal(e);
     return null;
   };
   const l = await pluginWork('Reading the description of the plugin', () => api('/api/plugin', { do: 'look', source }).catch(failed));
-  if (!l) return;
+  if (!l || !pluginMayAsk(l.title, 'Look up')) return;
   const yes = await trustDialog(l);
   if (!yes) return;
   await pluginWork(`Fetching ${l.title}`, async () => {
@@ -384,7 +419,7 @@ async function takePluginPower(p, power) {
 
 async function testPlugin(p) {
   const plan = await pluginWork(`Getting ready to test ${p.title}`, () => pluginPost(p.name, { do: 'test', name: p.name }));
-  if (!plan) return;
+  if (!plan || !pluginMayAsk(p.title, 'Test')) return;
   const select = p.events.length > 1 ? el('select', { id: 'plugin-test-event' }, p.events.map((e) => el('option', { value: e, text: eventWords(e), selected: e === plan.event }))) : null;
   const event = await pluginDialog({
     title: `Test ${p.title}?`,
@@ -413,7 +448,7 @@ async function readPluginCode(p, file = null) {
       const one = file ? await api(`/api/plugin-file?${q}&file=${encodeURIComponent(file)}`) : null;
       pluginsPage.out.set(p.name, { files, file, text: one?.text ?? null });
     } catch (e) {
-      pluginsPage.out.set(p.name, { error: true, lines: [e.message] });
+      pluginsPage.out.set(p.name, { error: true, lines: [pluginRefusal(e)] });
     }
   });
 }
@@ -422,6 +457,7 @@ async function updatePlugin(p) {
   const l = await pluginWork(`Looking for a new version of ${p.title}`, () => pluginPost(p.name, { do: 'update-look', name: p.name }));
   if (!l) return;
   if (l.upToDate) return void message(`${p.title} is up to date`);
+  if (!pluginMayAsk(p.title, 'Update')) return;
   const powers = powerChoices(l.fresh);
   const yes = await pluginDialog({
     title: `Update ${p.title}?`,
@@ -465,7 +501,8 @@ async function removePlugin(p) {
     });
   await send({});
   const refused = pluginsPage.out.get(p.name);
-  if (refused?.ask !== 'discardEdits') return;
+  // Off the page, pluginPost has said the refusal already.
+  if (refused?.ask !== 'discardEdits' || !pluginsOnScreen()) return;
   const discardEdits = await pluginDialog({
     title: `Delete the changed files of ${p.title} too?`,
     body: el('p', { text: refused.lines[0] }),
@@ -486,7 +523,7 @@ async function makePlugin() {
       pluginsPage.make = { name: '', event, want: '' };
       await readPlugins();
     } catch (e) {
-      pluginsPage.makeError = e.message;
+      pluginsPage.makeError = pluginRefusal(e);
     }
   });
 }
@@ -549,7 +586,7 @@ function installedRow(p) {
         on ? 'On' : 'Off'),
     ),
     p.description ? el('p', { text: p.description }) : null,
-    el('p', { class: 'plugin-meta' }, 'Runs when: ', eventList(p.events.length ? p.events : (p.laterEvents ?? []))),
+    el('p', { class: 'plugin-meta' }, 'Runs when: ', eventList(p.events, p.laterEvents)),
     missing.length
       ? el('p', { class: 'plugin-warning', text: `Missing: ${missing.map((e) => `${e.name}${e.help ? ` (${e.help})` : ''}`).join(', ')}. Set ${missing.length > 1 ? 'them' : 'it'} as an environment variable where you start the board, then start the board again.` })
       : null,

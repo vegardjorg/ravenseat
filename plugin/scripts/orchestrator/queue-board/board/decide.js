@@ -2158,7 +2158,8 @@ document.addEventListener('keydown', (e) => {
   // Decisions keys still work when focus is in the view).
   const panelOpen = t.selected || t.setting || t.help;
   if (panelOpen && (panelModal() || panel.contains(document.activeElement))) return;
-  if (t.bulk || !$('guard-background').hidden) return;
+  // The browser's Back can lead here with the plugin dialog still open.
+  if (t.bulk || !$('guard-background').hidden || !$('plugin-dialog-background').hidden) return;
   if (inputField(document.activeElement)) return;
   const inView = main.contains(document.activeElement) || document.activeElement === document.body;
   if (e.key === 'u' || e.key === 'U') {

@@ -44,6 +44,8 @@ let version = 0;
 let installed: any[];
 let catalog: any[];
 let onPlugin: (b: any) => Reply;
+/** Set: POST /api/plugin answers only when the test calls the function that is put here. */
+let holding: (() => void)[] | null = null;
 
 const plugin = (over: object = {}) => ({
   name: 'ping', version: '1.2.0', title: 'Ping a room', description: 'Says when a task is merged', author: null, homepage: null, category: 'notify',
@@ -96,6 +98,7 @@ async function board(o: { hash?: string; open?: boolean } = {}) {
         const body = init?.body ? JSON.parse(init.body) : null;
         calls.push({ path: filePath, body });
         const { status = 200, body: out } = answer(filePath, body);
+        if (holding && filePath === '/api/plugin') await new Promise<void>((r) => holding!.push(r));
         return { ok: status < 400, status, json: async () => out };
       };
     },
@@ -118,6 +121,7 @@ async function lookUp(link = LINK) {
 
 beforeEach(() => {
   demo = false;
+  holding = null;
   features = { ...QC.FEATURES };
   installed = [plugin()];
   catalog = [sample(), sample({ name: 'commitlint', title: 'Commit message check', purpose: 'reads commit subjects', category: 'checks' })];
@@ -227,19 +231,109 @@ describe('add from link', () => {
     expect(sent('fetch')).toHaveLength(0);
   });
 
-  it('shows source, commit, event, environment name and the ticked powers, and sends the ones left ticked', async () => {
+  it('shows source, commit, event, environment name and the powers, all ticked but push-force, and sends the ticked ones', async () => {
     await board();
     await lookUp();
     const d = dialog();
     for (const part of [LINK, COMMIT, 'after a task is merged', 'PING_URL', 'small tasks']) expect(text(d).toLowerCase()).toContain(part.toLowerCase());
     const boxes = [...d.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
-    expect(boxes.map((b) => [b.value, b.checked])).toEqual([['approve', true], ['push-force', true]]);
+    expect(boxes.map((b) => [b.value, b.checked])).toEqual([['approve', true], ['push-force', false]]);
     expect(boxes[1].closest('ul')).not.toBe(boxes[0].closest('ul'));
-    boxes[1].click();
     button('Add and turn on', d).click();
     await settle();
     expect(sent('fetch').map((c) => c.body)).toEqual([{ do: 'fetch', source: LINK, commit: COMMIT, seen: 'fake-seen', on: true, may: ['approve'] }]);
     expect(($('plugin-link') as HTMLInputElement).value).toBe('');
+  });
+
+  it('gives push-force when the user ticks it in the same dialog', async () => {
+    await board();
+    await lookUp();
+    dialog().querySelector<HTMLInputElement>('input[value="push-force"]')!.click();
+    button('Add and turn on', dialog()).click();
+    await settle();
+    expect(sent('fetch')[0].body.may).toEqual(['approve', 'push-force']);
+  });
+
+  /** The value of a fact in the dialog, by its label. */
+  const fact = (label: string) => text([...dialog().querySelectorAll('dt')].find((x) => text(x) === label)?.nextElementSibling);
+
+  it('shows the real name, the author, the number of files, and marks an event this version does not send', async () => {
+    onPlugin = () => ({ body: look({ author: 'Example Person', fileCount: 7, laterEvents: ['task.renamed'] }) });
+    await board();
+    await lookUp();
+    expect(fact('Name')).toBe('ping');
+    expect(fact('Author')).toBe('Example Person');
+    expect(fact('Files')).toBe('7');
+    expect(fact('When')).toBe('After a task is merged after.merge, task.renamed (needs a newer Ravenseat)');
+  });
+
+  it('says unknown when the server sends no number of files, and not named when there is no author', async () => {
+    await board();
+    await lookUp();
+    expect(fact('Files')).toBe('unknown');
+    expect(fact('Author')).toBe('not named');
+  });
+
+  it.each([
+    ['Queue', () => $('room-queue').click()],
+    // plans/plans.js is not on this page: this is what it does to the board (selectRoom), which stays under it.
+    ['Plans', () => void document.body.classList.add('room-plans')],
+  ])('a look-up that is done after the user went to %s opens no dialog there, and says so', async (_room, go) => {
+    await board();
+    holding = [];
+    await lookUp();
+    go();
+    await settle();
+    holding.shift()!();
+    await settle();
+    expect(dialog().parentElement!.hidden).toBe(true);
+    expect(text($('message'))).toContain('Ping a room is ready to review');
+    expect(sent('fetch')).toHaveLength(0);
+    // The link is still there, so the way back is one press.
+    holding = null;
+    document.body.classList.remove('room-plans');
+    $('show-plugins').click();
+    await settle();
+    expect(($('plugin-link') as HTMLInputElement).value).toBe(LINK);
+  });
+
+  it('a fetch that fails after the user left the tab says so where the user is', async () => {
+    onPlugin = (b) => (b.do === 'fetch' ? { status: 409, body: { ok: false, message: 'GitHub did not answer.' } } : { body: look() });
+    await board();
+    await lookUp();
+    holding = [];
+    button('Add and turn on', dialog()).click();
+    await settle();
+    $('room-queue').click();
+    holding.shift()!();
+    await settle();
+    expect(text($('message'))).toContain('GitHub did not answer.');
+    expect($('message').getAttribute('role')).toBe('alert');
+  });
+
+  it('the keys of the board do nothing while the dialog is open, and Escape closes it', async () => {
+    await board();
+    await lookUp();
+    const press = (key: string, more: object = {}) => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more }));
+    expect(dialog().contains(document.activeElement)).toBe(true);
+    press('/');
+    press('g');
+    press('q');
+    press('?');
+    press('k', { ctrlKey: true });
+    await settle();
+    expect(main().className).toContain('plugins');
+    expect($('keys-background').hidden).toBe(true);
+    expect($('palette-background').hidden).toBe(true);
+    expect(dialog().parentElement!.hidden).toBe(false);
+    press('Escape');
+    await settle();
+    expect(dialog().parentElement!.hidden).toBe(true);
+    // The same keys work again.
+    (document.activeElement as HTMLElement).blur();
+    press('g');
+    press('q');
+    expect(main().className).toContain('flat');
   });
 
   it('Add only leaves it off with no powers; a plugin this version cannot turn on has only that button', async () => {
@@ -318,16 +412,45 @@ describe('installed plugins', () => {
   it('an update asks about new powers only, and names the version that was shown', async () => {
     onPlugin = (b) =>
       b.do === 'update-look'
-        ? { body: { ok: true, name: 'ping', upToDate: false, version: '1.3.0', from: { version: '1.2.0', commit: COMMIT }, commit: 'b'.repeat(40), digest: 'fake-digest', mayBeFork: false, changes: [{ rel: 'ping.mjs', change: 'changed', diff: ['+ x'] }], given: ['approve'], fresh: [{ power: 'push', why: null, what: 'pushes', known: true }], later: [], leftOut: [], edited: false, on: true } }
+        ? { body: { ok: true, name: 'ping', upToDate: false, version: '1.3.0', from: { version: '1.2.0', commit: COMMIT }, commit: 'b'.repeat(40), digest: 'fake-digest', mayBeFork: false, changes: [{ rel: 'ping.mjs', change: 'changed', diff: ['+ x'] }], given: ['approve'], fresh: [{ power: 'push', why: null, what: 'pushes', known: true }, { power: 'push-force', why: null, what: 'force pushes', known: true }], later: [], leftOut: [], edited: false, on: true } }
         : { body: { ok: true, name: 'ping' } };
     await board();
     button('Update', main()).click();
     await settle();
     expect(sent('update')).toHaveLength(0);
-    expect([...dialog().querySelectorAll<HTMLInputElement>('input')].map((b) => b.value)).toEqual(['push']);
+    expect([...dialog().querySelectorAll<HTMLInputElement>('input')].map((b) => [b.value, b.checked])).toEqual([['push', true], ['push-force', false]]);
     button('Update', dialog()).click();
     await settle();
     expect(sent('update')[0].body).toEqual({ do: 'update', name: 'ping', commit: 'b'.repeat(40), digest: 'fake-digest', may: ['push'], discardEdits: false });
+  });
+
+  it.each([
+    ['Test', { ok: true, ran: false, name: 'ping', event: 'after.merge', limitSec: 30, warning: [] }],
+    ['Update', { ok: true, name: 'ping', upToDate: false, version: '1.3.0', from: { version: '1.2.0' }, commit: COMMIT, digest: 'fake-digest', changes: [], given: [], fresh: [], later: [], leftOut: [], edited: false }],
+  ])('%s opens no dialog when the user left the tab while it was getting ready', async (label, body) => {
+    onPlugin = () => ({ body });
+    await board();
+    holding = [];
+    button(label, main()).click();
+    await settle();
+    $('room-queue').click();
+    holding.shift()!();
+    await settle();
+    expect(dialog().parentElement!.hidden).toBe(true);
+    expect(text($('message'))).toContain(`press ${label} again`);
+  });
+
+  it('pressing the Plugins tab again reads the list again, and keeps what is typed', async () => {
+    await board();
+    const field = $('plugin-link') as HTMLInputElement;
+    field.value = 'https://github.com/exa';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    installed = [plugin({ title: 'Changed in the terminal' })];
+    $('show-plugins').click();
+    await settle();
+    expect(text(main().querySelector('[data-plugin="ping"]'))).toContain('Changed in the terminal');
+    expect(($('plugin-link') as HTMLInputElement).value).toBe('https://github.com/exa');
+    expect(calls.filter((c) => c.path === '/api/plugins')).toHaveLength(2);
   });
 
   it('a remove asks first, and asks about changed files before they are deleted', async () => {
