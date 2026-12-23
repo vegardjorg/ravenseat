@@ -28,6 +28,7 @@ import {
   attemptRows, dailyUsageFor, findGone, findTranscript, findWithoutAgent, loadSlotsLine, logStart, makeTrackBlocks, markStarted, measureLoad, readTimeLog,
   missionMark, reserveAttempt, runningAttempt, scratchpadFor, scratchpadHint, syncAttempts, takenForMigr, trackReport, trackRoots,
 } from './tracks.mjs';
+import { autoPack } from './batch.mjs';
 import { askedLine, recordCodeVerdicts, triageReason, triageState, writeTriageSteps } from './triage.mjs';
 import { detectPushes, logEvent, logLoad, logQueueSession } from './events.mjs';
 import { roundHintLines } from './events.mjs';
@@ -614,6 +615,13 @@ export async function cmdFill() {
   const identity = GI.readIdentity(GIT_ROOT);
   if (identity.refused)
     console.log(`WARNING: ravenseat merge will refuse this git identity (${identity.ident || 'none'}): a test or missing address would end up in every merge commit. Fix it now: ${GI.IDENTITY_FIX}`);
+  // BATCH-AUTO-PACK-1: the batch queue is packed before the selection, so a packed task can take a slot in this fill.
+  if (!ids.length) {
+    const packed = autoPack();
+    for (const l of packed.lines) console.log(l);
+    const mode = require('./lib/autonomy.js').modeOf(CONFIG);
+    for (const l of require('./lib/autonomyLog.js').recordDecisions(FOLDER, packed.skips.map((s) => ({ step: 'pack', ...s })), { mode }).lines) console.log(l);
+  }
   // AUD-B1-4: one read for everything before the lock up to the cloud send (only logs, the usage and guards read it).
   let pre = read();
   const usage = dailyUsageFor(pre);

@@ -10,4 +10,6 @@ node scripts/orchestrator/queue.mjs batch pack <id> <id> ... --id <new-id> [--ti
       in the default title, and the answer says "N bonuses taken along".)
 node scripts/orchestrator/queue.mjs batch pack --auto [--execute]   (proposals for the ready groups, with id <prefix>S<n>;
                                                                --execute packs all of them in one write)
+     (with autonomy.transitions safe or full the pulse and fill do this themselves: a group at its lower target, or one
+      whose oldest task has waited over 24 hours; one AUTO PACK line each. This command packs earlier.)
 node scripts/orchestrator/queue.mjs batch pack --by-file [--execute]   (one track per hot file: small tasks and review rests that share an owned file; prints the gate cycles saved)

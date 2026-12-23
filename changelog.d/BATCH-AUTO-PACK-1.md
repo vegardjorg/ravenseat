@@ -1,0 +1,1 @@
+Added: Small tasks in the batch queue no longer wait for someone to pack them: the pulse and `fill` pack a group once it is large enough or its oldest task has waited over 24 hours, and `ravenseat undo` takes a pack back.

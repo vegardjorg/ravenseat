@@ -25,7 +25,7 @@ bonus; `priority_bonus` overrides.
 K (client/UI/ordinary code) 90-120 min of content; D (database/RPC/contract changes) about 40; D+ (new tables,
 retention, unauthenticated endpoints, shared-function patches) 25-30, never merged with other work; U (investigation)
 about 60. Fixed overhead per track is large (see `${CLAUDE_PLUGIN_ROOT}/docs/orchestration.md`), so small tasks go in the batch queue
-(`"batched": true`) and are packed into right-sized tracks with `ravenseat batch pack`.
+(`"batched": true`) and the pulse and `fill` pack them into right-sized tracks (`ravenseat batch pack` does it earlier).
 
 ## Limits
 

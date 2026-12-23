@@ -3,6 +3,10 @@ U about 60), and that do not block anything, are added with "batched": true. The
 (not even with --force) and are counted separately in show/state. `add`/`edit` reject batched for D+, for tasks other
 open tasks depend on (depends_on), and for tasks with an open owner question; and a task depending on one in the batch queue.
 `edit <id> --json '{"batched":false}'` takes it out again. The logic: queueLogic.batch*.
+With autonomy.transitions safe or full the pulse and fill pack by themselves: a group at its lower target, or one whose
+oldest task has waited over 24 hours since it was added or approved (a lone task then starts by itself). Left out:
+proposed, parked and held tasks, and those with an open owner question, an unmet dependency or a file an active task owns.
+`undo` takes such a pack back, and its tasks then wait until you pack them. `batch pack` packs earlier.
 The small-task guard: `add` rejects a task with an explicit content_min below the class's lower target when it is not D+,
 does not block and is not waiting on the owner: <= 10 min must be fixed now or batched (owner option), over 10 min with
 value <= 7 must be batched, and without value the owner is asked. `"own_track": "<reason>"` overrides. The logic:

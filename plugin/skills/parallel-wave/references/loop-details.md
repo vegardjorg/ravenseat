@@ -17,7 +17,8 @@ Part of the `parallel-wave` skill. The core states each step in one or two lines
      stopped stays stopped. Otherwise little status text: one plain line after each merge or fix, nothing after a
      background notification that changes nothing for the owner. Keep turns short; a hand-back does not start a
      full round before the owner's message is answered (REVIEW-PILE 11.12).
-   - **Batch queue:** check `ravenseat batch` when filling: a group marked "READY FOR PACKING" is packed with
+   - **Batch queue:** it packs itself: the pulse and `fill` pack a group at its lower target, or one whose oldest task
+     has waited over 24 hours (`AUTO PACK` lines). To pack earlier, or with `autonomy.transitions` off, run
      `ravenseat batch pack --auto` (proposal) and `--auto --execute`.
    - **Intake triage:** when `fill` prints `TRIAGE <n> task(s) first`, the block also has a `triage` agent per task
      (read-only, cheap); start it like the others. It answers `TRIAGE ready|done|stale|adjust`; record that with

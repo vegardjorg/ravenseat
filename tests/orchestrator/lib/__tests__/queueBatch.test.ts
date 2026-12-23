@@ -9,8 +9,9 @@
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
-import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync } from 'fs';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
+import { execFile, execFileSync } from 'child_process';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, realpathSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -586,6 +587,210 @@ describe('the next step when only the batch queue is left (IN-10b #46)', () => {
     expect(B.batchOnlyLine({ tasks: [...one.tasks, up('W')] })).toBeNull();
     expect(B.batchOnlyLine({ tasks: [up('W')] })).toBeNull();
   });
+});
+
+describe('BATCH-AUTO-PACK-1: autoPackPlan, what the queue packs by itself', () => {
+  type Extra = Partial<Task> & Record<string, unknown>;
+  type Left = { parts: string[]; why: string; refused?: boolean };
+  type Plan = (q: Queue, o: { now: number; except?: Set<string>; left?: Left[] }) => Proposed[];
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const B = require('../../../../plugin/scripts/orchestrator/lib/logic/batch.js') as { autoPackPlan: Plan };
+  const NOW = Date.parse('2026-12-23T12:00:00.000Z');
+  const hoursAgo = (h: number) => new Date(NOW - h * 3_600_000).toISOString();
+  const small = (id: string, field: Extra = {}) => up(id, { batched: true, added_at: hoursAgo(1), ...field } as Partial<Task>);
+  const plan = (tasks: Task[], extra: object = {}, o: { except?: Set<string>; left?: Left[] } = {}) =>
+    B.autoPackPlan({ projects: REGISTER, tasks, ...extra } as Queue, { now: NOW, ...o }).map((p) => ({ parts: p.parts, out: p.out }));
+
+  it('a group at its lower target is packed; one minute under it is not', () => {
+    expect(plan([small('VA-1', { content_min: 45 }), small('VA-2', { content_min: 45 })])).toEqual([{ parts: ['VA-1', 'VA-2'], out: false }]);
+    expect(plan([small('VA-1', { content_min: 45 }), small('VA-2', { content_min: 44 })])).toEqual([]);
+  });
+
+  it('a group under the target is packed when its oldest task has waited over 24 hours, and not before', () => {
+    const group = (h: number) => [small('VA-1', { added_at: hoursAgo(h) }), small('VA-2')];
+    expect(plan(group(24))).toEqual([]);
+    expect(plan(group(24.1))).toEqual([{ parts: ['VA-1', 'VA-2'], out: false }]);
+  });
+
+  it('the wait counts from the approval when that is later than the add; one lone old task leaves the batch queue', () => {
+    expect(plan([small('VA-1', { added_at: hoursAgo(90), approved: hoursAgo(2) })])).toEqual([]);
+    expect(plan([small('VA-1', { added_at: hoursAgo(90), approved: hoursAgo(25) })])).toEqual([{ parts: ['VA-1'], out: true }]);
+  });
+
+  it('a task without a readable added time counts as new and is not packed for its age', () => {
+    for (const added_at of [undefined, 'yesterday', '']) expect(plan([small('VA-1', { added_at })])).toEqual([]);
+    expect(plan([small('VA-1', { added_at: hoursAgo(90), approved: 'soon' })])).toEqual([]);
+  });
+
+  it('left out, while the rest of the group is packed: proposed, owner question, parked, held, dependency, claimed file, paused project, undone pack', () => {
+    const rest = [small('VA-1', { content_min: 45 }), small('VA-2', { content_min: 45 })];
+    const running = up('VA-9', { status: 'running', owned_files: ['lib/a.ts'] });
+    const cases: Extra[] = [
+      { status: 'proposed' },
+      { waiting_on: ['Q5'] },
+      { merge_waiting_on: ['Q5'] },
+      { parked: { from: hoursAgo(1), reason: 'later' } },
+      { hold: { reason: 'the owner holds it', from: hoursAgo(1) } },
+      { depends_on: ['VA-9'] },
+      { owned_files: ['lib/a.ts'] },
+      { pack_undone: hoursAgo(1) },
+    ];
+    for (const c of cases) {
+      const odd = small('VA-0', { content_min: 20, added_at: hoursAgo(90), ...c });
+      expect(plan([running, odd, ...rest]), JSON.stringify(c)).toEqual([{ parts: ['VA-1', 'VA-2'], out: false }]);
+      expect(plan([running, odd]), JSON.stringify(c)).toEqual([]);
+    }
+    // An answered question, a hold that ended and a park whose time has passed are no reason to wait.
+    const free = small('VA-0', { added_at: hoursAgo(90), waiting_on: ['Q5'], parked: { from: hoursAgo(9), to: hoursAgo(1), reason: 'x' } });
+    expect(plan([free], { resolved: ['Q5'] })).toEqual([{ parts: ['VA-0'], out: true }]);
+    expect(plan([free], { resolved: ['Q5'], projects: { ui: { ...REGISTER.ui, pause: true } } })).toEqual([]);
+  });
+
+  it('never over the upper target: it splits, and bonus minutes count', () => {
+    const three = ['VA-1', 'VA-2', 'VA-3'].map((id) => small(id, { content_min: 70, added_at: hoursAgo(30) }));
+    expect(plan(three).map((p) => p.parts)).toEqual([['VA-1'], ['VA-2'], ['VA-3']]);
+    const four = ['VA-1', 'VA-2', 'VA-3', 'VA-4'].map((id) => small(id, { content_min: 50 }));
+    expect(plan(four).map((p) => p.parts)).toEqual([['VA-1', 'VA-2'], ['VA-3', 'VA-4']]);
+    const bonus = [{ time: T1, text: 'three findings', findings: 3 }];
+    const full = [small('VA-1', { content_min: 60, bonus }), small('VA-2', { content_min: 55 }), small('VA-3', { content_min: 40 })];
+    expect(plan(full).map((p) => p.parts)).toEqual([['VA-1', 'VA-3']]);
+  });
+
+  it('classes and projects are never mixed', () => {
+    const old = { added_at: hoursAgo(30) };
+    expect(plan([small('VA-1', old), small('VA-2', { ...old, class: 'U' }), small('KU-1', old)]).map((p) => p.parts)).toEqual([['VA-1'], ['VA-2'], ['KU-1']]);
+  });
+
+  it('a stopped or draining queue: nothing is packed', () => {
+    const ready = [small('VA-1', { content_min: 50 }), small('VA-2', { content_min: 50 })];
+    expect(plan(ready, { drain: { since: hoursAgo(1), reason: 'night' } })).toEqual([]);
+  });
+
+  it('undo takes an automatic pack back, but not once the packed task has started or another task depends on it', () => {
+    type Undo = (q: Queue, o: { by: string; now: string }) => { error: string[] };
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { undoEntry } = require('../../../../plugin/scripts/orchestrator/lib/logic/edit.js') as { undoEntry: Undo };
+    const packed = (field: Extra = {}, more: Task[] = [], action = 'batch pack') =>
+      ({
+        projects: REGISTER,
+        tasks: [small('VA-1', { status: 'cancelled' }), up('VA-S1', { merged_from: ['VA-1'], ...field } as Partial<Task>), ...more],
+        changelog: [
+          { nr: 1, at: hoursAgo(1), by: 'x', action, changes: [{ id: 'VA-1', field: 'status', before: 'waiting', after: 'cancelled' }, { id: 'VA-S1', field: 'status', before: 'cancelled', after: 'waiting' }] },
+        ],
+      }) as unknown as Queue;
+    const undo = (q: Queue) => undoEntry(q, { by: 'test', now: hoursAgo(0) }).error.join('; ');
+    const q = packed();
+    expect(undo(q)).toBe('');
+    expect(q.tasks.map((o) => o.status)).toEqual(['waiting', 'cancelled']);
+    expect(plan(q.tasks)).toEqual([]);
+    expect(undo(packed({ status: 'running' }))).toContain('VA-S1 status has changed since');
+    expect(undo(packed({}, [up('VA-7', { depends_on: ['VA-S1'] })]))).toContain('VA-7 depends on it now');
+    expect(undo(packed({}, [], 'edit'))).toContain('status cannot be undone');
+  });
+
+  it('a group batchPack refuses is left out with its reason, and the others go on', () => {
+    // The project is not in the register, so the new task would not pass the add rules.
+    const bad = ['GH-1', 'GH-2'].map((id) => small(id, { project: 'ghost', content_min: 50 }));
+    const left: Left[] = [];
+    expect(plan([...bad, small('VA-1', { content_min: 50 }), small('VA-2', { content_min: 50 })], {}, { left })).toEqual([{ parts: ['VA-1', 'VA-2'], out: false }]);
+    expect(left).toEqual([expect.objectContaining({ parts: ['GH-1', 'GH-2'], refused: true, why: expect.stringContaining('ghost') })]);
+  });
+});
+
+describe('BATCH-AUTO-PACK-1: the pulse and fill pack the batch queue (queue.mjs, temporary repo)', () => {
+  const QUEUE_MJS = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
+  let folder: string;
+  let env: NodeJS.ProcessEnv;
+  const recent = () => new Date(Date.now() - 3_600_000).toISOString();
+  const two = () => ['VA-1', 'VA-2'].map((id) => up(id, { batched: true, content_min: 50, added_at: recent() }));
+  const readQueue = (): Queue => JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8'));
+  const byId = (id: string) => readQueue().tasks.find((o) => o.id === id);
+  const run = (args: string[]) =>
+    new Promise<{ code: number | null; out: string }>((resolve) => {
+      execFile(process.execPath, [QUEUE_MJS, ...args], { cwd: join(folder, 'repo'), env, encoding: 'utf8', timeout: 90_000 }, (e, stdout, stderr) =>
+        resolve({ code: e ? (typeof e.code === 'number' ? e.code : null) : 0, out: `${stdout}\n${stderr}` }),
+      );
+    });
+  const pulse = () => run(['pulse-check', '--agent']);
+  const fill = () => run(['fill', '--scratchpad', join(folder, 'scratch'), '--over-load']);
+  const setup = (tasks: Task[], { transitions = 'safe', extra = {} }: { transitions?: string; extra?: object } = {}) => {
+    seedQueue(folder, { projects: REGISTER, tasks, extra: { next_migr: 100, ...extra } });
+    writeFileSync(
+      join(folder, 'queue.config.json'),
+      JSON.stringify({ baseBranch: 'main', gates: { quick: [], full: [] }, gateEvidence: { mode: 'off' }, baseGate: { enabled: false }, gitSurface: 'off', autonomy: { transitions } }),
+    );
+  };
+
+  beforeEach(() => {
+    folder = realpathSync.native(mkdtempSync(join(tmpdir(), 'queue-autopack-')));
+    const repo = join(folder, 'repo');
+    mkdirSync(repo);
+    mkdirSync(join(folder, 'scratch'));
+    const git = (args: string[]) =>
+      execFileSync('git', ['-C', repo, '-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', ...args], { env: cleanEnvNoGit(), stdio: 'ignore', timeout: 30_000 });
+    git(['init', '-q', '-b', 'main']);
+    writeFileSync(join(repo, 'README.md'), 'init\n');
+    git(['add', 'README.md']);
+    git(['commit', '-q', '-m', 'init']);
+    env = cleanEnvNoGit({
+      QUEUE_FOLDER: folder,
+      QUEUE_CONFIG: join(folder, 'queue.config.json'),
+      QUEUE_ROOT: repo,
+      QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: join(folder, 'times.jsonl'),
+      QUEUE_WAIT: 'off',
+      QUEUE_STUCK_PIGGYBACK: 'off',
+    });
+  });
+  afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+  it('a pulse packs a group at its lower target, and the next fill with a free slot starts it', async () => {
+    setup(two());
+    const p = await pulse();
+    expect(p.out).toMatch(/^AUTO PACK: Packed VA-S1 \(K, 100 min, status waiting\) from VA-1, VA-2 .*undo: ravenseat undo/m);
+    expect(p.out).toMatch(/^START 1/m);
+    expect(byId('VA-S1')).toMatchObject({ status: 'waiting', merged_from: ['VA-1', 'VA-2'] });
+    const f = await fill();
+    expect(f.code, f.out).toBe(0);
+    expect(byId('VA-S1')?.status).toBe('running');
+  }, 120_000);
+
+  it('a pulse and a fill at the same time make one pack, never a task in two; fill packs before it picks', async () => {
+    setup(two());
+    const [, f] = await Promise.all([pulse(), fill()]);
+    expect(f.code, f.out).toBe(0);
+    expect(readQueue().tasks.filter((o) => o.merged_from).map((o) => o.merged_from)).toEqual([['VA-1', 'VA-2']]);
+    expect(byId('VA-S1')?.status).toBe('running');
+  }, 120_000);
+
+  it('a task whose mission cannot be read is named once and the others go on; undo takes a pack back for good', async () => {
+    const missing = up('KU-1', { batched: true, mission: 'docs/gone.md' });
+    setup([missing, up('KU-2', { batched: true, added_at: recent() }), ...two()]);
+    const p = await pulse();
+    expect(p.out).toMatch(/AUTO SKIP KU-1, KU-2 \(pack\): .*could not find the mission file/);
+    expect(p.out).toContain('Packed VA-S1');
+    expect(byId('KU-1')).toMatchObject({ status: 'waiting', batched: true });
+    expect((await pulse()).out).not.toContain('AUTO SKIP');
+
+    const u = await run(['undo']);
+    expect(u.code, u.out).toBe(0);
+    expect(byId('VA-1')).toMatchObject({ status: 'waiting', batched: true });
+    expect(byId('VA-S1')?.status).toBe('cancelled');
+    expect((await pulse()).out).not.toContain('AUTO PACK');
+    expect(byId('VA-1')?.status).toBe('waiting');
+  }, 120_000);
+
+  it('autonomy off packs nothing and prints the hint as today; a drained queue packs nothing either', async () => {
+    setup(two(), { transitions: 'off' });
+    expect((await pulse()).out).not.toContain('AUTO PACK');
+    const f = await fill();
+    expect(f.out).toContain('In the batch queue, not started alone: VA-1, VA-2. ravenseat batch packs them');
+    expect(readQueue().tasks.map((o) => [o.id, o.status])).toEqual([['VA-1', 'waiting'], ['VA-2', 'waiting']]);
+    setup(two(), { extra: { drain: { since: recent(), reason: 'night' } } });
+    expect((await pulse()).out).not.toContain('AUTO PACK');
+    await fill();
+    expect(readQueue().tasks.map((o) => [o.id, o.status])).toEqual([['VA-1', 'waiting'], ['VA-2', 'waiting']]);
+  }, 120_000);
 });
 
 describe('queue.mjs batch (against a copy of the queue)', () => {

@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { a, BASE, branchFor, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, PREFIX, read, require } from '../context.mjs';
+import { autoPack } from '../batch.mjs';
 import { logEvent } from '../events.mjs';
 import { readStallState, writeStallState } from '../idleOk.mjs';
 import { evidenceReader } from '../merge.mjs';
@@ -1244,5 +1245,25 @@ export function autoReentryStep(queue, { heldIds = new Set(), scratch = '<scratc
     }
   } catch (e) {
     return { ...none, lines: [`(auto re-entry: ${String(e?.message ?? e).split('\n')[0]}; nothing was prepared)`] };
+  }
+}
+
+// ---- Auto pack of the batch queue (BATCH-AUTO-PACK-1; cli/batch.mjs autoPack) ------------------------------------
+
+/**
+ * Packs the groups of the batch queue that are ready, or whose oldest task has waited over 24 hours, so START can name
+ * the packed task in this same pulse. Off, or from a track worktree: nothing. A refused group is noted as a skip, which
+ * the autonomy log prints once. Returns { lines, changed }. Never throws.
+ */
+export function autoPackStep(queue) {
+  if (AU.modeOf(CONFIG) === 'off') return { lines: [], changed: false };
+  if (fromTrackWorktree()) return { lines: [], changed: false };
+  try {
+    const r = autoPack(queue);
+    for (const s of r.skips) note('pack', s);
+    return { lines: r.lines, changed: r.changed };
+  } catch (e) {
+    // `changed`: a package before the error may be written, so the pulse reads the queue again.
+    return { lines: [`(auto pack: ${String(e?.message ?? e).split('\n')[0]}; the batch queue waits for the next pulse)`], changed: true };
   }
 }

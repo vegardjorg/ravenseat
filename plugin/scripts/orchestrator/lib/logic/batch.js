@@ -9,10 +9,12 @@
 // Tested in lib/__tests__/queueBatch.test.ts and queueSmall.test.ts (through queueLogic.js).
 // =============================================================
 
-const { WITHOUT_PROJECT, WITHOUT_FEATURE, isExternalRow, inBatchQueue, openTask, openQuestion, bonusFindings, bonusFiles } = require('./base.js');
-const { projectFor, projectOrder } = require('./projects.js');
+const { WITHOUT_PROJECT, WITHOUT_FEATURE, isExternalRow, inBatchQueue, openTask, openQuestion, bonusFindings, bonusFiles, holdOf } = require('./base.js');
+const { projectFor, projectOrder, projectPaused } = require('./projects.js');
 const { validate } = require('./validate.js');
-const { norm, childrenMap, successors } = require('./conflicts.js');
+const { norm, childrenMap, successors, blockerParts, mergeWaitingOn, softLockOverlaps } = require('./conflicts.js');
+const { parkedNow } = require('./ranking.js');
+const { drainOf } = require('./guards.js');
 const { clientOf } = require('../taskFields.js');
 
 /** The default client id (the registry's first), loaded on use. */
@@ -306,11 +308,15 @@ function batchId(pid, register, used, taken = () => false) {
  * FILL-MSG-1: `taken(id)` says an id is taken outside the queue file (the caller: a mission file <dataFolder>/mission/<id>.md
  * already exists), so --auto --execute never proposes an id it would then refuse as "mission file already exists".
  * `left`: an array that gets each rest of a ready group that is not proposed, { pid, class, parts, sum, why }.
+ * What only the automatic packing sets (autoPackPlan): `only(task)` leaves out the other tasks; `agedBefore` (ms) also
+ * proposes a package under the lower target when a task in it has waited since before that time; `neverOver` splits
+ * instead of filling a short package past the upper target, and counts the bonus minutes batchPack adds.
  * @param {object} queue
- * @param {{ taken?: (id: string) => boolean, maxFiles?: number|null, checkCycles?: boolean, left?: object[]|null }} [o]
+ * @param {{ taken?: (id: string) => boolean, maxFiles?: number|null, checkCycles?: boolean, left?: object[]|null,
+ *   only?: ((o: object) => boolean)|null, agedBefore?: number|null, neverOver?: boolean }} [o]
  * @returns {{ id: string|null, pid: string, class: string, parts: string[], sum: number, out: boolean }[]}
  */
-function batchSuggestion(queue, { taken = () => false, maxFiles = null, checkCycles = false, left = null } = {}) {
+function batchSuggestion(queue, { taken = () => false, maxFiles = null, checkCycles = false, left = null, only = null, agedBefore = null, neverOver = false } = {}) {
   const register = queue.projects ?? {};
   const perId = new Map((queue.tasks ?? []).map((o) => [o.id, o]));
   // An archived task's id is taken too (add refuses it; audit 11.12).
@@ -333,10 +339,12 @@ function batchSuggestion(queue, { taken = () => false, maxFiles = null, checkCyc
     });
   // FR-150: a task that holds review items of a task not yet done is left out (batchPack would refuse it anyway); it
   // is proposed again once its sources are done.
-  const held = (r) => heldOpenItems(queue.tasks, r.id).length > 0;
+  const held = (r) => heldOpenItems(queue.tasks, r.id).length > 0 || (only != null && !only(perId.get(r.id)));
+  const aged = (id) => agedBefore != null && (waitingSince(perId.get(id)) ?? Infinity) < agedBefore;
+  const minutes = (r) => r.content_min + (neverOver ? bonusOf([perId.get(r.id)]).findings * BONUS_FINDING_MIN : 0);
   for (const g0 of batchGroups(queue)) {
     const g = g0.tasks.some(held) ? regroup(g0, g0.tasks.filter((r) => !held(r))) : g0;
-    if (!g.ready || g.invalid) continue;
+    if (g.invalid || !(g.ready || g.tasks.some((r) => aged(r.id)))) continue;
     // Split on open owner questions (normally none: the batch queue does not accept such), in order of first occurrence.
     const perSp = new Map();
     for (const r of g.tasks) {
@@ -365,20 +373,22 @@ function batchSuggestion(queue, { taken = () => false, maxFiles = null, checkCyc
         for (const r of rows) {
           const rFiles = filesOf(r.id);
           const roomy = open.filter((b) => new Set([...b.files, ...rFiles]).size <= fileCap);
-          const fit = roomy.find((b) => b.sum + r.content_min <= g.measure.max) ?? roomy.find((b) => b.sum < g.measure.min);
+          const fit =
+            roomy.find((b) => b.load + minutes(r) <= g.measure.max) ?? (neverOver ? undefined : roomy.find((b) => b.sum < g.measure.min));
           if (fit) {
             fit.parts.push(r.id);
             fit.sum += r.content_min;
+            fit.load += minutes(r);
             for (const f of rFiles) fit.files.add(f);
           } else {
-            // Every open package still under the lower target refused this task for its files only.
-            const short = open.filter((b) => b.sum < g.measure.min);
+            // The open packages still under the lower target that refused this task for its files.
+            const short = open.filter((b) => b.sum < g.measure.min && !roomy.includes(b));
             for (const b of short) b.capped = true;
-            open.push({ parts: [r.id], sum: r.content_min, files: new Set(rFiles), capped: short.length > 0 });
+            open.push({ parts: [r.id], sum: r.content_min, load: minutes(r), files: new Set(rFiles), capped: short.length > 0 });
           }
         }
         for (const b of open) {
-          if (b.sum >= g.measure.min) packages.push(b);
+          if (b.sum >= g.measure.min || b.parts.some(aged)) packages.push(b);
           else leave(g, b);
         }
       }
@@ -403,9 +413,58 @@ function batchSuggestion(queue, { taken = () => false, maxFiles = null, checkCyc
     if (!r.error.length) {
       kept.push(p);
       probe = trial;
-    } else left?.push({ pid: p.pid, class: p.class, parts: p.parts, sum: p.sum, why: r.error.join('; ') });
+    } else left?.push({ pid: p.pid, class: p.class, parts: p.parts, sum: p.sum, why: r.error.join('; '), refused: true });
   }
   return kept;
+}
+
+// ---- Automatic packing (BATCH-AUTO-PACK-1, owner 23.12) -----------------------------------------------------------
+/** A small task that has waited this long is packed even when its group is under the lower target. */
+const AUTO_PACK_WAIT_MS = 24 * 3_600_000;
+/** An automatic package owns at most this many files, as `batch pack --auto` (7 or more raise the fix-round rate). */
+const AUTO_PACK_MAX_FILES = 6;
+
+/** Since when the task waits (ms): its add, or its approval when that is later. null (counts as new) when unreadable. */
+function waitingSince(o) {
+  const added = Date.parse(o?.added_at ?? '');
+  if (!Number.isFinite(added)) return null;
+  if (o.approved == null) return added;
+  const approved = Date.parse(o.approved);
+  return Number.isFinite(approved) ? Math.max(added, approved) : null;
+}
+
+/**
+ * May the queue pack this batched task by itself? Only when nothing but the batch queue keeps it from starting: the
+ * blockers of a start (proposed, an owner question, a dependency, an open block, files an active task owns) with
+ * `batched` taken off. Also not while parked, held, in a paused project or with an open question before its merge, nor
+ * when `ravenseat undo` took an automatic pack of it back (pack_undone, logic/edit.js).
+ */
+function autoPackable(o, queue, now) {
+  if (o.pack_undone || holdOf(o) || parkedNow(o, now) || projectPaused(o, queue.projects ?? {})) return false;
+  if (mergeWaitingOn(o, queue.resolved).length) return false;
+  // A soft file lock lets a start through; here it waits, so a whole package never carries one part's overlap.
+  if (softLockOverlaps(o, queue.tasks ?? []).length) return false;
+  return !blockerParts({ ...o, batched: false }, queue.tasks ?? [], queue.resolved ?? []).length;
+}
+
+/**
+ * What the pulse and fill pack by themselves (cli/batch.mjs autoPack): batchSuggestion over the tasks autoPackable lets
+ * through, never over the upper target, and also a package under the lower target when a task in it has waited over
+ * AUTO_PACK_WAIT_MS. Empty while the queue is drained. `except`: ids a try in the same call refused.
+ * @param {object} queue
+ * @param {{ now?: number, taken?: (id: string) => boolean, except?: Set<string>, left?: object[]|null }} [o]
+ */
+function autoPackPlan(queue, { now = Date.now(), taken, except = new Set(), left = null } = {}) {
+  if (drainOf(queue)) return [];
+  return batchSuggestion(queue, {
+    taken,
+    left,
+    maxFiles: AUTO_PACK_MAX_FILES,
+    checkCycles: true,
+    neverOver: true,
+    agedBefore: now - AUTO_PACK_WAIT_MS,
+    only: (o) => !except.has(o.id) && autoPackable(o, queue, now),
+  });
 }
 
 /**
@@ -660,6 +719,7 @@ module.exports = {
   batchOnlyLine,
   batchId,
   batchSuggestion,
+  autoPackPlan,
   batchPack,
   batchMissionText,
 };

@@ -275,6 +275,14 @@ const undoableCancel = (entry, e) =>
   e.field === 'status' &&
   e.after === 'cancelled' &&
   (e.before === 'waiting' || e.before === 'proposed');
+/**
+ * BATCH-AUTO-PACK-1: the status changes of a logged automatic pack (cli/batch.mjs autoPack) undo rolls back too: a part
+ * back from cancelled to waiting, and the packed task, which the entry gives as before: cancelled, while it still waits.
+ */
+const undoablePack = (entry, e) =>
+  entry?.action === 'batch pack' &&
+  e.field === 'status' &&
+  ((e.before === 'waiting' && e.after === 'cancelled') || (e.before === 'cancelled' && e.after === 'waiting'));
 
 /** Deep copy of a JSON value; undefined becomes null. */
 function cloneJson(x) {
@@ -587,7 +595,7 @@ function undoOne(queue, { by = null, now = new Date().toISOString(), show = fals
   let focusAffected = false;
   for (const e of entry.changes ?? []) {
     const who = changeWho(e);
-    if (e.id != null && UNDO_BLOCKED.has(e.field) && !undoableCancel(entry, e)) {
+    if (e.id != null && UNDO_BLOCKED.has(e.field) && !undoableCancel(entry, e) && !undoablePack(entry, e)) {
       error.push(`${who}: ${e.field} cannot be undone (use the command that owns the field)`);
       continue;
     }
@@ -654,6 +662,15 @@ function undoOne(queue, { by = null, now = new Date().toISOString(), show = fals
       if (batchedAffected.has(id))
         for (const f of batchedError(o, tasks, queue.resolved)) error.push(`${id}: ${f}`);
     }
+    if (entry.action === 'batch pack')
+      for (const id of affected) {
+        const o = perId.get(id);
+        // The next pulse would pack them again: they stay in the batch queue until someone packs them (logic/batch.js).
+        if (o.batched && o.status === 'waiting') o.pack_undone = now;
+        if (o.status !== 'cancelled') continue;
+        const waits = tasks.filter((x) => (x.depends_on ?? []).includes(id) && x.status !== 'done' && x.status !== 'cancelled').map((x) => x.id);
+        if (waits.length) error.push(`${id}: ${waits.join(', ')} depends on it now, so the pack cannot be undone`);
+      }
   }
   if (error.length) return { error, entry };
   if (show) return { error: [], entry, show: true };

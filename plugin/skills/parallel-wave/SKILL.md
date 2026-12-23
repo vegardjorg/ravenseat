@@ -93,8 +93,8 @@ The queue is `<dataFolder>/queue.json` in the MAIN tree; read it with `ravenseat
 
 1. **Fill:** ONE call `ravenseat fill --scratchpad <scratch>` (exit 4/5/6 = budget/night pause/wind-down); start ALL
    agents under "Start these in the SAME turn:" in the same turn with exactly that message, `triage` agents included
-   (record with `ravenseat triage <id> --verdict <v> --note "…"`). A batch group "READY FOR PACKING":
-   `ravenseat batch pack --auto`, then `--auto --execute`. At loop start and rounds without start/set:
+   (record with `ravenseat triage <id> --verdict <v> --note "…"`). The pulse and
+   `fill` pack ready batch groups themselves (autonomy off: `ravenseat batch pack --auto --execute`). At loop start and rounds without start/set:
    `ravenseat orchestrator pulse --session "<session>"`; on a repeated pulse tick ONLY `ravenseat pulse-check --agent` (without `--agent` an ACTION line exits 13, a failed call). No
    status text between tool calls.
 2. **Delivery:** `ravenseat receive <id>` BEFORE merging; read the long report only on PARTIAL, RED or

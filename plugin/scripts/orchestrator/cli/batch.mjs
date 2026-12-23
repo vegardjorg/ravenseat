@@ -7,7 +7,9 @@
 // Why a module: queue.mjs was one file of about 6,300 lines. It is now a thin entry point (the usage comment and the
 // dispatch on the command word) plus the modules in cli/. The code was moved as it was: same output, exit codes and files.
 //
-// Used by: queue.mjs (dispatch), cli/view.mjs (batchGroupLine).
+// autoPack packs what is ready without being asked (BATCH-AUTO-PACK-1), through the same path as pack --auto --execute.
+//
+// Used by: queue.mjs (dispatch), cli/view.mjs (batchGroupLine), cli/pulse/act.mjs and cli/run.mjs (autoPack).
 // Tested in: lib/__tests__/queueBatch.test.ts, queueBoardBulk.test.ts, batchByFile.test.ts (pack --by-file).
 // =============================================================
 
@@ -15,10 +17,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  a, checkExpect, cut, die, FOLDER, L, missionRef, positional, read, readMission, require, val, WIDTH, withLock, write,
+  a, checkExpect, CONFIG, cut, die, FOLDER, L, missionRef, positional, read, readMission, require, val, WIDTH, withLock, write,
 } from './context.mjs';
 
 const HS = require('./lib/helperScan.js');
+const { autoPackPlan } = require('./lib/logic/batch.js');
 
 // ---- Batch queue ----------------------------------------------------------------------------------------
 /** "K  65 / 90-120 min  [######------]  missing 25 min  (3 tasks)" for a group from queueLogic.batchGroups. */
@@ -37,11 +40,68 @@ export function batchGroupLine(g) {
   // A group for another client says so (CX-0a fix round 1): its pack runs there too, never as an agent here.
   return `${String(g.class).padEnd(2)} ${`${g.sum} / ${measure} min`.padEnd(17)} ${bar}  ${status}  (${g.count} task(s))${g.client ? `  client ${g.client}` : ''}`;
 }
+/** A package that cannot be packed: nothing is written. The batch command stops on it, autoPack goes on with the others. */
+class PackRefused extends Error {}
+const refuse = (why) => {
+  throw new PackRefused(why);
+};
+
 /**
- * Executes the packing plan under the lock, ALL OR NOTHING: `planFn(queue)` gives [{ id, parts, title, out }] (computed inside the
- * lock). `out` takes a single task out of the batch queue; otherwise queueLogic.batchPack. If one package fails, nothing is written.
- * The mission files are written first (never over an existing one), then the queue file; if the write fails, the files are removed again.
+ * Packs `plan` ([{ id, parts, title, out }]) into `queue` and writes it, ALL OR NOTHING; the caller holds the lock.
+ * `out` takes a single task out of the batch queue; otherwise queueLogic.batchPack. If one package fails, nothing is written
+ * (PackRefused). The mission files are written first (never over an existing one), then the queue file; if the write
+ * fails, the files are removed again. `beforeWrite(result)` runs just before the queue file is written.
  */
+function packInto(queue, plan, { by = 'ravenseat batch pack', beforeWrite = () => {} } = {}) {
+  const now = new Date().toISOString();
+  const result = [];
+  const files = [];
+  for (const p of plan) {
+    if (p.out) {
+      const o = queue.tasks.find((x) => x.id === p.parts[0]);
+      if (!o) refuse(`Unknown task ${p.parts[0]}. Nothing was changed.`);
+      delete o.batched;
+      result.push({ out: true, id: o.id, sum: p.sum });
+      continue;
+    }
+    const file = path.join(FOLDER, 'mission', `${p.id}.md`);
+    if (fs.existsSync(file)) refuse(`The mission file already exists: ${file}. Nothing was changed.`);
+    if (files.some((f) => f.file === file)) refuse(`${p.id} appears twice. Nothing was changed.`);
+    const texts = new Map();
+    const error = [];
+    for (const id of p.parts) {
+      const o = queue.tasks.find((x) => x.id === id);
+      if (!o) continue; // batchPack reports unknown ids
+      const t = readMission(o);
+      if (t.error) error.push(t.error);
+      else texts.set(id, t);
+    }
+    if (error.length) refuse(`Nothing packed:\n  ${error.join('\n  ')}`);
+    const r = L.batchPack(queue, p.parts, { newId: p.id, title: p.title, mission: missionRef(file), by, now });
+    if (r.error.length) refuse(`Nothing packed (${p.id ?? 'without id'}):\n  ${r.error.join('\n  ')}`);
+    const parts = p.parts.map((id) => queue.tasks.find((x) => x.id === id));
+    const text = L.batchMissionText(r.new, parts, texts, now);
+    files.push({ file, text });
+    // FEEDBACK #77: the packed mission is the parts' text byte for byte; a hidden character in it gets one line.
+    result.push({ ...r, sum: r.new.content_min, hidden: HS.hiddenCharWarning(p.id, text, 'mission') });
+  }
+  const written = [];
+  try {
+    fs.mkdirSync(path.join(FOLDER, 'mission'), { recursive: true });
+    for (const f of files) {
+      fs.writeFileSync(f.file, f.text, { flag: 'wx' });
+      written.push(f.file);
+    }
+    beforeWrite(result);
+    write(queue);
+  } catch (e) {
+    for (const f of written) fs.rmSync(f, { force: true });
+    refuse(`Nothing packed: ${e?.message ?? e}`);
+  }
+  return result;
+}
+
+/** The batch command's packing: `planFn(queue)` gives the plan inside the lock (packInto); a refusal stops the command. */
 function batchPackExecute(planFn) {
   return withLock(() => {
     const queue = read();
@@ -49,59 +109,70 @@ function batchPackExecute(planFn) {
     checkExpect(queue);
     const plan = planFn(queue);
     if (!plan.length) die('No groups in the batch queue are ready for packing. Nothing was changed.');
-    const now = new Date().toISOString();
-    const result = [];
-    const files = [];
-    for (const p of plan) {
-      if (p.out) {
-        const o = queue.tasks.find((x) => x.id === p.parts[0]);
-        if (!o) die(`Unknown task ${p.parts[0]}. Nothing was changed.`);
-        delete o.batched;
-        result.push({ out: true, id: o.id, sum: p.sum });
-        continue;
-      }
-      const file = path.join(FOLDER, 'mission', `${p.id}.md`);
-      if (fs.existsSync(file)) die(`The mission file already exists: ${file}. Nothing was changed.`);
-      if (files.some((f) => f.file === file)) die(`${p.id} appears twice. Nothing was changed.`);
-      const texts = new Map();
-      const error = [];
-      for (const id of p.parts) {
-        const o = queue.tasks.find((x) => x.id === id);
-        if (!o) continue; // batchPack reports unknown ids
-        const t = readMission(o);
-        if (t.error) error.push(t.error);
-        else texts.set(id, t);
-      }
-      if (error.length) die(`Nothing packed:\n  ${error.join('\n  ')}`);
-      const r = L.batchPack(queue, p.parts, {
-        newId: p.id,
-        title: p.title,
-        mission: missionRef(file),
-        by: 'ravenseat batch pack',
-        now,
-      });
-      if (r.error.length) die(`Nothing packed (${p.id ?? 'without id'}):\n  ${r.error.join('\n  ')}`);
-      const parts = p.parts.map((id) => queue.tasks.find((x) => x.id === id));
-      const text = L.batchMissionText(r.new, parts, texts, now);
-      files.push({ file, text });
-      // FEEDBACK #77: the packed mission is the parts' text byte for byte; a hidden character in it gets one line.
-      result.push({ ...r, sum: r.new.content_min, hidden: HS.hiddenCharWarning(p.id, text, 'mission') });
-    }
-    const written = [];
     try {
-      fs.mkdirSync(path.join(FOLDER, 'mission'), { recursive: true });
-      for (const f of files) {
-        fs.writeFileSync(f.file, f.text, { flag: 'wx' });
-        written.push(f.file);
-      }
-      write(queue);
+      return packInto(queue, plan);
     } catch (e) {
-      for (const f of written) fs.rmSync(f, { force: true });
-      die(`Nothing packed: ${e?.message ?? e}`);
+      if (!(e instanceof PackRefused)) throw e;
+      return die(e.message);
     }
-    return result;
   });
 }
+
+/**
+ * BATCH-AUTO-PACK-1: the queue packs its own batch queue, in every pulse (cli/pulse/act.mjs autoPackStep) and before fill
+ * picks (cli/run.mjs), while autonomy.transitions is safe or full. What is packed: logic/batch.js autoPackPlan. One
+ * package per lock and per changelog entry, planned again inside the lock: a pulse and a fill at the same time make one
+ * pack, and `ravenseat undo` takes one back. A refused package leaves nothing written and the others go on.
+ * @param {object} [queue] the queue as just read (a look before the lock is taken)
+ * @returns {{ lines: string[], skips: { task: string, kind: 'skip', reason: string }[], changed: boolean }} `skips` are
+ *   decisions for lib/autonomyLog.js, which prints each once.
+ */
+export function autoPack(queue = read()) {
+  const out = { lines: [], skips: [], changed: false };
+  if (require('./lib/autonomy.js').modeOf(CONFIG) === 'off') return out;
+  const except = new Set();
+  const skip = (parts, why) => {
+    for (const id of parts) except.add(id);
+    out.skips.push({ task: parts.join(', '), kind: 'skip', reason: String(why).replace(/\s*\n\s*/g, ' ') });
+  };
+  const plan = (q) => {
+    const left = [];
+    const proposed = autoPackPlan(q, { taken: missionTaken, except, left });
+    for (const x of left) if (x.refused) skip(x.parts, x.why);
+    return proposed;
+  };
+  if (!plan(queue).length) return out; // the usual pulse: no lock taken
+  // Each turn packs a package or adds it to `except`, so the plan runs out.
+  for (let more = true; more; ) {
+    more = withLock(() => {
+      const q = read();
+      const [p] = plan(q);
+      if (!p) return false;
+      const before = L.cloneJson({ tasks: q.tasks ?? [], projects: q.projects ?? {} });
+      let entry = null;
+      try {
+        const [r] = packInto(q, [{ ...p, title: null }], {
+          by: AUTO_PACK_BY,
+          beforeWrite: ([x]) => {
+            const changes = L.bulkDiff(before, q);
+            // bulkDiff leaves a new task out; undo cancels it (logic/edit.js undoablePack).
+            if (x.new) changes.push({ id: x.new.id, field: 'status', before: 'cancelled', after: x.new.status });
+            entry = L.logChange(q, { by: AUTO_PACK_BY, action: 'batch pack', changes });
+          },
+        });
+        out.changed = true;
+        out.lines.push(`AUTO PACK: ${batchExecutedLine(r).replace(/\.$/, '')}; undo: ravenseat undo --nr ${entry.nr}`);
+        if (r.hidden) out.lines.push(r.hidden);
+      } catch (e) {
+        if (!(e instanceof PackRefused)) throw e;
+        skip(p.parts, e.message);
+      }
+      return true;
+    });
+  }
+  return out;
+}
+const AUTO_PACK_BY = 'ravenseat batch pack (auto)';
 /** One line per executed package (or task taken out of the batch queue). */
 function batchExecutedLine(p) {
   if (p.out) return `${p.id}: taken out of the batch queue (${p.sum} min alone).`;
