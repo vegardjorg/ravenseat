@@ -133,7 +133,7 @@ The switch at the top left changes between two workspaces, **Queue** and **Plans
 
 **The top bar** has two rows of fixed height (40 px each) and looks the same in every room, so nothing in it moves
 when you switch rooms or views. The Ravenseat logo sits in the left corner of row 1, as tall as the row. Row 1 is
-then the room tabs (Plans, Queue, Decisions, Checks, each with an icon), then **Waiting on you**,
+then the room tabs (Plans, Queue, Decisions, Checks, Plugins, each with an icon), then **Waiting on you**,
 the project title, the status ("Updated at ...", the checks count or an error) and the gear. The status comes last
 and is cut short with an ellipsis when it is long; hover it for the full text. Row 2 starts at the left edge with the view tabs, then the search,
 Filter and the grouping; in Plans it stays empty. Nothing in row 2 appears or changes width with a search or a
@@ -250,6 +250,12 @@ The Queue workspace has these tabs:
   pack suggestion needs no agent and writes `review.packs` on your click. A red dot on the tab while an important
   suggestion is open (`checksPanel.marker`). Read from files, nothing is run. Off with the link on the tab, in Settings or with `ravenseat checks off`
   (see [the Checks tab](checks.md)).
+- **Plugins:** Ravenseat plugins and your own hooks (not Claude Code plugins; see [Ravenseat plugins](queue/plugins.md)).
+  **Installed** has a switch, the last run, missing environment variables, the powers (each can be taken away), Test,
+  Read the code, Update and Remove. **Catalog** has the samples that ship with Ravenseat. **Add from link** reads the
+  description of a plugin, asks in one dialog (source, commit, events, environment names, powers), and fetches the code
+  only after a yes. **Create your own** makes the folder and a text for Claude. The board never edits a plugin's code. The
+  old link `#hooks` opens this tab. Off in demo mode, and with `features.plugins` (see [Modules](#modules)).
 - **Cloud:** tasks that can run in a cloud session, and the cloud sessions (off by default, see [Modules](#modules)).
 - **Statistics:** first a row of five numbers: **Cost per merged change** (the last 14 days, with this week against the week before;
   the estimate-based cost per content minute is its detail, see
@@ -840,6 +846,7 @@ hides what is off:
 | `plans.legal`, `plans.launch`, `plans.documents` | off | The Legal, Launch and Documents and agreements surfaces in Plans, with their counters (an old link shows the Overview) |
 | `focus` | on (off in Lite mode) | The Focus tab |
 | `statistics` | on | The Statistics tab |
+| `plugins` | on | The Plugins tab. Off hides only the tab: plugins that are on still run |
 | `cloud` | off | The Cloud tab, the "Suitable for cloud" filter and the Cloud row in the task detail |
 | `follow` | off | The `/follow` page and its link in the terminal |
 
@@ -964,7 +971,7 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
   toggletips, see below), `api.js` (key, API calls, fetching, the warning dialog), `lazyParts.js` (a view in parts), `longlist.js` (above),
   `cards.js` (filters, search, the card), `draw.js` (the columns, the chain, the strip), `views.js` (Focus wiring,
   grouping, saved views), `menus.js` (help, project lanes, the Filter menu), `statistics.js`, `statsPrint.js` (Print report), `settings.js` (the
-  gear), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and the "Waiting on you" button), `checks.js` (the Checks tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
+  gear), `hooks.js` with `plugins.css` (the Plugins tab), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and the "Waiting on you" button), `checks.js` (the Checks tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
   `select.js` (multi-select and the selection bar), `bulk.js` (bulk dialog and undo), `interact.js` (writing, drag, keyboard), `top.js`
   (theme, gear sections, modules, view tabs), `cloud.js` (the Cloud view), `timeline.js` (the Timeline tab), `timelinemove.js` (the Timeline's drag for order), `route.js` (deep links and the count in the
   tab title), `keys.js` (the shortcuts and the `?` overview), `palette.js` (the Ctrl+K palette), `search.js` (the structured search's suggestions and hint) and `start.js` (update banner, logo and

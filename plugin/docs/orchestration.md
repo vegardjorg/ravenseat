@@ -414,10 +414,10 @@ context size. The system keeps both small:
   Claude Code sends by itself (an agent is done) are never stopped. The limits can be changed with the environment
   variables `CONTEXT_WARNING`, `CONTEXT_STOP`, `CONTEXT_WIND_DOWN`, `CONTEXT_STOP_ORCHESTRATOR` and `CONTEXT_COMPACT`
   (tokens).
-- **Cache-friendly waiting.** No sleep or poll loops. Setup sets the subagent prompt cache TTL to 1 hour
-  (`subagentPromptCacheTtl`), so a track that waits a while still hits its own cache. A reviewer has its own system
-  prompt, so it does not reuse the track's cache. 5 minutes can be cheaper now that waits are short; see
-  [costs.md](costs.md) and measure with `ravenseat cost`.
+- **Cache-friendly waiting.** No sleep or poll loops. Setup sets the subagent prompt cache TTL to 5 minutes
+  (`subagentPromptCacheTtl`): most agents never wait longer, and the write is cheaper than for 1 hour. A track that
+  waits longer writes its context to the cache again. A value you have set is kept. A reviewer has its own system
+  prompt, so it does not reuse the track's cache. See [costs.md](costs.md) and measure with `ravenseat cost`.
 - **Reading guard.** `hook-read-guard.mjs` stops tracks and reviewers from re-reading files that are already loaded
   automatically, or reading huge files in full. A denial of a large or long file carries the file's outline (Markdown
   headings, JS/TS top-level declarations and exports, SQL `create` statements, with line numbers, at most 60), so the

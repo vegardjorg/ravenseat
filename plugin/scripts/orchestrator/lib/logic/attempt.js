@@ -15,7 +15,8 @@
 // Double start. A running attempt blocks a new one until it is closed; a reservation never blocks (reserve).
 // For a client with a runner this can be a guarantee (phase 2). For Claude it is BEST EFFORT, because the queue never
 // starts the agent: it prints the Agent call and the orchestrator session makes it. `running` is derived from the
-// SubagentStart row in the time log (hook-time.mjs must not write queue.json or wait for the lock). It can fail when:
+// SubagentStart row in the time log (hook-time.mjs writes no attempt; the one thing it sets in queue.json is a continued
+// track's own task running, waiting at most 1 s for the lock: lib/reportJoin.js setContinuedRunning). It can fail when:
 //   1. The agent starts from the same reservation twice: nothing goes through the queue, so nothing can refuse it. The
 //      second agent has the same label and the same attempt. The same goes for the time before the first row exists: a
 //      second start in that gap sees a reservation, which does not block.

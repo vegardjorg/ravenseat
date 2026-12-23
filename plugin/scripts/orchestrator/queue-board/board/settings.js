@@ -253,11 +253,11 @@ function settingsBody(d) {
 }
 
 /**
- * The two pages that are not in a tab, Safety options and Hooks, in sight under the tabs whichever tab is chosen, and
- * above the search hits and the changed rows (never in a fold: the owner could not find Hooks).
+ * The two pages that are not in a tab, Safety options and Plugins, in sight under the tabs whichever tab is chosen, and
+ * above the search hits and the changed rows (never in a fold: the owner could not find it).
  */
 function settingsLinks() {
-  return el('div', { class: 'settings-links' }, safetyLink(), typeof hooksLink === 'function' ? hooksLink() : null);
+  return el('div', { class: 'settings-links' }, safetyLink(), typeof pluginsLink === 'function' ? pluginsLink() : null);
 }
 
 /**
@@ -1550,10 +1550,10 @@ const SEARCH_SECTIONS = [
     keywords: ['install', 'version', 'hooks', 'skills', 'model'], when: (d) => !!d.setup },
   { part: 'rules', id: 'setting-rules', title: 'Rules from the skill', what: 'The rules the queue skill gives the agents (read only).',
     keywords: ['rules', 'skill', 'instructions', 'agent rules'], when: (d) => !!d.setup },
-  // A page of its own (board/hooks.js), so `open` instead of a section to focus. No link (demo mode), no hit.
-  { part: 'hooks', id: 'hooks', title: 'Hooks', where: 'Its own page', what: 'Sample hooks for Jira, Slack and more, and your own: on or off for this project.',
+  // A tab of its own (board/hooks.js), so `open` instead of a section to focus. No link (demo mode, or the tab is off), no hit.
+  { part: 'plugins', id: 'view=plugins', title: 'Plugins', where: 'Its own tab', what: 'Plugins for Jira, Slack and more, and your own hooks: turn on, add from a link or make one.',
     keywords: ['plugin', 'module', 'integration', 'extension', 'hook', 'jira', 'slack', 'linear', 'catalog'],
-    when: () => typeof hooksLink === 'function' && !!hooksLink(), open: () => openHooks() },
+    when: () => typeof pluginsLink === 'function' && !!pluginsLink(), open: () => openPlugins() },
 ];
 const tabOfPart = (part) => (DIAG_PARTS.includes(part) ? DIAG_TITLE : (SETTINGS_TABS.find((x) => x.parts.includes(part))?.text ?? ''));
 

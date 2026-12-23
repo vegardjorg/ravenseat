@@ -101,7 +101,7 @@ The three waited-for events:
   `required` false is one WARNING part of the start line; a `block`, or a failure with `required` true, refuses the start,
   and the task goes back to waiting with the blocker `user-hook` and the hook's reason.
 - `task.added` gets the new task. A `note` is stored quoted on the task (`hook_notes`) and printed by `ravenseat add`, for
-  you only: it never goes into a mission or an agent's prompt. A `block` or any other key is ignored with one line; the
+  you only: it never goes into a mission or an agent's prompt. A `block` or any other key (except a plugin's `actions`) is ignored with one line; the
   task is never changed, and the add never fails on a hook.
 
 Without a `may` list a hook can only stop a step or add a note. It never approves, grants or starts anything (see
@@ -121,6 +121,8 @@ A hook may do more when you say so in its own entry, with `may`:
 | `grant-files` | `{ "grant": ["src/a.js"] }` | `before.merge`, `worktree.created` | adds free files to the task (`edit --add-files`); a hotspot or a file another task owns is refused as for anyone but you |
 | `answer` | `{ "answer": { "id": "Q-1", "text": "Vendor B" } }` | `owner.needed` | resolves that open owner question (`resolve --answer`) |
 | `push` | `{ "push": true }` | `after.merge` | asks for one push of the base; the push guard judges it (secret scan, push-check's verdict, your push mode) and a refusal is one `hooks.log` row with the guard's reason |
+| `queue` | `{ "actions": [["approve", "A-1"]] }` | every event | a plugin only: runs any `ravenseat` commands after the plugin has ended, see [Acting back](plugins.md#acting-back). Includes `approve`, `grant-files` and `answer` |
+| `all` | all of the above | as above | a plugin's `actions` as with `queue`, and every other power except `push-force` |
 
 - `may` is off by default. An unknown word is a config error and the hook does not run.
 - A hook that answers one of these without the word in its `may` list changes nothing and gets one `hooks.log` row

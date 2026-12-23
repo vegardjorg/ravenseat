@@ -145,6 +145,9 @@ const ROWS = Object.freeze([
     }),
   row('features.statistics', 'board', 'onoff', 'Statistics tab',
     'The Statistics tab on the board. On by default; off only hides the tab, and the time log is written as before.'),
+  row('features.plugins', 'board', 'onoff', 'Plugins tab',
+    'The Plugins tab on the board: installed plugins, the catalog, add from a link and make your own. On by default; off ' +
+    'only hides the tab: plugins that are on still run, and ravenseat plugins works either way.'),
   row('features.follow', 'board', 'onoff', 'Follow-up entries',
     'The follow-up page, the follow commands and their lines in show and pulse.'),
   // Advice about the size of Claude's instructions (lib/instructionSize.js). Not a guard, so off never weakens; owner

@@ -19,7 +19,7 @@
 // folder left by a stop is put back or removed by the next command (tidyUp).
 //
 // Every exported async function answers { ok: true, ... } or { ok: false, line }: one plain line, never a throw.
-// Used by: cli/hooks.mjs. Tested in tests/orchestrator/lib/__tests__/pluginFetch.test.ts (a stand-in for the network).
+// Used by: cli/hooks.mjs, queue-board/api/hooks.mjs, lib/pluginCreate.js. Tested in tests/orchestrator/lib/__tests__/pluginFetch.test.ts (a stand-in for the network).
 // =============================================================
 'use strict';
 
@@ -29,8 +29,8 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 const HC = require('./hookCatalog.js');
 const PM = require('./pluginManifest.js');
-const { MAY_WORDS } = require('./userHookPowers.js');
-const { scriptArg } = require('./userHooks.js');
+const { MAY_WORDS, hasPower, wordsOn } = require('./userHookPowers.js');
+const { isWatch } = require('./pluginEvents.js');
 const { parseJson, renameWithRetry } = require('./stateFile.js');
 
 const SV = () => require('./settingsView.js');
@@ -411,9 +411,10 @@ function filesFromArchive(gz, { commit, dir }, limits) {
 const ENV_FILE = /^\.env(rc$|[^a-z]|$)|\.env$/i;
 /**
  * A key or a file with passwords, by its name: the pattern of lib/ownedFilesAdd.js TRACK_SECRET_FILE, less its .env part
- * (ENV_FILE takes more). It is not exported there; pluginFetch.test.ts holds the two together.
+ * (ENV_FILE takes more), and with the password files of git and PostgreSQL. It is not exported there; pluginFetch.test.ts
+ * holds the two together.
  */
-const KEY_FILE = /^([^/]+\.(pem|key|p12|pfx|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)[^/]*|\.npmrc|\.netrc|\.pypirc|\.yarnrc(\.yml)?|\.pnpmfile\.cjs|secrets\.json|credentials\.json)$/i;
+const KEY_FILE = /^([^/]+\.(pem|key|p12|pfx|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)[^/]*|\.npmrc|\.netrc|\.pypirc|\.git-credentials|\.pgpass|\.yarnrc(\.yml)?|\.pnpmfile\.cjs|secrets\.json|credentials\.json)$/i;
 
 /** True for a path that holds private values, by a name in it. */
 const isPrivate = (rel) => rel.split('/').some((p) => ENV_FILE.test(p)) || KEY_FILE.test(path.posix.basename(rel));
@@ -576,93 +577,56 @@ const recordOf = (obj, name) => {
   return isObject(r) ? r : null;
 };
 
-/** True when an entry runs a script in the plugin's folder (the rule of hookCatalog.js entryInFolder). */
-function runsFrom(entry, name) {
-  const script = isObject(entry) ? scriptArg(entry.cmd) : null;
-  return script !== null && path.posix.normalize(script.replace(/\\/g, '/')).startsWith(`${PM.PLUGIN_DIR}/${name}/`);
-}
-
-/** The plugin's entries: [{ event, entry }]. */
-function entriesOf(obj, name) {
-  return Object.entries(isObject(obj.hooks) ? obj.hooks : {}).flatMap(([event, list]) => (Array.isArray(list) ? list.filter((e) => runsFrom(e, name)).map((entry) => ({ event, entry })) : []));
-}
-
-/** True when the disk of the config file reads "A" and "a" as the same name. False without a config: it then has no entries. */
-function ignoresCase(configFile) {
-  const { dir, base } = path.parse(configFile);
-  const stat = (name) => fs.statSync(path.join(dir, name), { throwIfNoEntry: false, bigint: true });
-  const swapped = base.replace(/[a-z]/gi, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
-  const [a, b] = [stat(base), swapped === base ? undefined : stat(swapped)];
-  return Boolean(a && b && a.ino === b.ino && a.dev === b.dev);
-}
-
-/**
- * The entries that run a script in the plugin's folder in any spelling this disk takes: entriesOf, and the ones the user wrote
- * with the full path or, where case does not count, in another case. hookCatalog.js does not know those as the plugin's.
- */
-function everyEntryOf(obj, name, { root, configFile }) {
-  const same = ignoresCase(configFile) ? (p) => p.toLowerCase() : (p) => p;
-  const folder = same(path.join(root, ...PM.PLUGIN_DIR.split('/'), name) + path.sep);
-  const runs = (entry) => {
-    const script = isObject(entry) ? scriptArg(entry.cmd) : null;
-    return script !== null && (runsFrom(entry, name) || same(path.resolve(root, script.replace(/\\/g, '/'))).startsWith(folder));
-  };
+/** The plugin's entries, in every spelling (hookCatalog.js runsPlugin): [{ event, entry }]. */
+function entriesOf(obj, name, root) {
+  const runs = HC.runsPlugin(root, name);
   return Object.entries(isObject(obj.hooks) ? obj.hooks : {}).flatMap(([event, list]) => (Array.isArray(list) ? list.filter(runs).map((entry) => ({ event, entry })) : []));
 }
 
-const lowerCase = (s) => s.normalize('NFC').toLowerCase();
-
-/**
- * Refuses a name that is not, letter for letter, a plugin folder, a record or an entry's folder. The disk itself also takes
- * another case, a dot at the end or a path into the folder, and the config then does not know the plugin that is found.
- */
+/** Refuses a name that is not, letter for letter, a plugin here (hookCatalog.js findName). */
 function checkName(name, root, obj) {
-  const base = hooksDir(root);
-  const onDisk = kindOf(base) === 'none' ? [] : fs.readdirSync(base);
-  const isFolder = (f) => {
-    try {
-      return !f.startsWith('.') && f !== 'node_modules' && fs.statSync(path.join(base, f)).isDirectory();
-    } catch {
-      return false; // error-ignored: a link that leads nowhere is no plugin folder
-    }
-  };
-  const inEntries = Object.values(isObject(obj.hooks) ? obj.hooks : {})
-    .flatMap((list) => (Array.isArray(list) ? list : []))
-    .map((e) => String((isObject(e) && scriptArg(e.cmd)) || '').replace(/\\/g, '/'))
-    .map((script) => path.posix.normalize(script).split(`${PM.PLUGIN_DIR}/`))
-    .filter(([before, rest]) => before === '' && rest?.includes('/'))
-    .map(([, rest]) => rest.split('/')[0]);
-  const known = [...new Set([...onDisk.filter(isFolder), ...Object.keys(isObject(obj.plugins) ? obj.plugins : {}), ...inEntries])];
-  // A plugin added here keeps its name when its folder is renamed to another case; its record is always in lower case.
-  const added = recordOf(obj, name) !== null && name === lowerCase(name);
-  const otherOnDisk = !added && kindOf(path.join(base, name)) !== 'none' && !onDisk.includes(name);
-  if (/[\\/]/.test(name) || nameProblem(name) || otherOnDisk || !known.includes(name)) {
-    const near = known.find((k) => k !== name && lowerCase(k) === lowerCase(name));
-    refuse(`There is no plugin named ${shown(name)}${near ? `. Did you mean ${shown(near)}?` : ''}`);
-  }
+  hooksDir(root);
+  const { known, near } = HC.findName(name, root, obj);
+  if (!known || nameProblem(name)) refuse(`There is no plugin named ${shown(name)}${near ? `. Did you mean ${shown(near)}?` : ''}`);
 }
 
 const onlyKnown = (words) => MAY_WORDS.filter((w) => Array.isArray(words) && words.includes(w));
 
 /**
- * The powers the user has given a plugin: when it is on, the words every entry of it has (an entry the user narrowed by
- * hand narrows this too, so nothing here ever widens one); when it is off, the stored ones.
+ * The powers a new entry of the plugin starts from, and what the record says: when it is on, the words every entry of it has
+ * (an entry the user narrowed by hand narrows this too, so nothing here ever widens one); when it is off, the stored ones.
+ * An entry on a watched event says nothing about a word that does not count there (userHookPowers.js wordsOn).
  */
-function givenPowers(obj, name) {
-  const on = entriesOf(obj, name);
-  return on.length ? onlyKnown(MAY_WORDS).filter((w) => on.every(({ entry }) => onlyKnown(entry.may).includes(w))) : onlyKnown(recordOf(obj, name)?.may);
+function givenPowers(obj, name, root) {
+  const entries = entriesOf(obj, name, root);
+  const stored = onlyKnown(recordOf(obj, name)?.may);
+  return onlyKnown(MAY_WORDS).filter((w) => {
+    const on = entries.filter((x) => wordsOn([w], isWatch(x.event)).length);
+    return on.length ? on.every(({ entry }) => onlyKnown(entry.may).includes(w)) : stored.includes(w);
+  });
+}
+
+/**
+ * The powers to tell the user about: every one that any entry has, also when only one has it. events: the ones of a new
+ * version; an entry that the update takes away is then not counted.
+ */
+function heldPowers(obj, name, root, events = null) {
+  const stays = entriesOf(obj, name, root).filter(({ event, entry }) => !events || events.includes(event) || !HC.writtenByEnable(entry, name));
+  return onlyKnown([...givenPowers(obj, name, root), ...stays.flatMap(({ entry }) => onlyKnown(entry.may))]);
 }
 
 /** The config text with `more` added to the plugin's entries; an entry on an event not in `before` starts from `given`. */
-function withPowers(text, name, { before, given, more }) {
+function withPowers(text, name, root, { before, given, more }) {
   const { hooks } = parseJson(text ?? '{}');
+  const runs = HC.runsPlugin(root, name);
   let out = text;
   for (const [event, list] of Object.entries(isObject(hooks) ? hooks : {})) {
     if (!Array.isArray(list)) continue;
     const next = list.map((e) => {
-      if (!runsFrom(e, name)) return e;
+      if (!runs(e)) return e;
       const { may, ...rest } = e;
-      const all = onlyKnown([...(before.includes(event) ? onlyKnown(may) : given), ...more]);
+      // A watched entry with a power that does not count there is a config error (userHooks.js), and then never runs.
+      const all = wordsOn(onlyKnown([...(before.includes(event) ? onlyKnown(may) : given), ...more]), isWatch(event));
       return all.length ? { ...rest, may: all } : rest;
     });
     if (JSON.stringify(next) !== JSON.stringify(list)) out = SV().setJsonText(out, ['hooks', event], next);
@@ -676,30 +640,23 @@ const writeAtomic = (file, text) => require('./store/fileBackend.js').writeText(
  * One write of all a change means in the config: the entries (hookCatalog.js enable or disable, its write caught here),
  * their powers and plugins.<name>. record null takes the record away, and with it every entry that runs the plugin. Where a
  * plugin that watches starts or stops in the time log is set after the write: a write that fails leaves it as it was.
+ * @returns {string[]} the powers it has now (heldPowers)
  */
 function saveConfig(name, { root, configFile, io }, { on, more = [], block = false, record }) {
   const cfg = readConfig(configFile);
-  const before = entriesOf(cfg.obj, name).map((x) => x.event);
-  const given = givenPowers(cfg.obj, name);
+  const before = entriesOf(cfg.obj, name, root).map((x) => x.event);
+  const given = givenPowers(cfg.obj, name, root);
   let { text } = cfg;
   const afterWrite = [];
   const grab = { root, configFile, write: (_file, t) => { text = t; }, after: (fn) => afterWrite.push(fn) };
   const r = on ? HC.enableSample(name, { ...grab, block }) : before.length ? HC.disableSample(name, grab) : { code: 0 };
   if (r.code !== 0) refuse(r.lines.join(' '));
-  if (on) text = withPowers(text, name, { before, given, more });
+  if (on) text = withPowers(text, name, root, { before, given, more });
   const at = ['plugins', name];
-  if (record) text = SV().setJsonText(text, at, record);
-  else {
-    const left = parseJson(text?.trim() ? text : '{}');
-    const gone = everyEntryOf(left, name, { root, configFile });
-    for (const event of new Set(gone.map((x) => x.event))) {
-      const next = left.hooks[event].filter((e) => !gone.some((x) => x.entry === e));
-      text = next.length ? SV().setJsonText(text, ['hooks', event], next) : SV().removeJsonText(text, ['hooks', event]);
-    }
-    text = SV().removeJsonText(text ?? '', at);
-  }
+  text = record ? SV().setJsonText(text, at, record) : SV().removeJsonText(text ?? '', at);
   if (text !== (cfg.text ?? '')) (io.write ?? writeAtomic)(configFile, text);
   for (const fn of afterWrite) fn();
+  return heldPowers(parseJson(text.trim() ? text : '{}'), name, root);
 }
 
 /** True when the plugin's folder holds exactly the files that were added. False also when that could not be found out. */
@@ -728,16 +685,16 @@ function switchWriter(name, on, { root, configFile, write = writeAtomic }) {
   }
   const record = HC.sampleFor(name) ? null : recordOf(was, name);
   if (!record) return { write, notes };
-  const given = givenPowers(was, name);
-  const before = entriesOf(was, name).map((x) => x.event);
+  const given = givenPowers(was, name, root);
+  const before = entriesOf(was, name, root).map((x) => x.event);
   const switched = (file, text) => {
     let [next, may] = [text, given];
     if (on) {
       const back = !given.length || isAsAdded(name, root, record) ? given : [];
-      next = withPowers(text, name, { before, given: back, more: [] });
+      next = withPowers(text, name, root, { before, given: back, more: [] });
       const now = parseJson(next);
-      may = givenPowers(now, name);
-      if (back !== given && entriesOf(now, name).some((x) => !before.includes(x.event)))
+      may = givenPowers(now, name, root);
+      if (back !== given && entriesOf(now, name, root).some((x) => !before.includes(x.event)))
         notes.push(`The files of ${name} are not as they were added, so it does not get its powers back (${given.join(', ')}). To give one anyway, put it in "may" on its entry in queue.config.json.`);
     }
     return write(file, SV().setJsonText(next, ['plugins', name], { ...record, on, may }));
@@ -883,9 +840,8 @@ function checkMay(powers, may) {
 function checkFree(name, { root, configFile }) {
   const { obj } = readConfig(configFile);
   if (recordOf(obj, name)) refuse(`${name} is already added: ravenseat plugins update ${name}, or remove it first`);
-  if (entriesOf(obj, name).length) refuse(`queue.config.json already runs a script in the folder of ${name}. Turn that off first: ravenseat plugins disable ${name}`);
-  const [other] = everyEntryOf(obj, name, { root, configFile });
-  if (other) refuse(`An entry under hooks.${shown(other.event)} in queue.config.json already runs a script in the folder of ${name}. Take that entry out first`);
+  const [other] = entriesOf(obj, name, root);
+  if (other) refuse(`An entry under hooks.${shown(other.event)} in queue.config.json already runs a script in the folder of ${name}. Turn that off first: ravenseat plugins disable ${name}`);
   const base = hooksDir(root);
   if (kindOf(path.join(base, name)) !== 'none' && !fs.readdirSync(base).includes(name))
     refuse(`${PM.PLUGIN_DIR} already has a folder that this disk reads as ${name}, spelled in another way. Move or delete it first`);
@@ -899,12 +855,15 @@ const HERE_ALREADY = (name) => `${PM.PLUGIN_DIR}/${name} is already there with o
  * @param {string} text a GitHub link or a folder
  * @param {{ root: string, configFile: string, cwd?: string, io?: { fetchImpl?: Function, limits?: object } }} o
  * @returns {Promise<{ ok: true, look: { source: string, commit: string|null, plugin: object, powers: object[],
- *   cannotTurnOn: string|null } } | { ok: false, line: string }>} plugin: pluginManifest.checkManifest's fields
+ *   cannotTurnOn: string|null, digest: string|null } } | { ok: false, line: string }>} plugin: pluginManifest.checkManifest's
+ *   fields; digest: the hash of a folder's files (null for a link, whose commit says it)
  */
 const lookUp = step(async (text, o) => {
   const l = await look(text, o);
   checkFree(l.plugin.name, o);
-  return { look: l };
+  // A folder has no commit that holds its files, so the yes is bound to all of them as they are now.
+  const digest = l.src.folder ? digestOf(filesFromFolder(l.src.folder, { ...LIMITS, ...o.io?.limits }, { leftOut: [] })) : null;
+  return { look: { ...l, digest } };
 });
 
 /**
@@ -919,6 +878,7 @@ const addPlugin = step(async (l, { on, may = [] }, { root, configFile, io = {} }
   checkFree(name, { root, configFile });
   const { files, leftOut } = await fetchFiles(l, io);
   const digest = digestOf(files);
+  if (l.digest && l.digest !== digest) refuse(`The files in ${shown(l.source)} are not the ones you were shown any more: look at it again`);
   tidyUp(name, root, checkFree(name, { root, configFile })); // again: the fetch took time
   const asked = askable(l).map((p) => p.power);
   const save = () => saveConfig(name, { root, configFile, io }, { on, more: given, record: { on, may: given, asked, source: l.source, commit: l.commit, digest } });
@@ -933,11 +893,12 @@ const addPlugin = step(async (l, { on, may = [] }, { root, configFile, io = {} }
  * The look before an update: the new commit's files are read into memory and compared, nothing is written. A plugin with a
  * power that has no answer yet is not up to date, also when its files are.
  * @returns {Promise<object>} upToDate (with look, given and edited), or look, changes ([{ rel, change, diff }]), given
- *   (kept), fresh (the powers to ask about: every one the user has not answered, also one an older version could not give),
+ *   (every power it keeps on any entry: heldPowers), fresh (the powers to ask about: every one the user has not answered, also one an older version could not give),
  *   later (the ones that cannot be given now), asked (what is answered after a yes), leftOut, edited, on and from
  *   ({ version, commit })
  */
 const planUpdate = step(async (name, { root, configFile, io = {} }) => {
+  if (HC.sampleFor(name)) refuse(`${name} is a sample that ships with Ravenseat, so a new version comes with Ravenseat itself`);
   const { obj } = readConfig(configFile);
   checkName(name, root, obj);
   const record = recordOf(obj, name);
@@ -947,7 +908,7 @@ const planUpdate = step(async (name, { root, configFile, io = {} }) => {
   if (l.plugin.name !== name) refuse(`The plugin at ${l.source} is now named ${l.plugin.name}: remove ${name} and add it again`);
   const now = folderState(name, root, record);
   const missing = now.kind === 'none';
-  const given = givenPowers(obj, name);
+  const given = heldPowers(obj, name, root, l.plugin.events);
   const answered = [...given, ...(Array.isArray(record.asked) ? record.asked : [])];
   const open = l.powers.filter((p) => !answered.includes(p.power));
   const fresh = askable(l).filter((p) => open.includes(p));
@@ -975,7 +936,7 @@ const planUpdate = step(async (name, { root, configFile, io = {} }) => {
     later: open.filter((p) => !fresh.includes(p)).map((p) => ({ ...p, known: false })),
     asked: l.powers.filter((p) => fresh.includes(p) || answered.includes(p.power)).map((p) => p.power),
     edited: now.edited,
-    on: entriesOf(obj, name).length > 0,
+    on: entriesOf(obj, name, root).length > 0,
     from: { version: was?.version ?? null, commit: record.commit ?? null },
   };
 });
@@ -991,19 +952,22 @@ const applyUpdate = step(async (plan, { may = [], discardEdits = false }, { root
   const more = checkMay(l.powers, may);
   const { obj } = readConfig(configFile);
   if (JSON.stringify(recordOf(obj, name)) !== JSON.stringify(plan.record)) refuse(`${name} was changed in the meantime: run the update again`);
-  const entries = entriesOf(obj, name);
+  const entries = entriesOf(obj, name, root);
   const on = entries.length > 0;
   if (on && l.cannotTurnOn) refuse(`The new version cannot be turned on: ${l.cannotTurnOn}`);
   const now = folderState(name, root, plan.record);
   if (now.edited && !discardEdits) refuse(`You have changed files in ${PM.PLUGIN_DIR}/${name}, and the update overwrites them. Add --discard-edits to do that`);
   const block = l.plugin.canBlock && entries.some(({ entry }) => entry.cmd.includes('--block'));
-  const given = onlyKnown([...givenPowers(obj, name), ...more]);
+  const given = onlyKnown([...givenPowers(obj, name, root), ...more]);
   const digest = digestOf(plan.files);
   const record = { on, may: given, asked: plan.asked, source: plan.record.source, commit: l.commit, digest };
-  const save = () => saveConfig(name, { root, configFile, io }, { on, more, block, record });
+  let held = given;
+  const save = () => {
+    held = saveConfig(name, { root, configFile, io }, { on, more, block, record });
+  };
   if (now.files && digestOf(now.files) === digest) save(); // only an answer is new
   else place(name, root, plan.files, io, save);
-  return { name, on, may: given };
+  return { name, on, may: held };
 });
 
 /** What a remove will meet: { edited, exists }. Refuses a name that is no plugin here. */
@@ -1166,7 +1130,7 @@ function unusedOptions(plan, { may = [], discardEdits = false }) {
   if (discardEdits && plan.edited) say('--discard-edits', `there is no new version, so the files you changed are still there. To get the original ones, remove ${name} and add it again`, true);
   for (const w of may) {
     const power = plan.look.powers.find((p) => p.power === w);
-    if (plan.given.includes(w)) say(`--may ${w}`, `${name} already has it`, false);
+    if (hasPower(plan.given, w)) say(`--may ${w}`, `${name} already has it`, false);
     else if (!power) say(`--may ${shown(w)}`, 'the plugin does not ask for it', true);
     else if (!power.known) say(`--may ${w}`, 'it needs a newer Ravenseat', true);
     else if (plan.look.cannotTurnOn) say(`--may ${w}`, `${name} cannot be turned on now, ${plan.look.cannotTurnOn}`, true);
@@ -1203,4 +1167,4 @@ function updateLines(plan) {
   return lines;
 }
 
-module.exports = { LIMITS, lookUp, addPlugin, planUpdate, applyUpdate, removeState, removePlugin, switchWriter, dialogLines, updateLines, leftOutLines, unusedOptions };
+module.exports = { LIMITS, refuse, step, shown, nameProblem, isPrivate, isText, hooksDir, checkFree, place, digestOf,lookUp, addPlugin, planUpdate, applyUpdate, removeState, removePlugin, switchWriter, dialogLines, updateLines, leftOutLines, unusedOptions };

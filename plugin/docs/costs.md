@@ -23,6 +23,10 @@ known.
 
 ## Measured: the queue against one plain chat
 
+**Both sides compacted at 300k**, the plain chat too. So these figures say what the queue costs, not what the 300k
+setting saves against a chat with Claude Code's default; that is
+[the same project before and after compaction at 300k](#measured-the-same-project-before-and-after-compaction-at-300k).
+
 **In short:** a queue turn costs no more than a turn in one chat. The checks come on top, and they cost what your
 checks cost. Here they were about a third of what the queue spent, because the measured repo has a very heavy test
 suite (over a thousand database security probes and many check scripts) and a reviewer on almost every task; most
@@ -31,7 +35,7 @@ tests more expensive, it adds the reviewers and makes sure every task runs the c
 your choice: lighter gates and fewer reviewers cost less and catch less, and no checks at all is how insecure code
 gets merged.
 
-Two repos, same developer, same model and settings (automatic compaction at about 270k, 1-hour subagent cache; the
+Two repos, same developer, same model and settings (the 300k setting, which compacts at about 270k, 1-hour subagent cache; the
 queue repo tried a 5-minute subagent cache from 13 November, so in the last two days of week 3 that setting differed).
 One is
 a large repo run with the queue, which ran on its own with a heavy test suite and a reviewer on almost every task. The
@@ -44,8 +48,7 @@ started: in the queue repo the orchestrator plus every track, reviewer and fix a
 the plain chat, 61 % of the spend was its own subagents.
 
 Per turn the queue was cheaper in every week. Per commit it was mixed: cheaper in the last week, about 15 % more expensive over
-all 19 days (below). Both setups compact at 300k; how much that setting itself changes is measured separately under
-[the same project before and after compaction at 300k](#measured-the-same-project-before-and-after-compaction-at-300k).
+all 19 days (below).
 
 ### The last week, the fairest comparison
 
@@ -309,10 +312,14 @@ parallel and a 5-minute subagent cache. The changes went in together, so how muc
   after compaction) plus the last round built from queue.json. A status line (`ravenseat setup --settings`) shows context, cost, quota and running
   tracks while you work.
 - Prompt cache expiry while waiting was about 23% of the spend in the first measured day (29 to 30 September, with a
-  5-minute subagent cache). So there are no sleep or polling loops, and setup gives subagents a 1-hour cache. That
-  choice is from the polling era: with the loops gone, few waits pass 5 minutes, and a 1-hour write costs 2x the input
-  price against 1.25x for 5 minutes. So 5 minutes can be cheaper. Measure your own mix with `ravenseat cost` before you
-  choose (`subagentPromptCacheTtl`).
+  5-minute subagent cache). So there are no sleep or polling loops. With the loops gone, most agents never wait past
+  5 minutes, and a 5-minute write costs 1.25x the input price against 2x for 1 hour. So setup gives subagents a
+  5-minute cache (`subagentPromptCacheTtl`). Earlier versions wrote 1 hour, and a value in the project's
+  `.claude/settings.json` stays: setup never changes it. Setup does not look in your user settings
+  (`~/.claude/settings.json`): with a value only there, `setup --settings` and an upgrade still add `5m` to the
+  project, whose value wins. To keep 1 hour in a project, set `1h` in its own settings file. `/ravenseat:tune` reads
+  both places and offers `5m` only when neither has a value. To switch, set it to `5m` in the settings file that has it.
+  If your agents often wait longer than 5 minutes, 1 hour can be cheaper; `ravenseat cost` shows your own mix.
 - How long the cache lasts depends on the account: 1 hour for the main session on a subscription, 5 minutes with an API
   key, and for subagents what `subagentPromptCacheTtl` says.
 - A fix round continues the agent that delivered within `fixRound.continueWithinMin` (60 minutes), so it reads the fix
@@ -324,10 +331,16 @@ parallel and a 5-minute subagent cache. The changes went in together, so how muc
 
 ## Measured: the same project before and after compaction at 300k
 
-Without a setting of your own, Claude Code runs Opus 4.7 and later, the Fable models, Sonnet 5 and later and Haiku
-5.5 with a 1M window and compacts at about 967k tokens
+**The default now (read 23 December 2026).** Without a setting of your own, Claude Code compacts a model with a 1M
+window at about 400k tokens
 ([Claude Code docs, default auto-compact thresholds](https://code.claude.com/docs/en/model-config#default-auto-compact-thresholds)).
-So a chat grows to almost 1M before it compacts. `ravenseat setup --settings` writes `autoCompactWindow: 300000` to
+`/autocompact 1M` gives the full window back.
+
+**The old default (Claude Code up to 2.1.334).** Those versions fill the whole 1M window first and compact at about
+967k. The "before" column below was measured under the old default. 300k against the 400k default is not measured;
+expect a smaller difference than in the table.
+
+`ravenseat setup --settings` writes `autoCompactWindow: 300000` to
 the project's `.claude/settings.json`, which every session in the project reads: your own chats, the orchestrator and
 all subagents (subagents compact as their own window fills and inherit the session's window,
 [Claude Code docs, subagent auto-compaction](https://code.claude.com/docs/en/sub-agents)).
@@ -336,7 +349,7 @@ all subagents (subagents compact as their own window fills and inherit the sessi
 Opus 5.5, turns without a long pause, list prices) fit: a turn costs about 0.020 USD plus about 0.0215 USD per 100k
 tokens of context. The fit covers contexts up to about 270k; above that it is an extrapolation.
 
-The same project, Opus 5.5 only, before and after the setting:
+The same project, Opus 5.5 only, before (the old default) and after the setting:
 
 | | 25 to 30 September 2026, compacting near 1M | 8 October to 15 November 2026, compacting at 300k |
 |---|---|---|
@@ -362,7 +375,7 @@ The largest subagent context fell from 907k to under 275k, which matches the win
 (a track compacts at about 267k, `hook-track-context.mjs`; on 9 October, 21 track compactions at 267k to 275k all
 delivered correctly). Ravenseat adds its own cap on top: a track delivers PARTIAL at its second compaction or at 280k.
 
-**What it means if you come from a 1M chat.** Most of the saving comes from compaction at 300k, which setup turns on
+**What it means if you come from a chat that grew toward 1M** (the old default, or `/autocompact 1M`). Most of the saving comes from compaction at 300k, which setup turns on
 and which you could also set by hand. The queue itself is about cost-neutral for building and steering against a chat
 already compacted at 300k (see [without the checks](#week-by-week-and-the-whole-period)); the checks come on top, as
 much as you choose to run.
@@ -451,9 +464,9 @@ guard, and nothing else depends on it.
 
 ## Estimated, not measured: the alternatives
 
-- *One long chat.* With Claude Code's default it grows toward its full window before it compacts, and each turn pays
-  for the whole history: a main-chat turn cost about 2.4 times a turn with compaction at 300k, in the same model
-  (measured above), and quality dropped as the context filled (not measured). With compaction at about 300k a
+- *One long chat.* With Claude Code's old default (up to 2.1.334) it grew toward its full 1M window before it
+  compacted, and each turn paid for the whole history: a main-chat turn cost about 2.4 times a turn with compaction at
+  300k, in the same model (measured above; the default of about 400k is not measured), and quality dropped as the context filled (not measured). With compaction at about 300k a
   turn costs a little more than a queue turn (measured above); what it still costs is your presence, since the work
   moves only while you are in the chat.
 - *Many small chats by hand.* The context stays small, and at the same size a new chat costs about what a compaction

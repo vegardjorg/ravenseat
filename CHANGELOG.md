@@ -23,6 +23,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat blockers` says so when the archive could not be read, instead of only showing lower counts.
 - A search in Plan entries shows every match, the In queue fold says when it counts tasks on hold, a hook entry you wrote by hand stays when a plugin update drops its event (not one with `"required": false` that enable has put the plugin's name on), enable starts a paused plugin also when its copy of the queue cannot be written, and queue events send ids and statuses unmasked.
 - A packed task counts from its oldest part, so an owner answer given before the packing stays binding, a change made outside the queue is still warned about, and the age bonus is kept.
+- The checks workflow from `ravenseat setup --ci` also runs a `gates.quick` row with paths (a workflow you already have is not changed), the "?" on a task's panel names `/ravenseat:ask`, and `ravenseat plugins test` is refused inside a track's worktree.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
@@ -40,6 +41,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A finished track wakes the session once, within seconds of its receive, with the reviewers to start or READY TO MERGE, and something that waits on a question you have been asked is said once and again only when it changes.
 - Commands say a repeated line once: reviewer start lines, edit warnings, dead dependencies and the focus list are shorter, `info --json` names what it left out (`--full` prints it), and a large skill that is not Ravenseat's is named once after a compaction.
 - Fewer orchestrator turns per review: the reports of one review round arrive together with the last one (a HIGH comes at once), the pulse names a review nobody has acted on, and a track agent continued for a fix round shows as running by itself.
+- New installs give subagents a 5-minute prompt cache, which costs less to write than the 1-hour one, and /ravenseat:tune offers the same; a value you have set is kept.
+- A numbered answer such as "1,3 as you suggest" to a held merge now gives the orchestrator a ready next step to copy, as a plain short yes does, and a line that says no gives none.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive
@@ -53,6 +56,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Plugins can watch changes in the queue: a task that is new, merged, put on hold or released, or gets another status or priority, a question that opens or is answered, review findings and plans.
 - Small tasks in the batch queue no longer wait for someone to pack them: the pulse and `fill` pack a group once it is large enough or its oldest task has waited over 24 hours, and `ravenseat undo` takes a pack back.
 - Add a plugin from a GitHub link or a folder with `ravenseat plugins add`: you see its commit and the powers it asks for, and answer once. `plugins update` shows the diff first, and `plugins remove` takes it away again.
+- `ravenseat plugins new <name> --event <event>` makes a plugin that works as it is, `ravenseat plugins test <name>` runs one plugin with a sample, and the plugin list and `plugins update` name every power a plugin has.
+- A plugin you give the power `queue` or `all` can answer, approve, merge and run any other `ravenseat` command, recorded as `hook:<plugin>` and at most 60 a minute.
+- A Plugins tab on the board: installed plugins with their powers, a catalog, add from a link after one dialog, make your own, and a guide. `features.plugins` hides it.
 
 ## 0.34.0 (2026-12-22)
 

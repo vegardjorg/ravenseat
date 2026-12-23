@@ -271,6 +271,20 @@ describe('TRIAGE-SKIP-1: a code verdict when no owned file changed on the base b
     expect(check(proposal({ depends_on: ['GONE'] }), q).skip).toBe(false);
   });
 
+  it('a pack is checked from the base of each part, never from its own add time, also when no part needs triage alone', () => {
+    const part = (id: string, added: number) => task(id, { added_at: hoursAgo(added), owned_files: ['src/a.js'] });
+    const pack = task('S', { added_by: 'X-1', added_at: hoursAgo(0), owned_files: ['src/a.js'], merged_from: ['A', 'B'] });
+    const q: Queue = { tasks: [parent(), part('A', 10), part('B', 20), pack] };
+    const asked: string[] = [];
+    const g = { ...git(), headAt: (iso?: string) => (asked.push(String(iso)), 'abc1234567890') };
+    expect(check(pack, q, g as ReturnType<typeof git>).skip).toBe(true);
+    expect(asked).toEqual([hoursAgo(10), hoursAgo(20)]);
+    // One old part, or one the queue no longer holds: the agent runs.
+    const old: Queue = { tasks: [parent(), part('A', 10), part('B', 60), pack] };
+    expect(check(pack, old)).toEqual({ skip: false, why: 'part B: added 60 hours ago (skipMaxAgeHours 48)' });
+    expect(check(pack, { tasks: [parent(), part('A', 10), pack] }).skip).toBe(false);
+  });
+
   it('the last verdict head is the base when there is one (a re-triage compares from there)', () => {
     const g = git();
     const o = proposal({ triage: { verdict: 'ready', at: hoursAgo(5), head: 'feed0000' } });

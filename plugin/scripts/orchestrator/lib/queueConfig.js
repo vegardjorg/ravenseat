@@ -27,6 +27,7 @@ const FEATURES = Object.freeze({
   'plans.documents': false, // the Documents and agreements surface in Plans
   focus: true, // the Focus tab on the board
   statistics: true, // the Statistics tab on the board
+  plugins: true, // the Plugins tab on the board (ravenseat plugins works either way)
   cloud: false, // cloud sessions: the Cloud tab, the cloud filter and detail row, and the cloud commands
   follow: false, // the follow-up entries: the /follow page, the follow commands and their lines in show and pulse
 });

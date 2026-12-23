@@ -35,7 +35,7 @@
 //      not added (alreadyIgnored, git check-ignore).
 //   5. --claude-md: adds the line @CLAUDE.queue.md to CLAUDE.md (creates the file when missing); --claude-md local
 //      to CLAUDE.local.md instead. --settings local below writes to .claude/settings.local.json the same way.
-//   6. --settings: adds the recommended settings to .claude/settings.json (1 h prompt cache for subagents, compaction
+//   6. --settings: adds the recommended settings to .claude/settings.json (5 min prompt cache for subagents, compaction
 //      at 300k, worktrees from HEAD, the status line statusline.mjs). A plugin cannot set these itself; without the flag
 //      they are only listed. A plugin install writes the status line with the plugin's absolute (versioned) path, so
 //      run --settings again after a plugin update; a status line of your own is kept. Plain --settings writes the
@@ -52,6 +52,8 @@
 //      runs the project's own gates.quick, with baseBranch and the config's path filled in, so a .ravenseat/ project
 //      works too). An existing file is NEVER replaced, also not
 //      with --overwrite. Opt-in only: /ravenseat:setup asks first.
+//      On a GitHub remote it also writes templates/ci-full-github.yml to .github/workflows/ravenseat-full.yml (gates.full
+//      on a push to batch/**) and names it in an empty push.ciProofWorkflows; push.ciProof stays the owner's (writeCiProof).
 //   9. One TIP line for the opt-in checks that are off, then one line per check (lib/optInChecks.js tipLines: keys in
 //      approved commands, the project's own .gitignore, the secret scan at receive and the rest), so the setup skill
 //      asks one question for all; each check only once: <dataFolder>/setup-tips.json keeps the keys tipped.
@@ -75,6 +77,9 @@ export const PLUGIN_ROOT = path.resolve(HERE, '..', '..');
 
 /** Where --ci writes the GitHub Actions template (relative to the target). */
 export const CI_WORKFLOW = '.github/workflows/ravenseat-gates.yml';
+/** Where --ci writes the full-gate workflow for the CI proof, and that workflow's name (push.ciProofWorkflows). */
+export const CI_FULL_WORKFLOW = '.github/workflows/ravenseat-full.yml';
+export const CI_FULL_NAME = 'ravenseat-full';
 
 /**
  * The lines .gitignore needs: the queue's data, the agents' worktrees, the personal settings (an absolute path) and
@@ -568,8 +573,8 @@ export function setupProject(o) {
     if (note) log.notes.push(note);
   }
 
-  // 8: --ci, the GitHub Actions template. Never over an existing workflow.
-  if (o.ci) log.notes.push(writeCiTemplate(t, { dry: o.dry, configFile: configTo }));
+  // 8: --ci, the GitHub Actions templates. Never over an existing workflow.
+  if (o.ci) log.notes.push(writeCiTemplate(t, { dry: o.dry, configFile: configTo }), ...writeCiProof(t, { dry: o.dry, configFile: configTo }));
 
   // 9: one tip for the opt-in checks that are off (lib/optInChecks.js), each check only once: the keys tipped are kept in
   // setup-tips.json in the queue's data folder, so a second setup or --update does not ask again.
@@ -864,13 +869,70 @@ export function writeCiTemplate(target, o = {}) {
   }
   const others = (() => {
     try {
-      return fs.readdirSync(path.dirname(to)).filter((f) => /\.ya?ml$/i.test(f) && f !== path.basename(to));
+      const own = [path.basename(to), path.basename(CI_FULL_WORKFLOW)];
+      return fs.readdirSync(path.dirname(to)).filter((f) => /\.ya?ml$/i.test(f) && !own.includes(f));
     } catch {
       return [];
     }
   })();
   const twice = others.length ? `; you already have ${others.join(', ')}: check that they do not run the same checks twice` : '';
   return `${CI_WORKFLOW}: written (runs gates.quick on push to ${base} and on pull requests; add your runtime setup step)${twice}`;
+}
+
+/**
+ * CI-FULL-1: the full-gate workflow (gates.full on a push to batch/**) and its name in push.ciProofWorkflows, so the CI
+ * proof (push.ciProof) only has to be turned on. Never turns it on: with push.ciProof already on, filling an empty list
+ * would do that in effect, so then the list is the owner's too. An existing workflow file and a non-empty list are kept.
+ * No github.com remote (another host, none yet, or git cannot say): nothing is written. Returns the notes.
+ */
+export function writeCiProof(target, o = {}) {
+  const KK = require('./lib/queueConfig.js');
+  const configFile = o.configFile ?? require('./lib/projectRoot.js').configHome(target).configFile;
+  const { own, error } = KK.readConfigFile(configFile);
+  if (error) return [`${CI_FULL_WORKFLOW}: not written (${path.basename(configFile)} cannot be read: ${error.message})`];
+  const remote = typeof own.remote === 'string' && own.remote ? own.remote : 'origin';
+  const url = require('./lib/repoVisibility.js').remoteUrlOf(target, remote);
+  if (!require('./lib/cloudSetup.js').isGitHubRemote(url))
+    return [`${CI_FULL_WORKFLOW}: not written, and nothing set for the CI proof (the remote ${remote} is ${url ? 'not on github.com' : 'not set'}; run setup --ci again when it is on GitHub)`];
+
+  const notes = [];
+  const to = path.join(target, ...CI_FULL_WORKFLOW.split('/'));
+  if (fs.existsSync(to)) {
+    notes.push(`${CI_FULL_WORKFLOW}: kept (already there; setup never overwrites a workflow)`);
+    // The proof looks runs up by workflow name, so a kept file with another name is not one setup can put in the list.
+    if (!new RegExp(`^name:\\s*(["']?)${CI_FULL_NAME}\\1\\s*(#.*)?$`, 'm').test(fs.readFileSync(to, 'utf8')))
+      return [...notes, `push.ciProofWorkflows: not changed (that file is not named ${CI_FULL_NAME})`];
+  } else {
+    const from = path.join(PLUGIN_ROOT, 'templates', 'ci-full-github.yml');
+    if (!fs.existsSync(from)) return [`${CI_FULL_WORKFLOW}: not written (no template in this install: ${from})`];
+    if (!o.dry) {
+      const rel = path.relative(target, configFile).split(path.sep).join('/');
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.writeFileSync(to, fs.readFileSync(from, 'utf8').split('__CONFIG_FILE__').join(rel));
+    }
+    notes.push(`${CI_FULL_WORKFLOW}: written (runs gates.full on a push to batch/**; add your runtime setup step)`);
+  }
+
+  const list = own.push?.ciProofWorkflows;
+  const next = 'Next, for the CI proof: turn on push.ciProof yourself (ravenseat settings set push.ciProof on; it needs your confirmation)';
+  if (list != null && !(Array.isArray(list) && list.length === 0)) {
+    if (Array.isArray(list) && list.includes(CI_FULL_NAME)) notes.push(`push.ciProofWorkflows: already names ${CI_FULL_NAME}`);
+    else notes.push(`push.ciProofWorkflows: kept (${JSON.stringify(list)}); add ${CI_FULL_NAME} to it yourself if this workflow is to prove a push`);
+    if (own.push.ciProof !== true) notes.push(next);
+    return notes;
+  }
+  if (own.push?.ciProof === true)
+    return [...notes, `push.ciProofWorkflows: left empty, since push.ciProof is already on and a name there starts the CI proof; add ${CI_FULL_NAME} to it yourself (it needs your confirmation)`];
+  if (!o.dry) {
+    const segs = ['push', 'ciProofWorkflows'];
+    const text = fs.readFileSync(configFile, 'utf8');
+    const wanted = JSON.stringify({ ...own, push: { ...own.push, ciProofWorkflows: [CI_FULL_NAME] } });
+    // An empty list is replaced in place (setJsonText writes the whole file out again for a list); a missing key is added.
+    const inPlace = setJsonValue(text, segs[1], [CI_FULL_NAME]);
+    const same = JSON.stringify(KK.parseConfigText(inPlace)) === wanted;
+    fs.writeFileSync(configFile, same ? inPlace : require('./lib/settingsView.js').setJsonText(text, segs, [CI_FULL_NAME]));
+  }
+  return [...notes, `push.ciProofWorkflows: set to ["${CI_FULL_NAME}"] (it was empty)`, next];
 }
 
 /** The record setup --settings writes: <dataFolder>/setup.json. QUEUE_FOLDER overrides the folder, as for queue.mjs. */

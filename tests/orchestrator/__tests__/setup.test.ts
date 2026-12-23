@@ -13,7 +13,9 @@ import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'path';
 // @ts-expect-error: plain ESM script without types
 import { copyPairs, denyRecordFile, fillConfigFromProject, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, recordSetupVersion, refreshCopies, refreshStatusLine, removeLocalHookDuplicates, removeRetiredHooks, RETIRED_HOOKS, settingsChoice, setupProject, setupRecordFile, syncPermissions } from '../../../plugin/scripts/orchestrator/setup.mjs';
+import { copyRepo } from './fixtures/gitTemplate';
 import { cleanEnv, cleanEnvNoGit } from './helpers/runNode';
+import * as AW from '../../../plugin/scripts/orchestrator/lib/awayMode';
 import * as PB from '../../../plugin/scripts/orchestrator/lib/pushBatch';
 
 type Hook = { type?: string; command: string; args?: string[]; timeout?: number };
@@ -658,13 +660,57 @@ describe('setup.mjs --ci: the GitHub Actions template (opt-in, never over an exi
     expect(text).toMatch(/branches: \[develop\]/);
     expect(text).not.toContain('__BASE_BRANCH__');
     expect(text).not.toContain('__CONFIG_FILE__');
-    expect(text).toMatch(/jq -r '\(\.gates\.quick \/\/ \[\]\)\[\]' queue\.config\.json/);
+    expect(text).toMatch(/CONFIG_FILE: 'queue\.config\.json'/);
     // Every action is pinned to a full commit SHA, with the version as a comment.
     expect(text).toMatch(/# - uses: actions\/setup-node@[0-9a-f]{40} # v4/);
     expect(text).toMatch(/# - uses: gitleaks\/gitleaks-action@[0-9a-f]{40} # v2/);
     for (const m of text.matchAll(/uses: ([^\s#]+)/g)) expect(m[1]).toMatch(/@[0-9a-f]{40}$/);
     expect(PB.workflowCost(text)).toEqual({ push: true, concurrency: true, pathFilter: true });
   });
+
+  it('CI-QUICK-PATHS-1: the quick workflow runs a plain row and a { cmd, paths } row; a row without a command fails it', () => {
+    const file = join(target, 'queue.config.json');
+    const config = (quick: unknown) => writeFileSync(file, JSON.stringify({ gates: { quick } }));
+    config(['echo plain']);
+    setupProject({ target, ci: true });
+    const text = readFileSync(workflow(), 'utf8').replace(/\r\n/g, '\n');
+    const job = () => runWorkflowScript(target, text);
+    config(['echo plain', { cmd: 'echo from-row', paths: ['apps/web/**'] }, 'echo whole --changed {base} --end']);
+    const both = job();
+    expect(both.status, both.stderr).toBe(0);
+    expect(both.stdout.split('\n').filter((l) => /^(plain|from-row|whole.*)$/.test(l))).toEqual(['plain', 'from-row', 'whole --end']);
+    config(['echo plain', 'false', 'echo never']);
+    const red = job();
+    expect(red.status).not.toBe(0);
+    expect(red.stdout).not.toMatch(/^never$/m);
+    // Nothing runs when one row cannot be run.
+    for (const row of [{ paths: ['a'] }, { cmd: '' }, { cmd: 3 }, '  ', null, 7, ['echo x'], 'echo {base}']) {
+      config(['echo plain', row]);
+      const bad = job();
+      expect(bad.status, JSON.stringify(row)).toBe(1);
+      expect(bad.stdout, JSON.stringify(row)).toBe('');
+      expect(bad.stderr, JSON.stringify(row)).toMatch(/^::error::/);
+    }
+    // As before: an empty or missing list is green and says so; a file or list that cannot be read is red.
+    for (const none of [[], undefined, null]) {
+      config(none);
+      const empty = job();
+      expect(empty.status, empty.stderr).toBe(0);
+      expect(empty.stdout.trim()).toBe('gates.quick in queue.config.json is empty: nothing to run');
+    }
+    // A file saved with a byte order mark is read, and the mark in the script is an escape, never a raw character.
+    expect(text).not.toContain('\u{feff}');
+    writeFileSync(file, `\u{feff}${JSON.stringify({ gates: { quick: ['echo with-bom'] } })}`);
+    const bom = job();
+    expect(bom.status, bom.stderr).toBe(0);
+    expect(bom.stdout).toMatch(/^with-bom$/m);
+    config('echo plain');
+    expect(job().status).not.toBe(0);
+    writeFileSync(file, '{ not json');
+    expect(job().status).not.toBe(0);
+    rmSync(file);
+    expect(job().status).not.toBe(0);
+  }, 60_000);
 
   it('--overwrite tells a file with new content from one that is already the same, also with other line endings', () => {
     setupProject({ target });
@@ -696,6 +742,166 @@ describe('setup.mjs --ci: the GitHub Actions template (opt-in, never over an exi
     const again = setupProject({ target, ci: true });
     expect(readFileSync(join(target, '.github', 'workflows', 'build.yml'), 'utf8')).toBe('on: push\n');
     expect(again.notes.join(' | ')).toMatch(/you already have build\.yml: check that they do not run the same checks twice/);
+  });
+});
+
+/** Runs a written workflow's own script as GitHub's `shell: bash` does, in the project. */
+function runWorkflowScript(target: string, text: string) {
+  const block = /\n {8}run: \|\n((?: {10}.*\n|\n)+)/.exec(text)![1].replace(/^ {10}/gm, '');
+  const script = join(target, 'step.sh');
+  writeFileSync(script, block);
+  const file = /CONFIG_FILE: '(.*)'/.exec(text)![1];
+  const bash = AW.shellFor('Bash', process.platform).file === 'sh' ? 'bash' : AW.shellFor('Bash', process.platform).file;
+  return spawnSync(bash, ['--noprofile', '--norc', '-eo', 'pipefail', script], {
+    cwd: target, encoding: 'utf8', env: { ...cleanEnv(), CONFIG_FILE: file, RUNNER_TEMP: target }, windowsHide: true, timeout: 30_000,
+  });
+}
+
+describe('setup.mjs --ci: the full-gate workflow for the CI proof (CI-FULL-1)', () => {
+  let target: string;
+  const before = process.env.QUEUE_CONFIG;
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-cifull-'));
+    delete process.env.QUEUE_CONFIG;
+    copyRepo(target);
+    remote('https://github.com/acme/app.git');
+  });
+  afterEach(() => {
+    rmSync(target, { recursive: true, force: true });
+    if (before === undefined) delete process.env.QUEUE_CONFIG;
+    else process.env.QUEUE_CONFIG = before;
+  });
+  const remote = (url: string) => execFileSync('git', ['remote', 'add', 'origin', url], { cwd: target, env: cleanEnv() });
+  const workflow = () => join(target, '.github', 'workflows', 'ravenseat-full.yml');
+  const configFile = () => join(target, 'queue.config.json');
+  const config = (o: object) => writeFileSync(configFile(), JSON.stringify(o, null, 2));
+  const push = () => JSON.parse(readFileSync(configFile(), 'utf8')).push;
+  const ci = (o: object = {}) => (setupProject({ target, ci: true, ...o }).notes as string[]).join('\n');
+  const text = () => readFileSync(workflow(), 'utf8').replace(/\r\n/g, '\n');
+  /** The workflow without its comments. */
+  const yaml = () => text().split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  const runJob = () => runWorkflowScript(target, text());
+
+  it('writes_full_workflow_for_batch_only', () => {
+    config({ gates: { full: ['npm test'] } });
+    expect(ci()).toMatch(/ravenseat-full\.yml: written \(runs gates\.full on a push to batch\/\*\*/);
+    expect(yaml()).toMatch(/^name: ravenseat-full$/m);
+    expect(yaml()).toContain("\non:\n  push:\n    branches: ['batch/**']\n\nconcurrency:");
+    expect(yaml()).not.toMatch(/pull_request|paths-ignore|workflow_dispatch|continue-on-error/);
+    expect(yaml()).toMatch(/cancel-in-progress: true/);
+    expect(yaml()).toMatch(/timeout-minutes: \d+/);
+    expect(text()).toMatch(/# runs-on: windows-latest/);
+    expect(text()).not.toContain('__CONFIG_FILE__');
+    for (const m of text().matchAll(/uses: ([^\s#]+)/g)) expect(m[1]).toMatch(/@[0-9a-f]{40}$/);
+  });
+
+  it('full_workflow_asks_for_read_access_to_the_contents_only', () => {
+    ci();
+    expect(yaml().match(/permissions:/g)).toHaveLength(1);
+    expect(yaml()).toMatch(/^permissions:\n {2}contents: read\n\n/m);
+    expect(yaml()).not.toMatch(/: write\b|write-all|secrets\.|github\.token/);
+  });
+
+  it('full_workflow_runs_gates_full_and_fails_when_empty', () => {
+    config({ gates: { quick: ['echo quick-ran'], full: ['echo first', 'echo second'] } });
+    ci();
+    const green = runJob();
+    expect(green.status, green.stderr).toBe(0);
+    expect(green.stdout.split('\n').filter((l) => /^(first|second|quick-ran)$/.test(l))).toEqual(['first', 'second']);
+    // Red: the job stops at the first red command and fails.
+    config({ gates: { full: ['echo first', 'false', 'echo never'] } });
+    const red = runJob();
+    expect(red.status).toBe(1);
+    expect(red.stdout).not.toMatch(/^never$/m);
+    for (const gates of [{ full: [] }, { full: ['  '] }, { quick: ['echo quick-ran'] }, undefined]) {
+      config({ gates });
+      const r = runJob();
+      expect(r.status, JSON.stringify(gates)).toBe(1);
+      expect(r.stderr.trim()).toBe('::error::ravenseat-full: gates.full in queue.config.json is empty: nothing ran, so this is no proof');
+      expect(r.stdout).toBe('');
+    }
+    // A config CI cannot read, or rows it cannot run, fail too.
+    config({ gates: { full: 'echo first' } });
+    expect(runJob().status).toBe(1);
+    rmSync(configFile());
+    expect(runJob().stderr).toMatch(/cannot read queue\.config\.json \(is it committed\?\)/);
+    expect(runJob().status).toBe(1);
+  }, 60_000);
+
+  it('full_workflow_reads_object_rows', () => {
+    config({ gates: { full: [{ cmd: 'echo from-row', paths: ['apps/web/**'] }, 'echo whole --changed {base} --end'] } });
+    ci();
+    const r = runJob();
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/^from-row$/m);
+    expect(r.stdout).toMatch(/^whole --end$/m);
+    expect(r.stdout).not.toContain('"cmd"');
+    config({ gates: { full: ['echo first', { paths: ['a'] }] } });
+    const bad = runJob();
+    expect(bad.status).toBe(1);
+    expect(bad.stdout).toBe('');
+  }, 30_000);
+
+  it('keeps_existing_full_workflow', () => {
+    mkdirSync(join(target, '.github', 'workflows'), { recursive: true });
+    writeFileSync(workflow(), 'name: mine\n');
+    config({ push: { mode: 'owner' } });
+    const notes = ci({ overwrite: true });
+    expect(readFileSync(workflow(), 'utf8')).toBe('name: mine\n');
+    expect(notes).toMatch(/ravenseat-full\.yml: kept \(already there; setup never overwrites a workflow\)/);
+    // The proof goes by the workflow's name, so another name is not put in the list.
+    expect(push()).toEqual({ mode: 'owner' });
+    writeFileSync(workflow(), 'name: ravenseat-full\non: push\n');
+    ci();
+    expect(readFileSync(workflow(), 'utf8')).toBe('name: ravenseat-full\non: push\n');
+    expect(push().ciProofWorkflows).toEqual(['ravenseat-full']);
+  });
+
+  it('fills_ciProofWorkflows_only_when_empty', () => {
+    // A missing key, and an empty list in place: the rest of the text is kept.
+    config({ gates: { full: ['npm test'] } });
+    expect(ci()).toMatch(/push\.ciProofWorkflows: set to \["ravenseat-full"\]/);
+    expect(push()).toEqual({ ciProofWorkflows: ['ravenseat-full'] });
+    const own = '{ "projectName": "x",\n    "push": { "mode": "owner",   "ciProofWorkflows": [] },\n  "areas": [] }\n';
+    writeFileSync(configFile(), own);
+    ci();
+    expect(readFileSync(configFile(), 'utf8')).toBe(own.replace('"ciProofWorkflows": []', '"ciProofWorkflows": ["ravenseat-full"]'));
+    // Names already there: the file is not touched, and the line names what to add.
+    config({ push: { ciProofWorkflows: ['CI'] } });
+    const kept = readFileSync(configFile(), 'utf8');
+    expect(ci()).toMatch(/push\.ciProofWorkflows: kept \(\["CI"\]\); add ravenseat-full/);
+    expect(readFileSync(configFile(), 'utf8')).toBe(kept);
+  });
+
+  it('never_turns_on_ciProof', () => {
+    // Through the real command line once: the next step is printed, and the config names the workflow only.
+    const cli = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'setup.mjs'), '--ci', '--target', target], { encoding: 'utf8', env: cleanEnv(), windowsHide: true });
+    expect(cli.status, cli.stderr).toBe(0);
+    expect(cli.stdout).toMatch(/turn on push\.ciProof yourself/);
+    expect(existsSync(workflow())).toBe(true);
+    expect(push().ciProofWorkflows).toEqual(['ravenseat-full']);
+    expect(push().ciProof).toBeUndefined();
+    config({ push: { ciProof: false } });
+    ci();
+    expect(push()).toEqual({ ciProof: false, ciProofWorkflows: ['ravenseat-full'] });
+    // Already on with an empty list: a name there would start the proof, so the owner adds it.
+    config({ push: { ciProof: true, ciProofWorkflows: [] } });
+    expect(ci()).toMatch(/left empty, since push\.ciProof is already on/);
+    expect(push()).toEqual({ ciProof: true, ciProofWorkflows: [] });
+  });
+
+  it('writes nothing for the proof with --dry, or without a github.com remote', () => {
+    config({ push: {} });
+    expect(ci({ dry: true })).toMatch(/ravenseat-full\.yml: written/);
+    expect(existsSync(workflow())).toBe(false);
+    expect(push()).toEqual({});
+    for (const url of ['https://gitlab.com/acme/app.git', null]) {
+      execFileSync('git', ['remote', 'remove', 'origin'], { cwd: target, env: cleanEnv() });
+      if (url) remote(url);
+      expect(ci()).toMatch(url ? /not written.*not on github\.com/ : /not written.*not set/);
+      expect(existsSync(workflow())).toBe(false);
+      expect(push()).toEqual({});
+    }
   });
 });
 
@@ -978,6 +1184,14 @@ describe('setup.mjs --settings local and --claude-md local', () => {
     expect(JSON.parse(readFileSync(shared(), 'utf8')).autoCompactWindow).toBeDefined();
   });
 
+  it('--settings writes a 5 minute subagent cache, and keeps the value an install already has', () => {
+    setupProject({ target, settings: true });
+    expect(JSON.parse(readFileSync(shared(), 'utf8')).subagentPromptCacheTtl).toBe('5m');
+    writeFileSync(shared(), JSON.stringify({ subagentPromptCacheTtl: '1h' }));
+    setupProject({ target, settings: true });
+    expect(JSON.parse(readFileSync(shared(), 'utf8')).subagentPromptCacheTtl).toBe('1h');
+  });
+
   // IN-13 #2: plain --settings respects a local choice: the values already in settings.local.json, or local chosen in an
   // earlier setup (the record), keep it out of the committed settings.json, and the output names the file used.
   const record = () => join(target, 'scripts', '.queue', 'setup.json');
@@ -1157,9 +1371,9 @@ describe('setup.mjs --root .ravenseat (the one-folder layout)', () => {
       setupProject({ target, root: '.ravenseat', ci: true });
       const text = readFileSync(join(target, '.github', 'workflows', 'ravenseat-gates.yml'), 'utf8');
       expect(existsSync(folder('queue.config.json'))).toBe(true);
-      expect(text).toMatch(/jq -r '\(\.gates\.quick \/\/ \[\]\)\[\]' \.ravenseat\/queue\.config\.json /);
+      expect(text).toMatch(/CONFIG_FILE: '\.ravenseat\/queue\.config\.json'/);
       expect(text).not.toContain('__CONFIG_FILE__');
-      expect(text).not.toMatch(/\]' queue\.config\.json/);
+      expect(text).not.toMatch(/CONFIG_FILE: 'queue\.config\.json'/);
     } finally {
       if (config !== undefined) process.env.QUEUE_CONFIG = config;
     }

@@ -853,6 +853,11 @@
           "default": false,
           "type": "boolean"
         },
+        "plugins": {
+          "description": "Plugins tab. The Plugins tab on the board: installed plugins, the catalog, add from a link and make your own. On by default; off only hides the tab: plugins that are on still run, and ravenseat plugins works either way.",
+          "default": true,
+          "type": "boolean"
+        },
         "statistics": {
           "description": "Statistics tab. The Statistics tab on the board. On by default; off only hides the tab, and the time log is written as before.",
           "default": true,

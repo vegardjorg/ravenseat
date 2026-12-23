@@ -17,7 +17,8 @@ const HELP = [
     title: 'What the board shows',
     text: [
       'The tabs at the top left are the rooms: Queue holds the cards, Decisions what waits on you, Plans the plan ' +
-        'register, and Checks (when it is on) what your project has for checking its code. In Queue the columns are ' +
+        'register, Checks (when it is on) what your project has for checking its code, and Plugins the scripts that run ' +
+        'when something happens in the queue. In Queue the columns are ' +
         'In queue, In progress, Review and Built.',
       'The view tabs under the rooms show the queue in other ways: Flat, Project lanes, Focus, Dependencies and ' +
         'Statistics (Cloud when the cloud is on). The gear at the top right opens Settings, where this help lives, and ' +
@@ -133,6 +134,17 @@ const HELP = [
         'you approve which build steps become tasks. "Build as gate" and "Propose update task" add a proposed task that ' +
         'waits for your approval. "Turn on" and "Use as gates" write the change directly to queue.config.json. "Set ' +
         'aside" hides a suggestion until you bring it back. The tab can be turned off in Settings.',
+    ],
+  },
+  {
+    id: 'plugins',
+    title: 'Plugins',
+    text: [
+      'Plugins are small scripts in your project that Ravenseat runs when something happens in the queue, such as a merge. ' +
+        'They are not Claude Code plugins. Turn one on from the catalog, add one from a link, or make your own.',
+      '"Look up" reads only the description of a plugin. A dialog then shows where it comes from, when it runs and the ' +
+        'powers it wants; its code is fetched after you say yes. Take a power away under Installed. "Test" runs the plugin ' +
+        'for real. The tab can be turned off in Settings (Plugins tab); plugins that are on still run.',
     ],
   },
   {

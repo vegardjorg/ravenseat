@@ -99,6 +99,7 @@ const HELP_TEXTS = Object.freeze({
   },
   'panel.task': {
     tip: 'The task panel: the actions first, then the mission the agent works from, and the technical facts under Details. Esc closes it.',
+    more: { text: 'To ask how a finished task was done, write /ravenseat:ask <task id> <question> in the chat. It answers from what was stored, and says unknown when that is not enough.' },
     help: 'panel',
   },
   'decide.page': {
@@ -140,7 +141,7 @@ const HELP_TEXTS = Object.freeze({
     },
   },
   'stat.roles.cache1h': {
-    tip: 'Subagents write their cache for 1 hour at twice the 5 min price. It pays off only when reads come after a gap of more than 5 min.',
+    tip: 'With a 1 hour cache, subagents pay 2x the input price per write, against 1.25x for 5 min. It pays off only when reads come after a gap of more than 5 min.',
     more: { text: 'The verdict: under 10 % of reads after 5 min, the 5 min cache is likely cheaper; 10 % or more, the 1h cache pays off.' },
   },
   'stat.roles.thinking': {

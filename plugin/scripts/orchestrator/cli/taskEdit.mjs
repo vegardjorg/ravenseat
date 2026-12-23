@@ -19,7 +19,7 @@ import path from 'node:path';
 import {
   a, autoAcceptContext, autoCleanFocus, BASE, FOLDER, GIT_ROOT, branchFor, branchInfo, byName, checkExpect, die, edit, editLogged, focusCleanOut, FX, hasLock, L, lastEntry, LOCK, P,
   missionMovedJson, missionMovedLine, moveLongMission, PREFIX, pulseCursor, read, readCursor, readMission, readPlans, require, undoHint, val, values, CONFIG, CLI, G, git,
-  restoreArchived,
+  restoreArchived, PLUGIN_BY,
 } from './context.mjs';
 import { attemptRows, findGone, logTime, measurementLine, measureTask, minutes, readTimeLog, reviewReportsFor, saveMeasurement, turnWarningLines } from './tracks.mjs';
 import { registerReviewItems } from './reviewItem.mjs';
@@ -486,6 +486,8 @@ export function cmdEdit() {
   const denied = TF.queueOwned('track').filter((f) => Object.hasOwn(field, f));
   if (denied.length && trackBranchHere())
     die(`Not changed: edit ${id} from a track worktree (${trackBranchHere()}) cannot set ${denied.join(', ')}; the orchestrator or the owner sets them.`);
+  // PLUGIN-ACT-1: who added a task is recorded once, by add.
+  if (PLUGIN_BY && Object.hasOwn(field, 'added_by')) die(`Not changed: ${PLUGIN_BY} cannot set added_by of ${id}: it says who added the task.`);
   // An edit with nothing to write (a mistyped flag, or only fields with their own commands) must not look like it worked.
   const unknownFlags = a.filter(
     (x) => x.startsWith('--') && !['--json', '--files', '--accept', '--bonus', '--description', '--issue', '--risk-first', '--no-criteria-reason', '--model', '--effort', '--unhold', '--by', '--reason'].includes(x),

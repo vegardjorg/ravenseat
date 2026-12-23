@@ -247,6 +247,64 @@ describe('enable and disable', () => {
     expect(again.lines.join('\n')).toMatch(/not enabled/);
     expect(fs.readFileSync(configFile, 'utf8')).toBe(textBefore);
   });
+
+  it('disable takes the entries of a plugin and of a sample that are written with the full path or in another case', () => {
+    const { root, configFile } = project();
+    const ignoresCase = fs.existsSync(path.join(root, 'QUEUE.CONFIG.JSON'));
+    const own = { cmd: ['node', 'own.mjs'] };
+    const cases: [string, string, (rel: string) => string][] = [
+      ['my-plugin', 'my-plugin/index.mjs', (rel) => rel.replace('my-plugin', 'My-Plugin')],
+      ['diff-hygiene', 'diff-hygiene.mjs', (rel) => rel.replace('diff', 'Diff')],
+    ];
+    for (const [name, file, otherCase] of cases) {
+      const rel = `.ravenseat/hooks/${file}`;
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), '// one\n');
+      const entries = [rel, path.join(root, rel), otherCase(rel)].map((script) => ({ cmd: ['node', script] }));
+      fs.writeFileSync(configFile, JSON.stringify({ hooks: { 'before.merge': [own, ...entries] } }));
+      expect(HC.disableSample(name, { root, configFile }).code).toBe(0);
+      expect(readConfig(configFile).hooks['before.merge'], name).toEqual(ignoresCase ? [own] : [own, entries[2]]);
+    }
+  });
+});
+
+describe('the folder of a plugin in the environment of what it runs', () => {
+  const UH = require(`${LIB}/userHooks.js`);
+  const PP = require(`${LIB}/pluginPump.js`);
+
+  it('a hook, a batch and only a plugin get RAVENSEAT_PLUGIN_DIR, always their own', async () => {
+    const { root } = project();
+    const cmd = ['node', '.ravenseat/hooks/my-plugin/index.mjs'];
+    const dir = path.join(root, '.ravenseat', 'hooks', 'my-plugin');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'index.mjs'), '');
+    const outer = { PATH: 'x', RAVENSEAT_PLUGIN_DIR: '/another' };
+    const seen: Record<string, string>[] = [];
+    const run = ({ env }: { env: Record<string, string> }) => (seen.push(env), { ok: true, exit: 0, stdout: '', tail: [] });
+    UH.runHook('after.merge', {}, { entry: { cmd, plugin: 'my-plugin', timeoutSec: 5 }, root, run, env: outer });
+    await PP.runBatch({ name: 'my-plugin', cmd, timeoutSec: 5 }, {}, [], { root, run, env: outer });
+    UH.runHook('after.merge', {}, { entry: { cmd, timeoutSec: 5 }, root, run, env: outer });
+    expect(seen.map((e) => e.RAVENSEAT_PLUGIN_DIR)).toEqual([dir, dir, undefined]);
+    expect(seen.every((e) => e.PATH === 'x')).toBe(true);
+    // PLUGIN-ACT-1: the command line and the name it goes by, for the plugin only.
+    expect(seen.map((e) => [e.RAVENSEAT_PLUGIN, e.RAVENSEAT_CLI])).toEqual([['my-plugin', UH.CLI_FILE], ['my-plugin', UH.CLI_FILE], [undefined, undefined]]);
+  });
+
+  it('a pause by the limit on commands is shown in the list, and enable lifts it (PLUGIN-ACT-1)', () => {
+    const PA = require(`${LIB}/pluginActions.js`);
+    const { root, configFile } = project('{ "dataFolder": "q" }');
+    const dir = path.join(root, '.ravenseat', 'hooks', 'my-plugin');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'index.mjs'), '');
+    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'my-plugin', version: '1.0.0', title: 'Mine', run: ['node', 'index.mjs'], events: ['after.merge'] }));
+    expect(HC.enableSample('my-plugin', { root, configFile }).code).toBe(0);
+    const folder = path.join(root, 'q');
+    for (let i = 0; i < 61; i++) PA.admit({ args: ['show'], name: 'my-plugin', cwd: root, root, main: root, folder, hooks: {}, now: 1e12 });
+    const listed = () => HC.installedPlugins({ root, hooks: readConfig(configFile).hooks }).plugins.find((p: { name: string }) => p.name === 'my-plugin');
+    expect(HC.noticeLines(listed())).toContain('Paused, its commands are refused: more than 60 commands in a minute. Start it again with: ravenseat plugins enable my-plugin');
+    expect(HC.enableSample('my-plugin', { root, configFile }).code).toBe(0);
+    expect(listed().paused).toBeNull();
+  });
 });
 
 describe('ravenseat hooks enable|disable (cli/hooks.mjs hooksMain)', () => {

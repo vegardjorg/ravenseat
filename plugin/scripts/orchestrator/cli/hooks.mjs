@@ -5,6 +5,10 @@
 //                                            the installed plugins (title, version, events, env names not set)
 //   ravenseat hooks test <event> [--task X]  runs the event's hooks now with a sample payload (or task X's real one)
 //                                            and prints per hook: exit code, time, the note (quoted) and the stderr tail
+//   ravenseat plugins test <name>            runs one plugin with a sample, also when it is off (PLUGIN-CREATE-1,
+//                                            lib/pluginCreate.js); says first that it is a real run; refused from
+//                                            a track worktree
+//   ravenseat plugins new <name> --event <e> writes a plugin that works as it is, and a text to give Claude
 //   ravenseat hooks enable <name> [--block]  copies a sample hook to .ravenseat/hooks/ and wires it, or wires a plugin
 //   ravenseat hooks disable <name>           folder (lib/hookCatalog.js); disable removes the entry and keeps the files.
 //                                            Both are refused from a track worktree; nothing runs at enable.
@@ -27,13 +31,17 @@ const UH = require('../lib/userHooks.js');
 
 const HC = require('../lib/hookCatalog.js');
 const PF = require('../lib/pluginFetch.js');
+const PC = require('../lib/pluginCreate.js');
 
 const USE =
-  'Use: ravenseat hooks | ravenseat hooks test <event> [--task <id>] | ravenseat hooks enable <name> [--block] | ravenseat hooks disable <name> | ravenseat plugins add <link or folder> | ravenseat plugins update <name> | ravenseat plugins remove <name> (hooks and plugins are the same command; ravenseat plugins --help has the options)';
-const ZERO_SHA = '0'.repeat(40);
+  'Use: ravenseat hooks | ravenseat hooks test <event> [--task <id>] | ravenseat plugins test <name> [--event <event>] [--task <id>] | ravenseat plugins new <name> --event <event> [--want "<text>"] | ravenseat hooks enable <name> [--block] | ravenseat hooks disable <name> | ravenseat plugins add <link or folder> | ravenseat plugins update <name> | ravenseat plugins remove <name> (hooks and plugins are the same command; ravenseat plugins --help has the options)';
+/** A plugin's name; no event has this shape (each has a dot). */
+const PLUGIN_NAME = /^[a-z0-9][a-z0-9-]*$/;
 /** The subcommands that change what runs: all of them are refused from a track worktree. */
 const SWITCH = ['enable', 'disable'];
 const FETCH = ['add', 'update', 'remove'];
+/** The ones that change a plugin's folder. */
+const FOLDER = [...FETCH, 'new'];
 /** The options of each fetch subcommand. --off, --may and --discard-edits on an update say more about a --yes. */
 const FETCH_OPTIONS = { add: ['--yes', '--off', '--may'], update: ['--yes', '--may', '--discard-edits'], remove: ['--discard-edits'] };
 
@@ -59,7 +67,28 @@ function parseFetchArgs([mode, target, ...rest]) {
   return p;
 }
 
-/** enable|disable <name> [--block]: { mode, name, block } | { error }. --block only on enable. */
+/** The options that each take one value, from `args`: { <key>: value|null } or { error }. known: option to key. */
+function parseValues(args, known) {
+  const out = Object.fromEntries(Object.values(known).map((k) => [k, null]));
+  for (let i = 0; i < args.length; i += 2) {
+    const key = Object.hasOwn(known, args[i]) ? known[args[i]] : null;
+    if (!key || out[key] !== null) return { error: `unexpected argument "${args[i]}"` };
+    if (!args[i + 1] || args[i + 1].startsWith('--')) return { error: `${args[i]} needs ${key === 'task' ? 'an id' : 'a value'}` };
+    out[key] = args[i + 1];
+  }
+  return out;
+}
+
+/** new <name> --event <event> [--want "<text>"]: { mode, name, event, want } | { error }. */
+function parseNewArgs([, name, ...rest]) {
+  if (!name || name.startsWith('-')) return { error: 'plugins new needs a name' };
+  const v = parseValues(rest, { '--event': 'event', '--want': 'want' });
+  if (v.error) return v;
+  if (!v.event) return { error: `plugins new needs --event with the event it runs on (${UH.EVENTS.join(', ')}, or one to watch, such as gate.finished)` };
+  return { mode: 'new', name, event: v.event, want: v.want ?? '' };
+}
+
+/** enable|disable <name> [--block]:{ mode, name, block } | { error }. --block only on enable. */
 function parseSampleArgs(args) {
   const mode = args[0];
   const name = args[1];
@@ -82,13 +111,18 @@ function pluginLines(p, record) {
 
 /**
  * The arguments: { mode: 'help' } | { mode: 'list' } | { mode: 'test', event, task } |
- * { mode: 'enable'|'disable', name, block } | parseFetchArgs' answer | { error }.
+ * { mode: 'testPlugin', name, event, task } | parseNewArgs' answer | { mode: 'enable'|'disable', name, block } | parseFetchArgs' answer | { error }.
  */
 export function parseHooksArgs(args) {
   if (args[0] === 'help' || args.includes('--help') || args.includes('-h')) return { mode: 'help' };
   if (!args.length || args[0] === 'list') return args.length > 1 ? { error: `unexpected argument "${args[1]}"` } : { mode: 'list' };
   if (SWITCH.includes(args[0])) return parseSampleArgs(args);
   if (FETCH.includes(args[0])) return parseFetchArgs(args);
+  if (args[0] === 'new') return parseNewArgs(args);
+  if (args[0] === 'test' && PLUGIN_NAME.test(args[1] ?? '')) {
+    const v = parseValues(args.slice(2), { '--event': 'event', '--task': 'task' });
+    return v.error ? v : { mode: 'testPlugin', name: args[1], ...v };
+  }
   if (args[0] !== 'test') return { error: `unknown subcommand "${args[0]}"` };
   const event = args[1];
   if (!event || event.startsWith('-')) return { error: 'hooks test needs an event' };
@@ -101,16 +135,6 @@ export function parseHooksArgs(args) {
     } else return { error: args[i] === '--task' ? '--task needs an id' : `unexpected argument "${args[i]}"` };
   }
   return { mode: 'test', event, task };
-}
-
-/** The payload data for a test run: the task's real fields when --task names one, else a sample. */
-export function sampleData(event, { baseBranch, task = null, prefix = 'queue/' } = {}) {
-  const t = task
-    ? { id: task.id, title: task.title, class: task.class, branch: task.branch ?? `${prefix}${task.id}`, mergeSha: task.merge_commit ?? null, files: task.owned_files ?? [] }
-    : { id: 'SAMPLE-1', title: 'Sample task', class: 'K', branch: `${prefix}SAMPLE-1`, mergeSha: ZERO_SHA, files: ['src/example.js'] };
-  if (['worktree.created', 'task.added', 'before.merge', 'after.merge'].includes(event)) return { task: t };
-  if (event === 'after.push') return { push: { sha: ZERO_SHA, branch: baseBranch } };
-  return { counts: { waitingOnOwner: event === 'owner.needed' ? 1 : 0, active: 0, startable: 0 } };
 }
 
 /** One line from the terminal; the end of the input counts as an empty answer, which is never a yes. */
@@ -223,15 +247,47 @@ async function removeMain(p, o) {
   return r.stuck ? 1 : 0;
 }
 
+/** `plugins new`: the files, then what to do next and the text for Claude. */
+async function newMain(p, o) {
+  const { out } = o;
+  const r = await PC.createPlugin(p, o);
+  if (!r.ok) {
+    out(r.line);
+    return 1;
+  }
+  out(`Made ${r.name} in ${r.folder} (${r.files.join(', ')}). It works as it is, and it is off.`);
+  out(`Try it: ravenseat plugins test ${r.name}`);
+  out(`Turn it on: ravenseat plugins enable ${r.name}`);
+  for (const l of ['', 'To have Claude write the rest, give it this text:', '', ...r.claude.split('\n')]) out(l);
+  return 0;
+}
+
+/** `plugins test <name>`: says that it is a real run, then runs it. */
+async function testPluginMain(p, { out, cfg, root, env, queue }) {
+  let task = null;
+  if (p.task) {
+    task = (queue?.tasks ?? []).find((t) => t.id === p.task) ?? null;
+    if (!task) {
+      out(`Unknown task ${p.task}.`);
+      return 2;
+    }
+  }
+  const plan = await PC.planTest(p.name, p, { root, hooks: cfg.hooks, env });
+  if (plan.ok) out(plan.warning);
+  const r = plan.ok ? await PC.testPlugin(p.name, { event: p.event, task }, { root, cfg, env }) : plan;
+  for (const l of r.ok ? PC.testLines(r) : [r.line]) out(l);
+  return r.ok && r.green ? 0 : 1;
+}
+
 /**
  * The command, testable without the CLI context.
  * @param {string[]} args the arguments after `hooks`
  * @param {{ cfg: object, root: string, queue?: object|null, out?: (line: string) => void, run?: Function,
  *   configFile?: string, trackHere?: string|null, env?: object, ask?: (question: string) => Promise<string>,
  *   interactive?: boolean, cwd?: string, io?: object }} o configFile and trackHere (the track branch the cwd is on) are
- *   read by the subcommands that change something; env by the list and add (which names are set); ask, interactive (is
+ *   read by the subcommands that change something, trackHere by a plugin's test too; env by the list and add (which names are set); ask, interactive (is
  *   there a terminal), cwd and io (pluginFetch.js: fetchImpl, fsImpl, write, limits) by add, update and remove
- * @returns {number | Promise<number>} the exit code (a promise for add, update and remove)
+ * @returns {number | Promise<number>} the exit code (a promise for add, update, remove, new and test with a plugin's name)
  */
 export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.log(l), run = null, configFile = null, trackHere = null, env = process.env, ask = askLine, interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY), cwd = process.cwd(), io = {} }) {
   const p = parseHooksArgs(args);
@@ -243,14 +299,22 @@ export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.
     for (const l of require('../usage/index.js').commandLines('hooks') ?? [USE]) out(l);
     return 0;
   }
-  if (SWITCH.includes(p.mode) || FETCH.includes(p.mode)) {
+  if (p.mode === 'testPlugin') {
+    // A plugin's files are the agent's to write in a worktree, so its run is the owner's, as turning it on is.
+    if (trackHere) {
+      out(`ravenseat plugins test cannot be run from inside a track worktree (branch ${trackHere}); ask the owner (ravenseat question). Nothing was run.`);
+      return 1;
+    }
+    return testPluginMain(p, { out, cfg, root, env, queue });
+  }
+  if (SWITCH.includes(p.mode) || FOLDER.includes(p.mode)) {
     // HOOKS-4: an agent never wires its own hooks; the owner does, from the main tree.
     if (trackHere) {
-      out(`ravenseat ${FETCH.includes(p.mode) ? 'plugins' : 'hooks'} ${p.mode} cannot be run from inside a track worktree (branch ${trackHere}); ask the owner (ravenseat question). Nothing was changed.`);
+      out(`ravenseat ${FOLDER.includes(p.mode) ? 'plugins' : 'hooks'} ${p.mode} cannot be run from inside a track worktree (branch ${trackHere}); ask the owner (ravenseat question). Nothing was changed.`);
       return 1;
     }
     const file = configFile ?? path.join(root, 'queue.config.json');
-    if (FETCH.includes(p.mode)) return { add: addMain, update: updateMain, remove: removeMain }[p.mode](p, { root, configFile: file, out, ask, interactive, cwd, io, env });
+    if (FOLDER.includes(p.mode)) return { add: addMain, update: updateMain, remove: removeMain, new: newMain }[p.mode](p, { root, configFile: file, out, ask, interactive, cwd, io, env });
     const { write, notes } = PF.switchWriter(p.name, p.mode === 'enable', { root, configFile: file });
     const r = p.mode === 'enable' ? HC.enableSample(p.name, { root, configFile: file, block: p.block, write }) : HC.disableSample(p.name, { root, configFile: file, write });
     for (const l of [...r.lines, ...(r.code === 0 ? notes : [])]) out(l);
@@ -263,7 +327,7 @@ export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.
     if (!set.length) out('No user hooks set (hooks in queue.config.json). The contract: plugin/docs/queue/user-hooks.md.');
     for (const [event, list] of set)
       for (const h of list) out(`${event}: ${h.cmd.join(' ')} (timeout ${h.timeoutSec} s${UH.ASYNC_EVENTS.includes(event) ? ', async' : ''})`);
-    const { plugins, problems } = HC.installedPlugins({ root, hooks: cfg.hooks, env });
+    const { plugins, problems } = HC.installedPlugins({ root, hooks: cfg.hooks, records: cfg.plugins, env });
     if (plugins.length) out('Installed plugins:');
     for (const x of plugins) for (const l of pluginLines(x, cfg.plugins?.[x.name])) out(l);
     for (const x of problems) out(`PLUGIN: ${x.line}`);
@@ -286,7 +350,7 @@ export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.
   const payload = UH.buildPayload(p.event, {
     projectRoot: root,
     baseBranch: cfg.baseBranch,
-    ...sampleData(p.event, { baseBranch: cfg.baseBranch, task, prefix: cfg.branchPrefix ?? 'queue/' }),
+    ...PC.sampleData(p.event, { baseBranch: cfg.baseBranch, task, prefix: cfg.branchPrefix ?? 'queue/' }),
   });
   out(`Payload (${UH.SCHEMA}, ${task ? `task ${task.id}` : 'sample'}): ${JSON.stringify(payload)}`);
   let failed = 0;
@@ -310,8 +374,9 @@ export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.
 export async function cmdHooks({ context = null, trackBranchHere = null, spawnReader = null, ...more } = {}) {
   const { a, CONFIG, KK, MAIN_TREE, read } = context ?? (await import('./context.mjs'));
   const args = a.slice(1);
-  if (SWITCH.includes(args[0]) || FETCH.includes(args[0])) {
-    const trackHere = (trackBranchHere ?? (await import('./settings.mjs')).trackBranchHere)();
+  const branchHere = async () => (trackBranchHere ?? (await import('./settings.mjs')).trackBranchHere)();
+  if (SWITCH.includes(args[0]) || FOLDER.includes(args[0])) {
+    const trackHere = await branchHere();
     const code = await hooksMain(args, { cfg: CONFIG, root: path.resolve(MAIN_TREE), configFile: KK.configFile(), trackHere, ...more });
     // The first plugin that watches: the background reader starts now, not at the next queue command. queue.mjs does the
     // same after enable. One that already runs, or a plugin that does not watch, starts nothing.
@@ -330,6 +395,8 @@ export async function cmdHooks({ context = null, trackBranchHere = null, spawnRe
       queue = null;
     }
   }
-  process.exitCode = hooksMain(args, { cfg: CONFIG, root: path.resolve(MAIN_TREE), queue, ...more });
-  return process.exitCode;
+  const trackHere = args[0] === 'test' ? await branchHere() : null;
+  const code = await hooksMain(args, { cfg: CONFIG, root: path.resolve(MAIN_TREE), queue, trackHere, ...more });
+  process.exitCode = code;
+  return code;
 }

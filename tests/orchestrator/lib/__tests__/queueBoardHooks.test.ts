@@ -1,5 +1,5 @@
 // =============================================================
-// queueBoardHooks.test.ts: the board's Hooks panel (HOOKS-BOARD-1): queue-board/api/hooks.mjs and the pure part of
+// queueBoardHooks.test.ts: the hooks on the board's Plugins tab (HOOKS-BOARD-1): queue-board/api/hooks.mjs and the pure part of
 // queue-board/board/hooks.js.
 //
 // Locks: (1) the list shape: every catalog sample with event, purpose, blockable, on/off, the copy state and the last
@@ -7,7 +7,7 @@
 // through lib/hookCatalog.js (the same code as `ravenseat hooks enable|disable`); (3) env variables are sent as
 // set / not set only, never their value; (4) demo mode refuses both routes. Unit level: no server, no child process.
 // =============================================================
-import { describe, it, expect, afterAll, vi } from 'vitest';
+import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -47,6 +47,17 @@ describe('GET list shape', () => {
       expect(s).toMatchObject({ event: c.event, purpose: c.purpose, blockable: c.blockable, on: false, blocking: false, copy: 'none', shipped: true, last: null });
     }
     expect(r.own).toEqual([]);
+  });
+
+  it('the answers of the routes carry the title and the category of every sample, so the catalog has its headings', async () => {
+    const p = project();
+    const sent: { status: number; body: any }[] = [];
+    const routes = hookRoutes({ demoOn: false, MAIN_TREE: p.root, FOLDER: p.folder, json: (_res: unknown, status: number, body: any) => sent.push({ status, body }) });
+    await routes.getPlugins({}, {}, new URL('http://127.0.0.1/api/plugins'));
+    routes.getHooks({}, {});
+    expect(sent.map((s) => s.status)).toEqual([200, 200]);
+    const want = HC.SAMPLES.map((s: any) => [s.name, s.title, s.category]);
+    for (const rows of [sent[0].body.catalog, sent[1].body.samples]) expect(rows.map((s: any) => [s.name, s.title, s.category])).toEqual(want);
   });
 
   it('shows own hooks read only, marks an edited copy, and takes the last run per hook from hooks.log', () => {
@@ -249,7 +260,7 @@ describe('the page texts', () => {
   });
 });
 
-// ---- FIX-HOOKS-SAMPLES-1 (external review 18.12): multi-event samples and the toggle race ----
+// ---- FIX-HOOKS-SAMPLES-1 (external review 18.12): multi-event samples ----
 
 /** A drawn node from the stub el(): its tag, attributes and flattened children. */
 type Node = { tag: string; attrs: Record<string, unknown>; children: (Node | string)[] };
@@ -307,30 +318,11 @@ const realEl = (() => {
   return new Function('document', `${cut[0]}\nreturn el;`)(fakeDocument) as (tag: string, attrs: object | null, ...children: unknown[]) => Node;
 })();
 
-/**
- * board/hooks.js with its browser globals stubbed (no DOM, no server): the real el() on the document stand-in, the panel
- * records each draw, and `shows` says what the panel holds ("hooks" after a hooks draw; a test sets "card" to navigate
- * away).
- */
-function boardPage(get: () => Promise<unknown>) {
-  const drawn: unknown[][] = [];
-  const panel = {
-    hidden: false,
-    scrollTop: 0,
-    shows: 'none',
-    querySelector: (sel: string) => (sel === '[data-hooks]' && panel.shows === 'hooks' ? {} : null),
-    replaceChildren: (...c: unknown[]) => {
-      drawn.push(c);
-      panel.shows = 'hooks';
-    },
-  };
-  const api = async (_url: string, body?: unknown) => (body ? { ok: true } : get());
-  const noop = () => undefined;
+/** A catalog row of board/hooks.js as the page draws it: the real el() on the document stand-in, no server. */
+function drawnRow(sample: unknown): Node {
   const src = fs.readFileSync(path.join(ORCH, 'queue-board', 'board', 'hooks.js'), 'utf8');
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
-  const make = new Function('api', 'message', 'panel', 'document', 'el', 'icon', 'closePanel', 'openSettings', 'demoOn', 't', 'showPanel', `${src}\n;return { setHook, openHooks, hookSampleView, hooksView };`);
-  const page = make(api, noop, panel, fakeDocument, realEl, () => ({ tag: 'svg', attrs: {}, children: [] }), noop, noop, () => false, {}, noop);
-  return { page, panel, drawn };
+  return new Function('document', 'el', `${src}\n;return catalogRow;`)(fakeDocument, realEl)(sample);
 }
 
 describe('multi-event samples on the board', () => {
@@ -350,27 +342,23 @@ describe('multi-event samples on the board', () => {
     const q = project();
     expect(hooksToggle({ name: 'linear-sync', on: true }, q).status).toBe(200);
     expect(hooksList({ ...q, env: {} }).samples.find((x: Sample) => x.name === 'linear-sync').onEvents).toEqual(['task.added', 'after.merge', 'after.push']);
-    // The page draws each event as its own code mark, once: the switch does not name them again (BOARD-SETTINGS-1).
+    // The page draws each event once.
     const view = V.hooksView(r).samples.find((x: { name: string }) => x.name === 'linear-sync');
     expect(view.events).toEqual(['task.added', 'after.merge', 'after.push']);
-    const row = boardPage(async () => r).page.hookSampleView(view);
-    // The name line's code marks are the events (the env names come later, in the "Needs:" line).
-    expect(codes(row.children[0])).toEqual(['task.added', 'after.merge', 'after.push']);
-    expect(texts(row)).toContain(' On for this project');
-    expect(texts(row).join('').match(/after\.push/g)).toHaveLength(1);
+    expect(texts(drawnRow(view)).join('').match(/after\.push/g)).toHaveLength(1);
     // An older server with `event` only still draws its one event.
     expect(V.hooksView({ ok: true, samples: [{ name: 'x', event: 'queue.idle', env: [] }], own: [] }).samples[0].events).toEqual(['queue.idle']);
   });
 });
 
 // FIX-REVIEW-1812C-1 (H1): the browser showed ",[object HTMLElement]" where the event and env names belong.
-describe('event and env names in the Hooks panel, drawn with the real el()', () => {
+describe('event and env names in the catalog, drawn with the real el()', () => {
   it('are code elements with separators between them, never "[object HTMLElement]" text', () => {
     const p = project();
     const view = V.hooksView(hooksList({ ...p, env: { LINEAR_API_KEY: 'fake-key' } })).samples.find((x: { name: string }) => x.name === 'linear-sync');
-    const row = boardPage(async () => null).page.hookSampleView(view);
+    const row = drawnRow(view);
     expect(texts(row).join('')).not.toContain('[object');
-    expect(texts(row.children[0]).join('')).toContain('task.added, after.merge, after.push');
+    expect(texts(row).join('')).toContain('After a task is merged after.merge, After the main branch is pushed after.push');
     expect(view.env.length).toBeGreaterThan(1);
     expect(codes(row)).toEqual(['task.added', 'after.merge', 'after.push', ...view.env.map((e: { name: string }) => e.name)]);
     expect(texts(row).join('')).toContain('LINEAR_API_KEY (set), ');
@@ -383,31 +371,20 @@ describe('event and env names in the Hooks panel, drawn with the real el()', () 
   });
 });
 
-describe('the toggle race', () => {
-  async function toggleThenAnswer(navigateAway: boolean) {
-    const p = project();
-    const list = hooksList({ ...p, env: {} });
-    const pending: ((v: unknown) => void)[] = [];
-    const b = boardPage(() => new Promise((r) => pending.push(r)));
-    const opening = b.page.openHooks();
-    await vi.waitFor(() => expect(pending).toHaveLength(1));
-    pending.shift()!(list);
-    await opening;
-    const before = b.drawn.length;
-    const error = { hidden: true, textContent: '' };
-    const toggling = b.page.setHook('diff-hygiene', true, false, 'hooks-switch-diff-hygiene', error);
-    await vi.waitFor(() => expect(pending).toHaveLength(1));
-    if (navigateAway) b.panel.shows = 'card';
-    pending.shift()!(list);
-    await toggling;
-    return { drawnAfter: b.drawn.length - before, shows: b.panel.shows };
-  }
-
-  it('a toggle whose list comes back after navigating away does not draw into the other panel', async () => {
-    expect(await toggleThenAnswer(true)).toEqual({ drawnAfter: 0, shows: 'card' });
+describe('the catalog by category', () => {
+  it('keeps the order of the categories, puts an unknown one under Other, and searches the words of an event too', () => {
+    const s = (name: string, category: string | undefined, events: string[]) => ({ name, category, purpose: '', events });
+    const all = [s('a', undefined, ['queue.idle']), s('b', 'checks', ['before.merge']), s('c', 'notify', ['after.merge'])];
+    const names = (q?: string) => V.catalogGroups(all, q).map((g: { key: string; rows: { name: string }[] }) => [g.key, g.rows.map((r) => r.name)]);
+    expect(names()).toEqual([['notify', ['c']], ['checks', ['b']], ['other', ['a']]]);
+    expect(names('is merged')).toEqual([['notify', ['c']], ['checks', ['b']]]);
+    expect(names('no such words')).toEqual([]);
   });
 
-  it('a toggle on the open Hooks page still redraws it', async () => {
-    expect(await toggleThenAnswer(false)).toEqual({ drawnAfter: 1, shows: 'hooks' });
+  it('every category of the shipped samples has a heading, and the seven points are the events of the server', () => {
+    const keys = V.PLUGIN_CATEGORIES.map(([k]: [string]) => k);
+    for (const s of HC.SAMPLES) expect(keys, s.name).toContain(s.category);
+    const { EVENTS } = require(path.join(ORCH, 'lib', 'userHooks.js'));
+    expect(V.PLUGIN_POINTS.map(([e]: [string]) => e).sort()).toEqual([...EVENTS].sort());
   });
 });

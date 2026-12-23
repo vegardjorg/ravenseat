@@ -1,6 +1,6 @@
 {
   "about": "E2E-RATCHET-1: at most this many E2E test files (the vitest e2e include list minus the unit pool, scripts/lib/e2eFiles.mjs). A new E2E file replaces one, or raises max with a { file, reason } entry in the same change; a deletion lowers max. Read by scripts/precheck-guards.mjs.",
-  "max": 359,
+  "max": 361,
   "reasons": [
     {
       "file": "tests/orchestrator/lib/__tests__/pulseSpawnCount.test.ts",
@@ -41,6 +41,14 @@
     {
       "file": "tests/orchestrator/__tests__/redteam/rt34-new-surfaces.test.ts",
       "reason": "TEST-REDTEAM-GAPS-1 (owner 18.12 'Ja takk' on the test audit; the mission names this new file): the hook harness's fail-closed cases and the December blind spots (no-dialog live guards, read trim allow boundary, real user hook scripts, the background push worker, receive SUMMARY), each through the real hook or CLI process"
+    },
+    {
+      "file": "tests/orchestrator/__tests__/pluginRoutes.test.ts",
+      "reason": "PLUGIN-CREATE-1: that every plugin route is refused without the key (401) and in demo mode (409) is decided in queue-board.mjs, so it needs one running board; what each route does is unit tested in lib/__tests__/pluginCreate.test.ts"
+    },
+    {
+      "file": "tests/orchestrator/lib/__tests__/boardPlugins.test.ts",
+      "reason": "PLUGIN-TAB-1 (owner yes 23.12, 360 to 361; the mission asks for this new file): what the Plugins tab shows, and what it never sends before a yes, needs the whole board mounted in jsdom; no process starts"
     }
   ]
 }

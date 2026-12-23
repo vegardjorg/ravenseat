@@ -33,6 +33,23 @@ A project with no gates or no CI config still runs. You are told, and you decide
 Tasks merged before this came have no status and no badge. `/ravenseat:setup` sets up gates and offers a CI template,
 and the [Checks tab](../checks.md) shows what the project has and what to add.
 
+### The full gate in CI
+
+On a GitHub project `ravenseat setup --ci` writes two workflows, never over a file that is already there:
+`ravenseat-gates.yml` (`gates.quick` on the base branch and pull requests) and `ravenseat-full.yml` (every command in
+`gates.full`, on a push to a `batch/` branch only). The second one is for the CI proof: a green run on exactly the commit you
+push can stand in for the full gate on your machine.
+
+1. Run `ravenseat setup --ci`, fill in the runtime lines in both files and commit them.
+2. Turn on `push.ciProof` (it needs your confirmation; setup never turns it on). Setup puts `ravenseat-full` in
+   `push.ciProofWorkflows` when that list is empty. It leaves a list with names in it, and an empty one while
+   `push.ciProof` is already on, and says what to add.
+3. Say "push": the tip goes to `batch/<day>-<n>`, CI runs, then the base branch is pushed.
+
+An empty or unreadable `gates.full` fails the job, so it can never be a false proof. With `gh` missing, or CI pending,
+cancelled or red, there is no proof and the local full gate works as before (see [limits and safety](limits-and-safety.md)).
+With a remote that is not on github.com, or none yet, setup writes nothing for the proof and says so.
+
 ### The Checks tab and `ravenseat checks`
 
 The board's Checks tab and `ravenseat checks` show, as cards, what the project has for checking its code (CI files, and

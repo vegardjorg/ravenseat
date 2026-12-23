@@ -9,7 +9,8 @@ node scripts/orchestrator/queue.mjs pulse-check [--session "<name>"] [--scratchp
       the orchestrator, otherwise ACTION: <n> (exit 13) and one line per item with the exact next command: RECEIVE (a
       delivered track), NO AGENT and SILENT (the same checks and silentMin as show), START (free slots and startable
       tasks after the start guards), RUN (a wait-mode run that finished with nobody waiting), WIRING (open wiring
-      items on a merged task), and what only orchestrator pulse acts on: CLOUD (a cloud track finished, stopped or
+      items on a merged task), REVIEW HELD (a reviewer report held for the rest of its round has waited 15 min), REVIEW
+      IN (every report of a round is in and nobody has acted for 5 min), and what only orchestrator pulse acts on: CLOUD (a cloud track finished, stopped or
       with a tip not read yet), CONFLICTS (a predicted conflict not reported yet), AUTO-ACCEPT (proposals the
       owner's rules would take), INSPECTION (a proposal the hourly scan would add). --include-owner adds FOR THE
       OWNER: open questions and finished cloud tracks waiting on a yes, never ACTION. CONFLICTS, INSPECTION and STUCK

@@ -21,8 +21,8 @@
 // events (part 2) and is ignored here. Any other key is ignored with a mention in the one log row (owner 17.12: the
 // reader stays open for later words). Output is data: no code path here approves, grants, pushes, answers as the owner
 // or starts work, and a note never reaches an agent prompt or mission. HOOKS-3: a hook entry's declared "may" list
-// (approve, grant-files, answer, push) lets lib/userHookPowers.js act on those answer keys, as hook:<name>, never as
-// the owner; parseAnswer still lists them as ignored keys (its view is the note only).
+// (approve, grant-files, answer, push, queue, all) lets lib/userHookPowers.js act on those answer keys, as hook:<name>, never
+// as the owner; parseAnswer still lists them as ignored keys (its view is the note only).
 // FAIL-OPEN: an async event (ASYNC_EVENTS) runs in a detached process (fireAndForget); a crash, a timeout, junk on
 // stdout or a refused script gives ONE row in <dataFolder>/hooks.log (the last LOG_KEEP rows kept) and nothing else:
 // the merge, the push or the pulse goes on.
@@ -165,9 +165,9 @@ function readHooks(cfg) {
 
 /**
  * The plugins that watch the time log, one row per plugin with every name it watches (lib/pluginPump.js runs them). Its
- * command and time limit are those of its first entry.
+ * command and time limit are those of its first entry, its powers (may, left out without any) those of all of them.
  * @param {object} cfg the configuration, or { hooks }
- * @returns {{ watchers: { name: string, watch: string[], cmd: string[], timeoutSec: number }[] }}
+ * @returns {{ watchers: { name: string, watch: string[], cmd: string[], timeoutSec: number, may?: string[] }[] }}
  */
 function readWatchers(cfg) {
   const byName = new Map();
@@ -176,6 +176,7 @@ function readWatchers(cfg) {
       const w = byName.get(e.name);
       if (w) w.watch.push(event);
       else byName.set(e.name, { name: e.name, watch: [event], cmd: e.cmd, timeoutSec: e.timeoutSec });
+      if (e.may) byName.get(e.name).may = [...new Set([...(w?.may ?? []), ...e.may])];
     }
   return { watchers: [...byName.values()] };
 }
@@ -216,10 +217,11 @@ function readEntries(cfg) {
       if (may.error) return errors.push(may.error);
       const plugin = pluginOf(e);
       if (watch) {
-        // Its state and `via` go by the plugin's name, and its answer is not read, so a power would never count.
+        // Its state and `via` go by the plugin's name. Of its answer only the actions are read, so another power never counts.
         if (!plugin) return errors.push(`${at}: only a plugin can watch ${event} (turn it on with ravenseat plugins enable <name>)`);
-        if (may.may) return errors.push(`${at}.may: a plugin that watches ${event} has no powers`);
-        (watched[event] ??= []).push({ cmd: [...e.cmd], timeoutSec, name: plugin });
+        const { WATCH_WORDS, wordsOn } = require('./userHookPowers.js');
+        if (may.may && wordsOn(may.may, true).length !== may.may.length) return errors.push(`${at}.may: a plugin that watches ${event} has no powers there but ${WATCH_WORDS.join(' and ')}`);
+        (watched[event] ??= []).push({ cmd: [...e.cmd], timeoutSec, name: plugin, ...(may.may ? { may: may.may } : {}) });
         return undefined;
       }
       (hooks[event] ??= []).push({ cmd: [...e.cmd], timeoutSec, required: e.required === true, name: entryName(e), ...(plugin ? { plugin } : {}), ...(may.may ? { may: may.may } : {}) });
@@ -229,9 +231,24 @@ function readEntries(cfg) {
   return { hooks, watched, errors };
 }
 
-/** The env of what an entry runs: a plugin's gets the chain, so no plugin is later sent what it caused (lib/pluginEvents.js). */
-function chainEnv(entry, env = process.env) {
-  return entry?.plugin ? { ...env, [PE.CHAIN_ENV]: PE.nextChain(env[PE.CHAIN_ENV], entry.plugin) } : env;
+/** The env variables of a plugin's own run: the full path of its folder, and of the ravenseat command line. */
+const DIR_ENV = 'RAVENSEAT_PLUGIN_DIR';
+const CLI_ENV = 'RAVENSEAT_CLI';
+const CLI_FILE = path.join(__dirname, '..', 'ravenseat.mjs');
+/** Which plugin a ravenseat command comes from, and that the command that started this one was counted (lib/pluginActions.js). */
+const ACTOR_ENV = 'RAVENSEAT_PLUGIN';
+const COUNTED_ENV = 'RAVENSEAT_PLUGIN_COUNTED';
+
+/**
+ * The env of what an entry runs: a plugin's gets the chain, so no plugin is later sent what it caused (lib/pluginEvents.js),
+ * and, with root (the project's), its folder, the command line and its name. Those of a plugin that started this are never
+ * passed on.
+ */
+function chainEnv(entry, env = process.env, root = null) {
+  const { [DIR_ENV]: _dir, [CLI_ENV]: _cli, [ACTOR_ENV]: _actor, [COUNTED_ENV]: _counted, ...rest } = env;
+  if (!entry?.plugin) return rest;
+  const own = root ? { [DIR_ENV]: path.join(path.resolve(root), '.ravenseat', 'hooks', entry.plugin), [CLI_ENV]: CLI_FILE, [ACTOR_ENV]: entry.plugin } : {};
+  return { ...rest, [PE.CHAIN_ENV]: PE.nextChain(env[PE.CHAIN_ENV], entry.plugin), ...own };
 }
 
 /** A note as it is shown: redacted, control characters as spaces, at most NOTE_MAX characters. */
@@ -285,7 +302,7 @@ function runHook(event, payload, { entry, root, run = null, env = process.env })
     const r = (run ?? require('./doneCheck.js').runDoneWhen)({
       argv: entry.cmd,
       input: `${JSON.stringify(payload)}\n`,
-      env: { ...chainEnv(entry, env), RAVENSEAT_HOOK_EVENT: event },
+      env: { ...chainEnv(entry, env, root), RAVENSEAT_HOOK_EVENT: event },
       cwd: root,
       timeoutSec: entry.timeoutSec ?? DEFAULT_TIMEOUT_SEC,
       tailLines: 20,
@@ -546,7 +563,7 @@ function doctorRows(cfg, root, { env = process.env } = {}) {
         });
     }
   // HOOKS-3: one row per hook with a may list, with its powers (lib/userHookPowers.js).
-  for (const h of require('./userHookPowers.js').withPowers(hooks))
+  for (const h of require('./userHookPowers.js').withPowers({ ...hooks, ...watched }))
     rows.push({
       status: 'OK',
       name,
@@ -555,11 +572,6 @@ function doctorRows(cfg, root, { env = process.env } = {}) {
     });
   return rows;
 }
-
-if (require.main === module && process.argv[2] === 'fire' && process.argv[3])
-  fireMain(process.argv[3]).catch(() => {
-    /* error-ignored: fail open */
-  });
 
 module.exports = {
   SCHEMA,
@@ -581,6 +593,11 @@ module.exports = {
   scriptArg,
   readHooks,
   readWatchers,
+  DIR_ENV,
+  CLI_ENV,
+  CLI_FILE,
+  ACTOR_ENV,
+  COUNTED_ENV,
   chainEnv,
   cleanNote,
   parseAnswer,
@@ -594,3 +611,9 @@ module.exports = {
   onPath,
   doctorRows,
 };
+
+// After the exports: lib/userHookPowers.js requires this file while the runner works, and must not get an empty module.
+if (require.main === module && process.argv[2] === 'fire' && process.argv[3])
+  fireMain(process.argv[3]).catch(() => {
+    /* error-ignored: fail open */
+  });

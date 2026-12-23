@@ -27,7 +27,7 @@ Otherwise use the agent.
 
 ## 2. One read-only agent
 
-Start ONE agent: `subagent_type: ravenseat:ask` (a vendored install: `ask`). Always Opus (the agent sets it). The prompt,
+Start ONE agent: `subagent_type: ravenseat:ask` (a vendored install: `ask`). Always Sonnet (the agent sets it). The prompt,
 short:
 - "Bundle: <path>"
 - "Question: <the question>"
