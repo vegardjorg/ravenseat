@@ -45,11 +45,14 @@ export function cmdForecast() {
     die(`Unknown project ${project} (ravenseat projects).`);
   // QUEUE_FORECAST_SEED gives a fixed random sequence (tests); otherwise Math.random.
   const seed = process.env.QUEUE_FORECAST_SEED;
-  const f = FC.queueForecast(queue, {
+  // With the archive (a read-only view): done tasks move there after some days, and the pace is mostly theirs.
+  const joined = require('./lib/queueArchive.js').withArchive(queue, FOLDER);
+  const got = FC.queueForecast(joined, {
     project,
     days,
     rng: seed ? FC.seededRandom(Number(seed)) : undefined,
   });
+  const f = FC.archiveUnread(queue, joined, FOLDER) ? FC.withoutArchive(got) : got;
   if (a.includes('--json')) console.log(JSON.stringify(f, null, 2));
   else console.log(FC.forecastText(f));
 }

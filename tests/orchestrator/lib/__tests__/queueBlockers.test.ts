@@ -15,7 +15,7 @@ import path from 'node:path';
 
 type Block = { code: string; from: string; to?: string; note?: string };
 type Task = Record<string, unknown> & { id: string; status: string; blocks?: Block[] };
-type Row = { code: string; count: number; ms: number; open: number };
+type Row = { code: string; count: number; ms: number; open: number; median: number; largest: number };
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic') as {
@@ -107,15 +107,25 @@ describe('blocker reasons (pure)', () => {
     ];
     const s = L.blockerSummary({ tasks }, { now: NOW, days: 7 });
     expect(s).toEqual([
-      { code: 'gate-red', count: 2, ms: 2 * H + 24 * H, open: 0 },
-      { code: 'context', count: 1, ms: 4 * H, open: 1 },
-      { code: 'silent', count: 1, ms: H, open: 0 },
+      { code: 'gate-red', count: 2, ms: 2 * H + 24 * H, open: 0, median: 13 * H, largest: 24 * H },
+      { code: 'context', count: 1, ms: 4 * H, open: 1, median: 4 * H, largest: 4 * H },
+      { code: 'silent', count: 1, ms: H, open: 0, median: H, largest: H },
     ]);
     const lines = L.blockerLines(s, { days: 7 });
     expect(lines[0]).toMatch(/last 7 days/);
-    expect(lines[1]).toMatch(/^\s+gate-red\s+2\s+26 h 0 min$/);
+    expect(lines[1]).toMatch(/^\s+gate-red\s+2\s+26 h 0 min {2}\(median 13 h 0 min, largest 24 h 0 min\)$/);
     expect(lines[2]).toContain('(1 open)');
     expect(L.blockerLines([], { days: 3 })).toEqual(['No blockers recorded in the last 3 days.']);
+  });
+
+  it('one long block shows as the largest beside the median, and a part day shows its hours', () => {
+    const block = (id: string, hours: number): Task => ({ id, status: 'waiting', blocks: [{ code: 'gate-red', from: iso(NOW - hours * H), to: iso(NOW) }] });
+    const s = L.blockerSummary({ tasks: [block('A', 111), block('B', 1), block('C', 1)] }, { now: NOW, days: 7 });
+    expect(s).toEqual([{ code: 'gate-red', count: 3, ms: 113 * H, open: 0, median: H, largest: 111 * H }]);
+    expect(L.blockerLines(s, { days: 7 })[1]).toMatch(/ 3 {2}4 d 17 h {2}\(median 1 h 0 min, largest 4 d 15 h\)$/);
+    // A whole number of days has no hours, and one block alone has no median to show.
+    const one = L.blockerSummary({ tasks: [block('A', 72)] }, { now: NOW, days: 7 });
+    expect(L.blockerLines(one, { days: 7 })[1]).toMatch(/ 1 {2}3 d$/);
   });
 
   it('STATS-MEASURE-1: a task that goes done with an open block closes it at done, and no further days count', () => {
@@ -123,7 +133,7 @@ describe('blocker reasons (pure)', () => {
     L.setStatus(o, 'done', iso(NOW - H));
     expect(o.blocks).toEqual([{ code: 'gate-red', from: iso(NOW - 3 * H), to: iso(NOW - H) }]);
     for (const now of [NOW, NOW + 48 * H])
-      expect(L.blockerSummary({ tasks: [o] }, { now, days: 7 })).toEqual([{ code: 'gate-red', count: 1, ms: 2 * H, open: 0 }]);
+      expect(L.blockerSummary({ tasks: [o] }, { now, days: 7 })).toEqual([{ code: 'gate-red', count: 1, ms: 2 * H, open: 0, median: 2 * H, largest: 2 * H }]);
   });
 
   it('STATS-MEASURE-1: the block ends at the first step out of it when a fix round ran before done, closed or left open', () => {
@@ -166,7 +176,7 @@ describe('blocker reasons (pure)', () => {
 
   it('a block opened after done counts no time', () => {
     const o: Task = { id: 'A', status: 'done', done: iso(NOW - 2 * H), blocks: [{ code: 'gate-red', from: iso(NOW - H) }] };
-    expect(L.blockerSummary({ tasks: [o] }, { now: NOW, days: 7 })).toEqual([{ code: 'gate-red', count: 1, ms: 0, open: 0 }]);
+    expect(L.blockerSummary({ tasks: [o] }, { now: NOW, days: 7 })).toEqual([{ code: 'gate-red', count: 1, ms: 0, open: 0, median: 0, largest: 0 }]);
   });
 });
 
@@ -312,6 +322,22 @@ describe('queue.mjs block, unblock, blockers and merge (against a temporary repo
     expect(json.days).toBe(7);
     expect(json.blockers.map((r) => r.code).sort()).toEqual(['gate-red', 'merge-conflict', 'merge-stopped', 'owner-question']);
     expect(run('blockers', '--days', '0').code).not.toBe(0);
+
+    // FORECAST-ARCHIVE-1: the same rows before and after K moves to the archive, and K is not written back.
+    const QA = require('../../../../plugin/scripts/orchestrator/lib/queueArchive.js');
+    const file = path.join(folder, 'queue.json');
+    const rows = () => (JSON.parse(run('blockers', '--json').out) as { blockers: Row[] }).blockers;
+    const queue = JSON.parse(fs.readFileSync(file, 'utf8'));
+    // The injected runner replaces the step that sets K done, so it is set here.
+    Object.assign(queue.tasks.find((o: Task) => o.id === 'K'), { status: 'done', done: new Date().toISOString() });
+    fs.writeFileSync(file, JSON.stringify(queue));
+    const beforeMove = rows();
+    expect(beforeMove.map((r) => r.code)).toContain('gate-red');
+    queue.terminal_since = { K: created };
+    expect(QA.archiveDone(queue, { folder, days: 0, now: Date.now() + 60_000 }).moved).toEqual(['K']);
+    fs.writeFileSync(file, JSON.stringify(queue));
+    expect(rows()).toEqual(beforeMove);
+    expect(blocksOf('K')).toEqual([]);
   });
 });
 

@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, branchFor, branchInfo, CLI, die, edit, git, GIT_ROOT, L, MIGR, positional, read, require, val } from '../context.mjs';
+import { a, branchFor, branchInfo, CLI, die, edit, FOLDER, git, GIT_ROOT, L, MIGR, positional, read, require, val } from '../context.mjs';
 import { blockList, findDeliveries, highestMigr, scratchpadFor, takenForMigr } from '../tracks.mjs';
 
 /** `ravenseat block` (the usage is at the top of queue.mjs). */
@@ -58,7 +58,8 @@ export function cmdBlockers() {
   const raw = val('--days') ?? '7';
   const days = Number(raw);
   if (!(days > 0)) die('--days must be a number > 0');
-  const summary = L.blockerSummary(read(), { days });
+  // With the archive (a read-only view), as the board counts: a task's blocks go with it when it is archived.
+  const summary = L.blockerSummary(require('./lib/queueArchive.js').withArchive(read(), FOLDER), { days });
   if (a.includes('--json')) console.log(JSON.stringify({ days, blockers: summary }, null, 2));
   else for (const l of L.blockerLines(summary, { days })) console.log(l);
 }

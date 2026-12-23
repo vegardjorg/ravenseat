@@ -283,8 +283,8 @@
     if (!f?.text) return null;
     // UXD-4: the method (runs, window) is a tooltip on the forecast, not text in view; only a plain note stays visible.
     const method = f.enough && f.remaining
-      ? `Simulated ${f.runs} times, drawing a day's throughput from the last ${f.windowDays} days (zero days ` +
-        'included). The saved focus counts, not the draft.'
+      ? `Simulated ${f.runs} times, drawing a day's throughput from the full days named here (zero days included, ` +
+        'today left out). The saved focus counts, not the draft.'
       : null;
     const how = !f.enough
       ? 'Needs a few done tasks in the window before it can say anything.'
