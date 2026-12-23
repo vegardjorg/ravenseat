@@ -5200,6 +5200,10 @@ body.with-option-line .board {
   overflow-wrap: anywhere;
 }
 
+.adv-review-agent {
+  margin-top: var(--distance-sm);
+}
+
 .adv-review-facts {
   margin: var(--distance-sm) 0 0;
 }

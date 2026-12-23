@@ -12,8 +12,9 @@
 'use strict';
 
 const ADV_TITLE = 'Adversarial review';
+/** builtIn: it runs in the session itself, so there is no client to install. */
 const ADV_AGENTS = {
-  claude: { name: 'Claude', where: 'The code stays with the provider of your session.' },
+  claude: { name: 'Claude', builtIn: true, where: 'The code stays with the provider of your session.' },
   codex: { name: 'Codex', where: 'The code is sent to OpenAI. Its read-only sandbox can also read other files on this machine, .env files and privatePaths too.' },
   antigravity: { name: 'Antigravity', where: 'The code is sent to Google.' },
 };
@@ -60,7 +61,7 @@ function advRunBlock(v) {
 function advAgentWhy(id, v, clients) {
   const choice = v.choices.find((c) => c.name === id);
   if (!choice?.ok) return choice?.reason ?? 'this version does not know it';
-  if (id === 'claude') return null;
+  if (ADV_AGENTS[id].builtIn) return null;
   const row = clients?.list?.find((r) => r.id === id);
   const state = row ? clientState(row, clients) : 'unknown';
   return state === 'installed' ? null : ADV_CLIENT_WHY[state];
@@ -133,7 +134,7 @@ function advAgentsField(row, d) {
     box.addEventListener('change', () => advSaveAgents(ADV_ORDER.filter((x) => (x === id ? box.checked : chosen.includes(x))), box, error));
     return el(
       'div',
-      { 'data-adv-agent': id },
+      { class: 'adv-review-agent', 'data-adv-agent': id },
       el(
         'div',
         { class: 'registry-head' },
