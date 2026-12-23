@@ -7627,7 +7627,7 @@ body.stale .summary.stuck::before {
   min-width: 8rem;
 }
 /* The last security audit under In place: air between its lines and tables. */
-.checks-audit > * + * {
+.checks-panel .checks-audit > * + * {
   margin-top: var(--distance-sm);
 }
 /* A second line in a cell (a guard's explanation, a failure's excerpt, the kinds of a guard). */

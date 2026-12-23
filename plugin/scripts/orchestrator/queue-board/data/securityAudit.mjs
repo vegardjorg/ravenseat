@@ -63,10 +63,11 @@ function runsIn(dir, names, fsImpl) {
       if (e.code === 'ENOENT') continue;
       throw e;
     }
-    if (run?.id !== id || !Number.isFinite(Date.parse(run.created)) || !Array.isArray(run.scope)) throw new Error(`${id}/run.json: it is not in the form this version knows`);
-    runs.push(run);
+    const at = Date.parse(run?.created);
+    if (!Number.isFinite(at) || run.id !== id || !Array.isArray(run.scope)) throw new Error(`${id}/run.json: it is not in the form this version knows`);
+    runs.push({ at, run });
   }
-  return runs.sort((x, y) => Date.parse(x.created) - Date.parse(y.created) || x.id.localeCompare(y.id, 'en', { numeric: true }));
+  return runs.sort((x, y) => x.at - y.at || x.run.id.localeCompare(y.run.id, 'en', { numeric: true })).map((r) => r.run);
 }
 
 /** The units by state. `done`: answered. Shallow ones are deferred in the file and counted apart here. */
