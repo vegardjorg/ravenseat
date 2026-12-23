@@ -1668,7 +1668,8 @@ function readsApart(command, folder, o) {
   if (!PLAIN_LINE.test(line)) return false;
   const parts = line.split(/&&|;/).map((p) => p.trim());
   if (parts.length < 2) return false;
-  const data = new RegExp(dataFolderForms(underRoot(folder, o)).join('|'));
+  // The folder as the root sees it and, for one deep under it, by its last two folders too.
+  const data = new RegExp([...dataFolderForms(underRoot(folder, o)), ...dataFolderForms(folder)].join('|'));
   return parts.every((p) => {
     const first = p.split(' ')[0];
     if (p.includes('&') || !(PLAIN_READER.test(first) || PLAIN_WRITER.test(first))) return false;

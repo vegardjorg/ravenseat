@@ -109,6 +109,12 @@ describe('tamperReason on a line of plain commands (STATE-GUARD-SEGMENTS-1)', ()
     expect(judge('cp -r x/. .ravenseat && cat queue.json', '.ravenseat')).not.toBeNull();
     expect(judge('cp -r x/. D:/w/data/rs && cat queue.json', 'D:\\w\\data\\rs')).not.toBeNull();
     expect(judge('rm -f a.txt && ls .ravenseat/issues', '.ravenseat')).toBeNull();
+    // A data folder deep under the root, named in full or by its last two folders (cicd-RV133, KS-S77 security#1:L1).
+    const root = path.resolve('/w/repo');
+    const deep = (command: string) => GE.tamperReason(command, { dataFolder: path.join(root, 'a', 'b', 'mydata'), root } as never);
+    expect(deep('cp -r x/. a/b/mydata && cat queue.json')).not.toBeNull();
+    expect(deep('cp -r x/. b/mydata && cat queue.json')).not.toBeNull();
+    expect(deep('rm -f a.txt && cat queue.json')).toBeNull();
   });
 });
 
