@@ -243,8 +243,9 @@ export function receiveRecord({
     // merge wait for a review of an older tip that no receive asks for again ("review stale" for good), so they go;
     // review_sha and review_base stay as the base of the next delta and of the gate's HF-7 pick.
     else if (result?.status !== 'PARTIAL' && reviewTip && Array.isArray(reviewers) && !reviewers.length) delete o.review_reviewers;
-    // PLUGIN-DECIDE-2: who chose the reviewers of this delivery. A PARTIAL one is no review, so it leaves the record as it was.
-    if (result?.status !== 'PARTIAL') PD.recordReviewers(o, reviewChoice, reviewers);
+    // PLUGIN-DECIDE-2: who chose the reviewers of this delivery, a PARTIAL one too: it can be merged, and then the findings of
+    // an earlier round must not count as its review.
+    PD.recordReviewers(o, reviewChoice, { partial: result?.status === 'PARTIAL' });
     // The gates and the done command are green on this delivery: an earlier gate-red is over. GATE-STATE-1 (B3): only a
     // green gate (or none set up) closes it; a deferred gate or one stopped at its time budget proved nothing, so the
     // gate-red stays open (and merge honours no deferral while it is: lib/batchMerge.js standingDeferral).
@@ -285,6 +286,8 @@ export function receiveRecord({
     logTime(id, 'delivered', `${minutes(r.started, r.delivered)} min to delivery`);
   // The signal row: categories and what was not asked, never diff text (logEvent fails open, as measurements do).
   if (signalNew) logEvent([DSIG.row(id, signalRecord)]);
+  // PLUGIN-DECIDE-2: the next receive replaces review_choice; the time log keeps what a plugin did to the review.
+  if (reviewChoice) logTime(id, 'reviewers-by-plugin', PD.choiceRemark(reviewChoice));
   if (!r.picked_by) pulseCursor(`receive ${id}`);
   console.log(
     `${reviewLine(id, result)}\n` +
@@ -413,6 +416,10 @@ export function receiveRecord({
     );
   // OUTPUT-REPEAT-1: with reviewers, their start lines and the merge line are one block the summary prints, once.
   const startBlock = [];
+  // PLUGIN-DECIDE-2: a list a plugin left without a full review is never called one, also when reviewer-light still runs.
+  const noReview = PD.noReviewLine({ class: o0.class, review_choice: reviewChoice });
+  const reviewed = prompts.length > 0 && !noReview;
+  if (noReview && prompts.length) console.log(noReview);
   if (prompts.length)
     startBlock.push(...L.concurrentBlock(
       // REVIEW-SHA-1 fix round 1 (H1): with a binding, the dispatch line is a pointer message that carries it, so the
@@ -427,15 +434,15 @@ export function receiveRecord({
     ));
   else
     console.log(
-      PD.noReviewLine({ class: o0.class, review_choice: reviewChoice && { ...reviewChoice, none: true } }) ??
+      noReview ??
         `Class ${o0.class}: no review (config().reviewers has none for the class, and no helper agent is on and hits).`,
     );
   // CLW-2: a report delivery (class U, no commits) has nothing to merge; the line says how it ends instead.
-  if (reportOnly) console.log(reportDoneLine(id, { reviewed: prompts.length > 0, cli: CLI }));
+  if (reportOnly) console.log(reportDoneLine(id, { reviewed, cli: CLI }));
   // A PARTIAL delivery was told above not to be merged, and what to do next.
   else if (result?.status !== 'PARTIAL') {
     // merge finds the scratchpad in the task or the environment; a folder given only with this command must be given again.
-    const mergeLine = `Merge (${prompts.length ? 'after an approved review, ' : ''}from Bash): ${CLI} merge ${id}${o0.scratchpad || process.env.QUEUE_SCRATCHPAD ? '' : ` --scratchpad "${scratch}"`}  ` +
+    const mergeLine = `Merge (${reviewed ? 'after an approved review, ' : ''}from Bash): ${CLI} merge ${id}${o0.scratchpad || process.env.QUEUE_SCRATCHPAD ? '' : ` --scratchpad "${scratch}"`}  ` +
       `(by hand: merge-track.mjs ${branch} --wave-base ${o0.head_start ?? '<HEAD at start>'})`;
     if (startBlock.length) startBlock.push(mergeLine);
     else console.log(mergeLine);

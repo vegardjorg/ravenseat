@@ -40,18 +40,34 @@ function runStep(args, timeoutMs) {
   });
 }
 
+const LET_MERGE = `To let a tick merge launched tracks anyway: ${CLI} settings set tracks.autoMerge on --i-understand --by owner.`;
+
 /**
- * The STOP text when `run --once --auto-merge` is refused, or null when the tick may merge (AM-1). Refused only while
- * tracks.launch starts tracks and tracks.autoMerge is not exactly true (off is the default).
+ * The STOP text when `run --once --auto-merge` is refused, or null when the tick may merge (AM-1). Refused while
+ * tracks.launch starts tracks, or a plugin is picked for it (PLUGIN-DECIDE-2: also one that is paused, off or gone, since
+ * the tracks it started before are still there), and tracks.autoMerge is not exactly true (off is the default).
  */
 export function autoMergeRefusal(config, autoMerge) {
   if (!autoMerge || config?.tracks?.autoMerge === true) return null;
-  if (!require('./lib/trackLauncher.js').isEnabled(config, 'track')) return null;
+  const by = require('./lib/pluginDecide.js').pickOf(config, 'launch');
+  if (by === null && !require('./lib/trackLauncher.js').isEnabled(config, 'track')) return null;
+  const why = by === null ? 'tracks.launch is on' : `the plugin ${require('./lib/pluginManifest.js').clean(by)} is picked to start tracks (pluginDecides.launch)`;
   return (
-    `STOP: ${CLI} run --once --auto-merge is refused while tracks.launch is on: launched tracks run without the agent ` +
-    `guards. Run ${CLI} run --once without --auto-merge, and ${CLI} merge <id> by hand after a look. To let a tick ` +
-    `merge launched tracks anyway: ${CLI} settings set tracks.autoMerge on --i-understand --by owner.`
+    `STOP: ${CLI} run --once --auto-merge is refused while ${why}: launched tracks run without the agent ` +
+    `guards. Run ${CLI} run --once without --auto-merge, and ${CLI} merge <id> by hand after a look. ${LET_MERGE}`
   );
+}
+
+/**
+ * The tasks a tick must not merge by itself, of the ones that are ready: a launcher started one of their attempts
+ * (attempt.js markLaunched), whichever it was (tracks.launch, a plugin, clients.<id>.launch) and whatever the config says
+ * now. The refusal above reads only the config, so it says nothing once the launcher is unpicked. Empty with tracks.autoMerge.
+ * @param {{ id: string, attempts?: { launched?: object }[] }[]} tasks @param {string[]} ids
+ * @returns {string[]}
+ */
+export function launchedHeld(config, tasks, ids) {
+  if (config?.tracks?.autoMerge === true) return [];
+  return (tasks ?? []).filter((o) => ids.includes(o.id) && (o.attempts ?? []).some((x) => x?.launched)).map((o) => o.id);
 }
 
 export function cmdRunOnce() {
@@ -73,7 +89,7 @@ export function cmdRunOnce() {
   const autoMerge = a.includes('--auto-merge');
   // Tracks started through tracks.launch run outside Claude Code's agent guards (agentGuard.js knows an agent by its
   // agent_type), so nothing stops such a track from editing the main tree's control files. By default an unattended tick
-  // never merges while tracks.launch is on: merge by hand after a look. AM-1 (owner decision 08.12): tracks.autoMerge is
+  // never merges while tracks.launch is on, nor a task a launcher started (launchedHeld below): merge by hand after a look. AM-1 (owner decision 08.12): tracks.autoMerge is
   // the user's plain on/off for that refusal, a weakened guard set with --i-understand --by owner; on, launched tracks
   // are auto-merged exactly like in-chat tracks, with no class limit and no extra condition.
   const refusal = autoMergeRefusal(CONFIG, autoMerge);
@@ -156,9 +172,14 @@ export function cmdRunOnce() {
     // MERGE-HOLD-1: while a push is tested (pause --merges) the tick merges nothing; receive and fill go on.
     summary.mergeHold = autoMerge ? L.mergeHoldLine(read(), CLI) : null;
     if (autoMerge && !stopForOwner && !summary.mergeHold) {
-      const candidates = SUP.findReadyToMerge(read());
-      summary.held = RH.heldLines(read().tasks ?? [], { cli: CLI, what: 'auto-merge' });
-      for (const id of candidates) {
+      const now = read();
+      const candidates = SUP.findReadyToMerge(now);
+      const launched = launchedHeld(CONFIG, now.tasks, candidates);
+      summary.held = [
+        ...RH.heldLines(now.tasks ?? [], { cli: CLI, what: 'auto-merge' }),
+        ...launched.map((id) => `HELD ${id}: a launcher started it, so it ran without the agent guards; skipped by auto-merge. Run ${CLI} merge ${id} after a look. ${LET_MERGE}`),
+      ];
+      for (const id of candidates.filter((x) => !launched.includes(x))) {
         if (dryRun) {
           summary.merged.push({ id, dryRun: true });
           continue;

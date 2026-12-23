@@ -443,8 +443,17 @@ function allReviewerTypes(config, queue = null) {
 /** A custom helper the owner has not approved as it is now, or one that works at intake: nothing chooses it as a reviewer. */
 const neverChosen = (setup, type) => (setup[type]?.source === 'custom' && setup[type].review !== 'approved') || setup[type]?.phase === 'intake';
 
-/** The names a plugin can add or remove (PLUGIN-DECIDE-2): the ones on the list and every one the queue knows. */
-const reviewerNames = (reviewers, { config, queue = null }) => [...new Set([...reviewers.map((x) => x.type), ...allReviewerTypes(config, queue)])];
+/** The names on the list and every one the queue knows, also those that are never chosen. */
+const everyName = (reviewers, config, queue) => [...new Set([...reviewers.map((x) => x.type), ...allReviewerTypes(config, queue)])];
+
+/** The names a plugin is told it can use (PLUGIN-DECIDE-2): each one can be added, or is on the list and can be removed. */
+function reviewerNames(reviewers, { config, queue = null, hashes = null }) {
+  const setup = helperSetup(config, queue, { hashes });
+  return everyName(reviewers, config, queue).filter((t) => !neverChosen(setup, t));
+}
+
+/** Those of the reviewers the merge gate waits for (reviewItems.js reviewGate): never reviewer-light. */
+const gateWaitsFor = (types) => require('./reviewItems.js').reviewGate({ required: types, since: null, reports: [] }).missing;
 
 /**
  * reviewersForTask's list with what a plugin added and removed (PLUGIN-DECIDE-2): first out, then in, so a name in both
@@ -455,7 +464,7 @@ const reviewerNames = (reviewers, { config, queue = null }) => [...new Set([...r
  */
 function withPluginChoice(reviewers, { add, remove }, { by, config, queue = null, hashes = null }) {
   const setup = helperSetup(config, queue, { hashes });
-  const known = reviewerNames(reviewers, { config, queue });
+  const known = everyName(reviewers, config, queue);
   const shown = (t) => `"${require('./pluginManifest.js').clean(t).slice(0, 60)}"`;
   const unknown = [...add, ...remove].find((t) => !known.includes(t));
   if (unknown !== undefined) return { error: `${shown(unknown)} is not a reviewer here` };
@@ -469,10 +478,18 @@ function withPluginChoice(reviewers, { add, remove }, { by, config, queue = null
 }
 
 /**
- * Whether an agent reviewed what is merged: findings of an earlier round say nothing about a delivery whose reviewers a
- * plugin took away (review_choice.none). findings: tracks.mjs reviewerFindingsLines.
+ * Whether an agent reviewed what is merged. When a plugin changed the reviewers (review_choice), findings of an earlier round
+ * say nothing: a reviewer the merge gate waits for must have reported on the merged commit itself (its review binding), also
+ * for a PARTIAL delivery. Without a plugin's choice any findings count, as before.
+ * @param {object} o the task @param {string[]} findings tracks.mjs reviewerFindingsLines
+ * @param {{ tip?: string|null, reports?: () => object[] }} [c] tip: the branch tip that is merged; reports: tracks.mjs
+ *   reviewReportsFor, read only when a plugin chose
  */
-const agentReviewed = (o, findings) => findings.length > 0 && o?.review_choice?.none !== true;
+function agentReviewed(o, findings, { tip = null, reports = () => [] } = {}) {
+  if (!o?.review_choice) return findings.length > 0;
+  if (o.review_choice.none || !tip) return false;
+  return reports().some((r) => r?.report && !r.incomplete && r.bound?.sha === tip && gateWaitsFor([r.type]).length > 0);
+}
 
 /** The classes where a helper is also a fixed reviewer (then the switch does not stop it there). */
 function fixedClasses(config, name) {
@@ -797,6 +814,7 @@ function withAgentName(text, name) {
 
 module.exports = {
   reviewerNames,
+  gateWaitsFor,
   withPluginChoice,
   agentReviewed,
   CATALOG,

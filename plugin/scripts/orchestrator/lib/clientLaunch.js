@@ -202,8 +202,9 @@ function applyLaunchFailed(t, { attemptId = null, now, rollback = true } = {}) {
 }
 
 /**
- * Whether a failed launch puts its task back to waiting (applyLaunchFailed). With a plugin picked as the launcher always, in
- * a later round too (PLUGIN-DECIDE-2): fill then continues the branch. Otherwise only a new start, as before.
+ * Whether a failed launch puts its running task back to waiting (applyLaunchFailed). With a plugin picked as the launcher
+ * always, in a later round too (PLUGIN-DECIDE-2): fill then continues the branch. Otherwise only a new start, as before. A
+ * fix round's task has status review and stays there: `ravenseat resume` starts the round again.
  * @param {object} cfg the config the launch ran with @param {{ isNew: boolean, wanted: boolean }} o
  */
 const rollsBack = (cfg, { isNew, wanted }) => require('./pluginDecide.js').pickOf(cfg, 'launch') !== null || (wanted && isNew);

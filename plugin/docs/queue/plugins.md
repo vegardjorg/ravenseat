@@ -326,15 +326,16 @@ The same plugin, or another one, can also choose the model and effort of a task 
 | `point` | Asked by | On stdin, next to `schema` and `point` | The answer |
 | --- | --- | --- | --- |
 | `model` | `fill` and `start`, once for all the tasks that just started | `tasks`: each with `id`, `title`, `class`, `domain`, `project`, `value`, `minutes`, `client`, the `model` and `effort` it would get, and `models`: the names it can have, or `null` when any name goes. `efforts`: the levels. | `{ "tasks": { "A-1": { "model": "opus", "effort": "high" } } }` |
-| `reviewers` | `receive` | `task`: as above, without the last four. `reviewers`: Ravenseat's own list. `known`: every name you can use. `files`: the changed files. | `{ "add": ["reviewer-docs"], "remove": ["reviewer"] }`, one of them is enough |
+| `reviewers` | `receive` | `task`: as above, without the last four. `reviewers`: Ravenseat's own list. `known`: every name you can add, or remove when it is in `reviewers`. `files`: the changed files. | `{ "add": ["reviewer-docs"], "remove": ["reviewer"] }`, one of them is enough |
 
 - **Model and effort** are stored on the task, so a fix round uses the same. What you set on the task yourself always stays.
   An unknown model or effort gives that task Ravenseat's own choice, and a line says so. A new start asks again.
 - **Reviewers** are added and removed after Ravenseat's own list. One unknown name, or an agent of your own you have not
   approved, and the whole answer is dropped. A reviewer that Ravenseat needs for files it granted by itself, or for a test
-  that got worse, stays whatever the plugin says.
-- With every reviewer removed the task is shown as **not reviewed**, in `receive` and in `ravenseat info`. It then merges like
-  any task without reviewers, so nobody has looked at the code.
+  that got worse, stays whatever the plugin says, and `receive` prints which.
+- With every reviewer removed the task is shown as **not reviewed**, in `receive` and in `ravenseat info`. The same goes for a
+  list with only `reviewer-light`, which a merge does not wait for. The task then merges like any task without reviewers, so
+  nobody has done a full review of the code. The time log keeps the plugin and the names it removed.
 - `ravenseat info <id>` says which plugin chose.
 
 `launch` is not a question. The plugin's own script is run for each track, in place of
@@ -344,12 +345,14 @@ The same plugin, or another one, can also choose the model and effort of a task 
   prompt file. It starts the agent, does not wait for it, and ends with exit 0.
 - The other `tracks.*` settings apply: the time limit is `tracks.launchTimeoutSec`, and a key the script needs must be named in
   `tracks.launchEnvPass`. `clients.<id>.launch` still wins for that client.
-- If the script fails or is too slow, the task goes back to waiting, in a later round too. If the plugin is off, paused or cannot
-  decide, tracks start as they would without it, and `fill` says why.
+- If the script fails or is too slow, a running task goes back to waiting, also in a later round. A task in a fix round stays in
+  review, and `ravenseat resume` starts the round again. If the plugin is off, paused or cannot decide, tracks start as they
+  would without it, and `fill` says why.
 - Remove the variables that start with `RAVENSEAT_PLUGIN` when you start the agent. Otherwise its commands count as the
   plugin's, with [the limit](#the-limit) of 60 a minute.
 - Tracks started this way run outside Claude Code, without the agent guards. So `ravenseat run --once --auto-merge` is refused
-  here too, unless `tracks.autoMerge` is on.
+  while a plugin is picked for `launch`, also one that is off, paused or gone. After you take the pick away, it still skips each
+  task a launcher started. `tracks.autoMerge` on lifts both.
 
 ## Acting back
 

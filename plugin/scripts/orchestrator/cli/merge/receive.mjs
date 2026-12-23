@@ -1015,7 +1015,8 @@ export function receivePackage({
   });
   // PLUGIN-DECIDE-2: what the picked plugin adds and removes. Before the two below, so a reviewer that a grant without the
   // owner or a test regression needs is there whatever the plugin says.
-  const { list: reviewerList, choice: reviewChoice, lines: choiceLines } = require('./lib/pluginDecide.js').chooseReviewers(o0, standardList, {
+  const PD = require('./lib/pluginDecide.js');
+  const { list: reviewerList, choice: pluginChoice, lines: choiceLines } = PD.chooseReviewers(o0, standardList, {
     config: CONFIG, root: CONFIG.root, folder: FOLDER, queue: read(), files: [...copy, ...skipped.map((h) => h.path)], hashes: checked.hashes,
   });
   for (const l of choiceLines) console.log(l);
@@ -1055,6 +1056,10 @@ export function receivePackage({
   // AUD-B6-5 (verify-B 3.5): the regression check may add reviewer-tests to the lists, so it runs before deltaScope
   // decides the package from them (a reviewer the last review did not have gets the whole diff).
   const regression = ['PARTIAL'].includes(result?.status) ? null : regressionCheck(o0, { branch, pin, report: reportText ?? trackReply, reviewerList, reviewers });
+  // PLUGIN-DECIDE-2: the list is complete now, so what the plugin changed in the end is known.
+  const putBack = PD.putBackLine(pluginChoice, reviewers);
+  if (putBack) console.log(putBack);
+  const reviewChoice = PD.settleChoice(pluginChoice, reviewers);
   const reviewTip = pin?.tip ?? git(['rev-parse', '--verify', `refs/heads/${branch}`]);
   const reviewBase = (pin ? pin.mergeBase : git(['merge-base', `refs/heads/${BASE}`, `refs/heads/${branch}`])) || null;
   const picked = DR.deltaScope({

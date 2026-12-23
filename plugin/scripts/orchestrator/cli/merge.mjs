@@ -1462,7 +1462,7 @@ function doneBatchTask(c, state) {
   const verified = CONTROLS.verification({
     quickGates: CONTROLS.commandsOf(CONFIG.gates?.quick).length > 0,
     doneCommand: !!o.done_when,
-    reviewed: require('./lib/queueHelpers.js').agentReviewed(o, reviewerFindingsLines(o)),
+    reviewed: require('./lib/queueHelpers.js').agentReviewed(o, reviewerFindingsLines(o), { tip: c.tip, reports: () => reviewReports(o) }),
   });
   // BM-AUDIT-2 (P1-6): the first reviewer start is read from the time log BEFORE the queue edit, so the queue lock is
   // never held while the log (several MB, and its monthly archives) is read. writeDoneRecord keeps an existing t_review.

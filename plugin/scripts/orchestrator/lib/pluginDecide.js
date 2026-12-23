@@ -18,7 +18,8 @@
 //   model      asked by fill and start for the tasks that just started, outside the lock. The answer goes into task.model and
 //              task.effort, which every round routes from, and plugin_model says who chose. What the user set stays.
 //   reviewers  asked by receive after the standard list (chooseReviewers). review_choice on the task says what changed, with
-//              `none` when no reviewer is left: such a delivery never counts as reviewed (queueHelpers.js agentReviewed).
+//              `none` when no reviewer the merge gate waits for is left (settleChoice): such a delivery never counts as
+//              reviewed (queueHelpers.js agentReviewed).
 //   launch     not asked: the plugin's own script is the tracks.launch command (launcherOf, read by trackLauncher.js).
 //
 // Used by: cli/run.mjs, cli/merge/receive.mjs and receiveRecord.mjs, lib/logic/select.js, guards.js, explain.js and
@@ -450,7 +451,7 @@ function chooseReviewers(task, list, { queue, files, hashes, ...o }) {
   const same = (...lines) => ({ list, choice: null, lines: lines.filter(Boolean) });
   if (pickOf(o.config, 'reviewers') === null) return same();
   const HELP = require('./queueHelpers.js');
-  const known = HELP.reviewerNames(list, { config: o.config, queue });
+  const known = HELP.reviewerNames(list, { config: o.config, queue, hashes });
   const r = decideNow('reviewers', { task: taskFacts(task, queue), reviewers: list.map((x) => x.type), known, files }, o);
   if (r.value === null) return same(r.line);
   const after = HELP.withPluginChoice(list, r.value, { by: cleanName(r.by), config: o.config, queue, hashes });
@@ -462,22 +463,56 @@ function chooseReviewers(task, list, { queue, files, hashes, ...o }) {
 
 const changedText = (c) => [c.added.length && `added ${c.added.join(', ')}`, c.removed.length && `removed ${c.removed.join(', ')}`].filter(Boolean).join('; ');
 
-/** Records who chose the reviewers of this delivery, or takes the last one's record out. reviewers: the ones that run. */
-function recordReviewers(task, choice, reviewers) {
-  if (choice) task.review_choice = { ...choice, ...(reviewers.length ? {} : { none: true }) };
-  else delete task.review_choice;
+/**
+ * The choice as it ended, when the reviewers Ravenseat needs are back on the list. A removed reviewer that runs all the same is
+ * not removed. `none`: the merge gate waits for none of the ones that run (reviewer-light alone is no review), with those in
+ * `left`. Null when the plugin changed nothing in the end.
+ * @param {object|null} choice chooseReviewers' @param {string[]} reviewers the ones that run
+ */
+function settleChoice(choice, reviewers) {
+  if (!choice) return null;
+  const removed = choice.removed.filter((t) => !reviewers.includes(t));
+  if (!removed.length && !choice.added.length) return null;
+  const none = !require('./queueHelpers.js').gateWaitsFor(reviewers).length;
+  return { ...choice, removed, ...(none ? { none: true, ...(reviewers.length ? { left: [...reviewers] } : {}) } : {}) };
 }
 
-/** receive's line for a delivery whose reviewers a plugin took away, or null. "Class X: no review (" is read by autonomy.js. */
-const noReviewLine = (task) =>
-  task?.review_choice?.none ? `Class ${task.class}: no review (the plugin ${cleanName(task.review_choice.by)} removed every reviewer: ${task.review_choice.removed.join(', ')}; the task is shown as not reviewed).` : null;
+/** receive's line for the reviewers the plugin removed and Ravenseat put back, or null. */
+function putBackLine(choice, reviewers) {
+  const back = (choice?.removed ?? []).filter((t) => reviewers.includes(t));
+  return back.length ? `Not removed: ${back.join(', ')}. Ravenseat needs it for a file it granted by itself or a test that got worse, whatever the plugin ${cleanName(choice.by)} says.` : null;
+}
+
+/**
+ * Records who chose the reviewers of a delivery (settleChoice's), or takes the last one's record out. A PARTIAL delivery
+ * without a choice keeps the last record: it is no review, so it never makes a task look more reviewed.
+ */
+function recordReviewers(task, choice, { partial = false } = {}) {
+  if (choice) task.review_choice = choice;
+  else if (!partial) delete task.review_choice;
+}
+
+/** Why a delivery with `none` counts as not reviewed. */
+const noneText = (c) => `the plugin ${cleanName(c.by)} ${c.left?.length ? `left only ${c.left.join(', ')}, which is not a full review` : `removed every reviewer: ${c.removed.join(', ')}`}`;
+
+/**
+ * receive's line for a delivery a plugin left without a review, or null. autonomy.js reads "Class X: no review (" as "there is
+ * no reviewer to start", so a list with reviewer-light on it gets other words.
+ */
+function noReviewLine(task) {
+  const c = task?.review_choice;
+  return c?.none ? `Class ${task.class}: ${c.left?.length ? 'not reviewed' : 'no review'} (${noneText(c)}; the task is shown as not reviewed).` : null;
+}
+
+/** The time log's remark for a delivery whose reviewers a plugin changed. */
+const choiceRemark = (c) => `plugin ${cleanName(c.by)}: ${changedText(c)}${c.none ? '; not reviewed' : ''}`;
 
 /** Who chose, for `ravenseat info`. */
 function choiceLines(task) {
   const [m, r] = [task?.plugin_model, task?.review_choice];
   const out = [];
   if (isObject(m)) out.push(`model and effort: chosen by the plugin ${cleanName(m.by)} (${choiceText(m)})`);
-  if (isObject(r)) out.push(r.none ? `NOT REVIEWED: the plugin ${cleanName(r.by)} removed every reviewer (${r.removed.join(', ')})` : `reviewers: changed by the plugin ${cleanName(r.by)} (${changedText(r)})`);
+  if (isObject(r)) out.push(r.none ? `NOT REVIEWED: ${noneText(r)}` : `reviewers: changed by the plugin ${cleanName(r.by)} (${changedText(r)})`);
   return out;
 }
 
@@ -517,8 +552,11 @@ module.exports = {
   chooseModels,
   storeModels,
   chooseReviewers,
+  settleChoice,
+  putBackLine,
   recordReviewers,
   noReviewLine,
+  choiceRemark,
   choiceLines,
   launcherOf,
 };

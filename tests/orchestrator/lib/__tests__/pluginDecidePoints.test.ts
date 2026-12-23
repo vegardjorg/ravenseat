@@ -181,6 +181,10 @@ const STANDARD = () => [
 ];
 const review = (p: Any, answer: Any, more: Any = {}, list = STANDARD()) => PD.chooseReviewers(task('A'), list, { ...p.o(answer), queue: { tasks: [] }, files: ['src/a.ts'], hashes: null, ...more });
 const types = (r: Any) => r.list.map((x: Any) => x.type);
+/** The findings of an earlier round, and a report (tracks.mjs reviewReportsFor) on the commit that is merged. */
+const EARLIER = ['FINDINGS H=0 M=1 L=0 deferrable=-'];
+const TIP = 'a'.repeat(40);
+const report = (type: string, over: Any = {}) => ({ type, time: AT, report: { h: 0, m: 0, l: 0 }, bound: { sha: TIP, round: 0 }, ...over });
 
 describe('the reviewers', () => {
   const helpers = { 'reviewer-docs': { enabled: false } };
@@ -227,22 +231,93 @@ describe('the reviewers', () => {
     const r = review(p, { remove: ['reviewer', 'reviewer-security'] });
     expect(r.list).toEqual([]);
     const o: Any = task('A', { status: 'review' });
-    PD.recordReviewers(o, r.choice, r.list.map((x: Any) => x.type));
+    PD.recordReviewers(o, PD.settleChoice(r.choice, types(r)));
     expect(o.review_choice).toMatchObject({ by: 'mine', none: true });
-    expect(infoView(o).join('\n')).toContain('NOT REVIEWED: the plugin mine removed every reviewer (reviewer, reviewer-security)');
+    expect(o.review_choice).not.toHaveProperty('left');
+    expect(infoView(o).join('\n')).toContain('NOT REVIEWED: the plugin mine removed every reviewer: reviewer, reviewer-security');
     expect(PD.noReviewLine(o)).toBe('Class D: no review (the plugin mine removed every reviewer: reviewer, reviewer-security; the task is shown as not reviewed).');
-    const earlier = ['FINDINGS H=0 M=1 L=0 deferrable=-'];
-    expect(HELP.agentReviewed(o, earlier)).toBe(false);
-    expect(CONTROLS.verification({ quickGates: false, doneCommand: false, reviewed: HELP.agentReviewed(o, earlier) })).toEqual({ status: 'unverified', checks: [] });
-    // A reviewer Ravenseat puts back (files granted on a security review) is one that runs, so the task has a review.
-    PD.recordReviewers(o, r.choice, ['reviewer-security']);
-    expect(o.review_choice).not.toHaveProperty('none');
-    expect(HELP.agentReviewed(o, earlier)).toBe(true);
-    // The next delivery without a plugin's choice takes the record away.
-    PD.recordReviewers(o, null, []);
+    expect(PD.choiceRemark(o.review_choice)).toBe('plugin mine: removed reviewer, reviewer-security; not reviewed');
+    expect(HELP.agentReviewed(o, EARLIER, { tip: TIP, reports: () => [report('reviewer')] })).toBe(false);
+    expect(CONTROLS.verification({ quickGates: false, doneCommand: false, reviewed: HELP.agentReviewed(o, EARLIER, { tip: TIP }) })).toEqual({ status: 'unverified', checks: [] });
+    // The next delivery without a plugin's choice takes the record away, and the task counts as it did before plugins.
+    PD.recordReviewers(o, null);
     expect(o).not.toHaveProperty('review_choice');
-    expect(HELP.agentReviewed(o, earlier)).toBe(true);
+    expect(HELP.agentReviewed(o, EARLIER)).toBe(true);
+    expect(HELP.agentReviewed(o, [])).toBe(false);
     expect(PD.noReviewLine(o)).toBeNull();
+  });
+
+  it('only reviewer-light left: the merge gate waits for nobody, so the task is shown as not reviewed', () => {
+    const p = project({ config: { helpers: { 'reviewer-light': { enabled: false } } } });
+    const r = review(p, { add: ['reviewer-light'], remove: ['reviewer', 'reviewer-security'] });
+    expect(types(r)).toEqual(['reviewer-light']);
+    const o: Any = task('A', { status: 'review', review_choice: PD.settleChoice(r.choice, types(r)) });
+    expect(o.review_choice).toMatchObject({ none: true, left: ['reviewer-light'] });
+    expect(infoView(o).join('\n')).toContain('NOT REVIEWED: the plugin mine left only reviewer-light, which is not a full review');
+    // autonomy.js reads "no review (" as "no reviewer to start", and this one is started.
+    expect(PD.noReviewLine(o)).toBe('Class D: not reviewed (the plugin mine left only reviewer-light, which is not a full review; the task is shown as not reviewed).');
+    expect(HELP.agentReviewed(o, EARLIER, { tip: TIP, reports: () => [report('reviewer-light')] })).toBe(false);
+  });
+
+  it('a changed list counts as reviewed only with a whole report on the merged commit from a reviewer the gate waits for', () => {
+    const p = project();
+    const r = review(p, { remove: ['reviewer'] });
+    const o: Any = task('A', { review_choice: PD.settleChoice(r.choice, types(r)) });
+    expect(o.review_choice).not.toHaveProperty('none');
+    const says = (...reports: Any[]) => HELP.agentReviewed(o, EARLIER, { tip: TIP, reports: () => reports });
+    expect(says(report('reviewer-security'))).toBe(true);
+    expect(says()).toBe(false);
+    expect(says(report('reviewer-security', { bound: { sha: 'b'.repeat(40), round: 0 } }))).toBe(false); // an earlier commit
+    expect(says(report('reviewer-security', { bound: null }))).toBe(false);
+    expect(says(report('reviewer-security', { incomplete: true }))).toBe(false);
+    expect(says(report('reviewer-security', { report: null }))).toBe(false);
+    expect(says(report('reviewer-light'))).toBe(false);
+    expect(HELP.agentReviewed(o, EARLIER)).toBe(false); // no commit known
+  });
+
+  it('a PARTIAL delivery records the choice too, so the findings of an earlier round never count as its review', () => {
+    const p = project();
+    const o: Any = task('A', { status: 'review' });
+    const r = review(p, { remove: ['reviewer', 'reviewer-security'] });
+    PD.recordReviewers(o, PD.settleChoice(r.choice, types(r)), { partial: true });
+    expect(o.review_choice).toMatchObject({ none: true });
+    expect(HELP.agentReviewed(o, EARLIER, { tip: TIP, reports: () => [report('reviewer', { bound: { sha: 'b'.repeat(40), round: 0 } })] })).toBe(false);
+    // One without a choice is no review either, so it keeps what is there; a DONE one takes it away.
+    PD.recordReviewers(o, null, { partial: true });
+    expect(o.review_choice).toMatchObject({ none: true });
+    PD.recordReviewers(o, null);
+    expect(o).not.toHaveProperty('review_choice');
+  });
+
+  it('a reviewer Ravenseat puts back is not shown as removed', () => {
+    const p = project();
+    const r = review(p, { remove: ['reviewer', 'reviewer-security'] });
+    expect(PD.settleChoice(r.choice, ['reviewer-security'])).toEqual({ by: 'mine', at: AT, added: [], removed: ['reviewer'] });
+    expect(PD.putBackLine(r.choice, ['reviewer-security'])).toMatch(/^Not removed: reviewer-security\. .*the plugin mine says\.$/);
+    expect(PD.putBackLine(r.choice, [])).toBeNull();
+    // All back: the plugin changed nothing in the end.
+    expect(PD.settleChoice(r.choice, ['reviewer', 'reviewer-security'])).toBeNull();
+    expect([PD.settleChoice(null, []), PD.putBackLine(null, ['reviewer'])]).toEqual([null, null]);
+  });
+
+  it('a name in both lists stays, and removing one that is not on the list changes nothing', () => {
+    const p = project({ config: { helpers } });
+    expect(review(p, { add: ['reviewer'], remove: ['reviewer'] })).toMatchObject({ choice: null, lines: [] });
+    const r = review(p, { remove: ['reviewer-docs'] });
+    expect([types(r), r.choice, r.lines]).toEqual([['reviewer', 'reviewer-security'], null, []]);
+  });
+
+  it('is told only names it can use: no agent the user has not approved, and none that works at intake', () => {
+    const p = project({
+      config: { helpers: { ...helpers, 'my-agent': { source: 'custom', enabled: true, path: '.claude/agents/my-agent.md' }, 'my-intake': { source: 'custom', enabled: true, phase: 'intake', path: '.claude/agents/my-intake.md' } } },
+    });
+    const r = review(p, { add: ['my-intake'] });
+    const { known } = JSON.parse(p.runs[0].input);
+    expect(known).toEqual(expect.arrayContaining(['reviewer', 'reviewer-security', 'reviewer-docs']));
+    expect(known).not.toContain('my-agent');
+    expect(known).not.toContain('my-intake');
+    expect(r.choice).toBeNull();
+    expect(r.lines[0]).toContain('"my-intake"');
   });
 });
 

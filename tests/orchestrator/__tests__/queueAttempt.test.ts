@@ -101,14 +101,21 @@ describe('fill with a plugin that decides and capacity.providerCommand', () => {
 describe('a plugin that chooses the model and the reviewers and starts the tracks', () => {
   const DIR = '.ravenseat/hooks/mine';
 
-  /** One script for every point. It writes down each launch, and with the file `fail` there it ends a launch with exit 4. */
-  function setUp(over: Record<string, unknown> = {}) {
-    const p = project([task('A', { class: 'D', content_min: 30, ...over })], {
+  const REVIEWERS = ['reviewer', 'reviewer-security'];
+
+  /**
+   * One script for every point. It writes down each launch, and with the file `fail` there it ends a launch with exit 4. It
+   * removes every reviewer and adds the names in `add.json`.
+   */
+  function setUp(over: Record<string, unknown> = {}, { reviewers = REVIEWERS, config = {}, more = [] as ReturnType<typeof task>[] } = {}) {
+    const p = project([task('A', { class: 'D', content_min: 30, ...over }), ...more], {
       hooks: { 'after.merge': [{ cmd: ['node', `${DIR}/index.cjs`] }] },
       pluginDecides: { model: 'mine', reviewers: 'mine', launch: 'mine' },
-      reviewers: { K: [], D: ['reviewer', 'reviewer-security'], 'D+': ['reviewer', 'reviewer-security'], U: [] },
+      reviewers: { K: [], D: reviewers, 'D+': reviewers, U: [] },
+      ...config,
     });
     const dir = path.join(p.folder, ...DIR.split('/'));
+    const added = path.join(p.folder, 'add.json');
     const seen = path.join(p.folder, 'launches.txt');
     const fail = path.join(p.folder, 'fail');
     fs.mkdirSync(dir, { recursive: true });
@@ -123,11 +130,22 @@ describe('a plugin that chooses the model and the reviewers and starts the track
         '  process.exit(0);',
         '}',
         "const f = JSON.parse(fs.readFileSync(0, 'utf8'));",
-        "console.log(JSON.stringify(f.point === 'model' ? { tasks: { A: { model: 'gpt-5', effort: 'low' } } } : { remove: f.reviewers }));",
+        `const add = fs.existsSync(${JSON.stringify(added)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(added)}, 'utf8')) : [];`,
+        "console.log(JSON.stringify(f.point === 'model' ? { tasks: { A: { model: 'gpt-5', effort: 'low' }, B: { model: 'haiku' } } } : { add, remove: f.reviewers }));",
         '',
       ].join('\n'),
     );
-    return { ...p, fail, launches: () => (fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8').trim().split('\n') : []) };
+    /** The track's work: a commit on the branch in its worktree, and its report. */
+    const deliver = (files: Record<string, string>) => {
+      const wt = path.join(p.repo, '.claude', 'worktrees', 'queue-A');
+      for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(wt, f), text);
+      p.g(['add', '--', ...Object.keys(files)], wt);
+      p.g(['commit', '-q', '-m', 'work on A'], wt);
+      p.report('A', RESULT('A'));
+    };
+    const add = (names: string[]) => fs.writeFileSync(added, JSON.stringify(names));
+    const byPlugin = () => fs.readFileSync(p.timeLog, 'utf8').split('\n').filter((l) => l.includes('reviewers-by-plugin'));
+    return { ...p, fail, deliver, add, byPlugin, launches: () => (fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8').trim().split('\n') : []) };
   }
 
   it('a launcher that fails puts the task back; one that works gets the chosen model, at the start and in a later round', () => {
@@ -161,11 +179,7 @@ describe('a plugin that chooses the model and the reviewers and starts the track
   it('a delivery whose reviewers it removed says so, and never that it was reviewed', () => {
     const p = setUp();
     expect(p.run(['fill']).code).toBe(0);
-    const wt = path.join(p.repo, '.claude', 'worktrees', 'queue-A');
-    fs.writeFileSync(path.join(wt, 'A.txt'), 'work\n');
-    p.g(['add', '--', 'A.txt'], wt);
-    p.g(['commit', '-q', '-m', 'work on A'], wt);
-    p.report('A', RESULT('A'));
+    p.deliver({ 'A.txt': 'work\n' });
     const r = p.run(['receive', 'A']);
     expect(r.code, r.error).toBe(0);
     expect(r.out).toContain('Reviewers from the plugin mine: removed reviewer, reviewer-security.');
@@ -175,7 +189,68 @@ describe('a plugin that chooses the model and the reviewers and starts the track
     expect(o).toMatchObject({ status: 'review', review_choice: { by: 'mine', none: true, removed: ['reviewer', 'reviewer-security'] } });
     expect(o).not.toHaveProperty('review_reviewers');
     expect(p.run(['info', 'A']).out).toContain('NOT REVIEWED: the plugin mine removed every reviewer');
+    expect(p.byPlugin()).toEqual([expect.stringContaining('plugin mine: removed reviewer, reviewer-security; not reviewed')]);
+
+    // Only reviewer-light left: it is started, but a merge does not wait for it, so this is no review either.
+    p.add(['reviewer-light']);
+    p.deliver({ 'A.txt': 'more work\n' });
+    const light = p.run(['receive', 'A']);
+    expect(light.code, light.error).toBe(0);
+    expect(light.out).toContain('Class D: not reviewed (the plugin mine left only reviewer-light, which is not a full review; the task is shown as not reviewed).');
+    expect(light.out).toContain('reviewer-reviewer-light.md');
+    expect(light.out).not.toContain('after an approved review');
+    expect(p.find('A')).toMatchObject({ review_choice: { none: true, left: ['reviewer-light'] } });
   }, 240_000);
+
+  it('a reviewer that a grant or a test that got worse needs stays, and one it added runs like the others', () => {
+    // The grant without the owner needs reviewer-security; the changed old test that fails on the new code, reviewer-tests.
+    const p = setUp(
+      { remarks: ['files auto-granted (during the track, by auto-grant): A.txt [review-grant: fits the task]'] },
+      { reviewers: [...REVIEWERS, 'reviewer-tests'], config: { helpers: { 'reviewer-docs': { enabled: false } }, tests: { runFiles: 'node {files}' } } },
+    );
+    const old = (n: number) => `require('node:assert').strictEqual(require('./value.cjs'), ${n});\n`;
+    fs.writeFileSync(path.join(p.repo, 'value.cjs'), 'module.exports = 1;\n');
+    fs.writeFileSync(path.join(p.repo, 'value.test.cjs'), old(1));
+    p.g(['add', '--', 'value.cjs', 'value.test.cjs']);
+    p.g(['commit', '-q', '-m', 'a test on main']);
+    p.add(['reviewer-docs']);
+    expect(p.run(['fill']).code).toBe(0);
+    p.deliver({ 'A.txt': 'work\n', 'value.cjs': 'module.exports = 2;\n', 'value.test.cjs': old(2) });
+    const r = p.run(['receive', 'A']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('Reviewers from the plugin mine: added reviewer-docs; removed reviewer, reviewer-security, reviewer-tests.');
+    expect(r.out).toContain('Not removed: reviewer-security, reviewer-tests. Ravenseat needs');
+    const stays = ['reviewer-docs', 'reviewer-security', 'reviewer-tests'];
+    for (const type of stays) expect(r.out).toContain(`reviewer-${type}.md`);
+    expect(r.out).not.toContain('reviewer-reviewer.md');
+    expect(r.out).not.toMatch(/no review \(|not reviewed/);
+    const o = p.find('A');
+    expect([...(o.review_reviewers as string[])].sort()).toEqual(stays);
+    expect(o.review_choice).toMatchObject({ by: 'mine', added: ['reviewer-docs'], removed: ['reviewer'] });
+    expect(o.review_choice).not.toHaveProperty('none');
+    expect(p.byPlugin()).toEqual([expect.stringContaining('plugin mine: added reviewer-docs; removed reviewer')]);
+
+    // A PARTIAL delivery after it has its own choice on the task: the reviewers of the last one say nothing about this one.
+    p.add([]);
+    p.deliver({ 'A.txt': 'half of the rest\n' });
+    p.report('A', RESULT('A', 'PARTIAL'));
+    const partial = p.run(['receive', 'A']);
+    expect(partial.code, partial.error).toBe(0);
+    expect(p.find('A').review_choice).toMatchObject({ added: [], removed: ['reviewer', 'reviewer-tests'] });
+  }, 240_000);
+
+  it('a plain start prints an agent line, so the model must be one the agent takes, also with a launcher picked', () => {
+    const p = setUp({}, { more: [task('B')] });
+    const refused = p.run(['start', 'A']);
+    expect(refused.code, refused.error).toBe(0);
+    expect(refused.out).toContain('is used for A. The plugin mine: model "gpt-5" is not one this client takes');
+    expect(p.find('A')).not.toHaveProperty('model');
+    const r = p.run(['start', 'B']);
+    expect(r.code, r.error).toBe(0);
+    expect(p.find('B')).toMatchObject({ model: 'haiku', plugin_model: { by: 'mine' } });
+    expect(r.out).toMatch(/^.*Agent.*haiku.*$/m);
+    expect(p.launches()).toEqual([]);
+  }, 120_000);
 });
 
 describe('tracks.launch without a plugin', () => {
