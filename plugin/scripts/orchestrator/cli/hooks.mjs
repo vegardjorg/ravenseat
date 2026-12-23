@@ -164,6 +164,7 @@ async function addMain(p, o) {
     }
   }
   const r = await PF.addPlugin(look, choice, o);
+  if (r.ok) for (const l of PF.leftOutLines(r.leftOut)) out(l);
   out(r.ok ? `Added ${r.name}. ${r.on ? `It is on. ${powersText(r.may)}` : `It is off and has no powers. Turn it on with: ravenseat plugins enable ${r.name}`}` : r.line);
   return r.ok ? 0 : 1;
 }
@@ -244,9 +245,9 @@ export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.
     }
     const file = configFile ?? path.join(root, 'queue.config.json');
     if (FETCH.includes(p.mode)) return { add: addMain, update: updateMain, remove: removeMain }[p.mode](p, { root, configFile: file, out, ask, interactive, cwd, io, env });
-    const write = PF.switchWriter(p.name, p.mode === 'enable', { configFile: file });
+    const { write, notes } = PF.switchWriter(p.name, p.mode === 'enable', { root, configFile: file });
     const r = p.mode === 'enable' ? HC.enableSample(p.name, { root, configFile: file, block: p.block, write }) : HC.disableSample(p.name, { root, configFile: file, write });
-    for (const l of r.lines) out(l);
+    for (const l of [...r.lines, ...(r.code === 0 ? notes : [])]) out(l);
     return r.code;
   }
   const { hooks, errors } = UH.readHooks(cfg);

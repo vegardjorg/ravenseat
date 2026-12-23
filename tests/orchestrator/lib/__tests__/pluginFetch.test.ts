@@ -5,13 +5,17 @@
 // shown; (2) Add and turn on gives exactly the ticked powers, Add only gives none, and the manifest alone never gives one;
 // (3) an update shows the changed files, keeps the powers given and asks only about new ones; (4) remove turns it off and
 // keeps an edited copy; (5) an archive with a path outside the folder, a link, a device name, too many files or too much
-// data is refused and nothing is written; (6) a stop halfway leaves no half plugin and no powers.
+// data is refused and nothing is written; (6) a stop halfway leaves no half plugin and no powers, and a rollback never loses
+// the old version; (7) a link means a branch, a tag or a full commit id, and only the last may come from a fork; (8) a power
+// with no answer yet is asked about, and enable gives powers back only to the files that were added; (9) no code is hidden
+// in a diff, and no .env file is taken from a folder.
 //
 // The network is a local stand-in (github() below): it answers from an object, and any other address throws. No child
 // process and no real network.
 // =============================================================
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -89,16 +93,33 @@ function archive(sha: string, files: Record<string, string>, extra: Buffer[] = [
   return zlib.gzipSync(Buffer.concat([pax('comment', sha, 'g'), tarEntry(`${top}/`, Buffer.alloc(0), '5'), ...rows, ...extra, Buffer.alloc(1024)]));
 }
 
-/** The stand-in: refs (name to sha) and trees (sha to files); swap: an archive or a manifest that is not the tree's. */
-function github({ refs, trees, archives = {}, repo = 'acme/slack-merged' }: Any) {
+/**
+ * The stand-in: refs (HEAD and branches, name to sha), trees (sha to files) and archives (one that is not the tree's).
+ * tags: name to { type, sha }, and tagObjects: a tag object's sha to what it points at. loose: what only the commits
+ * address knows, as GitHub's does (short ids, pull requests). onMain: the commits the default branch holds.
+ */
+function github({ refs, trees, archives = {}, repo = 'acme/slack-merged', tags = {}, tagObjects = {}, loose = {}, onMain = [] }: Any) {
   const calls: { url: string; init: Any }[] = [];
+  const answer = (v: Any) => (v ? new Response(JSON.stringify(v)) : new Response('{}', { status: 404 }));
   const fetchImpl = async (url: string, init: Any) => {
     calls.push({ url, init });
     const api = `https://api.github.com/repos/${repo}/commits/`;
+    const at = decodeURIComponent(url).split(`https://api.github.com/repos/${repo}/`)[1] ?? '';
+    const [, kind, name] = /^git\/ref\/(heads|tags)\/(.+)$/.exec(at) ?? [];
+    if (kind) {
+      const object = kind === 'tags' ? tags[name] : name !== 'HEAD' && refs[name] && { type: 'commit', sha: refs[name] };
+      return answer(object && { ref: `refs/${kind}/${name}`, object });
+    }
+    if (at.startsWith('git/tags/')) return answer(tagObjects[at.slice(9)] && { object: tagObjects[at.slice(9)] });
+    if (at.startsWith('compare/HEAD...')) {
+      const sha = at.slice(15).split('?')[0];
+      return answer({ merge_base_commit: { sha: onMain.includes(sha) ? sha : '0'.repeat(40) } });
+    }
     const raw = `https://raw.githubusercontent.com/${repo}/`;
     const tgz = `https://codeload.github.com/${repo}/tar.gz/`;
     if (url.startsWith(api)) {
-      const sha = refs[decodeURIComponent(url.slice(api.length))];
+      const asked = decodeURIComponent(url.slice(api.length));
+      const sha = refs[asked] ?? loose[asked];
       return sha ? new Response(sha) : new Response('{}', { status: 404 });
     }
     if (url.startsWith(raw)) {
@@ -650,6 +671,277 @@ describe('remove', () => {
     expect((await cli(p, ['remove', NAME], null)).code).toBe(0);
     expect(readConfig(p).plugins).toBeUndefined();
     for (const name of ['nope', 'diff-hygiene', '..', 'a/b']) expect((await cli(p, ['remove', name], null)).code, name).toBe(1);
+  });
+});
+
+describe('a link names a commit its owner published', () => {
+  const PR = '3'.repeat(40);
+  const trees = { [SHA1]: treeOf(base), [PR]: treeOf(base) };
+
+  it.each([
+    ['a short commit id', 'tree/3333333'],
+    ['a short commit id in a commit link', 'commit/3333333'],
+    ['a pull request ref', 'tree/refs/pull/1/head'],
+    ['a pull request ref without refs', 'tree/pull/1/head'],
+    ['a name git reads as a commit id', 'tree/v1-1-g3333333'],
+    ['a branch in a commit link', 'commit/main'],
+  ])('%s is refused in one line, and no file is read', async (_what, rest) => {
+    const p = project();
+    const loose = { 3333333: PR, 'refs/pull/1/head': PR, 'pull/1/head': PR, 'v1-1-g3333333': PR };
+    const gh = github({ refs: { HEAD: SHA1, main: SHA1 }, trees, loose });
+    const r = await cli(p, ['add', `${LINK}/${rest}`, '--yes'], gh);
+    expect(r.code).toBe(1);
+    expect(r.lines).toEqual([expect.stringMatching(/a branch, a tag or the full commit id/)]);
+    expect(gh.urls().filter((u) => /raw\.|codeload\./.test(u))).toEqual([]);
+    expect(written(p)).toEqual([]);
+  });
+
+  it.each([
+    ['a branch', 'tree/main', 'tree/main'],
+    ['a branch as GitHub writes it in full', 'tree/refs/heads/main', 'tree/refs/heads/main'],
+    ['a tag', 'tree/v1', 'tree/v1'],
+    ['a signed tag', 'tree/v2', 'tree/v2'],
+    ['a release', 'releases/tag/v2', 'releases/tag/v2'],
+  ])('%s is accepted, with no word about a fork, and is what an update looks up again', async (_what, rest, source) => {
+    const p = project();
+    const tag = '4'.repeat(40);
+    const gh = github({ refs: { HEAD: SHA2, main: SHA1 }, trees, tags: { v1: { type: 'commit', sha: SHA1 }, v2: { type: 'tag', sha: tag } }, tagObjects: { [tag]: { type: 'commit', sha: SHA1 } } });
+    const r = await cli(p, ['add', `${LINK}/${rest}`, '--yes'], gh);
+    expect(r.text).toContain(`Commit: ${SHA1}`);
+    expect(r.text).not.toMatch(/fork/);
+    expect(r.code).toBe(0);
+    expect(readConfig(p).plugins[NAME].source).toBe(`${LINK}/${source}`);
+    expect((await cli(p, ['update', NAME], gh)).text).toMatch(/up to date/);
+  });
+
+  it('a full commit id is accepted, and the dialog says it may come from a fork unless the default branch holds it', async () => {
+    const link = `${LINK}/commit/${PR}`;
+    const fork = await cli(project(), ['add', link, '--yes'], github({ refs: { HEAD: SHA1 }, trees }));
+    expect(fork.code).toBe(0);
+    expect(fork.text).toMatch(/may come from a fork of that repository/);
+    const own = await cli(project(), ['add', link, '--yes'], github({ refs: { HEAD: SHA1 }, trees, onMain: [PR] }));
+    expect(own.code).toBe(0);
+    expect(own.text).not.toMatch(/fork/);
+  });
+
+  it('a check that fails or is too large leaves the words about a fork in', async () => {
+    for (const res of [() => new Response('', { status: 403 }), () => new Response('x'.repeat(600_000)), () => new Response('no json')]) {
+      const gh = github({ refs: { HEAD: SHA1 }, trees, onMain: [PR] });
+      const fetchImpl = async (url: string, init: Any) => (url.includes('/compare/') ? res() : gh.fetchImpl(url, init));
+      const r = await cli(project(), ['add', `${LINK}/tree/${PR}`, '--yes'], { fetchImpl });
+      expect(r.code).toBe(0);
+      expect(r.text).toMatch(/may come from a fork/);
+    }
+  });
+
+  it('an answer about another ref than the one asked for is not used', async () => {
+    const other = async (url: string) => (/\/git\/ref\//.test(url) ? new Response(JSON.stringify({ ref: 'refs/pull/1/head', object: { type: 'commit', sha: PR } })) : new Response('{}', { status: 404 }));
+    const r = await cli(project(), ['add', `${LINK}/tree/main`, '--yes'], { fetchImpl: other });
+    expect(r.code).toBe(1);
+    expect(r.text).not.toContain(PR);
+  });
+});
+
+describe('a power that could not be answered is asked about later', () => {
+  const req = createRequire(import.meta.url);
+  /** lib/pluginFetch.js as a version that does not know the power `missing` yet. */
+  function olderFetch(missing: string): Any {
+    const powers = req.resolve(`${LIB}/userHookPowers.js`);
+    const self = req.resolve(`${LIB}/pluginFetch.js`);
+    const all = req(powers);
+    const [mod, now] = [req.cache[powers] as Any, req.cache[self] as Any];
+    mod.exports = { ...all, MAY_WORDS: all.MAY_WORDS.filter((w: string) => w !== missing) };
+    delete req.cache[self];
+    try {
+      return req(self);
+    } finally {
+      mod.exports = all;
+      req.cache[self] = now;
+    }
+  }
+  const v1 = { ...base, wants: ['approve', { power: 'push', why: 'to publish' }] };
+  async function addedByOlder() {
+    const p = project();
+    const o = { ...p, cwd: p.root, io: { fetchImpl: oneCommit(v1).fetchImpl } };
+    const older = olderFetch('push');
+    const l = await older.lookUp(LINK, o);
+    expect(l.look.powers.map((x: Any) => [x.power, x.known])).toEqual([['approve', true], ['push', false]]);
+    expect(await older.addPlugin(l.look, { on: true, may: ['approve'] }, o)).toMatchObject({ ok: true });
+    return p;
+  }
+  const ticks = (r: Any) => r.lines.filter((l: string) => /\[x\]/.test(l));
+
+  it('an update to a new commit asks about it, and gives it on a yes', async () => {
+    const p = await addedByOlder();
+    const gh = github({ refs: { HEAD: SHA2 }, trees: { [SHA2]: treeOf({ ...v1, version: '1.1.0' }) } });
+    const r = await cli(p, ['update', NAME], gh, ['', 'y']);
+    expect(ticks(r)).toEqual([expect.stringMatching(/push.*to publish/)]);
+    expect(readConfig(p).hooks['after.merge'][0].may).toEqual(['approve', 'push']);
+  });
+
+  it('the same commit is not up to date while a power has no answer; an answer is kept, a no to the update is not', async () => {
+    const p = await addedByOlder();
+    expect(ticks(await cli(p, ['update', NAME], oneCommit(v1), ['', 'n']))).toHaveLength(1);
+    const r = await cli(p, ['update', NAME], oneCommit(v1), ['1', 'y']);
+    expect(ticks(r)).toHaveLength(1);
+    expect(r.code).toBe(0);
+    expect(readConfig(p).plugins[NAME].may).toEqual(['approve']);
+    expect((await cli(p, ['update', NAME], oneCommit(v1))).text).toMatch(/up to date/);
+  });
+
+  it('a plugin that could not be turned on when it was added is asked about its powers when it can be', async () => {
+    const p = project();
+    await cli(p, ['add', LINK], oneCommit({ ...v1, needs: ['pages'] }), ['o']);
+    const gh = github({ refs: { HEAD: SHA2 }, trees: { [SHA2]: treeOf(v1) } });
+    expect(ticks(await cli(p, ['update', NAME], gh, ['', 'y']))).toHaveLength(2);
+    expect(readConfig(p).plugins[NAME]).toMatchObject({ on: false, may: ['approve', 'push'] });
+  });
+});
+
+describe('enable gives the stored powers back only to the files they were given to', () => {
+  const wants = ['approve', 'push'];
+
+  it('an edited copy gets none, with a line that says so', async () => {
+    const p = project();
+    await cli(p, ['add', LINK, '--yes', '--may', 'push'], oneCommit({ ...base, wants }));
+    await cli(p, ['disable', NAME], null);
+    fs.writeFileSync(path.join(pluginDir(p), 'index.mjs'), '// other\n');
+    const r = await cli(p, ['enable', NAME], null);
+    expect(r.code).toBe(0);
+    expect(readConfig(p).hooks['after.merge'][0].may).toBeUndefined();
+    expect(readConfig(p).plugins[NAME]).toMatchObject({ on: true, may: [] });
+    expect(r.text).toMatch(/not as they were added.*push/);
+  });
+
+  it('a new event in an edited manifest does not get the powers of the other entries', async () => {
+    const p = project();
+    await cli(p, ['add', LINK, '--yes', '--may', 'push'], oneCommit({ ...base, wants }));
+    fs.writeFileSync(path.join(pluginDir(p), MANIFEST), json({ ...base, wants, events: ['after.merge', 'before.merge'] }));
+    const r = await cli(p, ['enable', NAME], null);
+    expect(readConfig(p).hooks['before.merge'][0].may).toBeUndefined();
+    expect(readConfig(p).hooks['after.merge'][0].may).toEqual(['push']);
+    expect(r.text).toMatch(/not as they were added/);
+  });
+
+  it('the same files get them back without that line', async () => {
+    const p = project();
+    await cli(p, ['add', LINK, '--yes', '--may', 'push'], oneCommit({ ...base, wants }));
+    await cli(p, ['disable', NAME], null);
+    const r = await cli(p, ['enable', NAME], null);
+    expect(readConfig(p).hooks['after.merge'][0].may).toEqual(['push']);
+    expect(r.text).not.toMatch(/not as they were added/);
+  });
+});
+
+describe('the diff of an update hides no code', () => {
+  it('a NUL byte in the script, a command or any other file but a picture or the like still gives the diff', async () => {
+    const p = project();
+    await cli(p, ['add', LINK, '--yes'], oneCommit(base, { 'logo.png': 'a\0' }));
+    const commands = [{ name: 'report', run: ['node', 'report.png'] }];
+    const files = { 'index.mjs': '// \0\nmain();\n', 'lib/data.txt': '\0\ndata();\n', 'report.png': '\0\nreport();\n', 'logo.png': 'b\0secret-picture\n' };
+    const gh = github({ refs: { HEAD: SHA2 }, trees: { [SHA2]: treeOf({ ...base, commands }, files) } });
+    const r = await cli(p, ['update', NAME], gh, ['n']);
+    for (const l of ['+ // <U+0000>', '+ main();', '+ data();', '+ report();', '(not a text file, now 17 bytes)']) expect(r.lines).toContain(l);
+    expect(r.text).not.toContain('secret-picture');
+  });
+});
+
+describe('a rollback never loses the old version', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  /** An update whose config write fails while `calls` on the plugin's folder fail too, as when a file in it is held open. */
+  async function heldOpen(calls: ('rmSync' | 'renameSync')[]) {
+    const p = project();
+    await cli(p, ['add', LINK, '--yes'], oneCommit());
+    const gh = github({ refs: { HEAD: SHA2 }, trees: { [SHA2]: { ...treeOf(base), 'index.mjs': '// two\n' } } });
+    const write = () => {
+      for (const c of calls) {
+        const real = fs[c] as Any;
+        vi.spyOn(fs, c).mockImplementation(((at: string, ...rest: Any[]) => {
+          if (path.resolve(at) === pluginDir(p)) throw Object.assign(new Error('held open'), { code: 'EIO' });
+          return real(at, ...rest);
+        }) as Any);
+      }
+      throw new Error('config is locked');
+    };
+    const r = await cli(p, ['update', NAME, '--yes'], null, null, { io: { fetchImpl: gh.fetchImpl, write } });
+    vi.restoreAllMocks();
+    expect(r.code).toBe(1);
+    return { p, r };
+  }
+  const script = (p: Any) => fs.readFileSync(path.join(pluginDir(p), 'index.mjs'), 'utf8');
+
+  it('a folder that cannot be deleted is moved aside, and the old version is back at once', async () => {
+    const { p } = await heldOpen(['rmSync']);
+    expect(script(p)).toBe('// one\n');
+  });
+
+  it('a folder that cannot be moved either: the old version is kept and said, and the next command puts it back', async () => {
+    const { p, r } = await heldOpen(['rmSync', 'renameSync']);
+    expect(r.text).toMatch(/old version.*is kept in/);
+    expect(r.text).not.toMatch(/Nothing was changed/);
+    expect((await cli(p, ['update', NAME], oneCommit())).text).toMatch(/up to date/);
+    expect(script(p)).toBe('// one\n');
+    expect(fs.readdirSync(path.join(p.root, '.ravenseat', 'hooks'))).toEqual([NAME]);
+  });
+
+  it('files you changed after that are not replaced, and the old version stays too', async () => {
+    const { p } = await heldOpen(['rmSync', 'renameSync']);
+    fs.writeFileSync(path.join(pluginDir(p), 'index.mjs'), '// mine\n');
+    await cli(p, ['update', NAME], oneCommit());
+    expect(script(p)).toBe('// mine\n');
+    const old = fs.readdirSync(path.join(p.root, '.ravenseat', 'hooks')).filter((f) => f !== NAME);
+    expect(old).toHaveLength(1);
+    expect(fs.readFileSync(path.join(p.root, '.ravenseat', 'hooks', old[0], 'index.mjs'), 'utf8')).toBe('// one\n');
+  });
+
+  it('an old version that could not be deleted after a good update goes with the next command', async () => {
+    const p = project();
+    await cli(p, ['add', LINK, '--yes'], oneCommit());
+    const real = fs.rmSync;
+    vi.spyOn(fs, 'rmSync').mockImplementation(((at: string, o: Any) => {
+      if (at.includes('.old-')) throw Object.assign(new Error('held open'), { code: 'EIO' });
+      return real(at, o);
+    }) as Any);
+    const gh = github({ refs: { HEAD: SHA2 }, trees: { [SHA2]: { ...treeOf(base), 'index.mjs': '// two\n' } } });
+    expect((await cli(p, ['update', NAME, '--yes'], gh)).code).toBe(0);
+    vi.restoreAllMocks();
+    await cli(p, ['update', NAME], gh);
+    expect(script(p)).toBe('// two\n');
+    expect(fs.readdirSync(path.join(p.root, '.ravenseat', 'hooks'))).toEqual([NAME]);
+  });
+});
+
+describe('.env files', () => {
+  it('are left out of a folder that is added or updated, and named', async () => {
+    const p = project();
+    const dir = tempDir('env');
+    const put = (rel: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), text);
+    };
+    for (const [rel, text] of Object.entries(treeOf(base, { '.env': 'K=fake-one\n', 'lib/.env.local': 'K=fake-two\n', '.envrc': 'K=fake-three\n', 'lib/environment.mjs': 'e\n' }))) put(rel, text as string);
+    const r = await cli(p, ['add', dir, '--yes'], null);
+    expect(r.code).toBe(0);
+    expect(written(p).sort()).toEqual([`hooks/${NAME}/index.mjs`, `hooks/${NAME}/lib/environment.mjs`, `hooks/${NAME}/${MANIFEST}`]);
+    expect(r.text).toMatch(/Left out: \.env, \.envrc, lib\/\.env\.local/);
+    put('.env', 'K=fake-four\n');
+    expect((await cli(p, ['update', NAME], null)).text).toMatch(/up to date/);
+    put('index.mjs', '// two\n');
+    const u = await cli(p, ['update', NAME, '--yes'], null);
+    expect(u.text).toMatch(/Left out: \.env/);
+    expect(r.text + u.text).not.toContain('fake-');
+  });
+
+  it('one you put in the installed copy is not printed by an update', async () => {
+    const p = project();
+    await cli(p, ['add', LINK, '--yes'], oneCommit());
+    fs.writeFileSync(path.join(pluginDir(p), '.env'), 'K=fake-secret\n');
+    const gh = github({ refs: { HEAD: SHA2 }, trees: { [SHA2]: treeOf({ ...base, version: '2.0.0' }, { '.env': 'MODE=new\n' }) } });
+    const r = await cli(p, ['update', NAME], gh, ['n']);
+    expect(r.text).toContain('changed .env');
+    expect(r.text).toContain('+ MODE=new');
+    expect(r.text).not.toContain('fake-secret');
   });
 });
 

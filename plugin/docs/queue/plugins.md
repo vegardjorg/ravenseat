@@ -18,7 +18,8 @@ no change.
 - `ravenseat plugins add <link or folder>` shows a plugin and asks once if you trust it. See
   [Add a plugin](#add-a-plugin).
 - `ravenseat plugins update <name>` fetches the newest version, shows the changed files and the diff, and asks. It keeps
-  the powers you gave and asks only about new ones. Nothing is updated by itself.
+  the powers you gave and asks only about the ones you have not answered: new ones, and ones an older Ravenseat could not
+  give. Nothing is updated by itself.
 - `ravenseat plugins remove <name>` turns the plugin off, takes its powers away and removes its folder. A copy you edited
   is kept unless you say yes to deleting it (`--discard-edits` without a terminal).
 - `ravenseat plugins enable <name>` adds one entry per event to `queue.config.json`. Nothing runs. Add `--block` for a
@@ -53,14 +54,27 @@ Without a terminal nothing is asked, and nothing is added without `--yes`. Then 
 **Links.** Only public repositories on `https://github.com/`: the repository, or a branch, tag, commit or folder in it. No
 token is asked for or sent. For a private repository, clone it and add the folder.
 
+A branch or a tag is one the repository's owner made. A short commit id or a pull request is not accepted. With a full
+commit id (40 characters) the commit may come from a fork: GitHub shows the commits of every fork at the address of the
+original repository too, so the name in the link does not say who wrote it. Ravenseat asks GitHub if the default branch
+holds the commit, and the dialog says that it may come from a fork when it does not, or when GitHub gives no answer.
+
+**Folders.** `.git` and every `.env` file (`.env`, `.env.local`, `.envrc`) are left out, and the `.env` files are named
+when the plugin is added or updated.
+
 **Limits.** A plugin has at most 500 files and 10 MB, its `ravenseat-plugin.json` at most 64 KB, and the whole repository
 at most 20 MB packed and 100 MB unpacked. It is refused, with nothing written, when a path leads outside the folder, when
 a link or a name that is not safe on every system is found (also elsewhere in the repository), or when the fetched files
 are not the commit you were shown.
 
-**Your answer** is kept in `queue.config.json` under `plugins.<name>`: `on`, `may` (the powers), `source`, `commit` (null
-for a folder) and `digest`, a hash of the files that shows if you have edited them. `disable` keeps the powers there, and
-`enable` gives those back.
+**The diff** of an update shows every changed line, also in a file with a NUL byte. Only a picture, a font, sound, film, an
+archive or compiled code is named with its size, and only when the plugin does not run that file. The lines you have in a
+`.env` file in the plugin's folder are not shown.
+
+**Your answer** is kept in `queue.config.json` under `plugins.<name>`: `on`, `may` (the powers), `asked` (the powers you
+have answered about, yes or no), `source`, `commit` (null for a folder) and `digest`, a hash of the files that shows if you
+have edited them. `disable` keeps the powers there. `enable` gives them back when the files are still the ones that were
+added; if not, it gives none and says so.
 
 A plugin can also add commands of its own: see [Plugin commands](#plugin-commands).
 
@@ -238,7 +252,7 @@ The check is made when you list and turn on. A plugin that is already on runs fr
 
 ## Powers
 
-The file never turns a power on by itself. Only your yes does: the powers left ticked when you add the plugin, or the new
+The file never turns a power on by itself. Only your yes does: the powers left ticked when you add the plugin, or the
 ones you say yes to in an update. For a plugin you put in the folder yourself, or to change a power later, edit `may` on
 the plugin's entry in `queue.config.json`, see [Powers](user-hooks.md#powers). A power this version cannot give is shown
 as needing a newer Ravenseat and is not given; do not put it in `may`.
