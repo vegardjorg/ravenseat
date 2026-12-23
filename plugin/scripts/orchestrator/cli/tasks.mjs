@@ -25,7 +25,7 @@ import path from 'node:path';
 import {
   a, autoAcceptContext, autoAcceptIn, byName, checkExpect, CONFIG, CLI, die, edit, editLogged, FILE, FOLDER, FX, KK, L, lastEntry, LM, MIGR, P,
   missionMovedJson, missionMovedLine, moveLongMission, namedIds, positional, PR, queueBranchId, read, readPlans, restoreArchived, undoHint, val, values, withLock, write,
-  require, startCheckLines, readMission, pathProbes, BASE, GIT_ROOT,
+  require, startCheckLines, readMission, pathProbes, BASE, GIT_ROOT, PLUGIN_BY, PLUGIN_STEP,
 } from './context.mjs';
 import { highestMigr, logTime } from './tracks.mjs';
 import { configSavedLine, guardWeakening, logWeakened } from './settings.mjs';
@@ -305,6 +305,11 @@ export function cmdAdd() {
   const TF = require('./lib/taskFields.js');
   // By place, since the lite defaults and the plan link below replace the task objects in the same order.
   const droppedAt = newOnes.map((n) => TF.dropQueueOwned(n));
+  // PLUGIN-ACT-1: a task a plugin adds is from the plugin, whatever its JSON says. In a step of a command the plugin started
+  // the queue's own label stays, such as "kickstart agent", which makes the task a proposal.
+  if (PLUGIN_BY)
+    for (const n of newOnes)
+      if (n && typeof n === 'object' && !(PLUGIN_STEP && n.added_by && !/^\s*(owner|theBoard)\b/i.test(String(n.added_by)))) n.added_by = PLUGIN_BY;
   if (combined && !newOnes.length && !Object.keys(newQuestion ?? {}).length)
     refuse('Nothing to add (both tasks and question are empty).', read().projects);
   // --accept "<criterion>" (repeatable): the acceptance criteria of the ONE task added (lib/doneCheck.js; locked once

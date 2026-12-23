@@ -38,7 +38,8 @@
 // with the reason in its file; enable starts it again. More than WAIT_MAX waiting events: the oldest are left out. `dropped`
 // tells the plugin how many it did not get.
 // A RUN: no shell, the script checked as any user hook's (clients/trust.cjs), its own time limit. At the limit the whole
-// process tree is ended (lib/treeRun.js killTree). The answer on stdout is not read.
+// process tree is ended (lib/treeRun.js killTree). Of the answer on stdout only "actions" is read, after exit 0
+// (lib/userHookPowers.js, lib/pluginActions.js). A plugin the limit on commands paused gets no events either.
 //
 // Used by: queue.mjs, queue-board.mjs, lib/hookCatalog.js. Tested in tests/orchestrator/lib/__tests__/pluginPump.test.ts,
 // queueDiff.test.ts (the queue) and tests/orchestrator/__tests__/statusCli.test.ts.
@@ -51,6 +52,7 @@ const crypto = require('node:crypto');
 const PE = require('./pluginEvents.js');
 const QD = require('./queueDiff.js');
 const UH = require('./userHooks.js');
+const PA = require('./pluginActions.js');
 const TLA = require('./timeLogArchive.js');
 const { parseJson } = require('./stateFile.js');
 
@@ -265,6 +267,9 @@ function readState(folder, name) {
   }
 }
 
+/** Why a plugin is paused, by its failed batches or by the limit on commands: { reason }, or null. */
+const pausedBy = (folder, name) => readState(folder, name)?.paused ?? PA.pauseOf(folder, name);
+
 function writeState(folder, name, state) {
   require('./store/fileBackend.js').writeText(stateFile(folder, name), `${JSON.stringify(state)}\n`);
 }
@@ -405,7 +410,8 @@ function readerEnv(env = process.env) {
   const { isAlwaysStripped } = require('./outsideEnv.js');
   // These say which project the reader was started for, so a plugin's own `ravenseat` calls reach the same queue.
   const keep = new Set(['QUEUE_ROOT', 'QUEUE_CONFIG', 'QUEUE_FOLDER', 'QUEUE_TIME_LOG', 'QUEUE_GIT']);
-  return Object.fromEntries(Object.entries(env).filter(([k]) => k.toUpperCase() !== PE.CHAIN_ENV && (keep.has(k.toUpperCase()) || !isAlwaysStripped(k))));
+  const plugin = new Set([PE.CHAIN_ENV, UH.DIR_ENV, UH.CLI_ENV, UH.ACTOR_ENV, UH.COUNTED_ENV]);
+  return Object.fromEntries(Object.entries(env).filter(([k]) => !plugin.has(k.toUpperCase()) && (keep.has(k.toUpperCase()) || !isAlwaysStripped(k))));
 }
 
 /** One batch given to one plugin: the script checked, then run. */
@@ -419,6 +425,7 @@ function runBatch(watcher, batch, via, { root, env = process.env, run = runProgr
     env: { ...UH.chainEnv({ plugin: watcher.name }, env, root), RAVENSEAT_HOOK_EVENT: 'events', [PE.CHAIN_ENV]: PE.nextChain(via, watcher.name) },
     timeoutMs: watcher.timeoutSec * 1000,
     onStop,
+    keepOut: UH.ANSWER_MAX_BYTES + 1, // one more than an answer may have, so a longer one is not read as a whole one
   });
 }
 
@@ -426,11 +433,11 @@ function runBatch(watcher, batch, via, { root, env = process.env, run = runProgr
 
 /**
  * The reader's work, without its process: tick() looks once. Tests drive it with their own clock and run.
- * @param {{ root: string, folder: string, log: string, hooks: () => object, runOne?: Function, now?: () => number }} o
+ * @param {{ root: string, folder: string, log: string, hooks: () => object, runOne?: Function, start?: Function, now?: () => number }} o
  *   hooks: the config's hooks object, read on every tick, null when it cannot be read; runOne(watcher, batch, via, onStop):
- *   runBatch, onStop takes the function that ends the run at once
+ *   runBatch, onStop takes the function that ends the run at once; start: pluginActions.start
  */
-function makePump({ root, folder, log, hooks, runOne = null, now = Date.now }) {
+function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, now = Date.now }) {
   const began = now();
   const plugins = new Map();
   const runs = new Set();
@@ -596,6 +603,15 @@ function makePump({ root, folder, log, hooks, runOne = null, now = Date.now }) {
     p.batch = null;
     p.tries = 0;
     save(p);
+    if (good) act(p, r.stdout, batch.via);
+  };
+
+  /** Starts the commands a plugin returned. After the save: a reader that is killed in between sends no batch twice for them. */
+  const act = (p, stdout, via) => {
+    const { name, may } = p.watcher;
+    // A plugin may print what it likes, so only what was meant as an answer is named when it cannot be read.
+    if (/^\s*\{/.test(stdout ?? '') && UH.parseAnswer(stdout).junk) UH.appendLog(folder, UH.logRow({ event: 'events', hook: name, exit: 0, junk: true, durationSec: 0 }, now()));
+    require('./userHookPowers.js').applySync('events', [{ entry: { name, plugin: name, may }, stdout }], { root, folder, start, now, env: { ...process.env, [PE.CHAIN_ENV]: via } });
   };
 
   const offer = (p) => {
@@ -636,7 +652,7 @@ function makePump({ root, folder, log, hooks, runOne = null, now = Date.now }) {
         if (!p || (p.gone && !p.running)) plugins.set(w.name, load(w));
         else if (!p.gone) p.watcher = w;
       }
-      const live = [...plugins.values()].filter((p) => !p.paused && !p.gone);
+      const live = [...plugins.values()].filter((p) => !p.paused && !p.gone && !PA.pauseOf(folder, p.watcher.name));
       if (!live.length) return runs.size ? null : 'no plugin watches';
       const sig = TLA.signature(log);
       const news = sig !== seen;
@@ -726,7 +742,7 @@ function ensureReader({ root, folder, log, configFile, hooks, env = process.env,
     forgetOff({ folder, hooks, configFile });
     if (!log || !hooks || !Object.keys(hooks).some(PE.isWatch)) return 'none';
     if (env.QUEUE_HOOK) return 'hook';
-    if (!UH.readWatchers({ hooks }).watchers.some((w) => !readState(folder, w.name)?.paused)) return 'none';
+    if (!UH.readWatchers({ hooks }).watchers.some((w) => !pausedBy(folder, w.name))) return 'none';
     if (readerRuns(folder)) return 'running';
     const start = spawn ?? require('node:child_process').spawn;
     const child = start(
@@ -764,6 +780,7 @@ module.exports = {
   endOf,
   readRows,
   readState,
+  pausedBy,
   startFromNow,
   dropState,
   placesOf,
