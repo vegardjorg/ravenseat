@@ -118,8 +118,27 @@ describe('the server: the state of the adversarial review', () => {
   });
 
   it('a running review says how many of its agents have answered', () => {
-    const running = { id: 'AR-2', at: 'x', status: 'running', agents: { claude: { state: 'answered' }, codex: { state: 'waiting' } } };
-    expect(read({ folder: folderWith({ seq: 2, last: A, running }) }).running).toEqual({ id: 'AR-2', at: 'x', answered: 1, waiting: 1, total: 2, missing: [] });
+    const running = { id: 'AR-2', at: 'x', status: 'running', agents: { claude: { state: 'answered' }, codex: { state: 'waiting', pid: 7, at: new Date(NOW).toISOString() } } };
+    expect(read({ folder: folderWith({ seq: 2, last: A, running }), alive: () => true }).running).toEqual({ id: 'AR-2', at: 'x', answered: 1, waiting: 1, total: 2, missing: [] });
+  });
+
+  it.each([
+    ['its process runs', { pid: 7, at: 0 }, true, 1],
+    ['its process is gone', { pid: 7, at: 0 }, false, 0],
+    ['its process never ended by itself', { pid: 7, at: 32 }, true, 0],
+    ['it was started a moment ago', { at: 9 }, false, 1],
+    ['it was never started', { at: 10 }, false, 0],
+    ['this session has not been told to start it', { session: true, at: 90 }, false, 1],
+    ['this session is at work on it', { session: true, at: 90, told: 29 }, false, 1],
+    ['this session gave no answer in time', { session: true, at: 90, told: 30 }, false, 0],
+  ])('an agent is waited for by the rule the review itself uses: %s', (_what, a, alive, waiting) => {
+    const ago = (min: number) => new Date(NOW - min * 60_000).toISOString();
+    const codex = { state: 'waiting', ...a, at: ago(a.at), ...('told' in a ? { told: ago(a.told as number) } : {}) };
+    const folder = folderWith({ seq: 2, last: A, running: { id: 'AR-2', from: A, to: B, at: ago(90), status: 'running', agents: { codex } } });
+    expect(read({ folder, alive: () => alive }).running.waiting).toBe(waiting);
+    // The next pulse settles exactly the ones that are not waited for.
+    AR.tick({ folder, config: {}, base: 'main', cli: 'ravenseat', now: () => NOW, git: () => null, alive: () => alive, sessionAnswer: () => null, show: false });
+    expect(AR.readState(folder).running === null).toBe(waiting === 0);
   });
 
   it('an answer that is not in the asked form and the files left out for size are named, and no verdict is given for them', () => {
@@ -213,11 +232,11 @@ describe('the server: the actions', () => {
     return { ...(await actionRoutes({ FOLDER: folder, clientStates }).action(body, c)), ran };
   }
 
-  it('Run now starts one review, and is refused with the reason while one runs or when the state cannot be read', async () => {
+  it('Run now runs the command, which decides if a review still runs; a state that cannot be read is refused with the reason', async () => {
     expect(await post({ type: 'adv-review-now' })).toMatchObject({ status: 200, ran: [['xreview', 'now']] });
-    expect(await post({ type: 'adv-review-now' }, { folder: folderWith({ seq: 4, running: { id: 'AR-4', agents: { claude: { state: 'answered' }, codex: { state: 'waiting' } } } }) })).toEqual({
-      status: 400, message: 'Nothing was started: AR-4 is still running.', ran: [],
-    });
+    // Whether its agent died is the command's to say: it settles that review first, or refuses with "AR-4 is still running".
+    const waiting = folderWith({ seq: 4, running: { id: 'AR-4', agents: { claude: { state: 'answered' }, codex: { state: 'waiting' } } } });
+    expect(await post({ type: 'adv-review-now' }, { folder: waiting })).toMatchObject({ status: 200, ran: [['xreview', 'now']] });
     const half = await post({ type: 'adv-review-now' }, { folder: folderWith('{ half') });
     expect(half).toMatchObject({ status: 400, ran: [] });
     expect(half.message).toMatch(/cannot be read/);

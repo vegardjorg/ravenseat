@@ -433,7 +433,7 @@ const PLUGIN_ACTIONS = {
     const changes = plan.changes.map((c) => ({ ...c, rel: PF.shown(c.rel), diff: c.diff.map(mask) }));
     return {
       status: 200,
-      answer: { ok: true, name: b.name, upToDate: false, version: look.plugin.version, from: plan.from, commit: look.commit, digest: PF.digestOf(plan.files), mayBeFork: look.mayBeFork === true, changes, given, fresh: plan.fresh, later: plan.later, leftOut: plan.leftOut.map(PF.shown), edited, on: plan.on },
+      answer: { ok: true, name: b.name, upToDate: false, version: look.plugin.version, from: plan.from, commit: look.commit, digest: PF.digestOf(plan.files), mayBeFork: look.mayBeFork === true, changes, events: look.plugin.events, laterEvents: look.plugin.laterEvents, given, fresh: plan.fresh, later: plan.later, leftOut: plan.leftOut.map(PF.shown), edited, on: plan.on },
     };
   },
   async update(b, o) {

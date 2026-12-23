@@ -816,6 +816,19 @@ function finish(d, s) {
   };
 }
 
+/**
+ * Why an agent in state `waiting` is not waited for any more, or null while it is: its process is gone, or its time is up.
+ * settle gives it up on this, and the board counts with it, so Run now is free as soon as the command would go on.
+ * @param {object} a the agent in the state @param {{ now: number, alive: (holder: object) => boolean }} o
+ */
+function gaveUp(a, { now, alive }) {
+  const late = (since, min) => now - msOf(since) >= min * MIN;
+  // An agent this session starts: its time counts from when the session was told.
+  if (a.session) return a.told && late(a.told, ANSWER_MIN) ? `no answer within ${ANSWER_MIN} minutes` : null;
+  if (a.pid ? !alive({ pid: a.pid, started: a.at }) : late(a.at, PREPARE_MIN)) return 'its run stopped before it answered';
+  return late(a.at, ANSWER_MIN + 2) ? `no answer within ${ANSWER_MIN} minutes` : null; // its own time limit did not end it
+}
+
 /** Looks at the running review: what each agent gave, and the join when all are settled. */
 function settle(d, run) {
   const now = d.now();
@@ -826,18 +839,10 @@ function settle(d, run) {
   }
   for (const [name, a] of Object.entries(run.agents)) {
     if (a.state !== 'waiting') continue;
-    let result = null;
-    if (a.session) {
-      if (!a.told) continue;
-      const late = now - msOf(a.told) >= ANSWER_MIN * MIN;
-      const answer = d.sessionAnswer({ id: run.id, from: a.at, late });
-      if (answer) result = saveAnswer(d, run.id, name, answer.text);
-      else if (late) result = { state: 'missing', reason: `no answer within ${ANSWER_MIN} minutes` };
-    } else if (a.pid ? !d.alive({ pid: a.pid, started: a.at }) : now - msOf(a.at) >= PREPARE_MIN * MIN) {
-      result = { state: 'missing', reason: 'its run stopped before it answered' };
-    } else if (now - msOf(a.at) >= (ANSWER_MIN + 2) * MIN) {
-      result = { state: 'missing', reason: `no answer within ${ANSWER_MIN} minutes` }; // its own time limit did not end it
-    }
+    if (a.session && !a.told) continue;
+    const reason = gaveUp(a, { now, alive: d.alive });
+    const answer = a.session ? d.sessionAnswer({ id: run.id, from: a.at, late: reason !== null }) : null;
+    const result = answer ? saveAnswer(d, run.id, name, answer.text) : reason && { state: 'missing', reason };
     // The run may have written its answer since the state was read: then settleAgent changes nothing.
     if (result) settleAgent(d, run.id, name, result);
   }
@@ -1006,5 +1011,5 @@ function holdHandBack({ folder, mission, text, typeOf, now = Date.now() }) {
 
 module.exports = {
   AGENTS, REVIEWER, settingsOf, chooseAgents, readState, update, rangeParts, start, claimStart, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
-  sessionAnswer, holdHandBack,
+  sessionAnswer, holdHandBack, gaveUp,
 };

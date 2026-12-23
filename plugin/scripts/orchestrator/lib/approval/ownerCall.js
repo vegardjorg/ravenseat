@@ -185,8 +185,8 @@ const SHORT_CHARS = 40;
 /**
  * OWNER-NUMBERS-READY-1: words (plainWords form) and, for scripts that write no space between words, parts of words that
  * say no, wait or except. A line with one gets no ready --reading. They only take a text away, never pass a call, so a
- * word that also means something else is safe here. Known limit: a no in a word not listed still gets the ready step,
- * whose text says not to run it on a no; a yes with a listed word ("Inga problem") gets the general text. Romanian "nu"
+ * word that also means something else is safe here. Known limit: with no numbers, a no in a word not listed still gets the
+ * ready step (with numbers: PICK_WORDS), whose text says not to run it on a no; a yes with a listed word ("Inga problem") gets the general text. Romanian "nu"
  * is left out: in Danish and Swedish it means now ("Ja, nu").
  */
 const NO_WORDS = new Set(
@@ -201,6 +201,22 @@ const NO_WORDS = new Set(
 const NO_PARTS = /[不否没沒別别勿]|いいえ|いや|ない|ません|だめ|ダメ|やめ|待|아니|않|말고|ไม่/u;
 /** True when the plain words of a line hold a word that says no, wait or except. */
 const saysNo = (words) => NO_PARTS.test(words) || words.split(' ').some((w) => NO_WORDS.has(w));
+
+/**
+ * The only words a line that picks numbers may have beside them for a ready yes: yes, as recommended, thanks, and small
+ * words that join or point. Any other word may be an exception in some language ("alla utom 2"), so it takes the ready
+ * text away, as a no does. Never add a word that can turn a pick around (from, minus, without). It passes no call.
+ */
+const PICK_WORDS = new Set(
+  (
+    'yes yep yeah ok okay sure agreed approve approved go ahead do it take as recommended recommend recommendation please thanks to on for of the and both all item items point points question questions ' +
+    'ja jo jepp japp jada greit godkjent godkjenn godkjenner godkänd godkänn godkänner godkendt godkend kjør ta følg som anbefalt anbefalte anbefaling anbefalingen anbefalet rekommenderat rekommenderas enligt rekommendation takk tack tak til till på og och både begge alle alla punkt ' +
+    'wie empfohlen bitte danke zu und für zoals aanbevolen en ' +
+    'oui d accord comme conseillé recommandé merci et pour sí como recomendado gracias y sim obrigado e sì come consigliato grazie да はい 好 是 同意 네 👍 🏻 🏼 🏽 🏾 🏿 ✅ 👌'
+  ).split(' '),
+);
+/** True when the plain words of a line hold a word that is neither a number nor one of PICK_WORDS. */
+const hasUnknown = (words) => words.split(' ').some((w) => !/^\p{N}+$/u.test(w) && !PICK_WORDS.has(w));
 
 /** OWNER-NUMBERS-READY-1: a number as an owner picks one: "1", "3.", "2)", "1-3". An id, a time or a version is none. */
 const PICK_NUMBER = /^\(?\d{1,2}(?:[-–]\d{1,2})?[.):]?$/;
@@ -223,7 +239,7 @@ function shortAnswer(said) {
 
 /**
  * What the ready texts read from a short owner line: { said, reading, picks }. reading: the flag to copy, or null when
- * the line has a known no (saysNo); picks: the line has numbers. null when the line is long, an English assent, a
+ * the line has a known no (saysNo) or an unknown word beside picked numbers (hasUnknown); picks: the line has numbers. null when the line is long, an English assent, a
  * question, only numbers ("1 og 4"), has another number, a character a shell may change or a secret-looking value, or
  * when the call has a --reading or its ids cannot be read. Never throws.
  */
@@ -237,8 +253,9 @@ function readyOf(call, line) {
     const c = callIds(call);
     const ids = applyFileIds(call) ?? (c.unreadable ? [] : c.ids);
     if (!ids.length) return null;
-    const reading = saysNo(words) ? null : `--reading "${ids.map((id) => String(id).toUpperCase()).join(', ')}: yes to this call because '${said}'"`;
-    return { said, reading, picks: /\p{N}/u.test(said) };
+    const picks = /\p{N}/u.test(said);
+    const reading = saysNo(words) || (picks && hasUnknown(words)) ? null : `--reading "${ids.map((id) => String(id).toUpperCase()).join(', ')}: yes to this call because '${said}'"`;
+    return { said, reading, picks };
   } catch {
     return null; // error-ignored: the text keeps its general --reading form
   }
@@ -260,13 +277,16 @@ function readyReading(call, line) {
   return { said: r.said, flag: `${r.reading}${r.picks ? ' (only when this call is one of the items its numbers pick)' : ''}` };
 }
 
+/** Stands before the ids of a next step: a held text is cut at its end (noDialog.js HELD_MAX), and this must survive. */
+const ON_A_NO = 'if it is a no or about something else, do not run it';
+
 /** SHORT-YES-ANY-1: the next step with the ready --reading, or null; withSaid: the --owner-said to add beside it. */
 function readyFlagStep(call, line, withSaid = false) {
   const r = readyOf(call, line);
   if (!r?.reading) return null;
   const flags = `${withSaid ? `${OWNER_SAID_FLAG} "${r.said}" ` : ''}${r.reading}`;
   const which = r.picks ? ', which must be one of the items its numbers pick' : '';
-  return `if the owner's line "${r.said}" says yes to this call${which}, run it again with ${flags}; if it is a no or about something else, do not run it`;
+  return `if the owner's line "${r.said}" says yes to this call${which} (${ON_A_NO}), run it again with ${flags}`;
 }
 
 /**
@@ -286,7 +306,7 @@ function readyStep(call, line) {
     ids = []; // error-ignored: the text keeps the placeholder
   }
   const flag = ids.length ? `--reading "${ids.map((id) => `${String(id).toUpperCase()}: <choice>`).join(', ')}"` : GENERAL_READING;
-  return `add ${flag} only if the owner's line answers this call; if it is a no or about something else, do not run it`;
+  return `only if the owner's line answers this call (${ON_A_NO}), add ${flag}`;
 }
 
 /**

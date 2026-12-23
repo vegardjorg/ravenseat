@@ -94,8 +94,8 @@ function explainTask(queue, id, { L, now = Date.now(), uncommitted = [], dailyUs
   }
   // PLUGIN-DECIDE-1: while a plugin decides, selectNext holds a task that changes a file of an active one (select.js).
   const GU = require('./guards.js');
-  const shared = require('../pluginDecide.js').decides(queue) && !GU.unblocks(o) && !GU.isFixTask(o) ? RC.softLockOverlaps(o, tasks) : [];
-  for (const s of shared) lines.push(`Waits for ${s.with}, which changes ${s.name} too: while a plugin decides, they never run at the same time.`);
+  const shared = require('../pluginDecide.js').sharedFileHolds(queue, o);
+  for (const s of shared) lines.push(`W${s.slice(1)}.`);
   if (shared.length) return head(guard ? `waiting, and held by ${guard.stop}` : 'waiting: a task that changes the same file runs');
   // Not selected: the limits, and the place among the ones that wait for a slot.
   const use = L.spaceUse(queue);

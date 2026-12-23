@@ -2497,7 +2497,8 @@ describe('The other coding clients', () => {
       expect(await shown({})).toBe('flex');
     });
 
-    it('the edit form drawn again and again asks for the clients once, and again after a minute', async () => {
+    // When it asks again: boardClients.test.ts, with a clock of its own.
+    it('the edit form drawn again and again asks for the clients once', async () => {
       await openEdit({});
       const edit = () => [...document.querySelectorAll('button')].find((b) => b.textContent === 'Edit') as HTMLButtonElement;
       const again = async () => {
@@ -2511,11 +2512,6 @@ describe('The other coding clients', () => {
       };
       for (let i = 0; i < 3; i++) await again();
       expect(asks).toBe(1);
-      const later = Date.now() + 61_000;
-      const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
-      await again();
-      clock.mockRestore();
-      expect(asks).toBe(2);
     });
 
     it("the edit form keeps the task's own client when the list cannot be read, and sends nothing for it untouched", async () => {

@@ -142,13 +142,16 @@ function clientSteps(r) {
   );
 }
 
+/** Whether the server's answer has a list. An empty one with an error is a failure (api/settings.mjs clientsView), not "none". */
+const hasClientList = (clients) => Array.isArray(clients?.list) && (clients.list.length > 0 || !clients.error);
+
 /**
  * The clients part has answered (settings.js settingsLater): the text of the section is drawn again in place. The
  * switches are left alone, so one being saved, its error, an open fold and the focus are kept. Without a list (it
  * failed) the rows stay as they were and their state is unknown.
  */
 function clientsLanded(d, clients) {
-  d.clients = Array.isArray(clients?.list)
+  d.clients = hasClientList(clients)
     ? clients
     : { list: d.clients.list, error: clients?.error ?? 'Could not look for the other clients.' };
   const old = panel.querySelector('[data-part="clients"]');
@@ -167,17 +170,18 @@ let clientsKnown = [];
 let clientsAsked = null;
 
 /** Fills clientsKnown from the server. When that fails the last list stays, and the next form asks again. */
-function readClients() {
-  if (clientsAsked && Date.now() - clientsAsked.at < 60_000) return clientsAsked.done;
+function readClients(now = Date.now()) {
+  if (clientsAsked && now - clientsAsked.at < 60_000) return clientsAsked.done;
   const load = async () => {
     try {
       const answer = await api('/api/settings?part=clients');
-      if (Array.isArray(answer?.clients?.list)) clientsKnown = answer.clients.list;
+      if (hasClientList(answer?.clients)) clientsKnown = answer.clients.list;
+      else clientsAsked = null;
     } catch {
       clientsAsked = null; // error-ignored: a form without the choice is the form as it always was
     }
   };
-  clientsAsked = { at: Date.now(), done: load() };
+  clientsAsked = { at: now, done: load() };
   return clientsAsked.done;
 }
 

@@ -118,7 +118,7 @@ describe('a dotted id the queue knows is one word wherever names are matched', (
   ])('an answer file is held on %s, and the hold names the id that is missing', (_name, ids, line, reading, missing) => {
     const { f } = run(apply(answers(ids), line, reading), o(line));
     expect(f?.decision).toBe('ask');
-    expect(f!.reason).toContain(`names ${missing}: add --reading "${missing}: <choice>"`);
+    expect(f!.reason).toMatch(new RegExp(`names ${missing}: only if .*, add --reading "${missing}: <choice>"`));
   });
 
   it.each([
@@ -156,7 +156,7 @@ describe('a dotted id the queue knows is one word wherever names are matched', (
     for (const id of ['X-1', 'X-1.read']) {
       const { f } = run(apply(answers([id]), 'Ja til X-1.gone'), o('Ja til X-1.gone'));
       expect(f?.decision, id).toBe('ask');
-      expect(f!.reason, id).toContain(`names ${id.toUpperCase()}: add --reading`);
+      expect(f!.reason, id).toMatch(new RegExp(`names ${id.toUpperCase()}: only if .*, add --reading`));
       expect(run(resolve(id, 'Ja til X-1.gone'), o('Ja til X-1.gone')).notes, id).toContain('names what it acts on');
     }
     const asked = (text: string) => o({ text: 'Yes', key: 'k', asked: text });
@@ -214,7 +214,7 @@ describe('acceptance 2: a plain yes passes with a reading that names every id', 
   it('a reading that misses an id is a hold that names only the missing id', () => {
     const { f } = run(apply(answers(['A-1', 'B-2']), 'Som anbefalt', 'A-1: recommended'), opts('Som anbefalt'));
     expect(f?.decision).toBe('ask');
-    expect(f!.reason).toMatch(/names B-2: add --reading "B-2: <choice>"/);
+    expect(f!.reason).toMatch(/names B-2: only if .*, add --reading "B-2: <choice>"/);
   });
 });
 
@@ -436,7 +436,7 @@ describe('acceptance 4: a hold names its real cause and one next step', () => {
 
   it('no reading: the hold names the ids and the --reading to add', () => {
     const line = 'Ja, men ikke i dag takk';
-    expect(why(apply(answers(['A-1', 'B-2']), line), line)).toMatch(/names A-1, B-2: add --reading "A-1: <choice>, B-2: <choice>"/);
+    expect(why(apply(answers(['A-1', 'B-2']), line), line)).toMatch(/names A-1, B-2: only if .*, add --reading "A-1: <choice>, B-2: <choice>"/);
   });
 
   // SHORT-YES-ANY-1: a short line in words the code does not know gets one --reading to copy, and it works as printed.
@@ -444,7 +444,7 @@ describe('acceptance 4: a hold names its real cause and one next step', () => {
     for (const command of [apply(answers(['A-1', 'B-2']), line), `${R} merge T-1 --allow-guard --owner-said "${line}"`]) {
       const { f } = run(command, opts(line));
       expect(f?.decision).toMatch(/deny|ask/);
-      expect(f!.reason).toMatch(/says yes to this call, run it again with .*; if it is a no or about something else, do not run it/);
+      expect(f!.reason).toMatch(/says yes to this call \(if it is a no or about something else, do not run it\), run it again with /);
       const flag = /--reading "[^"]*"/.exec(f!.reason)![0];
       expect(flag).toContain(`because '${line}'`);
       expect(passed(run(`${command} ${flag}`, opts(line)).f)).toBe(true);
@@ -456,7 +456,7 @@ describe('acceptance 4: a hold names its real cause and one next step', () => {
   it('approvals.ownerLine ask: the ready --reading ends its sentence before the text says to ask the owner', () => {
     const { f } = run(`${R} resolve A-1 --choice 1 --by owner --owner-said "Ja"`, opts('Ja', { ownerLineMode: 'ask' }));
     expect(f?.decision).toBe('ask');
-    expect(f!.reason).toContain('if it is a no or about something else, do not run it. Else ask the owner for a line that names A-1.');
+    expect(f!.reason).toMatch(/because 'Ja'"\. Else ask the owner for a line that names A-1\./);
   });
 
   it('a merge override with no --owner-said gets the ready flags in the text only: it never passes, and an old line gives none', () => {
