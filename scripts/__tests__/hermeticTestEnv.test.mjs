@@ -132,6 +132,7 @@ describe('vitest.config.mjs: one hermetic environment for the whole test run', (
     expect(env.RAVENSEAT_GATE_ROW_OUT).toBe(rowOut);
   });
 
+  it('RAVENSEAT_TEST_WIDTH is kept, so a run inside a test run takes its width (TEST-WIDTH-1)', () => expect(childEnv({ RAVENSEAT_TEST_WIDTH: '1' }).RAVENSEAT_TEST_WIDTH).toBe('1'));
   it('cross-check: every RAVENSEAT_TEST_* and RAVENSEAT_GATE_* name the config and the scripts it loads read is in KEEP_ENV', () => {
     const text = (rel) => fs.readFileSync(path.join(REPO, rel), 'utf8');
     const config = text('vitest.config.mjs');

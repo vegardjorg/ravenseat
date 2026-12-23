@@ -18,6 +18,7 @@ const KEEP_ENV = new Set([
   'RAVENSEAT_TEST_FILE_TIMES_LOG', // the per-file times log beside it (scripts/test-runs.mjs)
   'RAVENSEAT_TEST_SAY_FILES', // 1: test:guards' lines per test file (scripts/test-run-reporter.mjs, GUARDS-STALL-1)
   'RAVENSEAT_TEST_LOAD', // off: poolFor's load adaptation off for this run (scripts/test-load.mjs), read below
+  'RAVENSEAT_TEST_WIDTH', // the width a test run gives the runs inside it (scripts/lib/testWidth.mjs)
   'RAVENSEAT_GATE_ROW_OUT', // a gate command's row note file (gates.mjs, scripts/test-runs.mjs gateRowNote)
   'RAVENSEAT_REDTEAM_REPORT',
   'RAVENSEAT_REDTEAM', // 1: the heavy red-team files run too (npm run redteam, CI, test:changed)
