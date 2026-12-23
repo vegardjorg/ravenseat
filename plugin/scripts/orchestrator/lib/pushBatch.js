@@ -837,7 +837,7 @@ function showsMark(e, mark) {
 function chatWordScan(jsonlText, earlier = [], holdMark = null) {
   const { scheduledPrompts } = require('./clients/claude/entries.js');
   const { isScheduledText } = require('./approval/transcript.js');
-  const { takeQueued } = require('./clients/claude/ownerPending.js');
+  const { QUEUED_MAX_MS, takeQueued } = require('./clients/claude/ownerPending.js');
   const scheduled = new Set(earlier); // OWNER-LINE-AGE-1: the scheduled prompts seen so far; a queued row with one is no owner line
   let word = null;
   let pos = 0;
@@ -886,7 +886,7 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null) {
       const known = typeof e.content === 'string'; // an owner message's enqueue row has no text
       if (e.operation === 'enqueue') {
         const at = Date.parse(e.timestamp ?? ''); // node-safety-ok: NaN keeps waiting (never at or before a row's time)
-        queued.push({ at, text: known ? e.content : '[message]', system: known && isSystem(e.content), blind: known && chatRowWords(e.content) === BLIND });
+        queued.push({ at, text: known ? e.content : '[message]', noText: !known, system: known && isSystem(e.content), blind: known && chatRowWords(e.content) === BLIND });
       } else if (e.operation === 'dequeue' || e.operation === 'remove') {
         const q = takeQueued(queued, e.content, isSystem);
         if (q && !q.system && !q.blind) taken.push(q);
@@ -904,12 +904,18 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null) {
       if (words === null) continue;
       // The row's time is when it came in; a queued message was typed when it was queued (NaN when that is not known).
       const cameIn = Date.parse(e.timestamp ?? ''); // node-safety-ok: NaN means it is no answer to a hold
-      const own = taken.length ? -1 : queued.findIndex((q) => !q.system && q.text === e.message?.content);
+      // An owner message's enqueue row has no text, so with no dequeue of it (or one that took a system entry) this row is
+      // read as the oldest such entry: an answer to a hold is never dated later than it can have been typed.
+      const sameText = queued.findIndex((q) => !q.system && q.text === e.message?.content);
+      const own = taken.length ? -1 : sameText >= 0 ? sameText : queued.findIndex((q) => !q.system && q.noText);
       const typed = Math.min(cameIn, ...taken.map((q) => q.at), ...(own >= 0 ? [queued[own].at] : []));
       take(e, line, words, e.timestamp, typed, start);
       // It took its own entry and the older ones. An entry with no dequeue is still unread when this one had a dequeue, or
-      // when it came after this one; else the message was typed at rest, and what is left has lost its dequeue.
-      if (!taken.length) dropOwner((_q, i) => own < 0 || i <= own);
+      // when it came after this one; else the message was typed at rest, and what is left has lost its dequeue. So has one
+      // that waited longer than ownerPending's QUEUED_MAX_MS when this row took an entry with no text (a time that does not
+      // parse keeps waiting).
+      const lost = (q) => sameText < 0 && cameIn - q.at > QUEUED_MAX_MS;
+      if (!taken.length) dropOwner((q, i) => own < 0 || i <= own || lost(q));
       taken.length = 0;
     } else if (
       e.type === 'attachment' &&
