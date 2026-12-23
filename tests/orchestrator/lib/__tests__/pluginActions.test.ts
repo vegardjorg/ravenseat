@@ -19,6 +19,7 @@ const PA = require(`${LIB}/pluginActions.js`);
 const UH = require(`${LIB}/userHooks.js`);
 const UP = require(`${LIB}/userHookPowers.js`);
 const LC = require(`${LIB}/lifecycle.js`);
+const QL = require(`${LIB}/queueLock.js`);
 const { outsideEnv } = require(`${LIB}/outsideEnv.js`);
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -82,6 +83,9 @@ const EXPLAINED: [string, string, string][] = [
   ['lib/recipePrecision.js', "damped: true, by: 'owner'", 'only read: which setting decided'],
   ['lib/taskHistory.js', "task.approved_by ?? 'owner'", 'only read; approve writes hook:<plugin>'],
 ];
+
+/** The real lock, tried once: its wait of an hour stops the whole test process, and no test time limit ends that. */
+const once = (dir: string, o: Any) => QL.acquire(dir, { ...o, waitMs: 0 });
 
 /** A project with the plugin `bot`, on for `event`, with these powers. */
 function project(may: string[] | null, event = 'after.merge') {
@@ -452,7 +456,7 @@ describe('when the list runs', () => {
     const ran: string[][] = [];
     const run = async (o: Any) => (ran.push(o.argv.slice(2)), { exit: 0, timedOut: false, refused: null, stdout: '', stderr: '' });
     const pending = path.join(p.folder, UH.PENDING_DIR);
-    const main = (l: Any, more: Any = {}) => PA.runMain(l.file, l.seal, { secret: l.secret, run, held: () => null, cwd: p.root, root: p.root, folder: p.folder, ...more });
+    const main = (l: Any, more: Any = {}) => PA.runMain(l.file, l.seal, { secret: l.secret, run, acquire: once, held: () => null, cwd: p.root, root: p.root, folder: p.folder, ...more });
 
     // A list an agent wrote beside the plugin's own, and one it changed.
     const mine = list();
@@ -488,23 +492,25 @@ describe('when the list runs', () => {
   it('a list that waited too long, or behind one that never ends, is not run: the log says so and its file is gone', async () => {
     const p = project(['queue']);
     const ran: Any[] = [];
-    const main = (now: number, more: Any = {}) => {
+    const waits: number[] = [];
+    const acquire = (dir: string, o: Any) => (waits.push(o.waitMs), once(dir, o));
+    const main = (now: number) => {
       let args: string[] = [];
       let secret = '';
       PA.start({ name: 'bot', event: 'events', actions: FOUR, root: p.root, folder: p.folder }, { env: {}, now, spawn: (_: Any, x: string[]) => ((args = x), { stdin: { on: () => undefined, end: (s: string) => (secret = s) } }) });
       const [file, seal] = args.slice(-2);
-      return PA.runMain(file, seal, { secret, run: async (o: Any) => (ran.push(o), { exit: 0 }), hooks: () => p.hooks, held: () => null, cwd: p.root, root: p.root, folder: p.folder, ...more });
+      return PA.runMain(file, seal, { secret, run: async (o: Any) => (ran.push(o), { exit: 0 }), hooks: () => p.hooks, acquire, held: () => null, cwd: p.root, root: p.root, folder: p.folder });
     };
     const given = { event: 'events', hook: 'bot', result: 'power-failed', detail: 'the list waited for more than 60 minutes: 4 command(s) were not run' };
     await main(Date.now() - PA.WAIT_MAX_MS - 1);
     expect(p.log()).toEqual([expect.objectContaining(given)]);
 
-    const QL = require(`${LIB}/queueLock.js`);
     const lock = path.join(p.folder, 'plugin-actions-bot.lock');
     const other = QL.acquire(lock, { waitMs: 0 });
     expect(other.ok).toBe(true);
-    await main(Date.now(), { waitMs: 0 });
+    await main(Date.now());
     expect(p.log()).toEqual([expect.objectContaining(given), expect.objectContaining(given)]);
+    expect(waits).toEqual([PA.WAIT_MAX_MS, PA.WAIT_MAX_MS]); // as long as the log says
     expect(QL.release(lock, other.me)).toBe(true); // the other list's lock was left alone
     expect(ran).toEqual([]);
     expect(fs.readdirSync(path.join(p.folder, UH.PENDING_DIR))).toEqual([]);

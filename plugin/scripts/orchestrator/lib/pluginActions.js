@@ -386,10 +386,10 @@ async function runActions({ name, event, actions, root, folder }, deps) {
  * The detached process (`node pluginActions.js run <file> <seal>`, the secret on stdin): runs that one list, after the plugin's
  * list before it. Never a list it only finds in the folder. The project, its data folder and so the powers are those of the
  * folder this process was started in, never what the file says: a track agent that starts this in its worktree runs nothing.
- * @param {{ secret: string, cwd?: string, root?: string, folder?: string, waitMs?: number }} o waitMs: how long it waits for the
- *   list before it; and the deps of runActions
+ * @param {{ secret: string, cwd?: string, root?: string, folder?: string, acquire?: Function }} o acquire: takes the lock. It waits
+ *   for the list before it and stops this process while it does, so a test gives one that tries once; and the deps of runActions
  */
-async function runMain(file, seal, { secret, cwd = process.cwd(), root = require('./projectRoot.js').roots().main, folder = require('./queueConfig.js').dataFolder(), waitMs = WAIT_MAX_MS, ...deps }) {
+async function runMain(file, seal, { secret, cwd = process.cwd(), root = require('./projectRoot.js').roots().main, folder = require('./queueConfig.js').dataFolder(), acquire = require('./queueLock.js').acquire, ...deps }) {
   const name = /^actions-(.+)-\d+-\d+-[a-z0-9]+\.json$/.exec(path.basename(file))?.[1];
   if (!name || !NAME.test(name) || path.dirname(path.resolve(file)) !== path.resolve(folder, UH.PENDING_DIR)) return;
   const text = fs.readFileSync(file, 'utf8');
@@ -400,7 +400,7 @@ async function runMain(file, seal, { secret, cwd = process.cwd(), root = require
   const job = parseJson(text);
   const QL = require('./queueLock.js');
   const lock = path.join(folder, `plugin-actions-${name}.lock`);
-  const got = QL.acquire(lock, { waitMs, meta: { command: 'plugin actions' } });
+  const got = acquire(lock, { waitMs: WAIT_MAX_MS, meta: { command: 'plugin actions' } });
   fs.rmSync(file, { force: true });
   try {
     if (!got.ok || !(Date.now() - job.at < WAIT_MAX_MS))
