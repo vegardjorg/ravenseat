@@ -102,6 +102,27 @@ function parseCapacityJson(stdout, { activeCount = 0, now = Date.now() } = {}) {
 }
 
 /**
+ * The provider's limit under the queue lock (PLUGIN-DECIDE-1): it is asked before the lock, so the tracks another fill
+ * started since then are taken off. null stays null: no limit.
+ */
+function limitNow(limit, askedActive, active) {
+  return limit == null ? null : Math.max(0, limit - Math.max(0, active - askedActive));
+}
+
+/**
+ * What fill does with the provider's answer under the lock: the limit (null: none) and one line for the user. A provider that
+ * is set but was not asked (answer null: a stop held the queue when fill started, and was gone under the lock) is said too.
+ * @param {object|null} answer readCapacityProvider's
+ * @param {{ configured: boolean, askedActive: number, active: number }} now
+ * @returns {{ limit: number|null, message: string|null }}
+ */
+function answerNow(answer, { configured, askedActive, active }) {
+  if (!answer) return { limit: null, message: configured ? '(Capacity provider not asked, so its limit does not count in this fill. The next fill asks it.)' : null };
+  if (answer.ok && answer.cap) return { limit: limitNow(answer.cap.limit, askedActive, active), message: answer.cap.message };
+  return { limit: null, message: answer.enabled && answer.error ? `(Capacity provider failed: ${answer.error})` : null };
+}
+
+/**
  * The client id the provider is told (RAVENSEAT_CLIENT): the one given, else the running host (lib/clients/index.js
  * currentHost, HN-6), never a fixed 'claude' (a Codex or Antigravity host gets its own quota answer).
  * @param {string|null|undefined} client
@@ -113,7 +134,7 @@ function providerClient(client, opts = {}) {
   return require('./clients/index.js').currentHost(opts);
 }
 
-/** Executes capacity.providerCommand with allowlisted env and bounded timeout (strictly fail-open). */
+/** Executes capacity.providerCommand with allowlisted env and bounded timeout (strictly fail-open). Never under the queue lock. */
 function readCapacityProvider(cfg, { root = process.cwd(), client = null, activeCount = 0, envFrom = process.env, now = Date.now() } = {}) {
   const c = providerConfig(cfg);
   if (c.error) return { enabled: true, ok: false, error: c.error, cap: null };
@@ -182,6 +203,8 @@ module.exports = {
   providerConfig,
   setupProblems,
   parseCapacityJson,
+  limitNow,
+  answerNow,
   providerClient,
   readCapacityProvider,
   multiAccountTermsWarning,
