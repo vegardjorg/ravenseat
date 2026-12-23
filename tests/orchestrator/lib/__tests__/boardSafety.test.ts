@@ -215,15 +215,14 @@ describe('Settings links to the page once (acceptance 2)', () => {
     expect(readFileSync(join(ORCH, 'queue-board.mjs'), 'utf8')).toMatch(/'settings\.js',\s*'safety\.js',/);
   });
 
-  it('the wiring anchor in the Settings head is there once', () => {
-    expect(settings.match(/changedToggle\(v\),/g)?.length ?? 0).toBe(1);
-  });
-
-  // cicd-RV76 (SEC-EASE-4 review gap L1): the WIRE line has landed, so the file itself must hold the link; the test no
-  // longer patches the text in memory, which let it pass without the link.
-  it('Settings has exactly one link, in the head after the changed-only toggle', () => {
+  // cicd-RV76 (SEC-EASE-4 review gap L1): the file itself must hold the link. BOARD-SETTINGS-1: with the Hooks link, under
+  // the tabs, and above the search hits and the changed rows (queueBoardDecideRefresh.test.ts sees it on the page).
+  it('Settings has exactly one link, drawn by settingsLinks in all three views of the body', () => {
     expect(links).toBe(1);
-    const head = settings.slice(settings.indexOf('function registryHead('), settings.indexOf('// ---- SU-2: search in Settings'));
-    expect(head).toMatch(/changedToggle\(v\),\s*safetyLink\(\),/);
+    expect(settings).toMatch(/function settingsLinks\(\) \{\s*return el\('div', \{ class: 'settings-links' \}, safetyLink\(\),/);
+    const drawn = settings.slice(settings.indexOf('function settingsBody('), settings.indexOf('function settingsLinks('));
+    expect(drawn).toMatch(/links, searchResults\(/);
+    expect(drawn).toMatch(/links, changedList\(/);
+    expect(drawn).toMatch(/settingsTabs\(now\),\s*links,/);
   });
 });

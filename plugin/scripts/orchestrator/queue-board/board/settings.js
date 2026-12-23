@@ -229,14 +229,16 @@ function drawSettings() {
  */
 function settingsBody(d) {
   const registry = !!d.registry?.categories;
-  if (registry && settingsQuery.trim()) return el('div', { id: 'settings-body' }, searchResults(d, settingsQuery));
-  if (registry && changedOnly()) return el('div', { id: 'settings-body' }, changedList(d));
+  const links = registry ? settingsLinks() : null;
+  if (registry && settingsQuery.trim()) return el('div', { id: 'settings-body' }, links, searchResults(d, settingsQuery));
+  if (registry && changedOnly()) return el('div', { id: 'settings-body' }, links, changedList(d));
   const now = settingsTab();
   const parts = settingsParts(d);
   return el(
     'div',
     { id: 'settings-body' },
     settingsTabs(now),
+    links,
     // Every tab panel is drawn, the ones not chosen hidden: a link to a setting in another tab finds its control.
     SETTINGS_TABS.map((x) =>
       el(
@@ -248,6 +250,14 @@ function settingsBody(d) {
     // UXD-5: drawn after every tab, so the read-only and file-only rows the categories set aside are all in it.
     parts.diagnostics(),
   );
+}
+
+/**
+ * The two pages that are not in a tab, Safety options and Hooks, in sight under the tabs whichever tab is chosen, and
+ * above the search hits and the changed rows (never in a fold: the owner could not find Hooks).
+ */
+function settingsLinks() {
+  return el('div', { class: 'settings-links' }, safetyLink(), typeof hooksLink === 'function' ? hooksLink() : null);
 }
 
 /**
@@ -934,7 +944,7 @@ function focusSetting(id) {
   let control = target.matches('input,select,textarea,button')
     ? target
     : // SU-2: the "?" is not the row's control, so a row without one still takes the focus itself.
-      target.querySelector('input:not([disabled]),select:not([disabled]),textarea,button:not(.registry-help-toggle)');
+      target.querySelector('input:not([disabled]),select:not([disabled]),textarea,button:not(.registry-help-toggle):not(.ll-more)');
   if (!control) {
     // A read-only row or a heading takes focus itself, without becoming a tab stop.
     control = target;
@@ -1329,12 +1339,30 @@ function registryHead(d) {
         ? 'Mode: lite. Settings that only matter in full mode are folded away (ravenseat mode full turns them on).'
         : 'Mode: full.',
     }),
-    v.weakened.length ? weakenedBanner(v.weakened) : null,
+    weakenedHead(v),
     settingsSearchBox(d),
     changedToggle(v),
-    safetyLink(),
-    typeof hooksLink === 'function' ? hooksLink() : null,
   );
+}
+
+/** What an internal setting (no control in Settings) means while it is weakened, in plain words. */
+const WEAKENED_WORDS = {
+  'gates.quarantine': 'a gate that is red only in flaky tests you listed counts as green',
+};
+
+/**
+ * The banner as Settings opens it: one line, in its red tone and with its count, the first time this browser sees one.
+ * From then on the viewer's own choice holds, and a change in what is weakened opens it in full (weakenedFolded).
+ */
+function weakenedHead(v) {
+  if (!v.weakened.length) return null;
+  const list = v.weakened.map((w) => {
+    if (!w.internal || ownTarget(w.key)) return w;
+    const protects = (v.internal ?? []).find((r) => r.key === w.key)?.protects;
+    return { ...w, says: WEAKENED_WORDS[w.key] ?? (protects ? `it guards against: ${protects.replace(/\.$/, '')}` : null) };
+  });
+  if (store.getItem(WEAKENED_FOLD_KEY) == null) rememberWeakenedFold(list, true);
+  return weakenedBanner(list);
 }
 
 // ---- SU-2: search in Settings (UX user stories, recommendation 7; plans: settings search keywords) ----
@@ -1498,7 +1526,7 @@ function tabOfCategory(id) {
  * Fix round 1 (design review M3): the board's own sections that are no registry row, so the search finds them too. Each
  * is searched by its title, keywords and one line (`what`); a hit is a link that goes to the section through
  * focusSetting. `part` is the OWN_PARTS name (its tab comes from SETTINGS_TABS), `id` the element a link focuses, and
- * `when(d)` says whether the server sent what the section needs.
+ * `when(d)` says whether the server sent what the section needs. A page outside the tabs has `where` and `open()`.
  */
 const SEARCH_SECTIONS = [
   { part: 'models', id: 'setting-models', title: 'Models', what: 'The model and effort each task type starts with: Standard, Save tokens or Highest quality.',
@@ -1522,6 +1550,10 @@ const SEARCH_SECTIONS = [
     keywords: ['install', 'version', 'hooks', 'skills', 'model'], when: (d) => !!d.setup },
   { part: 'rules', id: 'setting-rules', title: 'Rules from the skill', what: 'The rules the queue skill gives the agents (read only).',
     keywords: ['rules', 'skill', 'instructions', 'agent rules'], when: (d) => !!d.setup },
+  // A page of its own (board/hooks.js), so `open` instead of a section to focus. No link (demo mode), no hit.
+  { part: 'hooks', id: 'hooks', title: 'Hooks', where: 'Its own page', what: 'Sample hooks for Jira, Slack and more, and your own: on or off for this project.',
+    keywords: ['plugin', 'module', 'integration', 'extension', 'hook', 'jira', 'slack', 'linear', 'catalog'],
+    when: () => typeof hooksLink === 'function' && !!hooksLink(), open: () => openHooks() },
 ];
 const tabOfPart = (part) => (DIAG_PARTS.includes(part) ? DIAG_TITLE : (SETTINGS_TABS.find((x) => x.parts.includes(part))?.text ?? ''));
 
@@ -1530,7 +1562,7 @@ function sectionHit(s) {
   return el(
     'section',
     { class: 'setting settings-hit settings-hit-section', 'aria-label': s.title, 'data-section': s.part },
-    el('p', { class: 'setting-meta settings-hit-where', text: `${tabOfPart(s.part)} › ${s.title}` }),
+    el('p', { class: 'setting-meta settings-hit-where', text: s.where ?? `${tabOfPart(s.part)} › ${s.title}` }),
     el(
       'p',
       { class: 'registry-title' },
@@ -1539,7 +1571,8 @@ function sectionHit(s) {
         text: s.title,
         onclick: (e) => {
           e.preventDefault();
-          focusSetting(s.id);
+          if (s.open) s.open();
+          else focusSetting(s.id);
         },
       }),
     ),
@@ -1694,8 +1727,8 @@ async function resetAndFocus(r, reset, button) {
 
 /**
  * The banner: the guards that are weaker than the default now, by name, each a link that switches to the setting's
- * tab and focuses its control. An internal one (SETTINGS-HIDE-1) with no own section has no control here: its name is
- * plain text with the command that shows it.
+ * tab and focuses its control. An internal one (SETTINGS-HIDE-1) with no own section has no control here: its name opens
+ * Safety options, and `says` (weakenedHead) tells in words what it means.
  */
 // BOARD-SETTINGS-TIPS-1 (owner 19.12: "rød boks på toppen, må ha x i hjørnet og minimere til en linje med overskrift
 // bare"): the x in the corner folds the banner to its heading line, still in its red tone; the heading line opens it
@@ -1719,6 +1752,18 @@ function weakenedFolded(list) {
 
 function rememberWeakenedFold(list, folded) {
   store.setItem(WEAKENED_FOLD_KEY, folded ? weakenedSignature(list) : '');
+}
+
+/** An internal guard has no row in Settings: its name opens the Safety options page, which has the command for it. */
+function weakenedSafetyLink(title) {
+  return el('a', {
+    href: '#safety',
+    text: title,
+    onclick: (e) => {
+      e.preventDefault();
+      openSafety();
+    },
+  });
 }
 
 function weakenedBanner(list) {
@@ -1770,7 +1815,7 @@ function weakenedBanner(list) {
         icon('close'),
       );
   if (close) close.style.setProperty('color', 'inherit');
-  const head = el('div', { class: 'settings-weakened-head' }, title, close);
+  const head = el('div', { class: 'settings-weakened-head' }, title, close ?? el('span', { class: 'settings-weakened-show', 'aria-hidden': 'true', text: 'Show' }));
   for (const [k, v] of [['display', 'flex'], ['align-items', 'flex-start'], ['justify-content', 'space-between'], ['gap', 'var(--distance-sm)']])
     head.style.setProperty(k, v);
   // Folded, a click anywhere on the line opens it (the heading button is the keyboard's way in).
@@ -1790,7 +1835,7 @@ function weakenedBanner(list) {
       { id: listId, hidden: folded },
       list.map((w) =>
         w.internal && !ownTarget(w.key)
-          ? el('li', null, w.title, ` (${w.key} ${w.valueText}; internal, see ravenseat settings ${w.key})`)
+          ? el('li', null, weakenedSafetyLink(w.title), w.says ? `: ${w.says}` : null, ` (${w.key} ${w.valueText})`)
           : el('li', null, settingLink(w.key, w.title), ` (${w.key} ${w.valueText})`),
       ),
     ),
@@ -2133,6 +2178,22 @@ const LIST_COMMANDS = {
   'gates.full': 'ravenseat kickstart gates --apply',
   'review.packs': 'ravenseat checks packs --apply',
 };
+const LIST_FIRST = 5;
+
+/**
+ * One entry as { name, code }: a text as it is; an object as its name and its command, without a name its first text
+ * field, and without any text its JSON.
+ */
+function listEntry(x) {
+  if (x === null || typeof x !== 'object') return { name: null, code: String(x) };
+  const text = (v) => (typeof v === 'string' && v.trim() ? v : null);
+  const command = [x.command, x.cmd].map((v) => text(Array.isArray(v) ? v.join(' ') : v)).find(Boolean);
+  const name = text(x.name) ?? Object.values(x).find(text) ?? null;
+  if (command) return { name: name === command ? null : name, code: command };
+  return name ? { name, code: null } : { name: null, code: JSON.stringify(x) };
+}
+
+/** A list setting: the first five entries and "Show all N" (longList). It only shows them; r.value is never changed. */
 function listEntries(r) {
   const list = Array.isArray(r.value) ? r.value : [];
   const where = r.store === 'queue' ? 'queue.json' : 'queue.config.json';
@@ -2140,15 +2201,18 @@ function listEntries(r) {
     'div',
     { class: 'registry-list' },
     list.length
-      ? el(
-          'ul',
-          { class: 'registry-list-entries', 'aria-label': `${r.title}: ${list.length} ${list.length === 1 ? 'entry' : 'entries'}` },
-          list.map((x) => el('li', null, el('code', { text: typeof x === 'string' ? x : JSON.stringify(x) }))),
-        )
+      ? longList({
+          key: `setting:${r.key}`,
+          label: `${r.title}: ${list.length} ${list.length === 1 ? 'entry' : 'entries'}`,
+          first: LIST_FIRST,
+          rows: list.map((x, i) => ({ i, ...listEntry(x) })),
+          rowKey: (x) => String(x.i),
+          row: (x) => [x.name, x.name && x.code ? ' ' : null, x.code ? el('code', { text: x.code }) : null],
+        })
       : el('p', { class: 'setting-meta', text: 'No entries.' }),
     LIST_COMMANDS[r.key]
       ? el('p', { class: 'setting-meta' }, 'Set it with this command: ', cliChip(LIST_COMMANDS[r.key]))
-      : el('p', { class: 'setting-meta' }, `Change it in ${where}, key `, el('code', { text: r.key }), ', one string per entry.'),
+      : el('p', { class: 'setting-meta' }, `Change it in ${where}, key `, el('code', { text: r.key }), list.some((x) => typeof x === 'object') ? '.' : ', one string per entry.'),
   );
 }
 
