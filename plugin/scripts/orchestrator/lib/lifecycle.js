@@ -235,8 +235,8 @@ function runSync(event, data = {}, deps = {}) {
       // crashed, timed out, refused or blocking hook's answer never reaches lib/userHookPowers.js.
       if (!block && !failWhy(r) && typeof raw?.stdout === 'string') out.runs.push({ entry, stdout: raw.stdout });
       if (event === 'task.added') {
-        const keys = [...new Set([...(block ? ['block'] : []), ...(r.ignored ?? [])])];
-        if (keys.length) out.ignored.push(`NOTE your hook ${cmd} answered ${keys.join(', ')} on task.added: ignored (task.added only takes a note; it never changes the task).`);
+        const keys = [...new Set([...(block ? ['block'] : []), ...(r.ignored ?? [])])].filter((k) => k !== 'actions');
+        if (keys.length) out.ignored.push(`NOTE your hook ${cmd} answered ${keys.join(', ')} on task.added: ignored (task.added only takes a note, and a plugin's actions; it never changes the task).`);
         const why = failWhy(r);
         if (why) out.warnings.push(`WARNING your hook ${cmd} did not answer on task.added (${why}); the task is added.`);
         continue;
@@ -299,7 +299,7 @@ function beforeMergeStep({ branch, tip, prefix = 'queue/', id: known = null }, d
   try {
     const pre = deps.cfg ?? require('./queueConfig.js').config();
     if (!hooksFor(pre, ['before.merge'])) return none;
-    const { folder } = env({ ...deps, cfg: pre });
+    const { folder, root } = env({ ...deps, cfg: pre });
     const id = typeof known === 'string' && known ? known : typeof branch === 'string' && branch.startsWith(prefix) ? branch.slice(prefix.length) : null;
     const facts = taskFacts(folder, { id, branch });
     const task = { ...facts, branch: branch ?? facts.branch, files: deps.files ?? changedFiles(tip, deps.gitCwd ?? process.cwd(), deps.gitSpawn) };
@@ -313,7 +313,8 @@ function beforeMergeStep({ branch, tip, prefix = 'queue/', id: known = null }, d
     const early = id != null && vettedEarly(readState(folder), id, nowOf(deps));
     const vetted = early ? (e) => UP().mayAny(e, ['approve', 'grant-files']) : null;
     // HOOKS-5: on a stop no power is vetted or carried out (the merge stops; nothing of the hooks' answers applies).
-    if (!r.stop) for (const l of UP().applySync('before.merge', r.runs, { root: deps.root, folder, applyKeys: [], vetted, now: deps.now }).lines) log(`NOTE ${l}`);
+    // A plugin's actions start here, on the run every merge has, and wait until this merge is done (lib/pluginActions.js).
+    if (!r.stop) for (const l of UP().applySync('before.merge', r.runs, { root, folder, applyKeys: ['actions'], start: deps.start, vetted, now: deps.now }).lines) log(`NOTE ${l}`);
     if (r.stop)
       error(
         `\n${HOOK_STOP_MARK} ${r.stop}\nThe project's own before.merge hook (hooks in queue.config.json) stopped ${branch}. ` +
@@ -434,7 +435,7 @@ function worktreeCreated({ worktree, gitDir, track, branch }, deps = {}) {
     const r = runSync('worktree.created', { task }, { ...deps, cfg: pre, cwd: worktree });
     // HOOKS-3: a grant from a hook with "grant-files" in its may list, through `edit --add-files --by hook:<name>` run in
     // the project root (so it is never read as the track's own add). Its lines join the READY line's warning parts.
-    if (!r.stop) r.warnings.push(...UP().applySync('worktree.created', r.runs, { root, folder, task, run: deps.queueRun, now: deps.now }).lines);
+    if (!r.stop) r.warnings.push(...UP().applySync('worktree.created', r.runs, { root, folder, task, run: deps.queueRun, start: deps.start, now: deps.now }).lines);
     if (!r.stop)
       try {
         fs.writeFileSync(mark, `${new Date().toISOString()}\n`);
@@ -496,6 +497,9 @@ function taskAdded(tasks, deps = {}) {
       const task = { id: t.id, title: t.title, class: t.class, branch: t.branch ?? '', files: Array.isArray(t.owned_files) ? t.owned_files : [] };
       const r = runSync('task.added', { task }, { ...deps, cfg: pre });
       lines.push(...r.warnings, ...r.ignored);
+      // Of the powers only a plugin's actions are read here; the other keys are named as ignored above.
+      const acts = r.runs.filter((x) => UH.parseAnswer(x.stdout).ignored.includes('actions'));
+      if (acts.length) lines.push(...UP().applySync('task.added', acts, { ...env({ ...deps, cfg: pre }), task, start: deps.start, now: deps.now }).lines.map((l) => `NOTE ${l}`));
       if (!r.notes.length) continue;
       const at = new Date((deps.now ?? Date.now)()).toISOString();
       const rows = r.notes.map((n) => ({ hook: n.hook, note: `"${n.note}"`, at }));

@@ -13,7 +13,8 @@
 //      SystemRoot, ComSpec, PATHEXT, APPDATA, ...). These are never dropped, whatever the other rules say.
 //   2. DROP the queue's location variables (every QUEUE_* name except the role marker QUEUE_AGENT_ROLE/QUEUE_ATTEMPT,
 //      which only makes the child more restricted), RAVENSEAT_PROJECT_DIR and CLAUDE_PROJECT_DIR (the project root,
-//      from which the data folder follows).
+//      from which the data folder follows). And what names a plugin (PLUGIN-ACT-1): in a merge a plugin started, the
+//      project's tests are not that plugin.
 //   3. DROP every variable whose value contains one of `storePaths` (the store file, the data folder), compared without
 //      case on Windows and with "/" for "\".
 //   4. DROP secrets by name: known providers by prefix (AWS_, AZURE_, ANTHROPIC_, OPENAI_, ...), known names
@@ -49,6 +50,9 @@ const QUEUE_KEEP = new Set(['QUEUE_AGENT_ROLE', 'QUEUE_ATTEMPT']);
 /** Variables that point to the project root (and so to the data folder). */
 const LOCATION_NAMES = new Set(['RAVENSEAT_PROJECT_DIR', 'CLAUDE_PROJECT_DIR']);
 
+/** The variables that name a plugin and its command line (lib/userHooks.js chainEnv). */
+const PLUGIN_NAMES = new Set(['RAVENSEAT_PLUGIN', 'RAVENSEAT_PLUGIN_COUNTED', 'RAVENSEAT_PLUGIN_DIR', 'RAVENSEAT_CLI']);
+
 /** Known secret names that the generic shapes below do not catch. */
 const SECRET_NAMES = new Set([
   'GITHUB_TOKEN', 'GH_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITLAB_TOKEN', 'NPM_TOKEN', 'NODE_AUTH_TOKEN',
@@ -83,6 +87,7 @@ function dropReason(name, value, { storePaths = [], windows = false } = {}) {
   if (KEEP.has(upper)) return null;
   if (upper.startsWith('QUEUE_') && !QUEUE_KEEP.has(upper)) return 'queue location';
   if (LOCATION_NAMES.has(upper)) return 'queue location';
+  if (PLUGIN_NAMES.has(upper)) return 'plugin';
   const norm = (s) => {
     const t = String(s ?? '').split('\\').join('/');
     return windows ? t.toLowerCase() : t;

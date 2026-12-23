@@ -56,6 +56,13 @@ describe('gateEnv', () => {
     expect(env.QUEUE_ATTEMPT).toBe('A-a1');
   });
 
+  it('drops what names a plugin, so the tests in a merge a plugin started are not that plugin', () => {
+    const named = { RAVENSEAT_PLUGIN: 'bot', RAVENSEAT_PLUGIN_COUNTED: '1', RAVENSEAT_PLUGIN_DIR: '/p/bot', RAVENSEAT_CLI: '/p/ravenseat.mjs' };
+    const { env, dropped } = GV.gateEnv({ ...base, ...named }, { platform: 'linux' });
+    expect(dropped).toEqual(Object.keys(named).sort());
+    expect(env).toMatchObject(base);
+  });
+
   it('drops a variable whose value points to the evidence store or the data folder', () => {
     const storePaths = ['C:\\p\\.queue\\gate-evidence.json', 'C:\\p\\.queue'];
     const { dropped } = GV.gateEnv(

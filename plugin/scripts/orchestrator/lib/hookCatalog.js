@@ -357,14 +357,10 @@ function eventsOn(hooks, runs) {
 
 const powerWords = (may) => require('./userHookPowers.js').MAY_WORDS.filter((w) => Array.isArray(may) && may.includes(w));
 
-/** Every power an entry that `runs` accepts has. One on a watched event has none (lib/userHooks.js). */
+/** Every power an entry that `runs` accepts has. On a watched event only some count (lib/userHookPowers.js wordsOn). */
 function powersOn(hooks, runs) {
-  return powerWords(
-    eventsOn(hooks, runs)
-      .filter((ev) => !isWatch(ev))
-      .flatMap((ev) => hooks[ev].filter(runs))
-      .flatMap((e) => (Array.isArray(e.may) ? e.may : [])),
-  );
+  const { wordsOn } = require('./userHookPowers.js');
+  return powerWords(eventsOn(hooks, runs).flatMap((ev) => hooks[ev].filter(runs).flatMap((e) => wordsOn(e.may, isWatch(ev)))));
 }
 
 /** The plugin folders of a project; a sample's name is taken. */
@@ -378,14 +374,14 @@ function readPlugins(root) {
  *   `plugins` objects
  * @returns {{ plugins: object[], problems: { folder: string, line: string, missing: boolean }[] }} plugin: the fields of
  *   pluginManifest.checkManifest plus source ('folder' or 'sample'), on, missingEnv, paused, may and stored. on: the events it
- *   is turned on for; missingEnv: the names of the required env variables that are not set (never a value); paused: why the
- *   reader stopped sending it watched events, else null; may: the powers it has; stored: the ones kept for it while it is off
+ *   is turned on for; missingEnv: the names of the required env variables that are not set (never a value); paused: why it
+ *   gets no watched events and its commands are refused, else null; may: the powers it has; stored: the ones kept for it while it is off
  */
 function installedPlugins({ root, hooks = {}, records = {}, env = process.env }) {
   const row = (p, source, runs) => {
     const on = eventsOn(hooks, runs);
     const stored = !on.length && source === 'folder' && isObject(records) && Object.hasOwn(records, p.name) ? powerWords(records[p.name]?.may) : [];
-    return { ...p, source, on, missingEnv: missingEnv(p, env), paused: on.some(isWatch) ? pausedWhy(root, p.name) : null, may: powersOn(hooks, runs), stored };
+    return { ...p, source, on, missingEnv: missingEnv(p, env), paused: on.length ? pausedWhy(root, p.name) : null, may: powersOn(hooks, runs), stored };
   };
   const read = readPlugins(root);
   const samples = SAMPLES.map((s) => row(PM.checkManifest(sampleManifest(s)).plugin, 'sample', runsSample(root, s.name))).filter(
@@ -394,11 +390,11 @@ function installedPlugins({ root, hooks = {}, records = {}, env = process.env })
   return { plugins: [...read.plugins.map((p) => row(p, 'folder', runsPlugin(root, p.name))), ...samples], problems: read.problems };
 }
 
-/** Why the reader paused a plugin, or null. Never throws: the list is shown without it. */
+/** Why the reader or the limit on commands paused a plugin, or null. Never throws: the list is shown without it. */
 function pausedWhy(root, name) {
   try {
     const PP = require('./pluginPump.js');
-    return PP.readState(PP.placesOf(root).folder, name)?.paused?.reason ?? null;
+    return PP.pausedBy(PP.placesOf(root).folder, name)?.reason ?? null;
   } catch {
     return null; // error-ignored: a note in the list only
   }
@@ -412,10 +408,18 @@ function startWatching(root, name, wasOn) {
   try {
     const PP = require('./pluginPump.js');
     const { folder, log } = PP.placesOf(root);
-    const state = PP.readState(folder, name);
-    if (log && (!wasOn || !state || state.paused)) PP.startFromNow({ folder, log, name });
+    if (log && (!wasOn || !PP.readState(folder, name) || PP.pausedBy(folder, name))) PP.startFromNow({ folder, log, name });
   } catch {
     // error-ignored: see above
+  }
+}
+
+/** Lifts the pause of the limit on commands (lib/pluginActions.js): the user turned the plugin on. */
+function liftPause(root, name) {
+  try {
+    require('./pluginActions.js').clearPause(require('./pluginPump.js').placesOf(root).folder, name);
+  } catch {
+    // error-ignored: it stays paused, and the list says so
   }
 }
 
@@ -443,13 +447,14 @@ function stopLines(p) {
  * Ravenseat.
  */
 function noticeLines(p) {
-  const { MAY_WORDS } = require('./userHookPowers.js');
+  const { MAY_WORDS, hasPower } = require('./userHookPowers.js');
   const newer = [...p.unknownNeeds, ...p.laterEvents.map((e) => `event ${e}`), ...p.wants.filter((w) => !MAY_WORDS.includes(w.power)).map((w) => `power ${w.power}`)];
   if (p.boardParts) newer.push('board parts');
   const [has, stored] = [p.may ?? [], p.stored ?? []];
-  const asks = p.wants.filter((w) => ![...has, ...stored].includes(w.power)).map((w) => (w.why ? `${w.power} (${w.why})` : w.power));
+  const asks = p.wants.filter((w) => !hasPower([...has, ...stored], w.power)).map((w) => (w.why ? `${w.power} (${w.why})` : w.power));
   const lines = p.source === 'sample' ? [] : stopLines(p);
-  if (p.paused) lines.push(`Paused, gets no events: ${p.paused}. Start it again with: ravenseat plugins enable ${p.name}`);
+  const watches = p.on?.some(isWatch) ?? true;
+  if (p.paused) lines.push(`Paused, ${watches ? 'gets no events' : 'its commands are refused'}: ${p.paused}. Start it again with: ravenseat plugins enable ${p.name}`);
   if (p.missingEnv.length) lines.push(`Not set in your environment: ${p.missingEnv.join(', ')}`);
   if (has.length) lines.push(`Has these powers, from you: ${has.join(', ')}.`);
   if (stored.length) lines.push(`Gets these powers back when you turn it on, if its files are as they were added: ${stored.join(', ')}.`);
@@ -576,7 +581,10 @@ function enablePlugin(name, { root, configFile, block, write, after }) {
   const r = wire(cfg, { configFile, write, events: p.events, cmd, rel: p.rel, runs, id: { plugin: name }, timeoutSec: p.timeoutSec });
   if (r.code !== 0) return r;
   // After the config: a write that failed leaves the position and the pause as they were (after: see enableSample).
-  if (watches) after(() => startWatching(root, name, eventsOn(cfg.obj.hooks, runs).some(isWatch)));
+  after(() => {
+    if (watches) startWatching(root, name, eventsOn(cfg.obj.hooks, runs).some(isWatch));
+    liftPause(root, name); // last: startWatching looks at it
+  });
   const lines = [...r.lines, `The file: ${path.join(root, ...p.rel.split('/'))} (read it before you run it).`];
   const byHand = eventsOn(cfg.obj.hooks, (e) => runs(e) && !writtenByEnable(e, name));
   const kept = byHand.filter((ev) => !p.events.includes(ev) && !p.laterEvents.includes(ev));

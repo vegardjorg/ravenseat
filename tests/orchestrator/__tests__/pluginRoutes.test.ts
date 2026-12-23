@@ -48,6 +48,8 @@ async function every(withKey: boolean) {
     const r = await call('/api/plugin', { do: what, name: 'another', event: 'after.merge', source: root, commit: null, seen: 'x', digest: 'x', on: true, run: true }, withKey);
     out.push([what, r.status, r.body.message]);
   }
+  const r = await call('/api/plugin-power', { name: 'my-plugin', power: 'approve' }, withKey);
+  out.push(['plugin-power', r.status, r.body.message]);
   return out;
 }
 
