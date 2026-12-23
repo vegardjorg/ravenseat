@@ -61,6 +61,11 @@ text to give Claude. Nothing changes your gates or guards without you. "Set asid
 back, and a small red dot on the tab shows while a high suggestion is open. The tab also shows the guard registry and
 the failures that went red the same way more than once.
 
+The last security audit (`/ravenseat:review audit`) is on the tab too. Its row under Suggestions says how many units are
+done, how many findings are open and what the run cost, or "Cost not measured": the figure is never an estimate. In place
+has the units by state, the open findings (confirmed, or to be validated) and what changed since the run before. A run
+that looked at only a part of the code, or has units left, always says Partial. The board only reads the run files.
+
 Everything about it is on its own page, [The Checks tab](../checks.md): how to read it, exactly when the red dot lights,
 [every card](../checks.md#every-card) with when it shows and what makes it important, the
 [three thresholds for repeats](../checks.md#three-thresholds-for-repeats), the

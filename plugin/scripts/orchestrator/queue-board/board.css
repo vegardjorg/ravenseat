@@ -7626,6 +7626,10 @@ body.stale .summary.stuck::before {
 .checks-panel .checks-table tbody th {
   min-width: 8rem;
 }
+/* The last security audit under In place: air between its lines and tables. */
+.checks-audit > * + * {
+  margin-top: var(--distance-sm);
+}
 /* A second line in a cell (a guard's explanation, a failure's excerpt, the kinds of a guard). */
 .checks-line {
   display: block;

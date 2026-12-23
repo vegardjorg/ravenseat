@@ -54,6 +54,8 @@ const ACTIONS = ['gates', 'ask', 'packs', 'setting', 'quick-gate', 'dep-fix'];
 const DEP_AUDIT_CARD = 'dep-audit-found';
 /** The card that offers to add a gate guard's command to gates.quick (action quick-gate, lib/quickGate.js items). */
 const QUICK_GATE_CARD = 'quick-gate-add';
+/** The card with the last security audit's coverage and cost in its row (board/securityAudit.js), so it is never quiet. */
+const SECURITY_AUDIT_CARD = 'security-audit';
 const REPORT_VERSION = 1;
 /** Incidents of a class in one area within 30 days (lib/findingRepeats.js facts.recent) that make ledger-recent hold. */
 const RECENT_MIN = 3;
@@ -371,7 +373,7 @@ const CONTEXT = new Set([
 
 /** Is a card quiet: low, not lifted, and every condition in its `when` is context (see CONTEXT)? */
 function quietCard(x) {
-  if (x.priority !== 'low' || x.lifted) return false;
+  if (x.priority !== 'low' || x.lifted || x.key === SECURITY_AUDIT_CARD) return false;
   return conditionsOf(x.when).every((c) => CONTEXT.has(c.split(':')[0]));
 }
 

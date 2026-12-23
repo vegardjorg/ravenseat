@@ -87,6 +87,16 @@ describe('the catalog the plugin ships', () => {
     for (const f of [{ ...facts, redOnBaseOff: false }, { ...facts, kinds: [] }, { ...facts, redOnBaseOff: undefined }])
       expect(C.buildReport({ facts: f, catalog, now: 'x' }).suggestions.map((s: { key: string }) => s.key)).not.toContain('red-on-base');
   });
+  it('security-audit: a step for Claude, low, and never folded away under More ideas', () => {
+    const facts = { git: true, hasCommit: true, remote: null, stacks: ['Node'], ci: [], kinds: [] };
+    const card = C.buildReport({ facts, catalog, now: 'x' }).suggestions.find((s: { key: string }) => s.key === 'security-audit');
+    expect(card).toMatchObject({ category: 'security', priority: 'low', action: 'ask', state: 'open' });
+    expect(card.quiet).toBeUndefined();
+    expect(card.ask).toMatch(/\/ravenseat:review audit/);
+    // The cost stands on the board, measured or not measured: the card's own text holds no figure for it.
+    expect(`${card.why} ${card.ask}`).not.toMatch(/\$|USD|\d[\d,. ]*(k|M)? tokens/);
+    expect(C.buildReport({ facts: { ...facts, git: false }, catalog, now: 'x' }).suggestions.map((s: { key: string }) => s.key)).not.toContain('security-audit');
+  });
   it('important counts the open high suggestions only (the red marker on the tab)', () => {
     const facts = { git: true, hasCommit: true, remote: null, stacks: [], ci: [], kinds: [], packs: { detected: [], applied: [], missing: ['core'], unpacked: [] } };
     const open = C.buildReport({ facts, catalog, now: 'x' });
