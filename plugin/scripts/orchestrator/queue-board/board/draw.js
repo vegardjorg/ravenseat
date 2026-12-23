@@ -920,6 +920,8 @@ function chainReveal(action) {
 
 // ---- The strip above the columns: "Next up" and the chain ----
 const stripe = $('stripe');
+/** "+N more" after the first task waiting for a slot: pressed or not, kept over redraws. */
+let nextAll = false;
 function nextButton(v) {
   return el(
     'button',
@@ -989,7 +991,23 @@ function drawStripe() {
     if (note) next.append(note);
   } else if (n.whenAvailable.length) {
     const shown = kept(n.whenAvailable);
-    next.append(name('When a slot frees up'), ...shown.map(nextButton));
+    // The first in line whole, the rest behind "+N more": side by side they were all cut to a few letters.
+    next.append(name('When a slot frees up'), ...(nextAll ? shown : shown.slice(0, 1)).map(nextButton));
+    next.classList.toggle('is-all', nextAll);
+    if (shown.length > 1)
+      next.append(
+        el('button', {
+          type: 'button',
+          class: 'link-button next-more',
+          'aria-expanded': String(nextAll),
+          text: nextAll ? 'Show fewer' : `+${shown.length - 1} more`,
+          onclick: () => {
+            nextAll = !nextAll;
+            drawStripe();
+            stripe.querySelector('.next-more')?.focus({ preventScroll: true });
+          },
+        }),
+      );
     const note = hiddenNote(n.whenAvailable, shown);
     if (note) next.append(note);
   } else
@@ -1011,12 +1029,11 @@ function drawStripe() {
         { class: 'chain-line', role: 'status' },
         el('span', {
           class: 'stripe-name',
-          text: `${window.QueueA11y.chainLead(selected.id, chainSize(selected))}: ${selected.chain.before.length} before, ${selected.chain.after.length} after`,
+          text: `Chain of ${selected.id}: ${selected.chain.before.length} before, ${selected.chain.after.length} after`,
+          // Why the other cards look gray (QA-1e Q6): .board.chain-active dims every card outside the chain.
+          title: `${window.QueueA11y.chainLead(selected.id, chainSize(selected))}. The other cards are faded.`,
         }),
-        // Why the other cards look gray (QA-1e Q6): .board.chain-active dims every card outside the chain.
-        el('span', { class: 'stripe-name', text: '· the rest is faded' }),
         ...chainCauseParts(selected),
-        el('span', { class: 'stripe-name', text: '· Esc clears' }),
         el('span', { class: 'draw-chain chain-for-draw', 'aria-hidden': 'true' }),
         el('span', { class: 'chain-explanation', text: 'before' }),
         el('span', { class: 'draw-chain chain-after-draw', 'aria-hidden': 'true' }),
@@ -1024,7 +1041,9 @@ function drawStripe() {
         el('button', {
           type: 'button',
           class: 'link-button',
-          text: 'Clear selection',
+          text: 'Clear',
+          'aria-label': 'Clear chain',
+          title: 'Shows every card as normal again (Esc).',
           onclick: resetChain,
         }),
       ),
