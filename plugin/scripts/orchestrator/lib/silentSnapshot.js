@@ -58,7 +58,6 @@ const SECRET_NAME = CS.SECRET_NAME;
 /** Flags whose value (and everything after it) is a script: dropped whole. */
 const SCRIPT_FLAG = /^(-e|-c|--eval|--command|-command|-encodedcommand|-enc|-ec|\/c|\/k)$/i;
 const ENV_ASSIGN = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
-const FLAG_VALUE = /^(-{1,2}[A-Za-z0-9][\w.-]*)=(.*)$/s;
 const URL_RE = /^([a-z][a-z0-9+.-]*:\/\/)([^@/\s]+@)?([^?\s]*)(\?.*)?$/i;
 
 const unquote = (s) => s.replace(/^(["'])(.*)\1$/s, '$2');
@@ -79,15 +78,22 @@ function redactUrl(s) {
   return q ? `${q[1]}${out}${q[1]}` : out;
 }
 
-/** An index in a key: `[0]`, `["a"]`. */
-const INDEX = String.raw`\[[^\]\s]{0,80}\]`;
-/** The rest of a key after its secret name when `=` follows: `auth.token.value`, `secrets[0].value`. */
-const KEY_REST = `(?:[\\w.-]|${INDEX})*`;
+/** An index in a key: `[0]`, `["a b"]`. */
+const INDEX = String.raw`\[[^\]]{0,80}\]`;
+/**
+ * The rest of a key: `.token.value`, `[0].value`, `/main`. All but what ends a key. No `[` or `]` outside INDEX, so there is
+ * one way to read it, and at most 200 characters or indexes: a long line cannot make the patterns slow.
+ */
+const KEY_REST = String.raw`(?:[^\s"'=:,;&?|<>()\[\]]|${INDEX}){0,200}`;
+/** The rest of a key before `:`. No dot or slash here: `auth.example.com:443` and `src/auth.ts:12` are no pairs. */
+const COLON_REST = `[\\w-]*(?:${INDEX})*`;
 /**
  * An unquoted pair with a secret name, also a dotted or indexed one or the last of a list (`--set a=1,db.password=x`): the
- * name part. With `:` no dot may follow the secret name: `auth.example.com:443` and `src/auth.ts:12` are no pairs.
+ * name part. Or the end of a key whose index held a space (`b].value=x`): its name is in an argument before it.
  */
-const PLAIN_PAIR = new RegExp(`^[^\\s"']*?${SECRET_NAME.source}(?:${KEY_REST}=|[\\w-]*(?:${INDEX})*:)(?=.)`, 'i');
+const PLAIN_PAIR = new RegExp(`^(?:[^\\s"']*?${SECRET_NAME.source}(?:${KEY_REST}=|${COLON_REST}:)|[^\\[]*\\]${KEY_REST}[=:])(?=.)`, 'i');
+/** An option with its value attached: `--name=x`, `--name[0]=x`, `-Dapp.name=x`, PowerShell's `-Name:x`. */
+const FLAG_VALUE = new RegExp(`^(-{1,2}[A-Za-z0-9]${KEY_REST})([=:])(.+)$`, 's');
 
 /** One value (after `=` or a plain argument): a URL is cleaned, a token-like value or one of a secret name dropped, the rest kept. */
 function redactValue(v) {
@@ -98,8 +104,11 @@ function redactValue(v) {
   return tokenLike(v) ? R : v;
 }
 
-/** "name: value" or "name=value" with a secret name in quoted text, also when the name has its own quotes (JSON). */
-const SECRET_PAIR = new RegExp(`${SECRET_NAME.source}[\\w-]*\\\\*["']?\\s*[:=]`, 'i');
+/**
+ * "name: value" or "name=value" with a secret name in quoted text, by the same key rules as PLAIN_PAIR. A name with its own
+ * quotes (JSON) can be dotted before `:` too.
+ */
+const SECRET_PAIR = new RegExp(`${SECRET_NAME.source}(?:${KEY_REST}(?:\\\\*["']?\\s*=|\\\\*["']\\s*:)|${COLON_REST}\\s*:)`, 'i');
 const holdsSecret = (t) => /["'\\]/.test(t) && SECRET_PAIR.test(t);
 
 /**
@@ -145,12 +154,12 @@ function redactCommand(cmd) {
     }
     const fv = FLAG_VALUE.exec(t);
     if (fv) {
-      out.push(`${fv[1]}=${SECRET_NAME.test(fv[1]) || holdsSecret(fv[2]) ? R : redactValue(fv[2])}`);
+      out.push(`${fv[1]}${fv[2]}${SECRET_NAME.test(fv[1]) || holdsSecret(fv[3]) ? R : redactValue(fv[3])}`);
       continue;
     }
-    // A body attached to a short flag: curl -d'{"password":"x"}'.
-    if (/^-[A-Za-z]/.test(t) && holdsSecret(t)) {
-      out.push(`${t.slice(0, 2)}${R}`);
+    // A body attached to a short flag: curl -d'{"password":"x"}'. A long one that FLAG_VALUE cannot read is dropped whole.
+    if (/^-{1,2}[A-Za-z]/.test(t) && holdsSecret(t)) {
+      out.push(`${t.startsWith('--') ? '' : t.slice(0, 2)}${R}`);
       continue;
     }
     if (/^-{1,2}[A-Za-z]/.test(t)) {
@@ -175,7 +184,7 @@ function redactCommand(cmd) {
 
 /** `name = value` or `name: value` in free text. A dotted or indexed name counts with `=`, or with its own quotes (JSON). */
 const TEXT_PAIR = new RegExp(
-  `\\b([\\w-]*(?:password|passwd|pwd|secret|token|api[-_]?key|apikey|credential|cookie)(?:[\\w-]*|${KEY_REST}(?=\\\\*["']?\\s*=|\\\\*["']\\s*:)))` +
+  `\\b([\\w-]*(?:password|passwd|pwd|secret|token|api[-_]?key|apikey|credential|cookie)(?:${COLON_REST}|${KEY_REST}(?=\\\\*["']?\\s*=|\\\\*["']\\s*:)))` +
     String.raw`(\\*["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"?|'[^']*'?|\\+"[^"]*"?|\\+'[^']*'?|[^\s,;&"'<>]+)`,
   'gi',
 );

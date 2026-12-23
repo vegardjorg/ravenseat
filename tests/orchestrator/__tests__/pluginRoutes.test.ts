@@ -357,21 +357,24 @@ describe('the plugin routes on a running board', () => {
   it('a panel script ends when the board that started it is killed, and one that cannot start says why', async () => {
     const dir = fs.mkdtempSync(path.join(root, 'watched-'));
     const file = path.join(dir, 'pid');
-    const hung = `require('fs').writeFileSync(${JSON.stringify(file)}, String(process.pid)); setInterval(() => {}, 1000)`;
+    // What the script starts must end too. On Windows it is started detached, as a script in another language would: a child
+    // of a node script ends with it there anyway.
+    const wait = 'setInterval(() => {}, 1000)';
+    const hung = `const c = require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(wait)}], { stdio: 'ignore', windowsHide: true, detached: process.platform === 'win32' }); require('fs').writeFileSync(${JSON.stringify(file)}, process.pid + ' ' + c.pid); ${wait}`;
     const PANELS = path.join(SCRIPTS, 'lib', 'pluginPanels.js');
     const PUMP = path.join(SCRIPTS, 'lib', 'pluginPump.js');
-    const run = (argv: string[]) => `require(${JSON.stringify(PUMP)}).runProgram({ argv: require(${JSON.stringify(PANELS)}).watched(${JSON.stringify(argv)}), input: '', cwd: ${JSON.stringify(dir)}, env: process.env, timeoutMs: 60000, keepOut: 100 }).then((r) => console.log(JSON.stringify(r)))`;
+    const run = (argv: string[]) => `require(${JSON.stringify(PUMP)}).runProgram({ ...require(${JSON.stringify(PANELS)}).watched(${JSON.stringify(argv)}), input: '', cwd: ${JSON.stringify(dir)}, env: process.env, timeoutMs: 60000, keepOut: 100 }).then((r) => console.log(JSON.stringify(r)))`;
     const board = spawn(process.execPath, ['-e', run([process.execPath, '-e', hung])], { env: cleanEnv(), stdio: 'ignore', windowsHide: true });
-    let pid = 0;
+    let pids: number[] = [];
     try {
-      await vi.waitFor(() => expect(fs.readFileSync(file, 'utf8')).toMatch(/^\d+$/), { timeout: 15_000, interval: 50 });
-      pid = Number(fs.readFileSync(file, 'utf8'));
-      expect(pidAlive(pid)).toBe(true);
+      await vi.waitFor(() => expect(fs.readFileSync(file, 'utf8')).toMatch(/^\d+ \d+$/), { timeout: 15_000, interval: 50 });
+      pids = fs.readFileSync(file, 'utf8').split(' ').map(Number);
+      expect(pids.map((p) => pidAlive(p))).toEqual([true, true]);
       board.kill('SIGKILL');
-      await vi.waitFor(() => expect(pidAlive(pid)).toBe(false), { timeout: 15_000, interval: 50 });
+      await vi.waitFor(() => expect(pids.map((p) => pidAlive(p))).toEqual([false, false]), { timeout: 15_000, interval: 50 });
     } finally {
       board.kill('SIGKILL');
-      if (pid && pidAlive(pid)) process.kill(pid, 'SIGKILL');
+      for (const p of pids) if (pidAlive(p)) process.kill(p, 'SIGKILL');
     }
     const gone = spawnSync(process.execPath, ['-e', run(['no-such-program-here'])], { env: cleanEnv(), encoding: 'utf8', windowsHide: true });
     expect(JSON.parse(gone.stdout)).toMatchObject({ exit: 127, stderr: expect.stringMatching(/^could not run: .*ENOENT/) });

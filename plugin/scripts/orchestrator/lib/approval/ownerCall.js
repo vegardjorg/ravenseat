@@ -219,19 +219,24 @@ const PICK_WORDS = new Set(
 const hasUnknown = (words) => words.split(' ').some((w) => !/^\p{N}+$/u.test(w) && !PICK_WORDS.has(w));
 
 /**
- * True when a mark stands between a word and a number: "alle - 2", "all / 2", "alle- 2". It can mean minus, and plainWords
- * drops it. Between two numbers ("1 - 3") or after the numbers ("1,3 - ja takk") it is no exception.
+ * True when a mark before a number can mean minus, which plainWords drops: after a word ("alle - 2", "all / 2", "alle- 2"),
+ * after a range ("1-8 - 2", "1 - 8 - 2") or where the numbers make no range ("8 - 2"). Between two numbers that make one
+ * ("1 - 3") or after the numbers ("1,3 - ja takk") it is no exception.
  */
 function markBeforeNumber(said) {
-  let word = false;
+  let open = false; // a word or a range stands before: a mark now takes something away from it
   let mark = false;
+  let from = 0;
   for (const token of said.split(/[\s,、，]+/).filter(Boolean)) {
-    if (/\p{N}/u.test(token)) {
-      if (mark) return true;
-      word = false;
-    } else if (!plainWords(token)) mark ||= word;
+    const [first, end] = (token.match(/\p{N}+/gu) ?? []).map(Number);
+    if (first !== undefined) {
+      if (mark && (open || first <= from)) return true;
+      open = mark || end !== undefined;
+      mark = false;
+      from = first;
+    } else if (!plainWords(token)) mark = true;
     else {
-      word = true;
+      open = true;
       mark = /[\p{Pd}−/\\]$/u.test(token);
     }
   }

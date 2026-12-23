@@ -112,8 +112,14 @@ function readAnswer(stdout, mask = String) {
   }
 }
 
-/** The command that runs `argv` under runWatched below, for this process. */
-const watched = (argv) => [process.execPath, __filename, String(process.pid), ...argv];
+/**
+ * The options of pluginPump.js runProgram that run `argv` under runWatched below, for this process. Started detached on
+ * Windows too, as the guard in treeRun.js is: else the watch ends with the board, before it can end what the script started.
+ */
+const watched = (argv) => ({
+  argv: [process.execPath, __filename, String(process.pid), ...argv],
+  spawn: (file, args, o) => require('node:child_process').spawn(file, args, { ...o, detached: true }),
+});
 
 /**
  * Runs `argv` with this process's own stdin, stdout and stderr, and ends with its exit code. When `parentPid` (the board) is
@@ -143,7 +149,7 @@ async function runPanel(plugin, panel, { root, env, run, onStop }) {
   const mask = maskOf(plugin, env);
   const PUMP = require('./pluginPump.js');
   const r = await (run ?? PUMP.runProgram)({
-    argv: watched([panel.run[0], rel, ...panel.run.slice(2)]),
+    ...watched([panel.run[0], rel, ...panel.run.slice(2)]),
     input: `${JSON.stringify({ v: 1, panel: panel.name, projectRoot: root })}\n`,
     cwd: root,
     env: { ...UH.chainEnv({ plugin: plugin.name }, PUMP.readerEnv(env), root), RAVENSEAT_PLUGIN_PANEL: panel.name },

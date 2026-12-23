@@ -115,6 +115,44 @@ describe('redaction before writing (harmless fake values)', () => {
     for (const t of ['see src/token.ts:12 for it', 'It read the token. Then: done']) expect(S.redactText(t), t).toBe(t);
   });
 
+  it.each([
+    // [the command, what is left of it]; null: only that the value is gone and the last word stays.
+    ['helm x --set "secrets[0].value=fake-value-1" x', `helm x --set ${R} x`],
+    ["helm x --set 'secrets[0].value=fake-value-1' x", `helm x --set ${R} x`],
+    ['helm x --set secrets[0].value=fake-value-1 x', `helm x --set secrets[0].value=${R} x`],
+    ['helm x --set="a.token.value=fake-value-1" x', `helm x --set=${R} x`],
+    ['helm x --set=a.token.value=fake-value-1 x', `helm x --set=a.token.value=${R} x`],
+    [`curl -d '{"auth.token.value":"fake-value-1"}' x`, `curl -d ${R} x`],
+    [`curl -d'{"auth.token.value": "fake-value-1"}' x`, `curl -d${R} x`],
+    ['curl -d "{\\"auth.token.value\\":\\"fake-value-1\\"}" x', null],
+    ['tool "secrets[a b].value=fake-value-1" x', `tool ${R} x`],
+    [`tool 'secrets["a b"]=fake-value-1' x`, `tool ${R} x`],
+    ['tool secrets["a b"]=fake-value-1 x', `tool ${R} x`],
+    ['tool secrets[a b]=fake-value-1 x', `tool secrets[a b]=${R} x`],
+    ['tool "token/main=fake-value-1" x', `tool ${R} x`],
+    ['tool token/main=fake-value-1 x', `tool token/main=${R} x`],
+    ['tool --secrets[0]=fake-value-1 x', `tool --secrets[0]=${R} x`],
+    ['tool "--secrets[0]=fake-value-1" x', `tool ${R} x`],
+    ['tool --secrets["a b"]=fake-value-1 x', `tool --secrets["a b"]=${R} x`],
+    ['tool --token/main=fake-value-1 x', `tool --token/main=${R} x`],
+    ['java -Dapp.secrets[0]=fake-value-1 x', `java -Dapp.secrets[0]=${R} x`],
+    ['java "-Dapp.secrets[0]=fake-value-1" x', `java ${R} x`],
+    ['Connect-It -Password:fake-value-1 x', `Connect-It -Password:${R} x`],
+    ['Connect-It -Password:"fake-value-1 b" x', `Connect-It -Password:${R} x`],
+    ['Connect-It "-Password:fake-value-1" x', `Connect-It ${R} x`],
+    ['Connect-It -Password: fake-value-1 x', `Connect-It -Password: ${R} x`],
+  ])('every shape of a key with a secret name loses its value: %s', (c, left) => {
+    if (left) expect(S.redactCommand(c)).toBe(left);
+    expect(S.redactCommand(c)).not.toContain('fake-value-1');
+    expect(S.redactCommand(c)).toMatch(/ x$/);
+    expect(S.redactText(c)).not.toContain('fake-value-1');
+  });
+
+  it.each(['ssh auth.example.com:443', 'ssh "auth.example.com:443"', 'code -g src/auth.ts:12', 'code "src/auth.ts:12"', 'tool -format:json --list[0]=a -p8080:80', 'curl "https://example.invalid/auth/a"'])(
+    'a host, a place in a file and other options stay readable: %s',
+    (c) => expect(S.redactCommand(c)).toBe(c),
+  );
+
   it('free text (the transcript tail) gets the same treatment', () => {
     const t = S.redactText('set password=not-a-real-pass then Authorization: Bearer FAKE_BEARER and https://u:p@example.invalid/x');
     expect(t).not.toContain('not-a-real-pass');
