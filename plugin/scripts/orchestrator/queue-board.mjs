@@ -587,6 +587,7 @@ const BOARD_SCRIPTS = [
   'advReview.js',
   'securityAudit.js',
   'hooks.js',
+  'pluginPanels.js',
   'question.js',
   'decide.js',
   'checks.js',

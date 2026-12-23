@@ -14,7 +14,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BOARD_SCRIPTS, boardScripts, clientSource, mountBoard, resetBoardWindow } from './boardClient';
+import { mountBoard, resetBoardWindow } from './boardClient';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
@@ -102,7 +102,6 @@ async function board(o: { hash?: string; open?: boolean; kept?: string | null } 
   version += 1;
   history.replaceState(null, '', `/${o.hash ?? ''}`);
   mountBoard({
-    scripts: BOARD_SCRIPTS.slice(0, -1), // the board's own come below
     before: () => {
       if (o.kept) localStorage.setItem('queue-board-plugin-panels', o.kept);
       (window as any).fetch = async (filePath: string, init?: { body?: string }) => {
@@ -114,10 +113,6 @@ async function board(o: { hash?: string; open?: boolean; kept?: string | null } 
       };
     },
   });
-  // pluginPanels.js comes right after hooks.js, also before index.html names it.
-  const mine = 'board/pluginPanels.js';
-  const files = boardScripts().filter((f) => f !== mine).flatMap((f) => (f === 'board/hooks.js' ? [f, mine] : [f]));
-  (0, eval)(files.map(clientSource).join('\n')); // eslint-disable-line no-eval
   await settle();
   if (o.open !== false) {
     $('show-plugins').click();
