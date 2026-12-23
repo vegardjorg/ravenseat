@@ -41,6 +41,8 @@
 //                  a REENTRY CONFLICT with fix-round budget left, a free slot and no hard conflict gets its resume --reason
 //                  fix from the pulse (once per conflict) and this item; a round no agent took within
 //                  attempts.reservationTtlMin is closed (abandoned) and the task waits with its REENTRY CONFLICT line again.
+//   AUTO PACK      BATCH-AUTO-PACK-1 (cli/batch.mjs autoPack): under autonomy.transitions safe or full, a batch queue
+//                  group that was packed on this tick (display, never the exit code; START names the packed task)
 //   RUN <id>       a wait-mode run (lib/waitMode.js) that finished while nobody waited for it; said on one tick only
 //                  (FR-57: <dataFolder>/pulse-check-said.json remembers it), so old runs do not fill every ACTION list
 //   STALL <n> min  STALL-WAKE-1 (lib/stallFingerprint.js): the queue's fingerprint has not changed for stall.minutes
@@ -182,7 +184,7 @@ import {
   startItems, wiringItems,
 } from './pulse/collect.mjs';
 import {
-  autoBatchStep, autoDeferStep, autoFixStep, autoHoldStep, autonomyLogLines, autoReceiveEndStep, autoReceiveStep, autoReentryStep,
+  autoBatchStep, autoDeferStep, autoFixStep, autoHoldStep, autonomyLogLines, autoPackStep, autoReceiveEndStep, autoReceiveStep, autoReentryStep,
   autoUnblockStep, awayLoopEnd, drainedItems, hungBlockLines, processItems, runItems, setHold, stallItems, stuckSweep,
 } from './pulse/act.mjs';
 import { EXIT_ACTION, EXIT_USAGE, heldLine, ownerLine, withoutHeld } from './pulse/format.mjs';
@@ -292,7 +294,7 @@ export function cmdPulseCheck() {
  * WAKE-ONCE-1: the reads and the automatic steps every pulse runs, pulse-check and the event pulse (wakeRound) alike, in
  * one place so neither lacks a step: the end of an automatic receive (its reviewer lines or READY TO MERGE), auto
  * receive, the stuck sweep, auto defer, auto fix, the auto batch and merge of one, the HUNG blocks, auto unblock, auto
- * hold and the reentry fix round. Returns what each step gave and the queue as it is after them (`live`).
+ * hold, the reentry fix round and the batch queue's packing. Returns what each step gave and the queue as it is after them (`live`).
  */
 function automaticSteps(queue, args, scratch) {
   // PULSE-HOLD-1: the tracks the owner holds are out of the delivery, hung, sweep and auto-batch reads (one HELD line).
@@ -363,13 +365,16 @@ function automaticSteps(queue, args, scratch) {
   // REENTRY-AUTO-RESUME-1: a REENTRY CONFLICT's fix round prepared (one START REENTRY FIX item), or a round of it no
   // agent took given back after its TTL; START, JAMMED and the REENTRY CONFLICT lines read the queue after it.
   const reentryAuto = steps.hold ? autoReentryStep(afterHold, { heldIds, scratch }) : { items: [], lines: [], changed: false };
-  const live = reentryAuto.changed ? read() : afterHold;
-  if (unblock.changed || hold.changed || reentryAuto.changed) refreshPulseRound(); // the queue moved: read the heads again if asked
+  const afterReentry = reentryAuto.changed ? read() : afterHold;
+  // BATCH-AUTO-PACK-1: the batch queue is packed last, so START names the packed task in this same pulse.
+  const pack = steps.hold ? autoPackStep(afterReentry) : { lines: [], changed: false };
+  const live = pack.changed ? read() : afterReentry;
+  if (unblock.changed || hold.changed || reentryAuto.changed || pack.changed) refreshPulseRound(); // the queue moved: read the heads again if asked
   // AUTO-MERGE-ONE-1: a READY TO MERGE wake whose task the auto merge took this pulse is left out (its AUTO MERGE line says it).
   const recvItems = recvEnd.items.filter((l) => !auto.merging?.has(String(l).match(/^READY TO MERGE (\S+):/)?.[1]));
   return {
     held, heldIds, seen, found, log, sleepLine, silentAll, goneList, waiting, badReports, entries, recvEnd, recvItems, autoRecv, sweep,
-    autoDefer, autoFix, auto, hungLines, unblock, hold, reentryAuto, live,
+    autoDefer, autoFix, auto, hungLines, unblock, hold, reentryAuto, pack, live,
   };
 }
 
@@ -409,7 +414,7 @@ function wakeRound(args) {
     ...s.autoRecv.lines, ...s.autoDefer.lines, ...s.sweep.lines, ...s.auto.lines, ...s.hold.lines, ...s.unblock.lines, ...s.reentryAuto.lines,
     ...autonomyLogLines({ session: 'wait-pulse' }),
   ]);
-  const lines = [...(items.length ? [`PULSE ACTION: ${items.length}`, ...items] : []), ...did];
+  const lines = [...(items.length ? [`PULSE ACTION: ${items.length}`, ...items] : []), ...did, ...s.pack.lines];
   if (lines.length) console.log(lines.join('\n'));
   for (const mark of s.recvEnd.show) mark(); // printed: only now is the receive's output marked read
   process.exitCode = items.length ? EXIT_ACTION : 0;
@@ -424,7 +429,7 @@ function pulseRound(args, ciRecheckLine) {
   const cloud = cloudPulseItems(queue);
   const {
     held, heldIds, seen, found, log, sleepLine, silentAll, goneList, waiting, badReports, entries, recvEnd, recvItems, autoRecv, sweep,
-    autoDefer, autoFix, auto, hungLines, unblock, hold, reentryAuto, live,
+    autoDefer, autoFix, auto, hungLines, unblock, hold, reentryAuto, pack, live,
   } = automaticSteps(queue, args, scratch);
   // TRACK-ENDQ-1: an ENDED line replaces the task's RECEIVE line (receive alone would refuse it); a task a hung or sweep
   // line already names keeps that line only.
@@ -544,7 +549,7 @@ function pulseRound(args, ciRecheckLine) {
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
   lines.push(...inflight.receiving.map((x) => x.line), ...recvEnd.lines, ...autoRecv.lines, ...autoDefer.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
   // AUTO-UNBLOCK-1: what the queue parked or continued by itself on this tick (display, never the exit code).
-  lines.push(...hold.lines, ...unblock.lines, ...reentryAuto.lines);
+  lines.push(...hold.lines, ...unblock.lines, ...reentryAuto.lines, ...pack.lines);
   // HF2-GATE: the state of a cut-off or running batch run (lib/tidy.js batchStateLine; display, never the exit code).
   try {
     const tasksWithArchive = [...(live?.tasks ?? []), ...Object.entries(live?.archived ?? {}).map(([k, v]) => ({ id: k, status: typeof v === 'string' ? v : v?.status }))];

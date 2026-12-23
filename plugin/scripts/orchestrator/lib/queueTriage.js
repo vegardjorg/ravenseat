@@ -13,7 +13,7 @@
 //   - needsTriage(o, queue, ...): THE rule. A waiting task needs a verdict when it was added or last edited at least
 //     minAgeDays ago, or when an agent added it (a proposal, approved) and it was never triaged. Never for fix tasks
 //     or continuations (a task that has been started before, has a branch, or fixes another task). A verdict newer than
-//     the last edit (and younger than minAgeDays) satisfies it.
+//     the last edit (and younger than minAgeDays) satisfies it. A packed task needs one when a part of it did.
 //   - triageCandidates(queue, ...): the startable tasks that need a verdict, in ranked order. `fill` skips them (other
 //     tasks take the slots) and prints the triage step for the first few instead.
 //   - recordVerdict(queue, id, ...): `ravenseat triage <id> --verdict ready|done|stale|adjust`. ready: startable. adjust: the
@@ -168,6 +168,11 @@ function continuation(o) {
   return !!(o?.started || o?.branch || (Array.isArray(o?.resumed) && o.resumed.length) || (Array.isArray(o?.fixes) && o.fixes.length) || (typeof o?.fixes === 'string' && o.fixes));
 }
 
+/** A packed task (logic/batch.js batchPack): its added_at and added_by are the pack's, not those of the work in it. */
+function isPack(o) {
+  return Array.isArray(o?.merged_from) && o.merged_from.length > 0;
+}
+
 /** When the latest verdict counts from (ms): the verdict, or the owner's "keep" after it. NaN without a verdict. */
 function verdictTime(o) {
   const t = o?.triage;
@@ -179,10 +184,11 @@ function verdictTime(o) {
  * THE rule: does this task need a triage verdict before it may start as a track?
  * @param {object} o the task
  * @param {object} queue
- * @param {{ now?: number, setup?: object, missionMtimeMs?: number|null }} [c] setup = triageSetup(config, queue)
+ * @param {{ now?: number, setup?: object, missionMtimeMs?: number|null, partMtimeMs?: (o: object) => number|null }} [c]
+ *   setup = triageSetup(config, queue); partMtimeMs: the mission file's time for a part of a packed task
  * @returns {{ need: boolean, reason: string|null }}
  */
-function needsTriage(o, queue, { now = Date.now(), setup, missionMtimeMs = null } = {}) {
+function needsTriage(o, queue, { now = Date.now(), setup, missionMtimeMs = null, partMtimeMs = () => null } = {}) {
   const no = { need: false, reason: null };
   if (!setup?.on || o?.status !== 'waiting' || continuation(o)) return no;
   const edited = lastEdit(o, queue, { missionMtimeMs, files: false });
@@ -197,7 +203,31 @@ function needsTriage(o, queue, { now = Date.now(), setup, missionMtimeMs = null 
     return { need: true, reason: `added or last edited ${Math.floor((now - edited) / DAY_MS)} days ago` };
   if (setup.agentAdded && !isObject(o.triage) && agentAdded(o, queue?.tasks ?? []))
     return { need: true, reason: `added by an agent (${o.approved ? 'approved proposal' : o.added_by})` };
-  return no;
+  if (isObject(o.triage)) return no; // a pack with a verdict of its own: judged as a whole
+  const part = partsNeedingTriage(o, queue, { now, setup, partMtimeMs })[0];
+  return part ? { need: true, reason: `part ${part.id}: ${part.reason}` } : no;
+}
+
+/**
+ * BATCH-AUTO-PACK-1 (security M1): the parts of a packed task (`merged_from`, logic/batch.js batchPack) that would have
+ * needed a verdict alone: the pack is new and queue-made, so its own fields hide an old or agent-added part. Each part
+ * is judged as if it still waited, so its own valid verdict counts. A part the queue no longer holds cannot be judged
+ * and counts as needing one.
+ * @returns {{ id: string, task: object|null, reason: string }[]}
+ */
+function partsNeedingTriage(o, queue, { now, setup, partMtimeMs = () => null }) {
+  const out = [];
+  for (const id of Array.isArray(o?.merged_from) ? o.merged_from : []) {
+    const part = (queue?.tasks ?? []).find((x) => x?.id === id && x !== o);
+    if (!part) {
+      out.push({ id, task: null, reason: 'no longer in the queue, so its age and origin are unknown' });
+      continue;
+    }
+    const task = { ...part, status: 'waiting' };
+    const t = needsTriage(task, queue, { now, setup, missionMtimeMs: partMtimeMs(part), partMtimeMs });
+    if (t.need) out.push({ id, task, reason: t.reason });
+  }
+  return out;
 }
 
 /**
@@ -216,6 +246,16 @@ function codeVerdict(o, queue, { now = Date.now(), setup, planNeed = false, head
   const maxH = setup?.skipMaxAgeHours;
   if (!(typeof maxH === 'number' && maxH > 0)) return no('the code skip is off');
   if (planNeed) return no('it needs a plan review');
+  // BATCH-AUTO-PACK-1: a pack's own added_at is the time it was packed, so the commits before it would be hidden: each
+  // part that needs a verdict is checked from its own base instead. Without the rule's setup no part can be judged.
+  if (isPack(o) && !isObject(o.triage) && !setup.on) return no('a packed task, and the triage rule to judge its parts is missing');
+  const parts = isObject(o?.triage) ? [] : partsNeedingTriage(o, queue, { now, setup });
+  if (parts.length) {
+    const checked = parts.map((p) => ({ id: p.id, ...(p.task ? codeVerdict(p.task, queue, { now, setup, headAt, commitsSince }) : no(p.reason)) }));
+    const failed = checked.find((c) => !c.skip);
+    if (failed) return no(`part ${failed.id}: ${failed.why}`);
+    return { skip: true, base: checked[0].base, note: checked.map((c) => `${c.id}: ${c.note}`).join('; ') };
+  }
   const added = ms(o?.added_at);
   if (!Number.isFinite(added)) return no('no added_at');
   const hours = (now - added) / 3_600_000;
@@ -294,7 +334,7 @@ function triageCandidates(
     .filter((o) => o.status === 'waiting' && L.blockers(o, tasks, queue.resolved).length === 0 && !L.uncommittedCollision(o, uncommitted))
     .map((o) => {
       const mt = missionMtimeMs(o);
-      const t = needsTriage(o, queue, { now, setup, missionMtimeMs: mt });
+      const t = needsTriage(o, queue, { now, setup, missionMtimeMs: mt, partMtimeMs: missionMtimeMs });
       const zones = planSetup?.on ? zonesOf(o) ?? [] : [];
       const p = planSetup?.on ? PR.needsPlanReview(o, queue, { setup: planSetup, zones, missionMtimeMs: mt }) : { need: false };
       return { o, r: L.ranking(o, queue, k), t, p, zones };
@@ -490,9 +530,9 @@ function triageStep(step, promptPath, { judged = null } = {}) {
  * PLANREVIEW checklist and its larger answer budget never part. `o` the task, `step` a triageCandidates entry.
  * @returns {{ planReview: object|null, agent: object, text: string }}
  */
-function triageStepFile(o, step, promptPath, { base, head = null, judged = null, missionText = null, missionPath = null, ravenseat = 'ravenseat' } = {}) {
+function triageStepFile(o, step, promptPath, { base, head = null, judged = null, missionText = null, missionPath = null, ravenseat = 'ravenseat', parts = [] } = {}) {
   const { planReview, agent } = triageStep({ ...step, id: o.id }, promptPath, { judged });
-  const text = triagePrompt(o, { reason: step.reason, base, head, missionText, missionPath, ravenseat, planReview }) + '\n';
+  const text = triagePrompt(o, { reason: step.reason, base, head, missionText, missionPath, ravenseat, planReview, parts }) + '\n';
   return { planReview, agent, text };
 }
 
@@ -502,8 +542,10 @@ function triageStepFile(o, step, promptPath, { base, head = null, judged = null,
  */
 // `planReview`: { zones } when the same step also does the plan review (DR-1, lib/planReview.js): the fixed checklist and
 // the PLANREVIEW line are added after the triage answer. Left out, the prompt is exactly as before.
-function triagePrompt(o, { reason, base, head = null, missionText = null, missionPath = null, ravenseat = 'ravenseat', planReview = null } = {}) {
+// `parts`: the tasks a packed task was made of; the helper sees when each was added, since the pack itself is always new.
+function triagePrompt(o, { reason, base, head = null, missionText = null, missionPath = null, ravenseat = 'ravenseat', planReview = null, parts = [] } = {}) {
   const PR = require('./planReview.js');
+  const origin = (x) => `added ${x.added_at ?? '?'} by ${x.added_by ?? '?'}${x.approved ? `, approved ${x.approved}` : ''}.`;
   const list = (x) => (Array.isArray(x) && x.length ? x.map((f) => `- \`${f}\``).join('\n') : '- (none listed)');
   const bonus = (Array.isArray(o.bonus) ? o.bonus : []).map((b) => `- ${b.time}: ${b.text}`);
   const budget = answerBudget({ plan: !!planReview, zones: planReview?.zones ?? [] }).toLocaleString('en-US');
@@ -514,7 +556,8 @@ function triagePrompt(o, { reason, base, head = null, missionText = null, missio
     `before a track starts on it: ${reason}. Check the mission against the CURRENT code on \`${base}\`` +
       `${head ? ` (commit ${String(head).slice(0, 12)})` : ''}, in the main tree. Read only.`,
     '',
-    `- Added ${o.added_at ?? '?'} by ${o.added_by ?? '?'}${o.approved ? `, approved ${o.approved}` : ''}.`,
+    `- A${origin(o).slice(1)}`,
+    ...parts.map((x) => `- Part ${x.id}: ${origin(x)}`),
     '',
     '## Owned files',
     '',
@@ -591,6 +634,8 @@ const MECHANICAL_ADDED_BY_RE = /^(?:review-rest|(?:ravenseat )?review-item|base[
 function deterministicPreTriage(o, queue, { now = Date.now(), config = {}, planNeed = false, commitsSince = null, headAt = null } = {}) {
   const no = (reason) => ({ ready: false, reason });
   if (!o || o.status !== 'waiting') return no('not waiting');
+  // BATCH-AUTO-PACK-1 (review round 2): a pack is as old as its parts, never as its own add time.
+  if (isPack(o)) return no('a packed task: its parts are older than the pack');
   if (planNeed) return no('needs plan review');
   const { holdOf } = require('./logic/base.js');
   if (holdOf(o) || o.parked) return no('held or parked');

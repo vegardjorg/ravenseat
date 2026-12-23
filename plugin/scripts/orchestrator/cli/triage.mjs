@@ -110,7 +110,7 @@ export function recordCodeVerdicts(queue, state, { now = new Date().toISOString(
 export function triageReason(queue, o, { now = Date.now() } = {}) {
   const setup = T.triageSetup(CONFIG, queue);
   const mt = missionMtimeMs(o);
-  const t = T.needsTriage(o, queue, { now, setup, missionMtimeMs: mt });
+  const t = T.needsTriage(o, queue, { now, setup, missionMtimeMs: mt, partMtimeMs: missionMtimeMs });
   const planSetup = PR.setupOf(CONFIG);
   const p = planSetup.on ? PR.needsPlanReview(o, queue, { setup: planSetup, zones: zonesReader()(o), missionMtimeMs: mt }) : { need: false };
   // TRIAGE-SKIP-1: owned files unchanged since the base: no triage reason (fill records the code verdict).
@@ -146,6 +146,7 @@ export function writeTriageSteps(queue, steps, { scratch, head }) {
       missionText: m.error ? `(${m.error})` : m.text,
       missionPath: m.path,
       ravenseat: CLI,
+      parts: queue.tasks.filter((x) => (o.merged_from ?? []).includes(x.id)),
     });
     fs.writeFileSync(prompt, text);
     agents.push(agent);
