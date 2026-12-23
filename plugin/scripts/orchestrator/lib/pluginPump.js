@@ -27,7 +27,7 @@
 // process tree is ended (lib/treeRun.js killTree). The answer on stdout is not read.
 //
 // Used by: queue.mjs, queue-board.mjs, lib/hookCatalog.js. Tested in tests/orchestrator/lib/__tests__/pluginPump.test.ts and
-// tests/orchestrator/__tests__/pluginPumpCli.test.ts.
+// tests/orchestrator/__tests__/statusCli.test.ts.
 // =============================================================
 'use strict';
 

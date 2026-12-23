@@ -7,7 +7,7 @@
 // that plugin, a killed reader's position is taken up, an archived or cut log gives no event twice, one reader per project,
 // a hung plugin is ended with what it started; (5) the log is never changed.
 // Unit level: temp folders, the test's own clock and a stub for the plugin's run; no process. The same with real
-// processes (a queue command, the reader twice at once, a hung plugin with a child): __tests__/pluginPumpCli.test.ts.
+// processes (a queue command, the reader twice at once, a hung plugin with a child): __tests__/statusCli.test.ts.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
 import { EventEmitter } from 'node:events';
