@@ -195,6 +195,7 @@ function drawPlugins() {
   main.append(pluginsPage.root);
   renderPlugins();
   if (!demoOn()) readPlugins();
+  if (typeof pluginPanelsAsk === 'function') pluginPanelsAsk('plugins');
 }
 
 /** Reads the list; the page keeps the old one until the answer is here. */
@@ -361,6 +362,7 @@ function trustDialog(l) {
         pluginFact('Version', l.version),
         pluginFact('Files', Number.isInteger(l.fileCount) ? String(l.fileCount) : 'unknown'),
         pluginFact('Runs', el('code', { text: l.run })),
+        l.panels?.length ? pluginFact('Panels on the board', l.panels.map((x, i) => [i ? ', ' : null, x.title, ' ', el('code', { text: x.run })])) : null,
         pluginFact('When', l.events.length + later.length ? eventList(l.events, later) : 'Never'),
         pluginFact('Reads from your environment', l.env.length ? l.env.map((e, i) => [i ? ', ' : null, el('code', { text: e.name }), `${e.help ? ` (${e.help})` : ''}${e.set ? ', set' : e.required ? ', not set' : ', optional'}`]) : 'Nothing'),
       ),
@@ -602,6 +604,8 @@ function installedRow(p) {
       : null,
     el('p', { class: failed ? 'plugin-warning' : 'plugin-meta', text: lastRunText(p.last) }),
     p.notices.filter((n) => !PLUGIN_SAID.test(n)).map((n) => el('p', { class: 'plugin-meta', text: n })),
+    // Where its panels stand, and in which order (board/pluginPanels.js).
+    typeof pluginPanelPicker === 'function' ? pluginPanelPicker(p, pluginsPage.data.installed) : null,
     block ? el('label', { class: 'plugin-block' }, block, ' Stop the step instead of only a note') : null,
     powers.length
       ? el('ul', { class: 'plugin-powers', 'aria-label': `Powers of ${p.title}` }, powers.map((w) =>

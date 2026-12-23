@@ -67,6 +67,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A guide to Ravenseat plugins with the whole catalog, a `playwright-check` plugin that runs your Playwright tests before a merge, and the number of files in the dialog that adds a plugin.
 - A plugin you pick in `pluginDecides` can choose a task's model and effort, change its reviewers and start the tracks with its own program; a task left without a full review is shown as not reviewed, a launch that fails puts a running task back to waiting, also from `cloud send` (a fix round stays in review), and no automatic merge (`run --once --auto-merge` or the pulse's) takes a task a launcher started unless `tracks.autoMerge` is on.
 - See what waits on you in your other projects on this machine, and since when: **Other projects** in the board's Settings, and `ravenseat projects --others`.
+- A plugin can show its own panel (a number, a list, a small table or a simple chart) in Statistics or on top of Flat; you pick the place and the order on the Plugins tab.
 
 ## 0.34.0 (2026-12-22)
 
