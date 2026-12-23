@@ -3146,6 +3146,31 @@ body.room-plans .status-line {
   display: none;
 }
 
+/* Decisions and Checks hide row 2 (board/top.js), so the top is one row there, as in Plans (plans/plans.css):
+   4 + 40 + 4 + the 1 px border = 49 px. */
+body:has(.top-row2[hidden]) {
+  --top-height: 49px;
+}
+
+body:has(.top-row2[hidden]) .top,
+body:has(.top-row2[hidden]) .top.figure-mascot {
+  grid-template: 'mascot row1' 40px / auto minmax(0, 1fr);
+  row-gap: 0;
+}
+
+body:has(.top-row2[hidden]) .top.figure-mascot .mascot {
+  align-self: center;
+  width: 32px;
+  height: 40px;
+}
+
+@media (max-width: 720px) {
+  body:has(.top-row2[hidden]) .top,
+  body:has(.top-row2[hidden]) .top.figure-mascot {
+    grid-template-rows: auto;
+  }
+}
+
 /* On a phone the status line may wrap (focus above Next up), and the palette button drops its key cap. */
 @media (max-width: 720px) {
   .status-line {
@@ -7091,7 +7116,11 @@ body.stale .summary.stuck::before {
   flex-direction: column;
   gap: var(--distance-xs);
 }
-.decide-done-list li {
+.decide-done > .ll {
+  margin-top: var(--distance-sm);
+}
+.decide-done-list li,
+.decide-done-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -7113,11 +7142,13 @@ body.stale .summary.stuck::before {
   font-size: var(--text-xs);
   color: var(--color-on-surface-variant);
 }
-.decide-done-list li.decide-for-item {
+.decide-for-item {
+  display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: calc(var(--distance-xs) / 2);
-  padding-bottom: var(--distance-xs);
+  font-size: var(--text-xs);
+  color: var(--color-on-surface-variant);
 }
 .decide-for-head {
   display: flex;
@@ -7241,13 +7272,8 @@ body.stale .summary.stuck::before {
   font-size: var(--text-sm);
   color: var(--color-on-surface-variant);
 }
-.since-list {
-  list-style: none;
-  margin: var(--distance-sm) 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--distance-xs);
+.since-events > .ll {
+  margin-top: var(--distance-sm);
 }
 .since-event {
   display: flex;
@@ -7890,12 +7916,10 @@ body.stale .summary.stuck::before {
   }
 }
 
-/* ---- The wide board only (from 1200 px): the overview numbers (board/views.js), the Decisions list (board/decide.js),
-   the progress bars and the late mark on a Flat card (board/cards.js), and the Timeline's range and Today. Below 1200 px
+/* ---- The wide board only (from 1200 px): the overview numbers (board/views.js), the progress bars and the late mark on a Flat card (board/cards.js), and the Timeline's range and Today. Below 1200 px
    none of them shows, so the narrow layout is as it was. ---- */
 @media (max-width: 1199.98px) {
   .overview,
-  .decide-inbox,
   .wide-only {
     display: none !important;
   }
@@ -8028,13 +8052,17 @@ body.room-plans .overview {
   .board.decisions:has(> .decide-inbox) > .decide {
     margin: 0;
   }
+
+  .decide-inbox {
+    position: sticky;
+    top: 0;
+    max-height: calc(100vh - var(--top-height) - 2 * var(--distance-lg));
+    overflow-y: auto;
+  }
 }
 
+/* The list stands beside the cards from 1200 px. Below that it is the page, and one card is open at a time. */
 .decide-inbox {
-  position: sticky;
-  top: 0;
-  max-height: calc(100vh - var(--top-height) - 2 * var(--distance-lg));
-  overflow-y: auto;
   border: 1px solid var(--color-outline-variant);
   border-radius: var(--radius-lg);
   background: var(--color-surface-container-lowest);
@@ -8062,15 +8090,57 @@ body.room-plans .overview {
   list-style: none;
 }
 
+.decide-inbox-list li {
+  display: flex;
+  align-items: center;
+  border-top: 1px solid var(--color-outline-variant);
+}
+
+.decide-inbox-list .decide-check {
+  margin: 0 0 0 var(--distance-sm);
+}
+
+.decide-inbox > .decide-bulk {
+  padding: var(--distance-sm);
+  border-top: 1px solid var(--color-outline-variant);
+}
+
+.decide-one {
+  display: flex;
+  align-items: center;
+  gap: var(--distance-sm);
+}
+
+.decide-one-at {
+  margin-inline-start: auto;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-on-surface-variant);
+}
+
+.decide-notice {
+  padding: var(--distance-sm) var(--distance-md);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-container-lowest);
+  font-size: var(--text-sm);
+  color: var(--color-on-surface);
+  overflow-wrap: anywhere;
+}
+
+.decide-notice p {
+  margin: 0;
+}
+
 .decide-inbox-row {
   display: grid;
   grid-template-columns: 8px minmax(0, 1fr) auto;
   gap: var(--distance-2xs) var(--distance-sm);
   align-items: center;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   padding: var(--distance-sm);
   border: 0;
-  border-top: 1px solid var(--color-outline-variant);
   background: transparent;
   color: var(--color-on-surface);
   text-align: start;

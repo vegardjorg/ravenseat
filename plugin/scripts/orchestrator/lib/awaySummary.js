@@ -22,7 +22,7 @@
 //              started, as far as Claude Code reports it); null without session rows
 //   longest_stretch_h  the longest time work ran with no owner action (longestStretch)
 //
-// THE EVENTS (newest first, at most `max`, `more` = the rest): ids, kinds, codes, counts and times only, the same rule
+// THE EVENTS (newest first; all of them, or at most `max` and `more` = the rest. The board gets all and shows 10 a kind): ids, kinds, codes, counts and times only, the same rule
 // as the time log (lib/guardLog.js): never a question's text, an answer, a note or anything an agent wrote. Failures
 // carry `fail: true`, so a view can show them first-class (a red gate is a row, not a footnote). Kinds:
 //   queue-start, queue-idle (AW-5 rows), started, merged (queue.json), gate-red (a track's red gate run), fix-round,
@@ -215,7 +215,7 @@ function collectEvents(queue, rows, from, to) {
  * @param {{ queue: object, rows: object[], from: number, to: number, waiting?: number|null, max?: number }} o
  *   queue with its archive (queueArchive.withArchive), rows = the time log rows (with its archives)
  */
-function awaySummary({ queue, rows, from, to, waiting = null, max = 10 }) {
+function awaySummary({ queue, rows, from, to, waiting = null, max = Infinity }) {
   const q = queue && typeof queue === 'object' ? queue : { tasks: [] };
   const tasks = (Array.isArray(q.tasks) ? q.tasks : []).filter((o) => o && typeof o === 'object');
   const safe = { ...q, tasks };

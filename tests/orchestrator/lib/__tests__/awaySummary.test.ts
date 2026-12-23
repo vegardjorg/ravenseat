@@ -150,6 +150,12 @@ describe('the event list', () => {
     expect(s.events.find((e: { kind: string }) => e.kind === 'question')).toMatchObject({ task: 'EX-4', ref: 'Q1' });
   });
 
+  it('gives every event without a `max`, as the board asks for them', () => {
+    const rows = Array.from({ length: 30 }, (_, i) => ({ time: at(1 + i / 100), event: 'push', task_count: 1 }));
+    const s = AW.awaySummary({ queue: null, rows, from: NOW - 10 * H, to: NOW });
+    expect([s.events.length, s.total_events, s.more]).toEqual([30, 30, 0]);
+  });
+
   it('keeps the newest `max` and counts the rest', () => {
     const { queue, rows } = night();
     const s = AW.awaySummary({ queue, rows, from: NOW - 10 * H, to: NOW, max: 3 });

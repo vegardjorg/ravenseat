@@ -1,0 +1,1 @@
+Changed: Decisions in a window narrower than 1200 px shows the list first and one question at a time, with Next and Back to the list; Since last seen is grouped by kind with every event in reach, and the Decided lists show 10 first.
