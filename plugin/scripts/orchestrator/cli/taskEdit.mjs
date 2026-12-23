@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  a, autoAcceptContext, autoCleanFocus, BASE, GIT_ROOT, branchFor, branchInfo, byName, checkExpect, die, edit, editLogged, focusCleanOut, FX, hasLock, L, lastEntry, LOCK, P,
+  a, autoAcceptContext, autoCleanFocus, BASE, FOLDER, GIT_ROOT, branchFor, branchInfo, byName, checkExpect, die, edit, editLogged, focusCleanOut, FX, hasLock, L, lastEntry, LOCK, P,
   missionMovedJson, missionMovedLine, moveLongMission, PREFIX, pulseCursor, read, readCursor, readMission, readPlans, require, undoHint, val, values, CONFIG, CLI, G, git,
   restoreArchived,
 } from './context.mjs';
@@ -665,19 +665,22 @@ export function cmdEdit() {
     );
   else {
     console.log(`${id} changed: ${changedField.join(', ')}`);
-    for (const x of editChecks) console.log(x);
+    // OUTPUT-REPEAT-1: of the advice warnings, only the ones the last edit of this task did not say already.
+    const warned = {};
+    if ('mission' in field || bonus != null) warned.checks = editChecks;
+    if ('done_when' in field) warned.done_when = [require('./lib/doneCheck.js').doneWhenWarning(id, field.done_when, { root: GIT_ROOT })];
+    if ('description' in field) warned.description = [descriptionLine];
+    // CX-0a fix round 1 (L4): an edit that set the client or the class warns when a read-only client gets writing work.
+    if (['client', 'runner', 'class'].some((k) => k in field)) warned.client = [TF.clientWarning(read().tasks.find((x) => x.id === id))];
+    const news = rememberWarnings(id, warned);
+    for (const x of news.show.checks ?? []) console.log(x);
     for (const x of parkWarnings) console.log(x);
     if (ownerNotNeeded) console.log(OWNER_NOT_NEEDED);
     for (const x of ownedGlobs.notes) console.log(`Note: ${x}`);
     for (const m of missionMoved) console.log(missionMovedLine(m));
     printLinkWarning(links, 'changed');
-    if ('done_when' in field) { const w = require('./lib/doneCheck.js').doneWhenWarning(id, field.done_when, { root: GIT_ROOT }); if (w) console.log(w); }
-    if (descriptionLine) console.log(descriptionLine);
-    // CX-0a fix round 1 (L4): an edit that set the client or the class warns when a read-only client gets writing work.
-    if (['client', 'runner', 'class'].some((k) => k in field)) {
-      const cw = TF.clientWarning(read().tasks.find((x) => x.id === id));
-      if (cw) console.log(cw);
-    }
+    for (const kind of ['done_when', 'description', 'client']) for (const x of news.show[kind] ?? []) console.log(x);
+    if (news.same) console.log(`(${news.same} warning(s) as at the last edit of ${id}, not repeated)`);
     // FEEDBACK #77: an edit that set the mission gets the same one WARNING line as add when it has hidden bidi or
     // control characters (code points only, lib/helperScan.js). Read after the write, so a moved or file mission counts.
     if ('mission' in field) {
@@ -692,6 +695,72 @@ export function cmdEdit() {
       );
     if (undoHint()) console.log(undoHint());
   }
+}
+
+/** OUTPUT-REPEAT-1: what `edit` last warned about, per task: { "<id>": { "<kind>": ["<line>"] } }, newest last. */
+const EDIT_WARNED_FILE = 'edit-warned.json';
+const EDIT_WARNED_TASKS = 200;
+/** The shared-owner line (lib/startChecks.js sharedOwnerLine): its head, and the tasks with their files. */
+const SHARED_FILES = /^(WARNING: \S+ shares owned files with )(.+?)( and no depends_on path joins them)/;
+
+/**
+ * OUTPUT-REPEAT-1: which of this edit's warnings to show, against what the last edit of the task warned about. A line
+ * said then is only counted (`same`); a new or changed one is shown whole, except the shared files line: once it has been
+ * shown in full, a changed one is the number of files and the task ids. `keep` is the new record: the kinds this edit
+ * checked replaced, the others as they were. Pure.
+ * @param {Record<string, (string|null)[]>} warned the lines per kind this edit checked
+ * @param {Record<string, unknown>} before the record from the last edit ({} = none)
+ * @returns {{ show: Record<string, string[]>, same: number, keep: Record<string, string[]> }}
+ */
+export function newWarnings(warned, before) {
+  const show = {};
+  const keep = { ...before };
+  let same = 0;
+  for (const [kind, all] of Object.entries(warned)) {
+    const lines = all.filter(Boolean);
+    const old = Array.isArray(before[kind]) ? before[kind] : [];
+    const sharedBefore = old.some((l) => SHARED_FILES.test(String(l)));
+    show[kind] = [];
+    for (const line of lines) {
+      if (old.includes(line)) same += 1;
+      else show[kind].push(sharedBefore ? shortShared(line) : line);
+    }
+    keep[kind] = lines;
+  }
+  return { show, same, keep };
+}
+
+/** The shared files line with the files as a count: "WARNING: A shares 3 owned file(s) with B, C ...". Other lines as they are. */
+function shortShared(line) {
+  const m = SHARED_FILES.exec(line);
+  if (!m) return line;
+  const groups = [...m[2].matchAll(/(\S+) \([a-z]+: (.*?)\)(?=, \S+ \([a-z]+: |$)/g)];
+  if (!groups.length) return line;
+  const files = new Set(groups.flatMap((g) => g[2].split(', ')));
+  return `${m[1].replace('shares owned files', `shares ${files.size} owned file(s)`)}${groups.map((g) => g[1]).join(', ')}${m[3]} (changed since the last edit).`;
+}
+
+/** newWarnings against <data folder>/edit-warned.json, which then holds this edit. No or unreadable record: all shown. */
+function rememberWarnings(id, warned) {
+  const file = path.join(FOLDER, EDIT_WARNED_FILE);
+  let all = {};
+  try {
+    const j = require('./lib/stateFile.js').parseJson(fs.readFileSync(file, 'utf8'));
+    if (j && typeof j === 'object' && !Array.isArray(j)) all = j;
+  } catch {
+    all = {}; // error-ignored: no memory, so every warning is shown
+  }
+  const before = Object.hasOwn(all, id) && all[id] && typeof all[id] === 'object' ? all[id] : {};
+  const r = newWarnings(warned, before);
+  if (!Object.keys(warned).length) return r;
+  try {
+    delete all[id];
+    const next = Object.fromEntries([...Object.entries(all), [id, r.keep]].slice(-EDIT_WARNED_TASKS));
+    require('./lib/store/fileBackend.js').writeText(file, `${JSON.stringify(next)}\n`);
+  } catch {
+    // error-ignored: the warnings are shown again at the next edit
+  }
+  return r;
 }
 
 /**

@@ -71,10 +71,10 @@ const CHILD_TIMEOUT_MS = 120_000;
 const FLOG = require('./lib/findingLog.js');
 const LM = require('./lib/liteMode.js');
 
+// OUTPUT-REPEAT-1: two lines after an error (the ways to close one item, and the help command that has every form).
 const USE =
-  'review-item <task> [--json] | review-item <task> <item> --commit <sha> [--fixed-elsewhere "<why>"] | --done "<what>" | --task <id> | --batch | ' +
-  '--reject <false-positive|pre-existing|duplicate|wont-fix> --note "<one sentence>" [--by "..."] | review-item <task> --defer-all-L | ' +
-  'review-item <task> --round <n> --commit <sha> | review-item <task> --map "<item>=<task|batch|fixed:sha>,..."';
+  '\nreview-item <task> <item> --commit <sha> | --done "<what>" | --task <id> | --batch | --reject <code> --note "<why>"' +
+  `\nEvery form (--round, --map, --defer-all-L, --fixed-elsewhere, --json): ${CLI} help review-item`;
 
 /**
  * The reviewer reports of a task: one per reviewer transcript, with the type, the time its last done row was written,

@@ -226,6 +226,9 @@ const LIST = [
       'clear-end.json',
       // SESSION-SIZE-WARN-1: the day the session log size warning was last shown (lib/sessionLogSize.js STATE_FILE).
       'session-log-warn.json',
+      // OUTPUT-REPEAT-1: what `edit` last warned about per task (cli/taskEdit.mjs EDIT_WARNED_FILE), and the large foreign
+      // skills already named per session after a compaction (lib/contextGuard.js SKILL_NOTICE_FILE).
+      'edit-warned.json', 'skill-notice.json',
     ],
     note: 'one small JSON each: cursors, caches and per-feature state',
   },

@@ -411,11 +411,43 @@ const archivedLine = (o) =>
   `ARCHIVED (read-only): ${o.id} is ${o.status}, moved ${o.archived_at ?? '(time unknown)'} to ${qa().archiveFile(FOLDER)} ` +
   '(history.archiveDoneAfterDays). A new task that depends on it brings it back.';
 
+/** OUTPUT-REPEAT-1: `info --json` without --full keeps this many of the newest remarks. */
+const INFO_REMARKS = 3;
+
+/**
+ * OUTPUT-REPEAT-1: the task as `info --json` prints it: without the closed review findings, the cost and the older
+ * remarks, which were most of up to 27,000 characters and are seldom what the reader came for. `left_out` names every
+ * field that was cut and the command that prints it all; a task with nothing to cut is printed as it is. Pure.
+ * @param {object} o the task
+ * @param {{ cli?: string }} [opts]
+ */
+export function infoJson(o, { cli = CLI } = {}) {
+  const out = { ...o };
+  const left = {};
+  if (Array.isArray(o.review_items)) {
+    // Only a finding that says it is closed goes; one with any other status, or none, stays.
+    const kept = o.review_items.filter((x) => x?.status !== 'closed');
+    if (kept.length < o.review_items.length) {
+      out.review_items = kept;
+      left.review_items = `${o.review_items.length - kept.length} closed of ${o.review_items.length}`;
+    }
+  }
+  if (o.cost != null) {
+    delete out.cost;
+    left.cost = 'all of it';
+  }
+  if (Array.isArray(o.remarks) && o.remarks.length > INFO_REMARKS) {
+    out.remarks = o.remarks.slice(-INFO_REMARKS);
+    left.remarks = `the ${o.remarks.length - INFO_REMARKS} oldest of ${o.remarks.length}`;
+  }
+  return Object.keys(left).length ? { ...out, left_out: { ...left, all: `${cli} info ${o.id} --json --full` } } : o;
+}
+
 /** `ravenseat info` (the usage is at the top of queue.mjs). */
 export function cmdInfo() {
   // ---- Fixed lookups instead of `node -e` against queue.json ----
   const id = positional(1, ['--field'])[0];
-  if (!id) die('info <id> [--field <name>] [--json] [--history]');
+  if (!id) die('info <id> [--field <name>] [--json [--full]] [--history]');
   // An archived task (lib/queueArchive.js, history.archiveDoneAfterDays) is shown read-only, with a line that says so.
   const infoQueue = qa().withArchive(read(), FOLDER);
   const o = infoQueue.tasks.find((x) => x.id === id);
@@ -433,7 +465,7 @@ export function cmdInfo() {
     const v = L.infoField(o, field);
     if (v === undefined) die(`${id} does not have the field ${field}`);
     console.log(L.infoValueText(v));
-  } else if (a.includes('--json')) console.log(JSON.stringify(o, null, 2));
+  } else if (a.includes('--json')) console.log(JSON.stringify(a.includes('--full') ? o : infoJson(o), null, 2));
   else
     for (const l of L.infoView(o, {
       fixedBy: FX.fixedBy(id, infoQueue.tasks),

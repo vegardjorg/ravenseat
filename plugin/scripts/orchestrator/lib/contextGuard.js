@@ -558,7 +558,122 @@ const AFTER_COMPACT_CAPS = Object.freeze({
   questions: 2_000,
   questionText: 400,
   chat: 120,
+  skill: 400,
 });
+
+/** OUTPUT-REPEAT-1: how many steps the FOCUS line names after a compaction. */
+const FOCUS_IDS = 5;
+
+/**
+ * Pure (OUTPUT-REPEAT-1): the queue view with its FOCUS line (lib/logic/ranking.js focusText) cut to the first five ids
+ * and the count, since a long order with every title was most of the view. The rest and until part stays. `order` =
+ * queue.focus.order ("task:A-1", "project:x"); no order, or no such line: the view as it is.
+ */
+function shortFocus(show, order) {
+  const text = String(show ?? '');
+  if (!Array.isArray(order) || !order.length) return text;
+  const ids = order.slice(0, FOCUS_IDS).map((s) => String(s).slice(String(s).indexOf(':') + 1));
+  const more = order.length - ids.length;
+  return text.replace(
+    /^(FOCUS(?: ".*?")?: )1 .*( · rest (?:fills free slots|waiting).*)$/m,
+    (_, head, tail) => `${head}${ids.join(' → ')} (${more ? `+${more} more, ` : ''}${order.length} in all)${tail}`,
+  );
+}
+
+// ---- OUTPUT-REPEAT-1: a large skill that is not Ravenseat's own, named once per session after a compaction -----------
+
+/** A skill text over this many characters is named. */
+const SKILL_NOTICE_CHARS = 20_000;
+/** <data folder>/skill-notice.json: { "<session id>": { pos, said: ["<skill>"] } }, newest last. */
+const SKILL_NOTICE_FILE = 'skill-notice.json';
+const SKILL_NOTICE_SESSIONS = 20;
+
+/** Is this skill Ravenseat's own? By its name ("ravenseat:queue") or its path ("plugin:ravenseat:queue"). */
+function ownSkill(name, from) {
+  return require('./productNames.js').PLUGIN_NAMES.some((n) => String(name).startsWith(`${n}:`) || String(from ?? '').startsWith(`plugin:${n}:`));
+}
+
+/**
+ * Pure: the large foreign skills in transcript text, as [{ name, chars }]. A skill's text is in the row that loaded it
+ * (`invokedSkill` beside the message), and again in the `invoked_skills` attachment after a compaction, which cuts it at
+ * exactly 20,000 characters, so there a text of that length counts as over. A row that cannot be read is skipped.
+ */
+function largeForeignSkills(text) {
+  const found = new Map();
+  const add = (name, from, chars, over) => {
+    if (typeof name !== 'string' || !name || !over || ownSkill(name, from)) return;
+    found.set(name, Math.max(chars, found.get(name) ?? 0));
+  };
+  for (const line of String(text ?? '').split('\n')) {
+    if (!line.includes('"invokedSkill"') && !line.includes('"invoked_skills"')) continue;
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      continue; // error-ignored: a half-written row
+    }
+    if (row?.invokedSkill && typeof row.invokedSkill === 'object') {
+      const content = row.message?.content;
+      const chars = typeof content === 'string' ? content.length : (Array.isArray(content) ? content : []).reduce((n, p) => n + (typeof p?.text === 'string' ? p.text.length : 0), 0);
+      add(row.invokedSkill.name, row.invokedSkill.path, chars, chars > SKILL_NOTICE_CHARS);
+    }
+    if (row?.attachment?.type === 'invoked_skills' && Array.isArray(row.attachment.skills))
+      for (const s of row.attachment.skills) {
+        const chars = typeof s?.content === 'string' ? s.content.length : 0;
+        add(s?.name, s?.path, chars, chars >= SKILL_NOTICE_CHARS);
+      }
+  }
+  return [...found].map(([name, chars]) => ({ name, chars }));
+}
+
+/**
+ * The notice for the large foreign skills this session loaded since the last time, or '' when there is none new. Reads
+ * only the new part of the transcript, in pieces. Advice only: anything that fails gives no notice and no error. `save`
+ * records what was said; the hook calls it after its output is written, so a notice nobody got comes again.
+ * @param {{ transcript?: string|null, sessionId?: string|null, folder: string }} o
+ * @returns {{ text: string, save: () => void }}
+ */
+function foreignSkillNotice({ transcript, sessionId, folder }) {
+  const none = { text: '', save: () => {} };
+  try {
+    if (!transcript || !sessionId) return none;
+    const fs = require('fs');
+    const file = require('path').join(folder, SKILL_NOTICE_FILE);
+    let all = {};
+    try {
+      const j = require('./stateFile.js').parseJson(fs.readFileSync(file, 'utf8'));
+      if (j && typeof j === 'object' && !Array.isArray(j)) all = j;
+    } catch {
+      all = {}; // error-ignored: no record yet, so the whole transcript is read
+    }
+    const mine = Object.hasOwn(all, sessionId) ? all[sessionId] : null;
+    const said = Array.isArray(mine?.said) ? mine.said.map(String) : [];
+    const found = new Map();
+    const { pos } = require('./trackGuard.js').countCompactionsFrom(transcript, { pos: mine?.pos }, {
+      count: (text) => {
+        for (const s of largeForeignSkills(text)) if (!said.includes(s.name)) found.set(s.name, Math.max(s.chars, found.get(s.name) ?? 0));
+        return 0;
+      },
+    });
+    const list = [...found].map(([name, chars]) => `${shortLine(name.replace(/[^\w:.@/ -]/g, ''), 60)} (${chars === SKILL_NOTICE_CHARS ? 'over 20,000' : `about ${Math.round(chars / 1000)},000`} characters)`);
+    const text = list.length
+      ? `Large skill in the context, not from Ravenseat: ${list.slice(0, 2).join(', ')}${list.length > 2 ? ` and ${list.length - 2} more` : ''}. ` +
+        'It is carried along in every turn. Next time look such things up in a helper agent, which returns only the answer.'
+      : '';
+    const save = () => {
+      try {
+        delete all[sessionId];
+        const next = Object.fromEntries([...Object.entries(all), [sessionId, { pos, said: [...said, ...found.keys()] }]].slice(-SKILL_NOTICE_SESSIONS));
+        require('./store/fileBackend.js').writeText(file, `${JSON.stringify(next)}\n`);
+      } catch {
+        // error-ignored: the notice then comes once more
+      }
+    };
+    return { text, save };
+  } catch {
+    return none; // error-ignored: advice only
+  }
+}
 /**
  * COMMS-FORMAT-1 (owner 17.12): the chat format reminder, one line in the after-compact core. The queue skill's body
  * is summarized away by compaction, so the hard rules come back here (the full text: skill-queue-details.md "Chat format").
@@ -778,6 +893,8 @@ function ownerQuestionsModeLine(ownerQuestions) {
  *   entries; the rest by count and id) and the queue view each get their own cap after it, in that order.
  *   `handover` (HANDOVER-PRUNE-1) = queueHandover.handoverBlock: in the core right after the resume instruction, at most
  *   AFTER_COMPACT_HANDOVER_MAX; it replaces the active and unpushed lines, and the resume step 1 points to it.
+ *   OUTPUT-REPEAT-1: `focusOrder` = queue.focus.order, for the short FOCUS line (shortFocus); `skill` = the notice about a
+ *   large foreign skill (foreignSkillNotice), in the core.
  *   `clear` = after /clear, not a compaction; `idle` = that clear had no push window, only an idle queue (idleClearResume).
  */
 function afterCompactText({
@@ -799,6 +916,8 @@ function afterCompactText({
   owner = null,
   away = null,
   handover = null,
+  focusOrder = null,
+  skill = null,
   clear = false,
   idle = false,
 }) {
@@ -837,6 +956,7 @@ function afterCompactText({
   core.push(resumeText(mode, { handover: Boolean(block), clear }));
   if (block) core.push(block);
   core.push(clip(CHAT_FORMAT_LINE, C.chat, '…'));
+  if (str(skill)) core.push(clip(str(skill), C.skill, '…'));
   const cli = require('./projectRoot.js').cliCommand();
   core.push(
     `Full state: \`${cli} show\` (the queue), \`${cli} decide\` (every open decision with its choices), ` +
@@ -862,7 +982,7 @@ function afterCompactText({
   // With choices, they follow numbered on their own lines (the owner answers with ravenseat resolve <id> --choice <n>).
   const questionsPart = questionsBlock(question, Math.max(0, Math.min(C.questions, left - AFTER_COMPACT_OVERFLOW_ROOM)));
   left -= questionsPart.length;
-  const v = String(show ?? '').trimEnd();
+  const v = shortFocus(show, focusOrder).trimEnd();
   const showPart = clip(v, Math.max(0, Math.min(C.show, left)), '\n… (truncated; run ravenseat show)');
   const text = [head, rulesPart, modeLine, unpushedLine, questionsPart, restorePart, showHead]
     .filter(Boolean)
@@ -1240,6 +1360,9 @@ module.exports = {
   CHAT_FORMAT_LINE,
   AFTER_COMPACT_HANDOVER_MAX,
   activeTasks,
+  SKILL_NOTICE_FILE,
+  largeForeignSkills,
+  foreignSkillNotice,
   afterCompactText,
   orchestratorRules,
   RULES_HEADING,

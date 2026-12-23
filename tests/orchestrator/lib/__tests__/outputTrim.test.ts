@@ -149,6 +149,30 @@ describe('real vitest output, a green run', () => {
   }, 90_000);
 });
 
+// OUTPUT-REPEAT-1: npm's own update notice is noise in every run; nothing else that npm says is.
+describe("npm's update notice", () => {
+  const NOTICE = [
+    'npm notice',
+    'npm notice New major version of npm available! 10.9.2 -> 11.6.0',
+    'npm notice Changelog: https://github.com/npm/cli/releases/tag/v11.6.0',
+    'npm notice To update run: npm install -g npm@11.6.0',
+    'npm notice',
+  ];
+
+  it('is left out, and every other line stays', () => {
+    const out = T.trim(['built in 3 s', 'npm notice publishing as x', ...NOTICE, 'npm warn deprecated y'].join('\n'), { exitCode: 0 }).text;
+    expect(out).not.toMatch(/version of npm|Changelog:|To update run/);
+    for (const l of ['built in 3 s', 'npm notice publishing as x', 'npm warn deprecated y']) expect(out).toContain(l);
+  });
+
+  it('a red heavy run keeps all its error lines', () => {
+    const errors = ['Error: boom', 'npm error code ELIFECYCLE', 'npm error Changelog: not a notice', '    at x (a.js:1:2)'];
+    const out = T.trim([errors[0], ...NOTICE, ...errors.slice(1)].join('\n'), { exitCode: 1 }).text;
+    for (const l of errors) expect(out).toContain(l);
+    expect(out).not.toMatch(/version of npm/);
+  });
+});
+
 describe('when unsure, the line stays', () => {
   it('no FAIL header: every console block is kept (a crash before the report)', () => {
     const text = 'stdout | x.test.ts > a\nhello\n\nError: Cannot find module "y"\n    at load (z.js:1:1)\n';

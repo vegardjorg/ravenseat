@@ -148,6 +148,32 @@ describe('a clean queue and the line', () => {
   });
 });
 
+// OUTPUT-REPEAT-1: a dead dependency is said once a day, or when its line changes; the other kinds every time.
+describe('deadOnceADay (the pulse lines)', () => {
+  const HOUR = 60 * MIN;
+  const dead = (text: string) => ({ kind: 'dead-dependency', text });
+  const load = () => import('../../../../plugin/scripts/orchestrator/cli/sweep.mjs');
+
+  it('says a dead dependency once, again after a day, and a changed one at once', async () => {
+    const { deadOnceADay } = await load();
+    const other = { kind: 'no-agent', text: 'X is marked running' };
+    const first = deadOnceADay([dead('A waits on B'), other], {}, NOW);
+    expect(first.show).toHaveLength(2);
+    const soon = deadOnceADay([dead('A waits on B'), other], first.dead, NOW + HOUR);
+    expect(soon.show).toEqual([other]);
+    // The time is when it was last said, not when it was last seen.
+    expect(deadOnceADay([dead('A waits on B')], soon.dead, NOW + 24 * HOUR).show).toHaveLength(1);
+    expect(deadOnceADay([dead('A waits on B, C')], soon.dead, NOW + HOUR).show).toHaveLength(1);
+    // Gone and back: a new line.
+    expect(deadOnceADay([dead('A waits on B')], deadOnceADay([], soon.dead, NOW + HOUR).dead, NOW + 2 * HOUR).show).toHaveLength(1);
+  });
+
+  it('a time that is not one, or lies ahead, means the line is said', async () => {
+    const { deadOnceADay } = await load();
+    for (const at of ['x', null, new Date(NOW + HOUR).toISOString()]) expect(deadOnceADay([dead('t')], { t: at }, NOW).show).toHaveLength(1);
+  });
+});
+
 describe('sweepDue (pulse-check trigger)', () => {
   it('runs when there was no sweep, and at most every 30 min otherwise', () => {
     expect(QS.sweepDue({ lastAt: NaN, now: NOW })).toBe(true);

@@ -23,6 +23,7 @@ import { proposeRuleGates } from '../catalog.mjs';
 import { recordCommits, secretWhere } from './receiveChecks.mjs';
 import { stopOnMovedPin, trackEvidenceQuery, trackGates } from './evidence.mjs';
 import { batchSlotLine } from './batchSlotLine.mjs';
+import { printStartBlock } from './receive.mjs';
 
 const GUIDANCE = require('./lib/guidance.js');
 const WI = require('./lib/wiringItems.js');
@@ -406,8 +407,10 @@ export function receiveRecord({
             ? `Raised review (${x.type}): ${x.reasons.join('; ')}.`
             : `Helper agent ${x.type}: ${x.reasons.join(', ')} (ravenseat helpers off ${x.type} turns it off).`,
     );
+  // OUTPUT-REPEAT-1: with reviewers, their start lines and the merge line are one block the summary prints, once.
+  const startBlock = [];
   if (prompts.length)
-    for (const l of L.concurrentBlock(
+    startBlock.push(...L.concurrentBlock(
       // REVIEW-SHA-1 fix round 1 (H1): with a binding, the dispatch line is a pointer message that carries it, so the
       // reviewer's first message binds its report however the orchestrator starts it (the file's content holds it too).
       // HN-4: neutral helper descriptors (role, prompt, message); the running host's adapter writes the lines.
@@ -417,8 +420,7 @@ export function receiveRecord({
         bare: customReviewers.has(p.type),
         ...(p.binding ? { message: require('./lib/reviewItems.js').reviewerMessage(p.file, p.binding) } : {}),
       })),
-    ))
-      console.log(l);
+    ));
   else
     console.log(
       `Class ${o0.class}: no review (config().reviewers has none for the class, and no helper agent is on and hits).`,
@@ -426,11 +428,14 @@ export function receiveRecord({
   // CLW-2: a report delivery (class U, no commits) has nothing to merge; the line says how it ends instead.
   if (reportOnly) console.log(reportDoneLine(id, { reviewed: prompts.length > 0, cli: CLI }));
   // A PARTIAL delivery was told above not to be merged, and what to do next.
-  else if (result?.status !== 'PARTIAL') console.log(
+  else if (result?.status !== 'PARTIAL') {
     // merge finds the scratchpad in the task or the environment; a folder given only with this command must be given again.
-    `Merge (${prompts.length ? 'after an approved review, ' : ''}from Bash): ${CLI} merge ${id}${o0.scratchpad || process.env.QUEUE_SCRATCHPAD ? '' : ` --scratchpad "${scratch}"`}  ` +
-      `(by hand: merge-track.mjs ${branch} --wave-base ${o0.head_start ?? '<HEAD at start>'})`,
-  );
+    const mergeLine = `Merge (${prompts.length ? 'after an approved review, ' : ''}from Bash): ${CLI} merge ${id}${o0.scratchpad || process.env.QUEUE_SCRATCHPAD ? '' : ` --scratchpad "${scratch}"`}  ` +
+      `(by hand: merge-track.mjs ${branch} --wave-base ${o0.head_start ?? '<HEAD at start>'})`;
+    if (startBlock.length) startBlock.push(mergeLine);
+    else console.log(mergeLine);
+  }
+  if (startBlock.length) printStartBlock(startBlock);
   if (result?.status !== 'PARTIAL' && !reportOnly) { const slot = batchSlotLine(id); if (slot) console.log(slot); }
   // The end of a track is a natural checkpoint for the parallelism.
   parallelWarning();

@@ -1,0 +1,1 @@
+Changed: Commands say a repeated line once: reviewer start lines, edit warnings, dead dependencies and the focus list are shorter, `info --json` names what it left out (`--full` prints it), and a large skill that is not Ravenseat's is named once after a compaction.

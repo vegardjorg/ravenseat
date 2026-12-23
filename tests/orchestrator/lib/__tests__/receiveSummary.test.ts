@@ -62,6 +62,48 @@ describe('the receive summary block (RECEIVE-SUMMARY-1)', () => {
     ]);
   });
 
+  // OUTPUT-REPEAT-1 (acceptance 1): the block goes to the summary and is printed nowhere else.
+  it('receive prints each reviewer start line exactly once, with the review binding, and autonomy still lifts the block', async () => {
+    const R = await load();
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const RI = require('../../../../plugin/scripts/orchestrator/lib/reviewItems.js');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { liftReceiveLines } = require('../../../../plugin/scripts/orchestrator/lib/autonomy.js');
+    const binding = 'REVIEW-BINDING task=X commit=880cc399 round=1';
+    const agents = ['reviewer', 'reviewer-tests'].map((role) => ({
+      role,
+      prompt: `C:/s/rev-X/reviewer-${role}.md`,
+      message: RI.reviewerMessage(`C:/s/rev-X/reviewer-${role}.md`, binding),
+    }));
+    const block: string[] = [...L.concurrentBlock(agents), 'Merge (after an approved review, from Bash): ravenseat merge X  (by hand: x)'];
+    const out = fakeOut();
+    const proc = new EventEmitter();
+    R.startSummary('X', { out: out as never, proc: proc as never });
+    const say = (s: string) => void (out as { write: (s: string) => boolean }).write(`${s}\n`);
+    for (const l of RUN.slice(0, 9)) say(l);
+    R.printStartBlock(block, say);
+    say('One line after the block');
+    proc.emit('exit', 0);
+    const lines = out.text().trimEnd().split('\n');
+    const starts = lines.filter((l) => l.includes('subagent_type='));
+    expect(starts).toEqual(block.slice(1, 3));
+    for (const l of starts) expect(l).toContain(binding);
+    expect(lines.slice(-block.length - 1)).toEqual([...block, 'END SUMMARY X']);
+    expect(lines.find((l) => l.startsWith('SUMMARY X ('))).toBe(
+      'SUMMARY X (WIRE lines: not read; 4 key line(s) copied from above; the start lines are only here):',
+    );
+    expect(liftReceiveLines(out.text(), 'X')).toEqual({ reviewers: block.slice(0, 3), merge: block[3], ready: false });
+  });
+
+  it('without a summary running the start block is printed at once', async () => {
+    const R = await load();
+    const said: string[] = [];
+    R.printStartBlock(['a', 'b'], (l: string) => void said.push(l));
+    expect(said).toEqual(['a', 'b']);
+  });
+
   it('cicd-RV115: the Antigravity client\'s start line is copied as the subagent_type form is (lib/autonomy.js AGENT_LINE)', async () => {
     const R = await load();
     const line = 'Antigravity dispatch intent {"subagent_type":"ravenseat:reviewer","prompt":"Read C:/s/rev-X/reviewer-reviewer.md"}';

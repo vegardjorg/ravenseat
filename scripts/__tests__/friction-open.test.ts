@@ -14,6 +14,7 @@ import {
   openFrictionLines,
   parseFrictionRows,
   rowTime,
+  shownMemory,
 } from '../friction-open.mjs';
 
 const NOW = new Date(2026, 11, 17, 12, 0);
@@ -79,6 +80,13 @@ describe('isClosedStatus', () => {
     expect(isClosedStatus('task SETUP-SYNC-1')).toBe(true);
   });
 
+  it('closes a status of closed or tasks too (OUTPUT-REPEAT-1)', () => {
+    expect(isClosedStatus('closed 20.12: not ours')).toBe(true);
+    expect(isClosedStatus('tasks A-1, B-2')).toBe(true);
+    expect(isClosedStatus('not closed')).toBe(false);
+    expect(isClosedStatus('tasks')).toBe(false);
+  });
+
   it('keeps open, fixed without a sha and free text open', () => {
     expect(isClosedStatus('open')).toBe(false);
     expect(isClosedStatus('fixed (practice)')).toBe(false);
@@ -134,6 +142,21 @@ describe('collect on a repo folder', () => {
     put('scripts/.queue/queue.json', JSON.stringify({ tasks: [{ id: 'A', title: 'Close FR-2', mission: 'x' }] }));
     put('scripts/.queue/queue-archive.json', JSON.stringify({ version: 1, tasks: [{ id: 'B', title: 't', mission: 'covers FR-12' }] }));
     expect(collect(root, NOW)).toEqual([expect.stringMatching(/^FRICTION NO TASK: FR-6 \(27h\) /)]);
+  });
+
+  it('the hook shows the list only when it changed; an older age alone is no change (OUTPUT-REPEAT-1)', () => {
+    put('plans/friction-log.md', LOG);
+    const pulse = JSON.stringify({ tool_input: { command: 'ravenseat pulse-check' } });
+    const line = (id: string, age: string) => `FRICTION NO TASK: ${id} (${age}) text`;
+    const show = (...lines: string[]) => hookOutput(pulse, () => lines, shownMemory(root));
+    expect(show(line('FR-2', '11d'))).toContain('FR-2');
+    expect(show(line('FR-2', '12d'))).toBe('');
+    expect(show(line('FR-2', '12d'), line('FR-6', '27h'))).toContain('FR-6');
+    expect(show()).toBe('');
+    expect(show(line('FR-2', '12d'))).toContain('FR-2');
+    // The record cannot be read: shown.
+    put('plans/.friction-shown.json', '{ not json');
+    expect(show(line('FR-2', '12d'))).toContain('FR-2');
   });
 
   it('treats a broken queue file as no tasks and never throws', () => {
