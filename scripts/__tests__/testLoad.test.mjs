@@ -28,14 +28,18 @@ import {
   ciMaxWorkers,
   fixedArgs,
   fixedLine,
+  guardFilesAtOnce,
   loadLine,
   loadPlan,
   memoryCap,
   overloadLine,
   poolFor,
   resolveWorkers,
+  underWidth,
   vitestLoadArgs,
 } from '../test-load.mjs';
+import { coreCount, widthFor } from '../lib/testWidth.mjs';
+import { guardTestArgs } from '../test-changed.mjs';
 
 const roots = [];
 afterAll(() => {
@@ -176,6 +180,45 @@ describe('poolFor: the memory cap (TESTRAM-1)', () => {
   });
 });
 
+describe('the width of a run while other test runs are active (TEST-WIDTH-1)', () => {
+  const env = (n) => ({ RAVENSEAT_TEST_WIDTH: String(n) });
+
+  it('sets the unit workers and the e2e forks of vitest; the memory limit still applies, and the lower number wins', () => {
+    expect(poolFor({ argv: ['run'], env: env(4), cores: 8, ...freeAt(60) })).toEqual({ maxWorkers: '50%', maxForks: 4, workers: 4, forks: 4, reason: null });
+    expect(poolFor({ argv: ['run'], env: env(3), cores: 8, ...freeAt(60) })).toEqual({ maxWorkers: 3, maxForks: 3, workers: 3, forks: 3, reason: 'other test runs are active: 3 e2e forks' });
+    expect(poolFor({ argv: ['run'], env: env(3), cores: 8, ...freeAt(20) })).toMatchObject({ workers: 3, forks: 2, reason: 'free memory 20 %: 2 e2e forks' });
+    expect(poolFor({ argv: ['run'], env: env(1), cores: 8, ...freeAt(20) })).toMatchObject({ workers: 1, forks: 1, reason: 'other test runs are active: 1 e2e fork' });
+    // Over 8 cores half the cores is more than the widest run: a run alone takes 4 unit workers, not 8.
+    expect(poolFor({ argv: ['run'], env: env(4), cores: 16, ...freeAt(60) })).toEqual({ maxWorkers: 4, maxForks: 4, workers: 4, forks: 4, reason: null });
+    // A small machine already has fewer: the width never raises a count.
+    expect(poolFor({ argv: ['run'], env: env(2), cores: 2, ...freeAt(60) })).toMatchObject({ maxWorkers: '50%', forks: 1, reason: null });
+  });
+
+  it('a count named on the command line stands, CI is unchanged, and RAVENSEAT_TEST_LOAD=off turns it off', () => {
+    expect(poolFor({ argv: ['run', '--maxWorkers=4'], env: env(1), cores: 8, ...freeAt(60) })).toMatchObject({ workers: 4, forks: 4, reason: null });
+    expect(poolFor({ argv: ['run', '--poolOptions.forks.maxForks=3'], env: env(1), cores: 8, ...freeAt(60) })).toMatchObject({ workers: 1, forks: 3, reason: null });
+    expect(poolFor({ argv: [], env: { CI: 'true', ...env(1) }, cores: 4 })).toEqual({ maxWorkers: '50%', maxForks: null, workers: 2, forks: null });
+    expect(poolFor({ argv: ['run'], env: { RAVENSEAT_TEST_LOAD: 'off', ...env(1) }, cores: 8, ...freeAt(60) })).toMatchObject({ workers: 4, forks: 4 });
+  });
+
+  it('sets the guard test files at once, for test:guards and test:changed; without a width each keeps today\'s count', () => {
+    expect([null, 4, 3, 1].map((width) => guardFilesAtOnce({ cores: 8, width }))).toEqual([4, 4, 3, 1]);
+    expect(guardFilesAtOnce({ cores: 1, width: 4 })).toBe(1);
+    expect(guardTestArgs(['a.test.mjs'], { cores: 8, width: 2 })).toEqual(['--test', '--test-concurrency=2', 'a.test.mjs']);
+    expect(guardTestArgs(['a.test.mjs'], { cores: 8, width: null })).toEqual(['--test', 'a.test.mjs']);
+  });
+
+  it('lowers the measured load plan of test:changed, never raises it, and names the width when it did', () => {
+    const plan = loadPlan({ cpuPct: 50, freeMemoryPct: 60, cores: 8 });
+    expect(underWidth(plan, 1)).toMatchObject({ workers: 1, forks: 1, level: 'normal' });
+    expect(underWidth(plan, 3)).toMatchObject({ workers: 3, forks: 2 });
+    expect(loadLine(underWidth(plan, 1))).toContain("(CPU 50 % busy; width 1, this run's share beside other test runs), so 1 vitest worker and 1 e2e fork");
+    expect(underWidth(plan, 4)).toBe(plan);
+    expect(underWidth(plan, null)).toBe(plan);
+    expect(underWidth(null, 2)).toBe(null);
+  });
+});
+
 describe('poolFor: the forks follow the workers (vitest.config.mjs)', () => {
   it('locally: half the cores and E2E_LOCAL_FORKS when nothing is named', () => {
     expect(LOCAL_MAX_WORKERS).toBe('50%');
@@ -275,6 +318,79 @@ describe('vitest.config.mjs loads with the pool and string globs only (TEST-EFF-
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
     expect(r.status, r.stderr).toBe(0);
     expect(JSON.parse(r.stdout.trim().split('\n').at(-1))).toEqual([true, true, true]);
+  });
+});
+
+// TEST-WIDTH-1: the real config and real runs. The temp folder of these processes is their own, so no other run counts.
+describe('a plain vitest run shares the machine with the runs already active (TEST-WIDTH-1)', () => {
+  it('two active runs make it the third; when they are killed it is the first, and their markers are gone', async () => {
+    const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const url = (f) => JSON.stringify(pathToFileURL(path.join(repo, f)).href);
+    const tmp = rootWith(null);
+    const env = { ...process.env, TEMP: tmp, TMP: tmp, TMPDIR: tmp, NODE_DISABLE_COMPILE_CACHE: '1' };
+    for (const name of ['CI', 'RAVENSEAT_TEST_WIDTH', 'RAVENSEAT_TEST_LOAD', 'NODE_COMPILE_CACHE']) delete env[name];
+    const node = (code) => ['--input-type=module', '-e', code];
+    const markers = () => fs.readdirSync(tmp).filter((f) => f.startsWith('ravenseat-test-width-')).flatMap((d) => fs.readdirSync(path.join(tmp, d)));
+    /** What vitest gets when it loads the config, as `npx vitest run` and `heavy --now -- npx vitest run` do. */
+    const config = () => {
+      const code = `const { default: c } = await import(${url('vitest.config.mjs')});\nconsole.log(JSON.stringify({ width: Number(process.env.RAVENSEAT_TEST_WIDTH), maxWorkers: c.test.maxWorkers, forks: c.test.poolOptions.forks.maxForks }));`;
+      const r = spawnSync(process.execPath, node(code), { cwd: repo, env, encoding: 'utf8', timeout: 60_000, windowsHide: true });
+      expect(r.status, r.stderr).toBe(0);
+      return JSON.parse(r.stdout.trim().split('\n').at(-1));
+    };
+    // The second one has a temp folder of its own, as every gate and heavy run gives its commands (lib/gateTemp.js).
+    const own = createRequire(import.meta.url)('../../plugin/scripts/orchestrator/lib/gateTemp.js').create({ base: tmp });
+    const active = [tmp, own].map((d) => spawn(process.execPath, node(`import { joinTestRun } from ${url('scripts/lib/testWidth.mjs')};\njoinTestRun();\nsetInterval(() => {}, 1000);`), { cwd: repo, env: { ...env, TEMP: d, TMP: d, TMPDIR: d }, stdio: 'ignore', windowsHide: true }));
+    const closed = active.map((c) => new Promise((resolve) => c.on('close', resolve)));
+    try {
+      await expect.poll(() => markers().length, { timeout: 30_000, interval: 50 }).toBe(2);
+      const third = config();
+      const width = widthFor(3, coreCount());
+      expect(third).toMatchObject({ width, maxWorkers: poolFor({ env: { RAVENSEAT_TEST_WIDTH: String(width) } }).maxWorkers });
+      expect(third.forks).toBeLessThanOrEqual(width);
+      expect(markers(), 'the third run took its own marker with it').toHaveLength(2);
+    } finally {
+      for (const c of active) c.kill('SIGKILL');
+      await Promise.all(closed); // Windows removes no folder a process still has a file open in
+    }
+    expect(markers(), 'a killed run leaves its marker').toHaveLength(2);
+    expect(config().width).toBe(widthFor(1, coreCount()));
+    expect(markers()).toEqual([]);
+  });
+});
+
+// TEST-WIDTH-1: the real scripts/test-changed.mjs. A module loaded first in every process (NODE_OPTIONS) notes what vitest
+// and node --test were started with and ends them there, so no test file runs.
+describe('test:changed gives its width to what it starts (TEST-WIDTH-1)', () => {
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  /** What `test:changed --files <file>` started: { execArgv, width }. */
+  function started(file, set = {}) {
+    const tmp = rootWith(null);
+    const note = path.join(tmp, 'started.json');
+    const probe = path.join(tmp, 'probe.cjs');
+    fs.writeFileSync(
+      probe,
+      [
+        "const vitest = /[\\\\/]vitest\\.mjs$/.test(process.argv[1] ?? '');",
+        "if (vitest || process.execArgv.includes('--test')) {",
+        `  require('node:fs').writeFileSync(${JSON.stringify(note)}, JSON.stringify({ execArgv: process.execArgv, width: process.env.RAVENSEAT_TEST_WIDTH ?? null }));`,
+        '  process.exit(0);',
+        '}',
+      ].join('\n'),
+    );
+    const env = { ...process.env, TEMP: tmp, TMP: tmp, TMPDIR: tmp, RAVENSEAT_TEST_RUNS: 'off', NODE_OPTIONS: `--require "${probe.replace(/\\/g, '/')}"` };
+    for (const name of ['CI', 'RAVENSEAT_TEST_WIDTH', 'RAVENSEAT_TEST_LOAD']) delete env[name];
+    const r = spawnSync(process.execPath, [path.join(repo, 'scripts', 'test-changed.mjs'), '--files', file], { cwd: repo, env: { ...env, ...set }, encoding: 'utf8', timeout: 60_000, windowsHide: true });
+    expect(r.status, r.stderr).toBe(0);
+    return JSON.parse(fs.readFileSync(note, 'utf8'));
+  }
+
+  it('vitest gets the width in its environment, so it is not counted as one more run', () => {
+    expect(started('scripts/__tests__/testWidth.test.mjs').width).toBe(String(widthFor(1, coreCount())));
+  });
+
+  it('the guard tests run at most that many files at once', () => {
+    expect(started('tests/guards/gate-40.test.mjs', { RAVENSEAT_TEST_WIDTH: '1' }).execArgv).toContain('--test-concurrency=1');
   });
 });
 

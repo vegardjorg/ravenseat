@@ -55,7 +55,8 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CONSISTENCY_TESTS, devRepoRefusal, upperDrive } from './test-changed.mjs';
-import { overloadLine, overloadText, poolFor, poolLine, poolReason, timeLimitOnly } from './test-load.mjs';
+import { joinTestRun } from './lib/testWidth.mjs';
+import { guardFilesAtOnce, overloadLine, overloadText, poolFor, poolLine, poolReason, timeLimitOnly } from './test-load.mjs';
 import { heavyE2eExcludes, PHASE_EXCLUDE, sequencerClass } from './test-sequencer.mjs';
 import { fileLineOf, fileText } from './test-run-reporter.mjs';
 import { appendFileTimes, appendRun, fileTimesRow, freeMemorySampler } from './test-runs.mjs';
@@ -532,6 +533,8 @@ function plainVitest(args) {
 }
 
 async function main(argv) {
+  // TEST-WIDTH-1: first of all, so every process below gets this run's width and none of them counts as a run of its own.
+  joinTestRun();
   if (argv[0] === '--phase' && (argv[1] === 'consistency' || argv[1] === 'main')) return phase(argv[1], argv.slice(2));
   if (argv.length === 1 && argv[0] === '--consistency-only') return runPhases({ runPhase: spawnPhase, runGuards, log: logRow, consistencyOnly: true });
   // --files a b: the gate's file rerun (gate-file-rerun above), one plain vitest run of exactly these files.
@@ -605,20 +608,18 @@ function pruneLiveLogs(dir) {
 async function runGuards() {
   const files = fs.readdirSync(path.join(ROOT, 'tests', 'guards')).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => path.join('tests', 'guards', f));
   if (!files.length) return 1;
-  return runSteps([guardTestsStep(files)], { run: runStep });
+  return runSteps([guardTestsStep(files, { width: joinTestRun() })], { run: runStep });
 }
 
 /**
  * The first step of `npm run test:guards`: the guard tests, with Node's own output for this Node and terminal (tap before
  * Node 23 without a terminal, else spec: naming a second reporter turns the default off) and this file as the second
- * reporter (guardFileLines, its default export). At most GUARD_FILES_AT_ONCE files run at the same time (Node's own default
- * is every core but one, and several gates run side by side), fewer on a machine with fewer cores. The slowest file starts
- * first; without it the rest run as they are. Pure.
+ * reporter (guardFileLines, its default export). guardFilesAtOnce says how many files run at the same time, from the cores
+ * and this run's `width` (TEST-WIDTH-1). The slowest file starts first; without it the rest run as they are. Pure.
  */
-export function guardTestsStep(files, { cores = os.availableParallelism(), root = ROOT } = {}) {
+export function guardTestsStep(files, { cores = os.availableParallelism(), root = ROOT, width = null } = {}) {
   const own = process.stdout.isTTY || Number(process.versions.node.split('.')[0]) >= 23 ? 'spec' : 'tap';
   const to = '--test-reporter-destination=stdout';
-  const width = Math.max(1, Math.min(GUARD_FILES_AT_ONCE, cores - 1));
   const slow = (f) => path.basename(f) === SLOWEST_GUARD;
   // The order depends on Node: node --test sorts its file arguments by name (seen on Node 24), so the order here alone does
   // nothing, and a full path (C:\ or /) sorts before tests/. If Node stops sorting, the order here still puts it first.
@@ -626,10 +627,9 @@ export function guardTestsStep(files, { cores = os.availableParallelism(), root 
   // matches. So a root with a glob character keeps the relative path: GATE-40 then runs in its place by name, never not at all.
   const full = (f) => (GLOB_CHARS.test(root) ? f : path.resolve(root, f));
   const ordered = [...files.filter(slow).map(full), ...files.filter((f) => !slow(f))];
-  return { name: 'the guard tests', args: ['--test', `--test-concurrency=${width}`, `--test-reporter=${own}`, to, `--test-reporter=${pathToFileURL(SELF).href}`, to, ...ordered] };
+  return { name: 'the guard tests', args: ['--test', `--test-concurrency=${guardFilesAtOnce({ cores, width })}`, `--test-reporter=${own}`, to, `--test-reporter=${pathToFileURL(SELF).href}`, to, ...ordered] };
 }
 
-const GUARD_FILES_AT_ONCE = 4;
 const SLOWEST_GUARD = 'gate-40.test.mjs';
 const GLOB_CHARS = /[*?[\]{}()!+@]/;
 

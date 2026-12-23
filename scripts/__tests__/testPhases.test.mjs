@@ -141,7 +141,7 @@ describe('npm run test:guards also runs the register tests and the repo guards (
     expect(SRC).toMatch(/argv\[0\] === '--guards'\) \{\s*const g = await runGuards\(\);\s*if \(g !== 0\) return g;\s*return runSteps\(guardExtraSteps\(/);
     // Both go through the silence limit (GUARDS-STALL-1): every step is started by runStep.
     expect(SRC).toMatch(/return runSteps\(guardExtraSteps\(\{ changed: guardCodeFilesChanged\(\) \}\), \{ run: runStep \}\)/);
-    expect(SRC).toMatch(/return runSteps\(\[guardTestsStep\(files\)\], \{ run: runStep \}\)/);
+    expect(SRC).toMatch(/return runSteps\(\[guardTestsStep\(files, \{ width: joinTestRun\(\) \}\)\], \{ run: runStep \}\)/);
     expect(SRC).toMatch(/return runPhases\(\{ runPhase: spawnPhase, runGuards, log: logRow \}\)/);
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
     expect(pkg.scripts['test:guards']).toBe('node scripts/test-phases.mjs --guards');
@@ -151,6 +151,11 @@ describe('npm run test:guards also runs the register tests and the repo guards (
     const files = fs.readdirSync(path.join(ROOT, 'tests', 'guards')).filter((f) => f.endsWith('.test.mjs')).map((f) => path.join('tests', 'guards', f));
     const width = (cores) => guardTestsStep(files, { cores }).args.filter((a) => a.startsWith('--test-concurrency='));
     expect([64, 8, 5, 4, 2, 1].map(width)).toEqual([4, 4, 4, 3, 1, 1].map((n) => [`--test-concurrency=${n}`]));
+    // TEST-WIDTH-1: a lower width of this run wins, a higher one never gives more; the whole script joins before it starts anything.
+    const shared = (w, cores = 8) => guardTestsStep(files, { cores, width: w }).args.find((a) => a.startsWith('--test-concurrency='));
+    expect([4, 3, 2, 1].map((w) => shared(w))).toEqual([4, 3, 2, 1].map((n) => `--test-concurrency=${n}`));
+    expect(shared(4, 3)).toBe('--test-concurrency=2');
+    expect(SRC).toMatch(/async function main\(argv\) \{\s*(?:\/\/.*\s*)*joinTestRun\(\);/);
     // node --test sorts the files it is given by name, so that order is the one that counts.
     const given = (list) => guardTestsStep(list).args.filter((a) => a.endsWith('.test.mjs'));
     const run = given(files).sort();

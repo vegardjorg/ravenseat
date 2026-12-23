@@ -47,6 +47,7 @@ describe('a copy of the dev scripts in another project refuses before it runs an
     'scripts/codeScanner.mjs',
     'scripts/lib/e2eFiles.mjs',
     'scripts/test-load.mjs',
+    'scripts/lib/testWidth.mjs',
     'plugin/scripts/orchestrator/lib/trackDiff.js',
   ];
   function project() {

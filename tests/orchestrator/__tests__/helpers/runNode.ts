@@ -7,7 +7,7 @@
 // RAVENSEAT_* run state such as RAVENSEAT_GATE_PARENT or RAVENSEAT_TRACK), so a test could act on the real run's state.
 //
 // - cleanEnv(): process.env without any QUEUE_* or RAVENSEAT_* variable (RAVENSEAT_HIDE_WINDOWS stays: a user setting, not
-//   run state), with QUEUE_GATE_QUEUE=off (a test's gate run never waits for the machine's gate slot a real run holds),
+//   run state; RAVENSEAT_TEST_WIDTH too), with QUEUE_GATE_QUEUE=off (a test's gate run never waits for the machine's gate slot a real run holds),
 //   QUEUE_GATE_DETACH carried from the test run (default off: no detached gate worker outlives a test), then the test's
 //   own values on top (undefined deletes).
 // - runNode(): spawnSync of process.execPath with `timeout` and SIGKILL. The output goes to temporary files, not pipes: a
@@ -19,8 +19,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-/** Variables of the calling run that are kept: user settings, not run state. */
-const KEEP = new Set(['RAVENSEAT_HIDE_WINDOWS']);
+/**
+ * Variables of the calling run that are kept: user settings, not run state, and the test run's width, so a test run a
+ * test starts takes it and is not counted as one more run (TEST-WIDTH-1, scripts/lib/testWidth.mjs).
+ */
+const KEEP = new Set(['RAVENSEAT_HIDE_WINDOWS', 'RAVENSEAT_TEST_WIDTH']);
 
 /** process.env without the calling run's QUEUE_* and RAVENSEAT_* variables, QUEUE_GATE_QUEUE=off, QUEUE_GATE_DETACH
  *  carried (default off), then `set` on top. */
