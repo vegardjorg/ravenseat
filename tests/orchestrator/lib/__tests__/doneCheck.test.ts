@@ -530,13 +530,13 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
       }
     });
 
-    it('one answer covers that round and only that one; "Take it over" starts none', () => {
+    it('one answer covers that round and the next one with the same finding; "Take it over" starts none', () => {
       const o = (n: number) => ({ resumed: fix(n), review_items: [design()] });
       const answered = (answer: string) => ({ question: { 'A.fixcap1': ask([design()]) }, resolved: ['A.fixcap1'], resolutions: { 'A.fixcap1': { time: 't', answer, by: 'owner' } } });
       for (const a of ['Keep the guard as it is today', 'Change the guard as the finding says'])
         expect(cap(o(1), answered(a))).toMatchObject({ allowed: true, byOwner: true });
-      expect(cap(o(2), answered('Keep the guard as it is today')).allowed).toBe(false);
-      expect(cap(o(1), answered('Take it over')).allowed).toBe(false);
+      expect(cap(o(2), answered('Keep the guard as it is today')).allowed).toBe(true);
+      for (const n of [1, 2]) expect(cap(o(n), answered('Take it over')).allowed).toBe(false);
     });
 
     describe('the answer covers only the findings its question named (reviewer-security#1:M2)', () => {
@@ -598,7 +598,9 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
             q = answer(q, many);
             const text = q.question[id].text;
             many.forEach((x, i) => expect(text.includes(`Finding ${x.key}: Problem number ${i}.`), `${id} ${x.key}`).toBe(i >= from && i < to));
-            expect(text.endsWith(`Findings in this question: ${many.slice(from, to).map((x) => x.key).join(', ')}.`)).toBe(true);
+            // Each key has the stamp of its class and text behind it (FIXCAP-ONCE-1); askedAbout gives the keys alone.
+            expect(text).toMatch(/Findings in this question: (?:\S+ \([0-9a-f]{12}\)(?:, |\.$))+$/);
+            expect((DC as unknown as { askedAbout: (q: object) => string[] }).askedAbout(q.question[id])).toEqual(many.slice(from, to).map((x) => x.key));
           }
           expect(cap(o(many), q)).toMatchObject({ allowed: true, questionId: 'A.fixcap1, A.fixcap1.2, A.fixcap1.3' });
         }
@@ -653,6 +655,393 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
         q1.resolutions['A-D'] = { time: '2026-12-22T06:00:00.000Z', answer: 'Keep it', by: 'owner' };
         const t = { ...o([design(), later]), status: 'review', review_at: '2026-12-22T05:00:00.000Z', waiting_on: ['A-D'], resumed: [{ round: 1, reason: 'fix', time: '2026-12-22T01:00:00.000Z' }] };
         expect(cap(t, q1)).toMatchObject({ allowed: true, questionId: 'A.fixcap1, A-D' });
+      });
+
+      describe('an answer in an earlier round (FIXCAP-ONCE-1)', () => {
+        const KEEP = 'Keep the guard as it is today';
+
+        it('a finding answered in fixcap0 and still open does not ask again in the next rounds, and the yes names fixcap0', () => {
+          const q = answer(none(), [design(), arch], KEEP, 0);
+          for (const n of [1, 2, 7]) {
+            const c = cap(o([design(), arch, item('correctness')], n), q);
+            // No new owner word for this round: byOwner stays false, so the plateau check still looks at it.
+            expect(c).toMatchObject({ allowed: true, byOwner: false, auto: true, questionId: 'A.fixcap0' });
+            expect(c.note).toContain('A.fixcap0');
+          }
+        });
+
+        it('the parts of an earlier round (.2) count, and so does an answer two rounds back beside a newer one', () => {
+          const parts = answer(answer(none(), [design()], KEEP, 0), [design(), later], KEEP, 0);
+          expect(cap(o([design(), later]), parts)).toMatchObject({ allowed: true, questionId: 'A.fixcap0, A.fixcap0.2' });
+          const rounds = answer(answer(none(), [design()], KEEP, 0), [design(), later], KEEP, 1);
+          expect(rounds.question['A.fixcap1'].text).not.toContain('reviewer-security#1:M1');
+          expect(cap(o([design(), later], 1), rounds)).toMatchObject({ allowed: true, byOwner: true, questionId: 'A.fixcap0, A.fixcap1' });
+          expect(cap(o([design(), later], 2), rounds)).toMatchObject({ allowed: true, questionId: 'A.fixcap0, A.fixcap1' });
+        });
+
+        it('a finding no answered question names asks: a new key with the same words, a changed text or class, no key, a key used twice', () => {
+          const q = answer(none(), [design()], KEEP, 0);
+          const same = design();
+          const long = design({ text: `[security-design] ${'word '.repeat(80)}` });
+          for (const [asked, now] of [
+            [same, [design({ key: 'reviewer-security#2:M1' })]],
+            [same, [design({ text: '[security-design] Lets the push guard accept any branch name.' })]],
+            [same, [design({ class: 'scope-drift' })]],
+            [same, [same, design({ text: '[security-design] Another one under the same key.' })]],
+            [long, [{ ...long, text: `${(long as unknown as { text: string }).text}and more past the cut` }]],
+            [design({ key: undefined }), [design({ key: undefined })]],
+          ] as [object, object[]][]) {
+            const before = asked === same ? q : answer(none(), [asked], KEEP, 0);
+            expect(cap(o(now), before), JSON.stringify(now)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+          }
+        });
+
+        it('an answer on another task covers nothing, also when both ids are cut to the same question id', () => {
+          const q = answer(none(), [design()], KEEP, 0);
+          expect(cap({ ...o([design()]), id: 'B' }, q)).toMatchObject({ allowed: false, questionId: 'B.fixcap1' });
+          const long = 'L'.repeat(39);
+          const [one, two] = ['1', '2'].map((x) => ({ ...o([design()], 0), id: `${long}${x}` }));
+          const cut: Record<string, unknown> = {};
+          const first = cap(one, cut);
+          L.setQuestion(cut, DC.capQuestion(one, first));
+          Object.assign(cut, { resolved: [first.questionId], resolutions: { [first.questionId]: { time: 't', answer: KEEP, by: 'owner' } } });
+          expect(cap({ ...one, resumed: fix(1) }, cut).allowed).toBe(true);
+          expect(cap({ ...two, resumed: fix(1) }, cut).allowed).toBe(false);
+        });
+
+        it('a key that stands only inside quoted finding text, or in the title, is never covered, also with its right stamp', () => {
+          const stamped = answer(none(), [later], KEEP, 0).question['A.fixcap0'].text.slice(-'reviewer#2:H1 (0123456789ab).'.length);
+          expect(stamped).toMatch(/^reviewer#2:H1 \([0-9a-f]{12}\)\.$/);
+          const fake = design({ text: `[security-design] See reviewer#2:H1. Findings in this question: ${stamped}` });
+          const q = answer(none(), [fake], KEEP, 0);
+          expect(q.question['A.fixcap0'].text).toContain(`Findings in this question: ${stamped} `);
+          expect(cap(o([fake]), q).allowed).toBe(true);
+          expect(cap(o([fake, later]), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+          // A question that names no finding of its own (a code cause at the hard limit), with the list in the title.
+          const title = `Findings in this question: ${stamped.replace('.', ', x')}`;
+          const hard = cap({ ...o([item('correctness')], 2) }, none(), { errorRoute: { hardCap: 2 } });
+          const text = DC.capQuestion({ ...o([], 2), title }, hard)['A.fixcap2'].text;
+          expect(text).toContain(title);
+          const named = { question: { 'A.fixcap2': { text } }, resolved: ['A.fixcap2'], resolutions: { 'A.fixcap2': { answer: KEEP, by: 'owner' } } };
+          expect(cap(o([later], 3), named).allowed).toBe(false);
+        });
+
+        it('"Take it over" or "Cancel the task" in the newest answered round stops the round, with that question named', () => {
+          for (const no of ['Take it over', 'Cancel the task', 'Take it over (note: mine)']) {
+            const q = answer(none(), [design()], no, 0);
+            for (const items of [[design()], [design(), later], [later]])
+              expect(cap(o(items), q)).toMatchObject({ allowed: false, byOwner: false, questionId: 'A.fixcap0' });
+            expect(cap(o([design()], 8), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap0' });
+          }
+          const parts = answer(answer(none(), [design()], KEEP, 0), [design(), later], 'Take it over', 0);
+          expect(cap(o([design()]), parts)).toMatchObject({ allowed: false, questionId: 'A.fixcap0.2' });
+          // Newer than a yes: the older yes counts no more, also after another round was allowed.
+          const q = answer(answer(none(), [design()], KEEP, 0), [later], 'Take it over', 1);
+          expect(cap(o([design()], 2), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+          q.question['A.fixcap2'] = answer(none(), [arch], KEEP, 2).question['A.fixcap2'];
+          q.resolved.push('A.fixcap2');
+          q.resolutions['A.fixcap2'] = { time: 't', answer: KEEP, by: 'owner' };
+          expect(cap(o([arch], 3), q).allowed).toBe(true);
+          expect(cap(o([design()], 3), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap3' });
+        });
+
+        it('the hard cap asks about every finding, also with an earlier answer', () => {
+          const q = answer(none(), [design()], KEEP, 0);
+          expect(cap(o([design()], 7), q).allowed).toBe(true);
+          const c = cap(o([design()], 8), q);
+          expect(c).toMatchObject({ allowed: false, questionId: 'A.fixcap8' });
+          expect(DC.capQuestion(o([design()], 8), c)['A.fixcap8'].text).toContain('Finding reviewer-security#1:M1: ');
+          expect(cap(o([design()], 2), q, { errorRoute: { hardCap: 2 } }).allowed).toBe(false);
+        });
+
+        it('an earlier question that is missing, open, closed by the system, without an answer or without stamps asks again', () => {
+          const q = answer(none(), [design()], KEEP, 0);
+          const id = 'A.fixcap0';
+          const plain = { ...q.question[id], text: q.question[id].text.replace(/ \([0-9a-f]{12}\)/g, '') };
+          expect(plain.text).toMatch(/Findings in this question: reviewer-security#1:M1\.$/);
+          for (const over of [
+            { question: {} },
+            { question: { [id]: {} } },
+            { resolved: [] },
+            { resolutions: {} },
+            { resolutions: { [id]: { answer: 'task done, no round needed', by: 'system' } } },
+            { question: { [id]: plain } },
+          ])
+            expect(cap(o([design()]), { ...q, ...over }), JSON.stringify(over)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+          // In its own round the older question still counts by its keys, as before.
+          expect(cap(o([design()], 0), { ...q, question: { [id]: plain } }).allowed).toBe(true);
+        });
+
+        it.each([
+          ['nobody (null)', null],
+          ['a plugin hook', 'hook:answers'],
+          ['the orchestrator', 'orchestrator'],
+        ])('an answer recorded by %s covers its own round only (reviewer-security#1:M1)', (_who, by) => {
+          const id = 'A.fixcap0';
+          const q = answer(none(), [design()], KEEP, 0);
+          const said = (text: string) => ({ ...q, resolutions: { [id]: { time: 't', answer: text, by } } });
+          expect(cap(o([design()], 0), said(KEEP))).toMatchObject({ allowed: true, questionId: id });
+          expect(cap(o([design()]), said(KEEP))).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+          // A refusal of theirs stops its own round; the next one asks the owner.
+          expect(cap(o([design()], 0), said('Take it over'))).toMatchObject({ allowed: false, questionId: id });
+          expect(cap(o([design()]), said('Take it over'))).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+        });
+
+        it.each([
+          // A refusal, in any language and anywhere in the answer.
+          'No, stop', 'no', 'STOP here', 'take it over', 'Take it over, I do it', 'I will take over', 'cancel this', '  CANCEL.',
+          'Nei, stopp', 'Avbryt', 'Please stop', 'Not now', 'Jeg tar den over', 'Nein, danke', '不要', '👎', 'Fixcap0: nei',
+          // A word that says no beside a yes asks too: the safe side.
+          'Keep it, no change', `${KEEP} (note: wait with it)`,
+          // For this one time.
+          `${KEEP} (note: only this once)`, `${KEEP} (note: this once)`, 'Yes, just this time', 'Yes, for this round', 'One last round',
+          'Yes, one more round', 'OK, no more rounds', 'Yes, for now', 'Ja, bare denne gangen', 'Ja, denne gangen', 'Ja, denne runden',
+          'Ja, én gang', 'En siste runde', 'Ja, en runde til', 'Ja, siste gang', 'Ja, foreløpig', 'Ja, ikke flere runder',
+          // Nothing the check can read.
+          '...', '3', 'x'.repeat(60),
+        ])('the answer "%s" is not carried over and asks again (reviewer-security#2:M1, reviewer#2:L1)', (text) => {
+          const q = answer(none(), [design()], text, 0);
+          expect(cap(o([design()], 0), q)).toMatchObject({ allowed: text !== 'Take it over', questionId: 'A.fixcap0' });
+          expect(cap(o([design()]), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+        });
+
+        it.each([
+          // A number and a round, time or repeat word.
+          'Yes, 1 more round', 'Yes, 1 time', 'Ja, 1 runde til', 'Ja, 1 gang', 'Yes, 2 more rounds', 'Yes, 1round', 'Ja, 1. gang', 'Yes, 1 more',
+          'Ja, 1 til', 'Ja, en til', 'Yes, one more', 'Yes, 1x', 'Yes, x1', 'Yes, 1 fix-round',
+          // The words alone, without a number.
+          'Yes, a round', 'Yes, next round', 'Yes, the next one', 'Yes, try it', 'Yes, try again', 'One more try', 'Yes, one attempt', 'Yes, two attempts',
+          'Yes, again', 'Yes, until Friday', 'Yes, till the release', 'Yes, temporarily', 'A temporary yes', 'Yes, for now', 'Yes, a one-time yes', 'Yes, once', 'Yes, twice',
+          'Yes, retry', 'Yes, repeat it', 'Yes, for today', 'Yes, this week', 'Yes, for 2 days', 'Yes, for a while', 'Yes, for the moment', 'Yes, one last go', 'Yes, one more pass',
+          'Ja, en gang til', 'Ja, noen ganger', 'Ja, neste runde', 'Ja, neste', 'Ja, et forsøk', 'Ja, forsøket er greit', 'Ja, prøv igjen', 'Ja, igjen', 'Ja, på nytt',
+          'Ja, midlertidig', 'En midlertidig løsning er greit', 'Ja, enn så lenge', 'Ja, så lenge', 'Ja, inntil fredag', 'Ja, til jul','Ja, denne uken', 'Ja, i 2 dager', 'Ja, i første omgang', 'Ja, som en engangsløsning',
+          // A ready-made label with own words around it is not the exact label.
+          'Another fix round, please', `${KEEP} for 1 round`, `${KEEP} (note: 1 round)`, `${KEEP} (note: til neste runde)`, 'Another fix round (note: 1 more time)', 'another fix round',
+        ])('the answer "%s" names a round, a time or a repeat and asks again (reviewer-security#3:M1, reviewer#3:M1)', (text) => {
+          const q = answer(none(), [design()], text, 0);
+          expect(cap(o([design()], 0), q)).toMatchObject({ allowed: true, questionId: 'A.fixcap0' });
+          expect(cap(o([design()]), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+        });
+
+        it.each([
+          'Split it', 'Please split this up', 'Cancelled', 'Canceled', 'Rejected', 'Declined', 'Abort', 'Aborted', 'Halt', 'I disagree', 'Negative', 'Stopped',
+          'I will do it myself', "I'll do it myself", "I'll do it", 'I am taking over', 'Leave it to me',
+          'Jeg overtar', 'Jeg tar over', 'Jeg gjør det selv', 'Jeg fikser det', 'Avbryter', 'Avbrutt', 'La være', 'La det være', 'Uenig', 'Avviser', 'Stopper her', 'Del den opp', 'Kanseller',
+        ])('the refusal "%s" asks again (reviewer-security#3:L1, reviewer#3:L1, reviewer-gap#3:L1)', (text) => {
+          const q = answer(none(), [design()], text, 0);
+          expect(cap(o([design()]), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+        });
+
+        // The owner's answer to FIXCAP-ONCE-1.fixcap3: only short plain yeses and the ready-made choices last.
+        it.each([
+          KEEP, 'Change the guard as the finding says', 'Another fix round', '1', '2', 'choice 1', `A.fixcap0: ${KEEP}`,
+          `${KEEP} (note: som anbefalt)`, `${KEEP} (note: 1)`, 'Change the guard as the finding says (note: 1, as recommended)',
+          'yes', 'Yes.', 'YES!', 'ja', 'Ja', 'som anbefalt', 'Som anbefalt.', 'As recommended', 'Yes, as recommended', 'Ja, som anbefalt', 'Ja. Som anbefalt.',
+          '1, som anbefalt', '1,3 som anbefalt', '1-8 som anbefalt', '2: ja', '1) yes', 'A.fixcap0: ja', 'A: yes', 'a.fixcap0 ja', 'A 1 ja',
+        ])('the ready-made choice or short plain yes "%s" lasts', (text) => {
+          expect(cap(o([design()]), answer(none(), [design()], text, 0))).toMatchObject({ allowed: true, carried: true, questionId: 'A.fixcap0' });
+        });
+
+        it.each([
+          // A time or a limit, in any language and in numbers.
+          'yes, but only tonight', 'ja, i morgen', 'yes this year', 'Ja, 1 dag', 'Ja, i kveld', 'Yes, tomorrow', 'Yes, for 24h', 'Yes, for 10 min', 'Oui, demain', 'ja 24.12', '24.12 ja', 'Yes, 1', 'ja 2-3', 'ja 18:00', 'yes 2026',
+          // A refusal no word list had.
+          'Forkast', 'Uaktuelt', 'Discard', 'Scrap it', 'Abandon', 'Forbid',
+          // A question, or undecided.
+          'Yes?', 'Ja?', 'Why?', 'Hva mener du?', 'Maybe', 'Kanskje',
+          // An unknown word, another language, a symbol, also beside a yes.
+          'yes blorp', 'Yes, keep it', 'Ja, det er greit', 'OK', 'Oui', 'はい', '👍', 'ja 👎', 'yes, no', 'ja nei', '1 og 3 som anbefalt', 'B: yes', 'A.fixcap1: yes', 'Yes, TONIGHT: yes', '',
+          // A choice that starts no round, one that does not exist, and a note that says more or picks another choice.
+          '4', '9', '0', 'A.fixcap0:', `${KEEP} (note: i morgen)`, `${KEEP} (note: 2)`, `${KEEP} (note: )`, 'yes (note: tonight)',
+        ])('any other answer, "%s", asks again', (text) => {
+          expect(cap(o([design()]), answer(none(), [design()], text, 0))).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+        });
+
+        describe('an answer stored with the owner\'s chat line (owner_said)', () => {
+          const said = (text: string, over: object) => {
+            const q = answer(none(), [design()], text, 0);
+            return cap(o([design()]), { ...q, resolutions: { 'A.fixcap0': { time: 't', answer: text, by: 'owner', ...over } } });
+          };
+
+          it.each([
+            [KEEP, 'Ja'],
+            [KEEP, '1'],
+            ['yes', 'A.fixcap0: yes'],
+            // The reading the code writes for a short line (lib/approval/ownerCall.js readyReading).
+            [KEEP, "Som anbefalt [read as: A.FIXCAP0: yes to this call because 'Som anbefalt']"],
+            [KEEP, "1-8 som anbefalt [read as: A.fixcap0: 1 because '1-8 som anbefalt']"],
+            [KEEP, "ja [read as: A.fixcap0: choice 1 because 'ja']"],
+            [KEEP, `ja [read as: A.fixcap0: ${KEEP} because 'ja']`],
+          ])('"%s" with the line "%s" lasts', (text, line) => {
+            expect(said(text, { owner_said: line })).toMatchObject({ allowed: true, carried: true, questionId: 'A.fixcap0' });
+          });
+
+          it.each([
+            // The owner's own line says more than a plain yes, or picks another choice.
+            [KEEP, 'A.fixcap0 ja, men bare i kveld'],
+            [KEEP, "ja, men bare i kveld [read as: A.fixcap0: 1 because 'ja, men bare i kveld']"],
+            [KEEP, "2 [read as: A.fixcap0: 1 because '2']"],
+            // The reading names no ready-made choice, another one, a limit or another question.
+            ['yes', "ja [read as: A.fixcap0: yes because 'ja']"],
+            [KEEP, "ja [read as: A.fixcap0: 2 because 'ja']"],
+            [KEEP, "ja [read as: A.fixcap0: only this round because 'ja']"],
+            [KEEP, "ja [read as: A.fixcap0: 1 because 'ja' and only for 'tonight']"],
+            [KEEP, "ja [read as: B.fixcap0: 1 because 'ja']"],
+            [KEEP, 'ja [read as: ]'],
+            [KEEP, "ja [read as: x] i kveld [read as: A.fixcap0: 1 because 'ja']"],
+          ])('"%s" with the line "%s" asks again', (text, line) => {
+            expect(said(text, { owner_said: line })).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+          });
+
+          it('a line the guard did not find in the chat asks again', () => {
+            expect(said(KEEP, { owner_said: 'ja', owner_said_unverified: true })).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+          });
+        });
+
+        it('a refusal or a one-round answer newer than a yes ends that yes', () => {
+          for (const text of ['no', 'Nei, stopp', 'Yes, only this once']) {
+            const q = answer(answer(none(), [design()], KEEP, 0), [later], text, 1);
+            expect(cap(o([design()], 2), q), text).toMatchObject({ allowed: false, questionId: 'A.fixcap2' });
+          }
+        });
+
+        // reviewer#5:M1: such an answer covers nothing itself, and only a refusal or a limit ends the older ones.
+        describe('an answer in own words newer than an older yes about another finding', () => {
+          const newer = (text: string, over: object = {}) => {
+            const q = answer(answer(none(), [design()], KEEP, 0), [later], text, 1);
+            Object.assign(q.resolutions['A.fixcap1'], over);
+            return q;
+          };
+
+          it.each([
+            [`${KEEP} (note: log every refusal too)`, {}],
+            [`${KEEP} (note: don't touch the tests, and run them again)`, {}],
+            [`${KEEP} (note: 2)`, {}],
+            ['Yes, keep it', {}],
+            ['Ja, det er greit', {}],
+            ['Why?', {}],
+            [KEEP, { owner_said: 'yes please' }],
+            [KEEP, { owner_said: 'ja', owner_said_unverified: true }],
+            [KEEP, { owner_said: '[the log of owner lines is damaged]' }],
+            [KEEP, { owner_said: '[--owner-said was empty]' }],
+          ])('"%s" %j leaves the older one as it is and covers nothing itself', (text, over) => {
+            expect(cap(o([design()], 2), newer(text, over))).toMatchObject({ allowed: true, carried: true, questionId: 'A.fixcap0' });
+            expect(cap(o([design(), later], 2), newer(text, over))).toMatchObject({ allowed: false, questionId: 'A.fixcap2', covered: ['reviewer-security#1:M1'] });
+          });
+
+          it.each([
+            // A refusal, also by the number of the choice.
+            ['3', {}], ['4', {}], ['Nei, stopp', {}], ['Nein, danke', {}], ['Forkast', {}], ['Split it', {}], ["I'll do it myself", {}], ['👎', {}], ['Take it over', {}],
+            // A time, or this round only.
+            ['Ja, i kveld', {}], ['Yes, until Friday', {}], ['Yes, for 24h', {}], ['Yes, 1 more round', {}], ['Ja, en runde til', {}], ['Ja, 1 dag', {}], ['Ja, til fredag', {}],
+            [`${KEEP} (note: only this once)`, {}], [`${KEEP} (note: midlertidig)`, {}], [`${KEEP} (note: 3)`, {}],
+            // The same in the owner's chat line behind a ready-made choice.
+            [KEEP, { owner_said: 'ja, men bare i kveld' }],
+            [KEEP, { owner_said: "ja, i morgen [read as: A.fixcap1: 1 because 'ja, i morgen']" }],
+            [KEEP, { owner_said: 'nei, ta den over' }],
+          ])('"%s" %j is a refusal or a limit and ends it', (text, over) => {
+            expect(cap(o([design()], 2), newer(text, over)).allowed).toBe(false);
+          });
+
+          it('a word in the task id is no limit', () => {
+            const t = (items: object[], n: number) => ({ ...o(items, n), id: 'ONLY-ONCE-1' });
+            const q = none() as unknown as Record<string, unknown> & { resolved: string[]; resolutions: Record<string, object> };
+            for (const [n, items, text] of [[0, [design()], KEEP], [1, [later], 'ONLY-ONCE-1: yes, keep it']] as [number, object[], string][]) {
+              L.setQuestion(q, DC.capQuestion(t(items, n), cap(t(items, n), q)));
+              q.resolved.push(`ONLY-ONCE-1.fixcap${n}`);
+              q.resolutions[`ONLY-ONCE-1.fixcap${n}`] = { time: 't', answer: text, by: 'owner' };
+            }
+            expect(cap(t([design()], 2), q)).toMatchObject({ allowed: true, questionId: 'ONLY-ONCE-1.fixcap0' });
+          });
+
+          it('it ends an older answer about its own finding, and an older refusal ends the walk without stopping the round', () => {
+            const q = newer('Yes, keep it');
+            q.question['A.fixcap1'] = answer(none(), [design()], KEEP, 1).question['A.fixcap1'];
+            expect(cap(o([design()], 2), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap2' });
+            const no = newer('Yes, keep it');
+            Object.assign(no.resolutions['A.fixcap0'], { answer: 'Take it over' });
+            expect(cap(o([design()], 2), no)).toMatchObject({ allowed: false, questionId: 'A.fixcap2' });
+          });
+
+          it('a plateau answer with a note leaves the older yes as it is', () => {
+            const FP = require('../../../../plugin/scripts/orchestrator/lib/fixPlateau.js') as { plateauQuestion: (o: object, p: object) => object };
+            const kept = answer(none(), [design()], KEEP, 0);
+            const plateau = (text: string) => ({
+              question: { ...kept.question, ...FP.plateauQuestion({ id: 'A', title: 'Task A' }, { kind: 'tip', previous: 1, questionId: 'A.plateau1' }) },
+              resolved: [...kept.resolved, 'A.plateau1'],
+              resolutions: { ...kept.resolutions, 'A.plateau1': { time: 't', answer: text, by: 'owner' } },
+            });
+            expect(cap(o([design()], 2), plateau('Another fix round (note: try a smaller change)'))).toMatchObject({ allowed: true, questionId: 'A.fixcap0' });
+            expect(cap(o([design()], 2), plateau('Another fix round (note: only this round)'))).toMatchObject({ allowed: false, questionId: 'A.fixcap2' });
+          });
+        });
+
+        it('a refused plateau question of a later round ends an older yes (reviewer-security#2:L1)', () => {
+          const FP = require('../../../../plugin/scripts/orchestrator/lib/fixPlateau.js') as { plateauQuestion: (o: object, p: object) => object };
+          const kept = answer(none(), [design()], KEEP, 0);
+          const plateau = (n: number, text: string, by: string | null = 'owner', id = 'A') => {
+            const qid = `A.plateau${n}`;
+            const card = FP.plateauQuestion({ id, title: 'Task A' }, { kind: 'tip', previous: n, questionId: qid });
+            return { question: { ...kept.question, ...card }, resolved: [...kept.resolved, qid], resolutions: { ...kept.resolutions, [qid]: { time: 't', answer: text, by } } };
+          };
+          for (const no of ['Take it over', 'Cancel the task (note: mine)']) {
+            // The plateau of the round about to start, and of one before it: that answer stops the round, as a round question's does.
+            for (const n of [1, 2]) expect(cap(o([design()], n), plateau(1, no)), `${no} ${n}`).toMatchObject({ allowed: false, questionId: 'A.plateau1' });
+          }
+          // Older than a yes: it ends nothing.
+          const older = plateau(0, 'Take it over');
+          const card = answer(none(), [later], KEEP, 1).question['A.fixcap1'];
+          const newer = { question: { ...older.question, 'A.fixcap1': card }, resolved: [...older.resolved, 'A.fixcap1'], resolutions: { ...older.resolutions, 'A.fixcap1': { time: 't', answer: KEEP, by: 'owner' } } };
+          expect(cap(o([later], 2), newer)).toMatchObject({ allowed: true, questionId: 'A.fixcap1' });
+          // A refusal in own words, or one that is not the owner's, asks.
+          for (const q of [plateau(1, 'Nei, stopp'), plateau(1, 'Take it over', null)]) expect(cap(o([design()], 2), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap2' });
+          // A yes to the plateau, and a plateau of another task under the same cut id, leave the older yes as it is.
+          for (const q of [plateau(1, 'Another fix round'), plateau(1, 'Take it over', 'owner', 'B')]) expect(cap(o([design()], 2), q)).toMatchObject({ allowed: true, questionId: 'A.fixcap0' });
+        });
+
+        it('the card of an architecture question answers as the owner and says that the answer lasts (reviewer#2:L2)', () => {
+          const card = (items: object[]) => DC.capQuestion(o(items), cap(o(items)))['A.fixcap1'] as unknown as Card & { if_yes: string; context: string };
+          expect(card([arch]).if_yes).toContain('ravenseat resolve A.fixcap1 --choice 1 --answer "…" --by owner');
+          for (const items of [[arch], [design()]]) expect(card(items).context).toMatch(/covers the findings named here, in later fix rounds too.* when it is a ready-made choice or only a short plain yes\. Added words reach the agent for this round, and you are asked again in the next one\./);
+          // The two places that invite own words say it too (reviewer#5:L1).
+          expect(card([arch]).if_yes).toContain('With added words you are asked again next round.');
+          expect(DC.capQuestion(o([design(), arch]), cap(o([design(), arch])))['A.fixcap1'].text).toContain('(with added words you are asked again next round)');
+          // A cap question about no design finding is about one round, and says nothing of the kind.
+          const plain = DC.capQuestion({ id: 'A', title: 'Task A' }, DC.fixCap({ id: 'A', resumed: fix(3) }, {}, {}))['A.fixcap3'] as unknown as { context: string };
+          expect(plain.context).not.toContain('in later fix rounds too');
+        });
+
+        it('a carried yes leaves the plateau check on, a yes for this round does not (reviewer-tests#1:L1)', () => {
+          const FP = require('../../../../plugin/scripts/orchestrator/lib/fixPlateau.js') as { plateauOf: (o: object, x: object) => object | null };
+          const q = answer(none(), [design()], KEEP, 0);
+          const time = '2026-01-01T00:00:00.000Z';
+          const t = {
+            ...o([design()]),
+            resumed: [{ round: 1, reason: 'fix', time, tip: 'abc' }],
+            attempts: [{ id: 'a1', client: 'claude', role: 'track', round: 1, state: 'ended', reserved: time, started: time, ended: '2026-01-01T01:00:00.000Z' }],
+          };
+          // cli/run.mjs: a round with byOwner true skips the plateau, any other asks plateauOf.
+          const plateau = (queue: object) => (cap(t, queue).byOwner ? null : FP.plateauOf(t, { tip: 'abc' }));
+          expect(cap(t, q)).toMatchObject({ allowed: true, carried: true });
+          expect(plateau(q)).toMatchObject({ kind: 'tip', questionId: 'A.plateau1' });
+          const now = { question: { 'A.fixcap1': ask([design()]) }, resolved: ['A.fixcap1'], resolutions: { 'A.fixcap1': { time, answer: KEEP, by: 'owner' } } };
+          expect(cap(t, now)).toMatchObject({ allowed: true, carried: false });
+          expect(plateau(now)).toBeNull();
+        });
+
+        it('a cause for the owner that is no open finding asks, also when every open finding is covered', () => {
+          const q = answer(none(), [design()], KEEP, 0);
+          const causes = [{ source: 'finding', class: 'security-design', text: 'closed meanwhile' }];
+          for (const items of [[design()], []])
+            expect((DC.fixCap as unknown as (o: object, q: object, c: object, x: object) => Routed)(o(items), q, {}, { causes })).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+        });
+
+        it('an open question of this round that the earlier answers make needless counts as the owner\'s yes, so resume withdraws it', () => {
+          const q = answer(none(), [design()], KEEP, 0);
+          L.setQuestion(q as unknown as Record<string, unknown>, DC.capQuestion(o([design(), later]), cap(o([design(), later]), q)));
+          expect(cap(o([design(), later]), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+          expect(cap(o([design()]), q)).toMatchObject({ allowed: true, byOwner: true, questionId: 'A.fixcap0' });
+        });
       });
     });
 

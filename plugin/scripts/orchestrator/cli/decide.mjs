@@ -21,6 +21,7 @@ import { baseRedLine } from './baseHealth.mjs';
 import { a, branchFor, branchInfo, CLI, CONFIG, cut, FOLDER, HERE, L, PREFIX, read, require, S, uncommittedPaths, val, WIDTH } from './context.mjs';
 import { findSilent, findSpinning, findWithoutAgent } from './tracks.mjs';
 import { issuesPulseLines } from './issues.mjs';
+import { loggedOwnerLine } from './owner.mjs';
 
 const T = require('./lib/queueBoard.js');
 const DEC = require('./lib/queueDecisions.js');
@@ -479,6 +480,18 @@ function settleOwnerSpend(applied) {
   }
 }
 
+/**
+ * FIXCAP-ONCE-1: a decide or apply that quoted no owner line gives its children the one the guard logged for this very
+ * call (owner.mjs loggedOwnerLine), as --owner-said would. The log has no question ids for list numbers or an answer file,
+ * so a child's resolve could not find it. Every id the row has must be in the call.
+ */
+function passLoggedLine(command) {
+  if (process.env.RAVENSEAT_OWNER_SAID) return;
+  const typed = process.argv.slice(2).join(' ').toLowerCase();
+  const line = loggedOwnerLine((r) => r.command === command && r.ids.every((id) => typed.includes(id)));
+  if (line) process.env.RAVENSEAT_OWNER_SAID = line;
+}
+
 function applyRecommended(j, queue) {
   if (!String(val('--ids') ?? '').trim()) {
     console.error(`Usage: ${CLI} decide --apply-recommended --ids <id,...|1-5,7|all|"all except 4"|"explain 2"> [--except <id,...>] [--partial]`);
@@ -676,6 +689,7 @@ export function cmdApply() {
     console.error(`Nothing applied${count}. Fix the file and run it again.`);
     process.exit(1);
   }
+  passLoggedLine('apply');
   const group = OB.newGroupId();
   // APPLY-UNDO-1 (LOG-3): every entry the batch logs also goes to its group file (lib/changelogGroups.js), so undo has the
   // entries queue.json's short changelog no longer holds. The files of groups that have left the changelog go first.
@@ -738,6 +752,7 @@ export function cmdDecide() {
   // DECIDE-ZERO-REFUND-2 (gap M2): every write form settles the owner line's spend on exit, by what it applied. Before
   // the queue is read: a queue.json that cannot be read ends the command there, with nothing applied.
   if (['--seen', '--apply-recommended', '--apply'].some((f) => a.includes(f))) settleOnExit();
+  if (['--apply-recommended', '--apply'].some((f) => a.includes(f))) passLoggedLine('decide');
   // mergeDanger.show off (lib/doorShow.js): a door and blast radius stored before is not shown.
   const queue = require('./lib/doorShow.js').hideStored(read(), CONFIG);
   if (a.includes('--seen')) {

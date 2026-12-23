@@ -1414,6 +1414,92 @@ describe('resume --reason fix with open review items and no findings file', () =
     expect(third.all).toContain("allowed by the owner's answer to A.fixcap1, A.fixcap1.2");
   });
 
+  // FIXCAP-ONCE-1 (FR-182): the owner was asked again in every round about a finding they had answered.
+  // The other cases are unit tests in lib/__tests__/doneCheck.test.ts.
+  // e2e-ok: the question resume writes, the answer resolve --by owner records and the next resume must fit together
+  it('a design finding the owner answered in fixcap0 and still open: the next resume starts the round and asks nothing', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.json');
+    const change = (f: (o: Task) => void) => {
+      const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+      f(q.tasks[0]);
+      fs.writeFileSync(file, JSON.stringify(q));
+    };
+    change((o) => {
+      o.review_items = [
+        { key: 'reviewer#1:M1', code: 'M1', status: 'open', severity: 'M', mark: 'fix-round', class: 'access-control', file: 'lib/A.ts', line: 1, text: '[security-design] Lets the guard allow a push.', reviewer: 'reviewer', round: 1, disposition: null },
+      ] as unknown as Item[];
+    });
+    const asked = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(asked.code, asked.all).toBe(8);
+    const answered = p.run(['resolve', 'A.fixcap0', '--choice', '1', '--by', 'owner']);
+    expect(answered.code, answered.all).toBe(0);
+    // The round that answer allowed has run (written here, to save one more CLI start).
+    change((o) => {
+      o.resumed = [{ round: 1, reason: 'fix', time: '2026-01-01T00:00:00.000Z' }];
+    });
+    const next = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(next.code, next.all).toBe(0);
+    expect(next.all).toContain('the owner answered A.fixcap0 about the findings that need the owner');
+    expect(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).question)).toEqual(['A.fixcap0']);
+    expect(p.find().resumed).toHaveLength(2);
+  });
+
+  // FIXCAP-ONCE-1 (reviewer-security#5:M1): the log rows and the picks are unit tests (lib/__tests__/loggedOwnerLine.test.ts).
+  // e2e-ok: the row the push guard really logs, the resolve and decide that read it, and the queue they write must fit together
+  it('an owner answer that quoted no chat line is stored with the line the guard logged, and a limit in it asks again next round', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.json');
+    const DC = require('../../../plugin/scripts/orchestrator/lib/doneCheck.js');
+    const AA = require('../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
+    const L = require('../../../plugin/scripts/orchestrator/lib/queueLogic.js');
+    const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+    const finding = { key: 'reviewer#1:M1', code: 'M1', status: 'open', severity: 'M', mark: 'fix-round', class: 'access-control', text: '[security-design] Lets the guard allow a push.', reviewer: 'reviewer', round: 1 };
+    const inRound = (n: number) => ({ ...read().tasks[0], review_items: [finding], resumed: Array.from({ length: n }, (_, i) => ({ round: i + 1, reason: 'fix' })) });
+    const cap = (n: number) => DC.fixCap(inRound(n), read(), {}, { route: true });
+    const ask = (n: number) => {
+      const q = read();
+      // Asked before the owner's line (one minute old): a line answers no later question.
+      L.setQuestion(q, DC.capQuestion(inRound(n), cap(n)), new Date(Date.now() - 5 * 60_000).toISOString());
+      q.tasks[0].waiting_on = [`A.fixcap${n}`];
+      fs.writeFileSync(file, JSON.stringify(q));
+    };
+    const transcript = path.join(p.folder, 'session.jsonl');
+    // What the hook does before the command runs: the owner's newest line, no --owner-said on the call.
+    const guard = (line: string, command: string) => {
+      const row = { type: 'user', uuid: line, timestamp: new Date(Date.now() - 60_000).toISOString(), origin: { kind: 'human' }, message: { role: 'user', content: line } };
+      fs.writeFileSync(transcript, `${JSON.stringify(row)}\n`);
+      const f = AA.overrideFinding(`${'raven' + 'seat'} ${command}`, { ask: false, queueWork: true, boardPort: 2000, ...AA.ownerAnswerOptions(transcript, () => p.folder) });
+      expect(f?.decision ?? 'none', command).not.toMatch(/deny|ask/);
+    };
+
+    ask(0);
+    guard('ja, men bare i kveld', 'resolve A.fixcap0 --choice 1 --by owner');
+    const one = p.run(['resolve', 'A.fixcap0', '--choice', '1', '--by', 'owner']);
+    expect(one.code, one.all).toBe(0);
+    expect(read().resolutions['A.fixcap0']).toMatchObject({ answer: 'Keep the guard as it is today', by: 'owner', owner_said: 'ja, men bare i kveld' });
+    expect(cap(0).allowed).toBe(true);
+    expect(cap(1)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+
+    // An answer file: the guard's row has no question id.
+    ask(1);
+    const answers = path.join(p.folder, 'answers.json').replace(/\\/g, '/');
+    fs.writeFileSync(answers, JSON.stringify([{ id: 'A.fixcap1', answer: 'recommended' }]));
+    const digest = require('node:crypto').createHash('sha256').update(fs.readFileSync(answers)).digest('hex');
+    guard('A.fixcap1 ja, men bare i kveld', `decide --apply ${answers} --digest ${digest} --by owner`);
+    const two = p.run(['decide', '--apply', answers, '--digest', digest, '--by', 'owner']);
+    expect(two.code, two.all).toBe(0);
+    expect(read().resolutions['A.fixcap1']).toMatchObject({ by: 'owner', owner_said: 'A.fixcap1 ja, men bare i kveld' });
+    expect(cap(2)).toMatchObject({ allowed: false, questionId: 'A.fixcap2' });
+
+    // A damaged log never stops the resolve.
+    ask(2);
+    fs.appendFileSync(path.join(p.folder, AA.AUTO_SAID_FILE), '{"at":');
+    const three = p.run(['resolve', 'A.fixcap2', '--choice', '1', '--by', 'owner']);
+    expect(three.code, three.all).toBe(0);
+    expect(cap(3)).toMatchObject({ allowed: false, questionId: 'A.fixcap3' });
+  });
+
   it('a round the owner allowed by answering about the finding withdraws the open cap question and prints its id', () => {
     const p = project();
     const file = path.join(p.folder, 'queue.json');

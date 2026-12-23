@@ -273,6 +273,8 @@ describe('deliveryRouteLine', () => {
     const arch = FL.deliveryRouteLine(task([item({}), item({ code: 'M2', class: 'architecture' })]));
     expect(arch).toMatch(/^OWNER CALL A: an open finding needs the owner's call \(code, architecture\)\. Recommend: /);
     expect(arch).not.toContain('Next:');
+    // FIXCAP-ONCE-1: the owner is asked only about a finding they have not answered.
+    expect(arch).toContain('resume A --reason fix registers the owner question and starts no round, unless the owner has answered the finding: then it starts the round.');
     const tagged = FL.deliveryRouteLine(task([item({ text: '[security-design] Lets the guard allow a push.' })]));
     expect(tagged).toContain('(security-design)');
   });

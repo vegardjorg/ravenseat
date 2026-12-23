@@ -108,12 +108,15 @@ function decideReentry(queue, facts) {
     // ERR-ROUTE-MC-1: the same causes `resume <id> --reason fix` computes (ER.resumeCauses adds the open merge conflict),
     // so the pulse never prepares a round that resume then routes to the owner (exit 8).
     const cap = DC.fixCap(o, queue, cfg, { causes: ER.resumeCauses(o) });
-    if (!cap.allowed || cap.byOwner) {
-      const why = !cap.reached
-        ? `a cause needs the owner first (${(cap.classes ?? []).join(', ')})`
-        : cap.reason === 'hard-cap'
-          ? `no fix-round budget left (${cap.used} of the hard ceiling ${cap.hardCap})`
-          : `no fix-round budget left (${cap.used} of ${cap.max})`;
+    // FIXCAP-ONCE-1: a yes carried over from an earlier round is the owner's too, so the pulse leaves that round as well.
+    if (!cap.allowed || cap.byOwner || cap.carried) {
+      const why = cap.carried
+        ? `the owner answered ${cap.questionId} already, so no answer is missing: resume ${id} --reason fix starts the round`
+        : !cap.reached
+          ? `a cause needs the owner first (${(cap.classes ?? []).join(', ')})`
+          : cap.reason === 'hard-cap'
+            ? `no fix-round budget left (${cap.used} of the hard ceiling ${cap.hardCap})`
+            : `no fix-round budget left (${cap.used} of ${cap.max})`;
       out.push({ ...base, kind: 'skip', reason: why });
       continue;
     }

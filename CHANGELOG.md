@@ -35,6 +35,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - An answer such as "alla utom 2" is no longer offered as a ready yes: a word Ravenseat does not know beside the numbers may be an exception.
 - A held answer to many questions keeps the text on what to do when your line is a no.
 - A track limit you change while a plugin is choosing the number of tracks applies at once.
+- A security design or architecture finding you have answered with a ready-made choice or a short plain yes is not asked about again in the next fix round, as long as the finding is unchanged and the hard limit is not reached.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
