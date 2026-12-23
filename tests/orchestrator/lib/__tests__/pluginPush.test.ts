@@ -14,6 +14,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { copyRepoWithOrigin } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { hooksMain } from '../../../../plugin/scripts/orchestrator/cli/hooks.mjs';
 
@@ -44,29 +45,12 @@ const tempDir = () => {
   return dir;
 };
 
-let template: string | null = null;
-/** A repo on main that is on its bare remote, copied from one made once. */
-function project(may: string[], { at = null as string | null } = {}) {
-  if (!template) {
-    template = tempDir();
-    const repo = path.join(template, 'repo');
-    git(template, 'init', '-q', '--bare', 'remote.git');
-    git(template, 'init', '-q', '-b', 'main', 'repo');
-    fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
-    git(repo, 'add', '--', 'README.md');
-    git(repo, 'commit', '-q', '-m', 'start');
-  }
+/** A repo on main whose first commit is on its bare remote, a folder. at: the repo's folder. */
+function project(may: string[], { at = 'repo' } = {}) {
   const dir = tempDir();
-  fs.cpSync(template, dir, { recursive: true });
   const bare = path.join(dir, 'remote.git');
-  let root = path.join(dir, 'repo');
-  if (at) {
-    fs.mkdirSync(path.dirname(path.join(dir, at)), { recursive: true });
-    fs.renameSync(root, path.join(dir, at));
-    root = path.join(dir, at);
-  }
-  git(root, 'remote', 'add', 'origin', bare);
-  git(root, 'push', '-q', 'origin', 'main');
+  const root = path.join(dir, at);
+  copyRepoWithOrigin(root, bare);
   const folder = path.join(dir, 'data');
   fs.mkdirSync(folder);
   const p: Any = { dir, root, bare, folder, ran: [], may };
