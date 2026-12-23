@@ -64,6 +64,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Settings on the board shows Codex and Antigravity (installed or not, what each can do, and the setup commands to copy), and a task can be given one of them in Add task and in the Edit form.
 - The board can turn the adversarial review on, set how often it runs and who reads the code, show the count at the top, start one now and list the last results under Checks.
 - The Checks tab shows the last security audit: how far it came, its open findings, what changed since the run before, and its cost or that the cost was not measured.
+- A guide to Ravenseat plugins with the whole catalog, a `playwright-check` plugin that runs your Playwright tests before a merge, and the number of files in the dialog that adds a plugin.
 
 ## 0.34.0 (2026-12-22)
 

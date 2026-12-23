@@ -331,13 +331,59 @@ const said = (line) => line.replace(/ Nothing was changed\.$/, '');
 const answerOf = (r) => (r.ok ? { status: 200, answer: r } : { status: 409, answer: { ok: false, message: r.line } });
 const bad = (message) => ({ status: 400, answer: { ok: false, message } });
 
+/** The most that is read of GitHub's list of a repository's files, and how long it may take. */
+const TREE_BYTES = 8 * 1024 * 1024;
+const TREE_TIMEOUT_MS = 10_000;
+
+/**
+ * How many files the plugin that was looked at has, for the dialog, or null when that is not known: a list that fails, is too
+ * long or is cut short by GitHub never stops the look.
+ * @param {object} look lib/pluginFetch.js lookUp's look
+ * @param {{ fetchImpl?: Function }} io
+ * @returns {Promise<number|null>}
+ */
+export async function countFiles(look, { fetchImpl = fetch } = {}) {
+  try {
+    if (look.src.folder) {
+      // lookUp has read every one of these for the digest, and left out the same ones.
+      const count = (dir, at) =>
+        fs.readdirSync(dir, { withFileTypes: true }).reduce((n, d) => {
+          const rel = `${at}${d.name}`;
+          if (rel.toLowerCase() === '.git') return n;
+          return n + (d.isDirectory() ? count(path.join(dir, d.name), `${rel}/`) : Number(d.isFile() && !PF.isPrivate(rel)));
+        }, 0);
+      return count(look.src.folder, '');
+    }
+    const url = `https://api.github.com/repos/${look.src.owner}/${look.src.repo}/git/trees/${look.commit}?recursive=1`;
+    const res = await fetchImpl(url, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'ravenseat' }, redirect: 'manual', signal: AbortSignal.timeout(TREE_TIMEOUT_MS) });
+    if (res.status !== 200) {
+      await res.body?.cancel();
+      return null;
+    }
+    const chunks = [];
+    let size = 0;
+    for await (const c of res.body ?? []) {
+      size += c.length;
+      if (size > TREE_BYTES) return null; // leaving the loop ends the download
+      chunks.push(Buffer.from(c));
+    }
+    const answer = require('../../lib/stateFile.js').parseJson(Buffer.concat(chunks).toString('utf8'));
+    if (answer?.truncated !== false || !Array.isArray(answer.tree)) return null;
+    const under = look.dir ? `${look.dir}/` : '';
+    return answer.tree.filter((f) => f?.type === 'blob' && typeof f.path === 'string' && f.path.startsWith(under)).length || null;
+  } catch {
+    return null; // error-ignored: the dialog says "unknown"
+  }
+}
+
 /** What the user is asked to trust: the look before an add. seen: goes back in the fetch, so what is added is what was shown. */
-function lookAnswer(look, env) {
+function lookAnswer(look, env, fileCount) {
   return {
     ok: true,
     ...pluginFacts(look.plugin, env),
     source: PF.shown(look.source),
     commit: look.commit,
+    fileCount,
     seen: seenMark(look),
     mayBeFork: look.mayBeFork === true,
     powers: look.powers,
@@ -353,7 +399,7 @@ const PLUGIN_ACTIONS = {
   async look(b, o) {
     if (typeof b.source !== 'string' || !b.source.trim()) return bad('source must be a GitHub link or a folder');
     const r = await PF.lookUp(b.source.trim(), { ...o, cwd: o.root });
-    return r.ok ? { status: 200, answer: lookAnswer(r.look, o.env) } : answerOf({ ...r, line: said(r.line) });
+    return r.ok ? { status: 200, answer: lookAnswer(r.look, o.env, await countFiles(r.look, o.io)) } : answerOf({ ...r, line: said(r.line) });
   },
   async fetch(b, o) {
     if (typeof b.source !== 'string' || !b.source.trim()) return bad('source must be a GitHub link or a folder');
