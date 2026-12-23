@@ -73,7 +73,7 @@ ravenseat plugins add ../my-plugin
 1. Ravenseat finds the one commit the link means and reads only its `ravenseat-plugin.json`. Nothing else is fetched and
    nothing runs.
 2. You see the title, author, source, commit, events, environment variables and each power it asks for, with the reason.
-   Every power is ticked, and you can untick each one.
+   Every power is ticked, and you can untick each one. On the board push-force is not ticked: you tick it yourself.
 3. You choose **add and turn on** (with exactly the ticked powers), **add only** (off, no powers) or no.
 4. Only then are the files of that same commit fetched and copied to `.ravenseat/hooks/<name>/`. No install script, `npm
    install`, git hook or submodule is run or fetched, so a plugin must work with the files in its folder.

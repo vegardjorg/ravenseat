@@ -193,6 +193,7 @@ export function hooksList({ root, configFile, folder, env = process.env, sampleD
       events,
       onEvents: [...new Set(entries.map((x) => x.ev))],
       purpose: s.purpose,
+      title: s.title, category: s.category,
       blockable: s.blockable,
       on: entries.length > 0,
       blocking: entries.some((x) => x.e.cmd.includes('--block')),

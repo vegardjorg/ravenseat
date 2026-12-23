@@ -152,6 +152,7 @@ import { planEditRoutes } from './queue-board/api/planEdits.mjs';
 import { actionRoutes } from './queue-board/api/actions.mjs';
 import { settingRoutes } from './queue-board/api/settings.mjs';
 import { hookRoutes } from './queue-board/api/hooks.mjs';
+import { powerRoutes } from './queue-board/api/pluginPowers.mjs';
 import { tracksData } from './queue-board/data/tracks.mjs';
 import { stateData } from './queue-board/data/state.mjs';
 import { statisticsData } from './queue-board/data/statistics.mjs';
@@ -518,6 +519,8 @@ async function write(filePath, b) {
   if (filePath === '/api/lane') return lane(b, c);
   // The card and inbox actions: pause, resolve, QA, approve, pick, release, batch, cloud, switches (actions.mjs).
   if (filePath === '/api/hooks') return hooksWrite(b);
+  // The Plugins tab: one power taken away from a plugin (pluginPowers.mjs).
+  if (filePath === '/api/plugin-power') return pluginPower(b);
   if (filePath === '/api/action') return action(b, c);
   return { status: 404, answer: { ok: false, message: 'unknown address' } };
 }
@@ -608,6 +611,8 @@ const STATIC = {
   '/board.css': ['board.css', 'text/css; charset=utf-8'],
   // The long list and long text (board/longlist.js).
   '/board/longlist.css': [path.join('board', 'longlist.css'), 'text/css; charset=utf-8'],
+  // The Plugins tab (board/hooks.js).
+  '/board/plugins.css': [path.join('board', 'plugins.css'), 'text/css; charset=utf-8'],
   // The "Dependencies" view. The layout is the pure functions in lib/queueGraph.js (the same file the tests use),
   // served unchanged to the browser; graph.js draws.
   '/graph.js': ['graph.js', 'text/javascript; charset=utf-8'],
@@ -909,6 +914,7 @@ const { action, getCloudPackage, getCloudBundles, getIssues } = actionRoutes(ctx
 const { updateDismiss, setupRecord, limit, setting, guidance, checks, helper, proposals, proposalsUndo, helperAdd, getChecks, getSettings } =
   settingRoutes(ctx);
 const { getHooks, hooks: hooksWrite, getPlugins, getPluginFile, getPluginLog, plugin } = hookRoutes(ctx);
+const { pluginPower } = powerRoutes(ctx);
 
 const server = http.createServer(async (req, res) => {
   try {

@@ -681,6 +681,12 @@ reducedMotion?.addEventListener?.('change', () => {
 
 // ---- Drawing ----
 function draw() {
+  // The Plugins page shows nothing from the queue: it stays as it is, with what is typed in it (board/hooks.js).
+  if (t.view === 'plugins' && pluginsKept()) {
+    t.pending = false;
+    drawStripe();
+    return;
+  }
   t.pending = false;
   // The selection menu and "Select all matches" follow the state and the filter in all views.
   drawOptionLine();
@@ -710,7 +716,7 @@ function draw() {
   main.replaceChildren();
   main.className = `board ${t.view}${t.marked.size ? ' has-option' : ''}`;
   // Search and filter apply to the cards, not the statistics (and not the plan, which shows areas and projects).
-  $('search-filter').hidden = ['statistics', 'cloud', 'plan', 'timeline', 'decisions', 'checks'].includes(t.view);
+  $('search-filter').hidden = ['statistics', 'cloud', 'plan', 'timeline', ...ROOM_VIEWS].includes(t.view);
   // The quick filter buttons (J4, board/views.js) follow the view.
   drawQuickFilters();
   // The grouping applies to Flat and Project lanes.
@@ -726,6 +732,11 @@ function draw() {
     drawStripe();
     drawChecks();
     main.scrollTop = mainScroll[0];
+    return;
+  }
+  if (t.view === 'plugins') {
+    drawStripe();
+    drawPlugins();
     return;
   }
   drawFocusLine();
@@ -1047,7 +1058,7 @@ function nextButton(v) {
 function drawStripe() {
   // Every draw path draws the strip, so the "Next step" bar (board/decide.js) follows each new state from here.
   if (typeof drawNextStep === 'function') drawNextStep();
-  stripe.hidden = t.view === 'statistics' || t.view === 'decisions' || t.view === 'checks' || !t.data;
+  stripe.hidden = t.view === 'statistics' || ROOM_VIEWS.includes(t.view) || !t.data;
   if (stripe.hidden) return;
   const n = t.data.next;
   // One row (B27): "Next up" on the left (.stripe-next, which gives way) and the chain line on the right of the same

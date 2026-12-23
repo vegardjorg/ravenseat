@@ -51,6 +51,8 @@ const background = $('panel-background');
 // "timeline" is the Timeline tab (T-A, board/timeline.js), shown while board.timeline is on.
 const VIEWS = ['flat', 'lanes', 'plan', 'graph', 'timeline', 'cloud', 'statistics'];
 // The modules that can be switched off (features in queue.config.json, lib/queueConfig.js): the view tabs they own.
+// The tabs next to Queue that are drawn in the same place but are not queue views: never saved, and row 2 is hidden there.
+const ROOM_VIEWS = ['decisions', 'checks', 'plugins'];
 const VIEW_FEATURE = { plan: 'focus', cloud: 'cloud', statistics: 'statistics' };
 // The names in the gear's "Modules" section (a key the board does not know shows as itself).
 const FEATURE_LABEL = {
@@ -60,6 +62,7 @@ const FEATURE_LABEL = {
   'plans.documents': 'Plans: Documents and agreements',
   focus: 'Focus tab',
   statistics: 'Statistics tab',
+  plugins: 'Plugins tab',
   cloud: 'Cloud',
   follow: 'Follow up',
 };
@@ -341,7 +344,7 @@ const ICONS = {
     ],
   ],
   // The room tabs (B6), each before its text: Plans a page with a folded corner, Queue a list, Decisions a speech
-  // bubble (an owner question reads like a chat), Checks a shield with a tick. The tab- prefix keeps the class
+  // bubble (an owner question reads like a chat), Checks a shield with a tick, Plugins a plug. The tab- prefix keeps the class
   // (icon tab-plans) clear of the board's own classes.
   'tab-plans': [
     [
@@ -376,6 +379,19 @@ const ICONS = {
         fill: 'none',
         stroke: 'currentColor',
         'stroke-width': 2,
+        'stroke-linejoin': 'round',
+      },
+    ],
+  ],
+  'tab-plugins': [
+    [
+      'path',
+      {
+        d: 'M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3',
+        fill: 'none',
+        stroke: 'currentColor',
+        'stroke-width': 2,
+        'stroke-linecap': 'round',
         'stroke-linejoin': 'round',
       },
     ],

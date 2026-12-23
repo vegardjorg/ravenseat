@@ -39,6 +39,7 @@ for (const [id, name] of [
   ['room-queue', 'tab-queue'],
   ['show-decisions', 'tab-decisions'],
   ['show-checks', 'tab-checks'],
+  ['show-plugins', 'tab-plugins'],
 ]) {
   const tab = $(id);
   if (!tab || tab.querySelector('svg.icon')) continue;
@@ -251,6 +252,8 @@ function applyFeatures() {
   if (t.view === 'timeline' && t.data && !timelineOn()) setView('flat');
   if (VIEW_FEATURE[t.view] && !featureOn(VIEW_FEATURE[t.view])) setView('flat');
   $('room-plans').hidden = !featureOn('plans');
+  $('show-plugins').hidden = !featureOn('plugins');
+  if (t.view === 'plugins' && !featureOn('plugins')) setView(t.decide?.queueView ?? 'flat');
   // Plans redraws only when the switches themselves changed (not on every poll).
   const key = JSON.stringify(t.data?.features ?? null);
   if (key !== t.featuresKey) {
@@ -462,25 +465,25 @@ function drawMenuMarkers() {
 
 function setView(v) {
   t.view = v;
-  // 'decisions' (board/decide.js) and 'checks' (board/checks.js) are not VIEWS tabs and are not saved: the board
+  // ROOM_VIEWS (core.js: Decisions, Checks and Plugins) are not VIEWS tabs and are not saved: the board
   // always opens on a queue view (board/decide.js, Landing). The one the owner had is kept for the way back.
-  if (v !== 'decisions' && v !== 'checks') {
+  if (!ROOM_VIEWS.includes(v)) {
     store.setItem('queue-board-view', v);
     if (t.decide) t.decide.queueView = v;
   }
   if (typeof drawRoomTabs === 'function') drawRoomTabs();
   // Real tabs. The selected tab is the only tab stop in the tab list (roving tabindex).
-  // In Decisions and Checks no view tab is selected; the one the owner had stays the tab stop.
-  const stop = v === 'decisions' || v === 'checks' ? (t.decide?.queueView ?? 'flat') : v;
+  // In a room no view tab is selected; the one the owner had stays the tab stop.
+  const stop = ROOM_VIEWS.includes(v) ? (t.decide?.queueView ?? 'flat') : v;
   for (const x of VIEWS) {
     const tab = $(`show-${x}`);
     tab.setAttribute('aria-selected', x === v ? 'true' : 'false');
     tab.tabIndex = x === stop ? 0 : -1;
   }
   tabIntoView($(`show-${stop}`));
-  // UX-1: row 2 (the view tabs, the search and the grouping) is hidden on Decisions and Checks, as on Plans: it was a
+  // UX-1: row 2 (the view tabs, the search and the grouping) is hidden in a room, as on Plans: it was a
   // greyed but clickable row there. The top keeps its two fixed rows (board.css .top), so nothing below moves.
-  const room = v === 'decisions' || v === 'checks';
+  const room = ROOM_VIEWS.includes(v);
   $('tabs').classList.toggle('is-muted', room);
   const row2 = $('tabs').closest('.top-row2');
   if (row2) row2.hidden = room;
@@ -500,7 +503,7 @@ function setView(v) {
   }
   // The plan shows areas and projects, and Checks has no cards: the Filter menu (with the quick and saved filters,
   // QA-1d) is closed.
-  if (v === 'checks' || v === 'plan') closeFilter(false);
+  if (v === 'checks' || v === 'plugins' || v === 'plan') closeFilter(false);
   // The view stands in the address (J2, board/route.js).
   if (typeof syncRoute === 'function') syncRoute();
 }
@@ -525,7 +528,7 @@ $('tabs').addEventListener('keydown', (e) => {
 // If focus leaves the tab list without anything being selected, the selected tab is the tab stop again.
 $('tabs').addEventListener('focusout', (e) => {
   if ($('tabs').contains(e.relatedTarget)) return;
-  const current = t.view === 'decisions' || t.view === 'checks' ? (t.decide?.queueView ?? 'flat') : t.view;
+  const current = ROOM_VIEWS.includes(t.view) ? (t.decide?.queueView ?? 'flat') : t.view;
   for (const x of VIEWS) $(`show-${x}`).tabIndex = x === current ? 0 : -1;
 });
 
