@@ -4,6 +4,9 @@ Your own small programs, called by Ravenseat at fixed points in the queue's life
 alert when the queue needs you, closing an issue, starting a staging build. A hook is a program in your repo, in any
 language. It gets one JSON object on stdin and imports nothing from Ravenseat, so an update never breaks it.
 
+A hook in its own folder with a title, a version and a list of what it needs is a [Ravenseat plugin](plugins.md).
+`ravenseat plugins` is the same command as `ravenseat hooks`.
+
 ## Set a hook
 
 In `queue.config.json`:

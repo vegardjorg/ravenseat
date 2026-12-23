@@ -1,12 +1,14 @@
 // =============================================================
-// cli/hooks.mjs: `ravenseat hooks` and `ravenseat hooks test <event> [--task <id>]` (HOOKS-1, lib/userHooks.js).
+// cli/hooks.mjs: `ravenseat hooks`, also named `ravenseat plugins` (HOOKS-1, lib/userHooks.js; PLUGIN-FORMAT-1).
 //
-//   ravenseat hooks                          what is set: one line per hook (event, command, timeout), config errors
+//   ravenseat hooks                          what is set: one line per hook (event, command, timeout), config errors, and
+//                                            the installed plugins (title, version, events, env names not set)
 //   ravenseat hooks test <event> [--task X]  runs the event's hooks now with a sample payload (or task X's real one)
 //                                            and prints per hook: exit code, time, the note (quoted) and the stderr tail
-//   ravenseat hooks enable <sample> [--block] copies a sample hook to .ravenseat/hooks/ and wires it (HOOKS-4,
-//   ravenseat hooks disable <sample>          lib/hookCatalog.js); disable removes the entry and keeps the file.
+//   ravenseat hooks enable <name> [--block]  copies a sample hook to .ravenseat/hooks/ and wires it, or wires a plugin
+//   ravenseat hooks disable <name>           folder (lib/hookCatalog.js); disable removes the entry and keeps the files.
 //                                            Both are refused from a track worktree; nothing runs at enable.
+//   ravenseat hooks help | --help            usage/hooks.txt (usage/plugins.txt is the same text)
 //
 // The test run is synchronous (the hook's own timeout bounds it) and writes no log row: it is the owner trying a hook.
 // A note is shown quoted and never acted on. Exit codes: 0 all green (or nothing set), 1 a hook failed, 2 a usage error.
@@ -22,14 +24,14 @@ const UH = require('../lib/userHooks.js');
 const HC = require('../lib/hookCatalog.js');
 
 const USE =
-  'Use: ravenseat hooks | ravenseat hooks test <event> [--task <id>] | ravenseat hooks enable <sample> [--block] | ravenseat hooks disable <sample>';
+  'Use: ravenseat hooks | ravenseat hooks test <event> [--task <id>] | ravenseat hooks enable <name> [--block] | ravenseat hooks disable <name> (ravenseat plugins is the same command)';
 const ZERO_SHA = '0'.repeat(40);
 
 /** enable|disable <name> [--block]: { mode, name, block } | { error }. --block only on enable. */
 function parseSampleArgs(args) {
   const mode = args[0];
   const name = args[1];
-  if (!name || name.startsWith('-')) return { error: `hooks ${mode} needs a sample name (${HC.SAMPLES.map((s) => s.name).join(', ')})` };
+  if (!name || name.startsWith('-')) return { error: `hooks ${mode} needs the name of a plugin or a sample (${HC.SAMPLES.map((s) => s.name).join(', ')})` };
   let block = false;
   for (const x of args.slice(2)) {
     if (x === '--block' && mode === 'enable' && !block) block = true;
@@ -38,8 +40,19 @@ function parseSampleArgs(args) {
   return { mode, name, block };
 }
 
-/** The arguments: { mode: 'list' } | { mode: 'test', event, task } | { mode: 'enable'|'disable', name, block } | { error }. */
+/** One installed plugin as lines: what it is, then what the user has to know. Never an env value. */
+function pluginLines(p) {
+  const events = [...p.events, ...p.laterEvents].join(', ');
+  const state = p.on.length ? `on for ${p.on.join(', ')}` : 'off';
+  return [`  ${p.name} ${p.version}: ${p.title} (${p.source === 'sample' ? 'sample; ' : ''}events ${events}; ${state})`, ...HC.noticeLines(p).map((l) => `    ${l}`)];
+}
+
+/**
+ * The arguments: { mode: 'help' } | { mode: 'list' } | { mode: 'test', event, task } |
+ * { mode: 'enable'|'disable', name, block } | { error }.
+ */
 export function parseHooksArgs(args) {
+  if (args[0] === 'help' || args.includes('--help') || args.includes('-h')) return { mode: 'help' };
   if (!args.length || args[0] === 'list') return args.length > 1 ? { error: `unexpected argument "${args[1]}"` } : { mode: 'list' };
   if (args[0] === 'enable' || args[0] === 'disable') return parseSampleArgs(args);
   if (args[0] !== 'test') return { error: `unknown subcommand "${args[0]}"` };
@@ -70,15 +83,19 @@ export function sampleData(event, { baseBranch, task = null, prefix = 'queue/' }
  * The command, testable without the CLI context.
  * @param {string[]} args the arguments after `hooks`
  * @param {{ cfg: object, root: string, queue?: object|null, out?: (line: string) => void, run?: Function,
- *   configFile?: string, trackHere?: string|null }} o configFile and trackHere (the track branch the cwd is on) are
- *   read by enable and disable only
+ *   configFile?: string, trackHere?: string|null, env?: object }} o configFile and trackHere (the track branch the cwd
+ *   is on) are read by enable and disable only; env by the list only (which names are set)
  * @returns {number} the exit code
  */
-export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.log(l), run = null, configFile = null, trackHere = null }) {
+export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.log(l), run = null, configFile = null, trackHere = null, env = process.env }) {
   const p = parseHooksArgs(args);
   if (p.error) {
     out(`${p.error}. ${USE}`);
     return 2;
+  }
+  if (p.mode === 'help') {
+    for (const l of require('../usage/index.js').commandLines('hooks') ?? [USE]) out(l);
+    return 0;
   }
   if (p.mode === 'enable' || p.mode === 'disable') {
     // HOOKS-4: an agent never wires its own hooks; the owner does, from the main tree.
@@ -98,7 +115,12 @@ export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.
     if (!set.length) out('No user hooks set (hooks in queue.config.json). The contract: plugin/docs/queue/user-hooks.md.');
     for (const [event, list] of set)
       for (const h of list) out(`${event}: ${h.cmd.join(' ')} (timeout ${h.timeoutSec} s${UH.ASYNC_EVENTS.includes(event) ? ', async' : ''})`);
-    return errors.length ? 1 : 0;
+    const { plugins, problems } = HC.installedPlugins({ root, hooks: cfg.hooks, env });
+    if (plugins.length) out('Installed plugins:');
+    for (const x of plugins) for (const l of pluginLines(x)) out(l);
+    for (const x of problems) out(`PLUGIN: ${x.line}`);
+    // A folder without a manifest is no error: a hook set up by hand may keep its files in one.
+    return errors.length || problems.some((x) => !x.missing) ? 1 : 0;
   }
   const list = hooks[p.event] ?? [];
   if (!list.length) {

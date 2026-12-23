@@ -115,6 +115,17 @@ function hookName(cmd) {
   return path.basename(script ?? list[0] ?? '?');
 }
 
+/**
+ * PLUGIN-FORMAT-1: the plugin an entry names (`plugin`, written by lib/hookCatalog.js), or null. It is the hook's name in
+ * lines, the log and `hook:<name>`, so two plugins that both run index.mjs stay apart. Read only when the entry's script
+ * lies in that plugin's folder.
+ */
+function pluginOf(entry) {
+  const script = scriptArg(entry.cmd);
+  if (typeof entry.plugin !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(entry.plugin) || !script) return null;
+  return path.posix.normalize(script.replace(/\\/g, '/')).startsWith(`.ravenseat/hooks/${entry.plugin}/`) ? entry.plugin : null;
+}
+
 /** Does an argument look like a file path (a separator or a script extension), not a flag? */
 function looksLikePath(arg) {
   return typeof arg === 'string' && !arg.startsWith('-') && (/[\\/]/.test(arg) || /\.(m?js|cjs|ts|py|sh|ps1|rb|pl|cmd|bat)$/i.test(arg));
@@ -169,7 +180,7 @@ function readHooks(cfg) {
       // HOOKS-3: the declared powers (lib/userHookPowers.js); an unknown word leaves the entry out, as any bad field.
       const may = require('./userHookPowers.js').readMay(e.may, at);
       if (may.error) return errors.push(may.error);
-      (hooks[event] ??= []).push({ cmd: [...e.cmd], timeoutSec, required: e.required === true, name: hookName(e.cmd), ...(may.may ? { may: may.may } : {}) });
+      (hooks[event] ??= []).push({ cmd: [...e.cmd], timeoutSec, required: e.required === true, name: pluginOf(e) ?? hookName(e.cmd), ...(may.may ? { may: may.may } : {}) });
       return undefined;
     });
   }

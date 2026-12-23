@@ -1,0 +1,235 @@
+// =============================================================
+// pluginManifest.js: reads and checks ravenseat-plugin.json, the description of a Ravenseat plugin (PLUGIN-FORMAT-1,
+// format 1). The user-facing reference is plugin/docs/queue/plugins.md.
+//
+// A plugin is one folder .ravenseat/hooks/<name>/ with this file and its script. The file only DESCRIBES the plugin: what
+// runs is still the entry under hooks.<event> in queue.config.json (lib/userHooks.js), written by lib/hookCatalog.js when
+// the user turns the plugin on. So nothing here runs anything, and the file never turns a power on by itself: only the
+// user's yes does, stored in queue.config.json. A `may` in the file is an unknown field, and unknown fields are ignored.
+//
+// OPEN FOR LATER, so format 1 never has to be broken: an event, group or "*" this version does not deliver goes to
+// `laterEvents` and is shown as needing a newer Ravenseat, never an error; so does a word in `needs` it does not know
+// (such a plugin cannot be turned on) and any word in `wants`. "*" and groups only watch: a step that waits for the
+// plugin (before.merge, worktree.created, task.added) must be named in full. `board` is reserved: checked for its shape,
+// shown as needing a newer Ravenseat, never run.
+//
+// WHERE IT MAY POINT: run is [program, script, ...arguments]. The script is a plain relative path in the plugin's own
+// folder; an absolute path, "..", or a link anywhere on the way (the real path must equal the plain one) is refused.
+//
+// A plugin that cannot be read gives one plain line in `problems`; the others are still listed. Texts from the file are
+// shown with control and format characters as spaces (a shared plugin must not write escape codes to a terminal).
+// Pure except readPlugins (reads files). Used by: lib/hookCatalog.js.
+// Tested in tests/orchestrator/lib/__tests__/pluginManifest.test.ts.
+// =============================================================
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { EVENTS, MAX_TIMEOUT_SEC, scriptArg } = require('./userHooks.js');
+const { parseJson } = require('./stateFile.js');
+
+const FORMAT = 1;
+const MANIFEST_FILE = 'ravenseat-plugin.json';
+/** The plugin folder in the project root (forward slashes on every OS). */
+const PLUGIN_DIR = '.ravenseat/hooks';
+const CATEGORIES = Object.freeze(['notify', 'issues', 'checks', 'setup', 'other']);
+/** The words `needs` may hold in this version: none yet. A task that adds a feature adds its word here. */
+const FEATURES = Object.freeze([]);
+const MAX_BYTES = 64 * 1024;
+const TEXT_MAX = 500;
+
+const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+/** An event name ("after.merge"), a group ("gate.*") or "*". */
+const EVENT = /^(\*|[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)*(\.\*)?)$/;
+const WORD = /^[a-z][a-z0-9.-]{0,63}$/;
+const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,39}$/;
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const PROGRAM = /^[A-Za-z0-9_][A-Za-z0-9_.+-]*$/;
+const SCRIPT_PART = /^[A-Za-z0-9._-]+$/;
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/** A text from the file as it is shown: one line, no control or format characters, at most TEXT_MAX characters. */
+function clean(v) {
+  return String(v ?? '')
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ')
+    .trim()
+    .slice(0, TEXT_MAX);
+}
+
+/** run checked: { script } (relative to the plugin's folder, without "./") or { error }. */
+function checkRun(run) {
+  if (!Array.isArray(run) || run.length < 2 || !run.every((x) => typeof x === 'string' && x && !x.includes('\0')))
+    return { error: 'run must be a list with the program and the script, such as ["node", "index.mjs"]' };
+  const [program, file, ...rest] = run;
+  if (!PROGRAM.test(program) || scriptArg([program])) return { error: 'run must start with a program name such as node or python, not a path or a script' };
+  const script = file.replace(/^\.\//, '');
+  if (!script.split('/').every((p) => SCRIPT_PART.test(p) && p !== '.' && p !== '..'))
+    return { error: 'the script in run must be a file in the plugin\'s own folder, written as a relative path with "/" (no "..", no absolute path)' };
+  if (rest.some((x) => path.win32.isAbsolute(x) || x.split(/[\\/=]/).includes('..'))) return { error: 'an argument in run points outside the plugin\'s own folder' };
+  if (rest.includes('--block')) return { error: 'run must not hold --block: set canBlock, and the user turns blocking on' };
+  return { script };
+}
+
+/** env checked: { env: [{ name, required, help }] } or { error }. A value is never read from the file. */
+function checkEnv(env) {
+  if (env === undefined) return { env: [] };
+  const good = (e) => isObject(e) && ENV_NAME.test(typeof e.name === 'string' ? e.name : '') && ['undefined', 'boolean'].includes(typeof e.required);
+  if (!Array.isArray(env) || !env.every(good)) return { error: 'env must be a list of { "name": "NAME", "required": true or false, "help": "..." }' };
+  return { env: env.map((e) => ({ name: e.name, required: e.required === true, help: clean(typeof e.help === 'string' ? e.help : '') })) };
+}
+
+/** wants checked: { wants: [{ power, why }] } or { error }. Any power word is kept; none is turned on. */
+function checkWants(wants) {
+  const items = (Array.isArray(wants) ? wants : wants === undefined ? [] : [null]).map((w) => (typeof w === 'string' ? { power: w } : w));
+  if (!items.every((w) => isObject(w) && typeof w.power === 'string' && WORD.test(w.power) && ['undefined', 'string'].includes(typeof w.why)))
+    return { error: 'wants must be a list of power words, each a text such as "approve" or { "power": "approve", "why": "..." }' };
+  return { wants: items.map((w) => ({ power: w.power, why: clean(w.why) })) };
+}
+
+/** board checked for its shape only: { board: true when it holds a part } or { error }. */
+function checkBoard(board) {
+  if (board === undefined) return { board: false };
+  const parts = isObject(board) ? [board.panels ?? [], board.pages ?? []] : [];
+  if (!parts.length || !parts.every((p) => Array.isArray(p) && p.every(isObject))) return { error: 'board must be { "panels": [...], "pages": [...] } with objects in the lists' };
+  return { board: parts.some((p) => p.length > 0) };
+}
+
+/**
+ * One manifest object checked.
+ * @param {unknown} m the parsed file
+ * @returns {{ plugin: object|null, error: string|null }} plugin: { name, version, title, description, author, homepage,
+ *   category, run, script, events, laterEvents, needs, unknownNeeds, timeoutSec, env, canBlock, wants, boardParts }.
+ *   events: the ones this version delivers; laterEvents: the rest; boardParts: it has board parts (never run)
+ */
+function checkManifest(m) {
+  const no = (error) => ({ plugin: null, error });
+  if (!isObject(m)) return no('is not a JSON object');
+  if (Number.isInteger(m.format) && m.format > FORMAT) return no(`has format ${m.format}, and this Ravenseat reads format ${FORMAT}: update Ravenseat to use this plugin`);
+  if (m.format !== FORMAT) return no(`needs "format": ${FORMAT}`);
+  const errors = [];
+  const say = (ok, line) => {
+    if (!ok) errors.push(line);
+  };
+  say(typeof m.name === 'string' && NAME.test(m.name), 'name must be lower case letters, digits and "-" (at most 40)');
+  say(typeof m.version === 'string' && VERSION.test(m.version), 'version must be a short text such as "1.0.0"');
+  say(typeof m.title === 'string' && clean(m.title) !== '', 'title is missing');
+  for (const k of ['description', 'author', 'homepage']) say(m[k] === undefined || typeof m[k] === 'string', `${k} must be a text`);
+  if (typeof m.homepage === 'string' && m.homepage) say(/^https?:\/\//i.test(m.homepage), 'homepage must start with https:// or http://');
+  say(m.category === undefined || CATEGORIES.includes(m.category), `category must be one of ${CATEGORIES.join(', ')}`);
+  say(m.canBlock === undefined || typeof m.canBlock === 'boolean', 'canBlock must be true or false');
+  say(m.timeoutSec === undefined || (Number.isFinite(m.timeoutSec) && m.timeoutSec > 0), 'timeoutSec must be a number of seconds above 0');
+  const words = (v, re) => Array.isArray(v) && v.every((x) => typeof x === 'string' && re.test(x));
+  say(words(m.events, EVENT) && m.events.length > 0, 'events must be a list with at least one event name ("after.merge"), group ("gate.*") or "*"');
+  say(m.needs === undefined || words(m.needs, WORD), 'needs must be a list of feature words');
+  const run = checkRun(m.run);
+  const env = checkEnv(m.env);
+  const wants = checkWants(m.wants);
+  const board = checkBoard(m.board);
+  for (const part of [run, env, wants, board]) if (part.error) errors.push(part.error);
+  if (errors.length) return no(errors.join('; '));
+  return {
+    error: null,
+    plugin: {
+      name: m.name,
+      version: m.version,
+      title: clean(m.title),
+      description: clean(m.description),
+      author: clean(m.author),
+      homepage: clean(m.homepage),
+      category: m.category ?? 'other',
+      run: [...m.run],
+      script: run.script,
+      events: [...new Set(m.events)].filter((e) => EVENTS.includes(e)),
+      laterEvents: [...new Set(m.events)].filter((e) => !EVENTS.includes(e)),
+      needs: [...(m.needs ?? [])],
+      unknownNeeds: (m.needs ?? []).filter((w) => !FEATURES.includes(w)),
+      timeoutSec: m.timeoutSec === undefined ? null : Math.min(Math.ceil(m.timeoutSec), MAX_TIMEOUT_SEC),
+      env: env.env,
+      canBlock: m.canBlock === true,
+      wants: wants.wants,
+      boardParts: board.board,
+    },
+  };
+}
+
+/** True when the real path of root/rel is the plain one: no link anywhere on the way. Throws when it is missing. */
+function isPlainPath(root, rel) {
+  return path.relative(fs.realpathSync(root), fs.realpathSync(path.join(root, ...rel.split('/')))) === path.join(...rel.split('/'));
+}
+
+/** One plugin folder read: { plugin } or { error, missing? } (missing: it has no manifest). */
+function readFolder(root, folder) {
+  const dir = `${PLUGIN_DIR}/${folder}`;
+  const file = path.join(root, ...dir.split('/'), MANIFEST_FILE);
+  let text;
+  try {
+    if (!isPlainPath(root, dir)) return { error: 'the folder is a link, or is reached through one' };
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile()) return { error: `${MANIFEST_FILE} is not a plain file` };
+    if (stat.size > MAX_BYTES) return { error: `${MANIFEST_FILE} is over ${MAX_BYTES / 1024} KB` };
+    text = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    if (e?.code === 'ENOENT') return { error: `has no ${MANIFEST_FILE}, so it is not read as a plugin`, missing: true };
+    return { error: `could not read ${MANIFEST_FILE} (${e?.code ?? 'error'})` };
+  }
+  let obj;
+  try {
+    obj = parseJson(text);
+  } catch {
+    return { error: `${MANIFEST_FILE} is not valid JSON` };
+  }
+  const r = checkManifest(obj);
+  if (r.error) return { error: `${MANIFEST_FILE}: ${r.error}` };
+  const rel = `${dir}/${r.plugin.script}`;
+  try {
+    if (!isPlainPath(root, rel)) return { error: `the script ${r.plugin.script} is a link, or is reached through one` };
+    if (!fs.statSync(path.join(root, ...rel.split('/'))).isFile()) return { error: `the script ${r.plugin.script} is not a file` };
+  } catch {
+    return { error: `the script ${r.plugin.script} is missing` };
+  }
+  return { plugin: { ...r.plugin, rel } };
+}
+
+/**
+ * Every plugin folder under .ravenseat/hooks/, in name order. A single-file hook there is no plugin folder and is left
+ * alone.
+ * @param {string} root the project root
+ * @param {{ taken?: string[] }} [o] names already in use (the shipped samples)
+ * @returns {{ plugins: object[], problems: { folder: string, line: string, missing: boolean }[] }} plugin: checkManifest's
+ *   fields plus rel, the script's path as the config names it
+ */
+function readPlugins(root, { taken = [] } = {}) {
+  const plugins = [];
+  const problems = [];
+  const base = path.join(root, ...PLUGIN_DIR.split('/'));
+  const add = (folder, error, missing = false) => problems.push({ folder, line: `${clean(folder ? `${PLUGIN_DIR}/${folder}` : PLUGIN_DIR)}: ${error}`, missing });
+  let folders;
+  try {
+    folders = fs
+      .readdirSync(base)
+      .filter((f) => !f.startsWith('.') && f !== 'node_modules' && fs.statSync(path.join(base, f), { throwIfNoEntry: false })?.isDirectory())
+      .sort();
+  } catch (e) {
+    if (e?.code !== 'ENOENT') add('', `could not be read (${e?.code ?? 'error'})`);
+    return { plugins, problems };
+  }
+  const used = new Map(taken.map((n) => [n, 'a sample that ships with Ravenseat']));
+  for (const folder of folders) {
+    const r = readFolder(root, folder);
+    if (r.error) {
+      add(folder, r.error, r.missing === true);
+      continue;
+    }
+    const { name } = r.plugin;
+    if (used.has(name)) add(folder, `the name ${name} is already used by ${used.get(name)}`);
+    else if (name !== folder) add(folder, `the name in ${MANIFEST_FILE} is ${name}; the folder must have the same name`);
+    else {
+      used.set(name, `the plugin in ${PLUGIN_DIR}/${folder}`);
+      plugins.push(r.plugin);
+    }
+  }
+  return { plugins, problems };
+}
+
+module.exports = { FORMAT, MANIFEST_FILE, PLUGIN_DIR, CATEGORIES, checkManifest, readPlugins };
