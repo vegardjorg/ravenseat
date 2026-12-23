@@ -94,7 +94,7 @@ const QUEUE_NAMES = Object.freeze([
   'task.created',
   'task.status-changed',
   'task.merged',
-  'task.held',
+  'task.on-hold',
   'task.released',
   'task.priority-changed',
   'question.opened',

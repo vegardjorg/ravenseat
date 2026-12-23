@@ -125,7 +125,7 @@ function taskEvents(o, was, now, add) {
   if (was.value !== now.value || was.bonus !== now.bonus)
     add('task.priority-changed', `${was.value},${was.bonus}>${now.value},${now.bonus}`, { title, from: { value: was.value, priority_bonus: was.bonus }, to: { value: now.value, priority_bonus: now.bonus } });
   for (const [field, kind, why] of [['held', 'hold', o.hold], ['parked', 'parked', o.parked]]) {
-    if (!was[field] && now[field]) add('task.held', kind, { title, kind, reason: text(why?.reason) });
+    if (!was[field] && now[field]) add('task.on-hold', kind, { title, kind, reason: text(why?.reason) });
     // A task that ended was not released: its status says what happened.
     else if (was[field] && !now[field] && !ENDED.has(now.status)) add('task.released', kind, { title, kind });
   }

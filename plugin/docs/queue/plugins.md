@@ -77,7 +77,7 @@ new rows and [the changes in the queue](#changes-in-the-queue) in batches, a few
 | Group | Names |
 |---|---|
 | `agent.*` | `started`, `finished`, `compacted` |
-| `task.*` | `delivered`, `fix-round`, `triaged`, `files-added`, `files-granted`, `parked`, `unstuck`, `partial`; from the queue: `created`, `status-changed`, `merged`, `held`, `released`, `priority-changed` |
+| `task.*` | `delivered`, `fix-round`, `triaged`, `files-added`, `files-granted`, `parked`, `unstuck`, `partial`; from the queue: `created`, `status-changed`, `merged`, `on-hold`, `released`, `priority-changed` |
 | `question.*` | from the queue: `opened`, `answered` |
 | `review.*` | from the queue: `finding-opened`, `finding-closed` |
 | `plan.*` | from the queue: `changed` |
@@ -146,7 +146,7 @@ reads it. `source` is `queue`, `time` is when the queue was last written, and `t
 | `task.created` | a new task, also a proposed one (`task.added` is a direct event) | `title`, `status`, `class`, `project`, `added_by` |
 | `task.status-changed` | another status, also `done` and `cancelled` | `title`, `from`, `to` |
 | `task.merged` | the task has a new merge commit; its status is an event of its own | `title`, `commit`, `branch` |
-| `task.held`, `task.released` | a hold or a parking is set or lifted. A task that ends is not released | `title`, `kind` (`hold` or `parked`), `reason` |
+| `task.on-hold`, `task.released` | a hold or a parking is set or lifted. A task that ends is not released | `title`, `kind` (`hold` or `parked`), `reason` |
 | `task.priority-changed` | another `value` or `priority_bonus` | `title`, `from`, `to` |
 | `question.opened` | you can answer it now. `task` is the task that asked, or null | `question` (its id), `type`, `text`, `choices`, `recommendation`, `context` |
 | `question.answered` | it is resolved | the same, and `answer`, `by` |

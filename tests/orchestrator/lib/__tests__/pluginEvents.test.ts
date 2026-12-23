@@ -86,7 +86,7 @@ describe('names, groups and the star', () => {
 
   it('the names of queue changes are pinned, apart from the time log names, and no log row can take one', () => {
     expect(PE.QUEUE_NAMES).toEqual([
-      'task.created', 'task.status-changed', 'task.merged', 'task.held', 'task.released', 'task.priority-changed',
+      'task.created', 'task.status-changed', 'task.merged', 'task.on-hold', 'task.released', 'task.priority-changed',
       'question.opened', 'question.answered', 'review.finding-opened', 'review.finding-closed', 'plan.changed',
     ]);
     for (const n of PE.QUEUE_NAMES) {

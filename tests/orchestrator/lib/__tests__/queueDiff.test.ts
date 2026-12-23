@@ -62,9 +62,9 @@ describe('acceptance 1: each kind of change gives one event with the task or que
   it.each([
     ['task.status-changed', { status: 'waiting' }, { status: 'running' }, { from: 'waiting', to: 'running' }],
     ['task.merged', {}, { merge_commit: 'c1', branch: 'queue/A-1' }, { commit: 'c1', branch: 'queue/A-1' }],
-    ['task.held', {}, { hold: { reason: 'wait for the owner', from: T1 } }, { kind: 'hold', reason: 'wait for the owner' }],
+    ['task.on-hold', {}, { hold: { reason: 'wait for the owner', from: T1 } }, { kind: 'hold', reason: 'wait for the owner' }],
     ['task.released', { hold: { reason: 'x', from: T0 } }, {}, { kind: 'hold' }],
-    ['task.held', {}, { parked: { by: 'owner', at: T1, reason: 'later' } }, { kind: 'parked', reason: 'later' }],
+    ['task.on-hold', {}, { parked: { by: 'owner', at: T1, reason: 'later' } }, { kind: 'parked', reason: 'later' }],
     ['task.released', { parked: { reason: 'later' } }, {}, { kind: 'parked' }],
     ['task.priority-changed', { value: 5 }, { value: 8 }, { from: { value: 5, priority_bonus: 0 }, to: { value: 8, priority_bonus: 0 } }],
     ['task.priority-changed', {}, { priority_bonus: 20 }, { from: { value: 5, priority_bonus: 0 }, to: { value: 5, priority_bonus: 20 } }],
