@@ -1559,16 +1559,13 @@ describe('The Settings page', () => {
       for (const [k, n] of Object.entries(seen)) expect(n, k).toBeGreaterThan(0);
     });
 
-    it('the batch-queue reason is said in words on the Timeline, every other reason as it is', () => {
-      // The board's scripts are strict, so an eval leaves no global: the one function, cut out of the real file.
-      const code = /^function tlReasonInWords\([\s\S]*?^\}/m.exec(clientSource('board/timeline.js'))?.[0];
-      const inWords = new Function(`${code}; return tlReasonInWords;`)() as (reason: unknown) => string;
+    it('the batch-queue reason is said in words on the Timeline', () => {
+      // The board's scripts are strict, so an eval leaves no global: the helper (board/longlist.js, whose other reasons
+      // boardLongList.test.ts tests) with the real reason from logic/base.js.
+      const inWords = new Function(`${clientSource('board/longlist.js')}; return reasonInWords;`)() as (reason: unknown) => string;
       const said = inWords(BATCHED_BLOCKER);
-      expect(said).toMatch(/^in the batch queue: it starts packed into one track/);
+      expect(said).toMatch(/^In the batch queue: it starts packed into one track/);
       expect(said).not.toMatch(/ravenseat|--json|\{/);
-      expect(inWords('waits on A-1')).toBe('waits on A-1');
-      expect(inWords(null)).toBe('');
-      expect(inWords(undefined)).toBe('');
     });
 
     it('the rows are drawn before the tidy count; the count fills in from /api/settings?part=tidy', () => {

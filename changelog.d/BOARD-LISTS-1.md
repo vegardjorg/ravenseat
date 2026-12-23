@@ -1,0 +1,1 @@
+Changed: The Timeline is easier to read, most of all on a phone: tasks that cannot start are grouped by reason with their titles, the table folds by Running, Planned, Cannot start and Finished with a header that stays in view, and the legend and notes are one closed line.

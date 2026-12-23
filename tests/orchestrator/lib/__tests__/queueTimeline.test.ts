@@ -113,6 +113,7 @@ describe('the last 6 hours or the whole last day (TIMELINE-CALM-1)', () => {
       timelineChart: (_d: any, rows: any, _horizon: any, _range: any, past: any) => ((drawn.chart = rows), (drawn.past = past), null),
       timelineTable: (_d: any, rows: any) => ((drawn.table = rows), null),
       timelineLegend: () => null,
+      longFold: () => null,
       timelineCannot: () => null,
       restoreTimelineFocus: () => undefined,
     };
