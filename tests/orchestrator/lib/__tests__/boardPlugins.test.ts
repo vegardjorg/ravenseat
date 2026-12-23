@@ -1,0 +1,748 @@
+// @vitest-environment jsdom
+/* e2e-ok: mounts the whole board page in jsdom to prove what the owner sees and what is never sent; no process is started */
+// =============================================================
+// boardPlugins.test.ts (PLUGIN-TAB-1): the Plugins tab (queue-board/board/hooks.js) in the real page, and the route that
+// takes one power away (queue-board/api/pluginPowers.mjs). No server and no child process: fetch is a stand-in that keeps
+// every call, so a test can say what was NOT sent.
+//
+// Locks: the tab is in the main menu by default and features.plugins hides it; the old #hooks link opens it; a link is
+// never fetched before the yes in the dialog; a plugin's own texts are text, never HTML; the empty list, a failed fetch
+// and demo mode each say what they are.
+// =============================================================
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { mountBoard, resetBoardWindow } from './boardClient';
+
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+const LIB = '../../../../plugin/scripts/orchestrator/lib';
+const B = require(`${LIB}/queueBoard.js`) as { board: (queue: unknown) => any };
+const UH = require(`${LIB}/userHooks.js`) as { EVENTS: readonly string[] };
+const PE = require(`${LIB}/pluginEvents.js`) as { isWatch: (e: string) => boolean };
+const QC = require(`${LIB}/queueConfig.js`) as { FEATURES: Record<string, boolean> };
+
+const COMMIT = 'a'.repeat(40);
+const LINK = 'https://github.com/example/ping';
+const $ = (id: string) => document.getElementById(id) as HTMLElement;
+const main = () => $('board');
+const text = (e: Element | null | undefined) => (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
+const button = (label: string, inside: Element = document.body) =>
+  [...inside.querySelectorAll('button')].find((b) => text(b).startsWith(label) || b.getAttribute('aria-label') === label) as HTMLButtonElement;
+const settle = async () => {
+  for (let i = 0; i < 12; i++) await Promise.resolve();
+  await new Promise((r) => setTimeout(r, 0));
+};
+
+type Call = { path: string; body: any };
+type Reply = { status?: number; body: any };
+let calls: Call[] = [];
+let demo = false;
+let features: Record<string, boolean>;
+let version = 0;
+/** What the server has and answers; a test changes it. */
+let installed: any[];
+let catalog: any[];
+let onPlugin: (b: any) => Reply;
+/** Set: POST /api/plugin answers only when the test calls the function that is put here. */
+let holding: (() => void)[] | null = null;
+
+const plugin = (over: object = {}) => ({
+  name: 'ping', version: '1.2.0', title: 'Ping a room', description: 'Says when a task is merged', author: null, homepage: null, category: 'notify',
+  events: ['after.merge'], laterEvents: [], canBlock: false, wants: [], timeoutSec: 30, run: 'node ping.mjs', commands: [], env: [],
+  source: 'folder', on: ['after.merge'], may: [], stored: [], paused: null, from: LINK, commit: COMMIT, notices: [], last: null, ...over,
+});
+const sample = (over: object = {}) => ({
+  name: 'jira-sync', event: 'task.added', events: ['task.added'], onEvents: [], purpose: 'creates a Jira issue per task', blockable: false, on: false,
+  blocking: false, script: '.ravenseat/hooks/jira-sync.mjs', shipped: true, copy: 'none', env: [], last: null, title: 'Jira issue per task', category: 'issues', ...over,
+});
+const look = (over: object = {}) => ({
+  ok: true, ...plugin(), source: LINK, commit: COMMIT, seen: 'fake-seen', mayBeFork: false, cannotTurnOn: null, text: [],
+  env: [{ name: 'PING_URL', required: true, help: 'the room', set: false }],
+  powers: [
+    { power: 'push-force', why: null, what: 'force pushes', known: true },
+    { power: 'approve', why: 'small tasks', what: 'passes the review hold', known: true },
+  ],
+  ...over,
+});
+
+const task = { id: 'EX-1', title: 'A task', project: 'ex', class: 'K', status: 'queued', priority: 100, deps: [], owned_files: [], created_at: '2026-12-20T08:00:00Z' };
+const state = () => ({
+  version: `v${version}`,
+  data: { ...B.board({ settings: { projects: [{ id: 'ex', name: 'Example' }] }, tasks: [task] }), gitError: null, logo: false, features: { ...features }, checksPanel: false, ...(demo ? { demo: { on: true } } : {}) },
+});
+/** A new state from the server, fetched as the board does when its window gets the focus. */
+const newState = async () => {
+  version += 1;
+  window.dispatchEvent(new Event('focus'));
+  await settle();
+};
+
+function answer(filePath: string, body: any): Reply {
+  if (filePath.startsWith('/api/state')) return { body: state() };
+  if (demo && /plugin|hooks/.test(filePath)) return { status: 409, body: { ok: false, message: 'Not in demo mode' } };
+  if (filePath === '/api/plugins') return { body: { ok: true, installed, problems: [], catalog, configError: null } };
+  if (filePath === '/api/hooks') return { body: { ok: true, samples: catalog, own: [{ event: 'after.merge', name: 'mine.mjs', cmd: 'node mine.mjs', required: false, last: null }], configError: null } };
+  if (filePath === '/api/plugin') return onPlugin(body);
+  return { body: { ok: true } };
+}
+
+async function board(o: { hash?: string; open?: boolean } = {}) {
+  resetBoardWindow();
+  calls = [];
+  version += 1;
+  history.replaceState(null, '', `/${o.hash ?? ''}`);
+  mountBoard({
+    before: () => {
+      (window as any).fetch = async (filePath: string, init?: { body?: string }) => {
+        const body = init?.body ? JSON.parse(init.body) : null;
+        calls.push({ path: filePath, body });
+        const { status = 200, body: out } = answer(filePath, body);
+        if (holding && filePath === '/api/plugin') await new Promise<void>((r) => holding!.push(r));
+        return { ok: status < 400, status, json: async () => out };
+      };
+    },
+  });
+  await settle();
+  if (o.open !== false) {
+    $('show-plugins').click();
+    await settle();
+  }
+}
+const sent = (what: string) => calls.filter((c) => c.path === '/api/plugin' && c.body?.do === what);
+const dialog = () => $('plugin-dialog');
+async function lookUp(link = LINK) {
+  const field = $('plugin-link') as HTMLInputElement;
+  field.value = link;
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  button('Look up', main()).click();
+  await settle();
+}
+
+beforeEach(() => {
+  demo = false;
+  holding = null;
+  features = { ...QC.FEATURES };
+  installed = [plugin()];
+  catalog = [sample(), sample({ name: 'commitlint', title: 'Commit message check', purpose: 'reads commit subjects', category: 'checks' })];
+  onPlugin = (b) => (b.do === 'look' ? { body: look() } : { body: { ok: true, name: 'ping', on: true, may: [], leftOut: [] } });
+});
+afterAll(() => resetBoardWindow());
+
+describe('the tab in the main menu', () => {
+  it('is there by default and opens the page, which says these are not Claude Code plugins', async () => {
+    expect(QC.FEATURES.plugins).toBe(true);
+    await board();
+    expect($('show-plugins').hidden).toBe(false);
+    expect($('room-option').contains($('show-plugins'))).toBe(true);
+    expect($('show-plugins').getAttribute('aria-selected')).toBe('true');
+    expect($('room-queue').getAttribute('aria-selected')).toBe('false');
+    expect(text(main().querySelector('h2'))).toBe('Ravenseat Plugins');
+    expect(text(main())).toContain('not Claude Code plugins');
+    expect(location.hash).toBe('#view=plugins');
+  });
+
+  it('features.plugins off hides it, a link to it stays on the queue, and an open page is left', async () => {
+    features.plugins = false;
+    await board({ hash: '#hooks', open: false });
+    expect($('show-plugins').hidden).toBe(true);
+    expect(main().className).not.toContain('plugins');
+    expect(calls.some((c) => c.path === '/api/plugins')).toBe(false);
+
+    features.plugins = true;
+    await board();
+    expect(main().className).toContain('plugins');
+    features.plugins = false;
+    await newState();
+    expect(main().className).not.toContain('plugins');
+  });
+
+  it('the old #hooks link opens it', async () => {
+    await board({ hash: '#hooks', open: false });
+    expect(main().className).toContain('plugins');
+    expect(text(main().querySelector('h2'))).toBe('Ravenseat Plugins');
+    location.hash = '#view=flat';
+    await vi.waitFor(() => expect(main().className).toContain('flat'));
+    location.hash = '#hooks';
+    await vi.waitFor(() => expect(main().className).toContain('plugins'));
+  });
+
+  it('Queue leaves it, and a new state does not take what is typed', async () => {
+    await board();
+    const field = $('plugin-link') as HTMLInputElement;
+    field.value = 'https://github.com/exa';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    field.focus();
+    await newState();
+    expect($('plugin-link')).toBe(field);
+    expect(document.activeElement).toBe(field);
+    $('room-queue').click();
+    expect(main().className).toContain('flat');
+  });
+});
+
+it('a list that comes back after the tab was left is not drawn over the queue, and an older one never over a newer', async () => {
+  await board({ open: false });
+  const real = (window as any).fetch;
+  const waiting: (() => void)[] = [];
+  (window as any).fetch = async (filePath: string, init?: object) => {
+    const out = await real(filePath, init);
+    if (filePath === '/api/plugins') await new Promise<void>((r) => waiting.push(r));
+    return out;
+  };
+  $('show-plugins').click();
+  await settle();
+  $('room-queue').click();
+  installed = [plugin({ title: 'The new title' })];
+  waiting.shift()!();
+  await settle();
+  expect(main().className).toContain('flat');
+  expect(main().querySelector('.plugins-view')).toBeNull();
+
+  $('show-plugins').click();
+  await settle();
+  $('room-queue').click();
+  installed = [plugin({ title: 'The newest title' })];
+  $('show-plugins').click();
+  await settle();
+  waiting.pop()!();
+  await settle();
+  waiting.pop()!();
+  await settle();
+  expect(text(main().querySelector('[data-plugin="ping"]'))).toContain('The newest title');
+});
+
+describe('add from link', () => {
+  it('never sends the fetch before the dialog is answered yes, and not at all after Cancel or Escape', async () => {
+    await board();
+    await lookUp();
+    expect(sent('look')).toHaveLength(1);
+    expect(dialog().parentElement!.hidden).toBe(false);
+    expect(sent('fetch')).toHaveLength(0);
+    button('Cancel', dialog()).click();
+    await settle();
+    expect(dialog().parentElement!.hidden).toBe(true);
+    expect(sent('fetch')).toHaveLength(0);
+
+    await lookUp();
+    dialog().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect(dialog().parentElement!.hidden).toBe(true);
+    expect(sent('fetch')).toHaveLength(0);
+  });
+
+  it('shows source, commit, event, environment name and the powers, all ticked but push-force, and sends the ticked ones', async () => {
+    await board();
+    await lookUp();
+    const d = dialog();
+    for (const part of [LINK, COMMIT, 'after a task is merged', 'PING_URL', 'small tasks']) expect(text(d).toLowerCase()).toContain(part.toLowerCase());
+    const boxes = [...d.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    expect(boxes.map((b) => [b.value, b.checked])).toEqual([['approve', true], ['push-force', false]]);
+    expect(boxes[1].closest('ul')).not.toBe(boxes[0].closest('ul'));
+    button('Add and turn on', d).click();
+    await settle();
+    expect(sent('fetch').map((c) => c.body)).toEqual([{ do: 'fetch', source: LINK, commit: COMMIT, seen: 'fake-seen', on: true, may: ['approve'] }]);
+    expect(($('plugin-link') as HTMLInputElement).value).toBe('');
+  });
+
+  it('gives push-force when the user ticks it in the same dialog', async () => {
+    await board();
+    await lookUp();
+    dialog().querySelector<HTMLInputElement>('input[value="push-force"]')!.click();
+    button('Add and turn on', dialog()).click();
+    await settle();
+    expect(sent('fetch')[0].body.may).toEqual(['approve', 'push-force']);
+  });
+
+  /** The value of a fact in the dialog, by its label. */
+  const fact = (label: string) => text([...dialog().querySelectorAll('dt')].find((x) => text(x) === label)?.nextElementSibling);
+
+  it('shows the real name, the author, the number of files, and marks an event this version does not send', async () => {
+    onPlugin = () => ({ body: look({ author: 'Example Person', fileCount: 7, laterEvents: ['task.renamed'] }) });
+    await board();
+    await lookUp();
+    expect(fact('Name')).toBe('ping');
+    expect(fact('Author')).toBe('Example Person');
+    expect(fact('Files')).toBe('7');
+    expect(fact('When')).toBe('After a task is merged after.merge, task.renamed (needs a newer Ravenseat)');
+  });
+
+  it('says unknown when the server sends no number of files, and not named when there is no author', async () => {
+    await board();
+    await lookUp();
+    expect(fact('Files')).toBe('unknown');
+    expect(fact('Author')).toBe('not named');
+  });
+
+  it.each([
+    ['Queue', () => $('room-queue').click()],
+    // plans/plans.js is not on this page: this is what it does to the board (selectRoom), which stays under it.
+    ['Plans', () => void document.body.classList.add('room-plans')],
+  ])('a look-up that is done after the user went to %s opens no dialog there, and says so', async (_room, go) => {
+    await board();
+    holding = [];
+    await lookUp();
+    go();
+    await settle();
+    holding.shift()!();
+    await settle();
+    expect(dialog().parentElement!.hidden).toBe(true);
+    expect(text($('message'))).toContain('Ping a room is ready to review');
+    expect(sent('fetch')).toHaveLength(0);
+    // The link is still there, so the way back is one press.
+    holding = null;
+    document.body.classList.remove('room-plans');
+    $('show-plugins').click();
+    await settle();
+    expect(($('plugin-link') as HTMLInputElement).value).toBe(LINK);
+  });
+
+  it.each([
+    ['the command palette', 'palette-background', () => (window as any).QueuePalette],
+    ['the shortcut overview', 'keys-background', () => (window as any).QueueKeys],
+  ])('a look-up that is done while %s is open opens no dialog over it, and says so', async (_what, id, overlay) => {
+    await board();
+    holding = [];
+    await lookUp();
+    overlay().open();
+    expect($(id).hidden).toBe(false);
+    holding.shift()!();
+    await settle();
+    expect(dialog().parentElement!.hidden).toBe(true);
+    expect($(id).hidden).toBe(false);
+    expect(text($('message'))).toContain('Ping a room is ready to review');
+    expect(sent('fetch')).toHaveLength(0);
+    // Closed again, the same press opens the dialog.
+    holding = null;
+    overlay().close();
+    await lookUp();
+    expect(dialog().parentElement!.hidden).toBe(false);
+  });
+
+  it('a look-up that is done while another plugin dialog is open leaves that dialog, and says so', async () => {
+    await board();
+    holding = [];
+    await lookUp();
+    button('Remove', main()).click();
+    await settle();
+    holding.shift()!();
+    holding = null;
+    await settle();
+    expect(text(dialog().querySelector('h2'))).toBe('Remove Ping a room?');
+    expect(text($('message'))).toContain('Ping a room is ready to review');
+    // The open dialog still gets its answer.
+    button('Remove', dialog()).click();
+    await settle();
+    expect(sent('remove').map((c) => c.body)).toEqual([{ do: 'remove', name: 'ping' }]);
+  });
+
+  it.each(['guard-background', 'bulk-background', 'tl-drop-background'])('a look-up that is done while %s is open opens no dialog over it', async (id) => {
+    await board();
+    holding = [];
+    await lookUp();
+    $(id).hidden = false;
+    holding.shift()!();
+    await settle();
+    expect(dialog().parentElement!.hidden).toBe(true);
+    expect(text($('message'))).toContain('Ping a room is ready to review');
+  });
+
+  it('says that a plugin that watches gets whole time log rows, and says it of no other', async () => {
+    const line = 'It gets whole rows of the time log';
+    await board();
+    await lookUp();
+    expect(text(dialog())).not.toContain(line);
+    button('Cancel', dialog()).click();
+    await settle();
+    // setting.changed and log.* have no words of their own on the page: any event that is not one of the seven points is watched.
+    for (const event of ['gate.finished', '*', 'setting.changed', 'log.*']) {
+      expect(PE.isWatch(event), event).toBe(true);
+      onPlugin = () => ({ body: look({ events: ['after.merge', event] }) });
+      await lookUp();
+      expect(text(dialog()), event).toContain(line);
+      button('Cancel', dialog()).click();
+      await settle();
+    }
+  });
+
+  it('a second press while something runs sends nothing more, and says what to wait for', async () => {
+    await board();
+    holding = [];
+    await lookUp();
+    button('Look up', main()).click();
+    await settle();
+    expect(sent('look')).toHaveLength(1);
+    expect(text($('message'))).toContain('Wait for this to finish: Reading the description of the plugin');
+  });
+
+  it('an empty link sends nothing, and the field says what to do', async () => {
+    await board();
+    await lookUp('  ');
+    expect(sent('look')).toHaveLength(0);
+    expect(text($('plugin-link-error'))).toContain('Paste a link to a plugin on GitHub first');
+    expect($('plugin-link').getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('a fetch that fails after the user left the tab says so where the user is', async () => {
+    onPlugin = (b) => (b.do === 'fetch' ? { status: 409, body: { ok: false, message: 'GitHub did not answer.' } } : { body: look() });
+    await board();
+    await lookUp();
+    holding = [];
+    button('Add and turn on', dialog()).click();
+    await settle();
+    $('room-queue').click();
+    holding.shift()!();
+    await settle();
+    expect(text($('message'))).toContain('GitHub did not answer.');
+    expect($('message').getAttribute('role')).toBe('alert');
+  });
+
+  it('the keys of the board do nothing while the dialog is open, and Escape closes it', async () => {
+    await board();
+    await lookUp();
+    const press = (key: string, more: object = {}) => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more }));
+    expect(dialog().contains(document.activeElement)).toBe(true);
+    press('/');
+    press('g');
+    press('q');
+    press('?');
+    press('k', { ctrlKey: true });
+    await settle();
+    expect(main().className).toContain('plugins');
+    expect($('keys-background').hidden).toBe(true);
+    expect($('palette-background').hidden).toBe(true);
+    expect(dialog().parentElement!.hidden).toBe(false);
+    press('Escape');
+    await settle();
+    expect(dialog().parentElement!.hidden).toBe(true);
+    // The same keys work again.
+    (document.activeElement as HTMLElement).blur();
+    press('g');
+    press('q');
+    expect(main().className).toContain('flat');
+  });
+
+  it('Add only leaves it off with no powers; a plugin this version cannot turn on has only that button', async () => {
+    onPlugin = (b) => (b.do === 'look' ? { body: look({ cannotTurnOn: 'it needs a newer Ravenseat' }) } : { body: { ok: true, name: 'ping' } });
+    await board();
+    await lookUp();
+    expect(button('Add and turn on', dialog())).toBeUndefined();
+    expect(text(dialog())).toContain('it needs a newer Ravenseat');
+    button('Add only', dialog()).click();
+    await settle();
+    expect(sent('fetch')[0].body).toMatchObject({ on: false, may: [] });
+  });
+
+  it.each(['look', 'fetch'])('a failed %s shows the line of the server and keeps the link in the field', async (failing) => {
+    const line = 'GitHub did not answer. Nothing was fetched.';
+    onPlugin = (b) => (b.do === failing ? { status: 409, body: { ok: false, message: line } } : { body: look() });
+    await board();
+    await lookUp();
+    if (failing === 'fetch') {
+      button('Add and turn on', dialog()).click();
+      await settle();
+    }
+    expect(text(main().querySelector('#plugin-link-error'))).toBe(line);
+    expect(($('plugin-link') as HTMLInputElement).value).toBe(LINK);
+  });
+});
+
+describe('installed plugins', () => {
+  it('markup in the texts of a plugin is shown as text, in the list and in the dialog', async () => {
+    const markup = (id: string) => ['<', `b id="${id}"`, '>', 'bold', '<', '/b', '>'].join('');
+    const over = {
+      title: markup('p1'), description: markup('p2'), notices: [markup('p3'), `Paused, gets no events: ${markup('p4')}`], paused: markup('p4'), last: { time: null, result: 'ok', exit: 0, note: markup('p5') },
+      env: [{ name: 'PING_URL', required: true, help: markup('p6'), set: false }],
+    };
+    installed = [plugin(over)];
+    onPlugin = () => ({ body: look({ ...over, powers: [{ power: 'approve', why: markup('p7'), what: 'x', known: true }] }) });
+    await board();
+    await lookUp();
+    for (const n of [1, 2, 3, 4, 5, 6]) expect(main().textContent, `p${n}`).toContain(markup(`p${n}`));
+    for (const n of [1, 2, 6, 7]) expect(dialog().textContent, `p${n}`).toContain(markup(`p${n}`));
+    for (const n of [1, 2, 3, 4, 5, 6, 7]) expect(document.getElementById(`p${n}`)).toBeNull();
+  });
+
+  it('says what is missing and how the last run went, and turns off with the switch', async () => {
+    installed = [plugin({ env: [{ name: 'PING_URL', required: true, help: 'the room', set: false }], last: { time: '2026-12-20T09:00:00Z', result: 'crashed', exit: 1, note: null } })];
+    await board();
+    const row = main().querySelector('[data-plugin="ping"]')!;
+    expect(text(row)).toContain('Missing: PING_URL (the room)');
+    expect(text(row)).toContain('crashed (exit 1)');
+    (row.querySelector('[role="switch"]') as HTMLElement).click();
+    await settle();
+    expect(sent('off')[0].body).toEqual({ do: 'off', name: 'ping' });
+  });
+
+  it('shows each power it has and takes one away', async () => {
+    installed = [plugin({ may: ['approve', 'push'] })];
+    await board();
+    button('Take away approve from Ping a room').click();
+    await settle();
+    expect(calls.filter((c) => c.path === '/api/plugin-power').map((c) => c.body)).toEqual([{ name: 'ping', power: 'approve' }]);
+  });
+
+  it('a test says that it is a real run first, and runs only after the yes', async () => {
+    onPlugin = (b) => ({ body: b.run ? { ok: true, ran: true, text: ['ping on after.merge: ok in 1 s'] } : { ok: true, ran: false, name: 'ping', event: 'after.merge', limitSec: 30, warning: ['This runs it for real'] } });
+    await board();
+    button('Test', main()).click();
+    await settle();
+    expect(text(dialog())).toContain('This runs it for real');
+    expect(sent('test').filter((c) => c.body.run)).toHaveLength(0);
+    button('Run it', dialog()).click();
+    await settle();
+    expect(sent('test').at(-1)!.body).toEqual({ do: 'test', name: 'ping', event: 'after.merge', run: true });
+    expect(text(main())).toContain('ping on after.merge: ok in 1 s');
+  });
+
+  it('an update asks about new powers only, and names the version that was shown', async () => {
+    onPlugin = (b) =>
+      b.do === 'update-look'
+        ? { body: { ok: true, name: 'ping', upToDate: false, version: '1.3.0', from: { version: '1.2.0', commit: COMMIT }, commit: 'b'.repeat(40), digest: 'fake-digest', mayBeFork: false, changes: [{ rel: 'ping.mjs', change: 'changed', diff: ['+ x'] }], given: ['approve'], fresh: [{ power: 'push', why: null, what: 'pushes', known: true }, { power: 'push-force', why: null, what: 'force pushes', known: true }], later: [], leftOut: [], edited: false, on: true } }
+        : { body: { ok: true, name: 'ping' } };
+    await board();
+    button('Update', main()).click();
+    await settle();
+    expect(sent('update')).toHaveLength(0);
+    expect([...dialog().querySelectorAll<HTMLInputElement>('input')].map((b) => [b.value, b.checked])).toEqual([['push', true], ['push-force', false]]);
+    button('Update', dialog()).click();
+    await settle();
+    expect(sent('update')[0].body).toEqual({ do: 'update', name: 'ping', commit: 'b'.repeat(40), digest: 'fake-digest', may: ['push'], discardEdits: false });
+  });
+
+  it.each([
+    ['Test', { ok: true, ran: false, name: 'ping', event: 'after.merge', limitSec: 30, warning: [] }],
+    ['Update', { ok: true, name: 'ping', upToDate: false, version: '1.3.0', from: { version: '1.2.0' }, commit: COMMIT, digest: 'fake-digest', changes: [], given: [], fresh: [], later: [], leftOut: [], edited: false }],
+  ])('%s opens no dialog when the user left the tab while it was getting ready', async (label, body) => {
+    onPlugin = () => ({ body });
+    await board();
+    holding = [];
+    button(label, main()).click();
+    await settle();
+    $('room-queue').click();
+    holding.shift()!();
+    await settle();
+    expect(dialog().parentElement!.hidden).toBe(true);
+    expect(text($('message'))).toContain(`press ${label} again`);
+  });
+
+  it('pressing the Plugins tab again reads the list again, and keeps what is typed', async () => {
+    await board();
+    const field = $('plugin-link') as HTMLInputElement;
+    field.value = 'https://github.com/exa';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    installed = [plugin({ title: 'Changed in the terminal' })];
+    $('show-plugins').click();
+    await settle();
+    expect(text(main().querySelector('[data-plugin="ping"]'))).toContain('Changed in the terminal');
+    expect(($('plugin-link') as HTMLInputElement).value).toBe('https://github.com/exa');
+    expect(calls.filter((c) => c.path === '/api/plugins')).toHaveLength(2);
+  });
+
+  it('a remove asks first, and asks about changed files before they are deleted', async () => {
+    onPlugin = (b) => (b.discardEdits === undefined ? { status: 409, body: { ok: false, ask: 'discardEdits', message: 'The files of ping are not as they were added.' } } : { body: { ok: true, name: 'ping', kept: true, stuck: false } });
+    await board();
+    button('Remove', main()).click();
+    await settle();
+    expect(sent('remove')).toHaveLength(0);
+    button('Remove', dialog()).click();
+    await settle();
+    button('Remove, keep the files', dialog()).click();
+    await settle();
+    expect(sent('remove').map((c) => c.body)).toEqual([{ do: 'remove', name: 'ping' }, { do: 'remove', name: 'ping', discardEdits: false }]);
+  });
+
+  it('the question about changed files does not open over the command palette; the refusal stands in the row', async () => {
+    onPlugin = () => ({ status: 409, body: { ok: false, ask: 'discardEdits', message: 'The files of ping are not as they were added.' } });
+    await board();
+    button('Remove', main()).click();
+    await settle();
+    holding = [];
+    button('Remove', dialog()).click();
+    await settle();
+    (window as any).QueuePalette.open();
+    holding.shift()!();
+    await settle();
+    expect(dialog().parentElement!.hidden).toBe(true);
+    expect(sent('remove')).toHaveLength(1);
+    expect(text(main().querySelector('[data-plugin="ping"]'))).toContain('The files of ping are not as they were added.');
+  });
+
+  describe('stop the step instead of only a note', () => {
+    const NAME = 'commitlint';
+    const row = () => main().querySelector(`[data-plugin="${NAME}"]`)!;
+    const box = () => row().querySelector<HTMLInputElement>('.plugin-block input');
+    const has = (on: string[], blocking = false, canBlock = true) => {
+      installed = [plugin({ name: NAME, title: 'Commit message check', source: 'sample', canBlock, on, from: null, commit: null })];
+      catalog = [sample({ name: NAME, title: 'Commit message check', category: 'checks', blockable: canBlock, copy: 'same', on: on.length > 0, blocking })];
+    };
+
+    it('while it is off a tick sends nothing, and turning it on sends the tick', async () => {
+      has([]);
+      await board();
+      box()!.click();
+      await settle();
+      expect(calls.filter((c) => c.body?.do)).toEqual([]);
+      row().querySelector<HTMLElement>('[role="switch"]')!.click();
+      await settle();
+      expect(sent('on').map((c) => c.body)).toEqual([{ do: 'on', name: NAME, block: true }]);
+    });
+
+    it('turned on without the tick, it sends no block', async () => {
+      has([]);
+      await board();
+      row().querySelector<HTMLElement>('[role="switch"]')!.click();
+      await settle();
+      expect(sent('on').map((c) => c.body)).toEqual([{ do: 'on', name: NAME }]);
+    });
+
+    it('while it is on, a tick and an untick are sent at once', async () => {
+      has(['before.merge']);
+      await board();
+      box()!.click();
+      await settle();
+      expect(sent('on').map((c) => c.body)).toEqual([{ do: 'on', name: NAME, block: true }]);
+      has(['before.merge'], true);
+      await board();
+      expect(box()!.checked).toBe(true);
+      box()!.click();
+      await settle();
+      expect(sent('on').map((c) => c.body)).toEqual([{ do: 'on', name: NAME }]);
+    });
+
+    it('is not offered for one that cannot block', async () => {
+      has(['after.merge'], false, false);
+      await board();
+      expect(row()).not.toBeNull();
+      expect(box()).toBeNull();
+    });
+  });
+
+  it('own hooks from the config are listed, read only', async () => {
+    await board();
+    expect(text(main().querySelector('[data-own="mine.mjs"]'))).toContain('node mine.mjs');
+    expect(main().querySelector('[data-own="mine.mjs"] button, [data-own="mine.mjs"] input')).toBeNull();
+  });
+});
+
+describe('catalog, create and guide', () => {
+  it('with nothing installed: a short start text and the catalog, by category, with a search', async () => {
+    installed = [];
+    await board();
+    expect(text(main().querySelector('#plugins-installed'))).toContain('No plugins yet');
+    const cat = () => main().querySelector('#plugins-catalog') as HTMLElement;
+    expect(text(cat())).toContain('Issue trackers');
+    expect(text(cat())).toContain('Jira issue per task');
+    const search = $('plugins-search') as HTMLInputElement;
+    search.value = 'commit';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(text(cat())).not.toContain('Jira issue per task');
+    expect(text(cat())).toContain('Commit message check');
+    expect($('plugins-search')).toBe(search);
+    button('Turn on Commit message check').click();
+    await settle();
+    expect(sent('on')[0].body).toEqual({ do: 'on', name: 'commitlint' });
+  });
+
+  it('create gives the folder and the text for Claude; every event offered is one the server takes', async () => {
+    onPlugin = () => ({ body: { ok: true, name: 'my-ping', event: 'after.merge', folder: 'C:/p/.ravenseat/hooks/my-ping', files: ['ravenseat-plugin.json'], claude: 'Write the plugin my-ping' } });
+    await board();
+    const events = [...($('plugin-new-event') as HTMLSelectElement).options].map((o) => o.value);
+    expect(events.filter((e) => !PE.isWatch(e))).toEqual([...UH.EVENTS].sort((a, b) => events.indexOf(a) - events.indexOf(b)));
+    expect(events.filter((e) => !UH.EVENTS.includes(e) && !PE.isWatch(e))).toEqual([]);
+    const name = $('plugin-new-name') as HTMLInputElement;
+    name.value = 'my-ping';
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+    button('Make the folder', main()).click();
+    await settle();
+    expect(sent('create')[0].body).toMatchObject({ name: 'my-ping' });
+    expect(text(main())).toContain('C:/p/.ravenseat/hooks/my-ping');
+    expect(button('Copy the text for Claude', main())).toBeDefined();
+  });
+
+  it('a create that is refused says why, and keeps what is typed', async () => {
+    onPlugin = () => ({ status: 409, body: { ok: false, message: 'There is a plugin with that name already.' } });
+    await board();
+    const name = $('plugin-new-name') as HTMLInputElement;
+    name.value = 'ping';
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+    button('Make the folder', main()).click();
+    await settle();
+    expect(text(main().querySelector('#plugins-create [role="alert"]'))).toBe('There is a plugin with that name already.');
+    expect(($('plugin-new-name') as HTMLInputElement).value).toBe('ping');
+    expect(button('Copy the path', main())).toBeUndefined();
+  });
+
+  it('the guide names the seven points in plain words and links to the docs', async () => {
+    await board();
+    const guide = main().querySelector('#plugins-guide')!;
+    expect(guide.querySelectorAll('li')).toHaveLength(7);
+    expect(guide.querySelector('a')!.getAttribute('href')).toMatch(/docs\/queue\/plugins\.md$/);
+  });
+});
+
+it('demo mode: the page says why it is off, and asks the server for nothing', async () => {
+  demo = true;
+  await board();
+  expect(text(main())).toMatch(/Not in demo mode: plugins are part of your project/);
+  expect($('plugin-link')).toBeNull();
+  expect(calls.filter((c) => /plugin|hooks/.test(c.path))).toEqual([]);
+});
+
+describe('POST /api/plugin-power', () => {
+  const temps: string[] = [];
+  afterAll(() => temps.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
+  const entry = (may: string[], script = '.ravenseat/hooks/ping/ping.mjs') => ({ cmd: ['node', script], required: false, may });
+  /** config: the file's text, instead of the one with the plugin ping. */
+  async function take(body: unknown, { demoOn = false, config = '' } = {}) {
+    // Loaded here, so a missing file fails these tests only.
+    const { powerRoutes } = (await import('../../../../plugin/scripts/orchestrator/queue-board/api/pluginPowers.mjs')) as any;
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-pluginpower-')));
+    temps.push(root);
+    const configFile = path.join(root, 'queue.config.json');
+    const before = {
+      hooks: { 'after.merge': [entry(['approve', 'push']), entry(['approve'], 'mine.mjs')], 'before.merge': [entry(['approve'])] },
+      plugins: { ping: { on: true, may: ['approve', 'push'], asked: ['approve', 'push'], source: LINK, commit: COMMIT, digest: 'fake' } },
+    };
+    fs.writeFileSync(configFile, config || JSON.stringify(before, null, 2));
+    const r = powerRoutes({ demoOn, MAIN_TREE: root }, { configFile: () => configFile }).pluginPower(body);
+    const file = fs.readFileSync(configFile, 'utf8');
+    return { r, before, file, now: config ? null : JSON.parse(file) };
+  }
+
+  it('takes the power from a sample, whose script is a file and not a folder', async () => {
+    const mine = entry(['approve'], '.ravenseat/hooks/jira-sync/mine.mjs');
+    const config = JSON.stringify({ hooks: { 'task.added': [entry(['approve', 'push'], '.ravenseat/hooks/jira-sync.mjs'), mine] } });
+    const { r, file } = await take({ name: 'jira-sync', power: 'approve' }, { config });
+    expect(r.status).toBe(200);
+    expect(JSON.parse(file).hooks['task.added']).toEqual([entry(['push'], '.ravenseat/hooks/jira-sync.mjs'), mine]);
+  });
+
+  it('refuses when queue.config.json cannot be read, and leaves the file as it is', async () => {
+    const config = '{ "hooks": ';
+    const { r, file } = await take({ name: 'ping', power: 'approve' }, { config });
+    expect(r.status).toBe(409);
+    expect(r.answer.message).toMatch(/could not be read .*Nothing was changed/);
+    expect(file).toBe(config);
+  });
+
+  it('takes the power from every entry of the plugin and from its record, and from nothing else', async () => {
+    const { r, now, before } = await take({ name: 'ping', power: 'approve' });
+    expect(r.status).toBe(200);
+    expect(now.hooks['after.merge']).toEqual([entry(['push']), before.hooks['after.merge'][1]]);
+    expect(now.hooks['before.merge']).toEqual([{ cmd: ['node', '.ravenseat/hooks/ping/ping.mjs'], required: false }]);
+    expect(now.plugins.ping).toEqual({ ...before.plugins.ping, may: ['push'] });
+  });
+
+  it.each([
+    ['a power it does not have', { name: 'ping', power: 'answer' }, 409, false],
+    ['a name that leads out of the folder', { name: '../ping', power: 'approve' }, 400, false],
+    ['no power', { name: 'ping' }, 400, false],
+    ['demo mode', { name: 'ping', power: 'approve' }, 409, true],
+  ])('refuses %s and writes nothing', async (_what, body, status, demoOn) => {
+    const { r, now, before } = await take(body, { demoOn });
+    expect(r.status).toBe(status);
+    expect(r.answer.ok).toBe(false);
+    expect(now).toEqual(before);
+  });
+});

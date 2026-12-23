@@ -36,7 +36,7 @@ function drawTabTitle() {
 }
 
 // ---- J2: deep links ----
-const ROUTE_VIEWS = new Set([...VIEWS, 'decisions', 'checks']);
+const ROUTE_VIEWS = new Set([...VIEWS, 'decisions', 'checks', 'plugins']);
 /** A task id as the queue writes them (letters, digits, dot, dash, underscore); anything else is ignored. */
 const ROUTE_TASK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
@@ -49,7 +49,8 @@ const ROUTE_CHECKS_SUBS = new Set(['suggestions', 'inplace', 'guards', 'secrets'
  */
 function readRoute(hash) {
   const p = new URLSearchParams(String(hash ?? '').replace(/^#/, ''));
-  const view = p.get('view');
+  // The old link to the Hooks page (PLUGIN-TAB-1).
+  const view = p.has('hooks') ? 'plugins' : p.get('view');
   const task = p.get('task');
   const sub = p.get('sub');
   return {
@@ -96,6 +97,7 @@ function applyRoute(r) {
     // A view whose module or tab is off is left as it is.
     if (view && VIEW_FEATURE[view] && !featureOn(VIEW_FEATURE[view])) view = null;
     if (view === 'checks' && $('show-checks')?.hidden) view = null;
+    if (view === 'plugins' && !featureOn('plugins')) view = null;
     if (view === 'timeline' && $('show-timeline')?.hidden) view = null;
     // A card alone opens over a queue view, not over Statistics or Cloud.
     if (!view && r.task && ['statistics', 'cloud'].includes(t.view)) view = 'flat';

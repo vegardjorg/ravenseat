@@ -7,7 +7,7 @@
 // card keys stay in interact.js and select.js; the overview lists them all from SHORTCUTS, the one list.
 //
 // Never fired: in a text field, a select or anything editable, in a dialog (the side panel while it is modal, the
-// warning and bulk dialogs), while a card is lifted, or with Ctrl, Alt or Cmd held (the browser's own shortcuts are left
+// warning, bulk and plugin dialogs), while a card is lifted, or with Ctrl, Alt or Cmd held (the browser's own shortcuts are left
 // alone). The card and Decisions keys only act on what has focus.
 //
 // One of the board's classic scripts in queue-board/board/ (see docs/board.md). They load in order with defer and
@@ -205,7 +205,8 @@ function goToTab(letter) {
 
 /** Is there a dialog, a lifted card or an open modal panel that owns the keys now? */
 function keysBusy() {
-  if (t.bulk || !$('guard-background').hidden || !$('bulk-background').hidden || boosted) return true;
+  if (t.bulk || boosted) return true;
+  if (['guard-background', 'bulk-background', 'plugin-dialog-background'].some((id) => !$(id).hidden)) return true;
   const panelOpen = t.selected || t.setting || t.help;
   return !!panelOpen && (panelModal() || panel.contains(document.activeElement));
 }

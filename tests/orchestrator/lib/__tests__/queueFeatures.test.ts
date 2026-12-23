@@ -26,7 +26,7 @@ const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js')
 const conf = (own: object = {}) => KK.merge(KK.STANDARD, own);
 
 describe('features (pure)', () => {
-  it('has the owner\'s defaults: plans, focus and statistics on; cloud, follow and the Plans parts off', () => {
+  it('has the owner\'s defaults: plans, focus, statistics and plugins on; cloud, follow and the Plans parts off', () => {
     expect(KK.features(conf())).toEqual({
       plans: true,
       'plans.legal': false,
@@ -35,6 +35,7 @@ describe('features (pure)', () => {
       // P6: quick capture ("+ New plan" and the Inbox) comes with plans; features.plans.inbox is gone (SETTINGS-CUT-A2)
       focus: true,
       statistics: true,
+      plugins: true,
       cloud: false,
       follow: false,
     });
