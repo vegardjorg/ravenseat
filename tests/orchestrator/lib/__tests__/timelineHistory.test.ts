@@ -59,13 +59,13 @@ function folderOf(tasks: unknown[], archived: unknown[] | string | null = null) 
 }
 const writeArchive = (dir: string, archived: unknown[] | string) =>
   fs.writeFileSync(path.join(dir, 'queue-archive.json'), typeof archived === 'string' ? archived : JSON.stringify({ version: 1, tasks: archived }));
-/** The board's builder on a data folder. */
+/** The board's builder on a data folder. `extra` becomes the builder's own context, so a test can change a value later. */
 function builder(dir: string, extra: Record<string, unknown> = {}) {
   process.env.QUEUE_CONFIG = path.join(dir, 'queue.config.json');
-  return statisticsData({
+  return statisticsData(Object.assign(extra, {
     ROOT: dir, MAIN_TREE: dir, FOLDER: dir, REAL: { FOLDER: dir }, FILE: path.join(dir, 'queue.json'), PLAN_FILE: path.join(dir, 'plans.json'),
-    TIME_LOG: path.join(dir, 'times.jsonl'), revertedNow: () => new Set(), ...extra,
-  }) as any;
+    TIME_LOG: path.join(dir, 'times.jsonl'), revertedNow: () => new Set(),
+  }) as any) as any;
 }
 /** One part through the real route: { status, body }. */
 async function route(st: any, part: string) {
@@ -154,17 +154,17 @@ describe('the range and the backtest in the worker', () => {
 
   it('a worker that takes too long is stopped: the bars are drawn, the range is refused with the reason', async () => {
     const { done, waiting } = tasksOf(200, 10);
-    const st = builder(folderOf([...done, ...waiting]), { SCHEDULE_TIMEOUT_MS: 1 });
+    const ctx = { SCHEDULE_TIMEOUT_MS: 1 };
+    const st = builder(folderOf([...done, ...waiting]), ctx);
     const [bars, band, backtest] = await Promise.all([route(st, 'bars'), route(st, 'band'), route(st, 'backtest')]);
     expect(bars.body.data.schedule.tasks.length).toBeGreaterThan(0);
     for (const p of [band, backtest]) {
       expect(p.status).toBe(503);
       expect(p.body.message).toMatch(/it took more than \d+ s and was stopped/);
     }
-    // Refused at once with the same reason, no new build on every poll.
-    const again = Date.now();
-    expect((await route(st, 'band')).status).toBe(503);
-    expect(Date.now() - again).toBeLessThan(1000);
+    // Refused again with the same reason and no new build on every poll: with this limit a new build would answer 200.
+    ctx.SCHEDULE_TIMEOUT_MS = 120_000;
+    expect(await route(st, 'band')).toEqual(band);
     expect(st.scheduleData().uncertainty.reason).toMatch(/could not be worked out: .*was stopped/);
     st.resetStatistics();
   });
