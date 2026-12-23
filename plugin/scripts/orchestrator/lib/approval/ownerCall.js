@@ -234,7 +234,7 @@ function markBeforeNumber(said) {
       open = mark || end !== undefined;
       mark = false;
       from = first;
-    } else if (!plainWords(token)) mark = true;
+    } else if (!plainWords(token)) mark ||= /[\p{Pd}−/\\]/u.test(token); // "&" adds, it takes nothing away
     else {
       open = true;
       mark = /[\p{Pd}−/\\]$/u.test(token);

@@ -95,21 +95,45 @@ const PLAIN_PAIR = new RegExp(`^(?:[^\\s"']*?${SECRET_NAME.source}(?:${KEY_REST}
 /** An option with its value attached: `--name=x`, `--name[0]=x`, `-Dapp.name=x`, PowerShell's `-Name:x`. */
 const FLAG_VALUE = new RegExp(`^(-{1,2}[A-Za-z0-9]${KEY_REST})([=:])(.+)$`, 's');
 
+/** Every URL in a text without its user info and query string. */
+const cleanUrls = (s) =>
+  s
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@"'<>]+@/gi, `$1${R}@`)
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s?#"'<>]+)\?[^\s"'<>)]+/gi, `$1?${R}`);
+
 /** One value (after `=` or a plain argument): a URL is cleaned, a token-like value or one of a secret name dropped, the rest kept. */
 function redactValue(v) {
   const u = redactUrl(v);
   if (u != null) return u;
   const pair = PLAIN_PAIR.exec(v);
-  if (pair) return `${pair[0]}${R}`;
-  return tokenLike(v) ? R : v;
+  if (pair) return `${cleanUrls(pair[0])}${R}`;
+  return tokenLike(v) ? R : cleanUrls(v);
 }
 
 /**
  * "name: value" or "name=value" with a secret name in quoted text, by the same key rules as PLAIN_PAIR. A name with its own
- * quotes (JSON) can be dotted before `:` too.
+ * quotes (JSON) can be dotted before `:` too. The `]`: PowerShell's `$h["token"]=`.
  */
-const SECRET_PAIR = new RegExp(`${SECRET_NAME.source}(?:${KEY_REST}(?:\\\\*["']?\\s*=|\\\\*["']\\s*:)|${COLON_REST}\\s*:)`, 'i');
+const SECRET_PAIR = new RegExp(`${SECRET_NAME.source}(?:${KEY_REST}(?:\\\\*["']?\\]?\\s*=|\\\\*["']\\]?\\s*:)|${COLON_REST}\\s*:)`, 'i');
 const holdsSecret = (t) => /["'\\]/.test(t) && SECRET_PAIR.test(t);
+
+/** The sign between a name and its value: `=`, `:`, and `+=`, `:=`, `==`, `=>`. */
+const SIGN = '(?:[+:?]?={1,2}>?|:)';
+const LONE_SIGN = new RegExp(`^${SIGN}$`);
+const SIGN_FIRST = new RegExp(`^["']?${SIGN}`);
+/** An argument that ends with a secret name, and one that ends with its sign too (`X-Api-Key:`, `token=`). */
+const NAME_LAST = new RegExp(`${SECRET_NAME.source}${KEY_REST}\\\\*["']?\\]?$`, 'i');
+const SIGN_LAST = new RegExp(`${SECRET_NAME.source}${KEY_REST}\\\\*["']?\\]?\\s*${SIGN}\\s*["']?$`, 'i');
+/** An authentication scheme before its value: alone, or last after a sign. After `Authorization:` any word can be one. */
+const SCHEME = /^["']?(?:bearer|basic)["']?$|[=:]\s*["']?(?:bearer|basic|digest|negotiate|ntlm|token|api-?key|aws4-[\w-]+)["']?$|authorization["']?\s*[=:]\s*["']?[a-z-]+["']?$/i;
+
+/** Is the value of the secret name in `t` in the argument after it? A sign that stands alone is passed over by the caller. */
+function valueIsNext(t, next = '') {
+  if (SIGN_LAST.test(t) || SCHEME.test(t) || (NAME_LAST.test(t) && SIGN_FIRST.test(next))) return true;
+  return /^-{1,2}[A-Za-z]/.test(t) && SECRET_NAME.test(t) && !/[=:]./.test(t);
+}
+/** Is `t`, the value of the name `key`, only a scheme word, so the secret comes after it? */
+const schemeOnly = (t, key) => SCHEME.test(`=${t}`) || (/authorization/i.test(key) && /^[A-Za-z-]+$/.test(t));
 
 /**
  * A command line with its secrets removed, argument by argument (the rules at the top of this file). Quotes are kept
@@ -121,14 +145,25 @@ function redactCommand(cmd) {
   const shared = new Map(CS.secretValuesOf(tokens).map((h) => [h.index, h]));
   const out = [];
   let dropNext = false;
+  let key = ''; // the argument that names the value to drop
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
-    if (dropNext) {
+    // An inline script is dropped whole below, also right after a name with no value.
+    if (dropNext && !SCRIPT_FLAG.test(t)) {
+      if (LONE_SIGN.test(t)) {
+        out.push(t);
+        continue;
+      }
       out.push(R);
-      dropNext = false;
+      const scheme = schemeOnly(t, key);
+      dropNext = scheme || valueIsNext(t, tokens[i + 1]);
+      key = scheme ? '' : t;
       continue;
     }
     const hit = shared.get(i);
+    // A hit has its value, except a scheme word, or a quoted name with only its sign ("password:").
+    dropNext = hit ? SCHEME.test(t) || SIGN_LAST.test(t) : valueIsNext(t, tokens[i + 1]);
+    key = t;
     if (hit) {
       out.push(`${hit.keep}${R}`);
       continue;
@@ -137,11 +172,6 @@ function redactCommand(cmd) {
       out.push(t);
       if (i < tokens.length - 1) out.push(R);
       break;
-    }
-    if (/^bearer$/i.test(t)) {
-      out.push(t);
-      dropNext = true;
-      continue;
     }
     // `curl -u name:password` (also attached, after other letters as in `-su`, `-U`, `--user` and `--proxy-user`): the
     // name stays (in quotes it can hold a space), the password goes.
@@ -154,17 +184,12 @@ function redactCommand(cmd) {
     }
     const fv = FLAG_VALUE.exec(t);
     if (fv) {
-      out.push(`${fv[1]}${fv[2]}${SECRET_NAME.test(fv[1]) || holdsSecret(fv[3]) ? R : redactValue(fv[3])}`);
+      out.push(cleanUrls(`${fv[1]}${fv[2]}${SECRET_NAME.test(fv[1]) || holdsSecret(fv[3]) ? R : redactValue(fv[3])}`));
       continue;
     }
     // A body attached to a short flag: curl -d'{"password":"x"}'. A long one that FLAG_VALUE cannot read is dropped whole.
     if (/^-{1,2}[A-Za-z]/.test(t) && holdsSecret(t)) {
       out.push(`${t.startsWith('--') ? '' : t.slice(0, 2)}${R}`);
-      continue;
-    }
-    if (/^-{1,2}[A-Za-z]/.test(t)) {
-      out.push(t);
-      if (SECRET_NAME.test(t.replace(/^-+/, ''))) dropNext = true;
       continue;
     }
     const env = ENV_ASSIGN.exec(t);
@@ -184,16 +209,14 @@ function redactCommand(cmd) {
 
 /** `name = value` or `name: value` in free text. A dotted or indexed name counts with `=`, or with its own quotes (JSON). */
 const TEXT_PAIR = new RegExp(
-  `\\b([\\w-]*(?:password|passwd|pwd|secret|token|api[-_]?key|apikey|credential|cookie)(?:${COLON_REST}|${KEY_REST}(?=\\\\*["']?\\s*=|\\\\*["']\\s*:)))` +
-    String.raw`(\\*["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"?|'[^']*'?|\\+"[^"]*"?|\\+'[^']*'?|[^\s,;&"'<>]+)`,
+  `\\b([\\w-]*(?:password|passwd|pwd|secret|token|api[-_]?key|apikey|credential|cookie)(?:${COLON_REST}|${KEY_REST}(?=\\\\*["']?\\]?\\s*=|\\\\*["']\\]?\\s*:)))` +
+    String.raw`(\\*["']?\]?\s*[:=]\s*)("(?:[^"\\]|\\.)*"?|'[^']*'?|\\+"[^"]*"?|\\+'[^']*'?|[^\s,;&"'<>]+)`,
   'gi',
 );
 
 /** Free text (a transcript line) with the same kinds of secrets removed. Never throws. */
 function redactText(text) {
-  return literals(text)
-    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@"'<>]+@/gi, `$1${R}@`)
-    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s?#"'<>]+)\?[^\s"'<>)]+/gi, `$1?${R}`)
+  return cleanUrls(literals(text))
     .replace(/\b(bearer|basic)\s+[^\s"'<>]+/gi, `$1 ${R}`)
     .replace(TEXT_PAIR, `$1$2${R}`)
     .replace(/\b(export\s+|set\s+)?([A-Z][A-Z0-9_]{1,})=("[^"]*"|'[^']*'|[^\s"'<>]+)/g, `$1$2=${R}`)

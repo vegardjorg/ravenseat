@@ -33,7 +33,7 @@ const merge = (line: string, more = '', extra: Record<string, unknown> = {}) =>
 const ready = (text: string) => OC.readyReading({ name: 'merge', args: ['T-1', '--allow' + '-guard'] }, { text });
 
 const PICKS = ['1,3 som anbefalt', 'Som anbefalt på 1,2', '1 og 3 som anbefalt', '1, 2 og 4: ja takk', '1-3 comme conseillé', 'Ja 2.', '1,3 はい', '1,3 👍', '1,3 👍🏽', '1-8 som anbefalt', '1-8 as recommended', 'yes to 1,3', 'Ja till 1 och 3', 'godkjent 2',
-  '1,3 - ja takk', '1 - 3 som anbefalt', 'Ja: 2', 'ja 1 - 3', 'ja 1-3, 5 - 7',
+  '1,3 - ja takk', '1 - 3 som anbefalt', 'Ja: 2', 'ja 1 - 3', 'ja 1-3, 5 - 7', '1-3 & 5 som anbefalt', '1 & 3 & 5 ja',
   // One for each other language of PICK_WORDS: German, Dutch, Spanish, Portuguese, Italian, Russian, Korean.
   '1,3 wie empfohlen', '1,3 zoals aanbevolen', '1,3 como recomendado', '1,3 sim obrigado', '1,3 come consigliato', '1,3 да', '1,3 네'];
 /** Words the reader does not know beside the numbers: any of them may be an exception. */
