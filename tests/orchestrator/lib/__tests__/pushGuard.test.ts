@@ -1679,6 +1679,45 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     for (const c of [`${R} settings set guards.unreadCommand off`, `${R} doctor --fix`])
       expect(answer(c, RELAXED), c).toBe('deny queue-command');
   });
+  it('PLUGIN-FORMAT-1: the plain hooks/plugins list is free; turning one on or off is denied, also with queueRules off', () => {
+    for (const name of ['hooks', 'plugins']) {
+      for (const c of [`${R} ${name}`, `${R} ${name} list`, `${R} ${name} help`])
+        for (const ctx of [TRACK, { ...TRACK, agentType: 'researcher' }, RELAXED]) expect(answer(c, ctx), c).toBeNull();
+      for (const c of [`${R} ${name} enable commitlint`, `${R} ${name} enable commitlint --block`, `${R} ${name} disable commitlint`, `${R} ${name} list enable`, `${R} ${name} en${String.fromCharCode(92)}able x`, `${R} ${name} test after.merge`])
+        for (const ctx of [TRACK, RELAXED]) expect(answer(c, ctx), c).toBe('deny queue-command');
+      // The owner's own session is not a queue agent.
+      expect(answer(`${R} ${name} enable commitlint`, { agentType: null, branch: STD.baseBranch, tool: 'Bash' })).toBeNull();
+    }
+  });
+  it('PLUGIN-FORMAT-1: every command that writes queue.config.json is denied to a queue agent, also with queueRules off', () => {
+    // Read from the code, so a new writer cannot be forgotten: the cli/ functions that name the config file and call a
+    // writer, and those that call them, matched to their command word in queue.mjs.
+    const orch = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator');
+    const dispatch = fs.readFileSync(path.join(orch, 'queue.mjs'), 'utf8');
+    const writers = new Map<string, Set<string>>();
+    const writing = (module: string) => {
+      if (writers.has(module)) return writers.get(module)!;
+      const parts = fs.readFileSync(path.join(orch, 'cli', module), 'utf8').split(/^(?=(?:export )?(?:async )?function )/m);
+      const fns = parts.map((text) => ({ name: /^(?:export )?(?:async )?function (\w+)/.exec(text)?.[1] ?? '', text })).filter((f) => f.name);
+      const found = new Set(fns.filter((f) => /\bconfigFile\b/.test(f.text) && /\b(?:writeFileSync|writeText|writeConfigAtomic|writeMode|enableSample)\(/.test(f.text)).map((f) => f.name));
+      for (let size = -1; size !== found.size; ) {
+        size = found.size;
+        for (const f of fns) if ([...found].some((n) => n !== f.name && new RegExp(`\\b${n}\\(`).test(f.text))) found.add(f.name);
+      }
+      writers.set(module, found);
+      return found;
+    };
+    const commands: string[] = [];
+    for (const branch of dispatch.split(/^(?:\} else )?if \(/m)) {
+      const call = /import\('\.\/cli\/([\w.]+)'\)\)\.(\w+)\(/.exec(branch);
+      if (call && writing(call[1]).has(call[2])) commands.push(...[...branch.split('{')[0].matchAll(/command === '([\w-]+)'/g)].map((m) => m[1]));
+    }
+    expect(commands).toEqual(expect.arrayContaining(['settings', 'share', 'private', 'checks', 'cloud', 'kickstart', 'hooks', 'plugins']));
+    // base (cli/baseHealth.mjs) only reads the gate slots from the config; what it writes are its own state files.
+    const open = [...new Set(commands)].filter((name) => name !== 'base' && answer(`${R} ${name} x y`, RELAXED) !== 'deny queue-command').sort();
+    // init and mode wrote the file before this rule was tested; whether to close them is the owner's choice. Add no name here.
+    expect(open).toEqual(['init', 'mode']);
+  });
   // FRICTION-READS-1: --help alone right after a queue command only prints its usage (ravenseat.mjs), whatever the command is.
   const CLI = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/ravenseat.mjs').replace(/\\/g, '/');
   it('--help through a path is free only when the path leads to the real CLI, never a link or a copy with its name', () => {
