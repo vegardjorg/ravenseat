@@ -637,7 +637,8 @@ describe('OWNED-FILES-AUTO-1: tests that import an owned file, and the files nev
       };
       const auto = (text: string | null) => {
         const task = t({ branch: 'queue/ANY-1' });
-        return GD.isAutoGrant(GD.grantDecision(task, P, { protectedPaths: STANDARD, config: {}, readText: GD.repoReader(task, { git: branchFile(text), roots }) }));
+        // No git here, so no link either: without realPath the failed link read alone would give a review-grant.
+        return GD.isAutoGrant(GD.grantDecision(task, P, { protectedPaths: STANDARD, config: {}, realPath: (p: string) => p, readText: GD.repoReader(task, { git: branchFile(text), roots }) }));
       };
       expect(auto(IMPORTS)).toBe(true);
       expect(asked).toEqual([`queue/ANY-1:${P}`, 'queue/ANY-1:tsconfig.json']); // each file once, the registry never
@@ -971,6 +972,7 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
         const realPath = GD.repoRealPath(task, { roots, lsTree: o.lsTree ?? lsTree, linkText: (_root: string, _branch: string, p: string) => links[p] });
         return GD.grantDecision(task, 'src/dir/easy.mjs', { ...ctx, realPath });
       };
+      const unknown = { decision: 'grant', rule: 'review-grant', reason: expect.stringMatching(/^review-grant: .*could not be followed inside the repo/) };
 
       it('is read there: a file link, a folder link and a link to a link', () => {
         const wanted = { decision: 'grant', rule: 'review-grant', reason: expect.stringContaining(`a link to ${GUARD}: `) };
@@ -983,7 +985,7 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
         for (const text of [`..\\..\\${GUARD.replace(/\//g, '\\')}`, `${root}/${GUARD}`, `${emptyProject}${path.sep}${GUARD}`, `${root}//${GUARD}`, `../../${GUARD.toUpperCase()}`])
           expect(decide({ 'src/dir/easy.mjs': text }), text).toMatchObject({ decision: 'grant', rule: 'review-grant' });
         // A folder whose name only starts like the repo's is outside it.
-        expect(decide({ 'src/dir/easy.mjs': `${root}-two/${GUARD}` })).toMatchObject({ decision: 'grant', rule: 'free' });
+        expect(decide({ 'src/dir/easy.mjs': `${root}-two/${GUARD}` })).toMatchObject(unknown);
       });
 
       it('one that points at a file the owner would be asked about is logged for reviewer-security, with no new question (cicd-RV133)', () => {
@@ -994,14 +996,21 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
       it.each([
         ['no link', {}, {}],
         ['a link to a free file', { 'src/dir/easy.mjs': 'other.js' }, {}],
+      ] as [string, Record<string, string | null>, object][])('%s stays free, as before', (_label, links, o) => {
+        expect(decide(links, o)).toMatchObject({ decision: 'grant', rule: 'free' });
+      });
+
+      // cicd-RV134: a spelling of an in-repo path the reader does not know looks like one outside the repo, so none is unlogged.
+      it.each([
+        ['a long-path spelling of a path in the repo', { 'src/dir/easy.mjs': `\\\\?\\${emptyProject}\\${GUARD}` }, {}],
         ['a target that cannot be read', { 'src/dir/easy.mjs': null }, {}],
         ['a target outside the repo', { 'src/dir/easy.mjs': '../../../x.js' }, {}],
         ['an absolute target', { 'src/dir/easy.mjs': '/etc/x.js' }, {}],
         ['a link to itself', { 'src/dir/easy.mjs': 'easy.mjs' }, {}],
         ['a submodule', { 'src/dir': GUARD }, { mode: '160000' }],
         ['a git that fails', {}, { lsTree: () => { throw new Error('git'); } }],
-      ] as [string, Record<string, string | null>, object][])('%s stays free, as before', (_label, links, o) => {
-        expect(decide(links, o)).toMatchObject({ decision: 'grant', rule: 'free' });
+      ] as [string, Record<string, string | null>, object][])('%s is logged for reviewer-security, with no new question', (_label, links, o) => {
+        expect(decide(links, o)).toMatchObject(unknown);
       });
 
       describe.each([
@@ -1033,11 +1042,15 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
           expect(at(`${up}.env`).d).toMatchObject({ decision: 'grant', rule: 'review-grant', reason: expect.stringContaining('a link to .env: ') });
         });
 
-        it('keeps its grant, with one git read, when it is no link, points elsewhere, or cannot be read: never a new question', () => {
+        it('keeps its grant, with one git read, when it is no link or points elsewhere in the repo', () => {
           const plain = at(undefined);
           expect(plain.d).toMatchObject({ decision: 'grant', rule });
           expect(plain.reads).toEqual([name]);
-          for (const other of [at(`${up}src/other.js`), at(null), at(undefined, true)]) expect(other.d).toEqual(plain.d);
+          expect(at(`${up}src/other.js`).d).toEqual(plain.d);
+        });
+
+        it('is a review-grant when it cannot be read or leads out of the repo: never a new question (cicd-RV134)', () => {
+          for (const other of [at(null), at('/etc/x.js'), at(undefined, true)]) expect(other.d).toMatchObject(unknown);
         });
       });
     });

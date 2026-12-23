@@ -188,15 +188,25 @@ describe('HF-FLOW-C: a bare assent answers the question right before it', () => 
     expect(mergeAfter(rows, 'T-15'), 'the older task').toBe('deny');
   });
 
-  it.each([
-    ['a URL query', 'T-12 is up, see https://x.example/?id=T-12 and www.x.example/a?b=1&c=2.'],
-    ['a quote', 'The agent wrote "Merge T-12?" in its report.'],
-    ['code', 'The log says `merge T-12?` now.'],
-  ])('SHORT-YES-ANY-1: a question mark only in %s asks nothing, so the question before it stands', (_name, status) => {
-    const rows = [assistant('Merge T-15?', 'm-1'), assistant(status, 'm-2')];
+  it('SHORT-YES-ANY-1: a question mark only in a URL query asks nothing, so the question before it stands', () => {
+    const rows = [assistant('Merge T-15?', 'm-1'), assistant('T-12 is up, see https://x.example/?id=T-12 and www.x.example/a?b=1&c=2.', 'm-2')];
     expect(mergeAfter(rows, 'T-15')).toBe('allow');
     expect(mergeAfter(rows, 'T-12')).toBe('deny');
     expect(mergeAfter(rows.slice(1), 'T-12'), 'the status text alone').toBe('deny');
+  });
+
+  // cicd-RV134: whether a quoted question is the session's own cannot be told, so it ends the search as a block quote does.
+  it.each([
+    ['double quotes', 'The agent wrote "Merge T-12?" in its report.'],
+    ['curly quotes', 'My question: “Merge T-12?”'],
+    ['inline code', 'My question: `merge T-12?`'],
+    ['a fence', 'My question:\n\n```\nMerge T-12?\n```\n'],
+    ['a tilde fence that never closes', '~~~\nMerge T-12？'],
+  ])('SHORT-YES-ANY-1: a newer question wholly in %s is the newest one: a yes passes neither task', (_name, newer) => {
+    const rows = [assistant('Merge T-15?', 'm-1'), assistant(newer, 'm-2'), assistant('T-13 is merged.', 'm-3')];
+    expect(AA.ownerAnswerOf([...rows, owner('yes', 'u-1')].join('\n'))).toMatchObject({ asked: newer, loose: { asked: newer } });
+    expect(mergeAfter(rows, 'T-15')).toBe('deny');
+    expect(mergeAfter(rows, 'T-12')).toBe('deny');
   });
 
   it('SHORT-YES-ANY-1: a newer question set as a block quote is the newest one: a yes passes neither task (cicd-RV132)', () => {

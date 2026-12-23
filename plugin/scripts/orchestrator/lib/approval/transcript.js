@@ -173,11 +173,13 @@ function addText(list, { id, at, text }) {
  * SHORT-YES-ANY-1 (FR-178): the text an owner line answers: the newest of the session's texts since the previous owner
  * line that asks something in its own words, so a status line written after the question does not hide it; when none
  * asks, the newest text; null for no text. Fix round 2: asksQuestion (a question mark anywhere, the rule assentNamesCall
- * reads too), never a narrower test: a newer question it missed would let the yes answer an older one. cicd-RV132: a
- * question set as a block quote ends the search too; a bare yes to it passes nothing (assentNamesCall reads own words).
+ * reads too), never a narrower test: a newer question it missed would let the yes answer an older one. cicd-RV132, RV134: a
+ * question set as a block quote, in code or in quotes ends the search too (every line is read as a quoted one, so only a
+ * URL's "?" is none); a bare yes to it passes nothing (assentNamesCall reads own words).
  */
 function askedOf(list) {
-  for (let i = list.length - 1; i >= 0; i -= 1) if (asksQuestion(list[i].text) || quotesQuestion(list[i].text)) return list[i].text;
+  const asks = (text) => asksQuestion(text) || quotesQuestion(text.replace(/^/gm, '> '));
+  for (let i = list.length - 1; i >= 0; i -= 1) if (asks(list[i].text)) return list[i].text;
   return list.length ? list[list.length - 1].text : null;
 }
 
