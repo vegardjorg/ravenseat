@@ -520,6 +520,20 @@ export function withReports(facts, reader = reviewReportsFor, config = CONFIG) {
   });
 }
 
+/** The ids that only a launcher's hold keeps out of the automatic merges: a person may merge them now. Pure. */
+export function launchedOnly(facts) {
+  const held = new Set(facts.filter((c) => c.launched).map((c) => c.id));
+  return BM.autoReviewed(facts.map((c) => ({ ...c, launched: null }))).facts.map((c) => c.id).filter((id) => held.has(id));
+}
+
+/** The NO NEW BATCH item: the single merges (ids), then the ones a launcher started (byHand). One of the two has an id. */
+export function singlesText({ ids, byHand = [], why }) {
+  const look = `A launcher started ${byHand.join(' ')}: merge by hand after a look, one at a time: ${CLI} merge ${byHand[0]} --wait.`;
+  if (!ids.length) return `NO NEW BATCH: ${why}. ${look}`;
+  const line = BM.singleMergesLine({ ready: ids, why, cli: CLI });
+  return byHand.length ? `${line} ${look}` : line;
+}
+
 /**
  * The pulse's auto batch: with more than merge.autoBatch tasks ready to merge, no run holding the lock and no start for
  * this set on this base head yet, it starts one run (detached; RAVENSEAT_AUTO_BATCH=inline runs it in this process, only
@@ -539,9 +553,10 @@ export function autoBatchStep(queue, { found = [], now = Date.now(), entries = e
     const late = progress?.action ? [progress.action] : [];
     const going = () => ({ ...none, active: true, quiet: [`BATCH running: ${progress?.text ?? 'it is being packed'} (pid ${batch.pid ?? '?'}).`], items: late });
     // The single merges, one item; while another merge runs they would only be refused, so its wait line stands instead.
-    const singles = (ids, why, quiet = []) => {
-      const waits = mergeLockWait(ids);
-      return waits ? { ...none, quiet: [waits, ...quiet] } : { ...none, quiet, items: [BM.singleMergesLine({ ready: ids, why, cli: CLI })] };
+    // byHand: the ones only a launcher's hold keeps back (launchedOnly), named since nothing else names them on this base head.
+    const singles = (ids, why, quiet = [], byHand = []) => {
+      const waits = mergeLockWait([...ids, ...byHand]);
+      return waits ? { ...none, quiet: [waits, ...quiet] } : { ...none, quiet, items: [singlesText({ ids, byHand, why })] };
     };
     // MERGE-HOLD-1: while a push is tested no auto batch starts (the pulse shows the one MERGE HOLD line itself).
     const held = L.mergeHoldOf(queue, now);
@@ -549,8 +564,10 @@ export function autoBatchStep(queue, { found = [], now = Date.now(), entries = e
     if (held) return none;
     if (!threshold) {
       const why = BM.batchHold(memory, baseHead()).all;
-      const ids = why ? BM.autoReviewed(withReports(autoReadyFacts(queue, found, { entries }))).facts.map((c) => c.id) : [];
-      return ids.length ? singles(ids, why) : none;
+      const all = why ? withReports(autoReadyFacts(queue, found, { entries })) : [];
+      const ids = BM.autoReviewed(all).facts.map((c) => c.id);
+      const byHand = launchedOnly(all);
+      return ids.length || byHand.length ? singles(ids, why, [], byHand) : none;
     }
     const all = withReports(autoReadyFacts(queue, found, { entries }));
     // AUTO-MERGE-REVIEW-1: a task whose chosen reviewers have not all reported, or a launcher started, is in neither the count nor a run. It is
@@ -564,10 +581,14 @@ export function autoBatchStep(queue, { found = [], now = Date.now(), entries = e
     const ready = d.ids;
     const slots = [...(d.line ? [d.line] : []), ...RH.heldLines(queue.tasks ?? [], { cli: CLI, what: 'auto-batch' })];
     if (batch && d.state !== 'running') return going(); // one started by hand: a merge now would move the base under it
+    // Where batchPulseItem (cli/merge.mjs) is silent too: no new batch at all on this base head.
+    const noBatch = lock ? null : BM.batchHold(memory, base).all;
+    const byHand = noBatch ? launchedOnly(all) : [];
     if (d.state === 'single') {
       const one = autoOneStep({ facts, lock, memory, base, now, slots, batch: d.state });
-      return one?.started ? one : singles(d.ids, d.why, slots);
+      return one?.started ? one : singles(d.ids, d.why, slots, byHand);
     }
+    if (byHand.length && !facts.length) return singles([], noBatch, slots, byHand);
     if (d.state === 'below') {
       // AUTO-MERGE-ONE-1: at or below merge.autoBatch, one clean task is merged by the same run under autonomy safe/full.
       const one = autoOneStep({ facts, lock, memory, base, now, slots });

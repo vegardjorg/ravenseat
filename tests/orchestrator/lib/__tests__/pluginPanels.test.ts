@@ -151,7 +151,8 @@ describe('the route: GET /api/plugins?panels=1', () => {
     expect((await s.ask()).body.panels[0]).toMatchObject({ data: { value: '1' }, running: true, ageSec: 61 });
     await rest();
     expect((await s.ask()).body.panels[0]).toMatchObject({ data: { value: '2' }, ageSec: 0 });
-    expect(s.calls[0]).toMatchObject({ argv: ['node', '.ravenseat/hooks/ping/panel.mjs'], cwd: p.root });
+    // Under pluginPanels.js itself, which ends the script when this process is gone (real processes: pluginRoutes.test.ts).
+    expect(s.calls[0]).toMatchObject({ argv: [process.execPath, path.join(LIB, 'pluginPanels.js'), String(process.pid), 'node', '.ravenseat/hooks/ping/panel.mjs'], cwd: p.root });
     expect(s.calls[0].env).toMatchObject({ RAVENSEAT_PLUGIN: 'ping', RAVENSEAT_PLUGIN_PANEL: 'merges' });
   });
 

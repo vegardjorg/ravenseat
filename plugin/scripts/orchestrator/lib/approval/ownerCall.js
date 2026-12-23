@@ -218,6 +218,26 @@ const PICK_WORDS = new Set(
 /** True when the plain words of a line hold a word that is neither a number nor one of PICK_WORDS. */
 const hasUnknown = (words) => words.split(' ').some((w) => !/^\p{N}+$/u.test(w) && !PICK_WORDS.has(w));
 
+/**
+ * True when a mark stands between a word and a number: "alle - 2", "all / 2", "alle- 2". It can mean minus, and plainWords
+ * drops it. Between two numbers ("1 - 3") or after the numbers ("1,3 - ja takk") it is no exception.
+ */
+function markBeforeNumber(said) {
+  let word = false;
+  let mark = false;
+  for (const token of said.split(/[\s,、，]+/).filter(Boolean)) {
+    if (/\p{N}/u.test(token)) {
+      if (mark) return true;
+      word = false;
+    } else if (!plainWords(token)) mark ||= word;
+    else {
+      word = true;
+      mark = /[\p{Pd}−/\\]$/u.test(token);
+    }
+  }
+  return false;
+}
+
 /** OWNER-NUMBERS-READY-1: a number as an owner picks one: "1", "3.", "2)", "1-3". An id, a time or a version is none. */
 const PICK_NUMBER = /^\(?\d{1,2}(?:[-–]\d{1,2})?[.):]?$/;
 
@@ -239,8 +259,8 @@ function shortAnswer(said) {
 
 /**
  * What the ready texts read from a short owner line: { said, reading, picks }. reading: the flag to copy, or null when
- * the line has a known no (saysNo) or an unknown word beside picked numbers (hasUnknown); picks: the line has numbers. null when the line is long, an English assent, a
- * question, only numbers ("1 og 4"), has another number, a character a shell may change or a secret-looking value, or
+ * the line has a known no (saysNo) or, beside picked numbers, an unknown word (hasUnknown) or a mark before a number
+ * (markBeforeNumber); picks: the line has numbers. null when the line is long, an English assent, a question, only numbers ("1 og 4"), has another number, a character a shell may change or a secret-looking value, or
  * when the call has a --reading or its ids cannot be read. Never throws.
  */
 function readyOf(call, line) {
@@ -254,7 +274,7 @@ function readyOf(call, line) {
     const ids = applyFileIds(call) ?? (c.unreadable ? [] : c.ids);
     if (!ids.length) return null;
     const picks = /\p{N}/u.test(said);
-    const reading = saysNo(words) || (picks && hasUnknown(words)) ? null : `--reading "${ids.map((id) => String(id).toUpperCase()).join(', ')}: yes to this call because '${said}'"`;
+    const reading = saysNo(words) || (picks && (hasUnknown(words) || markBeforeNumber(said))) ? null : `--reading "${ids.map((id) => String(id).toUpperCase()).join(', ')}: yes to this call because '${said}'"`;
     return { said, reading, picks };
   } catch {
     return null; // error-ignored: the text keeps its general --reading form

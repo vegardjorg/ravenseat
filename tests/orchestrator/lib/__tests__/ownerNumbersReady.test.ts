@@ -32,9 +32,14 @@ const merge = (line: string, more = '', extra: Record<string, unknown> = {}) =>
   AA.overrideFinding(`${MERGE} --owner-said "${line}"${more}`, opts(line, extra)) as F;
 const ready = (text: string) => OC.readyReading({ name: 'merge', args: ['T-1', '--allow' + '-guard'] }, { text });
 
-const PICKS = ['1,3 som anbefalt', 'Som anbefalt på 1,2', '1 og 3 som anbefalt', '1, 2 og 4: ja takk', '1-3 comme conseillé', 'Ja 2.', '1,3 はい', '1,3 👍', '1,3 👍🏽', '1-8 som anbefalt', '1-8 as recommended', 'yes to 1,3', 'Ja till 1 och 3', 'godkjent 2'];
+const PICKS = ['1,3 som anbefalt', 'Som anbefalt på 1,2', '1 og 3 som anbefalt', '1, 2 og 4: ja takk', '1-3 comme conseillé', 'Ja 2.', '1,3 はい', '1,3 👍', '1,3 👍🏽', '1-8 som anbefalt', '1-8 as recommended', 'yes to 1,3', 'Ja till 1 och 3', 'godkjent 2',
+  '1,3 - ja takk', '1 - 3 som anbefalt', 'Ja: 2',
+  // One for each other language of PICK_WORDS: German, Dutch, Spanish, Portuguese, Italian, Russian, Korean.
+  '1,3 wie empfohlen', '1,3 zoals aanbevolen', '1,3 como recomendado', '1,3 sim obrigado', '1,3 come consigliato', '1,3 да', '1,3 네'];
 /** Words the reader does not know beside the numbers: any of them may be an exception. */
-const UNKNOWN = ['alla utom 2', 'alle undtagen 2', 'inget 2', 'alle minus 2', 'ja foruten 2', 'kaikki paitsi 2', 'yes barring 2', '1,3 som avtalt'];
+const UNKNOWN = ['alla utom 2', 'alle undtagen 2', 'inget 2', 'alle minus 2', 'ja foruten 2', 'kaikki paitsi 2', 'yes barring 2', '1,3 som avtalt',
+  // A mark between a word and a number can mean minus.
+  'alle - 2', 'all - 2', 'alle / 2', 'alle – 2', 'alle − 2', 'alle- 2', '1-8 ja - 2'];
 const NOS = ['nei til 1,3', 'Nei 1', '1,3 nei', '1 ja, 2 nei', 'ikke 2', 'vent med 1,3', 'avslå 1 og 3', 'no to 1,3', "don't do 2", 'nein zu 1', 'pas le 2', '1,3 いいえ', '不要 1', '1,3 👎',
   'alle utenom 2', 'alt bortsett fra 2', 'kun 1', 'bare 1', 'glem 2', 'neppe 2', 'avvent 1,3', 'vente med 2', 'only 1', 'all unless 2', 'postpone 2', 'defer 1', 'exclude 2'];
 /** Stands in every hold on a known owner line. */

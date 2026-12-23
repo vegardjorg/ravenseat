@@ -436,6 +436,34 @@ describe('BATCH-CLOG-1: a batch that gives no verdict (temp repos)', { concurren
     expect(p.head()).toBe(head);
   });
 
+  // e2e-ok: the step reads the real queue file, config and locks. The rule itself: batchMerge.unit.test.ts.
+  it('a task a launcher started is in no automatic batch and no merge of one; the NO NEW BATCH line names it', async () => {
+    const launch = (p: { folder: string }, id: string) => {
+      const file = path.join(p.folder, 'queue.json');
+      const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+      q.tasks.find((t: { id: string }) => t.id === id).launcher_started = { at: '2026-01-01T00:00:00.000Z', mode: 'local' };
+      fs.writeFileSync(file, JSON.stringify(q));
+    };
+    const env = { RAVENSEAT_AUTO_BATCH: 'inline' };
+    const runnerText = () => "export default ({ step }) => (step === 'batch-gate' ? { code: 1, out: 'TIMEOUT: 1 of 1 gate(s) --full stopped at the time budget (3600 s, gates.timeoutSec); not green' } : { code: 0, out: 'ALL GREEN' });\n";
+    const p = project(['A', 'B', 'C'], { merge: { autoBatch: 1 }, env, runnerText });
+    launch(p, 'C');
+    expect((await p.run('pulse-check')).out).toMatch(/AUTO BATCH started for A B /);
+    const second = await p.run('pulse-check');
+    expect(second.out).toMatch(/NO NEW BATCH: .* merge A --wait, then the same for B\..* A launcher started C: merge by hand after a look, one at a time: \S+ merge C --wait\./);
+    expect(p.find('C')?.status).toBe('review');
+
+    const one = project(['A'], { merge: { autoBatch: 3 }, env, config: { autonomy: { transitions: 'safe' } } });
+    launch(one, 'A');
+    const head = one.head();
+    expect((await one.run('pulse-check')).out).not.toMatch(/AUTO MERGE started|AUTO BATCH started/);
+    expect(one.head()).toBe(head);
+    // The same task with tracks.autoMerge on is merged, so it was the launcher that held it.
+    const file = path.join(one.folder, 'queue.config.json');
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), tracks: { autoMerge: true } }));
+    expect((await one.run('pulse-check')).out).toMatch(/AUTO MERGE started for A /);
+  });
+
   it('a batch whose estimate is over gates.timeoutSec is not started, and the plan says SOLO with why', async () => {
     // BATCH-FAST-1: only a project with no quick gate commands runs the full gate for a batch.
     const full = { full: ['node check.js'] };
