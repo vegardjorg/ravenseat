@@ -1,6 +1,6 @@
 {
   "about": "E2E-RATCHET-1: at most this many E2E test files (the vitest e2e include list minus the unit pool, scripts/lib/e2eFiles.mjs). A new E2E file replaces one, or raises max with a { file, reason } entry in the same change; a deletion lowers max. Read by scripts/precheck-guards.mjs.",
-  "max": 360,
+  "max": 361,
   "reasons": [
     {
       "file": "tests/orchestrator/lib/__tests__/pulseSpawnCount.test.ts",
@@ -45,6 +45,10 @@
     {
       "file": "tests/orchestrator/__tests__/pluginRoutes.test.ts",
       "reason": "PLUGIN-CREATE-1: that every plugin route is refused without the key (401) and in demo mode (409) is decided in queue-board.mjs, so it needs one running board; what each route does is unit tested in lib/__tests__/pluginCreate.test.ts"
+    },
+    {
+      "file": "tests/orchestrator/lib/__tests__/pluginPush.test.ts",
+      "reason": "PLUGIN-PUSH-1 (the mission names this new file and asks for pushes to a local test remote): that a plugin's push passes each check, that a forced push names and logs the commit it overwrites, and that a moved remote refuses are git's own answers, so they need git and a bare remote in a temporary folder"
     }
   ]
 }
