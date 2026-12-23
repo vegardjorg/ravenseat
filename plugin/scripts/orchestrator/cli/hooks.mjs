@@ -6,7 +6,8 @@
 //   ravenseat hooks test <event> [--task X]  runs the event's hooks now with a sample payload (or task X's real one)
 //                                            and prints per hook: exit code, time, the note (quoted) and the stderr tail
 //   ravenseat plugins test <name>            runs one plugin with a sample, also when it is off (PLUGIN-CREATE-1,
-//                                            lib/pluginCreate.js); says first that it is a real run
+//                                            lib/pluginCreate.js); says first that it is a real run; refused from
+//                                            a track worktree
 //   ravenseat plugins new <name> --event <e> writes a plugin that works as it is, and a text to give Claude
 //   ravenseat hooks enable <name> [--block]  copies a sample hook to .ravenseat/hooks/ and wires it, or wires a plugin
 //   ravenseat hooks disable <name>           folder (lib/hookCatalog.js); disable removes the entry and keeps the files.
@@ -284,7 +285,7 @@ async function testPluginMain(p, { out, cfg, root, env, queue }) {
  * @param {{ cfg: object, root: string, queue?: object|null, out?: (line: string) => void, run?: Function,
  *   configFile?: string, trackHere?: string|null, env?: object, ask?: (question: string) => Promise<string>,
  *   interactive?: boolean, cwd?: string, io?: object }} o configFile and trackHere (the track branch the cwd is on) are
- *   read by the subcommands that change something; env by the list and add (which names are set); ask, interactive (is
+ *   read by the subcommands that change something, trackHere by a plugin's test too; env by the list and add (which names are set); ask, interactive (is
  *   there a terminal), cwd and io (pluginFetch.js: fetchImpl, fsImpl, write, limits) by add, update and remove
  * @returns {number | Promise<number>} the exit code (a promise for add, update, remove, new and test with a plugin's name)
  */
@@ -298,7 +299,14 @@ export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.
     for (const l of require('../usage/index.js').commandLines('hooks') ?? [USE]) out(l);
     return 0;
   }
-  if (p.mode === 'testPlugin') return testPluginMain(p, { out, cfg, root, env, queue });
+  if (p.mode === 'testPlugin') {
+    // A plugin's files are the agent's to write in a worktree, so its run is the owner's, as turning it on is.
+    if (trackHere) {
+      out(`ravenseat plugins test cannot be run from inside a track worktree (branch ${trackHere}); ask the owner (ravenseat question). Nothing was run.`);
+      return 1;
+    }
+    return testPluginMain(p, { out, cfg, root, env, queue });
+  }
   if (SWITCH.includes(p.mode) || FOLDER.includes(p.mode)) {
     // HOOKS-4: an agent never wires its own hooks; the owner does, from the main tree.
     if (trackHere) {
@@ -366,8 +374,9 @@ export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.
 export async function cmdHooks({ context = null, trackBranchHere = null, spawnReader = null, ...more } = {}) {
   const { a, CONFIG, KK, MAIN_TREE, read } = context ?? (await import('./context.mjs'));
   const args = a.slice(1);
+  const branchHere = async () => (trackBranchHere ?? (await import('./settings.mjs')).trackBranchHere)();
   if (SWITCH.includes(args[0]) || FOLDER.includes(args[0])) {
-    const trackHere = (trackBranchHere ?? (await import('./settings.mjs')).trackBranchHere)();
+    const trackHere = await branchHere();
     const code = await hooksMain(args, { cfg: CONFIG, root: path.resolve(MAIN_TREE), configFile: KK.configFile(), trackHere, ...more });
     // The first plugin that watches: the background reader starts now, not at the next queue command. queue.mjs does the
     // same after enable. One that already runs, or a plugin that does not watch, starts nothing.
@@ -386,7 +395,8 @@ export async function cmdHooks({ context = null, trackBranchHere = null, spawnRe
       queue = null;
     }
   }
-  const code = await hooksMain(args, { cfg: CONFIG, root: path.resolve(MAIN_TREE), queue, ...more });
+  const trackHere = args[0] === 'test' ? await branchHere() : null;
+  const code = await hooksMain(args, { cfg: CONFIG, root: path.resolve(MAIN_TREE), queue, trackHere, ...more });
   process.exitCode = code;
   return code;
 }
