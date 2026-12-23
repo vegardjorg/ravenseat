@@ -159,8 +159,6 @@ function page(over: any = {}) {
     markBox: () => null, rovingSetup: () => undefined, drawStripe: () => undefined, openDecisions: () => undefined, action: () => undefined,
     shownColumns: () => [{ key: 'queue', name: 'In queue' }, { key: 'built', name: 'Built' }],
     toggletip: (id: string, o: any) => (tips.push([id, o]), new El('button')),
-    toggletipPara: (text: string) => { const p = new El('p'); p.textContent = text; return p; },
-    helpText: (id: string) => ({ tip: `tip of ${id}`, more: { text: `more of ${id}` } }),
   };
   const api = new Function(
     ...Object.keys(given),
@@ -404,9 +402,9 @@ describe('a reason stands once, without a terminal command', () => {
 });
 
 describe('the In queue header', () => {
-  it('has one "?" with the text about the board and the text about the cards', () => {
+  // What its text says about the board and the cards: queueBoardTips.test.ts.
+  it('has one "?", about the board and its cards', () => {
     p.columnHeader('queue', []);
-    expect(p.tips.map(([id]) => id)).toEqual(['board.columns']);
-    expect(p.tips[0][1].extra.map((x: El) => x.textContent)).toEqual(['tip of board.card', 'more of board.card']);
+    expect(p.tips.map(([id, o]) => [id, o.label])).toEqual([['board.columns', 'the board and its cards']]);
   });
 });

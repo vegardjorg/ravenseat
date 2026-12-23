@@ -502,12 +502,6 @@ function openFold(name) {
   drawStripe();
 }
 
-/** How to read a card, as paragraphs for the "?" in the In queue header. */
-function cardHelp() {
-  const h = helpText('board.card');
-  return [h?.tip, h?.more?.text].filter(Boolean).map(toggletipPara);
-}
-
 /** The column header. `summary` is the cards the counter counts (filtered, the counter follows the search); null = no counter. */
 function columnHeader(col, summary) {
   const w = t.data.wip;
@@ -523,7 +517,7 @@ function columnHeader(col, summary) {
     counter,
     // B30, UX-3: the queue room has no header of its own, so its one "?" toggletip sits in the In queue column header
     // (flat and Project lanes both draw it): the board, then how to read a card.
-    col === 'queue' ? toggletip('board.columns', { label: 'the board and its cards', extra: cardHelp() }) : null,
+    col === 'queue' ? toggletip('board.columns', { label: 'the board and its cards' }) : null,
     col === 'queue' ? cloudBundleLine() : null,
   );
   if (col === 'inProgress') {

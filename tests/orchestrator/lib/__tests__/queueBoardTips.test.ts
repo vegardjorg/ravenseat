@@ -244,6 +244,20 @@ describe('Tips and the pieces around them', () => {
       expect(live.textContent).toBe('');
     });
 
+    it('BOARD-BUILT-1: the one "?" of the board shows and reads both texts: the board, and how to read a card', () => {
+      const button = T.toggletip('board.columns', { label: 'the board and its cards' });
+      document.body.append(button);
+      button.click();
+      vi.advanceTimersByTime(50);
+      const popup = document.getElementById(button.getAttribute('aria-controls')!)!;
+      for (const text of [popup.textContent, document.getElementById('board-tip-live')!.textContent]) {
+        expect(text).toContain('Cards move left to right');
+        expect(text).toContain('A card is one task. Its letter is the risk class');
+        expect(text).toContain('The badges on a card say what it waits on');
+      }
+      button.click();
+    });
+
     // cicd-RV76 (UX-3 review tests#1 M1): "More in the help" closes the toggletip with focus back on the "?" before the
     // help opens, so the help panel returns focus there when it closes.
     it('"More in the help" closes it, refocuses the "?" and only then opens the help at its section', () => {
@@ -337,7 +351,6 @@ describe('Tips and the pieces around them', () => {
   describe('UX-3: a toggletip on every board page', () => {
     const PAGES: [page: string, file: string | null, key: string][] = [
       ['Board (flat and lanes)', 'board/draw.js', 'board.columns'],
-      ['card', 'board/draw.js', 'board.card'],
       ['side panel', 'board/panel.js', 'panel.task'],
       ['Decisions', null, 'decide.page'],
       ['Plans', 'plans/plans.js', 'plans.page'],

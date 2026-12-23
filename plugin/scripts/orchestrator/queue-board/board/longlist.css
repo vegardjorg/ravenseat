@@ -269,11 +269,6 @@
   display: none;
 }
 
-/* The "?" in the In queue header: the text about the cards takes the whole width, above the link to the help. */
-.toggletip-actions .toggletip-text {
-  flex: 1 1 100%;
-}
-
 @media (pointer: coarse) {
   .ll-open,
   .ll-more,
