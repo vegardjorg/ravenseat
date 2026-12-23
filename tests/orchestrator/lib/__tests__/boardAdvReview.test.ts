@@ -154,7 +154,6 @@ describe('the server: GET /api/state', () => {
     const folder = folderWith({ seq: 1, base: 'main', last: A });
     const config = path.join(folder, 'queue.config.json');
     fs.writeFileSync(config, JSON.stringify(configWith()));
-    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
     // Put back in the finally below, before any other test runs: nothing in this test is awaited.
     const { makeGit } = G;
     const { now: realNow } = Date;
