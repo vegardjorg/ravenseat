@@ -28,6 +28,11 @@ const AUDIT_UNITS = [
   ['planned', 'Not started'],
 ];
 const AUDIT_CLOSED = { fixed: 'fixed', 'accepted-risk': 'accepted as a risk', 'false-positive': 'false positive', rejected: 'rejected' };
+/** The way on after an error, by `way` in the state: the folder of a run is only spoken of when a file of it is named. */
+const AUDIT_WAY = {
+  again: ' It could not be opened just now: try again in a moment.',
+  repair: ' Repair it, or move the folder of that run away and start a new run.',
+};
 
 // ---- What is said, as text ----
 /** Why there is no run to show, or null when there is one. */
@@ -35,7 +40,7 @@ function auditNoRun(v) {
   if (!v) return 'Reading the last security audit …';
   if (v.demo) return 'Demo mode: the audits of this project are not shown.';
   // The file is named without its path or the reason. `ravenseat audit` reads the same files, so the way on is said here.
-  if (v.error) return `The last security audit cannot be read. The problem is in ${v.error}. Repair it, or move the folder of that run away and start a new run.`;
+  if (v.error) return `The last security audit cannot be read. The problem is in ${v.error}.${AUDIT_WAY[v.way] ?? ''}`;
   return v.run ? null : 'No security audit has been run yet, so nothing is known about findings.';
 }
 
@@ -135,7 +140,7 @@ function auditFindingsFold(run) {
         label: `Open findings (${open}): ${confirmed.count} confirmed, ${needsValidation.count} to be validated`,
         build: () => auditTable('audit:open', 'Open findings', [['confirmed', 'Confirmed', confirmed], ['validate', 'To be validated: may not be real', needsValidation]], !!run.changes?.counts),
       })
-      : el('p', { class: 'checks-text', text: `No open finding in the ${checksPlural(run.coverage.done, 'unit')} that are done. That says nothing about the rest of the code.` }),
+      : el('p', { class: 'checks-text', text: `No open finding among the units done (${run.coverage.done}). That says nothing about the rest of the code.` }),
     shut.length ? el('p', { class: 'checks-source', text: `Closed: ${shut.join(', ')}.` }) : null,
   ];
 }
@@ -174,7 +179,7 @@ function securityAuditSection() {
       el('h3', { id: 'checks-audit', class: 'decide-group-title', tabindex: '-1', 'data-focus': 'checks:audit', text: 'Security audit' }),
       el('p', { class: 'checks-text', text: 'The security audit goes through the code you choose with a checklist, unit by unit (one folder and one part of the checklist); the adversarial review reads only the new commits.' }),
       none
-        ? el('p', { class: v?.error ? 'setting-error' : 'checks-text', role: v ? null : 'status', text: none })
+        ? el('p', { class: v?.error ? 'setting-error' : 'checks-text', role: v && !v.error ? null : 'status', text: none })
         : [
           el('p', { class: 'checks-text' }, auditBadge(run), ` ${run.id}, ${checksAge(run.at)}. ${auditCoverageText(run)} ${auditCostText(v)}.`),
           run.scope ? el('p', { class: 'checks-source', text: `Looked at: ${run.scope.join(', ')}` }) : null,

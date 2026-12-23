@@ -68,6 +68,14 @@ describe('the server: the last security audit', () => {
   it('what was not looked at again is not fixed', () => {
     const c = read(PARTIAL).run.changes;
     expect(c).toMatchObject({ from: ONE, counts: { new: 0, still_open: 5, fixed: 0, not_rechecked: 3, dismissed: 0 }, notRechecked: { count: 3 }, fixed: { count: 0 } });
+    // A run that answered the same unit without the file of the finding: left out, it is not checked again; deleted, it is fixed.
+    const next = (files: string[]) =>
+      read({
+        [ONE]: { run: run(ONE), units: [unit(1, 'finding')], findings: [finding(1)] },
+        [TWO]: { run: run(TWO, { prior: ONE, excluded: { extensions: [], globs: [], files } }), units: [unit(1, 'covered', { files: ['src/p1/b.js'], reviewed: ['src/p1/b.js'] })], findings: [] },
+      }).run.changes.counts;
+    expect(next(['src/p1/a.js'])).toMatchObject({ fixed: 0, not_rechecked: 1 });
+    expect(next([])).toMatchObject({ fixed: 1, not_rechecked: 0 });
   });
 
   it('complete only when it was not scoped and every unit is answered; shallow, blocked and deferred are not', () => {
@@ -79,6 +87,8 @@ describe('the server: the last security audit', () => {
     expect(one([unit(1, 'covered')], { partial_scope: undefined })).toBe(false);
     expect(one([unit(1, 'planned')], { status: 'complete' })).toBe(false);
     expect(coverageOf([unit(1, 'deferred', { shallow: true }), unit(2, 'deferred')])).toMatchObject({ total: 2, done: 0, shallow: 1, deferred: 1 });
+    // The command never writes a covered unit that is shallow; a file that has one is not complete.
+    expect(one([unit(1, 'covered'), unit(2, 'covered', { shallow: true })])).toBe(false);
   });
 
   it('a run that left files out with --exclude is never complete, and says which globs', () => {
@@ -86,7 +96,7 @@ describe('the server: the last security audit', () => {
     expect(one({ extensions: ['.png'], globs: ['src/legacy/**'], files: ['src/legacy/a.js'] }).run).toMatchObject({ complete: false, scope: null, leftOut: ['src/legacy/**'] });
     // The built-in list of non-code files is no limit of the run, and a run from before the field left nothing out.
     for (const excluded of [{ extensions: ['.png'], globs: [], files: ['a.png'] }, undefined]) expect(one(excluded).run).toMatchObject({ complete: true, leftOut: [] });
-    for (const excluded of [null, {}, { globs: 'src/**' }, { globs: [1] }]) expect(one(excluded)).toEqual({ demo: false, error: `run.json in ${ONE}`, run: null });
+    for (const excluded of [null, {}, { globs: 'src/**' }, { globs: [1] }]) expect(one(excluded)).toEqual({ demo: false, error: `run.json in ${ONE}`, way: 'repair', run: null });
   });
 
   it('the cost is what the run file says, else null', () => {
@@ -102,7 +112,7 @@ describe('the server: the last security audit', () => {
     ['findings.json is missing', { [ONE]: { ...PARTIAL[ONE], findings: undefined } }, `findings.json in ${ONE}`],
     ['a finding has an unknown verdict', { [ONE]: { ...PARTIAL[ONE], findings: [finding(1, { verdict: 'maybe' })] } }, `findings.json in ${ONE}`],
   ])('an error that names the file when %s', (_what, runs, error) => {
-    expect(read(runs as Record<string, Files>)).toEqual({ demo: false, error, run: null });
+    expect(read(runs as Record<string, Files>)).toEqual({ demo: false, error, way: 'repair', run: null });
   });
 
   it('an audit folder that cannot be opened is an error, and it is read again the next time', () => {
@@ -375,7 +385,7 @@ describe('Checks > In place: the section Security audit', () => {
 
   it('a partial run with no open finding does not say the code is clean', () => {
     show(read({ [ONE]: { run: run(ONE), units: [unit(1, 'covered'), unit(2, 'planned')], findings: [] } }));
-    expect(section().textContent).toContain('No open finding in the 1 unit that are done. That says nothing about the rest of the code.');
+    expect(section().textContent).toContain('No open finding among the units done (1). That says nothing about the rest of the code.');
     expect(section().textContent).toContain('Partial, not finished or clean: 1 of 2 units done.');
     expect(section().textContent).toContain('This is the first run');
   });
@@ -407,6 +417,20 @@ describe('Checks > In place: the section Security audit', () => {
       expect(part.textContent).toContain(`The last security audit cannot be read. The problem is in findings.json in ${ONE}. Repair it, or move the folder of that run away and start a new run.`);
     // It reads the same files, so it stops too.
     expect(section().textContent).not.toContain('ravenseat audit report');
+    expect(section().querySelector('[role="status"]')?.textContent).toContain('cannot be read');
     expect(main.querySelector('#checks-panel-inplace')!.textContent).toContain('No checks and no CI found yet.');
+  });
+
+  it('says to move a run away only when a run file is named, and to try again when a file could not be opened', () => {
+    const failing = (method: 'readFileSync' | 'readdirSync', code: string) =>
+      securityAuditReader({ fsImpl: { ...fs, [method]: () => { throw Object.assign(new Error('x'), { code }); } } })({ folder: folderWith(PARTIAL), demo: false });
+    const said = (state: unknown) => (show(state), section().querySelector('[role="status"]')?.textContent);
+    const start = 'The last security audit cannot be read. The problem is in ';
+    for (const code of ['EBUSY', 'EPERM', 'EACCES']) {
+      expect(said(failing('readFileSync', code))).toMatch(/^The last security audit cannot be read\. The problem is in run\.json in AU-SEC-20261211(-2)?\. It could not be opened just now: try again in a moment\.$/);
+      expect(said(failing('readdirSync', code))).toBe(`${start}the audit folder. It could not be opened just now: try again in a moment.`);
+    }
+    expect(said(failing('readdirSync', 'ENOTDIR'))).toBe(`${start}the audit folder.`);
+    expect(said({ demo: false, error: 'a file of the audit', run: null })).toBe(`${start}a file of the audit.`);
   });
 });
