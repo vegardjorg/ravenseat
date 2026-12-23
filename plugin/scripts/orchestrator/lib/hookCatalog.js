@@ -11,6 +11,8 @@
 // A plugin folder .ravenseat/hooks/<name>/ is wired the same way from its ravenseat-plugin.json: one entry per event with
 // the program and the script's path. The entry never gets a `may`: what the file `wants` is shown to the user, who adds a
 // power by hand. disable finds the entries by the folder, so a plugin with a broken or missing file can still be turned off.
+// A watched event ("*", "gate.*", PLUGIN-EVENTS-1) is wired the same way under its own name; enable then also writes where
+// the plugin starts in the time log (now), and the list shows why the reader paused a plugin (lib/pluginPump.js).
 //
 // The list is a constant on purpose, not a setting: a sample is shipped code the user reads before it runs. Each sample
 // is described with the plugin fields (title, category, env, wants); sampleManifest gives it in the plugin format.
@@ -21,7 +23,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const PM = require('./pluginManifest.js');
-const { scriptArg } = require('./userHooks.js');
+const { EVENTS, scriptArg } = require('./userHooks.js');
+const { isWatch } = require('./pluginEvents.js');
 
 /** Where the samples ship: <plugin>/docs/queue/hooks-examples/. */
 const SAMPLE_DIR = path.join(__dirname, '..', '..', '..', 'docs', 'queue', 'hooks-examples');
@@ -269,15 +272,44 @@ function readPlugins(root) {
  * What is installed in a project: every plugin folder, and every sample that is turned on or copied.
  * @param {{ root: string, hooks?: object, env?: object }} o hooks: the config's hooks object
  * @returns {{ plugins: object[], problems: { folder: string, line: string, missing: boolean }[] }} plugin: the fields of
- *   pluginManifest.checkManifest plus source ('folder' or 'sample'), on and missingEnv. on: the events it is turned on for; missingEnv: the names of the required env variables that are not set (never a value)
+ *   pluginManifest.checkManifest plus source ('folder' or 'sample'), on, missingEnv and paused. on: the events it is turned on for; missingEnv: the names of the required env variables that are not set (never a value);
+ *   paused: why the reader stopped sending it watched events, else null
  */
 function installedPlugins({ root, hooks = {}, env = process.env }) {
-  const row = (p, source, runs) => ({ ...p, source, on: eventsOn(hooks, runs), missingEnv: missingEnv(p, env) });
+  const row = (p, source, runs) => {
+    const on = eventsOn(hooks, runs);
+    return { ...p, source, on, missingEnv: missingEnv(p, env), paused: on.some(isWatch) ? pausedWhy(root, p.name) : null };
+  };
   const read = readPlugins(root);
   const samples = SAMPLES.map((s) => row(PM.checkManifest(sampleManifest(s)).plugin, 'sample', (e) => entryRuns(e, scriptRel(s.name)))).filter(
     (p) => p.on.length || fs.existsSync(path.join(root, ...scriptRel(p.name).split('/'))),
   );
   return { plugins: [...read.plugins.map((p) => row(p, 'folder', (e) => entryInFolder(e, p.name))), ...samples], problems: read.problems };
+}
+
+/** Why the reader paused a plugin, or null. Never throws: the list is shown without it. */
+function pausedWhy(root, name) {
+  try {
+    const PP = require('./pluginPump.js');
+    return PP.readState(PP.placesOf(root).folder, name)?.paused?.reason ?? null;
+  } catch {
+    return null; // error-ignored: a note in the list only
+  }
+}
+
+/**
+ * Writes where a plugin that watches starts in the time log: now. Only when it is newly on for watched events, or paused.
+ * One that cannot be written is no error: the reader then starts the plugin at its first look.
+ */
+function startWatching(root, name, wasOn) {
+  try {
+    const PP = require('./pluginPump.js');
+    const { folder, log } = PP.placesOf(root);
+    const state = PP.readState(folder, name);
+    if (log && (!wasOn || !state || state.paused)) PP.startFromNow({ folder, log, name });
+  } catch {
+    // error-ignored: see above
+  }
 }
 
 /** The events where a `block` answer stops the step (lib/lifecycle.js), whatever the plugin's file says in canBlock. */
@@ -298,6 +330,7 @@ function noticeLines(p) {
   if (p.boardParts) newer.push('board parts');
   const asks = p.wants.map((w) => (w.why ? `${w.power} (${w.why})` : w.power));
   const lines = p.source === 'sample' ? [] : stopLines(p);
+  if (p.paused) lines.push(`Paused, gets no events: ${p.paused}. Start it again with: ravenseat plugins enable ${p.name}`);
   if (p.missingEnv.length) lines.push(`Not set in your environment: ${p.missingEnv.join(', ')}`);
   if (asks.length) lines.push(`Asks for: ${asks.join(', ')}. The plugin cannot turn that on; only you can, with "may" on its entry in queue.config.json.`);
   if (newer.length) lines.push(`Needs a newer Ravenseat (not used by this one): ${newer.join(', ')}`);
@@ -405,12 +438,17 @@ function enablePlugin(name, { root, configFile, block, write }) {
     return { code: 1, lines: [`hooks enable: ${e.message}. Nothing was changed.`] };
   }
   const cmd = [p.run[0], p.rel, ...p.run.slice(2), ...(block ? ['--block'] : [])];
+  const watches = p.events.some(isWatch);
+  // Before the config: a reader that is running takes the plugin up as soon as its entry is there.
+  if (watches) startWatching(root, name, eventsOn(cfg.obj.hooks, (e) => entryInFolder(e, name)).some(isWatch));
   const r = wire(cfg, { configFile, write, events: p.events, cmd, rel: p.rel, runs: (e) => entryInFolder(e, name), id: { plugin: name }, timeoutSec: p.timeoutSec });
   if (r.code !== 0) return r;
   const lines = [...r.lines, `The file: ${path.join(root, ...p.rel.split('/'))} (read it before you run it).`];
   const byHand = eventsOn(cfg.obj.hooks, (e) => entryInFolder(e, name) && e.plugin !== name);
   lines.push(...noticeLines({ ...p, on: byHand, missingEnv: missingEnv(p, process.env) }));
-  lines.push(`Nothing ran. Try it with: ravenseat hooks test ${p.events[0]}`);
+  if (watches) lines.push('It gets every new event it watches from now on, in batches. Nothing older is sent.');
+  const direct = p.events.find((e) => EVENTS.includes(e));
+  lines.push(direct ? `Nothing ran. Try it with: ravenseat hooks test ${direct}` : 'Nothing ran.');
   return { code: 0, lines };
 }
 

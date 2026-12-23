@@ -7,6 +7,8 @@
 // A hook imports nothing from Ravenseat, so it survives every update: the contract `ravenseat.hook.v1` only grows
 // (V1_FIELDS is pinned by a contract test; a v2 would run beside v1, never replace it).
 //
+// WATCHED (PLUGIN-EVENTS-1): a plugin can also have entries under a name of the time log ("*", "gate.*"). They are checked
+// here (readWatchers) and run by lib/pluginPump.js, never by this file.
 // CONFIG: hooks.<event>: [{ "cmd": ["node", ".ravenseat/hooks/x.mjs"], "timeoutSec": 30, "required": false }]. cmd is an
 // argument array (a string is refused: no shell, no quoting). readHooks validates; a bad entry is never run.
 // RUN: doneCheck.js runDoneWhen in its argv form (the runner that already runs user-set commands; no new runner): no
@@ -33,6 +35,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const PE = require('./pluginEvents.js');
 
 /** The contract's name; it goes in every payload as `schema`. */
 const SCHEMA = 'ravenseat.hook.v1';
@@ -150,19 +153,45 @@ function scriptArg(cmd) {
 
 /**
  * The hooks config read and checked. A bad entry is left out with an error line (never run); an unknown event name is
- * an error too.
+ * an error too. A watched name (PLUGIN-EVENTS-1: "*", "gate.*", "gate.finished") is no direct event: its entries are
+ * checked here and read with readWatchers, never in `hooks`.
  * @param {object} cfg the configuration (config())
  * @returns {{ hooks: Record<string, { cmd: string[], timeoutSec: number, required: boolean, name: string }[]>, errors: string[] }}
  */
 function readHooks(cfg) {
+  const { hooks, errors } = readEntries(cfg);
+  return { hooks, errors };
+}
+
+/**
+ * The plugins that watch the time log, one row per plugin with every name it watches (lib/pluginPump.js runs them). Its
+ * command and time limit are those of its first entry.
+ * @param {object} cfg the configuration, or { hooks }
+ * @returns {{ watchers: { name: string, watch: string[], cmd: string[], timeoutSec: number }[] }}
+ */
+function readWatchers(cfg) {
+  const byName = new Map();
+  for (const [event, list] of Object.entries(readEntries(cfg).watched))
+    for (const e of list) {
+      const w = byName.get(e.name);
+      if (w) w.watch.push(event);
+      else byName.set(e.name, { name: e.name, watch: [event], cmd: e.cmd, timeoutSec: e.timeoutSec });
+    }
+  return { watchers: [...byName.values()] };
+}
+
+/** readHooks and readWatchers together: { hooks, watched, errors }. */
+function readEntries(cfg) {
   const hooks = {};
+  const watched = {};
   const errors = [];
   const raw = cfg?.hooks;
-  if (raw == null) return { hooks, errors };
-  if (!isObject(raw)) return { hooks, errors: ['hooks must be an object: { "<event>": [{ "cmd": [...] }] }'] };
+  if (raw == null) return { hooks, watched, errors };
+  if (!isObject(raw)) return { hooks, watched, errors: ['hooks must be an object: { "<event>": [{ "cmd": [...] }] }'] };
   for (const [event, list] of Object.entries(raw)) {
     if (event.startsWith('$') || event.startsWith('_')) continue;
-    if (!EVENTS.includes(event)) {
+    const watch = PE.isWatch(event);
+    if (!watch && !EVENTS.includes(event)) {
       errors.push(`hooks.${event}: unknown event (known: ${EVENTS.join(', ')})`);
       continue;
     }
@@ -185,11 +214,24 @@ function readHooks(cfg) {
       // HOOKS-3: the declared powers (lib/userHookPowers.js); an unknown word leaves the entry out, as any bad field.
       const may = require('./userHookPowers.js').readMay(e.may, at);
       if (may.error) return errors.push(may.error);
-      (hooks[event] ??= []).push({ cmd: [...e.cmd], timeoutSec, required: e.required === true, name: entryName(e), ...(may.may ? { may: may.may } : {}) });
+      const plugin = pluginOf(e);
+      if (watch) {
+        // Its state and `via` go by the plugin's name, and its answer is not read, so a power would never count.
+        if (!plugin) return errors.push(`${at}: only a plugin can watch ${event} (turn it on with ravenseat plugins enable <name>)`);
+        if (may.may) return errors.push(`${at}.may: a plugin that watches ${event} has no powers`);
+        (watched[event] ??= []).push({ cmd: [...e.cmd], timeoutSec, name: plugin });
+        return undefined;
+      }
+      (hooks[event] ??= []).push({ cmd: [...e.cmd], timeoutSec, required: e.required === true, name: entryName(e), ...(plugin ? { plugin } : {}), ...(may.may ? { may: may.may } : {}) });
       return undefined;
     });
   }
-  return { hooks, errors };
+  return { hooks, watched, errors };
+}
+
+/** The env of what an entry runs: a plugin's gets the chain, so no plugin is later sent what it caused (lib/pluginEvents.js). */
+function chainEnv(entry, env = process.env) {
+  return entry?.plugin ? { ...env, [PE.CHAIN_ENV]: PE.nextChain(env[PE.CHAIN_ENV], entry.plugin) } : env;
 }
 
 /** A note as it is shown: redacted, control characters as spaces, at most NOTE_MAX characters. */
@@ -243,7 +285,7 @@ function runHook(event, payload, { entry, root, run = null, env = process.env })
     const r = (run ?? require('./doneCheck.js').runDoneWhen)({
       argv: entry.cmd,
       input: `${JSON.stringify(payload)}\n`,
-      env: { ...env, RAVENSEAT_HOOK_EVENT: event },
+      env: { ...chainEnv(entry, env), RAVENSEAT_HOOK_EVENT: event },
       cwd: root,
       timeoutSec: entry.timeoutSec ?? DEFAULT_TIMEOUT_SEC,
       tailLines: 20,
@@ -485,10 +527,10 @@ function onPath(program, env = process.env, platform = process.platform) {
  */
 function doctorRows(cfg, root, { env = process.env } = {}) {
   const name = 'user-hooks';
-  const { hooks, errors } = readHooks(cfg);
+  const { hooks, watched, errors } = readEntries(cfg);
   const rows = errors.map((e) => ({ status: 'WARN', name, message: e, fix: 'see plugin/docs/queue/user-hooks.md for the hooks format' }));
   const trust = require('./clients/trust.cjs');
-  for (const [event, list] of Object.entries(hooks))
+  for (const [event, list] of [...Object.entries(hooks), ...Object.entries(watched)])
     for (const h of list) {
       const shown = h.cmd.join(' ');
       const script = scriptArg(h.cmd);
@@ -500,7 +542,7 @@ function doctorRows(cfg, root, { env = process.env } = {}) {
           status: 'WARN',
           name,
           message: `${event}: ${shown}: ${!programFound ? `${h.cmd[0]} is not on PATH` : `script ${script} is not a file inside the project root`}`,
-          fix: `run ravenseat hooks test ${event} to see the error`,
+          fix: watched[event] ? 'fix the plugin, or turn it off with ravenseat plugins disable <name>' : `run ravenseat hooks test ${event} to see the error`,
         });
     }
   // HOOKS-3: one row per hook with a may list, with its powers (lib/userHookPowers.js).
@@ -538,6 +580,8 @@ module.exports = {
   entryName,
   scriptArg,
   readHooks,
+  readWatchers,
+  chainEnv,
   cleanNote,
   parseAnswer,
   runHook,
