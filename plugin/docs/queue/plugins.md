@@ -85,13 +85,16 @@ One with `--block` answers a note, and the merge goes on. Turned on with `--bloc
   merge goes on.
 - A failed run is a note with the names of the failed tests. With `--block` it stops the merge. This also counts for a run that
   breaks before a test, such as a dev server that does not start. What was not tested, because something is missing or the time
-  ran out, never stops it. When the report also has another error, the run counts as failed.
+  ran out, never stops it. When the report also has another error, the run counts as failed. A flaky test, which failed and
+  then passed on a retry, counts as passed.
 - **The merge waits for the run**, 5 minutes at most. `PLAYWRIGHT_CHECK_SEC` sets another limit, up to 570. Keep `timeoutSec` in
   the entry above it; `enable` writes 600.
 - At the limit, and when the hook itself is stopped, Playwright, its browsers and the dev server it started are ended too.
-- **The tests do not get your secrets.** They are code the task wrote, so they run with the same cleaned environment as the gate
-  commands: without tokens, cloud keys and passwords, and without what points to the queue's data. When a test needs one, name
-  it: `PLAYWRIGHT_CHECK_ENV=TEST_USER_PASSWORD,STRIPE_TEST_KEY`. This is no sandbox: the tests run as you and can read your files.
+- **The tests get a cleaned environment, as the gate commands do.** They are code the task wrote. Variables whose name looks
+  like a secret are left out (`GITHUB_TOKEN`, `DB_PASSWORD`, `AWS_...`), and so is what points to the queue's data. For secrets only the name
+  is looked at, so a secret under another name stays: `PGPASSWORD`, `MYSQL_PWD`, a name that ends in `_PAT`, or a
+  `DATABASE_URL` with a password in it. When a test needs one that is left out, name it:
+  `PLAYWRIGHT_CHECK_ENV=TEST_USER_PASSWORD,STRIPE_TEST_KEY`. This is no sandbox: the tests run as you and can read your files.
 - It sets `CI=1` when you have not set `CI`. The usual `reuseExistingServer: !process.env.CI` then starts a new server, and
   does not test the one you have running from another folder. If that one holds the port, the run fails and says so.
 

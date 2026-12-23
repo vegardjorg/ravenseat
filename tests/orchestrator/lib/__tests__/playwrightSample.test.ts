@@ -7,7 +7,8 @@
 // (5) the tests get the environment of a gate command (lib/gateEnv.js), and the copy of its rules in the sample is the same text.
 // The stand-in starts its children detached: they outlive their parent on every system unless the whole tree is ended.
 // The last describe runs the hook as a merge does (lib/userHooks.js runHook) with a stand-in for Playwright's cli.js in a
-// temp folder: that nothing is left running can only be seen with real processes. Playwright itself is not installed here.
+// temp folder: that nothing is left running can only be seen with real processes. Playwright itself is not installed here:
+// what it writes is in fixtures/playwright-report-*.json, from a run of 1.66.1.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
@@ -124,6 +125,71 @@ describe('"not tested" needs every error to say so', () => {
   });
 });
 
+// Reports that Playwright 1.66.1 wrote (fixtures/), with the paths replaced and only config, stack and snippet cut down.
+describe('the reports of a real Playwright', () => {
+  const real = (name: string) => JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', `playwright-report-${name}.json`), 'utf8'));
+  /** The mixed report with only the tests of these files. */
+  const only = (file: string) => {
+    const r = real('mixed');
+    return { ...r, suites: r.suites.filter((s: Any) => s.file === file) };
+  };
+  const both = async (report: Any) => {
+    const o = { report, result: { code: 1 } };
+    return [(await hook(installed(), o)).answer, (await hook(installed(), { ...o, block: true })).answer];
+  };
+
+  it('readReport: failed and nested tests, a flaky one that counts as passed, a skipped one, and a file that cannot load', () => {
+    const mixed = PC.readReport(real('mixed'));
+    expect(mixed).toMatchObject({ errors: [], passed: 3, skipped: 1 });
+    expect(mixed.failed.map((f: Any) => f.name)).toEqual(['needs-browser.spec.js:3 opens a page (no-browser)', 'sample.spec.js:7 fails (no-browser)', 'sample.spec.js:22 nested fails (no-browser)']);
+    expect(mixed.failed[1].errors[0]).toBe('Error: expect(received).toBe(expected) // Object.is equality Expected: 3 Received: 2');
+    const broken = PC.readReport(real('broken'));
+    expect(broken).toMatchObject({ failed: [], passed: 0, skipped: 0 });
+    expect(broken.errors).toEqual([expect.stringMatching(/^Error: Cannot find module '\.\/does-not-exist'/), 'Error: No tests found']);
+  });
+
+  it('failed tests and a file that cannot load block with --block, and are a note without', async () => {
+    const failed = 'playwright-check: 3 failed (1 for lack of a browser): needs-browser.spec.js:3 opens a page (no-browser); sample.spec.js:7 fails (no-browser); sample.spec.js:22 nested fails (no-browser)';
+    expect(await both(real('mixed'))).toEqual([{ note: failed }, { block: failed }]);
+    const [note, block] = await both(real('broken'));
+    expect(note.note).toMatch(/^playwright-check: the run failed \(exit 1\): Error: Cannot find module '\.\/does-not-exist'/);
+    expect(block).toEqual({ block: note.note });
+  });
+
+  it('a missing browser alone is "not tested", and the failed tests alone are a failed run', async () => {
+    const gone = { note: 'playwright-check: nothing tested: the browsers of Playwright are not installed. Run: npx playwright install' };
+    expect(await both(only('needs-browser.spec.js'))).toEqual([gone, gone]);
+    expect((await both(only('sample.spec.js')))[1].block).toMatch(/^playwright-check: 2 failed: sample/);
+  });
+
+  it('only the launch error of Playwright means a missing browser, not a text in a test', async () => {
+    const withError = (message: string) => {
+      const r = only('needs-browser.spec.js');
+      for (const result of r.suites[0].specs[0].tests[0].results) Object.assign(result, { error: { message }, errors: [{ message }] });
+      return r;
+    };
+    // The texts of playwright-core 1.66.1 for a system library and a branded browser that are missing.
+    for (const text of [
+      'Error: browserType.launch: \n╔════╗\n║ Host system is missing dependencies to run browsers. ║\n╚════╝',
+      "Error: browserType.launchPersistentContext: Chromium distribution 'chrome' is not found at /opt/google/chrome/chrome\nRun \"npx playwright install chrome\"",
+    ])
+      expect((await both(withError(text)))[1].note, text).toMatch(/browsers of Playwright are not installed/);
+    for (const text of [
+      "Error: expect(locator).toHaveText(expected)\n\nLocator: getByText('npx playwright install')",
+      "Error: expect(received).toBe(expected)\n\nExpected: \"browserType.launch: Executable doesn't exist at /x\"",
+      "Error: Executable doesn't exist at /my/tool",
+      'Error: browserType.launch: Target page, context or browser has been closed',
+    ])
+      expect((await both(withError(text)))[1].block, text).toMatch(/1 failed: needs-browser/);
+  });
+
+  it('an error without a text never shows as [object Object]', async () => {
+    const r = real('broken');
+    r.errors = [{ location: { file: 'a', line: 1, column: 1 } }, { message: { a: 1 } }, null, { value: "'thrown'" }];
+    expect((await both(r))[1].block).toBe("playwright-check: the run failed (exit 1): an error without a text an error without a text an error without a text 'thrown'");
+  });
+});
+
 describe('the environment of the tests', () => {
   const secrets = { GITHUB_TOKEN: 'fake-1', aws_region: 'fake-2', DB_PASSWORD: 'fake-3', STRIPE_TEST_KEY: 'fake-4' };
   const queue = { QUEUE_FOLDER: path.resolve('/data/q'), QUEUE_TIME_LOG: 'x', RAVENSEAT_PROJECT_DIR: '/project', RAVENSEAT_PLUGIN: 'p', NOTES: `${path.resolve('/data/q')}/issues`, INSIDE: path.resolve('/project', '.queue', 'x') };
@@ -141,6 +207,25 @@ describe('the environment of the tests', () => {
     const got = await envOf({ ...secrets, ...queue, PLAYWRIGHT_CHECK_ENV: 'db_password, STRIPE_TEST_KEY,QUEUE_FOLDER,NOTES,RAVENSEAT_PLUGIN' });
     expect(got).toMatchObject({ DB_PASSWORD: 'fake-3', STRIPE_TEST_KEY: 'fake-4' });
     for (const name of ['GITHUB_TOKEN', 'aws_region', ...Object.keys(queue)]) expect(got, name).not.toHaveProperty(name);
+  });
+
+  it('nothing points to the data folder of queue.config.json, in both layouts, with QUEUE_CONFIG and by default', () => {
+    const config = JSON.stringify({ dataFolder: 'my/data' });
+    const kept = (root: string, folder: string, more: Any = {}) => 'NOTES' in PC.testEnv({ ...more, NOTES: path.join(root, folder, 'x') }, root);
+    for (const file of ['queue.config.json', '.ravenseat/queue.config.json', 'other.json']) {
+      const root = worktree({ [file]: `\uFEFF${config}` });
+      const more = file === 'other.json' ? { QUEUE_CONFIG: path.join(root, file) } : {};
+      expect(kept(root, 'my/data', more), file).toBe(false);
+      expect(kept(root, 'my/docs', more), file).toBe(true);
+    }
+    expect(kept(worktree(), 'scripts/.queue')).toBe(false);
+  });
+
+  it('a queue.config.json that cannot be read runs no tests, since the data folder is unknown', async () => {
+    const root = worktree({ 'queue.config.json': '{' });
+    const dir = installed();
+    const answer = await PC.run({ input: JSON.stringify(payload(root)), env: {}, git: () => listing(dir), exec: () => expect.unreachable() });
+    expect(answer.note).toMatch(/^playwright-check: could not run: queue\.config\.json cannot be read/);
   });
 
   it('drops what lib/gateEnv.js drops: the rules are the same text, and give the same environment', () => {

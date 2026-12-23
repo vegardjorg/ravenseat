@@ -1,0 +1,38 @@
+{
+  "config": {
+    "argv": [
+      "C:\\node\\node.exe",
+      "C:\\project\\node_modules\\@playwright\\test\\cli.js",
+      "test",
+      "--config",
+      "C:/project/broken.config.js",
+      "--reporter=json"
+    ],
+    "configFile": "C:\\project\\broken.config.js",
+    "rootDir": "C:/project/broken",
+    "version": "1.66.1",
+    "workers": 1
+  },
+  "suites": [],
+  "errors": [
+    {
+      "message": "Error: Cannot find module './does-not-exist'\nRequire stack:\n- C:\\project\\broken\\broken.spec.js\n- C:\\project\\node_modules\\playwright\\lib\\common\\index.js\n- C:\\project\\node_modules\\playwright\\lib\\program.js\n- C:\\project\\node_modules\\@playwright\\test\\cli.js",
+      "location": {
+        "file": "C:\\project\\broken\\broken.spec.js",
+        "column": 1,
+        "line": 2
+      }
+    },
+    {
+      "message": "Error: No tests found"
+    }
+  ],
+  "stats": {
+    "startTime": "2026-12-23T18:19:54.732Z",
+    "duration": 60.06200000000001,
+    "expected": 0,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  }
+}

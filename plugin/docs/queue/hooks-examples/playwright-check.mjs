@@ -10,8 +10,9 @@
 //   PLAYWRIGHT_CHECK_ENV   names of variables your tests need although they look like secrets, with commas between, such as
 //                          TEST_USER_PASSWORD,STRIPE_TEST_KEY.
 //
-// THE TESTS DO NOT GET YOUR SECRETS. They are code the task wrote, so they run with the same cleaned environment as the gate
-// commands: no tokens, cloud keys or passwords, and nothing that points to the queue's data. This is no sandbox: the tests
+// THE TESTS GET A CLEANED ENVIRONMENT. They are code the task wrote, so what is dropped for a gate command is dropped here:
+// variables whose NAME looks like a secret (GITHUB_TOKEN, DB_PASSWORD, AWS_...), and what points to the queue's data. A secret
+// under another name stays (PGPASSWORD, MYSQL_PWD, a DATABASE_URL with a password in it). This is no sandbox: the tests
 // still run as you, and can read your files.
 // CI=1 is set for the run unless you have set CI, so the usual `reuseExistingServer: !process.env.CI` starts a server of its
 // own and never tests a server you have running from another folder.
@@ -34,7 +35,8 @@ const TAIL_CHARS = 4000;
 const WINDOWS = process.platform === 'win32';
 const CLIS = ['node_modules/@playwright/test/cli.js', 'node_modules/playwright/cli.js'];
 const CONFIGS = ['ts', 'js', 'mts', 'mjs', 'cts', 'cjs'].map((ext) => `playwright.config.${ext}`);
-const NO_BROWSER = /Executable doesn't exist|playwright install|missing dependencies to run browsers/i;
+// The launch error of Playwright itself, from its first word: a test can hold any of these texts further in.
+const NO_BROWSER = /^(Error: )?browserType\.launch(PersistentContext)?: \W*(Executable doesn't exist at |Host system is missing dependencies to run browsers|Chromium distribution '[^']*' is not found)/;
 const NO_TESTS = /^(error: )?no tests found/i;
 
 // From here to the end of dropReason: a copy of lib/gateEnv.js, since a hook imports nothing from Ravenseat. A test compares them.
@@ -103,13 +105,25 @@ function dropReason(name, value, { storePaths = [], windows = false } = {}) {
   return null;
 }
 
+/** The queue's data folder: `dataFolder` in the project's queue.config.json, or its default. Throws when the file cannot be read. */
+function dataFolder(env, root) {
+  const places = env.QUEUE_CONFIG ? [env.QUEUE_CONFIG] : ['queue.config.json', '.ravenseat/queue.config.json'];
+  const file = places.map((f) => path.resolve(root, f)).find((f) => fs.existsSync(f));
+  if (!file) return 'scripts/.queue';
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')).dataFolder || 'scripts/.queue';
+  } catch {
+    throw new Error(`${path.basename(file)} cannot be read, so the queue's data folder is unknown`);
+  }
+}
+
 /**
  * The environment the tests get: the one of a gate command. ENV_KEEP brings back what looks like a secret, never what points
  * to the queue. root: the project's.
  */
 export function testEnv(env, root) {
   const keep = new Set(String(env[ENV_KEEP] ?? '').toUpperCase().split(/[\s,]+/));
-  const stores = [env.QUEUE_FOLDER, '.queue'].filter(Boolean).map((p) => path.resolve(root, p)).filter((p) => p !== path.resolve(root));
+  const stores = [env.QUEUE_FOLDER, dataFolder(env, root), '.queue'].filter(Boolean).map((p) => path.resolve(root, p)).filter((p) => p !== path.resolve(root));
   const stays = ([name, value]) => {
     const why = value === undefined ? 'unset' : dropReason(name, value, { storePaths: stores, windows: WINDOWS });
     return why === null || (why === 'secret' && keep.has(name.toUpperCase()));
@@ -142,7 +156,7 @@ const line = (text, max = 160) =>
     .slice(0, max);
 
 /** The text of one error in the report; a thrown value that is no Error has `value`. */
-const errorText = (e) => line(e?.message ?? e?.value ?? e, 2000);
+const errorText = (e) => line([e?.message, e?.value, e].find((t) => typeof t === 'string') ?? 'an error without a text', 2000);
 
 /** What Playwright's JSON report says: { failed: [{ name, errors }], errors, passed, skipped }. */
 export function readReport(report) {
@@ -175,11 +189,12 @@ export function answerFor(r, { block = false } = {}) {
   const { failed, errors, passed, skipped } = readReport(r.report);
   // "Not tested" only when every error in the report says so: one other error is a broken run. Output without a report never is.
   const every = (list, kind) => list.length > 0 && list.every((e) => kind.test(e));
-  const noBrowser = failed.every((f) => f.errors.length) && every([...failed.flatMap((f) => f.errors), ...errors], NO_BROWSER);
-  if (noBrowser) return note('nothing tested: the browsers of Playwright are not installed. Run: npx playwright install');
+  const browserless = failed.filter((f) => every(f.errors, NO_BROWSER)).length;
+  if (browserless === failed.length && every([...failed.flatMap((f) => f.errors), ...errors], NO_BROWSER)) return note('nothing tested: the browsers of Playwright are not installed. Run: npx playwright install');
   if (failed.length) {
     const more = failed.length > SHOWN ? ` and ${failed.length - SHOWN} more` : '';
-    return bad(`${failed.length} failed: ${failed.slice(0, SHOWN).map((f) => line(f.name, 55)).join('; ')}${more}`);
+    const why = browserless ? ` (${browserless} for lack of a browser)` : '';
+    return bad(`${failed.length} failed${why}: ${failed.slice(0, SHOWN).map((f) => line(f.name, 55)).join('; ')}${more}`);
   }
   if (every(errors, NO_TESTS)) return note('nothing tested: Playwright found no tests');
   if (r.code !== 0) return bad(`the run failed (exit ${r.code}): ${line(r.report ? errors.join(' ') : r.tail) || 'no reason given'}`);
