@@ -82,6 +82,8 @@ function row(key, category, type, title, explanation, o = {}) {
     requires: REQUIRES[key] ? Object.freeze([...REQUIRES[key]]) : null,
     // SU-1 item 8: words for the values on the board, keyed by the option text (on/off for a switch, the choice for a
     // choice). Only a row that has them gets the field, so the other rows stay as they were. The values stay the same.
+    // A whole number with its own bounds: [lowest, highest] (settingsView.js parseValue refuses the rest).
+    ...(o.range ? { range: Object.freeze([...o.range]) } : {}),
     ...(o.choiceLabels ? { choiceLabels: Object.freeze({ ...o.choiceLabels }) } : {}),
   };
   // ST-1: advise(facts, { now, config }) gives { suggest, because } or null (no opinion), read by lib/settingsAdvise.js

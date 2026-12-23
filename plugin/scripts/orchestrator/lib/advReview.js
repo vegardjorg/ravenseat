@@ -14,9 +14,10 @@
 //      `marks` are run after the text is printed, so a line that was never shown comes again.
 //
 // WHAT IS SENT: one package per part, <dataFolder>/adv-review/<id>/package-<n>.md, the same files for every agent: the
-// diff without privatePaths, redacted (lib/storeText.js). A hit in the secret check, or a check that did not finish, stops
-// the start. An agent that is not chosen, or whose adapter says it is not ready, gets nothing. The answers are kept
-// outside that folder, so no agent is pointed at another's answer. An answer is data: it is only listed.
+// diff without privatePaths, redacted (lib/storeText.js). A hit in the push check on the range or on any line that is sent
+// (sentHits: added, removed, context, merge-made), or a check that did not finish, stops the start. An agent that is not
+// chosen, or whose adapter says it is not ready, gets nothing. The answers are kept outside that folder, so no agent is
+// pointed at another's answer. An answer is data: it is only listed.
 //
 // NEVER IN THE WAY: nothing here is read by a merge, a start or a push, it takes no track slot, and tick never throws.
 // Never two at a time and never one twice: the claim (state.running) is taken under the store lock before anything is
@@ -26,7 +27,9 @@
 //
 // Everything outside is passed in as `d`: { folder, config, base, cli, now(), git(args) -> text or null,
 // scan(from, to), launch(id, agent), sessionAnswer({ id, from, late }) -> { text } or null, alive({ pid, started }),
-// append(input) -> the finding row }; for runAgent also resolve(bin, script) (findProgram) and exec(command, args, o).
+// append(input) -> the finding row, show: false when nobody reads this tick's lines (it then claims no start line),
+// forStore (lib/storeText.js when left out) }; for runAgent also resolve(bin, script) (findProgram) and
+// exec(command, args, o).
 //
 // Used by: cli/advReview.mjs, lib/reportJoin.js (holdHandBack). Tested in: lib/__tests__/advReview.test.ts.
 // =============================================================
@@ -50,6 +53,8 @@ const ANSWER_MIN = 30;
 const PREPARE_MIN = 10;
 /** Parts per review. Why 3: about 120k tokens of diff at XR.DIFF_MAX_BYTES each, which one agent can still read. */
 const MAX_PARTS = 3;
+/** A start line that was taken and never marked as printed comes again after this. */
+const SHOW_MS = 2 * 60_000;
 /** The reviews whose files are kept. */
 const KEEP = 5;
 const LOCK_WAIT_MS = 2_000;
@@ -67,11 +72,12 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 // ---- The settings and the agents --------------------------------------------------------------------------------------
 
-/** The settings, with the default for a value that cannot be used. */
+/** The settings, with the default for a value that cannot be used (`badEvery`: that value, which status names). */
 function settingsOf(config) {
   const c = config?.adversarialReview ?? {};
   const n = c.everyCommits;
-  return { enabled: c.enabled === true, every: Number.isInteger(n) && n >= 1 && n <= 500 ? n : 20, agents: listOf(c.agents).map(String) };
+  const ok = Number.isInteger(n) && n >= 1 && n <= 500;
+  return { enabled: c.enabled === true, every: ok ? n : 20, badEvery: ok || n === undefined ? null : JSON.stringify(n), agents: listOf(c.agents).map(String) };
 }
 
 /**
@@ -126,7 +132,14 @@ function countOf(d, from, to) {
   const n = line(d, ['rev-list', '--count', `${from}..${to}`]);
   return n !== null && /^\d+$/.test(n) ? Number(n) : null;
 }
-const isAncestor = (d, from, to) => line(d, ['merge-base', from, to]) === from;
+/** Is `from` in the history of `to`: true, false, or null when git gave no answer (never read as a rewritten base). */
+function isAncestor(d, from, to) {
+  const n = countOf(d, to, from);
+  if (n !== null) return n === 0;
+  // An old commit that is gone from the repository is an error in a count; this one answers for it.
+  const there = line(d, ['rev-list', '--ignore-missing', '--no-walk', from, to])?.split('\n');
+  return there?.includes(to) && !there.includes(from) ? false : null;
+}
 
 /** Is an automatic review due at `tip`: the number is reached, and RETRY_COMMITS have come since one nobody answered. */
 function isDue(d, s, tip, every) {
@@ -243,22 +256,90 @@ function assignmentText({ id, base, from, to, files }) {
 const messageFor = (d, id, agent) =>
   `Read ${path.join(dirOf(d.folder), id, `assignment-${agent}.md`)} and follow it. Adversarial review ${id} of ${d.base}, read-only.`;
 
+/** Every line of one file's diff as it is sent, without its sign, with its line number (a removed one: the old number). */
+function sentLines(text) {
+  const out = [];
+  let before = 0;
+  let after = 0;
+  for (const raw of text.split('\n')) {
+    const l = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    // In a hunk every line has a sign, so this is always a heading; what follows the second @@ is a line of the file.
+    const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(l);
+    if (h) {
+      before = Number(h[1]);
+      after = Number(h[2]);
+      out.push({ line: after, text: h[3] });
+    } else if (after + before > 0 && /^[-+ ]/.test(l)) {
+      out.push({ line: l[0] === '-' ? before : after, text: l.slice(1) });
+      if (l[0] !== '+') before += 1;
+      if (l[0] !== '-') after += 1;
+    } else out.push({ line: after, text: l });
+  }
+  return out;
+}
+
+/**
+ * The secrets on the lines that are sent: added, removed, context, merge-made and the names left out for size. The push
+ * check (d.scan) reads only the added lines of commits that are no merge. The rules are its own, with the path; a test
+ * fake (secretScan.testPrefix) and a value set aside as a false alarm (`ravenseat secrets ignore`) are no hits.
+ * @returns {{ file: string, line: number, rule: string, hash: string }[]} never the value
+ */
+function sentHits(d, { parts, left }) {
+  const SS = require('./secretScan.js');
+  const RS = require('./repoSecretScan.js');
+  const prefix = d.config?.secretScan?.testPrefix;
+  const fake = (file, text) => {
+    const m = SS.isTestPath(file) ? SS.matchValue(text, file) : null;
+    return m !== null && SS.isTestFake(file, text, m.value, prefix);
+  };
+  const files = parts.flatMap((p) => XR.splitDiff(p.text)).map((f) => ({ file: f.paths[1], lines: sentLines(f.text) }));
+  files.push(...left.map((name) => ({ file: name, lines: [{ line: 0, text: name }] })));
+  const found = files.flatMap(({ file, lines }) =>
+    RS.matchLines(lines.filter((x) => !fake(file, x.text)), file).map((m) => ({ where: 'tree', file, ...m })));
+  if (!found.length) return [];
+  const known = RS.finalize(found, { salt: RS.ensureSalt(d.folder) });
+  const aside = RS.ignoredSet(d.folder);
+  return known.filter((h) => !aside.has(h.hash));
+}
+
+/** The push check's hits without the known false alarms: the line is read at its commit, and kept when it cannot be. */
+function openHits(d, hits, to) {
+  const RS = require('./repoSecretScan.js');
+  return hits.flatMap((h) => {
+    const text = h.line > 0 ? d.git(['show', `${h.commit ?? to}:${h.file}`]) : null;
+    if (text == null) return [h];
+    const lines = text.split('\n').slice(h.line - 1, h.line + 9).map((t, i) => ({ line: h.line + i, text: t.replace(/\r$/, '') }));
+    const m = RS.matchLines(lines, h.file).find((x) => x.line === h.line);
+    if (!m) return [h];
+    const hash = RS.hashOf(m.value, RS.ensureSalt(d.folder));
+    return RS.ignoredSet(d.folder).has(hash) ? [] : [{ ...h, hash }];
+  });
+}
+
 /** Checks the range, builds the package and writes it. Returns { left, parts } or { reason } with nothing written. */
 function prepare(d, { id, from, to, agents }) {
+  const past = `Or start after it: ${d.cli} xreview now --from <commit>.`;
+  const stop = (hits) => {
+    const named = hits.slice(0, 5).map((h) => `${h.file}:${h.line} (${h.rule}${h.hash ? `, #${h.hash}` : ''})`).join(', ');
+    return { reason: `the secret check found ${named}${hits.length > 5 ? ` and ${hits.length - 5} more` : ''}, so no code was sent. ${hits.some((h) => h.hash) ? `A false alarm: ${d.cli} secrets ignore <the code after #>, then ${d.cli} xreview now. ` : ''}${past}` };
+  };
   const scan = d.scan(from, to);
-  const hits = listOf(scan?.hits);
-  const past = `When it is a false alarm or sorted out, start after it: ${d.cli} xreview now --from <commit>.`;
-  if (hits.length)
-    return { reason: `the secret check found ${hits.slice(0, 5).map((h) => `${h.file}:${h.line} (${h.rule})`).join(', ')}${hits.length > 5 ? ` and ${hits.length - 5} more` : ''}, so no code was sent. ${past}` };
+  const hits = openHits(d, listOf(scan?.hits), to);
+  if (hits.length) return stop(hits);
   if (!scan || scan.incomplete) return { reason: `the secret check did not finish (${scan?.incomplete ?? 'no answer'}), so no code was sent. ${past}` };
+  const unread = require('./privatePaths.js').problems(d.config);
+  if (unread.length) return { reason: `${unread[0]}, so no code was sent` };
   const diff = d.git(['diff', '--no-renames', '--no-ext-diff', '--no-textconv', from, to]);
   if (diff == null) return { reason: 'git could not make the diff' };
   const r = rangeParts(diff, { config: d.config });
   if (!r.parts.length) return { reason: r.left.length ? `every change is too large for a package: ${r.left.join(', ')}` : 'there is no change to review outside privatePaths' };
+  const sent = sentHits(d, r);
+  if (sent.length) return stop(sent);
   const texts = [];
+  const forStore = d.forStore ?? require('./storeText.js').forStore;
   for (const [i, p] of r.parts.entries()) {
     // Redacted per part: forStore keeps only the end of a longer text.
-    const masked = require('./storeText.js').forStore(p.text);
+    const masked = forStore(p.text);
     if (masked.withheld) return { reason: 'the redaction did not finish, so no code was sent' };
     texts.push(packageText({ id, from, to, n: i + 1, total: r.parts.length, text: masked.text, left: r.left, hidden: r.hidden }));
   }
@@ -296,7 +377,7 @@ const failed = (d, s, id, tip, text) => ({
 
 /**
  * Starts one review: the claim, the package, then the agents outside this session. Claude is started by the orchestrator
- * (startLine).
+ * (claimStart).
  * @param {{ by: 'auto'|'command', agents: string[], from?: string|null, every?: number }} o
  * @returns {{ ok: boolean, id?: string, reason?: string, refused?: { name: string, reason: string }[], left?: string[] }}
  */
@@ -356,9 +437,21 @@ const ofSession = (run) => Object.entries(run?.agents ?? {}).find(([, a]) => a.s
  */
 function startLine(d, run) {
   const [name, a] = ofSession(run) ?? [];
-  if (a?.state !== 'waiting' || a.told) return null;
+  if (a?.state !== 'waiting' || a.told || d.now() - msOf(a.shown) < SHOW_MS) return null;
   const [, agent] = require('./clients/index.js').clientFor(name).sameTurnBlock([{ role: REVIEWER, prompt: '', message: messageFor(d, run.id, name) }]);
   return `XREVIEW START ${run.id}: start this agent now, in the background; it is read-only and takes no track slot: ${agent.trim()}`;
+}
+
+/** startLine for the one caller that prints it: taken under the lock, so two pulses at once never start two agents. */
+function claimStart(d, id) {
+  let text = null;
+  update(d.folder, (s) => {
+    text = s.running?.id === id ? startLine(d, s.running) : null;
+    if (!text) return null;
+    ofSession(s.running)[1].shown = iso(d.now());
+    return s;
+  });
+  return text;
 }
 
 /** Marks that start line as shown: its ANSWER_MIN starts now. */
@@ -587,7 +680,9 @@ function count(d, s, set) {
   const tip = tipOf(d);
   if (!tip) return;
   const same = s.last && (s.base ?? d.base) === d.base;
-  if (!same || !isAncestor(d, s.last, tip)) {
+  const on = same ? isAncestor(d, s.last, tip) : false;
+  if (on === null) return; // git gave no answer: the count stands, and the next pulse asks again
+  if (!on) {
     const notice = same ? `XREVIEW: ${d.base} was rewritten, so the count of commits starts again at ${short(tip)}.` : null;
     update(d.folder, (x) => (x.running || x.last !== s.last ? null : { ...x, base: d.base, last: tip, failed: null, notice }));
     return;
@@ -622,7 +717,8 @@ function tick(d) {
       count(d, s, set);
       s = readState(d.folder);
     }
-    const first = startLine(d, s.running);
+    let first = startLine(d, s.running);
+    if (first && d.show !== false) first = claimStart(d, s.running.id);
     if (first) {
       const { id } = s.running;
       out.items.push(first);
@@ -652,8 +748,10 @@ function statusLines(d) {
   const n = s.last && tip ? countOf(d, s.last, tip) : null;
   const out = [];
   if (!set.enabled) out.push('Automatic adversarial review: off (adversarialReview.enabled).');
+  else if (n === null && s.last) out.push(`Automatic adversarial review: on, every ${set.every} commits, but git cannot count them since ${short(s.last)} right now.`);
   else if (n === null) out.push(`Automatic adversarial review: on, every ${set.every} commits. The count starts at the next pulse.`);
   else out.push(`Automatic adversarial review: on, ${n} of ${set.every} commits since ${short(s.last)} on ${d.base}. Agents: ${set.agents.join(', ')}.`);
+  if (set.badEvery) out.push(`adversarialReview.everyCommits is ${set.badEvery}, not a whole number from 1 to 500, so ${set.every} is used.`);
   if (s.running) {
     const who = Object.entries(s.running.agents).map(([a, x]) => `${a}: ${x.state}${x.reason ? ` (${x.reason})` : ''}`);
     out.push(`Running: ${s.running.id} since ${s.running.at}, ${short(s.running.from)}..${short(s.running.to)}. ${who.join('; ') || s.running.status}`);
@@ -719,6 +817,6 @@ function holdHandBack({ folder, mission, now = Date.now() }) {
 }
 
 module.exports = {
-  AGENTS, REVIEWER, settingsOf, chooseAgents, readState, update, rangeParts, start, startLine, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
+  AGENTS, REVIEWER, settingsOf, chooseAgents, readState, update, rangeParts, start, claimStart, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
   sessionAnswer, holdHandBack,
 };

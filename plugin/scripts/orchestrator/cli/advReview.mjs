@@ -94,10 +94,22 @@ function deps() {
   };
 }
 
-/** The pulse's step: { items, lines, marks }. Nothing from a track worktree: the state is the main session's. */
+/**
+ * The pulse's step: { items, lines, marks }. Nothing from a track worktree: the state is the main session's. Never throws,
+ * also when its own parts cannot be loaded. A run --once tick is not the orchestrator reading, so it claims no start line.
+ */
 export function advReviewStep() {
-  if (fromTrackWorktree()) return { items: [], lines: [], marks: [] };
-  return AR().tick(deps());
+  try {
+    if (fromTrackWorktree()) return { items: [], lines: [], marks: [] };
+    return AR().tick({ ...deps(), show: process.env.QUEUE_TICK !== 'run-once' });
+  } catch (e) {
+    return { items: [], lines: [`XREVIEW: the adversarial review was left out of this pulse (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}). Everything else goes on.`], marks: [] };
+  }
+}
+
+/** now and run send code, so they refuse in a track worktree, also one with a detached HEAD. */
+function refuseInTrack(what) {
+  if (fromTrackWorktree()) die(`${CLI} xreview ${what} cannot run from inside a track worktree; the owner runs it.`);
 }
 
 /** The state, or a refusal that names the file when it cannot be read. */
@@ -117,35 +129,44 @@ function startAfter(d, from) {
   if (from !== undefined) {
     const sha = from && !from.startsWith('-') ? line(['rev-parse', '-q', '--verify', `${from}^{commit}`]) : null;
     if (!sha) die(`--from takes a commit on ${BASE}.`);
-    if (!AR().isAncestor(d, sha, tip)) die(`--from ${from} is not a commit on ${BASE}.`);
+    const on = AR().isAncestor(d, sha, tip);
+    if (on === null) die(`git could not tell if --from ${from} is on ${BASE}, so nothing was started. Try again.`);
+    if (!on) die(`--from ${from} is not a commit on ${BASE}.`);
     return sha;
   }
   const s = stateHere();
-  if (s.last && (s.base ?? BASE) === BASE && AR().isAncestor(d, s.last, tip)) return null;
+  const on = s.last && (s.base ?? BASE) === BASE ? AR().isAncestor(d, s.last, tip) : false;
+  if (on === null) die(`git could not tell if the last reviewed commit is on ${BASE}, so nothing was started. Try again.`);
+  if (on) return null;
   const { every } = AR().settingsOf(CONFIG);
   return line(['rev-parse', '-q', '--verify', `${tip}~${every}^{commit}`]) ?? line(['rev-list', '--max-parents=0', tip]);
 }
 
 /** `ravenseat xreview now [--agents a,b] [--from <commit>]`. */
 export function xreviewNow({ agents, from }) {
+  refuseInTrack('now');
   const d = deps();
   const set = AR().settingsOf(CONFIG);
   const named = agents === undefined ? null : String(agents).split(',').map((x) => x.trim()).filter(Boolean);
   if (!named && !set.enabled)
-    die(`The automatic review is off, so name who reads the code: ${CLI} xreview now --agents <${AR().AGENTS.join('|')}>, one or two with a comma. codex sends the code to OpenAI, antigravity to Google.`);
+    die(`The automatic review is off, so name who reads the code: ${CLI} xreview now --agents <${AR().AGENTS.join('|')}>, one or two with a comma. codex sends the code to OpenAI, and its read-only sandbox can also read other files on this machine, .env files and privatePaths too; antigravity sends it to Google.`);
   const list = named ?? set.agents;
   const pick = AR().chooseAgents(list);
   if (pick.error) die(`Nothing was started: ${pick.error}.`);
   stateHere();
   // A review that ended or died since the last pulse is settled first (what it says still comes in the next pulse).
-  AR().tick({ ...d, config: { ...CONFIG, adversarialReview: { ...CONFIG.adversarialReview, enabled: false } } });
+  AR().tick({ ...d, show: false, config: { ...CONFIG, adversarialReview: { ...CONFIG.adversarialReview, enabled: false } } });
   const r = AR().start(d, { by: 'command', agents: list, from: startAfter(d, from) });
   if (!r.ok) die(`Nothing was started: ${r.reason.replace(/\.$/, '')}.`);
   const { running } = AR().readState(FOLDER);
   console.log(`${r.id}: ${Object.keys(running?.agents ?? {}).join(' and ')} on ${String(running?.from).slice(0, 12)}..${String(running?.to).slice(0, 12)}. The joint list comes in a pulse (XREVIEW IN).`);
   for (const x of r.refused) console.log(`Not started: ${x.name} (${x.reason}).`);
   if (r.left.length) console.log(`Not in it, for size: ${r.left.join(', ')}.`);
-  const first = AR().startLine(d, running);
+  for (const name of Object.keys(running?.agents ?? {})) {
+    const note = running.agents[name].state === 'waiting' ? require('./lib/clients/index.js').clientFor(name).reviewNote : null;
+    if (note) console.log(`${name}: ${note}`);
+  }
+  const first = AR().claimStart(d, r.id);
   if (!first) return;
   console.log(first);
   AR().told(d, r.id);
@@ -159,6 +180,7 @@ export function xreviewStatus() {
 
 /** `ravenseat xreview run <id> <agent>` (launch above). */
 export async function xreviewRun(id, agent) {
+  refuseInTrack('run');
   if (!id || !agent) die(`${CLI} xreview run is started by the review itself; use ${CLI} xreview now.`);
   const r = await AR().runAgent(deps(), id, agent);
   if (!r.ok) die(`Not run: ${r.reason}.`);

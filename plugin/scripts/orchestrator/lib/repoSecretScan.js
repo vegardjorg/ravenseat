@@ -27,7 +27,7 @@
 // (lib/queueShare.js NEVER).
 //
 // Used by: cli/secrets.mjs (`ravenseat secrets scan|ignore|unignore`, and the doctor row), cli/checks.mjs (the cards
-// secret-scan-found and secret-scan-due). Tested in: lib/__tests__/repoSecretScan.test.ts, __tests__/secretsScanCli.test.ts.
+// secret-scan-found and secret-scan-due), lib/advReview.js (matchLines, the ignore list). Tested in: lib/__tests__/repoSecretScan.test.ts, __tests__/secretsScanCli.test.ts.
 // =============================================================
 
 const crypto = require('node:crypto');
@@ -391,6 +391,7 @@ module.exports = {
   scanHistory,
   finalize,
   hashOf,
+  matchLines,
   previewOf,
   readIgnore,
   ensureSalt,

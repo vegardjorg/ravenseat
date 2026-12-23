@@ -19,7 +19,11 @@ const AR = require('../../../../plugin/scripts/orchestrator/lib/advReview.js') a
 const FLOG = require('../../../../plugin/scripts/orchestrator/lib/findingLog.js') as any;
 const CFG = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
 const RJ = require('../../../../plugin/scripts/orchestrator/lib/reportJoin.js') as any;
-const CLIENTS = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js') as any;
+const XR = require('../../../../plugin/scripts/orchestrator/lib/xreview.js') as any;
+const RS = require('../../../../plugin/scripts/orchestrator/lib/repoSecretScan.js') as any;
+const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js') as any;
+const REG = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js') as any;
+const CLIENTS =require('../../../../plugin/scripts/orchestrator/lib/clients/index.js') as any;
 
 const temporary: string[] = [];
 afterAll(() => {
@@ -56,11 +60,11 @@ function world(on: Record<string, unknown> | null = { enabled: true, everyCommit
     w.gitCalls += 1;
     const at = (c: string) => w.commits.indexOf(c);
     if (args[0] === 'rev-parse') return w.commits.at(-1);
+    if (args.includes('--ignore-missing')) return args.slice(-2).filter((c) => at(c) >= 0).join('\n');
     if (args[0] === 'rev-list') {
       const [a, b] = args.at(-1)!.split('..');
-      return at(a) < 0 || at(b) < 0 ? null : String(at(b) - at(a));
+      return at(a) < 0 || at(b) < 0 ? null : String(Math.max(0, at(b) - at(a)));
     }
-    if (args[0] === 'merge-base') return at(args[1]) < 0 ? null : w.commits[Math.min(at(args[1]), at(args[2]))];
     if (args.includes('diff')) return w.diff;
     return null;
   };
@@ -169,6 +173,40 @@ describe('acceptance 2: at the set number of commits one review starts with the 
     expect(w.launched).toEqual([]);
   });
 
+  it('a git call that fails is no rewritten base: the count stands and the next pulse goes on', () => {
+    const w = due();
+    const git = w.deps.git;
+    w.deps.git = (args: string[]) => (args[0] === 'rev-list' ? null : git(args));
+    expect(w.pulse()).toMatchObject({ items: [], lines: [] });
+    expect(w.state().last).toBe(C(0));
+    expect(AR.statusLines(w.deps).join('\n')).toMatch(/git cannot count/);
+    w.deps.git = git;
+    expect(w.pulse().items[0]).toMatch(/^XREVIEW START AR-1/);
+  });
+
+  it('two pulses at the same time give one start line; one that was never printed comes again', () => {
+    const w = due();
+    expect(AR.tick({ ...w.deps, show: false }).items).toHaveLength(1); // not read by the orchestrator: it claims nothing
+    const first = w.tick();
+    expect(first.items[0]).toMatch(/^XREVIEW START AR-1/);
+    expect(w.tick().items).toEqual([]);
+    w.clock += 3 * MIN;
+    const again = w.tick();
+    expect(again.items).toEqual(first.items);
+    for (const m of again.marks) m();
+    w.clock += 3 * MIN;
+    expect(w.tick().items).toEqual([]);
+  });
+
+  it('a number of commits outside 1 to 500 is refused by settings set, and named in status when the file has it', () => {
+    const row = REG.SETTINGS.find((r: any) => r.key === 'adversarialReview.everyCommits');
+    for (const v of ['0', '501', '1000']) expect(SV.parseValue(row, v).error, v).toMatch(/from 1 to 500/);
+    for (const v of ['1', '500']) expect(SV.parseValue(row, v)).toEqual({ value: Number(v) });
+    const w = world({ enabled: true, everyCommits: 1000, agents: ['claude'] });
+    expect(AR.statusLines(w.deps).join('\n')).toMatch(/everyCommits is 1000, not a whole number from 1 to 500, so 20 is used/);
+    expect(AR.statusLines(world().deps).join('\n')).not.toMatch(/is used/);
+  });
+
   it('a command starts one at once, also with the setting off, and not beside a running one', () => {
     const w = world(null);
     w.push(5);
@@ -202,6 +240,61 @@ describe('the package', () => {
     w.scan = { hits: [], incomplete: 'the scan took too long' };
     expect(w.pulse().lines.join('\n')).toMatch(/the scan took too long/);
     expect(w.launched).toEqual([]);
+  });
+
+  // A made-up value in a provider's key format, built at run time so no key-shaped text sits in the repo.
+  const KEY = ['ghp', '_', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('');
+  const hunk = (body: string, heading = '') => `diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -7,2 +7,2 @@${heading}\n${body}\n`;
+
+  it.each([
+    ['added, as a merge makes it', hunk(`+const k = '${KEY}';`), 7],
+    ['removed', hunk(` const a = 1;\n-const k = '${KEY}';`), 8],
+    ['context', hunk(`+const a = 1;\n const k = '${KEY}';`), 8],
+    ['the heading of a hunk', hunk('+const a = 1;', ` const k = '${KEY}';`), 7],
+  ])('a secret on a line that is sent stops the start, also when the push check is clean: %s', (_n, diff, at) => {
+    const w = due();
+    w.diff = diff;
+    const r = w.pulse();
+    expect(r.items).toEqual([]);
+    expect(r.lines).toHaveLength(1);
+    expect(r.lines[0]).toContain(`src/a.ts:${at} (github-token, #`);
+    expect(r.lines[0]).not.toContain(KEY);
+    expect(w.launched).toEqual([]);
+    expect(fs.existsSync(path.join(w.folder, 'adv-review'))).toBe(false);
+  });
+
+  it('a known false alarm does not stop it, and its text is still masked in the package', () => {
+    const w = due();
+    w.diff = hunk(`+const k = '${KEY}';\n const a = 1;`);
+    // The push check names the same line; the file at that commit is read to know the value again.
+    w.scan = { hits: [{ file: 'src/a.ts', line: 1, rule: 'github-token', commit: 'c2' }] };
+    const git = w.deps.git;
+    w.deps.git = (args: string[]) => (args[0] === 'show' ? `const k = '${KEY}';\n` : git(args));
+    const hash = /#([0-9a-f]{16})/.exec(w.pulse().lines[0])![1];
+    RS.addIgnore(w.folder, hash);
+    expect(AR.start(w.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: true });
+    const text = fs.readFileSync(path.join(w.folder, 'adv-review', 'AR-2', 'package-1.md'), 'utf8');
+    expect(text).not.toContain(KEY);
+    expect(text).toContain('const a = 1;');
+  });
+
+  it('a redaction that did not finish, or a private path that cannot be read, writes no folder', () => {
+    for (const change of [{ forStore: () => ({ text: '', withheld: true }) }, { config: { privatePaths: ['vault/*'] } }]) {
+      const w = due();
+      expect(AR.start({ ...w.deps, ...change }, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringMatching(/redaction|vault/) });
+      expect(w.launched).toEqual([]);
+      expect(fs.existsSync(path.join(w.folder, 'adv-review'))).toBe(false);
+    }
+  });
+
+  it('a private path with a space and b/ in it is read whole and left out', () => {
+    const file = 'my notes b/plan.md';
+    const diff = fileDiff(file, 'private plan text') + fileDiff('src/a.ts');
+    expect(XR.splitDiff(diff).map((p: any) => p.paths)).toEqual([[file, file], ['src/a.ts', 'src/a.ts']]);
+    const r = AR.rangeParts(diff, { config: { privatePaths: ['my notes b/'] } });
+    expect(r).toMatchObject({ hidden: 1, left: [] });
+    expect(r.parts.map((p: any) => p.files)).toEqual([['src/a.ts']]);
+    expect(JSON.stringify(r)).not.toContain('private plan text');
   });
 
   it('splits a large range by folder within the limit and names what is left out', () => {
@@ -254,6 +347,11 @@ describe('acceptance 3: two answers give one wake-up with one list', () => {
     expect(ask(mine)).toMatch(/AR-1/);
     expect(ask('Adversarial review AR-9 of main')).toBeNull();
     expect(ask('You are track A-1.')).toBeNull();
+    await w.run('AR-1', 'codex', 'NONE');
+    w.claude = { text: 'NONE' };
+    w.pulse();
+    fs.rmSync(path.join(w.folder, 'wait-heartbeat.json'));
+    expect(ask(mine)).toMatch(/in its joint list already/);
   });
 
   it('the message hook holds that hand-back, and lets it through when the state cannot be read', () => {

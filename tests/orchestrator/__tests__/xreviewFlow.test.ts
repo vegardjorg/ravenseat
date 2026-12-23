@@ -261,6 +261,21 @@ describe('xreview now and status (ADV-REVIEW-1)', () => {
     expect(p.run('xreview', 'status').out).toMatch(/on, 3 of 2 commits/);
   });
 
+  it('the pulse goes on when the review cannot even be loaded', () => {
+    const p = withCommits();
+    const file = path.join(p.folder, 'broken.cjs');
+    fs.writeFileSync(file, `const M = require('node:module');
+const load = M._load;
+M._load = function (name, ...rest) {
+  if (/lib[\\\\/]advReview\\.js$/.test(name)) throw new Error('broken here');
+  return load.call(this, name, ...rest);
+};
+`);
+    const r = p.runWith({ NODE_OPTIONS: `--require "${file.replace(/\\/g, '/')}"` }, 'pulse-check');
+    expect(r.out, r.error).toMatch(/^(SILENT|ACTION)/);
+    expect(r.out).toMatch(/XREVIEW: the adversarial review was left out of this pulse \(broken here\)/);
+  });
+
   it('now starts one with the chosen agent and prints its start line once', () => {
     const p = withCommits();
     const r = p.run('xreview', 'now', '--agents', 'claude');
@@ -293,6 +308,7 @@ require('fs').writeFileSync(args[args.indexOf('--output-last-message') + 1], JSO
     const PATH = [bin, process.env.PATH ?? process.env.Path].join(path.delimiter);
     const r = p.runWith({ PATH }, 'xreview', 'now', '--agents', 'codex');
     expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).toMatch(/codex: .*OpenAI.*can also read other files on this machine/);
     const state = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'adv-review.json'), 'utf8'));
     await vi.waitFor(() => expect(state().running.agents.codex.state).not.toBe('waiting'), { timeout: 40_000, interval: 250 });
     expect(state().running.agents.codex).toMatchObject({ state: 'answered' });
@@ -322,5 +338,17 @@ describe('inside a track worktree', () => {
       expect(r.out + r.error).toMatch(/track worktree/);
     }
     expect(p.runIn(tree, 'xreview', 'list').code).toBe(0);
+  });
+
+  it('now and run refuse with a detached HEAD too', () => {
+    const p = setup();
+    const tree = path.join(p.folder, 'loose');
+    p.g('worktree', 'add', '-q', '--detach', tree, 'develop');
+    for (const args of [['now', '--agents', 'claude'], ['run', 'AR-1', 'codex']]) {
+      const r = p.runIn(tree, 'xreview', ...args);
+      expect(r.code).not.toBe(0);
+      expect(r.out + r.error).toMatch(/track worktree/);
+    }
+    expect(fs.existsSync(path.join(p.folder, 'adv-review.json'))).toBe(false);
   });
 });

@@ -200,15 +200,17 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
   Claude agent (type `reviewer-challenger`) from an `XREVIEW START` line. Codex is started in the background with
   `codex exec --sandbox read-only`. Antigravity is refused until it has been tried in a real session.
 - **What is sent.** Every agent gets the same package and never the other's answer. Files under `privatePaths` are left
-  out and secrets are masked. When the secret check finds something in the range, or does not finish, no code is sent and
-  a line names the place; `xreview now --from <commit>` starts after it. A large range is split by folder into at most
+  out and secrets are masked. The secret check reads the commits in the range and every line that is sent, also removed
+  and unchanged ones. When it finds something, or does not finish, no code is sent and a line names the place.
+  `ravenseat secrets ignore <code>` sets a false alarm aside, and `xreview now --from <commit>` starts after it. A large range is split by folder into at most
   three parts of 150,000 bytes, tests and docs last, and what was left out is named.
 - **Where it goes.** With `codex` the code is sent to OpenAI, with `antigravity` to Google. The read-only sandbox stops
-  Codex from changing files. It does not stop it from reading other files on your machine, and your own Codex settings
-  still apply. Choose it only if you would run Codex in this project yourself.
+  Codex from changing files. It does not stop it from reading other files on your machine, `.env` files and
+  `privatePaths` too, and your own Codex settings still apply. Choose it only if you would run Codex in this project yourself.
 - **The answer.** When all have answered, one `XREVIEW IN` line names one list. The same file, class and place (within 3
   lines) from both agents is one row with both names. An agent that failed, or gave no answer within 30 minutes, is named
   as missing and the other answer goes on. An answer in another form is shown as text, never dropped.
+  When no waiter is running, the Claude agent's own answer can also arrive by itself, as a second wake-up besides the list.
 - **Judging.** Such answers mix real errors with small mistakes, so the orchestrator checks every finding against the code
   first. A real one becomes a task and is judged `accepted`. A false or known one gets
   `ravenseat xreview judge <F-id> false-positive|duplicate --reason "<why>"`. Then you get a short summary.
