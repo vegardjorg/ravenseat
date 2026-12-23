@@ -62,9 +62,10 @@ if (command === 'show' || (command === 'merge' && process.argv.includes('--plan'
 }
 
 // PLUGIN-EVENTS-1: the background reader for plugins that watch the time log (lib/pluginPump.js). One look at the hooks
-// object when no plugin watches; else at most one detached start. The command never waits for it.
+// object and for the readers' state folder when no plugin watches (a plugin that was turned off: its position is
+// forgotten); else at most one detached start. The command never waits for it.
 const startPluginReader = (cfg) => {
-  if (Object.keys(cfg.hooks ?? {}).length)
+  if (Object.keys(cfg.hooks ?? {}).length || fs.existsSync(`${KK.dataFolder()}/plugin-events`))
     require('./lib/pluginPump.js').ensureReader({ root: cfg.root, folder: KK.dataFolder(), log: KK.timeLog(process.env, cfg), configFile: KK.configFile(), hooks: cfg.hooks });
 };
 startPluginReader(CONFIG);

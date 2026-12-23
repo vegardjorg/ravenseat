@@ -212,9 +212,9 @@ function planOf(key, entry, req, { task = null, queue = null, now = Date.now() }
  * One queue command (node queue.mjs <args>) in the project root, hidden; never throws. entry: the hook that asked for it;
  * a plugin's name goes along (userHooks.js chainEnv), so the plugin is not sent the rows its own answer caused.
  */
-function runQueue(args, { root = process.cwd(), entry = null } = {}) {
+function runQueue(args, { root = process.cwd(), entry = null, spawn = require('node:child_process').spawnSync } = {}) {
   try {
-    return require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '..', 'queue.mjs'), ...args], {
+    return spawn(process.execPath, [path.join(__dirname, '..', 'queue.mjs'), ...args], {
       cwd: root,
       env: require('./userHooks.js').chainEnv(entry),
       encoding: 'utf8',
@@ -285,9 +285,9 @@ async function judgePush({ cfg, root, decide = decideWithGuard }) {
 }
 
 /** git push with the judged argv in the project root, hidden; never throws. */
-function gitPush(argv, { root, entry = null }) {
+function gitPush(argv, { root, entry = null, spawn = require('node:child_process').spawnSync }) {
   try {
-    return require('node:child_process').spawnSync('git', argv, { cwd: root, env: require('./userHooks.js').chainEnv(entry), encoding: 'utf8', windowsHide: true, timeout: 300_000 });
+    return spawn('git', argv, { cwd: root, env: require('./userHooks.js').chainEnv(entry), encoding: 'utf8', windowsHide: true, timeout: 300_000 });
   } catch (e) {
     return { status: null, stderr: String(e?.message ?? e) };
   }
@@ -304,7 +304,7 @@ const logOf = (o) => o.log ?? ((row) => (o.folder ? require('./userHooks.js').ap
  * @param {{ entry: object, stdout: string }[]} runs each hook run with its raw stdout
  * @param {{ root: string, folder?: string|null, task?: object|null, queue?: object|null, applyKeys?: string[]|null,
  *   run?: Function, log?: Function, now?: () => number }} o
- *   run: one queue command (runQueue); log: appendLog (tests swap them); applyKeys: only these allowed keys act (the
+ *   run: one queue command (runQueue); spawn: what runQueue and gitPush start; log: appendLog (tests swap them); applyKeys: only these allowed keys act (the
  *   rest are vetted and logged only; the late before.merge run leaves approve and grant to beforeMergeApprove);
  *   vetted(entry): true for a hook an earlier run already vetted on this step (its refusal row is not written twice)
  * @returns {{ lines: string[], changed: number, pushes: object[] }}
@@ -315,7 +315,7 @@ function applySync(event, runs, o = {}) {
   let changed = 0;
   const now = o.now ?? Date.now;
   const log = logOf(o);
-  const run = o.run ?? ((args, entry) => runQueue(args, { root: o.root, entry }));
+  const run = o.run ?? ((args, entry) => runQueue(args, { root: o.root, entry, spawn: o.spawn }));
   for (const { entry, stdout } of Array.isArray(runs) ? runs : []) {
     try {
       const req = requestsOf(stdout);
@@ -378,7 +378,7 @@ async function applyAll(event, runs, o = {}) {
       log(powerRow({ event, hook: entry.name, power: 'push', result: 'power-refused', detail: line, now: now() }));
       return { lines, changed };
     }
-    const r = (o.push ?? gitPush)(j.argv, { root: o.root, entry });
+    const r = (o.push ?? gitPush)(j.argv, { root: o.root, entry, spawn: o.spawn });
     const ok = r?.status === 0;
     const line = ok ? `your hook ${entry.name} pushed: git ${j.argv.join(' ')}` : `your hook ${entry.name} asked for a push; git push failed: ${firstLine(r)}`;
     lines.push(line);

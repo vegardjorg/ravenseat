@@ -376,6 +376,51 @@ describe('watched events (PLUGIN-EVENTS-1)', () => {
     expect(cli(p, []).text).not.toMatch(/Paused/);
   });
 
+  it('turned off and on again: it starts at the end of the log, not where it was', () => {
+    const p = project({ dataFolder: 'q' });
+    plugin(p.root, 'slack-merged', watcher);
+    const folder = path.join(p.root, 'q');
+    const log = path.join(folder, 'times.jsonl');
+    const row = '{"time":"2026-12-23T10:00:00.000Z","event":"gate"}\n';
+    fs.mkdirSync(folder);
+    fs.writeFileSync(log, row);
+    cli(p, ['enable', 'slack-merged']);
+    const old = PP.readState(folder, 'slack-merged');
+    cli(p, ['disable', 'slack-merged']);
+    expect(PP.readState(folder, 'slack-merged')).toBeNull();
+    fs.appendFileSync(log, row);
+    // Also when an older state is still there (it was taken out by hand).
+    fs.writeFileSync(path.join(folder, 'plugin-events', 'slack-merged.json'), JSON.stringify(old));
+    cli(p, ['enable', 'slack-merged']);
+    expect(PP.readState(folder, 'slack-merged').pos.offset).toBe(2 * row.length);
+  });
+
+  it('a config that cannot be written: the position and the pause stay as they were', () => {
+    const p = project({ dataFolder: 'q' });
+    plugin(p.root, 'slack-merged', watcher);
+    cli(p, ['enable', 'slack-merged']);
+    const folder = path.join(p.root, 'q');
+    const file = path.join(folder, 'plugin-events', 'slack-merged.json');
+    const paused = JSON.stringify({ ...readConfig(file), fails: 5, paused: { at: 'x', reason: 'why' } });
+    fs.writeFileSync(file, paused);
+    fs.writeFileSync(p.configFile, JSON.stringify({ dataFolder: 'q' }));
+    const write = () => {
+      throw new Error('disk full');
+    };
+    expect(HC.enableSample('slack-merged', { ...p, write })).toMatchObject({ code: 1 });
+    expect(fs.readFileSync(file, 'utf8')).toBe(paused);
+  });
+
+  it('enable says that a watcher gets whole log rows; a plugin with only direct events gets no such line', () => {
+    const p = project();
+    plugin(p.root, 'slack-merged', watcher);
+    const said = 'It gets whole rows of the time log, also owner decisions, setting values and reasons.';
+    expect(cli(p, ['enable', 'slack-merged']).lines).toContain(said);
+    const q = project();
+    plugin(q.root, 'slack-merged', base);
+    expect(cli(q, ['enable', 'slack-merged']).lines).not.toContain(said);
+  });
+
   it('"*" and groups only watch: they never put a plugin on a step that waits for it', () => {
     const p = project();
     plugin(p.root, 'slack-merged', { ...base, events: ['*', 'before.*', 'worktree.*', 'task.*'] });

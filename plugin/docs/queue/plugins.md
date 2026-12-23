@@ -115,14 +115,19 @@ One batch on stdin is one JSON object on one line:
   `ravenseat plugins enable <name>` starts it again. Other plugins go on.
 - With more than 5,000 events waiting, the oldest are left out. `dropped` is how many the plugin did not get since its last
   batch.
-- A plugin starts from the moment you turn it on. Older rows are never sent.
+- **Events can be missing.** Batches are left out as said above, and a program that sets `RAVENSEAT_PLUGIN_CHAIN` hides its
+  own rows from the plugins it names. So a plugin that watches is no audit trail: read the time log itself for that.
+- A plugin gets whole rows in `data`, also owner decisions, setting values and reasons. Think about that before the script
+  sends them anywhere.
+- A plugin starts from the moment you turn it on. Older rows are never sent, and none from while it was off. A plugin you
+  take out of `queue.config.json` by hand counts as off from the next queue command or board look.
 - A plugin never gets an event it caused itself, also not through another plugin: `RAVENSEAT_PLUGIN_CHAIN` names the plugins
   that led to a run, what the script starts must keep that variable, and `via` shows it on the event. The direct events are
   always sent.
 - A plugin can tell a batch from a direct event by `schema`; `RAVENSEAT_HOOK_EVENT` is `events`.
 
-One background process per project reads the log. A queue command or the board starts it when a plugin watches, and no
-command waits for it. It ends after 15 quiet minutes, and with no plugin that watches it never starts. Write `"needs": ["events.all"]`
+One background process per project reads the log. A queue command or the board starts it when a plugin watches (also the
+receive that starts by itself when an agent stops), and no command waits for it. It ends after 15 quiet minutes, and with no plugin that watches it never starts. Write `"needs": ["events.all"]`
 in the file, so that an older Ravenseat says it cannot turn the plugin on.
 
 ## What is refused

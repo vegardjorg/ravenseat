@@ -312,6 +312,16 @@ function startWatching(root, name, wasOn) {
   }
 }
 
+/** Forgets where a plugin was in the time log, so it starts from now when it is turned on again. Never throws. */
+function stopWatching(root, name) {
+  try {
+    const PP = require('./pluginPump.js');
+    PP.dropState(PP.placesOf(root).folder, name);
+  } catch {
+    // error-ignored: the reader or the next queue command forgets it (lib/pluginPump.js)
+  }
+}
+
 /** The events where a `block` answer stops the step (lib/lifecycle.js), whatever the plugin's file says in canBlock. */
 const STOPPING_EVENTS = Object.freeze(['before.merge', 'worktree.created']);
 
@@ -439,14 +449,15 @@ function enablePlugin(name, { root, configFile, block, write }) {
   }
   const cmd = [p.run[0], p.rel, ...p.run.slice(2), ...(block ? ['--block'] : [])];
   const watches = p.events.some(isWatch);
-  // Before the config: a reader that is running takes the plugin up as soon as its entry is there.
-  if (watches) startWatching(root, name, eventsOn(cfg.obj.hooks, (e) => entryInFolder(e, name)).some(isWatch));
   const r = wire(cfg, { configFile, write, events: p.events, cmd, rel: p.rel, runs: (e) => entryInFolder(e, name), id: { plugin: name }, timeoutSec: p.timeoutSec });
   if (r.code !== 0) return r;
+  // After the config: a write that failed leaves the position and the pause as they were.
+  if (watches) startWatching(root, name, eventsOn(cfg.obj.hooks, (e) => entryInFolder(e, name)).some(isWatch));
   const lines = [...r.lines, `The file: ${path.join(root, ...p.rel.split('/'))} (read it before you run it).`];
   const byHand = eventsOn(cfg.obj.hooks, (e) => entryInFolder(e, name) && e.plugin !== name);
   lines.push(...noticeLines({ ...p, on: byHand, missingEnv: missingEnv(p, process.env) }));
-  if (watches) lines.push('It gets every new event it watches from now on, in batches. Nothing older is sent.');
+  if (watches)
+    lines.push('It gets every new event it watches from now on, in batches. Nothing older is sent.', 'It gets whole rows of the time log, also owner decisions, setting values and reasons.');
   const direct = p.events.find((e) => EVENTS.includes(e));
   lines.push(direct ? `Nothing ran. Try it with: ravenseat hooks test ${direct}` : 'Nothing ran.');
   return { code: 0, lines };
@@ -535,6 +546,7 @@ function disableSample(name, { root, configFile, write = writeAtomic }) {
   } catch (e) {
     return { code: 1, lines: [`hooks disable: could not write ${configFile} (${e.message}).`] };
   }
+  if (!s && removed.some(isWatch)) stopWatching(root, name);
   const kept = fs.existsSync(path.join(root, ...rel.split('/')));
   return {
     code: 0,

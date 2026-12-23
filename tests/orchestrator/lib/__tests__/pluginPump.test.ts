@@ -249,6 +249,170 @@ describe('acceptance 4: without a watching plugin no reader is started', () => {
   });
 });
 
+describe('a plugin gets no rows from while it was off (review L1, M2)', () => {
+  const configFile = (p: Any, text: string) => {
+    const file = path.join(p.root, 'queue.config.json');
+    fs.writeFileSync(file, text);
+    return file;
+  };
+  const noStart = () => {
+    throw new Error('no process in this test');
+  };
+
+  it('taken out of the config while the reader runs, and put back', async () => {
+    const p = project({ all: ['*'], other: ['*'] });
+    const on = p.hooks;
+    const pump = p.pump();
+    await p.look(pump);
+    p.add(p.row());
+    await p.look(pump);
+    p.hooks = { '*': on['*'].filter((e: Any) => e.plugin !== 'all') };
+    await p.look(pump);
+    expect(p.state('all')).toBeNull();
+    p.add(p.row(), p.row());
+    await p.look(pump);
+    p.hooks = on;
+    await p.look(pump);
+    p.add(p.row());
+    await p.look(pump, 2);
+    expect(p.got('all')).toEqual([1, 4]);
+    expect(p.got('other')).toEqual([1, 2, 3, 4]);
+  });
+
+  it('taken out during a run: the run ends without saving its position again', async () => {
+    const p = project({ all: ['*'], other: ['*'] });
+    let release: Any = null;
+    p.answer = (w: Any) => (w.name === 'all' && !release ? new Promise((r) => (release = () => r(OK))) : OK);
+    const pump = p.pump();
+    p.now += 10_000;
+    pump.tick();
+    p.add(p.row());
+    p.now += 10_000;
+    pump.tick();
+    await new Promise((r) => setImmediate(r));
+    const on = p.hooks;
+    p.hooks = { '*': on['*'].slice(1) };
+    p.now += 10_000;
+    pump.tick();
+    release();
+    await pump.settle();
+    expect(p.state('all')).toBeNull();
+    p.add(p.row());
+    await p.look(pump);
+    p.hooks = on;
+    await p.look(pump);
+    p.add(p.row());
+    await p.look(pump, 2);
+    expect(p.got('all')).toEqual([1, 3]);
+  });
+
+  it('turned off and on between two looks: the reader takes the new start', async () => {
+    const p = project({ all: ['*'] });
+    const pump = p.pump();
+    await p.look(pump);
+    p.add(p.row());
+    PP.startFromNow({ folder: p.folder, log: p.log, name: 'all', now: p.now + 1 });
+    p.add(p.row());
+    await p.look(pump, 2);
+    expect(p.got('all')).toEqual([2]);
+  });
+
+  it('no reader runs: the next queue command forgets the position, but never because of a config it cannot read', () => {
+    const p = project({ all: ['*'] });
+    const start = (hooks: Any, file: string) => PP.ensureReader({ ...p, hooks, configFile: file, env: {}, spawn: noStart });
+    PP.startFromNow({ folder: p.folder, log: p.log, name: 'all' });
+    start({}, configFile(p, '{ broken'));
+    expect(p.state('all')).not.toBeNull();
+    start({}, configFile(p, JSON.stringify({ hooks: p.hooks })));
+    expect(p.state('all')).not.toBeNull();
+    expect(start({}, configFile(p, '{}'))).toBe('none');
+    expect(p.state('all')).toBeNull();
+  });
+});
+
+describe('when the reader ends', () => {
+  it('after six hours with no run going, and what moved without a batch is saved every 30 seconds and at the end', async () => {
+    const p = project({ gates: ['gate.*'] });
+    const pump = p.pump();
+    await p.look(pump);
+    const offset = () => p.state('gates').pos.offset;
+    const size = () => fs.statSync(p.log).size;
+    p.add(p.row({ event: 'push' }));
+    await p.look(pump);
+    expect(offset()).toBe(0);
+    await p.look(pump, 3);
+    expect(offset()).toBe(size());
+    p.add(p.row({ event: 'push' }));
+    p.now = START + PP.LIFE_MS;
+    expect(await p.look(pump)).toBe('old');
+    p.add(p.row({ event: 'push' }));
+    expect(await p.look(pump)).toBe('old');
+    pump.close();
+    expect(offset()).toBe(size());
+  });
+
+  /** The reader's own process code with a plugin that hangs until it is stopped. */
+  const reader = async (p: Any, during: () => void) => {
+    const configFile = path.join(p.root, 'queue.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ hooks: p.hooks }));
+    PP.startFromNow({ folder: p.folder, log: p.log, name: 'all' });
+    p.add(p.row());
+    const order: string[] = [];
+    const runOne = (_w: Any, _b: Any, _via: string, onStop: Any) =>
+      new Promise((r) => {
+        onStop(() => {
+          order.push('run stopped');
+          r({ ...OK, exit: null });
+        });
+        setImmediate(during);
+      });
+    const why = await PP.readerMain({ root: p.root, folder: p.folder, log: p.log, configFile }, { runOne, lookMs: 5 });
+    order.push('reader ended');
+    return { why, order };
+  };
+
+  it('it lost its lock: the run is stopped first, and its batch is not counted as given or failed', async () => {
+    const p = project({ all: ['*'] });
+    const r = await reader(p, () => fs.rmSync(path.join(p.folder, PP.LOCK_NAME), { recursive: true, force: true }));
+    expect(r).toEqual({ why: 'lost the lock', order: ['run stopped', 'reader ended'] });
+    expect(p.state('all')).toMatchObject({ pos: { offset: 0 }, fails: 0 });
+  });
+
+  it('the log cannot be read: the run is stopped before the lock is given back', async () => {
+    const p = project({ all: ['*'] });
+    const r = await reader(p, () => {
+      fs.rmSync(p.log, { force: true });
+      fs.mkdirSync(p.log, { recursive: true });
+    });
+    expect(r.why).toMatch(/^stopped: /);
+    expect(r.order).toEqual(['run stopped', 'reader ended']);
+    expect(PP.readerRuns(p.folder)).toBe(false);
+  });
+
+  it('runProgram ends the whole process tree when it is told to stop, and never after the program ended', async () => {
+    const child: Any = Object.assign(new EventEmitter(), { pid: 4243, stderr: Object.assign(new EventEmitter(), { destroy() {} }), stdin: Object.assign(new EventEmitter(), { end() {} }) });
+    const killed: number[] = [];
+    let stop: Any;
+    const run = PP.runProgram({
+      argv: ['node', 'x.mjs'],
+      input: '{}',
+      cwd: '.',
+      env: {},
+      timeoutMs: 60_000,
+      onStop: (fn: Any) => (stop = fn),
+      spawn: () => child,
+      kill: (pid: number) => {
+        killed.push(pid);
+        child.emit('close', null);
+      },
+    });
+    stop();
+    expect(await run).toMatchObject({ exit: null, timedOut: false });
+    stop();
+    expect(killed).toEqual([4243]);
+  });
+});
+
 describe('failure paths', () => {
   it('five failed batches in a row pause only that plugin, with the reason in the list', async () => {
     const p = project({ bad: ['*'], good: ['*'] });
