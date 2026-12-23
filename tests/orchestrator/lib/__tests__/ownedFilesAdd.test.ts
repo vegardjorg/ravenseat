@@ -156,6 +156,9 @@ describe('the rules (pure)', () => {
     expect(line).toContain('"folder/" allowed');
     expect(OFA.noOwnedFilesWarning(task('A-1', 'waiting', { owned_files: ['x.js'] }))).toBeNull();
     expect(OFA.noOwnedFilesWarning(task('A-1', 'waiting', { class: 'U' }))).toBeNull();
+    // By what the task delivers, not by its class letter (KS-S77 gap#1:L2).
+    expect(OFA.noOwnedFilesWarning(task('A-1', 'waiting', { delivery: 'report' }))).toBeNull();
+    expect(OFA.noOwnedFilesWarning(task('A-1', 'waiting', { class: 'U', delivery: 'code' }))).toMatch(/^WARNING: A-1: class U with no owned_files/);
     expect(OFA.noOwnedFilesWarning(task('A-1', 'waiting'))).toContain('--files <files>.');
   });
 

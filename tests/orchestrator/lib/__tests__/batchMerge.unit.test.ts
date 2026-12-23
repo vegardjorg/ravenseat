@@ -473,6 +473,27 @@ describe('MERGE-GIT-ONCE-1: the batch asks git each fact once per phase, and a f
     expect(at({ 'for-each-ref': `${T2} *\n` })).toEqual({ moved: T2 });
   });
 
+  // cicd-RV132 (CICD-PACK-2212B tests#1:L1, L2): finishBatch and batchFacts are not exported and git would have to fail at
+  // one read in the middle of a batch, so their wiring is read from the source, as for landBatchTip above.
+  it('finishBatch keeps the state on an unread base and drops it only on a moved one; batchFacts names a branch only through taskBranch', () => {
+    const src = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'cli', 'merge.mjs'), 'utf8');
+    const body = (name: string) => {
+      const at = src.indexOf(`function ${name}(`);
+      expect(at, name).toBeGreaterThan(0);
+      return src.slice(at, src.indexOf('\n}\n', at));
+    };
+    const finish = body('finishBatch');
+    const unread = /const stop = lastBaseStop\(last, state\.base_before\);\s*if \(stop\?\.unread\) \{([^}]*)\}\s*if \(stop\) return moved\(stop\.moved\);/.exec(finish);
+    expect(unread, 'the two stops, unread first').not.toBeNull();
+    expect(unread![1]).toMatch(/console\.log\(stop\.unread\);\s*process\.exitCode = 1;\s*return;/);
+    expect(unread![1]).not.toMatch(/clearState|moved/);
+    expect(finish.indexOf('lastBaseStop(')).toBeLessThan(finish.indexOf('BM.landBatchTip('));
+    const facts = body('batchFacts');
+    expect(facts).toMatch(/const branch = taskBranch\(o\);\s*const \{ tip, ahead \} = shared\.branches\.tipOf\(branch\);/);
+    expect(facts).toContain('shared.branches.changedOf(taskBranch(x))');
+    expect(facts).not.toMatch(/\b[ox]\.branch\b/);
+  });
+
   it("foreignOwnersOf: a sibling's diff is read only when its owned files meet the task's, with the answer foreignOwners gives", () => {
     const sib = (id: string, owned: string[]) => ({ id, status: 'review', owned_files: owned });
     const task = sib('A', ['a.ts']);

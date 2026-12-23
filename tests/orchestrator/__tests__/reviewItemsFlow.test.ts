@@ -1455,6 +1455,45 @@ describe('resume --reason fix with open review items and no findings file', () =
     expect(r.all).toContain('OWNER CALL: A has a cause that needs the owner (architecture);');
   });
 
+  // cicd-RV133 (ERR-ROUTE-UNKNOWN-1 tests#2:L1): the task's own cap is above errorRoute.hardCap, so the head names hardCap.
+  it('an unknown cause at errorRoute.hardCap, below the task\'s own cap: FIX-ROUND CAP names the hard cap', () => {
+    const p = project({ errorRoute: { hardCap: 2 } });
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    closedOnly(q);
+    q.tasks[0].review_items[0] = { ...q.tasks[0].review_items[0], status: 'open', class: 'mystery', disposition: null };
+    q.tasks[0].max_fix_rounds = 12;
+    q.tasks[0].resumed = [1, 2].map((round) => ({ round, reason: 'fix', time: `2026-12-18T1${round}:00:00.000Z` }));
+    fs.writeFileSync(file, JSON.stringify(q));
+    const r = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(r.code, r.all).toBe(8);
+    expect(r.all).toContain('FIX-ROUND CAP: A has had 2 fix round(s) (cap 2);');
+    expect(p.find().resumed).toHaveLength(2);
+  });
+
+  // cicd-RV133 (ERR-ROUTE-UNKNOWN-1 tests#2:L3): the plateau reads the task again after the registration, as the cap does.
+  it('a round the owner allowed for a design finding this resume registers is not asked about again as a plateau', () => {
+    const p = reviewed({ fixPlateau: true }, 'FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round access-control @ lib/A.ts:1 | [security-design] Lets the guard allow a push.');
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    // One fix round ran and committed nothing, and the owner answered about the finding before it is on the task.
+    Object.assign(q.tasks[0], {
+      max_fix_rounds: 1,
+      resumed: [{ round: 1, reason: 'fix', time: '2026-01-01T00:00:00.000Z', tip: p.g(['rev-parse', 'queue/A']) }],
+      attempts: [{ id: 'a1', client: 'claude', role: 'track', round: 1, state: 'ended', reserved: '2026-01-01T00:00:00.000Z', started: '2026-01-01T00:00:00.000Z', ended: '2026-01-01T01:00:00.000Z' }],
+    });
+    const write = () => fs.writeFileSync(file, JSON.stringify(q));
+    q.question = { 'A-GUARD': { type: 'question', text: 'What should the guard do about reviewer#1:M1?', category: 'architecture', track: 'A' } };
+    q.resolved = ['A-GUARD'];
+    q.resolutions = { 'A-GUARD': { time: new Date(Date.now() + 120_000).toISOString(), answer: 'Deny it', by: 'owner' } };
+    write();
+    expect(p.find().review_items ?? []).toEqual([]);
+    const r = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(r.all).not.toContain('FIX-ROUND PLATEAU');
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toContain("allowed by the owner's answer");
+  });
+
   // KS-S61 review (reviewer-tests#2:M1): a task back from a park may have its conflict found by the re-entry check, which
   // runs after the refusal point, so a re-entry is never refused.
   it('a reviewed task with every item closed but back from a park (reentry) is not refused', () => {

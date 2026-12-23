@@ -189,13 +189,12 @@ describe('the time budget', () => {
     const run = start(p, '--quick', '--timeout-sec', '2');
     await until('the run says it waits', () => run.output().includes('GATE QUEUE'));
     expect(run.output()).toContain('does not count against the time budget');
-    // The run touches its own ticket at every look at the slot: one more than the 2 s budget after its arrival shows that
-    // it still waits past the budget.
+    // A run that gives up takes its ticket out of line, so its ticket still there after the 2 s budget shows that it waits on.
     const line = path.join(p.queueRoot, 'waiting');
     await until('the run still waits past its 2 s budget', () =>
       fs.readdirSync(line).filter((f) => f.endsWith('.json')).some((f) => {
         const { pid, arrived } = JSON.parse(fs.readFileSync(path.join(line, f), 'utf8'));
-        return pid === run.child.pid && fs.statSync(path.join(line, f)).mtimeMs - Date.parse(arrived) > 2200;
+        return pid === run.child.pid && Date.now() - Date.parse(arrived) > 2200;
       }));
     fs.rmSync(path.join(p.queueRoot, 'slot-0'), { recursive: true });
     const r = await run.done;
