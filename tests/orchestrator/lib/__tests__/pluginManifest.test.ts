@@ -503,7 +503,7 @@ describe('open for later', () => {
   it('wants takes unknown words, as a text or as { power, why }', () => {
     const r = check({ wants: ['fly', 'queue', { power: 'push-force', why: 'to rebase' }] });
     expect(r.plugin.wants).toEqual([{ power: 'fly', why: '' }, { power: 'queue', why: '' }, { power: 'push-force', why: 'to rebase' }]);
-    expect(HC.noticeLines({ ...r.plugin, missingEnv: [] }).join('\n')).toMatch(/Needs a newer Ravenseat.*power fly, power push-force/);
+    expect(HC.noticeLines({ ...r.plugin, missingEnv: [] }).join('\n')).toMatch(/Needs a newer Ravenseat[^,\n]*power fly(?!, power)/);
     // What a power implies is not asked for again.
     expect(HC.noticeLines({ ...r.plugin, may: ['all'], missingEnv: [] }).join('\n')).toMatch(/Asks for: push-force \(to rebase\)\./);
     expect(check({ wants: [{ why: 'x' }] }).error).toMatch(/wants/);

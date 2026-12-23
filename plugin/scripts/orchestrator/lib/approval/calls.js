@@ -235,6 +235,62 @@ function builtIn(call, word) {
   return SC.isBuiltWord(word) && !(typeof call?.line === 'string' && singleQuotedLiteral(word, call.line));
 }
 
+/** PLUGIN-PUSH-1: the powers a plugin gets from Claude only on the owner's yes (userHookPowers.js): a push with no checks, or a forced one. */
+const ASKED_POWERS = Object.freeze(['push-override', 'push-force', 'all']);
+/** PLUGIN-PUSH-1: `--may` with one of them, or with a value known only at run time, for a part the reading cannot see into. */
+const POWER_TOKEN = /--may\b[\s=]+["'\\]*(?:[$`]|[\w, -]{0,120}?\b(?:push-override|push-force|all)\b)/i;
+
+/** PLUGIN-PUSH-1: a pattern of file names, which the shell fills in (a brace list ends the reading: findings.js powerUnread). */
+const GLOB_WORD = /[*?]|\[[^\]\s]*\]/;
+
+/**
+ * PLUGIN-PUSH-1: what the target of an add or update names: { plugin, from }, each null when it cannot be told. plugin: the
+ * folder a link or a path ends in, or the repository when the link has only a branch, a tag or a commit after it. from:
+ * "owner/repository", or the folder, so a yes for one source is not read as a yes for another with the same last word.
+ */
+function targetOf(target) {
+  let link = null;
+  try {
+    link = require('../pluginFetch.js').linkNames(target);
+  } catch {
+    link = null; // error-ignored: the last part of the text; the question stays
+  }
+  const last = link?.name ?? target.split(/[\\/]+/).filter(Boolean).pop() ?? '';
+  const folder = !link && /[\\/]/.test(target) && /^[\w.~:@ \\/-]{1,120}$/.test(target) ? `the folder ${target}` : null;
+  return { plugin: /[a-z0-9]/i.test(last) ? last.replace(/\.git$/i, '').toLowerCase() : null, from: link?.repo ?? folder };
+}
+
+/**
+ * PLUGIN-PUSH-1: the ASKED_POWERS a `plugins` or `hooks` command gives, or null when it gives none: { sub, plugin, from,
+ * powers, unread }. By name in any --may; and, for `update --yes`, the ones the plugin already has, since its new code gets
+ * them. unread: a word known only at run time (also a GLOB_WORD) may give one. plugin and from: targetOf.
+ * @param {string[]} words the words after the CLI's name, without --owner-said and --reading
+ * @param {{ line?: string, held?: (name: string|null) => string[] }} [o] held: the powers a plugin has now (null: any plugin)
+ */
+function pluginPowerOf(words, { line = '', held = () => [] } = {}) {
+  const [name = '', sub = '', target = '', ...rest] = words.map(String);
+  const built = (w) => SC.isBuiltWord(w) || GLOB_WORD.test(/^https?:/i.test(w) ? w.replace(/[?#].*$/, '') : w);
+  const may = (w, list) => built(w) || list.includes(w.toLowerCase());
+  if (!may(name, ['plugins', 'hooks']) || (built(name) && !/\b(?:plugins|hooks)\b/i.test(line))) return null;
+  const given = valuesOf([sub, target, ...rest], '--may').flatMap((v) => v.split(',')).map((v) => v.trim().toLowerCase());
+  const powers = new Set(given.filter((w) => ASKED_POWERS.includes(w)));
+  // An unquoted variable can hold more than one word, so the line's own text is looked at too.
+  let unread = given.some(built) || ([name, sub, target].some(built) && /push-(?:override|force)|--may\b[^;&|\n]{0,200}\ball\b/i.test(line));
+  if (may(sub, ['add', 'update'])) {
+    unread ||= rest.some(built);
+    if (may(sub, ['update']) && (rest.includes('--yes') || [sub, target, ...rest].some(built))) {
+      try {
+        for (const w of held(built(sub) || built(target) ? null : target)) if (ASKED_POWERS.includes(w)) powers.add(w);
+      } catch {
+        unread = true; // error-ignored: not known what it has, so the owner is asked
+      }
+    }
+  }
+  if (!powers.size && !unread) return null;
+  const named = built(target) ? { plugin: null, from: null } : targetOf(target);
+  return { sub: built(sub) ? '' : sub, ...named, powers: ASKED_POWERS.filter((w) => powers.has(w)), unread };
+}
+
 /** The preview kinds (lib/ghOutbound.js) of the commands that post to GitHub with --post, or null. */
 function outboundKind(name, sub, args) {
   if (!args.some((x) => flagName(x) === '--post')) return null;
@@ -263,5 +319,7 @@ module.exports = {
   LINE_ONLY,
   singleQuotedLiteral,
   builtIn,
+  POWER_TOKEN,
+  pluginPowerOf,
   escapeRe,
 };

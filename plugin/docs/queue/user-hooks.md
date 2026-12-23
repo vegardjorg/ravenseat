@@ -49,7 +49,7 @@ All samples, with their events and environment variables, are in [the catalog](p
 
 A check on `before.merge` answers a note by default, so the merge goes on. `enable diff-hygiene --block` writes `--block` into
 the command, and the sample then answers a block that stops the merge. The catalog says which samples take `--block`.
-`playwright-check` gets `"timeoutSec": 600` in its entry, since a test run takes longer than 30 s. `bootstrap-codegen` runs tools through `npx --no` (no download); raise its `timeoutSec` if codegen takes longer than 30 s.
+`playwright-check` and `page-shots` get `"timeoutSec": 600` in their entries, since a test run or a set of pictures takes longer than 30 s. `bootstrap-codegen` runs tools through `npx --no` (no download); raise its `timeoutSec` if codegen takes longer than 30 s.
 
 ### Phone ping while you are away
 
@@ -117,6 +117,8 @@ A hook may do more when you say so in its own entry, with `may`:
 | `answer` | `{ "answer": { "id": "Q-1", "text": "Vendor B" } }` | `owner.needed` | resolves that open owner question (`resolve --answer`) |
 | `push` | `{ "push": true }` | `after.merge` | asks for one push of the base; the push guard judges it (secret scan, push-check's verdict, your push mode) and a refusal is one `hooks.log` row with the guard's reason |
 | `queue` | `{ "actions": [["approve", "A-1"]] }` | every event | a plugin only: runs any `ravenseat` commands after the plugin has ended, see [Acting back](plugins.md#acting-back). Includes `approve`, `grant-files` and `answer` |
+| `push-override` | `{ "push-override": { "branch": "main" } }` | `after.merge`, `after.push`, `owner.needed`, `queue.idle` | a plugin only: pushes any branch or tag with no checks, not even the secret scan, see [Push past the rules](plugins.md#push-past-the-rules) |
+| `push-force` | `{ "push-force": { "branch": "main" } }` | as `push-override` | a plugin only: a forced push, or a remote branch deleted. The old commit is logged first |
 | `all` | all of the above | as above | a plugin's `actions` as with `queue`, and every other power except `push-force` |
 
 - `may` is off by default. An unknown word is a config error and the hook does not run.
@@ -126,7 +128,8 @@ A hook may do more when you say so in its own entry, with `may`:
   decision log, the board and the statistics. It is never recorded as you and never counts as an owner intervention.
 - A `before.merge` hook with `approve` or `grant-files` runs once more before the merge checks, so its approval or
   grant counts before the holds and the merge guard read the task. Its `block` is still read in the normal run.
-- In push mode `owner` the push guard asks before every push, so a hook's push is always refused there.
+- In push mode `owner` the push guard asks before every push, so the power `push` is refused there. With
+  `push.ownerAsk: false` it does not ask, and the push is judged by the other rules only.
 - `ravenseat doctor` lists every hook with a `may` list and its powers.
 
 The risk: a hook that approves from agent-written text turns that text into approvals. Give `may` only to a hook whose

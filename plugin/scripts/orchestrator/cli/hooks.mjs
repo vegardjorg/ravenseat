@@ -43,7 +43,8 @@ const FETCH = ['add', 'update', 'remove'];
 /** The ones that change a plugin's folder. */
 const FOLDER = [...FETCH, 'new'];
 /** The options of each fetch subcommand. --off, --may and --discard-edits on an update say more about a --yes. */
-const FETCH_OPTIONS = { add: ['--yes', '--off', '--may'], update: ['--yes', '--may', '--discard-edits'], remove: ['--discard-edits'] };
+// --by owner changes nothing here: the push guard reads it on a command Claude runs (lib/approval/findings.js powerYes).
+const FETCH_OPTIONS = { add: ['--yes', '--off', '--may', '--by'], update: ['--yes', '--may', '--discard-edits', '--by'], remove: ['--discard-edits'] };
 
 /** add|update|remove <target> [options]: { mode, target, yes, off, may, discardEdits } or { error }. */
 function parseFetchArgs([mode, target, ...rest]) {
@@ -55,7 +56,10 @@ function parseFetchArgs([mode, target, ...rest]) {
     if (x === '--yes') p.yes = true;
     else if (x === '--off') p.off = true;
     else if (x === '--discard-edits') p.discardEdits = true;
-    else {
+    else if (x === '--by') {
+      if (rest[i + 1] !== 'owner') return { error: '--by takes only owner here' };
+      i += 1;
+    } else {
       const words = rest[i + 1];
       if (!words || words.startsWith('-')) return { error: '--may needs the powers, such as --may approve,push' };
       p.may = words.split(',').map((w) => w.trim()).filter(Boolean);
@@ -149,14 +153,19 @@ async function askLine(question) {
 
 const isYes = (answer) => /^(y|yes)$/i.test(answer.trim());
 
-/** The ticked powers after the user's answer: all of them, less the numbers named. null: the answer was not understood. */
+/**
+ * The ticked powers after the user's answer. A number unticks, and Enter keeps the ticks. push-force is not ticked, and only a
+ * "+" before its number ticks it: whoever writes every number to give nothing must not give that one. null: not understood.
+ */
 async function askPowers(powers, ask) {
   const known = powers.filter((p) => p.known);
   if (!known.length) return [];
-  const answer = (await ask('Numbers to untick, with commas between (Enter keeps every tick): ')).trim();
-  const off = answer ? answer.split(',').map((x) => (/^\s*\d+\s*$/.test(x) ? Number(x) : 0)) : [];
-  if (off.some((n) => n < 1 || n > known.length)) return null;
-  return known.filter((_, i) => !off.includes(i + 1)).map((p) => p.power);
+  const open = known.findIndex((p) => !PF.isTicked(p)) + 1;
+  const answer = (await ask(`Numbers to untick, with commas between (Enter keeps ${open ? `the ticks as shown, +${open} ticks ${known[open - 1].power}` : 'every tick'}): `)).trim();
+  const named = answer ? answer.split(',').map((x) => x.trim()) : [];
+  if (named.some((x) => !/^\+?\d+$/.test(x) || Number(x) < 1 || Number(x) > known.length)) return null;
+  const has = (sign, i) => named.some((x) => x.startsWith('+') === sign && Number(x) === i + 1);
+  return known.filter((p, i) => (PF.isTicked(p) || has(true, i)) && !has(false, i)).map((p) => p.power);
 }
 
 const powersText = (may) => `Powers: ${may.join(', ') || 'none'}.`;

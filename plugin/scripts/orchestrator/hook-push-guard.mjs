@@ -686,6 +686,14 @@ function git(cwd, args) {
 const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--(?:set-)?by\b|\baccept\b|\bapprove\b|\/api\/|x-queue-key|--post\b|--apply-recommended\b|--key-file\b|\bsettings\s+set\b/i;
 // A permission grant (PERM-6) still asks with approvals.ask off (approvalAsk.js ASK-OFF), so it is read on either way.
 const GRANT_SHAPED = /\bsettings\s+set\s+\S*permissions\./i;
+// PLUGIN-PUSH-1: a line that can give a plugin a push past the rules (approval/calls.js pluginPowerOf); it asks with
+// approvals.ask off too. Read without quotes and escapes, as canHit does. The words may stand anywhere: an option can come
+// before add or update, and xargs or a brace list puts them together (approval/findings.js powerUnread).
+const POWER_SHAPED = [/ravenseat|queue/i, /--may|plugins|hooks/i, /--ma|add|update|[$({*?[]/i];
+const powerShaped = (command) => {
+  const text = command.replace(/["'\\`^]/g, '');
+  return POWER_SHAPED.every((re) => re.test(text));
+};
 
 /**
  * PERM-12: the Permission prompts group queueWork in force (lib/approvalAsk.js queueWorkOn), from the config and
@@ -765,6 +773,27 @@ function canHit(raw, k) {
 function knownPackage(command, cwd) {
   const PG = require('./lib/pushGuard.js');
   return PG.knownPackageIn(PG.npxDir(command, cwd));
+}
+
+/**
+ * PLUGIN-PUSH-1: does each folder a line moves to (the words of its cd commands, in order, from cwd) belong to the project at
+ * root, as the CLI finds it (lib/projectRoot.js resolveRoots)? A folder that is not there yet, or is not one literal word, is
+ * not known: false.
+ */
+function staysInProject(moves, cwd, root, env) {
+  const PR = require('./lib/projectRoot.js');
+  let dir = cwd;
+  try {
+    return moves.every((words) => {
+      const to = words.filter((w) => !w.startsWith('-'));
+      if (to.length !== 1 || /[$~*?`%[\]{}]/.test(to[0])) return false;
+      const target = process.platform === 'win32' ? to[0].replace(/^\/([a-z])(?=\/|$)/i, '$1:/') : to[0];
+      dir = require('node:fs').realpathSync.native(path.resolve(dir, target));
+      return PR.samePath(dir, root) || PR.samePath(PR.resolveRoots({ cwd: dir, env }).main, root);
+    });
+  } catch {
+    return false; // error-ignored: fail closed, the owner is asked
+  }
 }
 
 /**
@@ -956,7 +985,7 @@ export function decideShell(p, ctx = {}) {
   // gh1 round 5 (owner decision): a main-session gh line is read on whatever approvals.ask says.
   const maybeOverride =
     !guarded &&
-    ((approvalsOn && OVERRIDE_SHAPED.test(command)) || queueWorkAsk || GH_SHAPED.test(command) || /--post\b/i.test(command) || GRANT_SHAPED.test(command));
+    ((approvalsOn && OVERRIDE_SHAPED.test(command)) || queueWorkAsk || GH_SHAPED.test(command) || /--post\b/i.test(command) || GRANT_SHAPED.test(command) || powerShaped(command));
   if (!gitContext && !guarded && !maybeOverride) return quiet();
   // Gate evidence (lib/gateEvidence.js): a queue agent may not record or touch it (deny; the orchestrator is free).
   // agentGuard.queueRules false lifts it with the other queue agent rules.
@@ -1108,6 +1137,8 @@ export function decideShell(p, ctx = {}) {
             ...require('./lib/approvalAsk.js').ownerAnswerOptions(p.transcript, () => c.dataFolder()),
             // PERM-12D: an edit --by owner that grants one of the project's protected files keeps its dialog.
             protectedPaths: Array.isArray(k.protectedPaths) ? k.protectedPaths : [],
+            pluginMay: (name) => require('./lib/pluginFetch.js').powersNow(k, name, k.root),
+            sameProject: (moves) => staysInProject(moves, cwd, k.root, c.env),
             boardPort: Number(k.board?.port ?? 2000),
             tipOf: (id) => c.git(cwd, ['rev-parse', '-q', '--verify', '--short=7', `refs/heads/${k.branchPrefix}${id}`]),
             // A GitHub write's --post (cli/ghWrite.mjs): the saved preview's targets and visibility for the question.

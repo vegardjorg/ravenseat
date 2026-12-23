@@ -165,6 +165,20 @@ function parseLink(text) {
   return { ...src, kinds: [rest[1]], rest: rest.slice(2) };
 }
 
+/**
+ * What a GitHub link names, for a question about it (approval/calls.js): { repo: "owner/repository", name }, or null when it is
+ * no link this command takes. name: the folder it ends in, else the repository. The part after a branch with a "/" reads as a folder.
+ */
+function linkNames(text) {
+  try {
+    const src = parseLink(String(text).trim());
+    const folder = src.source.includes('/releases/tag/') ? [] : src.commit ? src.rest : src.rest.slice(1);
+    return { repo: `${src.owner}/${src.repo}`, name: folder.at(-1) ?? src.repo };
+  } catch {
+    return null; // error-ignored: the answer
+  }
+}
+
 /** A folder read: { folder, source }. source is relative to the project, so the config names no home folder when it can. */
 function parseFolder(text, { root, cwd }) {
   const folder = path.resolve(cwd, text);
@@ -930,7 +944,7 @@ const planUpdate = step(async (name, { root, configFile, io = {} }) => {
     files,
     leftOut,
     record,
-    changes: changesOf(now.files ?? [], files, [l.plugin.script, ...l.plugin.commands.map((c) => c.script)]),
+    changes: changesOf(now.files ?? [], files, [l.plugin.script, ...[...l.plugin.commands, ...l.plugin.panels].map((c) => c.script), ...l.plugin.pages.map((x) => x.file)]),
     given,
     fresh,
     later: open.filter((p) => !fresh.includes(p)).map((p) => ({ ...p, known: false })),
@@ -1025,7 +1039,7 @@ function isText(d) {
 
 /**
  * The rows of a file comparison: [{ rel, change: 'added'|'removed'|'changed', diff: string[] }]. scripts: the files the
- * plugin runs, whose diff is always shown. The lines the user has in a private file are never shown, only the plugin's new
+ * plugin runs and its pages, whose diff is always shown. The lines the user has in a private file are never shown, only the plugin's new
  * ones. Where the diff cannot show a change, its first line says so: a changed file never has an empty diff.
  */
 function changesOf(before, after, scripts) {
@@ -1095,14 +1109,20 @@ function diffLines(a, b) {
   return out;
 }
 
-/** The powers as lines, one each: a tick and a number for the ones that can be given, none for the others. */
+/**
+ * Is this power ticked before the user has answered? Every one that can be given, but push-force: that one the user ticks
+ * (owner 23.12). The board's dialog has the same rule.
+ */
+const isTicked = (p) => p.known && p.power !== 'push-force';
+
+/** The powers as lines, one each: a number for the ones that can be given, and a tick for the ones a plain Enter gives. */
 function powerLines(powers) {
   let n = 0;
   return powers.map((p) => {
     const what = [p.what, p.why ? `Why: ${p.why}` : ''].filter(Boolean).join('. ');
     if (!p.known) return `  [ ] ${p.power}: ${what ? `${what} ` : ''}(needs a newer Ravenseat, not given)`;
     n += 1;
-    return `  [x] ${n}. ${p.power}: ${what}`;
+    return `  [${isTicked(p) ? 'x' : ' '}] ${n}. ${p.power}: ${what}`;
   });
 }
 
@@ -1145,6 +1165,8 @@ function dialogLines(l, { env = process.env } = {}) {
   const lines = [`${p.title} (${p.name} ${p.version})`];
   if (p.description) lines.push(`  ${p.description}`);
   lines.push(`  Author: ${p.author || 'not named'}`, `  Source: ${shown(l.source)}`, `  Commit: ${l.commit ?? 'none (a folder on this machine)'}`, ...forkLines(l), `  Runs: ${p.run.join(' ')}`);
+  for (const x of p.panels) lines.push(`  Panel: ${x.title}: ${x.run.join(' ')}`);
+  for (const x of p.pages) lines.push(`  Page: ${x.title}: ${x.file}`);
   lines.push(`  Events: ${[...p.events, ...p.laterEvents.map((e) => `${e} (needs a newer Ravenseat)`)].join(', ')}`);
   for (const e of p.env) lines.push(`  Environment: ${e.name}${e.required ? ' (required)' : ''}${env[e.name] ? '' : ', not set'}${e.help ? `: ${e.help}` : ''}`);
   if (l.powers.length) lines.push('Powers it asks for:', ...powerLines(l.powers));
@@ -1167,4 +1189,14 @@ function updateLines(plan) {
   return lines;
 }
 
-module.exports = { LIMITS, refuse, step, shown, nameProblem, isPrivate, isText, hooksDir, checkFree, place, digestOf,lookUp, addPlugin, planUpdate, applyUpdate, removeState, removePlugin, switchWriter, dialogLines, updateLines, leftOutLines, unusedOptions };
+/**
+ * The powers a plugin has now, on an entry or stored while it is off: what an update keeps (the push guard asks about some of
+ * them, hook-push-guard.mjs). name null: the ones any plugin has.
+ */
+function powersNow(cfg, name, root) {
+  if (name !== null) return heldPowers(cfg, name, root);
+  const lists = [...Object.values(isObject(cfg.plugins) ? cfg.plugins : {}), ...Object.values(isObject(cfg.hooks) ? cfg.hooks : {}).flat()];
+  return onlyKnown(lists.flatMap((x) => onlyKnown(x?.may)));
+}
+
+module.exports = { POWER_TEXT, powersNow, linkNames, LIMITS, refuse, step, shown, nameProblem, isPrivate, isText, hooksDir, checkFree, place, digestOf,lookUp, addPlugin, planUpdate, applyUpdate, removeState, removePlugin, switchWriter, dialogLines, updateLines, leftOutLines, isTicked, unusedOptions };

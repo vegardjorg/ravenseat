@@ -3,8 +3,8 @@
 // owner 17.12: "Risks on having hooks approve if they want it to. Who am I to stop them?" then "As recommend").
 //
 // Why: a hook runs as the user and could already run git push itself, so a ban only stops careless hooks. The owner
-// chose: allow it, but declared and honest. A hook acts only with the word in its own "may" list, which only the user
-// writes (queue.config.json is a protected path), and every change it makes is recorded as `hook:<name>`, never as the
+// chose: allow it, but declared and honest. A hook acts only with the word in its own "may" list in
+// queue.config.json (a protected path for the agents; the limits for Claude's main session: pluginPush.js), and every change it makes is recorded as `hook:<name>`, never as the
 // owner, so the queue log, the decision log, the board and the statistics stay true.
 //
 //   may word      answer key               read on                          goes through (the existing path)
@@ -17,6 +17,8 @@
 //                                                                           push mode), then `git push <remote> <base>`
 //   queue         { "actions": [[...]] }   every event (a plugin only)      any ravenseat command (lib/pluginActions.js), and
 //                                                                           every word above but push
+//   push-override { "push-override": ... } a background event (a plugin)    git push with none of our checks (lib/pluginPush.js)
+//   push-force    { "push-force": ... }    as push-override                 a forced push or a delete, the old commit logged first
 //   all           as queue                 as queue                         every word but push-force
 // hasPower is the one place that says what a word implies.
 //
@@ -34,9 +36,11 @@
 const path = require('node:path');
 
 /** The may words, in the order doctor shows them. */
-const MAY_WORDS = Object.freeze(['approve', 'grant-files', 'answer', 'push', 'queue', 'all']);
-/** The words that count on a watched event ("*", "gate.*"): of an answer there only the actions are read. */
-const WATCH_WORDS = Object.freeze(['queue', 'all']);
+const MAY_WORDS = Object.freeze(['approve', 'grant-files', 'answer', 'push', 'queue', 'push-override', 'push-force', 'all']);
+/** The words that count on a watched event ("*", "gate.*"): of an answer there only what these give is read. */
+const WATCH_WORDS = Object.freeze(['queue', 'push-override', 'push-force', 'all']);
+/** The words of a push that passes the push rules (lib/pluginPush.js): a plugin's only, as the actions. */
+const PUSH_WORDS = Object.freeze(['push-override', 'push-force']);
 /** What the word queue implies: each of these is a queue command of its own. */
 const QUEUE_IMPLIES = Object.freeze(['approve', 'grant-files', 'answer']);
 
@@ -49,13 +53,16 @@ const wordsOn = (may, watched) => (Array.isArray(may) ? may.filter((w) => !watch
 
 /** The most commands in one list: what the limit of a minute lets through (lib/pluginActions.js LIMIT). */
 const ACTIONS_MAX = 60;
+/** Where such a push is read: nothing waits for the plugin there. events: a batch of watched events (lib/pluginPump.js). */
+const PUSH_EVENTS = Object.freeze([...require('./userHooks.js').ASYNC_EVENTS, 'events']);
 /** Each answer key: its may word and the events that read it. */
 const REQUESTS = Object.freeze({
   approve: Object.freeze({ word: 'approve', events: Object.freeze(['before.merge']) }),
   grant: Object.freeze({ word: 'grant-files', events: Object.freeze(['before.merge', 'worktree.created']) }),
   answer: Object.freeze({ word: 'answer', events: Object.freeze(['owner.needed']) }),
   push: Object.freeze({ word: 'push', events: Object.freeze(['after.merge']) }),
-  // events: a batch of watched events (lib/pluginPump.js).
+  'push-override': Object.freeze({ word: 'push-override', events: PUSH_EVENTS }),
+  'push-force': Object.freeze({ word: 'push-force', events: PUSH_EVENTS }),
   actions: Object.freeze({ word: 'queue', events: Object.freeze([...require('./userHooks.js').EVENTS, 'events']) }),
 });
 /** At most this many files in one grant, and this many characters in one answer text. */
@@ -117,6 +124,7 @@ const QUESTION_ID = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,39}$/;
  * The power requests in a hook's stdout (one JSON object). Keys that are there but malformed go in `bad`.
  * @param {string} stdout
  * @returns {{ approve: boolean, grant: string[]|null, answer: { id: string, text: string }|null, push: boolean, actions: string[][]|null, bad: string[] }}
+ *   push-override and push-force are there only when asked: { what, name } (lib/pluginPush.js readAsk)
  */
 function requestsOf(stdout) {
   const out = { approve: false, grant: null, answer: null, push: false, actions: null, bad: [] };
@@ -149,6 +157,12 @@ function requestsOf(stdout) {
     if (obj.push === true) out.push = true;
     else out.bad.push('push must be true');
   }
+  for (const word of PUSH_WORDS) {
+    if (!(word in obj)) continue;
+    const { ask, problem } = require('./pluginPush.js').readAsk(word, obj[word]);
+    if (ask) out[word] = ask;
+    else out.bad.push(problem);
+  }
   if ('actions' in obj) {
     // All or nothing: a list that is wrong in one place is not half run.
     const isCommand = (c) => Array.isArray(c) && c.length > 0 && c.every((x) => typeof x === 'string' && !x.includes('\0')) && /^[a-z][a-z0-9-]*$/i.test(c[0]);
@@ -159,7 +173,7 @@ function requestsOf(stdout) {
   return out;
 }
 
-/** The answer keys a request set holds (approve, grant, answer, push, actions). */
+/** The answer keys a request set holds (the keys of REQUESTS). */
 const askedKeys = (req) => Object.keys(REQUESTS).filter((k) => (k === 'approve' || k === 'push' ? req[k] === true : req[k] != null));
 
 /** Does a request set ask for anything (a power, or a malformed power key worth a log line)? */
@@ -184,6 +198,7 @@ function vet(event, entry, req) {
     const r = REQUESTS[key];
     if (!r.events.includes(event)) elsewhere.push(`${key} (read on ${r.events.join(', ')})`);
     else if (key === 'actions' && !entry?.plugin) elsewhere.push('actions (only a plugin can return them)');
+    else if (PUSH_WORDS.includes(key) && !entry?.plugin) elsewhere.push(`${key} (only a plugin can return it)`);
     else if (!hasPower(may, r.word)) missing.push(r.word);
     else allowed.push(key);
   }
@@ -326,8 +341,8 @@ const logOf = (o) => o.log ?? ((row) => (o.folder ? require('./userHooks.js').ap
 
 /**
  * Vets and applies the queue powers of one event's runs (approve, grant, answer: synchronous, for the waited-for
- * events). One hooks.log row per refusal line and per change. An allowed push is not run here: it is returned in
- * `pushes` for applyAll. Never throws.
+ * events). One hooks.log row per refusal line and per change. An allowed push is not run here: it is returned for
+ * applyAll, in `pushes` (by the rules) or in `direct` (past them: { entry, word, ask }). Never throws.
  * @param {string} event
  * @param {{ entry: object, stdout: string }[]} runs each hook run with its raw stdout
  * @param {{ root: string, folder?: string|null, task?: object|null, queue?: object|null, applyKeys?: string[]|null,
@@ -336,11 +351,12 @@ const logOf = (o) => o.log ?? ((row) => (o.folder ? require('./userHooks.js').ap
  *   rest are vetted and logged only; the late before.merge run leaves approve and grant to beforeMergeApprove);
  *   vetted(entry): true for a hook an earlier run already vetted on this step (its refusal row is not written twice);
  *   start and env: pluginActions.start (tests swap it) and the environment it gets
- * @returns {{ lines: string[], changed: number, pushes: object[] }}
+ * @returns {{ lines: string[], changed: number, pushes: object[], direct: object[] }}
  */
 function applySync(event, runs, o = {}) {
   const lines = [];
   const pushes = [];
+  const direct = [];
   let changed = 0;
   const now = o.now ?? Date.now;
   const log = logOf(o);
@@ -357,6 +373,10 @@ function applySync(event, runs, o = {}) {
         if (Array.isArray(o.applyKeys) && !o.applyKeys.includes(key)) continue;
         if (key === 'push') {
           pushes.push(entry);
+          continue;
+        }
+        if (PUSH_WORDS.includes(key)) {
+          direct.push({ entry, word: key, ask: req[key] });
           continue;
         }
         if (key === 'actions') {
@@ -391,43 +411,53 @@ function applySync(event, runs, o = {}) {
       // error-ignored: a hook's power never breaks the step it rides on
     }
   }
-  return { lines, changed, pushes };
+  return { lines, changed, pushes, direct };
 }
 
 /**
  * applySync, then each allowed push judged by the push guard (judgePush) and, only when it finds nothing, run once
- * (one push per event, however many hooks asked). Never throws.
+ * (one push per event, however many hooks asked). Then each push past the rules, in the order asked (lib/pluginPush.js).
+ * Never throws.
  * @param {string} event
  * @param {{ entry: object, stdout: string }[]} runs
- * @param {object} o applySync's options, plus cfg (baseBranch, remote), decide (the guard's decision) and push (git push)
+ * @param {object} o applySync's options, plus cfg (baseBranch, remote), decide (the guard's decision), push (git push),
+ *   ended (pluginPush.js pushFor) and direct (more of pushFor's options)
  * @returns {Promise<{ lines: string[], changed: number }>}
  */
 async function applyAll(event, runs, o = {}) {
   const s = applySync(event, runs, o);
   const lines = [...s.lines];
   let changed = s.changed;
+  if (s.pushes.length) changed += await pushByRules(event, s.pushes[0], o, lines);
+  for (const job of s.direct) {
+    const r = await require('./pluginPush.js').pushFor({ ...job, event, root: o.root, folder: o.folder }, { log: o.log, now: o.now, ended: o.ended, env: o.env, ...o.direct });
+    lines.push(r.line);
+    if (r.pushed) changed += 1;
+  }
+  return { lines, changed };
+}
+
+/** The power push: judged by the push guard, and run when it finds nothing. Adds its line; returns the pushes done, 0 or 1. */
+async function pushByRules(event, entry, o, lines) {
   const now = o.now ?? Date.now;
   const log = logOf(o);
-  const entry = s.pushes[0];
-  if (!entry) return { lines, changed };
   try {
     const j = await judgePush({ cfg: o.cfg, root: o.root, decide: o.decide ?? decideWithGuard });
     if (!j.ok) {
       const line = `your hook ${entry.name} asked for a push; the push guard refused it: ${j.reason}`;
       lines.push(line);
       log(powerRow({ event, hook: entry.name, power: 'push', result: 'power-refused', detail: line, now: now() }));
-      return { lines, changed };
+      return 0;
     }
     const r = (o.push ?? gitPush)(j.argv, { root: o.root, entry, spawn: o.spawn });
     const ok = r?.status === 0;
     const line = ok ? `your hook ${entry.name} pushed: git ${j.argv.join(' ')}` : `your hook ${entry.name} asked for a push; git push failed: ${firstLine(r)}`;
     lines.push(line);
-    if (ok) changed += 1;
     log(powerRow({ event, hook: entry.name, power: 'push', result: ok ? 'power' : 'power-failed', detail: line, now: now() }));
+    return ok ? 1 : 0;
   } catch {
-    // error-ignored: fail open (nothing pushed)
+    return 0; // error-ignored: fail open (nothing pushed)
   }
-  return { lines, changed };
 }
 
 /** Does the entry's may list give any of these powers? */

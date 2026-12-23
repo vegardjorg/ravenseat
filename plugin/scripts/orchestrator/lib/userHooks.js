@@ -217,10 +217,11 @@ function readEntries(cfg) {
       if (may.error) return errors.push(may.error);
       const plugin = pluginOf(e);
       if (watch) {
-        // Its state and `via` go by the plugin's name. Of its answer only the actions are read, so another power never counts.
+        // Its state and `via` go by the plugin's name. Of its answer only the actions and the pushes past the rules are read
+        // (WATCH_WORDS), so another power never counts.
         if (!plugin) return errors.push(`${at}: only a plugin can watch ${event} (turn it on with ravenseat plugins enable <name>)`);
         const { WATCH_WORDS, wordsOn } = require('./userHookPowers.js');
-        if (may.may && wordsOn(may.may, true).length !== may.may.length) return errors.push(`${at}.may: a plugin that watches ${event} has no powers there but ${WATCH_WORDS.join(' and ')}`);
+        if (may.may && wordsOn(may.may, true).length !== may.may.length) return errors.push(`${at}.may: a plugin that watches ${event} has no powers there but ${WATCH_WORDS.slice(0, -1).join(', ')} and ${WATCH_WORDS.at(-1)}`);
         (watched[event] ??= []).push({ cmd: [...e.cmd], timeoutSec, name: plugin, ...(may.may ? { may: may.may } : {}) });
         return undefined;
       }

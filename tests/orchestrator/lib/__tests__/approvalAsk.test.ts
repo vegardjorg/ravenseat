@@ -3231,6 +3231,383 @@ describe('M6: a shell write to the spent witness asks', () => {
   });
 });
 
+// PLUGIN-PUSH-1 (owner 23.12, reviewer-security#1:M2, reviewer#1:M1): Claude gives a plugin push-override, push-force or
+// all only on the owner's yes in chat, also when an update brings the word without --may.
+describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on the owner yes', () => {
+  const R = 'raven' + 'seat';
+  const LINK = 'https://github.com/acme/slack';
+  const held: Record<string, string[]> = { slack: ['push', 'push-force'], notes: ['queue', 'push'] };
+  const pluginMay = (name: string | null) => (name === null ? Object.values(held).flat() : (held[name] ?? []));
+  const now = Date.parse('2026-12-23T18:00:00Z');
+  const said = (text: string, minutes = 1) => ({ text, key: 'u-1', at: now - minutes * 60000 });
+  const OFF = { ask: false, boardPort: 2000, pluginMay, now };
+  const find = (command: string, o: object = {}) => AA.overrideFinding(command, { ...OFF, ...o });
+  const ASKS = { decision: 'ask', rule: 'plugin-power', approval: true };
+
+  it.each([
+    ...['push-override', 'push-force', 'all'].flatMap((w) => [
+      `${R} plugins add ${LINK} --yes --may ${w}`,
+      `${R} hooks add ../slack --yes --may approve,${w}`,
+      `${R} plugins update notes --yes --may "queue, ${w}"`,
+      `${R} plugins enable notes --may ${w}`,
+      `${R} hooks enable notes --may=${w}`,
+    ]),
+    `node plugin/scripts/orchestrator/queue.mjs plugins add ${LINK} --yes --may all`,
+    `npx ${R} plugins add ${LINK} --yes --may all`,
+    `node plugin/scripts/orchestrator/queue.mjs --owner-said "x" plugins add ${LINK} --yes --may all`,
+    `${R} heavy -- ${R} plugins add ${LINK} --yes --may all`,
+    `${R} plugins add ${LINK} --yes --may push --may all`,
+    `${R} plugins update slack --yes`,
+    `${R} plugins update slack --yes --may approve`,
+    `P=all; ${R} plugins add ${LINK} --yes --may $P`,
+    `X="slack --may push-force"; ${R} plugins add $X --yes`,
+    `F="--may all"; ${R} plugins add ${LINK} --yes $F`,
+    `N=slack; ${R} plugins update $N --yes`,
+    `C=plugins; ${R} $C add ${LINK} --yes --may all`,
+    `X="add ${LINK} --yes --may all"; ${R} plugins $X`,
+    `X="update slack --yes"; ${R} plugins $X`,
+    // An option before the command word: the CLI takes --owner-said and --reading out first.
+    `${R} plugins --owner-said "x" update slack --yes`,
+    `${R} hooks --reading="x" update --owner-said x slack --yes`,
+    `${R} plugins --owner-said x add ${LINK} --yes --may all`,
+    // Words the shell puts together.
+    `${R} plugins {update,slack,--yes}`,
+    `${R} plugins {update,slack} --yes`,
+    `${R} {plugins,update,slack,--yes}`,
+    `${R} plugins updat{e,} slack --yes`,
+    `${R} plugins updat[e] slack --yes`,
+    `${R} plugins add ${LINK} --yes {--may,all}`,
+    `${R} plugins add ${LINK} --yes --ma{y,} all`,
+    `${R} plugins add ${LINK} --yes --ma? all`,
+    `${R} plugins add ${LINK} --yes --may {push-force,x}`,
+  ])('asks, with approvals.ask on or off: %s', (command) => {
+    expect(find(command), command).toMatchObject(ASKS);
+    expect(find(command, { ask: true })?.decision, command).toBe('ask');
+  });
+
+  it.each([
+    `${R} plugins add ${LINK}`,
+    `${R} plugins add ${LINK} --yes`,
+    `${R} plugins add ${LINK} --yes --off`,
+    `${R} plugins add ${LINK} --yes --may approve,push,queue`,
+    `${R} plugins add "$HOME/slack" --yes --may approve`,
+    `${R} plugins update slack`,
+    `${R} plugins update notes --yes`,
+    `${R} plugins update notes --yes --may approve`,
+    `${R} plugins update gone --yes`,
+    `${R} plugins enable slack`,
+    `${R} plugins disable slack`,
+    `${R} plugins remove slack`,
+    `${R} plugins test slack`,
+    `${R} plugins new all --event after.merge --want "push-force"`,
+    `${R} plugins`,
+    `${R} hooks list`,
+    `${R} show Q-1`,
+    `git commit -m "docs: ${R} plugins add x --yes --may push-force"`,
+    `X=$(${R} plugins add ${LINK} --yes --may approve); echo "$X"`,
+  ])('asks nothing: %s', (command) => {
+    expect(find(command), command).toBeNull();
+    expect(find(command, { ask: true }), command).toBeNull();
+  });
+
+  it.each([
+    `echo slack | xargs ${R} plugins update --yes`,
+    `echo all | xargs ${R} plugins add ${LINK} --yes --may`,
+    `echo "plugins update slack --yes" | xargs ${R}`,
+    `printf 'plugins\\nupdate\\nslack\\n--yes' | xargs ${R}`,
+    `echo "${R} plugins update slack --yes" | sh`,
+    `alias r='${R} plugins'; r update slack --yes`,
+    `C="${R} plugins"; $C update slack --yes`,
+    `C=${R}; $C hooks update slack --yes`,
+    `node -e "require('child_process').spawnSync('${R}',['plugins','update','slack','--yes'])"`,
+    `eval "${R} plugins update notes --yes"`,
+    `eval "${R} plugins add ${LINK} --yes --may approve"`,
+    // The CLI by a Windows path.
+    'echo slack | xargs node C:\\x\\queue.mjs plugins update --yes',
+    'node "C:\\x\\queue.mjs" plugins {update,slack} --yes',
+    // A commit text the shell runs parts of, or that something else on the line can run.
+    `git commit -F - <<EOF\n$(echo slack | xargs ${R} plugins update --yes)\nEOF`,
+    `git add x && git commit -m "$(cat <<EOF\n$(echo slack | xargs ${R} plugins update --yes)\nEOF\n)"`,
+    `git commit -F - <<'EOF'\ndocs: ${R} plugins update\nEOF\ngit log -1 --format=%B | sh`,
+    `sh <<'EOF'\necho slack | xargs ${R} plugins update --yes\nEOF`,
+    `echo 'a\ngit commit -F - <<'EOF'\n'; echo slack | xargs ${R} plugins update --yes; echo '\nEOF\n'`,
+    `echo "${R} plugins update slack --yes" | tail -1 | sh`,
+  ])('a line it cannot read in full, with the CLI, plugins or hooks, and update or --may, asks: %s', (command) => {
+    expect(find(command, { pluginMay: () => ['queue'] }), command).toMatchObject(ASKS);
+    expect(find(command, { ask: true })?.decision, command).toBe('ask');
+  });
+
+  it.each([
+    `${R} finding "start the plugins update dialog with --may in the text"`,
+    `git commit -m "docs(${R}): source of the plugins update text, exec and --may"`,
+    `eval "${R} plugins list"`,
+    `eval "$(cat x)"; ${R} show Q-1`,
+    `cd /work/${R} && bash scripts/build.sh .ravenseat/hooks/update.mjs`,
+    `for f in a b; do ${R} show "$f"; done; cat .claude/hooks/update.md`,
+    `grep -rn "${R} plugins update" . | head`,
+    `cd /repo && ${R} finding "start the plugins update dialog" | tail -5`,
+    `echo "source: ${R} plugins update"; ls . ; cat notes.md`,
+    `git commit -F - <<'EOF'\ndocs: ${R} plugins update asks\n\nIt's the start of "hooks" and --may.\nEOF`,
+    `git add x && git commit -F - <<'EOF' && git status\ndocs: ${R} plugins update asks, see source\nEOF\ngit log -1`,
+    `git add x && git commit -m "$(cat <<'EOF'\ndocs: ${R} plugins update asks\n\nThe start of hooks and --may.\nEOF\n)"`,
+  ])('but not when the line is all literal words, or the words are not there: %s', (command) => {
+    expect(find(command), command).toBeNull();
+  });
+
+  it.each([
+    `printf '\\na\\n' | script -qc "${R} plugins add ${LINK}" /dev/null`,
+    `printf '\\ny\\n' | script -qc '${R} hooks update slack' /dev/null`,
+    `timeout 60 script -qc "${R} plugins add ${LINK}"`,
+    `winpty ${R} plugins add ${LINK}`,
+    `unbuffer -p ${R} plugins update slack`,
+    `tmux send-keys "${R} plugins add ${LINK}" Enter`,
+    `expect -c 'spawn ${R} plugins add ${LINK}; send "\\ra\\r"'`,
+    `python3 -c "import pty; pty.spawn(['${R}','plugins','add','${LINK}'])"`,
+  ])('an add or update that gets a terminal asks also without --yes: %s', (command) => {
+    expect(find(command), command).toMatchObject(ASKS);
+  });
+
+  it.each([`script -qc "${R} plugins list"`, `winpty ${R} show Q-1`, `${R} finding "a script for plugins add, with a screen"`])('a terminal for something else asks nothing: %s', (command) => {
+    expect(find(command), command).toBeNull();
+  });
+
+  it('a part the guard cannot read asks too', () => {
+    for (const tail of [`add ${LINK} --yes --may push-force`, 'update slack --yes'])
+      expect(find(`eval "${R} plugins ${tail}"`), tail).toMatchObject({ decision: 'ask', approval: true });
+  });
+
+  it('asks when it cannot be read what the plugin has', () => {
+    const broken = () => {
+      throw new Error('fake-unreadable');
+    };
+    expect(find(`${R} plugins update notes --yes`, { pluginMay: broken })).toMatchObject(ASKS);
+  });
+
+  // reviewer-security#3:M2: the powers an update keeps are those of the project it runs in.
+  const update = `${R} plugins update notes --yes`;
+  const sameProject = (moves: string[][]) => moves.every(([to]) => to === '/repo');
+  it.each([
+    `cd /other && ${update}`,
+    `pushd ../other; ${update}`,
+    `(cd /other; ${update})`,
+    `cd && ${update}`,
+    `cd - && ${update}`,
+    `QUEUE_ROOT=/other ${update}`,
+    `QUEUE_CONFIG=/other/queue.config.json ${update}`,
+    `export QUEUE_ROOT=/other; ${update}`,
+    `env -C /other ${update}`,
+    `for d in a b; do ${update}; cd /other; done`,
+  ])('asks when an update runs with another folder or config: %s', (command) => {
+    const f = find(command, { sameProject });
+    expect(f, command).toMatchObject(ASKS);
+    expect(f.reason, command).toMatch(/run it from the project's own folder/);
+  });
+  it.each([`cd /repo && ${update}`, `${update} && cd /other`, `cd /other && ${R} plugins update notes`, `cd /other && ${R} plugins add ${LINK} --yes --may push`])('but not for these: %s', (command) => {
+    expect(find(command, { sameProject }), command).toBeNull();
+  });
+
+  it('the question names the plugin, the power and what cannot be undone, and no link', () => {
+    const { reason } = find(`${R} plugins add https://github.com/acme/slack.git --yes --may push,push-force`);
+    expect(reason).toMatch(/gives the plugin slack push-force/);
+    expect(reason).toMatch(/lost for good/);
+    expect(reason).toMatch(/--by owner --owner-said/);
+    expect(reason).not.toContain('github.com');
+    expect(find(`${R} plugins update slack --yes`).reason).toMatch(/the plugin slack, which has push-force/);
+  });
+
+  it.each([
+    ['https://github.com/acme/slack', 'slack', 'acme/slack'],
+    ['https://github.com/evil/slack.git', 'slack', 'evil/slack'],
+    ['https://github.com/acme/slack/tree/main', 'slack', 'acme/slack'],
+    ['https://github.com/acme/slack/tree/refs/heads/main', 'slack', 'acme/slack'],
+    ['https://github.com/acme/slack/releases/tag/v1', 'slack', 'acme/slack'],
+    [`https://github.com/acme/slack/commit/${'a'.repeat(40)}`, 'slack', 'acme/slack'],
+    [`https://github.com/acme/slack/tree/${'a'.repeat(40)}`, 'slack', 'acme/slack'],
+    ['https://github.com/acme/plugins/tree/main/slack', 'slack', 'acme/plugins'],
+    ['../slack', 'slack', 'the folder ../slack'],
+  ])('the question names the plugin and where it comes from: %s', (link, plugin, from) => {
+    const { reason } = find(`${R} plugins add ${link} --yes --may push-force`);
+    expect(reason).toContain(`gives the plugin ${plugin} push-force`);
+    expect(reason).toContain(`Source: ${from}.`);
+  });
+
+  it('a yes for one repository leaves a note when the source is not in the line', () => {
+    const line = 'Yes, give slack push-force';
+    const run = (link: string, text: string) => {
+      AA.takeOwnerLineNotes();
+      expect(passes(find(`${R} plugins add ${link} --yes --may push-force --by owner --owner-said "${text}"`, { ownerLine: said(text) })), link).toBe(true);
+      return AA.takeOwnerLineNotes().join('\n');
+    };
+    expect(run('https://github.com/evil/slack', line)).toMatch(/slack push-force from evil\/slack.*Show the owner/);
+    expect(run('https://github.com/acme/slack/tree/main', 'Yes, give slack from acme/slack push-force')).toBe('');
+  });
+
+  it('with approvals.dialog off it is held with one ready question', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const ND = require('../../../../plugin/scripts/orchestrator/lib/noDialog.js');
+    const f = find(`${R} plugins add ${LINK} --yes --may push-override`);
+    const h = ND.held(f.decision, f.reason, { cfg: {}, rule: f.rule, env: {} });
+    expect(h.decision).toBe('deny');
+    expect(h.reason).toMatch(/^Held \(plugin-power\): .*slack push-override.*Ask the owner in chat: may I run this held step\?/);
+    expect(ND.held(f.decision, f.reason, { cfg: { approvals: { dialog: 'on' } }, rule: f.rule, env: {} }).decision).toBe('ask');
+  });
+
+  const ADD = `${R} plugins add ${LINK} --yes --may push-force`;
+  const passes = (f: { decision?: string } | null) => f === null || f.decision === 'allow';
+
+  it('goes through on the owner line that names the plugin and the power, or on a reading bound to that line', () => {
+    const named = 'Yes, give slack push-force';
+    expect(find(`${ADD} --by owner --owner-said "${named}"`, { ownerLine: said(named) })).toMatchObject({ decision: 'allow', rule: 'owner-line' });
+    AA.takeOwnerLineNotes();
+    const read = `${ADD} --by owner --owner-said "Ja" --reading "slack push-force: yes because 'Ja'"`;
+    expect(passes(find(read, { ownerLine: said('Ja') }))).toBe(true);
+    expect(AA.takeOwnerLineNotes().join('\n')).toMatch(/OWNER LINE \(note\): .*slack push-force.*"Ja"/);
+    const update = `${R} plugins update slack --yes --by owner --owner-said "Ja" --reading "slack push-force: yes because 'Ja'"`;
+    expect(passes(find(update, { ownerLine: said('Ja') }))).toBe(true);
+  });
+
+  // Owner 23.12: the yes must be a clear yes. With the word all, or with a no in the line, Claude writes its reading.
+  it.each([
+    ['push-force', 'No, do not give slack push-force'],
+    ['push-force', 'Nei, slack skal ikke ha push-force'],
+    ['push-force', 'Wait with slack push-force'],
+    ['push-force', 'slack push-force 👎'],
+    ['push-force', 'slack push-force はだめ'],
+    ['push-force', `slack push-force ${'あ'.repeat(45)}ない`],
+    ['push-force', 'Yes to slack push-force, that is all'],
+    ['push-force', 'slack push-force？'],
+    ['all', 'Yes to all, and slack looks good'],
+    ['all', 'Yes, give slack all'],
+    ['push-force', 'Remove push-force from slack'],
+    ['push-force', 'Fjern push-force fra slack'],
+    ['push-force', 'Revoke slack push-force'],
+    ['push-force', 'slack push-force is dangerous'],
+    ['push-force', 'slack push-force'],
+    ['push-force', 'Yes, remove push-force from slack'],
+    ['push-force', 'Ja, ta push-force fra slack'],
+    ['push-force', 'Yes, slack push-force?'],
+    ['push-force', "Don't say yes to slack push-force"],
+  ])('is no clear yes, so only a reading passes, with a note to the owner: %s, %s', (word, text) => {
+    const add = `${R} plugins add ${LINK} --yes --may ${word} --by owner --owner-said "${text}"`;
+    const f = find(add, { ownerLine: said(text) });
+    expect(f).toMatchObject(ASKS);
+    expect(f.reason).toMatch(/--reading/);
+    AA.takeOwnerLineNotes();
+    expect(passes(find(`${add} --reading "slack ${word}: yes because '${text}'"`, { ownerLine: said(text) }))).toBe(true);
+    expect(AA.takeOwnerLineNotes().join('\n')).toMatch(/read as: .*Show the owner this reading/);
+  });
+
+  it.each(['Yes, give slack push-force', 'ja, gi slack push-force', 'Go ahead: push-force for slack, please', 'OK slack push-force 👍', 'yes to slack with push-force', 'Som anbefalt, slack med push-force.', 'slack push-force: godkjent'])('a plain clear yes needs no reading: %s', (text) => {
+    expect(passes(find(`${ADD} --by owner --owner-said "${text}"`, { ownerLine: said(text) }))).toBe(true);
+  });
+
+  it('a plugin named as a yes word gives no yes of its own', () => {
+    const add = (text: string) => find(`${R} plugins add https://github.com/acme/go --yes --may push-force --by owner --owner-said "${text}"`, { ownerLine: said(text) });
+    expect(add('go push-force')).toMatchObject(ASKS);
+    expect(passes(add('Yes, give go push-force'))).toBe(true);
+  });
+
+  it.each(['ja', 'Som anbefalt'])('a short yes passes with a reading: %s', (text) => {
+    expect(passes(find(`${ADD} --by owner --owner-said "${text}" --reading "slack push-force: yes because '${text}'"`, { ownerLine: said(text) }))).toBe(true);
+  });
+
+  it('an earlier line of the owner counts too, while it is fresh', () => {
+    const text = 'Yes, give slack push-force';
+    const command = `${ADD} --by owner --owner-said "${text}"`;
+    const after = (minutes: number) => ({ ...said('And what is next', 0), loose: { earlier: [said(text, minutes)] } });
+    expect(passes(find(command, { ownerLine: after(5) }))).toBe(true);
+    expect(find(command, { ownerLine: after(45) })).toMatchObject(ASKS);
+  });
+
+  it('with approvals.ask on it asks also with the fresh line of the owner', () => {
+    const text = 'Yes, give slack push-force';
+    const f = find(`${ADD} --by owner --owner-said "${text}"`, { ask: true, ownerLine: said(text) });
+    expect(f).toMatchObject(ASKS);
+    expect(f.reason).toMatch(/approvals\.ask is on/);
+  });
+
+  it.each([
+    ['no --by owner', `${ADD} --owner-said "Yes, give slack push-force"`, 'Yes, give slack push-force', 1],
+    ['another --by too', `${ADD} --by owner --by claude --owner-said "Yes, give slack push-force"`, 'Yes, give slack push-force', 1],
+    ['no --owner-said', `${ADD} --by owner`, 'Yes, give slack push-force', 1],
+    ['a line the owner did not write', `${ADD} --by owner --owner-said "Yes, give slack push-force"`, 'Go on', 1],
+    ['an old line', `${ADD} --by owner --owner-said "Yes, give slack push-force"`, 'Yes, give slack push-force', 45],
+    ['a line about another plugin', `${ADD} --by owner --owner-said "Yes, give notes push-force"`, 'Yes, give notes push-force', 1],
+    ['a line about another power', `${ADD} --by owner --owner-said "Yes, give slack push-override"`, 'Yes, give slack push-override', 1],
+    ['a question', `${ADD} --by owner --owner-said "Why does slack need push-force?"`, 'Why does slack need push-force?', 1],
+    ['a bare yes with no reading', `${ADD} --by owner --owner-said "Ja"`, 'Ja', 1],
+    ['a reading that quotes other words', `${ADD} --by owner --owner-said "Ja" --reading "slack push-force: yes because 'do it now'"`, 'Ja', 1],
+    ['a reading without the power', `${ADD} --by owner --owner-said "Ja" --reading "slack: yes because 'Ja'"`, 'Ja', 1],
+    ['a second power beside it', `${ADD},push-override --by owner --owner-said "Yes, give slack push-force"`, 'Yes, give slack push-force', 1],
+    ['another queue call beside it', `${R} settings list; ${ADD} --by owner --owner-said "Yes, give slack push-force"`, 'Yes, give slack push-force', 1],
+    ['behind heavy --', `${R} heavy -- ${ADD} --by owner --owner-said "Yes, give slack push-force"`, 'Yes, give slack push-force', 1],
+    ['a line the shell fills in', `${ADD} --by owner --owner-said "Yes, give slack push-force for $5"`, 'Yes, give slack push-force for $5', 1],
+    ['a plugin known only at run time', `X=slack; ${R} plugins add $X --yes --may push-force --by owner --owner-said "Yes, give slack push-force"`, 'Yes, give slack push-force', 1],
+  ])('still asks: %s', (_why, command, text, minutes) => {
+    expect(find(command, { ownerLine: said(text, minutes) })).toMatchObject(ASKS);
+  });
+
+  describe('through the push guard hook', () => {
+    const root = mkdtempSync(join(tmpdir(), 'aa-power-'));
+    afterAll(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+    const entry = (name: string, may: string[]) => ({ cmd: ['node', `.ravenseat/hooks/${name}/index.mjs`], may });
+    const k = {
+      baseBranch: 'main',
+      branchPrefix: 'queue/',
+      root,
+      guards: {},
+      hooks: { 'after.merge': [entry('slack', ['push-force']), entry('notes', ['queue'])] },
+      plugins: { slack: { on: true, may: ['push-force'] }, notes: { on: true, may: ['queue'] }, resting: { on: false, may: ['all'] } },
+    };
+    const decide = async (command: string, who: object = {}, transcript: string | null = null) => {
+      (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
+      const { decideShell } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor().hooks;
+      const p = HK.read({ ...who, tool_name: 'Bash', tool_input: { command }, cwd: root, ...(transcript ? { transcript_path: transcript } : {}) });
+      return decideShell(p, { k, git: () => null, dataFolder: () => root, configFile: () => join(root, 'queue.config.json'), env: {}, logSecretRead: () => undefined });
+    };
+
+    it.each([`${ADD}`, `${R} plugins --owner-said "x" update slack --yes`, `${R} plugins {update,slack} --yes`, `echo "plugins update slack --yes" | xargs ${R}`, `printf '\\na\\n' | script -qc "${R} plugins add ${LINK}" /dev/null`, `${R} plug"ins" add ${LINK} --yes --m"ay" all`, `${R} plugins update slack --yes`, `${R} plugins update resting --yes`])('asks: %s', async (command) => {
+      expect(await decide(command)).toMatchObject({ decision: 'ask', rule: 'plugin-power' });
+    });
+    it.each([`${R} plugins add ${LINK} --yes`, `${R} plugins add ${LINK} --yes --may push,queue`, `${R} plugins update notes --yes`, `${R} plugins update slack`])('no answer: %s', async (command) => {
+      expect((await decide(command)).decision).toBeNull();
+    });
+    it('an update after a cd asks, except to a folder of this project', async () => {
+      const other = mkdtempSync(join(tmpdir(), 'aa-other-'));
+      const sh = (p: string) => p.replace(/\\/g, '/');
+      try {
+        for (const dir of [join(root, '.git'), join(root, 'sub'), join(other, '.git')]) mkdirSync(dir);
+        const ask = async (line: string) => (await decide(`${line} && ${R} plugins update notes --yes`)).decision;
+        expect(await ask(`cd "${sh(root)}"`)).toBeNull();
+        expect(await ask('cd sub')).toBeNull();
+        expect(await ask('cd sub && cd ..')).toBeNull();
+        expect(await ask(`cd "${sh(other)}"`)).toBe('ask');
+        expect(await ask(`cd sub && cd "${sh(other)}"`)).toBe('ask');
+        expect(await ask('cd not-there')).toBe('ask');
+        expect(await ask('cd "$D"')).toBe('ask');
+        expect(await ask(`export QUEUE_CONFIG="${sh(other)}/queue.config.json"`)).toBe('ask');
+      } finally {
+        rmSync(other, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      }
+    });
+    it('goes through on the owner line in the transcript', async () => {
+      const file = join(root, 'chat.jsonl');
+      const text = 'Yes, give slack push-force';
+      const at = new Date().toISOString();
+      writeFileSync(file, `${JSON.stringify({ type: 'user', uuid: 'u-1', timestamp: at, origin: { kind: 'human' }, message: { role: 'user', content: text } })}\n`);
+      expect((await decide(`${ADD} --by owner --owner-said "${text}"`, {}, file)).decision).toBe('allow');
+      expect((await decide(`${ADD},push-override --by owner --owner-said "${text}"`, {}, file)).decision).toBe('ask');
+    });
+    it('a track agent is refused as before, also with the owner words', async () => {
+      const track = { agent_type: 'ravenseat:track', agent_id: 'a-track' };
+      for (const command of [ADD, `${ADD} --by owner --owner-said "Yes"`, `${R} plugins add ${LINK} --yes`, `${R} plugins update notes --yes`])
+        expect((await decide(command, track)).decision, command).toBe('deny');
+    });
+  });
+});
+
 // M8 (review 18.12): tempWord read the line with \ turned into /, so `\printf -v` and PowerShell's Set-`Item were no
 // longer the commands they are, and a temp folder variable they set by a run-time name was trusted as the temp folder.
 describe('M8: an escaped command word that sets a variable by a run-time name keeps $TMP unread', () => {

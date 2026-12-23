@@ -238,7 +238,7 @@ describe('add: powers come only from the yes (acceptance 2 and 3)', () => {
 
   it('Add and turn on gives exactly the ticked powers', async () => {
     const p = project();
-    const r = await cli(p, ['add', LINK], oneCommit({ ...base, events: ['after.merge', 'before.merge'], wants }), ['1,3', 'a']);
+    const r = await cli(p, ['add', LINK], oneCommit({ ...base, events: ['after.merge', 'before.merge'], wants }), ['1,4,5', 'a']);
     expect(r.code).toBe(0);
     const cfg = readConfig(p);
     expect(cfg.plugins[NAME].may).toEqual(['push']);
@@ -246,6 +246,40 @@ describe('add: powers come only from the yes (acceptance 2 and 3)', () => {
     const { hooks, errors } = UH.readHooks(cfg);
     expect(errors).toEqual([]);
     expect(hooks['after.merge'][0].may).toEqual(['push']);
+  });
+
+  it.each([
+    ['Enter', '', ['approve', 'push', 'push-override', 'all']],
+    ['+3', '+3', ['approve', 'push', 'push-force', 'push-override', 'all']],
+    ['+3 and unticks', '1,+3,4,5', ['push', 'push-force']],
+    ['every wanted number', '1,2,3', ['push-override', 'all']],
+    ['3 with and without the +', '3,+3', ['approve', 'push', 'push-override', 'all']],
+  ])('push-force comes only from its own +: %s, then a', async (_what, ticks, given) => {
+    const p = project();
+    const r = await cli(p, ['add', LINK], oneCommit({ ...base, wants }), [ticks, 'a']);
+    expect(r.code, r.text).toBe(0);
+    for (const may of [readConfig(p).plugins[NAME].may, readConfig(p).hooks['after.merge'][0].may]) expect([...may].sort()).toEqual([...given].sort());
+  });
+
+  it('powersNow: the powers of one plugin on an entry or stored while off, and of any plugin with no name', () => {
+    const { powersNow } = require('../../../../plugin/scripts/orchestrator/lib/pluginFetch.js');
+    const cfg = {
+      plugins: { a: { on: false, may: ['push-force', 'fly'] }, b: { on: true, may: ['queue'] } },
+      hooks: { 'after.merge': [{ plugin: 'b', cmd: ['node', '.ravenseat/hooks/b/index.mjs'], may: ['queue', 'push-override'] }, { cmd: ['node', 'x.mjs'] }] },
+    };
+    const root = tempDir('powers');
+    expect(powersNow(cfg, 'a', root)).toEqual(['push-force']);
+    expect(powersNow(cfg, 'b', root)).toEqual(expect.arrayContaining(['queue', 'push-override']));
+    expect(powersNow(cfg, 'gone', root)).toEqual([]);
+    expect([...powersNow(cfg, null, root)].sort()).toEqual(['push-force', 'push-override', 'queue']);
+    expect(powersNow({}, null, root)).toEqual([]);
+  });
+
+  it('the dialog names each panel and what it runs, with or without a terminal', async () => {
+    const board = { panels: [{ name: 'cost', title: 'Cost per day', run: ['node', 'cost.mjs', '--days'] }, { name: 'late', title: 'Late tasks', run: ['node', 'late.mjs'] }] };
+    const r = await cli(project(), ['add', LINK], oneCommit({ ...base, needs: ['panels'], board }));
+    expect(r.lines.filter((l) => /Panel:/.test(l))).toEqual(['  Panel: Cost per day: node cost.mjs --days', '  Panel: Late tasks: node late.mjs']);
+    expect((await cli(project(), ['add', LINK], oneCommit())).text).not.toContain('Panel:');
   });
 
   it('Add only leaves it off with no power, and a later enable gives none', async () => {
@@ -267,7 +301,7 @@ describe('add: powers come only from the yes (acceptance 2 and 3)', () => {
       expect(line(w), w).toHaveLength(1);
       expect(line(w)[0], w).toMatch(/cannot be (undone|taken back)|lost for good/);
     }
-    for (const w of ['push-force', 'push-override']) expect(line(w)[0], w).toMatch(/needs a newer Ravenseat, not given/);
+    expect(line('push-force')[0]).toMatch(/^ {2}\[ \] 3\. /);
     expect(line('all')[0]).not.toMatch(/needs a newer Ravenseat/);
     expect(line('all')[0]).toContain('except push-force');
     expect(r.text).toMatch(/fly.*needs a newer Ravenseat, not given/);
@@ -284,7 +318,7 @@ describe('add: powers come only from the yes (acceptance 2 and 3)', () => {
     expect(no.code).toBe(2);
     expect(no.text).toMatch(/--yes/);
     expect(written(p)).toEqual([]);
-    for (const [may, why] of [['push-force', /cannot give push-force/], ['answer', /does not ask for answer/], ['fly', /cannot give fly/]] as const) {
+    for (const [may, why] of [['answer', /does not ask for answer/], ['fly', /cannot give fly/]] as const) {
       const r = await cli(p, ['add', LINK, '--yes', '--may', may], gh);
       expect(r.code, may).toBe(1);
       expect(r.text, may).toMatch(why);
@@ -296,6 +330,30 @@ describe('add: powers come only from the yes (acceptance 2 and 3)', () => {
     expect(readConfig(p).plugins[NAME].may).toEqual([]);
     expect(readConfig(p).hooks['after.merge'][0].may).toBeUndefined();
     expect((await cli(p, ['add', LINK, '--may', 'approve'], gh)).code).toBe(2);
+  });
+
+  it('add and update take --by owner (the owner step of a push past the rules), and no other name', async () => {
+    const p = project();
+    const m = { ...base, wants: ['push-force'] };
+    expect((await cli(p, ['add', LINK, '--yes', '--may', 'push-force', '--by', 'claude'], oneCommit(m))).code).toBe(2);
+    expect((await cli(p, ['add', LINK, '--yes', '--may', 'push-force', '--by'], oneCommit(m))).code).toBe(2);
+    expect((await cli(p, ['add', LINK, '--yes', '--may', 'push-force', '--by', 'owner'], oneCommit(m))).text).toMatch(/Powers: push-force/);
+    expect((await cli(p, ['update', NAME, '--yes', '--by', 'owner'], oneCommit(m))).code).toBe(0);
+  });
+
+  it.each(['push-force', 'push-override'])('without a terminal: --yes --may %s gives exactly that power', async (word) => {
+    const p = project();
+    const r = await cli(p, ['add', LINK, '--yes', '--may', word], oneCommit({ ...base, wants }));
+    expect(r.code, r.text).toBe(0);
+    expect(readConfig(p).plugins[NAME].may).toEqual([word]);
+    expect(readConfig(p).hooks['after.merge'][0].may).toEqual([word]);
+  });
+
+  it('isTicked: every known power is ticked in advance except push-force', () => {
+    const { isTicked } = require('../../../../plugin/scripts/orchestrator/lib/pluginFetch.js');
+    const ticked = ['approve', 'push', 'push-override', 'all', 'push-force'].filter((power) => isTicked({ power, known: true }));
+    expect(ticked).toEqual(['approve', 'push', 'push-override', 'all']);
+    expect(isTicked({ power: 'fly', known: false })).toBe(false);
   });
 
   it('an old entry with powers for the same folder stops the add, so it cannot lend them to the new plugin', async () => {
@@ -561,11 +619,32 @@ describe('update (acceptance 4)', () => {
     expect(r.text).toContain('a<U+001B>[2Jb');
     expect(r.text).not.toContain('\u001b');
     expect(r.lines.filter((l) => /\[x\]/.test(l))).toEqual([expect.stringMatching(/answer.*to reply/)]);
-    expect(r.text).toMatch(/push-force.*not given/);
+    expect(r.text).toMatch(/\[ \] 2\. push-force: /);
     const cfg = readConfig(p);
     expect(cfg.plugins[NAME]).toMatchObject({ on: true, may: ['approve', 'answer'], commit: SHA2 });
     for (const ev of ['after.merge', 'before.merge']) expect(cfg.hooks[ev][0].may, ev).toEqual(['approve', 'answer']);
     expect(written(p).sort()).toEqual([`hooks/${NAME}/index.mjs`, `hooks/${NAME}/new.txt`, `hooks/${NAME}/${MANIFEST}`]);
+  });
+
+  it('shows the diff of a panel script, also when it looks like a picture', async () => {
+    const p = project();
+    const m = { ...base, needs: ['panels'], board: { panels: [{ name: 'cost', title: 'Cost', run: ['node', 'cost.png'] }] } };
+    await cli(p, ['add', LINK, '--yes'], oneCommit(m, { 'cost.png': '// one\u0000\n', 'other.png': 'a\u0000\n' }));
+    const r = await cli(p, ['update', NAME], next({ ...m, version: '2.0.0' }, { 'cost.png': '// two\u0000\ndraw();\n', 'other.png': 'b\u0000\n' }));
+    expect(r.text).toContain('+ draw();');
+    expect(r.text).toMatch(/--- other\.png \(changed\)\n\(not a text file/);
+  });
+
+  it('the dialog names each page and its file, and an update shows the diff of the file', async () => {
+    const board = { pages: [{ name: 'burn', title: 'Burn down', file: 'pages/burn.html' }, { name: 'who', title: 'Who does what', file: 'who.html' }] };
+    const m = { ...base, needs: ['pages'], board };
+    const files = { 'pages/burn.html': '<p>one</p>\u0000\n', 'who.html': '<p>who</p>\n' };
+    const pages = ['  Page: Burn down: pages/burn.html', '  Page: Who does what: who.html'];
+    const p = project();
+    const r = await cli(p, ['add', LINK, '--yes'], oneCommit(m, files));
+    expect(r.lines.filter((l) => /Page:/.test(l))).toEqual(pages);
+    const up = await cli(p, ['update', NAME], next({ ...m, version: '2.0.0' }, { ...files, 'pages/burn.html': '<p>two</p>\u0000\n' }));
+    expect(up.text).toContain('+ <p>two</p>');
   });
 
   it('with no new power it asks one question, and a no changes nothing', async () => {

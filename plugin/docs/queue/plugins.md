@@ -44,7 +44,7 @@ ravenseat plugins new deploy-note --event after.merge --want "Post the task's ti
 | change the queue, when you give it the power | [powers](#powers) and [acting back](#acting-back) |
 
 It cannot turn itself on, give itself a power, update itself, or add or turn on another plugin with Ravenseat's commands. It
-cannot add pages or panels to the board yet.
+cannot place its own panels or pages on the board: you do that on the Plugins tab.
 
 These limits are about what Ravenseat does with its answers and commands. They do not lock the script in: it is a program on your
 machine, and can read and change what you can.
@@ -224,14 +224,32 @@ ravenseat plugins add ../my-plugin
 
 1. Ravenseat finds the one commit the link means and reads only its `ravenseat-plugin.json`. Nothing else is fetched and
    nothing runs.
-2. You see the title, author, source, commit, events, environment variables and each power it asks for, with the reason.
-   Every power is ticked, and you can untick each one. On the board push-force is not ticked: you tick it yourself.
+2. You see the title, author, source, commit, what it runs, its panels and pages, events, environment variables and each
+   power it asks for, with the reason.
+   Every power but `push-force` is ticked, and you can untick each one. `push-force` you tick yourself: on the board in its
+   box, in the terminal with a `+` before its number.
 3. You choose **add and turn on** (with exactly the ticked powers), **add only** (off, no powers) or no.
 4. Only then are the files of that same commit fetched and copied to `.ravenseat/hooks/<name>/`. No install script, `npm
    install`, git hook or submodule is run or fetched, so a plugin must work with the files in its folder.
 
 Without a terminal nothing is asked, and nothing is added without `--yes`. Then only the powers you name are given:
 `ravenseat plugins add <link> --yes --may approve,push`. `--yes --off` is add only.
+
+**When Claude runs the command.** `push-override`, `push-force` and `all` need your yes in the chat first: when `--may` names
+one, and when `update --yes` gives new code to a plugin that already has one. Claude then runs the command with
+`--by owner --owner-said "<your line>"`. The step follows `approvals.dialog` as the other owner steps do. Your own terminal
+and the board ask nothing extra, and an add with other powers asks nothing new.
+
+- A clear yes has a yes word, names the plugin and each power, and says nothing else: "Yes, give slack-merged push-force" or
+  "Ja, gi slack-merged push-force". For every other line, such as a plain "yes", one with other words in it or one with the word
+  "all", Claude must also write how it reads the line (`--reading`), and you are shown that.
+- An `update --yes` that runs after a `cd` to another project, or with `QUEUE_ROOT` or `QUEUE_CONFIG` on the line, is asked
+  about too: the guard does not know which powers the plugin has there.
+- The question says where the plugin comes from, `acme/slack-merged` or the folder. When your line does not name that, Claude
+  is told to show it to you.
+- A command the guard cannot read in full (`xargs`, a list in `{}`, a pipe into a shell) is asked about when it names
+  `ravenseat`, `plugins` or `hooks`, and `update` or `--may`. So is an add or update that a program such as `script` or
+  `winpty` gives a terminal.
 
 **Links.** Only public repositories on `https://github.com/`: the repository, or a branch, tag, commit or folder in it. No
 token is asked for or sent. For a private repository, clone it and add the folder.
@@ -253,7 +271,7 @@ are not the commit you were shown.
 
 **The diff** of an update shows every changed line, also in a file with a NUL byte. When it cannot show a change it says so,
 and that the file may hold code: a picture, a font, sound, film, an archive or compiled code that the plugin's file does not
-name as a script is shown by its size only, and in any file a change in bytes that are not text cannot be seen. The lines you
+name as a script or a page is shown by its size only, and in any file a change in bytes that are not text cannot be seen. The lines you
 have in a private file in the plugin's folder are not shown.
 
 **Your answer** is kept in `queue.config.json` under `plugins.<name>`: `on`, `may` (the powers), `asked` (the powers you
@@ -292,10 +310,10 @@ A plugin can also add commands of its own: see [Plugin commands](#plugin-command
 | `category` | no | `notify`, `issues`, `checks`, `setup` or `other` (the default). |
 | `env` | no | The environment variables it reads: `name`, `required` (default false) and `help`. Never put a value here. |
 | `canBlock` | no | `true` when the script reads `--block` and then answers `block`. It is a description, not a limit: a plugin on `before.merge` or `worktree.created` can stop that step with or without it, and the list and `enable` say so. |
-| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows `["events.all", "commands", "decide"]`: [watched events](#watched-events), [plugin commands](#plugin-commands) and [deciding](#deciding-the-task-order-and-the-number-of-tracks). |
+| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows `["events.all", "commands", "decide", "panels", "pages"]`: [watched events](#watched-events), [plugin commands](#plugin-commands), [deciding](#deciding-the-task-order-and-the-number-of-tracks), and panels and pages on the board (`board`). |
 | `commands` | no | Its own commands: a list of `{ "name", "run", "help" }`. See [Plugin commands](#plugin-commands). |
 | `wants` | no | The powers it would like: `"approve"` or `{ "power": "approve", "why": "..." }`. See [Powers](#powers). |
-| `board` | no | Reserved: `{ "panels": [], "pages": [] }`. Parts here are never run by this version. |
+| `board` | no | Its parts on the board: `{ "panels": [{ "name", "title", "run" }], "pages": [{ "name", "title", "file" }] }`, at most 10 of each, with `"needs": ["panels"]` or `["pages"]`. See [A page of your own](../board.md#a-page-of-your-own). |
 
 Unknown fields are ignored.
 
@@ -573,6 +591,49 @@ more pauses the plugin: its commands are refused and it gets no watched events. 
 The limit stops a loop, not a program that wants to get around it: a plugin runs as you, and can remove or change the
 variables that name it. `RAVENSEAT_PLUGIN_COUNTED` only says that a command is counted already, never what it may do. Scripts that are no queue command, such as `ravenseat gates`, are not counted when the plugin starts them itself.
 
+## Push past the rules
+
+The power `push` is one push of the base branch that follows every rule, see [Powers](user-hooks.md#powers). Two powers pass
+the rules. A plugin prints one of these and ends with exit 0:
+
+| Power | Answer | What happens |
+|---|---|---|
+| `push-override` | `{ "push-override": { "branch": "main" } }` or `{ "push-override": { "tag": "v1.2.0" } }` | a plain push of that branch or tag with none of Ravenseat's checks: no secret scan, no push-check, no question to you |
+| `push-force` | `{ "push-force": { "branch": "main" } }` or `{ "push-force": { "delete": "old-branch" } }` | a forced push of that branch, or that branch deleted on the remote |
+
+**What cannot be undone.** After `push-override`, a published key or private file cannot be taken back: change the key. After
+`push-force`, commits that nobody has fetched can be lost for good.
+
+- They are read on `after.merge`, `after.push`, `owner.needed`, `queue.idle` and on watched events. Only a plugin can use
+  them, not a hook of your own, and never from a track's worktree.
+- `push-force` is its own word: `all` and `push-override` do not give it. `push-override` never forces.
+- The push goes to the project's remote, with the branch or tag of the same name here. Nothing else goes along,
+  no tags and no submodules.
+- **One at a time.** A push waits up to 10 minutes while a background push or another plugin's push runs. One push of each
+  plugin can wait: the next one is refused with a line in `hooks.log`. The power is read from `queue.config.json` again after
+  the wait.
+- **The project's own files.** The power, the pause and `hooks.log` are those of the project's main folder, the one git
+  finds. `QUEUE_CONFIG` and `QUEUE_FOLDER` do not change that, and neither does a `QUEUE_ROOT` inside the project. `GIT_DIR`,
+  `GIT_CONFIG_GLOBAL` and the other variables that point git somewhere else are not used for the push.
+- **One try.** Each push gets a line in `hooks.log`, also when the remote says no. It is not tried again.
+- **The old commit first.** Before a forced push or a delete, `hooks.log` gets a line with the commit the branch had on the
+  remote and the command that puts it back. If that line cannot be written with the commit in it, nothing is pushed. The command
+  works while the commit is still in this repository: git removes commits that no branch or tag has after some weeks.
+- The old commit is the one this project last fetched or pushed. If the remote has moved since then, the push is refused: run
+  `git fetch` and look first. A branch that is not known here is not deleted.
+- Your project's own `pre-push` git hook and the remote's rules, such as a protected branch, still count.
+- Claude and the track agents get nothing from these powers: their pushes are judged as before.
+
+**Two limits.** Your yes in the chat is asked for when Claude runs a `ravenseat plugins` command, not in these two cases:
+
+- **The config file.** Claude's main session can write `push-override`, `push-force` or `all` straight into
+  `queue.config.json`, and no question about the power comes up. Look at the `may` lists when that file changes.
+- **The plugin's files.** The files of a plugin that is on can be edited in place. It keeps its powers, `push-force` too, with no
+  question and no check when it runs: only `ravenseat plugins enable` compares the files with the ones that were added.
+
+An event is data, and an agent can cause one or write its text. A plugin with one of these powers should check the facts itself
+before it pushes, and never take a branch name from a text.
+
 ## What is refused
 
 A plugin with an error gets one line in `ravenseat plugins`, cannot be turned on, and does not hide the others:
@@ -593,9 +654,10 @@ the plugin's entry in `queue.config.json`, see [Powers](user-hooks.md#powers). A
 as needing a newer Ravenseat and is not given; do not put it in `may`.
 
 `queue` is any `ravenseat` command, also a merge with its override flags and the settings, and includes `approve`,
-`grant-files` and `answer`. `all` is `queue` and `push`, and every later power except `push-force`. On a watched event only
-these two count. See [Acting back](#acting-back). An older Ravenseat does not know these two words and leaves out an entry
-that has one.
+`grant-files` and `answer`. `all` is `queue`, `push` and `push-override`, and every later power except `push-force`. On a
+watched event only `queue`, `push-override`, `push-force` and `all` count. See [Acting back](#acting-back) and
+[Push past the rules](#push-past-the-rules). An older Ravenseat does not know these four words and leaves out an entry that
+has one.
 
 Three words cannot be undone when they are used: `push-override` skips every check before a push, also the secret scan,
 `push-force` can lose commits for good and always has its own line, and `all` is every power except `push-force`.

@@ -38,8 +38,9 @@
 // with the reason in its file; enable starts it again. More than WAIT_MAX waiting events: the oldest are left out. `dropped`
 // tells the plugin how many it did not get.
 // A RUN: no shell, the script checked as any user hook's (clients/trust.cjs), its own time limit. At the limit the whole
-// process tree is ended (lib/treeRun.js killTree). Of the answer on stdout only "actions" is read, after exit 0
-// (lib/userHookPowers.js, lib/pluginActions.js). A plugin the limit on commands paused gets no events either.
+// process tree is ended (lib/treeRun.js killTree). Of the answer on stdout only "actions" and a push of its own
+// are read, after exit 0 (lib/userHookPowers.js, lib/pluginActions.js, lib/pluginPush.js). A plugin the limit on commands
+// paused gets no events either.
 //
 // Used by: queue.mjs, queue-board.mjs, lib/hookCatalog.js. Tested in tests/orchestrator/lib/__tests__/pluginPump.test.ts,
 // queueDiff.test.ts (the queue) and tests/orchestrator/__tests__/statusCli.test.ts.
@@ -433,11 +434,12 @@ function runBatch(watcher, batch, via, { root, env = process.env, run = runProgr
 
 /**
  * The reader's work, without its process: tick() looks once. Tests drive it with their own clock and run.
- * @param {{ root: string, folder: string, log: string, hooks: () => object, runOne?: Function, start?: Function, now?: () => number }} o
+ * @param {{ root: string, folder: string, log: string, hooks: () => object, runOne?: Function, start?: Function, direct?: object, now?: () => number }} o
  *   hooks: the config's hooks object, read on every tick, null when it cannot be read; runOne(watcher, batch, via, onStop):
- *   runBatch, onStop takes the function that ends the run at once; start: pluginActions.start
+ *   runBatch, onStop takes the function that ends the run at once; start: pluginActions.start; direct:
+ *   more options of pluginPush.js pushFor (tests)
  */
-function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, now = Date.now }) {
+function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, direct = {}, now = Date.now }) {
   const began = now();
   const plugins = new Map();
   const runs = new Set();
@@ -603,15 +605,19 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, n
     p.batch = null;
     p.tries = 0;
     save(p);
-    if (good) act(p, r.stdout, batch.via);
+    return good ? act(p, r.stdout, batch.via) : undefined;
   };
 
-  /** Starts the commands a plugin returned. After the save: a reader that is killed in between sends no batch twice for them. */
+  /**
+   * Starts the commands a plugin returned and does the pushes it asked for. After the save: a reader that is killed in between
+   * sends no batch twice for them. The run counts as going until the pushes are done, so the reader does not end before that;
+   * the plugin's next batch does not wait for them.
+   */
   const act = (p, stdout, via) => {
     const { name, may } = p.watcher;
     // A plugin may print what it likes, so only what was meant as an answer is named when it cannot be read.
     if (/^\s*\{/.test(stdout ?? '') && UH.parseAnswer(stdout).junk) UH.appendLog(folder, UH.logRow({ event: 'events', hook: name, exit: 0, junk: true, durationSec: 0 }, now()));
-    require('./userHookPowers.js').applySync('events', [{ entry: { name, plugin: name, may }, stdout }], { root, folder, start, now, env: { ...process.env, [PE.CHAIN_ENV]: via } });
+    return require('./userHookPowers.js').applyAll('events', [{ entry: { name, plugin: name, may }, stdout }], { root, folder, start, now, env: { ...process.env, [PE.CHAIN_ENV]: via }, ended: () => stopped, direct });
   };
 
   const offer = (p) => {
