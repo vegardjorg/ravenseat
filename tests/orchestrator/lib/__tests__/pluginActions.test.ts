@@ -280,8 +280,8 @@ describe('when the list runs', () => {
     expect(ok).toBe(true);
     const [, args, o] = calls[0];
     expect(o).toMatchObject({ cwd: p.root, detached: true });
-    const { NODE_OPTIONS: _hidden, ...env } = o.env; // hideWindows.cjs adds it on Windows
-    expect(env).toEqual({ PATH: 'x', QUEUE_FOLDER: p.folder, QUEUE_WAIT: 'off', RAVENSEAT_PLUGIN_CHAIN: 'one,bot', RAVENSEAT_PLUGIN: 'bot', RAVENSEAT_PLUGIN_COUNTED: '1' });
+    const env = Object.entries(o.env).filter(([k]) => k !== 'NODE_OPTIONS'); // hideWindows.cjs adds it on Windows
+    expect(Object.fromEntries(env)).toEqual({ PATH: 'x', QUEUE_FOLDER: p.folder, QUEUE_WAIT: 'off', RAVENSEAT_PLUGIN_CHAIN: 'one,bot', RAVENSEAT_PLUGIN: 'bot', RAVENSEAT_PLUGIN_COUNTED: '1' });
     expect(JSON.parse(fs.readFileSync(args.at(-2), 'utf8'))).toMatchObject({ name: 'bot', actions: FOUR });
   });
 
