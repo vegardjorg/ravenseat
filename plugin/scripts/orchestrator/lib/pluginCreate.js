@@ -184,6 +184,10 @@ const createPlugin = step(async ({ name, event, want = '' }, { root, configFile,
 
 const SECRET_NAME = /KEY|TOKEN|SECRET|PASS|WEBHOOK|CREDENTIAL|DSN|AUTH|COOKIE/i;
 
+/** A value that says nothing (a JSON word), and one that only can be a secret (a number). */
+const JSON_WORD = /^\s*(?:true|false|null)\s*$/i;
+const NUMBER = /^\s*-?\d+(?:\.\d+)?\s*$/;
+
 /** The shortest value that is masked, and the shortest line of a value with more lines, or part of one that was cut. */
 const VALUE_MIN = 4;
 const PART_MIN = 8;
@@ -198,15 +202,18 @@ function formsOf(value) {
  * A function that takes env values out of a text: those of the names given and of every name that looks like a secret. Also
  * the part that is left of a value where the text was cut, at its start or its end. Give it the whole text, before that is
  * split or cut. A value under 4 characters is left: it would hide half the text and says nothing.
+ * A JSON word (true) under a name that only looks like a secret is left too: masked, it breaks an answer in JSON. So does a
+ * number, but that can be a password: only `numbers: false` leaves it, for a text that is read and not shown.
  * Accepted limit: a value that the plugin itself changed, such as in base64 or URL encoding, is not found. The board is
  * local, and the plugin is the owner's own choice.
  */
-function masker(names, env, { platform = process.platform } = {}) {
+function masker(names, env, { platform = process.platform, numbers = true } = {}) {
   const same = (k) => (platform === 'win32' ? k.toUpperCase() : k); // Windows reads an env name in any case
   const wanted = new Set(names.map(same));
+  const secret = (k, v) => SECRET_NAME.test(k) && !JSON_WORD.test(v) && (numbers || !NUMBER.test(v));
   const marks = new Map();
   for (const [k, v] of Object.entries(env))
-    if (typeof v === 'string' && v.length >= VALUE_MIN && (wanted.has(same(k)) || SECRET_NAME.test(k))) for (const f of formsOf(v)) if (!marks.has(f)) marks.set(f, `[the value of ${k}]`);
+    if (typeof v === 'string' && v.length >= VALUE_MIN && (wanted.has(same(k)) || secret(k, v))) for (const f of formsOf(v)) if (!marks.has(f)) marks.set(f, `[the value of ${k}]`);
   if (!marks.size) return (text) => String(text);
   const values = [...marks.keys()].sort((a, b) => b.length - a.length);
   const any = new RegExp(values.map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
@@ -280,11 +287,12 @@ const testPlugin = step(async (name, { event = null, task = null }, { root, cfg 
     timeoutMs: limitSec * 1000,
     keepOut: UH.ANSWER_MAX_BYTES + 1,
   });
-  const mask = masker(plugin.env.map((e) => e.name), env);
+  const listed = plugin.env.map((e) => e.name);
+  const mask = masker(listed, env);
   const { storeText } = require('./storeText.js');
   // The answer to a batch is not read, so it can be anything. Masked before it is read, as the note is cut to its length, and
   // after, as JSON can write a character in more than one way. stderr is masked before it is split in lines.
-  const answer = watch || r.timedOut ? {} : UH.parseAnswer(mask(r.stdout ?? ''));
+  const answer = watch || r.timedOut ? {} : UH.parseAnswer(masker(listed, env, { numbers: false })(r.stdout ?? ''));
   const stderr = mask(r.stderr ?? '').split(/\r?\n/).filter(Boolean).slice(-10).map((l) => shown(storeText(l)));
   const done = { ...base, exit: r.exit, timedOut: r.timedOut, durationSec: r.durationSec, ...answer, refused: r.refused === null ? null : mask(r.refused), stderr };
   if (done.note) done.note = shown(mask(done.note));
