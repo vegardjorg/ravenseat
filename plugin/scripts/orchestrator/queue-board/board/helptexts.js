@@ -115,6 +115,7 @@ const HELP_TEXTS = Object.freeze({
   },
   'checks.page': {
     tip: 'What your project has for checking its code (CI, gates, scripts, hooks), read from your files. Nothing here was run, so it shows what is set up.',
+    more: { text: 'Suggestions become tasks made for your stack.' },
     help: 'checks',
   },
   'timeline.page': {

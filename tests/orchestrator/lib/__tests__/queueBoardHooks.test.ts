@@ -350,13 +350,14 @@ describe('multi-event samples on the board', () => {
     const q = project();
     expect(hooksToggle({ name: 'linear-sync', on: true }, q).status).toBe(200);
     expect(hooksList({ ...q, env: {} }).samples.find((x: Sample) => x.name === 'linear-sync').onEvents).toEqual(['task.added', 'after.merge', 'after.push']);
-    // The page draws each event as its own code mark and names them all on the switch.
+    // The page draws each event as its own code mark, once: the switch does not name them again (BOARD-SETTINGS-1).
     const view = V.hooksView(r).samples.find((x: { name: string }) => x.name === 'linear-sync');
     expect(view.events).toEqual(['task.added', 'after.merge', 'after.push']);
     const row = boardPage(async () => r).page.hookSampleView(view);
     // The name line's code marks are the events (the env names come later, in the "Needs:" line).
     expect(codes(row.children[0])).toEqual(['task.added', 'after.merge', 'after.push']);
-    expect(texts(row).join('')).toContain('On for this project (task.added, after.merge, after.push)');
+    expect(texts(row)).toContain(' On for this project');
+    expect(texts(row).join('').match(/after\.push/g)).toHaveLength(1);
     // An older server with `event` only still draws its one event.
     expect(V.hooksView({ ok: true, samples: [{ name: 'x', event: 'queue.idle', env: [] }], own: [] }).samples[0].events).toEqual(['queue.idle']);
   });

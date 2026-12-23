@@ -68,16 +68,16 @@ function hooksView(answer) {
 /** The page's state: null while closed, { loading } while fetching, then the /api/hooks answer. */
 let hooksState = null;
 
-/** The one link in Settings (next to the Safety options link): opens this page. Not drawn in demo mode. */
+/** The one link in Settings (settingsLinks, under the tabs): opens this page. Not drawn in demo mode. */
 function hooksLink() {
   if (typeof demoOn === 'function' && demoOn()) return null;
   return el(
     'p',
-    { class: 'setting-meta hooks-link' },
+    { class: 'hooks-link' },
     el('a', {
       href: '#hooks',
       id: 'settings-open-hooks',
-      text: 'Hooks: the sample hooks and your own, on or off for this project',
+      text: 'Hooks: Jira, Slack and other integrations, and your own',
       onclick: (e) => {
         e.preventDefault();
         openHooks();
@@ -193,7 +193,7 @@ function hookSampleView(s) {
       class: 'setting-explanation',
       text: `${s.purpose}. ${s.blockable ? 'Can block a merge (a note by default).' : 'Never blocks.'}${s.copy === 'edited' ? ` Your copy in ${s.script} differs from the shipped sample; it is kept.` : ''}`,
     }),
-    el('label', { for: box.id }, box, ` On for this project (${s.events.join(', ')})`),
+    el('label', { for: box.id }, box, ' On for this project'),
     block ? el('label', { for: block.id }, block, ' Block instead of a note') : null,
     env,
     el('p', { class: 'setting-meta', text: s.lastText }),
@@ -236,8 +236,8 @@ function drawHooks() {
   const intro = el('p', {
     class: 'setting-meta',
     text:
-      'Sample hooks ship with Ravenseat; a switch does the same as ravenseat hooks enable or disable <name>: on copies the ' +
-      'sample to .ravenseat/hooks/ (never over your own copy) and adds it to queue.config.json; off removes the entry and keeps the file.',
+      'A hook runs a script when something happens in the queue, such as a merge. ' +
+      'On copies the sample to .ravenseat/hooks/, never over your own copy; off keeps the file.',
   });
   let body;
   if (typeof demoOn === 'function' && demoOn()) body = el('p', { class: 'empty', role: 'status', text: 'Not in demo mode: hooks change your project, so they are off on the demo board.' });

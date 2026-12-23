@@ -1331,6 +1331,7 @@ describe('The Settings page', () => {
 
   describe('the limit field offers "Set it anyway" for the below-use refusal (board)', () => {
     const posts: { path: string; body: any }[] = [];
+    const protectedPaths = Array.from({ length: 91 }, (_, i) => `src/file-${i + 1}.json`);
     const refusal = { ok: false, belowUse: true, guardConfirmed: false, message: 'maxConcurrent 1 is below what is in use now: 3 running. Fill starts nothing new for it until that drops.' };
 
     beforeAll(async () => {
@@ -1338,9 +1339,9 @@ describe('The Settings page', () => {
       mountBoard({ scripts: [] }); // the page and the stubs; the scripts run below, after this block's own fetch
       const w = window as any;
       const queue = { created: new Date(Date.now() - 86_400_000).toISOString(), limits: {}, tasks: [], projects: {}, areas: {}, question: [], resolutions: [], changelog: [] };
-      const config = KK.merge(KK.STANDARD, { mode: 'full' });
+      const config = KK.merge(KK.STANDARD, { mode: 'full', protectedPaths, secretScan: { enabled: false } });
       const state = { version: 'v1', data: { ...T.board(queue), gitError: null, logo: false, update: null } };
-      w.fetch = async (filePath: string, init?: { method?: string; body?: string }) => {
+      w.fetch =async (filePath: string, init?: { method?: string; body?: string }) => {
         if (init?.method === 'POST') {
           const body = JSON.parse(init.body ?? '{}');
           posts.push({ path: filePath, body });
@@ -1393,6 +1394,48 @@ describe('The Settings page', () => {
         { path: '/api/limit', body: { name: 'maxConcurrent', val: '1' } },
         { path: '/api/limit', body: { name: 'maxConcurrent', val: '1', belowUse: true } },
       ]);
+    });
+
+    // BOARD-SETTINGS-1: the same page. The board has no field for a list, so "saving" is a save of another setting: it
+    // sends that setting alone, and the folded list is whole after the redraw.
+    it('a list of 91 shows five and Show all 91; a save sends no list and keeps all 91', async () => {
+      const list = () => document.querySelector('[data-key="protectedPaths"] .registry-list') as HTMLElement;
+      const entries = () => [...list().querySelectorAll('.ll-row')].map((r) => r.textContent);
+      const all = () => [...list().querySelectorAll('button')].find((b) => b.textContent === 'Show all 91');
+      expect(entries()).toEqual(protectedPaths.slice(0, 5));
+      expect(all()).toBeDefined();
+      const before = list();
+      posts.length = 0;
+      const input = document.getElementById('g-maxConcurrent') as HTMLInputElement;
+      input.value = '3';
+      (input.parentElement!.querySelector('button') as HTMLButtonElement).click();
+      await flush();
+      (document.querySelector('button.limit-below-use') as HTMLButtonElement).click(); // this page's server asks first
+      await flush();
+      expect(posts).toHaveLength(2);
+      expect(JSON.stringify(posts)).not.toContain('protected');
+      expect(list()).not.toBe(before);
+      all()!.click();
+      expect(entries()).toEqual(protectedPaths);
+    });
+
+    it('Settings opens with the banner on one line, and the two links under the tabs and in no fold', async () => {
+      const banner = document.getElementById('settings-weakened') as HTMLElement;
+      expect(banner.querySelector('.settings-weakened-title')?.textContent).toMatch(/weaker than the default$/);
+      expect(banner.querySelector('ul')!.hidden).toBe(true);
+      const tabs = document.querySelector('.settings-tabs') as HTMLElement;
+      expect(tabs.nextElementSibling?.className).toBe('settings-links');
+      for (const id of ['settings-open-safety', 'settings-open-hooks']) {
+        const link = tabs.nextElementSibling!.querySelector(`#${id}`)!;
+        expect(link.closest('details, [role=tabpanel]')).toBeNull();
+      }
+      const search = document.getElementById('settings-search') as HTMLInputElement;
+      search.value = 'jira';
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+      await vi.waitFor(() => expect(document.querySelector('[data-section="hooks"] a')).not.toBeNull());
+      (document.querySelector('[data-section="hooks"] a') as HTMLElement).click();
+      await flush();
+      expect(document.getElementById('panel-title')?.textContent).toBe('Hooks');
     });
   });
 

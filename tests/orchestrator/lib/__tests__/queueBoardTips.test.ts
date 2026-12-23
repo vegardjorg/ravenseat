@@ -912,8 +912,8 @@ describe('Tips and the pieces around them', () => {
         'CHECKS_CATEGORY_COLOR', 'checksCategoryName', 'checksTabAbout',
       ]);
 
-      it('every tab has a plain line of at most 200 characters, shown in its panel and as its tooltip', () => {
-        expect(source('checks.js')).toMatch(/'data-tip': x\.about/);
+      it('every tab has a plain line of at most 200 characters, shown in its panel and not again as a tooltip', () => {
+        expect(source('checks.js')).not.toMatch(/'data-tip'/);
         const missing = C.CHECKS_SUBS.filter((x: { about?: string }) => !x.about?.trim()).map((x: { key: string }) => x.key);
         expect(missing, 'a Checks tab without its explanation').toEqual([]);
         for (const x of C.CHECKS_SUBS) {

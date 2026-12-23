@@ -7,7 +7,8 @@
 // fixed clock: the same seed gives the same band, P50 and P85 come from the drawn ends with the nearest rank, a constant
 // ratio gives a band of zero width at the plan's own end, too few measured tasks give no band and one line why, and the
 // end of the whole focus agrees with queueForecast.js on a steady history. The backtest replays past days from what
-// queue.json records (added, started, done) and counts how often the real finish was inside the band or earlier.
+// queue.json records (added, started, done) and counts how often the real finish was inside the band or earlier. A day
+// with a task that is still open is late or left out, never inside, so stuck work cannot make the rate look better.
 // =============================================================
 import { describe, it, expect } from 'vitest';
 
@@ -120,6 +121,18 @@ describe('scheduleUncertainty: the band per step', () => {
     expect(U.percentile).toBe(S.percentile);
   });
 
+  it('a finished task is left out of the runs only when nothing open names it: the same schedule either way', () => {
+    const history = [1, 2, 3, 4, 5].map((i) => doneK(`D${i}`, 32));
+    const q = queueOf([...history, { ...doneK('QA', 20), qa_status: 'waiting' }, task('A', { depends_on: ['D3'] }), task('B', { project: 'p' })], {
+      projects: { p: { title: 'P' } },
+      focus: { order: ['task:D5', 'project:p'], rest: 'fill' },
+    });
+    const played = U.playQueue(q);
+    expect(played.tasks.map((o: any) => o.id)).toEqual(['D3', 'D5', 'QA', 'A', 'B']);
+    const model = SC.ratioModel(q, { now: NOW });
+    expect(SC.schedule(played, { now: NOW, tz: 'UTC', model })).toEqual(SC.schedule(q, { now: NOW, tz: 'UTC', model }));
+  });
+
   it('agrees with queueForecast on a steady history (the end of the whole queue, by the day)', () => {
     // 27 days with 8 done a day, each a K task that took 32 minutes (ratio 2). 8 left on one slot: 8 x 32 min = 4.3 h
     // played forward (today), and one day's throughput for the forecast (tomorrow's date): within a day.
@@ -145,7 +158,7 @@ describe('scheduleUncertainty: the band per step', () => {
     const u = band(q);
     expect(u.agree.ok).toBe(false);
     expect(u.agree.text).toMatch(/^The Focus forecast \(finished tasks per day\) says 85 %: by /);
-    expect(u.agree.text).toMatch(/quiet days and new work/);
+    expect(u.agree.text).toMatch(/The forecast counts quiet days; the band plays the queue as it is now\. Neither counts new work\.$/);
   });
 });
 
@@ -180,7 +193,92 @@ describe('scheduleUncertainty: the backtest', () => {
     // Days 10 and 9 have fewer than 5 measured tasks before them: skipped. Days 8 to 1 are checked; 2, 4 and 6 are late.
     expect(b).toMatchObject({ enough: true, checked: 8, byEnd: 5, late: 3, skipped: 2, days: 10 });
     expect(b.tenths).toBe(6);
-    expect(b.text).toBe('Backtest: about 6 of 10 steps were done by the end of their band (8 past days checked).');
+    expect(b.text).toBe('Backtest: about 6 of 10 steps were done by the end of their band (8 past days checked, played with today\'s limits).');
+  });
+
+  // Tasks added before every day checked that never finish.
+  const stuck = (n: number, extra: Record<string, unknown> = {}) =>
+    Array.from({ length: n }, (_, i) => task(`STUCK-${i}`, { added_at: iso(cut(10) - 60 * MIN), ...extra }));
+
+  it('adding tasks that never finish never raises the rate: those days are late, not dropped', () => {
+    for (const late of [[], [2, 4, 6], [1], [1, 2, 3, 4, 5, 6, 7, 8]]) {
+      const before = U.backtest(queueOf(history(late)), { now: NOW, tz: 'UTC', days: 10 });
+      for (const n of [1, 3, 20, 60]) {
+        const after = U.backtest(queueOf([...history(late), ...stuck(n)]), { now: NOW, tz: 'UTC', days: 10 });
+        expect(after.rate ?? 0, `late ${late}, ${n} stuck`).toBeLessThanOrEqual(before.rate);
+        expect(after.byEnd).toBe(0);
+        expect(after.late).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('a late day stays late when a task added that day is still open and pushes the band past now', () => {
+    // Day 1 is late. A long task added on day 1 is still open, and the band for it ends after now.
+    const long = task('LONG', { content_min: 6000, added_at: iso(cut(1) - 5 * MIN) });
+    const before = U.backtest(queueOf(history([1])), { now: NOW, tz: 'UTC', days: 10 });
+    const after = U.backtest(queueOf([...history([1]), long]), { now: NOW, tz: 'UTC', days: 10 });
+    expect(before).toMatchObject({ checked: 8, byEnd: 7, late: 1 });
+    expect(after).toMatchObject({ checked: 8, byEnd: 7, late: 1, leftOut: 0 });
+  });
+
+  it('on a day that already has an open task, one more that never finishes never raises the rate or drops a late day', () => {
+    const day1 = { added_at: iso(cut(1) - 5 * MIN) };
+    const old = { added_at: iso(cut(10) - 60 * MIN) };
+    const running = (o: Record<string, unknown>, k: number) => ({ ...o, status: 'running', started: iso(cut(k) - 5 * MIN) });
+    const had = {
+      none: [],
+      'short, day 1': [task('X', day1)],
+      'long, day 1': [task('X', { content_min: 6000, ...day1 })],
+      'short, running': [running(task('X', day1), 1)],
+      'short, every day': [task('X', old)],
+    };
+    const added = {
+      'long, day 1': task('Y', { content_min: 6000, ...day1 }),
+      'very long, day 1': task('Y', { content_min: 60_000, ...day1 }),
+      'long, running': running(task('Y', { content_min: 6000, ...day1 }), 1),
+      'short, day 1': task('Y', day1),
+      'long, every day': task('Y', { content_min: 6000, ...old }),
+      blocked: task('Y', { depends_on: ['NO-SUCH'], ...old }),
+      'blocked by X': task('Y', { depends_on: ['X'], ...day1 }),
+    };
+    // Also with only two finished tasks a day, where the added one makes the third.
+    const few = history([]).filter((_, i) => i % 3 < 2 || i > 24);
+    for (const [dName, days] of Object.entries({ 'none late': history([]), 'some late': history([1, 4]), 'two a day': few }))
+      for (const [xName, xs] of Object.entries(had)) {
+        // Every length here has the same ratio, so a few runs give the same band as many.
+        const before = U.backtest(queueOf([...days, ...xs]), { now: NOW, tz: 'UTC', days: 10, runs: 3 });
+        for (const [yName, y] of Object.entries(added)) {
+          const after = U.backtest(queueOf([...days, ...xs, y]), { now: NOW, tz: 'UTC', days: 10, runs: 3 });
+          const name = `${dName}; has: ${xName}; added: ${yName}`;
+          expect(after.late, name).toBeGreaterThanOrEqual(before.late);
+          expect(after.byEnd, name).toBeLessThanOrEqual(before.byEnd);
+          expect(after.rate ?? 0, name).toBeLessThanOrEqual(before.rate ?? 0);
+        }
+      }
+    // The case itself: X is overdue on day 1, and the band of X and Y together ends after now.
+    const both = U.backtest(queueOf([...history([]), ...had['short, day 1'], added['long, day 1']]), { now: NOW, tz: 'UTC', days: 10 });
+    expect(both).toMatchObject({ checked: 8, byEnd: 7, late: 1, leftOut: 0 });
+  });
+
+  it('a day whose open task still has time is left out, and the line says how many', () => {
+    const long = task('LONG', { content_min: 6000, added_at: iso(cut(1) - 5 * MIN) });
+    const b = U.backtest(queueOf([...history([]), long]), { now: NOW, tz: 'UTC', days: 10 });
+    expect(b).toMatchObject({ checked: 7, byEnd: 7, late: 0, leftOut: 1 });
+    expect(b.text).toBe(
+      "Backtest: about 10 of 10 steps were done by the end of their band (7 past days checked, played with today's limits; " +
+        '1 day left out: a task is still open and still has time).',
+    );
+  });
+
+  it('an open task the play never starts (a blocked one) has no end, so it does not make a day late', () => {
+    const blocked = task('BLOCKED', { depends_on: ['NO-SUCH'], added_at: iso(cut(10) - 60 * MIN) });
+    expect(U.backtest(queueOf([...history([]), blocked]), { now: NOW, tz: 'UTC', days: 10 })).toMatchObject({ checked: 8, byEnd: 8, late: 0, leftOut: 0 });
+  });
+
+  it('a day with many open tasks is played fewer times, never under the floor', () => {
+    expect(U.backtestRuns(3)).toBe(U.BACKTEST.runs);
+    expect(U.backtestRuns(50)).toBe(20);
+    expect(U.backtestRuns(5000)).toBe(U.BACKTEST.minRuns);
   });
 
   it('is pure reading: the queue is not changed', () => {
