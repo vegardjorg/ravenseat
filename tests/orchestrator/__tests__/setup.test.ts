@@ -698,6 +698,12 @@ describe('setup.mjs --ci: the GitHub Actions template (opt-in, never over an exi
       expect(empty.status, empty.stderr).toBe(0);
       expect(empty.stdout.trim()).toBe('gates.quick in queue.config.json is empty: nothing to run');
     }
+    // A file saved with a byte order mark is read, and the mark in the script is an escape, never a raw character.
+    expect(text).not.toContain('\u{feff}');
+    writeFileSync(file, `\u{feff}${JSON.stringify({ gates: { quick: ['echo with-bom'] } })}`);
+    const bom = job();
+    expect(bom.status, bom.stderr).toBe(0);
+    expect(bom.stdout).toMatch(/^with-bom$/m);
     config('echo plain');
     expect(job().status).not.toBe(0);
     writeFileSync(file, '{ not json');

@@ -57,7 +57,7 @@ jobs:
             const file = process.env.CONFIG_FILE;
             let list;
             try {
-              list = JSON.parse(require("fs").readFileSync(file, "utf8").replace(/^﻿/, "")).gates?.quick ?? [];
+              list = JSON.parse(require("fs").readFileSync(file, "utf8").replace(/^\u{FEFF}/u, "")).gates?.quick ?? [];
             } catch (e) {
               fail("cannot read " + file + " (is it committed?): " + String(e.message).split("\n")[0]);
             }

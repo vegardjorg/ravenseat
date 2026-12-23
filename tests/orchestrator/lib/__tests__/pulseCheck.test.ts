@@ -156,6 +156,23 @@ describe('WAKE-ONCE-1: an item that only waits on the owner is said once, and ag
       expect(await hiddenBy(text), text).toBe(true);
   });
 
+  it('an item text quoted in a question (guardAsk) asks about nothing, also cut at 300 characters', async () => {
+    const { guardAsk } = require('../../../../plugin/scripts/orchestrator/lib/wiringApply.js') as any;
+    const file = '.github/workflows/ci.yml';
+    const line = [`WIRING W: 2 open item(s) (W1 ${file}; W2 ${file}). Apply each on the base branch and commit it.`];
+    for (const full of ['the same line\n as W2 of W', `W2 of W, ${'long '.repeat(80)}`]) {
+      const q = queue();
+      const item = { id: 'W1', status: 'open', file, text: 'the same line', full };
+      q.tasks[0].wiring = [item, { id: 'W2', status: 'open', file, text: 'line W2' }];
+      q.question.Q2.text = guardAsk('W', item, 'a reason');
+      await pulse(q, line);
+      expect((await pulse(q, line)).printed, full).toEqual(line);
+      q.question.Q2.text += ' And W2 of W?';
+      await pulse(q, line);
+      expect((await pulse(q, line)).printed, full).toEqual([]);
+    }
+  });
+
   it('a JAMMED holder with a wait nobody registered a question for is said in every pulse', async () => {
     const q = queue();
     q.tasks[2].waiting_on = [];

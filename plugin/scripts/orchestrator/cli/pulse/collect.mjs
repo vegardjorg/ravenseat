@@ -503,8 +503,17 @@ export function fixRouteItems(queue, facts = {}) {
   return out;
 }
 
-/** The wiring items a question asks about, lower case: "<id> of <task>", also a list ("W1 and W2 of T"). */
-function wiringAskedIn(tokens, taskId) {
+/** The words of a question. */
+const wordsOf = (said) => said.split(/[\s,;()[\]"'`]+/).map((w) => w.replace(/[.:?!]+$/, ''));
+
+/**
+ * The wiring items a question asks about, lower case: "<id> of <task>", also a list ("W1 and W2 of T"). An item's own
+ * text, quoted as lib/wiringApply.js guardAsk does (one line, at most 300 characters), is left out: it may name another item.
+ */
+function wiringAskedIn(said, { id: taskId, wiring }) {
+  const quoted = (Array.isArray(wiring) ? wiring : []).flatMap((x) => [x?.full, x?.text]).map((t) => String(t ?? '').replace(/\s+/g, ' ').trim().slice(0, 300));
+  const longestFirst = quoted.filter(Boolean).sort((a, b) => b.length - a.length);
+  const tokens = wordsOf(longestFirst.reduce((s, t) => s.replaceAll(t, ' | '), said.replace(/\s+/g, ' ')));
   const ids = new Set();
   tokens.forEach((t, i) => {
     if (t.toLowerCase() !== 'of' || tokens[i + 1] !== taskId) return;
@@ -528,9 +537,9 @@ function openQuestionsOf(o, queue, wait) {
     .map((id) => {
       const q = queue.question[id];
       const text = String(q.text ?? '');
-      const tokens = `${text} ${q.context ?? ''}`.split(/[\s,;()[\]"'`]+/).map((w) => w.replace(/[.:?!]+$/, ''));
+      const said = `${text} ${q.context ?? ''}`;
       const names = askedAbout(q);
-      return { id, text, words: new Set(names.length ? names : tokens), wiring: wiringAskedIn(tokens, o.id) };
+      return { id, text, words: new Set(names.length ? names : wordsOf(said)), wiring: wiringAskedIn(said, o) };
     });
 }
 

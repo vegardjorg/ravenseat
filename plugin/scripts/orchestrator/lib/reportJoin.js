@@ -148,7 +148,7 @@ const JOINT_END = '[/reportJoin] End of the held reports.';
  * The bracket of such a mark written in a report, in any case and with spaces, accents or characters that show as nothing
  * between any two of its letters. It becomes "(", not nothing: taking it out would let a nested one close up to a new mark.
  */
-const GAP = String.raw`[\s\p{C}\p{M}\p{Z}\p{DI}⠀]*`;
+const GAP = String.raw`[\s\p{C}\p{M}\p{Z}\p{DI}\u{2800}]*`;
 const END_BRACKET = new RegExp(String.raw`\[(?=${GAP}\/${GAP}${[...'reportjoin'].join(GAP)})`, 'giu');
 
 /**
