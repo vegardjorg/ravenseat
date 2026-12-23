@@ -25,6 +25,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A packed task counts from its oldest part, so an owner answer given before the packing stays binding, a change made outside the queue is still warned about, and the age bonus is kept.
 - The checks workflow from `ravenseat setup --ci` also runs a `gates.quick` row with paths (a workflow you already have is not changed), the "?" on a task's panel names `/ravenseat:ask`, and `ravenseat plugins test` is refused inside a track's worktree.
 - A track no longer stands still in a permission dialog on `taskkill` or `Stop-Process` (it is refused at once with what to do instead), and the SILENT line names the tool call that got no answer and how long it has waited.
+- A security audit finding that nobody checked again stays listed as not checked again over several runs, and `ravenseat audit report` says PARTIAL when files were left out with `--exclude`, as the board does.
+- `ravenseat plugins test` reads a valid answer when a setting such as X_AUTH_ENABLED=true is set, and `ravenseat calibrate` leaves out the time the machine slept.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.

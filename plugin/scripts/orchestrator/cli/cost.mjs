@@ -876,8 +876,9 @@ export function cmdCalibrate() {
   const min = a.includes('--min') ? Number(val('--min')) : CE.MIN_SAMPLE;
   if (!Number.isInteger(min) || min < 1) die('--min must be a whole number >= 1');
   // CLW-4: an older $0 stored for a task whose client reports no token use is no cost sample (its times still count).
-  const queue = CE.repricedQueue(CM.measuredQueue(read(), { drop: false }).queue, TK.usageEvents(readTimeLog()));
-  const c = CE.calibration(queue, { windowDays: days, minSample: min });
+  const log = readTimeLog();
+  const queue = CE.repricedQueue(CM.measuredQueue(read(), { drop: false }).queue, TK.usageEvents(log));
+  const c = CE.calibration(queue, { windowDays: days, minSample: min, gaps: require('./lib/timeGaps.js').findGaps(log) });
   if (a.includes('--json')) console.log(JSON.stringify(c, null, 2));
   else {
     for (const l of CE.calibrationLines(c)) console.log(l);

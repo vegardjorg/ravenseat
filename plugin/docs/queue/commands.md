@@ -152,7 +152,7 @@ done for the class and size in the last 7 days, or in 28 days when the week has 
 measured tasks they are the plain estimate (content minutes x class weight), which the board cards and `pickable` keep.
 
 `ravenseat calibrate` shows the calibration per class: n, the median actual/estimate ratio for minutes (cycle time started to
-done) with the suggested weight, the median measured USD, the model's median for the same tasks, the cost correction
+done, without the quiet stretches of the time log, as in the board's Statistics) with the suggested weight, the median measured USD, the model's median for the same tasks, the cost correction
 factor, and whether new tasks of the class are estimated from measured data or the model. The suggested weight is advice
 only; ravenseat never changes the weights itself. The logic is `lib/costEstimate.js`.
 

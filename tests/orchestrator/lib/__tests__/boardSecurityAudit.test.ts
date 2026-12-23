@@ -10,10 +10,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 // @ts-expect-error: a plain .mjs module without types
-import { costOf, coverageOf, securityAuditReader } from '../../../../plugin/scripts/orchestrator/queue-board/data/securityAudit.mjs';
+import { costOf, securityAuditReader } from '../../../../plugin/scripts/orchestrator/queue-board/data/securityAudit.mjs';
 // @ts-expect-error: a plain .mjs module without types
 import { stateData } from '../../../../plugin/scripts/orchestrator/queue-board/data/state.mjs';
 import { CLIENT } from './boardClient';
+// @ts-expect-error: a plain .js module without types
+import ledger from '../../../../plugin/scripts/orchestrator/lib/auditLedger.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const made: string[] = [];
@@ -80,6 +82,25 @@ describe('the server: the last security audit', () => {
     expect(after(['src/p1/b.js'], ['src/p1/a.js']).run.changes).toMatchObject({ counts: { fixed: 0, not_rechecked: 1 }, notRechecked: { rows: [{ unlisted: false }] } });
   });
 
+  it('a file that another unit lists is in the run; one that no unit lists is named by its own path', () => {
+    const second = (units: object[]) =>
+      read({
+        [ONE]: { run: run(ONE), units: [unit(1, 'finding')], findings: [finding(1, { trace: [{ kind: 'entrypoint', file: 'src/p1/a.js', line: 1 }, { kind: 'sink', file: 'src/p1/z.js', line: 7 }] })] },
+        [TWO]: { run: run(TWO, { prior: ONE }), units, findings: [] },
+      }).run.changes.notRechecked.rows[0];
+    const own = unit(1, 'covered', { files: ['src/p1/z.js'], reviewed: ['src/p1/z.js'] });
+    expect(second([own, unit(2, 'covered', { files: ['src/p1/a.js'] })])).toMatchObject({ unlisted: false, where: 'src/p1/z.js:7' });
+    expect(second([own])).toMatchObject({ unlisted: true, where: 'src/p1/a.js' });
+  });
+
+  it('an open finding that no run since has checked again is still in the changes (run.json unchecked)', () => {
+    const runs = (unchecked: unknown) => ({ [ONE]: { run: run(ONE), units: [unit(1, 'planned')], findings: [] }, [TWO]: { run: run(TWO, { prior: ONE, unchecked }), units: [unit(1, 'planned')], findings: [] } });
+    const v = read(runs([finding(1)]));
+    expect(v.run.changes).toMatchObject({ counts: { not_rechecked: 1, fixed: 0 }, notRechecked: { rows: [{ title: 'Finding 1' }] } });
+    expect(JSON.stringify(v)).not.toContain('the way in');
+    for (const bad of [{}, [{ fingerprint: 'x' }]]) expect(read(runs(bad))).toMatchObject({ error: `run.json in ${TWO}`, way: 'repair', run: null });
+  });
+
   it('complete only when it was not scoped and every unit is answered; shallow, blocked and deferred are not', () => {
     const one = (units: object[], over: object = {}) => read({ [ONE]: { run: run(ONE, over), units, findings: [] } }).run.complete;
     expect(one([unit(1, 'covered'), unit(2, 'not_applicable'), unit(3, 'out_of_scope'), unit(4, 'finding')])).toBe(true);
@@ -88,7 +109,7 @@ describe('the server: the last security audit', () => {
     // A run that does not say it was the whole repo is not taken for one, and `status` alone does not make it complete.
     expect(one([unit(1, 'covered')], { partial_scope: undefined })).toBe(false);
     expect(one([unit(1, 'planned')], { status: 'complete' })).toBe(false);
-    expect(coverageOf([unit(1, 'deferred', { shallow: true }), unit(2, 'deferred')])).toMatchObject({ total: 2, done: 0, shallow: 1, deferred: 1 });
+    expect(ledger.coverageOf([unit(1, 'deferred', { shallow: true }), unit(2, 'deferred')])).toMatchObject({ total: 2, done: 0, shallow: 1, deferred: 1 });
     // The command never writes a covered unit that is shallow; a file that has one is not complete.
     expect(one([unit(1, 'covered'), unit(2, 'covered', { shallow: true })])).toBe(false);
   });
@@ -349,6 +370,14 @@ describe('Checks > Suggestions: the row security-audit', () => {
     show(read({ [ONE]: { ...PARTIAL[ONE], run: run(ONE, { cost: { tokens: 650000, usd: 1.7 } }) } }));
     expect(row().textContent).toContain('Last run: $1.70, 650,000 tokens');
     expect(row().textContent).not.toContain('not measured');
+    // Less than a cent is not shown as free.
+    show(read({ [ONE]: { ...PARTIAL[ONE], run: run(ONE, { cost: { usd: 0.004 } }) } }));
+    expect(row().textContent).toContain('Last run: under $0.01');
+  });
+
+  it('names the shallow, blocked and deferred units', () => {
+    show(read({ [ONE]: { run: run(ONE), findings: [], units: [unit(1, 'covered'), unit(2, 'deferred', { shallow: true }), unit(3, 'blocked'), unit(4, 'deferred'), unit(5, 'deferred')] } }));
+    expect(row().querySelector('[data-audit="coverage"]')?.textContent).toMatch(/^1 of 5 units done, 1 shallow, 1 blocked, 2 deferred\. /);
   });
 
   it('Show the audit goes to the section with the findings open', () => {

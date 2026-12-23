@@ -87,6 +87,18 @@ describe('redaction before writing (harmless fake values)', () => {
   it('the password of a user pair is gone behind every form of the option', () => {
     for (const c of ['curl -su t:fake-value-1 x', 'curl -sSu t:fake-value-1 x', 'curl -sut:fake-value-1 x', 'curl -U t:fake-value-1 x', 'curl --proxy-user t:fake-value-1 x', 'curl --proxy-user=t:fake-value-1 x'])
       expect(S.redactCommand(c), c).toMatch(/t:\[redacted\] x$/);
+    // A name with a space, as a Windows domain login has.
+    for (const c of ['curl -u "DOM t:fake-value-1" x', 'curl -u"DOM t:fake-value-1" x', "curl --user='DOM t:fake-value-1' x"]) {
+      expect(S.redactCommand(c), c).toMatch(/DOM t:\[redacted\] x$/);
+    }
+    // An option with a u before a colon loses its value too (it only hides more); another option keeps it.
+    expect(S.redactCommand('tool -output:dist -format:json')).toBe(`tool -output:${R} -format:json`);
+  });
+
+  it('an unquoted pair with a secret name loses its value, also with a dotted name or behind an option', () => {
+    expect(S.redactCommand('helm upgrade x --set db.password=fake-value-1 -f a.yaml')).toBe(`helm upgrade x --set db.password=${R} -f a.yaml`);
+    expect(S.redactCommand('helm upgrade x --set=a.b=1,db.password=fake-value-1')).toBe(`helm upgrade x --set=a.b=1,db.password=${R}`);
+    expect(S.redactCommand('helm upgrade x --set image.tag=v2')).toBe('helm upgrade x --set image.tag=v2');
   });
 
   it('free text (the transcript tail) gets the same treatment', () => {
@@ -207,6 +219,9 @@ describe('TRACK-NO-KILL-1: the tool call that got no answer', () => {
     ['& "C:\\Windows\\System32\\taskkill.exe" /PID 1', 'taskkill.exe /PID …'],
     ['Stop-Process -Id 4242 -Force', 'Stop-Process -Id … -Force'],
     ['./deploy.sh prod', 'deploy.sh …'],
+    // ANSI-C quotes hold a quote sign: nothing in them is read as a program.
+    ["PW=$'it\\'s hunter2 x' cmd", '… cmd'],
+    ["$'it\\'s hunter2 x' cmd", '…'],
     ['cli --password test --user git', 'cli --password … --user …'],
   ])('shows only names of %j', (command, shown) => {
     expect(S.unansweredCall(use('s', 'Bash', { command }))?.command).toBe(shown);
