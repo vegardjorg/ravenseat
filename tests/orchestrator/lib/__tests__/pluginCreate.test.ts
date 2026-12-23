@@ -231,6 +231,27 @@ describe('plugins test <name>', () => {
     expect(mask('nothing to hide')).toBe('nothing to hide');
   });
 
+  it('a setting with a secret-like name and a plain value does not break the answer', async () => {
+    const p = project();
+    await made(p);
+    const env = { X_AUTH_ENABLED: 'true', KEY_ROTATION: 'false', TOKEN_LIMIT: '4000', DB_PASS: '48151623' };
+    const { run } = stub({ stdout: '{"note":"it is true","extra":true,"n":4000,"other":false}', stderr: 'pin 48151623' });
+    const r = await PC.testPlugin('my-plugin', {}, { root: p.root, env, run });
+    expect(r).toMatchObject({ green: true, junk: false, note: 'it is true' });
+    // A number can be a password: the answer is read, and what is shown still hides it.
+    expect(r.stderr).toEqual(['pin [the value of DB_PASS]']);
+    const pin = await PC.testPlugin('my-plugin', {}, { root: p.root, env, run: stub({ stdout: '{"note":"pin 48151623","n":48151623}' }).run });
+    expect(pin).toMatchObject({ junk: false, note: 'pin [the value of DB_PASS]' });
+  });
+
+  it('a real secret value and each name under env stay masked, also a plain value of a listed name', () => {
+    const env = { X_AUTH_ENABLED: 'true', MY_TOKEN: FAKE, MY_FLAG: 'true' };
+    expect(PC.masker([], env)(`true ${FAKE}`)).toBe('true [the value of MY_TOKEN]');
+    expect(PC.masker(['MY_FLAG'], env)('is true')).toBe('is [the value of MY_FLAG]');
+    expect(PC.masker(['X_AUTH_ENABLED'], env, { numbers: false })('is true')).toBe('is [the value of X_AUTH_ENABLED]');
+    expect(PC.masker(['MY_PIN'], { MY_PIN: '48151623' }, { numbers: false })('is 48151623')).toBe('is [the value of MY_PIN]');
+  });
+
   it('refuses a name that is no plugin, an event it does not run on, and a sample that is not installed', async () => {
     const p = project();
     await made(p);
@@ -356,7 +377,8 @@ describe('the routes of the Plugins tab', () => {
     expect((await act(p, { do: 'update-look', name: 'my-plugin' })).answer).toMatchObject({ upToDate: true });
     fs.writeFileSync(path.join(dir, 'index.mjs'), '// two\n');
     const next = (await act(p, { do: 'update-look', name: 'my-plugin' })).answer;
-    expect(next).toMatchObject({ upToDate: false, given: ['push'], changes: [{ rel: 'index.mjs' }] });
+    // events: what the dialog compares with, to name the new ones before the yes.
+    expect(next).toMatchObject({ upToDate: false, given: ['push'], changes: [{ rel: 'index.mjs' }], events: ['after.merge'], laterEvents: [] });
     fs.writeFileSync(path.join(dir, 'index.mjs'), '// three\n');
     expect((await act(p, { do: 'update', name: 'my-plugin', commit: null, digest: next.digest })).answer.message).toMatch(/not the one you were shown/);
     fs.writeFileSync(path.join(dir, 'index.mjs'), '// two\n');

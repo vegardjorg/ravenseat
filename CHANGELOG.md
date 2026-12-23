@@ -25,6 +25,16 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A packed task counts from its oldest part, so an owner answer given before the packing stays binding, a change made outside the queue is still warned about, and the age bonus is kept.
 - The checks workflow from `ravenseat setup --ci` also runs a `gates.quick` row with paths (a workflow you already have is not changed), the "?" on a task's panel names `/ravenseat:ask`, and `ravenseat plugins test` is refused inside a track's worktree.
 - A track no longer stands still in a permission dialog on `taskkill` or `Stop-Process` (it is refused at once with what to do instead), and the SILENT line names the tool call that got no answer and how long it has waited.
+- A security audit finding that nobody checked again stays listed as not checked again over several runs, and `ravenseat audit report` says PARTIAL when files were left out with `--exclude`, as the board does.
+- `ravenseat plugins test` reads a valid answer when a setting such as X_AUTH_ENABLED=true is set, and `ravenseat calibrate` leaves out the time the machine slept.
+- Taking a power away from a plugin says so when another power, such as queue or all, still gives it.
+- Run now on the board starts a new adversarial review when the agent of the old one died, as the command does.
+- Start and fill --ids name the shared file when that is what holds a task while a plugin decides, and doctor weighs your own track limit.
+- The board keeps its list of other coding clients when the server cannot read it, and asks again at the next form.
+- The Playwright sample with --block stops the merge when the run failed and its report cannot be read.
+- An answer such as "alla utom 2" is no longer offered as a ready yes: a word Ravenseat does not know beside the numbers may be an exception.
+- A held answer to many questions keeps the text on what to do when your line is a no.
+- A track limit you change while a plugin is choosing the number of tracks applies at once.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
@@ -44,11 +54,13 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Fewer orchestrator turns per review: the reports of one review round arrive together with the last one (a HIGH comes at once), the pulse names a review nobody has acted on, and a track agent continued for a fix round shows as running by itself.
 - New installs give subagents a 5-minute prompt cache, which costs less to write than the 1-hour one, and /ravenseat:tune offers the same; a value you have set is kept.
 - A numbered answer such as "1,3 as you suggest" to a held merge now gives the orchestrator a ready next step to copy, as a plain short yes does, and a line that says no gives none.
+- The update dialog of a plugin names the new events it asks for, and warns when it would get rows of the time log.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive
 - On Windows, an Antigravity working folder given without a drive names the same folder through the whole check
 - Your chat lines count more exactly: a line typed before a held push never answers it, and a short yes never answers an older question when a newer one was written in quotes or code.
+- The Playwright sample asks git for uncommitted changes with the same cleaned environment as the tests.
 
 ### Added
 - A hook can be a plugin in its own folder with a title, version, events and the environment names it needs; `ravenseat plugins` lists them and turns them on and off, and `ravenseat hooks --help` now answers.
@@ -70,6 +82,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - See what waits on you in your other projects on this machine, and since when: **Other projects** in the board's Settings, and `ravenseat projects --others`.
 - A plugin can show its own panel (a number, a list, a small table or a simple chart) in Statistics or on top of Flat; you pick the place and the order on the Plugins tab.
 - The plugin `page-shots` takes before and after pictures of the pages you name when a task changed UI files. It is off until you turn it on.
+- A plugin can have its own page on the board, with a place in the menu that you turn on and move on the Plugins tab. The page reads tasks, focus and figures in a sandboxed frame that never gets the board key.
 
 ## 0.34.0 (2026-12-22)
 

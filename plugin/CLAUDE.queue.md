@@ -41,7 +41,7 @@ Other shapes match no allow rule (an owner click); the guard cannot read them.
 - No `cd` into the project or a worktree; absolute paths. Why: `cd` makes it compound.
 - Write or Edit for files, never heredoc, `cat >`, `>>`, `tee`, `Set-Content`, `Out-File`. Why: a redirect is an edit.
 - Read for files, not `cat`, `tail`, `Get-Content`. Why: Read needs no rule.
-- Queue data via `ravenseat info <id> --json`, `ravenseat state`; no `node -e`. Why: it runs any code.
+- Queue data via `ravenseat info <id> --json` (`--full`: all fields), `ravenseat state`; no `node -e`. Why: it runs any code.
 - `ravenseat merge`, never a hand `git merge`. Why: a hand merge skips gates.
 - `ravenseat`, never `node …/queue.mjs`. Why: rules match the command name.
 

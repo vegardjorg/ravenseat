@@ -406,6 +406,79 @@
   gap: var(--distance-xs);
 }
 
+/* ---- A plugin's own page (board/pluginPages.js): the frame takes the height the board has ---- */
+.board.plugin-page {
+  display: flex;
+  padding: var(--distance-md) var(--distance-lg);
+}
+
+.plugin-page-view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--distance-sm);
+  min-width: 0;
+}
+
+.plugin-page-view h2,
+.plugin-page-view p {
+  margin: 0;
+}
+
+.plugin-page-view a {
+  color: var(--color-primary);
+}
+
+.plugin-page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--distance-xs) var(--distance-md);
+}
+
+.plugin-page-head h2 {
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.plugin-page-frame {
+  flex: 1;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 240px;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-lg);
+}
+
+/* With own pages the row of tabs gives way and scrolls sideways, which also clips what sticks out at the top: the count
+   stays inside it. A long title is cut; the whole one is in the tooltip. */
+.room-option:has(.plugin-page-tab) {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.room-option:has(.plugin-page-tab) .toggles-button {
+  flex: none;
+}
+
+.room-option:has(.plugin-page-tab) .toggles-button.has-marker[data-count]::after {
+  margin-top: 0;
+}
+
+.plugin-page-tab .tab-label {
+  display: block;
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugin-page-tab .tab-label::after {
+  display: block;
+}
+
 .plugin-panel-picks select {
   min-height: 36px;
   padding: var(--distance-xs) var(--distance-sm);

@@ -29,7 +29,7 @@ const KF = keyFileArgs();
 // The policy is written out in full on purpose: a change to it must be a change to this test too.
 const CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; " +
-  "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  "connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 let root = '';
 let env: NodeJS.ProcessEnv = {};

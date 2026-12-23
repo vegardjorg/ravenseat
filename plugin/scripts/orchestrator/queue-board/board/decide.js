@@ -105,7 +105,8 @@ function drawRoomTabs() {
   const p = !plans && t.view === 'plugins';
   $('show-plugins').setAttribute('aria-selected', p ? 'true' : 'false');
   $('show-plugins').tabIndex = p ? 0 : -1;
-  const room = plans || d || c || p;
+  pluginPageTabs();
+  const room = plans || d || c || p || t.view === 'page';
   const q = $('room-queue');
   q.setAttribute('aria-selected', room ? 'false' : 'true');
   q.tabIndex = room ? -1 : 0;

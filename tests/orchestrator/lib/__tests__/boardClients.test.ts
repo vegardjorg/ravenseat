@@ -27,6 +27,52 @@ const task = (id: string, own: object = {}) => ({ id, title: `Task ${id}`, class
 const queueWith = (tasks: object[]) => ({ limits: {}, tasks, projects: {} });
 const states = (codex: string, antigravity: string) => ({ codex: { state: codex, dir: null }, antigravity: { state: antigravity, dir: null } });
 
+/** The parts of board/clients.js that keep the list, with a stand-in for the server and for a Settings page that is closed. */
+function keeper(api: () => Promise<unknown>) {
+  const src = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/queue-board/board/clients.js'), 'utf8');
+  // eslint-disable-next-line @typescript-eslint/no-implied-eval
+  return new Function('api', 'panel', `${src}\n;return { readClients, clientsLanded, known: () => clientsKnown };`)(api, { querySelector: () => null }) as {
+    readClients: (now: number) => Promise<void>;
+    clientsLanded: (d: { clients: object }, clients: unknown) => void;
+    known: () => object[];
+  };
+}
+
+describe('the list the board keeps', () => {
+  const LIST = [{ id: 'codex', state: 'installed' }];
+  // What the server sends when the rows cannot be made (api/settings.mjs clientsView).
+  const FAILED = { list: [], error: 'Could not read the other clients (EACCES).' };
+
+  it('the forms share one ask for a minute, and then ask again', async () => {
+    let asks = 0;
+    const k = keeper(async () => ((asks += 1), { clients: { list: LIST } }));
+    for (const now of [1000, 1000, 60_999]) await k.readClients(now);
+    expect(asks).toBe(1);
+    await k.readClients(61_000);
+    expect(asks).toBe(2);
+  });
+
+  it.each([
+    ['an empty list with an error', async () => ({ clients: FAILED })],
+    ['no list', async () => ({})],
+    ['no answer', async () => Promise.reject(new Error('down'))],
+  ])('%s keeps the last list for the forms, and the next form asks again', async (_what, fails) => {
+    const answers = [async () => ({ clients: { list: LIST } }), fails, async () => ({ clients: { list: [] } })];
+    const k = keeper(() => answers.shift()!());
+    await k.readClients(0);
+    await k.readClients(60_000);
+    expect(k.known()).toEqual(LIST);
+    await k.readClients(60_001);
+    expect(k.known()).toEqual([]);
+  });
+
+  it('an empty list with an error keeps the rows of Settings, with the error', () => {
+    const d = { clients: { pending: true, list: LIST } };
+    keeper(async () => ({})).clientsLanded(d, FAILED);
+    expect(d.clients).toEqual({ list: LIST, error: FAILED.error });
+  });
+});
+
 describe('GET /api/settings and its part clients', () => {
   const FILE = path.join(home, 'queue.json');
   fs.writeFileSync(FILE, JSON.stringify(queueWith([task('EX-1', { client: 'codex' })])));

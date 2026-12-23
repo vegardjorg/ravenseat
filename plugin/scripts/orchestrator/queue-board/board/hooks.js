@@ -211,6 +211,8 @@ async function readPlugins() {
     pluginsPage.error = e.message;
   }
   renderPlugins();
+  // A plugin that came, went or was switched can have a page in the menu (board/pluginPages.js).
+  if (typeof pluginPagesAsk === 'function') pluginPagesAsk();
 }
 
 const pluginFocus = (key) => [...(pluginsPage.root?.querySelectorAll('[data-focus]') ?? [])].find((x) => x.dataset.focus === key);
@@ -339,6 +341,8 @@ const eventList = (events, later = []) => [
   events.map((e, i) => [i ? ', ' : null, eventWords(e), ' ', el('code', { text: e })]),
   later.map((e, i) => [i || events.length ? ', ' : null, el('code', { text: e }), ' (needs a newer Ravenseat)']),
 ];
+const timeLogWarning = (events) =>
+  events.some(isWatched) ? el('p', { class: 'plugin-warning', text: 'It gets whole rows of the time log, which can hold your decisions and answers, setting values and reasons.' }) : null;
 const forkWarning = (l) =>
   l.mayBeFork ? el('p', { class: 'plugin-warning', text: 'This commit may come from a fork of that repository: GitHub shows the commits of forks at the same address, and this one was not found on its main branch.' }) : null;
 
@@ -363,10 +367,11 @@ function trustDialog(l) {
         pluginFact('Files', Number.isInteger(l.fileCount) ? String(l.fileCount) : 'unknown'),
         pluginFact('Runs', el('code', { text: l.run })),
         l.panels?.length ? pluginFact('Panels on the board', l.panels.map((x, i) => [i ? ', ' : null, x.title, ' ', el('code', { text: x.run })])) : null,
+        l.pages?.length ? pluginFact('Pages on the board', l.pages.map((x) => x.title).join(', ')) : null,
         pluginFact('When', l.events.length + later.length ? eventList(l.events, later) : 'Never'),
         pluginFact('Reads from your environment', l.env.length ? l.env.map((e, i) => [i ? ', ' : null, el('code', { text: e.name }), `${e.help ? ` (${e.help})` : ''}${e.set ? ', set' : e.required ? ', not set' : ', optional'}`]) : 'Nothing'),
       ),
-      l.events.some(isWatched) ? el('p', { class: 'plugin-warning', text: 'It gets whole rows of the time log, which can hold your decisions and answers, setting values and reasons.' }) : null,
+      timeLogWarning(l.events),
       forkWarning(l),
       l.cannotTurnOn ? el('p', { class: 'plugin-warning', text: `It cannot be turned on: ${l.cannotTurnOn}. You can add it and leave it off.` }) : null,
       l.cannotTurnOn ? null : el('h3', { text: 'Powers it wants' }),
@@ -471,6 +476,10 @@ async function updatePlugin(p) {
   if (l.upToDate) return void message(`${p.title} is up to date`);
   if (!pluginMayAsk(p.title, 'Update')) return;
   const powers = powerChoices(l.fresh);
+  // Only what is new: the user has said yes to the events it has.
+  const had = new Set([...p.events, ...(p.laterEvents ?? [])]);
+  const events = (l.events ?? []).filter((e) => !p.events.includes(e));
+  const later = (l.laterEvents ?? []).filter((e) => !had.has(e));
   const yes = await pluginDialog({
     title: `Update ${p.title}?`,
     body: [
@@ -479,7 +488,9 @@ async function updatePlugin(p) {
         { class: 'plugin-facts' },
         pluginFact('Version', `${l.from.version ?? 'unknown'} to ${l.version}`),
         pluginFact('Commit', l.commit ? el('code', { text: l.commit }) : 'None: a folder on this machine'),
+        events.length + later.length ? pluginFact('New: also runs when', eventList(events, later)) : null,
       ),
+      timeLogWarning(events),
       forkWarning(l),
       l.edited ? el('p', { class: 'plugin-warning', text: 'You have changed files of this plugin. The update writes over them, and your changes are lost.' }) : null,
       l.fresh.length ? [el('h3', { text: 'New powers it wants' }), powers.nodes] : null,
@@ -606,6 +617,8 @@ function installedRow(p) {
     p.notices.filter((n) => !PLUGIN_SAID.test(n)).map((n) => el('p', { class: 'plugin-meta', text: n })),
     // Where its panels stand, and in which order (board/pluginPanels.js).
     typeof pluginPanelPicker === 'function' ? pluginPanelPicker(p, pluginsPage.data.installed) : null,
+    // Which of its pages are in the menu, and where (board/pluginPages.js).
+    typeof pluginPagePicker === 'function' ? pluginPagePicker(p, pluginsPage.data.installed) : null,
     block ? el('label', { class: 'plugin-block' }, block, ' Stop the step instead of only a note') : null,
     powers.length
       ? el('ul', { class: 'plugin-powers', 'aria-label': `Powers of ${p.title}` }, powers.map((w) =>

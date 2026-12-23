@@ -38,6 +38,7 @@
 // that file was read, lookedAtAgain),
 // not_rechecked (gone, but its unit or its file was not read again; also a file that is deleted or moved), and dismissed
 // (accepted-risk, false-positive or rejected in the new run). The not_rechecked bucket is what keeps "fixed" honest.
+// One that stays unread over several runs is kept in `unchecked` of run.json (openUnchecked, priorFindings).
 //
 // SARIF 2.1.0 (toSarif) is an export, never the store: ruleId = checklist item, rules[].properties.tags = CWE ids,
 // level H/M/L = error/warning/note, needs_validation = kind review with level none, locations = the last trace step,
@@ -75,6 +76,8 @@ const TRANSITIONS = Object.freeze({
 
 const REASON_STATES = Object.freeze(['blocked', 'not_applicable', 'out_of_scope', 'deferred']);
 const ANSWER_STATES = Object.freeze(['covered', 'finding']);
+/** The states that answer a unit, for the coverage (coverageOf). */
+const DONE_STATES = Object.freeze(['covered', 'finding', 'not_applicable', 'out_of_scope']);
 const ITEM_VERDICTS = Object.freeze(['ok', 'finding', 'n/a', 'blocked']);
 const VERDICTS = Object.freeze(['confirmed', 'needs_validation', 'rejected']);
 const STATUSES = Object.freeze(['open', 'fixed', 'accepted-risk', 'false-positive']);
@@ -751,6 +754,49 @@ function diffRuns(oldRun, newRun) {
   return out;
 }
 
+/**
+ * The findings a run is compared with: those of its prior run, plus `run.unchecked` (openUnchecked). A record of the
+ * prior run wins, but not one only marked fixed: nobody had looked at that file again.
+ */
+function priorFindings(run, findings) {
+  const out = byFingerprint(findings);
+  for (const f of run?.unchecked ?? []) if ((out.get(f.fingerprint)?.status ?? 'fixed') === 'fixed') out.set(f.fingerprint, f);
+  return [...out.values()];
+}
+
+/**
+ * The open findings that `run` ({ units, findings }) did not check again, as they stood before it. The next run keeps
+ * them as `unchecked` in its run.json: they are in no findings.json any more, and a diff only looks one run back.
+ */
+function openUnchecked(before, run) {
+  return diffRuns({ findings: before }, run).not_rechecked.map((e) => e.before);
+}
+
+/** The units by state. `done`: answered and not shallow; a shallow unit is counted as shallow only, never by its state. */
+function coverageOf(units) {
+  const out = { total: units.length, done: 0, carried: 0, shallow: 0, ...Object.fromEntries(STATES.map((s) => [s, 0])) };
+  for (const u of units) {
+    if (DONE_STATES.includes(u.state) && !u.shallow) out.done += 1;
+    if (u.carried) out.carried += 1;
+    if (u.shallow) out.shallow += 1;
+    else out[u.state] += 1;
+  }
+  return out;
+}
+
+/** The --exclude globs of a run; null when the field is not in the form this version knows. A run from before it left nothing out. */
+function leftOutOf(run) {
+  if (run.excluded === undefined) return [];
+  const globs = run.excluded?.globs;
+  return Array.isArray(globs) && globs.every((g) => typeof g === 'string') ? globs : null;
+}
+
+/** Complete: the whole repo (not scoped, no file left out with --exclude) and every unit done. */
+function isComplete(run, units) {
+  const { done, total } = coverageOf(units);
+  return run.partial_scope === false && leftOutOf(run)?.length === 0 && done === total;
+}
+
 function runId(lens, date, n) {
   if (!LENS_RE.test(String(lens))) throw fail('run', 'lens', 'must be 2 to 12 lowercase letters or digits');
   const d = date instanceof Date ? date : new Date(date);
@@ -1005,6 +1051,11 @@ module.exports = {
   parseFingerprint,
   makeFinding,
   diffRuns,
+  priorFindings,
+  openUnchecked,
+  coverageOf,
+  leftOutOf,
+  isComplete,
   runId,
   isRunId,
   toSarif,

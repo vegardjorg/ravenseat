@@ -88,6 +88,18 @@ const storedOf = (queue, point) => {
 /** Whether an answer of a plugin counts now, on the order or the number of tracks. */
 const decides = (queue) => QUEUE_POINTS.some((p) => storedOf(queue, p) !== null);
 
+/**
+ * Why selectNext holds a task while a plugin decides: one text per file an active task changes too ([] when nothing does).
+ * The same rule for explain, start and fill --ids, so each names the file and not a limit that is not full.
+ */
+function sharedFileHolds(queue, task) {
+  const GU = require('./logic/guards.js');
+  if (!decides(queue) || GU.unblocks(task) || GU.isFixTask(task)) return [];
+  return require('./logic/conflicts.js')
+    .softLockOverlaps(task, queue.tasks ?? [])
+    .map((s) => `waits for ${s.with}, which changes ${s.name} too: while a plugin decides, they never run at the same time`);
+}
+
 /** compareRanking, with the tasks a plugin named first, in its order. Without a stored order: compareRanking itself. */
 function inOrder(queue, compareRanking) {
   const ids = storedOf(queue, 'order')?.ids;
@@ -111,8 +123,9 @@ function withSlots(limits, queue) {
 /**
  * Stores the answers of one fill in the queue (under the lock) and takes out the ones before. A point without a good answer
  * has none, so Ravenseat's own applies everywhere.
- * @param {{ point: string, by: string, value: any, line: string|null }[]|null} answers askAll()'s; null: nobody was asked, so
- *   the ones before stay
+ * @param {{ point: string, by: string, value: any, line: string|null, of?: number }[]|null} answers askAll()'s; null: nobody
+ *   was asked, so the ones before stay. of (slots): the limit the plugin was told. One the user has changed since applies
+ *   at once, as in withSlots.
  * @returns {string[]} the lines for the user
  */
 function store(queue, answers, now = Date.now()) {
@@ -121,12 +134,16 @@ function store(queue, answers, now = Date.now()) {
   const lines = [];
   const kept = {};
   const at = new Date(now).toISOString();
-  for (const { point, by, value, line } of answers) {
+  for (const { point, by, value, line, of: told } of answers) {
     if (line) lines.push(line);
     if (value === null) continue;
     if (point === 'slots') {
       const of = userLimit(queue);
       if (!(of > 0)) continue; // the user's own stop
+      if (told !== undefined && told !== of) {
+        lines.push(`The plugin ${by} gave ${value} tracks for your earlier limit of ${told}. Your limit is ${of} now, so that one is used.`);
+        continue;
+      }
       kept.slots = { by, at, n: value, of };
       lines.push(`Number of tracks from the plugin ${by}: ${value} (your limit is ${of}).`);
       continue;
@@ -355,7 +372,13 @@ async function askAll(queue, o) {
   if ((o.env ?? process.env)[require('./userHooks.js').ACTOR_ENV]) return null;
   const facts = { order: () => orderFacts(queue), slots: () => slotFacts(queue, o.load) };
   const points = QUEUE_POINTS.filter((p) => pickOf(o.config, p) !== null && (p !== 'slots' || userLimit(queue) > 0));
-  const answers = await Promise.all(points.map((p) => decide(p, facts[p](), o)));
+  const answers = await Promise.all(
+    points.map(async (p) => {
+      const told = facts[p]();
+      const x = await decide(p, told, o);
+      return p === 'slots' ? { ...x, of: told.limit } : x;
+    }),
+  );
   // The other point's time-out can have paused the plugin after this one answered: then this answer does not count either.
   return answers.map((x) => {
     const paused = x.value === null ? null : require('./pluginPump.js').pausedBy(o.folder, x.by);
@@ -542,6 +565,8 @@ module.exports = {
   MAX_SLOTS,
   pickOf,
   decides,
+  sharedFileHolds,
+  userLimit,
   inOrder,
   withSlots,
   store,

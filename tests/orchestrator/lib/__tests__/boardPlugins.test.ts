@@ -9,6 +9,9 @@
 // never fetched before the yes in the dialog; a plugin's own texts are text, never HTML; the empty list, a failed fetch
 // and demo mode each say what they are. The panels of plugins (queue-board/board/pluginPanels.js, PLUGIN-PANELS-1): one shows
 // in the place and the order the user picked, and markup in its data is text; what the server does is in pluginPanels.test.ts.
+// Their own pages (queue-board/board/pluginPages.js, PLUGIN-PAGES-1): a frame with allow-scripts and nothing more, a channel
+// that answers three questions with copies, and the menu the user makes. jsdom enforces no sandbox: a hostile page is tried
+// in a real browser in __tests__/pluginRoutes.test.ts, and the server is in pluginPages.test.ts.
 // =============================================================
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
@@ -45,8 +48,13 @@ let version = 0;
 let installed: any[];
 let catalog: any[];
 let onPlugin: (b: any) => Reply;
+let onPower: () => Reply;
 /** The rows of GET /api/plugins?panels=1. */
 let panelRows: any[];
+/** The rows of GET /api/plugins?pages=1, or the words of a failed answer. */
+let pageRows: any[] | string;
+let tasks: object[];
+let focus: object | undefined;
 /** Set: POST /api/plugin answers only when the test calls the function that is put here. */
 let holding: (() => void)[] | null = null;
 
@@ -72,7 +80,7 @@ const look = (over: object = {}) => ({
 const task = { id: 'EX-1', title: 'A task', project: 'ex', class: 'K', status: 'queued', priority: 100, deps: [], owned_files: [], created_at: '2026-12-20T08:00:00Z' };
 const state = () => ({
   version: `v${version}`,
-  data: { ...B.board({ settings: { projects: [{ id: 'ex', name: 'Example' }] }, tasks: [task] }), gitError: null, logo: false, features: { ...features }, checksPanel: false, ...(demo ? { demo: { on: true } } : {}) },
+  data: { ...B.board({ settings: { projects: [{ id: 'ex', name: 'Example' }] }, tasks, focus }), gitError: null, logo: false, features: { ...features }, checksPanel: false, ...(demo ? { demo: { on: true } } : {}) },
 });
 /** A new state from the server, fetched as the board does when its window gets the focus. */
 const newState = async () => {
@@ -89,14 +97,16 @@ function answer(filePath: string, body: any): Reply {
     const [only, not] = ['only', 'not'].map((k) => q.get(k)?.split(','));
     return { body: { ok: true, panels: panelRows.filter((r) => (!only || only.includes(r.id)) && !not?.includes(r.id)) } };
   }
+  if (filePath === '/api/plugins?pages=1') return typeof pageRows === 'string' ? { status: 500, body: { ok: false, message: pageRows } } : { body: { ok: true, pages: pageRows } };
   if (filePath === '/api/plugins') return { body: { ok: true, installed, problems: [], catalog, configError: null } };
   if (filePath === '/api/hooks') return { body: { ok: true, samples: catalog, own: [{ event: 'after.merge', name: 'mine.mjs', cmd: 'node mine.mjs', required: false, last: null }], configError: null } };
   if (filePath === '/api/plugin') return onPlugin(body);
+  if (filePath === '/api/plugin-power') return onPower();
   return { body: { ok: true } };
 }
 
-/** Mounts the board. kept: what the browser has kept of where the panels of plugins stand. */
-async function board(o: { hash?: string; open?: boolean; kept?: string | null } = {}) {
+/** Mounts the board. kept, pages: what the browser has kept of where the panels stand, and of the own pages in the menu. */
+async function board(o: { hash?: string; open?: boolean; kept?: string | null; pages?: string | null } = {}) {
   resetBoardWindow();
   calls = [];
   version += 1;
@@ -104,6 +114,7 @@ async function board(o: { hash?: string; open?: boolean; kept?: string | null } 
   mountBoard({
     before: () => {
       if (o.kept) localStorage.setItem('queue-board-plugin-panels', o.kept);
+      if (o.pages) localStorage.setItem('queue-board-plugin-pages', o.pages);
       (window as any).fetch = async (filePath: string, init?: { body?: string }) => {
         const body = init?.body ? JSON.parse(init.body) : null;
         calls.push({ path: filePath, body });
@@ -134,7 +145,11 @@ beforeEach(() => {
   holding = null;
   features = { ...QC.FEATURES };
   panelRows = [];
+  pageRows = [];
+  tasks = [task];
+  focus = undefined;
   installed = [plugin()];
+  onPower = () => ({ body: { ok: true } });
   catalog = [sample(), sample({ name: 'commitlint', title: 'Commit message check', purpose: 'reads commit subjects', category: 'checks' })];
   onPlugin = (b) => (b.do === 'look' ? { body: look() } : { body: { ok: true, name: 'ping', on: true, may: [], leftOut: [] } });
 });
@@ -274,6 +289,227 @@ describe('the panels of plugins', () => {
     await board();
     await lookUp();
     expect(text(dialog())).toContain('Merges today node panel.mjs');
+  });
+});
+
+describe('the own pages of plugins', () => {
+  const row = (over: object = {}) => ({ id: 'ping/week', plugin: 'ping', pluginTitle: 'Ping a room', title: 'My week', error: null, ...over });
+  const TEAM = row({ id: 'ping/team', title: 'The team' });
+  const WEEK_ON = '["ping/week"]';
+  const withPages = (over: object = {}) => plugin({ pages: [{ name: 'week', title: 'My week' }, { name: 'team', title: 'The team' }], pagesProblem: null, ...over });
+  const kept = () => localStorage.getItem('queue-board-plugin-pages');
+  const click = async (e: Element | null | undefined) => {
+    (e as HTMLElement).click();
+    await settle();
+  };
+  const tabs = () => [...$('room-option').querySelectorAll<HTMLElement>('.plugin-page-tab')];
+  const menu = () => tabs().map((x) => text(x.querySelector('.tab-label')));
+  const frame = () => main().querySelector('iframe');
+  const pick = (focus: string) => click(main().querySelector(`[data-focus="${focus}"]`));
+  const asks = () => calls.filter((c) => c.path.includes('pages='));
+  /** Opens the first own page. got: what the board sends the page; say: a message to the board. */
+  const openPage = async () => {
+    await board({ open: false, pages: WEEK_ON });
+    await click(tabs()[0]);
+    const own = frame()!.contentWindow as any;
+    const got: any[] = [];
+    own.postMessage = (data: unknown) => got.push(structuredClone(data));
+    return { got, say: (data: unknown, source: any = own) => window.dispatchEvent(new MessageEvent('message', { data, source })) };
+  };
+  beforeEach(() => {
+    installed = [withPages()];
+    pageRows = [row(), TEAM];
+  });
+
+  it('a page can be placed, moved and hidden in the menu', async () => {
+    await board();
+    expect(menu()).toEqual([]); // off until the user turns it on
+    expect(asks()).toEqual([]);
+    await pick('page-on:ping/week');
+    await pick('page-on:ping/team');
+    expect(menu()).toEqual(['My week', 'The team']);
+    expect(tabs()[0].previousElementSibling!.id).toBe('show-plugins'); // after the built-in tabs
+    expect(text(main())).toContain('1 of 2');
+
+    await pick('page-left:ping/team');
+    expect(menu()).toEqual(['The team', 'My week']);
+    await pick('page-left:ping/team'); // already first
+    expect(menu()).toEqual(['The team', 'My week']);
+    await pick('page-right:ping/team');
+    expect(menu()).toEqual(['My week', 'The team']);
+    await pick('page-right:ping/team'); // already last
+    expect(menu()).toEqual(['My week', 'The team']);
+    await pick('page-right:ping/week');
+    expect(menu()).toEqual(['The team', 'My week']);
+
+    await board({ pages: kept() }); // the same after a reload
+    expect(menu()).toEqual(['The team', 'My week']);
+    await pick('page-on:ping/team');
+    expect(menu()).toEqual(['My week']);
+    expect(kept()).toBe(WEEK_ON);
+  });
+
+  it('opens in a frame with allow-scripts and nothing more, and a new state does not draw it again', async () => {
+    await board({ open: false, pages: '["ping/week","ping/team"]' });
+    await click(tabs()[0]);
+    const f = frame()!;
+    expect(f.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(f.getAttribute('src')).toBe('/plugin-page/ping/week');
+    expect(text(main())).toContain('From the plugin Ping a room');
+    expect(tabs()[0].getAttribute('aria-selected')).toBe('true');
+    expect($('room-queue').getAttribute('aria-selected')).toBe('false');
+    await newState();
+    expect(frame()).toBe(f);
+
+    await click(tabs()[1]);
+    expect(frame()!.getAttribute('src')).toBe('/plugin-page/ping/team');
+    await click($('room-queue'));
+    expect(frame()).toBeNull();
+    expect($('room-queue').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('has an address of its own, which opens only a page the user turned on', async () => {
+    await board({ open: false, pages: WEEK_ON, hash: '#view=page&page=ping/week' });
+    expect(frame()!.getAttribute('src')).toBe('/plugin-page/ping/week');
+    expect(location.hash).toBe('#view=page&page=ping/week');
+    for (const hash of ['#view=page&page=ping/team', '#view=page', '#view=page&page=../x']) {
+      await board({ open: false, pages: WEEK_ON, hash });
+      expect(frame(), hash).toBeNull();
+      expect($('room-queue').getAttribute('aria-selected'), hash).toBe('true');
+    }
+  });
+
+  it('the message channel gives read-only data', async () => {
+    tasks = [{ ...task, status: 'waiting', content_min: 40, owned_files: ['src/hidden.ts'], notes: 'only for the board' }, { ...task, id: 'EX-2', status: 'waiting', content_min: 20, depends_on: ['EX-1'] }];
+    focus = { order: ['task:EX-1', 'task:EX-2'], now_count: 1, set_by: 'only for the board' };
+    const { got, say } = await openPage();
+    const before = calls.length;
+    say({ get: 'tasks', id: 1 });
+    say({ get: 'focus', id: 'b' });
+    say({ get: 'figures', id: { not: 'an id' } });
+    expect(got.map((x) => [x.ravenseat, x.get, x.id])).toEqual([[1, 'tasks', 1], [1, 'focus', 'b'], [1, 'figures', null]]);
+    const card = { id: 'EX-1', title: 'A task', status: 'waiting', column: 'queue', project: 'ex', feature: null, class: 'K', ready: true };
+    expect(got[0].data).toEqual([card, { ...card, id: 'EX-2', ready: false }]);
+    expect(got[1].data).toEqual([
+      { title: expect.stringContaining('EX-1'), now: true, waiting: 1, ready: 1, minutesLeft: 40 },
+      { title: expect.stringContaining('EX-2'), now: false, waiting: 1, ready: 0, minutesLeft: 20 },
+    ]);
+    // The columns docs/board.md names.
+    expect(got[2].data).toEqual({ queue: 2, proposed: 0, batch: 0, inProgress: 0, review: 0, built: 0, openTasks: 2, waitingOnYou: 0 });
+
+    say({ get: 'tasks', id: 2 }, window); // not from the frame
+    expect(got).toHaveLength(3);
+    expect(calls).toHaveLength(before); // nothing a page says reaches the server
+  });
+
+  it('a page that asks without end is answered a few times a second, and the newest question wins', async () => {
+    const { got, say } = await openPage();
+    const ids = () => got.map((x) => `${x.get} ${x.id}`);
+    const pause = () => new Promise((r) => setTimeout(r, 400)); // over one hold (300 ms)
+    for (let i = 1; i <= 50; i++) say({ get: 'tasks', id: i });
+    say({ get: 'focus', id: 'x' }); // another kind does not wait for it
+    expect(ids()).toEqual(['tasks 1', 'focus x']);
+    await pause();
+    expect(ids()).toEqual(['tasks 1', 'focus x', 'tasks 50']);
+    for (const id of [51, 52]) say({ get: 'tasks', id });
+    await click($('room-queue')); // the page is left before the turn of the last one comes
+    await pause();
+    expect(ids()).not.toContain('tasks 52');
+  });
+
+  it('the open tab is scrolled into sight when its page opens, not at every new state', async () => {
+    await board({ open: false, pages: '["ping/week","ping/team"]' });
+    const box = $('room-option');
+    Object.defineProperty(box, 'scrollWidth', { value: 900, configurable: true });
+    Object.defineProperty(box, 'clientWidth', { value: 300, configurable: true });
+    box.getBoundingClientRect = () => ({ left: 0, right: 300 }) as DOMRect;
+    for (const x of tabs()) x.getBoundingClientRect = () => ({ left: 400, right: 500 }) as DOMRect;
+    await click(tabs()[0]);
+    expect(box.scrollLeft).toBeGreaterThan(0);
+    box.scrollLeft = 0; // the user scrolls back
+    await newState();
+    expect(box.scrollLeft).toBe(0);
+    await click(tabs()[1]);
+    expect(box.scrollLeft).toBeGreaterThan(0);
+  });
+
+  it('a message the channel does not know is ignored and logged once', async () => {
+    const lines: string[] = [];
+    const warn = console.warn;
+    console.warn = (...a: unknown[]) => void lines.push(a.join(' '));
+    try {
+      const { got, say } = await openPage();
+      const before = calls.length;
+      for (const data of [{ get: 'key' }, { get: 'constructor' }, { get: '__proto__' }, { set: 'limit', value: 9 }, 'tasks', null, undefined, 7, ['tasks'], { get: ['tasks'] }]) say(data);
+      expect(got).toEqual([]);
+      expect(calls).toHaveLength(before);
+      expect(lines.filter((l) => l.includes('plugin page'))).toEqual(['The plugin page ping/week sent a message the board does not know. It can ask for: tasks, focus, figures.']);
+    } finally {
+      console.warn = warn;
+    }
+  });
+
+  it('a page that does not load gives one plain line and a link to the Plugins tab', async () => {
+    for (const bad of [[row({ error: 'the file week.html is missing' })], 'The plugins could not be read.']) {
+      pageRows = [row()];
+      await board({ open: false, pages: WEEK_ON });
+      pageRows = bad;
+      await click(tabs()[0]);
+      expect(frame()).toBeNull();
+      const lines = main().querySelectorAll('p');
+      expect(lines).toHaveLength(1);
+      expect(text(lines[0])).toMatch(/^This page did not load: .*(missing|could not be read).* Open Plugins$/);
+      await click(lines[0].querySelector('a'));
+      expect($('show-plugins').getAttribute('aria-selected')).toBe('true');
+    }
+    pageRows = [row({ error: 'the file week.html is missing' })];
+    await click($('show-plugins'));
+    expect(text(main().querySelector('[data-page-line="ping/week"]'))).toBe('My week does not load: the file week.html is missing.');
+  });
+
+  it('a plugin that is removed while its page is open leads back to the queue', async () => {
+    await openPage();
+    pageRows = [];
+    await newState();
+    expect(frame()).toBeNull();
+    expect(menu()).toEqual([]);
+    expect($('show-flat').getAttribute('aria-selected')).toBe('true');
+    expect(text($('message'))).toBe('My week is not on the board any more: its plugin is removed or off.');
+  });
+
+  it('demo mode and a Plugins tab that is off show no page, also an open one', async () => {
+    for (const off of [() => (demo = true), () => (features = { ...features, plugins: false })]) {
+      demo = false;
+      await openPage();
+      off();
+      const before = asks().length;
+      await newState();
+      expect(frame()).toBeNull();
+      expect(menu()).toEqual([]);
+      expect(asks()).toHaveLength(before);
+    }
+  });
+
+  it('the row on the Plugins tab says why a page is not shown, and names in it are text', async () => {
+    const markup = `<${['im', 'g'].join('')} src=x>`;
+    installed = [withPages({ pagesProblem: 'the plugin\'s file must have "needs": ["pages"]' }), withPages({ name: 'pong', title: 'Pong', on: [], pages: [{ name: 'x', title: markup }] })];
+    await board();
+    expect(text(main().querySelector('[data-plugin="ping"]'))).toContain('Pages that are not shown: My week, The team. Why: the plugin\'s file must have "needs": ["pages"].');
+    expect(text(main().querySelector('[data-plugin="pong"]'))).toContain(`Pages for the board: ${markup}. Turn the plugin on to show them.`);
+    expect(main().querySelector('[data-focus^="page-on:"]')).toBeNull();
+    pageRows = [row({ title: markup, pluginTitle: markup })];
+    await openPage();
+    expect(menu()).toEqual([markup]);
+    expect(text(main())).toContain(`From the plugin ${markup}`);
+    expect(document.querySelector('[src="x"]')).toBeNull();
+  });
+
+  it('broken storage gives an empty menu', async () => {
+    for (const pages of ['{', '{"a":1}', '["../x", 5, null]']) {
+      await board({ open: false, pages });
+      expect(menu(), pages).toEqual([]);
+      expect(asks(), pages).toEqual([]);
+    }
   });
 });
 
@@ -659,6 +895,40 @@ describe('installed plugins', () => {
   });
 
   it.each([
+    ['a watched event it did not have', ['after.merge', 'gate.*'], ['tokens.used'], ['gate.*', 'tokens.used'], true],
+    ['a plain event it did not have', ['after.merge', 'before.merge'], [], ['before.merge'], false],
+    ['the same events', ['after.merge'], [], [], false],
+  ])('an update that asks for %s says so before the yes', async (_what, events, laterEvents, shown, warned) => {
+    onPlugin = () => ({ body: { ok: true, name: 'ping', upToDate: false, version: '1.3.0', from: { version: '1.2.0' }, commit: COMMIT, digest: 'fake-digest', changes: [], given: [], fresh: [], later: [], leftOut: [], edited: false, events, laterEvents } });
+    await board();
+    button('Update', main()).click();
+    await settle();
+    const fact = [...dialog().querySelectorAll('dt')].find((d) => text(d) === 'New: also runs when');
+    expect([...(fact?.nextElementSibling?.querySelectorAll('code') ?? [])].map(text)).toEqual(shown);
+    expect(text(dialog()).includes('whole rows of the time log')).toBe(warned);
+  });
+
+  it('a power kept for a plugin that is off is shown as coming back, and can be taken away', async () => {
+    installed = [plugin({ on: [], may: [], stored: ['approve'] })];
+    await board();
+    expect(text(main().querySelector('[data-plugin="ping"] .plugin-powers'))).toContain('Has the power approve again when you turn it on');
+    button('Take away approve from Ping a room').click();
+    await settle();
+    expect(calls.filter((c) => c.path === '/api/plugin-power').map((c) => c.body)).toEqual([{ name: 'ping', power: 'approve' }]);
+  });
+
+  it('a power that could not be taken away: the row says why, and still shows the power', async () => {
+    installed = [plugin({ may: ['approve'] })];
+    onPower = () => ({ status: 409, body: { ok: false, message: 'queue.config.json could not be read. Nothing was changed.' } });
+    await board();
+    button('Take away approve from Ping a room').click();
+    await settle();
+    const row = main().querySelector('[data-plugin="ping"]')!;
+    expect(text(row.querySelector('[role="alert"]'))).toContain('Nothing was changed.');
+    expect(text(row.querySelector('.plugin-powers'))).toContain('Has the power approve');
+  });
+
+  it.each([
     ['Test', { ok: true, ran: false, name: 'ping', event: 'after.merge', limitSec: 30, warning: [] }],
     ['Update', { ok: true, name: 'ping', upToDate: false, version: '1.3.0', from: { version: '1.2.0' }, commit: COMMIT, digest: 'fake-digest', changes: [], given: [], fresh: [], later: [], leftOut: [], edited: false }],
   ])('%s opens no dialog when the user left the tab while it was getting ready', async (label, body) => {
@@ -792,6 +1062,17 @@ describe('catalog, create and guide', () => {
     expect(sent('on')[0].body).toEqual({ do: 'on', name: 'commitlint' });
   });
 
+  it('a sample that is there says if it is on, and only one that is not has a Turn on button', async () => {
+    installed = [];
+    catalog = [sample({ on: true, copy: 'same' }), sample({ name: 'commitlint', title: 'Commit message check', copy: 'same' }), sample({ name: 'slack', title: 'Slack note' })];
+    await board();
+    const shown = ['jira-sync', 'commitlint', 'slack'].map((name) => {
+      const row = main().querySelector(`[data-sample="${name}"]`)!;
+      return [text(row.querySelector('.badge')), [...row.querySelectorAll('button')].filter((b) => text(b) === 'Turn on').length];
+    });
+    expect(shown).toEqual([['On', 0], ['Installed, off', 0], ['', 1]]);
+  });
+
   it('create gives the folder and the text for Claude; every event offered is one the server takes', async () => {
     onPlugin = () => ({ body: { ok: true, name: 'my-ping', event: 'after.merge', folder: 'C:/p/.ravenseat/hooks/my-ping', files: ['ravenseat-plugin.json'], claude: 'Write the plugin my-ping' } });
     await board();
@@ -880,6 +1161,28 @@ describe('POST /api/plugin-power', () => {
     expect(now.hooks['after.merge']).toEqual([entry(['push']), before.hooks['after.merge'][1]]);
     expect(now.hooks['before.merge']).toEqual([{ cmd: ['node', '.ravenseat/hooks/ping/ping.mjs'], required: false }]);
     expect(now.plugins.ping).toEqual({ ...before.plugins.ping, may: ['push'] });
+  });
+
+  it('a plugin that is off has the power in its record only, and it goes from there', async () => {
+    const record = { on: false, may: ['approve', 'push'], asked: ['approve', 'push'] };
+    const { r, file } = await take({ name: 'ping', power: 'approve' }, { config: JSON.stringify({ plugins: { ping: record } }) });
+    expect(r).toEqual({ status: 200, answer: { ok: true, message: 'ping no longer has approve' } });
+    expect(JSON.parse(file)).toEqual({ plugins: { ping: { ...record, may: ['push'] } } });
+  });
+
+  it.each([
+    ['queue', 'approve', ['approve', 'queue']],
+    ['all', 'push', ['push', 'all']],
+  ])('a power that %s still gives is not said to be gone', async (by, power, may) => {
+    const { r, file } = await take({ name: 'ping', power }, { config: JSON.stringify({ hooks: { 'after.merge': [entry(may)] } }) });
+    expect(r.status).toBe(200);
+    expect(r.answer.message).toBe(`${power} is taken away from ping, but ${by} still gives it. Take away ${by} too to stop it.`);
+    expect(JSON.parse(file).hooks['after.merge']).toEqual([entry([by])]);
+  });
+
+  it('all does not give push-force, so that one is gone', async () => {
+    const { r } = await take({ name: 'ping', power: 'push-force' }, { config: JSON.stringify({ hooks: { 'after.merge': [entry(['push-force', 'all'])] } }) });
+    expect(r.answer.message).toBe('ping no longer has push-force');
   });
 
   it.each([

@@ -29,12 +29,14 @@
 //   ravenseat audit diff [<old> <new>] [--json]      by fingerprint: new, still open, fixed (only after a re-check),
 //                                                     not re-checked, dismissed. Default: the latest run and its prior.
 //   ravenseat audit report [--run <id>]               writes report.md: scope, checklist, coverage (partial when
-//                                                     scoped or not every unit is answered), findings, shallow units.
+//                                                     scoped, a file was left out with --exclude or a unit is not
+//                                                     done), findings, shallow units.
 //   ravenseat audit sarif [--run <id>] [--out <file>] writes report.sarif (SARIF 2.1.0, an export, never the store).
 //
 // FILES: <dataFolder>/audit/<run id>/ (gitignored with the data folder; findings never in tracked files):
 //   run.json (id, lens, scope, checklist version and hash, base sha, dirty flag, prior run, parts with tree hashes,
-//   status), units.json (the coverage map, written only here), log.jsonl (append-only events), findings.json (one
+//   status, `unchecked`: the open findings no run since has checked again (auditLedger.js openUnchecked), and `cost`
+//   { tokens, usd }: optional, no command writes it yet, the board shows it when it is there), units.json (the coverage map, written only here), log.jsonl (append-only events), findings.json (one
 //   record per fingerprint, sorted), report.md and report.sarif (derived). The checklist is shipped in
 //   audit-checklists/<lens>.json; a project adds items in docs/queue/audit-checklists/<lens>.json, never reusing a
 //   shipped id. A run refuses to go on when the merged checklist's hash changed since init (start a new run).
@@ -330,16 +332,21 @@ function runsOf(dataDir, short) {
     .sort((x, y) => (x.created < y.created ? -1 : x.created > y.created ? 1 : x.id < y.id ? -1 : 1));
 }
 
+/** The findings of the run in `dir`; none when it has no file yet. */
+function findingsIn(dir) {
+  const file = path.join(dir, 'findings.json');
+  return fs.existsSync(file) ? readJson(file) : [];
+}
+
 function loadRun(dataDir, id) {
   if (!A.isRunId(id)) throw fail(`${id} is not a run id such as AU-SEC-20261206`);
   const dir = runDirOf(dataDir, id);
   if (!fs.existsSync(path.join(dir, 'run.json'))) throw fail(`no run ${id} in ${auditDir(dataDir)}`);
-  const findingsFile = path.join(dir, 'findings.json');
   return {
     dir,
     run: readJson(path.join(dir, 'run.json')),
     units: readJson(path.join(dir, 'units.json')),
-    findings: fs.existsSync(findingsFile) ? readJson(findingsFile) : [],
+    findings: findingsIn(dir),
   };
 }
 
@@ -430,6 +437,7 @@ export function auditInit({ root, dataDir, lens = DEFAULTS.lens, paths = [], exc
   // A re-run: carry what is unchanged, plan the rest again; carry the findings of carried units and every dismissal.
   const prior = runsOf(dataDir, cl.short).pop() ?? null;
   let findings = [];
+  let unchecked = [];
   let carried = 0;
   if (prior) {
     const old = loadRun(dataDir, prior.id);
@@ -444,6 +452,9 @@ export function auditInit({ root, dataDir, lens = DEFAULTS.lens, paths = [], exc
     });
     const carriedIds = new Set(units.filter((u) => u.carried).map((u) => u.id));
     findings = old.findings.filter((f) => carriedIds.has(f.unit) || f.status !== 'open' || f.verdict === 'rejected');
+    // Only the findings of the run before it: its other files are not needed, so a damaged one does not stop this run.
+    const older = A.isRunId(old.run.prior) ? findingsIn(runDirOf(dataDir, old.run.prior)) : [];
+    unchecked = A.openUnchecked(A.priorFindings(old.run, older), old);
   }
   A.validateUnits(units, { itemIds });
 
@@ -468,6 +479,7 @@ export function auditInit({ root, dataDir, lens = DEFAULTS.lens, paths = [], exc
     // What init left out, so a re-run is comparable: the extension list, the --exclude globs and the files.
     excluded: { extensions: [...DEFAULTS.excludeExtensions], globs, files: [...split.excluded].sort() },
     parts: partInfo,
+    ...(unchecked.length ? { unchecked } : {}),
   };
   writeJson(path.join(dir, 'run.json'), run);
   writeJson(path.join(dir, 'units.json'), units);
@@ -626,10 +638,8 @@ export function auditRecord({ root, dataDir, runId, lens, answers, now = Date.no
     const cl = checklistFor(root, run);
     const itemIds = itemIdsOf(cl);
     const minSteps = Number(config.minSteps ?? DEFAULTS.minSteps);
-    const priorFindings = new Map();
-    if (run.prior && fs.existsSync(path.join(runDirOf(dataDir, run.prior), 'findings.json'))) {
-      for (const f of readJson(path.join(runDirOf(dataDir, run.prior), 'findings.json'))) priorFindings.set(f.fingerprint, f);
-    }
+    const priorFile = run.prior ? path.join(runDirOf(dataDir, run.prior), 'findings.json') : null;
+    const priorFindings = new Map(A.priorFindings(run, priorFile && fs.existsSync(priorFile) ? readJson(priorFile) : []).map((f) => [f.fingerprint, f]));
     const byId = new Map(units.map((u) => [u.id, u]));
     const records = new Map(existing.map((f) => [f.fingerprint, f]));
     const fresh = [];
@@ -842,7 +852,8 @@ export function auditDiff({ root, dataDir, lens, oldId, newId } = {}) {
   const priorId = oldId ?? after.run.prior;
   if (!priorId) throw fail(`${after.run.id} has no prior run to compare with`);
   const before = loadRun(dataDir, priorId);
-  const d = A.diffRuns({ units: before.units, findings: before.findings }, { units: after.units, findings: after.findings });
+  const findings = priorId === after.run.prior ? A.priorFindings(after.run, before.findings) : before.findings;
+  const d = A.diffRuns({ units: before.units, findings }, { units: after.units, findings: after.findings });
   // `new` is a bucket of the diff (the new findings), so the run ids are `from` and `to`; `old` stays for older readers.
   return { ...d, old: before.run.id, from: before.run.id, to: after.run.id };
 }
@@ -855,34 +866,23 @@ export function diffText(r) {
   ].join('\n');
 }
 
-function countStates(units) {
-  const c = Object.fromEntries(A.STATES.map((s) => [s, 0]));
-  let carried = 0;
-  let shallow = 0;
-  for (const u of units) {
-    c[u.state] += 1;
-    if (u.carried) carried += 1;
-    if (u.shallow) shallow += 1;
-  }
-  return { ...c, carried, shallow };
-}
-
 const cell = (s) => oneLine(s, 200).replace(/\|/g, '\\|');
 
 export function auditReport({ root, dataDir, runId, lens } = {}) {
   const r = resolveRun({ root, dataDir, runId, lens });
   const { run, units, findings } = r;
-  const c = countStates(units);
-  const answered = ['covered', 'finding', 'not_applicable', 'out_of_scope'];
-  const complete = !run.partial_scope && units.every((u) => answered.includes(u.state));
+  const c = A.coverageOf(units);
+  const complete = A.isComplete(run, units);
+  const leftOut = A.leftOutOf(run) ?? ['not known'];
   const lines = [];
   lines.push(`# Audit report ${run.id} (${run.lens})`, '');
   lines.push(`- Scope: ${run.scope.join(', ')}${run.partial_scope ? ' (scoped run: partial by definition)' : ''}`);
+  if (leftOut.length) lines.push(`- Left out with --exclude (partial by definition): ${leftOut.join(', ')}`);
   lines.push(`- Checklist: ${run.lens} ${run.checklist.version} (hash ${run.checklist.hash}${run.checklist.asvs_version ? `, ASVS ${run.checklist.asvs_version}` : ''})`);
   lines.push(`- Base: ${String(run.base).slice(0, 12)}${run.dirty ? ' (working tree had uncommitted changes)' : ''}; prior run: ${run.prior ?? 'none'}`);
   lines.push(
     `- Coverage: ${complete ? 'complete' : 'PARTIAL'}. ${units.length} units: covered ${c.covered} (carried ${c.carried}), finding ${c.finding}, ` +
-      `shallow ${c.shallow}, blocked ${c.blocked}, deferred ${c.deferred - c.shallow}, not applicable ${c.not_applicable}, ` +
+      `shallow ${c.shallow}, blocked ${c.blocked}, deferred ${c.deferred}, not applicable ${c.not_applicable}, ` +
       `out of scope ${c.out_of_scope}, in progress ${c.in_progress}, planned ${c.planned}.`,
   );
   lines.push('- One run never claims the repo is clean: it covers only the units and checklist items above.', '');
@@ -929,7 +929,7 @@ export function auditSarif({ root, dataDir, runId, lens, out } = {}) {
   let diff = null;
   if (r.run.prior) {
     const before = loadRun(dataDir, r.run.prior);
-    diff = A.diffRuns({ units: before.units, findings: before.findings }, { units: r.units, findings: r.findings });
+    diff = A.diffRuns({ units: before.units, findings: A.priorFindings(r.run, before.findings) }, { units: r.units, findings: r.findings });
   }
   const doc = A.toSarif({ runId: r.run.id, lens: r.run.short, findings: r.findings, rules: rulesOf(cl), diff, toolVersion: r.run.checklist.version });
   const errors = A.validateSarif(doc);

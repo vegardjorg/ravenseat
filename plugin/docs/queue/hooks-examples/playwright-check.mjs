@@ -282,12 +282,15 @@ function runGuarded(job, env) {
   });
 }
 
-const gitText = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+const gitText = (args, cwd, env = process.env) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
 
-/** What the answer says first when the files the tests run on are not the commit that is merged, else ''. */
-function uncommitted(git, folder) {
+/**
+ * What the answer says first when the files the tests run on are not the commit that is merged, else ''. git can start
+ * programs its config names (fsmonitor, filters), so it gets the environment of the tests (`env`).
+ */
+function uncommitted(git, folder, env) {
   try {
-    return git(['--no-optional-locks', 'status', '--porcelain'], folder).trim() ? 'the worktree has uncommitted changes, not in the merge. ' : '';
+    return git(['-c', 'core.fsmonitor=false', '--no-optional-locks', 'status', '--porcelain'], folder, env).trim() ? 'the worktree has uncommitted changes, not in the merge. ' : '';
   } catch {
     return 'git could not say if the worktree has uncommitted changes. ';
   }
@@ -295,7 +298,7 @@ function uncommitted(git, folder) {
 
 /**
  * The hook on one payload text: the answer object. Never throws.
- * @param {{ input: string, block?: boolean, env?: object, git?: (args: string[], cwd: string) => string, exec?: typeof runGuarded, cwd?: string }} o
+ * @param {{ input: string, block?: boolean, env?: object, git?: (args: string[], cwd: string, env?: object) => string, exec?: typeof runGuarded, cwd?: string }} o
  */
 export async function run({ input, block = false, env = process.env, git = gitText, exec = runGuarded, cwd = process.cwd() }) {
   const note = (text) => ({ note: `playwright-check: ${text}` });
@@ -328,11 +331,12 @@ export async function run({ input, block = false, env = process.env, git = gitTe
     delete runEnv.PLAYWRIGHT_JSON_OUTPUT_DIR;
     // Results and report go to a temp folder, so the worktree stays clean.
     const args = [cli, 'test', '--reporter=json', `--output=${path.join(temp, 'results')}`];
-    const changes = uncommitted(git, folder); // before the run: the tests can write files
+    const changes = uncommitted(git, folder, runEnv); // before the run: the tests can write files
     const r = await exec({ cwd: folder, args, limitMs: limitSec * 1000, temp }, runEnv);
     let report = null;
     try {
       report = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
+      readReport(report); // throws on JSON of another shape, which is no report either
     } catch {
       report = null; // answerFor says that there is none
     }

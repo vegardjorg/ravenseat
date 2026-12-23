@@ -184,8 +184,8 @@ owner click, and the guard cannot read it (in auto mode it gives the guard's `un
   halve backslashes while backticks inside `node -e "..."` run as commands.
 - Read for task output, transcripts and track files, not `cat`, `tail` or `Get-Content`. Why: Read needs no rule, and
   it reads excerpts with `offset`/`limit`.
-- Queue data through the CLI: `ravenseat info <id> --json`, `ravenseat state`; no `node -e` on `queue.json`. Why:
-  `node -e` runs any code, so no rule can allow it safely.
+- Queue data through the CLI: `ravenseat info <id> --json` (`--full`: all fields), `ravenseat state`; no `node -e` on
+  `queue.json`. Why: `node -e` runs any code, so no rule can allow it safely.
 - `ravenseat merge`, never a hand `git merge`; commits as `git commit -m "..." -- <paths>`, alone in the call. Why: a
   hand merge skips the merge guard, the gates and `set done`.
 - Always `ravenseat`, never `node plugin/scripts/orchestrator/queue.mjs`. Why: the allow rules match the command name.
