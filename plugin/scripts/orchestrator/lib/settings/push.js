@@ -145,8 +145,9 @@ const ROWS = Object.freeze([
   // 10.12-16.12 were the push.ownerAsk question right after the owner wrote "push". A hidden row, on by default by the
   // owner's word; off is today's stricter behaviour (every push asks), so on is the owner's default, not a weakening.
   row('push.chatWord', 'push', 'onoff', 'Your "push" in the chat is the push approval',
-    'On: with push.ownerAsk, a push of the base goes without the question when your newest chat line holds the word ' +
-    '"push", is under 24 h old and not spent; it also covers the CI fix re-pushes while CI on a tip it pushed is red or ' +
+    'On: with push.ownerAsk, a push of the base goes without the question when your newest chat line with the word ' +
+    '"push" is under 24 h old and not spent, and the orchestrator names every later line of yours on the push as read ' +
+    'and no stop; it also covers the CI fix re-pushes while CI on a tip it pushed is red or ' +
     'pending, and is spent once CI is green there. Whether the line means push now (a condition, a "no", a delay) is ' +
     "the orchestrator model's call before it pushes, not the guard's. The CI re-push cover outlasts your newer lines, so " +
     'the model decides on them too (a stop line holds the re-pushes). Off: every push asks again.'),

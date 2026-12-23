@@ -130,6 +130,24 @@ describe('chatWordScan (the transcript)', () => {
     expect(PB.chatWordScan(jsonl(owner('push', NOW - 5 * MIN), owner('<task-notification>done</task-notification>'), owner(loop)))).toMatchObject({ newer: false });
     expect(PB.chatWordScan(jsonl(owner('push pulse-check --until x'))).word).toBeNull();
   });
+  it('PUSH-WORD-HOLD-1: the lines after the word are given as plain words, and one still in the queue is unread', () => {
+    const scan = PB.chatWordScan(jsonl(owner('push'), owner('How is  it going?!'), owner("Hva med CI'en – går det?")));
+    expect(scan).toMatchObject({ newer: true, unread: false, later: [{ text: 'how is it going' }, { text: 'hva med ci en går det' }] });
+    const row = (operation: string, minutes: number, extra: object = {}) => JSON.stringify({ type: 'queue-operation', operation, timestamp: iso(NOW - minutes * MIN), ...extra });
+    const midTurn = JSON.stringify({ type: 'attachment', uuid: 'q9', timestamp: iso(NOW - 3 * MIN), attachment: { type: 'queued_command', prompt: 'status', origin: { kind: 'human' } } });
+    expect(PB.chatWordScan(jsonl(owner('push'), row('enqueue', 3), row('remove', 2), midTurn))).toMatchObject({ unread: false, later: [{ text: 'status' }] });
+    expect(PB.chatWordScan(jsonl(owner('push'), row('enqueue', 3), row('enqueue', 1), row('remove', 1), midTurn))).toMatchObject({ unread: true, waiting: true });
+    expect(PB.chatWordScan(jsonl(owner('push'), owner('[Subagent hand-back] go on')))).toMatchObject({ unread: true, waiting: false });
+    // A symbol is part of the line: "ok" and a thumbs down is not "ok".
+    expect(PB.chatWordScan(jsonl(owner('push'), owner('ok \u{1F44E}'), owner('100% & <b>'))).later).toMatchObject([{ text: 'ok u1f44e' }, { text: '100 u25 u3c b u3e' }]);
+  });
+  it('PUSH-WORD-HOLD-1: an owner turn takes its own queue entry; a later one stays unread', () => {
+    const row = (operation: string, minutes: number, extra: object = {}) => JSON.stringify({ type: 'queue-operation', operation, timestamp: iso(NOW - minutes * MIN), ...extra });
+    expect(PB.chatWordScan(jsonl(owner('push'), row('enqueue', 4), row('enqueue', 2), row('dequeue', 1), owner('status')))).toMatchObject({ waiting: true, later: [{ text: 'status' }] });
+    expect(PB.chatWordScan(jsonl(owner('push'), row('enqueue', 4, { content: 'status' }), row('enqueue', 2, { content: 'stop' }), owner('status')))).toMatchObject({ waiting: true });
+    // Typed at rest: what is left in the queue has lost its dequeue row.
+    expect(PB.chatWordScan(jsonl(owner('push'), row('enqueue', 4), owner('status')))).toMatchObject({ waiting: false, unread: false });
+  });
   it('a broken or cut line is skipped', () => {
     expect(PB.chatWordScan(`{"type":"us\n${owner('push')}\nnot json\n`).word?.line).toBe('push');
   });
@@ -183,6 +201,20 @@ describe('chatWordDecision', () => {
     expect(PB.chatWordDecision({ scan: { word: null, newer: false }, now: NOW }).skip).toBe(false);
     expect(PB.chatWordDecision({ scan: { word: { ...word, at: iso(NOW - 25 * HOUR) }, newer: false }, now: NOW })).toMatchObject({ skip: false, why: expect.stringMatching(/24 h/) });
     expect(PB.chatWordDecision({ scan, state: { spent: ['uuid:w1'] }, now: NOW })).toMatchObject({ skip: false, why: expect.stringMatching(/spent/) });
+  });
+  it('PUSH-WORD-HOLD-1: with the model\'s reading naming every newer line the word counts; one not named, or unread, asks', () => {
+    const later = [{ key: 'a', text: 'how is it going' }, { key: 'b', text: 'ok thanks' }];
+    const newer = { word, newer: true, later, unread: false };
+    expect(PB.chatWordDecision({ scan: newer, now: NOW })).toMatchObject({ skip: false, why: expect.stringMatching(/newer message of yours/), reading: 'how is it going / ok thanks' });
+    expect(PB.chatWordDecision({ scan: newer, now: NOW, reading: 'How is it going? / ok, thanks' })).toEqual({ skip: true, word, repush: false, read: 'how is it going / ok thanks' });
+    expect(PB.chatWordDecision({ scan: newer, now: NOW, reading: 'how is it going' }).skip).toBe(false);
+    const unread = PB.chatWordDecision({ scan: { ...newer, unread: true, waiting: false }, now: NOW, reading: 'how is it going / ok thanks' });
+    expect(unread).toMatchObject({ skip: false, why: expect.stringMatching(/the guard cannot read/) });
+    expect(unread).not.toHaveProperty('reading');
+    const waiting = PB.chatWordDecision({ scan: { ...newer, unread: true, waiting: true }, now: NOW, reading: 'how is it going / ok thanks' });
+    expect(waiting).toMatchObject({ skip: false, waiting: true, why: expect.stringMatching(/not read yet/), reading: 'how is it going / ok thanks' });
+    // The owner's words are not written to the queue's files.
+    expect(PB.chatWordMark({ mark: null, decision: { skip: true, word, repush: false, read: 'ok thanks' }, tip: TIP1, now: NOW })).not.toHaveProperty('read');
   });
   it('fix round 6 (acceptance 2 as written): a used word re-pushes while CI is not green, up to 24 h; green spends it', () => {
     const mark = { key: 'uuid:w1', tips: [TIP1], firstPushAt: iso(NOW - 10 * MIN), lastPushAt: iso(NOW - 10 * MIN), spent: false };

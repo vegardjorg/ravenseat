@@ -69,6 +69,21 @@ describe('NO-DIALOG-1: an ask becomes a text refusal (acceptance 2)', () => {
     expect(ND.questionFor('push-tag')).toBeNull();
   });
 
+  it('PUSH-WORD-HOLD-1: a held push whose word was accepted never says to wait for the word, and the way on is kept whole', () => {
+    const line = (push: object | undefined, rule = 'push-questions') => ND.held('ask', 'word '.repeat(400), { cfg: {}, rule, push }).reason;
+    const WAIT = /A push waits for the owner's own word "push"/;
+    expect(line({ accepted: true })).toMatch(/what holds this push is the question above, not the word\./);
+    expect(line({ accepted: true })).not.toMatch(WAIT);
+    const way = 'run the same push again, ending in: # reading: how is it going';
+    expect(line({ accepted: true, way }).endsWith(way)).toBe(true);
+    expect(line({ way })).not.toMatch(WAIT);
+    // A new word is needed: the line says so, with the way on for the rest.
+    expect(line({ waitsForWord: true, way })).toMatch(WAIT);
+    expect(line({ waitsForWord: true, way }).endsWith(way)).toBe(true);
+    for (const none of [undefined, {}, { accepted: false, way: null }]) expect(line(none)).toMatch(WAIT);
+    expect(line({ accepted: true, way }, 'deploy')).not.toContain(way); // the push family only
+  });
+
   it('keeps a long reason to one line of bounded length, and drops the push dialog tail too', () => {
     const out = ND.held('ask', `${'word '.repeat(400)}end.`, { cfg: {}, rule: 'deploy' });
     expect(out.reason.length).toBeLessThan(ND.HELD_MAX + 400);
