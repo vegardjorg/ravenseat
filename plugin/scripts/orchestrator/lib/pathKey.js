@@ -16,12 +16,14 @@
 //                                   rels gives it for every form in keys
 //   inside(a, b, o)                 a is b or below it (in key form)
 //   shown(p, root, o)               the path as a message shows it: below root in the case it was written, else abs
+//   localPath(p, platform)          Git Bash's /c/x and a file URL's /c:/x as C:/x, a bare drive as its root
+//   localPaths(p, base, o)          every absolute place p can name from the folder base (on win32 /x/... has two)
 //
 // Why: the guards each lower-cased "on Windows" only, so on macOS a write to `claude.md` passed the protection for
 // `CLAUDE.md` in a main tree spelled the same way, and the same for a folder named in another case. `platform` is
 // injectable so the tests can run the macOS rules anywhere. The real path uses the host's file system whatever
 // `platform` says; `real: false` skips it (a path that is only text).
-// Pure apart from fs.realpathSync (no writes); never throws.
+// Pure apart from fs.realpathSync and fs.lstatSync (no writes); never throws.
 // =============================================================
 'use strict';
 
@@ -170,4 +172,38 @@ function shown(p, root, o = {}) {
   return a.split('/').slice(-n).join('/');
 }
 
-module.exports = { folds, abs, windowsNames, asOpened, readings, key, keys, rel, rels, inside, shown };
+/**
+ * A path as Windows opens it: Git Bash's `/c/x` and a file URL's `/c:/x` are `C:/x`, and a bare drive is its root (Node
+ * reads `C:` as the hook process's own folder). Other platforms keep the path.
+ */
+function localPath(p, platform = process.platform) {
+  if (platform !== 'win32') return p;
+  return p.replace(/^[\\/]+([a-z]:)(?=[\\/]|$)/i, '$1').replace(/^[\\/]([a-z])(?=[\\/]|$)/i, '$1:').replace(/^[a-z]:$/i, '$&/');
+}
+
+/** Is the folder there? One that cannot be looked at counts as there. */
+function isThere(dir) {
+  try {
+    fs.lstatSync(dir);
+    return true;
+  } catch (e) {
+    return e?.code !== 'ENOENT';
+  }
+}
+
+/**
+ * Every place a path can name from the folder `base`, absolute: localPath's reading, and for `/x/...` on Windows also the
+ * folder `x` on base's own drive, which is what a Windows program opens. A guard judges each and the strictest answer
+ * wins. The second counts only when its first folder is there: else it names no file, and an ordinary `/c/...` would be
+ * judged as a path outside the project too.
+ */
+function localPaths(p, base, { platform = process.platform, exists = isThere } = {}) {
+  const { resolve, parse, sep } = platform === 'win32' ? path.win32 : path.posix;
+  const local = resolve(base, localPath(p, platform));
+  const asWritten = resolve(base, p);
+  if (platform !== 'win32' || asWritten === local || !/^[\\/][a-z](?:[\\/]|$)/i.test(p)) return [local];
+  const { root } = parse(asWritten);
+  return exists(root + asWritten.slice(root.length).split(sep)[0]) ? [local, asWritten] : [local];
+}
+
+module.exports = { folds, abs, windowsNames, asOpened, readings, key, keys, rel, rels, inside, shown, localPath, localPaths };

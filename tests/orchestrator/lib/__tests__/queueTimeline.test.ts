@@ -85,7 +85,7 @@ describe('the last 6 hours or the whole last day (TIMELINE-CALM-1)', () => {
   const all = (n: any): any[] => [n, ...(n.children ?? []).flatMap(all)];
   /** The tab on `payload` with `saved` in the browser's storage; draw() draws it and gives every element. */
   const tab = (saved: string | null, payload: any = null) => {
-    const drawn: { chart: any; table: any } = { chart: null, table: null };
+    const drawn: { chart: any; table: any; past: any } = { chart: null, table: null, past: null };
     const kept = { value: saved };
     const main = { children: [] as any[], append: (v: any) => main.children.push(v) };
     const view = (tag: string, attrs: any, ...children: any[]) => {
@@ -110,7 +110,7 @@ describe('the last 6 hours or the whole last day (TIMELINE-CALM-1)', () => {
       timelineSwitch: () => null,
       tlSetRows: () => undefined,
       tlDragOn: () => false,
-      timelineChart: (_d: any, rows: any) => ((drawn.chart = rows), null),
+      timelineChart: (_d: any, rows: any, _horizon: any, _range: any, past: any) => ((drawn.chart = rows), (drawn.past = past), null),
       timelineTable: (_d: any, rows: any) => ((drawn.table = rows), null),
       timelineLegend: () => null,
       timelineCannot: () => null,
@@ -153,6 +153,8 @@ describe('the last 6 hours or the whole last day (TIMELINE-CALM-1)', () => {
       first.button.attrs.onclick();
       const day = b.draw();
       expect(ids(day.drawn[display]), display).toContain('EX-9');
+      // The chart cuts its axis by the same choice; without it the day's bars would be cut at 6 hours.
+      if (display === 'chart') expect(day.drawn.past).toBe('day');
       expect(day.texts).toContain('Finished work from the whole last day.');
       expect(JSON.parse(b.kept.value as string)).toMatchObject({ display, past: 'day' });
 
