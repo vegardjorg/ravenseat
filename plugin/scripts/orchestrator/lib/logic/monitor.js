@@ -547,12 +547,14 @@ function openBlockEnd(o, from, finished) {
 
 /**
  * Per code: how many blocks overlap the last `days` days and the blocked time inside that window (an open block counts
- * up to now; one left open on a done task up to openBlockEnd). Sorted by time, then count; codes without blocks are left out.
- * @returns {{ code: string, count: number, ms: number, open: number }[]}
+ * up to now; one left open on a done task up to openBlockEnd). `median` and `largest` are of the single blocks, since one
+ * block can be nearly all of the sum. Sorted by time, then count; codes without blocks are left out.
+ * @returns {{ code: string, count: number, ms: number, open: number, median: number, largest: number }[]}
  */
 function blockerSummary(queue, { now = Date.now(), days = 7 } = {}) {
   const windowFrom = now - days * 86_400_000;
   const per = new Map();
+  const times = new Map();
   for (const o of queue?.tasks ?? []) {
     // A block left open on a finished task stops counting at the task's first step out of it (openBlockEnd), at the
     // latest when the task was done (it no longer blocks anything).
@@ -565,22 +567,33 @@ function blockerSummary(queue, { now = Date.now(), days = 7 } = {}) {
       if (!Number.isFinite(from) || !Number.isFinite(to) || to < windowFrom || from > now) continue;
       const r = per.get(b.code) ?? { code: b.code, count: 0, ms: 0, open: 0 };
       r.count += 1;
-      r.ms += Math.max(0, Math.min(to, now) - Math.max(from, windowFrom));
+      const ms = Math.max(0, Math.min(to, now) - Math.max(from, windowFrom));
+      r.ms += ms;
+      times.set(b.code, [...(times.get(b.code) ?? []), ms]);
       if (open) r.open += 1;
       per.set(b.code, r);
     }
   }
+  const { median } = require('../queueStatistics.js'); // on use: it requires queueLogic.js, which requires this file
+  for (const [code, r] of per) Object.assign(r, { median: median(times.get(code)), largest: Math.max(...times.get(code)) });
   return [...per.values()].sort((x, y) => y.ms - x.ms || y.count - x.count || x.code.localeCompare(y.code));
+}
+
+/** ageText, with the hours of a part day from 48 hours on: "4 d 17 h", where ageText says "4 d". */
+function blockedText(ms) {
+  const hours = Math.floor(Math.round(ms / 60_000) / 60);
+  return hours >= 48 && hours % 24 ? `${ageText(ms)} ${hours % 24} h` : ageText(ms);
 }
 
 /** `ravenseat blockers` as text lines. */
 function blockerLines(summary, { days = 7 } = {}) {
   if (!summary?.length) return [`No blockers recorded in the last ${days} days.`];
   return [
-    `Blockers in the last ${days} days (count, blocked time; top first):`,
+    `Blockers in the last ${days} days (count, blocked time, median and largest block; top first):`,
     ...summary.map(
       (r) =>
-        `  ${r.code.padEnd(15)} ${String(r.count).padStart(3)}  ${ageText(r.ms)}${r.open ? `  (${r.open} open)` : ''}`,
+        `  ${r.code.padEnd(15)} ${String(r.count).padStart(3)}  ${blockedText(r.ms)}` +
+        `${r.count > 1 ? `  (median ${blockedText(r.median)}, largest ${blockedText(r.largest)})` : ''}${r.open ? `  (${r.open} open)` : ''}`,
     ),
   ];
 }

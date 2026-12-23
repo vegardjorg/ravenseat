@@ -1,0 +1,1 @@
+Fixed: the Plan forecast, `ravenseat forecast` and `ravenseat blockers` count archived tasks too, so Plan and Statistics give the same dates; the forecast uses full days only and says which days it is built from

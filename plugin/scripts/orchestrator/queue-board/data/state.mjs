@@ -27,6 +27,7 @@ const CS = require('../../lib/cloudSetup.js');
 const T = require('../../lib/queueBoard.js');
 const L = require('../../lib/queueLogic.js');
 const S = require('../../lib/queueStatistics.js');
+const FC = require('../../lib/queueForecast.js');
 const KK = require('../../lib/queueConfig.js');
 const M = require('../../lib/queueMascot.js');
 const KAP = require('../../lib/queueCapacity.js');
@@ -691,6 +692,10 @@ export function stateData(ctx) {
     } catch (e) {
       console.error(`the focus evaluation failed: ${e?.message ?? e}`);
     }
+    // One copy with the archive's done tasks (archiveDoneAfterDays) for the age limits and the forecast: read only, never
+    // written back. The forecast's focus is the one the board shows.
+    const withOld = require('../../lib/queueArchive.js').withArchive(queue, ctx.FOLDER);
+    const forecast = ctx.boardForecast({ ...withOld, focus: showQueue.focus });
     const reviewFilesNow = missingFilesNow(queue, fresh);
     const data = {
       ...T.board(showQueue, {
@@ -700,7 +705,7 @@ export function stateData(ctx) {
         branches,
         branchPrefix: ctx.BRANCH_PREFIX,
         // Aging work against p85 for the class, with the archive's done tasks (archiveDoneAfterDays; audit 11.12).
-        ageLimits: S.ageBounds(require('../../lib/queueArchive.js').withArchive(queue, ctx.FOLDER)),
+        ageLimits: S.ageBounds(withOld),
         // SILENT tracks (the badge on the card; cached 60 s).
         silent: live.silent,
         // SPINNING tracks (a Decisions card after an hour; cached 60 s, as the silent ones).
@@ -757,7 +762,7 @@ export function stateData(ctx) {
         .filter((s) => s.inGear !== false)
         .map(({ key, label, kind, choices, value, help }) => ({ key, label, kind, choices, value, help })),
       // The forecast box in the Focus view (lib/queueForecast.js, a fixed seed so the version stays stable).
-      forecast: ctx.boardForecast(showQueue),
+      forecast: FC.archiveUnread(queue, withOld, ctx.FOLDER) ? FC.withoutArchive(forecast) : forecast,
       // `ravenseat wait` runs and will start an orchestrator turn when the owner acts (lib/ownerWait.js heartbeatState).
       listening,
       // The Timeline tab: shown or not (lib/queueConfig.js boardTimeline).

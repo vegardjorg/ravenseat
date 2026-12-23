@@ -1,20 +1,24 @@
 // =============================================================
 // queueForecast.js: "when will the remaining N tasks be done?" as a Monte Carlo forecast (ActionableAgile style).
 //
-// Pure functions without I/O. The data is what the queue already has:
+// Pure functions without I/O (archiveUnread alone looks at the archive file). The callers pass the queue with its archive
+// (queueArchive.withArchive): done tasks leave queue.json after some days, and the pace is mostly theirs. The data:
 //   - throughput: done tasks per calendar day (local date, timeCost.dayFor) in the window (default the last 28 days),
-//     INCLUDING the days nothing was finished (a zero day is real data: weekends, pauses, a stuck queue),
+//     INCLUDING the days nothing was finished (a zero day is real data: weekends, pauses, a stuck queue). Full days only:
+//     today is left out, so the answer does not depend on the hour. The days before the queue's first done task are left
+//     out too: it was not in use then,
 //   - remaining: the open tasks in the current focus stages (with the dependencies they pull along) when a focus
 //     applies, otherwise all waiting, running, picked and review tasks. `project` narrows it to one project.
 // One run draws a day's throughput at random (with replacement) from the window, day after day, until the drawn tasks
 // reach the remaining count; the number of days is the run's answer. After `runs` runs, p50/p85/p95 are the day counts
-// that 50/85/95 % of the runs finished within (nearest rank, like queueStatistics.percentile). Day 1 is today, so "by
-// Tue 4 Nov (4 days)" counts from today's date.
+// that 50/85/95 % of the runs finished within (nearest rank, like queueStatistics.percentile). A day is a full day of work
+// from now, so day 1 ends tomorrow. New tasks added on the way are not counted, and the paragraph says so.
 // Expected cost: `forecast` alone gives remaining x the median measured cost (cost.usd, `queue.mjs set <id> done`) per done
 // task in the window; `queueForecast` replaces it with the sum of the calibrated estimate per remaining task
 // (lib/costEstimate.js, per class and size). null when no done task in the window has a measured cost.
 // With fewer than MIN_DONE done in the window there is no forecast ("not enough data").
-// Used by `queue.mjs forecast` and the board (the Focus view and Statistics). Tested in lib/__tests__/queueForecast.test.ts.
+// Used by `queue.mjs forecast` and the board (the Focus view and Statistics). Tested in lib/__tests__/queueForecast.test.ts
+// and forecastArchive.test.ts.
 // =============================================================
 
 const L = require('./queueLogic.js');
@@ -60,11 +64,12 @@ function addDays(day, n) {
  * The forecast itself.
  * @param {{ done: { done: string, usd?: number|null }[], remaining: number, days?: number, runs?: number,
  *           rng?: () => number, now?: number, tz?: string }} input
- *   done = the done tasks (their done time and measured cost, if any); the ones outside the window are ignored.
- * @returns {{ enough: boolean, reason: string|null, remaining: number, windowDays: number, sample: number, runs: number,
- *             throughput: number[], p50: object|null, p85: object|null, p95: object|null,
+ *   done = the done tasks (their done time and measured cost, if any); the ones outside the window only tell when the
+ *   queue was first in use.
+ * @returns {{ enough: boolean, reason: string|null, remaining: number, windowDays: number, fullDays: number,
+ *             from: string|null, to: string|null, sample: number, runs: number, throughput: number[], p50: object|null, p85: object|null, p95: object|null,
  *             medianCost: number|null, costCount: number, expectedCost: number|null, today: string }}
- *   p50/p85/p95 = { days, date } (date = YYYY-MM-DD, local).
+ *   p50/p85/p95 = { days, date } (date = YYYY-MM-DD, local). fullDays, from and to = the days drawn from.
  */
 function forecast({
   done = [],
@@ -76,24 +81,31 @@ function forecast({
   tz = TK.TZ,
 } = {}) {
   const window = Math.max(1, Math.floor(Number(days) || WINDOW_DAYS));
-  const calendar = S.daysBackward(now, window, tz);
-  const today = calendar[calendar.length - 1];
+  const calendar = S.daysBackward(now, window + 1, tz);
+  const today = calendar.pop();
   const perDay = new Map(calendar.map((d) => [d, 0]));
   const costs = [];
+  let first = null;
   for (const o of done ?? []) {
     const d = o?.done ? TK.dayFor(o.done, tz) : null;
-    if (!d || !perDay.has(d)) continue;
-    perDay.set(d, perDay.get(d) + 1);
+    if (!d) continue;
+    if (first == null || d < first) first = d;
+    if (perDay.has(d)) perDay.set(d, perDay.get(d) + 1);
+    else if (d !== today) continue; // a cost measured today counts: it is no pace
     const usd = Number(o.usd);
     if (o.usd != null && Number.isFinite(usd) && usd > 0) costs.push(usd);
   }
-  const throughput = [...perDay.values()];
+  const drawn = first == null ? [] : calendar.filter((d) => d >= first);
+  const throughput = drawn.map((d) => perDay.get(d));
   const sample = throughput.reduce((a, b) => a + b, 0);
   const left = Math.max(0, Math.floor(Number(remaining) || 0));
   const medianCost = costs.length ? round2(S.median(costs)) : null;
   const base = {
     remaining: left,
     windowDays: window,
+    fullDays: drawn.length,
+    from: drawn[0] ?? null,
+    to: drawn[drawn.length - 1] ?? null,
     sample,
     runs: 0,
     throughput,
@@ -109,7 +121,7 @@ function forecast({
     return {
       ...base,
       enough: false,
-      reason: `not enough data (${sample} done in the last ${window} days, needs at least ${MIN_DONE})`,
+      reason: `not enough data (${sample} done in the last ${window} days before today, needs at least ${MIN_DONE})`,
     };
   const at = (n) => ({ days: n, date: addDays(today, n) });
   if (left === 0) return { ...base, enough: true, reason: null, p50: at(0), p85: at(0), p95: at(0) };
@@ -132,10 +144,12 @@ function forecast({
 /**
  * The remaining tasks: open tasks in the current focus stages (also the dependencies they pull along) when a focus
  * applies, otherwise waiting, running, picked and review. Proposals, cancelled, done and entries outside the queue never
- * count. `project` narrows to one project (queueLogic.projectFor).
+ * count. `project` narrows to one project (queueLogic.projectFor). Archived tasks (withArchive) are all finished and are
+ * left out first, so the ranking runs over the live queue only.
  * @returns {{ tasks: object[], focus: { name: string|null, stages: string[] } | null }}
  */
-function remainingTasks(queue, { project = null, now = Date.now() } = {}) {
+function remainingTasks(withOld, { project = null, now = Date.now() } = {}) {
+  const queue = withOld?.tasks?.some((o) => o?.archived) ? { ...withOld, tasks: withOld.tasks.filter((o) => !o?.archived) } : withOld;
   const register = queue?.projects ?? {};
   const k = L.rankingContext(queue ?? {}, now);
   const inProject = (o) => !project || L.projectFor(o, register) === project;
@@ -152,7 +166,7 @@ function remainingTasks(queue, { project = null, now = Date.now() } = {}) {
 }
 
 /**
- * The forecast for the queue: remainingTasks + the done tasks in queue.json (doneInWindow's rules: status done, a done
+ * The forecast for the queue: remainingTasks + the done tasks (doneInWindow's rules: status done, a done
  * time, not an entry outside the queue). The throughput is the whole queue's (also with --project): the queue works on
  * one thing at a time, so the pace of the whole queue is the honest one.
  */
@@ -187,7 +201,8 @@ function dayText(day) {
 
 /**
  * The short paragraph (the CLI and the board): "Focus "X": 14 tasks left. 50 %: by Tue 4 Nov (4 days), 85 %: Thu 6 Nov,
- * 95 %: Fri 7 Nov. Based on 31 done in the last 28 days. Expected cost about 42 USD."
+ * 95 %: Fri 7 Nov. Based on 31 done in 20 full days (Sat 11 Oct to Thu 30 Oct). New tasks are not counted. Expected
+ * cost about 42 USD." With archiveUnread it ends with a line that says the archive could not be read.
  */
 function forecastText(f) {
   const scope = f.focus
@@ -195,17 +210,35 @@ function forecastText(f) {
     : 'The queue';
   const what = `${scope}${f.project ? `, project ${f.project}` : ''}`;
   const left = `${f.remaining} task${f.remaining === 1 ? '' : 's'} left`;
-  if (!f.enough) return `${what}: ${left}. No forecast: ${f.reason}.`;
+  const unread = f.archiveUnread ? ' The archive could not be read, so only the done tasks still in the queue are counted.' : '';
+  if (!f.enough) return `${what}: ${left}. No forecast: ${f.reason}.${unread}`;
   if (f.remaining === 0) return `${what}: nothing left.`;
   const plural = (n) => `${n} day${n === 1 ? '' : 's'}`;
   const cost =
     f.expectedCost == null
       ? ' No measured cost yet.'
       : ` Expected cost about ${Math.round(f.expectedCost)} USD.`;
+  const days = f.from === f.to ? dayText(f.from) : `${dayText(f.from)} to ${dayText(f.to)}`;
   return (
     `${what}: ${left}. 50 %: by ${dayText(f.p50.date)} (${plural(f.p50.days)}), 85 %: ${dayText(f.p85.date)}, ` +
-    `95 %: ${dayText(f.p95.date)}. Based on ${f.sample} done in the last ${f.windowDays} days.${cost}`
+    `95 %: ${dayText(f.p95.date)}. Based on ${f.sample} done in ${f.fullDays} full day${f.fullDays === 1 ? '' : 's'} ` +
+    `(${days}). New tasks are not counted.${cost}${unread}`
   );
+}
+
+/**
+ * Is the archive there but unreadable? `joined` = queueArchive.withArchive(queue, folder), which then gives the queue as it
+ * is; only in that case is the file looked at again. The forecast then rests on the live queue alone and has to say so.
+ */
+function archiveUnread(queue, joined, folder) {
+  return joined === queue && require('./queueArchive.js').load(folder).state === 'broken';
+}
+
+/** The forecast marked as built without the archive (its paragraph too, when it has one); null stays null. */
+function withoutArchive(f) {
+  if (!f) return f;
+  const marked = { ...f, archiveUnread: true };
+  return f.text == null ? marked : { ...marked, text: forecastText(marked) };
 }
 
 /** The seed the board uses, so the same queue always gives the same numbers (and the state's version stays stable). */
@@ -232,4 +265,6 @@ module.exports = {
   queueForecast,
   dayText,
   forecastText,
+  archiveUnread,
+  withoutArchive,
 };
