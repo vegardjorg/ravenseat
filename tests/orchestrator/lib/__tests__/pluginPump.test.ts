@@ -6,11 +6,11 @@
 // through a second plugin; (3) no watching plugin: no reader; (4) the failure paths: five failed batches in a row pause only
 // that plugin, a killed reader's position is taken up, an archived or cut log gives no event twice, one reader per project,
 // a hung plugin is ended with what it started; (5) the log is never changed.
-// Unit level: temp folders, the test's own clock and a stub for the plugin's run. Only the last two describes start
-// processes: the reader twice at once, and a hung plugin with a child. The queue command: __tests__/pluginPumpCli.test.ts.
+// Unit level: temp folders, the test's own clock and a stub for the plugin's run; no process. The same with real
+// processes (a queue command, the reader twice at once, a hung plugin with a child): __tests__/pluginPumpCli.test.ts.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
-import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +22,6 @@ const TLA = require(`${LIB}/timeLogArchive.js`);
 const QL = require(`${LIB}/queueLock.js`);
 const UH = require(`${LIB}/userHooks.js`);
 const HC = require(`${LIB}/hookCatalog.js`);
-const { alive } = require(`${LIB}/treeRun.js`);
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 const temps: string[] = [];
@@ -373,48 +372,27 @@ describe('failure paths', () => {
     const r = await PP.runBatch(watchers[0], {}, '', { root: p.root, run: () => { throw new Error('ran'); } });
     expect(r.refused).toMatch(/is not a file inside the project root/);
   });
-});
 
-describe('with processes: one reader, and the end of a hung plugin', () => {
-  const env: Any = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(QUEUE_|RAVENSEAT_)/.test(k)));
-  const until = async (what: () => boolean, ms = 20_000) => {
-    const end = Date.now() + ms;
-    while (!what() && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
-    return what();
-  };
-
-  it('two starts at once give one reader, and it ends when the plugin is turned off', async () => {
+  it('two commands start the reader at once: the second gets no lock, sends nothing and leaves the first one its lock', async () => {
     const p = project({ all: ['*'] });
-    const configFile = path.join(p.root, 'queue.config.json');
-    fs.writeFileSync(configFile, JSON.stringify({ hooks: p.hooks }));
-    const args = [require.resolve(`${LIB}/pluginPump.js`), 'run', JSON.stringify({ root: p.root, folder: p.folder, log: p.log, configFile })];
-    const readers = [1, 2].map(() => spawn(process.execPath, args, { cwd: p.root, env, stdio: 'ignore', windowsHide: true }));
-    const ended = readers.map((r) => new Promise((done) => r.on('exit', done)));
-    try {
-      await Promise.race(ended); // the one that did not get the lock
-      expect(readers.filter((r) => r.exitCode === null)).toHaveLength(1);
-      expect(PP.readerRuns(p.folder)).toBe(true);
-      expect(PP.ensureReader({ ...p, configFile, env: {} })).toBe('running');
-      fs.writeFileSync(configFile, '{}');
-      expect(await until(() => readers.every((r) => r.exitCode !== null))).toBe(true);
-      expect(PP.readerRuns(p.folder)).toBe(false);
-    } finally {
-      for (const r of readers) r.kill();
-    }
-  }, 60_000);
+    const lock = path.join(p.folder, PP.LOCK_NAME);
+    const first = QL.acquire(lock, { waitMs: 0 });
+    expect(await PP.readerMain({ root: p.root, folder: p.folder, log: p.log, configFile: path.join(p.root, 'none.json') })).toBe('another reader runs');
+    expect(QL.isHeld(lock, first.me)).toBe(true);
+    expect(p.state('all')).toBeNull();
+    QL.release(lock, first.me);
+  });
 
-  it('a plugin that starts a program and hangs: both are ended at the time limit', async () => {
-    const p = project({});
-    const pidFile = path.join(p.root, 'pid');
-    fs.writeFileSync(path.join(p.root, 'child.mjs'), 'setInterval(() => {}, 1000);\n');
-    fs.writeFileSync(
-      path.join(p.root, 'hang.mjs'),
-      `import { spawn } from 'node:child_process';\nimport fs from 'node:fs';\nconst c = spawn(process.execPath, ['child.mjs'], { stdio: 'inherit', windowsHide: true });\nfs.writeFileSync('pid', process.pid + ' ' + c.pid);\nsetInterval(() => {}, 1000);\n`,
-    );
-    const r = await PP.runProgram({ argv: [process.execPath, 'hang.mjs'], input: '{}', cwd: p.root, env, timeoutMs: 3_000 });
-    expect(r).toMatchObject({ timedOut: true, refused: null });
-    const pids = fs.readFileSync(pidFile, 'utf8').split(' ').map(Number);
-    expect(pids).toHaveLength(2);
-    expect(await until(() => pids.every((pid) => !alive(pid)), 10_000)).toBe(true);
-  }, 60_000);
+  it('a plugin that hangs is ended with its whole process tree at the time limit', async () => {
+    const child: Any = Object.assign(new EventEmitter(), { pid: 4242, stderr: Object.assign(new EventEmitter(), { destroy() {} }), stdin: Object.assign(new EventEmitter(), { end() {} }) });
+    const killed: number[] = [];
+    const kill = (pid: number) => {
+      killed.push(pid);
+      child.emit('close', null);
+    };
+    const r = await PP.runProgram({ argv: ['node', 'x.mjs'], input: '{}', cwd: '.', env: {}, timeoutMs: 20, spawn: () => child, kill });
+    expect(r).toMatchObject({ exit: null, timedOut: true, refused: null });
+    expect(killed).toEqual([4242]);
+  });
 });
+
