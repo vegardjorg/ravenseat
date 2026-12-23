@@ -1,10 +1,11 @@
 // =============================================================
 // checks.js: the Checks tab: what the project has for checking its code, and prioritized suggestions, each with a button
-// that adds its investigation and planning to the queue. CHK-UI: a header with "Read N min ago" and (UXD-5) one line that
-// says these are the project's own checks, then one tab row (Suggestions, In place, Guards and failures, Secret reads)
+// that adds its investigation and planning to the queue. CHK-UI: a header with "Read N min ago" and a "?" that says what
+// the view is, then one tab row (Suggestions, In place, Guards and failures, Secret reads)
 // with a status dot and count per group, one panel each that starts with the group's state. Five badge words (CHECKS_BADGES).
-// CHK-UI-B: every panel is rows in a table (status, name, state, action), not cards; task ids are links to the task and
-// every command shown has a copy button.
+// CHK-UI-B: the panels are rows in a table (status, name, state, action), not cards; task ids are links to the task and
+// every command shown has a copy button. Guards and failures are two long lists instead (board/longlist.js): 10 rows, what
+// needs work first, each row one line that opens.
 // The sub-tab stands in the address (#view=checks&sub=guards, board/route.js). The menu item's count is checksAttention.
 //
 // The data is `ravenseat checks --json` (GET /api/checks, lib/checksCatalog.js buildReport); every write is POST /api/checks, which
@@ -654,44 +655,88 @@ const checksPlural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** A date part of an ISO time ("2026-11-10"), or '-'. */
 const checksDay = (iso) => (iso ? String(iso).slice(0, 10) : '-');
 
+/**
+ * One of the two lists under Guards and failures (board/longlist.js): 10 rows, then "Show 10 more" and "Show all", and
+ * a search above 20 rows. A search with no hit also gets a button that clears it.
+ */
+function checksLongList(o) {
+  const root = longList({ level: 4, per: 'group', ...o });
+  const field = root.querySelector('.ll-search');
+  if (!field) return root;
+  const clear = el(
+    'div',
+    { class: 'll-pager' },
+    el('button', {
+      type: 'button',
+      class: 'll-more',
+      text: 'Clear search',
+      'data-focus': `${o.key}:clear`,
+      onclick: () => {
+        field.value = '';
+        field.focus();
+        field.dispatchEvent(new Event('input'));
+      },
+    }),
+  );
+  const sync = () => {
+    if (root.querySelector('.empty')) root.append(clear);
+    else clear.remove();
+  };
+  field.addEventListener('input', sync);
+  sync();
+  return root;
+}
+
+/**
+ * A row of such a list: one line with the name, a badge, the state in words and the count, all on the button that opens
+ * it. What is open holds through a redraw (longFold). `focus` is the row's name for checksRestoreFocus.
+ */
+function checksFoldRow({ key, focus, name, badge, state, count, build }) {
+  const fold = longFold({ key, label: name, build });
+  const button = fold.querySelector('button');
+  // A name of one long word breaks instead of widening the page.
+  button.classList.add('checks-text');
+  button.style.setProperty('gap', 'var(--distance-sm)');
+  button.append(checksBadge(badge), el('span', { class: 'checks-source', text: [state, count].filter(Boolean).join(', ') }));
+  fold.setAttribute('data-focus-row', focus);
+  return fold;
+}
+
+/** What a guard needs first: one that stayed green on sabotage, then the active ones, a retired one last. */
+const checksGuardRank = (g) => (g.status === 'retired' ? 2 : g.measures?.proof?.result === 'BLIND' ? 0 : 1);
+
 /** One guard from the registry (report.guards, cli/inspection.mjs guardsBoard) as a row. */
 function checksGuardRow(g) {
   const m = g.measures ?? {};
+  const kind = GUARD_KIND[g.kind] ?? g.kind;
+  const retired = g.status === 'retired';
   const against = [g.against?.lesson, g.against?.signature ? `signature ${g.against.signature}` : null].filter(Boolean).join('; ');
-  const caught =
-    m.runs != null
-      ? `Caught ${checksPlural(m.caughtSince ?? 0, 'time')} since built (${checksPlural(m.runs, 'run')})${m.lastRed ? `, last red ${checksDay(m.lastRed)}` : ''}.`
-      : null;
-  const proof = m.proof?.result
-    ? el(
-        'span',
-        { class: 'checks-source checks-line' },
-        checksBadge(m.proof.result === 'CATCHES' ? 'active' : m.proof.result === 'BLIND' ? 'broken' : 'needs'),
-        ` Proof: ${m.proof.result}${m.proof.time ? ` (${checksDay(m.proof.time)})` : ''}`,
-      )
-    : null;
-  return el(
-    'tr',
-    { 'data-focus-row': `checks:guard:${g.id}` },
-    el(
-      'td',
-      null,
-      el('span', { text: GUARD_KIND[g.kind] ?? g.kind }),
-      // UXD-5: a retired guard is Off (one of the five badges); "retired" stays in plain words.
-      g.status === 'retired' ? [' ', checksBadge('off'), el('span', { class: 'checks-source', text: ' retired' })] : null,
-    ),
-    // The explanation is a visible second line (review M1), the name's description; the title stays as a mouse extra.
-    el(
-      'th',
-      { scope: 'row' },
-      checksNameFor(g.title, g.explain, `checks-help-guard-${checksIdPart(g.id)}`),
-      g.explain ? el('span', { id: `checks-help-guard-${checksIdPart(g.id)}`, class: 'checks-source checks-line', text: g.explain }) : null,
-    ),
-    el('td', { text: against || '-' }),
-    el('td', null, g.command ? checksCommand(g.command) : '-'),
-    el('td', null, caught ?? (proof ? null : '-'), proof),
-    el('td', { class: 'checks-nowrap' }, `${g.id}, built ${g.built}`, g.task ? [' by ', checksTaskLink(g.task)] : null),
-  );
+  const line = (...inside) => el('p', { class: 'checks-source' }, ...inside);
+  return checksFoldRow({
+    key: `checks:guard:${g.id}`,
+    focus: `checks:guard:${g.id}`,
+    name: g.title || g.id,
+    // UXD-5: a retired guard is Off (one of the five badges); "retired" stays in plain words.
+    // Kind none is a decision to build nothing, so it is not Active either.
+    badge: retired || g.kind === 'none' ? 'off' : m.proof?.result === 'BLIND' ? 'needs' : 'active',
+    state: retired ? `${kind}, retired` : kind,
+    count: m.runs != null ? `caught ${checksPlural(m.caughtSince ?? 0, 'time')}` : null,
+    build: () => [
+      g.explain ? el('p', { class: 'checks-text', text: g.explain }) : null,
+      against ? line(`Against: ${against}`) : null,
+      g.command ? line('Command: ', checksCommand(g.command)) : null,
+      m.runs != null
+        ? line(`Caught ${checksPlural(m.caughtSince ?? 0, 'time')} since built (${checksPlural(m.runs, 'run')})${m.lastRed ? `, last red ${checksDay(m.lastRed)}` : ''}.`)
+        : null,
+      m.proof?.result
+        ? line(
+            checksBadge(m.proof.result === 'CATCHES' ? 'active' : m.proof.result === 'BLIND' ? 'broken' : 'needs'),
+            ` Proof: ${m.proof.result}${m.proof.time ? ` (${checksDay(m.proof.time)})` : ''}`,
+          )
+        : null,
+      line(`${g.id}, built ${g.built}`, g.task ? [' by ', checksTaskLink(g.task)] : null),
+    ],
+  });
 }
 
 /** A section heading in a panel, with the section's explanation as its help (no paragraph that pushes the rows down). */
@@ -708,7 +753,15 @@ function checksGuardsSection(guards) {
     ...checksSectionTitle('Guards', `The guards this project has built and what each one guards against (${guards.file}, tracked in git).`, 'checks-help-guards'),
     guards.error ? el('p', { class: 'setting-error', text: `The guard registry has a mistake: ${guards.error}` }) : null,
     list.length
-      ? checksTable('Guards', ['Kind', 'Guard', 'Against', 'Command', 'Caught', 'Built'], [el('tbody', null, ...list.map(checksGuardRow))])
+      ? checksLongList({
+          key: 'checks:guards',
+          label: 'Guards',
+          rows: [...list].sort((a, b) => checksGuardRank(a) - checksGuardRank(b)),
+          row: checksGuardRow,
+          rowKey: (g) => String(g.id),
+          search: 'Search the guards',
+          text: (g) => [g.title, g.id, g.explain, g.against?.lesson, g.command, g.task].filter(Boolean).join(' '),
+        })
       : el('p', { class: 'checks-text', text: 'No guards in the registry yet. A built inspection proposal adds one.' }),
   ].filter(Boolean);
 }
@@ -802,73 +855,74 @@ function checksPrecisionSection(precision) {
 /** UXD-5: a repeated failure's status as one of the five badges (CHECKS_BADGES); the exact status is plain text beside it. */
 const INSPECTION_BADGE = { due: 'needs', proposed: 'suggested', approved: 'active', built: 'active', watching: 'off', rejected: 'off', snoozed: 'off' };
 
+/** The order of the failures without a built guard: what waits for a step first, what the owner put aside last. */
+const INSPECTION_ORDER = ['due', 'proposed', 'built', 'approved', 'snoozed', 'rejected'];
+/**
+ * Why a finished proposal still leaves the failure without a guard, from its entries in the registry: 'no guard' (kind
+ * none) or 'guard retired'; null when a guard stands, or the registry has no entry for it.
+ */
+function checksNoGuard(e, guards) {
+  const own = e.status === 'built' && e.proposal ? guards.filter((g) => g.task === e.proposal) : [];
+  if (!own.length || own.some((g) => g.kind !== 'none' && g.status !== 'retired')) return null;
+  return own.some((g) => g.kind !== 'none') ? 'guard retired' : 'no guard';
+}
+/** The failure has its guard: only then may its row be folded away. A built one without its registry entry still needs a step. */
+const checksHasGuard = (e) => e.status === 'built' && !e.unregistered && !e.noGuard;
+const checksFailureKey = (e) => String(e.id ?? e.key ?? e.name);
+
 /** One repeated failure (report.inspection.entries, lib/inspection.js boardData) as a row; its proposal is a task link. */
 function checksInspectionRow(e) {
-  const status = INSPECTION_STATUS[e.status] ?? e.status;
   const linked = e.proposal && ['proposed', 'approved', 'built'].includes(e.status);
   const where = (e.sources ?? []).map((x) => (x === 'ci' ? 'CI' : 'gates')).join(', ');
   // The kind is the owner's choice (lib/guardRegistry.js KINDS), so this is no command to copy as it is (review L2): the
   // code names the placeholder and the line lists the kinds, with no Copy button.
   const command = `ravenseat guards add --from-task ${e.proposal} --kind <kind>`;
-  const failureId = `checks-help-failure-${checksIdPart(e.id ?? e.key ?? e.name)}`;
-  return el(
-    'tr',
-    { 'data-focus-row': `checks:failure:${e.id ?? e.key ?? e.name}` },
-    el(
-      'td',
-      { class: 'checks-nowrap' },
-      checksBadge(INSPECTION_BADGE[e.status] ?? 'off'),
-      ' ',
-      el('span', { class: 'checks-source', text: status }),
-      linked ? [el('span', { class: 'hidden-for-eye', text: ':' }), ' ', checksTaskLink(e.proposal)] : null,
-    ),
-    // The excerpt is a visible second line (review M1), the name's description; the title stays as a mouse extra.
-    el(
-      'th',
-      { scope: 'row' },
-      checksNameFor(e.name, e.excerpt ? `Excerpt: ${e.excerpt}` : null, failureId),
-      e.excerpt ? el('code', { id: failureId, class: 'checks-line', text: e.excerpt }) : null,
-    ),
-    el('td', { text: `${checksPlural(e.count, 'red run')}, ${checksPlural(e.incidents, 'incident')} (${where})` }),
-    el('td', { class: 'checks-nowrap', text: `${checksDay(e.lastSeen)}${e.snoozedUntil ? `, snoozed until ${checksDay(e.snoozedUntil)}` : ''}` }),
-    el(
-      'td',
-      null,
-      e.unregistered
-        ? ['Not in the guard registry yet: ', el('code', { text: command }), el('span', { class: 'checks-source checks-line', text: 'Kind: gate, instruction, review or none.' })]
-        : null,
-    ),
-  );
+  const key = `checks:failure:${checksFailureKey(e)}`;
+  const line = (...inside) => el('p', { class: 'checks-source' }, ...inside);
+  return checksFoldRow({
+    key,
+    focus: key,
+    name: e.name || checksFailureKey(e),
+    badge: e.unregistered ? 'needs' : e.noGuard ? 'off' : (INSPECTION_BADGE[e.status] ?? 'off'),
+    state: e.unregistered ? 'Built, not in the guard registry' : [INSPECTION_STATUS[e.status] ?? e.status, e.noGuard].filter(Boolean).join(', '),
+    count: checksPlural(e.count, 'red run'),
+    build: () => [
+      e.excerpt ? longText({ key: `${key}:log`, text: e.excerpt, tag: 'code', lines: 3 }) : null,
+      line(`${checksPlural(e.count, 'red run')}, ${checksPlural(e.incidents, 'incident')}${where ? ` (${where})` : ''}.`),
+      line(`Last seen ${checksDay(e.lastSeen)}${e.snoozedUntil ? `, snoozed until ${checksDay(e.snoozedUntil)}` : ''}.`),
+      linked ? line('Proposal: ', checksTaskLink(e.proposal)) : null,
+      e.unregistered ? line('Add it to the guard registry: ', el('code', { text: command }), '. Kind: gate, instruction, review or none.') : null,
+    ],
+  });
 }
 
 /** The Repeated failures section: the inspection queue's entries from the last scan (ravenseat inspection, the pulse). */
-function checksInspectionSection(insp) {
+function checksInspectionSection(insp, guards = []) {
   if (!insp) return [];
   const help = `A failure that goes red the same way ${insp.minRepeats} or more times (separate tasks or commits) within ${insp.windowDays} days becomes one proposal: add a guard, or nothing. You decide.`;
   const title = checksSectionTitle('Repeated failures', insp.mode === 'off' ? null : help, 'checks-help-failures');
   // UXD-5: inspection.mode is not in Settings (an internal key), so the line names the command, not a dead place.
   if (insp.mode === 'off')
     return [...title, el('p', { class: 'checks-text' }, 'The inspection queue is off. Turn it on: ', checksCommand('ravenseat settings set inspection.mode on'))];
-  const list = (insp.entries ?? []).filter((e) => e.status !== 'watching');
-  const closed = list.filter((e) => e.status === 'rejected' || e.status === 'snoozed');
-  const active = list.filter((e) => e.status !== 'rejected' && e.status !== 'snoozed');
-  const out = [
+  const list = (insp.entries ?? []).filter((e) => e.status !== 'watching').map((e) => ({ ...e, noGuard: checksNoGuard(e, guards) }));
+  if (!list.length) return [...title, el('p', { class: 'checks-text', text: 'Nothing has gone red the same way more than once.' })];
+  const rank = (e) => (e.noGuard ? INSPECTION_ORDER.length : INSPECTION_ORDER.indexOf(e.status));
+  const open = list.filter((e) => !checksHasGuard(e)).sort((a, b) => rank(a) - rank(b));
+  return [
     ...title,
-    active.length
-      ? checksTable('Repeated failures', ['Status', 'Failure', 'Red runs', 'Last seen', 'Action'], [el('tbody', null, ...active.map(checksInspectionRow))])
-      : el('p', { class: 'checks-text', text: closed.length ? 'No active repeated failures.' : 'Nothing has gone red the same way more than once.' }),
+    checksLongList({
+      key: 'checks:failures',
+      label: 'Repeated failures',
+      groups: [
+        { key: 'open', label: 'Without a built guard', rows: open },
+        { key: 'built', label: 'Guard built', rows: list.filter(checksHasGuard), fold: true, open: false },
+      ],
+      row: checksInspectionRow,
+      rowKey: checksFailureKey,
+      search: 'Search the failures',
+      text: (e) => [e.name, e.id, e.excerpt, INSPECTION_STATUS[e.status], e.proposal].filter(Boolean).join(' '),
+    }),
   ];
-  if (closed.length) {
-    out.push(
-      el('p', { class: 'checks-fold-head' }, checksExpand('failures-closed', `Rejected and snoozed (${closed.length})`, 'checks-failures-closed')),
-      el(
-        'div',
-        { id: 'checks-failures-closed', class: 'checks-fold', hidden: !t.checks.open.has('failures-closed') },
-        checksTable('Rejected and snoozed failures', ['Status', 'Failure', 'Red runs', 'Last seen', 'Action'], [el('tbody', null, ...closed.map(checksInspectionRow))]),
-      ),
-    );
-  }
-  return out;
 }
 
 // ---- CHK-UI: the status strip, the sub-tabs and their panels ----
@@ -878,9 +932,8 @@ function checksInspectionSection(insp) {
  * (#view=checks&sub=guards, board/route.js ROUTE_CHECKS_SUBS). Secret reads only shows when the report has them.
  */
 // BOARD-SETTINGS-TIPS-1 (owner 19.12: "Forklaring på faner i checks. Hva er secret reads?"): `about` is the tab's one
-// plain line, shown under the tab row while the tab is chosen and as the tab's tooltip (board/tips.js data-tip), the
-// same engine as the Settings tips. Facts from the code: the In place list is read from the files (cli/checks.mjs), the
-// secret reads are counted for 7 days (secretReadFacts) and logged by default (lib/secretReads.js modeOf).
+// plain line, shown under the tab row while the tab is chosen, and nowhere else (BOARD-CHECKS-1). Facts from the code: the
+// In place list is read from the files (cli/checks.mjs), the secret reads are counted for 7 days (secretReadFacts) and logged by default (lib/secretReads.js modeOf).
 const CHECKS_SUBS = [
   {
     key: 'suggestions',
@@ -1164,7 +1217,8 @@ function checksGroupLine(row) {
   return el(
     'p',
     { class: 'checks-text checks-group-line', 'data-group': row.key, 'data-status': row.status },
-    checksStatusPill(row.status),
+    // No "Active" beside a zero: there is nothing there that could be active.
+    row.status === 'ok' && !row.count ? null : checksStatusPill(row.status),
     ` ${row.state}${row.age && row.age !== '-' ? ` (${row.age})` : ''} `,
     checksNext(row),
   );
@@ -1210,7 +1264,6 @@ function checksTabs(rows, sub) {
           'aria-controls': `checks-panel-${x.key}`,
           tabindex: x.key === sub ? '0' : '-1',
           'data-focus': `checks:tab:${x.key}`,
-          'data-tip': x.about,
           onclick: () => chooseChecksSub(x.key, true),
         },
         // UXD-5: a status dot per group (tone token), the label with its count, and the status word for a screen reader.
@@ -1369,7 +1422,7 @@ function checksTabAbout(sub) {
 /** The panel of one sub-tab. */
 function checksPanelContent(r, sub) {
   if (sub === 'inplace') return checksInPlacePanel(r);
-  if (sub === 'guards') return [...checksInspectionSection(r.inspection), ...checksGuardsSection(r.guards), ...checksPrecisionSection(r.recipePrecision)];
+  if (sub === 'guards') return [...checksInspectionSection(r.inspection, r.guards?.guards), ...checksGuardsSection(r.guards), ...checksPrecisionSection(r.recipePrecision)];
   if (sub === 'secrets') return checksSecretReadsSection(r.secretReads);
   return checksSuggestionsPanel(r);
 }
@@ -1406,13 +1459,9 @@ function checksRestoreFocus(view, sub) {
 }
 
 /**
- * UXD-5: the one line under the heading that says what the view is: the project's own checks (bring your own: its
- * stack, its tools), read from its files and not run by Ravenseat, and suggestions that become tasks made for its stack.
+ * The header: the title, the room's "?", "Rescan config" and the stamp "Read N min ago". What the view is stands behind the
+ * "?" (board/helptexts.js checks.page).
  */
-const CHECKS_INTRO =
-  "Overview of your project's own checks. Suggestions become tasks made for your stack. Read from your files, nothing was run: this shows what is set up, not that it works.";
-
-/** The header: the title, the room's "?", "Rescan config", the stamp "Read N min ago" and the line that says what this is. */
 function checksHeader(r) {
   const stamp = r ? el('span', { class: 'checks-stamp', text: `Read ${checksAge(r.scannedAt)}` }) : null;
   return el(
@@ -1430,7 +1479,6 @@ function checksHeader(r) {
       onclick: () => getChecks(true),
     }),
     stamp,
-    el('p', { class: 'checks-text checks-note checks-intro', text: CHECKS_INTRO }),
   );
 }
 

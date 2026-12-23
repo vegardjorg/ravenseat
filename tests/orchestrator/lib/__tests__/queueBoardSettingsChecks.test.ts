@@ -193,22 +193,16 @@ describe('UXD-5 Settings: four balanced tabs and one Diagnostics & config file f
 });
 
 describe('UXD-5 Checks: one line on the model, one tab row with dots, five badge words (acceptance 2)', () => {
-  it('one line under the heading says these are the project\'s own checks and that suggestions become tasks', () => {
-    const { checksHeader, CHECKS_INTRO } = load(CHECKS, ['CHECKS_INTRO', 'checksHeader'], {
+  it('the header has the title, the "?" that says what the view is, and Rescan config, with no introduction of its own', () => {
+    const { checksHeader } = load(CHECKS, ['checksHeader'], {
       el,
       t: { checks: { fetching: false } },
       toggletip: () => el('button', { text: '?' }),
       getChecks: () => {},
       checksAge: () => '2 min ago',
     });
-    expect(CHECKS_INTRO).toBe(
-      "Overview of your project's own checks. Suggestions become tasks made for your stack. Read from your files, nothing was run: this shows what is set up, not that it works.",
-    );
     const head = checksHeader({ scannedAt: '2026-12-17T10:00:00Z' });
-    const words = texts(head);
-    expect(words[0]).toBe('Checks');
-    expect(words).toContain('Rescan config');
-    expect(words.filter((x) => x === CHECKS_INTRO)).toHaveLength(1);
+    expect(texts(head)).toEqual(['Checks', '?', 'Rescan config', 'Read 2 min ago']);
     expect(code(CHECKS)).not.toMatch(/'Read again'/);
   });
 
@@ -327,7 +321,9 @@ describe('UXD-5 Checks: one line on the model, one tab row with dots, five badge
     expect(texts(secTree).join(' ')).toContain('ravenseat settings set guards.secretReads block');
 
     // U7: Guard row surfaces sabotage proof (BLIND / CATCHES) using checksBadge.
-    const guardMod = load(CHECKS, ['GUARD_KIND', 'CHECKS_BADGES', 'checksNoWrap', 'checksBadge', 'checksPlural', 'checksDay', 'checksIdPart', 'checksNameFor', 'checksGuardRow'], {
+    // The row is one line that opens (boardChecksList.test.ts), so its fold is drawn open here.
+    const guardMod = load(CHECKS, ['GUARD_KIND', 'CHECKS_BADGES', 'checksNoWrap', 'checksBadge', 'checksPlural', 'checksDay', 'checksGuardRow'], {
+      checksFoldRow: (o: { badge: string; build: () => unknown[] }) => el('div', { 'data-badge': o.badge }, ...o.build()),
       el: (tag: string, props: Record<string, unknown> | null, ...children: unknown[]) => ({
         ...el(tag, props, ...children),
         style: { setProperty: () => {} },
@@ -344,6 +340,7 @@ describe('UXD-5 Checks: one line on the model, one tab row with dots, five badge
       measures: { runs: 10, caughtSince: 1, proof: { result: 'BLIND', time: '2026-12-19T10:00:00Z' } },
     });
     expect(texts(gRow).join(' ')).toContain('Proof: BLIND');
+    expect(gRow.props['data-badge']).toBe('needs');
 
     // Accurate tab counts: Suggestions excludes quiet ideas; In place counts rows; Guards excludes retired/rejected/snoozed.
     const stripMod = load(CHECKS, ['CHECKS_SUBS', 'CHECKS_LEVELS', 'CHECKS_STATUS', 'checksPlural', 'checksAge', 'checksStripRows'], {
