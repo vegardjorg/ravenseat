@@ -53,7 +53,7 @@ const SCRIPT_PART = /^[A-Za-z0-9._-]+$/;
  * Characters that can change or hide what a terminal shows: control, format (bidi, zero width), line separators, lone
  * surrogates (Cs), everything Unicode shows as nothing, and the blank braille pattern.
  */
-const UNSHOWN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}⠀]/u;
+const UNSHOWN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u{2800}]/u;
 const UNSHOWN_RUNS = new RegExp(`${UNSHOWN.source}+`, 'gu');
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);

@@ -139,12 +139,24 @@ function taskEvents(o, was, now, add) {
   }
 }
 
-/** An event's data with every text in it redacted, as the time log's remark is (lib/storeText.js). */
-function redacted(v) {
+/**
+ * Ids and the queue's own words. They are sent as they are: a value in .env that is also such a word (MODE=review) would
+ * hide it, and a plugin compares them.
+ */
+const PLAIN = new Set(['status', 'from', 'to', 'kind', 'change', 'commit', 'branch', 'question', 'finding', 'plan', 'class', 'type', 'project']);
+/** The same in a review finding (`item`). */
+const PLAIN_ITEM = new Set(['key', 'status']);
+
+function redactedText(v) {
   if (typeof v === 'string') return require('./storeText.js').storeText(v);
-  if (Array.isArray(v)) return v.map(redacted);
-  return isObject(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redacted(x)])) : v;
+  if (Array.isArray(v)) return v.map(redactedText);
+  return isObject(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactedText(x)])) : v;
 }
+
+const redactedBut = (plain, o) => Object.fromEntries(Object.entries(o).map(([k, x]) => [k, plain.has(k) ? x : redactedText(x)]));
+
+/** An event's data with every text in it redacted, as the time log's remark is (lib/storeText.js), but not the plain fields. */
+const redacted = (data) => ({ ...redactedBut(PLAIN, data), ...(isObject(data.item) ? { item: redactedBut(PLAIN_ITEM, data.item) } : {}) });
 
 const questionData = (id, q) => ({
   question: id,

@@ -1614,11 +1614,14 @@
   function entryListEl(key, pr, selected, d) {
     return (
       window.longList?.({
-        key: `plans:${key}`,
+        // A search has its own name: the count kept for the list ("Show 10 more", a selected entry) would hide matches.
+        key: `plans:${key}${s.state.search ? ':search' : ''}`,
         label: `Entries in ${pr.title}`,
         rows: pr.entries,
         row: (p) => entryEl(p, selected, d),
         rowKey: (p) => p.id,
+        // A search shows every match: none may wait behind "Show all".
+        first: s.state.search ? pr.entries.length : undefined,
         keep: pr.entries.some((p) => p.id === selected?.id) ? selected.id : null,
       }) ??
       el('ul', { class: 'll-rows' }, ...pr.entries.map((p) => el('li', { class: 'll-row' }, entryEl(p, selected, d))))

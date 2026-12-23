@@ -44,6 +44,25 @@ function styleAt(selector: string, width: number, text = css): Record<string, st
   return out;
 }
 
+/**
+ * The rules at that width that cut the text of an element with this class, whatever stands before or beside the class in
+ * the selector (".stat-attention .tile-name", ".tile-name.long"): "selector { declaration }".
+ */
+function cutsAt(cls: string, width: number, text = css): string[] {
+  const out: string[] = [];
+  const cut = /(?:^|;)\s*((?:white-space:\s*(?:nowrap|pre)\b|text-overflow:\s*ellipsis|-webkit-line-clamp:\s*\d|overflow(?:-[xy])?:\s*(?:hidden|clip)|(?:max-)?height:\s*[\d.]+(?:px|rem|em)\b)[^;]*)/;
+  for (const m of text.matchAll(/(@media[^{]*)\{((?:[^{}]*\{[^{}]*\})*[^{}]*)\}|([^{}]+)\{([^{}]*)\}/g)) {
+    if (m[1]) {
+      if (holds(m[1], width)) out.push(...cutsAt(cls, width, m[2]));
+      continue;
+    }
+    const hit = cut.exec(m[4]);
+    const subject = (s: string) => s.trim().split(/[\s>+~]+/).at(-1) ?? '';
+    if (hit) for (const s of m[3].split(',')) if (new RegExp(`\\.${cls}(?![\\w-])`).test(subject(s)) && !subject(s).includes('::')) out.push(`${s.trim()} { ${hit[1].trim()} }`);
+  }
+  return out;
+}
+
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Node = { tag: string; attr: Record<string, any>; children: (Node | string)[]; append: (...c: unknown[]) => void; addEventListener: () => void };
 const flat = (children: unknown[]) => (children.flat(Infinity) as (Node | string)[]).filter((c) => c != null && (c as unknown) !== false);
@@ -125,6 +144,17 @@ describe('Needs attention: whole sentences', () => {
     expect(styleAt('.stat-attention-list', width)['flex-wrap']).toBe('wrap');
     expect(styleAt('.stat-attention-chip', width)['max-width']).toBe('100%');
     expect(styleAt('.stat-attention-label', width)['overflow-wrap']).toBe('anywhere');
+  });
+
+  it.each([960, 1440])('at %i px no compound or descendant selector cuts one either', (width) => {
+    for (const cls of ['stat-attention', 'stat-attention-list', 'stat-attention-chip', 'stat-attention-label', 'tile', 'tile-name'])
+      expect(cutsAt(cls, width), cls).toEqual([]);
+  });
+
+  it('the search for cuts reads compound and descendant selectors, and @media at its width', () => {
+    const sheet = '.a .b, .x { overflow: hidden; } .b.c { color: red; white-space: nowrap; } .b .d { overflow: hidden; } .b-e { overflow: hidden; } @media (max-width: 1199px) { .z { top: 0; } .a > .b { text-overflow: ellipsis; } }';
+    expect(cutsAt('b', 1440, sheet)).toEqual(['.a .b { overflow: hidden }', '.b.c { white-space: nowrap }']);
+    expect(cutsAt('b', 960, sheet)).toEqual(['.a .b { overflow: hidden }', '.b.c { white-space: nowrap }', '.a > .b { text-overflow: ellipsis }']);
   });
 
   it('the CSS reader takes a @media rule only at a width it holds for', () => {

@@ -285,6 +285,13 @@ describe('CI events', () => {
     expect(events([ci(2, 'check'), ci(1, 'green', 'fedcba9876')])).toHaveLength(1);
   });
 
+  it('the last row wins whatever it says: a red run hides behind a later time-out, trouble or no run', () => {
+    const last = (verdict: string) => events([ci(3, 'check'), ci(2, verdict)]).map((e) => [e.kind, e.text, e.fail]);
+    expect(last('timeout')).toEqual([['ci', 'CI watch timed out on abcdef1', true]]);
+    expect(last('infra')).toEqual([['ci', 'CI infrastructure trouble on abcdef1', true]]);
+    expect(last('none')).toEqual([['ci', 'CI had no run on abcdef1', false]]);
+  });
+
   it('a commit that ended green is no event', () => {
     expect(events([ci(3, 'check'), ci(2, 'green')])).toEqual([]);
   });

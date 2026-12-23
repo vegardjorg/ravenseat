@@ -31,7 +31,7 @@ const OS_BASIC_UPPER = new Set(OS_BASIC_ALLOWLIST.map((k) => k.toUpperCase()));
  * Passed on when it is set (PLUGIN-EVENTS-1): the names of the plugins that led to this command (lib/pluginEvents.js), so
  * rows written below it say so and no plugin is sent what it caused. Plugin names only, no secret.
  */
-const PLUGIN_CHAIN = 'RAVENSEAT_PLUGIN_CHAIN';
+const { CHAIN_ENV: PLUGIN_CHAIN } = require('./pluginEvents.js');
 
 /** Prefixes and exact names that are ALWAYS stripped, even if listed in allowPass. */
 function isAlwaysStripped(name) {

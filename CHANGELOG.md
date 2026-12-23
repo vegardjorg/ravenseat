@@ -21,6 +21,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A push waits for a message of yours that is still unread, also when an older one of yours has just been read.
 - Checks no longer folds a repeated failure away as "Guard built" when its guard stayed green on sabotage.
 - `ravenseat blockers` says so when the archive could not be read, instead of only showing lower counts.
+- A search in Plan entries shows every match, the In queue fold says when it counts tasks on hold, a hook entry you wrote by hand stays when a plugin update drops its event (not one with `"required": false` that enable has put the plugin's name on), enable starts a paused plugin also when its copy of the queue cannot be written, and queue events send ids and statuses unmasked.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.

@@ -163,6 +163,50 @@ it('texts in the data are redacted as in the time log: titles, reasons, question
   expect(of('task.merged').commit).toBe(commit);
 });
 
+it('ids and the queue\'s own words are sent as they are, also when a value in .env is the same word', () => {
+  const SL = require(`${LIB}/secretLiterals.js`);
+  const root = tempDir();
+  fs.writeFileSync(path.join(root, '.env'), 'MODE=review\nNAME=queue/A-1\nASK=Q-1-first\nCLASS=class-x\nTYPE=question\nPROJECT=project-x\nKEY=rev-core#1:M1\nSTATE=closed\n');
+  SL.reset({ mainTree: root });
+  try {
+    const { events } = between(queueOf({ tasks: [task('A-1', { review_items: [item('rev-core#1:M1')] }), task('A-2')] }), queueOf({
+      tasks: [
+        task('A-1', { status: 'review', title: 'In review', merge_commit: 'c1', branch: 'queue/A-1', review_items: [item('rev-core#1:M1', { status: 'closed', text: 'It is closed' })] }),
+        task('A-2'),
+        task('A-3', { title: 'For project-x', class: 'class-x', project: 'project-x' }),
+      ],
+      question: { 'Q-1-first': ask({ text: 'A question?' }) },
+    }));
+    expect(events.map((e: Any) => e.data)).toMatchObject([
+      { title: 'In [REDACTED:env-value]', from: 'waiting', to: 'review' },
+      { commit: 'c1', branch: 'queue/A-1' },
+      { finding: 'rev-core#1:M1', item: { key: 'rev-core#1:M1', status: 'closed', text: 'It is [REDACTED:env-value]' } },
+      { title: 'For [REDACTED:env-value]', class: 'class-x', project: 'project-x' },
+      { question: 'Q-1-first', type: 'question', text: 'A [REDACTED:env-value]?' },
+    ]);
+  } finally {
+    SL.reset();
+  }
+});
+
+it('a task first seen on hold, parked or with an open finding gives those events next to task.created', () => {
+  const { events } = between(queueOf(), queueOf({
+    tasks: [task('A-1'), task('A-2'), task('A-3', { hold: { reason: 'x' }, parked: { reason: 'y' }, review_items: [item('rev-core#1:M1'), item('rev-core#1:M2', { status: 'closed' })] })],
+  }));
+  expect(events.map((e: Any) => [e.name, e.task, e.data.kind ?? e.data.finding ?? null])).toEqual([
+    ['task.created', 'A-3', null],
+    ['task.on-hold', 'A-3', 'hold'],
+    ['task.on-hold', 'A-3', 'parked'],
+    ['review.finding-opened', 'A-3', 'rev-core#1:M1'],
+  ]);
+});
+
+it.each([undefined, null, 'not a time'])('a file whose "changed" is %j: the event has the time of the look', (changed) => {
+  const { copy } = QD.diff(null, seen(queueOf(), planOf({ id: 'PL-A' })));
+  const next = seen({ ...queueOf({ tasks: [task('A-1', { status: 'running' }), task('A-2')] }), changed }, { ...planOf({ id: 'PL-A', title: 'New' }), changed });
+  expect(QD.diff(copy, next, Date.parse(T1)).events.map((e: Any) => [e.name, e.time])).toEqual([['task.status-changed', T1], ['plan.changed', T1]]);
+});
+
 describe('acceptance 3: archiving a task gives no deleted event', () => {
   const OLD = '2026-01-01T10:00:00.000Z';
   const ended = queueOf({
@@ -579,6 +623,43 @@ describe('the reader gives queue events', () => {
     p.write(status('review'));
     await p.look(p.pump(), 2);
     expect(p.got('all')).toEqual(RUNNING);
+  });
+
+  it('enable starts a paused plugin again also when its copy of the queue cannot be written', async () => {
+    const p = project({ all: ['*'] });
+    await p.look(p.pump());
+    const dir = path.join(p.folder, 'plugin-events');
+    const state = path.join(dir, 'all.json');
+    fs.writeFileSync(state, JSON.stringify({ ...JSON.parse(fs.readFileSync(state, 'utf8')), paused: { reason: 'x' } }));
+    fs.rmSync(path.join(dir, 'all.queue'));
+    fs.mkdirSync(path.join(dir, 'all.queue', 'in the way'), { recursive: true });
+    p.now += 1;
+    PP.startFromNow({ folder: p.folder, log: p.log, name: 'all', now: p.now });
+    expect(PP.readState(p.folder, 'all')).toMatchObject({ from: p.now, paused: null });
+    fs.rmSync(path.join(dir, 'all.queue'), { recursive: true });
+    const pump = p.pump();
+    await p.look(pump);
+    p.write(status('running'));
+    await p.look(pump);
+    expect(p.got('all')).toEqual(RUNNING);
+  });
+
+  it('a change that is no event for the plugin moves its copy: it is saved, and a later reader does not see it again', async () => {
+    const p = project({ merges: ['task.merged'] });
+    const pump = p.pump();
+    await p.look(pump);
+    p.write(status('review'));
+    await p.look(pump, 4);
+    expect(p.sent).toEqual([]);
+    const saved = JSON.parse(fs.readFileSync(path.join(p.folder, 'plugin-events', 'merges.queue'), 'utf8'));
+    expect(saved.copy.tasks['A-1'].status).toBe('review');
+    p.setHooks({ merges: ['task.*'] });
+    const next = p.pump();
+    await p.look(next, 2);
+    expect(p.sent).toEqual([]);
+    p.write(status('done', { merge_commit: 'c1' }));
+    await p.look(next);
+    expect(p.events('merges').map((e: Any) => [e.name, e.data.from ?? null])).toEqual([['task.status-changed', 'review'], ['task.merged', null]]);
   });
 
   it('a plugin that stops watching the queue and takes it up again gets nothing from between', async () => {
