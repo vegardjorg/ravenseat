@@ -29,6 +29,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Statistics shows every Needs attention warning as a whole sentence, wraps long tile names, and lists the checks that got slower first with the usual ones folded.
 - Plans: Inbox titles and summaries can be read in full, the Inbox can be grouped by project, and in a narrow window a plan shows its tasks before a long document, which now opens on its first part with a contents list.
 - Decisions in a window narrower than 1200 px shows the list first and one question at a time, with Next and Back to the list; Since last seen is grouped by kind with every event in reach, and the Decided lists show 10 first.
+- Plan entries on the board opens on the first project's entries, 10 at a time, without an area row when there is only one area, and the list no longer jumps when the document check answers.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive
