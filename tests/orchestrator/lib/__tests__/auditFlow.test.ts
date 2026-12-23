@@ -391,6 +391,33 @@ describe('ravenseat audit, end to end on a fixture repo (acceptance 1 and 3)', (
     // The fix wrote no second finding log row.
     expect(FL.read(root).rows.filter((x: { caught_by: string }) => x.caught_by === 'review:audit')).toHaveLength(1);
   });
+
+  it('an open finding stays "not re-checked" over several runs until its file is read again, and is logged once', () => {
+    const DAY = 86_400_000;
+    const fps = (list: { fingerprint: string }[]) => list.map((e) => e.fingerprint);
+    const logged = () => FL.read(root).rows.filter((x: { caught_by: string }) => x.caught_by === 'review:audit').length;
+    AU.auditInit(opts({ now: DAY2 + DAY }));
+    AU.auditResume(opts({ now: DAY2 + DAY }));
+    write('src/server.js', 'const auth = require("./auth");\nfunction handleApprove(req) {\n  return approve(req.id);\n}\n');
+    git('commit', '-q', '-am', 'break approve again');
+    AU.auditInit(opts({ now: DAY2 + 2 * DAY }));
+    AU.auditNext(opts({ n: 1, now: DAY2 + 2 * DAY, only: 'sec:src:AUTHZ' }));
+    AU.auditRecord(opts({ now: DAY2 + 2 * DAY, answers: srcFinding() }));
+    const before = logged();
+    // Two runs in a row where the part changed and nobody read it.
+    for (const n of [3, 4]) {
+      write('src/auth.js', `module.exports = {\n  check: (k) => k === process.env.KEY${n},\n};\n`);
+      git('commit', '-q', '-am', `change ${n}`);
+      AU.auditInit(opts({ now: DAY2 + n * DAY }));
+      expect([n, fps(AU.auditDiff(opts({})).not_rechecked)]).toEqual([n, [FP]]);
+    }
+    expect(AU.auditReport(opts({})).text).toContain('not re-checked 1');
+    // Found again: still open, not new, and no second row in the finding log.
+    AU.auditNext(opts({ n: 1, now: DAY2 + 4 * DAY, only: 'sec:src:AUTHZ' }));
+    AU.auditRecord(opts({ now: DAY2 + 4 * DAY, answers: srcFinding() }));
+    expect(AU.auditDiff(opts({})).counts).toMatchObject({ new: 0, still_open: 1, not_rechecked: 0 });
+    expect(logged()).toBe(before);
+  });
 });
 
 describe('audit init leaves non-code files out of the parts (AU-5)', () => {
@@ -486,6 +513,15 @@ describe('audit init leaves non-code files out of the parts (AU-5)', () => {
       expect(r.run.excluded.extensions).toContain('css');
       const onDisk = JSON.parse(fs.readFileSync(path.join(r.dir, 'run.json'), 'utf8'));
       expect(onDisk.excluded.files).toContain('web/board.css');
+      // Every unit answered is still not the whole repo: the board and the report use one rule.
+      const unitsFile = path.join(r.dir, 'units.json');
+      const done = JSON.parse(fs.readFileSync(unitsFile, 'utf8')).map((u: object) => ({ ...u, state: 'not_applicable', reason: 'test' }));
+      fs.writeFileSync(unitsFile, JSON.stringify(done));
+      const rep = AU.auditReport({ root: repo, dataDir: data });
+      expect(rep.complete).toBe(false);
+      expect(rep.text).toContain('Left out with --exclude (partial by definition): web/gen/**');
+      fs.writeFileSync(path.join(r.dir, 'run.json'), JSON.stringify({ ...onDisk, excluded: { ...onDisk.excluded, globs: [] } }));
+      expect(AU.auditReport({ root: repo, dataDir: data }).complete).toBe(true);
       expect(() => AU.auditInit({ root: repo, dataDir: data, now: DAY1, exclude: ['web'] })).toThrow(/is excluded/);
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });

@@ -61,9 +61,10 @@ function auditCoverageText(run) {
 /** The short text in the row, under the badge and the number of open findings. */
 function auditRowText(run) {
   const { done, total } = run.coverage;
+  const rest = ['shallow', 'blocked', 'deferred'].filter((k) => run.coverage[k]).map((k) => `, ${run.coverage[k]} ${k}`).join('');
   const left = run.changes?.counts?.not_rechecked;
   return (
-    `${done} of ${checksPlural(total, 'unit')} done${auditPart(run) ? ', only a part of the code' : ''}.` +
+    `${done} of ${checksPlural(total, 'unit')} done${rest}${auditPart(run) ? ', only a part of the code' : ''}.` +
     `${left ? ` ${checksPlural(left, 'earlier finding')} not checked again.` : ''} Run ${checksAge(run.at)}. `
   );
 }
@@ -72,7 +73,8 @@ function auditRowText(run) {
 function auditCostText(v) {
   const c = v?.run?.cost;
   if (!c) return 'Cost not measured';
-  return `Last run: ${[c.usd ? `$${c.usd.toFixed(2)}` : null, c.tokens ? `${c.tokens.toLocaleString('en-US')} tokens` : null].filter(Boolean).join(', ')}`;
+  const usd = c.usd && (c.usd < 0.01 ? 'under $0.01' : `$${c.usd.toFixed(2)}`);
+  return `Last run: ${[usd, c.tokens ? `${c.tokens.toLocaleString('en-US')} tokens` : null].filter(Boolean).join(', ')}`;
 }
 
 // ---- The row under Suggestions ----
