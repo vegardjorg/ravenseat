@@ -5,15 +5,19 @@
 // masked, and records it on the task; (2) import reads the answer, refuses a file with a half row and writes nothing,
 // and otherwise appends review:external:<name> rows with stage review and the package's sha; without a package it
 // refuses; (3) list shows the runs and the verdicts, judge records a verdict; (4) the fix-round file holds plain
-// file:line findings, never the source; (5) pack, import and judge refuse inside a track worktree.
+// file:line findings, never the source; (5) pack, import and judge refuse inside a track worktree; (6) ADV-REVIEW-1: now,
+// status, the background start of an agent (a stand-in program on PATH), its list in the pulse, and the reason in judge.
 // Runs queue.mjs against a temporary queue (QUEUE_FOLDER) and a temporary git repo (QUEUE_GIT). Never the real queue.
 // =============================================================
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { pidAlive } = require('../../../plugin/scripts/orchestrator/lib/pidIdentity.js') as { pidAlive: (pid: number) => boolean };
 const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
 // A made-up value in a provider's key format, built at run time so no key-shaped text sits in the repo.
@@ -71,18 +75,28 @@ function setup() {
   } as NodeJS.ProcessEnv;
   delete env.QUEUE_SCRATCHPAD;
   delete env.QUEUE_SESSION;
-  const runIn = (cwd: string, ...args: string[]) => {
-    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], { encoding: 'utf8', env, cwd });
+  const start = (cwd: string, more: Record<string, string>, args: string[]) => {
+    const own = { ...env, ...more } as NodeJS.ProcessEnv;
+    // Windows keeps one PATH whatever its case: the test's own goes first.
+    if (more.PATH) for (const k of Object.keys(own)) if (k !== 'PATH' && k.toUpperCase() === 'PATH') delete own[k];
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], { encoding: 'utf8', env: own, cwd });
     return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
   };
+  const runIn = (cwd: string, ...args: string[]) => start(cwd, {}, args);
   const run = (...args: string[]) => runIn(folder, ...args);
+  const runWith = (more: Record<string, string>, ...args: string[]) => start(folder, more, args);
+  /** A script of the test's own, with the same environment. */
+  const script = (file: string) => {
+    const r = spawnSync(process.execPath, [file], { encoding: 'utf8', env, cwd: folder });
+    return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
+  };
   const logFile = path.join(folder, 'findings.jsonl');
   const rows = () =>
     fs.existsSync(logFile)
       ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>)
       : [];
   const task = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks[0];
-  return { run, runIn, rows, task, folder, tip };
+  return { run, runIn, runWith, script, rows, task, folder, tip, g };
 }
 
 const answer = (rows: Record<string, unknown>[]) => rows.map((r) => JSON.stringify(r)).join('\n');
@@ -201,6 +215,170 @@ describe('statistics per source (item 3)', () => {
   });
 });
 
+describe('xreview now and status (ADV-REVIEW-1)', () => {
+  /** Two commits on the base branch, after the first one. */
+  function withCommits() {
+    const p = setup();
+    const repo = path.join(p.folder, 'repo');
+    for (const n of ['one', 'two']) {
+      fs.writeFileSync(path.join(repo, `${n}.ts`), `export const ${n} = 1;\n`);
+      p.g('add', '--', `${n}.ts`);
+      p.g('commit', '-q', '-m', n);
+    }
+    return p;
+  }
+
+  it('off: status says so and writes nothing, now asks for the agents, and a bad --from is refused', () => {
+    const p = withCommits();
+    const s = p.run('xreview', 'status');
+    expect(s.code, s.error).toBe(0);
+    expect(s.out).toMatch(/Automatic adversarial review: off/);
+    const none = p.run('xreview', 'now');
+    expect(none.code).not.toBe(0);
+    expect(none.error + none.out).toMatch(/--agents/);
+    for (const from of ['--output=x', 'no-such-commit', 'queue/A-1']) {
+      const r = p.run('xreview', 'now', '--agents', 'claude', '--from', from);
+      expect(r.code, from).not.toBe(0);
+      expect(r.error + r.out).toMatch(/--from/);
+    }
+    const refused = p.run('xreview', 'now', '--agents', 'antigravity');
+    expect(refused.code).not.toBe(0);
+    expect(refused.error + refused.out).toMatch(/not tried in a real session/);
+    expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
+    expect(fs.existsSync(path.join(p.folder, 'adv-review.json'))).toBe(false);
+    fs.writeFileSync(path.join(p.folder, 'adv-review.json'), '{ half');
+    for (const args of [['status'], ['now', '--agents', 'claude']]) {
+      const r = p.run('xreview', ...args);
+      expect(r.code).not.toBe(0);
+      expect(r.error).toMatch(/cannot be read, so nothing was done/);
+    }
+  });
+
+  it('on: the pulse counts from the tip, and starts one at the set number', () => {
+    const p = withCommits();
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { enabled: true, everyCommits: 2 } }));
+    expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
+    for (const n of ['three', 'four']) p.g('commit', '-q', '--allow-empty', '-m', n);
+    fs.writeFileSync(path.join(p.folder, 'repo', 'five.ts'), 'export const five = 5;\n');
+    p.g('add', '--', 'five.ts');
+    p.g('commit', '-q', '-m', 'five');
+    const r = p.run('pulse-check');
+    expect(r.code).toBe(13);
+    expect(r.out).toMatch(/^XREVIEW START AR-1: .*reviewer-challenger/m);
+    expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
+    expect(p.run('xreview', 'status').out).toMatch(/on, 3 of 2 commits/);
+  });
+
+  it('a run --once tick shows the start line and claims nothing; the event pulse gives it once', () => {
+    const p = withCommits();
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { enabled: true, everyCommits: 1 } }));
+    expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
+    fs.writeFileSync(path.join(p.folder, 'repo', 'three.ts'), 'export const three = 3;\n');
+    p.g('add', '--', 'three.ts');
+    p.g('commit', '-q', '-m', 'three');
+    for (let i = 0; i < 2; i += 1) expect(p.runWith({ QUEUE_TICK: 'run-once' }, 'pulse-check').out).toMatch(/^XREVIEW START AR-1: /m);
+    const r = p.run('wait', '--pulse-step');
+    expect(r.code, r.error + r.out).toBe(13);
+    expect(r.out).toMatch(/^PULSE ACTION: \d+\n(?:.*\n)*XREVIEW START AR-1: /);
+    expect(p.run('wait', '--pulse-step').out).not.toMatch(/XREVIEW/);
+    expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
+  }, 60_000);
+
+  it('a program that runs past its time limit is ended with what it started, and a git read past its limit gives nothing', () => {
+    const p = withCommits();
+    const url = pathToFileURL(path.join(ROOT, 'scripts', 'orchestrator', 'cli', 'advReview.mjs')).href;
+    const pids = path.join(p.folder, 'pids.json');
+    const slow = path.join(p.folder, 'slow.cjs');
+    fs.writeFileSync(slow, `const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit' });
+require('node:fs').writeFileSync(${JSON.stringify(pids)}, JSON.stringify([process.pid, child.pid]));
+console.log('started');
+setTimeout(() => {}, 60000);
+`);
+    const script = path.join(p.folder, 'limit.mjs');
+    fs.writeFileSync(script, `import { exec, gitText } from ${JSON.stringify(url)};
+const run = await exec(process.execPath, [${JSON.stringify(slow)}], { cwd: ${JSON.stringify(p.folder)}, timeoutMs: 4000, envPass: [] });
+const git = [1, 60000].map((timeoutMs) => gitText(['show', 'develop:one.ts'], { timeoutMs }));
+console.log('ANSWER ' + JSON.stringify({ run, git }));
+`);
+    const r = p.script(script);
+    const line = r.out.split('\n').find((l) => l.startsWith('ANSWER '));
+    expect(line, r.error + r.out).toBeTruthy();
+    expect(JSON.parse(line!.slice(7))).toEqual({ run: { code: null, tail: 'started\n', timedOut: true }, git: [null, 'export const one = 1;\n'] });
+    const started = JSON.parse(fs.readFileSync(pids, 'utf8')) as number[];
+    return vi.waitFor(() => expect(started.filter((pid) => pidAlive(pid))).toEqual([]), { timeout: 10_000, interval: 200 });
+  }, 60_000);
+
+  it('the pulse goes on when the review cannot even be loaded', () => {
+    const p = withCommits();
+    const file = path.join(p.folder, 'broken.cjs');
+    fs.writeFileSync(file, `const M = require('node:module');
+const load = M._load;
+M._load = function (name, ...rest) {
+  if (/lib[\\\\/]advReview\\.js$/.test(name)) throw new Error('broken here');
+  return load.call(this, name, ...rest);
+};
+`);
+    const r = p.runWith({ NODE_OPTIONS: `--require "${file.replace(/\\/g, '/')}"` }, 'pulse-check');
+    expect(r.out, r.error).toMatch(/^(SILENT|ACTION)/);
+    expect(r.out).toMatch(/XREVIEW: the adversarial review was left out of this pulse \(broken here\)/);
+  });
+
+  it('now starts one with the chosen agent and prints its start line once, whatever diff form the git config asks for', () => {
+    const p = withCommits();
+    // A submodule under a private path, after a file whose part the log form would put its name in.
+    fs.writeFileSync(path.join(p.folder, 'repo', 'app.ts'), 'export const app = 1;\n');
+    p.g('add', '--', 'app.ts');
+    p.g('update-index', '--add', '--cacheinfo', `160000,${p.tip},notes/sub`);
+    p.g('commit', '-q', '-m', 'app');
+    for (const [k, v] of [['diff.noprefix', 'true'], ['color.ui', 'always'], ['diff.submodule', 'log']]) p.g('config', k, v);
+    const r = p.run('xreview', 'now', '--agents', 'claude');
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).toMatch(/^XREVIEW START AR-1: .*reviewer-challenger/m);
+    const text = fs.readFileSync(path.join(p.folder, 'adv-review', 'AR-1', 'package-1.md'), 'utf8');
+    expect(text).toContain('+export const one = 1;');
+    expect(text).toContain('+export const two = 1;');
+    expect(text).toContain('+export const app = 1;');
+    expect(text).not.toContain('notes/sub');
+    expect(p.run('xreview', 'status').out).toMatch(/Running: AR-1 .*claude: waiting/);
+    const second = p.run('xreview', 'now', '--agents', 'claude');
+    expect(second.code).not.toBe(0);
+    expect(second.error + second.out).toMatch(/AR-1 is still running/);
+  });
+
+  it('an agent outside the session is started by itself, and the next pulse brings its list; judge keeps the reason', async () => {
+    const p = withCommits();
+    // A stand-in for the program: it writes one finding where it was told to, and its environment has no QUEUE_ name.
+    const bin = path.join(p.folder, 'bin');
+    const script = path.join(bin, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+    fs.mkdirSync(path.dirname(script), { recursive: true });
+    const body = `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const seen = Object.keys(process.env).filter((k) => k.startsWith('QUEUE_')).length;
+const row = { severity: 'M', class: 'unchecked-error', file: 'one.ts', line: 1, summary: 'args ' + args.slice(0, 3).join(' ') + ', queue names ' + seen };
+require('fs').writeFileSync(args[args.indexOf('--output-last-message') + 1], JSON.stringify(row));
+`;
+    fs.writeFileSync(script, body);
+    fs.writeFileSync(path.join(bin, 'codex.cmd'), '');
+    if (process.platform !== 'win32') fs.writeFileSync(path.join(bin, 'codex'), body, { mode: 0o755 });
+    const PATH = [bin, process.env.PATH ?? process.env.Path].join(path.delimiter);
+    const r = p.runWith({ PATH }, 'xreview', 'now', '--agents', 'codex');
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).toMatch(/codex: .*OpenAI.*can also read other files on this machine/);
+    const state = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'adv-review.json'), 'utf8'));
+    await vi.waitFor(() => expect(state().running.agents.codex.state).not.toBe('waiting'), { timeout: 40_000, interval: 250 });
+    expect(state().running.agents.codex).toMatchObject({ state: 'answered' });
+    const pulse = p.run('pulse-check');
+    expect(pulse.out).toMatch(/^XREVIEW IN AR-1: 1 finding\(s\) \(H 0, M 1, L 0\) from codex/m);
+    expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
+    expect(p.rows()).toMatchObject([{ id: 'F-1', caught_by: 'review:external:codex', excerpt: 'args exec --sandbox read-only, queue names 0' }]);
+    expect(p.run('xreview', 'judge', 'F-1', 'accepted', '--reason', 'x').code).not.toBe(0);
+    expect(p.run('xreview', 'judge', 'F-1', 'false-positive', '--reason').code).not.toBe(0);
+    expect(p.rows()).toHaveLength(1);
+    expect(p.run('xreview', 'judge', 'F-1', 'false-positive', '--reason', 'the value is a constant').code).toBe(0);
+    expect(p.rows().slice(1)).toMatchObject([{ update: 'outcome', evidence: 'the value is a constant' }, { update: 'verdict', verdict: 'false-positive' }]);
+  }, 90_000);
+});
+
 describe('inside a track worktree', () => {
   it('pack, import, judge and cost refuse; list still reads', () => {
     const p = setup();
@@ -209,11 +387,23 @@ describe('inside a track worktree', () => {
     const g = (...args: string[]) => execFileSync('git', ['-C', tree, ...ID, ...args], { stdio: 'pipe' });
     g('init', '-q', '-b', 'queue/A-1');
     g('commit', '-q', '--allow-empty', '-m', 'start');
-    for (const args of [['pack', 'A-1'], ['import', 'A-1', '--source', NAME, 'x.jsonl'], ['judge', 'F-1', 'accepted'], ['cost', NAME, '--minutes', '5']]) {
+    for (const args of [['pack', 'A-1'], ['import', 'A-1', '--source', NAME, 'x.jsonl'], ['judge', 'F-1', 'accepted'], ['cost', NAME, '--minutes', '5'], ['now', '--agents', 'claude'], ['run', 'AR-1', 'codex']]) {
       const r = p.runIn(tree, 'xreview', ...args);
       expect(r.code).not.toBe(0);
       expect(r.out + r.error).toMatch(/track worktree/);
     }
     expect(p.runIn(tree, 'xreview', 'list').code).toBe(0);
+  });
+
+  it('now and run refuse with a detached HEAD too', () => {
+    const p = setup();
+    const tree = path.join(p.folder, 'loose');
+    p.g('worktree', 'add', '-q', '--detach', tree, 'develop');
+    for (const args of [['now', '--agents', 'claude'], ['run', 'AR-1', 'codex']]) {
+      const r = p.runIn(tree, 'xreview', ...args);
+      expect(r.code).not.toBe(0);
+      expect(r.out + r.error).toMatch(/track worktree/);
+    }
+    expect(fs.existsSync(path.join(p.folder, 'adv-review.json'))).toBe(false);
   });
 });

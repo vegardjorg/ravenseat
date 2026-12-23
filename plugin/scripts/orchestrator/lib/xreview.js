@@ -25,7 +25,9 @@
 //
 // Pure, no I/O. Friction note: everything here runs only when the owner types an xreview command; it costs no tokens
 // and stops nothing, so there is no setting.
-// Used by: cli/xreview.mjs. Tested in lib/__tests__/xreview.test.ts and __tests__/xreviewFlow.test.ts.
+// The review that starts by itself (lib/advReview.js, ADV-REVIEW-1) uses the parts here: splitDiff, answerLines,
+// parseFindings and same. It has its own setting.
+// Used by: cli/xreview.mjs, lib/advReview.js. Tested in lib/__tests__/xreview.test.ts and __tests__/xreviewFlow.test.ts.
 // =============================================================
 'use strict';
 
@@ -52,7 +54,8 @@ function splitDiff(diff) {
   const out = [];
   let cur = null;
   for (const l of String(diff ?? '').split('\n')) {
-    const m = /^diff --git "?a\/(.+?)"? "?b\/(.+?)"?$/.exec(l);
+    // Without renames both names are the same, which also reads a path with " b/" in it right; else the first split.
+    const m = /^diff --git "?a\/(.+?)"? "?b\/(\1)"?$/.exec(l) ?? /^diff --git "?a\/(.+?)"? "?b\/(.+?)"?$/.exec(l);
     if (m) {
       cur = { paths: [m[1], m[2]], lines: [l] };
       out.push(cur);
@@ -74,6 +77,22 @@ function fenceFor(text) {
   let n = 3;
   for (const m of String(text).matchAll(/`{3,}/g)) n = Math.max(n, m[0].length + 1);
   return '`'.repeat(n);
+}
+
+/** The fixed answer format, the last thing in every package (packText here, the range package in lib/advReview.js). */
+function answerLines() {
+  return [
+    '## The answer',
+    '',
+    'List the problems you find in this change, one per row, and nothing else. Answer with one JSON object per line:',
+    '',
+    `{"severity":"H|M|L","class":"<kebab-case id>","file":"<path>","line":<n>,"summary":"<one sentence>","fix_hint":"<one sentence>","catchable_by":"${CATCHABLE.join('|')}"}`,
+    '',
+    'line, fix_hint and catchable_by may be left out. No problems: answer with the single word NONE.',
+    'Or answer with this markdown table, one row per problem:',
+    '',
+    `| ${FIELDS.join(' | ')} |`,
+  ];
 }
 
 /**
@@ -123,16 +142,7 @@ function packText({ id, sha, diff, acceptance = null, doneWhen = null, report = 
     capped.text,
     fence,
     '',
-    '## The answer',
-    '',
-    'List the problems you find in this change, one per row, and nothing else. Answer with one JSON object per line:',
-    '',
-    `{"severity":"H|M|L","class":"<kebab-case id>","file":"<path>","line":<n>,"summary":"<one sentence>","fix_hint":"<one sentence>","catchable_by":"${CATCHABLE.join('|')}"}`,
-    '',
-    'line, fix_hint and catchable_by may be left out. No problems: answer with the single word NONE.',
-    'Or answer with this markdown table, one row per problem:',
-    '',
-    `| ${FIELDS.join(' | ')} |`,
+    ...answerLines(),
   ];
   return { text: `${out.join('\n')}\n`, left, cut: capped.cut, withheld: !!masked.withheld };
 }
@@ -297,6 +307,15 @@ function runs(tasks, rows) {
 /** Two findings this many lines apart (or both without a line) in the same file and class are the same problem. */
 const NEAR_LINES = 3;
 
+/** Are two finding log rows the same problem: the same first file and class, within NEAR_LINES lines (or both without one). */
+function same(a, b) {
+  const fa = a.where?.files?.[0] ?? null;
+  if (!fa || fa !== (b.where?.files?.[0] ?? null) || a.class !== b.class) return false;
+  const la = a.where?.line ?? null;
+  const lb = b.where?.line ?? null;
+  return la == null || lb == null ? la === lb : Math.abs(la - lb) <= NEAR_LINES;
+}
+
 /**
  * The owner's statistics per review source (`xreview list --sources`): per source the H/M findings, how many of them no
  * other source also found (unique) and how many another source found too (overlap: the same first file and class within
@@ -313,13 +332,6 @@ function sourceStats(rows, costs = []) {
     return m ? m[1] : null;
   };
   const hm = (Array.isArray(rows) ? rows : []).filter((r) => nameOf(r) && (r.severity === 'H' || r.severity === 'M'));
-  const same = (a, b) => {
-    const fa = a.where?.files?.[0] ?? null;
-    if (!fa || fa !== (b.where?.files?.[0] ?? null) || a.class !== b.class) return false;
-    const la = a.where?.line ?? null;
-    const lb = b.where?.line ?? null;
-    return la == null || lb == null ? la === lb : Math.abs(la - lb) <= NEAR_LINES;
-  };
   const real = hm.filter((r) => r.verdict !== 'false-positive');
   const out = new Map();
   const of = (name) => {
@@ -343,4 +355,4 @@ function sourceStats(rows, costs = []) {
   return [...out.values()].sort((a, b) => b.hm - a.hm || a.source.localeCompare(b.source));
 }
 
-module.exports = { FIELDS, NEAR_LINES, sourceStats, CATCHABLE, DIFF_MAX_BYTES, REPORT_MAX, NAME, splitDiff, capBytes, packText, parseFindings, plainLines, sourceOf, runs };
+module.exports = { FIELDS, NEAR_LINES, same, sourceStats, CATCHABLE, DIFF_MAX_BYTES, REPORT_MAX, NAME, splitDiff, capBytes, fenceFor, answerLines, packText, parseFindings, plainLines, sourceOf, runs };

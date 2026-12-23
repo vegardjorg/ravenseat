@@ -136,7 +136,8 @@ function wip(queue) {
   const g = { ...L.DEFAULT_LIMITS, ...(queue.limits ?? {}) };
   // REVIEW-PILE (11.12): review holds its slot until merged, as in spaceUse (limits.reviewTakesSlot false: JAM-3 split).
   // SLOT-FREE-1 (owner 12.12): a review task that waits is set aside (spaceUse setAside) and holds no slot here either.
-  const aside = new Set(L.spaceUse(queue).setAside.map((x) => x.id));
+  const use = L.spaceUse(queue);
+  const aside = new Set(use.setAside.map((x) => x.id));
   const agents = tasks.filter(
     (o) =>
       L.counterAsAgent(o) ||
@@ -144,7 +145,7 @@ function wip(queue) {
   );
   return {
     agents: agents.length,
-    max: g.maxConcurrent,
+    max: use.limits.maxConcurrent, // a plugin's number while it decides (PLUGIN-DECIDE-1)
     dPlus: agents.filter((o) => o.class === 'D+').length,
     maxDPlus: g.maxDPlus,
     picked: tasks.filter((o) => o.status === 'picked').length,

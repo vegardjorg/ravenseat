@@ -770,6 +770,10 @@ const STANDARD = Object.freeze({
   // line, a record on the task, one time log row per delivery and rows in "Decided for you". On by default: read from
   // the diff receive already has, no tokens, never a stop. false = none of it.
   decisionSignals: { enabled: true },
+  // The adversarial review of the base branch (ADV-REVIEW-1, lib/advReview.js): every everyCommits commits one or two
+  // agents read what is new and the orchestrator gets one list to judge. Off by default: each review costs one or two
+  // long agent runs, and codex sends the code to its provider. It never stops a merge, a start or a push.
+  adversarialReview: { enabled: false, everyCommits: 20, agents: ['claude'] },
   // The loop line in a track (A1, lib/loopHint.js, hook-tool-trouble.mjs) is always on at 3 repeats since SETTINGS-CUT-B.
   // The local test run log (scripts/test-runs.mjs, TC-1) is always on since SETTINGS-CUT-B (testRuns.log retired;
   // RAVENSEAT_TEST_RUNS=off still turns it off).
@@ -1085,6 +1089,7 @@ const STANDARD = Object.freeze({
   // The modules that can be switched off (FEATURES above): { "cloud": true } turns one on. Unknown keys are ignored.
   hooks: {}, // HOOKS-1 user hooks: { "<event>": [{ "cmd": [...], "timeoutSec": 30 }] } (lib/userHooks.js, plugin/docs/queue/user-hooks.md)
   plugins: {}, // PLUGIN-FETCH-1, written by `ravenseat plugins add`: { "<name>": { on, may, asked, source, commit, digest } } (lib/pluginFetch.js, plugin/docs/queue/plugins.md)
+  pluginDecides: {}, // PLUGIN-DECIDE-1, written by hand: { "order": "<plugin>", "slots": "<plugin>" } (lib/pluginDecide.js, plugin/docs/queue/plugins.md)
   worktree: { copyFiles: [] }, // ECO-3: gitignored local files copied into each new agent worktree (lib/worktreeSetup.js); a setup step is the worktree.created hook
   features: FEATURES,
 });

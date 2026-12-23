@@ -77,6 +77,9 @@ const REQUIRES = Object.freeze({
   'proposals.autoAccept.classes': ['proposals.autoAccept.enabled'],
   'proposals.autoAccept.maxEstimateMin': ['proposals.autoAccept.enabled'],
   'proposals.autoAccept.maxValue': ['proposals.autoAccept.enabled'],
+  // lib/advReview.js: off counts nothing (the agents are also not used by `xreview now`, which then asks for --agents).
+  'adversarialReview.everyCommits': ['adversarialReview.enabled'],
+  'adversarialReview.agents': ['adversarialReview.enabled'],
   // lib/scopeNotes.js: the two numbers are read only for the gap review.
   'scopeNotes.driftGapFiles': ['scopeNotes.driftGap'],
   'scopeNotes.driftGapShare': ['scopeNotes.driftGap'],

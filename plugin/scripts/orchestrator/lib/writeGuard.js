@@ -141,6 +141,12 @@ const PROTECTED = Object.freeze([
     re: /(?!)/, dir: /^issues$/i, anywhere: false, what: 'part of the GitHub issues store (the poll file and the issue bodies)', how: 'only ravenseat issues writes it, in the main session (cli/issues.mjs)',
     next: 'put the issue finding in track-result.md; the orchestrator runs ravenseat issues',
   },
+  // ADV-REVIEW-1: the state of the adversarial review and its folder (packages, answers, joint lists) directly under the
+  // data folder: a changed one would move the reviewed commit, or put words in the list the orchestrator judges.
+  {
+    re: /^adv-review\.json(?:\..*\.tmp)?$/i, dir: /^adv-review$/i, anywhere: false, what: 'part of the adversarial review (its state, a package or an answer)', how: 'only ravenseat xreview and the pulse write it, in the main session (lib/advReview.js)',
+    next: 'put the review finding in track-result.md; the orchestrator runs ravenseat xreview',
+  },
   // AG-HOST-SETUP-1 r2: the Antigravity package folder directly under the data folder (the build and the install backups
   // that undo copies back into the Antigravity folder, lib/clients/antigravity/packageBuild.js). `re` matches no name (a
   // folder entry only), so a project's own install.json or PORT-NOTES.md stays free.

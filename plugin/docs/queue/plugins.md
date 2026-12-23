@@ -140,7 +140,7 @@ A plugin can also add commands of its own: see [Plugin commands](#plugin-command
 | `category` | no | `notify`, `issues`, `checks`, `setup` or `other` (the default). |
 | `env` | no | The environment variables it reads: `name`, `required` (default false) and `help`. Never put a value here. |
 | `canBlock` | no | `true` when the script reads `--block` and then answers `block`. It is a description, not a limit: a plugin on `before.merge` or `worktree.created` can stop that step with or without it, and the list and `enable` say so. |
-| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows `["events.all", "commands"]`: [watched events](#watched-events) and [plugin commands](#plugin-commands). |
+| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows `["events.all", "commands", "decide"]`: [watched events](#watched-events), [plugin commands](#plugin-commands) and [deciding](#deciding-the-task-order-and-the-number-of-tracks). |
 | `commands` | no | Its own commands: a list of `{ "name", "run", "help" }`. See [Plugin commands](#plugin-commands). |
 | `wants` | no | The powers it would like: `"approve"` or `{ "power": "approve", "why": "..." }`. See [Powers](#powers). |
 | `board` | no | Reserved: `{ "panels": [], "pages": [] }`. Parts here are never run by this version. |
@@ -277,6 +277,40 @@ With the plugin on, `ravenseat my-stats report --since 7d` runs `report.mjs` in 
 - `ravenseat --help` lists the commands under Plugins, and `ravenseat my-stats` lists the plugin's own.
 - A plugin that is off has no commands. A plugin still needs at least one event to be turned on.
 - A built-in command always wins, and never reads the plugins.
+
+## Deciding the task order and the number of tracks
+
+A plugin with `"needs": ["decide"]` can decide which tasks start first (`order`) and how many run at once (`slots`). It
+decides nothing until you pick it in `queue.config.json`, one plugin per point:
+
+```json
+"pluginDecides": { "order": "my-order", "slots": "my-order" }
+```
+
+`ravenseat fill` then runs the plugin's own script once per point, with `RAVENSEAT_HOOK_EVENT=decide` and one JSON object
+on stdin. The script prints one JSON object and ends with exit 0:
+
+| `point` | On stdin, next to `schema` (`ravenseat.decide.v1`) and `point` | The answer |
+| --- | --- | --- |
+| `order` | `tasks`: the waiting tasks in Ravenseat's own order, each with `id`, `title`, `class`, `domain`, `project`, `value`, `minutes`, `dependsOn`, `added` and `ready`. `running`: the ids that run now. | `{ "order": ["A-2", "A-1"] }` |
+| `slots` | `limit`: your `maxConcurrent`. `max`: 20. `running`, `review` and `waiting`: how many. `freeMemoryPct` and `cpuPct`: a number or `null`. | `{ "slots": 4 }`, a whole number from 1 to 20 |
+
+- The order puts the tasks it names first, also ahead of a focus stage. The rest follow in Ravenseat's own order, and an id
+  that is not waiting is skipped. Tasks that are paused, held, parked or outside the focus still do not start.
+- The number can be above or below your limit. Change your limit, and yours applies again until the next fill. With your
+  limit at 0 nothing starts, and the plugin is not asked.
+- Without a review limit of your own (`maxReview`), the review column follows your `maxConcurrent`, not the plugin's number.
+- `next`, `start`, the board and the forecast use the last answer, until the next fill asks again. It counts only while you
+  pick that plugin for the point and it is on and not paused. `fill --ids` does not ask, and neither does a `fill` that a
+  plugin runs.
+- A plugin cannot get past the other rules: what a task depends on, the other limits, the review column, the budget and
+  the memory guard. While a plugin decides, two tasks that change the same file never run together, also with
+  `locks.mode` at `soft`. Only a fix task, or one with the label `unblock`, may.
+- The script has 10 seconds, and it runs before the queue is locked, so a slow one holds up only that fill. If it is slow,
+  crashes or answers in another shape, Ravenseat's own order or your own limit is used. `fill` says why in one line, and
+  `hooks.log` gets a row.
+- Three time-outs in a row on one point pause the plugin: it is not asked again on either point and gets no watched events. `ravenseat plugins` says why,
+  and `ravenseat plugins enable <name>` starts it again.
 
 ## Acting back
 
