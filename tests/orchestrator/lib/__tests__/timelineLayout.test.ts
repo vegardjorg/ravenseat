@@ -225,6 +225,21 @@ describe('bars', () => {
     const edge = TL.layout([{ ...rows[0], items: [item('SYNC-4', NOW + 9.9 * H, NOW + 10 * H)] }], s);
     expect(edge.bars[0].text.x + TL.textWidth('SYNC-4')).toBeLessThanOrEqual(1000);
   });
+  it('a finished bar has its label inside only when it fits the dark track part, else outside the bar (TIMELINE-CALM-1)', () => {
+    const s = TL.scale({ from: NOW - 10 * H, to: NOW, now: NOW }, 1000);
+    const bar = (id: string, from: number, delivered: number | null, to: number) =>
+      TL.layout([{ key: 'ran', kind: 'ran', title: 'Ran', items: [{ id, title: '', class: 'K', kind: 'ran', s: from, e: to, delivered, lane: 0 }], laterItems: [], later: 0, unscheduled: 0, end: null, lanes: 1 }], s).bars[0];
+    // 30 min of track (50 px), then 5 h of review: the bar is long enough for the label, the dark part is not.
+    const short = bar('EVIDENCE-2', NOW - 9 * H, NOW - 8.5 * H, NOW - 3.5 * H);
+    expect(short.text).toEqual({ x: short.x1 + 4, inside: false });
+    // The dark part holds it: inside, and it ends before the review part starts.
+    const long = bar('EVIDENCE-2', NOW - 9 * H, NOW - 7 * H, NOW - 3.5 * H);
+    expect(long.text).toEqual({ x: long.x0 + 4, inside: true });
+    expect(long.text.x + TL.textWidth('EVIDENCE-2')).toBeLessThanOrEqual(long.phases[0].x1);
+    // No delivered time: the whole bar is the dark part. The track part before the left edge: outside.
+    expect(bar('EVIDENCE-2', NOW - 9 * H, null, NOW - 7 * H).text.inside).toBe(true);
+    expect(bar('EVIDENCE-2', NOW - 14 * H, NOW - 11 * H, NOW - 5 * H).text.inside).toBe(false);
+  });
   it('a running bar puts its label on one part only: the ran part when it fits, else the rest part (its own color)', () => {
     const s = TL.scale({ from: NOW - 5 * H, to: NOW + 5 * H, now: NOW }, 1000);
     const run = (id: string, from: number, to: number) => ({ id, title: '', class: 'K', kind: 'running', s: from, e: to, remaining: 60, over: false, band: { low: to, high: to, label: 'rough' }, lane: 0 });
@@ -313,6 +328,61 @@ describe('a stopped task (BOARD-TL-PARK-1)', () => {
     const d = data();
     const rows = TL.buildRows(d, { by: 'step', horizonDays: 3 });
     expect(rows[0].items.find((x: any) => x.id === 'EX-1').kind).toBe('running');
+  });
+});
+
+describe('the last 6 hours or the whole last day (TIMELINE-CALM-1)', () => {
+  const old = { id: 'EX-OLD', title: 'Older', class: 'K', start: iso(NOW - 20 * H), delivered: iso(NOW - 15 * H), end: iso(NOW - 7 * H) };
+  const across = { id: 'EX-ACR', title: 'Across', class: 'K', start: iso(NOW - 9 * H), delivered: iso(NOW - 5 * H), end: iso(NOW - 4 * H) };
+  const view = (d: any, past: string, by = 'step') => {
+    const o = { by, horizonDays: 3, past };
+    const rows = TL.buildRows(d, o);
+    const w = TL.windowOf(d, o);
+    return { w, rows, bars: TL.layout(rows, TL.scale(w, 1000)).bars, table: TL.tableRows(rows, d, { now: NOW }).rows.map((r: any) => r.id) };
+  };
+  it('recent: a finished task that ended before the last 6 hours is out of the chart and the table; day has it in both', () => {
+    const d = data({ ran: [old, across, ...ran] });
+    const recent = view(d, 'recent');
+    expect(recent.bars.map((b: any) => b.id)).not.toContain('EX-OLD');
+    expect(recent.table).not.toContain('EX-OLD');
+    expect(recent.w.from).toBe(NOW - 6 * H);
+    expect(TL.finishedIn(d, 'recent')).toMatchObject({ hidden: 1 });
+    const day = view(d, 'day');
+    expect(day.bars.map((b: any) => b.id)).toContain('EX-OLD');
+    expect(day.table).toContain('EX-OLD');
+    expect(day.w.from).toBe(NOW - 20 * H);
+    expect(TL.finishedIn(d, 'day')).toMatchObject({ hidden: 0 });
+  });
+  it('a finished task that started before the 6 hours but ended inside them is shown, cut at the left edge', () => {
+    const { bars } = view(data({ ran: [across] }), 'recent');
+    const b = bars.find((x: any) => x.id === 'EX-ACR');
+    expect(b).toMatchObject({ x0: 0, clippedLeft: true });
+    expect(b.x1).toBeGreaterThan(0);
+  });
+  it('running, stopped, planned and waiting tasks are shown with both choices, however long ago they started', () => {
+    const s = sched();
+    s.tasks = s.tasks.map((r: any) => (r.id === 'EX-1' ? { ...r, start: iso(NOW - 30 * H) } : r));
+    s.tasks.push({ ...s.tasks[0], id: 'EX-P', status: 'review', start: iso(NOW - 40 * H) });
+    const stops = TL.stopsOf([{ id: 'EX-P', status: 'review', attempts: [{ state: 'ended', ended: iso(NOW - 30 * H) }] }]);
+    const d = data({ schedule: s, stops, ran: [old] });
+    const live = ['EX-1', 'EX-P', 'EX-2', 'EX-3', 'EX-4'];
+    for (const by of ['step', 'project', 'status'])
+      for (const past of ['recent', 'day']) {
+        const v = view(d, past, by);
+        expect(v.bars.map((b: any) => b.id), `${by} ${past}`).toEqual(expect.arrayContaining(live));
+        expect(v.table, `${by} ${past}`).toEqual(expect.arrayContaining([...live, 'EX-5', 'EX-6']));
+      }
+  });
+  it('no finished task in the last 6 hours: the running and planned part is drawn as usual', () => {
+    const { rows, bars } = view(data({ ran: [old] }), 'recent');
+    expect(rows.map((r: any) => r.title)).toEqual(['Ran and running', '1 Area A', '2 Area B', 'Rest']);
+    expect(bars.map((b: any) => b.id)).toEqual(['EX-1', 'EX-2', 'EX-3', 'EX-4']);
+    expect(TL.finishedIn(data({ ran: [old] }), 'recent').shown).toEqual([]);
+  });
+  it('the status row says which time it holds', () => {
+    const title = (past: string) => view(data(), past, 'status').rows[0].title;
+    expect(title('recent')).toBe('Done, last 6 hours (1)');
+    expect(title('day')).toBe('Done, last day (1)');
   });
 });
 

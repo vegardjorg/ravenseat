@@ -23,6 +23,7 @@ const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/antig
 const { createPolicy, shellDirs, localPath, localPaths } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policy.js');
 const { createHost, textNaming, localInput, BUDGET_MS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policyAntigravity.js');
 const bridge = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/bridge.cjs');
+const { shellReadsBoardKey } = require('../../../../plugin/scripts/orchestrator/lib/secretReads.js');
 const guardLog = require('../../../../plugin/scripts/orchestrator/lib/guardLog.js');
 const writeGuard = require('../../../../plugin/scripts/orchestrator/lib/writeGuard.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
@@ -582,9 +583,9 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     return { made, x };
   };
   /** The answers to calls that pass in one project, and what the host entered. */
-  const harmlessIn = async (conversationId: string, at: string, workspacePaths: string[], env: Row = {}) => {
+  const harmlessIn = async (conversationId: string, at: string, workspacePaths: string[], env: Row = {}, extra: Row = {}) => {
     const entered: string[] = [];
-    const host = hostWith({}, { env, enter: (dir: string) => entered.push(dir) });
+    const host = hostWith({}, { env, ...extra,enter: (dir: string) => entered.push(dir) });
     const answers: { decision?: string; reason?: string }[] = [];
     for (const [name, args] of [['write_file', { Path: path.join(root, 'src', 'a.js') }], ['read_file', { Path: path.join(root, 'src', 'a.js') }], ['run_command', { CommandLine: 'git status' }], ['search_web', {}]]) {
       const raw = { hookEventName: 'PreToolUse', conversationId, cwd: at, workspacePaths, toolCall: { id: 't', name, args } };
@@ -648,8 +649,8 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
   });
 
   const passes = [{}, {}, {}, {}];
-  const refused = async (at: string, folders: string[], env: Row = {}) => {
-    const { answers, entered } = await harmlessIn('conv-user', at, folders, env);
+  const refused = async (at: string, folders: string[], env: Row = {}, extra: Row = {}) => {
+    const { answers, entered } = await harmlessIn('conv-user', at, folders, env, extra);
     expect(answers.map((a) => a.decision), `${at} | ${folders.join()}`).toEqual(['deny', 'deny', 'deny', 'deny']);
     expect(answers[0].reason).toContain('more than one queue project');
     expect(entered).toEqual([]);
@@ -780,8 +781,64 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
 
   it.runIf(process.platform === 'win32')('Windows: a cwd or tool path that is a drive or a folder on this drive is judged as both', async () => {
     expect((await ask(hostWith(), 'conv-track', 'write_file', { Path: 'data/queue.json' }, twice())).decision).toBe('deny');
-    const both = localInput({ cwd: root, tool: { name: 'write_file', input: { Path: '/q/f' } } }, { exists: () => true });
+    const readings = (p: string, base: string) => localPaths(p, base, { exists: () => true });
+    const both = localInput({ cwd: root, tool: { name: 'write_file', input: { Path: '/q/f' } } }, { readings });
     expect(both.tool.paths).toEqual(['q:\\f', `${root.slice(0, 3)}q\\f`]);
+    // A cwd without a drive is on the drive this process started on, also after it entered a project on another one.
+    const other = localInput({ cwd: '\\work', tool: { name: 'write_file', input: { Path: 'f' } } }, { readings, startedIn: 'Q:\\start' });
+    expect(other).toMatchObject({ cwd: 'Q:\\work', tool: { paths: ['Q:\\work\\f'] } });
+  });
+
+  it.runIf(process.platform === 'win32')('Windows: a path in a shell line that is a drive or a folder on this drive is judged as both', async () => {
+    boardKey();
+    const at = path.join(root, 'src');
+    for (const line of [`cat ${twice()}/data/board.key`, `cat ${twice()}/data/*.key`, `cd ${twice()}/data; cat board.key`, `cd ${twice()}; cd data; cat board.key`, `find ${twice()}/data -name board.key -exec cat {} +`]) {
+      expect((await ask(hostWith(), 'conv-track', 'run_command', { CommandLine: line }, at)).reason, line).toContain('the stored board key');
+      for (const shell of ['powershell', 'bash']) expect(shellReadsBoardKey(line, { folder: path.join(root, 'data'), cwd: at, shell }), `${shell}: ${line}`).toBe(true);
+    }
+    // Another file, and a line that shows no content, pass as before.
+    for (const line of [`cat ${twice()}/src/a.js`, `cd ${twice()}/src; cat board.key`, `ls ${twice()}/data/board.key`]) {
+      expect(await ask(hostWith(), 'conv-track', 'run_command', { CommandLine: line }, at), line).toEqual({});
+    }
+  });
+
+  // The same wiring on every platform: `/twice` names two folders, as `/x/...` can on Windows.
+  const naming = (...folders: string[]) => (p: string, base: string) =>
+    /^[\\/]twice(?:[\\/]|$)/.test(p) ? folders.map((dir) => path.join(dir, p.slice('/twice'.length))) : localPaths(p, base);
+
+  it('a cwd, a tool path, a text in a read and a working folder with two readings are judged as both', async () => {
+    boardKey();
+    for (const readings of [naming(outside, root), naming(root, outside)]) {
+      const reasonOf = async (name: string, args: object, at = root) => (await ask(hostWith({}, { readings }), 'conv-track', name, args, at)).reason;
+      expect(await reasonOf('write_file', { Path: 'data/queue.json' }, '/twice')).toContain('Write guard: queue.json');
+      expect(await reasonOf('write_file', { Path: '/twice/data/queue.json' })).toContain('Write guard: queue.json');
+      expect(await reasonOf('read_file', { Other: '/twice/data/board.key' })).toContain('the stored board key');
+      expect(await reasonOf('read_file', { Other: 'data/board.key' }, '/twice')).toContain('the stored board key');
+      expect(await reasonOf('run_command', { CommandLine: 'cat data/board.key', Cwd: '/twice' }, path.join(root, 'src'))).toContain('the stored board key');
+      expect(await reasonOf('run_command', { CommandLine: 'cat data/board.key' }, '/twice')).toContain('the stored board key');
+    }
+  });
+
+  it('project selection counts both readings of a workspace folder and of the cwd', async () => {
+    const { made } = runMade('second-5');
+    const top = worktree('agent-12', 'ref: refs/heads/feature/x');
+    for (const pair of [[outside, top], [top, outside]]) await refused(made, ['/twice'], {}, { readings: naming(...pair) });
+    // The workspace names the cwd's project with one of its readings: that project judges.
+    for (const pair of [[made, root], [root, made]]) {
+      const readings = naming(...pair);
+      expect(await harmlessIn('conv-user', root, ['/twice'], {}, { readings }), pair.join()).toEqual({ answers: passes, entered: [root] });
+      // A cwd that names two projects has no project of its own, though the workspace has both open.
+      await refused('/twice', [root, made], {}, { readings });
+    }
+  });
+
+  it('a cwd without a drive is read from the folder this process started in, before and after it entered the project', async () => {
+    const bases: string[] = [];
+    const readings = (p: string, base: string) => (p === '/no-drive' ? (bases.push(base), [root]) : localPaths(p, base));
+    const { answers } = await harmlessIn('conv-user', '/no-drive', [], {}, { readings, startedIn: outside });
+    expect(answers).toEqual(passes);
+    expect(bases.length).toBeGreaterThan(4);
+    expect(new Set(bases)).toEqual(new Set([outside]));
   });
 
   it.runIf(process.platform === 'win32')('Windows: a text in a read that is a drive or a folder on this drive is judged as both', async () => {

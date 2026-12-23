@@ -743,8 +743,8 @@ remembered per browser. On in lite and full mode.
 
 ## Timeline
 
-A tab with the plan from `ravenseat schedule` (`GET /api/schedule`, cached a minute). What ran in the last day
-and what runs come first, then one row per focus step (or per project). Bars give a rough band, never a promised time;
+A tab with the plan from `ravenseat schedule` (`GET /api/schedule`, cached a minute). What finished in the last 6 hours
+(**Show the whole last day** shows the rest, and this browser remembers it) and what runs come first, then one row per focus step (or per project). Bars give a rough band, never a promised time;
 a wait on you is hatched, a review is the thin end of a bar, and tasks that cannot start are listed with the reason.
 **Table** shows the same tasks with headers; the chart scrolls sideways inside its box. A click on a bar opens the card.
 `board.timeline` (on in full, off in lite), 3 days ahead, rows by focus step.

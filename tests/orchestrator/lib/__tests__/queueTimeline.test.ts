@@ -8,9 +8,13 @@
 // the project of every task and the register's titles; (3) read-only: the queue it is given is unchanged; (4) the
 // cache key changes with the queue's bytes, the settings and the minute.
 // =============================================================
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { CLIENT } from './boardClient';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+const TL = require('../../../../plugin/scripts/orchestrator/lib/timelineLayout.js') as any;
 const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
 const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js') as any;
 const QT = require('../../../../plugin/scripts/orchestrator/lib/queueTimeline.js') as any;
@@ -72,6 +76,97 @@ const queue = () => ({
     task('EX-4', { status: 'cancelled', started: iso(NOW - 5 * H), done: iso(NOW - 2 * H) }),
     task('EX-5', { status: 'done', project: 'ot', started: iso(NOW - 2 * H), done: iso(NOW - H) }),
   ],
+});
+
+/** The Timeline tab itself (board/timeline.js): the functions cut out of the real file, with elements as plain objects. */
+describe('the last 6 hours or the whole last day (TIMELINE-CALM-1)', () => {
+  const src = readFileSync(join(CLIENT, 'board/timeline.js'), 'utf8');
+  const el = (tag: string, attrs: any, ...children: any[]) => ({ tag, attrs: attrs ?? {}, children: children.flat(Infinity).filter(Boolean) });
+  const all = (n: any): any[] => [n, ...(n.children ?? []).flatMap(all)];
+  /** The tab on `payload` with `saved` in the browser's storage; draw() draws it and gives every element. */
+  const tab = (saved: string | null, payload: any = null) => {
+    const drawn: { chart: any; table: any } = { chart: null, table: null };
+    const kept = { value: saved };
+    const main = { children: [] as any[], append: (v: any) => main.children.push(v) };
+    const view = (tag: string, attrs: any, ...children: any[]) => {
+      const e = el(tag, attrs, ...children) as any;
+      e.append = (...more: any[]) => e.children.push(...more.flat(Infinity).filter(Boolean));
+      return e;
+    };
+    const globals: Record<string, unknown> = {
+      TL_STORE: 'k',
+      TL_RANGES: { days: { days: 3 } },
+      store: { getItem: () => kept.value, setItem: (_: string, v: string) => { kept.value = v; } },
+      window: { QueueTimelineLayout: TL },
+      t: { timeline: { data: payload } },
+      main,
+      el: view,
+      draw: () => undefined,
+      timelineOn: () => true,
+      timelineRows: () => 'step',
+      timelineRange: () => ({ days: 3 }),
+      timelineToday: () => undefined,
+      toggletip: () => null,
+      timelineSwitch: () => null,
+      tlSetRows: () => undefined,
+      tlDragOn: () => false,
+      timelineChart: (_d: any, rows: any) => ((drawn.chart = rows), null),
+      timelineTable: (_d: any, rows: any) => ((drawn.table = rows), null),
+      timelineLegend: () => null,
+      timelineCannot: () => null,
+      restoreTimelineFocus: () => undefined,
+    };
+    const names = ['timelinePrefs', 'saveTimelinePrefs', 'timelinePast', 'drawTimeline'];
+    const code = names.map((n) => new RegExp(`^function ${n}\\([\\s\\S]*?^\\}`, 'm').exec(src)?.[0] ?? '').join('\n');
+    // eslint-disable-next-line no-new-func
+    const f = new Function(...Object.keys(globals), `let tlFocus, tlChart, tlDrawnLay = null; const tlPlace = new Map();\n${code}\nreturn { ${names.join(', ')} };`)(...Object.values(globals));
+    const draw = () => {
+      main.children = [];
+      drawn.chart = drawn.table = null;
+      f.drawTimeline();
+      const nodes = main.children.flatMap(all);
+      return { drawn, texts: nodes.map((n) => n.attrs?.text).filter(Boolean), button: nodes.find((n) => n.attrs?.['data-focus'] === 'tl:past') };
+    };
+    return { prefs: f.timelinePrefs, draw, kept };
+  };
+  const payload = () => {
+    const q = queue();
+    q.tasks.push(task('EX-9', { status: 'done', started: iso(NOW - 12 * H), done: iso(NOW - 10 * H) }));
+    return QT.timelineData(q, { now: NOW });
+  };
+  const ids = (rows: any[]) => rows.flatMap((r) => r.items.map((x: any) => x.id));
+
+  it('a saved choice that is missing, broken or unknown gives the last 6 hours; the whole day is remembered', () => {
+    for (const saved of [null, '', '{', 'null', '7', '{"past":"week"}', '{"display":"table"}']) expect(tab(saved).prefs().past, String(saved)).toBe('recent');
+    expect(tab('{"past":"day"}').prefs().past).toBe('day');
+  });
+
+  it('the chart and the table open on the last 6 hours and say how many are hidden; the button shows the day and goes back', () => {
+    for (const display of ['chart', 'table'] as const) {
+      const b = tab(JSON.stringify({ display }), payload());
+      const first = b.draw();
+      expect(ids(first.drawn[display]), display).toEqual(expect.arrayContaining(['EX-2', 'EX-5', 'OT-1', 'EX-1']));
+      expect(ids(first.drawn[display]), display).not.toContain('EX-9');
+      expect(first.texts).toContain('Finished work from the last 6 hours. 1 finished task from earlier in the last day is hidden.');
+      expect(first.button.attrs.text).toBe('Show the whole last day');
+
+      first.button.attrs.onclick();
+      const day = b.draw();
+      expect(ids(day.drawn[display]), display).toContain('EX-9');
+      expect(day.texts).toContain('Finished work from the whole last day.');
+      expect(JSON.parse(b.kept.value as string)).toMatchObject({ display, past: 'day' });
+
+      day.button.attrs.onclick();
+      expect(ids(b.draw().drawn[display]), display).not.toContain('EX-9');
+    }
+  });
+
+  it('only older finished work: no empty day is claimed, and the button is there', () => {
+    const q = { ...queue(), tasks: [task('EX-9', { status: 'done', started: iso(NOW - 12 * H), done: iso(NOW - 10 * H) })] };
+    const { texts, button } = tab(null, QT.timelineData(q, { now: NOW })).draw();
+    expect(texts).toContain('Nothing finished in the last 6 hours and nothing is planned.');
+    expect(button).toBeTruthy();
+  });
 });
 
 describe('the payload', () => {

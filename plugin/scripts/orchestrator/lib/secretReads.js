@@ -738,6 +738,15 @@ const isGlob = (s) => /[*?[]/.test(s);
 const isUnread = (s) => /[$`%]|^~/.test(s);
 const PK = () => require('./pathKey.js');
 const resolveAt = (base, p) => (path.isAbsolute(p) ? p : path.resolve(base, p));
+/**
+ * Every path a word of a shell line can name from the folders `bases`. On Windows a path without a drive also counts as
+ * localPaths reads it: `/x/...` is drive x in Git Bash and the folder x on the folder's own drive in PowerShell.
+ */
+const placesAt = (bases, p) => {
+  const driveless = process.platform === 'win32' && /^[\\/](?![\\/])/.test(p);
+  const more = driveless ? require('./clients/antigravity/policy.js').localPaths : () => [];
+  return [...new Set(bases.flatMap((base) => [resolveAt(base, p), ...more(p, base)]))];
+};
 
 /**
  * A Windows path in its drive form: \\?\C:\x, \\.\C:\x and an administrative share (\\localhost\C$\x) are C:\x, which a
@@ -808,11 +817,12 @@ function grepReadsBoardKey({ path: where, glob = null, type = null, cwd = where,
  * base64, node), except the ones that show no content and the pattern of a search. Follows cd, a nested shell, a
  * substitution in quotes and the strings of inline code. A board.key in a folder only the shell knows counts too.
  * @param {string} command
- * @param {{ folder: string|null, cwd?: string|null, shell?: 'bash'|'powershell' }} o  cwd null: a folder that was not read
+ * @param {{ folder: string|null, cwd?: string|string[]|null, shell?: 'bash'|'powershell' }} o  cwd null: a folder that was
+ *   not read; a list: every folder it can be (placesAt)
  */
 function shellReadsBoardKey(command, { folder, cwd = process.cwd(), shell = 'bash' } = {}, depth = 0) {
   if (!folder || !command || depth > MAX_DEPTH) return false;
-  let at = cwd;
+  let at = cwd == null ? null : [cwd].flat();
   const namesFile = (word) =>
     // The word itself, --opt=path, -Path:path, @path and file=@path (curl), and a file URL.
     [word, word.slice(word.indexOf('=') + 1), word.replace(/^-\w+:/, ''), word.replace(/^(?:[^@=]*=)?@/, ''), word.replace(/^file:\/\/(?:localhost)?(?:\/(?=[a-z]:))?/i, '')].flatMap((w) => expandGlobBraces(w)).some((w) => {
@@ -820,11 +830,11 @@ function shellReadsBoardKey(command, { folder, cwd = process.cwd(), shell = 'bas
       const literal = !isGlob(base) && base.replace(/(?:::\$data|[. ]+)$/i, '').toLowerCase() === BOARD_KEY_NAME;
       if (!literal && !(isGlob(base) && globBaseToRegex(base).test(BOARD_KEY_NAME))) return false;
       if (isUnread(w.slice(0, w.length - base.length)) || (at == null && !path.isAbsolute(w))) return literal;
-      return isGlob(w) ? globSelectsBoardKey(w, at ?? '/', folder) : isBoardKey(resolveAt(at ?? '/', w), folder);
+      return placesAt(at ?? ['/'], w).some((p) => (isGlob(w) ? globSelectsBoardKey(p, '/', folder) : isBoardKey(p, folder)));
     });
   // The data folder and the name as two words: find <folder> -name board.key -exec cat, path.join(folder, 'board.key').
   const namesParts = (words) =>
-    at != null && words.some((w) => w.toLowerCase() === BOARD_KEY_NAME) && words.some((w) => w && !isUnread(w) && PK().key(driveForm(resolveAt(at, w))) === PK().key(driveForm(folder)));
+    at != null && words.some((w) => w.toLowerCase() === BOARD_KEY_NAME) && words.some((w) => w && !isUnread(w) && placesAt(at, w).some((p) => PK().key(driveForm(p)) === PK().key(driveForm(folder))));
   for (const words of require('./storeHolder.js').segmentsOf(command, shell)) {
     const start = words.findIndex((w) => !/^[A-Za-z_]\w*=/.test(w));
     // A substitution inside a quoted word runs, whatever the program around it.
@@ -834,7 +844,7 @@ function shellReadsBoardKey(command, { folder, cwd = process.cwd(), shell = 'bas
     let args = words.slice(start + 1);
     if (CHANGE_DIR.has(program)) {
       const to = args.find((a) => !/^(?:-|\/d$)/i.test(a));
-      if (to) at = isUnread(to) || (at == null && !path.isAbsolute(to)) ? null : PK().abs(resolveAt(at ?? '/', to));
+      if (to) at = isUnread(to) || (at == null && !path.isAbsolute(to)) ? null : placesAt(at ?? ['/'], to).map((p) => PK().abs(p));
       continue;
     }
     if (NO_CONTENT.has(program) && !(program === 'git' && args.includes('--no-index'))) continue;

@@ -110,7 +110,8 @@ const HELP = [
     id: 'timeline',
     title: 'Timeline',
     text: [
-      'Timeline shows what ran in the last day and what runs now, left of the now line, and then the queue played ' +
+      'Timeline shows what finished in the last 6 hours (one button shows the whole last day) and what runs now, ' +
+        'left of the now line, and then the queue played ' +
         'forward as it is now (the same as ravenseat schedule): one row per focus step, or per project with the switch. ' +
         'Each bar is rough. The thin line through it is the likely range, and no task has a promised time; only a step ' +
         'says when it is done "around". A hatched part waits on you, and the tasks that cannot start are listed under ' +

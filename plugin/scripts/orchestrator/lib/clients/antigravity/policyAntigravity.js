@@ -196,14 +196,14 @@ const worktreesIn = (form) =>
  * decision 22.12) has the project of its cwd: no folder lies in a worktree or leads into another project, and
  * the workspace names that project too.
  */
-function projectsOf({ cwd, workspacePaths }, env) {
+function projectsOf({ cwd, workspacePaths }, env, from) {
   const mainOf = (dir) => {
     const tree = PR.gitTree(dir);
     return tree !== null && PR.queueActive({ env, main: tree.main }) ? tree.main : null;
   };
   const keyOf = (main) => formsOf(path.resolve(env.QUEUE_ROOT || main)).at(-1); // QUEUE_ROOT is the project wherever a call runs
   const aboveOf = (dir) => formsOf(dir).flatMap((form) => worktreesIn(form).find((t) => mainOf(t.above))?.above ?? []);
-  const dirs = foldersOf({ cwd, workspacePaths });
+  const dirs = foldersOf({ cwd, workspacePaths }, from);
   const above = dirs.map(aboveOf);
   const active = new Map();
   for (const dir of [...above.flat(), ...dirs.filter((_, i) => !above[i].length)]) {
@@ -218,8 +218,8 @@ function projectsOf({ cwd, workspacePaths }, env) {
 
   const keysOf = (dir) => new Set(formsOf(dir).map(mainOf).filter(Boolean).map(keyOf));
   const plain = (dir) => keysOf(dir).size < 2 && !formsOf(dir).some((form) => worktreesAt(form).length);
-  const [here, other] = new Set(foldersOf({ cwd }).flatMap((dir) => [...keysOf(dir)])); // a cwd with two readings can name two
-  const opened = foldersOf({ workspacePaths }).some((dir) => keysOf(dir).has(here));
+  const [here, other] = new Set(foldersOf({ cwd }, from).flatMap((dir) => [...keysOf(dir)])); // a cwd with two readings can name two
+  const opened = foldersOf({ workspacePaths }, from).some((dir) => keysOf(dir).has(here));
   if (opened && !other && dirs.every(plain) && own.some(([key]) => key === here)) return [active.get(here)]; // what was checked, not the raw cwd
   return own.map(([, main]) => main);
 }
@@ -230,36 +230,44 @@ const twoProjects = (projects) =>
 const UNREAD_FOLDER =
   'Ravenseat: a folder of this call (its cwd or a workspace folder) cannot be read as a path, so it is not clear whose rules apply and it was not run. Open the project by its full path.';
 
+/**
+ * How a call's folders are read, one for the whole host: `readings` (localPaths), and `startedIn`, the folder of this
+ * process before it enters the project. A cwd without a drive is on that folder's drive, so it names the same folder
+ * before and after enter().
+ */
+const HERE = { readings: localPaths, startedIn: process.cwd() };
+
 /** The absolute paths one folder of the call can name (localPaths): a plain path, a file: URL, or relative to `base`. [null] when it names none. */
-function folderPaths(text, base = null) {
+function folderPaths(text, base, { readings, startedIn }) {
   const form = pathForms(text)?.at(-1);
   if (form === undefined) return [null];
   const local = localPath(form);
   // `D:x` is relative to a folder of that drive only the client knows.
   if (!path.isAbsolute(local) && (base === null || /^[a-z]:/i.test(local))) return [null];
-  return localPaths(form, base ?? process.cwd());
+  return readings(form, base ?? startedIn);
 }
 
 /** Every folder the call names, cwd first, null for one that cannot be read. */
-function namedFolders({ cwd, workspacePaths }) {
+function namedFolders({ cwd, workspacePaths }, from) {
   const text = (d) => typeof d === 'string';
-  const own = text(cwd) ? folderPaths(cwd) : [];
+  const own = text(cwd) ? folderPaths(cwd, null, from) : [];
   const open = (Array.isArray(workspacePaths) ? workspacePaths : []).filter(text);
-  return [...new Set([...own, ...open.flatMap((d) => (own.length ? own : [null]).flatMap((base) => folderPaths(d, base)))])];
+  return [...new Set([...own, ...open.flatMap((d) => (own.length ? own : [null]).flatMap((base) => folderPaths(d, base, from)))])];
 }
 
 /** The folders that can be read, each in the form that is checked. */
-const foldersOf = (call) => namedFolders(call).filter((d) => d !== null);
+const foldersOf = (call, from) => namedFolders(call, from).filter((d) => d !== null);
 
 /**
  * The input with its cwd and paths in the form the folders are checked in, so a guard never resolves from another one:
- * `cwds` every place the cwd can name, `cwd` the first, and the tool's paths from each of them. `o`: localPaths, for the tests.
+ * `cwds` every place the cwd can name, `cwd` the first, and the tool's paths from each of them. `o`: the host's HERE, for the tests.
  */
 function localInput(input, o) {
-  const read = folderPaths(input.cwd);
+  const from = { ...HERE, ...o };
+  const read = folderPaths(input.cwd, null, from);
   const cwds = read[0] === null ? [input.cwd] : read;
   const { tool } = input;
-  const paths = cwds.flatMap((cwd) => targets(tool.name, tool.input, cwd).flatMap((p) => localPaths(p, cwd, o)));
+  const paths = cwds.flatMap((cwd) => targets(tool.name, tool.input, cwd).flatMap((p) => from.readings(p, cwd)));
   return { ...input, cwd: cwds[0], cwds, tool: { ...tool, paths: [...new Set(paths)] } };
 }
 
@@ -372,8 +380,9 @@ function mainControlAsk(p, reads) {
 /**
  * The host. Every option is for the tests; the bridge uses the defaults.
  * @param {{ reads?: object, guards?: () => Promise<object>, shellContext?: object, env?: object, enter?: (dir: string) => void,
- *   elapsed?: () => number, record?: (row: object) => void }} [o]
- *   enter: makes the project the process's own, so the config and the guards read that one; elapsed: ms since the start
+ *   elapsed?: () => number, record?: (row: object) => void, readings?: (p: string, base: string) => string[], startedIn?: string }} [o]
+ *   enter: makes the project the process's own, so the config and the guards read that one; elapsed: ms since the start;
+ *   readings, startedIn: see HERE
  */
 function createHost({
   reads = projectReads,
@@ -383,16 +392,19 @@ function createHost({
   enter = (dir) => process.chdir(dir),
   elapsed = () => performance.now(),
   record = (row) => require('../../guardLog.js').recordHook(row),
+  readings = HERE.readings,
+  startedIn = HERE.startedIn,
 } = {}) {
+  const from = { readings, startedIn };
   const policy = createPolicy({
     lookupRun: ({ conversationId, cwd, workspacePaths }) => {
       const base = { client: CLIENT, session: conversationId };
-      const dirs = foldersOf({ cwd, workspacePaths });
-      const projects = projectsOf({ cwd, workspacePaths }, env);
+      const dirs = foldersOf({ cwd, workspacePaths }, from);
+      const projects = projectsOf({ cwd, workspacePaths }, env, from);
       if (!projects.length) return { ...base, role: 'orchestrator', agentType: null, inQueue: false };
       // Before enter: no config, queue or log is read from either one. decide() answers every call with the refusal.
       if (projects.length > 1) return { ...base, role: 'helper', agentType: 'track', inQueue: true, refusal: twoProjects(projects) };
-      if (namedFolders({ cwd, workspacePaths }).includes(null)) return { ...base, role: 'helper', agentType: 'track', inQueue: true, refusal: UNREAD_FOLDER };
+      if (namedFolders({ cwd, workspacePaths }, from).includes(null)) return { ...base, role: 'helper', agentType: 'track', inQueue: true, refusal: UNREAD_FOLDER };
       // What was checked, never a folder of the call: a link in the project can lead out of it.
       enter(projects[0]);
       const type = runOf(conversationId, dirs, reads, env);
@@ -414,7 +426,7 @@ function createHost({
       const { decideShell } = await guards();
       const command = input.tool.name === 'run_command' ? input.tool.input.CommandLine : input.tool.input.Input;
       let worst = PASS;
-      for (const cwd of new Set(shellDirs(input))) {
+      for (const cwd of new Set(shellDirs(input, readings))) {
         const answer = answerOf(decideShell(payloadOf(input, context, { name: 'Bash', input: { command } }, cwd), shellContext), 'push');
         if (answer.kind === 'deny') return answer;
         if (context.agentType && SR.shellReadsBoardKey(command, { folder: reads.dataFolder(), cwd, shell: 'powershell' })) return boardKeyDeny('push');
@@ -430,7 +442,7 @@ function createHost({
       if (!context.agentType || again) return PASS;
       const forms = [...input.tool.paths, ...textsIn(Object.values(input.tool.input))].filter(Boolean).map(pathForms);
       if (forms.includes(null)) return UNDECODED;
-      const named = new Set(forms.flat().flatMap((p) => input.cwds.flatMap((cwd) => localPaths(p, cwd))));
+      const named = new Set(forms.flat().flatMap((p) => input.cwds.flatMap((cwd) => readings(p, cwd))));
       let tried = 0;
       for (const p of named) {
         if (tried++ && elapsed() >= BUDGET_MS) return LATE; // a list made long enough would else end in the bridge's kill
@@ -452,7 +464,7 @@ function createHost({
     async decide(raw, context) {
       if (!context.inQueue) return PASS;
       if (context.refusal) return { kind: 'deny', reason: context.refusal }; // no log row: it would go to one of the two
-      const input = localInput(raw);
+      const input = localInput(raw, from);
       let answer = await policy.decide(input, context);
       const { name, input: args } = input.tool;
       const acts = WRITE_TOOLS.has(name) || name === 'run_command' || (name === 'manage_task' && args.Action === 'send_input');

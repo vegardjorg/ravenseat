@@ -221,8 +221,9 @@ const DIR_ARG = /(?:cwd|dir|directory|folder)$/i;
  * `Cwd` (reviewer-security#2 L3), and a blank one is the hook's cwd (reviewer#2 L1: `Cwd: ""` was exit 2 for every
  * role). A Cwd that is no string, and any such argument with a NUL byte or a line break, throws (fail closed). A folder
  * with two readings (localPaths) counts as both; `cwds` holds those of the hook's cwd when the host gives them.
+ * `readings`: localPaths, or the host's own (./policyAntigravity.js createHost).
  */
-function shellDirs(input) {
+function shellDirs(input, readings = localPaths) {
   const cwds = input.cwds ?? [input.cwd];
   const dirs = [...cwds];
   const args = input.tool.input && typeof input.tool.input === 'object' ? input.tool.input : {};
@@ -232,7 +233,7 @@ function shellDirs(input) {
     if (typeof value !== 'string' || /[\0\r\n]/.test(value)) {
       throw new Error(`run_command ${key} must be a string without NUL bytes or line breaks`);
     }
-    if (value.trim()) dirs.push(...cwds.flatMap((cwd) => localPaths(value, cwd)));
+    if (value.trim()) dirs.push(...cwds.flatMap((cwd) => readings(value, cwd)));
   }
   return dirs;
 }

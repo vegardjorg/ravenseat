@@ -9,9 +9,16 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A receive that could not take its claim always says so, and the Antigravity guard reads every spelling of a project folder (Git Bash paths, file URLs, links, a drive root)
 - Your "push" in the chat still counts after a status question from you, a false alarm from the secret check goes through on your yes in the chat (that commit and those findings only), and a held push names what holds it.
 - A short yes no longer answers an older question when the newest one is written as a quote or with a Greek question mark
+- A report from before a resume is no longer received again while the new agent works
+- A finished task's label on the Timeline no longer runs over the light review part, where it was hard to read
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
+- The Timeline opens on the finished work of the last 6 hours, with a button for the whole last day
+
+### Hardened
+- On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive
+- On Windows, an Antigravity working folder given without a drive names the same folder through the whole check
 
 ## 0.34.0 (2026-12-22)
 
