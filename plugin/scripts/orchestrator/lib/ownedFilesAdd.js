@@ -461,7 +461,7 @@ function receiveLines(task, changed, { tasks = [], protectedPaths = [], cli = 'r
  * missionPaths); the protected ones become a ready --files suggestion.
  */
 function noOwnedFilesWarning(task, { protectedPaths = [], named = [], cli = 'ravenseat' } = {}) {
-  if (!task?.id || (task.owned_files ?? []).length || task.class === 'U') return null;
+  if (!task?.id || (task.owned_files ?? []).length || require('./taskFields.js').deliveryOf(task) === 'report') return null;
   const prot = [];
   for (const p of named ?? []) {
     const s = norm(p);
