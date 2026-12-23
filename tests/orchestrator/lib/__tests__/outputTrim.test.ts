@@ -15,6 +15,8 @@ import path from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { cleanEnv } from '../../__tests__/helpers/runNode';
+
 const T = require('../../../../plugin/scripts/orchestrator/lib/outputTrim.js');
 
 const made: string[] = [];
@@ -185,6 +187,7 @@ describe('the friction hook as a process', () => {
     const hook = (command: string, more: object = {}) => {
       const r = spawnSync(process.execPath, [script, '--root', root, '--hook'], {
         encoding: 'utf8',
+        env: cleanEnv(),
         input: JSON.stringify({ session_id: 's1', tool_name: 'Bash', tool_input: { command }, ...more }),
         windowsHide: true,
       });
