@@ -7,9 +7,10 @@ node scripts/orchestrator/queue.mjs plugins add <link or folder> [--yes [--off] 
       --may are given. --off: add it and leave it off)
 node scripts/orchestrator/queue.mjs plugins update <name> [--yes [--may <a,b>] [--discard-edits]]
      (shows the changed files and the diff, then asks. Keeps the powers you gave and asks only about
-      the ones you have not answered)
+      the ones you have not answered. Says when --may or --discard-edits was not used, and why)
 node scripts/orchestrator/queue.mjs plugins remove <name> [--discard-edits]
-     (turns it off, takes its powers away and removes its folder. A copy you edited is kept unless you say so.
+     (turns it off, takes its powers away and removes its folder. A copy you edited is kept unless you say so. <name>
+      is the name in the list, letter for letter, here and in update, enable and disable.
       add, update, remove, enable and disable are refused from a track)
 node scripts/orchestrator/queue.mjs plugins enable <name> [--block]
      (turns on a plugin folder in .ravenseat/hooks/, or copies a sample there and turns it on. Nothing runs. --block:

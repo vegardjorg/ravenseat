@@ -433,6 +433,9 @@ function wire(cfg, { configFile, write, events, cmd, rel, runs, id = {}, timeout
   return { code: 0, lines };
 }
 
+/** The default `after` of enable and disable: the config is written, so what follows runs now. */
+const atOnce = (fn) => fn();
+
 /** The answer to a name that is no sample and no plugin folder. */
 function unknownName(name, plugins) {
   const own = plugins.length ? [`Your plugins: ${plugins.map((p) => p.name).join(', ')}`] : [];
@@ -440,7 +443,7 @@ function unknownName(name, plugins) {
 }
 
 /** `enable` for a plugin folder: wires its script on its events. Nothing is copied and nothing runs. */
-function enablePlugin(name, { root, configFile, block, write }) {
+function enablePlugin(name, { root, configFile, block, write, after }) {
   const { plugins, problems } = readPlugins(root);
   const p = plugins.find((x) => x.name === name);
   if (!p) {
@@ -460,8 +463,8 @@ function enablePlugin(name, { root, configFile, block, write }) {
   const watches = p.events.some(isWatch);
   const r = wire(cfg, { configFile, write, events: p.events, cmd, rel: p.rel, runs: (e) => entryInFolder(e, name), id: { plugin: name }, timeoutSec: p.timeoutSec });
   if (r.code !== 0) return r;
-  // After the config: a write that failed leaves the position and the pause as they were.
-  if (watches) startWatching(root, name, eventsOn(cfg.obj.hooks, (e) => entryInFolder(e, name)).some(isWatch));
+  // After the config: a write that failed leaves the position and the pause as they were (after: see enableSample).
+  if (watches) after(() => startWatching(root, name, eventsOn(cfg.obj.hooks, (e) => entryInFolder(e, name)).some(isWatch)));
   const lines = [...r.lines, `The file: ${path.join(root, ...p.rel.split('/'))} (read it before you run it).`];
   const byHand = eventsOn(cfg.obj.hooks, (e) => entryInFolder(e, name) && !writtenByEnable(e, name));
   const kept = byHand.filter((ev) => !p.events.includes(ev) && !p.laterEvents.includes(ev));
@@ -481,12 +484,14 @@ function enablePlugin(name, { root, configFile, block, write }) {
 /**
  * `ravenseat hooks enable <name> [--block]`: copies the sample and wires it, or wires a plugin folder. Nothing runs.
  * @param {string} name a catalog name or a plugin folder's name
- * @param {{ root: string, configFile: string, block?: boolean, sampleDir?: string, write?: (file: string, text: string) => void }} o
+ * @param {{ root: string, configFile: string, block?: boolean, sampleDir?: string, write?: (file: string, text: string) => void,
+ *   after?: (fn: () => void) => void }} o after: gets what must wait for the config write (where a plugin that watches
+ *   starts). A caller whose `write` only takes the text runs it when its own write is done (lib/pluginFetch.js saveConfig)
  * @returns {{ code: number, lines: string[] }} code 0 done (or nothing to do), 1 a file problem, 2 a usage error
  */
-function enableSample(name, { root, configFile, block = false, sampleDir = SAMPLE_DIR, write = writeAtomic }) {
+function enableSample(name, { root, configFile, block = false, sampleDir = SAMPLE_DIR, write = writeAtomic, after = atOnce }) {
   const s = sampleFor(name);
-  if (!s) return enablePlugin(name, { root, configFile, block, write });
+  if (!s) return enablePlugin(name, { root, configFile, block, write, after });
   if (block && !s.blockable) return { code: 2, lines: [`${name} never blocks, so --block does not apply (it runs on ${s.event}).`] };
   const source = path.join(sampleDir, s.file);
   let sample;
@@ -529,11 +534,14 @@ function enableSample(name, { root, configFile, block = false, sampleDir = SAMPL
 /**
  * `ravenseat hooks disable <name>`: removes the entries of the sample or plugin folder from hooks.<event>; the files stay.
  * @param {string} name a catalog name or a plugin folder's name
- * @param {{ root: string, configFile: string, write?: (file: string, text: string) => void }} o
+ * @param {{ root: string, configFile: string, write?: (file: string, text: string) => void, after?: (fn: () => void) => void }} o
+ *   after: see enableSample
  * @returns {{ code: number, lines: string[] }}
  */
-function disableSample(name, { root, configFile, write = writeAtomic }) {
+function disableSample(name, { root, configFile, write = writeAtomic, after = atOnce }) {
   const s = sampleFor(name);
+  // "slack/lib" is no plugin: it would match the entries of slack that run a script in lib.
+  if (!s && /[\\/]/.test(name)) return unknownName(name, readPlugins(root).plugins);
   let cfg;
   try {
     cfg = readConfigText(configFile);
@@ -561,7 +569,7 @@ function disableSample(name, { root, configFile, write = writeAtomic }) {
   } catch (e) {
     return { code: 1, lines: [`hooks disable: could not write ${configFile} (${e.message}).`] };
   }
-  if (!s && removed.some(isWatch)) stopWatching(root, name);
+  if (!s && removed.some(isWatch)) after(() => stopWatching(root, name));
   const kept = fs.existsSync(path.join(root, ...rel.split('/')));
   return {
     code: 0,

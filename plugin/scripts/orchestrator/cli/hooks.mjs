@@ -173,11 +173,17 @@ async function addMain(p, o) {
 async function updateMain(p, o) {
   const { out, ask, interactive } = o;
   const plan = await PF.planUpdate(p.target, o);
-  if (!plan.ok || plan.upToDate) {
-    out(plan.ok ? `${p.target} is up to date (${plan.look.source}${plan.look.commit ? ` at ${plan.look.commit}` : ''}).` : plan.line);
-    return plan.ok ? 0 : 1;
+  if (!plan.ok) {
+    out(plan.line);
+    return 1;
   }
-  for (const l of PF.updateLines(plan)) out(l);
+  const unused = PF.unusedOptions(plan, p);
+  if (plan.upToDate) {
+    out(`${p.target} is up to date (${plan.look.source}${plan.look.commit ? ` at ${plan.look.commit}` : ''}).`);
+    for (const l of unused.lines) out(l);
+    return unused.missed ? 1 : 0;
+  }
+  for (const l of [...PF.updateLines(plan), ...unused.lines]) out(l);
   let { may, discardEdits } = p;
   if (!p.yes) {
     if (!interactive) {
@@ -298,16 +304,23 @@ export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.
 
 /**
  * `ravenseat hooks ...` from queue.mjs. The arguments are for a test: context (cli/context.mjs), trackBranchHere
- * (cli/settings.mjs) and anything hooksMain takes.
+ * (cli/settings.mjs), spawnReader (what starts the background reader) and anything hooksMain takes.
  * @returns {Promise<number>} the exit code, also set on the process
  */
-export async function cmdHooks({ context = null, trackBranchHere = null, ...more } = {}) {
+export async function cmdHooks({ context = null, trackBranchHere = null, spawnReader = null, ...more } = {}) {
   const { a, CONFIG, KK, MAIN_TREE, read } = context ?? (await import('./context.mjs'));
   const args = a.slice(1);
   if (SWITCH.includes(args[0]) || FETCH.includes(args[0])) {
     const trackHere = (trackBranchHere ?? (await import('./settings.mjs')).trackBranchHere)();
-    process.exitCode = await hooksMain(args, { cfg: CONFIG, root: path.resolve(MAIN_TREE), configFile: KK.configFile(), trackHere, ...more });
-    return process.exitCode;
+    const code = await hooksMain(args, { cfg: CONFIG, root: path.resolve(MAIN_TREE), configFile: KK.configFile(), trackHere, ...more });
+    // The first plugin that watches: the background reader starts now, not at the next queue command. queue.mjs does the
+    // same after enable. One that already runs, or a plugin that does not watch, starts nothing.
+    if (code === 0 && ['add', 'update'].includes(args[0])) {
+      const now = KK.config({ fresh: true });
+      require('../lib/pluginPump.js').ensureReader({ root: now.root, folder: KK.dataFolder(), log: KK.timeLog(process.env, now), configFile: KK.configFile(), hooks: now.hooks, spawn: spawnReader });
+    }
+    process.exitCode = code;
+    return code;
   }
   let queue = null;
   if (args.includes('--task')) {

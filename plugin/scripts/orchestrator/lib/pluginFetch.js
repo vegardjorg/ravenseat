@@ -407,13 +407,21 @@ function filesFromArchive(gz, { commit, dir }, limits) {
 
 // ---- A folder's files --------------------------------------------------------------------------------------------------
 
-/** A file with the user's own environment values: .env, .env.local, .envrc. */
-const ENV_FILE = /^\.env(rc$|[^a-z]|$)/i;
+/** A file or folder with the user's own environment values: .env, .env.local, .envrc, prod.env. */
+const ENV_FILE = /^\.env(rc$|[^a-z]|$)|\.env$/i;
+/**
+ * A key or a file with passwords, by its name: the pattern of lib/ownedFilesAdd.js TRACK_SECRET_FILE, less its .env part
+ * (ENV_FILE takes more). It is not exported there; pluginFetch.test.ts holds the two together.
+ */
+const KEY_FILE = /^([^/]+\.(pem|key|p12|pfx|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)[^/]*|\.npmrc|\.netrc|\.pypirc|\.yarnrc(\.yml)?|\.pnpmfile\.cjs|secrets\.json|credentials\.json)$/i;
+
+/** True for a path that holds private values, by a name in it. */
+const isPrivate = (rel) => rel.split('/').some((p) => ENV_FILE.test(p)) || KEY_FILE.test(path.posix.basename(rel));
 
 /**
  * Every file under a folder: [{ rel, data }]. A link, a special file or an unsafe name is a refusal. leftOut (an array, for a
- * source folder, which is often a clone in use): a .git folder at the top and every .env file is left out, and the .env
- * files are named in it. Without it, a .git folder is a refusal.
+ * source folder, which is often a clone in use): a .git folder at the top and every private file (isPrivate) is left out,
+ * and the private ones are named in it. Without it, a .git folder is a refusal.
  */
 function filesFromFolder(folder, limits, { leftOut = null } = {}) {
   const files = [];
@@ -422,7 +430,7 @@ function filesFromFolder(folder, limits, { leftOut = null } = {}) {
     for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
       const rel = at ? `${at}/${d.name}` : d.name;
       if (leftOut && !at && d.name.toLowerCase() === '.git') continue;
-      if (leftOut && ENV_FILE.test(d.name)) {
+      if (leftOut && (d.isDirectory() ? ENV_FILE.test(d.name) : isPrivate(d.name))) {
         leftOut.push(rel);
         continue;
       }
@@ -515,7 +523,7 @@ async function look(text, { root, cwd = process.cwd(), io = {} }) {
 
 /**
  * All files of what was looked at, from exactly that commit, checked: the manifest must be the one that was shown.
- * Answers { files, leftOut }; leftOut: the .env files of a source folder that are not taken along.
+ * Answers { files, leftOut }; leftOut: the private files of a source folder that are not taken along.
  */
 async function fetchFiles(l, io) {
   const limits = { ...LIMITS, ...io.limits };
@@ -579,6 +587,61 @@ function entriesOf(obj, name) {
   return Object.entries(isObject(obj.hooks) ? obj.hooks : {}).flatMap(([event, list]) => (Array.isArray(list) ? list.filter((e) => runsFrom(e, name)).map((entry) => ({ event, entry })) : []));
 }
 
+/** True when the disk of the config file reads "A" and "a" as the same name. False without a config: it then has no entries. */
+function ignoresCase(configFile) {
+  const { dir, base } = path.parse(configFile);
+  const stat = (name) => fs.statSync(path.join(dir, name), { throwIfNoEntry: false, bigint: true });
+  const swapped = base.replace(/[a-z]/gi, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+  const [a, b] = [stat(base), swapped === base ? undefined : stat(swapped)];
+  return Boolean(a && b && a.ino === b.ino && a.dev === b.dev);
+}
+
+/**
+ * The entries that run a script in the plugin's folder in any spelling this disk takes: entriesOf, and the ones the user wrote
+ * with the full path or, where case does not count, in another case. hookCatalog.js does not know those as the plugin's.
+ */
+function everyEntryOf(obj, name, { root, configFile }) {
+  const same = ignoresCase(configFile) ? (p) => p.toLowerCase() : (p) => p;
+  const folder = same(path.join(root, ...PM.PLUGIN_DIR.split('/'), name) + path.sep);
+  const runs = (entry) => {
+    const script = isObject(entry) ? scriptArg(entry.cmd) : null;
+    return script !== null && (runsFrom(entry, name) || same(path.resolve(root, script.replace(/\\/g, '/'))).startsWith(folder));
+  };
+  return Object.entries(isObject(obj.hooks) ? obj.hooks : {}).flatMap(([event, list]) => (Array.isArray(list) ? list.filter(runs).map((entry) => ({ event, entry })) : []));
+}
+
+const lowerCase = (s) => s.normalize('NFC').toLowerCase();
+
+/**
+ * Refuses a name that is not, letter for letter, a plugin folder, a record or an entry's folder. The disk itself also takes
+ * another case, a dot at the end or a path into the folder, and the config then does not know the plugin that is found.
+ */
+function checkName(name, root, obj) {
+  const base = hooksDir(root);
+  const onDisk = kindOf(base) === 'none' ? [] : fs.readdirSync(base);
+  const isFolder = (f) => {
+    try {
+      return !f.startsWith('.') && f !== 'node_modules' && fs.statSync(path.join(base, f)).isDirectory();
+    } catch {
+      return false; // error-ignored: a link that leads nowhere is no plugin folder
+    }
+  };
+  const inEntries = Object.values(isObject(obj.hooks) ? obj.hooks : {})
+    .flatMap((list) => (Array.isArray(list) ? list : []))
+    .map((e) => String((isObject(e) && scriptArg(e.cmd)) || '').replace(/\\/g, '/'))
+    .map((script) => path.posix.normalize(script).split(`${PM.PLUGIN_DIR}/`))
+    .filter(([before, rest]) => before === '' && rest?.includes('/'))
+    .map(([, rest]) => rest.split('/')[0]);
+  const known = [...new Set([...onDisk.filter(isFolder), ...Object.keys(isObject(obj.plugins) ? obj.plugins : {}), ...inEntries])];
+  // A plugin added here keeps its name when its folder is renamed to another case; its record is always in lower case.
+  const added = recordOf(obj, name) !== null && name === lowerCase(name);
+  const otherOnDisk = !added && kindOf(path.join(base, name)) !== 'none' && !onDisk.includes(name);
+  if (/[\\/]/.test(name) || nameProblem(name) || otherOnDisk || !known.includes(name)) {
+    const near = known.find((k) => k !== name && lowerCase(k) === lowerCase(name));
+    refuse(`There is no plugin named ${shown(name)}${near ? `. Did you mean ${shown(near)}?` : ''}`);
+  }
+}
+
 const onlyKnown = (words) => MAY_WORDS.filter((w) => Array.isArray(words) && words.includes(w));
 
 /**
@@ -611,20 +674,32 @@ const writeAtomic = (file, text) => require('./store/fileBackend.js').writeText(
 
 /**
  * One write of all a change means in the config: the entries (hookCatalog.js enable or disable, its write caught here),
- * their powers and plugins.<name>. record null takes the record away.
+ * their powers and plugins.<name>. record null takes the record away, and with it every entry that runs the plugin. Where a
+ * plugin that watches starts or stops in the time log is set after the write: a write that fails leaves it as it was.
  */
 function saveConfig(name, { root, configFile, io }, { on, more = [], block = false, record }) {
   const cfg = readConfig(configFile);
   const before = entriesOf(cfg.obj, name).map((x) => x.event);
   const given = givenPowers(cfg.obj, name);
   let { text } = cfg;
-  const grab = { root, configFile, write: (_file, t) => { text = t; } };
+  const afterWrite = [];
+  const grab = { root, configFile, write: (_file, t) => { text = t; }, after: (fn) => afterWrite.push(fn) };
   const r = on ? HC.enableSample(name, { ...grab, block }) : before.length ? HC.disableSample(name, grab) : { code: 0 };
   if (r.code !== 0) refuse(r.lines.join(' '));
   if (on) text = withPowers(text, name, { before, given, more });
   const at = ['plugins', name];
-  text = record ? SV().setJsonText(text, at, record) : SV().removeJsonText(text ?? '', at);
+  if (record) text = SV().setJsonText(text, at, record);
+  else {
+    const left = parseJson(text?.trim() ? text : '{}');
+    const gone = everyEntryOf(left, name, { root, configFile });
+    for (const event of new Set(gone.map((x) => x.event))) {
+      const next = left.hooks[event].filter((e) => !gone.some((x) => x.entry === e));
+      text = next.length ? SV().setJsonText(text, ['hooks', event], next) : SV().removeJsonText(text, ['hooks', event]);
+    }
+    text = SV().removeJsonText(text ?? '', at);
+  }
   if (text !== (cfg.text ?? '')) (io.write ?? writeAtomic)(configFile, text);
+  for (const fn of afterWrite) fn();
 }
 
 /** True when the plugin's folder holds exactly the files that were added. False also when that could not be found out. */
@@ -805,10 +880,15 @@ function checkMay(powers, may) {
 }
 
 /** Refuses an add on a name that is in use. An old entry for the folder would turn the new plugin on with its powers. */
-function checkFree(name, configFile) {
+function checkFree(name, { root, configFile }) {
   const { obj } = readConfig(configFile);
   if (recordOf(obj, name)) refuse(`${name} is already added: ravenseat plugins update ${name}, or remove it first`);
   if (entriesOf(obj, name).length) refuse(`queue.config.json already runs a script in the folder of ${name}. Turn that off first: ravenseat plugins disable ${name}`);
+  const [other] = everyEntryOf(obj, name, { root, configFile });
+  if (other) refuse(`An entry under hooks.${shown(other.event)} in queue.config.json already runs a script in the folder of ${name}. Take that entry out first`);
+  const base = hooksDir(root);
+  if (kindOf(path.join(base, name)) !== 'none' && !fs.readdirSync(base).includes(name))
+    refuse(`${PM.PLUGIN_DIR} already has a folder that this disk reads as ${name}, spelled in another way. Move or delete it first`);
   return obj;
 }
 
@@ -823,7 +903,7 @@ const HERE_ALREADY = (name) => `${PM.PLUGIN_DIR}/${name} is already there with o
  */
 const lookUp = step(async (text, o) => {
   const l = await look(text, o);
-  checkFree(l.plugin.name, o.configFile);
+  checkFree(l.plugin.name, o);
   return { look: l };
 });
 
@@ -836,10 +916,10 @@ const addPlugin = step(async (l, { on, may = [] }, { root, configFile, io = {} }
   const { name } = l.plugin;
   const given = on ? checkMay(l.powers, may) : [];
   if (on && l.cannotTurnOn) refuse(`${name} cannot be turned on: ${l.cannotTurnOn}. It can be added and left off`);
-  checkFree(name, configFile);
+  checkFree(name, { root, configFile });
   const { files, leftOut } = await fetchFiles(l, io);
   const digest = digestOf(files);
-  tidyUp(name, root, checkFree(name, configFile)); // again: the fetch took time
+  tidyUp(name, root, checkFree(name, { root, configFile })); // again: the fetch took time
   const asked = askable(l).map((p) => p.power);
   const save = () => saveConfig(name, { root, configFile, io }, { on, more: given, record: { on, may: given, asked, source: l.source, commit: l.commit, digest } });
   const now = folderState(name, root, { digest });
@@ -852,12 +932,14 @@ const addPlugin = step(async (l, { on, may = [] }, { root, configFile, io = {} }
 /**
  * The look before an update: the new commit's files are read into memory and compared, nothing is written. A plugin with a
  * power that has no answer yet is not up to date, also when its files are.
- * @returns {Promise<object>} upToDate, or look, changes ([{ rel, change, diff }]), given (kept), fresh (the powers to ask
- *   about: every one the user has not answered, also one an older version could not give), later (the ones that cannot be
- *   given now), asked (what is answered after a yes), leftOut, edited, on and from ({ version, commit })
+ * @returns {Promise<object>} upToDate (with look, given and edited), or look, changes ([{ rel, change, diff }]), given
+ *   (kept), fresh (the powers to ask about: every one the user has not answered, also one an older version could not give),
+ *   later (the ones that cannot be given now), asked (what is answered after a yes), leftOut, edited, on and from
+ *   ({ version, commit })
  */
 const planUpdate = step(async (name, { root, configFile, io = {} }) => {
   const { obj } = readConfig(configFile);
+  checkName(name, root, obj);
   const record = recordOf(obj, name);
   if (!record || typeof record.source !== 'string') refuse(`${shown(name)} was not added from a link or a folder, so there is nothing to update from`);
   tidyUp(name, root, obj);
@@ -870,9 +952,10 @@ const planUpdate = step(async (name, { root, configFile, io = {} }) => {
   const open = l.powers.filter((p) => !answered.includes(p.power));
   const fresh = askable(l).filter((p) => open.includes(p));
   const settled = !missing && !fresh.length;
-  if (settled && l.commit && l.commit === record.commit) return { upToDate: true, look: l };
+  const upToDate = { upToDate: true, look: l, given, edited: now.edited };
+  if (settled && l.commit && l.commit === record.commit) return upToDate;
   const { files, leftOut } = await fetchFiles(l, io);
-  if (settled && !l.commit && digestOf(files) === record.digest) return { upToDate: true, look: l };
+  if (settled && !l.commit && digestOf(files) === record.digest) return upToDate;
   const installed = now.files?.find((f) => f.rel === PM.MANIFEST_FILE);
   let was = null;
   try {
@@ -927,11 +1010,9 @@ const applyUpdate = step(async (plan, { may = [], discardEdits = false }, { root
 const removeState = step(async (name, { root, configFile }) => {
   if (HC.sampleFor(name)) refuse(`${name} is a sample that ships with Ravenseat: ravenseat plugins disable ${name} turns it off`);
   const { obj } = readConfig(configFile);
-  if (pathProblem(name)) refuse(`There is no plugin named ${shown(name)}`);
+  checkName(name, root, obj);
   tidyUp(name, root, obj);
-  const record = recordOf(obj, name);
-  const state = folderState(name, root, record);
-  if (!record && state.kind === 'none' && !entriesOf(obj, name).length) refuse(`There is no plugin named ${shown(name)}`);
+  const state = folderState(name, root, recordOf(obj, name));
   return { edited: state.edited, exists: state.kind !== 'none' };
 });
 
@@ -968,9 +1049,20 @@ const removePlugin = step(async (name, { discardEdits = false }, o) => {
  */
 const NOT_TEXT = /\.(png|jpe?g|gif|webp|avif|ico|bmp|woff2?|ttf|otf|eot|pdf|zip|gz|tgz|mp3|mp4|ogg|wav|webm|wasm|node|exe|dll|so|dylib)$/i;
 
+/** True when every byte is text (UTF-8). Any other byte is printed as the same sign, so a change in it cannot be seen. */
+function isText(d) {
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(d);
+    return true;
+  } catch {
+    return false; // error-ignored: the answer
+  }
+}
+
 /**
  * The rows of a file comparison: [{ rel, change: 'added'|'removed'|'changed', diff: string[] }]. scripts: the files the
- * plugin runs, whose diff is always shown. The lines the user has in a .env file are never shown, only the plugin's new ones.
+ * plugin runs, whose diff is always shown. The lines the user has in a private file are never shown, only the plugin's new
+ * ones. Where the diff cannot show a change, its first line says so: a changed file never has an empty diff.
  */
 function changesOf(before, after, scripts) {
   const a = new Map(before.map((f) => [f.rel, f.data]));
@@ -981,9 +1073,14 @@ function changesOf(before, after, scripts) {
     if (x && y && x.equals(y)) continue;
     const lines = (d) => (d?.length ? d.toString('utf8').replace(/\n$/, '').split('\n') : []);
     let diff;
-    if (NOT_TEXT.test(rel) && !scripts.includes(rel) && [x, y].some((d) => d?.includes(0))) diff = [`(not a text file, now ${sizeText(y?.length ?? 0)})`];
-    else if (x && rel.split('/').some((p) => ENV_FILE.test(p))) diff = ['(the lines in your copy are not shown)', ...diffLines([], lines(y))];
-    else diff = diffLines(lines(x), lines(y));
+    if (NOT_TEXT.test(rel) && !scripts.includes(rel) && [x, y].some((d) => d?.includes(0))) diff = [y ? `(not a text file, now ${sizeText(y.length)}. What changed is not shown, and it may hold code)` : '(not a text file)'];
+    else {
+      const hidden = x && isPrivate(rel);
+      diff = diffLines(hidden ? [] : lines(x), lines(y));
+      if (hidden) diff.unshift('(the lines in your copy are not shown)');
+      if ([x, y].some((d) => d && !isText(d))) diff.unshift('(this file has bytes that are not text. A change in them is not shown, and it may hold code)');
+      else if (x && y && !diff.length) diff = ['(only the line break at the end is different)'];
+    }
     rows.push({ rel, change: !x ? 'added' : !y ? 'removed' : 'changed', diff });
   }
   return rows;
@@ -1049,7 +1146,34 @@ function powerLines(powers) {
 const forkLines = (l) => (l.mayBeFork ? ['  This commit may come from a fork of that repository: GitHub shows the commits of forks at the same address, and this one was not found on its default branch.'] : []);
 
 /** The line that names the files that are not taken along from a source folder, or none. */
-const leftOutLines = (leftOut) => (leftOut.length ? [`Left out: ${leftOut.map(shown).join(', ')} (a .env file often holds secrets).`] : []);
+const leftOutLines = (leftOut) => (leftOut.length ? [`Left out: ${leftOut.map(shown).join(', ')} (such files often hold secrets).`] : []);
+
+/**
+ * What `update --yes` was told and did not do: { lines, missed }. missed: something the user asked for is not so.
+ * @param {object} plan planUpdate's answer
+ * @param {{ may?: string[], discardEdits?: boolean }} choice
+ */
+function unusedOptions(plan, { may = [], discardEdits = false }) {
+  const { name } = plan.look.plugin;
+  const lines = [];
+  let missed = false;
+  const say = (option, why, isMissed) => {
+    lines.push(`${option} was not used: ${why}.`);
+    missed ||= isMissed;
+  };
+  if (discardEdits && !plan.edited) say('--discard-edits', `you have changed no file of ${name}`, false);
+  if (!plan.upToDate) return { lines, missed };
+  if (discardEdits && plan.edited) say('--discard-edits', `there is no new version, so the files you changed are still there. To get the original ones, remove ${name} and add it again`, true);
+  for (const w of may) {
+    const power = plan.look.powers.find((p) => p.power === w);
+    if (plan.given.includes(w)) say(`--may ${w}`, `${name} already has it`, false);
+    else if (!power) say(`--may ${shown(w)}`, 'the plugin does not ask for it', true);
+    else if (!power.known) say(`--may ${w}`, 'it needs a newer Ravenseat', true);
+    else if (plan.look.cannotTurnOn) say(`--may ${w}`, `${name} cannot be turned on now, ${plan.look.cannotTurnOn}`, true);
+    else say(`--may ${w}`, `there is no new version, and you have answered no to it before. To give it, remove ${name} and add it again, or put it in "may" on its entry in queue.config.json`, true);
+  }
+  return { lines, missed };
+}
 
 /** The trusted-source dialog as text. The board shows the same facts. */
 function dialogLines(l, { env = process.env } = {}) {
@@ -1079,4 +1203,4 @@ function updateLines(plan) {
   return lines;
 }
 
-module.exports = { LIMITS, lookUp, addPlugin, planUpdate, applyUpdate, removeState, removePlugin, switchWriter, dialogLines, updateLines, leftOutLines };
+module.exports = { LIMITS, lookUp, addPlugin, planUpdate, applyUpdate, removeState, removePlugin, switchWriter, dialogLines, updateLines, leftOutLines, unusedOptions };

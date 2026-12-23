@@ -19,9 +19,11 @@ no change.
   [Add a plugin](#add-a-plugin).
 - `ravenseat plugins update <name>` fetches the newest version, shows the changed files and the diff, and asks. It keeps
   the powers you gave and asks only about the ones you have not answered: new ones, and ones an older Ravenseat could not
-  give. Nothing is updated by itself.
-- `ravenseat plugins remove <name>` turns the plugin off, takes its powers away and removes its folder. A copy you edited
-  is kept unless you say yes to deleting it (`--discard-edits` without a terminal).
+  give. Nothing is updated by itself. When `--may` or `--discard-edits` was not used, it says why, and exits 1 if you did
+  not get what you asked for.
+- `ravenseat plugins remove <name>` turns the plugin off, takes its powers away and removes its folder. Every entry that
+  runs a script in that folder goes, also one you wrote. A copy you edited is kept unless you say yes to deleting it
+  (`--discard-edits` without a terminal).
 - `ravenseat plugins enable <name>` adds one entry per event to `queue.config.json`. Nothing runs. Add `--block` for a
   plugin with `canBlock`. Run it again after an update that changes `events`: it adds the new entries and removes its own
   on events the file no longer names. An entry you wrote by hand stays, unless it has `"required": false`: enable puts
@@ -31,6 +33,9 @@ no change.
 
 `ravenseat hooks` is the same command. The names of the shipped samples work with `enable`, `disable` and `test`. A queue
 agent in a track cannot run `add`, `update`, `remove`, `enable` or `disable`.
+
+`<name>` is the name as `ravenseat plugins` lists it. Another case (`Slack` for `slack`) or a path is refused, also on a disk
+where it leads to the same folder.
 
 ## Add a plugin
 
@@ -59,17 +64,20 @@ commit id (40 characters) the commit may come from a fork: GitHub shows the comm
 original repository too, so the name in the link does not say who wrote it. Ravenseat asks GitHub if the default branch
 holds the commit, and the dialog says that it may come from a fork when it does not, or when GitHub gives no answer.
 
-**Folders.** `.git` and every `.env` file (`.env`, `.env.local`, `.envrc`) are left out, and the `.env` files are named
-when the plugin is added or updated.
+**Folders.** `.git` and private files are left out, and the private ones are named when the plugin is added or updated:
+`.env` files (`.env`, `.env.local`, `.envrc`, `prod.env`), keys (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`,
+`id_rsa` and the like), `.npmrc`, `.netrc`, `.pypirc`, `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `secrets.json` and
+`credentials.json`.
 
 **Limits.** A plugin has at most 500 files and 10 MB, its `ravenseat-plugin.json` at most 64 KB, and the whole repository
 at most 20 MB packed and 100 MB unpacked. It is refused, with nothing written, when a path leads outside the folder, when
 a link or a name that is not safe on every system is found (also elsewhere in the repository), or when the fetched files
 are not the commit you were shown.
 
-**The diff** of an update shows every changed line, also in a file with a NUL byte. Only a picture, a font, sound, film, an
-archive or compiled code is named with its size, and only when the plugin does not run that file. The lines you have in a
-`.env` file in the plugin's folder are not shown.
+**The diff** of an update shows every changed line, also in a file with a NUL byte. When it cannot show a change it says so,
+and that the file may hold code: a picture, a font, sound, film, an archive or compiled code that the plugin's file does not
+name as a script is shown by its size only, and in any file a change in bytes that are not text cannot be seen. The lines you
+have in a private file in the plugin's folder are not shown.
 
 **Your answer** is kept in `queue.config.json` under `plugins.<name>`: `on`, `may` (the powers), `asked` (the powers you
 have answered about, yes or no), `source`, `commit` (null for a folder) and `digest`, a hash of the files that shows if you
