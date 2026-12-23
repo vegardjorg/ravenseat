@@ -133,6 +133,31 @@ describe('readHooks', () => {
   });
 });
 
+describe('readWatchers (PLUGIN-EVENTS-1)', () => {
+  const own = (name: string, more = {}) => ({ plugin: name, cmd: ['node', `.ravenseat/hooks/${name}/index.mjs`], timeoutSec: 5, ...more });
+
+  it('gives one row per plugin with all its names, and never a direct event or a watched one in hooks', () => {
+    const cfg = { hooks: { 'gate.*': [own('a')], 'push.finished': [own('a'), own('b')], 'after.merge': [own('b')] } };
+    expect(UH.readWatchers(cfg)).toEqual({
+      watchers: [
+        { name: 'a', watch: ['gate.*', 'push.finished'], cmd: own('a').cmd, timeoutSec: 5 },
+        { name: 'b', watch: ['push.finished'], cmd: own('b').cmd, timeoutSec: 5 },
+      ],
+    });
+    expect(Object.keys(UH.readHooks(cfg).hooks)).toEqual(['after.merge']);
+    expect(UH.readWatchers({})).toEqual({ watchers: [] });
+  });
+
+  it('refuses an entry that is no plugin, and one with powers, with a plain error', () => {
+    const cfg = { hooks: { '*': [entry, own('a', { may: ['approve'] })], 'before.*': [own('a')] } };
+    expect(UH.readWatchers(cfg)).toEqual({ watchers: [] });
+    const { hooks, errors } = UH.readHooks(cfg);
+    expect(hooks).toEqual({});
+    expect(errors).toHaveLength(3);
+    expect(errors.join('\n')).toMatch(/only a plugin can watch \*[\s\S]*has no powers[\s\S]*hooks\.before\.\*: unknown event/);
+  });
+});
+
 describe('the answer', () => {
   it('reads a note, ignores unknown keys, calls anything but one JSON object junk', () => {
     expect(UH.parseAnswer('')).toEqual({ note: null, junk: false, ignored: [] });
