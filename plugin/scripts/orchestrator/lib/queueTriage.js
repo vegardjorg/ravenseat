@@ -247,10 +247,15 @@ function codeVerdict(o, queue, { now = Date.now(), setup, planNeed = false, head
   if (!(typeof maxH === 'number' && maxH > 0)) return no('the code skip is off');
   if (planNeed) return no('it needs a plan review');
   // BATCH-AUTO-PACK-1: a pack's own added_at is the time it was packed, so the commits before it would be hidden: each
-  // part that needs a verdict is checked from its own base instead. Without the rule's setup no part can be judged.
-  if (isPack(o) && !isObject(o.triage) && !setup.on) return no('a packed task, and the triage rule to judge its parts is missing');
-  const parts = isObject(o?.triage) ? [] : partsNeedingTriage(o, queue, { now, setup });
-  if (parts.length) {
+  // part that needs a verdict is checked from its own base instead, and every part when the need is the pack's own.
+  // Without the rule's setup no part can be judged.
+  if (isPack(o) && !isObject(o.triage)) {
+    if (!setup.on) return no('a packed task, and the triage rule to judge its parts is missing');
+    const needing = agentAdded(o, queue?.tasks ?? []) ? [] : partsNeedingTriage(o, queue, { now, setup });
+    const parts = needing.length ? needing : o.merged_from.map((id) => {
+      const part = (queue?.tasks ?? []).find((x) => x?.id === id && x !== o);
+      return { id, task: part ? { ...part, status: 'waiting' } : null, reason: 'no longer in the queue, so its age and origin are unknown' };
+    });
     const checked = parts.map((p) => ({ id: p.id, ...(p.task ? codeVerdict(p.task, queue, { now, setup, headAt, commitsSince }) : no(p.reason)) }));
     const failed = checked.find((c) => !c.skip);
     if (failed) return no(`part ${failed.id}: ${failed.why}`);

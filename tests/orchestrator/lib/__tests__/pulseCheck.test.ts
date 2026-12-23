@@ -140,6 +140,22 @@ describe('WAKE-ONCE-1: an item that only waits on the owner is said once, and ag
     }
   });
 
+  it('a WIRING item is asked about only when a question says "<id> of <this task>", never by its file or a bare id', async () => {
+    const file = '.github/workflows/ci.yml';
+    const line = [`WIRING W: 2 open item(s) (W1 ${file}; W2 ${file}). Apply each on the base branch and commit it.`];
+    const hiddenBy = async (text: string) => {
+      const q = queue();
+      q.tasks[0].wiring = ['W1', 'W2'].map((id) => ({ id, status: 'open', file, text: `line ${id}` }));
+      q.question.Q2 = { text };
+      await pulse(q, line);
+      return (await pulse(q, line)).printed.length === 0;
+    };
+    for (const text of [`May I make guard change W1 of W in ${file}?`, `May I change ${file}?`, 'May I make W1 and W2?', 'May I make W1 of W and W2 of F?'])
+      expect(await hiddenBy(text), text).toBe(false);
+    for (const text of ['May I make W1 and W2 of W?', 'May I make guard change w1 of W, and w2 of W?', `(W1, W2 of W) in ${file}?`])
+      expect(await hiddenBy(text), text).toBe(true);
+  });
+
   it('a JAMMED holder with a wait nobody registered a question for is said in every pulse', async () => {
     const q = queue();
     q.tasks[2].waiting_on = [];

@@ -503,15 +503,24 @@ export function fixRouteItems(queue, facts = {}) {
   return out;
 }
 
-/** The last sentence of a round question (lib/doneCheck.js capQuestion): the keys of the findings it asks about. */
-const ASKED_ABOUT = 'Findings in this question: ';
+/** The wiring items a question asks about, lower case: "<id> of <task>", also a list ("W1 and W2 of T"). */
+function wiringAskedIn(tokens, taskId) {
+  const ids = new Set();
+  tokens.forEach((t, i) => {
+    if (t.toLowerCase() !== 'of' || tokens[i + 1] !== taskId) return;
+    for (let j = i - 1; j >= 0 && /^(?:w\d+|and)$/i.test(tokens[j]); j -= 1) ids.add(tokens[j].toLowerCase());
+  });
+  return ids;
+}
 
 /**
- * The open, registered owner questions of a task (what it waits on, and what its track registered): { id, text, words }.
- * `words` is what a question names: its last sentence when that lists the findings (a finding quoted before it may
- * mention another key), else its whole text and context.
+ * The open, registered owner questions of a task (what it waits on, and what its track registered):
+ * { id, text, words, wiring }. `words` is what a question names: the findings its last sentence lists (doneCheck.js
+ * askedAbout; a finding quoted before it may mention another key), else its whole text and context. `wiring` is
+ * wiringAskedIn of the whole text and context.
  */
 function openQuestionsOf(o, queue, wait) {
+  const { askedAbout } = require('./lib/doneCheck.js');
   const done = new Set(queue.resolved ?? []);
   const own = Object.entries(queue.question ?? {}).filter(([, q]) => q?.track === o.id).map(([id]) => id);
   return [...new Set([...(wait?.ids ?? []), ...own])]
@@ -519,9 +528,9 @@ function openQuestionsOf(o, queue, wait) {
     .map((id) => {
       const q = queue.question[id];
       const text = String(q.text ?? '');
-      const at = text.lastIndexOf(ASKED_ABOUT);
-      const said = at < 0 ? `${text} ${q.context ?? ''}` : text.slice(at + ASKED_ABOUT.length);
-      return { id, text, words: new Set(said.split(/[\s,;()[\]"'`]+/).map((w) => w.replace(/[.:?!]+$/, ''))) };
+      const tokens = `${text} ${q.context ?? ''}`.split(/[\s,;()[\]"'`]+/).map((w) => w.replace(/[.:?!]+$/, ''));
+      const names = askedAbout(q);
+      return { id, text, words: new Set(names.length ? names : tokens), wiring: wiringAskedIn(tokens, o.id) };
     });
 }
 
@@ -530,7 +539,8 @@ function openQuestionsOf(o, queue, wait) {
  * changes. Only when an open owner question for the item is registered. Without one nobody has asked the owner, so the
  * line is the session's own next step and is said on every pulse:
  *   OWNER CALL  the questions name every open finding that needs the owner (lib/errorRoute.js ownerCalls), by its key
- *   WIRING      the questions name every open item, by its id or its file; which path it targets decides nothing
+ *   WIRING      the questions name every open item as "<id> of <this task>" (lib/wiringApply.js guardAsk writes it so); a
+ *               file or a bare id is not enough: two items can share a file, and every task has a W1
  *   JAMMED      everything the holder waits on the owner for is a registered question
  * The signature is the item itself, not the line: how many tasks a holder blocks changes without news for the owner.
  * `label` (the task and its question ids) is what the Unchanged line names.
@@ -559,8 +569,8 @@ export function ownerOnlyLines(queue, lines) {
         item = [o.status, wait?.why];
       } else {
         const call = m[1] === 'OWNER CALL';
-        const names = call ? ER.ownerCalls(o).map((x) => [x.key ?? x.code]) : WI.openItems(o).map((x) => [x.id, x.file]);
-        const namedBy = (q) => names.filter((n) => n.some((w) => w && q.words.has(String(w))));
+        const names = call ? ER.ownerCalls(o).map((x) => x.key ?? x.code) : WI.openItems(o).map((x) => String(x.id ?? '').toLowerCase());
+        const namedBy = (q) => names.filter((n) => n && (call ? q.words : q.wiring).has(String(n)));
         if (names.length && names.every((n) => open.some((q) => namedBy(q).includes(n)))) asked = open.filter((q) => namedBy(q).length);
         item = call
           ? (o.review_items ?? []).filter((x) => x?.status === 'open').map((x) => [x.key, x.sha, x.severity, x.class, x.text])
