@@ -15,6 +15,8 @@ import path from 'node:path';
 const SW = require('../../../../plugin/scripts/orchestrator/lib/stuckSweep.js') as any;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const ST = require('../../../../plugin/scripts/orchestrator/lib/settings/stuck.js') as any;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const RESUME = require('../../../../plugin/scripts/orchestrator/lib/logic/resume.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const NOW = Date.parse('2026-12-09T12:00:00Z');
@@ -80,6 +82,18 @@ describe('delivered: receive started once', () => {
     expect(f.rows[0]).toMatchObject({ event: 'stuck-fixed', state: 'delivered', task: 'A' });
     expect(second.items[0]).toMatch(/^STUCK delivered A: .*acted once already.*Next: ravenseat receive A --scratchpad \/s/);
     expect(f.calls).toHaveLength(1);
+  });
+
+  it('a report from before the last resume starts no receive; one from after it does (RESUME-STALE-REPORT-1)', () => {
+    const task = { id: 'A', status: 'running', started: ago(120 * MIN), resumed: [{ round: 1, time: ago(40 * MIN) }] };
+    const callsFor = (minutesOld: number) => {
+      const f = fakeDeps();
+      const d = RESUME.assessDelivery(task, { path: 'x', mtimeMs: NOW - minutesOld * MIN, text: RES('PARTIAL') });
+      sweep({ deliveries: [d].filter(Boolean) }, { deps: f.deps });
+      return f.calls;
+    };
+    expect(callsFor(41)).toEqual([]);
+    expect(callsFor(39)).toEqual([['run', 'receive', 'A']]);
   });
 
   it('a fresh delivery is left to the orchestrator', () => {

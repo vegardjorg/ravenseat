@@ -42,6 +42,8 @@ const L = require('../../../plugin/scripts/orchestrator/lib/queueLogic') as {
     nextRound: number;
   };
   deliveryBase: (o: object) => number;
+  reportSinceStart: (o: object, r: Partial<Report> | null) => boolean;
+  startedWithoutAgent: (q: object, x: { now: number; graceMin: number }) => { id: string }[];
   assessDelivery: (o: object, r: Partial<Report> | null) => Delivery | null;
   assessActive: (x: {
     status: string;
@@ -146,6 +148,36 @@ describe('assessDelivery and assessActive', () => {
     const delivered = { ...o, status: 'review', delivered: '2026-10-30T11:30:00Z' };
     expect(L.assessDelivery(delivered, report('2026-10-30T11:00:00Z'))).toBeNull();
     expect(L.deliveryBase({})).toBe(0);
+  });
+
+  it('a report from before the last resume is no delivery; one the new agent writes after it is (RESUME-STALE-REPORT-1)', () => {
+    const o = { id: 'A', status: 'running', started, resumed: [{ round: 1, time: '2026-10-30T11:30:00Z' }] };
+    expect(L.assessDelivery(o, report('2026-10-30T11:00:00Z'))).toBeNull();
+    // The same file, written again by the new agent.
+    expect(L.assessDelivery(o, report('2026-10-30T12:00:00Z'))).toMatchObject({ id: 'A', status: 'DONE', new: true });
+    // Several resumes: the latest one counts, also when it is not the last in the list.
+    for (const times of [['2026-10-30T10:30:00Z', '2026-10-30T11:30:00Z'], ['2026-10-30T11:30:00Z', '2026-10-30T10:30:00Z']]) {
+      expect(L.deliveryBase({ ...o, resumed: times.map((time) => ({ time })) })).toBe(t('2026-10-30T11:30:00Z'));
+    }
+  });
+
+  it('a task that was never resumed, or whose resume time cannot be read, keeps the base it had (RESUME-STALE-REPORT-1)', () => {
+    for (const resumed of [undefined, null, [], 'x', {}, [null, {}, { time: null }, { time: 'not a date' }]]) {
+      const o = { id: 'A', status: 'running', started, resumed };
+      expect(L.deliveryBase(o), JSON.stringify(resumed)).toBe(t(started));
+      expect(L.assessDelivery(o, report('2026-10-30T11:00:00Z'))?.new, JSON.stringify(resumed)).toBe(true);
+    }
+  });
+
+  it('a report from before the last resume does not turn the SILENT watch off, and NO AGENT counts from the resume (RESUME-STALE-REPORT-1)', () => {
+    // A continued round: the attempt has ended and no new one is open.
+    const o = { id: 'A', status: 'running', branch: 'queue/A', started, attempts: [{ id: 'a1', state: 'ended' }], resumed: [{ round: 1, mode: 'continue', time: '2026-10-30T11:30:00Z' }] };
+    expect(L.reportSinceStart(o, report('2026-10-30T11:00:00Z'))).toBe(false);
+    expect(L.reportSinceStart(o, report('2026-10-30T12:00:00Z'))).toBe(true);
+    expect(L.reportSinceStart({ ...o, resumed: undefined }, report('2026-10-30T11:00:00Z'))).toBe(true);
+    const noAgent = (now: string) => L.startedWithoutAgent({ tasks: [o] }, { now: t(now), graceMin: 15 }).map((x) => x.id);
+    expect(noAgent('2026-10-30T11:40:00Z')).toEqual([]);
+    expect(noAgent('2026-10-30T11:46:00Z')).toEqual(['A']);
   });
 
   it('reported by a pulse (report_seen) is no longer new, but still a delivery', () => {

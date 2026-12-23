@@ -144,12 +144,22 @@ function attemptFiles(own, round, fsx, pathx) {
   }
 }
 
-/** The baseline for a new delivery: the start, the delivery to review or the last receive, whichever is latest (ms). */
+/** The latest time in the task's `resumed` list that can be read (ms), or NaN when it was never resumed. */
+function resumedMs(o) {
+  const t = (Array.isArray(o?.resumed) ? o.resumed : []).map((r) => Date.parse(r?.time ?? '')).filter(Number.isFinite);
+  return t.length ? Math.max(...t) : Number.NaN;
+}
+
+/**
+ * The baseline for a new delivery: the start, the delivery to review, the last receive or the last resume, whichever is
+ * latest (ms). A report from before a resume is the earlier round's: receiving it would end the new agent's attempt.
+ */
 function deliveryBase(o) {
   const t = [
     Date.parse(o?.started ?? ''),
     Date.parse(o?.delivered ?? ''),
     Number(o?.report_received ?? Number.NaN),
+    resumedMs(o),
   ].filter(Number.isFinite);
   return t.length ? Math.max(...t) : 0;
 }
@@ -544,6 +554,7 @@ module.exports = {
   deliverySignal,
   trackFolderRound,
   findTrackReport,
+  resumedMs,
   deliveryBase,
   assessDelivery,
   assessActive,

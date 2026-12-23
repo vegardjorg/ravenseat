@@ -191,7 +191,8 @@ function startedWithoutAgent(
   const branches = worktreeBranches ?? new Set();
   return (queue?.tasks ?? [])
     .filter((o) => o.status === 'running' && !o.picked_by && !o.cloud && o.branch)
-    .map((o) => ({ o, from: Date.parse(o.started ?? '') }))
+    // From the last resume too: a resumed agent gets the same minutes to check its branch out again.
+    .map((o) => ({ o, from: Math.max(Date.parse(o.started ?? ''), require('./resume.js').resumedMs(o) || 0) }))
     .filter(({ from }) => !Number.isNaN(from) && now - from >= graceMin * 60_000)
     .filter(({ o }) => !branches.has(o.branch) && !hasReport(o))
     .map(({ o, from }) => ({ id: o.id, branch: o.branch, migr_block: o.migr_block ?? null, age_ms: now - from }));
@@ -237,10 +238,12 @@ function roundOpen(o) {
   return !!x && x.state !== 'ended';
 }
 
-/** When the work now under way began: the start, or the open round when that came later. NaN when neither is known. */
+/**
+ * When the work now under way began: the start, the last resume (a continued round opens no attempt) or the open round,
+ * whichever is latest. NaN when none is known.
+ */
 function watchedSince(o) {
-  const times = [o?.started, roundOpen(o) ? AT.current(o).reserved : null]
-    .map((s) => Date.parse(s ?? ''))
+  const times = [Date.parse(o?.started ?? ''), require('./resume.js').resumedMs(o), roundOpen(o) ? Date.parse(AT.current(o).reserved ?? '') : NaN]
     .filter(Number.isFinite);
   return times.length ? Math.max(...times) : NaN;
 }
