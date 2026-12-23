@@ -197,6 +197,24 @@ describe('REENTRY-AUTO-RESUME-1: the pulse refuses and keeps the REENTRY CONFLIC
     expect(h3.calls).toEqual([]);
   });
 
+  it('FIXCAP-ONCE-1: a design finding the owner answered in an earlier round is a skip too, as a yes for this round is', () => {
+    const review_items = [{ key: 'reviewer#1:M1', code: 'M1', status: 'open', mark: 'fix-round', class: 'architecture', text: 'x' }];
+    const asked = task('A', { review_items, resumed: [] });
+    const causes = { causes: ER.resumeCauses(asked) };
+    const question = DC.capQuestion(asked, DC.fixCap(asked, {}, {}, causes));
+    const queue = {
+      tasks: [task('A', { review_items, resumed: [{ round: 1, reason: 'fix' }] })],
+      question,
+      resolved: ['A.fixcap0'],
+      resolutions: { 'A.fixcap0': { time: iso(NOW), answer: 'Another fix round', by: 'owner' } },
+    };
+    // `resume` itself would start the round: only the pulse leaves it to the orchestrator.
+    expect(DC.fixCap(queue.tasks[0], queue, {}, causes)).toMatchObject({ allowed: true, byOwner: false });
+    const h = harness(queue);
+    expect(RAR.runStep(queue, h.d).decisions).toEqual([expect.objectContaining({ kind: 'skip', reason: expect.stringMatching(/owner first \(.*architecture/) })]);
+    expect(h.calls).toEqual([]);
+  });
+
   it('no fix-round budget left (at maxFixRounds, errorRoute.mode ask): a skip, no resume', () => {
     const resumed = [1, 2, 3].map((round) => ({ round, reason: 'fix' }));
     const queue = { tasks: [task('A', { resumed })] };

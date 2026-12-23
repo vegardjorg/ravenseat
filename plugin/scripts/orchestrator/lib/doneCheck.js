@@ -18,8 +18,8 @@
 // not whether to run another round; the answer has the cap question's id. It covers only the findings the question named:
 // an architecture or security-design finding that came later gets one question of its own (`<id>.fixcap<N>.2`, then .3)
 // before the round starts. One question is open at a time, and its text stays as it is.
-// FIXCAP-ONCE-1: the answer covers those findings in later rounds too, while key, class and text are the same and the
-// rounds are below errorRoute.hardCap. "Take it over" or "Cancel the task" in the newest answered round stops the round.
+// FIXCAP-ONCE-1: the owner's own answer (--by owner) covers those findings in later rounds too, while key, class and text
+// are the same and the rounds are below errorRoute.hardCap. "Take it over" or "Cancel the task" in the newest answered round stops the round.
 // GRANT-AUTO-3: an owner file grant or design answer about an open finding allows one round without that question.
 //
 // Secrets: the command's output can hold anything the project prints (tokens in an error, env dumps). Only the TAIL is
@@ -584,7 +584,7 @@ function capQuestionId(id, used, part = 1) {
  *   route?: string, classes?: string[], auto?: boolean, note?: string|null, reason?: string, hardCap?: number,
  *   covered?: string[], openText?: string|null }} covered: the owner-call findings an answered question named, for this
  *   round or an earlier one (capQuestion leaves them out); openText: the text of the question already open under questionId,
- *   which capQuestion keeps
+ *   which capQuestion keeps; `carried: true`: allowed by the owner's answers to earlier rounds only (byOwner is then false)
  */
 function fixCap(o, queue, cfg = {}, { route = false, causes = null } = {}) {
   const used = fixRoundsUsed(o);
@@ -613,6 +613,7 @@ function fixCap(o, queue, cfg = {}, { route = false, causes = null } = {}) {
     questionId: yes ?? call?.questionId ?? questionId,
     allowed: !ask || !!yes,
     byOwner: !!yes && !kept,
+    carried: kept,
     route: d.route,
     classes: d.classes,
     reason: d.reason,
@@ -668,12 +669,17 @@ function openQuestionText(o, queue, questionId, ownerCall) {
   return ownerCall || askedAbout(q).length ? (q.text ?? null) : null;
 }
 
+/** An answer in own words that starts as a refusal: it still allows its own round (answerAllowsRound), but no later one. */
+const STARTS_AS_NO = /^\s*(?:no|stop|take it over|cancel)\b/i;
+
 /**
  * FIXCAP-ONCE-1: what the owner answered in the rounds before this one, newest first. An answer that allows a round covers
- * each finding its question named, by key and stamp, in later rounds too. A round with a refusing answer ends the walk: the
- * older answers count no more, and when it is the newest answered round it stops this one (`refused`). A question that is
- * missing, unanswered, closed by the system, another task's (a cut id can be the same) or without a stamp on every finding
- * covers nothing, so the owner is asked.
+ * each finding its question named, by key and stamp, in later rounds too. Only an answer recorded as the owner's (OWNER_BY,
+ * as in ownerYesForRound) lasts that long; one by a hook, the orchestrator or nobody counts for its own round only. A round
+ * with a refusing answer ends the walk: the older answers count no more, and when the owner picked "Take it over" or
+ * "Cancel the task" in the newest round they answered, it stops this one (`refused`). A refusal in own words asks again. A
+ * question that is missing, unanswered, closed by the system, another task's (a cut id can be the same) or without a stamp
+ * on every finding covers nothing, so the owner is asked.
  * @returns {{ refused: string|null, asked: Map<string, string> }} asked: `<key> <stamp>` to the id of the newest question
  */
 function earlierAnswers(o, queue, used) {
@@ -688,14 +694,16 @@ function earlierAnswers(o, queue, used) {
   for (let round = used - 1; round >= 0; round -= 1) {
     const ids = [];
     for (let id = capQuestionId(o?.id, round); answered(id); id = capQuestionId(o?.id, round, ids.length + 1)) ids.push(id);
-    const no = ids.find((id) => !answerAllowsRound(queue, id));
+    const byOwner = ids.filter((id) => OWNER_BY.has(queue.resolutions[id].by));
+    const no = byOwner.find((id) => !answerAllowsRound(queue, id));
     if (no) return { refused: newest ? no : null, asked };
-    for (const id of ids) {
+    if (ids.some((id) => !answerAllowsRound(queue, id) || STARTS_AS_NO.test(queue.resolutions[id].answer))) return { refused: null, asked };
+    for (const id of byOwner) {
       const list = askedList(queue.question[id]);
       if (!list.every((x) => x.stamp)) continue;
       for (const x of list) if (!asked.has(`${x.name} ${x.stamp}`)) asked.set(`${x.name} ${x.stamp}`, id);
     }
-    if (ids.length) newest = false;
+    if (byOwner.length) newest = false;
   }
   return { refused: null, asked };
 }

@@ -412,7 +412,7 @@ function deliveryRouteLine(o, { cfg = {}, cli = 'ravenseat' } = {}) {
   return r.route === 'fix-round'
     ? `ACTION ${o.id}: the open findings are ${r.classes.join(', ')} (errorRoute auto): a fix round, no owner question. Next: ${r.action}`
     : `OWNER CALL ${o.id}: an open finding needs the owner's call (${r.classes.join(', ')}). Recommend: read it and answer; ` +
-        `${cli} resume ${o.id} --reason fix registers the owner question and starts no round.`;
+        `${cli} resume ${o.id} --reason fix registers the owner question and starts no round, unless the owner has answered the finding: then it starts the round.`;
 }
 
 module.exports = { deliveryRouteLine, contractLines, CATCHABLE_LINE, catchableOn, catchableWarning, MAX_LINES, MAX_TEXT, MARKS, maskText, parsePlace, parseFindingLines, findingsOf, deferrableOf, parseGateLine, countsOfLine };

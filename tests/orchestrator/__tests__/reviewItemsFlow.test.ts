@@ -1415,43 +1415,34 @@ describe('resume --reason fix with open review items and no findings file', () =
   });
 
   // FIXCAP-ONCE-1 (FR-182): the owner was asked again in every round about a finding they had answered.
-  it('a design finding answered in fixcap0 and still open: the next resume starts the round; a new finding asks, and Take it over stops the round after it', () => {
-    const p = reviewed({}, 'FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round access-control @ lib/A.ts:1 | [security-design] Lets the guard allow a push.');
+  // The other cases are unit tests in lib/__tests__/doneCheck.test.ts.
+  // e2e-ok: the question resume writes, the answer resolve --by owner records and the next resume must fit together
+  it('a design finding the owner answered in fixcap0 and still open: the next resume starts the round and asks nothing', () => {
+    const p = project();
     const file = path.join(p.folder, 'queue.json');
     const change = (f: (o: Task) => void) => {
       const q = JSON.parse(fs.readFileSync(file, 'utf8'));
-      f(q.tasks.find((x: Task) => x.id === 'A'));
+      f(q.tasks[0]);
       fs.writeFileSync(file, JSON.stringify(q));
     };
-    const questions = () => (JSON.parse(fs.readFileSync(file, 'utf8')).question ?? {}) as Record<string, { text: string }>;
-    const resume = () => p.run(['resume', 'A', '--reason', 'fix']);
-    expect(resume().code).toBe(8);
-    expect(Object.keys(questions())).toEqual(['A.fixcap0']);
-    expect(p.run(['resolve', 'A.fixcap0', '--choice', '1']).code).toBe(0);
-    const first = resume();
-    expect(first.code, first.all).toBe(0);
-
-    const second = resume();
-    expect(second.code, second.all).toBe(0);
-    expect(second.all).toContain('the owner answered A.fixcap0 about the findings that need the owner');
-    expect(Object.keys(questions())).toEqual(['A.fixcap0']);
+    change((o) => {
+      o.review_items = [
+        { key: 'reviewer#1:M1', code: 'M1', status: 'open', severity: 'M', mark: 'fix-round', class: 'access-control', file: 'lib/A.ts', line: 1, text: '[security-design] Lets the guard allow a push.', reviewer: 'reviewer', round: 1, disposition: null },
+      ] as unknown as Item[];
+    });
+    const asked = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(asked.code, asked.all).toBe(8);
+    const answered = p.run(['resolve', 'A.fixcap0', '--choice', '1', '--by', 'owner']);
+    expect(answered.code, answered.all).toBe(0);
+    // The round that answer allowed has run (written here, to save one more CLI start).
+    change((o) => {
+      o.resumed = [{ round: 1, reason: 'fix', time: '2026-01-01T00:00:00.000Z' }];
+    });
+    const next = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(next.code, next.all).toBe(0);
+    expect(next.all).toContain('the owner answered A.fixcap0 about the findings that need the owner');
+    expect(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).question)).toEqual(['A.fixcap0']);
     expect(p.find().resumed).toHaveLength(2);
-
-    change((o) => {
-      o.review_items?.push({ ...o.review_items[0], key: 'reviewer#2:M1' } as Item);
-    });
-    const third = resume();
-    expect(third.code, third.all).toBe(8);
-    expect(questions()['A.fixcap2'].text).toContain('Finding reviewer#2:M1: ');
-    expect(questions()['A.fixcap2'].text).not.toContain('reviewer#1:M1');
-    expect(p.run(['resolve', 'A.fixcap2', '--choice', '3']).code).toBe(0);
-    change((o) => {
-      (o.resumed as object[]).push({ round: 3, reason: 'fix', time: '2026-01-01T00:00:00.000Z' });
-    });
-    const refused = resume();
-    expect(refused.code, refused.all).toBe(1);
-    expect(refused.all).toContain('the owner answered A.fixcap2 with "Take it over"; no fix round is started.');
-    expect(Object.keys(questions())).toEqual(['A.fixcap0', 'A.fixcap2']);
   });
 
   it('a round the owner allowed by answering about the finding withdraws the open cap question and prints its id', () => {

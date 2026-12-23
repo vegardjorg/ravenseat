@@ -772,6 +772,49 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
           expect(cap(o([design()], 0), { ...q, question: { [id]: plain } }).allowed).toBe(true);
         });
 
+        it.each([
+          ['nobody (null)', null],
+          ['a plugin hook', 'hook:answers'],
+          ['the orchestrator', 'orchestrator'],
+        ])('an answer recorded by %s covers its own round only (reviewer-security#1:M1)', (_who, by) => {
+          const id = 'A.fixcap0';
+          const q = answer(none(), [design()], KEEP, 0);
+          const said = (text: string) => ({ ...q, resolutions: { [id]: { time: 't', answer: text, by } } });
+          expect(cap(o([design()], 0), said(KEEP))).toMatchObject({ allowed: true, questionId: id });
+          expect(cap(o([design()]), said(KEEP))).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+          // A refusal of theirs stops its own round; the next one asks the owner.
+          expect(cap(o([design()], 0), said('Take it over'))).toMatchObject({ allowed: false, questionId: id });
+          expect(cap(o([design()]), said('Take it over'))).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+        });
+
+        it('a refusal in free text (no, stop, take it over, cancel) is not carried over and asks again; a free text yes is (reviewer-security#1:L2)', () => {
+          for (const text of ['No, stop', 'no', 'STOP here', 'take it over', 'Take it over, I do it', 'cancel this', '  CANCEL.'])
+            expect(cap(o([design()]), answer(none(), [design()], text, 0)), text).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+          for (const text of ['Use one lock per file', 'Yes, deny it', 'ja, som anbefalt', 'Not a guard change: keep it', 'Nothing changes', 'Keep it, no change'])
+            expect(cap(o([design()]), answer(none(), [design()], text, 0)), text).toMatchObject({ allowed: true, questionId: 'A.fixcap0' });
+          // Newer than a yes: the yes counts no more.
+          const q = answer(answer(none(), [design()], KEEP, 0), [later], 'no', 1);
+          expect(cap(o([design()], 2), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap2' });
+        });
+
+        it('a carried yes leaves the plateau check on, a yes for this round does not (reviewer-tests#1:L1)', () => {
+          const FP = require('../../../../plugin/scripts/orchestrator/lib/fixPlateau.js') as { plateauOf: (o: object, x: object) => object | null };
+          const q = answer(none(), [design()], KEEP, 0);
+          const time = '2026-01-01T00:00:00.000Z';
+          const t = {
+            ...o([design()]),
+            resumed: [{ round: 1, reason: 'fix', time, tip: 'abc' }],
+            attempts: [{ id: 'a1', client: 'claude', role: 'track', round: 1, state: 'ended', reserved: time, started: time, ended: '2026-01-01T01:00:00.000Z' }],
+          };
+          // cli/run.mjs: a round with byOwner true skips the plateau, any other asks plateauOf.
+          const plateau = (queue: object) => (cap(t, queue).byOwner ? null : FP.plateauOf(t, { tip: 'abc' }));
+          expect(cap(t, q)).toMatchObject({ allowed: true, carried: true });
+          expect(plateau(q)).toMatchObject({ kind: 'tip', questionId: 'A.plateau1' });
+          const now = { question: { 'A.fixcap1': ask([design()]) }, resolved: ['A.fixcap1'], resolutions: { 'A.fixcap1': { time, answer: KEEP, by: 'owner' } } };
+          expect(cap(t, now)).toMatchObject({ allowed: true, carried: false });
+          expect(plateau(now)).toBeNull();
+        });
+
         it('a cause for the owner that is no open finding asks, also when every open finding is covered', () => {
           const q = answer(none(), [design()], KEEP, 0);
           const causes = [{ source: 'finding', class: 'security-design', text: 'closed meanwhile' }];
