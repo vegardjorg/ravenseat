@@ -28,7 +28,7 @@
 // In addition Tree map (`show=treeMap`) and Dependencies (`show=dep`, the selection or the selected entry with
 // its neighbors), drawn by plans/structure.js (window.QueuePlanStructure) with helpers from here. They write nothing.
 //
-// The Documents tab reads the sources (GET /api/doc), and the Unregistered box sits above the panes on the Plan
+// The Documents tab reads the sources (GET /api/doc), and the Unregistered box sits below the panes on the Plan
 // entries surface with "New entry" and "Add as source" (preview first). Both are drawn by plans/read.js
 // (window.QueuePlanRead) with helpers from here.
 //
@@ -595,8 +595,6 @@
       docSurface || !window.QueuePlanMap
         ? null
         : window.QueuePlanMap.deadlineBand(mapHelp, d, pickedOut ? match.map((p) => p.id) : null),
-      // The Unregistered box, only on the Plan entries surface.
-      docSurface || !window.QueuePlanRead ? null : window.QueuePlanRead.unregisteredBox(readHelp, d),
       docSurface
         ? window.QueuePlanDoc.cells(docHelp, d)
         : el(
@@ -609,6 +607,9 @@
                 : listEl(d, match, selected),
             detailEl(d, selected),
           ),
+      // The Unregistered box, only on the Plan entries surface. Below the list: its answer comes late, and must not push
+      // the list down (BOARD-ENTRIES-1).
+      docSurface || !window.QueuePlanRead ? null : window.QueuePlanRead.unregisteredBox(readHelp, d),
       // the action bar for multi select, at the bottom.
       docSurface || !window.QueuePlanWork ? null : window.QueuePlanWork.optionLine(workHelp, d),
     );
@@ -1420,12 +1421,18 @@
             })
           : null,
       );
-    else
+    else {
+      // One area in the whole list says nothing, so its row is left out. A filter that leaves one of several keeps it.
+      const all = V.searchWithDocuments(d.entries, V.emptyFilter(), '', null);
+      const oneArea = tree.length === 1 && V.tree(all, d).length <= 1;
       content = el(
         'ul',
-        { class: 'plans-tree', 'aria-label': 'The plans by area and project' },
-        ...tree.map((m) => moduleEl(m, actively, selected, d)),
+        { class: 'plans-tree', 'aria-label': oneArea ? 'The plans by project' : 'The plans by area and project' },
+        ...(oneArea
+          ? projectEls(tree[0], actively, selected, d, true)
+          : tree.map((m, i) => moduleEl(m, actively, selected, d, i === 0))),
       );
+    }
     return el(
       'section',
       { class: 'plans-middle', 'aria-label': 'Plan list', 'data-scroll': 'list' },
@@ -1488,13 +1495,19 @@
     );
   }
 
-  /** Is the group open? With a filter or search everything with matches is open; otherwise what you opened, and the path to the selected entry. */
-  function isOpen(key, actively, selected, check) {
-    return actively || s.openOnes.has(key) || (selected && check(selected));
+  /**
+   * Is the group open? With a filter or search everything with matches is open, also what you closed; otherwise the first
+   * group unless you closed it, what you opened, and the path to the selected entry.
+   */
+  function isOpen(key, first, actively, selected, check) {
+    return actively || s.openOnes.has(openKey(key, first)) !== first || (selected && check(selected));
   }
-  function toggleOpen(key) {
-    if (s.openOnes.has(key)) s.openOnes.delete(key);
-    else s.openOnes.add(key);
+  /** What is stored for a group: the first one is open by default, so for it "closed" is stored. */
+  const openKey = (key, first) => (first ? `closed:${key}` : key);
+  function toggleOpen(key, first) {
+    const stored = openKey(key, first);
+    if (s.openOnes.has(stored)) s.openOnes.delete(stored);
+    else s.openOnes.add(stored);
     save(OPEN_STORAGE, [...s.openOnes]);
     draw();
   }
@@ -1522,7 +1535,7 @@
   }
 
   // UXD-6: no Copy button per group row (the breadcrumb's "Copy start line" menu has the area and project lines).
-  function groupRow(levelClass, key, open, title, count, f, fullTitle) {
+  function groupRow(levelClass, key, first, open, title, count, f, fullTitle) {
     const id = `plans-g-${key.replace(/[^a-z0-9-]/gi, '_')}`;
     return el(
       'div',
@@ -1536,7 +1549,7 @@
           'aria-controls': id,
           'data-focus': `g:${key}`,
           title: fullTitle ?? null,
-          onclick: () => toggleOpen(key),
+          onclick: () => toggleOpen(key, first),
         },
         el('span', { class: 'plans-fold-arrow fold-chevron', 'aria-hidden': 'true' }),
         el('span', { class: 'plans-group-title', text: title }),
@@ -1550,28 +1563,27 @@
     );
   }
 
-  function moduleEl(m, actively, selected, d) {
+  /** The projects of one area; the first area's first project is open by default. */
+  const projectEls = (m, actively, selected, d, firstArea) =>
+    m.projects.map((pr, i) => projectEl(m, pr, actively, selected, d, firstArea && i === 0));
+
+  function moduleEl(m, actively, selected, d, first) {
     const key = `m:${m.oid}`;
-    const open = isOpen(key, actively, selected, (p) => (p.module ?? V.WITHOUT_MODULE) === m.oid);
+    const open = isOpen(key, first, actively, selected, (p) => (p.module ?? V.WITHOUT_MODULE) === m.oid);
     const id = `plans-g-${key.replace(/[^a-z0-9-]/gi, '_')}`;
     return el(
       'li',
       { class: 'plans-module' },
-      groupRow('plans-row-module', key, open, m.title, m.count, m.progress),
-      open
-        ? el(
-            'ul',
-            { id, class: 'plans-projects' },
-            ...m.projects.map((pr) => projectEl(m, pr, actively, selected, d)),
-          )
-        : null,
+      groupRow('plans-row-module', key, first, open, m.title, m.count, m.progress),
+      open ? el('ul', { id, class: 'plans-projects' }, ...projectEls(m, actively, selected, d, first)) : null,
     );
   }
 
-  function projectEl(m, pr, actively, selected, d) {
+  function projectEl(m, pr, actively, selected, d, first) {
     const key = `p:${m.oid}/${pr.pid}`;
     const open = isOpen(
       key,
+      first,
       actively,
       selected,
       (p) => (p.module ?? V.WITHOUT_MODULE) === m.oid && (p.project ?? V.WITHOUT_PROJECT) === pr.pid,
@@ -1583,15 +1595,33 @@
       groupRow(
         'plans-row-project',
         key,
+        first,
         open,
         pr.title,
         pr.entries.length,
         pr.progress,
         pr.fullTitle,
       ),
-      open
-        ? el('ul', { id, class: 'plans-entries' }, ...pr.entries.map((p) => entryEl(p, selected, d)))
-        : null,
+      open ? el('div', { id, class: 'plans-entries' }, entryListEl(key, pr, selected, d)) : null,
+    );
+  }
+
+  /**
+   * A project's entries in the board's shared long list (board/longlist.js: 10, then Show more and Show all). The selected
+   * entry is drawn also when it comes later. The list is not given a fold or a search of its own: the group row and the
+   * toolbar's search have them, so nothing it remembers can hide a match. Without the board's scripts: every entry.
+   */
+  function entryListEl(key, pr, selected, d) {
+    return (
+      window.longList?.({
+        key: `plans:${key}`,
+        label: `Entries in ${pr.title}`,
+        rows: pr.entries,
+        row: (p) => entryEl(p, selected, d),
+        rowKey: (p) => p.id,
+        keep: pr.entries.some((p) => p.id === selected?.id) ? selected.id : null,
+      }) ??
+      el('ul', { class: 'll-rows' }, ...pr.entries.map((p) => el('li', { class: 'll-row' }, entryEl(p, selected, d))))
     );
   }
 
@@ -1640,7 +1670,7 @@
     const hitId = `plans-entry-hit-${String(p.id).replace(/[^A-Za-z0-9_-]/g, '-')}`;
     const hit = window.QueuePlanRoadmap?.docHit ? window.QueuePlanRoadmap.docHit(el, p, hitId) : null;
     return el(
-      'li',
+      'div',
       {
         class: `plans-entry${isSelected ? ' selected' : ''}${hit ? ' has-doc-hit' : ''}${extra}`,
         'data-entry': p.id,

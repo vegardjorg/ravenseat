@@ -5,7 +5,7 @@
 //   - The Documents tab in the detail panel: the entry's sources, and the chosen source read in under the list. Links
 //     to other documents that can be read open in the same view (with "Back"); web addresses are shown as text and
 //     never opened from here.
-//   - The Unregistered box above the list: documents `plan check` finds that no entry points to, grouped by folder
+//   - The Unregistered box below the list: documents `plan check` finds that no entry points to, grouped by folder
 //     with count, and for each document "Read", "New entry" and "Add as source". Both writes have a preview
 //     first and save with --expect-changed (POST /api/plan-new and /api/plan-source, which run queue.mjs).
 //   - "Add to queue" (PC-3) on the Documents tab and a cleanup row's "Add as task": a dialog with the task form,
@@ -873,7 +873,10 @@
     );
   }
 
-  /** The Unregistered box above the list (only on the Plan entries surface). Closed by default, with the count visible. */
+  /**
+   * The Unregistered box below the list (only on the Plan entries surface). Closed by default, with the count visible. Its
+   * row is there while the check runs, and stays when the check fails.
+   */
   function unregisteredBox(h, d) {
     const u = s.unreg;
     // PC-3: the entries for "Add to queue" opened from the cleanup panel (QueuePlanToTask.open).
@@ -881,18 +884,19 @@
     if (u.version !== (d.changed ?? null) && !u.fetching) getUnregistered(h, d.changed ?? null);
     const list = u.data?.unregistered ?? [];
     const count = u.data ? list.length : null;
-    const title =
-      count == null
-        ? u.error
-          ? 'Unregistered: could not check'
-          : 'Unregistered: checking …'
+    // A failed check is said first: an older answer under it may be wrong, also when it was "none".
+    const title = u.error
+      ? `Unregistered: could not check${count ? `, ${count} last time` : ''}`
+      : count == null
+        ? 'Unregistered: checking …'
         : count === 0
           ? 'Unregistered: none, all documents have a plan entry'
           : `Unregistered: ${count} ${count === 1 ? 'document' : 'documents'} without a plan entry`;
-    const open = u.open && count !== 0;
-    // UXD-6: no permanent line. The box shows when there are unregistered documents, or when Tools > Unregistered docs
-    // asked for it this visit (then "none" is an answer).
-    if (!count && !u.asked) return null;
+    const none = count === 0 && !u.error;
+    const open = u.open && !none;
+    // UXD-6: no permanent line. The box goes away when the check finds nothing, unless Tools > Unregistered docs asked
+    // for it this visit (then "none" is an answer).
+    if (none && !u.asked) return null;
     return h.el(
       'section',
       { class: `unregistered${count ? ' has-unregistered' : ''}`, 'aria-label': 'Unregistered documents' },
@@ -906,7 +910,7 @@
             class: 'unregistered-toggle',
             'aria-expanded': open ? 'true' : 'false',
             'aria-controls': 'unregistered-content',
-            disabled: count === 0 ? true : null,
+            disabled: none ? true : null,
             'data-focus': 'unregistered-toggle',
             onclick: () => {
               u.open = !u.open;

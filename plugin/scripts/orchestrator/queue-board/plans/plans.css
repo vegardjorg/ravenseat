@@ -284,8 +284,7 @@ body.room-plans .top.figure-mascot .mascot {
 }
 
 .plans-tree,
-.plans-projects,
-.plans-entries {
+.plans-projects {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -297,6 +296,18 @@ body.room-plans .top.figure-mascot .mascot {
 
 .plans-entries {
   padding-left: var(--distance-md);
+}
+
+/* The shared long list (board/longlist.css) without its card: an entry row has its own line and padding. */
+.plans-entries .ll-rows {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.plans-entries .ll-row {
+  padding: 0;
+  border-top: 0;
 }
 
 .plans-row {
@@ -1630,10 +1641,11 @@ body.room-plans .top.figure-mascot .mascot {
 
 /* ---- The reader for documents and the Unregistered box (plans/read.js) ---- */
 
+/* Below the list, so the late answer of the document check does not push the list down. */
 .unregistered {
   flex: none;
   padding: var(--distance-xs) var(--distance-lg);
-  border-bottom: 1px solid var(--color-outline-variant);
+  border-top: 1px solid var(--color-outline-variant);
   background: var(--color-surface);
 }
 
