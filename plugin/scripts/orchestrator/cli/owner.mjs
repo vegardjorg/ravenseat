@@ -141,7 +141,8 @@ export function loggedOwnerLine(match, { since = null, typed = process.argv.slic
         if (i === 0) return damaged; // the newest row may be this call's own
         continue; // error-ignored: an older damaged row is no record
       }
-      if (typeof row?.said !== 'string' || row.owner_said_unverified || !(Date.parse(row.at) > from)) continue;
+      const when = Date.parse(row?.at);
+      if (!Number.isFinite(when) || when <= from || typeof row.said !== 'string' || row.owner_said_unverified) continue;
       if (!match({ command: row.command, ids: Array.isArray(row.ids) ? row.ids : [] })) continue;
       const at = typed.findIndex((x) => x === '--reading' || x.startsWith('--reading='));
       return ownerSaidSplit([`${flag}=${row.said}`, ...(at < 0 ? [] : typed.slice(at, at + 2))]).said;
