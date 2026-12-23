@@ -123,8 +123,9 @@ One batch on stdin is one JSON object on one line:
   batch.
 - **Events can be missing.** Batches are left out as said above, and a program that sets `RAVENSEAT_PLUGIN_CHAIN` hides its
   own rows from the plugins it names. So a plugin that watches is no audit trail: read the time log itself for that.
-- A plugin gets whole rows in `data`, also owner decisions, setting values and reasons. Think about that before the script
-  sends them anywhere.
+- A plugin gets whole rows in `data`, also owner decisions, setting values and reasons. `"*"` and the `task`, `question`,
+  `review` and `plan` events also send task titles, question texts, the owner's answers and review findings. Think about that
+  before the script sends them anywhere.
 - A plugin starts from the moment you turn it on. Older rows are never sent, and none from while it was off. A plugin you
   take out of `queue.config.json` by hand counts as off from the next queue command or board look.
 - A plugin never gets a log row it caused itself, also not through another plugin: `RAVENSEAT_PLUGIN_CHAIN` names the plugins
@@ -159,6 +160,7 @@ reads it. `source` is `queue`, `time` is when the queue was last written, and `t
   with a new one.
 - A task or question that moves to the archive, or is removed, gives no event.
 - A new text on a task, a question or an answer gives no event.
+- When the last plan is removed, its `removed` event comes only once there is a plan again.
 
 ## What is refused
 

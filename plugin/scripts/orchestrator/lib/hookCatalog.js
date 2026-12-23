@@ -457,7 +457,11 @@ function enablePlugin(name, { root, configFile, block, write }) {
   const byHand = eventsOn(cfg.obj.hooks, (e) => entryInFolder(e, name) && e.plugin !== name);
   lines.push(...noticeLines({ ...p, on: byHand, missingEnv: missingEnv(p, process.env) }));
   if (watches)
-    lines.push('It gets every new event it watches from now on, in batches. Nothing older is sent.', 'It gets whole rows of the time log, also owner decisions, setting values and reasons.');
+    lines.push(
+      'It gets every new event it watches from now on, in batches. Nothing older is sent.',
+      'It gets whole rows of the time log, also owner decisions, setting values and reasons.',
+      '"*" and the task, question, review and plan events also send task titles, question texts, the owner\'s answers and review findings.',
+    );
   const direct = p.events.find((e) => EVENTS.includes(e));
   lines.push(direct ? `Nothing ran. Try it with: ravenseat hooks test ${direct}` : 'Nothing ran.');
   return { code: 0, lines };

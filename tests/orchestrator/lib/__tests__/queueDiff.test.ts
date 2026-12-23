@@ -275,6 +275,42 @@ describe('failure paths: the queue file', () => {
     await p.look(pump);
     expect(p.events('all').map((e: Any) => e.data.from)).toEqual(['running']);
   });
+
+  it('isCopy takes what diff gives, also after its file, and nothing of another version or shape', () => {
+    const { copy } = QD.diff(null, seen(queueOf({ question: { 'Q-1': ask() } }), planOf({ id: 'PL-A' })));
+    expect(QD.isCopy(copy)).toBe(true);
+    expect(QD.isCopy(JSON.parse(JSON.stringify(copy)))).toBe(true);
+    expect(QD.isCopy({ ...copy, plans: null })).toBe(true); // the plan register was never read
+    const { findings: _, ...noFindings } = copy.tasks['A-1'];
+    const bad: Any[] = [
+      null, undefined, [], 'x', {},
+      { ...copy, v: copy.v + 1 }, { ...copy, v: undefined }, { ...copy, mark: null },
+      { ...copy, tasks: [] }, { ...copy, tasks: { 'A-1': null } }, { ...copy, tasks: { ...copy.tasks, 'A-1': noFindings } },
+      { ...copy, archived: null }, { ...copy, open: {} }, { ...copy, resolved: undefined }, { ...copy, plans: [] }, { ...copy, plans: undefined },
+    ];
+    for (const c of bad) expect(QD.isCopy(c), JSON.stringify(c)).toBe(false);
+  });
+
+  it.each<[string, (saved: Any) => Any]>([
+    ['another version', (s) => ({ ...s, copy: { ...s.copy, v: s.copy.v + 1 } })],
+    ['another start', (s) => ({ ...s, from: s.from - 1 })],
+    ['a task without its findings', (s) => ({ ...s, copy: { ...s.copy, tasks: { ...s.copy.tasks, 'A-1': { status: 'waiting' } } } })],
+  ])('a last copy that is whole JSON but has %s: it starts from now and sends no event', async (_name, change) => {
+    const p = project({ all: ['*'] });
+    await p.look(p.pump());
+    const file = path.join(p.folder, 'plugin-events', 'all.queue');
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    fs.writeFileSync(file, JSON.stringify(change(saved)));
+    p.write(status('running'));
+    const pump = p.pump();
+    await p.look(pump, 2);
+    expect(p.sent).toEqual([]);
+    // The bad copy is replaced by the queue as it is now.
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({ from: saved.from, copy: { v: saved.copy.v, tasks: { 'A-1': { status: 'running', findings: [] } } } });
+    p.write(status('review'));
+    await p.look(pump);
+    expect(p.events('all').map((e: Any) => e.data.from)).toEqual(['running']);
+  });
 });
 
 describe('the reader gives queue events', () => {
