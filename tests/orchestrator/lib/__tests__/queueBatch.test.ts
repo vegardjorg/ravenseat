@@ -9,6 +9,7 @@
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
+import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { execFile, execFileSync } from 'child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, realpathSync } from 'fs';
@@ -724,14 +725,8 @@ describe('BATCH-AUTO-PACK-1: the pulse and fill pack the batch queue (queue.mjs,
   beforeEach(() => {
     folder = realpathSync.native(mkdtempSync(join(tmpdir(), 'queue-autopack-')));
     const repo = join(folder, 'repo');
-    mkdirSync(repo);
+    copyRepo(repo, { branch: 'main', files: { 'README.md': 'init\n' }, message: 'init' });
     mkdirSync(join(folder, 'scratch'));
-    const git = (args: string[]) =>
-      execFileSync('git', ['-C', repo, '-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', ...args], { env: cleanEnvNoGit(), stdio: 'ignore', timeout: 30_000 });
-    git(['init', '-q', '-b', 'main']);
-    writeFileSync(join(repo, 'README.md'), 'init\n');
-    git(['add', 'README.md']);
-    git(['commit', '-q', '-m', 'init']);
     env = cleanEnvNoGit({
       QUEUE_FOLDER: folder,
       QUEUE_CONFIG: join(folder, 'queue.config.json'),
