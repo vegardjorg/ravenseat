@@ -7,6 +7,8 @@
 // a throw); owner mode spawns nothing; a linked worktree never pushes. Two smoke runs through the real `ravenseat merge`:
 // the detached worker pushes the merge (exit 0), and an offline remote leaves merge at exit 0 with push-check's
 // failure line.
+// Also PLUGIN-PUSH-1: the pushes of a plugin that pass the push rules (lib/pluginPush.js), where git's own answer counts.
+// The cases that need no git are in pluginPush.test.ts.
 // /* e2e-ok: runs git against a local bare remote and two smoke runs of queue.mjs merge (the detached push worker) */
 // =============================================================
 import { describe, expect, it, vi } from 'vitest';
@@ -15,7 +17,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { GATE, ORCH, project, registerTempCleanup, temporary } from '../../__tests__/helpers/gateEvidenceFlowProject';
-import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
+import { copyRepoWithOrigin } from '../../__tests__/fixtures/gitTemplate';
+import { cleanEnv, cleanEnvNoGit, runNode } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { externalAhead, localStops, pulseAutoPush, readStatus, runAutoPush, SHARE, statusLineOf, triggerAutoPush, WAITS } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
 
@@ -504,4 +507,251 @@ describe('PPM-2 smoke: ravenseat merge with push mode per-merge', () => {
     const c = runNode(path.join(ORCH, 'push-check.mjs'), [], { env, cwd: p.folder });
     expect(c.stdout).toContain('Push: failed, will retry');
   }, 180_000);
+});
+
+// ---- PLUGIN-PUSH-1: the pushes of a plugin that pass the push rules, with the real git (the rules: pluginPush.test.ts) -----
+describe('PLUGIN-PUSH-1: push-override and push-force (lib/pluginPush.js)', () => {
+  const LIB = '../../../../plugin/scripts/orchestrator/lib';
+  const UP = require(`${LIB}/userHookPowers.js`) as any;
+  const UH = require(`${LIB}/userHooks.js`) as any;
+  const PUMP = require(`${LIB}/pluginPump.js`) as any;
+  const PG = require(`${LIB}/pushGuard.js`) as any;
+  const SS = require(`${LIB}/secretScan.js`) as any;
+  // Only a folder can be pushed to: git refuses every other protocol itself.
+  const FILE_ENV = cleanEnvNoGit({ GIT_ALLOW_PROTOCOL: 'file' });
+
+  /** A repo on main whose first commit is on its bare remote, a folder. The plugin `bot` has the powers in may. */
+  function plugin(may: string[]) {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'plugpush-')));
+    temporary.push(dir);
+    const bare = path.join(dir, 'remote.git');
+    const root = path.join(dir, 'repo');
+    copyRepoWithOrigin(root, bare);
+    const folder = path.join(dir, 'data');
+    fs.mkdirSync(folder);
+    const cmd = ['node', '.ravenseat/hooks/bot/index.mjs'];
+    const cfg = { baseBranch: 'main', remote: 'origin', hooks: { 'after.merge': [{ plugin: 'bot', cmd, may }] } };
+    fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify(cfg));
+    const p: any = { dir, root, bare, folder, cmd, cfg, ran: [], may };
+    p.commit = (name: string, text = `${name}\n`) => {
+      fs.writeFileSync(path.join(root, name), text);
+      git(root, ['add', '-f', '--', name]);
+      git(root, ['commit', '-q', '-m', name]);
+      return git(root, ['rev-parse', 'HEAD']);
+    };
+    p.amend = () => {
+      git(root, ['commit', '-q', '--amend', '-m', 'another start']);
+      return git(root, ['rev-parse', 'HEAD']);
+    };
+    p.onRemote = (ref: string) => git(bare, ['for-each-ref', '--format=%(objectname)', ref]);
+    p.rows = () => {
+      const file = path.join(folder, UH.LOG_FILE);
+      return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+    };
+    p.pushes = () => p.ran.filter((argv: string[]) => argv[1] === 'push');
+    p.direct = {
+      cwd: root,
+      env: FILE_ENV,
+      run: (o: any) => {
+        p.ran.push(o.argv);
+        p.atRun?.(o.argv);
+        return PUMP.runProgram(o);
+      },
+    };
+    /** The plugin answers `answer`. more: options of applyAll; direct: those of the push itself. */
+    p.ask = (answer: any, { event = 'after.merge', direct = {}, ...more }: any = {}) =>
+      UP.applyAll(event, [{ entry: { name: 'bot', plugin: 'bot', may }, stdout: JSON.stringify(answer) }], { root, folder, cfg, direct: { ...p.direct, ...direct }, ...more });
+    return p;
+  }
+  const override = (v: any = { branch: 'main' }) => ({ 'push-override': v });
+  const force = (v: any = { branch: 'main' }) => ({ 'push-force': v });
+  const MIG = { pushCommand: null, environmentFile: null, allowedEnvironment: [] };
+  const guard = (context: object) => (command: string) => PG.assess(command, { baseBranch: 'main', migrations: MIG, deployCommands: [], mainSession: true, ...context });
+
+  it.each([
+    ['your word', { ownerPushQuestion: () => 'goes only on your word' }, /only on your word/],
+    ['the minimum of tasks, the red base and the full gate', { batchQuestion: () => 'the base is red' }, /the base is red/],
+    ['push-check', { pushVerdict: () => 'push-check says BLOCKED' }, /push-check says BLOCKED/],
+    ['the secret scan', { secretQuestion: () => 'Possible secret: a.js:1' }, /Possible secret/],
+    ['private files', { trackingDeny: () => 'a private path is tracked' }, /a private path/],
+    ['the missing controls', { controlsQuestion: () => 'this project has no CI' }, /has no CI/],
+  ])('acceptance 1: %s refuses the power push, and push-override pushes', async (_name, context, why) => {
+    const p = plugin(['push', 'push-override']);
+    const tip = p.commit('a.txt');
+    const stopped = await p.ask({ push: true }, { decide: guard(context) });
+    expect(stopped.lines.join('\n')).toMatch(why);
+    expect(p.onRemote('refs/heads/main')).not.toBe(tip);
+    const r = await p.ask(override(), { decide: guard(context) });
+    expect(r.changed).toBe(1);
+    expect(p.onRemote('refs/heads/main')).toBe(tip);
+  }, 60_000);
+
+  it('acceptance 1: a commit with a secret and a private file goes out, and one row says so', async () => {
+    const p = plugin(['push-override']);
+    p.commit('.env', 'A=1\n');
+    const tip = p.commit('key.js', `const k = '${['AKIA', 'IOSFODNN7', 'QWERTYU'].join('')}';\n`);
+    expect(SS.scanPush({ cwd: p.root, remote: 'origin', branch: 'main' }).hits.length).toBeGreaterThan(0);
+    await p.ask(override());
+    expect(p.onRemote('refs/heads/main')).toBe(tip);
+    expect(p.rows()).toHaveLength(1);
+    expect(p.rows()[0]).toMatchObject({ hook: 'bot', by: 'hook:bot', power: 'push-override', result: 'power', event: 'after.merge' });
+    expect(p.rows()[0].detail).toMatch(/main to origin/);
+    expect(QL.readState(path.join(p.folder, '.pushLock')), 'the lock is given back').toBeNull();
+  }, 60_000);
+
+  it('acceptance 1: another branch and a tag, also with the power all, and nothing else goes along', async () => {
+    const p = plugin(['all']);
+    git(p.root, ['config', 'push.followTags', 'true']);
+    git(p.root, ['checkout', '-q', '-b', 'feature/x']);
+    const tip = p.commit('x.txt');
+    git(p.root, ['tag', '-a', 'v1', '-m', 'one']);
+    for (const line of ['git push origin feature/x', 'git push origin v1']) expect(guard({})(line), line).not.toBeNull();
+    await p.ask(override({ branch: 'feature/x' }));
+    expect(p.onRemote('refs/heads/feature/x')).toBe(tip);
+    expect(p.onRemote('refs/tags')).toBe('');
+    await p.ask(override({ tag: 'v1' }));
+    expect(p.onRemote('refs/tags/v1')).toBe(git(p.root, ['rev-parse', 'v1']));
+  }, 60_000);
+
+  it('acceptance 1: from each background event, and through the real runners', async () => {
+    const p = plugin(['push-override']);
+    for (const event of ['after.push', 'owner.needed', 'queue.idle', 'events']) {
+      const tip = p.commit(`${event}.txt`);
+      await p.ask(override(), { event });
+      expect(p.onRemote('refs/heads/main'), event).toBe(tip);
+    }
+    // The detached runner of a direct event.
+    let tip = p.commit('fire.txt');
+    fs.mkdirSync(path.join(p.root, '.ravenseat', 'hooks', 'bot'), { recursive: true });
+    fs.writeFileSync(path.join(p.root, '.ravenseat', 'hooks', 'bot', 'index.mjs'), '// bot\n');
+    const job = path.join(p.folder, 'job.json');
+    fs.writeFileSync(job, JSON.stringify({ event: 'after.merge', payload: {}, folder: p.folder, root: p.root }));
+    const stdout = JSON.stringify(override());
+    await UH.fireMain(job, { cfg: p.cfg, run: () => ({ ok: true, exit: 0, timedOut: false, durationSec: 0, tail: [], stdout }), powers: { queue: {}, direct: p.direct } });
+    expect(p.onRemote('refs/heads/main')).toBe(tip);
+    // The reader of watched events.
+    tip = p.commit('pump.txt');
+    const log = path.join(p.folder, 'times.jsonl');
+    fs.writeFileSync(log, '');
+    let now = Date.parse('2026-12-23T10:00:00.000Z');
+    const hooks = { 'gate.*': [{ plugin: 'bot', cmd: p.cmd, may: p.may }] };
+    const pump = PUMP.makePump({ root: p.root, folder: p.folder, log, hooks: () => hooks, now: () => now, direct: p.direct, runOne: async () => ({ exit: 0, timedOut: false, durationSec: 0, tail: [], refused: null, stdout }) });
+    pump.tick();
+    fs.appendFileSync(log, `${JSON.stringify({ time: new Date(now + 1).toISOString(), event: 'gate' })}\n`);
+    now += 10_000;
+    pump.tick();
+    await pump.settle();
+    expect(p.onRemote('refs/heads/main')).toBe(tip);
+  }, 60_000);
+
+  it.each([[['all']], [['push-override']], [['push', 'queue', 'all', 'push-override']]])('acceptance 2: %j gives no push-force, and its plain push never forces', async (may) => {
+    const p = plugin(may);
+    const old = git(p.root, ['rev-parse', 'main']);
+    p.amend();
+    for (const ask of [{ branch: 'main' }, { delete: 'main' }]) {
+      const r = await p.ask(force(ask));
+      expect(r.lines.join('\n')).toMatch(/its may list has no "push-force"/);
+    }
+    expect(p.pushes()).toEqual([]);
+    expect(p.onRemote('refs/heads/main')).toBe(old);
+    const r = await p.ask(override());
+    expect(r.lines.join('\n')).toMatch(/non-fast-forward|\[rejected\]/);
+    expect(p.onRemote('refs/heads/main')).toBe(old);
+    // The remote said no: one row, and not tried again.
+    expect(r.changed).toBe(0);
+    expect(p.pushes()).toHaveLength(1);
+    expect(p.rows().at(-1)).toMatchObject({ result: 'power-failed', power: 'push-override' });
+  }, 60_000);
+
+  it('acceptance 3: a forced push logs the old commit before it runs', async () => {
+    const p = plugin(['push-force']);
+    const old = git(p.root, ['rev-parse', 'main']);
+    const tip = p.amend();
+    let before: any[] = [];
+    p.atRun = (argv: string[]) => (argv[1] === 'push' ? (before = p.rows()) : null);
+    const r = await p.ask(force());
+    expect(r.changed).toBe(1);
+    expect(before).toHaveLength(1);
+    expect(before[0]).toMatchObject({ power: 'push-force', by: 'hook:bot' });
+    expect(before[0].detail).toContain(old);
+    expect(p.onRemote('refs/heads/main')).toBe(tip);
+    expect(p.rows().map((x: any) => x.result)).toEqual(['power-started', 'power']);
+    expect(p.pushes()[0].join(' ')).toContain(`--force-with-lease=refs/heads/main:${old}`);
+    // What the row says is enough to put the branch back.
+    git(p.root, ['push', '-q', '--force', 'origin', `${old}:refs/heads/main`]);
+    expect(p.onRemote('refs/heads/main')).toBe(old);
+  }, 60_000);
+
+  it('acceptance 3: deleting a remote branch, and one that is not known here is not deleted', async () => {
+    const p = plugin(['push-force']);
+    git(p.root, ['push', '-q', 'origin', 'main:refs/heads/old/one']);
+    let before: any[] = [];
+    p.atRun = (argv: string[]) => (argv[1] === 'push' ? (before = p.rows()) : null);
+    await p.ask(force({ delete: 'old/one' }));
+    expect(before[0].detail).toContain(git(p.root, ['rev-parse', 'main']));
+    expect(p.onRemote('refs/heads/old/one')).toBe('');
+    git(p.bare, ['branch', 'unseen', 'main']);
+    const r = await p.ask(force({ delete: 'unseen' }));
+    expect(r.lines.join('\n')).toMatch(/git fetch/);
+    expect(p.onRemote('refs/heads/unseen')).not.toBe('');
+  }, 60_000);
+
+  it('acceptance 3: a row that cannot be written stops the push', async () => {
+    const p = plugin(['push-force']);
+    const old = git(p.root, ['rev-parse', 'main']);
+    p.amend();
+    const r = await p.ask(force(), { log: () => false });
+    expect(r.lines.join('\n')).toMatch(/could not be logged/);
+    expect(p.pushes()).toEqual([]);
+    expect(p.onRemote('refs/heads/main')).toBe(old);
+  }, 60_000);
+
+  it('acceptance 3: commits on the remote that were never fetched here are not overwritten', async () => {
+    const p = plugin(['push-force']);
+    const other = path.join(p.dir, 'other');
+    git(p.dir, ['clone', '-q', '-b', 'main', p.bare, other]);
+    fs.writeFileSync(path.join(other, 'theirs.txt'), 'theirs\n');
+    git(other, ['add', '--', 'theirs.txt']);
+    git(other, ['commit', '-q', '-m', 'theirs']);
+    git(other, ['push', '-q', 'origin', 'main']);
+    p.amend();
+    const r = await p.ask(force());
+    expect(r.lines.join('\n')).toMatch(/has not fetched/);
+    expect(p.onRemote('refs/heads/main')).toBe(git(other, ['rev-parse', 'main']));
+    expect(p.rows().at(-1).result).toBe('power-failed');
+  }, 60_000);
+
+  it('acceptance 5: every remote here is a folder, and git refuses any other address before it is contacted', async () => {
+    const p = plugin(['push-override']);
+    p.commit('a.txt');
+    expect(fs.statSync(git(p.root, ['remote', 'get-url', 'origin'])).isDirectory()).toBe(true);
+    git(p.root, ['remote', 'set-url', 'origin', 'https://fake-user:fake-word@example.invalid/x.git']);
+    const r = await p.ask(override());
+    expect(r.lines.join('\n')).toMatch(/transport 'https' not allowed/);
+    expect(JSON.stringify(p.rows())).not.toContain('fake-word');
+  }, 60_000);
+
+  it('git itself says what a name may be: these would be another refspec', async () => {
+    const p = plugin(['push-override']);
+    for (const name of ['main:other', '*', 'a b', 'a..b', 'x^']) expect((await p.ask(override({ branch: name }))).lines.join('\n'), name).toMatch(/is not a name git accepts/);
+    expect(p.pushes()).toEqual([]);
+  }, 60_000);
+
+  it('another push is running: waits for the lock, and pushes nothing when it is never free', async () => {
+    const p = plugin(['push-override']);
+    const tip = p.commit('a.txt');
+    const lock = path.join(p.folder, '.pushLock');
+    const held = QL.acquire(lock, { waitMs: 0 });
+    let looks = 0;
+    await p.ask(override(), { direct: { sleep: async () => void (++looks === 3 && QL.release(lock, held.me)) } });
+    expect(looks).toBe(3);
+    expect(p.onRemote('refs/heads/main')).toBe(tip);
+
+    p.commit('b.txt');
+    QL.acquire(lock, { waitMs: 0 });
+    let now = Date.now();
+    const r = await p.ask(override(), { now: () => now, direct: { sleep: async () => void (now += 60_000) } });
+    expect(r.lines.join('\n')).toMatch(/another push .* 10 minutes/);
+    expect(p.onRemote('refs/heads/main')).toBe(tip);
+  }, 60_000);
 });

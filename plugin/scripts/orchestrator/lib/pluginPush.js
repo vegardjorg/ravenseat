@@ -21,7 +21,8 @@
 // ONE AT A TIME: under the push lock of the background push (autoPush.js LOCK_NAME). The wait does not block the process:
 // the reader of watched events (pluginPump.js) runs this too. A push that fails is logged and never tried again.
 //
-// Used by: userHookPowers.js (requestsOf, applyAll). Tested in tests/orchestrator/lib/__tests__/pluginPush.test.ts.
+// Used by: userHookPowers.js (requestsOf, applyAll). Tested in tests/orchestrator/lib/__tests__/pluginPush.test.ts, and
+// with the real git in autoPushRun.test.ts there.
 // =============================================================
 'use strict';
 

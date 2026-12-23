@@ -238,7 +238,7 @@ describe('add: powers come only from the yes (acceptance 2 and 3)', () => {
 
   it('Add and turn on gives exactly the ticked powers', async () => {
     const p = project();
-    const r = await cli(p, ['add', LINK], oneCommit({ ...base, events: ['after.merge', 'before.merge'], wants }), ['1,3', 'a']);
+    const r = await cli(p, ['add', LINK], oneCommit({ ...base, events: ['after.merge', 'before.merge'], wants }), ['1,4,5', 'a']);
     expect(r.code).toBe(0);
     const cfg = readConfig(p);
     expect(cfg.plugins[NAME].may).toEqual(['push']);
@@ -267,7 +267,7 @@ describe('add: powers come only from the yes (acceptance 2 and 3)', () => {
       expect(line(w), w).toHaveLength(1);
       expect(line(w)[0], w).toMatch(/cannot be (undone|taken back)|lost for good/);
     }
-    for (const w of ['push-force', 'push-override']) expect(line(w)[0], w).toMatch(/needs a newer Ravenseat, not given/);
+    expect(line('push-force')[0]).toMatch(/^ {2}\[ \] 3\. /);
     expect(line('all')[0]).not.toMatch(/needs a newer Ravenseat/);
     expect(line('all')[0]).toContain('except push-force');
     expect(r.text).toMatch(/fly.*needs a newer Ravenseat, not given/);
@@ -284,7 +284,7 @@ describe('add: powers come only from the yes (acceptance 2 and 3)', () => {
     expect(no.code).toBe(2);
     expect(no.text).toMatch(/--yes/);
     expect(written(p)).toEqual([]);
-    for (const [may, why] of [['push-force', /cannot give push-force/], ['answer', /does not ask for answer/], ['fly', /cannot give fly/]] as const) {
+    for (const [may, why] of [['answer', /does not ask for answer/], ['fly', /cannot give fly/]] as const) {
       const r = await cli(p, ['add', LINK, '--yes', '--may', may], gh);
       expect(r.code, may).toBe(1);
       expect(r.text, may).toMatch(why);
@@ -561,7 +561,7 @@ describe('update (acceptance 4)', () => {
     expect(r.text).toContain('a<U+001B>[2Jb');
     expect(r.text).not.toContain('\u001b');
     expect(r.lines.filter((l) => /\[x\]/.test(l))).toEqual([expect.stringMatching(/answer.*to reply/)]);
-    expect(r.text).toMatch(/push-force.*not given/);
+    expect(r.text).toMatch(/\[ \] 2\. push-force: /);
     const cfg = readConfig(p);
     expect(cfg.plugins[NAME]).toMatchObject({ on: true, may: ['approve', 'answer'], commit: SHA2 });
     for (const ev of ['after.merge', 'before.merge']) expect(cfg.hooks[ev][0].may, ev).toEqual(['approve', 'answer']);
