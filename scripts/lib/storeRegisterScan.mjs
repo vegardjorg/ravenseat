@@ -188,6 +188,7 @@ export const ELSEWHERE_DIRS = {
   failed: ['inside .journal (family journal)', ['lib/store/index.js']], fast: ['the gate queue in the temp folder', ['lib/gateQueue.js']],
   receive: ['the gate queue in the temp folder', ['lib/gateQueue.js']], waiting: ['the gate queue in the temp folder', ['lib/gateQueue.js']],
   memory: ['the session transcript folder', ['lib/approval/spend.js']],
+  projects: ['the gate queue in the temp folder, one summary per project (PROJECTS-GLANCE-1)', ['lib/projectsGlance.js']],
   '.ravenseat-scratch': ['a track worktree (Antigravity writing worker scratchpad, AGW-WRITE-1)', ['lib/clients/antigravity/setupPlan.js']],
 };
 

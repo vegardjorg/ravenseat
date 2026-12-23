@@ -1267,3 +1267,20 @@ export function autoPackStep(queue) {
     return { lines: [`(auto pack: ${String(e?.message ?? e).split('\n')[0]}; the batch queue waits for the next pulse)`], changed: true };
   }
 }
+
+// ---- This project's summary for your other projects (PROJECTS-GLANCE-1; lib/projectsGlance.js) ----------------------
+
+/**
+ * Writes this project's own small summary file in the machine folder, when it changed or is 10 minutes old. It never
+ * touches another project's file, prints nothing and never throws. From a track worktree: nothing.
+ */
+export function projectsGlanceStep(queue) {
+  if (fromTrackWorktree()) return 'off';
+  try {
+    const PG = require('./lib/projectsGlance.js');
+    const dir = require('./lib/sleepGap.js').machineDir();
+    return PG.writeOwn({ dir, folder: CONFIG.root, queue, config: CONFIG, port: PG.portNow(FOLDER) });
+  } catch {
+    return 'failed'; // error-ignored: the pulse goes on, and the next one writes it
+  }
+}

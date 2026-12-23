@@ -54,6 +54,8 @@ const ALOG = require('../../lib/autonomyLog.js');
 const DEC = require('../../lib/queueDecisions.js');
 const DL = require('../../lib/decideLines.js');
 const QACT = require('../../lib/questionActions.js');
+const PGLANCE = require('../../lib/projectsGlance.js');
+const SLEEP = require('../../lib/sleepGap.js');
 
 
 /**
@@ -652,6 +654,12 @@ export function stateData(ctx) {
     // AU-4: the last security audit, in the key and in the data in the same way.
     const securityAudit = securityAuditNow({ folder: ctx.FOLDER, demo: ctx.demoOn === true });
     const securityAuditKey = JSON.stringify(securityAudit);
+    // PROJECTS-GLANCE-1: the other projects' own summaries (a few small files, read only), in the key and in the data, so
+    // a new question there shows on the next poll. Never in demo mode. ctx.machineDir: a test's folder.
+    const otherProjects = ctx.demoOn
+      ? []
+      : PGLANCE.readOthers({ dir: typeof ctx.machineDir === 'string' ? ctx.machineDir : SLEEP.machineDir(), folder: MAIN_TREE, config: fresh, now: ctx.now?.() ?? Date.now() });
+    const otherProjectsKey = JSON.stringify(otherProjects);
     // AUD-B4-4: the key holds what git status found, never when it was read (tracks.mjs stamps a new time on every
     // 60 s read even when nothing changed, so an idle board rebuilt everything each minute). The live lists the cards
     // show (silent, spinning, no agent, permission waits, tool trouble; each cached or one small file) and the night
@@ -676,6 +684,7 @@ export function stateData(ctx) {
       quick.issuesKey === issuesKey &&
       quick.advReviewKey === advReviewKey &&
       quick.securityAuditKey === securityAuditKey &&
+      quick.otherProjectsKey === otherProjectsKey &&
       quick.notBuildingKey === notBuilding.key &&
       quick.doorOn === doorOn &&
       quick.listening === listening &&
@@ -834,6 +843,7 @@ export function stateData(ctx) {
     data.issuesKey = issuesKey;
     data.advReview = advReview;
     data.securityAudit = securityAudit;
+    data.otherProjects = otherProjects;
     const version = crypto.createHash('sha1').update(JSON.stringify(data)).digest('hex').slice(0, 16);
     // The "Not building" entries for Decisions (board/decide.js notBuildingPart): drafts first, then decided ones.
     data.notBuilding = notBuilding.list;
@@ -846,6 +856,7 @@ export function stateData(ctx) {
       issuesKey,
       advReviewKey,
       securityAuditKey,
+      otherProjectsKey,
       mtime,
       gitKey,
       liveKey,

@@ -2868,6 +2868,40 @@ input.switch:disabled {
   color: var(--color-primary);
 }
 
+/* PROJECTS-GLANCE-1: the Other projects list (board/projectsGlance.js): plain rows with a line between, no cards. */
+.other-projects {
+  margin: var(--distance-md) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.other-project {
+  padding: var(--distance-sm) 0;
+  border-top: 1px solid var(--color-outline-variant);
+}
+
+.other-project-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--distance-xs) var(--distance-sm);
+  margin: 0;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.other-project-waits {
+  font-weight: 600;
+}
+
+.other-project-quiet {
+  color: var(--color-on-surface-variant);
+}
+
+.other-project-folder {
+  overflow-wrap: anywhere;
+}
+
 /* SU-1 item 1: "Show only what I changed (N)" above the tabs, and the changed line with Reset on a changed row. */
 .settings-changed-toggle {
   display: flex;

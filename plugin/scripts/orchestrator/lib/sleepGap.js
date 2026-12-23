@@ -482,4 +482,4 @@ function powerWarning({ session, dir = machineDir(), read = readPower, platform 
   }
 }
 
-module.exports = { overlapMs, quietLine, check, checkFiles, sleptIn, provenSleeps, goneAwake, record, ledger, watcher, lookAfter, osSleeps, readPower, powerWarning };
+module.exports = { overlapMs, quietLine, check, checkFiles, sleptIn, provenSleeps, goneAwake, machineDir, record, ledger, watcher, lookAfter, osSleeps, readPower, powerWarning };

@@ -278,3 +278,35 @@ describe('the QA line in the pulse', () => {
     expect(p.run(['pulse-check', '--include-owner']).out).toMatch(/^1 QA entry can be checked automatically: /m);
   }, 120_000);
 });
+
+describe('PROJECTS-GLANCE-1: two projects on one machine (the rules are in lib/__tests__/projectsGlance.test.ts)', () => {
+  registerTempCleanup();
+  it('pulse-check writes one summary, and projects --others in the other project shows it', () => {
+    const a = configProject([task('A', { title: 'SECRET TITLE', status: 'waiting', waiting_on: ['A.q1'] })] as never);
+    const b = configProject([task('B', { status: 'waiting' })] as never);
+    const machine = path.join(a.folder, 'machine');
+    const run = (p: { folder: string; env: NodeJS.ProcessEnv }, args: string[]) => {
+      const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), ...args], { encoding: 'utf8', cwd: p.folder, env: { ...p.env, QUEUE_GATE_QUEUE_DIR: machine }, windowsHide: true });
+      return { code: r.status, out: r.stdout, error: r.stderr };
+    };
+    run(a, ['pulse-check']);
+    const files = fs.readdirSync(path.join(machine, 'projects'));
+    expect(files).toHaveLength(1);
+    expect(fs.readFileSync(path.join(machine, 'projects', files[0]), 'utf8')).not.toContain('SECRET');
+
+    const list = run(b, ['projects', '--others']);
+    expect(list.error).toBe('');
+    expect(list.out).toContain(`${path.basename(a.folder)} · 1 waiting`);
+    expect(list.out).toContain(`  ${a.folder} · ravenseat board open`);
+    expect(run(a, ['projects', '--others']).out).toMatch(/^No other project/);
+    // The command without the flag is as it was.
+    expect(run(b, ['projects']).out).toContain('The register is empty');
+
+    // A machine folder that cannot be written: the pulse goes on as before and says nothing of it.
+    fs.rmSync(path.join(machine, 'projects'), { recursive: true });
+    fs.writeFileSync(path.join(machine, 'projects'), 'in the way');
+    const pulse = run(a, ['pulse-check']);
+    expect(pulse.code).not.toBe(1);
+    expect(`${pulse.out}${pulse.error}`).not.toMatch(/projects|EEXIST|ENOTDIR/);
+  }, 120_000);
+});
