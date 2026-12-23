@@ -28,10 +28,13 @@ function activityRow(r) {
 
 /** The stretches of the sleep rows; a row that cannot be read gives none. */
 function sleepSpans(rows) {
-  return (rows ?? [])
-    .filter((r) => r?.event === 'sleep')
-    .map((r) => ({ from: Date.parse(r.from ?? ''), to: Date.parse(r.to ?? '') }))
-    .filter((g) => Number.isFinite(g.from) && Number.isFinite(g.to) && g.to > g.from);
+  const out = [];
+  for (const r of rows ?? []) {
+    if (r?.event !== 'sleep') continue;
+    const [from, to] = [r.from, r.to].map((v) => Date.parse(v ?? '')).filter((t) => Number.isFinite(t));
+    if (to > from) out.push({ from, to }); // false when one of them is missing
+  }
+  return out;
 }
 
 /** The row's own length in ms. A session row's duration_s is the whole life of the session, not a run. */
