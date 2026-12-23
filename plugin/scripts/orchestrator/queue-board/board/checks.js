@@ -1434,7 +1434,8 @@ function checksTabAbout(sub) {
 
 /** The panel of one sub-tab. */
 function checksPanelContent(r, sub) {
-  if (sub === 'inplace') return checksInPlacePanel(r);
+  // The last adversarial reviews stand under the checks (board/advReview.js).
+  if (sub === 'inplace') return [...checksInPlacePanel(r), ...(typeof advReviewResults === 'function' ? advReviewResults() : [])];
   if (sub === 'guards') return [...checksInspectionSection(r.inspection, r.guards?.guards), ...checksGuardsSection(r.guards), ...checksPrecisionSection(r.recipePrecision)];
   if (sub === 'secrets') return checksSecretReadsSection(r.secretReads);
   return checksSuggestionsPanel(r);

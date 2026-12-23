@@ -74,7 +74,10 @@ async function getSettings() {
 const SETTINGS_LATER = {
   tidy: (d, e) => tidyLanded(d, e.error ? { error: e.error, command: d.tidy.command } : (e.data?.tidy ?? null)),
   stats: (d, e) => statsLanded(d, statsOf(d, e)),
-  clients: (d, e) => clientsLanded(d, e.error ? { error: e.error } : e.data?.clients), // board/clients.js
+  clients: (d, e) => {
+    clientsLanded(d, e.error ? { error: e.error } : e.data?.clients); // board/clients.js
+    advAgentsLanded(d); // board/advReview.js: which agents can be chosen
+  },
 };
 /**
  * How long the page waits before ask number `n` (from 1) for statistics that are still being updated (ms): 4 s for the
@@ -546,7 +549,7 @@ function motionSwitchSync() {
 // merge and push, tidy, private paths, history and undo) and Board & Interface. The ids 'queue', 'project' and 'board'
 // stay; an old remembered id ('checks', 'guards', 'helpers') opens the first tab (settingsTab).
 const SETTINGS_TABS = [
-  { id: 'queue', text: 'Run & Cost', parts: ['models', 'cat:limits', 'cat:load', 'clients', 'autoAccept', 'helpers', 'cat:review', 'cat:scope'] },
+  { id: 'queue', text: 'Run & Cost', parts: ['models', 'cat:limits', 'cat:load', 'clients', 'autoAccept', 'helpers', 'advReview', 'cat:review', 'cat:scope'] },
   {
     id: 'quality',
     text: 'Quality & Safety',
@@ -591,6 +594,12 @@ const OWN_PARTS = {
     covers: (k) => k.startsWith('clients.'),
     at: (k) => clientControlId(k),
     draw: (d) => (d.clients ? clientsSection(d) : null),
+  },
+  // ADV-REVIEW-2: on or off, how often and which agents (board/advReview.js).
+  advReview: {
+    covers: (k) => k.startsWith('adversarialReview.'),
+    at: (k) => advControlId(k),
+    draw: (d) => advReviewSection(d),
   },
   helperAdd: { draw: () => helperAddForm() },
   helperRuns: { draw: (d) => helperRunsSection(d) },
@@ -1322,6 +1331,7 @@ function ownSection(key) {
   if (key.startsWith('proposals.autoAccept.')) return 'Auto-accept proposals';
   if (key.startsWith('cloud.')) return 'Cloud';
   if (key.startsWith('clients.')) return 'Other clients';
+  if (key === 'adversarialReview.agents') return 'Adversarial review'; // the other two are ordinary rows without the section
   return null;
 }
 
@@ -2366,9 +2376,10 @@ function registryControl(r, id, send) {
 /**
  * Sends one value of a registry row to /api/setting (= `ravenseat settings set`): send(value, control, back). A value in
  * the row's confirmFor puts the control back and opens the warning dialog first; only its completed slide sends the
- * change with confirm: 'weaken'. The row's control and its Reset (SU-1 item 1) both go through here.
+ * change with confirm: 'weaken'. The row's control and its Reset (SU-1 item 1) both go through here. `saved`: run after a
+ * save, before Settings is read again (the board's state, for a setting it shows outside Settings).
  */
-function settingSender(r, id, error) {
+function settingSender(r, id, error, saved = null) {
   return async (value, control, back) => {
     error.hidden = true;
     let confirm = null;
@@ -2385,6 +2396,7 @@ function settingSender(r, id, error) {
         return;
       }
       messageWithInfo(`${r.title}: ${value}`, answer);
+      await saved?.();
       await getSettings();
       $(id)?.focus();
     } catch (e) {

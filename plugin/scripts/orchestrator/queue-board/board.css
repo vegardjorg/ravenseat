@@ -5173,6 +5173,77 @@ body.with-option-line .board {
   color: var(--color-on-surface-variant);
 }
 
+/* The adversarial review's counter at the top and its box (board/advReview.js): the popover above, at the right edge. */
+.adv-review-counter {
+  flex: none;
+  white-space: nowrap;
+}
+
+.adv-review-counter[hidden],
+.adv-review-counter > [data-adv-text='narrow'] {
+  display: none;
+}
+
+/* Below 1200 px the counter is short, so the update time beside it can be read. */
+@media (max-width: 1199px) {
+  .adv-review-counter > [data-adv-text='wide'] {
+    display: none;
+  }
+
+  .adv-review-counter > [data-adv-text='narrow'] {
+    display: inline;
+  }
+}
+
+.adv-review-box {
+  left: auto;
+  right: var(--distance-lg);
+  width: min(400px, calc(100vw - 32px));
+  padding: var(--distance-md);
+}
+
+.adv-review-box:focus-visible {
+  outline: var(--focus);
+  outline-offset: 2px;
+}
+
+.adv-review-box p {
+  margin: var(--distance-xs) 0 0;
+  overflow-wrap: anywhere;
+}
+
+.adv-review-agent {
+  margin-top: var(--distance-sm);
+}
+
+.adv-review-facts {
+  margin: var(--distance-sm) 0 0;
+}
+
+.adv-review-facts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--distance-md);
+}
+
+.adv-review-facts dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.adv-review-where {
+  margin-top: var(--distance-md);
+  font-size: var(--text-sm);
+}
+
+.adv-review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-md);
+  margin-top: var(--distance-md);
+}
+
 /* Warning: all text in the line in on-error-container, so the contrast holds. */
 .focusLine.notice .stripe-name,
 .focusLine.notice .focus-tall,
