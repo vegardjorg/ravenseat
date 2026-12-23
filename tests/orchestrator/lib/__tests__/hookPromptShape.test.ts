@@ -93,7 +93,7 @@ describe('promptShapeDeny: DIALOG-SHAPE-2 (kill, redirect, PowerShell, the hidde
     expect(d?.reason).toContain('ravenseat status --runs');
   });
   it('TRACK-NO-KILL-1: a track that runs taskkill or Stop-Process is denied with its own way around, in both shells', () => {
-    for (const p of [bash('taskkill /PID 4242 /F', 'agent-1'), ps('taskkill /PID 4242 /F', 'agent-1'), ps('Stop-Process -Id 4242', 'agent-1')]) {
+    for (const p of [bash('taskkill /PID 4242 /F', 'agent-1'), ps('taskkill /PID 4242 /F', 'agent-1'), ps('Stop-Process -Id 4242', 'agent-1'), ps('kill 4242', 'agent-1')]) {
       const d = promptShapeDeny(p, opts());
       expect(d?.rule).toBe('process-kill-by-hand');
       expect(d?.reason).toContain('its own stop command or its time limit');

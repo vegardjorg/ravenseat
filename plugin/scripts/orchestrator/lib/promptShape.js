@@ -104,22 +104,26 @@ function maskText(c, ps) {
 // The place a command starts for a track's kill: also after `{`, a shell word (then, do), a wrapper or `NAME=value`.
 const RUNS = String.raw`(?:^|[;&|({\n])\s*(?:(?:then|do|else|if|while|!|sudo|exec|command|nohup|time|env|timeout\s+\S+|xargs(?:\s+-\S+)*|\$\w+\s*=|[A-Za-z_]\w*=\S*)\s+)*(?:[^\s;&|(){}]*[\\/])?`;
 const TRACK_KILL = new RegExp(String.raw`${RUNS}(?:taskkill(?:\.exe)?|stop-process|spps)(?![\w.=/\\-])`, 'i');
+// In PowerShell `kill` is an alias of Stop-Process and opens the same dialog.
+const TRACK_KILL_PS = new RegExp(String.raw`${RUNS}(?:taskkill(?:\.exe)?|stop-process|spps|kill)(?![\w.=/\\-])`, 'i');
 const SHELL_CALL = new RegExp(String.raw`${RUNS}(cmd|powershell|pwsh|bash|sh)(?:\.exe)?(?=\s)([^;&|\n]*)`, 'gi');
 
 /**
  * TRACK-NO-KILL-1: true when the line runs taskkill, Stop-Process or spps, itself or in the script it gives another shell
  * (`powershell -Command "Stop-Process -Id 1"`, `cmd /c taskkill`). The words in quotes, a commit message or a search are
- * text. A POSIX `kill <pid>` is not read here.
+ * text. `kill` counts in PowerShell only (there it is Stop-Process); a POSIX `kill <pid>` is allowed.
  */
 function runsTaskkill(c, ps) {
   const m = maskText(c, ps);
-  if (TRACK_KILL.test(m)) return true;
+  if ((ps ? TRACK_KILL_PS : TRACK_KILL).test(m)) return true;
   for (const call of m.matchAll(SHELL_CALL)) {
     const args = call[2];
     const inPs = /^p/i.test(call[1]);
     let flag = /\s(?:-[a-z]{0,3}c|-command|\/{1,2}[ck])\s+/i.exec(args);
     // PowerShell runs its first plain argument as a command when no flag says otherwise.
-    if (!flag && inPs && !/\s-(?:f|file|e|enc\w*)\s/i.test(args)) flag = /^(?:\s+-(?:executionpolicy|ep|ex|windowstyle|w)\s+\S+|\s+-\S+)*\s+/i.exec(args);
+    // Each word has one reading (gate-40): a flag that takes a value never reads as a plain flag, nor a flag as its value.
+    if (!flag && inPs && !/\s-(?:f|file|e|enc\w*)\s/i.test(args))
+      flag = /^(?:\s+-(?:(?:executionpolicy|ep|ex|windowstyle|w)\s+[^\s-]\S*|(?!(?:executionpolicy|ep|ex|windowstyle|w)\s)\S+))*\s+/i.exec(args);
     if (!flag) continue;
     const end = call.index + call[0].length;
     const script = c.slice(end - args.length + flag.index + flag[0].length, end).trim();
@@ -160,7 +164,7 @@ const TEMP_READER = new RegExp(
 // Bash only unless `shells` says so: in PowerShell a backtick is the escape sign and $( a plain subexpression.
 // Single-quoted text is literal in bash and is left out (withoutSingleQuoted); the 11.12 sed with backticks also had
 // escaped \n and is caught as a multi-line sed edit below. `mainOnly`: only in the main session; `agentOnly`: only in
-// an agent (a track may `kill <pid>` its own process, never taskkill or Stop-Process: those open the dialog).
+// an agent (a track may `kill <pid>` its own process in Bash, never taskkill or Stop-Process: those open the dialog).
 const SHAPES = [
   {
     kind: 'command substitution',

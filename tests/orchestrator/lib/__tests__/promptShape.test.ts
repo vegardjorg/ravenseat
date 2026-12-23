@@ -70,6 +70,11 @@ describe('promptShape (DIALOG-1)', () => {
       ['taskkill /PID 4242 /F', 'powershell'],
       ['Stop-Process -Id 4242', 'powershell'],
       ['spps 4242', 'powershell'],
+      ['kill 4242', 'powershell'],
+      ['kill -Id 4242 -Force', 'powershell'],
+      ['Get-Process node | kill', 'powershell'],
+      ['powershell -Command "kill 4242"', 'bash'],
+      ['powershell -NoProfile -ep Bypass Stop-Process -Id 4242', 'bash'],
       ['Get-Process node | ForEach-Object { Stop-Process -Id $_.Id }', 'powershell'],
       ['Set-Location "C:\\work\\"; Stop-Process -Id 4242', 'powershell'],
     ])('denies %j (%s) with the way around for a track', (command, shell) => {
@@ -98,6 +103,8 @@ describe('promptShape (DIALOG-1)', () => {
       ["git commit -m @'\nit's fixed\ntaskkill opens a dialog\n'@ -- a.js", 'powershell'],
       ['Select-String -Path a.js -Pattern "x|Stop-Process"', 'powershell'],
       ['Get-Help Stop-Process', 'powershell'],
+      ['git commit -m "x; kill 4242" -- a.js', 'powershell'],
+      ['bash -c "kill 4242"', 'powershell'],
     ])('never denies %j (%s)', (command, shell) => {
       expect(shapeOf(command, { shell }), command).toBeNull();
     });
