@@ -248,7 +248,8 @@ The Queue workspace has these tabs:
   one group per category, under a "How it works" box you can close. A suggestion's button adds its investigation and
   planning to the queue; building needs your approval afterwards. The stack
   pack suggestion needs no agent and writes `review.packs` on your click. A red dot on the tab while an important
-  suggestion is open (`checksPanel.marker`). Read from files, nothing is run. Off with the link on the tab, in Settings or with `ravenseat checks off`
+  suggestion is open (`checksPanel.marker`). The row for the security audit shows how far the last run came and what it
+  cost, or that the cost was not measured; its findings and what changed since the run before are under In place. Read from files, nothing is run. Off with the link on the tab, in Settings or with `ravenseat checks off`
   (see [the Checks tab](checks.md)).
 - **Plugins:** Ravenseat plugins and your own hooks (not Claude Code plugins; see [Ravenseat plugins](queue/plugins.md)).
   **Installed** has a switch, the last run, missing environment variables, the powers (each can be taken away), Test,
@@ -971,7 +972,7 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
   toggletips, see below), `api.js` (key, API calls, fetching, the warning dialog), `lazyParts.js` (a view in parts), `longlist.js` (above),
   `cards.js` (filters, search, the card), `draw.js` (the columns, the chain, the strip), `views.js` (Focus wiring,
   grouping, saved views), `menus.js` (help, project lanes, the Filter menu), `statistics.js`, `statsPrint.js` (Print report), `settings.js` (the
-  gear), `clients.js` (Settings > Other clients and the client choice on a task), `advReview.js` (the adversarial review: its section in Settings, the counter at the top and the last results under Checks), `hooks.js` with `plugins.css` (the Plugins tab), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and the "Waiting on you" button), `checks.js` (the Checks tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
+  gear), `clients.js` (Settings > Other clients and the client choice on a task), `advReview.js` (the adversarial review: its section in Settings, the counter at the top and the last results under Checks), `securityAudit.js` (the last security audit on the Checks tab), `hooks.js` with `plugins.css` (the Plugins tab), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and the "Waiting on you" button), `checks.js` (the Checks tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
   `select.js` (multi-select and the selection bar), `bulk.js` (bulk dialog and undo), `interact.js` (writing, drag, keyboard), `top.js`
   (theme, gear sections, modules, view tabs), `cloud.js` (the Cloud view), `timeline.js` (the Timeline tab), `timelinemove.js` (the Timeline's drag for order), `route.js` (deep links and the count in the
   tab title), `keys.js` (the shortcuts and the `?` overview), `palette.js` (the Ctrl+K palette), `search.js` (the structured search's suggestions and hint) and `start.js` (update banner, logo and
@@ -998,5 +999,5 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
   files run only on the server and are never served (`STATIC` is an allow list).
 - `data/`: what those routes send, built on the server, one module per group: `tracks.mjs` (git, base health, push
   batch and the agent badges), `state.mjs` (the board's state), `statistics.mjs` (the time log, Statistics, History,
-  Timeline and "Since you left"), `plans.mjs` (the plan register and its live update), `advReview.mjs` (the adversarial review) and `setup.mjs` (the update
+  Timeline and "Since you left"), `plans.mjs` (the plan register and its live update), `advReview.mjs` (the adversarial review), `securityAudit.mjs` (the last security audit) and `setup.mjs` (the update
   banner and the setup panel). Each keeps its own caches; like `api/`, never served.

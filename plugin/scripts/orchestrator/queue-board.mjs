@@ -119,6 +119,7 @@
 //                   planEffectOf) and "Since you left" (sinceData)
 //   plans.mjs       plans() for GET /api/plans, the plan document readers, the live update (waitOnPlans)
 //   advReview.mjs   the adversarial review: its count, what runs and the last results
+//   securityAudit.mjs the last security audit: its coverage, open findings, changes and cost
 //   setup.mjs       the update banner, the setup panel, the tidy line, readJson
 // The handlers live in queue-board/api/, one module per route group:
 //   writeTools.mjs  the write plumbing: the queue.mjs runner, the write chain, the input checks, edit-many, the guard
@@ -583,6 +584,7 @@ const BOARD_SCRIPTS = [
   'safety.js',
   'clients.js',
   'advReview.js',
+  'securityAudit.js',
   'hooks.js',
   'question.js',
   'decide.js',

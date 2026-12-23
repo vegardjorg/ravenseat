@@ -63,6 +63,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Every few commits, or with `ravenseat xreview now`, one or two agents (Claude, Codex) try to prove the new code wrong and you get one joint list to check. Off by default; Codex sends the code to OpenAI.
 - Settings on the board shows Codex and Antigravity (installed or not, what each can do, and the setup commands to copy), and a task can be given one of them in Add task and in the Edit form.
 - The board can turn the adversarial review on, set how often it runs and who reads the code, show the count at the top, start one now and list the last results under Checks.
+- The Checks tab shows the last security audit: how far it came, its open findings, what changed since the run before, and its cost or that the cost was not measured.
 
 ## 0.34.0 (2026-12-22)
 
