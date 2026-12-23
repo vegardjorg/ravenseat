@@ -24,6 +24,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The Timeline is easier to read, most of all on a phone: tasks that cannot start are grouped by reason with their titles, the table folds by Running, Planned, Cannot start and Finished with a header that stays in view, and the legend and notes are one closed line.
 - Settings on the board starts closer to the first setting: the weakened guards are one red line that opens, long lists show five entries and "Show all", and the search finds Hooks by words such as jira, slack or plugin.
 - Guards and failures on the Checks tab shows 10 rows of each with a search, failures without a guard first, and each row opens for its log, command and explanation.
+- Built on the board is grouped by day with only Today open (a search or filter opens the days it finds cards in), a combined track's card starts with what it contains, and the task panel says each hold, block and question once, without a terminal command.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive

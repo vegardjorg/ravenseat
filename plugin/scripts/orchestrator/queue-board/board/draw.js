@@ -157,7 +157,7 @@ function columnContent(col, summary, proposed, batch, column = false) {
       ? 'Nothing built in the last 7 days.'
       : (COLUMN_EMPTY[col] ?? 'Nothing here.');
   parts.push(emptyText(show, emptyLine));
-  if (show.length) parts.push(groupedList(show, col));
+  if (show.length) parts.push(...(col === 'built' ? builtDays(show, column) : [groupedList(show, col)]));
   if (col === 'built' && (hidden || t.showMore)) {
     const button = el('button', {
       type: 'button',
@@ -176,6 +176,94 @@ function columnContent(col, summary, proposed, batch, column = false) {
     parts.push(button);
   }
   return parts;
+}
+
+// ---- Built by day (BOARD-BUILT-1) ----
+// One fold per local day (section()), newest first: Today is open, the other days are closed with their count. While a
+// search or a filter narrows the cards, every day with a card left is open, so a closed day never hides a hit.
+
+/** The fold name of a day in Built is this and its date ('built-2026-12-23'), or 'built-none' without a date. */
+const DAY_FOLD = 'built-';
+/** The cards an open day shows in a lane before "Show all". */
+const LANE_DAY_FIRST = 5;
+/** The lane days shown whole, as `<fold name>|<pid>`, for the visit. */
+const lanesWhole = new Set();
+/** The days the viewer closed while a search or a filter was on: they count only as long as that one (`key`) is. */
+let narrowed = { key: '', closed: new Set() };
+
+/** The local day of a time: { name, label }. A missing or unreadable time is "No date". */
+function dayOf(done, now = new Date()) {
+  const ms = Date.parse(done ?? '');
+  if (!Number.isFinite(ms)) return { name: `${DAY_FOLD}none`, label: 'No date' };
+  const d = new Date(ms);
+  const two = (n) => String(n).padStart(2, '0');
+  const dateOf = (x) => `${x.getFullYear()}-${two(x.getMonth() + 1)}-${two(x.getDate())}`;
+  const date = dateOf(d);
+  const year = d.getFullYear() === now.getFullYear() ? undefined : 'numeric';
+  const label =
+    date === dateOf(now)
+      ? 'Today'
+      : date === dateOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))
+        ? 'Yesterday'
+        : d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year });
+  return { name: `${DAY_FOLD}${date}`, label };
+}
+
+/** The days closed under the search and the filters that are on now, or null when nothing narrows the cards. */
+function closedWhileNarrowed() {
+  const quick = [...(t.quick ?? [])];
+  if (!t.filter.search && !countFilters() && !quick.length && !t.special) return null;
+  const key = JSON.stringify([t.filter.search, Object.values(t.filter.selected).map((s) => [...s]), quick, t.special]);
+  if (narrowed.key !== key) narrowed = { key, closed: new Set() };
+  return narrowed.closed;
+}
+
+/** The days of these cards as folds. The cards come newest first, those without a date last (lib/queueBoard.js). */
+function builtDays(summary, column) {
+  const days = new Map();
+  for (const k of summary) {
+    const day = dayOf(k.done);
+    if (!days.has(day.name)) days.set(day.name, { ...day, cards: [] });
+    days.get(day.name).cards.push(k);
+  }
+  return [...days.values()].map(({ name, label, cards }) =>
+    section(name, cards, label, () =>
+      column || cards.length <= LANE_DAY_FIRST ? groupedList(cards, 'built') : laneDay(name, label, cards),
+    ),
+  );
+}
+
+/** A day in a lane: its first cards, then "Show all N". A search looks through all of them. */
+function laneDay(name, label, cards) {
+  const key = `${name}|${cards[0].project}`;
+  const holder = el('div');
+  let whole = null;
+  const show = () => {
+    const next = !!t.filter.search || lanesWhole.has(key);
+    button.hidden = !!t.filter.search;
+    if (next === whole) return;
+    const first = whole === null;
+    whole = next;
+    holder.replaceChildren(groupedList(whole ? cards : cards.slice(0, LANE_DAY_FIRST), 'built'));
+    button.textContent = whole ? 'Show fewer' : `Show all ${cards.length}`;
+    button.setAttribute('aria-label', `${button.textContent}, ${label}`);
+    button.setAttribute('aria-expanded', String(whole));
+    if (!first) markChain();
+  };
+  const button = el('button', {
+    type: 'button',
+    class: 'button button-outline show-more day-all',
+    onclick: () => {
+      if (!lanesWhole.delete(key)) lanesWhole.add(key);
+      show();
+      rovingSetup();
+      drawStripe();
+      // The keyboard goes on at the first new card.
+      if (whole) holder.querySelectorAll('.summary-button')[LANE_DAY_FIRST]?.focus();
+    },
+  });
+  searchBound(cards, show);
+  return el('div', null, holder, button);
 }
 
 /**
@@ -320,8 +408,10 @@ const FOLD_OPEN_LIMIT = 20;
 /**
  * Whether a fold starts open when the viewer has made no choice: Blocked up to FOLD_OPEN_LIMIT cards, Proposed and the
  * batch queue never (UXD-2: the batch queue is a dashboard of its own inside In queue; its heading keeps the count).
+ * Of the days in Built only today.
  */
 function foldOpenByDefault(name, count) {
+  if (name.startsWith(DAY_FOLD)) return name === dayOf(new Date().toISOString()).name;
   if (name === 'blocked') return count <= FOLD_OPEN_LIMIT;
   return name !== 'proposed' && name !== 'batch';
 }
@@ -339,7 +429,7 @@ function headingText(e, label, n) {
 let foldSeq = 0;
 
 /**
- * A fold in a column (Blocked, Proposed, Batch queue), drawn as a disclosure (board step B25): a heading with a real
+ * A fold in a column (Blocked, Proposed, Batch queue, a day in Built), drawn as a disclosure (board step B25): a heading with a real
  * button that carries aria-expanded and aria-controls, a chevron, and the name with the count ("Blocked (5)"). Enter and
  * Space work because it is a button. The content is built only when the fold is open (`build()`), so a closed Blocked
  * with hundreds of cards costs nothing. The count follows the search, and the fold is hidden when none of the cards
@@ -347,23 +437,15 @@ let foldSeq = 0;
  */
 function section(name, summary, label, build) {
   const id = `fold-${name}-${++foldSeq}`;
-  let open = foldIsOpen(name, summary.length);
+  const day = name.startsWith(DAY_FOLD);
+  let open = false;
   const wrap = el('section', { class: 'section fold', 'data-section': name, 'data-label': label });
-  const button = el('button', {
-    type: 'button',
-    class: 'fold-button',
-    'aria-expanded': open ? 'true' : 'false',
-    'aria-controls': id,
-  });
+  const button = el('button', { type: 'button', class: 'fold-button', 'aria-expanded': 'false', 'aria-controls': id });
   const chevron = el('span', { class: 'fold-chevron', 'aria-hidden': 'true' });
   const count = el('span', { class: 'section-count' });
   button.append(chevron, `${label} `, count);
-  const body = el('div', { class: 'fold-body', id, hidden: !open });
+  const body = el('div', { class: 'fold-body', id, hidden: true });
   wrap.append(el('h3', { class: 'section-title fold-title' }, button), body);
-  searchBound(summary, (match) => {
-    count.textContent = `(${match.length})`;
-    wrap.hidden = !match.length;
-  });
   let built = false;
   const fill = (afterDrawing) => {
     if (built) return;
@@ -374,14 +456,31 @@ function section(name, summary, label, build) {
     useSearch(body);
     markChain();
   };
-  if (open) fill(false);
-  button.addEventListener('click', () => {
-    open = !open;
-    // The viewer's own choice: it holds for this fold name across redraws for the rest of the visit.
-    t.folds.set(name, open);
+  const show = (next, afterDrawing) => {
+    open = next;
     button.setAttribute('aria-expanded', open ? 'true' : 'false');
     body.hidden = !open;
-    if (open) fill(true);
+    if (open) fill(afterDrawing);
+  };
+  if (!day && foldIsOpen(name, summary.length)) show(true, false);
+  let drawn = false;
+  searchBound(summary, (match) => {
+    count.textContent = `(${match.length})`;
+    wrap.hidden = !match.length;
+    if (!day || !match.length) return;
+    // A search or a filter opens the days with a card left; without one the day is as the viewer left it.
+    const closed = closedWhileNarrowed();
+    const next = closed ? !closed.has(name) : foldIsOpen(name, summary.length);
+    if (next !== open) show(next, drawn);
+  });
+  drawn = true;
+  button.addEventListener('click', () => {
+    // The viewer's own choice: it holds for this fold name across redraws for the rest of the visit.
+    const closed = day ? closedWhileNarrowed() : null;
+    if (!closed) t.folds.set(name, !open);
+    else if (open) closed.add(name);
+    else closed.delete(name);
+    show(!open, true);
     // The cards in a closed fold cannot be the tab stop, and the chain line names the fold as the cause.
     rovingSetup();
     drawStripe();
@@ -389,11 +488,16 @@ function section(name, summary, label, build) {
   return wrap;
 }
 
-/** Opens every fold with this name on the board (the "Show" action in the chain line), and keeps it open for the visit. */
+/**
+ * Opens every fold with this name on the board (the "Show" action in the chain line), and keeps it open for the visit. A
+ * day in a lane is shown whole.
+ */
 function openFold(name) {
   t.folds.set(name, true);
-  const buttons = [...main.querySelectorAll(`[data-section="${CSS.escape(name)}"] > h3 > .fold-button`)];
+  const fold = `[data-section="${CSS.escape(name)}"]`;
+  const buttons = [...main.querySelectorAll(`${fold} > h3 > .fold-button`)];
   for (const b of buttons) if (b.getAttribute('aria-expanded') !== 'true') b.click();
+  for (const b of main.querySelectorAll(`${fold} .day-all`)) if (b.getAttribute('aria-expanded') !== 'true') b.click();
   buttons[0]?.focus({ preventScroll: true });
   drawStripe();
 }
@@ -411,10 +515,9 @@ function columnHeader(col, summary) {
     { class: 'col-header' },
     el('h2', { text: shownColumns().find((k) => k.key === col).name }),
     counter,
-    // B30, UX-3: the queue room has no header of its own, so its "?" toggletips sit in the In queue column header (flat
-    // and Project lanes both draw it): the board, and how to read a card.
-    col === 'queue' ? toggletip('board.columns', { label: 'the board' }) : null,
-    col === 'queue' ? toggletip('board.card', { label: 'the cards' }) : null,
+    // B30, UX-3: the queue room has no header of its own, so its one "?" toggletip sits in the In queue column header
+    // (flat and Project lanes both draw it): the board, then how to read a card.
+    col === 'queue' ? toggletip('board.columns', { label: 'the board and its cards' }) : null,
     col === 'queue' ? cloudBundleLine() : null,
   );
   if (col === 'inProgress') {
@@ -891,22 +994,27 @@ function chainCauses(ids) {
     else if (!visibleWithoutSearch(k, col)) add('filter');
     else if (!searchMatch(k)) add('search');
     else {
-      const f = closedFoldFor(k, col);
+      const older = col === 'built' && !k.recent && !t.showMore;
+      const f = older ? null : closedFoldFor(k, col);
       if (f) add('fold', { key: f.dataset.section, name: f.dataset.label });
-      else if (col === 'built' && !k.recent && !t.showMore) add('older');
+      else if (older) add('older');
       else add('elsewhere');
     }
   }
   return [...groups.values()];
 }
 
-/** The closed fold the card would be drawn in (Blocked, Proposed or Batch queue, in its lane in Project lanes), or null. */
+/**
+ * The closed fold the card would be drawn in (Blocked, Proposed, Batch queue or its day in Built, in its lane in Project
+ * lanes), or null. A lane's day that shows only its first cards counts as closed.
+ */
 function closedFoldFor(k, col) {
-  const name = col === 'queue' && !k.ready ? 'blocked' : col === 'proposed' || col === 'batch' ? col : null;
+  const name =
+    col === 'queue' && !k.ready ? 'blocked' : col === 'proposed' || col === 'batch' ? col : col === 'built' ? dayOf(k.done).name : null;
   if (!name) return null;
   const scope = t.view === 'lanes' ? main.querySelector(`.lane[data-pid="${CSS.escape(k.project)}"]`) : main;
   const f = scope?.querySelector(`.section[data-section="${CSS.escape(name)}"]`);
-  return f && f.querySelector('.fold-button')?.getAttribute('aria-expanded') === 'false' ? f : null;
+  return f && ['.fold-button', '.day-all'].some((b) => f.querySelector(b)?.getAttribute('aria-expanded') === 'false') ? f : null;
 }
 
 /** The action next to a cause in the chain line. */

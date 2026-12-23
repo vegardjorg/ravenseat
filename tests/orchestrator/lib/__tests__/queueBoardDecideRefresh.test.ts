@@ -702,7 +702,8 @@ describe('The cards and the side panel', () => {
       task('EX-11', { content_min: 120 }),
       task('EX-12', { class: 'D+', content_min: 30 }),
       task('EX-8', { status: 'picked', picked_by: 'cloud', started: iso }),
-      task('EX-9', { status: 'done', delivered: iso, started: iso, done: iso, qa_status: 'waiting', labels: ['visual'] }),
+      // Done today: the only day in Built that is open from the start.
+      task('EX-9', { status: 'done', delivered: iso, started: iso, done: new Date().toISOString(), qa_status: 'waiting', labels: ['visual'] }),
     ],
     projects: { ex: { title: 'Example', prefixes: ['EX-'] } },
     areas: {},
