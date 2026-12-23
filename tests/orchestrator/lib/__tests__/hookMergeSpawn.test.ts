@@ -1,20 +1,23 @@
 /* e2e-ok: runs hook-push-guard.mjs as a process in a temporary git project (the folded OWNER-ACK exit path), and the
-   playwright-check sample as a merge runs it: that a stopped run leaves nothing running shows only with real processes */
+   playwright-check and page-shots samples as a merge runs them: that a stopped run leaves nothing running shows only with real processes */
 // =============================================================
 // hookMergeSpawn.test.ts: HOOK-MERGE-1 end to end (review L2). The push guard as a process answers a call without a
 // command (Monitor) through the folded OWNER-ACK check and its own exit path (writeThenExit). LOCK-GUARD-1 (owner
 // 17.12): the receipt is a note now, never a deny. The decision logic itself is unit-tested in hookMerge.test.ts; this only proves the wiring.
 // The project is a temporary folder in os.tmpdir(), never the real queue.
 //
-// The last describe (PLUGIN-GUIDE-1) runs the sample docs/queue/hooks-examples/playwright-check.mjs as a merge does
+// The last describe (PLUGIN-SHOTS-1) runs the sample page-shots.mjs the same way, in a real git project with a real app process;
+// its unit tests are in pageShotsSample.test.ts. The one before it (PLUGIN-GUIDE-1) runs the sample docs/queue/hooks-examples/playwright-check.mjs as a merge does
 // (lib/userHooks.js runHook) with a stand-in for Playwright's cli.js. The stand-in starts its children detached: they outlive
 // their parent on every system unless the whole tree is ended. The sample's unit tests are in playwrightSample.test.ts.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
 
 const LIB = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib');
@@ -149,4 +152,120 @@ describe('the playwright-check sample, run as a merge runs it', () => {
     expect(await left(root)).toEqual([]);
     expect(await tempGone(root)).toBe(true);
   }, 60_000);
+});
+
+// A stand-in for the Playwright library: it asks the app and writes what it answered as the picture.
+const LIBRARY = `
+const http = require('node:http');
+const fs = require('node:fs');
+const get = (url) => new Promise((ok, no) => http.get(url, { agent: false }, (r) => { let t = ''; r.on('data', (d) => (t += d)); r.on('end', () => ok({ status: r.statusCode, text: t })); }).on('error', no));
+exports.chromium = { launch: async () => ({
+  close: async () => {},
+  newContext: async ({ viewport }) => ({ close: async () => {}, newPage: async () => { let last; return {
+    goto: async (url) => { last = await get(url); return { status: () => last.status }; },
+    waitForLoadState: async () => {},
+    screenshot: async ({ path }) => fs.writeFileSync(path, last.text + ' ' + viewport.width),
+    close: async () => {},
+  }; } }),
+}) };
+`;
+// The app: writes its pid and its child's in the file it is given, then serves (or never does, with hangs).
+const app = (version: string, pages: string[], hangs: boolean) => `
+const c = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit', windowsHide: true, detached: true });
+require('node:fs').appendFileSync(process.argv[2], process.pid + ' ' + c.pid + '\\n');
+setTimeout(() => {}, 60000);
+if (!${hangs}) require('node:http').createServer((q, s) => { s.statusCode = ${J(pages)}.includes(q.url) ? 200 : 404; s.end('${version}' + q.url); }).listen(Number(process.argv[3]), '127.0.0.1');
+`;
+
+describe('the page-shots sample, run as a merge runs it', () => {
+  const freePort = () =>
+    new Promise<number>((resolve) => {
+      const s = net.createServer().listen(0, '127.0.0.1', () => {
+        const { port } = s.address() as net.AddressInfo;
+        s.close(() => resolve(port));
+      });
+    });
+
+  /** A project with a task in a worktree of its own: its commit adds /cart, and an uncommitted change breaks the app. */
+  async function project({ hangs = false } = {}) {
+    const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-shots-')));
+    dirs.push(top);
+    const [root, tree, scratch, pids] = ['project', 'track', 'scratch', 'pids.txt'].map((n) => path.join(top, n));
+    const write = (base: string, files: Record<string, string>) => {
+      for (const [f, text] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(base, f)), { recursive: true });
+        fs.writeFileSync(path.join(base, f), text);
+      }
+    };
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, encoding: 'utf8', env: cleanEnv(), windowsHide: true });
+    copyRepo(root, { files: { 'app.js': app('old', ['/'], hangs), '.gitignore': 'node_modules\nscripts\n.ravenseat\n', 'queue.config.json': '{}' } });
+    git(root, 'worktree', 'add', '-q', '-b', 'queue/A-1', tree);
+    write(tree, { 'app.js': app('new', ['/', '/cart'], hangs), 'cart.css': 'a{}' });
+    git(tree, 'add', '.');
+    git(tree, 'commit', '-q', '-m', 'task');
+    write(tree, { 'app.js': 'throw new Error("the uncommitted file ran")', 'node_modules/@playwright/test/cli.js': '', 'node_modules/@playwright/test/index.js': LIBRARY });
+    write(root, {
+      // A hook of the project that would show if a checkout ran it.
+      '.git/hooks/post-checkout': `#!/bin/sh\necho ran > "${path.join(top, 'hook-ran').replace(/\\/g, '/')}"\n`,
+      'scripts/.queue/queue.json': J({ tasks: [{ id: 'A-1', scratchpad: scratch }] }),
+      '.ravenseat/hooks/page-shots.mjs': fs.readFileSync(path.join(HC.SAMPLE_DIR, 'page-shots.mjs'), 'utf8'),
+    });
+    fs.chmodSync(path.join(root, '.git/hooks/post-checkout'), 0o755);
+    const port = await freePort();
+    const worktrees = () => git(root, 'worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).length;
+    const state = () => [git(root, 'status', '--porcelain'), git(tree, 'status', '--porcelain')];
+    const before = state();
+    const merge = ({ timeoutSec = 60, limit = '' } = {}) =>
+      UH.runHook('before.merge', { schema: 'ravenseat.hook.v1', event: 'before.merge', projectRoot: root, baseBranch: 'main', task: { id: 'A-1', branch: 'queue/A-1', files: ['cart.css'] } }, {
+        entry: { cmd: [process.execPath, '.ravenseat/hooks/page-shots.mjs'], timeoutSec },
+        root,
+        env: cleanEnv({ PAGE_SHOTS_PAGES: `http://127.0.0.1:${port}/,http://127.0.0.1:${port}/cart`, PAGE_SHOTS_START: `node app.js "${pids}" ${port}`, PAGE_SHOTS_SEC: limit }),
+      });
+    /** What is left 20 s after a run at the latest: living processes of the app, and worktrees beyond the two. */
+    async function left() {
+      const all = fs.readFileSync(pids, 'utf8').split(/\s+/).filter(Boolean).map(Number);
+      expect(all.length).toBeGreaterThanOrEqual(2);
+      for (let i = 0; i < 200 && (all.some((p) => pidAlive(p)) || worktrees() > 2); i += 1) await new Promise((r) => setTimeout(r, 100));
+      return { alive: all.filter((p) => pidAlive(p)), worktrees: worktrees() - 2 };
+    }
+    const untouched = () => {
+      expect(state()).toEqual(before);
+      expect(fs.existsSync(path.join(tree, 'node_modules/@playwright/test/index.js'))).toBe(true); // the link went, not its target
+      expect(fs.existsSync(path.join(top, 'hook-ran'))).toBe(false);
+    };
+    return { merge, left, untouched, port, out: path.join(scratch, 'A-1', 'page-shots') };
+  }
+
+  it('takes the committed task and the base, a new page only after, and leaves nothing', async () => {
+    const p = await project();
+    expect(p.merge().note).toMatch(/^page-shots: 3 pictures in .*Only an after picture, the page is new: \/cart$/);
+    const pictures = Object.fromEntries(fs.readdirSync(p.out).map((f) => [f, fs.readFileSync(path.join(p.out, f), 'utf8')]));
+    expect(pictures).toEqual({ 'home-1440-before.png': 'old/ 1440', 'home-1440-after.png': 'new/ 1440', 'cart-1440-after.png': 'new/cart 1440' });
+    expect(await p.left()).toEqual({ alive: [], worktrees: 0 });
+    p.untouched();
+    // A server that is already there is not photographed. The merge call blocks this process, but the system takes the connection.
+    const s = net.createServer().listen(p.port, '127.0.0.1');
+    await new Promise((r) => s.once('listening', r));
+    try {
+      expect(p.merge().note).toMatch(/something already answers at 127\.0\.0\.1:\d+/);
+    } finally {
+      s.close();
+    }
+  }, 90_000);
+
+  it('an app that does not start in time is stopped with its child processes', async () => {
+    const p = await project({ hangs: true });
+    const r = p.merge({ limit: '15' });
+    expect(r).toMatchObject({ ok: true, timedOut: false });
+    expect(r.note).toBe('page-shots: no pictures: the app did not answer in 6 s and was stopped');
+    expect(await p.left()).toEqual({ alive: [], worktrees: 0 });
+    p.untouched();
+  }, 90_000);
+
+  it('a stopped run leaves no child process and no worktree: when the hook itself is stopped', async () => {
+    const p = await project({ hangs: true });
+    expect(p.merge({ timeoutSec: 8 })).toMatchObject({ timedOut: true });
+    expect(await p.left()).toEqual({ alive: [], worktrees: 0 });
+    p.untouched();
+  }, 90_000);
 });

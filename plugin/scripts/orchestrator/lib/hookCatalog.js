@@ -215,6 +215,24 @@ const SAMPLES = Object.freeze(
         maybe('PLAYWRIGHT_CHECK_ENV', 'names of variables your tests need although they look like secrets, with commas between'),
       ],
     },
+    {
+      name: 'page-shots',
+      title: 'Before and after pictures of your pages',
+      category: 'checks',
+      event: 'before.merge',
+      file: 'page-shots.mjs',
+      purpose: "takes a picture of the pages you name before and after a task that changed UI files, and puts them in the task's report folder; the merge waits for the run",
+      blockable: false,
+      timeoutSec: 600,
+      env: [
+        need('PAGE_SHOTS_PAGES', 'the addresses of the pages, such as http://localhost:3000/cart, with commas between'),
+        need('PAGE_SHOTS_START', 'the command that starts your app, such as npm run dev'),
+        maybe('PAGE_SHOTS_WIDTHS', 'the widths in pixels, with commas between (default 1440)'),
+        maybe('PAGE_SHOTS_FILES', 'which changed files count as UI, such as web/,*.twig (default: style and template files)'),
+        maybe('PAGE_SHOTS_SEC', 'the time limit of the run in seconds (default 300, at most 570)'),
+        maybe('PAGE_SHOTS_ENV', 'names of variables your app needs although they look like secrets, with commas between'),
+      ],
+    },
   ].map((s) =>
     Object.freeze({
       ...s,
