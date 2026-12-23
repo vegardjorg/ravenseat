@@ -433,9 +433,53 @@ describe('diffRuns (criterion 3)', () => {
     const d2 = A.diffRuns({ units: [], findings: [old] }, { units: [outerUnit, inner], findings: [] });
     expect(d2.fixed).toHaveLength(0);
     expect(d2.not_rechecked).toHaveLength(1);
-    // The same file gone from every unit (deleted) and its unit reviewed again: fixed.
-    const d3 = A.diffRuns({ units: [], findings: [old] }, { units: [outerUnit], findings: [] });
-    expect(d3.fixed).toHaveLength(1);
+    // The same file gone from every unit and its unit reviewed again: nobody read the file, so it is not re-checked.
+    const whole = { scope: ['.'], excluded: { extensions: [], globs: [], files: [] } };
+    expect(A.diffRuns({ units: [], findings: [old] }, { run: whole, units: [outerUnit], findings: [] }).counts).toMatchObject({ fixed: 0, not_rechecked: 1 });
+    expect(A.diffRuns({ units: [], findings: [old] }, { units: [outerUnit], findings: [] }).counts).toMatchObject({ fixed: 0, not_rechecked: 1 });
+  });
+  // reviewer-security#2:M1: a unit id is only a folder and a section, so a run over other files can answer the same id.
+  // reviewer-security#3:M1: a file that is not listed is not known to be deleted, so only a file that was read counts.
+  describe('a finding is fixed only when the new run read its file', () => {
+    const ID = 'sec:.:AUTHZ';
+    const [FILE, OTHER] = ['src/a/x.js', 'src/a/y.js'];
+    const old = { units: [], findings: [f(`CWE-862:${FILE}:open`, ID, FILE)] };
+    const left = (files: string[] = [], over: object = {}) => ({ extensions: ['css'], globs: [], files, ...over });
+    /** The bucket of the finding after a new run whose one unit has these files. */
+    const bucket = (run: object | undefined, files: string[], over: object = {}) => {
+      const { counts } = A.diffRuns(old, { run, units: [{ id: ID, state: 'covered', files, reviewed: files, ...over }], findings: [] });
+      return Object.keys(counts).filter((k) => counts[k]).join();
+    };
+
+    it.each([
+      ['its file was moved', { scope: ['.'], excluded: left() }, ['src/b/x.js', OTHER]],
+      ['its file is there but no longer tracked by git, so in no list', { scope: ['src/a'], excluded: left() }, [OTHER]],
+      ['its path now has another case', { scope: ['.'], excluded: left() }, ['src/a/X.js', OTHER]],
+      ['its file was deleted', { scope: ['.'], excluded: left() }, [OTHER]],
+      ['the run was of another folder with the same unit id', { scope: ['src/b'], excluded: left() }, ['src/b/z.js']],
+      ['the run was of a folder whose name starts the same', { scope: ['src/a/x'], excluded: left() }, ['src/a/x/z.js']],
+      ['its file was left out with --exclude', { scope: ['.'], excluded: left([FILE], { globs: ['src/a/x.js'] }) }, [OTHER]],
+      ['the run was of one other file', { scope: [OTHER], excluded: left() }, [OTHER]],
+      ['its extension is now on the list of what is left out', { scope: ['.'], excluded: left([FILE], { extensions: ['css', 'js'] }) }, ['src/a/y.ts']],
+      ['the run does not say what it left out', { scope: ['.'] }, [OTHER]],
+      ['the list of what was left out has another form', { scope: ['.'], excluded: left([], { files: 'none' }) }, [OTHER]],
+      ['the run does not say its scope', { excluded: left() }, [OTHER]],
+      ['the run is not given', undefined, [OTHER]],
+    ])('not re-checked when %s', (_what, run, files) => {
+      expect(bucket(run, files)).toBe('not_rechecked');
+    });
+
+    it('not re-checked when its file is in the unit but not among the files that were read, or the answer is shallow', () => {
+      const run = { scope: ['.'], excluded: left() };
+      expect(bucket(run, [FILE, OTHER], { reviewed: [OTHER] })).toBe('not_rechecked');
+      expect(bucket(run, [FILE, OTHER], { shallow: true })).toBe('not_rechecked');
+    });
+
+    it('fixed when its file was read again and the finding is gone', () => {
+      expect(bucket({ scope: ['.'], excluded: left() }, [FILE, OTHER])).toBe('fixed');
+      expect(bucket({ scope: [FILE], excluded: left() }, [FILE])).toBe('fixed');
+      expect(bucket(undefined, [FILE])).toBe('fixed');
+    });
   });
   it('rejected claims in the old run are never counted as open', () => {
     const rej = f(FP, UNIT, SERVER, { verdict: 'rejected', rejection_reason: 'x', severity: undefined, severity_reason: undefined, exploit: undefined });

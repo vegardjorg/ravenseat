@@ -495,6 +495,8 @@ function checksSuggestionRows(s, categories) {
           checksMoreMenu(s),
         );
   const hasEffort = (!s.action || s.action === 'dep-fix') && !under && Number(s.contentMin) > 0;
+  // The security audit's row also has the last run's coverage and cost (board/securityAudit.js).
+  const audit = typeof AUDIT_CARD === 'string' && s.key === AUDIT_CARD ? auditRowParts() : null;
   const row = el(
     'tr',
     {
@@ -512,9 +514,10 @@ function checksSuggestionRows(s, categories) {
       checksNameFor(s.title, checksSuggestionHelp(s), `checks-help-${id}`),
       ' ',
       checksExpand(`detail:${s.key}`, 'Details', detailId, `Details: ${s.title}`),
+      audit?.coverage,
     ),
     el('td', null, checksCategoryName(s.category, category)),
-    el('td', { class: 'checks-nowrap', text: hasEffort ? `About ${s.contentMin} min` : '-' }),
+    audit ? el('td', null, audit.effort) : el('td', { class: 'checks-nowrap', text: hasEffort ? `About ${s.contentMin} min` : '-' }),
     el('td', null, action),
   );
   const rows = [row];
@@ -1434,8 +1437,9 @@ function checksTabAbout(sub) {
 
 /** The panel of one sub-tab. */
 function checksPanelContent(r, sub) {
-  // The last adversarial reviews stand under the checks (board/advReview.js).
-  if (sub === 'inplace') return [...checksInPlacePanel(r), ...(typeof advReviewResults === 'function' ? advReviewResults() : [])];
+  // The last security audit (board/securityAudit.js) and adversarial reviews (board/advReview.js) stand under the checks.
+  if (sub === 'inplace')
+    return [...checksInPlacePanel(r), ...(typeof securityAuditSection === 'function' ? securityAuditSection() : []), ...(typeof advReviewResults === 'function' ? advReviewResults() : [])];
   if (sub === 'guards') return [...checksInspectionSection(r.inspection, r.guards?.guards), ...checksGuardsSection(r.guards), ...checksPrecisionSection(r.recipePrecision)];
   if (sub === 'secrets') return checksSecretReadsSection(r.secretReads);
   return checksSuggestionsPanel(r);
