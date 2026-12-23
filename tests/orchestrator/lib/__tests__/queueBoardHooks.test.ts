@@ -49,6 +49,17 @@ describe('GET list shape', () => {
     expect(r.own).toEqual([]);
   });
 
+  it('the answers of the routes carry the title and the category of every sample, so the catalog has its headings', async () => {
+    const p = project();
+    const sent: { status: number; body: any }[] = [];
+    const routes = hookRoutes({ demoOn: false, MAIN_TREE: p.root, FOLDER: p.folder, json: (_res: unknown, status: number, body: any) => sent.push({ status, body }) });
+    await routes.getPlugins({}, {}, new URL('http://127.0.0.1/api/plugins'));
+    routes.getHooks({}, {});
+    expect(sent.map((s) => s.status)).toEqual([200, 200]);
+    const want = HC.SAMPLES.map((s: any) => [s.name, s.title, s.category]);
+    for (const rows of [sent[0].body.catalog, sent[1].body.samples]) expect(rows.map((s: any) => [s.name, s.title, s.category])).toEqual(want);
+  });
+
   it('shows own hooks read only, marks an edited copy, and takes the last run per hook from hooks.log', () => {
     const p = project({
       hooks: {

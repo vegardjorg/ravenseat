@@ -137,9 +137,12 @@ function pluginsKept() {
 /** The page is what the user looks at now (Plans hides it without taking it away). */
 const pluginsOnScreen = () => pluginsKept() && !document.body.classList.contains('room-plans');
 
-/** May a dialog open now, after a wait? Not over another tab: then a message says that it is ready, and what to press. */
+/** A dialog can open: the page is on screen, and neither the command palette nor the shortcut overview is open over it. */
+const pluginsFree = () => pluginsOnScreen() && ['palette-background', 'keys-background'].every((id) => $(id).hidden);
+
+/** May a dialog open now, after a wait? If not (pluginsFree), a message says that it is ready, and what to press. */
 function pluginMayAsk(title, press) {
-  if (pluginsOnScreen()) return true;
+  if (pluginsFree()) return true;
   message(`${title} is ready to review: open Plugins and press ${press} again`);
   return false;
 }
@@ -501,8 +504,8 @@ async function removePlugin(p) {
     });
   await send({});
   const refused = pluginsPage.out.get(p.name);
-  // Off the page, pluginPost has said the refusal already.
-  if (refused?.ask !== 'discardEdits' || !pluginsOnScreen()) return;
+  // The refusal is said already: under the row, or as a message when the user has left the page.
+  if (refused?.ask !== 'discardEdits' || !pluginsFree()) return;
   const discardEdits = await pluginDialog({
     title: `Delete the changed files of ${p.title} too?`,
     body: el('p', { text: refused.lines[0] }),

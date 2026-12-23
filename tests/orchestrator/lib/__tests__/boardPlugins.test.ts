@@ -297,6 +297,28 @@ describe('add from link', () => {
     expect(($('plugin-link') as HTMLInputElement).value).toBe(LINK);
   });
 
+  it.each([
+    ['the command palette', 'palette-background', () => (window as any).QueuePalette],
+    ['the shortcut overview', 'keys-background', () => (window as any).QueueKeys],
+  ])('a look-up that is done while %s is open opens no dialog over it, and says so', async (_what, id, overlay) => {
+    await board();
+    holding = [];
+    await lookUp();
+    overlay().open();
+    expect($(id).hidden).toBe(false);
+    holding.shift()!();
+    await settle();
+    expect(dialog().parentElement!.hidden).toBe(true);
+    expect($(id).hidden).toBe(false);
+    expect(text($('message'))).toContain('Ping a room is ready to review');
+    expect(sent('fetch')).toHaveLength(0);
+    // Closed again, the same press opens the dialog.
+    holding = null;
+    overlay().close();
+    await lookUp();
+    expect(dialog().parentElement!.hidden).toBe(false);
+  });
+
   it('a fetch that fails after the user left the tab says so where the user is', async () => {
     onPlugin = (b) => (b.do === 'fetch' ? { status: 409, body: { ok: false, message: 'GitHub did not answer.' } } : { body: look() });
     await board();
