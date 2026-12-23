@@ -52,6 +52,9 @@
 //   PROCESS <pid>  a process Ravenseat started that outlived its starter or its time budget (lib/processGuard.js,
 //                  processGuard.sweep), with the command that stops it and what it started
 //   WIRING <id>    open wiring items on a task whose merge ran (done, or a merge state with the merge step done)
+//   REVIEW HELD <id>, REVIEW IN <id>  REPORT-JOIN-1 (lib/reportJoin.js pulseItems): a reviewer report held for 15 min
+//                  while another reviewer has not answered, or every report in, and nobody has acted; with the FINDINGS
+//                  line and the path of each report. Said once, again after an hour (lib/pulseSaid.js)
 //   DRAINED        the queue is drained (pause --drain, IN-18) and nothing runs any more; said once (drain.idle_said).
 //                  While drained, the line "Queue drained since ..." follows the first line (display only).
 // And what only `orchestrator pulse` acts on, so a loop that runs only this command loses none of it:
@@ -395,12 +398,31 @@ export function cmdWakeStep(args = {}) {
   }
 }
 
+/**
+ * REPORT-JOIN-1: the reviews with a held report nobody has acted on, or with every report in and nobody acting, as
+ * { line, once } (lib/reportJoin.js pulseItems). `once` is the pulseSaid entry: said again when it changes or after an hour.
+ */
+export function reviewJoinItems(queue, { heldIds = new Set(), folder = FOLDER, now = Date.now() } = {}) {
+  try {
+    const RJ = require('./lib/reportJoin.js');
+    return RJ.pulseItems(RJ.liveOf(folder, queue), { now, cli: CLI })
+      .filter((x) => !heldIds.has(x.id))
+      .map((x) => ({ line: x.line, once: { key: `review-join ${x.id}`, sig: x.sig, kind: 'stuck' } }));
+  } catch {
+    return []; // error-ignored: the rest of the pulse
+  }
+}
+
 /** The round of cmdWakeStep. */
 function wakeRound(args) {
   const s = automaticSteps(read(), args, scratchText(args.scratchpad));
   const PW = require('./lib/pulseWake.js');
   const repeated = [...s.hungLines, ...(s.auto.items ?? [])];
   const once = new Map(repeated.map((l) => [l, PW.wakeKey(l)]));
+  for (const x of reviewJoinItems(s.live, { heldIds: s.heldIds })) {
+    repeated.push(x.line);
+    once.set(x.line, { key: `wake ${x.once.key}`, sig: x.once.sig, kind: 'wake' });
+  }
   // This caller's own keys; a STUCK display line of the sweep is not printed here, so its memory is only kept.
   const display = new Set(s.sweep.lines.map((l) => PS.describe(l)?.key));
   const keep = (key) => display.has(key) || !(key.startsWith('wake ') || key.startsWith('stuck '));
@@ -443,8 +465,10 @@ function pulseRound(args, ciRecheckLine) {
     found.filter((d) => !endedIds.has(d.id) && !autoRecv.hide.has(d.id)),
     PR.runFacts(FOLDER, Date.now()),
   );
+  const joined = reviewJoinItems(live, { heldIds });
   const head = [
     ...deliveryItems(seen, scratch, inflight.keep),
+    ...joined.map((x) => x.line),
     ...hung,
     ...ended.map((x) => x.line),
     ...sweep.items,
@@ -523,7 +547,7 @@ function pulseRound(args, ciRecheckLine) {
     full: args.full,
     skip: process.env.QUEUE_TICK === 'run-once',
     cli: CLI,
-    once: ownerOnlyLines(live, allItems), // WAKE-ONCE-1: what only waits on the owner is said once, until it changes
+    once: new Map([...ownerOnlyLines(live, allItems), ...joined.map((x) => [x.line, x.once])]), // WAKE-ONCE-1: what only waits on the owner is said once, until it changes
   });
   const items = allItems.filter((l) => !said.hidden.has(l));
   const lines = items.length ? [`ACTION: ${items.length}`, ...items] : ['SILENT'];

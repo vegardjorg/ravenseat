@@ -18,6 +18,7 @@
 //     merge or owner-log row) and the last round built from queue.json; unbound main sessions get the rules and notes,
 //   - never the retired free-text note handover-ongoing.md (HANDOVER-LOG-RETIRE-1: handover.json and queue.json only),
 //   - the "## Orchestrator rules" block of CLAUDE.queue.md, read at run time (one source; the skills are summarized away),
+//   - the reviewer reports held until the last one of their round is in (REPORT-JOIN-1, lib/reportJoin.js heldNotice),
 //   - once per session, the name of a skill over 20,000 characters that is not Ravenseat's (contextGuard.foreignSkillNotice).
 // The text is built and trimmed (about 3k tokens) in lib/contextGuard.js (afterCompactText), with tests. TOKEN-17: the
 // stop or drain state, the active tasks, the next decision and the owner's last messages are a core with room reserved
@@ -379,6 +380,8 @@ async function main() {
     show: queueShow(),
     focusOrder: queue?.focus?.order,
     skill: skill?.text,
+    // REPORT-JOIN-1: reviewer reports held until the last one of their round is in; '' when none (never throws).
+    held: heldReports(queue),
     question,
     unpushed: behind,
     // HANDOVER-PRUNE-1: rules, notes and the last round from queue.json, at most 1,500 characters, reserved in the core.
@@ -434,6 +437,16 @@ async function main() {
     } catch {
       // error-ignored: the next turn then gives the line once more
     }
+  }
+}
+
+/** REPORT-JOIN-1 (lib/reportJoin.js): the held reviewer reports named in one text, '' when none is held. Fails open. */
+function heldReports(queue) {
+  try {
+    const RJ = require('./lib/reportJoin.js');
+    return RJ.heldNotice(RJ.liveOf(QUEUE_FOLDER, queue));
+  } catch {
+    return ''; // error-ignored: a notice only
   }
 }
 

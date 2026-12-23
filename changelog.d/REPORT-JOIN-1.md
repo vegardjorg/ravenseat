@@ -1,0 +1,1 @@
+Changed: Fewer orchestrator turns per review: the reports of one review round arrive together with the last one (a HIGH comes at once), the pulse names a review nobody has acted on, and a track agent continued for a fix round shows as running by itself.

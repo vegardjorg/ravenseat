@@ -60,7 +60,9 @@ the status is always the first line. A script leaves `--agent` out and keeps exi
 - `ACTION: <n>` (exit 13), then one line per item with the exact next command: `RECEIVE <id>` (a delivered track),
   `NO AGENT <id>` and `SILENT <id>` (the same checks and `silentMin` limit as `show`), `START` (free slots and tasks that
   can start after the start guards: budget, night pause, wind-down, load, usage limit), `RUN <id>` (a wait-mode run that
-  finished while nobody waited) and `WIRING <id>` (open wiring items on a merged task). Do the items as a normal round.
+  finished while nobody waited), `WIRING <id>` (open wiring items on a merged task) and `REVIEW HELD <id>` or
+  `REVIEW IN <id>` (a held reviewer report, or a round with every report in, that nobody has acted on; see "Reviewer
+  reports come together"). Do the items as a normal round.
 - What only `orchestrator pulse` acts on is an item too, so a loop that runs only `pulse-check` loses nothing:
   `CLOUD <id>` (a cloud track finished with `cloud.collect` auto or off, stopped, or with a new tip not read yet; one
   `ls-remote`, no fetch), `CONFLICTS` (a predicted conflict the pulse has not reported yet), `AUTO-ACCEPT` (proposals
@@ -368,6 +370,18 @@ context size. The system keeps both small:
   orchestrator is over 150k (`CONTEXT_PAUSE`), `hook-context.mjs` suggests `/compact` before the break, because a
   pause longer than the cache lifetime (1 h on a subscription main session, 5 min with an API key) writes the whole
   context to the cache again.
+- **Reviewer reports come together.** `hook-context.mjs` holds a reviewer's report while another reviewer of the same
+  review round still works ("Review 1 of 2 in for A-4, waiting for the rest."), and the last report brings the full text
+  of the held ones, so one round wakes the orchestrator once. A report with a HIGH goes through at once, with what was
+  held. Any doubt lets a report through (unknown agent, task or round, no `FINDINGS` line, a transcript that cannot be
+  read, another client, a failed write), and a track report, a triage answer and the owner's messages are never held. Over
+  10,000 characters the `FINDINGS` and `FINDING` lines and the path of each report come instead. A held report is in, not
+  dead: the text after a compaction and the next message name it, so do not start that reviewer again. `pulse-check` gives
+  `REVIEW HELD <id>` after 15 minutes and `REVIEW IN <id>` when every report is in and nobody has acted for 5 minutes.
+  The state is `<dataFolder>/report-join.json`; the rules are in `lib/reportJoin.js`.
+- **A continued track sets itself running.** When the orchestrator continues a track agent for a fix round, `hook-time.mjs`
+  (SubagentStart) sets that task to `running`, only when the agent id is saved on exactly one task with an open fix round.
+  Otherwise, or when the queue is locked for more than a second, nothing changes and the agent starts as before.
 - **Orchestrator compaction.** `hook-context.mjs` warns, then winds down, then stops the orchestrator chat as it
   grows; plain `/compact` is the normal path, and `hook-after-compact.mjs` re-injects the queue state after
   compaction, so the summary does not have to carry it. As a PreCompact hook the same file adds one fixed focus of

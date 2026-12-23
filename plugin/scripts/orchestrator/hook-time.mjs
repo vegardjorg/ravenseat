@@ -39,6 +39,10 @@
 // starts the pulse's auto-receive step in a detached child (`--auto-receive <id>`); see autoReceiveFromStop below.
 // Tested in tests/orchestrator/lib/__tests__/hookTimeAutoReceive.test.ts.
 //
+// REPORT-JOIN-1: on SubagentStart of a track agent that continues for a fix round, its own task is set running in
+// queue.json (continuedTrackRunning below; lib/reportJoin.js). The one queue write here: under the queue lock, waited for
+// at most 1 s, and only on a certain match. Tested in tests/orchestrator/lib/__tests__/reportJoin.test.ts.
+//
 // The hook must NEVER block or delay the agent: everything is wrapped in try/catch, it always exits with exit 0
 // (exit 2 would stop the agent), and a guard exits after 20 s regardless.
 // =============================================================
@@ -308,6 +312,21 @@ async function autoReceiveChild(id) {
   for (const l of act.autonomyLogLines({ session: RECEIVE_SOURCE })) console.log(l);
 }
 
+/**
+ * REPORT-JOIN-1, the SubagentStart step: a track agent whose id is saved on exactly one task with an open fix round has
+ * that task set running (lib/reportJoin.js setContinuedRunning: under the queue lock, waited for 1 s at most). Any other
+ * agent, an uncertain match or a locked queue changes nothing. Returns the task id or null. Never throws.
+ */
+export function continuedTrackRunning(input, { folder = dataFolder(), lockWaitMs } = {}) {
+  try {
+    const type = require('./lib/projectRoot.js').bareAgentType(input?.agent?.type);
+    if (!input?.agent?.id || !T.isBuildAgent(type)) return null;
+    return require('./lib/reportJoin.js').setContinuedRunning({ folder, agentId: input.agent.id, config: config(), lockWaitMs });
+  } catch {
+    return null; // error-ignored: the agent starts either way
+  }
+}
+
 async function main() {
   const childId = autoReceiveIdOf(process.argv);
   if (childId !== null) {
@@ -390,6 +409,8 @@ async function main() {
       `${counts.cache_expiry} cache-expiry, about $${counts.cost_usd} (cumulative)`;
   }
   TA.appendText(log, JSON.stringify(row) + '\n');
+  // REPORT-JOIN-1: a track agent the orchestrator continued for a fix round sets its own task running.
+  if (event === 'start') continuedTrackRunning(input);
   // RECEIVE-STOP-1: a track that ended with a DONE report under autonomy safe or full starts the detached auto-receive.
   if (event === 'done') autoReceiveFromStop(input, { trackId: stat?.track ?? null });
   // RESILIENCE-CLEANUP-1: close any open dialog wait on this subagent transcript immediately when SubagentStop fires,

@@ -25,7 +25,8 @@
 //     message here asks the orchestrator to keep a note updated.
 // "continue:" at the start of the message always gets through.
 //
-// System messages are NEVER stopped: Claude Code runs the UserPromptSubmit hook also for messages queued without
+// System messages are NEVER stopped by these limits (lib/reportJoin.js holds a reviewer report until the last one of its
+// round is in, REPORT-JOIN-1): Claude Code runs the UserPromptSubmit hook also for messages queued without
 // the owner writing them, namely <task-notification> (background agent done) and <agent-message> (SubagentHandback).
 // If they are stopped ("UserPromptSubmit operation blocked by hook" in the transcript), delivered tracks never reach the
 // model, and the queue freezes. See the hook-context.mjs header.
@@ -126,7 +127,7 @@ function limits(env = {}, cfg = undefined) {
   };
 }
 
-/** Messages Claude Code queues by itself (agent done, hand-back): they are never stopped. */
+/** Messages Claude Code queues by itself (agent done, hand-back): these limits never stop them. */
 const SYSTEM_MESSAGE = /^\s*<(task-notification|agent-message|teammate-message)\b/;
 function isSystemMessage(prompt) {
   return SYSTEM_MESSAGE.test(String(prompt ?? ''));
@@ -559,6 +560,7 @@ const AFTER_COMPACT_CAPS = Object.freeze({
   questionText: 400,
   chat: 120,
   skill: 400,
+  held: 900,
 });
 
 /** OUTPUT-REPEAT-1: how many steps the FOCUS line names after a compaction. */
@@ -895,6 +897,8 @@ function ownerQuestionsModeLine(ownerQuestions) {
  *   AFTER_COMPACT_HANDOVER_MAX; it replaces the active and unpushed lines, and the resume step 1 points to it.
  *   OUTPUT-REPEAT-1: `focusOrder` = queue.focus.order, for the short FOCUS line (shortFocus); `skill` = the notice about a
  *   large foreign skill (foreignSkillNotice), in the core.
+ *   REPORT-JOIN-1: `held` = the reviewer reports held for the last one of their round (reportJoin.heldNotice), in the core,
+ *   so the compacted session does not start those reviewers again.
  *   `clear` = after /clear, not a compaction; `idle` = that clear had no push window, only an idle queue (idleClearResume).
  */
 function afterCompactText({
@@ -918,6 +922,7 @@ function afterCompactText({
   handover = null,
   focusOrder = null,
   skill = null,
+  held = null,
   clear = false,
   idle = false,
 }) {
@@ -955,6 +960,7 @@ function afterCompactText({
   if (str(away)) core.push(clip(str(away), C.away, '…'));
   core.push(resumeText(mode, { handover: Boolean(block), clear }));
   if (block) core.push(block);
+  if (str(held)) core.push(clip(str(held), C.held, '… (truncated; ravenseat pulse-check names them after 15 min)'));
   core.push(clip(CHAT_FORMAT_LINE, C.chat, '…'));
   if (str(skill)) core.push(clip(str(skill), C.skill, '…'));
   const cli = require('./projectRoot.js').cliCommand();

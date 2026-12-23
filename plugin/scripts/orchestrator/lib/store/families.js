@@ -229,6 +229,8 @@ const LIST = [
       // OUTPUT-REPEAT-1: what `edit` last warned about per task (cli/taskEdit.mjs EDIT_WARNED_FILE), and the large foreign
       // skills already named per session after a compaction (lib/contextGuard.js SKILL_NOTICE_FILE).
       'edit-warned.json', 'skill-notice.json',
+      // REPORT-JOIN-1: the reviewer reports held until the last one of their round is in (lib/reportJoin.js STATE_FILE).
+      'report-join.json',
     ],
     note: 'one small JSON each: cursors, caches and per-feature state',
   },
