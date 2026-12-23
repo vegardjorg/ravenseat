@@ -143,15 +143,15 @@ function project(config: Record<string, unknown> = {}, { ci = false, trackFiles 
   };
   /** The track's report: the RESULT line and one more line. */
   const report = (text: string) => fs.writeFileSync(path.join(scratch, 'A', 'track-result.md'), `${RES}\n${text}\n`);
-  /** A reviewer that answered with a FINDINGS line, the way the time log and the transcripts show it. */
-  const reviewerAnswered = () => {
+  /** A reviewer that answered with a FINDINGS line, the way the time log and the transcripts show it. `binding`: receive's line. */
+  const reviewerAnswered = (type = 'reviewer-light', binding = '') => {
     const session = path.join(folder, 'transcripts', 'session1', 'subagents');
     fs.mkdirSync(session, { recursive: true });
     const time = new Date().toISOString();
     fs.writeFileSync(
       path.join(session, 'agent-revA.jsonl'),
       [
-        JSON.stringify({ type: 'user', timestamp: time, message: { content: `Review rev-A\\reviewer-reviewer-light.md for A` } }),
+        JSON.stringify({ type: 'user', timestamp: time, message: { content: `Review rev-A\\reviewer-${type}.md for A ${binding}` } }),
         JSON.stringify({
           type: 'assistant',
           timestamp: time,
@@ -161,7 +161,7 @@ function project(config: Record<string, unknown> = {}, { ci = false, trackFiles 
     );
     fs.appendFileSync(
       env.QUEUE_TIME_LOG as string,
-      `${JSON.stringify({ time, wave: 'queue', track: 'A', event: 'done', agent_id: 'revA', agent_type: 'reviewer-light', tokens: { input: 1 }, model: 'claude-opus-5-5' })}\n`,
+      `${JSON.stringify({ time, wave: 'queue', track: 'A', event: 'done', agent_id: 'revA', agent_type: type, tokens: { input: 1 }, model: 'claude-opus-5-5' })}\n`,
     );
   };
   return { folder, repo, worktree, g, run, push, task, gateTasks, card, report, reviewerAnswered, addCi, setConfig };
@@ -258,5 +258,25 @@ describe('receive and merge', () => {
     expect(m.all).toContain('Verified: your checks passed (quick gates)');
     expect(p.task().verification).toMatchObject({ status: 'verified', checks: ['quick gates'] });
     expect(p.card()).toMatchObject({ verification: 'verified' });
+  });
+
+  // PLUGIN-DECIDE-2 (reviewer-security#2:L2), e2e-ok: which commit and which reports the merge asks with is in the merge itself.
+  it.each([
+    ['every reviewer: a reviewer that answered all the same is no review of this delivery', "f.reviewers", { none: true }, 'unverified'],
+    ['reviewer-light only: the full reviewer\'s report on the merged commit makes it audited', "['reviewer-light']", { removed: ['reviewer-light'] }, 'audited'],
+  ])('a plugin that removed %s', (_name, remove, choice, status) => {
+    const DIR = '.ravenseat/hooks/mine';
+    const p = project({ hooks: { 'after.merge': [{ cmd: ['node', `${DIR}/index.cjs`] }] }, pluginDecides: { reviewers: 'mine' }, reviewers: { K: ['reviewer'] } });
+    fs.mkdirSync(path.join(p.folder, DIR), { recursive: true });
+    fs.writeFileSync(path.join(p.folder, DIR, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'mine', version: '1.0.0', title: 'Mine', run: ['node', 'index.cjs'], events: ['after.merge'], needs: ['decide'] }));
+    fs.writeFileSync(path.join(p.folder, DIR, 'index.cjs'), `const f = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));\nconsole.log(JSON.stringify({ remove: ${remove} }));\n`);
+    const r = p.run('receive', 'A');
+    expect(r.code, r.all).toBe(0);
+    expect(p.task().review_choice).toMatchObject(choice);
+    p.reviewerAnswered('reviewer', `Review binding: commit ${p.g(['rev-parse', 'queue/A'])}, review round 1`);
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.all).toBe(0);
+    expect(p.task()).toMatchObject({ status: 'done', verification: { status } });
+    expect(m.all.includes('AUDITED')).toBe(status === 'audited');
   });
 });

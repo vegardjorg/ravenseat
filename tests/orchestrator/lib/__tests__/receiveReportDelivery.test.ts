@@ -137,6 +137,18 @@ describe('the report delivery lines (CLW-2)', () => {
     expect(reportDoneLine('U1', { reviewed: true, cli: 'rs' })).toContain('after an approved review, rs set U1 done');
   });
 
+  // PLUGIN-DECIDE-2: reviewer-light is no review the merge gate waits for, so its task is never said to be reviewed.
+  it('the merge stop says "after an approved review" only when a full reviewer runs', async () => {
+    const { reportMergeStop } = await import('../../../../plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs');
+    const stop = (more: object) =>
+      reportMergeStop({ id: 'U1', class: 'U', status: 'review', report_received: '2026-12-23T12:00:00.000Z', result: { status: 'DONE', commits: 0 }, ...more }, { commits: 0, cli: 'rs' });
+    expect(stop({ review_reviewers: ['reviewer-light', 'reviewer'] })).toContain('after an approved review, rs set U1 done');
+    for (const more of [{ review_reviewers: ['reviewer-light'] }, { review_reviewers: [] }, {}]) {
+      expect(stop(more)).toContain('rs set U1 done');
+      expect(stop(more)).not.toContain('after an approved review');
+    }
+  });
+
   it('the receive summary copies the closing line', async () => {
     const { reportDoneLine } = await record();
     const { summaryKeeps } = await receive();

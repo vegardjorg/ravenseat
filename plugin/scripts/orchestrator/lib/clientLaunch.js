@@ -80,7 +80,8 @@ function launcherCfg(cfg, id) {
   if (!p.ok) return { cfg, error: p.error };
   // The client's own launcher runs this client's tasks, which are tracks: the role list tracks.launch has for the
   // whole queue (launchRoles, maybe reviewers only) does not narrow it (CLIENT-LAUNCH-FIX-2).
-  return { cfg: { ...(cfg ?? {}), tracks: { ...(cfg?.tracks ?? {}), launch: p.argv, launchRoles: ['track'] } }, error: null };
+  // PLUGIN-DECIDE-2: so does a plugin that starts the tracks: this client's own launcher comes first.
+  return { cfg: { ...(cfg ?? {}), ...(cfg?.pluginDecides ? { pluginDecides: { ...cfg.pluginDecides, launch: null } } : {}), tracks: { ...(cfg?.tracks ?? {}), launch: p.argv, launchRoles: ['track'] } }, error: null };
 }
 
 /**
@@ -188,17 +189,27 @@ function releaseHeld(held, edit, { now = new Date().toISOString(), log = console
  * A failed launch on the task (under the queue lock): the attempt is closed as launch-failed, and with `rollback` a
  * running task goes back to waiting without its start time, so no task is left running without an agent.
  * @param {object} t the queue task (changed in place)
- * @param {{ attemptId?: string|null, now: string, rollback?: boolean }} o
+ * @param {{ attemptId?: string|null, now: string, rollback?: boolean, ran?: boolean }} o ran: the launcher's process ran
+ *   before it failed (launchTrack), so the task gets the mark that holds it out of the automatic merges
  * @returns {object} the task
  */
-function applyLaunchFailed(t, { attemptId = null, now, rollback = true } = {}) {
+function applyLaunchFailed(t, { attemptId = null, now, rollback = true, ran = false } = {}) {
   t.attempts = require('./logic/attempt.js').markLaunchFailed(t.attempts, { attemptId, now });
+  if (ran) require('./trackLauncher.js').markStarted(t, { now, mode: 'local' });
   if (rollback && t.status === 'running') {
     t.status = 'waiting';
     delete t.started;
   }
   return t;
 }
+
+/**
+ * Whether a failed launch puts its running task back to waiting (applyLaunchFailed). With a plugin picked as the launcher
+ * always, in a later round too (PLUGIN-DECIDE-2): fill then continues the branch. Otherwise only a new start, as before. A
+ * fix round's task has status review and stays there: `ravenseat resume` starts the round again.
+ * @param {object} cfg the config the launch ran with @param {{ isNew: boolean, wanted: boolean }} o
+ */
+const rollsBack = (cfg, { isNew, wanted }) => require('./pluginDecide.js').pickOf(cfg, 'launch') !== null || (wanted && isNew);
 
 /**
  * Config problems for doctor: clients.<id>.autoLaunch must be a boolean and clients.<id>.launch an argv list.
@@ -318,6 +329,7 @@ module.exports = {
   plan,
   releaseHeld,
   applyLaunchFailed,
+  rollsBack,
   setupProblems,
   // CLIENT-EVENTS-1
   outputFileFor,

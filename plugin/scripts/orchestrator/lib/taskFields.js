@@ -66,6 +66,10 @@ const WRITTEN = [
   // The mark of an archived task in memory (a task that has it leaves the queue at the next write), and the time of
   // the last change to an outside-queue row.
   'archived', 'updated',
+  // PLUGIN-DECIDE-2: which plugin chose the model and effort at the start, and the reviewers of the last delivery.
+  'plugin_model', 'review_choice',
+  // The same task: a launcher ran for it and no launched attempt says so (lib/trackLauncher.js markStarted).
+  'launcher_started',
 ];
 
 /**
@@ -93,6 +97,10 @@ const QUEUE_OWNED = Object.freeze({
       'approved', 'approved_by',
       // The mission prints it as binding text from the orchestrator (logic/base.js bonusBlock); only `edit --bonus` adds it.
       'bonus',
+      // The merge reads review_choice: a delivery whose reviewers a plugin removed is not a reviewed one (PLUGIN-DECIDE-2).
+      'plugin_model', 'review_choice',
+      // It holds the task out of the automatic merges (lib/trackLauncher.js launcherHold), so no edit takes it off.
+      'launcher_started',
     ].map((f) => [f, 'command']),
   ),
   // AUD-B4-3: the owner stamp, the rounds with their owner answers, the review items and the reviews they come from, the

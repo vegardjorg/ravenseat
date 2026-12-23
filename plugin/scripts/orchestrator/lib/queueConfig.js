@@ -919,7 +919,8 @@ const STANDARD = Object.freeze({
   // stop (roadmap 0s V4, 2 by owner decision 16.11). 0 = off.
   // tracks.launch* (SEAM-5, lib/trackLauncher.js): optional argv-only external launcher (local or cloud mode),
   // timeoutSec (1..300), opt-in launchEnvPass, allowed launchRoles (['track'] default) and launchPrepareWorktree.
-  // autoMerge (AM-1): the user's on/off for run --once --auto-merge while tracks.launch is on; false refuses (default).
+  // autoMerge (AM-1): the user's on/off for every automatic merge of a task a launcher started; false (default) holds them
+  // for a merge by hand and refuses run --once --auto-merge while tracks.launch is on or a plugin is picked for it.
   tracks: {
     overtimeFactor: 2,
     launch: null,
@@ -1089,8 +1090,9 @@ const STANDARD = Object.freeze({
   // The modules that can be switched off (FEATURES above): { "cloud": true } turns one on. Unknown keys are ignored.
   hooks: {}, // HOOKS-1 user hooks: { "<event>": [{ "cmd": [...], "timeoutSec": 30 }] } (lib/userHooks.js, plugin/docs/queue/user-hooks.md)
   plugins: {}, // PLUGIN-FETCH-1, written by `ravenseat plugins add`: { "<name>": { on, may, asked, source, commit, digest } } (lib/pluginFetch.js, plugin/docs/queue/plugins.md)
-  pluginDecides: {}, // PLUGIN-DECIDE-1, written by hand: { "order": "<plugin>", "slots": "<plugin>" } (lib/pluginDecide.js, plugin/docs/queue/plugins.md)
+  pluginDecides: {}, // PLUGIN-DECIDE-1 and 2, written by hand, one plugin per point: { "order": "<plugin>" }, and slots, model, reviewers, launch (lib/pluginDecide.js, plugin/docs/queue/plugins.md)
   worktree: { copyFiles: [] }, // ECO-3: gitignored local files copied into each new agent worktree (lib/worktreeSetup.js); a setup step is the worktree.created hook
+  projectsGlance: { enabled: true }, // PROJECTS-GLANCE-1, set by hand: false = no summary for your other projects and no list of them (lib/projectsGlance.js, plugin/docs/board.md)
   features: FEATURES,
 });
 

@@ -14,7 +14,7 @@
 //   - tipPlace() clamps into the viewport and flips when there is no room,
 //   - the registry: every key used in the board's scripts exists, keys are <room>.<thing>, no tip over 200 characters.
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync, readdirSync } from 'fs';
 import { createRequire } from 'module';
 import { join } from 'path';
 import { CLIENT, boardScripts, boardSource, mountBoard, resetBoardWindow } from './boardClient';
@@ -2637,4 +2637,70 @@ describe('The board on a phone', () => {
     expect(toggle.firstElementChild!.className).toBe('fold-chevron');
   });
   /* eslint-enable @typescript-eslint/no-explicit-any, @typescript-eslint/no-require-imports */
+});
+
+describe('The Other projects list (PROJECTS-GLANCE-1)', () => {
+  /* eslint-disable @typescript-eslint/no-explicit-any */
+  const NOW = Date.parse('2026-12-23T12:00:00Z');
+  const HOUR = 3_600_000;
+  const ago = (ms: number) => new Date(NOW - ms).toISOString();
+
+  // The page's own script on a small page: el() from core.js, and what it uses of the other scripts.
+  const source = (f: string) => readFileSync(join(CLIENT, 'board', f), 'utf8');
+  function page(rows: unknown) {
+    document.body.innerHTML = '<div id="panel"></div>';
+    const panel = document.getElementById('panel') as HTMLElement;
+    const copied: string[] = [];
+    const t: any = { data: { otherProjects: rows } };
+    const given: Record<string, unknown> = {
+      t, panel, copied,
+      showPanel: () => undefined, closePanel: () => undefined, openSettings: async () => undefined,
+      icon: () => document.createElement('i'),
+      age: (iso: string) => `${(NOW - Date.parse(iso)) / HOUR} h`,
+      checksCopy: (command: string) => Object.assign(document.createElement('button'), { textContent: 'Copy', onclick: () => copied.push(command) }),
+      // A page that asks a server fails the test.
+      api: () => { throw new Error('the list asked the server'); },
+      fetch: () => { throw new Error('the list asked the server'); },
+    };
+    const code = [/^function el\([\s\S]*?^\}/m.exec(source('core.js'))![0], source('projectsGlance.js'), 'return { otherProjectsLink, openOtherProjects };'].join('\n');
+    return { panel, copied, ...(new Function(...Object.keys(given), code)(...Object.values(given)) as { otherProjectsLink: () => HTMLElement | null; openOtherProjects: () => void }) };
+  }
+  const rowOf = (name: string, over: object = {}) => ({
+    name, folder: `C:\\work\\${name}`, waiting: 2, since: ago(3 * HOUR), running: 1, stopped: false, port: null, written: ago(HOUR), active: true, gone: false, command: 'ravenseat board open', ...over,
+  });
+
+  it('the entry is hidden when there are no other projects, and is in Settings when there are', () => {
+    for (const rows of [undefined, [], null]) expect(page(rows).otherProjectsLink()).toBeNull();
+    expect(page([rowOf('beta'), rowOf('gamma', { waiting: 0, since: null })]).otherProjectsLink()?.textContent).toBe('Other projects: 1 waiting on you');
+    expect(page([rowOf('beta', { waiting: 0, since: null })]).otherProjectsLink()?.textContent).toBe('Other projects');
+    expect(source('settings.js')).toMatch(/function settingsLinks\(\)[\s\S]{0,300}otherProjectsLink\(\)/);
+    expect(boardScripts()).toContain('board/projectsGlance.js');
+    expect(readFileSync(join(CLIENT, '..', 'queue-board.mjs'), 'utf8')).toContain("'projectsGlance.js',");
+  });
+
+  it('the list shows each project in the order given, with text only as text', () => {
+    const p = page([rowOf('beta', { stopped: true }), rowOf('<img src=x>', { waiting: 0, since: null, active: false }), rowOf('gone', { active: false, gone: true })]);
+    p.openOtherProjects();
+    const rows = [...p.panel.querySelectorAll('li')].map((x) => x.textContent);
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toBe('beta2 waiting for 3 hLast seen 1 h ago · 1 running · stoppedC:\\work\\betaravenseat board open Copy');
+    expect(rows[1]).toContain('<img src=x>Nothing waitingNot active');
+    expect(rows[2]).toContain('Not active: the folder is gone');
+    expect(p.panel.querySelector('img')).toBeNull();
+  });
+
+  it('has no action that changes another project: Copy is the only control on a row, and nothing is asked or sent', () => {
+    const p = page([rowOf('beta')]);
+    p.openOtherProjects();
+    const controls = [...p.panel.querySelectorAll('li button, li a, li input, li select, li form')] as HTMLElement[];
+    expect(controls.map((c) => c.textContent)).toEqual(['Copy']);
+    controls[0].click();
+    expect(p.copied).toEqual(['ravenseat board open']);
+    // The rest of the page: back and close.
+    expect(p.panel.querySelectorAll('button')).toHaveLength(3);
+    // The server has no route for it either: the list is only in the state.
+    const api = join(CLIENT, 'api');
+    for (const f of readdirSync(api)) expect(readFileSync(join(api, f), 'utf8'), f).not.toMatch(/projectsGlance|otherProjects/);
+  });
+  /* eslint-enable @typescript-eslint/no-explicit-any */
 });

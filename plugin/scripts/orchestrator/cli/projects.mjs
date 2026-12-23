@@ -15,15 +15,23 @@
 import fs from 'node:fs';
 
 import {
-  a, byName, checkExpect, CLI, cut, die, edit, editLogged, hasLock, L, lastEntry, LOCK, P, positional, queueBranchId,
+  a, byName, checkExpect, CLI, CONFIG, cut, die, edit, editLogged, hasLock, L, lastEntry, LOCK, P, positional, queueBranchId,
   read, readPlans, require, uncommittedPaths, undoHint, val, values, WIDTH, withLock, write, writePlans,
 } from './context.mjs';
 import { reenterTasks } from './run.mjs';
 
 const RH = require('./lib/logic/reviewHold.js');
 
+/** `ravenseat projects --others` (PROJECTS-GLANCE-1): what waits on you in the other projects on this machine, read only. */
+function printOthers() {
+  const PG = require('./lib/projectsGlance.js');
+  const rows = PG.readOthers({ dir: require('./lib/sleepGap.js').machineDir(), folder: CONFIG.root, config: CONFIG });
+  for (const l of PG.othersLines(rows, { config: CONFIG })) console.log(l);
+}
+
 /** `ravenseat projects` (the usage is at the top of queue.mjs). */
 export function cmdProjects() {
+  if (a.includes('--others')) return printOthers();
   // ---- Project and feature ----
   const queue = read();
   if (!Object.keys(queue.projects ?? {}).length)

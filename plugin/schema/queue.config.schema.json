@@ -2267,6 +2267,15 @@
       "default": "theProject",
       "type": "string"
     },
+    "projectsGlance": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
     "proposals": {
       "type": "object",
       "properties": {
@@ -3292,7 +3301,7 @@
       "type": "object",
       "properties": {
         "autoMerge": {
-          "description": "Auto-merge launched tracks. Off (default): ravenseat run --once --auto-merge is refused while tracks.launch is on. On: the tick merges launched tracks like in-chat ones. It gives up two things: launched tracks run without the agent guards, and nobody sees their code before it is on the base branch.",
+          "description": "Auto-merge launched tracks. Off (default): no automatic merge takes a task a launcher started (run --once --auto-merge, the pulse's auto batch and its merge of one), and run --once --auto-merge is refused while tracks.launch is on or a plugin is picked in pluginDecides.launch. You merge such a task with ravenseat merge. On: they merge launched tracks like in-chat ones. It gives up two things: launched tracks run without the agent guards, and nobody sees their code before it is on the base branch.",
           "default": false,
           "type": "boolean"
         },

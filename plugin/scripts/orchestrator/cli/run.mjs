@@ -128,6 +128,9 @@ function pausedAccountsNow() {
 function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollbackOnFail = true } = {}) {
   const plan = CLN.plan(descriptors, CONFIG, { noLaunch: a.includes('--no-launch') });
   CLN.releaseHeld(plan.held, edit);
+  // PLUGIN-DECIDE-2: the picked plugin does not start these tracks; one line says why.
+  const notPlugin = descriptors.length && !a.includes('--no-launch') ? TL.launchConfig(CONFIG).line : null;
+  if (notPlugin) console.log(notPlugin);
   if (!plan.launch.length) return { unlaunched: plan.agent, failed: 0 };
   const unlaunched = plan.agent;
   let failed = 0;
@@ -145,18 +148,23 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
     }
   }
   for (const { d, cfg: launchCfg } of plan.launch) {
-    const prep = ensureLaunchWorktree(d, worktreeMap);
-    const failTask = (msg) => {
+    const failTask = (msg, ran = false) => {
       failed += 1;
       console.error(`LAUNCH FAILED ${d.task_id}: ${msg}`);
       const now = new Date().toISOString();
       edit((queue) => {
         const t = queue.tasks.find((x) => x.id === d.task_id);
         if (!t) return null;
-        CLN.applyLaunchFailed(t, { attemptId: d.attempt_id ?? null, now, rollback: rollbackOnFail && d.new !== false });
+        CLN.applyLaunchFailed(t, { attemptId: d.attempt_id ?? null, now, ran, rollback: CLN.rollsBack(launchCfg, { isNew: d.new !== false, wanted: rollbackOnFail }) });
         return t;
       });
     };
+    let prep;
+    try {
+      prep = ensureLaunchWorktree(d, worktreeMap);
+    } catch (e) {
+      prep = { error: `the worktree could not be made: ${e?.message ?? e}` };
+    }
     if (prep.error) {
       failTask(prep.error);
       continue;
@@ -192,10 +200,17 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
       }
     }
     // CLIENT-EVENTS-1: a client run with an events reader (Codex, Antigravity) gets output_file in its launch file.
-    const payload = CLN.withOutputFile(TL.buildLaunchPayload(d, { root: GIT_ROOT, baseBranch: BASE, scratchpad: scratch, worktree: prep.worktree, mode: 'local', role: d.role ?? 'track', reason, pausedAccounts }));
-    const res = CL.launchThroughClient(payload, launchCfg, { root: GIT_ROOT, launchDir: scratch });
+    // An error here is a failed launch too: a throw would leave the task running with no agent.
+    let payload;
+    let res;
+    try {
+      payload = CLN.withOutputFile(TL.buildLaunchPayload(d, { root: GIT_ROOT, baseBranch: BASE, scratchpad: scratch, worktree: prep.worktree, mode: 'local', role: d.role ?? 'track', reason, pausedAccounts }));
+      res = CL.launchThroughClient(payload, launchCfg, { root: GIT_ROOT, launchDir: scratch });
+    } catch (e) {
+      res = { ok: false, error: `the launch stopped: ${e?.message ?? e}` };
+    }
     if (!res.ok) {
-      failTask(res.error ?? 'launch failed');
+      failTask(res.error ?? 'launch failed', res.ran === true);
       continue;
     }
     const now = new Date().toISOString();
@@ -381,6 +396,25 @@ function baseCommitOrDie({ lenient = false } = {}) {
   die(`Could not find baseBranch ${BASE} in the main tree (git rev-parse ${BASE}). Set baseBranch in queue.config.json to an existing branch. Nothing was started.`);
 }
 
+/**
+ * PLUGIN-DECIDE-2: the model and effort a plugin chooses for the tasks that just started, stored on them so every round uses
+ * the same. Asked after the lock is let go, before the mission files. Without a pick, or an earlier choice to take out,
+ * nothing is read or written.
+ * @param {boolean} launches this command launches the tracks when a launcher is on: a plain `start` prints an agent line instead,
+ *   and that agent takes only its own model names
+ * @returns {object[]} the tasks as stored, empty when nothing was
+ */
+function pluginModels(queue, ids, { launches = true } = {}) {
+  const got = PD.chooseModels(queue, ids, { config: CONFIG, root: CONFIG.root, folder: FOLDER, launched: launches && !a.includes('--no-launch') && TL.isEnabled(CONFIG) });
+  if (!got) return [];
+  const stored = edit((q) => {
+    PD.storeModels(q, got);
+    return q.tasks.filter((x) => got.ids.includes(x.id));
+  });
+  for (const l of got.lines) console.log(l);
+  return stored;
+}
+
 /** `ravenseat start` (the usage is at the top of queue.mjs). */
 export function cmdStart() {
   const id = a[1];
@@ -478,6 +512,9 @@ export function cmdStart() {
     });
   });
   logStart(r);
+  const scratch = a.includes('--force') || CLN.launchable(r, CONFIG).ok ? scratchpadFor() : null; // CLIENT-LAUNCH-1: a plain start of a launchable task writes its mission and launches it too
+  const launches = Boolean(scratch && r.head_start);
+  const routed = pluginModels({ tasks: [r], projects: pre.projects }, [id], { launches }).at(0) ?? r;
   for (const l of require('./lib/logic/conflicts.js').forcedReadLines(r, read().tasks, { force: a.includes('--force') })) console.log(l);
   console.log(
     `Started ${id}: branch ${r.branch}${r.migr_block ? `, migration block ${r.migr_block}` : ''}, estimate ${SC.estimateText(r, shownMinutesFor(read())(id))}.`,
@@ -486,8 +523,7 @@ export function cmdStart() {
   // prompt file and the same-turn agent line, from the shared writeMissionFiles. It needs a scratchpad (--scratchpad
   // or QUEUE_SCRATCHPAD) and a base commit; without them it says the one command that writes them. A plain start keeps
   // its one agent line (its output is locked in claudeDispatchCompat.test.ts). Friction: none, it only writes files.
-  const scratch = a.includes('--force') || CLN.launchable(r, CONFIG).ok ? scratchpadFor() : null; // CLIENT-LAUNCH-1: a plain start of a launchable task writes its mission and launches it too
-  if (scratch && r.head_start) {
+  if (launches) {
     const descriptors = writeMissionFiles(read(), [{ id, new: true }], { scratch, head: r.head_start });
     for (const l of startCheckLines(r)) console.log(l);
     for (const l of overlapLines(r, read().tasks)) console.log(l);
@@ -500,7 +536,9 @@ export function cmdStart() {
   // The checks before a task starts (PS-1..3, lib/startChecks.js), as at add: warnings only, the task has started.
   for (const l of startCheckLines(r)) console.log(l);
   // The agent line from the descriptor: the effort by class (K and U medium, D and D+ high) and the adapter's agent.
-  const d = MD.missionDescriptor(r, { client: adapterFor(r).id, baseSha: r.head_start ?? null, attemptId: AT.current(r)?.id });
+  // A plain start names no model of its own; one a plugin chose is named (PLUGIN-DECIDE-2).
+  const route = routed.plugin_model ? MR.resolveTaskRouting(routed, CONFIG.models) : {};
+  const d = MD.missionDescriptor(r, { client: adapterFor(r).id, baseSha: r.head_start ?? null, attemptId: AT.current(r)?.id, ...route });
   console.log(CL.worker(d.client).startLine(d));
   if (a.includes('--force') || CLN.launchable(r, CONFIG).ok)
     console.log(`Next: ravenseat fill --ids ${id} --scratchpad <dir> writes the mission prompt and the agent line.`);
@@ -823,6 +861,7 @@ export async function cmdFill() {
   for (const row of codeRows) logEvent(row);
   // AUD-B1-4: one read after the lock for the lines below; read again only after a step that writes the queue (reentry).
   let after = read();
+  if (pluginModels(after, selected.filter((x) => x.new).map((x) => x.id)).length) after = read();
   // A check at every fill: loose waits (the owner does not see them, or an answer blocks anyway).
   const resolveWarning = () => {
     for (const l of L.resolveWaitsLines(L.resolveWaits(after), { max: 10 })) console.log(l);
