@@ -492,10 +492,10 @@ describe('open for later', () => {
 
   it('a needs word this version does not know: listed, but not turned on, with a plain line', () => {
     const p = project();
-    plugin(p.root, 'slack-merged', { ...base, needs: ['events.all', 'pages'] });
+    plugin(p.root, 'slack-merged', { ...base, needs: ['events.all', 'from-a-later-version'] });
     expect(cli(p, [])).toMatchObject({ code: 0 });
     const r = cli(p, ['enable', 'slack-merged']);
-    expect(r).toMatchObject({ code: 1, lines: ['slack-merged needs a newer Ravenseat (it needs pages). Nothing was changed.'] });
+    expect(r).toMatchObject({ code: 1, lines: ['slack-merged needs a newer Ravenseat (it needs from-a-later-version). Nothing was changed.'] });
     expect(readConfig(p.configFile).hooks).toBeUndefined();
     expect(check({ needs: 'events.all' }).error).toMatch(/needs/);
   });

@@ -317,7 +317,7 @@ describe('add: powers come only from the yes (acceptance 2 and 3)', () => {
 
   it('a plugin this version cannot run can only be added, not turned on', async () => {
     const p = project();
-    const gh = oneCommit({ ...base, needs: ['pages'] });
+    const gh = oneCommit({ ...base, needs: ['from-a-later-version'] });
     expect((await cli(p, ['add', LINK, '--yes'], gh)).text).toMatch(/needs a newer Ravenseat/);
     expect(readConfig(p).plugins).toBeUndefined();
     expect((await cli(p, ['add', LINK, '--yes', '--off'], gh)).code).toBe(0);
@@ -824,7 +824,7 @@ describe('a power that could not be answered is asked about later', () => {
 
   it('a plugin that could not be turned on when it was added is asked about its powers when it can be', async () => {
     const p = project();
-    await cli(p, ['add', LINK], oneCommit({ ...v1, needs: ['pages'] }), ['o']);
+    await cli(p, ['add', LINK], oneCommit({ ...v1, needs: ['from-a-later-version'] }), ['o']);
     const gh = github({ refs: { HEAD: SHA2 }, trees: { [SHA2]: treeOf(v1) } });
     expect(ticks(await cli(p, ['update', NAME], gh, ['', 'y']))).toHaveLength(2);
     expect(readConfig(p).plugins[NAME]).toMatchObject({ on: false, may: ['approve', 'push'] });
