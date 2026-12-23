@@ -18,6 +18,7 @@ const { norm, fileOverlap, conflict } = require('./conflicts.js');
 const { answerBlock } = require('./questions.js');
 const { COLLISION_STATUSES } = require('./commits.js');
 const { setStatus } = require('./pick.js');
+const { workAddedAt } = require('./batch.js');
 
 // The mission addendum for trackBlock is the TASK's client's (HN-4: worker(task.client), never the host's): a task
 // without a client is the default client (today's Claude text). An unknown client (validate names the error) falls
@@ -44,10 +45,12 @@ const REPORT_OUTSIDE = 'if you need to, say it in the report instead of editing 
  *           branches?: { name: string, files: string[] }[], uncommitted?: (string|{ path: string })[] }} sources
  *   commits = the external ones, with the date they landed on baseBranch; a commit counts only for tasks that were added
  *   BEFORE it landed. Branches (outside the queue branches, not merged) and uncommitted files always count.
+ * @param {{ statuses?: string[], all?: object[] }} [opt] all = the whole queue when `tasks` is a selection: a pack counts
+ *   from its oldest part (logic/batch.js workAddedAt), which is found there
  * @returns {{ id: string, status: string, file: string, owner: string, source: 'commit'|'branch'|'uncommitted',
  *             sha?: string, summary?: string, subject?: string, date?: string, branch?: string }[]}
  */
-function externalCollisions(tasks, sources = {}, { statuses = COLLISION_STATUSES } = {}) {
+function externalCollisions(tasks, sources = {}, { statuses = COLLISION_STATUSES, all = tasks } = {}) {
   // Index path → sources, so each owned file is looked up instead of being compared with all changed files.
   const index = new Map();
   const addTo = (filePath, source) => {
@@ -74,7 +77,7 @@ function externalCollisions(tasks, sources = {}, { statuses = COLLISION_STATUSES
   const set = new Set();
   for (const o of tasks ?? []) {
     if (isExternalRow(o) || !sequence.has(o.status)) continue;
-    const addedAt = o.added_at ? Date.parse(o.added_at) : NaN;
+    const addedAt = workAddedAt(o, all ?? []);
     const match = (filePath, list, owner) => {
       for (const k of list) {
         // A commit that landed before the task was added is already part of the basis for the mission.
@@ -122,13 +125,17 @@ function collisionText(k, { withId = true } = {}) {
  * @param {object} o the task
  * @param {object[]} collisions externalCollisions for this task
  * @param {{ summary: string, subject?: string }[]} mentioned external commits that mention the id
+ * @param {number} [addedAt] when the work was added (ms, logic/batch.js workAddedAt); earlier than added_at for a pack
  */
-function trackFileWarning(o, collisions = [], mentioned = []) {
+function trackFileWarning(o, collisions = [], mentioned = [], addedAt = NaN) {
   if (!collisions.length && !mentioned.length) return null;
   const MAX = 12;
+  const since =
+    Number.isFinite(addedAt) && addedAt !== Date.parse(o.added_at ?? '')
+      ? `its oldest part was added (${new Date(addedAt).toISOString()})`
+      : `the task was added (${o.added_at ?? 'unknown time'})`;
   const lines = [
-    `**WARNING from the queue (work outside the queue): your owned files have changed outside the queue since the task was added ` +
-      `(${o.added_at ?? 'unknown time'}).** The mission may be outdated. Read the diff before you build on, and write in ` +
+    `**WARNING from the queue (work outside the queue): your owned files have changed outside the queue since ${since}.** The mission may be outdated. Read the diff before you build on, and write in ` +
       'the report what no longer holds:',
   ];
   for (const k of collisions.slice(0, MAX)) {

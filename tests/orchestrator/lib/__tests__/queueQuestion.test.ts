@@ -236,6 +236,56 @@ describe('answerBlock (the track file includes the answer)', () => {
   });
 });
 
+describe('PACK-AGE-1: an owner answer given while a part of a pack waited stays binding', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { missionOverrides } = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js') as {
+    missionOverrides: (o: Task, queue: Queue) => string[];
+  };
+  const BINDING = '**Owner answer to what the task waited on**';
+  const PACKED = '2026-10-02T08:00:00.000Z';
+  const setup = (answeredAt: string, both = false) => {
+    const part = (id: string, added_at: string, waiting_on: string[]) => up(id, { status: 'cancelled', added_at, waiting_on });
+    const pack = { ...up('PACK', { added_at: PACKED, waiting_on: ['Q1'] }), merged_from: ['A', 'B'] };
+    const queue: Queue = { tasks: [part('A', T1, ['Q1']), part('B', T2, both ? ['Q1'] : []), pack] };
+    L.setQuestion(queue, { Q1: { text: 'Skip the check?' } });
+    L.resolve(queue, ['Q1'], { answer: 'Skip it', by: 'owner', now: answeredAt });
+    return { pack, queue };
+  };
+
+  it('is binding in the mission and reaches the reviewers, and names the one part it concerns', () => {
+    const { pack, queue } = setup('2026-10-01T11:00:00.000Z');
+    const block = L.answerBlock(pack, queue) ?? '';
+    expect(block).toContain(BINDING);
+    expect(block).toContain('- Q1 [part A] (question): "Skip the check?" Answer: "Skip it"');
+    expect(block).not.toContain('not binding');
+    expect(missionOverrides(pack, queue)).toEqual(['Q1 [part A]: Skip it']);
+  });
+
+  it('names no part when every part waited on it', () => {
+    const { pack, queue } = setup('2026-10-01T13:00:00.000Z', true);
+    expect(L.answerBlock(pack, queue)).toContain('- Q1 (question): "Skip the check?" Answer: "Skip it"');
+    expect(missionOverrides(pack, queue)).toEqual(['Q1: Skip it']);
+  });
+
+  it('an answer older than every part is background, as before', () => {
+    const { pack, queue } = setup('2026-10-01T09:00:00.000Z');
+    const block = L.answerBlock(pack, queue) ?? '';
+    expect(block).toContain('background, not binding');
+    expect(block).not.toContain(BINDING);
+    expect(missionOverrides(pack, queue)).toEqual([]);
+  });
+
+  it('a task that is not a pack is judged by its own time, as before', () => {
+    const { queue } = setup('2026-10-01T11:00:00.000Z');
+    const late = up('LATE', { added_at: PACKED, waiting_on: ['Q1'] });
+    expect(L.answerBlock(late, queue)).toContain('background, not binding');
+    expect(missionOverrides(late, queue)).toEqual([]);
+    const early = up('EARLY', { added_at: T1, waiting_on: ['Q1'] });
+    expect(L.answerBlock(early, queue)).toContain('- Q1 (question): "Skip the check?" Answer: "Skip it"');
+    expect(missionOverrides(early, queue)).toEqual(['Q1: Skip it']);
+  });
+});
+
 describe('questionOverview and questionWithoutText', () => {
   it('open first (most pending), then resolved; questions without text are included', () => {
     const queue: Queue = {

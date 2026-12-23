@@ -704,6 +704,53 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
   return { error: [], new: fresh, cancelled: list, redirected, bonuses: bonus.findings };
 }
 
+/** The archived tasks per task list, so ranking a list reads the archive at most once. */
+const archiveOf = new WeakMap();
+function archivedFor(tasks) {
+  if (!archiveOf.has(tasks))
+    archiveOf.set(tasks, require('../queueArchive.js').load(require('../queueConfig.js').dataFolder()).tasks);
+  return archiveOf.get(tasks);
+}
+
+/**
+ * PACK-AGE-1: the tasks packed into `o` (merged_from), one level down, from `tasks` or else the archive. A part that is
+ * in neither is left out, and so is an item folded into `o` (logic/foldParts.js): a host is not a pack.
+ */
+function packParts(o, tasks = [], { archive = () => archivedFor(tasks) } = {}) {
+  const out = [];
+  for (const id of Array.isArray(o?.merged_from) ? o.merged_from : []) {
+    let part = tasks.find((x) => x?.id === id);
+    if (!part) {
+      try {
+        part = archive().find((x) => x?.id === id);
+      } catch {
+        continue; // error-ignored: an archive that cannot be read hides this part only; the others decide
+      }
+    }
+    if (part && part.folded_into !== o.id) out.push(part);
+  }
+  return out;
+}
+
+/**
+ * PACK-AGE-1: when the work in a task was added (ms, NaN when unknown). A pack's own added_at is the time it was packed,
+ * so it counts from its oldest part, nested packs too. A part with no readable time is left out; when no part has one,
+ * and for a task that is not a pack, it is the task's own added_at.
+ * @param {object} o the task
+ * @param {object[]} [tasks] the queue's tasks, where the parts are found
+ * @param {{ archive?: () => object[] }} [opt] the archived tasks, read only for a part that is not in `tasks`
+ */
+function workAddedAt(o, tasks = [], opt = {}) {
+  const seen = new Set();
+  const oldest = (t) => {
+    if (seen.has(t.id)) return NaN;
+    seen.add(t.id);
+    const times = packParts(t, tasks, opt).map(oldest).filter(Number.isFinite);
+    return times.length ? Math.min(...times) : Date.parse(t.added_at ?? '');
+  };
+  return o ? oldest(o) : NaN;
+}
+
 /**
  * IN-10c #4: content minutes per bonus finding taken along by batch pack. Justified default: a review-rest task is 30
  * minutes for a handful of deferred findings, so about 5 each; the estimate only sizes the track (no stop, no tokens).
@@ -781,5 +828,7 @@ module.exports = {
   batchSuggestion,
   autoPackPlan,
   batchPack,
+  packParts,
+  workAddedAt,
   batchMissionText,
 };

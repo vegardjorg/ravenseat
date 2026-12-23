@@ -767,6 +767,18 @@ function registeredOn(o) {
   return out;
 }
 
+/**
+ * PACK-AGE-1: " [part A]" when only some parts of a pack asked the question `sp`, so its answer is never read as the
+ * whole pack's. '' for a task that is not a pack, and when every part (or none that is known) asked it.
+ */
+function partNote(o, sp, tasks = []) {
+  const ids = require('./batch.js')
+    .packParts(o, tasks)
+    .filter((p) => [...(p.waiting_on ?? []), ...(p.merge_waiting_on ?? []), ...registeredOn(p)].includes(sp))
+    .map((p) => p.id);
+  return ids.length && ids.length < o.merged_from.length ? ` [part ${ids.join(', ')}]` : '';
+}
+
 function ownerAnswerBonus(queue, ids, answer, now = new Date().toISOString(), { by = null } = {}) {
   const s = answer == null ? '' : String(answer).trim();
   if (!s) return [];
@@ -797,13 +809,13 @@ function ownerAnswerBonus(queue, ids, answer, now = new Date().toISOString(), { 
  * the decision and does not build without it. null when the task did not wait on anything resolved.
  * An answer from before the task was added (or without a time) was given to something else: it is background, without the
  * mark (the rule of missionOverrides, logic/results.js). A rest task (split_from) keeps the answers of its original, and a
- * task without added_at (an old one) keeps them all.
+ * task without added_at (an old one) keeps them all. A pack counts from its oldest part (logic/batch.js workAddedAt).
  */
 function answerBlock(o, queue, { mark = null } = {}) {
   const resolved = new Set(queue.resolved ?? []);
   const sp = [...new Set([...(o.waiting_on ?? []), ...registeredOn(o)])].filter((x) => resolved.has(x));
   if (!sp.length) return null;
-  const added = o.split_from ? NaN : Date.parse(o.added_at ?? '');
+  const added = o.split_from ? NaN : require('./batch.js').workAddedAt(o, queue.tasks ?? []);
   const earlier = (id) => {
     const answered = Date.parse(queue.resolutions?.[id]?.time ?? '');
     return Number.isFinite(added) && (!Number.isFinite(answered) || answered < added);
@@ -811,7 +823,7 @@ function answerBlock(o, queue, { mark = null } = {}) {
   const line = (id) => {
     const q = queue.question?.[id];
     const a = queue.resolutions?.[id];
-    const what = q?.text ? ` (${q.type ?? 'question'}): "${q.text}"` : '';
+    const what = `${partNote(o, id, queue.tasks ?? [])}${q?.text ? ` (${q.type ?? 'question'}): "${q.text}"` : ''}`;
     if (a?.answer == null)
       return `- ${id}${what} Resolved${a?.time ? ` ${utcText(a.time)}` : ''}, but the answer is not in the queue: see the decision log.`;
     const word = q?.type === 'condition' || q?.type === 'lawyer' ? 'Fulfilled' : 'Answer';
@@ -879,6 +891,7 @@ module.exports = {
   resolveWaits,
   resolveWaitsLines,
   ownerAnswerBonus,
+  partNote,
   answerBlock,
   migrBlockText,
 };

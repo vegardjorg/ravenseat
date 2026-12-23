@@ -17,6 +17,7 @@
 
 const { execFileSync } = require('node:child_process');
 const L = require('./queueLogic.js');
+const { workAddedAt } = require('./logic/batch.js');
 const { config } = require('./queueConfig.js');
 
 /** The integration branch from the config (default main). Read at call time, not at load time. */
@@ -293,14 +294,15 @@ function externalImage(git, queue, { window = {}, base = baseBranch(), prefix, e
 /**
  * Per task (for `start`, `pick` and `trackFile`): the collisions since the task was added, external commits that
  * mention the id, and the warning text for the track block. Map id → { collisions, mentioned, warning }.
+ * `all` = the queue's tasks: a pack counts from its oldest part (logic/batch.js workAddedAt), which is found there.
  */
 function externalForTasks(
   git,
   tasks,
-  { base = baseBranch(), now = Date.now(), prefix, exclude } = {},
+  { base = baseBranch(), now = Date.now(), prefix, exclude, all = tasks ?? [] } = {},
 ) {
   const list = (tasks ?? []).filter(Boolean);
-  const times = list.map((o) => Date.parse(o.added_at ?? '')).filter(Number.isFinite);
+  const times = list.map((o) => workAddedAt(o, all)).filter(Number.isFinite);
   // Without added_at: the last 30 days.
   const fromMs = times.length ? Math.min(...times) : now - 30 * 86_400_000;
   const k = externalSources(git, {
@@ -311,20 +313,20 @@ function externalForTasks(
   });
   const answer = new Map();
   for (const o of list) {
-    const addedAt = Date.parse(o.added_at ?? '');
+    const addedAt = workAddedAt(o, all);
     const after = k.externalOnes.filter(
       (c) => !Number.isFinite(addedAt) || !c.date || Date.parse(c.date) > addedAt,
     );
     const collisions = L.externalCollisions(
       [o],
       { commits: after, branches: k.branches, uncommitted: k.uncommitted.map((u) => u.path) },
-      { statuses: [o.status] },
+      { statuses: [o.status], all },
     );
     const mentioned = L.consistency(after, [o]).map((s) => ({ summary: s.summary, subject: s.subject }));
     answer.set(o.id, {
       collisions,
       mentioned,
-      warning: L.trackFileWarning(o, collisions, mentioned),
+      warning: L.trackFileWarning(o, collisions, mentioned, addedAt),
       error: k.error,
     });
   }

@@ -172,6 +172,7 @@ const G = require('../../../../plugin/scripts/orchestrator/lib/queueGit') as {
   externalForTasks: (
     git: (args: string[]) => string | null,
     tasks: Task[],
+    opt?: { all?: Task[] },
   ) => Map<
     string,
     { collisions: Collision[]; mentioned: { summary: string }[]; warning: string | null }
@@ -599,6 +600,44 @@ describe('against a temporary git repo', () => {
     expect(v?.warning).toContain('hotfix/z');
     expect(v?.warning).toContain('README.md');
   }, 60_000);
+
+  it('PACK-AGE-1: a commit after the oldest part was added, but before the packing, warns at start', () => {
+    const r = makeRepo(); // the first commit is 2026-09-01T10:01Z
+    r.commit('docs/plan.md', 'docs: before the parts'); // 10:02
+    r.commit('docs/plan.md', 'docs: while a part waited'); // 10:03
+    const own = { owned_files: ['docs/plan.md'], value: 5, content_min: 30, migr_tens: 0 };
+    const PACKED = '2026-09-01T12:00:00.000Z';
+    const tasks = [
+      o('P1', { ...own, status: 'cancelled', added_at: '2026-09-01T10:02:30.000Z' }),
+      o('P2', { ...own, status: 'cancelled', added_at: '2026-09-01T11:00:00.000Z' }),
+      { ...o('PACK', { ...own, added_at: PACKED }), merged_from: ['P2', 'P1'], triage: { verdict: 'ready', at: new Date().toISOString() } },
+      o('PLAIN', { ...own, added_at: PACKED }),
+    ] as Task[];
+    const [, , pack, plain] = tasks;
+    const v = G.externalForTasks(r.git, [pack, plain], { all: tasks });
+    expect(v.get('PACK')?.collisions.map((k) => k.subject)).toEqual(['docs: while a part waited']);
+    expect(v.get('PACK')?.warning).toContain('since its oldest part was added (2026-09-01T10:02:30.000Z)');
+    expect(v.get('PLAIN')?.warning).toBeNull();
+    const image = G.externalImage(r.git, { tasks } as Queue, { window: { from: 'origin/main' } });
+    expect(image.collisions.map((k) => `${k.id}:${k.subject}`)).toEqual(['PACK:docs: while a part waited']);
+
+    // The real entries: external --id, external --all, start and trackFile. The oldest part has left for the archive.
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-folder-'));
+    repos.push(folder);
+    fs.writeFileSync(
+      path.join(folder, 'queue.json'),
+      JSON.stringify({ created: LONG_SINCE, limits: {}, next_migr: 2840, resolved: [], tasks: tasks.slice(1) }),
+    );
+    fs.writeFileSync(path.join(folder, 'queue-archive.json'), JSON.stringify({ version: 1, tasks: [tasks[0]] }));
+    const env = { QUEUE_FOLDER: folder, QUEUE_GIT: r.dir };
+    expect(run('queue.mjs', ['external', '--id', 'PACK'], env).out).toContain('1 collision(s)');
+    expect(run('queue.mjs', ['external', '--id', 'PLAIN'], env).out).toContain('0 collision(s)');
+    expect(run('queue.mjs', ['external', '--all'], env).out).toContain('docs: while a part waited');
+    expect(run('queue.mjs', ['start', 'PACK'], env).out).toContain('1 change(s) in the owned files outside the queue');
+    const track = path.join(folder, 'track.md');
+    run('queue.mjs', ['trackFile', 'PACK', '--out', track], env);
+    expect(fs.readFileSync(track, 'utf8')).toContain('since its oldest part was added');
+  }, 120_000);
 
   it('queue.mjs: next skips an uncommitted collision; external add/done; orchestrator cursor', () => {
     const r = makeRepo();

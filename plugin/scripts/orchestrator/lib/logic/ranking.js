@@ -493,7 +493,9 @@ function scoreParts(o, tasks, now = Date.now(), register) {
   const value = Number(o.value ?? 5);
   const time = Math.max(estimate(o), 5);
   const lockState = lockUpCount(o.id, tasks);
-  const days = o.added_at ? Math.max(0, (now - Date.parse(o.added_at)) / 86_400_000) : 0;
+  // A pack has waited as long as its oldest part (on use: logic/batch.js requires this file).
+  const added = require('./batch.js').workAddedAt(o, tasks);
+  const days = Number.isFinite(added) ? Math.max(0, (now - added) / 86_400_000) : 0;
   const lockFactor = 1 + 0.25 * lockState;
   const ageFactor = 1 + Math.min(days, 14) * 0.02;
   // Ownership contention: other open tasks own an overlapping file, so only one of them runs at a time. The one that

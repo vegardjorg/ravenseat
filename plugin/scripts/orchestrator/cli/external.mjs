@@ -12,14 +12,14 @@
 // Tested in: lib/__tests__/queueExternal.test.ts.
 // =============================================================
 
-import { a, BASE, cut, die, edit, G, gitRead, L, positional, PREFIX, read, REMOTE, val, values, WIDTH } from './context.mjs';
+import { a, BASE, cut, die, edit, G, gitRead, L, positional, PREFIX, read, REMOTE, require, val, values, WIDTH } from './context.mjs';
 
 // ---- queue.mjs external: scanning (read-only) ---------------------------------------------------------------------
 function externalWindow(queue) {
   if (a.includes('--all')) {
     const times = queue.tasks
       .filter((o) => !L.isExternalRow(o) && L.COLLISION_STATUSES.includes(o.status))
-      .map((o) => Date.parse(o.added_at ?? ''))
+      .map((o) => require('./lib/logic/batch.js').workAddedAt(o, queue.tasks))
       .filter(Number.isFinite);
     const ms = times.length ? Math.min(...times) : Date.now() - 86_400_000;
     return {
@@ -56,7 +56,7 @@ function externalScan() {
   if (onlyId) {
     const o = queue.tasks.find((x) => x.id === onlyId);
     if (!o) die(`Unknown task ${onlyId}`);
-    const v = G.externalForTasks(gitRead, [{ ...o, status: 'waiting' }]).get(onlyId);
+    const v = G.externalForTasks(gitRead, [{ ...o, status: 'waiting' }], { all: queue.tasks }).get(onlyId);
     for (const f of v.error) console.log(`WARNING: ${f}`);
     console.log(
       `${onlyId} (${o.status}), added ${o.added_at ?? '?'}: ${v.collisions.length} collision(s), ` +
