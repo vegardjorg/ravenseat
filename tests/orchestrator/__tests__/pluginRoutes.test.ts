@@ -6,7 +6,7 @@
 // And the panels with real scripts (PLUGIN-PANELS-1): one that never ends delays no request; the rules: pluginPanels.test.ts.
 // And a plugin's own page (PLUGIN-PAGES-1): served without the key under a sandbox, and, in a real browser, a page that tries
 // to reach the key, the board's storage and an owner action gets none of them. jsdom enforces no sandbox, so only this test
-// shows it. Without a browser on the machine it is skipped (BOARD_QA_BROWSER names one); the rest: pluginPages.test.ts.
+// shows it. Without a browser on the machine it is skipped (BOARD_QA_BROWSER names one); the rest: pluginPages.test.ts and boardPlugins.test.ts.
 // =============================================================
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
@@ -59,12 +59,18 @@ async function every(withKey: boolean) {
   return out;
 }
 
-beforeAll(async () => {
-  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-plugin-routes-')));
-  const folder = path.join(root, 'q');
-  fs.mkdirSync(folder);
+/** The environment for a child process: nothing of this machine's git, queue or Ravenseat. */
+function cleanEnv() {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const k of Object.keys(env)) if (/^(GIT|QUEUE|RAVENSEAT)_/i.test(k)) delete env[k];
+  return env;
+}
+
+beforeAll(async () => {
+  root =fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-plugin-routes-')));
+  const folder = path.join(root, 'q');
+  fs.mkdirSync(folder);
+  const env = cleanEnv();
   Object.assign(env, {
     QUEUE_ROOT: root,
     QUEUE_FOLDER: folder,
@@ -104,7 +110,7 @@ const BROWSER = [
 /** A headless browser on one tab: run() evaluates in the page, open() goes to an address, close() ends it and its profile. */
 async function openBrowser() {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-plugin-page-'));
-  const browser = spawn(BROWSER!, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-gpu', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+  const browser = spawn(BROWSER!, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-gpu', 'about:blank'], { env: cleanEnv(), stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
   const gone = new Promise((done) => browser.once('exit', done));
   let said = '';
   browser.stderr!.on('data', (d) => (said += String(d)));
@@ -229,6 +235,7 @@ describe("a plugin's own page", () => {
     turn(true);
   });
 
+  // skip-ok: needs a Chrome or Edge on the machine; both locks are also checked without one, above and in pluginPages.test.ts
   it.skipIf(!BROWSER)('in a real browser it never reaches the board key, its storage or an owner action, whatever it does', async () => {
     const queue = path.join(root, 'q', 'queue.json');
     const before = fs.readFileSync(queue, 'utf8');

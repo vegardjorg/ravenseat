@@ -14,7 +14,7 @@
 // plugin is gone or off leaves the menu, and an open one goes back to the queue.
 //
 // One of the board's classic scripts in queue-board/board/ (see docs/board.md); loaded right after pluginPanels.js. Tested in
-// tests/orchestrator/lib/__tests__/pluginPages.test.ts, and in a real browser in tests/orchestrator/__tests__/pluginRoutes.test.ts.
+// tests/orchestrator/lib/__tests__/boardPlugins.test.ts, and in a real browser in tests/orchestrator/__tests__/pluginRoutes.test.ts.
 // =============================================================
 'use strict';
 
@@ -130,7 +130,7 @@ function pluginPageKept() {
 /** Draws the block of the page in the board's main element (draw.js). What is in it comes when the list is read. */
 function drawPluginPage() {
   main.className = 'board plugin-page';
-  Object.assign(pluginPages, { root: el('section', { class: 'plugin-page-view', 'data-page': t.pluginPage }, el('p', { class: 'empty', text: 'Fetching the page …' })), shown: null, frame: null });
+  Object.assign(pluginPages, { root: el('section', { class: 'plugin-page-view', 'data-page': t.pluginPage }, el('p', { class: 'empty', text: 'Fetching the page …' })), title: '', shown: null, frame: null });
   main.append(pluginPages.root);
   pluginPagesAsk();
 }
