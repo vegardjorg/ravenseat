@@ -1092,6 +1092,7 @@ const STANDARD = Object.freeze({
   plugins: {}, // PLUGIN-FETCH-1, written by `ravenseat plugins add`: { "<name>": { on, may, asked, source, commit, digest } } (lib/pluginFetch.js, plugin/docs/queue/plugins.md)
   pluginDecides: {}, // PLUGIN-DECIDE-1 and 2, written by hand, one plugin per point: { "order": "<plugin>" }, and slots, model, reviewers, launch (lib/pluginDecide.js, plugin/docs/queue/plugins.md)
   worktree: { copyFiles: [] }, // ECO-3: gitignored local files copied into each new agent worktree (lib/worktreeSetup.js); a setup step is the worktree.created hook
+  projectsGlance: { enabled: true }, // PROJECTS-GLANCE-1, set by hand: false = no summary for your other projects and no list of them (lib/projectsGlance.js, plugin/docs/board.md)
   features: FEATURES,
 });
 

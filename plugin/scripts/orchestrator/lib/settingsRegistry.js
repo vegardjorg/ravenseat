@@ -153,6 +153,7 @@ const INTERNAL = Object.freeze([
   'pluginDecides',
   'mirrorPairs',
   'gates.guardDir',
+  'projectsGlance.enabled',
 ]);
 
 /** queue.json keys with no counterpart in STANDARD (the limits are checked against LIMIT_NAME and LIMIT_EXTRA instead). */
