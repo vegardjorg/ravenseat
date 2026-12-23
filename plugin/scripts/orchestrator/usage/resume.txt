@@ -8,7 +8,7 @@ node scripts/orchestrator/queue.mjs resume <id> [--reason fix|context] [--round 
       row; the reviewer hit rate in ravenseat cost and the board's Flow box counts them.)
      (fix-round cap: at max_fix_rounds (task) or config().maxFixRounds (default 3) fix rounds, --reason fix registers
       the owner question <id>.fixcap<N>, puts it in waiting_on, opens the blocker owner-question and exits 8; a resolved
-      question allows exactly one more round (an answer about a design finding covers it until it changes). A red done command's tail goes into the fix brief.)
+      question allows exactly one more round (about a design finding, a ready-made choice or a short plain yes by the owner lasts until the finding changes). A red done command's tail goes into the fix brief.)
      (adoption: prompt-<id>-r<N>.md for a NEW agent on the same branch, fix round (default) or continuation after the
       context guard: the same template as fill, with prepare-track --continue, the paths to track-result.md, handover.md,
       the review package and the findings, and the original mission (a fix round: the ownership and a pointer to

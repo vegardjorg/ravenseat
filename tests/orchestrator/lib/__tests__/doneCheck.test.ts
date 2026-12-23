@@ -832,19 +832,70 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
           expect(cap(o([design()]), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
         });
 
+        // The owner's answer to FIXCAP-ONCE-1.fixcap3: only short plain yeses and the ready-made choices last.
         it.each([
-          'Ja, det er greit', 'Ja, behold regelen som i dag', 'Yes, keep the rule as it is today', 'Yes, change all 3 files', 'Yes, make the test pass',
-          'Use another approach', 'Ja, gi tilgang', 'Yes, go ahead', 'Leave it as it is', 'Another fix round (note: som anbefalt)', 'Change the guard as the finding says (note: 1, as recommended)',
-        ])('the ordinary yes "%s" still lasts beside the round, time and refusal words (reviewer-security#3:M1)', (text) => {
+          KEEP, 'Change the guard as the finding says', 'Another fix round', '1', '2', 'choice 1', `A.fixcap0: ${KEEP}`,
+          `${KEEP} (note: som anbefalt)`, `${KEEP} (note: 1)`, 'Change the guard as the finding says (note: 1, as recommended)',
+          'yes', 'Yes.', 'YES!', 'ja', 'Ja', 'som anbefalt', 'Som anbefalt.', 'As recommended', 'Yes, as recommended', 'Ja, som anbefalt', 'Ja. Som anbefalt.',
+          '1, som anbefalt', '1,3 som anbefalt', '1-8 som anbefalt', '2: ja', '1) yes', 'A.fixcap0: ja', 'A: yes', 'a.fixcap0 ja', 'A 1 ja',
+        ])('the ready-made choice or short plain yes "%s" lasts', (text) => {
           expect(cap(o([design()]), answer(none(), [design()], text, 0))).toMatchObject({ allowed: true, carried: true, questionId: 'A.fixcap0' });
         });
 
         it.each([
-          KEEP, 'Change the guard as the finding says', 'Another fix round', `${KEEP} (note: som anbefalt)`,
-          'Som anbefalt', 'Yes, keep it', 'ja, som anbefalt', 'Ja', 'yes', 'OK', '1, som anbefalt', 'Yes, 100% (see M1)',
-          'Use one lock per file', 'Yes, change it in lib/a.js', 'Oui', 'はい', '👍',
-        ])('the ordinary yes "%s" is carried over (reviewer-security#2:M1)', (text) => {
-          expect(cap(o([design()]), answer(none(), [design()], text, 0))).toMatchObject({ allowed: true, carried: true, questionId: 'A.fixcap0' });
+          // A time or a limit, in any language and in numbers.
+          'yes, but only tonight', 'ja, i morgen', 'yes this year', 'Ja, 1 dag', 'Ja, i kveld', 'Yes, tomorrow', 'Yes, for 24h', 'Yes, for 10 min', 'Oui, demain', 'ja 24.12', '24.12 ja', 'Yes, 1', 'ja 2-3', 'ja 18:00', 'yes 2026',
+          // A refusal no word list had.
+          'Forkast', 'Uaktuelt', 'Discard', 'Scrap it', 'Abandon', 'Forbid',
+          // A question, or undecided.
+          'Yes?', 'Ja?', 'Why?', 'Hva mener du?', 'Maybe', 'Kanskje',
+          // An unknown word, another language, a symbol, also beside a yes.
+          'yes blorp', 'Yes, keep it', 'Ja, det er greit', 'OK', 'Oui', 'はい', '👍', 'ja 👎', 'yes, no', 'ja nei', '1 og 3 som anbefalt', 'B: yes', 'A.fixcap1: yes', 'Yes, TONIGHT: yes', '',
+          // A choice that starts no round, one that does not exist, and a note that says more or picks another choice.
+          '4', '9', '0', 'A.fixcap0:', `${KEEP} (note: i morgen)`, `${KEEP} (note: 2)`, `${KEEP} (note: )`, 'yes (note: tonight)',
+        ])('any other answer, "%s", asks again', (text) => {
+          expect(cap(o([design()]), answer(none(), [design()], text, 0))).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+        });
+
+        describe('an answer stored with the owner\'s chat line (owner_said)', () => {
+          const said = (text: string, over: object) => {
+            const q = answer(none(), [design()], text, 0);
+            return cap(o([design()]), { ...q, resolutions: { 'A.fixcap0': { time: 't', answer: text, by: 'owner', ...over } } });
+          };
+
+          it.each([
+            [KEEP, 'Ja'],
+            [KEEP, '1'],
+            ['yes', 'A.fixcap0: yes'],
+            // The reading the code writes for a short line (lib/approval/ownerCall.js readyReading).
+            [KEEP, "Som anbefalt [read as: A.FIXCAP0: yes to this call because 'Som anbefalt']"],
+            [KEEP, "1-8 som anbefalt [read as: A.fixcap0: 1 because '1-8 som anbefalt']"],
+            [KEEP, "ja [read as: A.fixcap0: choice 1 because 'ja']"],
+            [KEEP, `ja [read as: A.fixcap0: ${KEEP} because 'ja']`],
+          ])('"%s" with the line "%s" lasts', (text, line) => {
+            expect(said(text, { owner_said: line })).toMatchObject({ allowed: true, carried: true, questionId: 'A.fixcap0' });
+          });
+
+          it.each([
+            // The owner's own line says more than a plain yes, or picks another choice.
+            [KEEP, 'A.fixcap0 ja, men bare i kveld'],
+            [KEEP, "ja, men bare i kveld [read as: A.fixcap0: 1 because 'ja, men bare i kveld']"],
+            [KEEP, "2 [read as: A.fixcap0: 1 because '2']"],
+            // The reading names no ready-made choice, another one, a limit or another question.
+            ['yes', "ja [read as: A.fixcap0: yes because 'ja']"],
+            [KEEP, "ja [read as: A.fixcap0: 2 because 'ja']"],
+            [KEEP, "ja [read as: A.fixcap0: only this round because 'ja']"],
+            [KEEP, "ja [read as: A.fixcap0: 1 because 'ja' and only for 'tonight']"],
+            [KEEP, "ja [read as: B.fixcap0: 1 because 'ja']"],
+            [KEEP, 'ja [read as: ]'],
+            [KEEP, "ja [read as: x] i kveld [read as: A.fixcap0: 1 because 'ja']"],
+          ])('"%s" with the line "%s" asks again', (text, line) => {
+            expect(said(text, { owner_said: line })).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+          });
+
+          it('a line the guard did not find in the chat asks again', () => {
+            expect(said(KEEP, { owner_said: 'ja', owner_said_unverified: true })).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+          });
         });
 
         it('a refusal or a one-round answer newer than a yes ends that yes', () => {
@@ -880,7 +931,7 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
         it('the card of an architecture question answers as the owner and says that the answer lasts (reviewer#2:L2)', () => {
           const card = (items: object[]) => DC.capQuestion(o(items), cap(o(items)))['A.fixcap1'] as unknown as Card & { if_yes: string; context: string };
           expect(card([arch]).if_yes).toContain('ravenseat resolve A.fixcap1 --choice 1 --answer "…" --by owner');
-          for (const items of [[arch], [design()]]) expect(card(items).context).toMatch(/covers the findings named here, in later fix rounds too.* unless it says no or, in your own words, names a round, a time or a duration/);
+          for (const items of [[arch], [design()]]) expect(card(items).context).toMatch(/covers the findings named here, in later fix rounds too.* when it is a ready-made choice or only a short plain yes.*asked again/);
           // A cap question about no design finding is about one round, and says nothing of the kind.
           const plain = DC.capQuestion({ id: 'A', title: 'Task A' }, DC.fixCap({ id: 'A', resumed: fix(3) }, {}, {}))['A.fixcap3'] as unknown as { context: string };
           expect(plain.context).not.toContain('in later fix rounds too');
