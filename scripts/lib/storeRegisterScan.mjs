@@ -142,6 +142,8 @@ export const ELSEWHERE = {
   'progress.json': ['a gate queue slot in the temp folder (lib/gateQueue.js)', ['lib/gateQueue.js']], 'question.json': ['a temp folder (lib/awayMode.js registerQuestion)', ['lib/awayMode.js']],
   'task.json': ['a temp folder (cli/kickstart.mjs, cli/reviewItem.mjs)', ['cli/kickstart.mjs', 'cli/reviewItem.mjs']], 'results.json': ["vitest's cache under node_modules/.vite (lib/deltaClass.js)", ['lib/deltaClass.js']],
   'ravenseat-plugin.json': "a user's plugin folder, .ravenseat/hooks/<name>/ in the project",
+  'index.mjs': ["a user's plugin folder, .ravenseat/hooks/<name>/ in the project (plugins new)", ['lib/pluginCreate.js']],
+  'plugins.md': ['docs/queue of the plugin (named in the text for Claude)', ['lib/pluginCreate.js']], 'user-hooks.md': ['docs/queue of the plugin (named in the text for Claude)', ['lib/pluginCreate.js']],
   // r1: .md and .log names. The project's instruction and doc files can never be a data folder state file.
   'README.md': 'a project doc', 'readme.md': 'a project doc (lib/deltaClass.js docs list)', 'CHANGELOG.md': 'a project doc', 'changelog.md': 'a project doc (lib/deltaClass.js docs list)',
   'install.md': 'a project doc (lib/deltaClass.js docs list)', 'architecture.md': 'a project doc (lib/deltaClass.js docs list)', 'contributing.md': 'a project doc (lib/deltaClass.js docs list)',
@@ -181,6 +183,7 @@ export const ELSEWHERE = {
 };
 /** Folder name constants that are not a folder at the top of the data folder, and the scripts that hold them. */
 export const ELSEWHERE_DIRS = {
+  RAVENSEAT_PLUGIN_DIR: ['the name of an environment variable, no folder (lib/userHooks.js DIR_ENV)', ['lib/userHooks.js']],
   '.ravenseat': 'the project tree', 'changelog.d': 'the project tree', diffs: ['a review package folder (lib/reviewIndex.js)', ['lib/reviewIndex.js']],
   failed: ['inside .journal (family journal)', ['lib/store/index.js']], fast: ['the gate queue in the temp folder', ['lib/gateQueue.js']],
   receive: ['the gate queue in the temp folder', ['lib/gateQueue.js']], waiting: ['the gate queue in the temp folder', ['lib/gateQueue.js']],
