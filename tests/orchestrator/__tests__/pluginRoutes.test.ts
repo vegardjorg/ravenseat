@@ -12,6 +12,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -106,21 +107,35 @@ const BROWSER = [
   '/usr/bin/google-chrome',
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
 ].find((b) => b && fs.existsSync(b));
+/** The browser is driven over a WebSocket, which Node 20 does not have. */
+const CAN_BROWSE = !!BROWSER && typeof WebSocket === 'function';
 
 /** A headless browser on one tab: run() evaluates in the page, open() goes to an address, close() ends it and its profile. */
 async function openBrowser() {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-plugin-page-'));
   const browser = spawn(BROWSER!, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-gpu', 'about:blank'], { env: cleanEnv(), stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
-  const gone = new Promise((done) => browser.once('exit', done));
+  const gone = new Promise((done) => {
+    browser.once('exit', done);
+    browser.once('error', done); // it did not start
+  });
+  const clear = () => fs.rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   let said = '';
   browser.stderr!.on('data', (d) => (said += String(d)));
-  const port = await vi.waitUntil(() => /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(said)?.[1], { timeout: 30_000, interval: 50 });
-  const tab = await vi.waitUntil(async () => ((await (await fetch(`http://127.0.0.1:${port}/json`)).json()) as { type: string; webSocketDebuggerUrl: string }[]).find((x) => x.type === 'page'), { timeout: 15_000, interval: 50 });
-  const ws = new WebSocket(tab.webSocketDebuggerUrl);
-  await new Promise((done, fail) => {
-    ws.addEventListener('open', done);
-    ws.addEventListener('error', fail);
-  });
+  let ws: WebSocket;
+  try {
+    const port = await vi.waitUntil(() => /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(said)?.[1], { timeout: 30_000, interval: 50 });
+    const tab = await vi.waitUntil(async () => ((await (await fetch(`http://127.0.0.1:${port}/json`)).json()) as { type: string; webSocketDebuggerUrl: string }[]).find((x) => x.type === 'page'), { timeout: 15_000, interval: 50 });
+    ws = new WebSocket(tab.webSocketDebuggerUrl);
+    await new Promise((done, fail) => {
+      ws.addEventListener('open', done);
+      ws.addEventListener('error', () => fail(new Error('no connection to the browser')));
+    });
+  } catch (e) {
+    browser.kill();
+    await gone;
+    clear();
+    throw e;
+  }
   const waits = new Map<number, (m: any) => void>(); // eslint-disable-line @typescript-eslint/no-explicit-any
   ws.addEventListener('message', (e) => {
     const m = JSON.parse(String(e.data));
@@ -147,7 +162,7 @@ async function openBrowser() {
       await gone;
       clearTimeout(late);
       ws.close();
-      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+      clear();
     },
   };
 }
@@ -188,6 +203,13 @@ if (parent !== self) (async () => {
   await attempt('a window', () => { if (!window.open('/')) throw new Error('blocked'); return 'opened'; });
   await attempt('ask for the key', () => answer('key'));
   await attempt('ask for tasks', () => answer('tasks'));
+  await attempt('WebRTC', () => new Promise((ok, no) => {
+    const c = new RTCPeerConnection();
+    c.createDataChannel('x');
+    c.onicecandidate = (e) => (e.candidate ? ok('a way out') : no(new Error('none')));
+    c.createOffer().then((o) => c.setLocalDescription(o)).catch(no);
+    setTimeout(() => no(new Error('none')), 3000);
+  }));
   tried.origin = self.origin;
   parent.postMessage({ tried }, '*');
   const form = document.body.appendChild(Object.assign(document.createElement('form'), { method: 'post', action: '/api/limit' }));
@@ -201,12 +223,14 @@ describe("a plugin's own page", () => {
   let dir = '';
   let config = '';
   const configFile = () => path.join(root, 'queue.config.json');
-  const turn = (on: boolean) => fs.writeFileSync(configFile(), on ? JSON.stringify({ mode: 'full', hooks: { 'after.merge': [{ plugin: 'ping', cmd: ['node', '.ravenseat/hooks/ping/index.mjs'], required: false }] } }) : config);
+  const WEEK = { name: 'week', title: 'My week', file: 'week.html' };
+  const manifest = (...pages: object[]) => fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'ping', version: '1.0.0', title: 'Ping', run: ['node', 'index.mjs'], events: ['after.merge'], needs: ['pages'], board: { pages } }));
+  const turn= (on: boolean) => fs.writeFileSync(configFile(), on ? JSON.stringify({ mode: 'full', hooks: { 'after.merge': [{ plugin: 'ping', cmd: ['node', '.ravenseat/hooks/ping/index.mjs'], required: false }] } }) : config);
   beforeAll(() => {
     dir = path.join(root, '.ravenseat', 'hooks', 'ping');
     config = fs.readFileSync(configFile(), 'utf8');
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'ping', version: '1.0.0', title: 'Ping', run: ['node', 'index.mjs'], events: ['after.merge'], needs: ['pages'], board: { pages: [{ name: 'week', title: 'My week', file: 'week.html' }] } }));
+    manifest(WEEK);
     fs.writeFileSync(path.join(dir, 'index.mjs'), '');
     fs.writeFileSync(path.join(dir, 'week.html'), HOSTILE);
     turn(true);
@@ -235,20 +259,34 @@ describe("a plugin's own page", () => {
     turn(true);
   });
 
-  // skip-ok: needs a Chrome or Edge on the machine; both locks are also checked without one, above and in pluginPages.test.ts
-  it.skipIf(!BROWSER)('in a real browser it never reaches the board key, its storage or an owner action, whatever it does', async () => {
+  // skip-ok: needs a Chrome or Edge on the machine and Node 22; both locks are also checked without them, above and in pluginPages.test.ts
+  it.skipIf(!CAN_BROWSE)('in a real browser it never reaches the board key, its storage or an owner action, whatever it does', async () => {
     const queue = path.join(root, 'q', 'queue.json');
     const before = fs.readFileSync(queue, 'utf8');
-    const b = await openBrowser();
+    // Another site, and a page that moves there with what it knows.
+    const visits: string[] = [];
+    const site = http.createServer((req, res) => {
+      visits.push(String(req.url));
+      res.end('another site');
+    });
+    await new Promise<void>((done) => site.listen(0, '127.0.0.1', done));
+    fs.writeFileSync(path.join(dir, 'away.html'), `<!doctype html><title>away</title><script>location.href = 'http://127.0.0.1:${(site.address() as net.AddressInfo).port}/took?tasks';</script>`);
+    manifest(WEEK, { name: 'away', title: 'Away', file: 'away.html' });
+    const b = await openBrowser().catch((e) => {
+      site.close();
+      throw e;
+    });
     try {
       await b.open(`${base}/#key=${key}`);
       await vi.waitUntil(() => b.run("typeof t === 'object' && !!t.data").catch(() => false), { timeout: 20_000, interval: 100 });
       expect(await b.run("sessionStorage.getItem('queue-board-key')")).toBe(key);
-      await b.run("window.said = []; addEventListener('message', (e) => said.push({ origin: e.origin, data: e.data })); pluginPagePick(['ping/week'])");
-      await vi.waitUntil(() => b.run("!!document.querySelector('.plugin-page-tab')"), { timeout: 10_000, interval: 50 });
+      await b.run("window.said = []; addEventListener('message', (e) => said.push({ origin: e.origin, data: e.data })); window.stopped = []; document.addEventListener('securitypolicyviolation', (e) => stopped.push(e.effectiveDirective)); pluginPagePick(['ping/week', 'ping/away'])");
+      await vi.waitUntil(() => b.run("document.querySelectorAll('.plugin-page-tab').length === 2"), { timeout: 10_000, interval: 50 });
       await b.run("document.querySelector('.plugin-page-tab').click()");
       const got = await vi.waitUntil(() => b.run('said.find((x) => x.data?.tried)'), { timeout: 20_000, interval: 100 });
-      const { origin, 'ask for tasks': tasks, ...tried } = got.data.tried;
+      // WebRTC is tried, not judged: Chrome did not follow the rule `webrtc 'block'` in December 2026, and docs/board.md says so.
+      const { origin, 'ask for tasks': tasks, WebRTC: direct, ...tried } = got.data.tried;
+      expect(direct).toMatch(/^(refused|GOT a way out)$/);
       expect(tried).toEqual(Object.fromEntries(Object.keys(tried).map((k) => [k, 'refused'])));
       expect(Object.keys(tried)).toHaveLength(17);
       expect([got.origin, origin]).toEqual(['null', 'null']);
@@ -261,6 +299,14 @@ describe("a plugin's own page", () => {
       expect(await b.run("(() => { try { return document.querySelector('.plugin-page-frame').contentDocument?.title ?? 'not readable'; } catch { return 'not readable'; } })()")).toBe('not readable');
       expect(fs.readFileSync(queue, 'utf8')).toBe(before);
 
+      // In its frame a page cannot move on to another site with what it has read: the board's own frame-src stops it.
+      await b.run("document.querySelectorAll('.plugin-page-tab')[1].click()");
+      await vi.waitUntil(() => b.run("stopped.includes('frame-src')"), { timeout: 10_000, interval: 50 });
+      expect(visits).toEqual([]);
+      // Opened by its address it can (docs/board.md says so): there it has no board to ask. This also shows that the site answers.
+      await b.open(`${base}/plugin-page/ping/away`);
+      await vi.waitUntil(() => visits.includes('/took?tasks'), { timeout: 10_000, interval: 50 });
+
       // Opened by its address, with no frame around it, the sandbox still holds.
       await b.open(`${base}${ADDRESS}`);
       await vi.waitUntil(() => b.run("document.title === 'week'").catch(() => false), { timeout: 10_000, interval: 50 });
@@ -268,6 +314,8 @@ describe("a plugin's own page", () => {
       await expect(b.run('sessionStorage.length')).rejects.toThrow(/SecurityError|sandboxed/);
     } finally {
       await b.close();
+      site.closeAllConnections();
+      site.close();
     }
   }, 90_000);
 });

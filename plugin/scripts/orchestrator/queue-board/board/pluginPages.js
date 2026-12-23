@@ -7,7 +7,8 @@
 //
 // The page asks for data with a message, and gets a copy back:
 //   parent.postMessage({ get: 'tasks', id: 1 }, '*')  →  { ravenseat: 1, get: 'tasks', id: 1, data: [...] }
-// PLUGIN_PAGE_DATA is all it can ask for, and none of it changes anything. Any other message is ignored, and logged once.
+// PLUGIN_PAGE_DATA is all it can ask for, and none of it changes anything. Each kind is answered a few times a second at
+// most, the newest question first. Any other message is ignored, and logged once.
 //
 // The user turns each page on and moves it on the Plugins tab (pluginPagePicker, drawn by board/hooks.js). Kept in this browser,
 // as the places of the panels are. The tabs stand after the built-in ones. The list is read again now and then: a page whose
@@ -20,6 +21,8 @@
 
 const PLUGIN_PAGE_STORE = 'queue-board-plugin-pages';
 const PLUGIN_PAGE_AGAIN_MS = 30_000;
+/** Between two answers of the same kind to a page. */
+const PLUGIN_PAGE_ANSWER_MS = 300;
 /** "plugin/page", as the names in lib/pluginManifest.js. */
 const PLUGIN_PAGE_ID = /^[a-z0-9][a-z0-9-]{0,39}\/[a-z0-9][a-z0-9-]{0,39}$/;
 
@@ -30,10 +33,12 @@ const pluginPages = {
   round: 0, // the newest read; an older answer is dropped
   timer: 0,
   look: '[]', // what the tabs in the menu show now
+  inView: null, // the open page whose tab was scrolled into sight
   root: null, // the open page's block in the board's main element, with data-page
   title: '', // its title, for when its plugin is gone
   shown: null, // what the block shows: 'frame', or the line of a page that did not load
   frame: null,
+  waits: new Map(), // each kind of data answered just now → the newest question since, or null
   logged: new Set(), // the pages that sent a message the channel does not know
 };
 
@@ -106,8 +111,11 @@ function pluginPageTabs() {
   for (const tab of box.querySelectorAll('.plugin-page-tab')) {
     tab.setAttribute('aria-selected', tab.dataset.page === open ? 'true' : 'false');
     tab.tabIndex = tab.dataset.page === open ? 0 : -1;
-    if (tab.dataset.page === open) tabIntoView(tab);
   }
+  // Only when another page is opened: a tab row the user scrolled sideways stays there at the next state.
+  const tab = [...box.querySelectorAll('.plugin-page-tab')].find((x) => x.dataset.page === open);
+  if (tab && pluginPages.inView !== open) tabIntoView(tab);
+  pluginPages.inView = tab ? open : null;
 }
 
 /** Opens an own page (from Plans, a card or Settings too). */
@@ -187,7 +195,23 @@ function pluginPageMessage(e) {
     pluginPages.logged.add(page);
     return;
   }
-  const id = ['string', 'number'].includes(typeof e.data.id) ? e.data.id : null;
+  const question = { from, get, id: ['string', 'number'].includes(typeof e.data.id) ? e.data.id : null };
+  if (pluginPages.waits.has(get)) pluginPages.waits.set(get, question);
+  else pluginPageAnswer(question);
+}
+
+/**
+ * Answers a question, and holds the next one of its kind for a moment: each answer is a new copy made on the board's own
+ * thread, so a page that asks without end must not slow the board. The newest of the held questions gets the answer.
+ */
+function pluginPageAnswer({ from, get, id }) {
+  pluginPages.waits.set(get, null);
+  setTimeout(() => {
+    const next = pluginPages.waits.get(get);
+    pluginPages.waits.delete(get);
+    const { frame } = pluginPages;
+    if (next && frame?.isConnected && next.from === frame.contentWindow) pluginPageAnswer(next);
+  }, PLUGIN_PAGE_ANSWER_MS);
   // '*': the frame's origin is no one's, so it cannot be named. Only that frame gets it.
   from.postMessage({ ravenseat: 1, get, id, data: t.data ? PLUGIN_PAGE_DATA[get](t.data) : null }, '*');
 }

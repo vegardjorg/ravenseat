@@ -53,6 +53,7 @@ let panelRows: any[];
 /** The rows of GET /api/plugins?pages=1, or the words of a failed answer. */
 let pageRows: any[] | string;
 let tasks: object[];
+let focus: object | undefined;
 /** Set: POST /api/plugin answers only when the test calls the function that is put here. */
 let holding: (() => void)[] | null = null;
 
@@ -78,7 +79,7 @@ const look = (over: object = {}) => ({
 const task = { id: 'EX-1', title: 'A task', project: 'ex', class: 'K', status: 'queued', priority: 100, deps: [], owned_files: [], created_at: '2026-12-20T08:00:00Z' };
 const state = () => ({
   version: `v${version}`,
-  data: { ...B.board({ settings: { projects: [{ id: 'ex', name: 'Example' }] }, tasks }), gitError: null, logo: false, features: { ...features }, checksPanel: false, ...(demo ? { demo: { on: true } } : {}) },
+  data: { ...B.board({ settings: { projects: [{ id: 'ex', name: 'Example' }] }, tasks, focus }), gitError: null, logo: false, features: { ...features }, checksPanel: false, ...(demo ? { demo: { on: true } } : {}) },
 });
 /** A new state from the server, fetched as the board does when its window gets the focus. */
 const newState = async () => {
@@ -144,6 +145,7 @@ beforeEach(() => {
   panelRows = [];
   pageRows = [];
   tasks = [task];
+  focus = undefined;
   installed = [plugin()];
   catalog = [sample(), sample({ name: 'commitlint', title: 'Commit message check', purpose: 'reads commit subjects', category: 'checks' })];
   onPlugin = (b) => (b.do === 'look' ? { body: look() } : { body: { ok: true, name: 'ping', on: true, may: [], leftOut: [] } });
@@ -330,6 +332,12 @@ describe('the own pages of plugins', () => {
     expect(menu()).toEqual(['The team', 'My week']);
     await pick('page-left:ping/team'); // already first
     expect(menu()).toEqual(['The team', 'My week']);
+    await pick('page-right:ping/team');
+    expect(menu()).toEqual(['My week', 'The team']);
+    await pick('page-right:ping/team'); // already last
+    expect(menu()).toEqual(['My week', 'The team']);
+    await pick('page-right:ping/week');
+    expect(menu()).toEqual(['The team', 'My week']);
 
     await board({ pages: kept() }); // the same after a reload
     expect(menu()).toEqual(['The team', 'My week']);
@@ -369,20 +377,57 @@ describe('the own pages of plugins', () => {
   });
 
   it('the message channel gives read-only data', async () => {
-    tasks = [{ ...task, status: 'waiting', owned_files: ['src/hidden.ts'], notes: 'only for the board' }];
+    tasks = [{ ...task, status: 'waiting', content_min: 40, owned_files: ['src/hidden.ts'], notes: 'only for the board' }, { ...task, id: 'EX-2', status: 'waiting', content_min: 20, depends_on: ['EX-1'] }];
+    focus = { order: ['task:EX-1', 'task:EX-2'], now_count: 1, set_by: 'only for the board' };
     const { got, say } = await openPage();
     const before = calls.length;
     say({ get: 'tasks', id: 1 });
     say({ get: 'focus', id: 'b' });
     say({ get: 'figures', id: { not: 'an id' } });
     expect(got.map((x) => [x.ravenseat, x.get, x.id])).toEqual([[1, 'tasks', 1], [1, 'focus', 'b'], [1, 'figures', null]]);
-    expect(got[0].data).toEqual([{ id: 'EX-1', title: 'A task', status: 'waiting', column: 'queue', project: 'ex', feature: null, class: 'K', ready: true }]);
-    expect(got[1].data).toEqual([]);
-    expect(got[2].data).toMatchObject({ queue: 1, openTasks: 1, waitingOnYou: 0 });
+    const card = { id: 'EX-1', title: 'A task', status: 'waiting', column: 'queue', project: 'ex', feature: null, class: 'K', ready: true };
+    expect(got[0].data).toEqual([card, { ...card, id: 'EX-2', ready: false }]);
+    expect(got[1].data).toEqual([
+      { title: expect.stringContaining('EX-1'), now: true, waiting: 1, ready: 1, minutesLeft: 40 },
+      { title: expect.stringContaining('EX-2'), now: false, waiting: 1, ready: 0, minutesLeft: 20 },
+    ]);
+    // The columns docs/board.md names.
+    expect(got[2].data).toEqual({ queue: 2, proposed: 0, batch: 0, inProgress: 0, review: 0, built: 0, openTasks: 2, waitingOnYou: 0 });
 
     say({ get: 'tasks', id: 2 }, window); // not from the frame
     expect(got).toHaveLength(3);
     expect(calls).toHaveLength(before); // nothing a page says reaches the server
+  });
+
+  it('a page that asks without end is answered a few times a second, and the newest question wins', async () => {
+    const { got, say } = await openPage();
+    const ids = () => got.map((x) => `${x.get} ${x.id}`);
+    const pause = () => new Promise((r) => setTimeout(r, 400)); // over one hold (300 ms)
+    for (let i = 1; i <= 50; i++) say({ get: 'tasks', id: i });
+    say({ get: 'focus', id: 'x' }); // another kind does not wait for it
+    expect(ids()).toEqual(['tasks 1', 'focus x']);
+    await pause();
+    expect(ids()).toEqual(['tasks 1', 'focus x', 'tasks 50']);
+    for (const id of [51, 52]) say({ get: 'tasks', id });
+    await click($('room-queue')); // the page is left before the turn of the last one comes
+    await pause();
+    expect(ids()).not.toContain('tasks 52');
+  });
+
+  it('the open tab is scrolled into sight when its page opens, not at every new state', async () => {
+    await board({ open: false, pages: '["ping/week","ping/team"]' });
+    const box = $('room-option');
+    Object.defineProperty(box, 'scrollWidth', { value: 900, configurable: true });
+    Object.defineProperty(box, 'clientWidth', { value: 300, configurable: true });
+    box.getBoundingClientRect = () => ({ left: 0, right: 300 }) as DOMRect;
+    for (const x of tabs()) x.getBoundingClientRect = () => ({ left: 400, right: 500 }) as DOMRect;
+    await click(tabs()[0]);
+    expect(box.scrollLeft).toBeGreaterThan(0);
+    box.scrollLeft = 0; // the user scrolls back
+    await newState();
+    expect(box.scrollLeft).toBe(0);
+    await click(tabs()[1]);
+    expect(box.scrollLeft).toBeGreaterThan(0);
   });
 
   it('a message the channel does not know is ignored and logged once', async () => {

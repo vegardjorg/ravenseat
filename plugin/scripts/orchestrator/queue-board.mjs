@@ -532,7 +532,8 @@ async function write(filePath, b) {
 const SECURITY = {
   'Content-Security-Policy':
     "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; " +
-    "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    // frame-src: a plugin's page in its frame cannot move on to another site (api/pluginPages.mjs).
+    "connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'X-Frame-Options': 'DENY',

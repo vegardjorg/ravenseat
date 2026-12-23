@@ -10,11 +10,13 @@
 //   2. Its own answer says `sandbox allow-scripts` (PAGE_CSP), and so does the frame (board/pluginPages.js). The page has an origin
 //      of its own that is no one's, so it has no storage and cannot touch the board's page. The answer says it too, so the
 //      same holds for a page opened by its address in a tab, where there is no frame.
-//   3. PAGE_CSP lets it ask for nothing: no fetch, no file, no form, no frame. A POST it could still send has the origin "null",
-//      which the board refuses for every write, also with board.key off.
+//   3. PAGE_CSP lets it load nothing: no fetch, no file, no form, no frame. A POST it could still send has the origin "null",
+//      which the board refuses for every write, also with board.key off. The board's own frame-src (queue-board.mjs) keeps the
+//      frame from moving on to another site.
 // What it gets, it asks the board's page for with a message (board/pluginPages.js): read only.
 //
-// Not stopped, and said in the docs: a page can be slow or loop, and draw what it likes inside its own frame. Its plugin's script
+// Not stopped, and said in the docs: a page can be slow or loop, and draw what it likes inside its own frame. It can send what it
+// reads out over WebRTC: `webrtc 'block'` stands below, but Chrome did not follow it in December 2026. Its plugin's script
 // runs with the user's rights anyway, so the page is kept from the owner's key, not from the user's data.
 //
 // GET /api/plugins?pages=1 (behind the key, api/hooks.mjs) lists the pages that can be shown, each with why it cannot be read.
@@ -41,7 +43,7 @@ const MAX_BYTES = 1024 * 1024;
 
 export const PAGE_CSP =
   "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; " +
-  "base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+  "base-uri 'none'; form-action 'none'; frame-ancestors 'self'; webrtc 'block'";
 
 /** Why a plugin's pages are not shown, in words for its row on the Plugins tab, or null. (Whether it is on is asked beside this.) */
 export function pagesProblem(p) {
@@ -89,7 +91,7 @@ export const pageRows = (o) =>
  * @returns {{ status: number, type: string, body: string|Buffer, headers: object }}
  */
 export function pageAnswer(filePath, o) {
-  const headers = { 'Content-Security-Policy': PAGE_CSP, 'X-Frame-Options': 'SAMEORIGIN', 'Cache-Control': 'no-store' };
+  const headers = { 'Content-Security-Policy': PAGE_CSP, 'X-Frame-Options': 'SAMEORIGIN', 'X-DNS-Prefetch-Control': 'off', 'Cache-Control': 'no-store' };
   const no = (body) => ({ status: 404, type: 'text/plain; charset=utf-8', body, headers });
   let r;
   try {

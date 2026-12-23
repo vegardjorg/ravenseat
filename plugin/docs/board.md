@@ -259,7 +259,7 @@ The Queue workspace has these tabs:
   old link `#hooks` opens this tab. A plugin can bring **a page of its own**: tick it under Installed to put it in the
   menu after the built-in tabs, and move it with Left and Right (kept in this browser). It shows only while the plugin
   is on; if it cannot be shown, its row says why. The page is drawn in a sandboxed frame that is served without the board
-  key: it cannot reach the key, the board's storage or an owner action, and can load nothing from the network. It gets tasks,
+  key: it cannot reach the key, the board's storage or an owner action, and can load no file or address. It gets tasks,
   focus and figures by asking the board, read only (see [A page of your own](#a-page-of-your-own)). Off in demo mode, and with `features.plugins` (see [Modules](#modules)).
 - **Cloud:** tasks that can run in a cloud session, and the cloud sessions (off by default, see [Modules](#modules)).
 - **Statistics:** first a row of five numbers: **Cost per merged change** (the last 14 days, with this week against the week before;
@@ -817,8 +817,8 @@ A [Ravenseat plugin](queue/plugins.md) can bring up to ten pages. In its `ravens
 "board": { "pages": [{ "name": "week", "title": "My week", "file": "week.html" }] }
 ```
 
-`file` is one HTML file in the plugin's folder, at most 1 MB, with its script and style in it: the page can load nothing,
-only `data:` pictures and fonts. It has no storage of its own. It asks the board for data with a message and gets a copy back:
+`file` is one HTML file in the plugin's folder, at most 1 MB, with its script and style in it: the page can load no other
+file or address, only `data:` pictures and fonts. It has no storage of its own. It asks the board for data with a message and gets a copy back:
 
 ```html
 <p id="open"></p>
@@ -836,12 +836,17 @@ only `data:` pictures and fonts. It has no storage of its own. It asks the board
 | `focus` | the steps in focus: `title`, `now`, `waiting`, `ready`, `minutesLeft` |
 | `figures` | how many cards each column has, `openTasks` and `waitingOnYou` |
 
+The columns, in `column` and as the names in `figures`, are `queue`, `proposed`, `batch`, `inProgress`, `review` and `built`.
+
 The answer repeats `get` and `id`. Before the board has read the queue, `data` is `null`. Ask again when you want newer
-data. Any other message is ignored, and noted once in the browser's console.
+data, but not in a loop: each `get` is answered at most about three times a second. Of the questions that come in between, only the
+newest gets an answer. Any other message is ignored, and noted once in the browser's console.
 
 The sandbox keeps the page from the board key, the board's storage and every owner action. It does not make the page honest or
-quick: it can show what it likes inside its frame (the board writes the plugin's name above it), and it can be slow. The
-plugin's own script still runs with your rights, so turn on only plugins you trust. An open page has its own address,
+quick: it can show what it likes inside its frame (the board writes the plugin's name above it), and it can be slow. **It can
+also send what it reads, such as task titles, to another machine:** the board asks the browser to block direct connections (WebRTC),
+but Chrome did not follow that rule when we tried it (December 2026). In its frame it cannot move on to another site; opened by its own address in a
+tab it can, but there it gets no data from the board. The plugin's own script still runs with your rights, so turn on only plugins you trust. An open page has its own address,
 `#view=page&page=<plugin>/<name>`, which opens only a page you have put in the menu.
 
 ## Empty queue

@@ -67,8 +67,8 @@ describe('the page and the list', () => {
     expect(pageRows(p)).toEqual([{ id: 'ping/week', plugin: 'ping', pluginTitle: 'Ping a room', title: 'My week', error: null }]);
     const r = pageAnswer(ADDRESS, p);
     expect([r.status, r.type, String(r.body)]).toEqual([200, 'text/html; charset=utf-8', '<h1>Week</h1>']);
-    expect(r.headers).toMatchObject({ 'Content-Security-Policy': PAGE_CSP, 'Cache-Control': 'no-store' });
-    expect(PAGE_CSP.split('; ')).toEqual(expect.arrayContaining(['sandbox allow-scripts', "default-src 'none'", "form-action 'none'", "frame-ancestors 'self'"]));
+    expect(r.headers).toMatchObject({ 'Content-Security-Policy': PAGE_CSP, 'X-DNS-Prefetch-Control': 'off', 'Cache-Control': 'no-store' });
+    expect(PAGE_CSP.split('; ')).toEqual(expect.arrayContaining(['sandbox allow-scripts', "default-src 'none'", "form-action 'none'", "frame-ancestors 'self'", "webrtc 'block'"]));
     expect(PAGE_CSP).not.toMatch(/allow-same-origin|connect-src|'self' |https?:/);
   });
 
