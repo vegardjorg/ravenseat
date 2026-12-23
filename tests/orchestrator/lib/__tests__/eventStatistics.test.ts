@@ -324,7 +324,50 @@ describe('gates run twice (CI-1)', () => {
   it('with no merge and no gate run it says so, without a division by zero', () => {
     const f = ES.flowStatistics({ tasks: [] }, [], { from: T0, to: T0 + DAY });
     expect(f.gatesTwice).toMatchObject({ merges: 0, skipped: 0, ran_again: 0, extra_s: 0, skip_pct: null, wait: { runs: 0, waited: 0 } });
-    expect(f.gatesTwice.text).toBe('No merge in the window yet. Gate queue: no gate run in the window.');
+    expect(f.gatesTwice.text).toBe('No merges checked yet in the window. Gate queue: no gate run in the window.');
+  });
+
+  // EVENTS-HONEST-1 (M6): no baseGate rows is not "no merge" when the base gate is off.
+  it('with the base gate off it says so; on with no rows: no merges checked yet', () => {
+    const window = { from: T0, to: T0 + 14 * DAY };
+    const off = ES.flowStatistics({ tasks: [] }, [], { ...window, baseGateOn: false });
+    expect(off.gatesTwice).toMatchObject({ merges: 0, base_gate_off: true });
+    expect(off.gatesTwice.text).toMatch(/^The base gate is off, so no merge is checked again\. /);
+    expect(ES.flowLines(off, 'x').join('\n')).toContain('gates run twice: The base gate is off');
+    const on = ES.flowStatistics({ tasks: [] }, [], { ...window, baseGateOn: true });
+    expect(on.gatesTwice.base_gate_off).toBe(false);
+    expect(on.gatesTwice.text).toMatch(/^No merges checked yet in the window\. /);
+    // Turned off inside the window: the checks that ran are still counted.
+    const late = ES.flowStatistics({ tasks: [] }, rows, { ...window, baseGateOn: false });
+    expect(late.gatesTwice).toMatchObject({ merges: 3, base_gate_off: false });
+    // The cost report passes the setting on (lib/statisticsSections.js costFigures).
+    const SX = require('../../../../plugin/scripts/orchestrator/lib/statisticsSections.js');
+    expect(SX.costFigures({ queue: { tasks: [] }, ...window, baseGateOn: false }).flow.gatesTwice.base_gate_off).toBe(true);
+  });
+});
+
+// EVENTS-HONEST-1 (L4): a fix-cap answer counts for its own task only.
+describe('the fix-cap answer and "fixed without you"', () => {
+  const DC = require('../../../../plugin/scripts/orchestrator/lib/doneCheck.js');
+  /** How many of the task's one fix round counts as fixed without the owner, with this question resolved. */
+  const alone = (id: string, resolved: string) => {
+    const task = { id, status: 'done', started: at(0), done: at(DAY), resumed: [{ reason: 'fix', round: 1, time: at(1000) }] };
+    const f = ES.flowStatistics({ tasks: [task], resolved: [resolved] }, [], { from: T0, to: T0 + 2 * DAY });
+    expect(f.autonomy.corrected.total).toBe(1);
+    return f.autonomy.corrected.without_owner;
+  };
+
+  it('T-1.fixcap3 never counts for T-10', () => {
+    expect(alone('T-10', 'T-1.fixcap3')).toBe(1);
+    expect(alone('T-1', 'T-1.fixcap3')).toBe(0);
+    expect(alone('T-1', 'T-1.fixcap3.2')).toBe(0);
+  });
+
+  it('an id cut to fit the question id still counts, and a shorter prefix does not', () => {
+    const long = 'L'.repeat(38);
+    expect(alone(long, DC.capQuestionId(long, 3))).toBe(0);
+    expect(alone(long, DC.capQuestionId(long, 3, 2))).toBe(0);
+    expect(alone(long, `${'L'.repeat(20)}.fixcap3`)).toBe(1);
   });
 });
 

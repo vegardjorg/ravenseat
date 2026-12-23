@@ -59,9 +59,6 @@ function focusCover(k) {
   return { kind: 'none' };
 }
 
-/** The outside-focus reason without its CLI hint: on the board the "Add to focus" button stands beside it instead. */
-const boardReason = (text) => String(text ?? '').replace(/;\s*ravenseat focus\)$/, ')');
-
 /** Opens the preview of one focus change (plan.js), and saves on confirm. */
 function changeFocus(change) {
   window.QueuePlan.changeFocus(planContext(), change);

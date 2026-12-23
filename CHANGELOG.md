@@ -16,6 +16,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - On the Statistics page the median answer time starts at the question itself and counts only the chosen window, and time with nothing logged and nothing running no longer counts as work or review
 - On a phone or in half a window the board no longer slides sideways: Statistics, a chosen chain, long names and the queue lock warning fit the screen, and the selection bar is one row that shows only where cards can be ticked.
 - The Timeline and `ravenseat schedule` build their dates, likely range and backtest on the whole 28 days, archived tasks included; the backtest counts tasks that are still open as late; and the board answers while they are counted.
+- The cycle, work and review times no longer include time the computer slept while an agent was open, when the board or `ravenseat wait` was running (Windows and macOS)
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
@@ -23,6 +24,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The Timeline is easier to read, most of all on a phone: tasks that cannot start are grouped by reason with their titles, the table folds by Running, Planned, Cannot start and Finished with a header that stays in view, and the legend and notes are one closed line.
 - Settings on the board starts closer to the first setting: the weakened guards are one red line that opens, long lists show five entries and "Show all", and the search finds Hooks by words such as jira, slack or plugin.
 - Guards and failures on the Checks tab shows 10 rows of each with a search, failures without a guard first, and each row opens for its log, command and explanation.
+- Built on the board is grouped by day with only Today open (a search or filter opens the days it finds cards in), a combined track's card starts with what it contains, and the task panel says each hold, block and question once, without a terminal command.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive

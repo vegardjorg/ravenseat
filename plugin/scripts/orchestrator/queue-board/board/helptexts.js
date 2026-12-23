@@ -94,12 +94,8 @@ const HELP_TEXTS = Object.freeze({
   // ---- UX-3: one "?" toggletip in the header of every board page (the TIP-1 rollout) ----
   'board.columns': {
     tip: 'Cards move left to right: In queue, In progress, Review and Built. Ready now can start at once; Next up is what the queue starts in the next free slot.',
+    more: { text: 'A card is one task. Its letter is the risk class: K Small, D Medium, D+ Heavy, U Investigation. The badges on a card say what it waits on or what is special about it; the legend in the help lists each one.' },
     help: 'work',
-  },
-  'board.card': {
-    tip: 'A card is one task. Its letter is the risk class: K Small, D Medium, D+ Heavy, U Investigation.',
-    more: { text: 'The badges on a card say what it waits on or what is special about it; the legend in the help lists each one.' },
-    help: 'legend',
   },
   'panel.task': {
     tip: 'The task panel: the actions first, then the mission the agent works from, and the technical facts under Details. Esc closes it.',

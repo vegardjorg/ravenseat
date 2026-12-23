@@ -265,7 +265,9 @@ function placementFacts(k, idButton) {
   else if (!f?.active) stage = 'No focus (the whole queue is ranked by score)';
   else if (pl.step == null)
     stage = pl.out
-      ? `Outside focus: ${pl.reason ? boardReason(pl.reason) : 'waiting until focus is done'}`
+      ? pl.reason
+        ? reasonInWords(pl.reason)
+        : 'Outside focus: waiting until focus is done'
       : 'Outside focus (fills available capacity after the focus steps)';
   else stage = `Step ${pl.step + 1} ${f.stage?.[pl.step]?.title ?? ''}`.trim();
   if (pl.nr && pl.by)
@@ -510,18 +512,40 @@ function reviewFacts(k) {
 }
 
 /**
+ * Whether the panel says this blocker line in a place of its own: a parking under "On hold", a question under "Waiting
+ * on", the owner's hold and the open block beside their buttons (holdBlockActions, which has none for secret-found). Then
+ * "Blockers" leaves it out.
+ */
+function saidElsewhere(k, blocker) {
+  const b = String(blocker);
+  return (
+    (!!k.parked && /^parked (by|until) /.test(b)) ||
+    (!!k.held && b.startsWith('HELD by ')) ||
+    (k.open_block !== 'secret-found' && b.startsWith(`blocked: ${k.open_block} `)) ||
+    (k.waiting_on ?? []).some((v) => !v.resolved && b === `waiting on answer: ${v.sp}`)
+  );
+}
+
+/** The parking for the row named "On hold", so without those words: "Scope freeze", "Until 2026-12-24: Later". */
+function parkedFact(parked) {
+  const text = holdText({ parked }).replace(/^On hold[:,]? /, '');
+  return text[0].toUpperCase() + text.slice(1);
+}
+
+/**
  * (2) What stands in the way: waiting on (links to Decisions), the blockers, the checkpoint, the hold, the merge
  * conflict, the open review items and wiring, then the action that clears it (Unhold, Clear block, the QA buttons).
  * Null when nothing stands in the way and there is no such action.
  */
 function blockersSection(k, col, spText, active) {
+  const blockers = col === 'queue' ? k.blockers.filter((b) => !saidElsewhere(k, b)).map(reasonInWords) : [];
   const rows = [
     ...facts('Waiting on', waitingOnLinks(k, spText)),
-    ...(col === 'queue' && k.blockers.length ? facts('Blockers', list2(k.blockers.map(boardReason))) : []),
+    ...facts('Blockers', blockers.length ? list2(blockers) : null),
     // PG-4: the staged plan's checkpoint, the same words as the card's badge tooltip (cards.js checkpointText).
     ...facts('Checkpoint', k.checkpoint ? checkpointText(k.checkpoint) : null),
     // A review card's hold reason is beside Take off hold (review); the owner's hold beside Unhold.
-    ...facts('On hold', k.parked && k.status !== 'review' ? waitText(k.parked) : null),
+    ...facts('On hold', k.parked && k.status !== 'review' ? parkedFact(k.parked) : null),
     ...reviewFacts(k),
     // PG-5: the sensitive zones the task meets (one line per zone), up here so they are seen before an action, not only
     // in the folded Technical details.
@@ -900,7 +924,7 @@ function holdBlockActions(k) {
   const parts = [];
   if (k.held)
     parts.push(
-      el('p', { class: 'none', text: `Held by the owner: ${k.held.reason}` }),
+      el('p', { class: 'none', text: holdText({ held: k.held }) }),
       el('button', {
         type: 'button',
         class: 'button button-muted',
@@ -911,7 +935,10 @@ function holdBlockActions(k) {
     );
   if (k.open_block && k.open_block !== 'secret-found')
     parts.push(
-      el('p', { class: 'none', text: k.block ? blockText(k) : `Blocked by ${k.open_block}` }),
+      el('p', {
+        class: 'none',
+        text: reasonInWords(k.block ? `blocked by ${k.block.code} for ${k.block.age}${k.block.note ? `: ${k.block.note}` : ''}` : `blocked by ${k.open_block}`),
+      }),
       el('button', {
         type: 'button',
         class: 'button button-muted',

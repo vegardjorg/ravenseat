@@ -29,16 +29,6 @@ function markable(id) {
   return !!x && MARKABLE_COLUMNS.has(x.col);
 }
 
-/** "On hold through 2026-10-12: waiting on vendor (set by owner)". */
-function waitText(p) {
-  return (
-    `On hold${p.to ? ` through ${String(p.to).slice(0, 10)}` : ' until you take it off'}` +
-    (p.reason ? `: ${p.reason}` : '') +
-    (p.by ? ` (set by ${p.by})` : '') +
-    '. It stays in the queue, but is not started or picked.'
-  );
-}
-
 /** The checkbox on a card (always visible on a card that can be selected). */
 function markBox(k) {
   return el(

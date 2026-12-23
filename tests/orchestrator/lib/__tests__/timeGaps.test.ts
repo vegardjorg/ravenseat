@@ -90,6 +90,36 @@ describe('findGaps', () => {
   });
 });
 
+describe('findGaps with sleep rows', () => {
+  const sleep = (from: unknown, to: unknown, logged = 135): Row => row(logged, { event: 'sleep', from, to });
+  // The night of 22.12: an agent started 04:18 and wrote again at 06:15; the machine slept from 04:32 to 06:14.
+  const agent = [row(18, { event: 'start', agent_id: 'a1' }), row(135, { event: 'guard-deny', agent_id: 'a1' }), row(150, { event: 'done', agent_id: 'a1' })];
+
+  it('a sleep row takes out exactly that stretch, also inside a running agent', () => {
+    expect(found([...agent, sleep(at(32), at(134))])).toEqual([[32, 134]]);
+    // A test run over the sleep, and a sleep shorter than a quiet gap must be.
+    expect(found([row(0), row(150, { event: 'gate', duration_s: 9_000 }), sleep(at(32), at(134))])).toEqual([[32, 134]]);
+    expect(found([...agent, sleep(at(32), at(40))])).toEqual([[32, 40]]);
+    // The board passes the small rows.
+    expect(G.findGaps([...agent, sleep(at(32), at(134))].map(G.activityRow))).toHaveLength(1);
+  });
+
+  it('the same log without the sleep row gives no gap inside a running agent', () => {
+    expect(found(agent)).toEqual([]);
+  });
+
+  it('two rows of the same sleep, and a quiet stretch around it, count once', () => {
+    expect(found([...agent, sleep(at(32), at(134)), sleep(at(32.5), at(133.5))])).toEqual([[32, 134]]);
+    expect(found([row(0), row(150), sleep(at(32), at(134))])).toEqual([[0, 150]]);
+    expect(found([...agent, sleep(at(100), at(120)), sleep(at(32), at(60))])).toEqual([[32, 60], [100, 120]]);
+  });
+
+  it('a sleep row that cannot be read, or that ends before it starts, gives no gap', () => {
+    for (const [from, to] of [[undefined, at(134)], ['x', at(134)], [at(32), null], [at(134), at(32)]])
+      expect(found([...agent, sleep(from, to)])).toEqual([]);
+  });
+});
+
 describe('gapMinutes', () => {
   const gaps = G.findGaps([row(0), row(100), row(110), row(150)]);
   const ms = (min: number) => T0 + min * 60_000;

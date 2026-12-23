@@ -67,7 +67,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, CLI, CONFIG, die, FILE, FOLDER, L, require, TK, val } from './context.mjs';
+import { a, CLI, CONFIG, die, FILE, FOLDER, L, require, TIME_LOG, TK, val } from './context.mjs';
 import { findDeliveries, findSilent, findWithoutAgent, readTimeLog } from './tracks.mjs';
 
 const W = require('./lib/ownerWait.js');
@@ -345,8 +345,11 @@ export function cmdWait() {
     look: () => require('./lib/stuckPiggyback.js').noteSleep({ folder: FOLDER, cfg: CONFIG, say: false }),
     everyMs: BEAT_MS,
   });
+  // SLEEP-SIGNAL-1: and a sleep row in the time log, so the sleep leaves the task times.
+  const sleepRow = require('./lib/sleepSignal.js').sleepSignal({ file: () => TIME_LOG });
   const beat = () => {
     noteSleep();
+    sleepRow();
     const ok = require('./lib/waitMode.js').lockedBeat({
       held: () => QL.isHeld(LOCK_DIR, me),
       write: () =>

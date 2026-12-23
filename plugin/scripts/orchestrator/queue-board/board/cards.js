@@ -175,15 +175,21 @@ function blockText(k) {
   return `Blocked by ${b.code} for ${b.age}${b.note ? `: ${b.note}` : ''}. ravenseat unblock ${k.id} closes it.`;
 }
 
+/** Why the task is on hold, in the shared words (reasonInWords, longlist.js): the owner's hold first, else the parking. */
+function holdText(k) {
+  if (k.held) return reasonInWords(`HELD by the owner: ${k.held.reason}`);
+  const p = k.parked;
+  // As the queue writes it (lib/logic/ranking.js parkedText), with the date alone.
+  return reasonInWords(`parked${p.to ? ` until ${String(p.to).slice(0, 10)}` : ''} by ${p.by ?? '?'}${p.reason ? `: ${p.reason}` : ''}`);
+}
+
 /**
  * UXD-2: "On hold" as one plain label for both kinds of hold: the owner's hold (`held`, PULSE-HOLD-2) and the parking
- * (`parked`, Put on hold). The tooltip says why and where to clear it (the side panel), never a raw CLI line.
+ * (`parked`, Put on hold). The tooltip says why, never a raw CLI line; the side panel has the button that clears it.
  */
 function holdLabel(k) {
   if (!k.held && !k.parked) return null;
-  const title = k.held
-    ? `Held by the owner: ${k.held.reason}. Unhold clears it, in the side panel.`
-    : waitText(k.parked);
+  const title = holdText(k);
   return el('span', { class: 'badge wait-badge', text: 'On hold', title });
 }
 
@@ -245,10 +251,10 @@ function statusSignal(k, col) {
     // PG-4: the rest of a staged plan waits on one checkpoint question. The badge says so in words.
     if (k.checkpoint) return checkpointBadge(k.checkpoint);
     // B21: the reason without the CLI hint (the panel lists them all, and has Add to focus).
-    const others = k.blockers ?? [];
+    const others = (k.blockers ?? []).map(reasonInWords);
     if (!others.length) return null;
     const more = others.length > 1 ? ` (+${others.length - 1})` : '';
-    return el('span', { class: 'blocker', text: boardReason(others[0]) + more, title: others.map(boardReason).join('\n') });
+    return el('span', { class: 'blocker', text: others[0] + more, title: others.join('\n') });
   }
   if (col === 'proposed') return el('span', { text: k.added_by ? `proposed by ${k.added_by}` : 'proposed' });
   if (col === 'batch')
@@ -366,8 +372,21 @@ function checkpointBadge(cp) {
   return el('span', { class: 'badge checkpoint-badge', text: 'Waiting on checkpoint', title: checkpointText(cp) });
 }
 
+/**
+ * The title of a combined track (lib/logic/batch.js: "Combined track (3, +5 bonus finding(s)): One + Two") as what it
+ * contains and a tag with the number of tasks, so the content comes first on the card. Any other title is shown as it is.
+ */
+function titleParts(title) {
+  const m = /^Combined track \((\d+)(?:, \+(\d+) bonus finding\(s\))?\): (\S[\s\S]*)$/.exec(title ?? '');
+  if (!m) return { text: title, tag: null };
+  const count = (n, word) => `${n} ${word}${Number(n) === 1 ? '' : 's'}`;
+  const tasks = count(m[1], 'task');
+  return { text: m[3], tag: tasks, hint: `One track with ${tasks}${m[2] ? ` and ${count(m[2], 'bonus finding')}` : ''}` };
+}
+
 function summaryEl(k, col) {
   const movable = col === 'queue';
+  const title = titleParts(k.title);
   const p = project(k.project);
   const classes = ['summary'];
   if (col === 'queue') classes.push(k.ready ? 'ready' : 'blocked');
@@ -381,7 +400,7 @@ function summaryEl(k, col) {
     col === 'queue'
       ? k.ready
         ? 'ready now'
-        : `blocked: ${k.blockers.join('; ')}`
+        : `blocked: ${k.blockers.map(reasonInWords).join('; ')}`
       : col === 'batch'
         ? 'in the batch queue, packed into a track'
         : k.status;
@@ -443,6 +462,7 @@ function summaryEl(k, col) {
               text: k.project,
               title: p?.title ?? k.project,
             }),
+        title.tag ? el('span', { class: 'summary-tasks badge', text: title.tag, title: title.hint }) : null,
         // UXD-2: the plan entry, the GitHub issue, the visual check, "unlocks N", the zone, Audited and zero tests are in
         // the side panel (its header and Details), not on the card. Risk or size only when it matters: D+ as a badge (it
         // counts against the D+ limit), the minutes from LONG_MIN.
@@ -469,7 +489,7 @@ function summaryEl(k, col) {
         class: 'summary-button',
         tabindex: '-1', // rovingSetup() makes one card per column the tab stop
         'aria-describedby': `${metaId} ${footerId}`,
-        text: k.title,
+        text: title.text,
       }),
     ),
     progressBars(k, col),

@@ -26,8 +26,9 @@
 // as the time log (lib/guardLog.js): never a question's text, an answer, a note or anything an agent wrote. Failures
 // carry `fail: true`, so a view can show them first-class (a red gate is a row, not a footnote). Kinds:
 //   queue-start, queue-idle (AW-5 rows), started, merged (queue.json), gate-red (a track's red gate run), fix-round,
-//   base-red, conflict, push, ci-red (time log rows), blocked (a stuck blocker opened), question (added_at), answered
-//   (resolutions).
+//   base-red, conflict, push, ci-red, ci (time log rows; one per commit, its last verdict: ci-red only for a red one, ci
+//   for infrastructure trouble, a time-out, no run or an unknown verdict), blocked (a stuck blocker opened), question
+//   (added_at), answered (resolutions).
 //
 // THE DIGEST (FL-3, digestGroups/digestLines): what waits on the owner, grouped by what they must do and numbered once
 // across the groups; `ravenseat since` prints it where the "Waiting on you" line was.
@@ -114,6 +115,17 @@ function windowText(w) {
   return `since ${whenText(w.from, w.to)} (${durationText(w.to - w.from)})`;
 }
 
+/** The event of each ciWatch verdict that is not green (cli/ciWatch.mjs logs a code failure as 'check'). */
+const CI_RED_EVENT = Object.freeze({ kind: 'ci-red', text: 'CI red', fail: true });
+const CI_EVENT = Object.freeze({
+  check: CI_RED_EVENT,
+  red: CI_RED_EVENT,
+  infra: Object.freeze({ kind: 'ci', text: 'CI infrastructure trouble', fail: true }),
+  timeout: Object.freeze({ kind: 'ci', text: 'CI watch timed out', fail: true }),
+  none: Object.freeze({ kind: 'ci', text: 'CI had no run', fail: false }),
+});
+const CI_UNKNOWN = Object.freeze({ kind: 'ci', text: 'CI verdict unknown', fail: false });
+
 /** The events in the window (all of them, unsorted). */
 function collectEvents(queue, rows, from, to) {
   const out = [];
@@ -144,6 +156,9 @@ function collectEvents(queue, rows, from, to) {
   }
   for (const [qid, r] of Object.entries(queue?.resolutions ?? {}))
     add(r?.time, 'answered', null, `${qid} answered${OWNER_BY.has(String(r?.by ?? '')) ? ' by you' : ''}`, { ref: qid });
+  // One CI event per commit: its last row in the window (a tie: the later one in the log), as the board's CI pass rate
+  // (queue-board/data/statistics.mjs ciPassRate). A row without a commit stands on its own.
+  const lastCi = new Map();
   for (const r of Array.isArray(rows) ? rows : []) {
     if (!r || typeof r !== 'object') continue;
     switch (r.event) {
@@ -176,13 +191,21 @@ function collectEvents(queue, rows, from, to) {
         add(r.time, 'push', null, `Pushed ${plural(n, 'task')}${r.branch ? ` to ${r.branch}` : ''}`);
         break;
       }
-      case 'ciWatch':
-        if (r.verdict && r.verdict !== 'green')
-          add(r.time, 'ci-red', r.task ?? null, `CI ${r.verdict === 'infra' ? 'infrastructure trouble' : 'red'}${r.sha ? ` on ${String(r.sha).slice(0, 7)}` : ''}`, { fail: true });
+      case 'ciWatch': {
+        const t = inWindow(r.time);
+        if (t == null) break;
+        const key = r.sha || Symbol('no sha');
+        if (!(lastCi.get(key)?.t > t)) lastCi.set(key, { t, r });
         break;
+      }
       default:
         break;
     }
+  }
+  for (const { r } of lastCi.values()) {
+    if (r.verdict === 'green') continue;
+    const { kind, text, fail } = (Object.hasOwn(CI_EVENT, String(r.verdict)) && CI_EVENT[r.verdict]) || CI_UNKNOWN;
+    add(r.time, kind, r.task ?? null, `${text}${r.sha ? ` on ${String(r.sha).slice(0, 7)}` : ''}`, { fail });
   }
   return out;
 }

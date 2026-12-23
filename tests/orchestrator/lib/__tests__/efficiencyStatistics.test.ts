@@ -234,7 +234,7 @@ describe('ravenseat cost and the board agree (one fixture)', () => {
     seedQueue(folder, { projects: {}, extra: { created: queue.created, changelog: [] }, tasks: queue.tasks.map((t) => ({ domain: 'd', mission: 'm', ...t })) });
     fs.writeFileSync(log, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
     const configFile = path.join(folder, 'queue.config.json');
-    fs.writeFileSync(configFile, JSON.stringify({}));
+    fs.writeFileSync(configFile, JSON.stringify({ gates: { quick: ['npm test'] }, baseGate: { enabled: false } }));
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'cost', '--json'], {
       encoding: 'utf8',
       env: cleanEnv({
@@ -248,6 +248,8 @@ describe('ravenseat cost and the board agree (one fixture)', () => {
     });
     expect(r.status, r.stderr).toBe(0);
     const cli = JSON.parse(r.stdout);
+    // EVENTS-HONEST-1: the command passes the base gate setting on.
+    expect(cli.flow.gatesTwice.text).toMatch(/^The base gate is off, so no merge is checked again\./);
     const stat = S.statistics(queue, rows, { now });
     const board = SX.sections({ queue, rows, statistics: stat, now }).efficiency;
     expect(cli.efficiency.items).toEqual(board.items);

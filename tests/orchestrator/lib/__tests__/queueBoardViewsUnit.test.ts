@@ -66,8 +66,7 @@ const STUBS = `
 const el = (tag, attrs, ...children) => ({ tag, attrs: attrs || {}, children: children.flat(Infinity).filter((c) => c != null) });
 const duration = (m) => m + ' min';
 const age = () => '2 h';
-const waitText = (p) => 'parked: ' + (p && p.reason);
-const boardReason = (s) => s;
+${/^function withoutCommand[\s\S]*?(?=\/\*\* The rows in one group per reason)/m.exec(readFileSync(join(CLIENT, 'board/longlist.js'), 'utf8'))?.[0]}
 `;
 // A strict indirect eval keeps its top-level names to itself, so the trailer hands them out.
 const S = (0, eval)(`${STUBS}\n${part}\n;({ statusSignal, LONG_MIN })`) as {
@@ -99,12 +98,12 @@ describe('UXD-2 statusSignal: one signal per card', () => {
     expect(signal('queue', { ready: false, ...held, ...checkpoint, ...blockers })).toBe('On hold');
     expect(signal('queue', { ready: false, parked: { reason: 'later' }, ...blockers })).toBe('On hold');
     expect(signal('queue', { ready: false, ...checkpoint, ...blockers })).toBe('Waiting on checkpoint');
-    expect(signal('queue', { ready: false, ...blockers })).toBe('waiting on X-2 (+1)');
+    expect(signal('queue', { ready: false, ...blockers })).toBe('Waiting on X-2 (+1)');
   });
 
   it('the hold tooltip has no raw CLI line', () => {
     const n = S.statusSignal({ id: 'X-1', ready: false, blockers: [], ...held }, 'queue') as Exclude<Node, string | null>;
-    expect(n.attrs.title).toContain('Held by the owner: wait for the release');
+    expect(n.attrs.title).toBe('On hold by the owner: wait for the release');
     expect(n.attrs.title).not.toMatch(/ravenseat|queue\.mjs/);
   });
 

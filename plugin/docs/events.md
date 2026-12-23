@@ -52,6 +52,7 @@ Optional non-blocking sink: configure `events.onEventCommand` (argv `string[]`, 
 | `event` | Key fields | Emitted when |
 |---|---|---|
 | `load` | `command`, `free_memory_pct`, `cpu_pct`, `slots`, `max_slots`, `running`, `limited_by`, `reason`, `stopped`, `stop_reason?`, `override?`, `full?` | `ravenseat fill` or `start` evaluates machine load (`lib/eventRows.js loadRow`). |
+| `sleep` | `from`, `to` | The board or `ravenseat wait` found its timer late and the operating system's record says the machine slept from `from` to `to` (`lib/sleepSignal.js`). Statistics takes that stretch out of the task times. Two processes can log the same sleep: join rows that overlap. |
 | `queue-start` | `command`, `running` | The queue transitions from idle to active (`lib/eventRows.js queueSessionStep`). |
 | `queue-idle` | `since`, `duration_s` | The queue transitions from active to idle (`lib/eventRows.js queueSessionStep`). |
 | `runTick` | `received`, `merged`, `filled`, `waiting_on_owner`, `exit_code` | `ravenseat run --once` finishes a stateless headless tick (`lib/supervisor.js runTickRow`). |
