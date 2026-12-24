@@ -525,6 +525,12 @@ export function cmdEdit() {
     const clientEdit = 'client' in field || 'runner' in field;
     if (clientEdit && ['running', 'picked', 'review'].includes(o.status) && TF.clientOf({ ...o, ...field }) !== TF.clientOf(o))
       die(`Not changed: ${id} is ${o.status}, so its client is fixed (release or cancel it first).`);
+    // A plugin's parked field gets its author and mark before the checks below, so they see what is stored.
+    if (PLUGIN_BY && 'parked' in field) {
+      const p = require('./lib/pluginActions.js').pluginParked(PLUGIN_BY, field.parked, { had: o.parked, now: new Date().toISOString() });
+      if (p.error) die(`Invalid change: ${p.error}`);
+      field.parked = p.val;
+    }
     const fresh = { ...o, ...field };
     if (clientEdit && !('runner' in field)) delete fresh.runner;
     if (clientEdit && !('client' in field)) delete fresh.client;

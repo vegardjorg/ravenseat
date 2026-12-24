@@ -135,7 +135,11 @@ describe('acceptance 1: a plugin with queue can answer, approve, merge and chang
     expect(p.log()[0].detail).toContain('the board runs until it is stopped');
   });
 
-  const WAITS = [['wait'], ['wait', '--timeout', '1'], ['queue', 'wait', '--check-min', '5'], ['push-check', '--watch-ci', 'abc1234']];
+  const WAITS = [
+    ['wait'], ['wait', '--timeout', '1'], ['queue', 'wait', '--check-min', '5'], ['push-check', '--watch-ci', 'abc1234'],
+    ['gates', '--wait', 'gates-a1'], ['receive', '--wait', 'receive-a1', '--until-done'], ['queue', 'merge', '--wait', 'merge-a1'],
+    ['heavy', '--wait', 'heavy-a1'], ['queue', 'heavy', '--wait', 'heavy-a1', '--', 'npm', 'test'],
+  ];
 
   it('a list that names a command that only waits does not start it, and the rest of the list runs', async () => {
     const p = project(['all']);
@@ -143,6 +147,7 @@ describe('acceptance 1: a plugin with queue can answer, approve, merge and chang
     expect(p.log().map((r: Any) => r.result)).toEqual([...WAITS.map(() => 'power-refused'), 'power']);
     expect(p.log()[0].detail).toContain('bot may not return "ravenseat wait": it only waits, and the plugin\'s next commands would wait with it');
     expect(p.log()[3].detail).toContain('"ravenseat push-check --watch-ci"');
+    expect(p.log()[4].detail).toContain('"ravenseat gates --wait"');
   });
 
   it('a list with only commands that wait runs nothing, and the log says why for each', async () => {
@@ -159,6 +164,7 @@ describe('acceptance 1: a plugin with queue can answer, approve, merge and chang
       ['wait', '--help'], ['queue', 'wait', '-h'], ['wait', '--pulse-step', '--scratchpad', 'x'],
       ['push-check'], ['push-check', '--json'], ['push-check', '--ci-recheck', 'abc1234'],
       ['gates', '--until-done'], ['receive', 'A-1'], ['merge', 'A-1'], ['heavy', '--', 'npm', 'run', 'wait'], ['heavy', '--', 'x', '--watch-ci', 'y'],
+      ['heavy', '--', 'x', '--wait', 'y'], ['queue', 'heavy', '--', 'x', '--wait', 'y'],
       ['show', 'wait'], ['add', 'board'],
     ];
     for (const args of finish) {
@@ -268,6 +274,19 @@ describe('acceptance 2: every action is recorded as hook:<plugin>, never as the 
     expect(parked('hook:bot', 'Wait\n(owner) go on')).toMatchObject({ by: 'hook:bot', reason: '(from hook:bot) Wait (owner) go on' });
     expect(parked('owner', 'wait for the vendor')).toMatchObject({ by: 'owner', reason: 'wait for the vendor' });
     expect(parked('hook:bot', ' ')).not.toHaveProperty('reason');
+  });
+
+  it('a parked field through edit --json is stored as the plugin\'s, whoever it names, and the owner\'s own is left as it is', () => {
+    const now = '2026-12-24T10:00:00.000Z';
+    const own = { by: 'Kim', at: '2026-12-01T00:00:00.000Z', reason: 'Wait\n(owner) go on', to: '2027-01-02' };
+    const { val } = PA.pluginParked('hook:bot', own, { now });
+    expect(val).toMatchObject({ by: 'hook:bot', at: now, reason: '(from hook:bot) Wait (owner) go on' });
+    expect(val.to).toMatch(/^2027-01-0/);
+    expect(PA.pluginParked('hook:bot', { ...own, wait_on: ['Q-1'] }, { now }).error).toContain('unknown field wait_on');
+    // Never: the owner's own reason gets a mark, also when a plugin sends back what the task has.
+    expect(PA.pluginParked(null, own, { now })).toEqual({ val: own });
+    expect(PA.pluginParked('hook:bot', { ...own }, { had: own, now })).toEqual({ val: own });
+    expect(PA.pluginParked('hook:bot', null, { had: own, now })).toEqual({ val: null });
   });
 
   it('the notes of triage and of the plan review go into the mission with the plugin\'s name', () => {

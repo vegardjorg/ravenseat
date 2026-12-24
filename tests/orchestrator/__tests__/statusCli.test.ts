@@ -298,6 +298,15 @@ describe('a plugin acts back (lib/pluginActions.js)', () => {
     expect(p.task('N-1').remarks).toEqual(['(from hook:bot) Approved by you']);
     expect([p.task('N-2').remarks, p.task('N-3').remarks]).toEqual([[expect.stringMatching(/Z \(from hook:bot\) Not now$/)], [expect.stringMatching(/Z \(from hook:bot\) Not this$/)]]);
 
+    // A parked field in edit --json is the plugin's too, whoever it names; the owner's own edit is stored as it is.
+    const field = (by: string) => JSON.stringify({ parked: { by, at: '2026-12-01T00:00:00.000Z', reason: 'You said so' } });
+    const byPlugin = p.asPlugin(['edit', 'N-1', '--json', field('Kim')]);
+    expect(byPlugin.code, byPlugin.out).toBe(0);
+    expect(p.task('N-1').parked).toMatchObject({ by: 'hook:bot', reason: '(from hook:bot) You said so' });
+    const byOwner = runNode(RAVENSEAT, ['edit', 'N-1', '--json', field('owner')], { env: p.env(), cwd: p.folder });
+    expect(byOwner.code, byOwner.out).toBe(0);
+    expect(p.task('N-1').parked).toMatchObject({ by: 'owner', reason: 'You said so' });
+
     // The same at add --reason, which is kept when the new task waits on a parked one.
     const parked = p.asPlugin(['park', 'N-1', '--reason', 'later']);
     expect(parked.code, parked.out).toBe(0);
