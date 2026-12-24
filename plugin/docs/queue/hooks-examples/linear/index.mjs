@@ -83,7 +83,7 @@ async function writeJson(file, o) {
     fs.writeFileSync(tmp, `${JSON.stringify(o, null, 2)}\n`);
     for (let i = 1; ; i++) {
       try {
-        fs.renameSync(tmp, file);
+        await fs.promises.rename(tmp, file);
         return;
       } catch (e) {
         if (i === 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(e?.code)) throw e;

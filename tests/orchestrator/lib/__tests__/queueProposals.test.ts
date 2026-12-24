@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 type Rules = { enabled: boolean; classes: string[]; maxEstimateMin: number | null; maxValue: number | null };
@@ -282,12 +283,7 @@ describe('queue.mjs proposals, add and orchestrator pulse (against a temporary r
     const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-linear-')));
     temporary.push(folder);
     const repo = path.join(folder, 'repo');
-    fs.mkdirSync(repo);
-    const g = (args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', ...args], { encoding: 'utf8', stdio: 'pipe' });
-    g(['init', '-q', '-b', 'main']);
-    fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
-    g(['add', '--', 'README.md']);
-    g(['commit', '-q', '-m', 'start']);
+    copyRepo(repo);
     const queueFile = path.join(folder, 'queue.json');
     fs.writeFileSync(queueFile, JSON.stringify({ limits: {}, resolved: [], tasks: [], proposals: { autoAccept: { enabled: true, classes: ['K'], maxEstimateMin: 600 } } }));
     fs.writeFileSync(path.join(folder, 'queue.config.json'), '{}');
