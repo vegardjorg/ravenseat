@@ -22,6 +22,9 @@
 // .claude/worktrees it is the folder above, read from the path and never from the worktree's .git, which a run can rewrite.
 // A call whose folders name two queue projects is denied before anything is read from either, except in the user's own
 // session with both open (projectsOf).
+// Also a deny for the orchestrator: a program or a word of a ravenseat call that is only known when the line runs (hidesBy).
+// Accepted limits, for every session here: a line that hands its command to another program (xargs, npx or Start-Process with
+// a variable, git for-each-repo) or to a script file is read no further than Claude's guards read it.
 // An ask is always a deny here, worded by lib/noDialog.js as with approvals.dialog off: that a dialog reaches a person is
 // not tried in a real run, and there is no owner's chat word to read.
 // PreInvocation: the line about `ravenseat takeover`, once per conversation and compaction (./takeoverReminder.js). Any
@@ -46,6 +49,7 @@ const PR = require('../../projectRoot.js');
 const PK = require('../../pathKey.js');
 const SC = require('../../shellCommands.js');
 const SR = require('../../secretReads.js');
+const CALLS = require('../../approval/calls.js');
 
 const CLIENT = 'antigravity';
 const SCRIPTS = path.resolve(__dirname, '..', '..', '..');
@@ -81,7 +85,9 @@ const BY_DENY = Object.freeze({
   kind: 'deny',
   rule: 'override-unread',
   guard: 'push',
-  reason: 'push-guard: the value of --by in this line is only known when it runs, so it could name the owner. Write it as a plain word.',
+  reason:
+    'push-guard: a word of this ravenseat call is only known when it runs (a variable, a substitution, a bracket, a brace list or an escape), so it could be --by or name the owner. ' +
+    'Write every word of the call as a plain word; a text with a $ in it goes without the $.',
 });
 
 /** Is every command of the line a call of the queue's own CLI? */
@@ -95,11 +101,25 @@ function canPush(command) {
   return !onlyQueue(line) && SC.looksLikePush(command);
 }
 
-/** Does a call of the queue's CLI take its --by from a variable or a substitution? */
+/** Does the line write a file by a redirect? Any `>` but one to another stream (`2>&1`) counts, one in quotes too. */
+const redirects = (command) => />(?!&\d(?:$|[\s;|&)]))/.test(command);
+
+/**
+ * Can a call of the queue's CLI in the line name the owner without the main session's rules seeing it? Then a word of it is
+ * built when it runs (any word: it can be the flag itself; also a flag with a cmd caret in it), the value of --by or
+ * --set-by is no plain word, or only PowerShell's reading of the line has the owner's flag. A word in single quotes counts
+ * too: they can stand in a string. Brackets and brace lists: SHELL_BUILT.
+ */
 const hidesBy = (command) =>
-  SC.commandList(command).commands.some(
-    (c) => SC.queueCall(c.t, c.i0) && c.t.some((w, i) => /^--by(?:=|$)/.test(w) && !/^[\w.:@-]+$/.test(w === '--by' ? (c.t[i + 1] ?? '') : w.slice('--by='.length))),
-  );
+  SC.commandList(command).commands.some((c) => {
+    if (!CALLS.callAt(c.t, c.i0)) return false;
+    const words = c.t.slice(c.i0 + 1);
+    const values = ['--by', '--set-by'].flatMap((flag) => CALLS.valuesOf(words, flag));
+    return words.some((w) => SC.isBuiltWord(w) || /^--?\w*\^/.test(w)) || values.some((v) => !/^[\w.:@-]+$/.test(v)) || CALLS.ownerFlagOf(words) !== null;
+  });
+
+/** The push guard's answer to an agent whose queue call has a `$`, a bracket or a brace outside single quotes (queueCallUnread). */
+const SHELL_BUILT = /is evaluated by the shell, so the guard cannot read the call/;
 
 /** Every text in a tool argument, the names in an object too. */
 function textsIn(value) {
@@ -410,8 +430,16 @@ function answerOf(r, guard) {
   return kind ? { kind, reason: r.reason, rule: r.rule, guard: r.guard ?? guard } : PASS;
 }
 
-/** The config with approvals.ask on: what asks there is the owner's to answer, and here a deny (see the header). */
-const asking = (cfg) => ({ ...cfg, approvals: { ...cfg.approvals, ask: true } });
+/**
+ * The config with approvals.ask on, and a program known only at run time asked about as for an agent (guards.unreadCommand,
+ * unless it is off): what asks there is the owner's to answer, and here a deny (see the header). The spread loses the
+ * configError of a file that does not parse, which is not enumerable: ownerShell asks that rule first.
+ */
+const asking = (cfg) => ({
+  ...cfg,
+  approvals: { ...cfg.approvals, ask: true },
+  guards: { ...cfg.guards, unreadCommand: SC.unreadMode(cfg.guards?.unreadCommand) === 'off' ? 'off' : 'all' },
+});
 
 /**
  * The main session's write of a control file, as hook-write-guard.mjs mainSessionAsk decides it (that one also answers),
@@ -452,17 +480,24 @@ function createHost({
   const typeOf = ({ conversationId, rootConversationId }, dirs) => runOf(conversationId, dirs, reads, env) ?? (rootConversationId ? 'helper' : null);
 
   /** The orchestrator's shell line: the main session's rules, then what holds for every session here (see the header). */
-  const ownerShell = (decideShell, input, command, cwd) => {
+  const ownerShell = (decideShell, input, command, cwd, logSecretRead) => {
     const tool = { name: 'Bash', input: { command } };
-    const k = asking(shellContext.k ?? reads.config());
-    const main = answerOf(decideShell(payloadOf(input, { agentType: null }, tool, cwd), { ...shellContext, k }), 'push');
-    if (main.kind !== 'pass') return main;
+    const cfg = shellContext.k ?? reads.config();
+    const k = asking(cfg);
+    // A broken config: the guard's answer to a deploy or a migration, after which it reads no other rule. So the rules
+    // are asked again with the defaults (k has no configError).
+    for (const settings of cfg.configError ? [cfg, k] : [k]) {
+      const main = answerOf(decideShell(payloadOf(input, { agentType: null }, tool, cwd), { ...shellContext, k: settings }), 'push');
+      if (main.kind !== 'pass') return main;
+    }
     if (canPush(command)) return PUSH_DENY;
     if (hidesBy(command)) return BY_DENY;
     // The queue's own CLI writes its files itself, and its gate runs with --evidence are the orchestrator's: queueRules off.
-    const queueRules = !onlyQueue(SC.commandList(command));
-    const files = { ...shellContext, k: { ...k, agentGuard: { enabled: true, except: [], queueRules } }, guardedTypes: () => new Set([AS_AGENT]), logSecretRead: () => {} };
+    // Not when its output goes to a file: that write is the shell's.
+    const queueRules = redirects(command) || !onlyQueue(SC.commandList(command));
+    const files = { ...shellContext, k: { ...k, agentGuard: { enabled: true, except: [], queueRules } }, guardedTypes: () => new Set([AS_AGENT]), logSecretRead };
     const r = decideShell(payloadOf(input, { agentType: AS_AGENT }, tool, cwd), files);
+    if (r?.rule === 'queue-command' && SHELL_BUILT.test(r.reason)) return BY_DENY;
     return FILE_RULES.has(r?.rule) ? answerOf(r, 'push') : PASS;
   };
 
@@ -542,17 +577,21 @@ function createHost({
 
     assessShell: async (input, context) => {
       const { decideShell } = await guards();
-      const command = input.tool.name === 'run_command' ? input.tool.input.CommandLine : input.tool.input.Input;
+      const written = input.tool.name === 'run_command' ? input.tool.input.CommandLine : input.tool.input.Input;
+      // Bash's `>|` writes the file as `>` does, and the guards read it as a pipe; after an escape it is a pipe.
+      const command = written.replace(/(?<![\\^`])>\|/g, '>');
       let worst = PASS;
+      let noted = null; // guards.secretReads "log" in the orchestrator's line: one row, when the line goes on
       for (const cwd of new Set(shellDirs(input, readings))) {
         const answer = context.agentType
           ? answerOf(decideShell(payloadOf(input, context, { name: 'Bash', input: { command } }, cwd), shellContext), 'push')
-          : ownerShell(decideShell, input, command, cwd);
+          : ownerShell(decideShell, input, command, cwd, (_p, _k, rule) => (noted = rule));
         if (answer.kind === 'deny') return answer;
         if (SR.shellReadsBoardKey(command, { folder: reads.dataFolder(), cwd, shell: 'powershell' })) return KEY_DENY;
         if (answer.kind !== 'pass') worst = answer;
         if (elapsed() >= BUDGET_MS) break; // decide() makes it a deny
       }
+      if (noted && worst.kind === 'pass') record({ guard: 'secrets', rule: noted, decision: 'log', input: payloadOf(input, context, input.tool) });
       return worst;
     },
 

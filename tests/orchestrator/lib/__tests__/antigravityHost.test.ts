@@ -110,11 +110,41 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     }
   });
 
+  it('a queue call with its owner mark or any other word built at run time, so --by can not hide in it', async () => {
+    await lines(
+      ['ravenseat approve A-1 $BY owner', 'ravenseat approve A-1 --by "$WHO"', 'ravenseat settings set x y --set-by $WHO', 'ravenseat approve A-1 $(cat args)', 'npx ravenseat approve A-1 --by $WHO', 'npx ravenseat approve A-1 $BY', 'ravenseat status; ravenseat approve A-1 --set-by=$WHO', 'bash -c "ravenseat approve A-1 \'$BY\' owner"', "eval ravenseat approve A-1 '$BY' owner", 'ravenseat approve A-1 {--by,owner}', "ravenseat approve A-1 ('--b'+'y') owner", 'ravenseat approve A-1 --b`y owner', 'ravenseat approve A-1 --b^y owner'],
+      /plain word|word for word|allowed for queue agents|owner/,
+    );
+  });
+
+  it('a program known only at run time, which could be a push, alone or beside other commands', async () => {
+    await lines(['$x$y $p$q origin b', 'x=gi; y=t; $x$y $p origin b', 'ravenseat status; $x$y $p$q origin b', '$(cat prog) origin b', 'bash -c "$LINE"', 'npm run lint; $x origin b', '. $x', 'ravenseat merge A-1; . $x origin b'], /cannot read|write|not for queue agents/);
+  });
+
+  it('a deploy or migration line while queue.config.json does not parse, and the owner values as before', async () => {
+    const file = path.join(path.dirname(root), 'broken.config.json');
+    fs.writeFileSync(file, '{ "deployCommands": ["fake-deploy prod"], ');
+    // As lib/queueConfig.js config() gives it: not enumerable, so a spread loses it.
+    const k = Object.defineProperty(config(), 'configError', { value: { file, message: 'broken' }, enumerable: false });
+    const host = hostWith({ config: () => k }, { shellContext: { k, git: () => null, readEnvironment: () => null, dataFolder: () => data, configFile: () => file } });
+    for (const line of ['supabase db push', 'fake-deploy prod']) {
+      const answer = await shell({ conversationId: TOP }, line, host);
+      expect(answer.decision, line).toBe('deny');
+      expect(answer.reason, line).toMatch(/config unreadable/);
+    }
+    for (const line of [`ravenseat approve A-1 ${byOwner}`, 'cp a data/queue.json', push]) expect((await shell({ conversationId: TOP }, line, host)).decision, line).toBe('deny');
+    expect(await shell({ conversationId: TOP }, 'ravenseat status', host)).toEqual({});
+  });
+
   it('a protected write, by a write tool and in a shell line', async () => {
     for (const rel of ['data/queue.json', 'data/owner-log.json', 'queue.config.json', 'CLAUDE.md', '.claude/settings.json', '.agents/hooks.json']) {
       for (const tool of ['write_file', 'edit_file']) await denied([tool, { TargetFile: path.join(root, rel) }], /guard|Held/i);
     }
     await lines(['echo x > CLAUDE.md', 'echo x > data/queue.json', 'cp a data/queue.json', 'ravenseat status; cp a data/queue.json', 'git config core.hooksPath x'], /guard/i);
+    // A redirect of the queue's own command writes the file too.
+    await lines([`echo \\>| ravenseat approve A-1 ${byOwner}`], /guard/i); // an escaped > and a real pipe
+    const evidence = ['data/gate', 'evidence.json'].join('-');
+    await lines(['ravenseat status > data/queue.json', 'ravenseat status 2> data/queue.json', 'ravenseat status >>data/queue.json', 'ravenseat status >| data/queue.json', 'echo x >| data/queue.json', `ravenseat status > ${evidence}`, `ravenseat status &> ${evidence}`], /guard/i);
   });
 
   it('a read of the stored board key, by read_file and in a shell line, with guards.secretReads at its default', async () => {
@@ -146,6 +176,7 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
     const work = [
       'ravenseat takeover', 'ravenseat fill --scratchpad x', 'ravenseat receive A-1', 'ravenseat merge A-1', 'ravenseat wait --pulse', 'ravenseat pulse-check',
       'ravenseat resume A-1 --reason fix --from orchestrator', 'ravenseat approve A-1 --by orchestrator', `ravenseat question A-1 --text "should the owner ${push} now?"`,
+      'ravenseat status > out.txt', 'ravenseat gates --full --evidence 2>&1', 'ravenseat question A-1 --text "is a > b?"', 'for f in a b; do wc -l "$f"; done', 'npx vitest run "$FILE"',
       'git status', 'git --version', 'git log --grep push', 'git commit -m "stop the push" -- src/a.js', 'git worktree list', 'npm run lint', 'ravenseat gates --full --evidence', 'cat data/queue.json', 'cat src/a.js',
     ];
     for (const line of work) expect(await shell({ conversationId: TOP }, line), line).toEqual({});
@@ -174,6 +205,9 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
       settings.guards = { secretReads: mode };
       recorded.length = 0;
       expect(await call({ conversationId: TOP }, 'read_file', { Path: path.join(root, '.env') })).toEqual({});
+      expect(recorded.map((r) => `${r.guard} ${r.rule} ${r.decision}`)).toEqual(rows);
+      recorded.length = 0;
+      expect(await shell({ conversationId: TOP }, 'cat .env')).toEqual({});
       expect(recorded.map((r) => `${r.guard} ${r.rule} ${r.decision}`)).toEqual(rows);
     }
   });

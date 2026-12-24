@@ -86,21 +86,27 @@ registers a hook or writes a file.
   line first and the attempt id when `pick` reserved one; save the final reply as the report file the line names.
 - Hooks: `ravenseat setup --client antigravity` shows the plugin it would install in `.agents/plugins/ravenseat`
   (`--scope global`: in `~/.gemini/config/plugins`), and `--apply` installs it with a backup and an `--undo`. Its hooks
-  then ask Claude's own write and push guards (`policyAntigravity.js`). A conversation the queue started, or any one in a
-  folder under `.claude/worktrees` (your own worktrees there too), gets a queue agent's answers, by the rules of the
-  project above that folder. So does one in a worktree elsewhere that is on a queue branch or detached. Any other one in
-  the project gets the main session's, also a queue role you start by hand in the main tree. Outside a queue project
-  every call passes, except a file path the hook cannot read safely (a colon, or a trailing dot or space). The owner's
-  "push" in the Antigravity chat is not read: push from your own terminal. Setup refuses when the policy host does not load.
+  then ask Claude's own write, push and read guards (`policyAntigravity.js`). A conversation the queue started, or any
+  one in a folder under `.claude/worktrees` (your own worktrees there too), gets a queue agent's answers, by the rules of the
+  project above that folder. So does one in a worktree elsewhere that is on a queue branch or detached. So does a
+  subagent (a `rootConversationId` that is not its own id). Any other one in the project is the orchestrator, also a
+  queue role you start by hand in the main tree: it gets the main session's answers, and on top of them a push, an owner
+  value (`--by owner`, an override), a write of a state or control file, the stored board key and the reads below are
+  always denied, whatever the approval settings say. A question to you is a deny too: do that step from your own terminal
+  or on the board. Write a `ravenseat` call and the name of a program as plain words there: one with a variable, a
+  substitution or a `$` in a text is denied. Outside a queue project every call passes, except a file path the hook
+  cannot read safely (a colon, or a trailing dot or space). The owner's "push" in the Antigravity chat is not read: push from your own terminal. Setup refuses when the policy host does not load.
 - Read-only for now, for every task: the hooks have not been tried in a real Antigravity run, and whether they fire
   inside its subagents is open. So the printed line never gives write tools or a `share`/`branch` workspace,
   whatever the role, and `add` and `edit` warn when an Antigravity task has class K, D or D+, as for Codex. Class U fits.
 - With write tools off the subagent has no search, list or shell tool: it reads the files the mission names by path
   (`read_file`), and the printed line says so. Seen with agy 1.6.0 on 2026-12-19 (`READ_ONLY_SUBAGENT_TOOLS` in
   `lib/clients/antigravity/facts.js`).
-- Private files: `privatePaths` with `"read": false` does not hold in an Antigravity run yet. `read_file` also reads
-  outside the active workspace (the main tree, `.git`), so the workspace keeps nothing closed. For queue agents the
-  installed hooks close only the stored board key, not `privatePaths`. Keep such files out of reach until then.
+- Private files: with the hooks installed, `read_file` and `read_resource` are denied a `privatePaths` entry with
+  `"read": false` and the stored board key, for the orchestrator and for queue agents, and secret files such as `.env`
+  when `guards.secretReads` is `block`. A shell command can still read a private path, and the hooks have not been tried in
+  a real run (above). `read_file` also reads outside the active workspace (the main tree, `.git`), so without the hooks
+  nothing is closed. Keep such files out of reach until then.
 - A fix round: `resume` prints a new hand run with the round's mission (the line above). Only when `resume` can name
   the agent that delivered does it print a `send_message` line to continue that agent instead (`continueLine`). That
   agent still has write tools off, so it can correct its report (class U) but not fix code; ignore "commit" in the brief
