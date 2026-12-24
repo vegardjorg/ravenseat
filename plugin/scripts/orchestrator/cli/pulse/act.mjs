@@ -23,6 +23,7 @@ import { logEvent } from '../events.mjs';
 import { readStallState, writeStallState } from '../idleOk.mjs';
 import { evidenceReader } from '../merge.mjs';
 import { autoThreshold, batchDecision } from '../merge/batchSlotLine.mjs';
+import { taskMergeHold } from '../projects.mjs';
 import { findDeliveries, findWithoutAgent, logTime, reviewReportsFor } from '../tracks.mjs';
 import {
   autoReady, autoReadyFacts, baseFact, baseHead, branchTip, busyIds, taskTip, fromTrackWorktree, gateSnapshot, mergeLockWait, mergingIds, redOutput, resumableGone, runFacts, runTips, scratchText,
@@ -351,12 +352,19 @@ export function runAutoBatch(ids, { say = (l) => console.log(l) } = {}) {
       say(`${hold} Nothing was done; ${BM.againText(given, 'the pulse after the hold tries again')}.`);
       return { ran: false, steps: [], left: [], refused: 'merges are held' };
     }
+    // MERGE-HOLD-TASK-1: the same for a hold on one of them; the next pulse starts the others without it.
+    const one = heldTask(queue, ids);
+    if (one) {
+      const given = BM.writeAutoMemory(FOLDER, {}, { takesBack: BM.autoKey(ids, base) });
+      say(`AUTO BATCH: ${one.id} ${one.reason}. Nothing was done; ${BM.againText(given, 'the next pulse tries the others')}.`);
+      return { ran: false, steps: [], left: [], refused: `${one.id} is held` };
+    }
     const memory = BM.readAutoMemory(FOLDER);
     const refused = BM.autoRunRefusal({
       ids,
       threshold: autoThreshold(),
       known: (queue.tasks ?? []).map((o) => o.id),
-      ...BM.autoRunFacts(withReports(autoReadyFacts(queue, findDeliveries(queue))), AU.modeOf(CONFIG)),
+      ...BM.autoRunFacts(readyFacts(queue, findDeliveries(queue)), AU.modeOf(CONFIG)),
       memory,
       base,
     });
@@ -384,6 +392,7 @@ export function autoRunSteps(ids, { say, key = null, memory = null }) {
   let left = [];
   let lost = false;
   let held = false;
+  let skipped = false;
   // BM-AUDIT-2 (P1-4.2): the plan as JSON (merge --batch --plan --json, lib/batchMerge.js planFromJson), never a regex on
   // its text: a NOTE or WARN line, or a new wording, cannot be read as a task id. Its text lines go to the run's log.
   const plan = run(['merge', '--batch', '--plan', '--json', ...ids], AUTO_PLAN_MS);
@@ -433,6 +442,13 @@ export function autoRunSteps(ids, { say, key = null, memory = null }) {
         say(`${waits} Stopped before ${CLI} ${step.args.join(' ')}.${again}`);
         break;
       }
+      // MERGE-HOLD-TASK-1: a hold on one task set while the run goes: its step is left out, the others go on.
+      const one = heldTask(read(), step.args);
+      if (one) {
+        left.push(one);
+        skipped = true;
+        continue;
+      }
       const r = run(step.args, AUTO_STEP_MS);
       say(`AUTO BATCH ${CLI} ${step.args.join(' ')}: exit ${r.code}`);
       if (r.out) say(r.out);
@@ -452,6 +468,8 @@ export function autoRunSteps(ids, { say, key = null, memory = null }) {
       }
     }
     for (const l of left) say(`AUTO BATCH left ${l.id}: ${l.reason}`);
+    if (skipped && !steps.length && !lost)
+      say(`AUTO BATCH: nothing was merged; ${BM.againText(!key || BM.writeAutoMemory(FOLDER, {}, { takesBack: key }), 'the next pulse tries the others')}.`);
   }
   logEvent([{
     schema_v: 1, time: new Date().toISOString(), event: 'auto-batch', action: 'ran', ids,
@@ -505,12 +523,13 @@ export function spawnAutoBatch(ids, { onError = null } = {}) {
  * automatic merge of that task (fail closed). A task whose recorded review is not of its tip needs no transcript read.
  * `launched`: why a task a launcher started waits for a merge by hand, or null (PLUGIN-DECIDE-2, lib/trackLauncher.js
  * launcherHold); set here because all three automatic paths take their facts through this function.
- * `reader` and `config` are for a test double.
+ * A hold on the task (`hold`, readyFacts) goes in the same field: it too waits for a person. `reader` and `config` are
+ * for a test double.
  */
 export function withReports(facts, reader = reviewReportsFor, config = CONFIG) {
   const { launcherHold } = require('./lib/trackLauncher.js');
   return facts.map((fact) => {
-    const c = { ...fact, launched: launcherHold(config, fact.task) };
+    const c = { ...fact, launched: fact.hold ?? launcherHold(config, fact.task) };
     if (!c.task.review_reviewers?.length || c.task.review_sha !== c.tip) return { ...c, reports: null };
     try {
       return { ...c, reports: reader(c.task) };
@@ -520,9 +539,21 @@ export function withReports(facts, reader = reviewReportsFor, config = CONFIG) {
   });
 }
 
+/** The ready tasks' facts for the automatic merges, with the hold on each one (MERGE-HOLD-TASK-1, `hold`). */
+const readyFacts = (queue, found, x) => withReports(autoReadyFacts(queue, found, x).map((c) => ({ ...c, hold: taskMergeHold(queue, c.task) })));
+
+/** The first of `ids` that `pause --merges --task` holds back now, as { id, reason }, or null (MERGE-HOLD-TASK-1). */
+function heldTask(queue, ids) {
+  for (const o of queue.tasks ?? []) {
+    const reason = ids.includes(o.id) ? taskMergeHold(queue, o) : null;
+    if (reason) return { id: o.id, reason };
+  }
+  return null;
+}
+
 /** The ids that only a launcher's hold keeps out of the automatic merges: a person may merge them now. Pure. */
 export function launchedOnly(facts) {
-  const held = new Set(facts.filter((c) => c.launched).map((c) => c.id));
+  const held = new Set(facts.filter((c) => c.launched && !c.hold).map((c) => c.id));
   return BM.autoReviewed(facts.map((c) => ({ ...c, launched: null }))).facts.map((c) => c.id).filter((id) => held.has(id));
 }
 
@@ -546,6 +577,12 @@ export function singlesText({ ids, byHand = [], why }) {
 export function autoBatchStep(queue, { found = [], now = Date.now(), entries = evidenceReader() } = {}) {
   const none = { started: false, active: false, lines: [], quiet: [] };
   try {
+    // MERGE-HOLD-TASK-1: a held task in review is named once with its reason (the log keeps it), whatever the settings.
+    if (queue.merge_hold != null && !fromTrackWorktree())
+      for (const o of queue.tasks ?? []) {
+        const reason = o.status === 'review' ? taskMergeHold(queue, o) : null;
+        if (reason) note('merge', { task: o.id, head: null, kind: 'skip', reason });
+      }
     const threshold = autoThreshold();
     const memory = BM.readAutoMemory(FOLDER);
     const batch = BM.readAutoLock(FOLDER, { now, name: BM.BATCH_RUN_LOCK });
@@ -564,17 +601,17 @@ export function autoBatchStep(queue, { found = [], now = Date.now(), entries = e
     if (held) return none;
     if (!threshold) {
       const why = BM.batchHold(memory, baseHead()).all;
-      const all = why ? withReports(autoReadyFacts(queue, found, { entries })) : [];
+      const all = why ? readyFacts(queue, found, { entries }) : [];
       const ids = BM.autoReviewed(all).facts.map((c) => c.id);
       const byHand = launchedOnly(all);
       return ids.length || byHand.length ? singles(ids, why, [], byHand) : none;
     }
-    const all = withReports(autoReadyFacts(queue, found, { entries }));
+    const all = readyFacts(queue, found, { entries });
     // AUTO-MERGE-REVIEW-1: a task whose chosen reviewers have not all reported, or a launcher started, is in neither the count nor a run. It is
     // named when that kept it out of something: a merge of one (autonomy on) or a count over the threshold.
     const { facts, left } = BM.autoReviewed(all);
     if ((AU.modeOf(CONFIG) !== 'off' || all.length > threshold) && !fromTrackWorktree())
-      for (const x of left) note('merge', { task: x.id, head: x.tip, kind: 'skip', reason: x.reason });
+      for (const x of left.filter((l) => !all.find((c) => c.id === l.id)?.hold)) note('merge', { task: x.id, head: x.tip, kind: 'skip', reason: x.reason });
     const lock = BM.readAutoLock(FOLDER, { now });
     const base = baseHead();
     const d = batchDecision({ queue, ready: facts.map((c) => c.id), lock, memory, base });
@@ -826,7 +863,7 @@ export function stallItems(live, seen, { startState, found, keep, goneList, wait
       startable: startState.startIds ?? [],
       unreceived: (keep ?? []).map((d) => d.id),
       // MERGE-HOLD-1: a task that waits only on the merge hold is not work that could run, so it never makes a STALL.
-      ready: L.mergeHoldOf(live, now) ? [] : autoReady(seen, found, { entries }),
+      ready: L.mergeHoldOf(live, now) ? [] : autoReady(seen, found, { entries }).filter((id) => !heldTask(live, [id])),
       noAgent,
     });
     if (!work.length) return [];

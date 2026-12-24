@@ -173,7 +173,7 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
  * Not covered (AM-1 review L2): the `launcher.command` setting and `supervise --auto-merge` on the parked
  * feat/extension-seams branch; autoMergeRefusal reads only tracks.launch, so that branch needs its own refusal.
  */
-function tick(tracks: object, { args: argsFor = null, drain = null, more = [] }: { args?: string[] | null; drain?: object | null; more?: object[] } = {}) {
+function tick(tracks: object, { args: argsFor = null, drain = null, more = [], extra = {} }: { args?: string[] | null; drain?: object | null; more?: object[]; extra?: object } = {}) {
   const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-runonce-am-')));
   temps.push(folder);
   const repo = path.join(folder, 'repo');
@@ -191,6 +191,7 @@ function tick(tracks: object, { args: argsFor = null, drain = null, more = [] }:
     resolutions: {},
     limits: { maxConcurrent: 5, maxDPlus: 1, maxPerDomain: 7, maxDb: 6 },
     ...(drain ? { drain } : {}),
+    ...extra,
   };
   fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify(queue, null, 2));
   const configFile = path.join(folder, 'queue.config.json');
@@ -237,11 +238,13 @@ describe('run --once --auto-merge --dry-run through the CLI (AM-1b)', { concurre
   });
 
   it('no launcher any more: the task one started is held with a line, and the in-chat one is merged (PLUGIN-DECIDE-2)', async () => {
-    const more = [{ id: 'IN-CHAT-K', title: 'In chat', domain: 'other', class: 'K', status: 'review', branch: 'queue/IN-CHAT-K', waiting_on: [], attempts: [{ id: 'a1' }] }];
-    const r = await tick({}, { more });
+    const inChat = (id: string) => ({ id, title: id, domain: 'other', class: 'K', status: 'review', branch: `queue/${id}`, waiting_on: [], attempts: [{ id: 'a1' }] });
+    // MERGE-HOLD-TASK-1: a hold on one task (pause --merges --task) holds that one only.
+    const extra = { merge_hold: { tasks: { 'ASKED-K': { since: '2026-12-24T10:00:00.000Z', reason: 'asked in chat' } } } };
+    const r = await tick({}, { more: [inChat('IN-CHAT-K'), inChat('ASKED-K')], extra });
     const summary = JSON.parse(r.out.slice(r.out.indexOf('{'), r.out.lastIndexOf('}') + 1));
     expect(summary.merged).toEqual([{ id: 'IN-CHAT-K', dryRun: true }]);
-    expect(summary.held).toEqual([expect.stringMatching(/^HELD LAUNCHED-K: a launcher started it, .*tracks\.autoMerge/)]);
+    expect(summary.held).toEqual([expect.stringMatching(/^HELD ASKED-K: held back from automatic merge .*asked in chat/), expect.stringMatching(/^HELD LAUNCHED-K: a launcher started it, .*tracks\.autoMerge/)]);
   });
 
   // KS-S7-REST-1 (STALL-1 review L1): run --once itself on a drained queue, not stopped earlier by the stale path.

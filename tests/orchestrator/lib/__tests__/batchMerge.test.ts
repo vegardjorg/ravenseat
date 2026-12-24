@@ -1434,6 +1434,42 @@ describe('AUTO-BATCH: pulse-check starts the batch merge itself (temp repos, the
     expect(held.ranSteps()).toEqual([]);
     expect(held.find('A').status).toBe('review');
   });
+
+  const safe = (p: ReturnType<typeof project>) => {
+    const file = path.join(p.folder, 'queue.config.json');
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), autonomy: { transitions: 'safe' } }));
+  };
+
+  it('MERGE-HOLD-TASK-1: a held task is merged neither in the batch nor alone, the others are, the pulse says why once, and --off lets it go', async () => {
+    const p = autoProject(1);
+    safe(p);
+    for (const id of ['A', 'B', 'C']) p.track(id, { [`${id.toLowerCase()}.txt`]: `${id}\n` });
+    const set = await p.run('pause', '--merges', '--task', 'A', '--reason', 'asked in chat');
+    expect(set.code, set.out).toBe(0);
+    const batch = (await p.run('pulse-check', '--include-owner')).out;
+    expect(batch).toMatch(/AUTO BATCH started for B C \(/);
+    expect(batch.match(/AUTO SKIP A \(merge\): held back from automatic merge .*asked in chat/g) ?? [], batch).toHaveLength(1);
+    expect(['A', 'B', 'C'].map((id) => p.find(id).status), batch).toEqual(['review', 'done', 'done']);
+    // Alone now, which autonomy safe would merge.
+    const alone = (await p.run('pulse-check', '--include-owner')).out;
+    expect(alone).not.toMatch(/AUTO MERGE|AUTO SKIP A/);
+    expect(p.find('A').status).toBe('review');
+    expect((await p.run('pause', '--merges', '--off', '--task', 'A')).code).toBe(0);
+    const after = (await p.run('pulse-check', '--include-owner')).out;
+    expect(after).toMatch(/AUTO MERGE started for A \(/);
+    expect(p.find('A').status, after).toBe('done');
+  });
+
+  it('MERGE-HOLD-TASK-1: a hold that cannot be read keeps that task from the automatic merge, and only that one', async () => {
+    const p = autoProject(3);
+    safe(p);
+    for (const id of ['A', 'B']) p.track(id, { [`${id.toLowerCase()}.txt`]: `${id}\n` });
+    const file = path.join(p.folder, 'queue.json');
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), merge_hold: { tasks: { A: 'x' } } }));
+    const o = (await p.run('pulse-check', '--include-owner')).out;
+    expect(o).toMatch(/AUTO SKIP A \(merge\): its merge hold cannot be read/);
+    expect(['A', 'B'].map((id) => p.find(id).status), o).toEqual(['review', 'done']);
+  });
 });
 
 describe('AUTO-BATCH r3: the run itself (cmdAutoBatchRun, temp repos) refuses what the pulse did not decide', { concurrent: true, timeout: 240_000 }, () => {
@@ -1488,8 +1524,38 @@ describe('AUTO-BATCH r3: the run itself (cmdAutoBatchRun, temp repos) refuses wh
     remember(ids);
     setAuto(0);
     await refused(ids, /merge\.autoBatch is 0 \(off\)/);
-    // The control: on again, the started set on this base runs, one batch gate.
     setAuto(3);
+    // (d) MERGE-HOLD-TASK-1: a hold on one of them set after the pulse started the set, before the run and between its plan
+    // and its merge. Nothing merges, and the start is given back, so the next pulse takes the others.
+    await p.run('pause', '--merges', '--task', 'A', '--reason', 'asked in chat');
+    const memoryKey = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'auto-batch.json'), 'utf8')).key;
+    const early = await autoRun(ids);
+    expect(early.out).toMatch(/A held back from automatic merge .*asked in chat.* Nothing was done/);
+    expect(memoryKey()).toBeUndefined();
+    remember(ids);
+    const act = path.join(path.dirname(pulse), 'pulse', 'act.mjs');
+    const steps = path.join(p.folder, 'auto-steps.mjs');
+    fs.writeFileSync(
+      steps,
+      [
+        "import { pathToFileURL } from 'node:url';",
+        `const m = await import(pathToFileURL(${JSON.stringify(act)}).href);`,
+        `const BM = (await import(pathToFileURL(${JSON.stringify(path.resolve(path.dirname(pulse), '..', 'lib', 'batchMerge.js'))}).href)).default;`,
+        `const key = ${JSON.stringify(BM.autoKey(ids, p.g(['rev-parse', 'develop'])))};`,
+        `BM.takeAutoLock(${JSON.stringify(p.folder)}, { key });`,
+        `m.autoRunSteps(${JSON.stringify(ids)}, { say: (l) => console.log(l), key });`,
+        `BM.releaseAutoLock(${JSON.stringify(p.folder)});`,
+        '',
+      ].join('\n'),
+    );
+    const mid = await spawnAsync(process.execPath, [steps], { env: { ...p.env, QUEUE_STUCK_PIGGYBACK: 'off' }, cwd: p.repo, timeout: 120_000 });
+    expect(mid.stdout, mid.stderr).toMatch(/AUTO BATCH left A: held back from automatic merge/);
+    expect(memoryKey()).toBeUndefined();
+    expect(p.ranSteps()).toEqual([]);
+    for (const id of ids) expect(p.find(id).status).toBe('review');
+    await p.run('pause', '--merges', '--off', '--task', 'A');
+    remember(ids);
+    // The control: on again, the started set on this base runs, one batch gate.
     const ok = await autoRun(ids);
     expect(ok.out).toMatch(/AUTO BATCH .* merge --batch A B C D: exit 0/);
     expect(ok.code).toBe(0);

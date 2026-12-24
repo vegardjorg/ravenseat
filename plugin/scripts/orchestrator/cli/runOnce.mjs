@@ -20,6 +20,7 @@ import path from 'node:path';
 
 import { a, CLI, CONFIG, die, FOLDER, HERE, L, MAIN_TREE, read, readCursor, require, val } from './context.mjs';
 import { logEvent } from './events.mjs';
+import { taskMergeHold } from './projects.mjs';
 
 const SUP = require('./lib/supervisor.js');
 const RH = require('./lib/logic/reviewHold.js');
@@ -68,6 +69,11 @@ export function autoMergeRefusal(config, autoMerge) {
 export function launchedHeld(config, tasks, ids) {
   const { launcherHold } = require('./lib/trackLauncher.js');
   return (tasks ?? []).filter((o) => ids.includes(o.id) && launcherHold(config, o)).map((o) => o.id);
+}
+
+/** The ready tasks `pause --merges --task` holds back, each { id, reason } (MERGE-HOLD-TASK-1, cli/projects.mjs taskMergeHold). */
+export function taskHolds(queue, ids) {
+  return (queue.tasks ?? []).filter((o) => ids.includes(o.id)).map((o) => ({ id: o.id, reason: taskMergeHold(queue, o) })).filter((x) => x.reason);
 }
 
 export function cmdRunOnce() {
@@ -175,13 +181,20 @@ export function cmdRunOnce() {
       const now = read();
       const candidates = SUP.findReadyToMerge(now);
       const launched = launchedHeld(CONFIG, now.tasks, candidates);
+      const one = taskHolds(now, candidates);
       summary.held = [
+        ...one.map((x) => `HELD ${x.id}: ${x.reason}`),
         ...RH.heldLines(now.tasks ?? [], { cli: CLI, what: 'auto-merge' }),
         ...launched.map((id) => `HELD ${id}: a launcher started it, so it ran without the agent guards; skipped by auto-merge. Run ${CLI} merge ${id} after a look. ${LET_MERGE}`),
       ];
-      for (const id of candidates.filter((x) => !launched.includes(x))) {
+      for (const id of candidates.filter((x) => !launched.includes(x) && !one.some((h) => h.id === x))) {
         if (dryRun) {
           summary.merged.push({ id, dryRun: true });
+          continue;
+        }
+        const late = taskHolds(read(), [id])[0]; // the merges before this one took minutes: a hold may have come on
+        if (late) {
+          summary.held.push(`HELD ${id}: ${late.reason}`);
           continue;
         }
         const r = runStep(['merge', id, '--without-fill'], TIMEOUTS.merge);
