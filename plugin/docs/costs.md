@@ -280,7 +280,9 @@ were skipped.
 
 ## Measured: this repo built with Ravenseat, on Opus 5.5 and 5.6
 
-This repo, all sessions and agents, checks and fix rounds included. List prices of each model.
+This repo, all sessions and agents, checks and fix rounds included. List prices of each model. The queue columns include
+some reviewers on Sonnet 5.5 at half the price. With everything priced as Opus, the queue is 0.051 (Opus 5.5) and 0.099
+(Opus 5.6) USD per turn, and 16.4 and 16.8 USD per 1,000 lines.
 
 | | Plain chat, Opus 5.5 (27 October to 24 November 2026) | With the queue, Opus 5.5 (6 to 21 December) | With the queue, Opus 5.6 (21 to 24 December) |
 |---|---|---|---|
@@ -416,7 +418,8 @@ thinking spike from outside the project (see the drift under the median cost per
 
 **Per delivered work the fall is less certain.** Cost per commit went from 6.56 to 3.27 USD (the after figure runs to
 6 December). Cost per 1,000 inserted lines went from 11.7 to 9.4 USD over that whole period, but was 13.2 from
-8 November to 6 December, so it did not fall in every period.
+8 November to 6 December, so it did not fall in every period. Unlike the table, these figures count all models used in
+the period (some Opus 4.8 and Fable 5.1 in September), all priced at Opus 5.5 rates.
 
 **How much of that is context size.** The cost line predicts about 2.0 times for the main chat (464k against 190k), so
 context size accounts for most of the main-chat gain. The main chat also moved from mostly high or xhigh effort to
