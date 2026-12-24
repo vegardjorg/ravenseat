@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const CR = require('../../../../plugin/scripts/orchestrator/lib/clientRunner.js') as any;
@@ -289,16 +289,12 @@ describe('the start is refused', () => {
   it('a folder in the worktree that cannot be read, since a settings file could lie there', () => {
     const { payload } = setup();
     put(payload.worktree, { 'shut/x': 'x' });
-    const readdir = fs.readdirSync;
-    const spy = vi.spyOn(fs, 'readdirSync').mockImplementation(((f: string, o: object) => {
-      if (String(f).includes('shut')) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
-      return readdir(f, o as never);
-    }) as never);
-    try {
-      expect(CR.checkStart(payload, ok)).toContain('could not be read');
-    } finally {
-      spy.mockRestore();
-    }
+    const readdir = (f: string, o: { withFileTypes: true }) => {
+      if (f.endsWith('shut')) throw new Error('EACCES');
+      return fs.readdirSync(f, o);
+    };
+    expect(CR.checkStart(payload, ok)).toBeNull();
+    expect(CR.checkStart(payload, { ...ok, readdir })).toContain('could not be read');
   });
 
   it('not for a locked file only the main checkout has; one the worktree has too must be readable', () => {
@@ -306,19 +302,14 @@ describe('the start is refused', () => {
     const lock = '.claude/scheduled_tasks.lock';
     put(payload.root, { ...same, [lock]: 'x' });
     put(payload.worktree, same);
-    const deps = { ...ok, baseFiles: () => new Map() };
-    const read = fs.readFileSync;
-    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((f: string, o: object) => {
-      if (f === path.join(payload.root, lock)) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
-      return read(f, o as never);
-    }) as never);
-    try {
-      expect(CR.checkStart(payload, deps)).toBeNull();
-      put(payload.worktree, { [lock]: 'x' });
-      expect(CR.checkStart(payload, deps)).toContain('could not be compared');
-    } finally {
-      spy.mockRestore();
-    }
+    const readFile = (f: string) => {
+      if (f === path.join(payload.root, lock)) throw new Error('EBUSY');
+      return fs.readFileSync(f);
+    };
+    const deps = { ...ok, baseFiles: () => new Map(), readFile };
+    expect(CR.checkStart(payload, deps)).toBeNull();
+    put(payload.worktree, { [lock]: 'x' });
+    expect(CR.checkStart(payload, deps)).toContain('could not be compared');
   });
 
   it('a base branch name that both a local and a remote branch have', () => {

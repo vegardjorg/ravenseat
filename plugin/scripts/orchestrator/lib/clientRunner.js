@@ -137,11 +137,11 @@ const NOT_SEARCHED = new Set(['node_modules', '.git']);
  * follows a folder link (tried with git, 2026-12-24). Here no link is followed, so settings that can only be reached
  * through a link to another folder are not seen. Throws when a folder cannot be read.
  */
-function nestedIn(root, names, rel = '', out = []) {
-  for (const e of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+function nestedIn(root, names, d, rel = '', out = []) {
+  for (const e of d.readdir(path.join(root, rel), { withFileTypes: true })) {
     const at = rel ? `${rel}/${e.name}` : e.name;
     if (names.includes(e.name.toLowerCase())) out.push(at);
-    else if (e.isDirectory() && !NOT_SEARCHED.has(e.name)) nestedIn(root, names, at, out);
+    else if (e.isDirectory() && !NOT_SEARCHED.has(e.name)) nestedIn(root, names, d, at, out);
   }
   return out;
 }
@@ -150,7 +150,7 @@ function nestedIn(root, names, rel = '', out = []) {
 function namesUnder(root, rel, d, out = []) {
   const s = d.lstat(path.join(root, rel), { throwIfNoEntry: false });
   if (!s || rel === NOT_SETTINGS) return out;
-  if (s.isDirectory()) for (const name of fs.readdirSync(path.join(root, rel))) namesUnder(root, `${rel}/${name}`, d, out);
+  if (s.isDirectory()) for (const name of d.readdir(path.join(root, rel))) namesUnder(root, `${rel}/${name}`, d, out);
   else out.push(rel);
   return out;
 }
@@ -166,7 +166,7 @@ function fileAt(root, rel, d) {
   if (!s) return undefined;
   if (!s.isFile()) return null;
   const win = d.platform === 'win32';
-  const bytes = fs.readFileSync(full);
+  const bytes = d.readFile(full);
   const text = win ? Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1') : bytes;
   return { bytes, text, exec: win ? null : (s.mode & 0o100) !== 0 };
 }
@@ -230,7 +230,7 @@ function ownedFiles(p) {
  *   (lower case) the client also loads settings from in any folder below it
  */
 function settingsWhy(p, { settings = [], nestedSettings = [] }, deps = {}) {
-  const d = { git, ownedFiles, lstat: fs.lstatSync, platform: process.platform, ...deps };
+  const d = { git, ownedFiles, lstat: fs.lstatSync, readdir: fs.readdirSync, readFile: fs.readFileSync, platform: process.platform, ...deps };
   const base = (deps.baseFiles ?? baseFiles)(p, d.git);
   if (typeof base === 'string') return base;
 
@@ -244,7 +244,7 @@ function settingsWhy(p, { settings = [], nestedSettings = [] }, deps = {}) {
   };
   const places = new Map(settings.map((s) => [s, []])); // place -> the files the base branch has there
   try {
-    for (const place of nestedIn(p.worktree, nestedSettings)) places.set(place, []);
+    for (const place of nestedIn(p.worktree, nestedSettings, d)) places.set(place, []);
   } catch {
     return 'a folder in the worktree could not be read, so it is not known which settings the client would load'; // error-ignored: said as the reason
   }
