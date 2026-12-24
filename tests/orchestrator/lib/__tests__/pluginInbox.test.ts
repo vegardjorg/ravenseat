@@ -310,6 +310,19 @@ describe('never a push, a merge flag, a setting, a protected file or a plugin', 
   });
 });
 
+it('ravenseat wait wakes on what the core records for a chat user, not on a --by that only looks like one', () => {
+  const OW = require(`${LIB}/ownerWait.js`);
+  const like = IB.whoText({ service: 'chat', messageId: '1' });
+  const base = OW.snapshot({ tasks: [] });
+  const actions = (queue: Any) => OW.ownerActions({ tasks: [], ...queue }, base);
+  const answer = (more: Any) => ({ resolutions: { Q: { time: '2026-12-24T08:00:00.000Z', answer: 'x', ...more } } });
+  // As cli/owner.mjs stores an answer from a chat, and as planOf adds a task.
+  expect(actions(answer({ by: 'owner', via: { service: 'chat', messageId: '1' } }))).toEqual([{ action: 'resolve', id: 'Q' }]);
+  expect(actions({ tasks: [{ id: 'CHAT-1', added_by: like }] })).toEqual([{ action: 'add', id: 'CHAT-1' }]);
+  expect(actions(answer({ by: like }))).toEqual([]);
+  expect(actions({ changelog: [{ nr: 1, by: like, action: 'edit', changes: [{ id: 'A-1' }] }] })).toEqual([]);
+});
+
 describe('pairing', () => {
   it('the sender of the code is paired, once, within its time; unpair forgets it', () => {
     const p = setup({ paired: false });
