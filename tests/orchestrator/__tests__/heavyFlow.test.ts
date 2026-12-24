@@ -97,6 +97,29 @@ describe('ravenseat heavy', () => {
     expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
   });
 
+  it('WT-BUSY-1: its row has the cwd and the worktrees of the whole command, so a long command from the main checkout keeps the folder it names', () => {
+    const p = project();
+    const copy = path.join(p.folder, 'row.json');
+    const wt = path.join(p.folder, '.claude', 'worktrees', 'agent-abc123');
+    const js = "const e=process.env;require('fs').copyFileSync(require('path').join(e.CHECK_DIR,'slot-0','holder.json'),e.ROW_COPY)";
+    const files = Array.from({ length: 8 }, (_, i) => `tests/a-long-folder-name/file-${i}.test.ts`).join(' ');
+    const r = spawnSync(process.execPath, [QUEUE, 'heavy', '--', `${nodeLine(js)} -- ${files} --root ${wt}`], {
+      encoding: 'utf8',
+      env: { ...p.env, CHECK_DIR: p.queueRoot, ROW_COPY: copy },
+      cwd: p.folder,
+      timeout: 50_000,
+      windowsHide: true,
+    });
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+    const row = JSON.parse(fs.readFileSync(copy, 'utf8'));
+    expect(fs.realpathSync.native(row.cwd)).toBe(fs.realpathSync.native(p.folder));
+    expect(row.command).not.toContain('worktrees');
+    expect(row.worktrees).toEqual([path.join('.claude', 'worktrees', 'agent-abc123')]);
+    const { busyRun } = require(path.join(HERE, 'lib', 'tidy.js'));
+    expect(busyRun(wt, { cfg: {}, rows: [row] })).toMatch(/a live heavy run/);
+    expect(busyRun(`${wt}4`, { cfg: {}, rows: [row] })).toBeNull();
+  });
+
   it('waits for a slot held by a live process, says so, and runs once it is free', async () => {
     const p = project();
     const dir = path.join(p.queueRoot, 'slot-0');

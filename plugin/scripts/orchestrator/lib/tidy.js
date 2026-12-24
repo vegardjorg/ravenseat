@@ -171,6 +171,59 @@ const within = (p, root) => {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 };
 
+/** The live rows (holders and waiters) of every lane of the machine's gate queue; [] when it is off or cannot be read. */
+function liveRuns(cfg, env = process.env) {
+  try {
+    const GQ = require('./gateQueue.js');
+    const setup = GQ.setupFrom(cfg ?? {}, env);
+    if (!setup.enabled) return [];
+    return GQ.laneRoots(setup).flatMap((l) => [...GQ.heldBy(l.root, l.slots), ...GQ.readLine(l.root, { prune: false })]);
+  } catch {
+    return []; // error-ignored: no queue to read, so the folder goes as before
+  }
+}
+
+/** Does a row's command name the worktree? Any spelling of the path: the part from .claude/worktrees/ on is compared. */
+function commandNames(command, wtPath) {
+  const plain = (s) => String(s ?? '').replace(/[\\/]+/g, '/').toLowerCase();
+  const root = '.claude/worktrees/';
+  const full = plain(wtPath);
+  const at = full.lastIndexOf(root);
+  const name = at < 0 ? full : full.slice(at);
+  const text = plain(command);
+  if (new RegExp(`${escapeRe(name)}(?![\\w.-])`).test(text)) return true;
+  // lib/waitMode.js shownCommand cuts a long command and ends it with an ellipsis: a cut path counts as this one.
+  const cut = text.endsWith('…') ? text.slice(text.lastIndexOf(root), -1) : '';
+  return cut.length > root.length && cut.startsWith(root) && name.startsWith(cut);
+}
+
+/**
+ * WT-BUSY-1: why a live run of the gate queue still needs this worktree, or null. A run needs it when it was started in
+ * it (cwd), its command names it, or it is a run of the task whose branch the worktree has. Only the queue's own live
+ * rows count (pid and heartbeat, lib/gateQueue.js), so a dead run never keeps a folder. Reads files only, never waits.
+ * `rows` and `cfg` are for the tests.
+ */
+function busyRun(wtPath, { branch = null, cfg = undefined, rows = null } = {}) {
+  let c = cfg;
+  if (c === undefined) {
+    try {
+      c = require('./queueConfig.js').config();
+    } catch {
+      c = {}; // error-ignored: no config, the defaults of the gate queue
+    }
+  }
+  const track = require('./timeLogRows.js').trackFromBranch(branch, c?.branchPrefix ?? 'queue/');
+  const project = c?.projectName ?? (c?.root ? path.basename(c.root) : null);
+  const run = (rows ?? liveRuns(c)).find((r) => {
+    if (!r?.pid || r.pid === process.pid) return false; // the caller's own row is no reason
+    if (typeof r.cwd === 'string' && within(r.cwd, wtPath)) return true;
+    // `worktrees`: the paths of the whole command (cli/heavy.mjs worktreePaths); `command` is cut.
+    const named = [r.command, ...(Array.isArray(r.worktrees) ? r.worktrees : [])];
+    return named.some((c) => commandNames(c, wtPath)) || (!!track && r.track === track && r.project === project);
+  });
+  return run ? `a live ${run.kind ?? 'test'} run (pid ${run.pid}) still uses it; the next sweep after the run removes it` : null;
+}
+
 /** `git worktree list --porcelain` as objects: { path, head, branch, locked, detached, prunable, bare }. */
 function parseWorktrees(text) {
   const out = [];
@@ -984,6 +1037,8 @@ function defaultTranscriptsDir(main) {
  * original reason when the removal does not go through.
  */
 function removeWorktreeFolder(w, o) {
+  const busy = busyRun(w.path, { branch: w.branch }); // WT-BUSY-1
+  if (busy) return { status: 'kept', reason: busy };
   const unlock = !!(w.agentLock && !w.locked && o.unlockAgentLocked);
   const git = gitIn(o.main);
   if (unlock) {
@@ -1697,6 +1752,7 @@ module.exports = {
   canUnlockAgentLock,
   agentTranscriptTimes,
   AGENT_MIN_AGE_HOURS,
+  busyRun,
   removeWorktreeFolder,
   execute,
   tidyBranch,

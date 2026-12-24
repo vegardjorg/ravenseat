@@ -14,9 +14,10 @@ import {
   assess,
   agentUnlockFor,
   cleanupRegistered,
+  cleanupWorktree,
   worktreeList,
 } from '../../../plugin/scripts/orchestrator/cleanup-worktree.mjs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { cleanGitEnv, copyRepo } from './fixtures/gitTemplate';
 
@@ -544,5 +545,117 @@ test('GITFLOW-2B: deleteMergedBranch (the merge): -d for a merged branch, -D for
     expect(left).not.toContain('queue/M-6');
   } finally {
     fs.rmSync(p.top, { recursive: true, force: true });
+  }
+});
+
+// ---- WT-BUSY-1: a live run of the gate queue keeps the worktree it uses ----------------------------------------------
+const GQ = requireCjs('../../../plugin/scripts/orchestrator/lib/gateQueue.js');
+const DEAD_PID = 2 ** 30; // no process has it (Windows pids stay far lower, Linux ends at 2^22)
+
+/** plainRepo with a gate queue folder of its own; `hold` writes one holder row in slot 0 of the fast lane. */
+function busyRepo() {
+  const r = plainRepo();
+  const root = path.join(r.top, 'gate-queue');
+  const before = { QUEUE_GATE_QUEUE: process.env.QUEUE_GATE_QUEUE, QUEUE_GATE_QUEUE_DIR: process.env.QUEUE_GATE_QUEUE_DIR };
+  Object.assign(process.env, { QUEUE_GATE_QUEUE: 'on', QUEUE_GATE_QUEUE_DIR: root });
+  // A live process that is not this one (the caller's own row does not count).
+  // hermetic-env: it only sleeps; it reads no environment variable and starts nothing.
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  const slot = path.join(root, 'fast', 'slot-0');
+  const hold = (who) => {
+    fs.mkdirSync(slot, { recursive: true });
+    const row = { project: 'demo', kind: 'heavy', pid: child.pid, started: new Date(Date.now() + 1000).toISOString(), staleSec: 300, ...who };
+    fs.writeFileSync(path.join(slot, 'holder.json'), typeof who === 'string' ? who : JSON.stringify(row));
+  };
+  const end = () => {
+    child.kill();
+    for (const [k, v] of Object.entries(before)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    if (fs.existsSync(path.join(r.wt, 'node_modules'))) removeLinkOnly(path.join(r.wt, 'node_modules'));
+    fs.rmSync(r.top, { recursive: true, force: true });
+  };
+  return { ...r, child, slot, hold, end, branch: 'worktree-agent-e6f7d591891494877' };
+}
+
+test('WT-BUSY-1: a merged worktree stays while a live run names it or works in it, and the next cleanup after the run removes it', () => {
+  const r = busyRepo();
+  try {
+    const clean = () => cleanupWorktree(r.branch, { against: 'main', main: r.main });
+    for (const who of [{ command: `npx vitest run --root ${r.wt}` }, { command: 'npx vitest run a.test.ts', cwd: r.wt }]) {
+      r.hold(who);
+      const kept = clean(); // the merge gets an answer at once: no throw, no wait
+      expect(kept.status).toBe('skipped');
+      expect(kept.message).toContain(`a live heavy run (pid ${r.child.pid}) still uses it; the next sweep after the run removes it`);
+      expect(kept.message).not.toContain('\n');
+      expect(fs.lstatSync(path.join(r.wt, 'node_modules')).isSymbolicLink()).toBe(true);
+    }
+    fs.rmSync(r.slot, { recursive: true });
+    const gone = clean();
+    expect(gone.status, gone.message).toBe('removed');
+    expect(fs.existsSync(r.wt)).toBe(false);
+  } finally {
+    r.end();
+  }
+});
+
+test('WT-BUSY-1: an agent-locked worktree (the merge removes it through tidy) stays for a live run too, still locked', () => {
+  const r = busyRepo();
+  try {
+    r.g('worktree', 'lock', '--reason', AGENT, r.wt);
+    r.hold({ cwd: r.wt });
+    const o = {
+      main: r.main, base: 'main', prefix: 'queue/', tasks: [], cwd: r.main, minAgeHours: 0, agentMinAgeHours: 0,
+      sharedLinks: ['node_modules'], unlockAgentLocked: true, onlyAgentLocked: true, transcriptsDir: null, config: null,
+    };
+    expect(TIDY.tidyBranch(r.branch, o).join('\n')).toMatch(/kept: a live heavy run/);
+    expect(r.g('worktree', 'list', '--porcelain')).toContain(`locked ${AGENT}`);
+    fs.rmSync(r.slot, { recursive: true });
+    expect(TIDY.tidyBranch(r.branch, o).join('\n')).toMatch(/removed\./);
+    expect(fs.existsSync(r.wt)).toBe(false);
+  } finally {
+    r.end();
+  }
+});
+
+for (const [what, row] of [
+  ['a row whose process is dead', (r) => ({ pid: DEAD_PID, cwd: r.wt })],
+  ['a live run in another folder', (r) => ({ command: `npx vitest run --root ${r.wt}b`, cwd: r.main })],
+  ['a row that cannot be read', () => 'not json'],
+  ['no gate queue at all', null],
+])
+  test(`WT-BUSY-1: ${what} does not keep the worktree`, () => {
+    const r = busyRepo();
+    try {
+      if (row) r.hold(row(r));
+      const res = cleanupWorktree(r.branch, { against: 'main', main: r.main });
+      expect(res.status, res.message).toBe('removed');
+      expect(fs.existsSync(r.wt)).toBe(false);
+    } finally {
+      r.end();
+    }
+  });
+
+test('WT-BUSY-1: busyRun knows the task of the branch and a cut command, and never counts the caller or a stopped heartbeat', () => {
+  const wt = path.resolve('/x/demo/.claude/worktrees/agent-abc123');
+  const cfg = { projectName: 'demo', branchPrefix: 'queue/' };
+  const busy = (row) => TIDY.busyRun(wt, { branch: 'queue/T-1', cfg, rows: [{ pid: DEAD_PID, project: 'demo', ...row }] });
+  expect(busy({ track: 'T-1', kind: 'quick' })).toMatch(/a live quick run/);
+  expect(busy({ track: 'T-1', project: 'other' })).toBeNull();
+  expect(busy({ track: 'T-2' })).toBeNull();
+  expect(busy({ command: 'npx vitest run --root C:\\X\\demo\\.claude\\worktrees\\agent-abc…' })).toMatch(/a live test run/);
+  expect(busy({ command: 'npx vitest run --root /x/.claude/worktrees/agent-abd…' })).toBeNull();
+  expect(busy({ pid: process.pid, cwd: wt })).toBeNull();
+  const r = busyRepo();
+  try {
+    r.hold({ cwd: r.wt });
+    expect(TIDY.busyRun(r.wt)).toMatch(/a live heavy run/);
+    const old = new Date(Date.now() - 3600e3);
+    fs.utimesSync(path.join(r.slot, 'holder.json'), old, old);
+    expect(GQ.heldBy(path.dirname(r.slot), 1)).toEqual([]);
+    expect(TIDY.busyRun(r.wt)).toBeNull();
+  } finally {
+    r.end();
   }
 });

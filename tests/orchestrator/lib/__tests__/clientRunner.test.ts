@@ -1,6 +1,6 @@
 // =============================================================
 // clientRunner.test.ts: the detached builder runner (lib/clientRunner.js) without any process: a fake transport and a fake
-// git answer, and files in a temp folder. The runner as real processes is in __tests__/queueClient.test.ts. No model call.
+// git answer, and files in a temp folder. The runner as real processes is in __tests__/clientRunner.e2e.test.ts. No model call.
 // =============================================================
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';

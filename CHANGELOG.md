@@ -47,6 +47,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A plugin that returns the command `board` no longer holds up its own next commands.
 - A Claude review answer wakes a session that runs plain `ravenseat wait`, a review from the board that no session ever started ends after 3 hours, a queued message you took back no longer holds a later "push", and the code triage of a pack also checks the pack's own files.
 - The docs for the board, the Checks tab and Settings describe the tabs, names and pictures of today's board.
+- A merged track's folder stays while a test run in the gate queue still uses it, and the next cleanup after the run removes it; the merge never waits for it.
+- When the orchestrator is not Claude Code, `ravenseat wait` now says when each reviewer and triage helper Ravenseat started has ended, done or not, once.
+- When the orchestrator is not Claude Code, `ravenseat fill` starts its triage helpers itself, as `ravenseat triage <id> --prompt` does.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
@@ -85,6 +88,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The stored board key stays out of an agent's reach also through `ravenseat heavy -- <command>` and `git interpret-trailers`
 - An Antigravity session that runs the queue can no longer push, approve as the owner, write the queue's own files or read closed files, and it is reminded once to run `ravenseat takeover`.
 - In an Antigravity session, a search that names a queue file and hands it to another program is refused in more spellings, and a read of a queue file passes only by the program's plain name (`grep`, not `grep.exe`, `/usr/bin/grep` or `Git log`).
+- A file named under a heading such as "Do not touch" or "Frozen files" stays off limits also when its line only says not to name it.
 
 ### Added
 - A hook can be a plugin in its own folder with a title, version, events and the environment names it needs; `ravenseat plugins` lists them and turns them on and off, and `ravenseat hooks --help` now answers.

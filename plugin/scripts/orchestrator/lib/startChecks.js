@@ -575,21 +575,26 @@ const CHANGES =
  * The sentences of a mission text, each with whether it forbids a change (FORBIDS). Split at a line break or at ". " /
  * "! " / "? " (a dot inside a path has no white space after it). A sentence wrapped over several lines is one per line,
  * as before, but DESCRIBES must fit all of it: from the end mark, empty line or list item before it to the next one, and
- * no line that ends in ":" may stand above it.
+ * no line that ends in ":", heading or bold line may stand above it.
  * `strict`: every FORBIDS word is a ban, also "do not name X". `describes`: the sentence has such a word and is no ban, so
  * it is no plain sentence about the file either. Pure.
  * @returns {{ line: string, ban: boolean, describes?: boolean }[]}
  */
 function banSentences(text, { strict = false } = {}) {
-  // The dot of a list number ("2. Change X") ends no sentence.
-  const lines = String(text ?? '').split(/\r?\n|(?<=[.!?])(?<!^[ \t]*\d+\.)\s+/m);
+  // The dot of a list number ("2. Change X", "## 2. Frozen files") ends no sentence.
+  const lines = String(text ?? '').split(/\r?\n|(?<=[.!?])(?<!^[ \t]*(?:#{1,6}[ \t]+)?\d+\.)\s+/m);
   const isItem = (l) => /^\s*(?:[-*+]|\d+[.)])\s/.test(l);
   // Does the sentence go on from line n to the next one?
   const goesOn = (n) => !/[.!?]\s*$/.test(lines[n]) && !!lines[n].trim() && !!lines[n + 1]?.trim() && !isItem(lines[n + 1]);
-  // Does line n stand under one that ends in ":" ("Keep these unchanged:")? For a list item, the one above its list.
+  // Can the line freeze what stands under it ("Keep these unchanged:", "## Frozen files", also underlined, "**Hands off**")?
+  // Every heading counts, whatever its words: a list of the words that freeze a file is never complete.
+  // A line of = or - underlines a heading only with text right above it; else it is a rule between two parts.
+  const isUnderline = (n) => /^\s*(?:=+|-{2,})\s*$/.test(lines[n]) && !!lines[n - 1]?.trim();
+  const isLead = (n) => /:\s*$/.test(lines[n]) || MD_HEADING.test(lines[n]) || isUnderline(n) || /^\s*(\*\*|__)\S.*\1[.!?]?\s*$/.test(lines[n]);
+  // Does line n stand under such a line? For a list item, the one above its list.
   const introduced = (n) => {
     for (let k = n - 1; k >= 0; k -= 1) {
-      if (/:\s*$/.test(lines[k])) return true;
+      if (isLead(k)) return true;
       if (isItem(lines[n]) ? !lines[k].trim() && k + 1 < n && lines[k + 1].trim() && !isItem(lines[k + 1]) : lines[k].trim()) return false;
     }
     return false;

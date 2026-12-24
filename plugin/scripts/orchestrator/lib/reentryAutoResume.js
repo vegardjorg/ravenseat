@@ -107,6 +107,8 @@ function decideReentry(queue, facts) {
     // up to errorRoute.hardCap; an architecture or security-design cause on the task waits for the owner.
     // ERR-ROUTE-MC-1: the same causes `resume <id> --reason fix` computes (ER.resumeCauses adds the open merge conflict),
     // so the pulse never prepares a round that resume then routes to the owner (exit 8).
+    // Without `fixed` (ASK-LESS-1: findings their own reviewer names as fixed): it only turns a skip into a carried round,
+    // and the pulse leaves a carried round to the orchestrator too (below), so reading the reports here would change nothing.
     const cap = DC.fixCap(o, queue, cfg, { causes: ER.resumeCauses(o) });
     // FIXCAP-ONCE-1: a yes carried over from an earlier round is the owner's too, so the pulse leaves that round as well.
     if (!cap.allowed || cap.byOwner || cap.carried) {

@@ -20,7 +20,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 
 import {
-  a, autoCleanFocus, BASE, branchFor, branchInfo, CE, CH, CONFIG, CLI, cut, die, edit, focusCleanOut, FOLDER, git, GIT_ROOT, HERE, L, MIGR,
+  a, autoCleanFocus, BASE, branchFor, branchInfo, CE, CH, CONFIG, CLI, cut, die, edit, focusCleanOut, FOLDER, git, GIT_ROOT, HERE, L, MAIN_TREE, MIGR,
   missionFile, parallelWarning, positional, pulseCursor, read, readCursor, require, startCheckLines, TIME_LOG, uncommittedPaths, val, values,
   WIDTH, writeExternalWarning,
 } from './context.mjs';
@@ -943,7 +943,7 @@ export async function cmdFill() {
     else if (L.orchestratorStatus(readCursor()).active) pulseCursor('fill (nothing to start)');
     resolveWarning();
     parallelWarning({ fill: true });
-    for (const l of CL.sameTurnLines([], triageOut.agents)) console.log(l);
+    for (const l of fillStartLines([], triageOut.agents, { size: Infinity })) console.log(l);
     process.exit(0);
   }
   const queue = after;
@@ -962,7 +962,17 @@ export async function cmdFill() {
   parallelWarning({ fill: true });
   // Launch externally via tracks.launch when configured; print in-chat agent lines for remaining descriptors + triage.
   const { unlaunched } = launchDescriptors(descriptors, { scratch, reason: 'fill', rollbackOnFail: true });
-  for (const l of staggeredStartLines(unlaunched, triageOut.agents)) console.log(l);
+  for (const l of fillStartLines(unlaunched, triageOut.agents)) console.log(l);
+}
+
+/**
+ * fill's last lines: the agents to start. A host that cannot run the triage helpers as its own agents gets them started by
+ * Ravenseat, as `triage <id> --prompt` does (HOST-REV-2, lib/reviewerStart.js); a Claude Code host gets the lines it always did.
+ * @param {{ size?: number, hostAdapter?: object|null, deps?: object }} [o] deps: triageLines' own, for tests
+ */
+export function fillStartLines(descriptors, helpers, { size = STAGGER_SIZE, hostAdapter = null, deps = {} } = {}) {
+  const started = require('./lib/reviewerStart.js').triageLines(helpers, { root: MAIN_TREE, cfg: CONFIG, cli: CLI }, deps);
+  return [...(started ?? []), ...staggeredStartLines(descriptors, started ? [] : helpers, size, { hostAdapter })];
 }
 
 /** FILL-CONT: at most this many agent starts per turn; more are printed as groups (staggeredStartLines). */

@@ -614,7 +614,7 @@ function bansNameOrFolder(task, low, { strict = false, ...o }) {
     return t.includes('/') ? folders.some((f) => endsIn(f, t)) : t === parts[parts.length - 1];
   };
   // An empty line after the title, as in forbiddenPaths: it is no start of the mission's first sentence.
-  const text = `${task?.title ?? ''}\n${AA.missionText({ mission: task?.mission, bonus: task?.bonus }, o)}`.replace(/\\/g, '/');
+  const text = `${task?.title ?? ''}\n\n${AA.missionText({ mission: task?.mission, bonus: task?.bonus }, o)}`.replace(/\\/g, '/');
   return require('./startChecks.js')
     .banSentences(text, { strict })
     .some(({ line, ban }) => ban && line.replace(BAN_LEAVES_OUT, ' ').replace(FOLDER_WORD, '$1/').split(/[\s,;()[\]{}<>]+/).some(names));

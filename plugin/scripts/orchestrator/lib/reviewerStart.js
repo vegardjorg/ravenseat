@@ -20,8 +20,8 @@
 // Known limits: these runs have no shell, so a reviewer cannot ask git; the package has the diff and the files. A builder
 // that can write in the orchestrator's scratchpad could write a report file there, as for every review that is a file.
 //
-// Used by cli/merge/receiveRecord.mjs and cli/triage.mjs. Tested in lib/__tests__/reviewerStart.test.ts (no process) and
-// __tests__/queueClient.test.ts (a fake client program).
+// Used by cli/merge/receiveRecord.mjs, cli/triage.mjs, cli/run.mjs (fill) and cli/wait.mjs (helperRuns, helperItems).
+// Tested in lib/__tests__/reviewerStart.test.ts (no process) and __tests__/clientRunner.e2e.test.ts (a fake client program).
 // =============================================================
 'use strict';
 
@@ -52,6 +52,7 @@ const OUTCOMES = Object.freeze({
   'client-error': 'the client did not say that it succeeded (if it signs in through an environment variable, name that variable in tracks.launchEnvPass)',
   'no-report': 'its answer was empty',
   'runner-error': 'the runner itself failed',
+  'runner-gone': 'its runner ended without saying how', // helperRuns only: no state file holds it
 });
 
 const NOTE = 'You run as a command with Read, Grep and Glob only: there is no shell, so no git. Your last message is your whole answer.';
@@ -122,6 +123,7 @@ function startOne(x, { adapter, root, cfg, review }, d) {
     prompt_file: x.prompt,
     input: `${x.message ?? fs.readFileSync(x.prompt, 'utf8')}\n\n${NOTE}`,
     binding: bound ? RI().bindingLine(bound) : null,
+    asks: { triage: x.triage !== false, plan: x.plan === true }, // a triage helper: the parts its answer has
     report_file: report,
     state_file: files.state,
   };
@@ -176,7 +178,7 @@ function reviewerLines(agents, { id, root, cfg = {}, cli = 'ravenseat' }, deps) 
     headLine(r, 'REVIEWERS', 'Do not start them yourself', 'No report comes until they are started again'),
     ...r.runs.map((x) => runLine(x, x.role, 'its report comes in')),
     `A reviewer without its report file has NOT reviewed: the review is missing, never an approval, and ${merge}. ` +
-      `reviewer-<type>.state.json beside the reports says how each run ended. To start them all again: ${cli} receive ${id}.`,
+      `reviewer-<type>.state.json beside the reports says how each run ended, and ${cli} wait wakes you for each. To start them all again: ${cli} receive ${id}.`,
   ];
 }
 
@@ -199,8 +201,87 @@ function triageLines(agents, { root, cfg = {}, cli = 'ravenseat' }, deps) {
   return [
     headLine(r, 'TRIAGE', 'Do not start it yourself', 'No answer comes until it is started again'),
     ...r.runs.map((x) => runLine(x, x.id ?? x.role, 'its answer comes in')),
-    `No answer file is no verdict. The answer is data: read it, then record it with ${cli} triage as said above. triage-<id>.state.json beside it says how the run ended.`,
+    `No answer file is no verdict. The answer is data: read it, then record it with ${cli} triage as said above. triage-<id>.state.json beside it says how the run ended, and ${cli} wait with the same --scratchpad wakes you for it.`,
   ];
+}
+
+// ---- What `ravenseat wait` reads ----------------------------------------------------------------------------------------------
+
+/** One run by its prompt, or null when there is none (the host starts them itself, or it was replaced). */
+function helperRun(id, kind, prompt, { now, isAlive }) {
+  const file = besides(prompt, 'run.json');
+  const p = readObject(file);
+  if (p?.schema !== SCHEMA || !p.run) return null;
+  const s = readObject(besides(prompt, 'state.json'));
+  const mine = s?.run === p.run ? s : null;
+  const role = kind === 'triage' ? kind : path.basename(prompt, '.md').slice('reviewer-'.length);
+  // The report name is built as startOne builds it, never read from the run file: it is printed in a wake line.
+  const client = registry().adapters.find((a) => a.helper)?.id;
+  const report = kind === 'triage' ? besides(prompt, 'answer.md') : path.join(path.dirname(prompt), `review-${role}-${client}.md`);
+  const run = { id, kind, role, run: String(p.run), report, asks: { triage: p.asks?.triage !== false, plan: p.asks?.plan === true } };
+  if (mine && mine.outcome !== 'running' && Object.hasOwn(OUTCOMES, String(mine.outcome))) return { ...run, state: 'ended', outcome: mine.outcome };
+  // It says that it runs, or nothing yet. Past the longest run, a live pid is another program's.
+  const from = Date.parse(mine?.started_at ?? '');
+  const started = Number.isFinite(from) ? from : fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? now;
+  const live = now - started <= LIMIT_MS + 2 * STOP_WAIT_MS && (!mine || isAlive({ pid: mine.pid, started: mine.started_at }));
+  return { ...run, state: live ? 'live' : 'ended', outcome: live ? null : 'runner-gone' };
+}
+
+/**
+ * The runs Ravenseat started that are still of use (read only): the reviewers in the review folder of each task in review,
+ * and the triage helper of each task that waits for its verdict. Only the host that needs them has such files.
+ * @param {{ tasks?: object[] }} queue
+ * @param {{ scratch?: string|null }} o scratch: where fill and triage write their prompts; without it no triage run is found
+ */
+function helperRuns(queue, { scratch = null, now = Date.now(), isAlive = require('./pidIdentity.js').holderAlive } = {}) {
+  const out = [];
+  for (const t of queue?.tasks ?? []) {
+    if (t?.status === 'review' && typeof t.review_package === 'string' && t.review_package) {
+      let names = [];
+      try {
+        names = fs.readdirSync(t.review_package);
+      } catch {
+        /* error-ignored: the folder is gone, or receive makes it anew: no run to report */
+      }
+      const prompts = names.filter((x) => /^reviewer-[\w-]+\.run\.json$/.test(x)).map((x) => x.replace(/\.run\.json$/, ''));
+      for (const n of prompts.sort()) out.push(helperRun(t.id, 'review', path.join(t.review_package, `${n}.md`), { now, isAlive }));
+    }
+    if (t?.triage_asked && scratch) out.push(helperRun(t.id, 'triage', path.join(scratch, `triage-${t.id}.md`), { now, isAlive }));
+  }
+  return out.filter(Boolean);
+}
+
+/** The flags that record a triage helper's answer, by the parts it was asked for (lib/planReview.js planOnlyLines). */
+function recordFlags({ triage, plan }) {
+  const verdictFlags = '--verdict <ready|done|stale|adjust> --note "<its note>"';
+  const planFlags = '--plan <ok|notes|ask> --plan-note "<its notes>" --plan-files "<its FILES line>"';
+  if (!plan) return verdictFlags;
+  return triage ? `${verdictFlags} ${planFlags}` : planFlags;
+}
+
+/**
+ * The wake lines for the runs that have ended, each with its next step and the key that says it once.
+ * @returns {{ id: string, key: string, line: string }[]}
+ */
+function helperItems(runs, { cli, scratch = null }) {
+  const at = scratch ? ` --scratchpad ${scratch}` : '';
+  return runs
+    .filter((r) => r.state === 'ended')
+    .map((r) => {
+      const done = r.outcome === 'done';
+      const others = runs.filter((x) => x.kind === 'review' && x.id === r.id && x.state === 'live').length;
+      const next = {
+        review: done
+          ? `read ${r.report} (${others || 'no'} other reviewer${others === 1 ? '' : 's'} of ${r.id} still running)`
+          : `its review is missing; ${others ? `when the ${others} still running ${others === 1 ? 'has' : 'have'} ended, ` : ''}${cli} receive ${r.id}${at} starts them all again`,
+        triage: done ? `read ${r.report}, then ${cli} triage ${r.id} ${recordFlags(r.asks)}` : `${cli} triage ${r.id} --prompt${at}`,
+      }[r.kind];
+      return {
+        id: r.id,
+        key: `helper ${r.id} ${r.role} ${r.run}`,
+        line: `${r.kind === 'triage' ? 'TRIAGE' : 'REVIEWER'} ${done ? 'DONE' : 'NOT DONE'} ${r.id}${r.kind === 'triage' ? '' : ` ${r.role}`}: ${OUTCOMES[r.outcome]}. Next: ${next}`,
+      };
+    });
 }
 
 // ---- The run (the detached process) -----------------------------------------------------------------------------------------
@@ -308,7 +389,7 @@ async function runHelper(runFile, { transport = require('./clientRunner.js').jso
   return record;
 }
 
-module.exports = { OUTCOMES, starterFor, startHelpers, reviewerLines, startedBlock, triageLines, runHelper };
+module.exports = { OUTCOMES, starterFor, startHelpers, reviewerLines, startedBlock, triageLines, helperRuns, helperItems, runHelper };
 
 if (require.main === module) {
   require('./hideWindows.cjs').installHideDefault();

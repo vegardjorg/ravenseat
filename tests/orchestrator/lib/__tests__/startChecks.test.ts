@@ -290,6 +290,20 @@ describe('ASK-LESS-1: a sentence that only describes something is no ban', () =>
       expect(banned(text), text).toBe(true);
   });
 
+  it('a heading or a bold line above keeps the ban, as a line that ends in ":" does', () => {
+    for (const lead of ['## Do not touch', '## Frozen files', '## 2. Frozen files', '**Hands off**', '__Hands off__', 'Frozen files\n------------'])
+      for (const text of [`${lead}\n\n- ${X}: do not name it.`, `${lead}\n- lib/a.js\n- ${X}, do not name it.`, `${lead}\n\n${X}, do not name it.`])
+        expect(banned(text), text).toBe(true);
+    // Bold words inside a sentence are no such line, and a paragraph of its own between them ends the heading's reach.
+    expect(banned(`Say it in **bold** words.\n\n${X}, do not name it.`)).toBe(false);
+    expect(banned(`## The text\n\nMake it shorter.\n\n${X}, do not name it.`)).toBe(false);
+    // A rule line with no text right above it underlines nothing.
+    for (const rule of ['---', '===']) {
+      expect(banned(`Make it shorter.\n\n${rule}\n\n${X}, do not name it.`), rule).toBe(false);
+      expect(banned(`Frozen files\n${rule}\n\n${X}, do not name it.`), rule).toBe(true);
+    }
+  });
+
   it('a plain sentence is still no ban: a path or one order to change something before it, and a place after it', () => {
     for (const text of [
       `Do not name the new refusal in \`${X}\`.`, `Do not show ${X}:24 in the log.`, `- Do not print secrets in ${X}`, `Fix ${X} and do not name the refusal.`, `Fix the refusal text in\n${X}:24, do not name the new refusal.`,

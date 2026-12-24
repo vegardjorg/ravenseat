@@ -48,6 +48,8 @@
 // to its report. Both modes look for it every 2 s and exit 0 with "BUILDER DONE <id>: ..." or "BUILDER NOT DONE <id>: <why>"
 // and the next command, once per run (kept in the mode's own seen file). While such a builder runs, and when its end has
 // been said, its report gives no RECEIVE item: one wake-up per delivery.
+// The reviewers and triage helpers Ravenseat starts for such a host (lib/reviewerStart.js) are said the same way: "REVIEWER
+// DONE <id> <type>: ...", "TRIAGE NOT DONE <id>: <why>". A triage helper is found only with fill's --scratchpad (HOST-REV-2).
 //
 // Why: the orchestrator only runs when an agent finishes or the owner types in the session, so an answer given on the
 // board sits unseen while everything waits on the owner. The host wakes the session when this command exits (Claude
@@ -520,7 +522,11 @@ export async function cmdWait() {
   }, POLL_MS);
   // HOST-WORK-1: the builders client-runner.mjs runs (lib/clientRunner.js). Their finish files are looked for at every 2 s
   // poll, in both modes; the queue is read again only when it has changed. No such builder: nothing is read or printed.
+  // HOST-REV-2: so are the reviewers and triage helpers lib/reviewerStart.js runs. No such run: nothing is printed.
   const CR = require('./lib/clientRunner.js');
+  const RVS = require('./lib/reviewerStart.js');
+  const scratch = val('--scratchpad') ?? process.env.QUEUE_SCRATCHPAD ?? null;
+  const at = { cli: CLI, scratch: scratch ? path.resolve(scratch) : null };
   const seenFile = pulse ? PULSE_SEEN : TRACKS_SEEN;
   let builderQueue = queue;
   let builderStamp = seen;
@@ -531,13 +537,14 @@ export async function cmdWait() {
     }
     return CR.builderRuns(builderQueue);
   };
-  const builderKeys = () => CR.builderItems(builders(), { cli: CLI }).map((x) => x.key);
-  const pollBuilders = () => {
+  // builders() first: it reads the queue again when it has changed.
+  const endedItems = () => [...CR.builderItems(builders(), at), ...RVS.helperItems(RVS.helperRuns(builderQueue, at), at)];
+  const endedKeys = () => endedItems().map((x) => x.key);
+  const pollEnded = () => {
     if (acting || pulsing) return; // the owner's action, or a pulse step that prints now; the next poll says it
     try {
       const said = pulse ? readPulseSeen() : readSeen();
-      const dir = val('--scratchpad') ?? process.env.QUEUE_SCRATCHPAD ?? null;
-      const fresh = CR.builderItems(builders(), { cli: CLI, scratch: dir ? path.resolve(dir) : null }).filter((x) => !said.includes(x.key));
+      const fresh = endedItems().filter((x) => !said.includes(x.key));
       if (!fresh.length) return;
       const keys = [...said, ...fresh.map((x) => x.key)];
       try {
@@ -548,10 +555,10 @@ export async function cmdWait() {
       for (const x of fresh) console.log(x.line);
       process.exit(EXIT_PULSE);
     } catch (e) {
-      console.error(`(the builder runs could not be read: ${e?.message ?? e}; waiting goes on)`);
+      console.error(`(the runs Ravenseat started could not be read: ${e?.message ?? e}; waiting goes on)`);
     }
   };
-  setInterval(pollBuilders, POLL_MS);
+  setInterval(pollEnded, POLL_MS);
   // The tracks: a track that never started wakes nobody by itself. Git only runs here, every few minutes, so waiting
   // stays cheap, and no tokens are spent unless something is found.
   const checkTracks = () => {
@@ -577,8 +584,8 @@ export async function cmdWait() {
     const found = W.trackKeys(notGated(findWithoutAgent(now)), notGated(findSilent(now)));
     const seen = readSeen();
     const fresh = found.filter((k) => !seen.includes(k));
-    // A builder's end that was said stays said (pollBuilders says the new ones).
-    const keys = [...found, ...builderKeys().filter((k) => seen.includes(k))];
+    // A run's end that was said stays said (pollEnded says the new ones).
+    const keys = [...found, ...endedKeys().filter((k) => seen.includes(k))];
     // Written also when nothing is new: a finding that went away may wake it again if it comes back.
     if (keys.length !== seen.length || fresh.length) {
       try {
@@ -594,7 +601,6 @@ export async function cmdWait() {
   };
   // The event pulse, every --check-min minutes and when a receive ends: `wait --pulse-step` first (the automatic steps,
   // its new items printed straight to this output), then the waiter's own look. It exits only on an item that is new.
-  const scratch = val('--scratchpad') ?? process.env.QUEUE_SCRATCHPAD ?? null;
   let receives = null;
   let retries = 0;
   const checkPulse = async () => {
@@ -659,12 +665,12 @@ export async function cmdWait() {
         retries += 1;
         setTimeout(pulseNow, RECEIVE_GRACE_MS);
       }
-      // One wake-up per delivery: a builder's report counts when its runner has ended, and then pollBuilders says it.
+      // One wake-up per delivery: a builder's report counts when its runner has ended, and then pollEnded says it.
       const held = new Set(builders().filter((r) => r.state !== 'dead').map((r) => r.id));
       facts.deliveries = facts.deliveries.filter((x) => !held.has(x.id));
       const seenNow = readPulseSeen();
       found = pulseWake(facts, { seen: seenNow, cli: CLI, scratch: scratch ? path.resolve(scratch) : null, setup });
-      found = { ...found, keys: [...found.keys, ...builderKeys().filter((k) => seenNow.includes(k))] };
+      found = { ...found, keys: [...found.keys, ...endedKeys().filter((k) => seenNow.includes(k))] };
     } catch (e) {
       // A pulse that cannot read its facts wakes nobody by itself; the next one tries again.
       console.error(`(pulse check failed: ${e?.message ?? e}; waiting goes on)`);
@@ -703,5 +709,5 @@ export async function cmdWait() {
   }, timeoutMs);
   // With --since, entries already in the changelog may count: check once now.
   check();
-  pollBuilders(); // a builder that ended while no waiter ran
+  pollEnded(); // a run that ended while no waiter ran
 }
