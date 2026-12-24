@@ -52,14 +52,18 @@ and the "Regression" section names it and asks for its `Test changes` line. Alwa
 ## Category briefs
 
 Short checklists you keep in `docs/queue/briefs/` (`.ravenseat/queue/briefs/` in the one-folder layout), one Markdown
-file per brief: a frontmatter with `id` (else the file name up to the first `-`), `title`, and either `applies` (the
-catalog's dimensions and matching: class, domain, project, feature, label) or `always: true`, then at most 12 lines.
+file per brief: a frontmatter with `id` (else the file name up to the first `-`), `title`, and `applies` (the
+catalog's dimensions and matching: class, domain, project, feature, label), `paths` or `always: true`, then at most 12
+lines. `paths` is a list of globs, such as `["src/auth/**"]`: the brief is also chosen when one of them matches a file in
+the task's `owned_files`, `shared_patch` or `reads` (a folder entry there does not count). A `paths` that is not a list
+of strings is ignored.
 A track's mission gets a "Briefs for this task" section after the acceptance criteria, chosen from the task's fields
 only (never from the mission text). At most 3 briefs and 600 tokens; over that the most specific match wins (label,
-feature, project, domain, class, then always) and the heading names what was cut. The review package lists the ids
+feature, project, domain and paths, class, then always) and the heading names what was cut. The review package lists the ids
 the track got, so a finding can cite "brief R item 2". Always on with these fixed limits, no setting; without the
 folder nothing is added. The folder is a protected path: a track never edits its own rules. This repo ships R (ready
-check), P (project standard work), G (label gate), V (label visual) and S (domain guards, hooks, push). Code: `lib/briefs.js`.
+check), P (project standard work), G (label gate), V (label visual) and S (domain guards, hooks, push, or the files
+that read shell lines and approvals). Code: `lib/briefs.js`.
 
 ## Where each section went
 

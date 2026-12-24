@@ -65,6 +65,89 @@ describe('selection from task fields only', () => {
   });
 });
 
+// BRIEF-PATHS-1: frontmatter `paths` chooses a brief by the task's files, beside `applies`.
+describe('selection by file path', () => {
+  const GUARD = 'plugin/scripts/orchestrator/lib/approval/shellWrites.js';
+  const APPLIES = 'title: guards\napplies: {"domain": ["guards"]}';
+  const mission = (o: object, root: string) =>
+    EXT.trackBlock(o, { tasks: [o] }, { text: 'Mission text.', catalog: [], briefs: B.forTask(o, { root })?.lines ?? null });
+
+  it('a task with another domain that owns, shares or reads a named file gets the brief', () => {
+    const root = tree({ 'S-s.md': brief(`${APPLIES}\npaths: ["lib/a.js", "lib/clients/*/policy*.js"]`) });
+    for (const fields of [
+      { owned_files: ['lib/a.js'] },
+      { shared_patch: ['lib/a.js'] },
+      { reads: ['lib/a.js'] },
+      { owned_files: ['x.js', 'lib\\clients\\codex\\policyCodex.js'] },
+    ]) {
+      const s = B.forTask(task({ domain: 'board', ...fields }), { root });
+      expect(s?.ids, JSON.stringify(fields)).toEqual(['S']);
+      expect(s.lines).toContain('Brief S: guards (files)');
+    }
+    for (const f of ['lib/b.js', 'lib/a.json', 'other/lib/a.js', 'lib/clients/policy.js'])
+      expect(B.forTask(task({ domain: 'board', owned_files: [f] }), { root }), f).toBeNull();
+    // The mission text and title never choose one.
+    expect(B.forTask(task({ title: 'lib/a.js', mission: 'change lib/a.js' }), { root })).toBeNull();
+  });
+
+  it('a path match ranks like a domain match, a more specific applies match keeps its rank', () => {
+    const root = tree({
+      'C-cls.md': brief('applies: {"class": ["K"]}'),
+      'E-dom.md': brief('applies: {"domain": ["board"]}'),
+      'F-prj.md': brief('applies: {"project": ["web"]}'),
+      'P-path.md': brief('paths: ["a.js"]'),
+      'Z-both.md': brief('applies: {"label": ["gate"]}\npaths: ["a.js"]'),
+    });
+    const o = task({ domain: 'board', project: 'web', owned_files: ['a.js'] });
+    const at = (x: object, id: string) => B.matchOf(B.readBriefs(B.dirIn(root)).find((b: { id: string }) => b.id === id), x);
+    expect(at(o, 'P').rank).toBe(at(o, 'E').rank);
+    expect(at(o, 'P').rank).toBeGreaterThan(at(o, 'F').rank);
+    expect(at(o, 'P').rank).toBeLessThan(at(o, 'C').rank);
+    expect(at(o, 'Z').why).toBe('files');
+    expect(at({ ...o, labels: ['gate'] }, 'Z')).toEqual({ rank: 0, why: 'label gate' });
+  });
+
+  it('S in this repo reaches a task with domain orchestrator that owns shellWrites.js, with P and R, none cut', () => {
+    const s = B.forTask(task({ domain: 'orchestrator', owned_files: [GUARD] }), { root: REPO });
+    expect(s.ids).toEqual(['S', 'P', 'R']);
+    expect(s.cut).toEqual([]);
+    expect(s.tokens).toBeLessThanOrEqual(B.MAX_TOKENS);
+  });
+
+  it('every path in the briefs of this repo names a file that exists', () => {
+    const { globMatch } = require(path.join(LIB, 'mergeGuard.js'));
+    const lib = path.join(REPO, 'plugin/scripts/orchestrator/lib');
+    const files = (fs.readdirSync(lib, { recursive: true }) as string[]).map((f) => `plugin/scripts/orchestrator/lib/${f.replace(/\\/g, '/')}`);
+    const named = B.readBriefs(B.dirIn(REPO)).flatMap((b: { paths: string[] }) => b.paths);
+    expect(named).toContain(GUARD);
+    for (const p of named) expect(files.some((f) => globMatch(p, f)), p).toBe(true);
+  });
+
+  it('a task that owns no such file gets the same mission as without paths, byte for byte', () => {
+    const files = { 'R-ready.md': brief('title: ready\nalways: true') };
+    const without = tree({ ...files, 'S-s.md': brief(APPLIES) });
+    const withPaths = tree({ ...files, 'S-s.md': brief(`${APPLIES}\npaths: ["${GUARD}"]`) });
+    for (const o of [task({ domain: 'orchestrator', owned_files: ['a.js'] }), task(), task({ domain: 'guards', owned_files: ['a.js'] })])
+      expect(mission(o, withPaths)).toBe(mission(o, without));
+  });
+
+  it('a bad paths value leaves the brief chosen by applies only, and the mission is still written', () => {
+    for (const bad of ['"a.js"', 'a.js', '["a.js", 1]', '["a.js", ""]', '{"a.js": true}', '["a.js"', 'true', '7']) {
+      const root = tree({ 'S-s.md': brief(`${APPLIES}\npaths: ${bad}`) });
+      expect(B.forTask(task({ owned_files: ['a.js'] }), { root }), bad).toBeNull();
+      const o = task({ domain: 'guards', owned_files: ['a.js'] });
+      expect(B.forTask(o, { root })?.ids, bad).toEqual(['S']);
+      expect(mission(o, root)).toContain('Mission text.');
+    }
+  });
+
+  it('the stamp on the task shows S@hash, the same version as when the domain chose it', () => {
+    const byPath = B.stamp(task({ domain: 'orchestrator', owned_files: [GUARD] }), { root: REPO });
+    expect(byPath[0]).toMatch(/^S@[0-9a-f]{6}$/);
+    expect(byPath).toEqual(B.stamp(task({ domain: 'guards' }), { root: REPO }));
+  });
+});
+
 describe('the cap: 3 blocks and 600 tokens, the heading names the cut', () => {
   it('over 3 blocks: the most specific match wins and the heading names the rest', () => {
     const r = tree({

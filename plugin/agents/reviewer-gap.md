@@ -39,7 +39,8 @@ For each mission point, find the evidence in the delivery (file:line, test name,
 - **Partial:** started, but a stated part is not there (a case, a surface, a doc update, a test).
 - **Divergent:** the delivery solves the same concern another way than the mission says, without saying why.
 - **Outside the mission:** the delivery changes something no point asked for (scope creep, or files the task does
-  not own).
+  not own). The task's own changelog fragment (`changelog.d/<task id>.md`) is never outside the mission: do not report
+  that it is there. A wrong or missing entry is still a finding.
 
 When `00-package.md` has a "From the project catalog" section, the mission had it too: its accepted design choices
 (under "Design choices that hold") are part of the mission. A delivery that breaks the invariant of an accepted choice

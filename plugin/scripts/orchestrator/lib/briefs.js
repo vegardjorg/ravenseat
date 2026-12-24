@@ -9,8 +9,9 @@
 //
 // Selection comes from task fields only, never from the mission text and never from a model: frontmatter `applies`
 // with the same dimensions and the same matching as the catalog (lib/catalog.js appliesMatch: class, domain, project,
-// feature, label), or `always: true`. Over the cap (MAX_BLOCKS blocks, MAX_TOKENS tokens) the most specific match wins
-// (label, feature, project, domain, class, then always), and the heading names what was cut.
+// feature, label), or `paths`, a list of globs of which one matches a file in the task's owned_files, shared_patch or
+// reads (BRIEF-PATHS-1: a task that changes guard code often has another domain), or `always: true`. Over the cap (MAX_BLOCKS blocks, MAX_TOKENS tokens) the most specific match wins
+// (label, feature, project, domain and paths, class, then always), and the heading names what was cut.
 //
 // Fixed defaults, no setting (owner 18.12, scope freeze 14.12): always on. Without a briefs folder, or with nothing
 // that matches, nothing is added and the mission is byte-identical to before. Friction: a few short lines in the
@@ -29,7 +30,7 @@ const MAX_TOKENS = 600;
 /** At most this many body lines per brief; the rest is cut (owner 18.12: keep each brief short). */
 const MAX_BODY_LINES = 12;
 /** How specific a match is: lower wins over the cap. */
-const RANK = Object.freeze({ label: 0, feature: 1, project: 2, domain: 3, class: 4, always: 5 });
+const RANK = Object.freeze({ label: 0, feature: 1, project: 2, domain: 3, paths: 3, class: 4, always: 5 });
 const ID_RE = /^[A-Z][A-Za-z0-9]{0,15}$/;
 const TITLE_MAX = 80;
 const HEADING = '**Briefs for this task**';
@@ -47,9 +48,9 @@ function dirIn(tree, fsLike = fs) {
 
 /**
  * One brief from its file: the id (frontmatter `id`, else the file name up to the first "-", e.g. R-ready.md = R),
- * title, applies, always and the body lines (blank lines dropped, at most MAX_BODY_LINES). null when it has no
- * frontmatter, no usable id or no body.
- * @returns {{ id: string, title: string, applies: object|null, always: boolean, body: string[], cutLines: number }|null}
+ * title, applies, paths ([] when it is not a list of strings), always and the body lines (blank lines dropped, at most
+ * MAX_BODY_LINES). null when it has no frontmatter, no usable id or no body.
+ * @returns {{ id: string, title: string, applies: object|null, paths: string[], always: boolean, body: string[], cutLines: number }|null}
  */
 function parseBrief(name, source) {
   const C = require('./catalog.js');
@@ -67,6 +68,7 @@ function parseBrief(name, source) {
     id,
     title,
     applies,
+    paths: Array.isArray(d.paths) && d.paths.every((p) => typeof p === 'string' && p.trim()) ? d.paths : [],
     always: d.always === true,
     body: all.slice(0, MAX_BODY_LINES),
     cutLines: Math.max(0, all.length - MAX_BODY_LINES),
@@ -130,16 +132,17 @@ function readBriefs(dir, fsLike = fs) {
 
 /**
  * Does a brief reach a task, from the task's fields only? With `applies`: lib/catalog.js appliesMatch, ranked by the
- * most specific dimension it names. Without: only `always: true`. Returns { rank, why } or null.
+ * most specific dimension it names. With `paths`: a glob matches a file the task names (lib/catalog.js covers). When both
+ * match, the more specific counts. With neither: only `always: true`. Returns { rank, why } or null.
  */
 function matchOf(brief, task, { register = null } = {}) {
-  if (brief.applies) {
-    const why = require('./catalog.js').appliesMatch(brief.applies, task, { register });
-    if (!why) return null;
-    const rank = Math.min(...Object.keys(brief.applies).map((k) => RANK[k] ?? RANK.always));
-    return { rank, why };
-  }
-  return brief.always ? { rank: RANK.always, why: 'always' } : null;
+  const C = require('./catalog.js');
+  const why = brief.applies ? C.appliesMatch(brief.applies, task, { register }) : null;
+  const byApplies = why ? { rank: Math.min(...Object.keys(brief.applies).map((k) => RANK[k] ?? RANK.always)), why } : null;
+  if (byApplies && byApplies.rank <= RANK.paths) return byApplies;
+  if (brief.paths?.length && require('./catalogExcerpt.js').scopeOf(task).some((f) => C.covers(brief, f))) return { rank: RANK.paths, why: 'files' };
+  if (byApplies) return byApplies;
+  return brief.always && !brief.applies ? { rank: RANK.always, why: 'always' } : null;
 }
 
 /** The lines of one block in the mission. */

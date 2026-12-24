@@ -134,6 +134,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat doctor` warns when your company's managed settings switch off Ravenseat's hooks or its permission rules
 - A docs page about work accounts (Team, Enterprise, API key, cloud providers), with what is not tried yet
 - Hold one delivered task back from automatic merge while a question about it is open: `ravenseat pause --merges --task <id> --reason "<why>"`; the other tasks merge as before
+- A category brief can be chosen by the files a task names, with a `paths` list of globs in its frontmatter beside `applies`.
 
 ## 0.34.0 (2026-12-22)
 
