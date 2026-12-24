@@ -165,11 +165,13 @@ function roundRunFiles({ runFiles = null, rootFiles = [], packageText = null } =
  * only says whether receive has a quick gate to run. missionText.js GATE_NOISE_LINE matches this line and the old one.
  */
 function gateLines({ quick = [], done = null, runFiles = null } = {}) {
+  // `heavy --now` refuses a longer list with exit 2.
+  const limit = /\bheavy --now\b/.test(runFiles ?? '') ? `, at most ${require('./heavyCommand.js').TARGETED_MAX} files per call` : '';
   const testHint =
     runFiles === ''
       ? ''
       : runFiles
-        ? ` (\`${String(runFiles).replace('{files}', '<files>')}\`)`
+        ? ` (\`${String(runFiles).replace('{files}', '<files>')}\`${limit})`
         : ' (`npx vitest run <files>`)';
   const parts = [`the test files that failed or that your fix touches${testHint}`, 'the precheck (`ravenseat gates --precheck`)'];
   if (done) parts.push(`the done command \`${done}\``);

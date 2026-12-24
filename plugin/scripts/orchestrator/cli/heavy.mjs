@@ -42,7 +42,8 @@
 // with the same temp folder, tree guard, short output (lib/outputTrim.js) and exit code as any heavy run. --now on any
 // other line is refused with exit 2 before anything starts (lib/heavyCommand.js nowPlan).
 // SMALL8-REST-1: it leaves a row in <root>/now while it runs, a folder no lane reads, so it takes no place in anyone's line
-// and only the cleanup of worktrees sees it (lib/tidy.js liveRuns). A row that cannot be written stops nothing.
+// and only the cleanup of worktrees sees it (lib/tidy.js liveRuns). A row that cannot be written stops nothing. The row of
+// a killed run goes when the next --now run starts.
 // Used by: queue.mjs (dispatch). Tested in: __tests__/heavyFlow.test.ts and lib/__tests__/heavyCommand.test.ts.
 // =============================================================
 
@@ -333,7 +334,9 @@ export async function cmdHeavy() {
   if (now.now) {
     console.error(now.line);
     if (setup.enabled) {
-      nowRow = GQ.joinLine(require('./lib/tidy.js').nowRoot(setup), { ...who(), pid: process.pid, arrived: new Date().toISOString() });
+      const root = require('./lib/tidy.js').nowRoot(setup);
+      GQ.readLine(root); // takes away the rows of killed runs (their process is gone); no other reader does
+      nowRow = GQ.joinLine(root, { ...who(), pid: process.pid, arrived: new Date().toISOString() });
       // A row without a beat stops counting, as a waiter's does; the timer never keeps this process alive.
       if (nowRow) setInterval(() => nowRow && GQ.heartbeat(nowRow), GQ.HOLD_BEAT_MS).unref();
     }

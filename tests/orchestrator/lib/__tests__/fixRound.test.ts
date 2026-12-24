@@ -223,7 +223,7 @@ describe('continueBrief and continueMessage', () => {
 
     it('a project with Jest names its command, also beside a vite config; Vitest comes first', () => {
       const jest = '{"devDependencies":{"jest":"29"}}';
-      for (const rootFiles of [['package.json'], ['vite.config.ts']]) expect(line({ rootFiles, packageText: jest })).toContain('(`ravenseat heavy --now -- npx jest --runTestsByPath <files>`)');
+      for (const rootFiles of [['package.json'], ['vite.config.ts']]) expect(line({ rootFiles, packageText: jest })).toContain('(`ravenseat heavy --now -- npx jest --runTestsByPath <files>`, at most 10 files per call)');
       expect(line({ packageText: '{"scripts":{"test":"jest --ci"}}' })).toContain('-- npx jest --runTestsByPath <files>');
       expect(line({ rootFiles: ['vitest.config.ts'], packageText: jest })).toContain(VITEST);
       expect(line({ packageText: '{"dependencies":{"jest":"29"},"devDependencies":{"vitest":"3.2.4"}}' })).toContain(VITEST);
@@ -233,7 +233,7 @@ describe('continueBrief and continueMessage', () => {
     it('the command it names for one Jest or Vitest file is one the heavy guard lets through, and heavy --now takes', () => {
       const HC = require('../../../../plugin/scripts/orchestrator/lib/heavyCommand.js');
       const GQ = require('../../../../plugin/scripts/orchestrator/lib/gateQueue.js');
-      const named = (o: object) => /\(`([^`]+)`\)/.exec(line(o))![1].replace('<files>', 'src/a.test.js');
+      const named = (o: object) => /\(`([^`]+)`/.exec(line(o))![1].replace('<files>', 'src/a.test.js');
       const jest = named({ packageText: '{"devDependencies":{"jest":"29"}}' });
       expect(HC.heavyMatch(jest)).toBeNull();
       expect(GQ.isTargetedRun(jest.split(' -- ')[1].split(' '), HC.TARGETED_MAX)).toBe(true);

@@ -159,7 +159,9 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
       expect(await call(ids, 'read_file', { Path: file }, host), who).toEqual({});
       // The config's own file: URL names the same file, as clients.md says for both tools.
       expect(await call(ids, 'read_resource', { Uri: pathToFileURL(file).href }, host), who).toEqual({});
-      for (const Uri of [pathToFileURL(path.join(root, 'ops', 'plan.md')).href, `${pathToFileURL(file).href}/../ops/plan.md`]) expect((await call(ids, 'read_resource', { Uri }, host)).decision, `${who} ${Uri}`).toBe('deny');
+      // A query or fragment: one reader drops it, another takes it as a part of the path.
+      const own = pathToFileURL(file).href;
+      for (const Uri of [pathToFileURL(path.join(root, 'ops', 'plan.md')).href, ...['', '?', '#', '%3F', '%23'].map((mark) => `${own}${mark}/../ops/plan.md`), `${own}?x`]) expect((await call(ids, 'read_resource', { Uri }, host)).decision, `${who} ${Uri}`).toBe('deny');
     }
   });
 

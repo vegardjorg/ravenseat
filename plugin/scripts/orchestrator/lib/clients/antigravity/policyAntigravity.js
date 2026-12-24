@@ -873,8 +873,10 @@ function createHost({
     const named = new Set(forms.flat().flatMap((p) => input.cwds.flatMap((cwd) => readings(p, cwd))));
     const cfg = reads.config();
     // The defaults of a file that does not parse hold no privatePaths, so only that file itself is read, to repair it. Its
-    // file: URL counts as the path it names (the last form), not also as a relative path with the text of the URL.
+    // file: URL counts as the path it names (the last form), not also as a relative path with the text of the URL. A URL with
+    // a ? or # does not: one reader drops what follows, another reads it as a part of the path (`?/../ops/plan.md`).
     if (cfg.configError) {
+      if (forms.some(([text, ...inUrl]) => inUrl.length && /[?#]/.test(text))) return CONFIG_UNREAD;
       const meant = forms.flatMap((all) => input.cwds.flatMap((cwd) => readings(all.at(-1), cwd)));
       if (!meant.every((p) => PK.key(p) === PK.key(cfg.configError.file))) return CONFIG_UNREAD;
     }

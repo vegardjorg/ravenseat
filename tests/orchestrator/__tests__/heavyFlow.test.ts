@@ -238,7 +238,7 @@ function nowProject() {
     FORCE_COLOR: '1', CI: '', VITEST: '', VITEST_MODE: '', VITEST_POOL_ID: '', VITEST_WORKER_ID: '',
     NODE_OPTIONS: hiddenWindowsEnv({ RAVENSEAT_HIDE_WINDOWS: process.env.RAVENSEAT_HIDE_WINDOWS }, process.platform).NODE_OPTIONS ?? '',
     QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_TIME_LOG: path.join(folder, 'time.jsonl'),
-    QUEUE_GATE_QUEUE: 'on', QUEUE_GATE_QUEUE_DIR: queueRoot,
+    QUEUE_GATE_QUEUE: 'on', QUEUE_GATE_QUEUE_DIR: queueRoot, QUEUE_GATE_BEAT_MS: '200',
   };
   delete env.QUEUE_GIT;
   const heavy = (...args: string[]) => {
@@ -284,25 +284,37 @@ describe('ravenseat heavy --now (TOKEN-16)', () => {
     fs.writeFileSync(path.join(p.folder, 'vitest.config.mjs'), 'export default { test: { globals: true } };\n');
     // Asked from inside the run, as the cleanup of another process would: lib/tidy.js reads the rows from the files.
     const seen = path.join(p.folder, 'seen.json');
-    const ask =
-      `const T = require(${JSON.stringify(path.join(HERE, 'lib', 'tidy.js'))}); const cfg = { projectName: 'x' };` +
-      `process.env.QUEUE_GATE_QUEUE = 'on';` +
-      `require('fs').writeFileSync(${JSON.stringify(seen)}, JSON.stringify([${JSON.stringify(wt)}, ${JSON.stringify(p.folder)}, ${JSON.stringify(`${wt}4`)}].map((f) => T.busyRun(f, { cfg }))));`;
-    const test = path.join(wt, 'one.test.js');
-    fs.writeFileSync(test, `import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nit('asks', () => { ${ask} });\n`);
     const waiting = path.join(p.queueRoot, 'now', 'waiting');
     fs.mkdirSync(waiting, { recursive: true });
     const gone = spawnSync(process.execPath, ['-e', ''], { env: cleanEnv({}), windowsHide: true }).pid;
-    fs.writeFileSync(path.join(waiting, `${gone}-1.json`), JSON.stringify({ pid: gone, kind: 'heavy --now', cwd: `${wt}4`, worktrees: [`${wt}4`] }));
+    const dead = path.join(waiting, `${gone}-1.json`);
+    fs.writeFileSync(dead, JSON.stringify({ pid: gone, kind: 'heavy --now', cwd: `${wt}4`, worktrees: [`${wt}4`] }));
     fs.writeFileSync(path.join(waiting, '1-2.json'), '{ "pid": ');
+    // The dead row is put back before the question, so the reader is asked about one too. Then the run's own row is made
+    // old: only its heartbeat (200 ms here) makes it new again.
+    const ask =
+      `const fs = require('fs'); const dir = ${JSON.stringify(waiting)}; const rows = fs.readdirSync(dir);` +
+      `fs.writeFileSync(${JSON.stringify(dead)}, ${JSON.stringify(fs.readFileSync(dead, 'utf8'))});` +
+      `const T = require(${JSON.stringify(path.join(HERE, 'lib', 'tidy.js'))}); const cfg = { projectName: 'x' };` +
+      `process.env.QUEUE_GATE_QUEUE = 'on';` +
+      `const busy = [${JSON.stringify(wt)}, ${JSON.stringify(p.folder)}, ${JSON.stringify(`${wt}4`)}].map((f) => T.busyRun(f, { cfg }));` +
+      `const own = dir + '/' + rows.find((n) => n !== '1-2.json' && n !== ${JSON.stringify(path.basename(dead))});` +
+      `fs.utimesSync(own, 1, 1); const end = Date.now() + 10000;` +
+      `while (fs.statSync(own).mtimeMs < 5000 && Date.now() < end) await new Promise((r) => setTimeout(r, 50));` +
+      `fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ rows, busy, beats: fs.statSync(own).mtimeMs >= 5000 }));`;
+    const test = path.join(wt, 'one.test.js');
+    fs.writeFileSync(test, `import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nit('asks', async () => { ${ask} }, 30000);\n`);
     const r = p.heavy('--now', '--', 'node', VITEST, 'run', '.claude/worktrees/agent-abc123/one.test.js');
     expect(r.code, r.out + r.err).toBe(0);
-    const [named, cwd, other] = JSON.parse(fs.readFileSync(seen, 'utf8'));
+    const { rows, busy: [named, cwd, other], beats } = JSON.parse(fs.readFileSync(seen, 'utf8'));
     expect(named).toMatch(/a live heavy --now run \(pid \d+\) still uses it/);
     expect(cwd).toMatch(/a live heavy --now run/);
     expect(other).toBeNull();
-    // Its own row is gone with the run; the two others were never touched.
-    expect(fs.readdirSync(waiting).sort()).toEqual(['1-2.json', `${gone}-1.json`].sort());
+    expect(beats, 'the heartbeat of the row').toBe(true);
+    // The start took away the row of the killed run, never one it cannot read; its own row is gone with the run.
+    expect(rows).not.toContain(path.basename(dead));
+    expect(rows).toHaveLength(2);
+    expect(fs.readdirSync(waiting).sort()).toEqual(['1-2.json', path.basename(dead)].sort());
   }, 100_000);
 
   it('--now on a line that is not a targeted run is refused with exit 2 and runs nothing', () => {

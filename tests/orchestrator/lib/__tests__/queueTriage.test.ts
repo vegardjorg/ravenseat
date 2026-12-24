@@ -706,8 +706,8 @@ describe('queue.mjs: fill, next, start, triage and resolve', () => {
     expect(h.run('fill', '--scratchpad', h.scratch, '--ids', 'OLD', '--over-load').error).toMatch(/needs an intake triage verdict/);
   }, 60_000);
 
-  // e2e-ok: only the real command shows that triage --prompt asks Ravenseat to start the helper on such a host; the lines
-  // themselves are unit tests in reviewerStartReport.test.ts, and the line for Claude's own agent is in the fill test above.
+  // e2e-ok: only the real command shows which of the two triage --prompt does on a host; the lines Ravenseat prints when it
+  // starts the helper itself are unit tests in reviewerStart.test.ts.
   it('triage --prompt on a host that cannot run the helper: Ravenseat starts it itself, and says why when it cannot', () => {
     // No client but Claude can be the host yet, so a preload makes the CLI process see another host, and no claude program.
     const lib = path.join(ROOT, 'scripts', 'orchestrator', 'lib');
@@ -724,6 +724,8 @@ describe('queue.mjs: fill, next, start, triage and resolve', () => {
     expect(r.out).toMatch(/^TRIAGE NOT STARTED by Ravenseat \(claude, read only\)\. /m);
     expect(r.out).toMatch(/^ {2}OLD: NOT STARTED: claude is not installed/m);
     expect(r.out).not.toMatch(/SAME turn|subagent_type=/);
+    // The same command with Claude Code as the host gives the line for its own agent.
+    expect(h.run('triage', 'OLD', '--prompt', '--scratchpad', h.scratch).out).toMatch(/subagent_type=(ravenseat:)?triage /);
   }, 60_000);
 
   it('adjust: the note reaches the track prompt, and the next fill starts the task', () => {
