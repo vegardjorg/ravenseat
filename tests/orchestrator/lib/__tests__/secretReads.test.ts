@@ -412,6 +412,52 @@ describe('the stored board key is never read by an agent (BOARD-KEY-1)', () => {
     expect(SR.shellReadsBoardKey('cat data/board.key', { folder: null, cwd: root })).toBe(false);
   });
 
+  // BOARD-KEY-HEAVY-1: git and ravenseat lines were skipped whole, so these two printed the file.
+  it('the line ravenseat heavy runs and git interpret-trailers are read like a plain cat', () => {
+    for (const c of [
+      'ravenseat heavy -- cat data/board.key',
+      `ravenseat heavy -- cat "${abs}"`,
+      'ravenseat heavy --now -- cat data/board.key',
+      'ravenseat heavy -- "cat data/board.key"',
+      'ravenseat heavy -- "cd data && cat board.key"',
+      'ravenseat heavy -- bash -c "cat data/board.key"',
+      'ravenseat heavy -- git interpret-trailers data/board.key',
+      'ravenseat heavy -- ravenseat heavy -- cat data/board.key',
+      'cd data && ravenseat heavy -- cat board.key',
+      'git interpret-trailers data/board.key',
+      'git interpret-trailers --parse data/board.key',
+      'git -c core.pager=cat interpret-trailers data/board.key',
+      'git -C data interpret-trailers board.key',
+    ])
+      expect.soft(shell(c), c).toBe(true);
+    for (const c of ['ravenseat heavy -- Get-Content data\\board.key', 'ravenseat heavy -- "type data\\board.key"', 'git interpret-trailers data\\board.key'])
+      expect.soft(shell(c, root, 'powershell'), c).toBe(true);
+  });
+
+  it('git and ravenseat lines that only name the file pass as before', () => {
+    for (const c of [
+      'git commit -m "data/board.key"',
+      'git commit -m "git interpret-trailers data/board.key is refused" -- a.md',
+      'git add data/board.key',
+      'git diff --stat data/board.key',
+      'git diff --stat -- data/board.key',
+      'git status data/board.key',
+      'git log --oneline -- data/board.key',
+      'git interpret-trailers --trailer "Note: board.key" message.txt',
+      'git interpret-trailers certs/board.key',
+      'ravenseat finding "ravenseat heavy -- cat data/board.key is refused" --files data/board.key',
+      'ravenseat question X-1 --text "may an agent read data/board.key?"',
+      'ravenseat question X-1 --text heavy -- cat data/board.key',
+      'ravenseat show X-1',
+      'ravenseat heavy -- npx vitest run tests/orchestrator/lib/__tests__/queueBoardKey.test.ts',
+      'ravenseat heavy -- git commit -m "docs: data/board.key (never read)" -- a.md',
+      'ravenseat heavy -- grep -rn "data/board.key" plugin/',
+      'ravenseat heavy -- cat certs/board.key',
+      'ravenseat heavy --wait run-1',
+    ])
+      expect.soft(shell(c), c).toBe(false);
+  });
+
   it('a Grep is a hit only when it reaches the file', () => {
     for (const o of [
       { path: path.join(data, 'board.key') },
@@ -465,6 +511,19 @@ describe('the stored board key is never read by an agent (BOARD-KEY-1)', () => {
         expect(r.reason.includes(fake), 'the reason carries the key').toBe(false);
         expect(r.rows, `${mode} ${tool}`).toEqual([expect.objectContaining({ event: 'guard-deny', guard: 'secrets', rule: 'key-file-read' })]);
       }
+  }, 60_000);
+
+  it('the hook answers ravenseat heavy and git interpret-trailers as a plain cat, and no refusal or row holds the key', () => {
+    const plain = hook(HOOK, 'log', 'Bash', { command: 'cat data/board.key' });
+    for (const command of ['ravenseat heavy -- cat data/board.key', 'git interpret-trailers data/board.key']) {
+      const r = hook(HOOK, 'log', 'Bash', { command });
+      expect(r.decision, command).toBe('deny');
+      // A plain cat gets one more line, from the data folder guard; the key refusal itself is the same text.
+      expect(r.reason, command).toBe(plain.reason.split('\n')[0]);
+      expect(r.reason, command).toBe(`push-guard: ${SR.boardKeyReason()}`);
+      expect(r.rows, command).toEqual([expect.objectContaining({ event: 'guard-deny', guard: 'secrets', rule: 'key-file-read' })]);
+      expect(JSON.stringify(r).includes(fake), `${command}: the answer or the row carries the key`).toBe(false);
+    }
   }, 60_000);
 
   it('another key file is still only logged in log mode, and the main session is never stopped', () => {

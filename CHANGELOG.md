@@ -81,6 +81,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The Playwright sample asks git for uncommitted changes with the same cleaned environment as the tests.
 - The push guard reads a command behind `cmd //c`, the form Git Bash on Windows needs, the same way as behind `cmd /c`.
 - What a plugin writes on a task says which plugin wrote it and is never read as your yes to a file, held reviewer reports are marked with a code of their own, and the code review by other models also stops at a short line of a private key.
+- The stored board key stays out of an agent's reach also through `ravenseat heavy -- <command>` and `git interpret-trailers`
 
 ### Added
 - A hook can be a plugin in its own folder with a title, version, events and the environment names it needs; `ravenseat plugins` lists them and turns them on and off, and `ravenseat hooks --help` now answers.
