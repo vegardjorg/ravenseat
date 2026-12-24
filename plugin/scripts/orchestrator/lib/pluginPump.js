@@ -11,7 +11,7 @@
 // dead); one that does not get it ends at once.
 // WHEN IT ENDS: no watching plugin is left, the log and the queue were quiet for QUIET_MS, it lost the lock, or it is
 // LIFE_MS old (so an updated Ravenseat takes over). The next queue command starts a new one. A reader that ends by its age while a
-// plugin listens to a chat starts the next one itself, once its lock is free: `ravenseat wait` alone starts none, and the
+// plugin listens to a chat or has a timer starts the next one itself, once its lock is free: `ravenseat wait` alone starts none, and the
 // answer would not come. Only the reader that had the lock does so, and of two that start only one gets it. On an error the runs that are
 // going are ended before the lock is given back, so no plugin runs without its time limit or beside the next reader's run.
 // A lost lock is only seen at the next look: another reader may hold it already and send the same batch, with the same ids,
@@ -47,9 +47,18 @@
 // because it is quiet or the config cannot be read for a moment. When such a run fails, nothing was lost: it is not tried again at once and never pauses the plugin, the next
 // ones only come less often (POLL_SLOW_MS), and the first failure in a row is logged.
 // A plugin the limit on commands paused gets no events either.
+// ON A TIMER (PLUGIN-POLL-1): a plugin with `poll` in its file (lib/pluginManifest.js pollOf) is run without events that often, on
+// the same path: a look. Looks have a clock of their own, so a stream of events never takes their place, and after a look the
+// waiting events go first, also when a look lasts as long as `poll` (offer). While such a plugin is on the reader is never quiet, and at its age limit it starts the next one. After a sleep the
+// time since the last look counts, so one look makes up for all the missed ones.
+// ITS PLACE is `poll` in the state file: { cursor, at, downAt, fails }. The cursor is saved before anything the answer asks for
+// is done, and an answer whose cursor cannot be saved counts as failed (keepCursor), so none is used twice. With owner-answer
+// the cursor is the pairing's (lib/pluginInbox.js). A damaged place: cursor null, which means from now, and one log line.
+// A LOOK THAT FAILS never pauses the plugin. The wait doubles, to at most POLL_MAX_MS, with one log line when the service goes down
+// and one when it is back, also when another reader took over between them (looked).
 //
 // Used by: queue.mjs, queue-board.mjs, lib/hookCatalog.js. Tested in tests/orchestrator/lib/__tests__/pluginPump.test.ts,
-// queueDiff.test.ts (the queue) and tests/orchestrator/__tests__/statusCli.test.ts.
+// pluginPoll.test.ts (the timer), queueDiff.test.ts (the queue) and tests/orchestrator/__tests__/statusCli.test.ts.
 // =============================================================
 'use strict';
 
@@ -62,6 +71,7 @@ const UH = require('./userHooks.js');
 const PA = require('./pluginActions.js');
 const TLA = require('./timeLogArchive.js');
 const IB = require('./pluginInbox.js');
+const PM = require('./pluginManifest.js');
 const { hasPower } = require('./userHookPowers.js');
 const { parseJson } = require('./stateFile.js');
 
@@ -76,6 +86,8 @@ const BATCH_MS = 5_000;
 const POLL_MS = 15_000;
 /** The longest wait after such a run failed. Well inside the time a pair code lasts. */
 const POLL_SLOW_MS = 2 * 60_000;
+/** The same for a plugin with `poll` in its file. */
+const POLL_MAX_MS = 5 * 60_000;
 const WAIT_MAX = 5_000;
 const TRIES = 3;
 const PAUSE_AFTER = 5;
@@ -268,13 +280,27 @@ const stateFile = (folder, name) => path.join(folder, STATE_DIR, `${name}.json`)
 const copyFile = (folder, name) => path.join(folder, STATE_DIR, `${name}.queue`);
 const isPos = (p) => p !== null && typeof p === 'object' && (p.head === null || typeof p.head === 'string') && Number.isInteger(p.offset) && p.offset >= 0 && Number.isInteger(p.len) && Number.isFinite(p.at);
 
+/** A cursor is what lib/pluginInbox.js takes as one: null, a whole number or a short text. */
+const okCursor = (cursor) => cursor !== undefined && IB.readInbox({ inbox: [], cursor }).problem === null;
+
+/**
+ * The saved place of a plugin on a timer: { cursor, at, downAt, fails }. at: its last look; downAt: since when its service does not
+ * answer, or null; lost: the cursor cannot be read, so the plugin starts from now.
+ */
+function placeOf(v) {
+  const o = v !== null && typeof v === 'object' ? v : {};
+  const lost = !okCursor(o.cursor);
+  const time = (t) => (Number.isFinite(t) && Number.isFinite(new Date(t).getTime()) ? t : null); // 1e20 is a number but no date
+  return { cursor: lost ? null : o.cursor, at: time(o.at), downAt: time(o.downAt), fails: Number.isInteger(o.fails) && o.fails > 0 ? o.fails : 0, ...(lost ? { lost } : {}) };
+}
+
 /** A plugin's saved state, or null when there is none (or it is broken: the plugin then starts from now). */
 function readState(folder, name) {
   try {
     const s = parseJson(fs.readFileSync(stateFile(folder, name), 'utf8'));
     if (!isPos(s?.pos)) return null;
     const count = (n) => (Number.isInteger(n) && n > 0 ? n : 0);
-    return { from: Number.isFinite(s.from) ? s.from : 0, pos: s.pos, fails: count(s.fails), skipped: count(s.skipped), paused: typeof s.paused?.reason === 'string' ? s.paused : null };
+    return { from: Number.isFinite(s.from) ? s.from : 0, pos: s.pos, fails: count(s.fails), skipped: count(s.skipped), paused: typeof s.paused?.reason === 'string' ? s.paused : null, ...(s.poll === undefined ? {} : { poll: placeOf(s.poll) }) };
   } catch {
     return null; // error-ignored: no state
   }
@@ -282,6 +308,13 @@ function readState(folder, name) {
 
 /** Why a plugin is paused, by its failed batches or by the limit on commands: { reason }, or null. */
 const pausedBy = (folder, name) => readState(folder, name)?.paused ?? PA.pauseOf(folder, name);
+
+/** For the board: when a plugin on a timer last looked, and since when its service does not answer (ISO times, or null). */
+function lookState(folder, name) {
+  const { at = null, downAt = null } = readState(folder, name)?.poll ?? {};
+  const iso = (t) => (t === null ? null : new Date(t).toISOString());
+  return { at: iso(at), downSince: iso(downAt) };
+}
 
 function writeState(folder, name, state) {
   require('./store/fileBackend.js').writeText(stateFile(folder, name), `${JSON.stringify(state)}\n`);
@@ -468,19 +501,44 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
     try {
       if (p.copy !== p.savedCopy) writeCopy(folder, p.watcher.name, p.from, p.copy);
       p.savedCopy = p.copy;
-      writeState(folder, p.watcher.name, { from: p.from, pos: p.pos, fails: p.fails, skipped: p.skipped, paused: p.paused });
+      writeState(folder, p.watcher.name, { from: p.from, pos: p.pos, fails: p.fails, skipped: p.skipped, paused: p.paused, ...(p.place ? { poll: { ...p.place, fails: p.polls } } : {}) });
       p.unsaved = false;
     } catch {
       p.unsaved = true; // error-ignored: tried again at the next save; a kill before that sends the last batch again
     }
   };
 
+  /** A log line about the timer. Its event is not `events`, so the board does not take it for the plugin's last run. */
+  const tell = (p, result, reason) => UH.appendLog(folder, { time: new Date(now()).toISOString(), event: 'poll', hook: p.watcher.name, result, reason });
+
+  /**
+   * The plugin's `poll`, read again now and then since an update can change it. While its file cannot be read it stays as it was.
+   * A file that is gone twice in a row was deleted by hand, so the timer ends; once can be an update that is being put in place.
+   */
+  const readPoll = (p) => {
+    if (now() - p.pollReadAt < SAVE_MS) return;
+    p.pollReadAt = now();
+    const { name } = p.watcher;
+    const poll = PM.pollOf(root, name);
+    const noFile = poll === undefined && !fs.existsSync(path.join(root, PM.PLUGIN_DIR, name, PM.MANIFEST_FILE));
+    if (poll !== undefined) p.poll = poll;
+    else if (noFile && p.noFile) p.poll = null;
+    p.noFile = noFile;
+    if (p.poll !== null) p.place ??= { cursor: null, at: null, downAt: null };
+  };
+
   const load = (watcher) => {
-    const s = readState(folder, watcher.name) ?? { from: now(), pos: endOf(log, now()), fails: 0, skipped: 0, paused: null };
+    const saved = readState(folder, watcher.name);
+    const broken = saved === null && fs.existsSync(stateFile(folder, watcher.name));
+    const s = saved ?? { from: now(), pos: endOf(log, now()), fails: 0, skipped: 0, paused: null };
     const copy = readCopy(folder, watcher.name, s.from);
     // pos and copy: what the plugin has got; read and copyRead: what is in its waiting list.
     // gone: turned off, or given a new start by enable; it is loaded again when its run has ended.
-    const p = { watcher, ...s, copy, savedCopy: copy, read: s.pos, copyRead: copy, waiting: [], over: 0, cut: false, batch: null, tries: 0, sentAt: -Infinity, retryAt: 0, polls: 0, running: false, stop: null, gone: false, fresh: true, unsaved: false, savedAt: now() };
+    // poll: the seconds between two looks, or null; place: placeOf, with its fails in polls.
+    const place = s.poll ? { cursor: s.poll.cursor, at: s.poll.at, downAt: s.poll.downAt } : null;
+    const p = { watcher, ...s, copy, savedCopy: copy, read: s.pos, copyRead: copy, waiting: [], over: 0, cut: false, batch: null, tries: 0, sentAt: -Infinity, retryAt: 0, polls: s.poll?.fails ?? 0, poll: null, place, pollReadAt: -Infinity, noFile: false, lookedAt: -Infinity, lookedLast: false, running: false, stop: null, gone: false, fresh: true, unsaved: false, savedAt: now() };
+    readPoll(p);
+    if (p.poll !== null && (broken || s.poll?.lost)) tell(p, 'place-lost', 'its saved place could not be read, so it starts from now');
     save(p);
     return p;
   };
@@ -584,24 +642,66 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
     return !p.unsaved;
   };
 
-  const done = (p, r) => {
+  /**
+   * Saves the cursor a plugin on a timer returned, before its answer is used. Returns why the run counts as failed, or null. An
+   * answer that cannot be read is a failure of a look only: events that were given are not given again for it.
+   */
+  const keepCursor = (p, stdout, look) => {
+    let answer;
+    try {
+      answer = require('./clients/jsonAnswer.cjs').parseObject(stdout, { maxBytes: UH.ANSWER_MAX_BYTES });
+    } catch {
+      return look && /^\s*\{/.test(stdout ?? '') ? 'its answer is not one JSON object of at most 64 KB' : null;
+    }
+    if (!('cursor' in answer) || hasPower(p.watcher.may, IB.WORD)) return null;
+    if (!okCursor(answer.cursor)) {
+      const why = 'its cursor must be null, a whole number or a text of at most 512 characters';
+      if (!look) tell(p, 'cursor-refused', why);
+      return look ? why : null;
+    }
+    const before = p.place.cursor;
+    if (answer.cursor === before) return null;
+    p.place.cursor = answer.cursor;
+    save(p);
+    if (!p.unsaved) return null;
+    p.place.cursor = before;
+    return 'its cursor could not be saved, so its answer was not used';
+  };
+
+  /** A look is over: the wait to the next one, what the board shows, and a log line when the service went down or is back. */
+  const looked = (p, r, good) => {
+    const turned = good ? p.polls > 0 && p.poll !== null : p.polls === 0;
+    p.polls = good ? 0 : p.polls + 1;
+    if (turned) {
+      const note = good ? 'the service answers again' : null;
+      UH.appendLog(folder, UH.logRow({ event: 'events', hook: p.watcher.name, exit: r.exit, timedOut: r.timedOut, durationSec: r.durationSec, refused: r.refused, tail: r.tail, note }, now()));
+    }
+    if (p.poll === null) return;
+    p.place.at = now();
+    p.place.downAt = good ? null : (p.place.downAt ?? now());
+    if (turned) save(p);
+    else p.unsaved = true; // saved within SAVE_MS
+  };
+
+  const done = (p, ran) => {
     p.running = false;
     p.stop = null;
     if (startedAgain(p)) p.gone = true;
     if (stopped || p.gone) return; // ended by the reader, or turned off: neither given nor failed
     const { batch } = p;
-    const good = r.exit === 0 && !r.timedOut && !r.refused;
-    if (good) p.polls = 0;
+    const ended = ran.exit === 0 && !ran.timedOut && !ran.refused;
+    const why = ended && p.poll !== null ? keepCursor(p, ran.stdout, !batch.items.length) : null;
+    const good = ended && !why;
+    const r = why ? { ...ran, refused: why } : ran;
     if (!batch.items.length) {
       p.batch = null;
-      if (good) {
-        IB.repliesSent(folder, p.watcher.name, batch.inbox?.replies);
-        return act(p, r.stdout, batch.via);
-      }
-      p.polls += 1;
-      if (p.polls === 1) UH.appendLog(folder, UH.logRow({ event: 'events', hook: p.watcher.name, exit: r.exit, timedOut: r.timedOut, durationSec: r.durationSec, refused: r.refused, tail: r.tail }, now()));
-      return;
+      looked(p, r, good);
+      if (!good) return;
+      IB.repliesSent(folder, p.watcher.name, batch.inbox?.replies);
+      return act(p, r.stdout, batch.via);
     }
+    // A plugin on a timer can take events without asking its service, so only a look says that the service is back.
+    if (good && p.poll === null) p.polls = 0;
     if (!good) {
       p.tries += 1;
       if (p.tries < TRIES) {
@@ -647,33 +747,49 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
   /** Does this plugin listen to a chat now (lib/pluginInbox.js)? */
   const listens = (p) => hasPower(p.watcher.may, IB.WORD) && IB.listens(folder, p.watcher.name, now());
   const isOld = () => now() - began >= LIFE_MS;
-  /** Did a plugin listen at the last whole look? */
+  /** Did a plugin listen, or have a timer, at the last whole look? */
   let heard = false;
 
   /** The batch with what a plugin that takes messages needs: the codes on its events, and the inbox. */
   const withInbox = (p, body) => {
     p.batch.inbox = null;
-    if (!hasPower(p.watcher.may, IB.WORD)) return body;
+    if (!hasPower(p.watcher.may, IB.WORD)) return p.poll === null ? body : { ...body, poll: { cursor: p.place.cursor } };
     const x = IB.forBatch(folder, p.watcher.name, body.events, readQueue(folder)?.queue ?? null);
     p.batch.inbox = x?.inbox ?? null;
     return x ? { ...body, events: x.events, inbox: x.inbox } : body;
   };
 
+  /** Is it time to run the plugin without events? An old reader only ends when no run is going, so it starts no more of these. */
+  const lookDue = (p) => {
+    if (isOld()) return false;
+    if (p.poll === null) return !p.waiting.length && now() - p.sentAt >= Math.min(POLL_MS * 2 ** p.polls, POLL_SLOW_MS) && listens(p);
+    const every = p.poll * 1000;
+    return now() - p.lookedAt >= (p.polls ? Math.min(every * 2 ** p.polls, POLL_MAX_MS) : every);
+  };
+
+  /** Do its waiting events make a batch now? */
+  const eventsDue = (p) => p.waiting.length > 0 && (p.cut || p.waiting.length >= BATCH_MAX || now() - p.sentAt >= BATCH_MS);
+
   const offer = (p) => {
     if (p.running || now() < p.retryAt) return;
-    // An old reader only ends when no run is going, so it starts no more of these.
-    if (!p.batch && !p.waiting.length && !isOld() && now() - p.sentAt >= Math.min(POLL_MS * 2 ** p.polls, POLL_SLOW_MS) && listens(p)) p.batch = { items: [], via: '', look: null, skipped: 0, over: 0 };
     if (!p.batch) {
-      if (!p.waiting.length || (!p.cut && p.waiting.length < BATCH_MAX && now() - p.sentAt < BATCH_MS)) return;
-      p.batch = take(p);
+      // After a look the events go first. A look can last as long as `poll` (long polling), and the next one is then due at once.
+      if (lookDue(p) && !(p.lookedLast && eventsDue(p))) p.batch = { items: [], via: '', look: null, skipped: 0, over: 0 };
+      else if (eventsDue(p)) p.batch = take(p);
+      else return;
     }
     if (!copyOnDisk(p)) return;
     p.running = true;
-    p.sentAt = now();
     const { batch } = p;
+    const timed = p.poll !== null && !batch.items.length;
+    p[timed ? 'lookedAt' : 'sentAt'] = now();
+    p.lookedLast = timed;
     const body = withInbox(p, PE.buildBatch(p.watcher.name, batch.items.map((x) => x.event), batch.skipped + batch.over));
+    // Without its inbox the plugin has no cursor, and what it brings could not be used: the look fails without a run.
+    const noInbox = timed && !batch.inbox && hasPower(p.watcher.may, IB.WORD);
+    const why = `the file with its paired chat user could not be read or saved. If this stays, pair again: ravenseat plugins pair ${p.watcher.name}`;
     const one = Promise.resolve()
-      .then(() => send(p.watcher, body, batch.via, (stop) => (p.stop = stop)))
+      .then(() => (noInbox ? { exit: null, timedOut: false, durationSec: 0, tail: [], refused: why } : send(p.watcher, body, batch.via, (stop) => (p.stop = stop))))
       .catch((e) => ({ exit: null, timedOut: false, durationSec: 0, tail: [], refused: `could not run: ${String(e?.message ?? e).slice(0, 200)}` }))
       .then((r) => done(p, r))
       .finally(() => runs.delete(one));
@@ -702,6 +818,7 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
       }
       const live = [...plugins.values()].filter((p) => !p.paused && !p.gone && !PA.pauseOf(folder, p.watcher.name));
       if (!live.length) return runs.size ? null : 'no plugin watches';
+      for (const p of live) readPoll(p);
       const sig = TLA.signature(log);
       const news = sig !== seen;
       if (news && seen !== null) newsAt = now();
@@ -712,12 +829,12 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
       for (const p of live) offer(p);
       for (const p of live) if (p.unsaved && !p.batch && now() - p.savedAt >= SAVE_MS) save(p);
       const busy = runs.size > 0 || live.some((p) => p.batch || p.waiting.length);
-      heard = live.some(listens);
+      heard = live.some((p) => p.poll !== null || listens(p));
       if (!busy && now() - newsAt >= QUIET_MS && !heard) return 'quiet';
       if (!runs.size && isOld()) return 'old';
       return null;
     },
-    /** Did a plugin listen to a chat at the last look? */
+    /** Did a plugin listen to a chat, or have a timer, at the last look? */
     heard: () => heard,
     /** Saves the positions that moved since the last save (before the reader ends). */
     close() {
@@ -850,12 +967,14 @@ module.exports = {
   BATCH_MS,
   POLL_MS,
   POLL_SLOW_MS,
+  POLL_MAX_MS,
   WAIT_MAX,
   TRIES,
   PAUSE_AFTER,
   endOf,
   readRows,
   readState,
+  lookState,
   pausedBy,
   startFromNow,
   dropState,

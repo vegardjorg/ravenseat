@@ -16,6 +16,9 @@
 //
 // The list is a constant on purpose, not a setting: a sample is shipped code the user reads before it runs. Each sample
 // is described with the plugin fields (title, category, env, wants); sampleManifest gives it in the plugin format.
+// A SHIPPED FOLDER (PLUGIN-POLL-1): a plugin that needs more than one file ships as a folder in the same place, with its own
+// ravenseat-plugin.json (folderSamples). enable copies the whole folder to .ravenseat/hooks/<name>/, never over one that is
+// there, and from then on it is a plugin folder as any other.
 // Used by: cli/hooks.mjs, queue-board/api/hooks.mjs. Tested in tests/orchestrator/lib/__tests__/hookCatalog.test.ts.
 // =============================================================
 'use strict';
@@ -25,6 +28,7 @@ const path = require('node:path');
 const PM = require('./pluginManifest.js');
 const { EVENTS, scriptArg } = require('./userHooks.js');
 const { isWatch } = require('./pluginEvents.js');
+const { parseJson, renameWithRetry } = require('./stateFile.js');
 
 /** Where the samples ship: <plugin>/docs/queue/hooks-examples/. */
 const SAMPLE_DIR = path.join(__dirname, '..', '..', '..', 'docs', 'queue', 'hooks-examples');
@@ -267,6 +271,69 @@ function sampleFor(name) {
   return SAMPLES.find((s) => s.name === name) ?? null;
 }
 
+/** The plugin that ships as the folder <sampleDir>/<name>/, as checkManifest gives it, or null. */
+function folderSample(name, sampleDir = SAMPLE_DIR) {
+  if (sampleFor(name)) return null;
+  try {
+    const { plugin } = PM.checkManifest(parseJson(fs.readFileSync(path.join(sampleDir, name, PM.MANIFEST_FILE), 'utf8')));
+    return plugin?.name === name ? plugin : null;
+  } catch {
+    return null; // error-ignored: no such folder, or no plugin in it
+  }
+}
+
+/** Every plugin that ships as a folder, in name order. */
+function folderSamples(sampleDir = SAMPLE_DIR) {
+  let names;
+  try {
+    names = fs.readdirSync(sampleDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+  } catch {
+    return []; // error-ignored: enable says which sample is missing
+  }
+  return names.sort().map((name) => folderSample(name, sampleDir)).filter(Boolean);
+}
+
+/** The files of a shipped folder: [{ rel, data }], rel with "/". */
+function filesIn(dir, at = '') {
+  return fs.readdirSync(path.join(dir, at), { withFileTypes: true }).flatMap((d) => {
+    const rel = `${at}${d.name}`;
+    return d.isDirectory() ? filesIn(dir, `${rel}/`) : [{ rel, data: fs.readFileSync(path.join(dir, rel)) }];
+  });
+}
+
+/** The project's copy of a shipped folder: 'none', 'same' (every shipped file is as it ships; more files do not count) or 'edited'. */
+function folderCopy(root, name, sampleDir = SAMPLE_DIR) {
+  const dest = path.join(root, ...HOOK_DIR.split('/'), name);
+  if (!fs.lstatSync(dest, { throwIfNoEntry: false })) return 'none';
+  try {
+    return filesIn(path.join(sampleDir, name)).every((f) => fs.readFileSync(path.join(dest, f.rel)).equals(f.data)) ? 'same' : 'edited';
+  } catch {
+    return 'edited'; // error-ignored: a file is gone or cannot be read, so it is not as it ships
+  }
+}
+
+/** Copies a shipped folder into the project, whole or not at all. Throws when it cannot. */
+function copyFolder(root, name, sampleDir) {
+  const base = path.join(root, ...HOOK_DIR.split('/'));
+  const tmp = path.join(base, `.${name}.copy-${process.pid}.tmp`); // a name with a dot first is never read as a plugin
+  try {
+    for (const { rel, data } of filesIn(path.join(sampleDir, name))) {
+      fs.mkdirSync(path.dirname(path.join(tmp, rel)), { recursive: true });
+      fs.writeFileSync(path.join(tmp, rel), data);
+    }
+    renameWithRetry(tmp, path.join(base, name));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/** The line about an installed copy of a shipped folder that is older than the one that ships, or null. added: it came from a link. */
+function olderFolder(p, added, sampleDir = SAMPLE_DIR) {
+  const now = added ? null : folderSample(p.name, sampleDir)?.version;
+  if (!now || p.version.localeCompare(now, 'en', { numeric: true }) >= 0) return null;
+  return `Your copy ${HOOK_DIR}/${p.name}/ is older than the one that ships (${p.version}, now ${now}) and is kept. To update: move it out of ${HOOK_DIR}/, then run ravenseat plugins enable ${p.name}`;
+}
+
 /** A sample as a ravenseat-plugin.json object (format 1). */
 function sampleManifest(s) {
   return {
@@ -312,8 +379,9 @@ function copyOf(root, name) {
 }
 
 /** The catalog as lines, for a usage error and `ravenseat hooks enable` without a name. */
-function catalogLines() {
-  return SAMPLES.map((s) => `  ${s.name} (${s.events.join(', ')}${s.blockable ? ', note by default, --block to block' : ''}): ${s.purpose}`);
+function catalogLines(sampleDir = SAMPLE_DIR) {
+  const folders = folderSamples(sampleDir).map((p) => ({ name: p.name, events: p.events, blockable: p.canBlock, purpose: p.description || p.title }));
+  return [...SAMPLES, ...folders].map((s) => `  ${s.name} (${s.events.join(', ')}${s.blockable ? ', note by default, --block to block' : ''}): ${s.purpose}`);
 }
 
 /** True when the disk the project is on reads "A" and "a" as the same name. */
@@ -446,13 +514,15 @@ function readPlugins(root) {
  * @returns {{ plugins: object[], problems: { folder: string, line: string, missing: boolean }[] }} plugin: the fields of
  *   pluginManifest.checkManifest plus source ('folder' or 'sample'), on, missingEnv, paused, may and stored. on: the events it
  *   is turned on for; missingEnv: the names of the required env variables that are not set (never a value); paused: why it
- *   gets no watched events and its commands are refused, else null; older (a sample): olderCopy's line, or null; may: the powers it has; stored: the ones kept for it while it is off
+ *   gets no watched events and its commands are refused, else null; older: the line that the copy is older than what ships (olderCopy, olderFolder), or null; may: the powers it has; stored: the ones kept for it while it is off
  */
-function installedPlugins({ root, hooks = {}, records = {}, env = process.env }) {
+function installedPlugins({ root, hooks = {}, records = {}, env = process.env, sampleDir = SAMPLE_DIR }) {
   const row = (p, source, runs) => {
     const on = eventsOn(hooks, runs);
-    const stored = !on.length && source === 'folder' && isObject(records) && Object.hasOwn(records, p.name) ? powerWords(records[p.name]?.may) : [];
-    return { ...p, source, on, missingEnv: missingEnv(p, env), paused: on.length ? pausedWhy(root, p.name) : null, may: powersOn(hooks, runs), stored };
+    const added = source === 'folder' && isObject(records) && Object.hasOwn(records, p.name);
+    const stored = !on.length && added ? powerWords(records[p.name]?.may) : [];
+    const older = source === 'folder' ? olderFolder(p, added, sampleDir) : null;
+    return { ...p, source, on, missingEnv: missingEnv(p, env), paused: on.length ? pausedWhy(root, p.name) : null, may: powersOn(hooks, runs), stored, older };
   };
   const read = readPlugins(root);
   const sampleRow = (s) => {
@@ -531,6 +601,7 @@ function noticeLines(p) {
   const lines = p.source === 'sample' ? [] : stopLines(p);
   const watches = p.on?.some(isWatch) ?? true;
   if (p.paused) lines.push(`Paused, ${watches ? 'gets no events' : 'its commands are refused'}: ${p.paused}. Start it again with: ravenseat plugins enable ${p.name}`);
+  if (p.poll) lines.push(`On a timer: it is run every ${p.poll} seconds while it is on, also when the queue is quiet, so the background reader stays running.`);
   if (p.older) lines.push(p.older);
   lines.push(...unsetLines(p.missingEnv));
   if (has.length) lines.push(`Has these powers, from you: ${has.join(', ')}.`);
@@ -623,6 +694,28 @@ function wire(cfg, { configFile, write, events, cmd, rel, runs, id = {}, timeout
 /** The default `after` of enable and disable: the config is written, so what follows runs now. */
 const atOnce = (fn) => fn();
 
+/**
+ * `enable` for a plugin that ships as a folder: copies it when the project has none, then turns it on as any plugin folder. What
+ * would refuse it is looked at first, so a refusal leaves no copy.
+ */
+function enableFolder(p, sampleDir, o) {
+  const rel = `${HOOK_DIR}/${p.name}/`;
+  const lines = [];
+  const copy = folderCopy(o.root, p.name, sampleDir);
+  if (copy === 'none') {
+    if (o.block && !p.canBlock) return { code: 2, lines: [`${p.name} never blocks, so --block does not apply (it runs on ${p.events.join(', ')}).`] };
+    try {
+      readConfigText(o.configFile);
+      copyFolder(o.root, p.name, sampleDir);
+    } catch (e) {
+      return { code: 1, lines: [`hooks enable: ${e.message}. Nothing was changed.`] };
+    }
+    lines.push(`Copied the plugin to ${rel}.`);
+  } else lines.push(copy === 'same' ? `${rel} is already there (the same as the one that ships).` : `${rel} differs from the one that ships: your copy is kept (never overwritten).`);
+  const r = enablePlugin(p.name, o);
+  return { ...r, lines: [...lines, ...r.lines] };
+}
+
 /** The answer to a name that is no sample and no plugin folder. near: findName's. */
 function unknownName(name, plugins, near = null) {
   const own = plugins.length ? [`Your plugins: ${plugins.map((p) => p.name).join(', ')}`] : [];
@@ -682,7 +775,7 @@ function enablePlugin(name, { root, configFile, block, write, after, env }) {
 }
 
 /**
- * `ravenseat hooks enable <name> [--block]`: copies the sample and wires it, or wires a plugin folder. Nothing runs.
+ * `ravenseat hooks enable <name> [--block]`: copies the sample (a file or a folder) and wires it, or wires a plugin folder. Nothing runs.
  * @param {string} name a catalog name or a plugin folder's name
  * @param {{ root: string, configFile: string, block?: boolean, sampleDir?: string, write?: (file: string, text: string) => void,
  *   after?: (fn: () => void) => void, env?: object }} o env: where the required keys are looked for (only their names are
@@ -692,7 +785,11 @@ function enablePlugin(name, { root, configFile, block, write, after, env }) {
  */
 function enableSample(name, { root, configFile, block = false, sampleDir = SAMPLE_DIR, write = writeAtomic, after = atOnce, env = process.env }) {
   const s = sampleFor(name);
-  if (!s) return enablePlugin(name, { root, configFile, block, write, after, env });
+  if (!s) {
+    const o = { root, configFile, block, write, after, env };
+    const shipped = folderSample(name, sampleDir);
+    return shipped ? enableFolder(shipped, sampleDir, o) : enablePlugin(name, o);
+  }
   if (block && !s.blockable) return { code: 2, lines: [`${name} never blocks, so --block does not apply (it runs on ${s.event}).`] };
   const source = path.join(sampleDir, s.file);
   let sample;
@@ -777,4 +874,4 @@ function disableSample(name, { root, configFile, write = writeAtomic, after = at
   };
 }
 
-module.exports = { SAMPLES, SAMPLE_DIR, HOOK_DIR, sampleFor, sampleManifest, scriptRel, catalogLines, installedPlugins, noticeLines, runsSample, runsPlugin, writtenByEnable, findName, enableSample, disableSample };
+module.exports = { SAMPLES, SAMPLE_DIR, HOOK_DIR, sampleFor, folderSample, folderSamples, folderCopy, sampleManifest, scriptRel, catalogLines, installedPlugins, noticeLines, runsSample, runsPlugin, writtenByEnable, findName, enableSample, disableSample };
