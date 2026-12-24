@@ -190,6 +190,34 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
     ]);
   });
 
+  it('red first: every review task that is no merge candidate has a reason, also a partial, a blocked and an asked one', async () => {
+    const { taskHolds, mergeEach } = await load();
+    const queue = {
+      resolved: ['Q-DONE'],
+      tasks: [
+        { id: 'OK', status: 'review', waiting_on: ['Q-DONE'], merge_waiting_on: ['Q-DONE'], blocks: [{ code: 'gate-red', from: 'x', to: 'y' }] },
+        { id: 'PARTIAL', status: 'review', delivered_partial: true },
+        { id: 'BLOCKED', status: 'review', blocks: [{ code: 'gate-red', from: '2026-12-08T10:00:00Z', note: 'lint is red' }] },
+        { id: 'MERGE-ASK', status: 'review', merge_waiting_on: ['Q-OPEN'] },
+        { id: 'ASK', status: 'review', waiting_on: ['Q-OPEN', 'Q-DONE'], merge_waiting_on: ['Q-OPEN'] },
+        { id: 'HOLD', status: 'review', hold: { reason: 'wait' }, delivered_partial: true },
+      ],
+    };
+    const ids = queue.tasks.map((o) => o.id);
+    const held = taskHolds(queue, ids);
+    expect(held).toEqual([
+      { id: 'PARTIAL', reason: expect.stringMatching(/^delivered PARTIAL; skipped by auto-merge until .* resume PARTIAL /) },
+      { id: 'BLOCKED', reason: expect.stringMatching(/^open blocker gate-red \(lint is red\); .* unblock BLOCKED$/) },
+      { id: 'MERGE-ASK', reason: expect.stringMatching(/^waits for the owner's answer to Q-OPEN; .* resolve Q-OPEN --answer/) },
+      { id: 'ASK', reason: expect.stringMatching(/^waits for the owner's answer to Q-OPEN; /) },
+      { id: 'HOLD', reason: expect.stringMatching(/^held by the owner: wait/) },
+    ]);
+    expect(ids.filter((id) => !held.some((h: { id: string }) => h.id === id))).toEqual(SUP.findReadyToMerge(queue));
+    // A blocker that comes while the tick merges is seen before the merge too.
+    const r = mergeEach(['BLOCKED'], { readQueue: () => queue, merge: () => ({ code: 0 }) });
+    expect(r).toEqual({ merged: [], held: [expect.stringMatching(/^HELD BLOCKED: open blocker gate-red/)], errors: [] });
+  });
+
   it('a task any launcher started is held, whatever the config says now, and only tracks.autoMerge lets it through', async () => {
     const { launchedHeld } = await load();
     const at = '2026-12-23T12:00:00.000Z';
@@ -300,6 +328,7 @@ describe('run --once --auto-merge --dry-run through the CLI (AM-1b)', { concurre
       review('PARK-K', { parked: { by: 'owner', at, reason: 'low value' } }),
       // Held twice, and started by a launcher: still one line.
       review('BOTH-K', { hold: { reason: 'the owner looks first', from: at }, attempts: [{ id: 'a1', launched: { mode: 'local' } }] }),
+      review('PARTIAL-K', { delivered_partial: true }),
     ];
     const extra = { merge_hold: { tasks: { 'BOTH-K': { since: at, reason: 'asked in chat' } } } };
     const r = await tick({}, { more, extra });
@@ -310,6 +339,7 @@ describe('run --once --auto-merge --dry-run through the CLI (AM-1b)', { concurre
       expect.stringMatching(/^HELD AUTO-K: held in review by auto-unblock .*waits: gate-red/),
       expect.stringMatching(/^HELD PARK-K: held in review by owner .*low value; skipped by auto-merge until .* continue PARK-K$/),
       expect.stringMatching(/^HELD BOTH-K: held by the owner /),
+      expect.stringMatching(/^HELD PARTIAL-K: delivered PARTIAL; /),
       expect.stringMatching(/^HELD LAUNCHED-K: a launcher started it/),
     ]);
   });

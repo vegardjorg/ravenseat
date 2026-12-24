@@ -8,7 +8,7 @@
 // The rules:
 //   - due (dueReview): 200 new deferred Lows since the last review, or 7 days with at least 30 new; at most every 2 days.
 //   - the brief (pickGroups, briefText): at most 12 files and 10 rows per file, each with the whole finding text (the log
-//     and the queue keep 200 characters; fullText finds the rest in the reviewer's own report). The text is data: one
+//     and the queue keep 500 characters; fullText finds the rest in the reviewer's own report). The text is data: one
 //     quoted line per finding, so it can not end its own block.
 //   - the answer (parseAnswer): one line per row, between a start and an end line that name the run. ALL OR NOTHING: a
 //     missing row, a missing end line or one bad line refuses the whole answer, and the caller writes nothing.
@@ -80,8 +80,8 @@ const dueLine = (due, cli) =>
   '--brief --scratchpad <your scratchpad> and start the read-only agent it names; it makes proposals only.';
 
 /**
- * A finding's whole text. `text` is what the queue keeps (cut at 200 characters, then it ends with "…"), `reports` the
- * answers of the reviewers of its task. Found by the cut text itself, so never another finding's.
+ * A finding's whole text. `text` is what the queue keeps (cut at 500 characters, 200 in older rows, then it ends with
+ * "…"), `reports` the answers of the reviewers of its task. Found by the cut text itself, so never another finding's.
  * @returns {{ text: string, whole: boolean }}
  */
 function fullText(text, reports = []) {

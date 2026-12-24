@@ -982,6 +982,37 @@ describe('LH-T2b: one takeover at a time, a busy release is tried again, a bare 
     }
   });
 
+  it('a removal that stays refused after the rename never throws, and the slot is free all the same', () => {
+    const root = rootDir();
+    const a = GQ.tryAcquire({ root, slots: 1, who, now: NOW, pid: 7, alive });
+    vi.spyOn(fs, 'rmSync').mockImplementation(() => {
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    });
+    const freed = GQ.release(a.slot);
+    vi.restoreAllMocks();
+    expect(freed).toBe(true);
+    expect(fs.readdirSync(root)).toEqual([expect.stringMatching(/^slot-0\.released-/)]);
+    expect(GQ.tryAcquire({ root, slots: 1, who, now: NOW, pid: 8, alive }).ok).toBe(true);
+  });
+
+  it.each([
+    ['red first: with the guard, a holder.json that is busy after the rename is still ours, so the slot is freed', false],
+    ['without the guard the same busy holder.json may be another run\'s, so the slot is put back', true],
+  ])('%s', (_name, guardTaken) => {
+    const root = rootDir();
+    const a = GQ.tryAcquire({ root, slots: 1, who, now: NOW, pid: 7, alive });
+    if (guardTaken) fs.mkdirSync(`${a.slot.dir}.takeover`);
+    const realRead = fs.readFileSync;
+    vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, o?: unknown) => {
+      if (String(p).includes('.released-')) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return realRead(p, o as BufferEncoding);
+    }) as typeof fs.readFileSync);
+    const freed = GQ.release(a.slot);
+    vi.restoreAllMocks();
+    expect(freed).toBe(!guardTaken);
+    expect(fs.existsSync(a.slot.dir)).toBe(guardTaken);
+  });
+
   it('red first: a bare .test.ts (a filter for the whole suite) is not a targeted run', () => {
     expect(GQ.isTargetedRun(['npx', 'vitest', 'run', '.test.ts'], 5)).toBe(false);
     expect(GQ.isTargetedRun(['npx', 'vitest', 'run', 'lib/.test.ts'], 5)).toBe(false);

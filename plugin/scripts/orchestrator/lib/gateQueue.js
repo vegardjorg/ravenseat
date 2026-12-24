@@ -894,7 +894,9 @@ function release(slot) {
     if (!mine(readSlot(slot.dir))) return false;
     const aside = `${slot.dir}.released-${process.pid}-${randomUUID()}`;
     renameWithRetry(slot.dir, aside, { tries: BUSY_TRIES });
-    return dropMoved(slot.dir, aside, mine);
+    // It was ours just before the rename, and under the guard nobody else can have taken it in between: a holder.json that
+    // stays busy now is still ours. Put back, the slot would be held until this process ends.
+    return dropMoved(slot.dir, aside, (moved) => mine(moved) || (guarded && moved.unreadable === true));
   } catch {
     return false; // the pid check is the safety net: the next waiter takes it over once this process is gone
   } finally {
