@@ -3,7 +3,7 @@
 // commands are recorded, not run: queueAnswer.test.ts runs the real queue command.
 // =============================================================
 
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -473,8 +473,9 @@ describe('failures', () => {
   });
 
   it('two readers bring the same message at once: one answer', () => {
-    const began = Date.now();
     const p = setup();
+    const waits = vi.spyOn(QL, 'acquire');
+    onTestFinished(() => waits.mockRestore());
     const m = msg({ code: p.codes['Q-1'], choice: 1 });
     let inner: Any = null;
     // The second reader comes while the command of the first one runs.
@@ -482,7 +483,7 @@ describe('failures', () => {
     p.give([m]);
     expect(p.ran).toHaveLength(1);
     expect(inner.lines.join()).toMatch(/another process has the inbox/);
-    expect(Date.now() - began).toBeLessThan(4_000); // waitMs is passed on: the default wait is 5 s
+    expect(waits.mock.calls.map((c: Any) => c[1].waitMs)).toEqual([5_000, 0, 5_000]); // the second reader's own waitMs
     expect(p.state().cursor).toBeNull();
   });
 
