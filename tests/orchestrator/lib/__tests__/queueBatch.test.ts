@@ -1299,7 +1299,7 @@ describe('queue.mjs batch (against a copy of the queue)', () => {
   });
 
   // IN-10c #4: the bonus findings of the packed tasks went missing (the new mission had none of them).
-  it('batch pack --auto --execute takes every bonus finding along: mission, owned files, title and minutes', () => {
+  it('batch pack --auto --execute takes every bonus finding along: mission, title and minutes, and owns only the files the parts own', () => {
     const q = readQueue() as Queue & { tasks: (Task & { bonus?: object[] })[] };
     const T = '2026-11-30T10:00:00.000Z';
     // An old bonus line without fields (its file is read from the text), and one with files and a count.
@@ -1309,12 +1309,15 @@ describe('queue.mjs batch (against a copy of the queue)', () => {
     q.tasks[1].bonus = [
       { time: T, text: 'Review finding(s) from GM-3 placed here: reviewer#1:L2 lib/y.ts:1: y ; reviewer#1:L3 lib/z.ts:2: z', files: ['lib/y.ts', 'lib/z.ts'], findings: 2 },
     ];
+    // Placing a finding adds its file to the task; x and z were taken out again, so they stay out of the pack.
+    q.tasks[1].owned_files = [...((q.tasks[1].owned_files as string[] | undefined) ?? []), 'lib/y.ts'];
     writeFileSync(join(folder, 'queue.json'), JSON.stringify(q));
     const u = run(['batch', 'pack', '--auto', '--execute']);
     expect(u.error).toBe('');
     expect(u.out).toMatch(/3 bonuses taken along/);
     const fresh = readQueue().tasks.find((o) => o.id === 'VA-S1');
-    expect(fresh?.owned_files).toEqual(expect.arrayContaining(['lib/x.ts', 'lib/y.ts', 'lib/z.ts']));
+    expect(fresh?.owned_files).toContain('lib/y.ts');
+    for (const f of ['lib/x.ts', 'lib/z.ts']) expect(fresh?.owned_files).not.toContain(f);
     // 50 + 45 content minutes, and 5 per bonus finding.
     expect(fresh?.content_min).toBe(110);
     expect(fresh?.title).toMatch(/3 bonus finding\(s\)/);

@@ -131,6 +131,71 @@ describe('restTaskRefusal (FR-150 defer guard)', () => {
   });
 });
 
+describe('closePicks: several items in one call, all or none', () => {
+  const low = (code: string, over: Record<string, unknown> = {}) => ({
+    key: `reviewer#1:${code}`, code, severity: code[0], mark: 'defer', class: 'other', file: 'a.ts', line: 1, text: 'x', status: 'open', disposition: null, ...over,
+  });
+  const task = () => ({ id: 'A', review_items: [low('L1'), low('L2'), low('L3', { status: 'closed', disposition: { kind: 'batch', ref: 'A-RV1' } }), low('M1', { mark: 'mechanical' })] });
+
+  it('takes every key, by key or code, one item named twice once, and changes nothing itself', async () => {
+    const R = await load();
+    const o = task();
+    const r = R.closePicks(o, ['reviewer#1:L1', 'L2', 'l1'], { kind: 'batch' });
+    expect(r.errors).toEqual([]);
+    expect(r.items.map((x: { key: string }) => x.key)).toEqual(['reviewer#1:L1', 'reviewer#1:L2']);
+    expect(o).toEqual(task());
+  });
+
+  it('names every unknown, closed and not allowed key among good ones', async () => {
+    const R = await load();
+    const r = R.closePicks(task(), ['L1', 'L9', 'L3', 'M1'], { kind: 'task', ref: 'T' });
+    expect(r.errors).toHaveLength(3);
+    expect(r.errors[0]).toMatch(/A has no review item L9/);
+    expect(r.errors[1]).toMatch(/reviewer#1:L3 is already closed \(batch A-RV1\)/);
+    expect(r.errors[2]).toMatch(/reviewer#1:M1 is mechanical.*--note/);
+    expect(R.closePicks(task(), ['L1', 'M1'], { kind: 'task', ref: 'T', note: 'it can wait' }).errors).toEqual([]);
+  });
+});
+
+describe('heldElsewhere: --defer-all-L leaves out what another task already holds', () => {
+  const x = { key: 'reviewer#1:L1', file: 'lib/a.ts', line: 3, class: 'other' };
+  const placed = (ref: string, over: Record<string, unknown> = {}) => ({ ...x, key: 'reviewer-gap#2:L4', status: 'closed', disposition: { kind: 'batch', ref }, ...over });
+
+  it('the same place and class, placed in an unfinished task from any task, also when that one was packed', async () => {
+    const R = await load();
+    const from = (ref: string, over = {}) => ({ id: 'B', status: 'done', review_items: [placed(ref, over)] });
+    expect(R.heldElsewhere(x, 'A', [from('RV1'), { id: 'RV1', status: 'waiting' }])).toBe('RV1');
+    const pack = { id: 'P1', status: 'running', merged_from: ['RV1', 'Z'] };
+    expect(R.heldElsewhere(x, 'A', [from('RV1'), { id: 'RV1', status: 'cancelled' }, pack])).toBe('P1');
+    // The holder is finished or cancelled, or it is the task itself: nothing holds it.
+    for (const status of ['done', 'cancelled']) expect(R.heldElsewhere(x, 'A', [from('RV1'), { id: 'RV1', status }]), status).toBeNull();
+    expect(R.heldElsewhere(x, 'A', [from('A'), { id: 'A', status: 'review' }])).toBeNull();
+    // Another line, another class, or a close that placed it nowhere.
+    for (const over of [{ line: 4 }, { class: 'injection' }, { disposition: { kind: 'fixed', ref: 'RV1' } }])
+      expect(R.heldElsewhere(x, 'A', [from('RV1', over), { id: 'RV1', status: 'waiting' }])).toBeNull();
+    // Open on two tasks: neither waits for the other.
+    expect(R.heldElsewhere(x, 'A', [{ id: 'B', status: 'review', review_items: [{ ...x, status: 'open' }] }])).toBeNull();
+  });
+
+  it("the key in a rest task's mission or a bonus line, only as a finding of this task", async () => {
+    const R = await load();
+    const { batchTask, addRestSource, bonusText } = (await import('../../../../plugin/scripts/orchestrator/lib/reviewItems.js')).default;
+    const item1 = { ...x, text: 'a low' };
+    const rest = { ...batchTask({ source: { id: 'B' }, items: [item1], id: 'RV1', lite: false }), status: 'waiting' };
+    expect(R.heldElsewhere(x, 'A', [rest])).toBeNull();
+    addRestSource(rest, 'A', [{ ...item1, key: 'reviewer#1:L10' }]);
+    expect(R.heldElsewhere(x, 'A', [rest])).toBeNull();
+    addRestSource(rest, 'A', [item1]);
+    expect(R.heldElsewhere(x, 'A', [rest])).toBe('RV1');
+    expect(R.heldElsewhere(x, 'A', [{ ...rest, status: 'done' }])).toBeNull();
+    expect(R.heldElsewhere(x, 'A', [{ id: 'T', status: 'proposed', mission: 'm', bonus: [{ text: bonusText('A', [item1]) }] }])).toBe('T');
+    // A mission in a file is read by the caller; one written by hand names the task and the key on one line.
+    const byHand = { id: 'H', status: 'waiting', mission: 'mission/H.md' };
+    expect(R.heldElsewhere(x, 'A-1', [byHand], { textOf: () => 'Fix reviewer#1:L1 from the review (A-1).' })).toBe('H');
+    expect(R.heldElsewhere(x, 'A-1', [byHand], { textOf: () => 'Fix reviewer#1:L1 of A-12.' })).toBeNull();
+  });
+});
+
 // Owner 18.12: repoFiles returned the index alone when the commit's tree read failed; joinRepoFiles gives null then.
 describe('joinRepoFiles: null when a needed git read failed', () => {
   it('a failed tree read for a named commit gives null, never the index alone', async () => {

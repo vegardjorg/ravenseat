@@ -3,10 +3,11 @@ node scripts/orchestrator/queue.mjs review-item <id> [--json]  (the task's revie
                                                                reviewers as an item <reviewer>#<round>:<code>; set done
                                                                and the done step of merge refuse while one is open,
                                                                unless reviewItems.stop is false; off in lite mode)
-node scripts/orchestrator/queue.mjs review-item <id> <item> --commit <sha> | --task <id> | --batch
+node scripts/orchestrator/queue.mjs review-item <id> <item> [<item> ...] --commit <sha> | --task <id> | --batch
      | --reject <false-positive|pre-existing|duplicate|wont-fix> --note "<one sentence>" [--by "..."]
-     (closes one: fixed in a commit in baseBranch that changes the item's file, placed in an unfinished task or in the
-      review-rest batch task, or rejected. mechanical and before-merge take only --commit or --reject. Each close
+     (closes one or several, all or nothing: fixed in a commit in baseBranch that changes the item's file, placed in an
+      unfinished task or in the review-rest batch task, or rejected. mechanical and before-merge take only --commit or
+      --reject, or for a mechanical finding and a before-merge LOW --task <id> --note "<why it can wait>". Each close
       writes a finding log row with the disposition. Refused inside a track worktree; logged, so undo takes it back.)
      A fix in another file closes it with evidence: a docs change for a finding that asks for docs, a file the
      finding text names, or the key in the commit message; otherwise --fixed-elsewhere "<one line why>" (logged as
@@ -15,7 +16,8 @@ node scripts/orchestrator/queue.mjs review-item <id> <item> --commit <sha> | --t
      A green delta review of the task's recorded review (its commit and round) closes the findings it names on a line
      FIXED: <key>, <key>, whichever reviewer raised them (a report written as a file: only its own reviewer type).
 node scripts/orchestrator/queue.mjs review-item <id> --defer-all-L   (every open deferrable LOW into one batch task; a
-     new one starts as proposed, so it waits for an approval)
+     new one starts as proposed, so it waits for an approval; a finding another unfinished task already holds is left
+     out and named)
 node scripts/orchestrator/queue.mjs review-item <id> --round <n> --commit <sha>
      (every open item of review round n that the commit fixed, one line each, the same checks as --commit; the ones
       it cannot close are named and stay open)

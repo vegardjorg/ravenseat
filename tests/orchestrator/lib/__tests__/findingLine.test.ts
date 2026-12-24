@@ -185,9 +185,13 @@ describe('parseFindingLines: a malformed line is still an item, without a file, 
 });
 
 describe('parseFindingLines: the text is data', () => {
-  it('the sentence is one line of at most 200 characters', () => {
-    const x = one(`FINDING L1 L defer - @ - | ${'word '.repeat(100)}`);
-    expect(x.text.length).toBeLessThanOrEqual(200);
+  it('the sentence is one line of at most 500 characters: 400 are stored whole', () => {
+    const whole = 'word '.repeat(80).trim().padEnd(400, 'x');
+    expect(one(`FINDING L1 L defer - @ - | ${whole}`).text).toBe(whole);
+    const cut = one(`FINDING L1 L defer - @ - | ${'word '.repeat(150)}`).text;
+    expect(cut.length).toBeLessThanOrEqual(500);
+    expect(cut.length).toBeGreaterThan(400);
+    expect(cut.endsWith('…')).toBe(true);
   });
   it('a key in the sentence is masked, never stored', () => {
     // Built from parts, so this file holds no key a scanner would flag.

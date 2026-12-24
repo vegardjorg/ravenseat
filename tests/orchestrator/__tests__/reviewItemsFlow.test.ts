@@ -354,7 +354,7 @@ describe('the merge gate and the review items', () => {
     // The fix is a commit on the track branch, not yet on the base: it closes the item before merge.
     const fixSha = p.g(['rev-parse', 'queue/A']);
 
-    // (4) The mechanical one cannot go to a task; a rejection needs a sentence.
+    // (4) The mechanical one cannot go to a task without a note; a rejection needs a sentence.
     expect(p.run(['review-item', 'A', 'reviewer#1:M1', '--task', 'A']).all).toMatch(/mechanical.*--commit or --reject/);
     expect(p.run(['review-item', 'A', 'reviewer#1:L2', '--reject', 'false-positive']).all).toMatch(/--note/);
     // A track worktree cannot close one.
@@ -1843,6 +1843,35 @@ describe('review-item: a test commit for a reviewer-tests finding, and a before-
     // Red before: the main tree's index alone saw one testRun, so the unique-stem rule closed the item.
     expect(r.all).not.toMatch(/reviewer-tests#1:M1 closed/);
     expect(p.find().review_items?.find((x) => x.key === 'reviewer-tests#1:M1')?.status).toBe('open');
+  });
+
+  it('several keys in one call close all or none, and --defer-all-L leaves out a finding another task holds', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.json');
+    const a0 = JSON.parse(fs.readFileSync(file, 'utf8')).tasks[0];
+    const t = { ...a0, id: 'T', title: 'Task T', status: 'waiting', branch: undefined, started: undefined, owned_files: ['lib/t.ts'], review_items: [], bonus: [{ time: '2026-12-01T00:00:00.000Z', text: 'Review finding(s) from A placed here: reviewer#1:L3 (no file): held' }] };
+    const low = (code: string) => item(`reviewer#1:${code}`, { severity: 'L', mark: 'defer', file: null, line: null, text: `low ${code}` });
+    withItems(p, [low('L1'), low('L2'), low('L3'), low('L4'), item('reviewer#1:M1', { mark: 'mechanical', file: null, line: null })], [t]);
+    const state = () => Object.fromEntries((p.find().review_items ?? []).map((x) => [x.key.split(':')[1], x.disposition?.kind ?? x.status]));
+    const open = { L1: 'open', L2: 'open', L3: 'open', L4: 'open', M1: 'open' };
+    // One unknown key, or a mechanical one without --note, refuses all of them; the key is named.
+    for (const [keys, why] of [[['L1', 'L9'], /Nothing closed.*\n.*no review item L9/], [['L1', 'M1'], /Nothing closed.*\n.*reviewer#1:M1 is mechanical/]] as [string[], RegExp][]) {
+      const bad = p.run(['review-item', 'A', ...keys, '--task', 'T']);
+      expect(bad.code).not.toBe(0);
+      expect(bad.all).toMatch(why);
+      expect(state()).toEqual(open);
+    }
+    const moved = p.run(['review-item', 'A', 'L1', 'M1', '--task', 'T', '--note', 'they fit in T']);
+    expect(moved.code, moved.all).toBe(0);
+    expect(state()).toEqual({ ...open, L1: 'task', M1: 'task' });
+    expect((p.find('T').bonus as { findings?: number }[])[1]).toMatchObject({ findings: 2 });
+    // The --done text is a value, never one more key.
+    const done = p.run(['review-item', 'A', 'L2', '--done', 'set in the dashboard']);
+    expect(done.code, done.all).toBe(0);
+    const d = p.run(['review-item', 'A', '--defer-all-L']);
+    expect(d.code, d.all).toBe(0);
+    expect(d.all).toMatch(/left out reviewer#1:L3: T already holds it/);
+    expect(state()).toEqual({ L1: 'task', M1: 'task', L2: 'fixed', L3: 'open', L4: 'batch' });
   });
 
   it('--map moves a before-merge LOW to a task with --note, as kind task; without --note the map changes nothing (FR-147)', () => {

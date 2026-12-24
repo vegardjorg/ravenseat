@@ -15,7 +15,8 @@
 //   ravenseat review-item <task> --round <n> --commit <sha>               every open item of round n that commit fixed
 //   ravenseat review-item <task> --map "<item>=<task|batch|fixed:sha>,..."  many items placed in one call, all or nothing
 //
-// <item> is the key (reviewer-security#2:M1) or a code only one item has. Every close is logged in the changelog (so
+// <item> is the key (reviewer-security#2:M1) or a code only one item has; with several of them the one way to close goes
+// for all, and one that cannot be closed refuses the whole call (closePicks). Every close is logged in the changelog (so
 // `ravenseat undo` takes it back), keeps the time and --by on the item, and writes one row to the finding log
 // (lib/findingLog.js) with the disposition. A failed log write is said, never a stop: the item on the task is the record.
 // Refused from inside a track worktree whatever --by says: a track does not close its own review. A queue agent never
@@ -54,6 +55,7 @@ import {
   L,
   positional,
   read,
+  readMission,
   require,
   undoHint,
   val,
@@ -73,7 +75,7 @@ const LM = require('./lib/liteMode.js');
 
 // OUTPUT-REPEAT-1: two lines after an error (the ways to close one item, and the help command that has every form).
 const USE =
-  '\nreview-item <task> <item> --commit <sha> | --done "<what>" | --task <id> | --batch | --reject <code> --note "<why>"' +
+  '\nreview-item <task> <item> [<item> ...] --commit <sha> | --done "<what>" | --task <id> | --batch | --reject <code> --note "<why>"' +
   `\nEvery form (--round, --map, --defer-all-L, --fixed-elsewhere, --json): ${CLI} help review-item`;
 
 /**
@@ -688,13 +690,6 @@ function sameFolder(file, test) {
   return dirs(test).every((d) => TEST_DIRS.has(d) || own.has(d));
 }
 
-/** The commit for --commit, checked against the item; dies with the reason. */
-function commitFor(o, x) {
-  const c = checkCommit(o, x, val('--commit'), val('--fixed-elsewhere'), { alone: true });
-  if (c.error) die(`Not closed: ${c.error}.`);
-  return c;
-}
-
 /** The note of a fixed item: the evidence note and the caller's --note, joined. */
 const joinNotes = (...notes) => notes.filter((n) => n && String(n).trim()).join('; ') || null;
 
@@ -975,12 +970,13 @@ function list(id) {
   const base = `${CLI} review-item ${id} <item>`;
   console.log('Close one item (use only a kind its row allows):');
   console.log(`  fixed: ${base} --commit <sha>  or  ${base} --done "<what>"`);
-  console.log(`  task: ${base} --task <id>  (a LOW marked before-merge needs --note "<why it can wait>")`);
+  console.log(`  task: ${base} --task <id>  (one marked before-merge or mechanical needs --note "<why it can wait>")`);
   console.log(`  batch: ${base} --batch`);
   console.log(`  rejected: ${base} --reject <${RI.REJECT_REASONS.join('|')}> --note "<one sentence>"  (the note is required)`);
   const fit = open.filter((x) => !x.invalid);
   if (fit.length >= 2) {
     console.log('Several at once:');
+    console.log(`  ${base} <item> ...  with one of the ways above  (all or nothing)`);
     console.log(`  ${CLI} review-item ${id} --map "<item>=<task|batch|fixed:sha>,..."  (all or nothing; ${fit.length} items fit)`);
     console.log(`  ${CLI} review-item ${id} --round <n> --commit <sha>  (every open item of round n that the commit fixed)`);
     if (fit.some((x) => x.mark === 'defer')) console.log(`  ${CLI} review-item ${id} --defer-all-L  (every open deferrable LOW into one batch task)`);
@@ -1026,16 +1022,42 @@ export function rejectMissing(reason, note) {
 /** The whole --reject command for one item, so a refusal names every part at once (FR-149). */
 const rejectLine = (id, x) => `${CLI} review-item ${id} ${x.key} --reject <${RI.REJECT_REASONS.join('|')}> --note "<one sentence>"`;
 
-/** `ravenseat review-item <task> <item> --commit|--done|--task|--batch|--reject`. */
-function close(id, ref) {
+/**
+ * The items that `refs` name, checked for one way to close them, on a copy: every unknown or closed key, a kind the item
+ * does not allow and a missing note is an error, so the caller closes all of them or none. Two names of one item count
+ * once. Pure.
+ * @param {object} o the task @param {string[]} refs keys or codes
+ * @param {{ kind: string, ref?: string|null, note?: string|null }} way
+ * @returns {{ items: object[], errors: string[] }}
+ */
+export function closePicks(o, refs, { kind, ref = null, note = null }) {
+  const dry = structuredClone(o);
+  const items = [];
+  const errors = [];
+  for (const want of refs) {
+    const { item, error } = RI.findItem(o, want);
+    if (error) errors.push(`${error}.`);
+    if (error || items.includes(item)) continue;
+    const r = RI.closeItem(dry, item.key, { kind, ref: ref || '-', note, now: 'dry' });
+    if (!r.error) items.push(item);
+    else errors.push(`${r.error}.${item.invalid && !RI.allowedKinds(item).includes(kind) ? ` ${rejectLine(o.id, item)}` : ''}`);
+  }
+  return { items, errors };
+}
+
+/** Dies when there are errors: nothing is closed, also when only one of several items has one. */
+function refuseClose(errors, count) {
+  if (!errors.length) return;
+  die(count > 1 ? `Nothing closed: ${errors.length} problem(s), and several items close all or none:\n  ${errors.join('\n  ')}` : `Not closed: ${errors[0]}`);
+}
+
+/** `ravenseat review-item <task> <item> [<item> ...] --commit|--done|--task|--batch|--reject`: all the items, or none. */
+function close(id, refs) {
   const ways = ['--commit', '--done', '--task', '--batch', '--reject'].filter((f) => a.includes(f));
   if (ways.length !== 1) die(`Give exactly one of --commit <sha>, --done "<what>", --task <id>, --batch and --reject <code>. ${USE}`);
   const o0 = read().tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
-  const found = RI.findItem(o0, ref);
-  if (found.error) die(`Not closed: ${found.error}.`);
-  const x0 = found.item;
-  if (x0.status !== 'open')
-    die(`Not closed: ${id} ${x0.key} is already closed (${x0.disposition?.kind} ${x0.disposition?.ref}).`);
+  if (refs.length > 1 && a.includes('--fixed-elsewhere'))
+    die('Nothing closed: --fixed-elsewhere is one finding\'s reason, so close that finding alone.');
   const kind = {
     '--commit': 'fixed',
     '--done': 'fixed',
@@ -1043,29 +1065,32 @@ function close(id, ref) {
     '--batch': 'batch',
     '--reject': 'rejected',
   }[ways[0]];
-  if (!RI.allowedKinds(x0).includes(kind))
-    die(`Not closed: ${RI.closeItem({ ...o0, review_items: [{ ...x0 }] }, x0.key, { kind, ref: '-' }).error}.${x0.invalid ? ` ${rejectLine(id, x0)}` : ''}`);
+  // A flag right after --note is no sentence.
+  let note = String(val('--note') ?? '').startsWith('--') ? null : val('--note');
+  // A rejection's own two parts are checked just below, in one line (rejectMissing).
+  const { items, errors } = closePicks(o0, refs, kind === 'rejected' ? { kind, ref: RI.REJECT_REASONS[0], note: 'dry' } : { kind, note });
+  refuseClose(errors, refs.length);
   if (kind === 'rejected') {
     const missing = rejectMissing(val('--reject'), val('--note'));
-    if (missing) die(`Not closed: --reject needs ${missing}: ${rejectLine(id, x0)}`);
+    if (missing) die(`Not closed: --reject needs ${missing}: ${rejectLine(id, { key: items.map((x) => x.key).join(' ') })}`);
   }
   if (kind === 'batch') {
-    const r = toBatch(id, [x0.key]);
+    const r = toBatch(id, items.map((x) => x.key));
     logClosed(o0, r.closed);
-    console.log(`${id} ${x0.key} placed in ${r.target}${r.made ? ' (new review-rest task)' : ''}.`);
+    for (const x of r.closed) console.log(`${id} ${x.key} placed in ${r.target}${r.made ? ' (new review-rest task)' : ''}.`);
     return after(id);
   }
   let refValue = null;
-  let note = val('--note');
+  /** Per item with --commit: the resolved sha and the evidence note. */
+  const commits = new Map();
   if (ways[0] === '--done') {
     const what = String(val('--done') ?? '').trim();
     if (!what || what.startsWith('--')) die(`Not closed: --done needs one sentence on what fixed it outside git: --done "<what>". ${USE}`);
     refValue = OUTSIDE_GIT;
     note = joinNotes(what, note);
   } else if (kind === 'fixed') {
-    const c = commitFor(o0, x0);
-    refValue = c.full;
-    note = joinNotes(c.note, note);
+    for (const x of items) commits.set(x.key, checkCommit(o0, x, val('--commit'), val('--fixed-elsewhere'), { alone: true }));
+    refuseClose(items.filter((x) => commits.get(x.key).error).map((x) => `${items.length > 1 ? `${x.key}: ` : ''}${commits.get(x.key).error}.`), items.length);
   }
   if (kind === 'task') {
     refValue = String(val('--task') ?? '').trim();
@@ -1076,30 +1101,30 @@ function close(id, ref) {
     if (t.id === id) die('Not closed: a finding cannot be placed in the task it was found in; fix it or reject it.');
     if (['done', 'cancelled'].includes(t.status))
       die(`Not closed: ${refValue} is ${t.status}; place the finding in an unfinished task.`);
-    const no = restIntake(q, o0, [x0]).refusal(t);
+    const no = restIntake(q, o0, items).refusal(t);
     if (no) die(`Not closed: ${no}.`);
   }
   if (kind === 'rejected') refValue = String(val('--reject') ?? '');
   let warnings = [];
   const closed = editLogged('review-item', (queue) => {
     const o = queue.tasks.find((y) => y.id === id) ?? die(`Unknown task ${id}`);
-    const r = RI.closeItem(o, x0.key, {
-      kind,
-      ref: refValue,
-      note,
-      now: new Date().toISOString(),
-      by: byName(),
+    const now = new Date().toISOString();
+    // One queue write: a die in here writes nothing, so the items close together or not at all.
+    const out = items.map((x) => {
+      const c = commits.get(x.key);
+      const r = RI.closeItem(o, x.key, { kind, ref: c ? c.full : refValue, note: c ? joinNotes(c.note, note) : note, now, by: byName() });
+      if (r.error) die(`Not closed: ${r.error}.`);
+      return { ...r.item };
     });
-    if (r.error) die(`Not closed: ${r.error}.`);
-    if (kind === 'task') warnings = placeInTask(queue, queue.tasks.find((y) => y.id === refValue), id, [r.item]);
-    return { ...r.item };
+    if (kind === 'task') warnings = placeInTask(queue, queue.tasks.find((y) => y.id === refValue), id, out);
+    return out;
   });
   for (const w of warnings) console.log(w);
-  logClosed(o0, [closed]);
-  const d = closed.disposition;
-  console.log(
-    `${id} ${closed.key} closed: ${d.kind} ${d.kind === 'fixed' ? d.ref.slice(0, 12) : d.ref}${d.note ? ` (${d.note})` : ''}.`,
-  );
+  logClosed(o0, closed);
+  for (const x of closed) {
+    const d = x.disposition;
+    console.log(`${id} ${x.key} closed: ${d.kind} ${d.kind === 'fixed' ? d.ref.slice(0, 12) : d.ref}${d.note ? ` (${d.note})` : ''}.`);
+  }
   after(id);
 }
 
@@ -1301,7 +1326,83 @@ function closeMap(id) {
   after(id);
 }
 
-/** `ravenseat review-item <task> --defer-all-L`: every open, valid item marked defer, into one batch task. */
+/** The heading of the finding lines in a rest task's mission or a bonus line: the task they came from (lib/reviewItems.js). */
+const FROM_TASK = /(?:^From|\bDeferred review findings from|\bReview finding\(s\) from) (\S+)/;
+
+/**
+ * The unfinished task that already holds the finding `x` of the task `source`, or null: one whose mission or bonus has the
+ * finding's key from that task (an undone close leaves it there), or one the same file, line and class was placed in
+ * from any task. A task packed into another one counts as that one. A task that only has the same finding open itself
+ * holds nothing: two such tasks would each wait for the other. Pure.
+ * @param {object} x the item @param {string} source @param {object[]} tasks
+ * @param {{ textOf?: (t: object) => string }} [o] a task's mission text (it may be in a file)
+ * @returns {string|null}
+ */
+export function heldElsewhere(x, source, tasks, { textOf = (t) => String(t.mission ?? '') } = {}) {
+  const open = (t) => t && t.id !== source && !['done', 'cancelled'].includes(t.status);
+  const live = (id, seen = new Set()) => {
+    const t = tasks.find((y) => y.id === id);
+    if (open(t)) return id;
+    if (t?.status === 'done' || seen.has(id)) return null;
+    seen.add(id);
+    const pack = tasks.find((y) => Array.isArray(y.merged_from) && y.merged_from.includes(id));
+    return pack ? live(pack.id, seen) : null;
+  };
+  const place = (y) => `${String(y.file).replace(/\\/g, '/').toLowerCase()}:${y.line} ${y.class ?? 'other'}`;
+  if (x.file && x.line != null)
+    for (const t of tasks)
+      for (const y of Array.isArray(t.review_items) ? t.review_items : []) {
+        const placed = y.status === 'closed' && ['task', 'batch'].includes(y.disposition?.kind) && y.file && place(y) === place(x);
+        const holder = placed ? live(y.disposition.ref) : null;
+        if (holder) return holder;
+      }
+  const keys = [x.key, ...(x.also ?? [])];
+  const inText = (text) => {
+    let from = null;
+    return String(text ?? '').split(/\r?\n/).some((l) => {
+      if (l.startsWith('#')) from = null;
+      from = FROM_TASK.exec(l)?.[1].replace(/[.,:]+$/, '') ?? from;
+      if (!keys.some((k) => keyNamed(l, k))) return false;
+      return from ? from === source : l.split(/[\s,;()`"']+/).some((w) => w.replace(/[.:]+$/, '') === source);
+    });
+  };
+  return tasks.find((t) => open(t) && (inText(textOf(t)) || (Array.isArray(t.bonus) ? t.bonus : []).some((b) => inText(b?.text))))?.id ?? null;
+}
+
+/** The keys of the `items` of a task that another task already holds, with one printed line for each. */
+function namedHeld(id, items) {
+  const texts = new Map();
+  const unread = [];
+  const textOf = (t) => {
+    if (!texts.has(t.id)) {
+      let m;
+      try {
+        m = t.mission == null ? { text: '' } : readMission(t);
+      } catch (e) {
+        m = { error: e.message };
+      }
+      if (m.error) unread.push(t.id);
+      texts.set(t.id, m.text ?? '');
+    }
+    return texts.get(t.id);
+  };
+  const tasks = read().tasks;
+  const held = new Set();
+  for (const x of items) {
+    const holder = heldElsewhere(x, id, tasks, { textOf });
+    if (!holder) continue;
+    held.add(x.key);
+    console.log(`${id}: left out ${x.key}: ${holder} already holds it. If it is the same finding: ${CLI} review-item ${id} ${x.key} --reject duplicate --note "${holder} holds it"`);
+  }
+  if (unread.length)
+    console.log(`WARNING: the mission of ${unread.slice(0, 5).join(', ')}${unread.length > 5 ? ` and ${unread.length - 5} more` : ''} could not be read, so a finding it already holds may be placed twice.`);
+  return held;
+}
+
+/**
+ * `ravenseat review-item <task> --defer-all-L`: every open, valid item marked defer, into one batch task. One that another
+ * task already holds is left out and named (heldElsewhere), so a finding never gets two follow-ups.
+ */
 function deferAll(id) {
   const o0 = read().tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
   const ride = require('./lib/logic/foldWire.js').restAllowed(o0, CONFIG); if (!ride.ok) { console.log(`${id}: ${ride.why}`); return; }
@@ -1310,19 +1411,21 @@ function deferAll(id) {
   // git diff per item with a file; it moves less, never stops). No setting: it only narrows what this command moves.
   const branch = o0.branch ?? branchFor(id);
   const skipped = [];
-  const keys = [];
+  const free = [];
   for (const x of RI.openItems(o0).filter((y) => y.mark === 'defer' && !y.invalid)) {
     const diff = x.file && x.sha ? git(['diff', '-U0', '--no-color', x.sha, `refs/heads/${branch}`, '--', x.file]) : null;
     if (RI.lineChanged(x, diff)) skipped.push(x);
-    else keys.push(x.key);
+    else free.push(x);
   }
+  const held = free.length ? namedHeld(id, free) : new Set();
+  const keys = free.map((x) => x.key).filter((k) => !held.has(k));
   for (const x of skipped)
     console.log(
       `${id}: skipped ${x.key} (${x.file}${x.line != null ? `:${x.line}` : ''} changed on ${branch} after the review): ` +
         `if the fix is there, ${CLI} review-item ${id} ${x.key} --commit <sha> (git log ${String(x.sha).slice(0, 12)}..${branch} -- ${x.file}).`,
     );
   if (!keys.length) {
-    console.log(`${id} has no open deferrable LOW findings${skipped.length ? ' left to defer' : ''}.`);
+    console.log(`${id} has no open deferrable LOW findings${skipped.length || held.size ? ' left to defer' : ''}.`);
     return;
   }
   // RV-RECURSION-STOP-1: a review-rest task's LOWs go to one open rest task or one new one, never a chain of them
@@ -1344,7 +1447,9 @@ function deferAll(id) {
 
 /** `ravenseat review-item` (the usage is at the top of queue.mjs). */
 export function cmdReviewItem() {
-  const [id, ref] = positional(1, ['--commit', '--task', '--reject', '--note', '--by', '--fixed-elsewhere', '--round', '--map']);
+  // Every flag that takes a value: a value read as an item would refuse the whole call.
+  const [id, ...refs] = positional(1, ['--commit', '--done', '--task', '--reject', '--note', '--by', '--owner-said', '--fixed-elsewhere', '--round', '--map']);
+  const ref = refs[0];
   if (!id) die(USE);
   if (a.includes('--fixed-elsewhere') && !a.includes('--commit'))
     die(`--fixed-elsewhere "<one line why>" goes with --commit <sha>. ${USE}`);
@@ -1376,5 +1481,5 @@ export function cmdReviewItem() {
     if (closing) die(USE);
     return list(id);
   }
-  close(id, ref);
+  close(id, refs);
 }

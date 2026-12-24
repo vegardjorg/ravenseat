@@ -1,0 +1,1 @@
+Fixed: `review-item` closes several findings in one call (all or none), moves a mechanical finding to a task with `--note`, and `--defer-all-L` leaves out a finding another task already holds; finding text is kept up to 500 characters, and `batch pack` no longer brings back a file taken out of a task.

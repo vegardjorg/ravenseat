@@ -135,10 +135,34 @@ describe('itemsFromReport and mergeItems', () => {
 describe('closing an item', () => {
   const fresh = () => ({ id: 'A', review_items: R.mergeItems([], itemsOf(REPORT, 'reviewer', 1), { now: NOW }).items });
 
-  it('mechanical and before-merge take only fixed or rejected; defer takes all four', () => {
+  it('a mechanical finding moves to a task with a note, never without one, never to the batch, and never as a HIGH', () => {
+    const o = fresh();
+    const m1 = o.review_items[0];
+    expect(R.closeItem(o, m1.key, { kind: 'batch', ref: 'B', note: 'x', now: NOW }).error).toMatch(/mechanical.*--commit or --reject.*--task <id> --note/);
+    for (const note of [null, '', '  ']) expect(R.closeItem(o, m1.key, { kind: 'task', ref: 'B', note, now: NOW }).error).toMatch(/mechanical.*--commit or --reject.*--note/);
+    expect(m1.status).toBe('open');
+    expect(R.closeCommands('A', m1).join('\n')).toContain('reviewer#1:M1 --task <id> --note "<why it can wait>"');
+    expect(R.allowedKinds({ ...m1, severity: 'H' })).toEqual(['fixed', 'rejected']);
+    expect(R.closeItem(o, m1.key, { kind: 'task', ref: 'B', note: 'the file is another track\'s', now: NOW }).item).toMatchObject({
+      status: 'closed',
+      disposition: { kind: 'task', ref: 'B', note: 'the file is another track\'s' },
+    });
+  });
+
+  it('a finding with no file stored cut at 200 characters is the same finding when it is read again whole', () => {
+    const text = `${'word '.repeat(79)}end`;
+    const whole = itemsOf(`FINDINGS H=0 M=0 L=1\nFINDING L1 L defer - @ - | ${text}`, 'reviewer', 1);
+    expect(whole[0].text).toBe(text);
+    const old = [{ ...whole[0], text: `${text.slice(0, 199).trim()}…`, status: 'closed', disposition: { kind: 'rejected', ref: 'wont-fix' } }];
+    expect(R.mergeItems(old, whole, { now: NOW }).added).toEqual([]);
+    const other = [{ ...whole[0], text: `another ${text}` }];
+    expect(R.mergeItems(old, other, { now: NOW }).added).toHaveLength(1);
+  });
+
+  it('mechanical and before-merge take only fixed or rejected, or a task with a note; defer takes all four', () => {
     const o = fresh();
     const [m1, l1, l2] = o.review_items;
-    expect(R.allowedKinds(m1)).toEqual(['fixed', 'rejected']);
+    expect(R.allowedKinds(m1)).toEqual(['fixed', 'task', 'rejected']);
     // IN-10 #38: a LOW marked before-merge may also go to a task, with a reason; never to the batch.
     expect(R.allowedKinds(l2)).toEqual(['fixed', 'task', 'rejected']);
     expect(R.allowedKinds(l1)).toEqual(['fixed', 'task', 'batch', 'rejected']);
@@ -224,7 +248,8 @@ describe('the done refusal', () => {
     // A finding fixed outside git (FB-1 #72) is closed as fixed too, so the hint names it wherever a commit closes one.
     expect(lines.join('\n')).toContain('ravenseat review-item A reviewer#1:M1 --done "<what>"');
     expect(lines.join('\n')).toContain('ravenseat review-item A --defer-all-L');
-    expect(lines.join('\n')).not.toContain('reviewer#1:M1 --task');
+    expect(lines.join('\n')).toContain('reviewer#1:M1 --task <id> --note');
+    expect(lines.join('\n')).not.toContain('reviewer#1:M1 --batch');
     for (const x of o.review_items) x.status = 'closed';
     expect(R.refusalLines(o)).toBeNull();
   });
