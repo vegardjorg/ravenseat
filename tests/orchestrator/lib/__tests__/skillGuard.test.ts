@@ -1,7 +1,9 @@
 // skillGuard.test.ts (SKILL-MAIN-1): a known large outside skill is refused in the bound orchestrator session only.
 // The files are passed in (fsImpl, tail); the real hook runs in hooksOutsideProject.test.ts. The Skill payload is as in a real
 // call in a transcript ({ skill, args }); the hook payload around it is made up from the documented fields.
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -43,6 +45,9 @@ describe('acceptance 1: a known large skill in the bound orchestrator session', 
   it('a skill the notice after a compaction has measured as large is refused too', () => {
     expect(ask(skill('big-docs'), notice('big-docs'))).toContain('LARGE SKILL: big-docs');
   });
+  it('the same skill from a plugin, in capitals or with a slash is refused', () => {
+    for (const s of ['other:claude-api', '/Claude-API', 'Other:Claude-API']) expect(ask(skill(s))).toContain('LARGE SKILL');
+  });
   it('a payload without agent fields (an older Claude Code) counts as the main session only when it is the bound one', () => {
     expect(ask(payload())).not.toBe('');
     expect(ask(payload({ session_id: 'other' }))).toBe('');
@@ -53,6 +58,7 @@ describe('acceptance 2: never a subagent, another session or the owner', () => {
   it('a subagent of the orchestrator passes', () => {
     expect(ask(payload({ agent_id: 'a1', agent_type: 'general-purpose' }))).toBe('');
     expect(ask(payload({ agent_id: 'a1' }))).toBe('');
+    expect(ask(payload({ agent_type: 'general-purpose' }))).toBe('');
   });
   it('another session, no bound session and no queue pass', () => {
     expect(ask(payload({ session_id: 'other' }))).toBe('');
@@ -66,6 +72,36 @@ describe('acceptance 2: never a subagent, another session or the owner', () => {
     const queued = JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', origin: { kind: 'human' }, prompt: 'use /claude-api.' } });
     for (const t of [command, typed('Look it up with /claude-api, please'), queued]) expect(ask(payload(), BOUND, `${t}\n${later}\n{"half`)).toBe('');
   });
+  it('a queued message marked only humanTurn is the owner\'s; the plugin name may be there or not', () => {
+    const queued = JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', humanTurn: true, prompt: 'use /claude-api' } });
+    expect(ask(payload(), BOUND, queued)).toBe('');
+    expect(ask(skill('other:claude-api'), BOUND, queued)).toBe('');
+    expect(ask(skill('other:claude-api'), BOUND, typed('/other:claude-api prices'))).toBe('');
+  });
+  it('a compaction summary, a subagent\'s row or a queued system message that names it is skipped, never the owner\'s', () => {
+    const row = JSON.parse(typed('ran /claude-api'));
+    const system = { type: 'attachment', attachment: { type: 'queued_command', humanTurn: true, prompt: '<task-notification> /claude-api' } };
+    for (const r of [{ ...row, isCompactSummary: true }, { ...row, isSidechain: true }, system]) {
+      expect(ask(payload(), BOUND, JSON.stringify(r))).toContain('LARGE SKILL');
+      expect(ask(payload(), BOUND, `${typed('/claude-api')}\n${JSON.stringify(r)}`)).toBe('');
+    }
+  });
+  it('the real reader finds the owner\'s message with more than 256 KB after it', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-guard-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'orchestrator.json'), BOUND['orchestrator.json']);
+      const file = path.join(dir, 't.jsonl');
+      const load = JSON.stringify({ type: 'user', isMeta: true, message: { content: 'x'.repeat(300 * 1024) } });
+      const run = (first: string) => {
+        fs.writeFileSync(file, [first, load, load, load].join('\n'));
+        return G.answer(JSON.stringify(payload({ transcript_path: file })), { folder: () => dir });
+      };
+      expect(run(typed('/claude-api prices'))).toBe('');
+      expect(run(typed('go on'))).toContain('LARGE SKILL');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
   it('the plain name, a path, an older message or a text that is not the owner\'s does not count', () => {
     const notOwner = JSON.stringify({ type: 'user', origin: { kind: 'task-notification' }, message: { content: 'the "human" said /claude-api' } });
     for (const t of [typed('what does claude-api cost?'), typed('see docs/claude-api'), `${typed('/claude-api')}\n${typed('go on')}`, notOwner])
@@ -78,7 +114,7 @@ describe('acceptance 3: own and unknown skills', () => {
     for (const s of ['ravenseat:queue', 'ravenseat:board']) expect(ask(skill(s), notice(s))).toBe('');
   });
   it('an unknown skill passes', () => {
-    for (const s of ['my-deploy', 'claude-api-helper', 'other:claude-api']) expect(ask(skill(s), notice('big-docs'))).toBe('');
+    for (const s of ['my-deploy', 'claude-api-helper', 'other:claude-api-helper', 'claude-api:other']) expect(ask(skill(s), notice('big-docs'))).toBe('');
   });
 });
 

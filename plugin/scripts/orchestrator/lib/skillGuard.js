@@ -16,7 +16,7 @@
 // =============================================================
 'use strict';
 
-/** Outside skills measured as large. claude-api: about 137,000 characters (24.12.2026). */
+/** Outside skills measured as large, whatever plugin they come from. claude-api: about 137,000 characters (24.12.2026). */
 const LARGE_SKILLS = Object.freeze(['claude-api']);
 
 /** A skill name as compared: no leading slash, lower case. '' for anything but text. */
@@ -38,17 +38,52 @@ function seenLarge(folder, fsImpl) {
   return Object.values(all).flatMap((s) => (Array.isArray(s?.said) ? s.said : [])).map(plain);
 }
 
+/** A skill name without its plugin: "other:claude-api" is claude-api. */
+const base = (name) => name.slice(name.lastIndexOf(':') + 1);
+
+/**
+ * How much of the transcript's end is read for the owner's newest message. One claude-api load writes about 300 KB, so
+ * the 256 KB the other hooks read can miss a message from the same turn. Read only when the call would be refused.
+ */
+const TAIL_BYTES = 4 * 1024 * 1024;
+
+/** The end of the transcript as text, '' when it cannot be read. */
+function readTail(file) {
+  const fs = require('node:fs');
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    const buffer = Buffer.alloc(Math.min(size, TAIL_BYTES));
+    const got = fs.readSync(fd, buffer, 0, buffer.length, size - buffer.length);
+    return buffer.toString('utf8', 0, got);
+  } catch {
+    return ''; // error-ignored: no message known, so the skill counts as not asked for
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/** The owner's text in one parsed row, or null when the row is not the owner's (the conditions of ownerPending.js). */
+function ownerText(row, E) {
+  if (!row || row.isSidechain) return null;
+  if (row.type === 'user') return row.origin?.kind === 'human' && !row.isCompactSummary ? E.entry(row).text : null;
+  const a = row.type === 'attachment' ? row.attachment : null;
+  if (a?.type !== 'queued_command' || (a.origin?.kind !== 'human' && a.humanTurn !== true)) return null;
+  const text = E.entry({ type: 'user', message: { content: a.prompt } }).text;
+  return E.isSystemMessage(text) || E.isLoopPrompt(text) ? null : text;
+}
+
 /** Pure: does the owner's newest message in this transcript text name the skill as a slash command? */
 function ownerNamed(text, name) {
   const E = require('./clients/claude/entries.js');
   const lines = String(text ?? '').split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
-    if (!lines[i].includes('"human"')) continue;
-    const row = E.parse(lines[i]);
-    const queued = row?.type === 'attachment' && row.attachment?.type === 'queued_command' ? row.attachment : null;
-    if ((queued ?? row)?.origin?.kind !== 'human' || (!queued && row.type !== 'user')) continue;
-    const said = E.entry(queued ? { type: 'user', message: { content: queued.prompt } } : row).text;
-    return said.toLowerCase().split(/[^\w:./-]+/).some((w) => w.replace(/[.:]+$/, '') === `/${name}`);
+    if (!lines[i].includes('"human')) continue; // "human" or "humanTurn"
+    const said = ownerText(E.parse(lines[i]), E);
+    if (said === null) continue;
+    const words = said.toLowerCase().split(/[^\w:./-]+/).map((w) => w.replace(/[.:]+$/, ''));
+    return words.some((w) => w.startsWith('/') && base(w.slice(1)) === base(name));
   }
   return false;
 }
@@ -59,13 +94,13 @@ function ownerNamed(text, name) {
  * @param {{ folder: string, fsImpl?: object, tail?: (file: string) => string }} o folder = the queue's data folder
  * @returns {string|null}
  */
-function skillRefusal(p, { folder, fsImpl = require('node:fs'), tail = require('./usageLimit.js').readTail }) {
+function skillRefusal(p, { folder, fsImpl = require('node:fs'), tail = readTail }) {
   if (p?.tool?.name !== 'Skill' || p.agent?.id || p.agent?.type) return null;
   const name = plain(p.tool.input?.skill);
   if (!name || require('./productNames.js').PLUGIN_NAMES.some((n) => name.startsWith(`${n}:`))) return null;
   const cursor = readObject(require('node:path').join(folder, 'orchestrator.json'), fsImpl);
   if (!require('./contextGuard.js').afterCompactBound({ cursor, sessionId: p.session })) return null;
-  if (!LARGE_SKILLS.includes(name) && !seenLarge(folder, fsImpl).includes(name)) return null;
+  if (!LARGE_SKILLS.includes(base(name)) && !seenLarge(folder, fsImpl).includes(name)) return null;
   if (ownerNamed(tail(p.transcript), name)) return null;
   return (
     `LARGE SKILL: ${name.replace(/[^\w:.@/-]/g, '').slice(0, 60)} is not loaded in the orchestrator chat, because it would stay in the context ` +
