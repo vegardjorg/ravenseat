@@ -11,9 +11,9 @@
 // line, so a crash, a missing file or an empty marker (node with an empty name exits 0) refuses.
 //
 // The cursors are read because Claude Code can be recorded again before the marker is taken away. Their paths come from the
-// marker, never from QUEUE_FOLDER, which the caller of the push can set. That record alone lets nothing through: after
-// "orchestrator stop" a program nobody can place may be recorded as Claude Code (lib/clients/index.js claimRefusal), so
-// Claude Code itself, or the owner's own terminal, must be above the push.
+// marker, never from QUEUE_FOLDER, which the caller of the push can set. That record alone lets nothing through: a program
+// nobody can place may be recorded as Claude Code in a queue whose last host was no other client (lib/clients/index.js
+// claimRefusal), so Claude Code itself, or the owner's own terminal, must be above the push.
 //
 // Limits: a layer, not a wall (see lib/hostProcess.js and lib/agentPushBlock.js): `git push --no-verify` skips it.
 // Tested in: tests/orchestrator/__tests__/agentPushBlock.test.ts.

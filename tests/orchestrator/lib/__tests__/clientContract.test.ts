@@ -338,7 +338,7 @@ describe('a claim to be Claude Code (HOST-ID-1)', () => {
     for (const [, claim] of CLAIMS)
       for (const previous of [null, { session: 'old' }, { session: 'old', host: 'claude' }])
         for (const above of [CLAUDE_CODE, OWN_TERMINAL, ORPHAN, UNREADABLE])
-          expect(CL.cursorHost({ ...claim, previous, above })).toBe('claude');
+          expect(CL.cursorHost({ ...claim, previous, above, marker: () => null })).toBe('claude'); // never this repo's own marker
   });
 
   it('never: a process walk when the host and the session name are the same as in the record', () => {
@@ -359,7 +359,7 @@ describe('a claim to be Claude Code (HOST-ID-1)', () => {
   it('a refusal on an unclear chain names the way on for the owner, and that way works', () => {
     const o = { flag: 'claude', env: {}, above: UNREADABLE };
     expect(() => CL.cursorHost({ ...o, previous: { session: 'old', host: 'codex' } })).toThrow('ravenseat orchestrator stop');
-    expect(CL.cursorHost({ ...o, previous: null })).toBe('claude'); // the marker is gone after the stop
+    expect(CL.cursorHost({ ...o, previous: null, marker: () => null })).toBe('claude'); // the owner deleted the marker after the stop
     expect(() => CL.cursorHost({ ...o, previous: null, above: up('bash.exe', 'codex.exe') })).toThrow('runs under "codex"');
     // The reason no task starts names it too, since RAVENSEAT_HOST=claude does not override a recorded host.
     expect(clientWait({ id: 'A' }, 'codex')).toMatch(/^no task starts: Client "codex" cannot host .*run "ravenseat orchestrator stop"/);

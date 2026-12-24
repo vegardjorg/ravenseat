@@ -200,8 +200,9 @@ describe('WINHIDE-2: the real pulse path in a round reads git a fixed number of 
     const reads = (rel: string) => (src(rel).match(/'rev-(parse|list)'/g) ?? []).length;
     // collect.mjs: branchTip and branchAhead's fallbacks, and fromTrackWorktree's two reads of its own cwd (once per pulse).
     expect(reads('cli/pulse/collect.mjs')).toBe(4);
-    // act.mjs: startRun's main tree HEAD (once per started run, not per task).
-    expect(reads('cli/pulse/act.mjs')).toBe(1);
+    // act.mjs: startRun's main tree HEAD (once per started run, not per task), and autoReceiveEndStep's live branch head
+    // (once per automatic receive that has just ended well; no started auto-receive entry, no read).
+    expect(reads('cli/pulse/act.mjs')).toBe(2);
     expect(reads('cli/pulseCheck.mjs')).toBe(0);
     // stuckSweep.js: noAgentFacts' fallback without a round (rev-list, and missingBranch's rev-parse).
     expect(reads('lib/stuckSweep.js')).toBe(2);

@@ -275,8 +275,8 @@ const UNREAD = 'a client that cannot be read';
  * One marker serves every queue of the repo (a temp queue has its own QUEUE_FOLDER), with one line per queue that records
  * another client. A queue adds and takes away its own line, and a line that holds nothing any more (heldBy) goes with it; a
  * marker that cannot be read is left as it is. The file is taken away only when no other queue holds it, and Claude Code or
- * the owner's own terminal is above the command: after "orchestrator stop" the cursor records Claude Code for a caller
- * nobody can place too. Two queues that write at the same moment can lose a line; the next pulse of that queue adds it again.
+ * the owner's own terminal is above the command: a caller nobody can place can be recorded as Claude Code too, when no other
+ * client was this queue's last host (lib/clients/index.js claimRefusal). Two queues that write at the same moment can lose a line; the next pulse of that queue adds it again.
  * @param {string} cwd the main checkout
  * @param {string} host the host the takeover recorded
  * @param {string} cursorFile the orchestrator cursor (hostPush.cjs reads the host there)

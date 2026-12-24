@@ -8,6 +8,8 @@
 //   - the answer must have one to three objections, numbered without a gap, and one cheapest test,
 //   - the block goes at the end of the decision section, and never completes a missing decision heading.
 // =============================================================
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
@@ -114,6 +116,20 @@ describe('the answer', () => {
     expect(refused('OBJECTION 1: a', 'OBJECTION 3: c')).toEqual(['OBJECTION 2 must be there once, with text']);
     expect(refused('OBJECTION 2: b')).toEqual(['OBJECTION 1 must be there once, with text']);
     expect(refused('OBJECTION 0: z', 'OBJECTION 1: a')).toEqual(['at most 3 objections, numbered from 1: OBJECTION 0 does not fit']);
+    // A number that does not fit is named once; it does not make the ones below it missing.
+    expect(refused('OBJECTION 4: d')).toEqual(['at most 3 objections, numbered from 1: OBJECTION 4 does not fit']);
+    expect(refused('OBJECTION 1: a', 'OBJECTION 4: d')).toEqual(['at most 3 objections, numbered from 1: OBJECTION 4 does not fit']);
+  });
+
+  it.each(['### OBJECTION 3: c', '3. OBJECTION: c', 'OBJECTION #3: c', '__OBJECTION 3:__ c', 'OBJ`ECTION` 3 c'])('an objection line it cannot read is refused, never dropped: %s', (line) => {
+    const a = DA.parseAnswer(['OBJECTION 1: a', 'OBJECTION 2: b', line, 'CHEAPEST TEST: try it'].join('\n'));
+    expect(a).toMatchObject({ objections: [], test: null });
+    expect(a.error).toEqual([expect.stringContaining('cannot read this line as an objection')]);
+  });
+
+  it('an objection or a test may name another objection by its number', () => {
+    const a = DA.parseAnswer('OBJECTION 1: a\nOBJECTION 2: as in objection 1, but slower\nCHEAPEST TEST: try objection 1 first');
+    expect(a.error).toEqual([]);
   });
 
   it('refuses a repeated or an empty objection, and a missing test', () => {
@@ -121,6 +137,24 @@ describe('the answer', () => {
     expect(DA.parseAnswer(`${ANSWER}\nOBJECTION 1: again`).error.join(' ')).toMatch(/OBJECTION 1/);
     expect(DA.parseAnswer(ANSWER.replace('The data model change is the real cost.', '')).error.join(' ')).toMatch(/OBJECTION 3/);
     expect(DA.parseAnswer(lines.slice(0, 4).join('\n')).error.join(' ')).toMatch(/CHEAPEST TEST/);
+  });
+});
+
+// CHALLENGE-1: the chat version has no code of its own, only this section, so its promises are pinned here.
+describe('the critical look in the parallel-wave skill', () => {
+  const skill = readFileSync(join(__dirname, '../../../../plugin/skills/parallel-wave/SKILL.md'), 'utf8').replace(/\r\n/g, '\n');
+  const section = (skill.split('## A critical look before building\n')[1] ?? '').split('\n## ')[0].replace(/\s+/g, ' ');
+
+  it.each([
+    ['only when the owner asks', 'Only when the owner asks, in any wording or language (your judgement); never offer or start one yourself.'],
+    ['"be critical" starts no agent', 'answer in chat yourself, no agent'],
+    ['a second opinion is one background run', `ONE read-only \`${DA.AGENT}\` run in the background`],
+    ['its prompt is neutral', 'never which choice you prefer or who supports it'],
+    ['its prompt says there is no package and replaces the format', "nothing is built, there is no review package, and one to three objections plus the cheapest test replace the agent's own answer format"],
+    ['"just build it" ends it', '"Just build it" ends the look at once'],
+    ['the four mission lines', '`Decision:`, `Why:`, `Left out:`, `Reconsider when:`'],
+  ])('%s', (_what, text) => {
+    expect(section).toContain(text);
   });
 });
 

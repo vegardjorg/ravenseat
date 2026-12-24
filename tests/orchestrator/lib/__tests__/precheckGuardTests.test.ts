@@ -279,6 +279,15 @@ describe('changedCodeFiles: every changed code file, or a line that says the lis
     expect(r.files).toEqual(['a.js', 'b.js'].filter((f) => f !== { open: 'a.js', untracked: 'b.js' }[which]));
   });
 
+  it('a folder ls-files cannot open is a problem line beside exit 0, and the files it did list stay; a warning from diff is none', () => {
+    const r = list({
+      open: { ...z('a.js'), stderr: "warning: in the working copy of 'a.js', LF will be replaced by CRLF\n" },
+      untracked: { ...z('b.js'), stderr: "warning: could not open directory 'locked/': Permission denied\n" },
+    });
+    expect(r.problems).toEqual([expect.stringMatching(/^changed files: the list is unknown: git ls-files .*could not open directory 'locked\/'/)]);
+    expect(r.files).toEqual(['a.js', 'b.js']);
+  });
+
   // rev-parse gives exit 1 for these too; only a ref show-ref does not know, without a warning, is no base.
   it.each([
     ['its commit is missing', { status: 1, stderr: '' }, { status: 128, stderr: 'fatal: git show-ref: bad ref' }, 'bad ref'],

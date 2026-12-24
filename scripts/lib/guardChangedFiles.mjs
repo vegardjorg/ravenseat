@@ -48,8 +48,11 @@ export function changedCodeFiles(repo, { git = (args) => spawnSync('git', args, 
   if (base) lists.unshift(['diff', '--name-only', '-z', `${base}...HEAD`]);
   for (const args of lists) {
     const r = git(args);
-    if (r.status !== 0 || r.error) failed(args, r);
-    else for (const f of r.stdout.split('\0')) if (CODE.test(f)) files.add(f);
+    const ok = r.status === 0 && !r.error;
+    // ls-files gives exit 0 and only a warning for a folder it cannot open, so a new file in there would be missing without a
+    // word. Not for diff: it warns about line endings there, and the list is whole.
+    if (!ok || (args[0] === 'ls-files' && r.stderr?.trim())) failed(args, r);
+    if (ok) for (const f of r.stdout.split('\0')) if (CODE.test(f)) files.add(f);
   }
   return { files: [...files], problems, base };
 }
