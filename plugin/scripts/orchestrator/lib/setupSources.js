@@ -42,6 +42,7 @@ const QUEUE_HOOKS = [
   { file: 'hook-dialog-alert.mjs', events: ['Notification', 'SessionEnd'], what: 'alert when a dialog waits' },
   { file: 'hook-tool-trouble.mjs', events: ['PermissionDenied', 'PostToolUseFailure'], what: 'denied and failed tool calls' },
   { file: 'hook-usage-limit.mjs', events: ['StopFailure'], what: 'usage limit stop' },
+  { file: 'hook-skill-guard.mjs', events: ['PreToolUse'], what: 'large outside skills go to a helper agent' },
 ];
 
 /** A queue hook script named in a hook's command or args (shell or exec form, either slash). */

@@ -314,6 +314,10 @@ The rows are estimates from the text sent (about 2.5 characters per token), and 
 
 - **What to do:** look things up from a large skill in a helper agent, not in the orchestrator chat. A loaded skill leaves
   with a new session (`/clear`), not with a restart with continue, which goes on in the same session.
+  As far as is known, nothing drops it earlier: Claude Code documents no way to unload a skill in a running session.
+- **What Ravenseat stops:** in the orchestrator session, a call for a skill known to be large (`claude-api`, and any outside
+  skill the notice after a compaction has measured at over 20,000 characters) is refused with one line that says to start a
+  helper agent. Helper agents, other sessions, Ravenseat's own skills and a slash command you type are never refused.
 - **What Ravenseat does:** the compaction focus asks for a summary of at most about 25,000 characters, and one line, at most
   once a day, names the start and its largest parts when it is over 110k tokens.
 - **The size of the session log is not the cause:** the start stayed near 87k for about 40 compactions while the file grew.
