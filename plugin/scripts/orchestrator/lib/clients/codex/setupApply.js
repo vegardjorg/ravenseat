@@ -5,21 +5,23 @@
 //   codexHome    the user's Codex folder: CODEX_HOME when set (absolute only), else ~/.codex (facts.js HOOKS)
 //   mergeHooks   pure: the user's config with the plan's entries appended per event; a user entry is never removed or
 //                changed, and an entry with the same command is not added twice
-//   applyHooks   without apply (the default): what would be added, nothing written. With apply: the old file is copied
-//                to <data folder>/codex/backups/<id>/previous first, then the new file is written atomically (a temp
+//   applyHooks   without apply (the default): what would change, nothing written. With apply: the old files are copied
+//                to <data folder>/codex/backups/<id> first (COPIES), then the new ones are written atomically (a temp
 //                file and a rename), then the record (apply.json) undo reads
-//   undoApply    puts the old file back byte for byte (or removes a file the apply made); also needs apply. It reads
+//   instructionsChange, rulesChange   the two other files of one apply (CDX-HOST-1): ./ORCHESTRATOR.md in a marked block
+//                of the user's AGENTS.md (hostInstructions.js), and a rule file of our own, rules/ravenseat.rules
+//   undoApply    puts the old files back byte for byte (or removes a file the apply made); also needs apply. It reads
 //                only from <data folder>/codex/backups (owner decision 19.12, option A): the store family codex-setup,
 //                track-denied like the Antigravity backups, so a track cannot plant a backup that undo would install
-//   cli          the setup entry; --apply refuses while the bridge cannot load the policy as a host (as for Antigravity,
-//                owner decision 18.12), since every Codex tool call would then be denied
+//   cli          the setup entry; --apply refuses while the bridge cannot load ./policyCodex.js as a host (as for
+//                Antigravity, owner decision 18.12), since every Codex tool call would then be denied
 //
 // Fail closed, nothing written: a hook file that is not a JSON object with `hooks` an object of lists (comments, a
 // trailing comma), a link on the way, a file changed between the read and the write, an undo whose file changed since
 // the apply or whose backup does not match its record. The written file is the same JSON with two-space indent: the
 // user's entries keep their values, not their spacing (the backup keeps the exact bytes).
 //
-// NOT VERIFIED (facts.js HOOKS.verified false): the folder, the file and the shape. A JSON key written twice in the
+// NOT VERIFIED (facts.js HOOKS.verified false): the folder, the files, their shape and how Codex reads the rules. A JSON key written twice in the
 // user's file reads as its last value (JSON.parse), so the earlier one would be dropped from the merged file; the
 // backup keeps it.
 // Tested in tests/orchestrator/lib/__tests__/codexSetupApply.test.ts (temp folders, no real Codex).
@@ -37,8 +39,34 @@ const { parseJson, renameWithRetry } = require('../../stateFile.js');
 const CODEX_DIR = 'codex';
 /** The record of one apply, in its backup folder. */
 const RECORD_FILE = 'apply.json';
-/** The old file's bytes, in the backup folder (only when there was one). */
-const PREVIOUS = 'previous';
+/** The files an apply can change, by the name the record gives them: the old bytes' name in the backup folder, and a word for it. */
+const COPIES = Object.freeze({ hooks: 'previous', agents: 'previous-agents', override: 'previous-override', rules: 'previous-rules' });
+const LABELS = Object.freeze({ hooks: 'hook file', agents: 'instruction file', override: 'instruction file', rules: 'rule file' });
+/** The instruction files Codex reads in a folder: the override instead of the other one when it is there and not blank. */
+const INSTRUCTIONS = Object.freeze({ override: 'AGENTS.override.md', agents: 'AGENTS.md' });
+/** Our block in an instruction file. */
+const BLOCK = Object.freeze({ begin: '<!-- ravenseat:begin -->', end: '<!-- ravenseat:end -->' });
+/**
+ * Our own rule file in the Codex folder. A prefix rule matches every command that starts with its words, whatever comes
+ * after them, so `ravenseat` allows every subcommand with every argument, outside the sandbox: the two that run any program
+ * on their line ask, and the rest is the hook's to judge (./policyCodex.js: --by owner, an override). A push written in
+ * another way (`git -C x push`) is not matched here either; the hook refuses it.
+ */
+const RULES = Object.freeze({
+  file: ['rules', 'ravenseat.rules'],
+  lines: [
+    '# Written by ravenseat setup --client codex. Change nothing here: setup writes the file again.',
+    '# Every ravenseat command runs outside the sandbox; heavy and bisect run any command they are given, so Codex asks.',
+    'prefix_rule(pattern=["ravenseat"], decision="allow")',
+    'prefix_rule(pattern=["ravenseat", "heavy"], decision="prompt")',
+    'prefix_rule(pattern=["ravenseat", "bisect"], decision="prompt")',
+    '# The owner pushes, from their own terminal.',
+    'prefix_rule(pattern=["git", "push"], decision="forbidden")',
+  ],
+});
+const APPROVE =
+  'The command rules are experimental in Codex and may change with it. They let every ravenseat command run outside the sandbox, and the hooks are what guards those commands. ' +
+  'Codex runs no hook you have not approved: approve each Ravenseat hook in Codex (/hooks), and again after a change, also when a plugin update changes them. Until then nothing guards the session.';
 
 const UNVERIFIED =
   'NOT VERIFIED: the Codex hook file, its format and the event names come from a reading of the Codex docs, not from a real Codex run; check that Codex runs the hooks after an apply. Codex may also need hooks switched on in its own config; Ravenseat does not change that.';
@@ -179,13 +207,86 @@ function unchanged(file, bytes) {
   return bytes !== null && st.isFile() && !st.isSymbolicLink() && fs.readFileSync(file).equals(bytes);
 }
 
+/** The bytes of one of Codex's text files, or null when there is none. A link, a folder and a file that is no UTF-8 text throw. */
+function readText(file, what) {
+  const st = lstatOrNull(file);
+  if (!st) return null;
+  if (st.isSymbolicLink() || !st.isFile()) throw new Error(`The Codex ${what} is a link or not a file, so nothing was written: ${file}`);
+  const bytes = fs.readFileSync(file);
+  if (bytes.includes(0) || !Buffer.from(bytes.toString('utf8')).equals(bytes)) throw new Error(`The Codex ${what} is not plain text (UTF-8), so nothing was written: ${file}`);
+  return bytes;
+}
+
+const isBlank = (bytes) => bytes === null || bytes.toString('utf8').trim() === '';
+
+/** The size of the instruction file Codex reads in the project's root: only counted, so a link there (to CLAUDE.md) is followed. */
+function projectBytes(root) {
+  for (const name of [INSTRUCTIONS.override, INSTRUCTIONS.agents]) {
+    try {
+      const bytes = fs.readFileSync(path.join(root, name));
+      if (!isBlank(bytes)) return bytes.length;
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+    }
+  }
+  return 0;
+}
+
 /**
- * Without apply: { applied: false, file, existed, added, backup, id } and nothing is written. With apply and something to
- * add: backup, atomic write, record. Nothing to add: nothing is written either way.
- * @param {{ plan: { hooks: object }, home: string, backupRoot: string, apply?: boolean, now?: number }} o
- *   home: the Codex folder; backupRoot: <data folder>/codex/backups (backupRootOf)
+ * The instruction text as a change of the AGENTS file Codex reads in its own folder (the override when it is there and not
+ * blank): our marked block replaced, or put at the end; every other byte stays. It must stay under Codex's limit together
+ * with the rest of that file and the one in the project's root (hostInstructions.js); files deeper in the project are not
+ * counted.
  */
-function applyHooks({ plan, home, backupRoot, apply = false, now }) {
+function instructionsChange({ home, projectRoot }) {
+  const { codexInstructions } = require('../hostInstructions.js');
+  const read = (name) => readText(path.join(home, INSTRUCTIONS[name]), 'instruction file');
+  const name = isBlank(read('override')) ? 'agents' : 'override';
+  const file = path.join(home, INSTRUCTIONS[name]);
+  const bytes = read(name);
+  const old = bytes ?? Buffer.alloc(0);
+  const text = codexInstructions().replace(/\r\n/g, '\n').trimEnd();
+  const block = Buffer.from(`${BLOCK.begin}\n${text}\n${BLOCK.end}`);
+  const [from, to] = [old.indexOf(BLOCK.begin), old.indexOf(BLOCK.end)];
+  if (from !== old.lastIndexOf(BLOCK.begin) || to !== old.lastIndexOf(BLOCK.end) || from < 0 !== to < 0 || to < from) {
+    throw new Error(`The Ravenseat markers in the Codex instruction file are not one marker pair, so nothing was written: ${file}`);
+  }
+  let next;
+  if (from >= 0) next = Buffer.concat([old.subarray(0, from), block, old.subarray(to + BLOCK.end.length)]);
+  else {
+    const gap = old.length === 0 ? '' : old.at(-1) === 10 ? '\n' : '\n\n';
+    next = Buffer.concat([old, Buffer.from(gap), block, Buffer.from('\n')]);
+  }
+  codexInstructions({ otherBytes: next.length - Buffer.byteLength(text) + projectBytes(projectRoot) });
+  return { name, file, bytes, text: next };
+}
+
+/** The command rules as a change of our own rule file; the user's rule files are never touched. */
+function rulesChange({ home }) {
+  const file = path.join(home, ...RULES.file);
+  const dir = lstatOrNull(path.dirname(file));
+  if (dir && (dir.isSymbolicLink() || !dir.isDirectory())) throw new Error(`A link or file is in the way: ${path.dirname(file)}`);
+  const bytes = readText(file, 'rule file');
+  if (bytes && !bytes.toString('utf8').startsWith(RULES.lines[0])) throw new Error(`The Codex rule file was not written by Ravenseat, so nothing was written: ${file}`);
+  return { name: 'rules', file, bytes, text: Buffer.from(`${RULES.lines.join('\n')}\n`) };
+}
+
+/** Puts the old bytes back (or removes the file when there were none), and a rules folder that is then empty. */
+function putBack({ name, file, bytes }, id) {
+  if (bytes) writeAtomic(file, bytes, id);
+  else fs.rmSync(file, { force: true });
+  if (name === 'rules' && !bytes && lstatOrNull(path.dirname(file)) && fs.readdirSync(path.dirname(file)).length === 0) fs.rmdirSync(path.dirname(file));
+}
+
+/**
+ * Without apply: { applied: false, file, existed, added, changes, backup, id } and nothing is written. With apply and
+ * something to change: a backup of each file, then the atomic writes, then the record; a failure on the way puts every
+ * file back. Nothing to change: nothing is written either way.
+ * @param {{ plan: { hooks: object }, home: string, backupRoot: string, apply?: boolean, now?: number, extras?: object[] }} o
+ *   home: the Codex folder; backupRoot: <data folder>/codex/backups (backupRootOf); extras: the changes beside the hook
+ *   file (instructionsChange, rulesChange)
+ */
+function applyHooks({ plan, home, backupRoot, apply = false, now, extras = [] }) {
   if (!isPlain(plan?.hooks)) throw new Error('A hook plan from setupPlan.js is required');
   checkFolders(home, backupRoot);
   const file = path.join(home, HOOKS.file);
@@ -193,44 +294,92 @@ function applyHooks({ plan, home, backupRoot, apply = false, now }) {
   const { merged, added } = mergeHooks(current.config, plan.hooks);
   const id = stamp(now);
   const backup = path.join(backupRoot, id);
-  const preview = { applied: false, file, existed: current.existed, added, backup, id };
-  if (!apply || added.length === 0) return preview;
+  const fresh = extras.filter((c) => !c.bytes?.equals(c.text));
+  const shown = [...(added.length ? [{ name: 'hooks', file, bytes: current.bytes }] : []), ...fresh].map((c) => ({ name: c.name, file: c.file, existed: c.bytes !== null }));
+  const preview = { applied: false, file, existed: current.existed, added, changes: shown, backup, id };
+  if (!apply || shown.length === 0) return preview;
   if (fs.existsSync(backup)) throw new Error(`A backup with this id exists already, so nothing was written: ${backup}`);
-  const text = Buffer.from(`${JSON.stringify(merged, null, 2)}\n`, 'utf8');
+  const hooks = added.length ? [{ name: 'hooks', file, bytes: current.bytes, text: Buffer.from(`${JSON.stringify(merged, null, 2)}\n`, 'utf8') }] : [];
+  const changes = [...hooks, ...fresh];
   fs.mkdirSync(backup, { recursive: true });
-  if (current.existed) {
-    const copy = path.join(backup, PREVIOUS);
-    fs.writeFileSync(copy, current.bytes, { flag: 'wx' });
-    if (!fs.readFileSync(copy).equals(current.bytes)) throw new Error('The backup is not a full copy, so nothing was written');
+  for (const c of changes.filter((x) => x.bytes)) {
+    const copy = path.join(backup, COPIES[c.name]);
+    fs.writeFileSync(copy, c.bytes, { flag: 'wx' });
+    if (!fs.readFileSync(copy).equals(c.bytes)) throw new Error('The backup is not a full copy, so nothing was written');
   }
-  if (!unchanged(file, current.bytes)) throw new Error('The Codex hook file changed while setup ran, so nothing was written; run it again');
-  fs.mkdirSync(home, { recursive: true }); // a first apply: Codex has not made its folder yet
-  writeAtomic(file, text, id);
-  const record = { file, existed: current.existed, previousSha256: current.existed ? sha(current.bytes) : null, appliedSha256: sha(text), added, at: new Date(now ?? Date.now()).toISOString(), undone: false };
+  for (const c of changes) if (!unchanged(c.file, c.bytes)) throw new Error(`The Codex ${LABELS[c.name]} changed while setup ran, so nothing was written; run it again`);
+  const written = [];
   try {
+    for (const c of changes) {
+      fs.mkdirSync(path.dirname(c.file), { recursive: true }); // a first apply: Codex has not made its folder yet
+      writeAtomic(c.file, c.text, id);
+      written.push(c);
+    }
+    const files = changes.map((c) => ({ name: c.name, file: c.file, existed: c.bytes !== null, previousSha256: c.bytes ? sha(c.bytes) : null, appliedSha256: sha(c.text) }));
+    const record = { files, added, at: new Date(now ?? Date.now()).toISOString(), undone: false };
     fs.writeFileSync(path.join(backup, RECORD_FILE), `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' });
   } catch (e) {
-    // Without a record undo cannot run, so the old file goes back now.
-    if (current.existed) writeAtomic(file, current.bytes, `${id}-back`);
-    else fs.rmSync(file, { force: true });
-    throw new Error(`The apply record could not be written, so the old hook file was put back: ${e.message}`);
+    // Without a record undo cannot run, so the old files go back now.
+    const left = [];
+    for (const c of written) {
+      try {
+        putBack(c, `${id}-back`);
+      } catch {
+        left.push(c.file); // error-ignored: named in the error below, and the other files still go back
+      }
+    }
+    if (left.length) throw new Error(`The apply stopped halfway (${e.message}), and these files could not be put back: ${left.join(', ')}. Their old bytes are in ${backup}`);
+    throw new Error(`The apply could not be finished, so the old hook file was put back: ${e.message}`);
   }
   return { ...preview, applied: true };
 }
 
+/** The files of an apply record with their pinned places: a name this file does not know, or another place, throws. */
+function recordedFiles(record, home, id) {
+  if (!isPlain(record) || !Array.isArray(record.files) || record.files.length === 0) throw new Error(`No apply record for ${id}`);
+  const places = {
+    hooks: path.join(home, HOOKS.file),
+    agents: path.join(home, INSTRUCTIONS.agents),
+    override: path.join(home, INSTRUCTIONS.override),
+    rules: path.join(home, ...RULES.file),
+  };
+  return record.files.map((f) => {
+    const file = isPlain(f) && Object.hasOwn(places, f.name) ? places[f.name] : null;
+    if (!file || f.file !== file) throw new Error(`The apply record ${id} is for another file than the Codex setup in ${home}`);
+    return { ...f, file };
+  });
+}
+
+/** What undo does with one file: its old bytes (null: remove it), or null when it has them already. Throws when it changed. */
+function undoStep(f, backup) {
+  const st = lstatOrNull(f.file);
+  if (st && (st.isSymbolicLink() || !st.isFile())) throw new Error(`The Codex ${LABELS[f.name]} is a link or not a file: ${f.file}`);
+  const now = st ? fs.readFileSync(f.file) : null;
+  if (f.existed ? now && sha(now) === f.previousSha256 : !now) return null; // an undo that stopped halfway, run again
+  if (!now || sha(now) !== f.appliedSha256) throw new Error(`The Codex ${LABELS[f.name]} changed since the apply (or is gone): undo it by hand from ${backup}`);
+  if (!f.existed) return { name: f.name, file: f.file, bytes: null };
+  let bytes;
+  try {
+    bytes = fs.readFileSync(path.join(backup, COPIES[f.name]));
+  } catch {
+    throw new Error(`The backup copy is missing: nothing was changed (${backup})`);
+  }
+  if (sha(bytes) !== f.previousSha256) throw new Error(`The backup does not match its record: nothing was changed (${backup})`);
+  return { name: f.name, file: f.file, bytes };
+}
+
 /**
- * Puts back the file the apply with this id replaced (removes the file it made). Without apply only says what it would
- * do. The hook file is the caller's (pinned), never the record's, and the backup is read only from backupRoot (the
- * data folder's codex/backups, track-denied).
+ * Puts back the files the apply with this id replaced (removes the ones it made). Without apply only says what it would
+ * do. The places are the caller's (pinned), never the record's, and the backup is read only from backupRoot (the data
+ * folder's codex/backups, track-denied). Every file is checked before the first one is changed.
  */
 function undoApply({ home, backupRoot, id, apply = false }) {
   if (typeof id !== 'string' || !/^[0-9TZ-]+$/.test(id)) throw new Error('An apply id (the backup folder name) is required');
   checkFolders(home, backupRoot);
-  const file = path.join(home, HOOKS.file);
   const backup = path.join(backupRoot, id);
   const bst = lstatOrNull(backup);
   if (bst && (bst.isSymbolicLink() || !bst.isDirectory())) throw new Error(`The backup ${id} is a link or not a folder: nothing was changed`);
-  for (const name of [RECORD_FILE, PREVIOUS]) {
+  for (const name of [RECORD_FILE, ...Object.values(COPIES)]) {
     const fst = lstatOrNull(path.join(backup, name));
     if (fst && (fst.isSymbolicLink() || !fst.isFile())) throw new Error(`The backup ${id} has a link or no plain file as ${name}: nothing was changed`);
   }
@@ -240,28 +389,17 @@ function undoApply({ home, backupRoot, id, apply = false }) {
   } catch {
     throw new Error(`No apply record for ${id}`);
   }
-  if (!isPlain(record)) throw new Error(`No apply record for ${id}`);
+  const files = recordedFiles(record, home, id);
   if (record.undone) throw new Error(`The apply ${id} is undone already`);
-  if (record.file !== file) throw new Error(`The apply record ${id} is for another file than ${file}`);
-  const st = lstatOrNull(file);
-  if (st && (st.isSymbolicLink() || !st.isFile())) throw new Error(`The Codex hook file is a link or not a file: ${file}`);
-  const now = st ? fs.readFileSync(file) : null;
-  if (!now || sha(now) !== record.appliedSha256) throw new Error(`The Codex hook file changed since the apply (or is gone): undo it by hand from ${backup}`);
-  let previous = null;
-  if (record.existed) {
-    try {
-      previous = fs.readFileSync(path.join(backup, PREVIOUS));
-    } catch {
-      throw new Error(`The backup copy is missing: nothing was changed (${backup})`);
-    }
-    if (sha(previous) !== record.previousSha256) throw new Error(`The backup does not match its record: nothing was changed (${backup})`);
-  }
-  const preview = { applied: false, file, restores: Boolean(record.existed), removes: !record.existed, backup };
+  const rulesDir = lstatOrNull(path.dirname(path.join(home, ...RULES.file)));
+  if (rulesDir?.isSymbolicLink()) throw new Error(`A link or file is in the way: ${path.join(home, RULES.file[0])}`);
+  const steps = files.map((f) => undoStep(f, backup)).filter(Boolean);
+  const preview = { applied: false, files, restores: files.some((f) => f.existed), removes: files.some((f) => !f.existed), backup };
   if (!apply) return preview;
-  if (previous) {
-    writeAtomic(file, previous, `${id}-undo`);
-    if (!fs.readFileSync(file).equals(previous)) throw new Error(`The restored file is not the backup: compare it with ${backup}`);
-  } else fs.rmSync(file);
+  for (const step of steps) {
+    putBack(step, `${id}-undo`);
+    if (step.bytes && !fs.readFileSync(step.file).equals(step.bytes)) throw new Error(`The restored file is not the backup: compare it with ${backup}`);
+  }
   fs.writeFileSync(path.join(backup, RECORD_FILE), `${JSON.stringify({ ...record, undone: true }, null, 2)}\n`);
   return { ...preview, applied: true };
 }
@@ -298,13 +436,13 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, hom
     if (args.includes('--undo')) {
       const id = valueOf('--undo');
       const r = undoApply({ home: folder, backupRoot, id, apply });
-      out(`${r.applied ? '' : '[DRY] '}${r.restores ? 'restore the earlier hook file' : 'remove the hook file the apply made'}: ${r.file}`);
+      for (const f of r.files) out(`${r.applied ? '' : '[DRY] '}${f.existed ? `restore the earlier ${LABELS[f.name]}` : `remove the ${LABELS[f.name]} the apply made`}: ${f.file}`);
       if (!r.applied) out('Nothing changed. Add --apply to undo.');
       return 0;
     }
     const AG = require('../antigravity/packageBuild.js');
     const orch = path.join(pluginRoot, 'scripts', 'orchestrator');
-    const policy = path.join(orch, 'lib', 'clients', 'codex', 'policy.js');
+    const policy = path.join(orch, 'lib', 'clients', 'codex', 'policyCodex.js');
     const hookPlan =
       plan ??
       require('./setupPlan.js').buildHookPlan({
@@ -315,13 +453,20 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, hom
         worktrees: git ? AG.linkedWorktrees(git) : [],
       });
     out(UNVERIFIED);
-    const r = applyHooks({ plan: hookPlan, home: folder, backupRoot, now });
-    if (r.added.length === 0) {
-      out(`The Codex hook file ${r.file} has every Ravenseat hook already. Nothing written.`);
+    out(APPROVE);
+    checkFolders(folder, backupRoot); // before a file in them is read
+    const plannedChanges = { plan: hookPlan, home: folder, backupRoot, now, extras: [instructionsChange({ home: folder, projectRoot }), rulesChange({ home: folder })] };
+    const r = applyHooks(plannedChanges);
+    if (r.changes.length === 0) {
+      out(`The Codex folder ${folder} has every Ravenseat hook, the instructions and the rules already. Nothing written.`);
       return 0;
     }
-    out(`[DRY] ${r.file}: would add ${r.added.length} hook entries${r.existed ? ' (your own entries stay; the old file is backed up first)' : ' (a new file)'}:`);
+    if (r.added.length) out(`[DRY] ${r.file}: would add ${r.added.length} hook entries${r.existed ? ' (your own entries stay; the old file is backed up first)' : ' (a new file)'}:`);
     for (const a of r.added) out(`  ${a.event}: ${a.command}`);
+    for (const c of r.changes) {
+      if (c.name === 'rules') out(`[DRY] ${c.file}: would write the command rules:\n${RULES.lines.filter((l) => !l.startsWith('#')).map((l) => `  ${l}`).join('\n')}`);
+      else if (c.name !== 'hooks') out(`[DRY] ${c.file}: would write the queue instructions in a block of their own${c.existed ? ' (your own text stays; the old file is backed up first)' : ' (a new file)'}. Codex reads them in every project.`);
+    }
     if (!apply) {
       out('Nothing written. Add --apply to write them.');
       return 0;
@@ -332,8 +477,8 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, hom
       err('setup --client codex: not written: there is no policy host yet that the hook bridge can load (resolveContext and decide), so every Codex tool call would be denied. The dry run still works.');
       return 1;
     }
-    const w = applyHooks({ plan: hookPlan, home: folder, backupRoot, apply: true, now });
-    out(`Wrote ${w.added.length} hook entries to ${w.file}${w.existed ? ` (backup ${w.backup})` : ''}. Undo: ravenseat setup --client codex --undo ${w.id} --apply`);
+    const w = applyHooks({ ...plannedChanges, apply: true });
+    out(`Wrote ${w.changes.map((c) => c.file).join(', ')}${w.changes.some((c) => c.existed) ? ` (backup ${w.backup})` : ''}. Undo: ravenseat setup --client codex --undo ${w.id} --apply`);
     return 0;
   } catch (e) {
     err(`setup --client codex: ${e.message}`);

@@ -148,6 +148,170 @@ describe('an apply', () => {
   });
 });
 
+/** `ravenseat setup --client codex <args>` on the temp folders, with the shipped policy and instructions. */
+const setup = (args: string[], over: object = {}) => {
+  const lines: string[] = [];
+  const say = (l: string) => lines.push(l);
+  const code = SA.cli({ args: ['--client', 'codex', ...args], pluginRoot: PLUGIN, env: { CODEX_HOME: home }, home: tmp, projectRoot: project, dataFolder: DATA, platform: 'linux', node: '/usr/bin/node', out: say, err: say, now: NOW, plan: POSIX_PLAN(), ...over });
+  return { code, text: lines.join('\n') };
+};
+const inHome = (...rel: string[]) => path.join(home, ...rel);
+const put = (file: string, text: string) => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+};
+const LIMIT = 32 * 1024;
+const [BEGIN, END] = ['<!-- ravenseat:begin -->', '<!-- ravenseat:end -->'];
+
+describe("AC4: install and undo leave the user's other settings as they were, and the instructions stay under 32 KiB", () => {
+  it('a home with settings of its own: only the hook file, the instruction file and one rule file change, and undo gives every byte back', () => {
+    writeHooks(USER);
+    put(inHome('config.toml'), 'model = "x"\n[features]\nhooks = true\n');
+    put(inHome('auth.json'), '{"token":"fake-token"}');
+    put(inHome('AGENTS.md'), '﻿# Mine\r\nUse tabs.');
+    put(inHome('rules', 'default.rules'), 'prefix_rule(pattern=["ls"], decision="allow")\n');
+    const before = snapshot(home);
+    expect(setup([]).code).toBe(0);
+    expect(snapshot(home)).toEqual(before);
+
+    const r = setup(['--apply']);
+    expect(r.code, r.text).toBe(0);
+    const after = snapshot(home);
+    expect(Object.keys(after).filter((f) => after[f] !== before[f]).sort()).toEqual(['AGENTS.md', 'hooks.json', 'rules/ravenseat.rules']);
+    expect(Object.keys(before).filter((f) => !(f in after))).toEqual([]);
+    const text = fs.readFileSync(inHome('AGENTS.md'), 'utf8');
+    expect(text.startsWith('﻿# Mine\r\nUse tabs.\n\n' + BEGIN)).toBe(true);
+    expect(text).toContain('# Ravenseat: running the work queue from Codex');
+    expect(Buffer.byteLength(text)).toBeLessThan(LIMIT);
+
+    const again = setup(['--apply'], { now: NOW + 1000 });
+    expect(again.text).toMatch(/Nothing written/);
+    expect(snapshot(home)).toEqual(after);
+
+    expect(setup(['--undo', ID, '--apply']).code).toBe(0);
+    expect(snapshot(home)).toEqual(before);
+  });
+
+  it('an empty home: undo removes what the apply made, the rules folder too', () => {
+    fs.mkdirSync(home);
+    expect(setup(['--apply']).code).toBe(0);
+    expect(Object.keys(snapshot(home)).sort()).toEqual(['AGENTS.md', 'hooks.json', 'rules/', 'rules/ravenseat.rules']);
+    expect(setup(['--undo', ID, '--apply']).code).toBe(0);
+    expect(snapshot(home)).toEqual({});
+  });
+
+  it('the text goes in AGENTS.override.md when Codex reads that one instead, and a blank one does not count', () => {
+    put(inHome('AGENTS.md'), 'mine\n');
+    put(inHome('AGENTS.override.md'), 'for now\n');
+    setup(['--apply']);
+    expect(fs.readFileSync(inHome('AGENTS.override.md'), 'utf8')).toContain(BEGIN);
+    expect(fs.readFileSync(inHome('AGENTS.md'), 'utf8')).toBe('mine\n');
+    setup(['--undo', ID, '--apply']);
+    put(inHome('AGENTS.override.md'), ' \n');
+    setup(['--apply'], { now: NOW + 1000 });
+    expect(fs.readFileSync(inHome('AGENTS.md'), 'utf8')).toContain(BEGIN);
+    expect(fs.readFileSync(inHome('AGENTS.override.md'), 'utf8')).toBe(' \n');
+  });
+
+  it('a newer text replaces the old block only, and what the user wrote around it stays', () => {
+    put(inHome('AGENTS.md'), `above\n${BEGIN}\nold text\n${END}\nbelow\n`);
+    expect(setup(['--apply']).code).toBe(0);
+    const text = fs.readFileSync(inHome('AGENTS.md'), 'utf8');
+    expect(text.startsWith(`above\n${BEGIN}\n# Ravenseat`)).toBe(true);
+    expect(text.endsWith(`\n${END}\nbelow\n`)).toBe(true);
+    expect(text).not.toContain('old text');
+  });
+
+  it('refuses, with nothing written, when the text and the AGENTS.md files of the user reach the limit together', () => {
+    put(inHome('AGENTS.md'), 'x'.repeat(16 * 1024));
+    put(path.join(project, 'AGENTS.md'), 'y'.repeat(16 * 1024));
+    const snap = snapshot(tmp);
+    const r = setup(['--apply']);
+    expect(r.code).toBe(1);
+    expect(r.text).toMatch(/must stay under Codex's limit of 32768 bytes/);
+    expect(snapshot(tmp)).toEqual(snap);
+    put(path.join(project, 'AGENTS.override.md'), 'short'); // Codex reads this one instead
+    expect(setup(['--apply']).code).toBe(0);
+  });
+
+  it.each([
+    ['a block with no end', () => put(inHome('AGENTS.md'), `a\n${BEGIN}\nb\n`), /marker/],
+    ['two blocks', () => put(inHome('AGENTS.md'), `${BEGIN}\n${END}\n${BEGIN}\n${END}\n`), /marker/],
+    ['an instruction file that is no UTF-8 text', () => { fs.mkdirSync(home); fs.writeFileSync(inHome('AGENTS.md'), Buffer.from('﻿mine', 'utf16le')); }, /not plain text/],
+    ['a rule file of the name that is not ours', () => put(inHome('rules', 'ravenseat.rules'), 'prefix_rule(pattern=["x"], decision="allow")\n'), /not written by/],
+    ['a rules folder that is a link', () => { fs.mkdirSync(home); fs.mkdirSync(path.join(tmp, 'else')); fs.symlinkSync(path.join(tmp, 'else'), inHome('rules'), 'junction'); }, /link/],
+    ['an instruction file that is a link', () => { fs.mkdirSync(home); fs.mkdirSync(path.join(tmp, 'else')); fs.symlinkSync(path.join(tmp, 'else'), inHome('AGENTS.md'), 'junction'); }, /link/],
+  ])('refuses %s, with nothing written', (_name, make, reason) => {
+    make();
+    const list = () => fs.readdirSync(tmp, { recursive: true }).map(String).sort();
+    const before = list();
+    const r = setup(['--apply']);
+    expect(r.code).toBe(1);
+    expect(r.text).toMatch(reason);
+    expect(list()).toEqual(before);
+  });
+
+  it('an undo changes nothing when one of the files changed since the apply', () => {
+    put(inHome('AGENTS.md'), 'mine\n');
+    setup(['--apply']);
+    fs.appendFileSync(inHome('AGENTS.md'), 'later\n');
+    const snap = snapshot(tmp);
+    const r = setup(['--undo', ID, '--apply']);
+    expect(r.code).toBe(1);
+    expect(r.text).toMatch(/instruction file changed since the apply/);
+    expect(snapshot(tmp)).toEqual(snap);
+  });
+
+  it('an apply that stops halfway puts every file back', () => {
+    put(inHome('AGENTS.md'), 'mine\n');
+    const before = snapshot(home);
+    // A folder where the temp file of the rule file goes: that write fails after the other two.
+    fs.mkdirSync(inHome('rules', `.ravenseat.rules.ravenseat-${ID}.tmp`), { recursive: true });
+    const r = setup(['--apply']);
+    expect(r.code).toBe(1);
+    expect(r.text).toMatch(/put back/);
+    fs.rmSync(inHome('rules'), { recursive: true });
+    expect(snapshot(home)).toEqual(before);
+  });
+});
+
+describe('AC5: the written rules allow ravenseat and forbid git push', () => {
+  /** Codex's documented reading: a rule matches when its words are the first words of the command; the strictest match counts. */
+  const verdict = (line: string) => {
+    const text = fs.readFileSync(inHome('rules', 'ravenseat.rules'), 'utf8');
+    const rules = [...text.matchAll(/^prefix_rule\(pattern=(\[.*?\]), decision="(\w+)"\)$/gm)].map((m) => ({ pattern: JSON.parse(m[1]) as string[], decision: m[2] }));
+    expect(rules).toHaveLength(text.split('\n').filter((l) => l && !l.startsWith('#')).length);
+    const words = line.split(' ');
+    const hits = rules.filter((r) => r.pattern.every((w, i) => words[i] === w)).map((r) => r.decision);
+    return ['forbidden', 'prompt', 'allow'].find((d) => hits.includes(d)) ?? null;
+  };
+  const push = ['git', 'push'].join(' ');
+
+  it('for the command alone and with any argument', () => {
+    setup(['--apply']);
+    for (const line of ['ravenseat', 'ravenseat status', 'ravenseat wait --pulse']) expect(verdict(line), line).toBe('allow');
+    for (const line of [push, `${push} origin main`, `${push} --force`]) expect(verdict(line), line).toBe('forbidden');
+  });
+
+  it('a prefix rule lets through more than the one command, so the subcommands that run any program ask, and the hook does the rest', () => {
+    setup(['--apply']);
+    for (const line of ['ravenseat heavy -- npm test', 'ravenseat bisect --cmd x']) expect(verdict(line), line).toBe('prompt');
+    // Every other argument comes with the allow: that --by owner is refused is the hook's work (policyCodex.test.ts).
+    expect(verdict(['ravenseat approve A-1 --by', 'owner'].join(' '))).toBe('allow');
+    // And a push that does not start with the two words is not seen by the rule, only by the hook.
+    expect(verdict('git -C x push')).toBeNull();
+    expect(verdict('npm test')).toBeNull();
+  });
+
+  it('setup says that the rules are experimental and that each hook must be approved, again after a change', () => {
+    for (const args of [[], ['--apply']]) {
+      const { text } = setup(args);
+      expect(text).toMatch(/rules are experimental/i);
+      expect(text).toMatch(/approve each .*hook.* again after a change/i);
+    }
+  });
+});
+
 describe('never: a write without --apply, or an apply that removes a user entry', () => {
   it('--apply with --dry, and --undo without --apply, write nothing', () => {
     writeHooks(USER);
@@ -159,14 +323,16 @@ describe('never: a write without --apply, or an apply that removes a user entry'
     expect(snapshot(tmp)).toEqual(snap);
   });
 
-  it('the cli refuses --apply while the bridge cannot load the policy, and writes nothing', () => {
+  it('the cli refuses --apply while the bridge cannot load the policy, and writes nothing; with the shipped policy it applies', () => {
     writeHooks(USER);
     const snap = snapshot(tmp);
     const errs: string[] = [];
-    const code = SA.cli({ args: ['--client', 'codex', '--apply'], pluginRoot: PLUGIN, env: { CODEX_HOME: home }, home: tmp, projectRoot: project, dataFolder: DATA, platform: 'linux', node: '/usr/bin/node', out: () => {}, err: (l: string) => errs.push(l), now: NOW, plan: POSIX_PLAN() });
-    expect(code).toBe(1);
+    const o = { args: ['--client', 'codex', '--apply'], env: { CODEX_HOME: home }, home: tmp, projectRoot: project, dataFolder: DATA, platform: 'linux', node: '/usr/bin/node', out: () => {}, err: (l: string) => errs.push(l), now: NOW, plan: POSIX_PLAN() };
+    expect(SA.cli({ ...o, pluginRoot: path.join(tmp, 'plugin-without-policy') })).toBe(1);
     expect(errs.join('\n')).toMatch(/policy host/);
     expect(snapshot(tmp)).toEqual(snap);
+    expect(SA.cli({ ...o, pluginRoot: PLUGIN }), errs.join('\n')).toBe(0);
+    expect(JSON.parse(fs.readFileSync(hookFile(), 'utf8')).hooks.PreToolUse).toHaveLength(2);
   });
 
   it('the merge never drops or changes a user entry, also when the user already has a Ravenseat-like group', () => {
@@ -367,8 +533,13 @@ describe('never: a write without --apply, or an apply that removes a user entry'
     const r = SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW });
     expect(() => SA.undoApply({ home, backupRoot, id: '../x', apply: true })).toThrow(/id/);
     const rec = path.join(r.backup, SA.RECORD_FILE);
-    fs.writeFileSync(rec, JSON.stringify({ ...JSON.parse(fs.readFileSync(rec, 'utf8')), file: path.join(tmp, 'other.json') }));
+    const record = JSON.parse(fs.readFileSync(rec, 'utf8'));
+    fs.writeFileSync(rec, JSON.stringify({ ...record, files: [{ ...record.files[0], file: path.join(tmp, 'other.json') }] }));
     expect(() => SA.undoApply({ home, backupRoot, id: ID, apply: true })).toThrow(/another file/);
+    for (const files of [undefined, [], [{ ...record.files[0], name: 'x' }], [{ ...record.files[0], name: 'constructor' }], [null]]) {
+      fs.writeFileSync(rec, JSON.stringify({ ...record, files }));
+      expect(() => SA.undoApply({ home, backupRoot, id: ID, apply: true }), JSON.stringify(files)).toThrow(/No apply record|another file/);
+    }
   });
 
   it('the Codex folder: CODEX_HOME when set (absolute only), else .codex in the home folder', () => {

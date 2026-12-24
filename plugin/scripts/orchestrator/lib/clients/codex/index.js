@@ -232,15 +232,16 @@ function relayWord() {
 }
 
 /**
- * HN-5: how a Codex host is woken when `ravenseat wait` exits (cli/wait.mjs). Unknown: whether an interactive Codex
- * session wakes on a background exit is not tried (readiness.automaticWakeupVerified), so no method is claimed here.
- * @param {{ cli: string }} ctx
+ * HN-5: how a Codex host waits for `ravenseat wait` (cli/wait.mjs). Codex promises no wake-up when a command ends (not
+ * tried, readiness.automaticWakeupVerified), so the session keeps its turn open, as ./ORCHESTRATOR.md says (CDX-HOST-1).
+ * @param {{ command: string }} ctx
  * @returns {string[]}
  */
-function wakeLines({ cli }) {
+function wakeLines({ command }) {
   return [
-    'Wakeup: unknown for a Codex host (not tried in a real run: does a Codex session wake when a background command exits?). ' +
-      `Do not count on it: check the board, or run ${cli} resolutions --unlogged, yourself.`,
+    'Wakeup: Codex promises none when a command ends (from its docs, not tried in a real run), so the session waits in short steps: ' +
+      `keep the turn open, run ${command}, and wait on it with empty polls of at most five minutes each. When it ends, run ravenseat pulse-check. ` +
+      'Do not build on codex queue --resume: it exits 0 also when it resumed nothing, so its exit code proves nothing.',
   ];
 }
 
@@ -262,7 +263,7 @@ function scheduleLines(l) {
 
 /**
  * What is verified on a real Codex (build plan A1 to A5); every flag turns true only after a recorded probe.
- *   hookBridgeRegistered     no Codex hook runs ./bridge.cjs (no setup writes ./setupPlan.js's plan)
+ *   hookBridgeRegistered     setup --client codex --apply registers ./bridge.cjs; no real Codex has run it yet
  *   hookPayloadVerified      the payload and answer shapes in ./hooks.js are read from docs, not seen
  *   nativeExecutionVerified  a Codex host starting an agent in a given worktree (A1) is not tried
  *   execEventsVerified       true (CXW-2): the `codex exec --json` stream ./events.js reads matched one real read-only
