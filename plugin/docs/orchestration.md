@@ -379,6 +379,11 @@ context size. The system keeps both small:
   dead: the text after a compaction and the next message name it, so do not start that reviewer again. `pulse-check` gives
   `REVIEW HELD <id>` after 15 minutes and `REVIEW IN <id>` when every report is in and nobody has acted for 5 minutes.
   The state is `<dataFolder>/report-join.json`; the rules are in `lib/reportJoin.js`.
+- **What a cut-off session left, by name.** The takeover picture and `pulse-check` print `MERGE CUT OFF <id>` for a merge
+  that was killed, with its next command (`merge <id> --resume` once the branch is in the base), and `REVIEW MISSING <id>`
+  with the reviewer that has not reported and the first message to start it again with (in the pulse after 15 quiet
+  minutes). `receive` on an unchanged commit prints `ALREADY REPORTED <id>`: start only the others. The rules are in
+  `lib/cutOff.js`.
 - **A continued track sets itself running.** When the orchestrator continues a track agent for a fix round, `hook-time.mjs`
   (SubagentStart) sets that task to `running`, only when the agent id is saved on exactly one task with an open fix round.
   Otherwise, or when the queue is locked for more than a second, nothing changes and the agent starts as before.
