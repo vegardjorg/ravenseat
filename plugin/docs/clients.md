@@ -113,7 +113,8 @@ registers a hook or writes a file.
     - The run may stand behind `timeout`, a variable, `node`, or `npx`, `npm`, `pnpm`, `yarn` or `bun` with a folder or workspace
       flag (`pnpm --filter web`, `npm --prefix web`, `yarn workspace web`), a common flag without a value (`npx -y`, `pnpm -r`), one
       `exec`, `run`, `dlx` or `x`, and `cross-env`. In any other form (`npx dotenv vitest`, `yarn workspaces foreach`, `node --import`,
-      `npx --cache x vitest`: write a flag with a value as `--cache=x`) a `-t` that names one is refused. So it is after `-p x`, and
+      `npx --cache x vitest`: write it as `--cache=x`; so may `--loglevel`, `--reporter`, `--color` and the folder, workspace
+      and package flags, but no other flag with a `=`, such as `--script-shell=x`) a `-t` that names one is refused. So it is after `-p x`, and
       `--package x` for `pnpm`, `yarn` and `bun`, when `x` is not `vitest` or `jest`; `npx -p x` is fine. The word `vitest` or
       `ravenseat` later in another program's line changes nothing.
     - The search may have plain flags, such as `-l`, `-n`, `-i`, `-r` for grep (`-rn` too), `/i` for findstr and `-SimpleMatch` for

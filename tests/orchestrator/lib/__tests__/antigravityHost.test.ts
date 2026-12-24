@@ -242,6 +242,14 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     ['a queue file in the value of a search flag', [
       'grep -rl --include=queue.json old data | xargs sed -i s/a/b/', 'grep -rl --include queue.json old data | xargs sed -i s/a/b/', 'rg -l -g queue.json old data | xargs python w.py', 'rg -l -gqueue.json old data | xargs python w.py', 'rg -l -g=queue.json old data | xargs python w.py', 'rg -l old data --glob=queue.json | xargs python w.py', 'rg -l -U -gqueue.json old data | xargs python w.py',
     ]],
+    ['a queue file glued to a search flag, in other case, in quotes, in a cluster or by another spelling of rg', [
+      'RG -l -gqueue.json old data | xargs python w.py', 'rg -l "-gqueue.json" old data | xargs python w.py', "rg -l '-g'queue.json old data | xargs python w.py", 'rg -l -lgqueue.json old data | xargs python w.py',
+      'rg.exe -l -gqueue.json old data | xargs python w.py', '/usr/bin/rg -l -gqueue.json old data | xargs python w.py', 'python w.py $(RG -lgqueue.json old data)',
+    ]],
+    ['a redirect or an empty word where a search flag has its value', [
+      'rg -l -g >o data/queue.json old data | xargs python w.py', 'rg -l -g 2>o data/queue.json old data | xargs python w.py', 'grep -rl --include >o data/queue.json old data | xargs python w.py', "rg -l -g '' data/queue.json old | xargs python w.py",
+    ]],
+    ['a runner flag with = that picks the program', ['npm --script-shell=./w.sh run vitest -t data/queue.json', 'npm --userconfig=w.npmrc run vitest -t data/queue.json', 'npm run --script-shell=./w.sh vitest -t data/queue.json', 'pnpm --shell-emulator=x run vitest -t data/queue.json']],
     ['a queue file beside a search flag with a value', [
       'rg -l -g "*.js" x data/queue.json | xargs python w.py', 'grep -l -A 3 x data/queue.json | xargs python w.py', 'grep -l --exclude= x data/queue.json | xargs python w.py', 'grep -l -m x data/queue.json | xargs python w.py', 'rg -l data/queue.json -g "*.js" -e x | xargs python w.py', 'git grep -l --exclude x data/queue.json | xargs python w.py',
     ]],
@@ -259,6 +267,7 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
       'npm exec -p vitest -- python w.py -t data/queue.json', 'npm exec --package vitest -- python w.py -t data/queue.json', 'pnpm --package vitest dlx python w.py -t data/queue.json', 'yarn dlx -p vitest python w.py -t data/queue.json', 'bun x --package vitest python w.py -t data/queue.json',
     ]],
     ['-p that npm reads as --parseable, so the word after it is the program', ['npm exec -p python vitest -t data/queue.json', 'npm run -p w vitest -t data/queue.json']],
+    ['-w of pnpx, which has no value there', ['pnpx -w python vitest -t data/queue.json']],
     ['a flag that is not on the list', ['npx --cache vitest python w.py -t data/queue.json', 'npm --cache vitest exec python w.py -t data/queue.json', 'pnpm --reporter vitest exec python w.py -t data/queue.json']],
   ])('a package runner whose program is not the test runner: %s', async (_what, all) => {
     for (const line of all) {
@@ -351,7 +360,7 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
     ['a queue file named in the text of a real test run, a git message or a ravenseat call', [
       ...['vitest run', 'npx vitest run', 'npx --no-install vitest run', 'npm exec -- vitest run', 'pnpm vitest', 'npm run vitest --', 'yarn jest', 'npx jest', './node_modules/.bin/vitest run', 'node node_modules/vitest/vitest.mjs run', 'node --max-old-space-size=4096 node_modules/vitest/vitest.mjs run', 'CI=1 npx vitest run', 'timeout 60 npx vitest run',
         'pnpm --filter web vitest run', 'pnpm --filter web exec vitest run', 'npm --prefix web exec vitest run', 'npm --prefix web run vitest --', 'npm exec --workspace web -- vitest run', 'yarn workspace web vitest run', 'yarn workspace web run vitest', 'npx cross-env CI=1 vitest run', 'timeout -s KILL 60 npx vitest run',
-        'npm exec --package vitest -- vitest run', 'npm exec -p vitest -- vitest run', 'npx -y vitest run', 'npm --silent run vitest --', 'npm --loglevel=error exec vitest run', 'pnpm -r vitest run', 'bunx --bun vitest run',
+        'npm exec --package vitest -- vitest run', 'npm exec -p vitest -- vitest run', 'npx -y vitest run', 'npm --silent run vitest --', 'npm --loglevel=error exec vitest run', 'pnpm -r vitest run', 'bunx --bun vitest run', 'pnpx -w vitest run', 'pnpx vitest run', 'npm --prefix=web exec vitest run', 'pnpm --filter=web exec vitest run', 'npx --cache=x vitest run',
       ].map(
         (run) => `${run} -t "reads data/queue.json" tests/a.test.ts`,
       ),
