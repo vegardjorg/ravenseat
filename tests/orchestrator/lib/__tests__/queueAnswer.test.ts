@@ -11,10 +11,11 @@
 // Red first: without these rules waitingOnError/resolveWaits/ownerAnswerBonus do not exist, and add with free text exits 0.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach, onTestFinished } from 'vitest';
-import { execFileSync, spawnSync } from 'child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync } from 'fs';
+import { execFileSync } from 'child_process';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 type Bonus = { time: string; text: string };
@@ -441,9 +442,7 @@ it.each(['lite', 'full'])("%s mode: saves the answer as the owner's with service
   }
 
   // An answer that names a protected file, also by the end of its path, is for the board; an ordinary file is not.
-  mkdirSync(join(root, 'hooks', 'deep'), { recursive: true });
-  writeFileSync(join(root, 'hooks', 'deep', 'x.js'), '');
-  for (const args of [['init', '-q'], ['add', 'hooks']]) expect(spawnSync('git', args, { cwd: root, env }).status, args[0]).toBe(0);
+  copyRepo(root, { files: { 'hooks/deep/x.js': 'x\n' }, message: 'start' });
   for (const [text, status] of [['hooks/a.js', IB.EXIT_REFUSED], ['deep/x.js', IB.EXIT_REFUSED], ['src/a.js', 0]] as [string, number][]) {
     const r = IB.run(['resolve', 'Q-5', '--answer', ` Change ${text}`, '--by', 'owner'], { root, name: 'chat', messageId: '50', env });
     expect([r.status, String(r.stderr)], text).toEqual([status, status ? expect.stringMatching(/names a protected file or a folder. Answer it on the board/) : expect.anything()]);
