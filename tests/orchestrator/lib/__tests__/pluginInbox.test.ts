@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
@@ -46,6 +47,8 @@ const QUEUE = () => ({
 /** The events of all that is in a queue, as the reader finds them (lib/queueDiff.js), and the one of a question or a task. */
 const eventsOf = (queue: Any): Any[] =>
   QD.diff({ mark: '', tasks: {}, archived: {}, open: [], resolved: [], plans: null }, { queue, plans: null, mark: 'now' }).events.filter((e: Any) => ['question.opened', 'task.created'].includes(e.name));
+/** Writes the questions of p.queue to its queue file, which the reader looks at. */
+const putQuestions = ({ folder, queue: { question, resolved, resolutions } }: Any) => void seedQueue(folder, { mode: 'lite', extra: { question, resolved, resolutions } });
 const eventOf = (queue: Any, id: string) => eventsOf(queue).find((e) => (e.data.question ?? e.task) === id);
 
 /** A data folder with a queue, a paired user and codes for what is open. */
@@ -751,8 +754,7 @@ describe('a code stands only for the text that is sent with it', () => {
   /** A paired plugin and the reader with a queue file; send(ms) looks once, ms later. */
   const reading = () => {
     const p = setup();
-    const file = path.join(p.folder, 'queue.json');
-    const put = () => fs.writeFileSync(file, JSON.stringify(p.queue));
+    const put = () => putQuestions(p);
     put();
     const log = path.join(p.folder, 'time-log.jsonl');
     fs.writeFileSync(log, '');
@@ -839,7 +841,7 @@ describe('a reader that gets old while a plugin listens', () => {
     expect(await p.reader()).toBe('quiet');
     // With news all the time it is never quiet, so it ends by its age.
     let clock = Date.now();
-    const put = () => fs.writeFileSync(path.join(p.folder, 'queue.json'), JSON.stringify(p.queue));
+    const put = () => putQuestions(p);
     put();
     const pump = PP.makePump({ root: p.folder, folder: p.folder, log: p.log, now: () => clock, hooks: () => p.hooks, runOne: async () => OK });
     expect(pump.tick()).toBeNull();
