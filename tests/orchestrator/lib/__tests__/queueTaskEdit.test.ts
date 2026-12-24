@@ -10,9 +10,10 @@
 // =============================================================
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { boardOpen, keyFileArgs } from './boardKey';
+import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -133,7 +134,7 @@ describe('queue.mjs: a JSON file the user saved', () => {
     // A first init in a repo on master (tasks.mjs pickBaseBranch).
     const init = await call(['init'], '', `${BOM}{ "mode": "lite" }\n`, (folder) => {
       fs.rmSync(path.join(folder, 'queue.json'));
-      execFileSync('git', ['init', '-q', '-b', 'master', folder], { env: cleanEnvNoGit({}), windowsHide: true });
+      copyRepo(folder, { branch: 'master', files: {} });
     });
     expect(init.code, init.out).toBe(0);
     expect(init.out).toContain('Base branch: master');

@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const HP = require('../../../../plugin/scripts/orchestrator/lib/hostProcess.js');
@@ -217,6 +217,7 @@ describe('a claim to be Claude Code after "orchestrator stop"', () => {
   });
 
   it('a first checkout outside any repo (QUEUE_GIT) does not hide the marker of the main checkout, and its line counts through a link too', () => {
+    const gitBefore = process.env.QUEUE_GIT;
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-marker-'));
     try {
       const folder = path.join(root, 'real', 'q');
@@ -231,13 +232,14 @@ describe('a claim to be Claude Code after "orchestrator stop"', () => {
       expect(left('/repo', path.join(root, 'link', 'q'))).toBe(true);
       expect(left('/repo', path.join(root, 'real', 'other'))).toBe(false);
       // Without a list: the default asks QUEUE_GIT first, then the main checkout.
-      vi.stubEnv('QUEUE_GIT', '/outside');
+      process.env.QUEUE_GIT = '/outside';
       const asked: string[] = [];
       const found = CL.otherHostMarker({ folder, git: (cmd: string, args: string[]) => (asked.push(args[1]), git(cmd, args)) });
       expect(asked).toEqual(['/outside', roots().main]);
       expect(found).toMatchObject({ file: path.join(root, HOST_MARKER) });
     } finally {
-      vi.unstubAllEnvs();
+      if (gitBefore === undefined) delete process.env.QUEUE_GIT;
+      else process.env.QUEUE_GIT = gitBefore;
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
