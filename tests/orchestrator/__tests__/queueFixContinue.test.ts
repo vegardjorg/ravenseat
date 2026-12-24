@@ -23,7 +23,11 @@ const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
 const RES = 'RESULT status=DONE branch=queue/A commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-';
 const step = () => new Promise((resolve) => setImmediate(resolve));
-/** Lets the worker's event loop turn between CLI runs (yieldBetweenTests.setup.mjs): the first test alone blocks over 60 s. */
+/**
+ * Lets the worker's event loop turn between CLI runs, as yieldBetweenTests.setup.mjs does between tests: spawnSync blocks it, and
+ * Vitest gives up on a worker that is silent for 60 s. The first test takes about 16 s alone, several times that on a busy
+ * machine. A precaution for the test run only: it says nothing about the CLI's own time.
+ */
 const loopTurn = async () => {
   await step();
   await step();

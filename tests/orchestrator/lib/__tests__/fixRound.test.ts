@@ -214,11 +214,18 @@ describe('continueBrief and continueMessage', () => {
     const line = (o: object) => FR.gateLines({ quick: [], done: null, runFiles: FR.roundRunFiles(o) });
     const VITEST = '(`npx vitest run <files>`)';
 
-    it('a project without Vitest names no command', () => {
-      for (const o of [{}, { rootFiles: ['Cargo.toml', 'src'] }, { rootFiles: ['package.json'], packageText: '{"devDependencies":{"jest":"29"}}' }]) {
+    it('a project without Vitest or Jest names no command', () => {
+      for (const o of [{}, { rootFiles: ['Cargo.toml', 'src'] }, { rootFiles: ['package.json'], packageText: '{"devDependencies":{"mocha":"10"}}' }]) {
         expect(FR.roundRunFiles(o)).toBe('');
-        expect(line(o)).not.toContain('vitest');
+        expect(line(o)).not.toMatch(/vitest|jest/);
       }
+    });
+
+    it('a project with Jest names its command, also beside a vite config; Vitest comes first', () => {
+      const jest = '{"devDependencies":{"jest":"29"}}';
+      for (const rootFiles of [['package.json'], ['vite.config.ts']]) expect(line({ rootFiles, packageText: jest })).toContain('(`npx jest <files>`)');
+      expect(line({ rootFiles: ['vitest.config.ts'], packageText: jest })).toContain(VITEST);
+      expect(line({ packageText: '{"dependencies":{"jest":"29"},"devDependencies":{"vitest":"3.2.4"}}' })).toContain(VITEST);
     });
 
     it('tests.runFiles names that command, also in a project with Vitest; an empty one names none', () => {

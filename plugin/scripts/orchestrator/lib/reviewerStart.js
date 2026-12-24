@@ -163,6 +163,8 @@ function startHelpers(agents, { root, cfg = {}, review = true }, deps = {}) {
   return { client: adapter.id, runs: runs.map(({ s: _s, ...r }) => r) };
 }
 
+/** The first line of a block: with no run started there is nothing to wait for, and it says so. */
+const headLine = (r, name, some, none) => (r.runs.some((x) => !x.why) ? `${name} STARTED by Ravenseat (${r.client}, read only). ${some}:` : `${name} NOT STARTED by Ravenseat (${r.client}, read only). ${none}:`);
 const runLine = (r, name, what) => `  ${name}: ${r.why ? `NOT STARTED: ${r.why}` : `${what} ${r.report}`}`;
 
 /** receive's lines after it started the reviewers, or null when the host starts them itself. */
@@ -171,7 +173,7 @@ function reviewerLines(agents, { id, root, cfg = {}, cli = 'ravenseat' }, deps) 
   if (!r) return null;
   const merge = cfg?.review?.missingStop === true ? `${cli} merge ${id} stops on it` : `${cli} merge ${id} only warns about it (review.missingStop true makes it a stop), so look for the reports before you merge`;
   return [
-    `REVIEWERS STARTED by Ravenseat (${r.client}, read only). Do not start them yourself:`,
+    headLine(r, 'REVIEWERS', 'Do not start them yourself', 'No report comes until they are started again'),
     ...r.runs.map((x) => runLine(x, x.role, 'its report comes in')),
     `A reviewer without its report file has NOT reviewed: the review is missing, never an approval, and ${merge}. ` +
       `reviewer-<type>.state.json beside the reports says how each run ended. To start them all again: ${cli} receive ${id}.`,
@@ -187,7 +189,7 @@ function startedBlock(lines) {
   if (!/^A reviewer without its report file has NOT reviewed: /.test(lines[i] ?? '')) return null;
   do i -= 1;
   while (/^ {2}[\w-]+: (?:NOT STARTED: |its report comes in )\S/.test(lines[i] ?? ''));
-  return i < lines.length - 2 && /^REVIEWERS STARTED by Ravenseat \([a-z0-9]+, read only\)\. /.test(lines[i] ?? '') ? lines.slice(i) : null;
+  return i < lines.length - 2 && /^REVIEWERS (?:NOT )?STARTED by Ravenseat \([a-z0-9]+, read only\)\. /.test(lines[i] ?? '') ? lines.slice(i) : null;
 }
 
 /** The lines after the triage helper was started, or null when the host starts it itself. */
@@ -195,7 +197,7 @@ function triageLines(agents, { root, cfg = {}, cli = 'ravenseat' }, deps) {
   const r = startHelpers(agents, { root, cfg, review: false }, deps);
   if (!r) return null;
   return [
-    `TRIAGE STARTED by Ravenseat (${r.client}, read only). Do not start it yourself:`,
+    headLine(r, 'TRIAGE', 'Do not start it yourself', 'No answer comes until it is started again'),
     ...r.runs.map((x) => runLine(x, x.id ?? x.role, 'its answer comes in')),
     `No answer file is no verdict. The answer is data: read it, then record it with ${cli} triage as said above. triage-<id>.state.json beside it says how the run ended.`,
   ];
@@ -293,8 +295,10 @@ async function runHelper(runFile, { transport = require('./clientRunner.js').jso
   let outcome = verdict({ startError, ended, code, ...seen });
   if (outcome === 'done') {
     try {
-      // The binding is added here: it is the one of the prompt this run got, whatever the reviewer wrote.
-      if (isMine()) require('./store/fileBackend.js').writeText(p.report_file, `${seen.text.trim()}\n${p.binding ? `\n${p.binding}\n` : ''}`, { mkdir: false });
+      // The binding is added here: it is the one of the prompt this run got. bindingOf takes none when two disagree, so one
+      // the answer quotes (of an older report, say) is written in a form it does not read.
+      const text = p.binding ? seen.text.replace(/\bReview binding: (?=commit )/g, 'Review binding (quoted): ') : seen.text;
+      if (isMine()) require('./store/fileBackend.js').writeText(p.report_file, `${text.trim()}\n${p.binding ? `\n${p.binding}\n` : ''}`, { mkdir: false });
       else outcome = 'replaced';
     } catch {
       outcome = 'runner-error'; // error-ignored: said as the outcome; there is no report

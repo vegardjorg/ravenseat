@@ -94,7 +94,8 @@ registers a hook or writes a file.
   path the hook cannot read safely (a colon, or a trailing dot or space). Setup refuses when the policy host does not load.
 - What the orchestrator may do there: ordinary commands pass, also with a pipe or the output in a file, and so does its
   own `ravenseat gates --full --evidence`. Always denied, whatever the approval settings say:
-  - a push (`git push`, `git lfs push`, and a git command git does not have, which can be an alias for one);
+  - a push (`git push`, `git lfs push`, and a git command git does not have, which can be an alias for one), and a line the guard
+    cannot read that looks like one, also with `push.unreadAsk` off;
   - an owner value (`--by owner`, `--set-by owner`) or an override (`--allow-guard`, `--i-understand`), and a `ravenseat`
     call with a word only known when it runs (a variable, a substitution). A text with a `$` goes in single quotes;
   - a write or a redirect into the queue's own files (`queue.json`, `gate-evidence.json`, the owner log and the like) or a
@@ -113,7 +114,8 @@ registers a hook or writes a file.
     - The run may stand behind `timeout`, a variable, `node`, or `npx`, `npm`, `pnpm`, `yarn` or `bun` with a folder or workspace
       flag (`pnpm --filter web`, `npm --prefix web`, `yarn workspace web`), a common flag without a value (`npx -y`, `pnpm -r`), one
       `exec`, `run`, `dlx` or `x`, and `cross-env`. In any other form (`npx dotenv vitest`, `yarn workspaces foreach`, `node --import`,
-      `npx --cache x vitest`: write a flag with a value as `--cache=x`) a `-t` that names one is refused. So it is after `-p x`, and
+      `npx --cache x vitest`: write it as `--cache=x`; so may `--loglevel`, `--reporter`, `--color` and the folder, workspace
+      and package flags, but no other flag with a `=`, such as `--script-shell=x`) a `-t` that names one is refused. So it is after `-p x`, and
       `--package x` for `pnpm`, `yarn` and `bun`, when `x` is not `vitest` or `jest`; `npx -p x` is fine. The word `vitest` or
       `ravenseat` later in another program's line changes nothing.
     - The search may have plain flags, such as `-l`, `-n`, `-i`, `-r` for grep (`-rn` too), `/i` for findstr and `-SimpleMatch` for
@@ -150,7 +152,8 @@ registers a hook or writes a file.
 - Private files: with the hooks installed, `read_file` and `read_resource` are denied a `privatePaths` entry with
   `"read": false` and the stored board key, for the orchestrator and for queue agents, and secret files such as `.env`
   when `guards.secretReads` is `block`. A shell line that reads the board key or such a secret file is denied too; only a
-  `privatePaths` entry is still open to the shell. The hooks have not been tried in a real run (above). `read_file` also reads outside the active workspace (the main tree, `.git`), so without the hooks
+  `privatePaths` entry is still open to the shell. While `queue.config.json` does not parse, these two tools read only that file,
+  since the private paths are not known. The hooks have not been tried in a real run (above). `read_file` also reads outside the active workspace (the main tree, `.git`), so without the hooks
   nothing is closed. Keep such files out of reach until then.
 - A fix round: `resume` prints a new hand run with the round's mission (the line above). Only when `resume` can name
   the agent that delivered does it print a `send_message` line to continue that agent instead (`continueLine`). That
