@@ -571,11 +571,23 @@ const DESCRIBES = new RegExp(
 const CHANGES =
   /(?<!\p{L})(?:(?:re|over|un)-?)?(?:chang|edit|touch|modif|own|add|delet|remov|renam|mov|writ|wrot|replac|format|updat|alter|patch|fix|creat|refactor|revert|mutat|work|adjust|tweak|expand|extend|shorten|trim|cut|drop|insert|append|prepend|swap|stor|set|commit|merg|sav|stag|mak|put|clean|clear|correct|improv|convert|migrat|generat|cop[iy]|truncat|sort|tid[iy]|simplif|split|extract|bump|link|loosen|weaken|strip|eras|wip|empt|disabl|(?:in|on)?to(?!\p{L})|endr|rør|skriv|slett|flytt|fjern|legg|rediger|oppdater)\p{L}*/iu;
 
+/** Words that say a file stays as it is, without a "not". */
+const FROZEN = /(?<!\p{L})(?:frozen|freeze|hands off|off[- ]limits|unchanged|untouched|read[- ]only|as (?:it is|they are|is))(?!\p{L})/iu;
+/** What such a sentence says about the list under it: "these files", "the following", or nothing more ("Do not touch"). */
+const POINTS_DOWN = /(?<!\p{L})(?:these|those|them|following|below|files?|paths?|folders?)(?!\p{L})|^\s*(?:hands off|(?:do not|don't|dont|never) \p{L}+)[.!]?\s*$/iu;
+/**
+ * Does a sentence without a colon freeze the files listed under it ("Do not touch these files", "Leave these alone",
+ * "Frozen files")? Not one that only describes ("Do not name these in the log"): a ban word must go with a word for
+ * changing a file, and the sentence must point at the list. Pure.
+ */
+const freezesList = (line) =>
+  POINTS_DOWN.test(line) && (FROZEN.test(line) || /(?<!\p{L})leave\b.*\balone(?!\p{L})/iu.test(line) || (FORBIDS.test(line) && CHANGES.test(line) && !DESCRIBES.test(line.replace(/\s+/g, ' ').trim())));
+
 /**
  * The sentences of a mission text, each with whether it forbids a change (FORBIDS). Split at a line break or at ". " /
  * "! " / "? " (a dot inside a path has no white space after it). A sentence wrapped over several lines is one per line,
  * as before, but DESCRIBES must fit all of it: from the end mark, empty line or list item before it to the next one, and
- * no line that ends in ":", heading or bold line may stand above it.
+ * no line that ends in ":", heading or bold line may stand above it, nor, above its list, a sentence that freezes the list.
  * `strict`: every FORBIDS word is a ban, also "do not name X". `describes`: the sentence has such a word and is no ban, so
  * it is no plain sentence about the file either. Pure.
  * @returns {{ line: string, ban: boolean, describes?: boolean }[]}
@@ -591,11 +603,21 @@ function banSentences(text, { strict = false } = {}) {
   // A line of = or - underlines a heading only with text right above it; else it is a rule between two parts.
   const isUnderline = (n) => /^\s*(?:=+|-{2,})\s*$/.test(lines[n]) && !!lines[n - 1]?.trim();
   const isLead = (n) => /:\s*$/.test(lines[n]) || MD_HEADING.test(lines[n]) || isUnderline(n) || /^\s*(\*\*|__)\S.*\1[.!?]?\s*$/.test(lines[n]);
-  // Does line n stand under such a line? For a list item, the one above its list.
+  // A rule between two parts (---, ===, ***, ___) is no text: what stands above it still reaches what stands below it.
+  const isRule = (l) => /^\s*([-=*_])(?:\s*\1){2,}\s*$/.test(l);
+  // Is line n in a list, as an item or as the text that goes on under one?
+  const inList = (n) => {
+    for (let k = n; k >= 0 && lines[k].trim() && !isRule(lines[k]); k -= 1) if (isItem(lines[k])) return true;
+    return false;
+  };
+  // Does line n stand under such a line? For a list item, the one above its list, and there a plain sentence that freezes
+  // the files under it counts too ("Do not touch these files").
   const introduced = (n) => {
+    const item = isItem(lines[n]);
+    const isText = (k) => lines[k].trim() !== '' && !isRule(lines[k]);
     for (let k = n - 1; k >= 0; k -= 1) {
-      if (isLead(k)) return true;
-      if (isItem(lines[n]) ? !lines[k].trim() && k + 1 < n && lines[k + 1].trim() && !isItem(lines[k + 1]) : lines[k].trim()) return false;
+      if (isLead(k) || (item && isText(k) && freezesList(lines[k]) && !inList(k))) return true;
+      if (item ? !isText(k) && k + 1 < n && isText(k + 1) && !isItem(lines[k + 1]) : isText(k)) return false;
     }
     return false;
   };

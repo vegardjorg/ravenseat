@@ -171,13 +171,17 @@ const within = (p, root) => {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 };
 
-/** The live rows (holders and waiters) of every lane of the machine's gate queue; [] when it is off or cannot be read. */
+/** Where a `ravenseat heavy --now` run has its row (cli/heavy.mjs): beside the lanes, so no lane counts it as a waiter. */
+const nowRoot = (setup) => path.join(require('./gateQueue.js').laneRoots(setup)[0].root, 'now');
+
+/** The live rows (holders, waiters and --now runs) of the machine's gate queue; [] when it is off or cannot be read. */
 function liveRuns(cfg, env = process.env) {
   try {
     const GQ = require('./gateQueue.js');
     const setup = GQ.setupFrom(cfg ?? {}, env);
     if (!setup.enabled) return [];
-    return GQ.laneRoots(setup).flatMap((l) => [...GQ.heldBy(l.root, l.slots), ...GQ.readLine(l.root, { prune: false })]);
+    const lanes = GQ.laneRoots(setup).flatMap((l) => [...GQ.heldBy(l.root, l.slots), ...GQ.readLine(l.root, { prune: false })]);
+    return [...lanes, ...GQ.readLine(nowRoot(setup), { prune: false })];
   } catch {
     return []; // error-ignored: no queue to read, so the folder goes as before
   }
@@ -1753,6 +1757,7 @@ module.exports = {
   agentTranscriptTimes,
   AGENT_MIN_AGE_HOURS,
   busyRun,
+  nowRoot,
   removeWorktreeFolder,
   execute,
   tidyBranch,
