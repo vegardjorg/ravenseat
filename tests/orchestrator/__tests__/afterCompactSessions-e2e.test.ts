@@ -440,11 +440,11 @@ describe('autonomi-RV14: the morning brief as printed, and who the hook counts a
     const old = JSON.stringify({ at: new Date(Date.now() - 6 * H).toISOString() });
     fs.writeFileSync(active, old);
     const log = p.transcript('main', 'A', path.join(p.folder, 'session'));
-    const ownerTurn = (prompt: string, over: Record<string, unknown> = {}) => {
+    const ownerTurn = (prompt: string, over: Record<string, unknown> = {}, mark: Record<string, string> = {}) => {
       const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'hook-context.mjs')], {
         input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's1', transcript_path: log, prompt, cwd: p.repo, ...over }),
         encoding: 'utf8',
-        env: p.env,
+        env: { ...p.env, ...mark },
         cwd: p.folder,
       });
       return r.stdout ?? '';
@@ -454,9 +454,30 @@ describe('autonomi-RV14: the morning brief as printed, and who the hook counts a
     expect(ownerTurn('hello', { agent_id: 'a-1' })).not.toContain('Morning brief');
     expect(ownerTurn('<task-notification>x</task-notification>')).not.toContain('Morning brief');
     expect(ownerTurn('Run ravenseat pulse-check --until 07:00 and act on it.')).not.toContain('Morning brief');
+    // HOST-REV-1: a reviewer Ravenseat started itself, in the main checkout. Its payload is like the one of an owner who
+    // starts the orchestrator with --agent; only the runner's mark tells them apart.
+    const seen = path.join(p.folder, 'seen.json');
+    const seenBefore = fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8') : null;
+    const asAgent = { agent_type: 'ravenseat:reviewer', effort: { level: 'low' } };
+    expect(ownerTurn('Read the review prompt.', asAgent, { RAVENSEAT_HELPER_RUN: '1' })).toBe('');
+    expect(fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8') : null).toBe(seenBefore);
+    expect(fs.existsSync(path.join(p.folder, 'effort.json'))).toBe(false);
     expect(fs.readFileSync(active, 'utf8')).toBe(old);
+    expect(ownerTurn('hello', asAgent)).toContain('Morning brief');
+    fs.writeFileSync(active, old);
     expect(ownerTurn('hello')).toContain('Morning brief');
     expect(ownerTurn('hello again')).not.toContain('Morning brief');
+    // After a compaction the owner's rules come back in the owner's session, not in the reviewer's.
+    fs.writeFileSync(path.join(p.folder, 'handover.json'), JSON.stringify({ version: 1, rules: [{ date: '2026-12-17', text: 'a rule of the owner' }], notes: [] }));
+    const compacted = (mark: Record<string, string>) =>
+      spawnSync(process.execPath, [path.join(SCRIPTS, 'hook-after-compact.mjs')], {
+        input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact', session_id: 's1', transcript_path: log, cwd: p.repo, ...asAgent }),
+        encoding: 'utf8',
+        env: { ...p.env, ...mark },
+        cwd: p.folder,
+      }).stdout;
+    expect(compacted({ RAVENSEAT_HELPER_RUN: '1' })).toBe('');
+    expect(compacted({})).toContain('a rule of the owner');
   }, 60_000);
 });
 

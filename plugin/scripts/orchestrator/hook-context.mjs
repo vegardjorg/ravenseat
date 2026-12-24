@@ -473,8 +473,11 @@ export async function main(given = null) {
   const queueJson = onceReader(QUEUE_FILE); // AUD-B5-3: one queue.json read per run
   // HOOK-MERGE-1 (GUARD-INVENTORY 4.3): the thinking level (hook-effort.mjs) is recorded here, in this process, on
   // every message, instead of one node start of its own. First, so a message without a transcript still records it.
+  // HOST-REV-1: a helper Ravenseat started itself is not the owner's session: its level is not recorded as the session's,
+  // and it does not use up the owner's instruction notice below. The context limits still hold for it.
+  const helper = require('./lib/ownerWait.js').isHelperRun();
   try {
-    (await import('./hook-effort.mjs')).recordEffort(raw);
+    if (!helper) (await import('./hook-effort.mjs')).recordEffort(raw);
   } catch {
     // error-ignored: the effort record never stops the message, as hook-effort.mjs did
   }
@@ -517,7 +520,7 @@ export async function main(given = null) {
   // The instruction notice goes to the owner only (systemMessage); an error in it must never take down the context guard.
   let instructions = null;
   try {
-    const text = require('./lib/instructionNotice.js').check({
+    const text = helper ? null : require('./lib/instructionNotice.js').check({
       folder: QUEUE_FOLDER,
       root: MAIN_TREE,
       config: config(),

@@ -503,12 +503,21 @@ function decideBuild(queue, now) {
 }
 
 /**
- * True when the hook runs in a track, where the reminder never shows: a subagent (agent.id in the hook input as
- * the client's hooks.read gives it, from agent_id) or a session whose cwd is a linked git worktree. False on any error (the
- * main session is the safe default for advice).
+ * HOST-REV-1: set to 1 by lib/reviewerStart.js on the client it starts as a reviewer or triage helper, and so on its hooks.
+ * Such a run is a main session in the main checkout, and its prompt is Ravenseat's, not the owner's. The payload cannot say
+ * so: it has an agent type and no agent id, as when the owner starts the orchestrator with --agent. A helper has no shell,
+ * so it cannot start anything that inherits the mark.
  */
-function inTrackSession(input) {
-  if (input?.agent?.id) return true;
+const HELPER_RUN_ENV = 'RAVENSEAT_HELPER_RUN';
+const isHelperRun = (env = process.env) => env[HELPER_RUN_ENV] === '1';
+
+/**
+ * True when the hook runs in a track, where the reminder never shows: a subagent (agent.id in the hook input as
+ * the client's hooks.read gives it, from agent_id), a helper Ravenseat started itself (isHelperRun) or a session whose cwd
+ * is a linked git worktree. False on any error (the main session is the safe default for advice).
+ */
+function inTrackSession(input, env = process.env) {
+  if (input?.agent?.id || isHelperRun(env)) return true;
   try {
     const PR = require('./projectRoot.js');
     const t = PR.gitTree(input?.cwd ?? process.cwd());
@@ -712,6 +721,8 @@ module.exports = {
   forgetQuiet,
   hookQuietSession,
   decideLine,
+  HELPER_RUN_ENV,
+  isHelperRun,
   inTrackSession,
   REMINDERS,
   OWNER_BY,

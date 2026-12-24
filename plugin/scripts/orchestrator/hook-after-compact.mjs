@@ -344,6 +344,8 @@ async function main() {
     logSessionCost({ sessionId, orchestrator: bound });
   }
   if (!bound) {
+    // HOST-REV-1: a helper Ravenseat started itself is no track and not the owner's session: neither block is for it.
+    if (require('./lib/ownerWait.js').isHelperRun()) return;
     // U5: a queue track (a session in a worktree whose branch, or RAVENSEAT_TASK_ID, is a queue task) gets its own block.
     const track = trackRestore(input);
     if (track) process.stdout.write(JSON.stringify(HK.context('SessionStart', track)));

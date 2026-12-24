@@ -15,6 +15,7 @@ const CL = require(`${LIB}/clients/index.js`) as any;
 const RI = require(`${LIB}/reviewItems.js`) as any;
 const L = require(`${LIB}/queueLogic.js`) as any;
 const DR = require(`${LIB}/deltaReview.js`) as any;
+const OW = require(`${LIB}/ownerWait.js`) as any;
 const { agentRef } = require(`${LIB}/projectRoot.js`) as any;
 /* eslint-enable @typescript-eslint/no-require-imports */
 const record = () => import('../../../../plugin/scripts/orchestrator/cli/merge/receiveRecord.mjs') as Promise<any>;
@@ -78,10 +79,10 @@ type Script = { events: object[]; code?: number | null; error?: boolean; hang?: 
 
 /** Plays one run of the detached half with a fake client. */
 async function play(started: any, s: Script, limitMs = 60_000) {
-  const seen = { stops: 0, args: [] as string[], input: '', cwd: '' };
+  const seen = { stops: 0, args: [] as string[], input: '', cwd: '', env: {} as Record<string, string> };
   let end: (r: object) => void = () => {};
   const transport = (t: any) => {
-    Object.assign(seen, { args: t.args, cwd: t.cwd });
+    Object.assign(seen, { args: t.args, cwd: t.cwd, env: t.env });
     return {
       async start({ input }: { input: string }) {
         if (s.error) throw new Error('ENOENT');
@@ -141,8 +142,11 @@ describe('with a host that is not Claude Code, receive starts one run per review
     expect(helper.settings({ role: 'my-helper', bare: true, root: folder })).toEqual({ agent: 'my-helper', model: null, effort: 'low' });
   });
 
-  it('the environment of a run is the allowlist, without the queue\'s own variables', async () => {
+  it('the environment of a run is the allowlist, without the queue\'s own variables, and the client gets the helper mark', async () => {
     const { started } = await start(['reviewer']);
+    const { env } = await play(started[0], { events: [init(started[0].run.agent), OK] });
+    expect(OW.isHelperRun(env)).toBe(true);
+    expect(OW.isHelperRun(process.env)).toBe(false);
     expect(Object.keys(started[0].env).filter((k) => /^(QUEUE_|RAVENSEAT_HOST)/.test(k))).toEqual([]);
   });
 

@@ -59,15 +59,7 @@ const NOTE = 'You run as a command with Read, Grep and Glob only: there is no sh
 const registry = () => require('./clients/index.js');
 const RI = () => require('./reviewItems.js');
 
-/** Reads a JSON object; null when it is missing or broken. */
-function readObject(file) {
-  try {
-    const v = require('./stateFile.js').parseJson(fs.readFileSync(file, 'utf8'));
-    return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
-  } catch {
-    return null; // error-ignored: the callers treat a missing and a broken file as "not there"
-  }
-}
+const readObject = (file) => require('./clientRunner.js').readObject(file);
 
 /** Never makes the folder: one that is gone belongs to a run that was replaced. */
 const writeObject = (file, value) => require('./store/fileBackend.js').writeJson(file, value, { mkdir: false });
@@ -102,8 +94,6 @@ function spawnRunner(runFile, { root, env }) {
   child.unref();
   return child;
 }
-
-const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /** The report file of a reviewer, by the name reviewReportsFor reads. Throws for a type such a name cannot hold. */
 function reviewFile(prompt, role, client) {
@@ -160,11 +150,11 @@ function startHelpers(agents, { root, cfg = {}, review = true }, deps = {}) {
       const s = startOne(x, { adapter, root, cfg, review }, d);
       return { ...run, report: s.p.report_file, state: s.files.state, s };
     } catch (e) {
-      return { ...run, why: String(e?.message ?? e).slice(0, 300) };
+      return { ...run, why: String(e?.message ?? e).replace(/\s+/g, ' ').slice(0, 300) };
     }
   });
   const waits = () => runs.filter((r) => r.s && readObject(r.state)?.run !== r.s.p.run);
-  for (const until = Date.now() + d.readyMs; waits().length && Date.now() < until; ) sleepSync(50);
+  for (const until = Date.now() + d.readyMs; waits().length && Date.now() < until; ) require('./stateFile.js').sleepMs(50);
   for (const r of waits()) {
     fs.rmSync(r.s.files.run, { force: true }); // a runner that comes late finds nothing to run
     if (r.s.child?.pid > 0) require('./treeRun.js').killTree(r.s.child.pid);
@@ -186,6 +176,18 @@ function reviewerLines(agents, { id, root, cfg = {}, cli = 'ravenseat' }, deps) 
     `A reviewer without its report file has NOT reviewed: the review is missing, never an approval, and ${merge}. ` +
       `reviewer-<type>.state.json beside the reports says how each run ended. To start them all again: ${cli} receive ${id}.`,
   ];
+}
+
+/**
+ * The block reviewerLines wrote, when it is what `lines` ends with; else null. lib/autonomy.js liftReceiveLines reads an
+ * automatic receive's output with it. Every line must have its exact form.
+ */
+function startedBlock(lines) {
+  let i = lines.length - 1;
+  if (!/^A reviewer without its report file has NOT reviewed: /.test(lines[i] ?? '')) return null;
+  do i -= 1;
+  while (/^ {2}[\w-]+: (?:NOT STARTED: |its report comes in )\S/.test(lines[i] ?? ''));
+  return i < lines.length - 2 && /^REVIEWERS STARTED by Ravenseat \([a-z0-9]+, read only\)\. /.test(lines[i] ?? '') ? lines.slice(i) : null;
 }
 
 /** The lines after the triage helper was started, or null when the host starts it itself. */
@@ -268,7 +270,9 @@ async function runHelper(runFile, { transport = require('./clientRunner.js').jso
     const found = program === undefined ? require('./advReview.js').findProgram(h.program, { script: h.script }) : program;
     if (found) {
       const c = h.command(p);
-      line = transport({ command: found.command, args: [...found.pre, ...c.args], cwd: p.root, onEvent });
+      // The mark tells the hooks in that session that its prompt is not the owner's (lib/ownerWait.js inTrackSession).
+      const env = { ...process.env, [require('./ownerWait.js').HELPER_RUN_ENV]: '1' };
+      line = transport({ command: found.command, args: [...found.pre, ...c.args], cwd: p.root, env, onEvent });
       try {
         await line.start({ input: c.input });
       } catch {
@@ -300,7 +304,7 @@ async function runHelper(runFile, { transport = require('./clientRunner.js').jso
   return record;
 }
 
-module.exports = { OUTCOMES, starterFor, startHelpers, reviewerLines, triageLines, runHelper };
+module.exports = { OUTCOMES, starterFor, startHelpers, reviewerLines, startedBlock, triageLines, runHelper };
 
 if (require.main === module) {
   require('./hideWindows.cjs').installHideDefault();

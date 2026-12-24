@@ -661,7 +661,7 @@ const fs = require('fs'), path = require('path');
 const input = fs.readFileSync(0, 'utf8');
 const args = process.argv.slice(2), agent = args[args.indexOf('--agent') + 1];
 const hangs = agent.endsWith('reviewer-security');
-fs.writeFileSync(path.join(${JSON.stringify(dir)}, hangs ? 'hangs.json' : 'answers.json'), JSON.stringify({ pid: process.pid, cwd: process.cwd(), args, input }));
+fs.writeFileSync(path.join(${JSON.stringify(dir)}, hangs ? 'hangs.json' : 'answers.json'), JSON.stringify({ pid: process.pid, cwd: process.cwd(), args, input, helper: process.env.RAVENSEAT_HELPER_RUN }));
 console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'fake-session', agents: [agent], tools: ['Read', 'Grep', 'Glob'] }));
 if (hangs) setTimeout(() => {}, 300_000);
 else console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'FINDINGS H=0 M=0 L=0' }));
@@ -694,11 +694,13 @@ else console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: 
       expect(s.input).toContain('the task of reviewer');
       expect(s.args[s.args.indexOf('--tools') + 1]).toBe('Read,Grep,Glob');
 
+      expect(s.helper).toBe('1');
+
       // The next receive replaces the prompt's run file: the old runner stops its own client and ends.
       const { pid } = noted('hangs.json');
       const runner = state().pid;
       expect(PI.pidAlive(pid)).toBe(true);
-      fs.rmSync(path.join(dir, 'reviewer-reviewer-security.run.json'));
+      fs.writeFileSync(path.join(dir, 'reviewer-reviewer-security.run.json'), JSON.stringify({ run: 'a newer one' }));
       await until(() => !PI.pidAlive(pid) && !PI.pidAlive(runner));
       expect(fs.existsSync(path.join(dir, 'review-reviewer-security-claude.md'))).toBe(false);
     } finally {

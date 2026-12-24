@@ -73,7 +73,8 @@ const W = require('../../../../plugin/scripts/orchestrator/lib/ownerWait.js') as
     q: Queue | null | (() => Queue | null),
     o?: { reminder?: string; now?: number; quiet?: Quiet | null; stamp?: { mtimeMs: number; size: number } | null },
   ) => string | null;
-  inTrackSession: (input: { agent?: { id?: string }; cwd?: string }) => boolean;
+  HELPER_RUN_ENV: string;
+  inTrackSession: (input: { agent?: { id?: string; type?: string }; cwd?: string }, env?: Record<string, string>) => boolean;
 };
 
 const T0 = '2026-10-01T00:00:00.000Z';
@@ -919,6 +920,19 @@ describe('decideLine and inTrackSession: the decide-list reminder both hooks sha
     expect(W.decideLine(q, { now: NOW })).toMatch(/^\d+ waiting on you: /);
     // An empty queue: the same empty inbox.
     expect(B.inboxOnly({ tasks: [] }, { now: NOW })).toEqual(B.board({ tasks: [] }, { now: NOW }).inbox);
+  });
+
+  it('inTrackSession: a helper Ravenseat started is no owner session; an owner session with --agent is one (HOST-REV-1)', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-helper-'));
+    try {
+      // The payload is the same for both: an agent type, no agent id, the main checkout.
+      const input = { agent: { type: 'ravenseat:reviewer' }, cwd: root };
+      expect(W.inTrackSession(input, { [W.HELPER_RUN_ENV]: '1' })).toBe(true);
+      expect(W.inTrackSession(input, {})).toBe(false);
+      for (const v of ['', '0', 'true']) expect(W.inTrackSession(input, { [W.HELPER_RUN_ENV]: v })).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   });
 
   it('inTrackSession: a subagent or a linked git worktree is a track; the main tree and a plain folder are not', () => {

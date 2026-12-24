@@ -165,6 +165,7 @@ function mtimeOrZero(file, f = nodeFs) {
 }
 
 module.exports = {
+  sleepMs,
   RETRY_CODES,
   renameWithRetry,
   prevPath,
