@@ -17,8 +17,13 @@
 // board-port.json, that process runs queue-board.mjs, and no client stands between. RAVENSEAT_SURFACE=board proves nothing.
 //
 // Limits: a layer, not a wall. An agent with an open shell can still get round a local check: it can edit the recorded host
-// or board-port.json, write queue.json itself, or start a command detached while Claude Code is the recorded host. The
-// limits of hostProcess.js apply too. An owner call takes about 0.8 seconds longer on Windows (the process query).
+// or board-port.json, write queue.json itself, or start a command detached while Claude Code is the recorded host. With
+// QUEUE_FOLDER set to another folder the recorded host reads as Claude Code, so an unclear chain passes. An agent that can
+// read the board key (board.key in the data folder) can post to the running board as a click. The limits of hostProcess.js
+// apply too. An owner call takes about 0.8 seconds longer on Windows (the process query).
+//
+// A paired chat's answer runs as the owner from a detached reader, so while another client is the recorded host it is refused
+// too: queue.mjs then exits with pluginInbox.js EXIT_REFUSED, so the message is settled once and not tried again.
 //
 // Used by: queue.mjs (every queue command, also from the board), merge-track.mjs, setup.mjs, queue-board.mjs.
 // Tested in: tests/orchestrator/lib/__tests__/hostOwner.test.ts and hostOwner.e2e.test.ts.
@@ -30,8 +35,15 @@ const { overrideOf, pluginPowerOf } = require('./calls.js');
 
 /** The process start time and the note's time may differ by this much and still be the same board. */
 const NOTE_SLACK_MS = 5_000;
-/** `node [path]queue-board.mjs`: no flag and no other script before it (a path may hold spaces, and ps prints no quotes). */
-const BOARD_LINE = /^"?(?:(?:(?!\s-)[^"])*[\\/])?(?:node|nodejs|bun)(?:\.exe)?"?\s+"?(?:(?:(?!\s-|\.[cm]?js["\s]).)*[\\/])?queue-board\.mjs(?=["\s]|$)/i;
+/**
+ * `node [path]queue-board.mjs`: no flag and no other script before it. A quoted path (Windows) may hold anything but a quote.
+ * ps prints no quotes, so there a path with " -" in it reads as a flag and is not the board.
+ */
+const BOARD_LINE = new RegExp(
+  String.raw`^(?:"(?:[^"]*[\\/])?(?:node|nodejs|bun)(?:\.exe)?"|(?:(?:(?!\s-)[^"])*[\\/])?(?:node|nodejs|bun)(?:\.exe)?)\s+` +
+    String.raw`(?!"?-)(?:"(?:[^"]*[\\/])?queue-board\.mjs"|(?:(?:(?!\s-|\.[cm]?js\s)[^"])*[\\/])?queue-board\.mjs)(?=\s|$)`,
+  'i',
+);
 
 /**
  * Does `settings set <key> <value>` weaken a guard? The row's own rule with the values cli/settings.mjs guardWeakening uses.
@@ -70,6 +82,9 @@ function weakensGuard(args, { config = {}, queue = () => ({}) }) {
 function ownerCallOf({ name = '', args = [], config = {}, queue, interactive = false }) {
   const o = overrideOf({ name, args });
   if (o) return [name, ...o.flags].join(' ');
+  // Always recorded as the owner's, with no --by (pluginActions.js). `secrets clean --dry-run` only lists.
+  const { OWNER_HARM } = require('../pluginActions.js');
+  if (Object.hasOwn(OWNER_HARM, name) && OWNER_HARM[name].includes(args[0]) && !(name === 'secrets' && args.includes('--dry-run'))) return `${name} ${args[0]}`;
   // As the push guard reads them (hook-push-guard.mjs pluginMay): `plugins update --yes` keeps the powers a plugin has.
   const held = (plugin) => require('../pluginFetch.js').powersNow(config, plugin, config.root);
   const power = pluginPowerOf([name, ...args], { held });

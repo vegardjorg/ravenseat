@@ -66,7 +66,11 @@ if (command === 'show') {
     },
     { folder: FOLDER },
   );
-  if (refused) die(refused);
+  if (refused) {
+    // From a paired chat: the code that settles the message, so it is not tried again and does not hold the later ones.
+    const { CHAT_ENV, EXIT_REFUSED } = require('./lib/pluginInbox.js');
+    die(refused, process.env[CHAT_ENV] ? EXIT_REFUSED : 1);
+  }
 }
 
 // The stuck sweep's throttled run (JAM-9, lib/stuckPiggyback.js) rides on the commands that touch the queue.

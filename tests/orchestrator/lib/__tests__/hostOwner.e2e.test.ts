@@ -56,6 +56,7 @@ describe('owner calls at the real entries', { timeout: 180_000 }, () => {
       ['edit', 'EX-1', '--add-files', 'a.js', '--by', 'owner'],
       ['plugins', 'pair', 'phone', '--may', 'owner-answer'],
       ['settings', 'set', 'baseGate.enabled', 'false'],
+      ['share', 'on', '--public-ok', '--yes'],
     ]) {
       const r = run('queue.mjs', args, UNDER_CODEX);
       expect(r.code, r.out).toBe(1);
@@ -71,6 +72,10 @@ describe('owner calls at the real entries', { timeout: 180_000 }, () => {
     const r = run('queue.mjs', args, UNCLEAR, { RAVENSEAT_SURFACE: 'board' });
     expect(r.code, r.out).toBe(1);
     expect(r.stderr).toMatch(/^Refused: .*the recorded host is "codex"/);
+    // The same from a paired chat ends with the inbox's own code (pluginInbox.js EXIT_REFUSED), so it is not tried again.
+    const chat = run('queue.mjs', ['approve', 'EX-1', '--by', 'owner'], UNCLEAR, { RAVENSEAT_CHAT: 'phone:1' });
+    expect(chat.code, chat.out).toBe(20);
+    expect(chat.stderr).toMatch(/^Refused: .*the recorded host is "codex"/);
     const ok = run('queue.mjs', args, 'pwsh.exe,WindowsTerminal.exe');
     expect(ok.code, ok.out).toBe(0);
     expect(JSON.parse(fs.readFileSync(config, 'utf8')).secretScan.enabled).toBe(false);

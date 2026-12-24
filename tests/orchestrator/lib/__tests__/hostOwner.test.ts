@@ -90,7 +90,40 @@ const STRONGER: Call[] = [
   { ...line('settings set proposals.autoAccept.enabled off'), config: OFF, queue: () => ({ proposals: { autoAccept: { enabled: true } } }) },
   { ...line('settings set communication.mode engineer'), config: OFF },
 ];
-const ALL = [...OWNER_CALLS, ...POWER_CALLS, ...WEAKER];
+/** Always recorded as the owner's, with no --by: they publish, take a protection away or rewrite the owner's files. */
+const HARM_CALLS = [
+  'share on',
+  'share on --public-ok --yes',
+  'share on --yes --dry-run', // share knows no --dry-run, so this turns it on
+  'private remove notes/',
+  'secrets clean',
+  'secrets clean --yes',
+].map(line);
+/** The rest of pluginActions.js OWNER_ONLY: routine work an orchestrator of any client does. */
+const ROUTINE: Record<string, string[]> = {
+  share: ['off'],
+  private: ['add'],
+  secrets: ['scan'],
+  qa: ['deviation'],
+  checks: ['turn-on'],
+  plan: ['capture'],
+  issues: ['import'],
+  resume: ['--answer'],
+};
+const ROUTINE_CALLS = [
+  'share off',
+  'share status',
+  'private add notes/ --no-read',
+  'private list',
+  'secrets scan --history',
+  'secrets clean --dry-run',
+  'qa deviation A-1 text',
+  'checks turn-on trail',
+  'plan capture title',
+  'issues import 4',
+  'resume A-1 --answer text',
+].map(line);
+const ALL = [...OWNER_CALLS, ...POWER_CALLS, ...HARM_CALLS, ...WEAKER];
 const words = (c: Call) => [c.name, ...c.args].join(' ');
 
 describe('under Codex or Antigravity', () => {
@@ -107,11 +140,24 @@ describe('under Codex or Antigravity', () => {
       for (const c of POWER_CALLS) expect(ask(c, list), words(c)).toContain(`runs under "${client}"`);
     });
 
+    it(`${client}: share on, private remove and secrets clean are refused without any --by; the routine commands are not`, () => {
+      for (const c of HARM_CALLS) expect(ask(c, list), words(c)).toContain(`runs under "${client}"`);
+      for (const c of ROUTINE_CALLS) expect(ask(c, list), words(c)).toBeNull();
+    });
+
     it(`${client}: a setting that weakens a guard is refused with approvals.ask off; one that strengthens it is not`, () => {
       for (const c of WEAKER) expect(ask(c, list), words(c)).toMatch(/weakens a guard/);
       for (const c of STRONGER) expect(ask(c, list), words(c)).toBeNull();
     });
   }
+
+  it('every command that always records the owner is refused here or named as routine, and never both', () => {
+    const { OWNER_ONLY, OWNER_HARM } = require('../../../../plugin/scripts/orchestrator/lib/pluginActions.js');
+    const pairs = (o: Record<string, string[]>) => Object.entries(o).flatMap(([name, subs]) => subs.map((s) => `${name} ${s}`));
+    expect([...pairs(OWNER_HARM), ...pairs(ROUTINE)].sort()).toEqual(pairs(OWNER_ONLY).sort());
+    const run = (calls: Call[]) => new Set(calls.map((c) => `${c.name} ${c.args[0]}`));
+    for (const p of pairs(OWNER_HARM)) expect(run(HARM_CALLS), p).toContain(p);
+  });
 
   it('Codex above a Claude Code session is still Codex, and so is Codex above the running board', () => {
     expect(ask(OWNER_CALLS[0], chain('bash', 'claude', 'node', 'codex'))).toContain('runs under "codex"');
@@ -157,8 +203,20 @@ describe('another client is the recorded host', () => {
     }
   });
 
+  it('the board is known in a quoted folder with " -" in its name', () => {
+    for (const cmd of [
+      '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\a\\OneDrive - Contoso\\scripts\\orchestrator\\queue-board.mjs" --port 2000',
+      '"C:\\Tools - own\\node.exe" "C:\\a.js b\\queue-board.mjs"',
+      'node queue-board.mjs',
+    ])
+      expect(ask(OWNER_CALLS[0], chain(['node.exe', cmd]), { host: 'codex', board: NOTE }), cmd).toBeNull();
+  });
+
   it('what only looks like the board is refused', () => {
     const cases: [string, Row[], object | null][] = [
+      ['a flag before the board', chain(['node.exe', 'node.exe -e 1 C:\\x\\queue-board.mjs']), NOTE],
+      ['a quoted flag before the board', chain(['node.exe', '"C:\\x\\node.exe" "--import=C:\\x\\queue-board.mjs" y.js']), NOTE],
+      ['another quoted script before the board', chain(['node.exe', '"C:\\x\\node.exe" "C:\\x - y\\evil.js" "C:\\x\\queue-board.mjs"']), NOTE],
       ['no board is noted', CLICK, null],
       ['another process number', CLICK, { ...NOTE, pid: 4 }],
       ['the noted number runs another script', chain(['node.exe', 'node.exe C:\\x\\evil.js queue-board.mjs']), NOTE],
@@ -178,7 +236,7 @@ describe('another client is the recorded host', () => {
     };
     for (const text of ['show', 'add --json {}', 'merge A-1', 'approve A-1 --by orchestrator', 'plugins list', 'plugins add ./x --yes', 'setup --dry', 'settings gates'])
       expect(HO.check(line(text), { list, host: 'codex' }), text).toBeNull();
-    for (const c of STRONGER) expect(HO.check(c, { list, host: 'codex' }), words(c)).toBeNull();
+    for (const c of [...STRONGER, ...ROUTINE_CALLS]) expect(HO.check(c, { list, host: 'codex' }), words(c)).toBeNull();
   });
 });
 

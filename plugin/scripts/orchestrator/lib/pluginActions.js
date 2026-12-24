@@ -225,6 +225,13 @@ const OWNER_ONLY = Object.freeze({
   resume: ['--answer'],
 });
 
+/**
+ * The ones of OWNER_ONLY that publish something (share on), take a protection away (private remove) or rewrite the owner's
+ * files (secrets clean removes permission rules): approval/hostOwner.js refuses them under another client. The rest is
+ * routine work there. A new entry in OWNER_ONLY fails hostOwner.test.ts until it is here or named as routine in that test.
+ */
+const OWNER_HARM = Object.freeze({ share: ['on'], private: ['remove'], secrets: ['clean'] });
+
 /** The powers a plugin has now: every word on any entry of it. */
 function mayOf(hooks, name) {
   const { hooks: direct } = UH.readHooks({ hooks });
@@ -461,7 +468,7 @@ async function runMain(file, seal, { secret, cwd = process.cwd(), root = require
   }
 }
 
-module.exports = { LIMIT, LIMIT_MS, WAIT_MAX_MS, pauseOf, clearPause, admit, atCli, start, runActions, runMain, signedText, pluginParked };
+module.exports = { LIMIT, LIMIT_MS, WAIT_MAX_MS, OWNER_ONLY, OWNER_HARM, pauseOf, clearPause, admit, atCli, start, runActions, runMain, signedText, pluginParked };
 
 // After the exports: lib/pluginPump.js requires this file while the list runs, and must not get an empty module.
 if (require.main === module && process.argv[2] === 'run' && process.argv[3]) {
