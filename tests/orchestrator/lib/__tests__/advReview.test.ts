@@ -217,6 +217,65 @@ describe('acceptance 2: at the set number of commits one review starts with the 
   });
 });
 
+describe('a review whose Claude agent was never told (started from the board, with no session to start it)', () => {
+  const mine = 'Read C:/q/adv-review/AR-1/assignment-claude.md and follow it. Adversarial review AR-1 of main, read-only.';
+  const start = (agents: string[]) => {
+    const w = world(null);
+    w.push(5);
+    expect(AR.start(w.deps, { by: 'command', agents, from: C(1) })).toMatchObject({ ok: true, id: 'AR-1' });
+    return w;
+  };
+  /** What xreview now does before it starts one: a tick that shows nothing. */
+  const settled = (w: any) => AR.tick({ ...w.deps, show: false });
+  const free = (w: any) => AR.gaveUp(w.state().running.agents.claude, { now: w.clock, alive: () => true });
+
+  it('waits for hours, then ends by itself, and a new one can start', () => {
+    const w = start(['claude']);
+    w.clock += 179 * MIN;
+    settled(w);
+    expect(free(w)).toBeNull();
+    expect(AR.start(w.deps, { by: 'command', agents: ['claude'], from: C(1) })).toMatchObject({ ok: false, reason: expect.stringMatching(/AR-1 is still running/) });
+    w.clock += 2 * MIN;
+    expect(free(w)).toMatch(/never started/); // the board counts with the same rule
+    expect(settled(w).lines.join('\n')).toMatch(/AR-1: no agent answered: claude \(.*never started.*within 3 hours\)/);
+    expect(w.state().running).toBeNull();
+    expect(AR.start(w.deps, { by: 'command', agents: ['claude'], from: C(1) })).toMatchObject({ ok: true, id: 'AR-2' });
+  });
+
+  it('one told late still has its whole answer time', () => {
+    const w = start(['claude']);
+    w.clock += 170 * MIN;
+    expect(w.pulse().items[0]).toMatch(/^XREVIEW START AR-1/);
+    w.clock += 20 * MIN;
+    w.pulse();
+    expect(w.state().running.agents.claude.state).toBe('waiting');
+    w.clock += 11 * MIN;
+    w.pulse();
+    expect(w.state().running).toBeNull();
+  });
+
+  it("the other agent's answer goes on, and an answer that comes after the end reaches the session", async () => {
+    const w = start(['claude', 'codex']);
+    await w.run('AR-1', 'codex', row());
+    w.clock += 181 * MIN;
+    expect(w.pulse().items[0]).toMatch(/^XREVIEW IN AR-1: 1 finding\(s\).* from codex .*Missing: claude \(.*never started/);
+    const before = JSON.stringify(w.state());
+    w.claude = { text: row({ file: 'src/late.ts' }) };
+    expect(w.pulse()).toMatchObject({ items: [], lines: [] });
+    expect(JSON.stringify(w.state())).toBe(before);
+    fs.writeFileSync(path.join(w.folder, 'wait-heartbeat.json'), JSON.stringify({ pid: 1, beatAt: new Date(w.clock).toISOString(), mode: 'pulse' }));
+    // Not held, also not while the pulse runs: no list will bring it.
+    expect(AR.holdHandBack({ folder: w.folder, mission: mine, typeOf: () => 'reviewer-challenger', now: w.clock })).toBeNull();
+  });
+
+  it('an answer that is there when it is given up is used', () => {
+    const w = start(['claude']);
+    w.clock += 181 * MIN;
+    w.claude = { text: row() };
+    expect(w.pulse().items[0]).toMatch(/^XREVIEW IN AR-1: 1 finding\(s\).* from claude /);
+  });
+});
+
 describe('the package', () => {
   it('leaves out private files, masks secrets and stops when the secret check finds one', () => {
     const w = due();
@@ -224,7 +283,7 @@ describe('the package', () => {
     w.scan = { hits: [{ file: 'src/a.ts', line: 1, rule: 'a key', commit: 'c2' }] };
     const r = w.pulse();
     expect(r.items).toEqual([]);
-    expect(r.lines.join('\n')).toMatch(/src\/a\.ts:1 \(a key\)/);
+    expect(r.lines.join('\n')).toMatch(/"src\/a\.ts":1 \(a key\)/);
     expect(w.launched).toEqual([]);
     expect(fs.existsSync(path.join(w.folder, 'adv-review', 'AR-1'))).toBe(false);
     w.scan = { hits: [] };
@@ -257,7 +316,7 @@ describe('the package', () => {
     const r = w.pulse();
     expect(r.items).toEqual([]);
     expect(r.lines).toHaveLength(1);
-    expect(r.lines[0]).toContain(`src/a.ts:${at} (github-token, #`);
+    expect(r.lines[0]).toContain(`"src/a.ts":${at} (github-token, #`);
     expect(r.lines[0]).not.toContain(KEY);
     expect(w.launched).toEqual([]);
     expect(fs.existsSync(path.join(w.folder, 'adv-review'))).toBe(false);
@@ -320,7 +379,7 @@ describe('the package', () => {
     const x = due();
     setAside(x, first);
     x.diff = hunk(`+const k = '${uri(first)}';\n+const m = '${uri(PW)}';`);
-    expect(AR.start(x.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringMatching(/src\/a\.ts:8 \(uri-credentials/) });
+    expect(AR.start(x.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringMatching(/"src\/a\.ts":8 \(uri-credentials/) });
     expect(fs.existsSync(path.join(x.folder, 'adv-review'))).toBe(false);
   });
 
@@ -339,7 +398,7 @@ describe('the package', () => {
     expect(text).not.toContain(OTHER);
     expect(text).toContain(`+${LEFT_OUT}`);
     const alone = start(2);
-    expect(AR.start(alone.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringMatching(/src\/a\.ts:2 \(shopify-access-token\)/) });
+    expect(AR.start(alone.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringMatching(/"src\/a\.ts":2 \(shopify-access-token\)/) });
     expect(fs.existsSync(path.join(alone.folder, 'adv-review'))).toBe(false);
   });
 
@@ -385,7 +444,7 @@ describe('the package', () => {
     for (const lines of [file, null]) {
       const w = withFile(lines, diff);
       const r = AR.start(w.deps, { by: 'command', agents: ['codex'] });
-      expect(r).toMatchObject({ ok: false, reason: expect.stringContaining(`src/a.ts:${at} (private-key`) });
+      expect(r).toMatchObject({ ok: false, reason: expect.stringContaining(`"src/a.ts":${at} (private-key`) });
       if (!lines) expect(r.reason).toMatch(/could not be read/);
       for (const l of KEYED.slice(2, 23)) expect(r.reason).not.toContain(l);
       expect(w.shown).toEqual([`${commit}:src/a.ts`]);
@@ -394,9 +453,68 @@ describe('the package', () => {
     }
   });
 
+  /** A git that names src/a.ts as a file with a private key in it (null: it cannot say). */
+  const naming = (w: any, names: string | null = 'src/a.ts\0') => {
+    const git = w.deps.git;
+    w.asked = [];
+    w.deps.git = (args: string[]) => (args.includes('--name-only') ? (w.asked.push(args), names) : git(args));
+    return w;
+  };
+
+  it('a line of a key with no shape of its own stops the start too, in a file that names a private key', () => {
+    // The short last line, and a key wrapped at 20 characters: no line of either looks like key body.
+    const wrapped = ['const note = 1;', BEGIN, ...Array.from({ length: 12 }, (_, i) => body64(i).slice(0, 20)), END, 'const after = 2;'];
+    for (const [lines, n] of [[KEYED, 23], [wrapped, 6]] as [string[], number][]) {
+      const w = naming(withFile(lines, hunkAt(n, [` ${lines[n - 1]}`])));
+      const r = AR.start(w.deps, { by: 'command', agents: ['codex'] });
+      expect(r).toMatchObject({ ok: false, reason: expect.stringContaining(`"src/a.ts":${n} (private-key`) });
+      expect(r.reason).not.toContain(lines[n - 1]);
+      for (const args of w.asked) expect(args.slice(-2)).toEqual(['--', 'src/a.ts']);
+    }
+    // The other lines of such a file are sent, also after a first line that never ends.
+    expect(packed(naming(withFile(KEYED, hunkAt(25, ['+const after = 2;']))))).toContain('+const after = 2;');
+    const open = ['const a = 1;', `const begin = '${BEGIN}';`, 'const b = 2;', 'const c = 3;'];
+    expect(packed(naming(withFile(open, hunkAt(4, ['+const c = 3;']))))).toContain('+const c = 3;');
+  });
+
+  it('a short line of a key stops the start in a file whose name git escapes too, and it is read under its real name', () => {
+    const real = 'src/a"b\\c\td\u0001.ts';
+    const escaped = 'src/a\\"b\\\\c\\td\\001.ts'; // as it stands in the diff
+    const named = (diff: string) => diff.replace('a/src/a.ts b/src/a.ts', () => `"a/${escaped}" "b/${escaped}"`).replace('--- a/src/a.ts', () => `--- "a/${escaped}"`).replace('+++ b/src/a.ts', () => `+++ "b/${escaped}"`);
+    // git lists no such file; null: it cannot read it either.
+    for (const lines of [KEYED, null]) {
+      const w = naming(withFile(lines, named(hunkAt(23, [` ${KEYED[22]}`]))), '');
+      const r = AR.start(w.deps, { by: 'command', agents: ['codex'] });
+      expect(r).toMatchObject({ ok: false, reason: expect.stringMatching(/:23 \(private-key/) });
+      if (!lines) expect(r.reason).toMatch(/could not be read/);
+      expect(r.reason).not.toContain(KEYED[22]);
+      expect(w.shown).toEqual([`${C(3)}:${real}`]);
+      expect(w.launched).toEqual([]);
+    }
+    // A file with such a name and no key in it is sent.
+    expect(packed(naming(withFile(['const a = 1;'], named(hunkAt(1, ['+const a = 1;']))), ''))).toContain('+const a = 1;');
+  });
+
+  it('a name that is not UTF-8 is read like that too, so a key in it does not go out unseen', () => {
+    const w = naming(withFile(null, hunkAt(23, [` ${KEYED[22]}`]).replaceAll('src/a.ts', 'src/�.ts')), '');
+    expect(AR.start(w.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringMatching(/:23 \(private-key\).*could not be read/) });
+  });
+
+  it('a key of more than 120 short lines is a key to its end', () => {
+    const long = ['const note = 1;', BEGIN, ...Array.from({ length: 200 }, (_, i) => body64(i).slice(0, 16)), END, 'const after = 2;'];
+    const r = AR.start(naming(withFile(long, hunkAt(150, [` ${long[149]}`]))).deps, { by: 'command', agents: ['codex'] });
+    expect(r).toMatchObject({ ok: false, reason: expect.stringContaining('"src/a.ts":150 (private-key') });
+  });
+
+  it('git cannot list the files that name a private key: nothing is sent', () => {
+    const w = naming(due(), null);
+    expect(AR.start(w.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringContaining('could not list the files') });
+    expect(w.launched).toEqual([]);
+  });
+
   it('a file that is not what the diff says stops the start too: its lines cannot be looked up', () => {
     const w = withFile(['const other = 1;'], hunkAt(10, [` ${KEYED[9]}`, '+const x = 1;']));
-    expect(AR.start(w.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringMatching(/src\/a\.ts:10 \(private-key\).*could not be read/) });
+    expect(AR.start(w.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringMatching(/"src\/a\.ts":10 \(private-key\).*could not be read/) });
   });
 
   it('an ordinary base64 line or a hash does not stop it, also in a file that holds a key somewhere else', () => {
@@ -425,7 +543,7 @@ describe('the package', () => {
     // An end with no beginning anywhere in the file: named with a code, and what stands above it goes with it.
     const w = withFile(['const above = 1;', END, 'const after = 2;'], hunkAt(1, [' const above = 1;', ` ${END}`, '+const after = 2;']));
     const { reason } = AR.start(w.deps, { by: 'command', agents: ['codex'] });
-    RS.addIgnore(w.folder, /src\/a\.ts:2 \(private-key, #([0-9a-f]{16})\)/.exec(reason)![1]);
+    RS.addIgnore(w.folder, /"src\/a\.ts":2 \(private-key, #([0-9a-f]{16})\)/.exec(reason)![1]);
     const text = packed(w);
     expect(text).not.toMatch(/above|PRIVATE/);
     expect(text).toContain('+const after = 2;');
@@ -483,7 +601,7 @@ describe('the package', () => {
       return o?.timeoutMs < ms ? null : '';
     };
     const r = AR.start(slow.deps, { by: 'command', agents: ['codex'] });
-    expect(r).toMatchObject({ ok: false, reason: expect.stringMatching(/src\/a\.ts:1 \(github-token\).*could not be read in time/) });
+    expect(r).toMatchObject({ ok: false, reason: expect.stringMatching(/"src\/a\.ts":1 \(github-token\).*could not be read in time/) });
     expect(shown).toEqual(['c2:src/a.ts']);
     expect(fs.existsSync(path.join(slow.folder, 'adv-review'))).toBe(false);
   });
@@ -579,7 +697,13 @@ describe('acceptance 3: two answers give one wake-up with one list', () => {
     const ask = (mission: string, type: string | undefined = 'ravenseat:reviewer-challenger') => AR.holdHandBack({ folder: w.folder, mission, typeOf: () => type, now: w.clock });
     const mine = 'Read C:/q/adv-review/AR-1/assignment-claude.md and follow it. Adversarial review AR-1 of main, read-only.';
     expect(ask(mine)).toBeNull();
-    fs.writeFileSync(path.join(w.folder, 'wait-heartbeat.json'), JSON.stringify({ pid: 1, beatAt: new Date(w.clock).toISOString() }));
+    const beat = (o: object) => fs.writeFileSync(path.join(w.folder, 'wait-heartbeat.json'), JSON.stringify({ pid: 1, beatAt: new Date(w.clock).toISOString(), ...o }));
+    // Only wait --pulse brings the list: a plain wait, or a heartbeat from before the mode was in it, lets the answer through.
+    for (const o of [{ mode: 'plain' }, {}, { mode: 'pulse', beatAt: new Date(w.clock - 6 * MIN).toISOString() }]) {
+      beat(o);
+      expect(ask(mine), JSON.stringify(o)).toBeNull();
+    }
+    beat({ mode: 'pulse' });
     expect(ask(mine)).toMatch(/AR-1/);
     expect(ask('Adversarial review AR-9 of main')).toBeNull();
     expect(ask('You are track A-1.')).toBeNull();
@@ -621,7 +745,9 @@ describe('acceptance 3: two answers give one wake-up with one list', () => {
       transcript: main, folder: w.folder, queue: () => ({ tasks: [] }), rows: () => [{ agent_id: 'other', agent_type: 'track' }, { agent_id: 'r1' }, { agent_id: 'r1', agent_type: type }],
     });
     expect(send()).toEqual({ action: 'none' });
-    fs.writeFileSync(path.join(w.folder, 'wait-heartbeat.json'), J({ pid: 1, beatAt: new Date().toISOString() }));
+    fs.writeFileSync(path.join(w.folder, 'wait-heartbeat.json'), J({ pid: 1, beatAt: new Date().toISOString(), mode: 'plain' }));
+    expect(send()).toEqual({ action: 'none' });
+    fs.writeFileSync(path.join(w.folder, 'wait-heartbeat.json'), J({ pid: 1, beatAt: new Date().toISOString(), mode: 'pulse' }));
     expect(send()).toMatchObject({ action: 'hold', reason: expect.stringMatching(/AR-1/) });
     type = 'track';
     expect(send()).toEqual({ action: 'none' });

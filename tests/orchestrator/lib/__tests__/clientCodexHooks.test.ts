@@ -62,7 +62,11 @@ describe('the Codex hook codec', () => {
     });
     expect(answer.hookSpecificOutput.permissionDecision).toBe('deny');
     expect(answer.hookSpecificOutput.permissionDecisionReason).toMatch(/Owner decision required/);
-    expect(hooks.ask('PermissionRequest', 'Owner decides')).toEqual({});
+    // CDX-HOST-1: an empty answer would leave the question to Codex's own prompt.
+    const asked = hooks.ask('PermissionRequest', 'Push needs approval.').hookSpecificOutput.decision;
+    expect(asked.behavior).toBe('deny');
+    expect(asked.message).toMatch(/Owner decision required: Push needs approval\. .*own terminal.*board/);
+    expect(() => hooks.ask('PostToolUse', 'x')).toThrow(/not supported/);
     expect(hooks.deny('PermissionRequest', 'No').hookSpecificOutput.decision.behavior).toBe('deny');
     expect(() => hooks.decision('PreToolUse', 'allow', 'yes')).toThrow(/allow/);
     expect(hooks.decision('PreToolUse', 'defer')).toEqual({});

@@ -22,13 +22,23 @@ type Task = Record<string, unknown> & { id: string; status: string };
 const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
 const RES = 'RESULT status=DONE branch=queue/A commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-';
+const step = () => new Promise((resolve) => setImmediate(resolve));
+/**
+ * Lets the worker's event loop turn between CLI runs, as yieldBetweenTests.setup.mjs does between tests: spawnSync blocks it, and
+ * Vitest gives up on a worker that is silent for 60 s. The first test takes about 16 s alone, several times that on a busy
+ * machine. A precaution for the test run only: it says nothing about the CLI's own time.
+ */
+const loopTurn = async () => {
+  await step();
+  await step();
+};
 const temporary: string[] = [];
 afterAll(() => {
   for (const m of temporary) fs.rmSync(m, { recursive: true, force: true });
 });
 
 describe('queue.mjs: fix round as continuation, short mission and delta review', () => {
-  it('continues the agent, then reviews only the new commits, then writes a short mission for a new agent', () => {
+  it('continues the agent, then reviews only the new commits, then writes a short mission for a new agent', async () => {
     // The long form: on a CI runner os.tmpdir() is an 8.3 short path (RUNNER~1), and git prints the long one.
     const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-fixcont-')));
     temporary.push(folder);
@@ -133,6 +143,7 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     );
 
     // 1. resume --reason fix: continuation of the same agent.
+    await loopTurn();
     fs.writeFileSync(path.join(scratch, 'findings.md'), 'FINDINGS H=1 M=0 L=0\n- H1 src/a.ts:1 the value');
     const res = run('resume', 'A', '--reason', 'fix', '--findings-file', path.join(scratch, 'findings.md'), '--from', 'reviewer');
     expect(res.error).toBe('');
@@ -149,6 +160,9 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     expect(briefText).toContain(path.join(scratch, 'findings-A-r1.md'));
     expect(briefText).toContain(wt);
     expect(briefText).not.toContain('The long original mission text for A.');
+    // LANG-LOCKS-1: this repo has no Vitest, so no round names its command.
+    expect(briefText).toContain('Run before you report');
+    expect(briefText).not.toContain('npx vitest');
     expect(fs.readFileSync(path.join(scratch, 'findings-A-r1.md'), 'utf8')).toContain('H1 src/a.ts:1');
     expect(fs.existsSync(path.join(scratch, 'prompt-A-r1.md'))).toBe(false);
     const cont = find();
@@ -165,6 +179,7 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     fs.writeFileSync(r1, `${RES.replace('commits=1', 'commits=2')}\n\n# Report A, fix round 1\n`);
     const later = Date.now() / 1000 + 120;
     fs.utimesSync(r1, later, later);
+    await loopTurn();
     const m2 = run('receive', 'A');
     expect(m2.error).toBe('');
     expect(m2.code).toBe(0);
@@ -184,6 +199,7 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     expect(find().review_sha).toBe(g(['rev-parse', 'queue/A']));
     // --full-review gives the whole package again.
     fs.utimesSync(r1, later + 60, later + 60);
+    await loopTurn();
     const m3 = run('receive', 'A', '--full-review');
     expect(m3.code).toBe(0);
     expect(fs.readFileSync(path.join(pkg, '00-package.md'), 'utf8')).not.toContain('Delta review');
@@ -200,6 +216,7 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     Object.assign(qp.tasks[0], { parked: { by: 'owner', at: new Date().toISOString(), reason: 'set aside' } });
     fs.writeFileSync(qFile, JSON.stringify(qp));
     const before = fs.readFileSync(qFile, 'utf8');
+    await loopTurn();
     const refused = run('resume', 'A', '--reason', 'fix', '--findings-file', path.join(scratch, 'findings2.md'), '--new-agent');
     expect(refused.code).not.toBe(0);
     expect(refused.error).toMatch(/A is parked by owner \(its files are released\): a parked task does not resume\. .*continue A first/);
@@ -211,6 +228,9 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
       parked: { by: 'auto-unblock', at: new Date().toISOString(), reason: 'waits: gate-red', wait_on: ['gate-red'], wait_kind: 'gate-red' },
     });
     fs.writeFileSync(qFile, JSON.stringify(q0));
+    // LANG-LOCKS-1: a new agent gets the project's own command for named test files.
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop', reviewers: { K: ['reviewer'] }, tests: { runFiles: 'pytest {files}' } }));
+    await loopTurn();
     const res2 = run('resume', 'A', '--reason', 'fix', '--findings-file', path.join(scratch, 'findings2.md'), '--new-agent');
     expect(res2.error).toBe('');
     expect(res2.code).toBe(0);
@@ -218,6 +238,8 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     expect(res2.out).toContain('new agent: asked for a new agent (--new-agent)');
     const prompt = fs.readFileSync(path.join(scratch, 'prompt-A-r2.md'), 'utf8');
     expect(prompt).toContain('## Fix round 2 for A');
+    expect(prompt).toContain('that your fix touches (`pytest <files>`)');
+    expect(prompt).not.toContain('npx vitest');
     expect(prompt).toContain('prepare-track A-r2 --branch queue/A --continue');
     expect(prompt).toContain('**Ownership in the queue:** files src/a.ts, src/b.ts');
     expect(prompt).toContain(path.join(scratch, 'findings-A-r2.md'));
@@ -332,6 +354,10 @@ describe('resume --root-cause', () => {
     expect(none.error).toBe('');
     expect(none.code).toBe(0);
     expect(none.out).toContain(`No root cause recorded. Next time add --root-cause <key>[,<key>]: ${KEYS}.`);
+    // LANG-LOCKS-1: a new agent in a repo without Vitest and without tests.runFiles is told no command.
+    const promptB = fs.readFileSync(path.join(scratch, 'prompt-B-r1.md'), 'utf8');
+    expect(promptB).toContain('Run before you report');
+    expect(promptB).not.toContain('npx vitest');
     const b = find('B').resumed as Record<string, unknown>[];
     expect(b).toHaveLength(1);
     expect(b[0].rootCause).toBeUndefined();

@@ -349,7 +349,7 @@ function realLinkFolderIn(wt) {
 const label = (w) => `${path.basename(w.path)}${w.branch ? ` (${w.branch})` : ''}`;
 
 /** Computes the criteria for a registered worktree, cheapest first, and returns the shouldCleanUp answer. */
-export function assess(w, { against = 'HEAD', minAgeHours = 0, main, abandon = false, unlockAgentLocked = false, unlock = null, branchTip = null, squashConfig = undefined }) {
+export function assess(w, { against = 'HEAD', minAgeHours = 0, main, abandon = false, unlockAgentLocked = false, unlock = null, branchTip = null, squashConfig = undefined, runBranch = null }) {
   // TIDY-LOCK-1: with --unlock-agent-locked an agent lock canUnlockAgentLock lets go no longer keeps the worktree; any
   // other lock (a manual one) does, and so does a refused agent lock (its reason is named).
   const u = unlockAgentLocked && w.locked ? (unlock ?? agentUnlockFor(w, { main })) : null;
@@ -382,6 +382,9 @@ export function assess(w, { against = 'HEAD', minAgeHours = 0, main, abandon = f
   input.dirty = s.ok ? s.out.split('\n').filter(Boolean).filter((l) => !harmless(l)).length : -1;
   input.realLinkFolder = realLinkFolderIn(w.path);
   const answer = shouldCleanUp(input);
+  // WT-BUSY-1: a test run that still works in the folder keeps it; the next sweep after the run takes it.
+  const busy = answer.cleanup ? T.busyRun(w.path, { branch: w.branch ?? runBranch }) : null;
+  if (busy) return { cleanup: false, reason: busy };
   // --abandon did not ask whether it is merged, so the answer must not say it is.
   return abandon && answer.cleanup ? { ...answer, reason: 'clean and unlocked; --abandon does not need it merged, and the branch keeps the commits' } : answer;
 }
@@ -449,10 +452,10 @@ function removeTrackLinks(filePath, main, before, name, unlinked = []) {
  * Cleans up one registered worktree when assess says so: links first, then `git worktree remove` without --force, then
  * the leftovers. The result carries `unlinked` (the links removed before the remove, CLEANUP-1's removal row).
  */
-export function cleanupRegistered(w, { against, minAgeHours, main, abandon = false, unlockAgentLocked = false, unlock = null, removeImpl = removeUnlocked, branchTip = null, squashConfig = undefined }) {
+export function cleanupRegistered(w, { against, minAgeHours, main, abandon = false, unlockAgentLocked = false, unlock = null, removeImpl = removeUnlocked, branchTip = null, squashConfig = undefined, runBranch = null }) {
   const name = label(w);
   const u = unlockAgentLocked && w.locked ? (unlock ?? agentUnlockFor(w, { main })) : null;
-  const v = assess(w, { against, minAgeHours, main, abandon, unlockAgentLocked, unlock: u, branchTip, squashConfig });
+  const v = assess(w, { against, minAgeHours, main, abandon, unlockAgentLocked, unlock: u, branchTip, squashConfig, runBranch });
   if (!v.cleanup) return { status: 'skipped', message: `${name}: ${v.reason}` };
   // TIDY-LOCK-1: an agent lock canUnlockAgentLock let go is lifted right before the removal, and put back with the
   // original reason when the worktree is still registered afterwards (any refusal or stop below).
@@ -522,7 +525,7 @@ export function cleanupDetachedOf(branch, { start, against = 'HEAD', main = main
   const found = worktreeList(main).filter((w) => w.detached && w.head && isUnder(w.path, root) && within(w.head, branch) && !within(w.head, start));
   // GITFLOW-2B: a squash merge names the branch's tip, not the older commit a detached worktree may hold.
   const branchTip = found.length ? branchTipOf(branch, main) : null;
-  return found.map((w) => cleanupRegistered(w, { against, minAgeHours: 0, main, branchTip, squashConfig }));
+  return found.map((w) => cleanupRegistered(w, { against, minAgeHours: 0, main, branchTip, squashConfig, runBranch: branch }));
 }
 
 /** What the owner does when a folder git does not list may still be a worktree. */
@@ -572,6 +575,8 @@ export function cleanupUnregistered(filePath, { minAgeHours, main, execute }) {
   if (refusal) return { status: 'skipped', message: `${name}: ${refusal}` };
   const real = realLinkFolderIn(filePath);
   if (real) return { status: 'skipped', message: `${name}: ${real} is not a link` };
+  const busy = T.busyRun(filePath);
+  if (busy) return { status: 'skipped', message: `${name}: ${busy}` };
   if (!execute)
     return { status: 'would remove', message: `${name}: leftovers after an earlier cleanup` };
   const before = fingerprint(main);
@@ -661,9 +666,9 @@ function mainProgram() {
     if (!found.length) results.push({ status: 'skipped', message: `no worktree for ${branch}` });
     const branchTip = found.length ? branchTipOf(branch, main) : null; // GITFLOW-2B: what a squash merge names
     for (const w of found) {
-      if (execute) results.push(cleanupRegistered(w, { against, minAgeHours: 0, main, abandon, branchTip }));
+      if (execute) results.push(cleanupRegistered(w, { against, minAgeHours: 0, main, abandon, branchTip, runBranch: branch }));
       else {
-        const v = assess(w, { against, minAgeHours: 0, main, abandon, branchTip });
+        const v = assess(w, { against, minAgeHours: 0, main, abandon, branchTip, runBranch: branch });
         results.push({
           status: v.cleanup ? 'would remove' : 'skipped',
           message: `${label(w)}: ${v.reason}`,

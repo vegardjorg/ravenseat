@@ -130,6 +130,29 @@ function byValues(args) {
   return own.flatMap((x, i) => (x === '--by' ? [String(own[i + 1] ?? '')] : x.startsWith('--by=') ? [x.slice(5)] : []));
 }
 
+/**
+ * Free text a command writes into a task or a hold (a remark, a bonus, a reason, a note). A plugin's (`by` is hook:<plugin>)
+ * says who wrote it, so it never reads as the owner's or the queue's, and is one line: a new line would stand there without
+ * that mark. Anyone else's text, and one with nothing in it, comes back as it was.
+ */
+function signedText(by, text) {
+  const line = String(text ?? '').replace(/[\s\u0085]+/g, ' ').trim();
+  return line && /^hook:/.test(by ?? '') ? `(from ${by}) ${line}` : text;
+}
+
+/**
+ * The `parked` field of `edit --json`: a plugin's (`by` is hook:<plugin>) is built as park and edit-many build it, so its author
+ * and time are never what the JSON says. Anyone else's, and one the task has already (`had`), comes back as it was.
+ * @returns {{ val?: object|null, error?: string }}
+ */
+function pluginParked(by, parked, { had = null, now }) {
+  const { parkedValue, equalValue } = require('./logic/edit.js');
+  if (!/^hook:/.test(by ?? '') || equalValue(parked, had)) return { val: parked };
+  if (!parked || typeof parked !== 'object' || Array.isArray(parked)) return parkedValue(parked, { by, now });
+  const { by: _by, at: _at, ...own } = parked;
+  return parkedValue(own, { by, now });
+}
+
 const AUTHOR_KEY = /^(by|.+_by|.+By)$/;
 const OWNER_NAME = /^\s*(owner|theBoard)\b/i;
 
@@ -157,7 +180,8 @@ function ownerInJson(args, cwd) {
   for (const [i, x] of own.entries()) {
     const at = x.indexOf('=');
     let file = null;
-    if (own[i - 1] === '--file')
+    // At finding, --file is the place of the finding, not JSON the command reads.
+    if (own[i - 1] === '--file' && args[0] !== 'finding')
       try {
         file = fs.readFileSync(path.resolve(cwd, x), 'utf8');
       } catch {
@@ -353,6 +377,26 @@ function start({ name, event, actions, root, folder }, { env = process.env, spaw
 }
 
 /**
+ * Why a returned command is not run, or null: the board runs until it is stopped, and `wait`, the CI watch and `--wait <run>`
+ * of gates, receive, merge and heavy (lib/waitMode.js) only wait for something else, so the plugin's other commands would
+ * wait with them. Their other forms are run: they end at once, or do work of their own. What `heavy` runs, after its `--`,
+ * cannot be known here: it is stopped after RUN_MS, as any command is.
+ */
+function endless(args, name) {
+  const [command, ...rest] = args[0] === 'queue' ? args.slice(1) : args;
+  const no = (what, why) => `${name} may not return "ravenseat ${what}": ${why}. Nothing was started.`;
+  const help = (a) => a === '--help' || a === '-h';
+  if (command === 'board' || command === 'queue-board')
+    return rest[0] === 'open' || rest.some(help) ? null : no(command, "the board runs until it is stopped, and the plugin's next commands would wait for it");
+  const watch = rest.indexOf('--watch-ci');
+  let waits = null;
+  if (command === 'wait') waits = !help(rest[0]) && !rest.includes('--pulse-step') ? command : null;
+  else if (command === 'push-check') waits = watch >= 0 && !(rest[watch + 1] ?? '--').startsWith('--') ? 'push-check --watch-ci' : null;
+  else if (require('./waitMode.js').COMMANDS.includes(command) && ownWords([command, ...rest]).includes('--wait')) waits = `${command} --wait`;
+  return waits ? no(waits, "it only waits, and the plugin's next commands would wait with it") : null;
+}
+
+/**
  * Runs one list, one hooks.log row per command. The powers are read again before each command.
  * @param {{ name: string, event: string, actions: string[][], root: string, folder: string }} job
  * @param {{ hooks: () => object|null, held?: () => object|null, run?: Function, sleep?: Function, now?: () => number, cwd?: string }} deps
@@ -371,8 +415,9 @@ async function runActions({ name, event, actions, root, folder }, deps) {
     }
     const v = admit({ args: wanted, name, cwd, root, main: root, folder, hooks: hooks() ?? {}, now: now() });
     if (v.paused) return log('power-refused', `${v.refuse}. ${left}`);
-    if (v.refuse) {
-      log('power-refused', v.refuse);
+    const refuse = v.refuse ?? endless(wanted, name);
+    if (refuse) {
+      log('power-refused', refuse);
       continue;
     }
     const shown = `ravenseat ${wanted.slice(0, 2).join(' ')}`;
@@ -416,7 +461,7 @@ async function runMain(file, seal, { secret, cwd = process.cwd(), root = require
   }
 }
 
-module.exports = { LIMIT, LIMIT_MS, WAIT_MAX_MS, pauseOf, clearPause, admit, atCli, start, runActions, runMain };
+module.exports = { LIMIT, LIMIT_MS, WAIT_MAX_MS, pauseOf, clearPause, admit, atCli, start, runActions, runMain, signedText, pluginParked };
 
 // After the exports: lib/pluginPump.js requires this file while the list runs, and must not get an empty module.
 if (require.main === module && process.argv[2] === 'run' && process.argv[3]) {

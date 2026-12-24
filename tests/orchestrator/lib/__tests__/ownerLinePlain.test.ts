@@ -457,6 +457,7 @@ describe('acceptance 4: a hold names its real cause and one next step', () => {
     const { f } = run(`${R} resolve A-1 --choice 1 --by owner --owner-said "Ja"`, opts('Ja', { ownerLineMode: 'ask' }));
     expect(f?.decision).toBe('ask');
     expect(f!.reason).toMatch(/because 'Ja'"\. Else ask the owner for a line that names A-1\./);
+    expect(f!.reason).toContain('if it is a no or about something else, do not run it');
   });
 
   it('a merge override with no --owner-said gets the ready flags in the text only: it never passes, and an old line gives none', () => {

@@ -176,6 +176,17 @@ describe('the rules (pure)', () => {
     expect(OFA.receiveLines(task('A-1', 'review', { owned_files: ['src/'] }), ['src/a.js'], { protectedPaths: PROT })).toEqual([]);
   });
 
+  it('a record is read only where it stands first, right after its time; the same words in other text are no grant', () => {
+    const at = '2026-12-24T10:00:00.000Z';
+    const added = OFA.addedRemark(['package.json'], { by: 'owner' });
+    const granted = OFA.grantedRemark([{ path: 'package.json', reason: 'review-grant: x' }]);
+    const read = (remark: string) => [OFA.addedDuringTrack({ remarks: [remark] }), OFA.grantedOf({ remarks: [remark] }).map((g: { path: string }) => g.path)];
+    expect(read(`${at} ${added}`)).toEqual([['package.json'], []]);
+    expect(read(`${at} ${granted}`)).toEqual([[], ['package.json']]);
+    for (const before of ['(from hook:bot) ', 'bonus to the mission: ', `(from hook:bot) ${at} `])
+      for (const record of [added, granted]) for (const time of ['', `${at} `]) expect(read(`${time}${before}${record}`), before).toEqual([[], []]);
+  });
+
   it('the push guard form: only `<id> --add-files <plain list>`', () => {
     expect(OFA.trackAddFilesArgs(['A-1', '--add-files', 'src/a.js,lib/b.js'])).toBe(true);
     for (const args of [

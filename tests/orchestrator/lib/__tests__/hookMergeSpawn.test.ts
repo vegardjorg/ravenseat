@@ -17,7 +17,8 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
+import { pathToFileURL } from 'node:url';
+import { cleanGitEnv, copyRepo, copyRepoWithWorktree } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
 
 const LIB = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib');
@@ -32,6 +33,49 @@ const J = (o: object) => JSON.stringify(o);
 
 const dirs: string[] = [];
 afterAll(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })));
+
+// The other cases of these are unit tests: localSamples.test.ts, advReview.test.ts and pageShotsSample.test.ts.
+describe('what only the real git or a real port shows', () => {
+  const SAMPLES = path.join(LIB, '..', '..', '..', 'docs', 'queue', 'hooks-examples');
+  const gitIn = (args: string[], cwd: string) => execFileSync('git', args, { cwd, env: cleanGitEnv(), encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  const temp = () => {
+    const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hook-merge-spawn-')));
+    dirs.push(d);
+    return d;
+  };
+
+  it('bundle-size: a dist folder in .gitignore is measured in the worktree of the task, not in the main folder', async () => {
+    const [root, tree] = ['main', 'tree'].map((n) => path.join(temp(), n));
+    copyRepoWithWorktree(root, tree, { branch: 'main', files: { '.gitignore': 'dist/\n' }, message: 'start', extraBranch: { name: 'queue/A-1', files: { 'a.txt': 'a\n' }, message: 'a' } });
+    for (const [dir, bytes] of [[root, 1024 * 1024], [tree, 2048]] as [string, number][]) {
+      fs.mkdirSync(path.join(dir, 'dist'));
+      fs.writeFileSync(path.join(dir, 'dist', 'index.js'), 'x'.repeat(bytes));
+    }
+    const { run } = await import(pathToFileURL(path.join(SAMPLES, 'bundle-size.mjs')).href);
+    const input = J({ projectRoot: root, baseBranch: 'main', task: { branch: 'queue/A-1' } });
+    expect(run({ input, block: true, env: {}, git: gitIn })).toEqual({ note: 'bundle-size: dist/index.js is 2.0 KB, within the limits' });
+  });
+
+  it('the adversarial review lists the files that name a private key from the empty tree, by their literal names', () => {
+    const { filesWithKey } = require(path.join(LIB, 'advReview.js'));
+    const repo = temp();
+    copyRepo(repo, { branch: 'main', files: { '[a].ts': `${['-----BEGIN', 'PRIVATE', 'KEY-----'].join(' ')}\n`, 'a.ts': 'const a = 1;\n' }, message: 'start' });
+    const git = (args: string[]) => gitIn(args, repo);
+    const commit = git(['rev-parse', 'HEAD']).trim();
+    expect([...filesWithKey({ git }, commit, ['[a].ts', 'a.ts'])]).toEqual(['[a].ts']);
+    expect([...filesWithKey({ git }, commit, ['a.ts'])]).toEqual([]);
+  });
+
+  it('page-shots: a port answers while a server listens on it, and not after', async () => {
+    const { answers } = await import(pathToFileURL(path.join(SAMPLES, 'page-shots.mjs')).href);
+    const server = net.createServer((s) => s.destroy());
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const at = { host: '127.0.0.1', port: (server.address() as net.AddressInfo).port };
+    expect(await answers(at)).toBe(true);
+    await new Promise((r) => server.close(r));
+    expect(await answers(at)).toBe(false);
+  });
+});
 
 describe('HOOK-MERGE-1: the push guard process answers a call without a command with OWNER-ACK', () => {
   it('Monitor with ownerQuestions.ack on and an owner message with no receipt: one note, never a deny (LOCK-GUARD-1)', () => {

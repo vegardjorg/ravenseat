@@ -417,6 +417,57 @@ describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
     });
   });
 
+  describe('HOST-WORK-1: Claude Code as a builder for an orchestrator that is not Claude Code', () => {
+    /** A registry where codex can host too (as HN-9 will make it) and claude is an agent on a claude host only. */
+    const hosts = (ids: string[], current = 'codex') => {
+      const reg = fakeRegistry([{ id: 'claude', builder: { envPass: ['CLAUDE_CONFIG_DIR'] } }, { id: 'codex' }]);
+      return {
+        ...reg,
+        currentHost: () => current,
+        host: (id: string) => {
+          if (!ids.includes(id)) throw new Error('cannot host');
+          return reg.clientFor(id);
+        },
+        runsAsAgent: (id: string, h: string | null) => id === 'claude' && (h ?? current) === 'claude',
+      };
+    };
+    const d = descriptorOf({ id: 'CL', class: 'D+' });
+
+    it('a task for it is launched through the built-in runner, with no setting', () => {
+      const cfg = { tracks: { launchTimeoutSec: 1, launchRoles: ['reviewer'], launchEnvPass: ['MINE'] } };
+      const p = CLN.plan([d], cfg, { clients: hosts(['claude', 'codex']) });
+      expect(p.agent).toEqual([]);
+      expect(p.launch).toHaveLength(1);
+      const t = p.launch[0].cfg.tracks;
+      expect(t.launch).toEqual([process.execPath, expect.stringMatching(/client-runner\.mjs$/)]);
+      expect(fs.existsSync(t.launch[1])).toBe(true);
+      expect(t).toMatchObject({ launchRoles: ['track'], launchTimeoutSec: 60, launchEnvPass: ['MINE', 'CLAUDE_CONFIG_DIR'] });
+      expect(cfg.tracks).not.toHaveProperty('launch');
+    });
+
+    it('a Claude Code orchestrator keeps its start path: agent lines, no launch', () => {
+      const p = CLN.plan([d], {}, { clients: hosts(['claude', 'codex'], 'claude') });
+      expect(p).toEqual({ launch: [], agent: [d], held: [] });
+      expect(CLN.plan([d], {}, { hostId: 'claude' })).toEqual({ launch: [], agent: [d], held: [] });
+    });
+
+    it('the user\'s own launcher comes first', () => {
+      const reg = hosts(['claude', 'codex']);
+      const argvOf = (cfg: object) => CLN.plan([d], cfg, { clients: reg }).launch[0].cfg.tracks.launch;
+      expect(argvOf({ tracks: { launch: ['node', 'all.mjs'] } })).toEqual(['node', 'all.mjs']);
+      expect(argvOf({ clients: { claude: { launch: ['node', 'mine.mjs'] } } })).toEqual(['node', 'mine.mjs']);
+    });
+
+    it.each<[string, object, object, string[]]>([
+      ['a host that cannot host', {}, {}, ['claude']],
+      ['clients.claude.autoLaunch false', {}, { clients: { claude: { autoLaunch: false } } }, ['claude', 'codex']],
+      ['a reviewer (builders only)', { role: 'reviewer' }, {}, ['claude', 'codex']],
+      ['a tracks.launch that is a shell string', {}, { tracks: { launch: 'node all.mjs' } }, ['claude', 'codex']],
+    ])('not launched: %s', (_name, extra, cfg, can) => {
+      expect(CLN.launchable({ ...d, ...extra }, cfg, { clients: hosts(can) }).ok).toBe(false);
+    });
+  });
+
   it('readyFor: read-only takes U only; unknown readiness is refused', () => {
     expect(CLN.readyFor({ id: 'codex', readOnlyOnly: true }, 'U')).toEqual({ ok: true, why: null });
     expect(CLN.readyFor({ id: 'codex', readOnlyOnly: true }, 'K').ok).toBe(false);

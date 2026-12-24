@@ -208,4 +208,54 @@ describe('continueBrief and continueMessage', () => {
     expect(FR.gateLines({ quick: [], done: null, runFiles: 'pytest {files}' })).toContain('(`pytest <files>`)');
     expect(FR.gateLines({ quick: [], done: null, runFiles: '' })).not.toContain('vitest');
   });
+
+  // LANG-LOCKS-1 (bonus): one answer for a new agent and a continued one (cli/run.mjs `gates`).
+  describe('roundRunFiles', () => {
+    const line = (o: object) => FR.gateLines({ quick: [], done: null, runFiles: FR.roundRunFiles(o) });
+    const VITEST = '(`npx vitest run <files>`)';
+
+    it('a project without Vitest or Jest names no command', () => {
+      for (const o of [{}, { rootFiles: ['Cargo.toml', 'src'] }, { rootFiles: ['package.json'], packageText: '{"devDependencies":{"mocha":"10"}}' }]) {
+        expect(FR.roundRunFiles(o)).toBe('');
+        expect(line(o)).not.toMatch(/vitest|jest/);
+      }
+    });
+
+    it('a project with Jest names its command, also beside a vite config; Vitest comes first', () => {
+      const jest = '{"devDependencies":{"jest":"29"}}';
+      for (const rootFiles of [['package.json'], ['vite.config.ts']]) expect(line({ rootFiles, packageText: jest })).toContain('(`ravenseat heavy --now -- npx jest --runTestsByPath <files>`, at most 10 files per call)');
+      expect(line({ packageText: '{"scripts":{"test":"jest --ci"}}' })).toContain('-- npx jest --runTestsByPath <files>');
+      expect(line({ rootFiles: ['vitest.config.ts'], packageText: jest })).toContain(VITEST);
+      expect(line({ packageText: '{"dependencies":{"jest":"29"},"devDependencies":{"vitest":"3.2.4"}}' })).toContain(VITEST);
+    });
+
+    // general-RV38 (reviewer#1:L4): a bare `npx jest <file>` is a heavy run to the guard, warned about or refused in a track.
+    it('the command it names for one Jest or Vitest file is one the heavy guard lets through, and heavy --now takes', () => {
+      const HC = require('../../../../plugin/scripts/orchestrator/lib/heavyCommand.js');
+      const GQ = require('../../../../plugin/scripts/orchestrator/lib/gateQueue.js');
+      const named = (o: object) => /\(`([^`]+)`/.exec(line(o))![1].replace('<files>', 'src/a.test.js');
+      const jest = named({ packageText: '{"devDependencies":{"jest":"29"}}' });
+      expect(HC.heavyMatch(jest)).toBeNull();
+      expect(GQ.isTargetedRun(jest.split(' -- ')[1].split(' '), HC.TARGETED_MAX)).toBe(true);
+      expect(HC.heavyMatch(named({ rootFiles: ['vitest.config.ts'] }))).toBeNull();
+    });
+
+    it('tests.runFiles names that command, also in a project with Vitest; an empty one names none', () => {
+      expect(line({ runFiles: 'pytest {files}' })).toContain('(`pytest <files>`)');
+      expect(line({ runFiles: 'npm test -- {files}', rootFiles: ['vitest.config.ts'] })).toContain('(`npm test -- <files>`)');
+      expect(line({ runFiles: ' ', rootFiles: ['vitest.config.ts'] })).not.toContain('vitest');
+    });
+
+    it('a project with Vitest is unchanged: any vitest or vite config, or the dependency', () => {
+      for (const stem of ['vitest', 'vite'])
+        for (const ext of ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs']) expect(line({ rootFiles: [`${stem}.config.${ext}`] }), `${stem} ${ext}`).toContain(VITEST);
+      expect(line({ packageText: '﻿{"devDependencies":{"vitest":"3.2.4"}}' })).toContain(VITEST);
+      expect(line({ packageText: '{"dependencies":{"vitest":"3.2.4"}}' })).toContain(VITEST);
+    });
+
+    it('a broken package.json or a near-miss name is no Vitest', () => {
+      for (const packageText of ['{ broken', 'null', '[]', '{"devDependencies":null}', null]) expect(FR.roundRunFiles({ packageText })).toBe('');
+      expect(FR.roundRunFiles({ rootFiles: ['vitest.config.ts.bak', 'my-vitest.config.ts', 'vitest.config.json'] })).toBe('');
+    });
+  });
 });

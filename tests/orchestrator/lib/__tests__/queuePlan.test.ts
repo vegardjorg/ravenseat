@@ -142,6 +142,13 @@ const register = (...entries: Post[]): Reg => {
   return reg;
 };
 
+describe('queuePlan: normalize', () => {
+  it('no version reads as 1, and a version in the file is kept as it is (the write check needs it)', () => {
+    expect(P.normalize({ entries: [] })).toMatchObject({ version: 1 });
+    for (const version of [1, 2, 'two', null]) expect(P.normalize({ version, entries: [] })).toMatchObject({ version });
+  });
+});
+
 describe('queuePlan: validation', () => {
   it('accepts a valid entry and sets priority_set_by and created', () => {
     const reg = P.emptyRegister();

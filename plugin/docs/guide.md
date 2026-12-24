@@ -13,7 +13,7 @@ instead, and the part that does it.
 
 | The pain | Without Ravenseat | With Ravenseat | Feature |
 |---|---|---|---|
-| The long chat is the memory | It grows toward 1M tokens, every turn pays for all of it, and a compaction keeps a summary, not the plan | Each task gets a **fresh agent** and a short mission; the main chat compacts at 300k and reloads the queue from files (about 6 turns back to work, against 17 from a handover note) | [Missions](mission-template.md), [compaction](costs.md) |
+| The long chat is the memory | It grows to hundreds of thousands of tokens, every turn pays for all of it, and a compaction keeps a summary, not the plan | Each task gets a **fresh agent** and a short mission; the main chat compacts at 300k and reloads the queue from files (about 6 turns back to work, against 17 from a handover note) | [Missions](mission-template.md), [compaction](costs.md) |
 | The plan lives in a chat that ends | Close it, crash, or start a second chat, and the plan is gone or split in two | The queue, each task, the plan register and accepted design choices are **plain files** in your repo | `queue.json`, [plan register](plan-register.md), [catalog](catalog.md) |
 | Two chats, one checkout | They edit the same files and undo each other | Each task has its **own worktree and branch**; merges go one at a time | [Worktrees and merge order](orchestration.md) |
 | "Tests passed," says the agent | You take its word, or check every run yourself | Ravenseat **runs your checks itself** on the exact commit, and only that record opens a merge | [Gates](queue.md), [guarantees](#guarantees-and-limits) |
@@ -454,7 +454,7 @@ Next, Later, Done, and an Inbox for findings nobody has sorted), each with one p
 step in words. A wide screen shows the horizons side by side as columns, a narrow one as a list. A click opens the
 plan page with the plan document first and the technical facts folded under Details. The **Overview** (one card per
 area with priority and maturity, open questions, legal points and stale plans, plus what is being worked on right
-now) and the maps below are under **More views**.
+now) and the maps below are under **Tools**.
 
 <p align="center"><img src="../../assets/screenshots/light-09-priority-map.jpg" alt="The priority map: plan entries per area and priority column" width="800"></p>
 
@@ -475,7 +475,7 @@ the keyboard); changes are collected in a draft you review before anything is sa
 
 ### Settings
 
-<p align="center"><img src="../../assets/screenshots/light-11-settings.jpg" alt="The settings panel with help, guidance, checks and theme" width="800"></p>
+<p align="center"><img src="../../assets/screenshots/light-11-settings.jpg" alt="Settings beside the queue: the search field, the four tabs, and Run &amp; Cost open with the model choices and the track limit" width="800"></p>
 
 The gear holds the help, the switches for guidance and the Checks tab, the theme, the mascot and the queue's limits (how many tracks run at once, how many heavy
 D+ tracks, tracks per domain, daily budget, night pause, automatic compaction). Each setting shows its current

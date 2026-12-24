@@ -109,10 +109,11 @@ function ownerActions(queue, base) {
   // The auto-accept approves through the same path; its log (auto_accepted) tells those apart.
   const auto = new Set((queue?.auto_accepted ?? []).map((x) => `${x?.id} ${x?.at}`));
   const known = new Set(base.ids);
+  const byPlugin = (by) => String(by ?? '').startsWith('hook:'); // a plugin acts as hook:<plugin> (lib/pluginActions.js)
   for (const o of tasks(queue)) {
-    if (o.approved && o.approved !== (base.approved[o.id] ?? null) && !auto.has(`${o.id} ${o.approved}`))
+    if (o.approved && o.approved !== (base.approved[o.id] ?? null) && !auto.has(`${o.id} ${o.approved}`) && !byPlugin(o.approved_by))
       push('approve', o.id);
-    if (o.qa_ok && o.qa_ok !== (base.qaOk[o.id] ?? null) && o.qa_ok_by !== 'auto') push('qa ok', o.id);
+    if (o.qa_ok && o.qa_ok !== (base.qaOk[o.id] ?? null) && o.qa_ok_by !== 'auto' && !byPlugin(o.qa_ok_by)) push('qa ok', o.id);
     if (o.qa_status === 'deviation' && o.qa_note && o.qa_note !== (base.qaNote[o.id] ?? null)) push('qa fail', o.id);
     if (!known.has(o.id) && (isOwner(o.added_by) || IN_CHAT.test(String(o.added_by ?? ''))) &&!o.qa_original) push('add', o.id);
     // The board answers a track with ravenseat resume: the round is ready, and only the orchestrator can start its agent.
@@ -502,12 +503,23 @@ function decideBuild(queue, now) {
 }
 
 /**
- * True when the hook runs in a track, where the reminder never shows: a subagent (agent.id in the hook input as
- * the client's hooks.read gives it, from agent_id) or a session whose cwd is a linked git worktree. False on any error (the
- * main session is the safe default for advice).
+ * HOST-REV-1: set to 1 by lib/reviewerStart.js on the client it starts as a reviewer or triage helper, and so on its hooks.
+ * Such a run is a main session in the main checkout, and its prompt is Ravenseat's, not the owner's. The payload cannot say
+ * so: it has an agent type and no agent id, as when the owner starts the orchestrator with --agent. That helper has no shell,
+ * so it cannot start anything that inherits the mark.
+ * CDX-HOST-1: cli/advReview.mjs sets it too, on the outside agent it starts as a reviewer (codex or another program). That one
+ * has a shell, so what it starts inherits the mark; clients/codex/policyCodex.js (isMarked) reads it there.
  */
-function inTrackSession(input) {
-  if (input?.agent?.id) return true;
+const HELPER_RUN_ENV = 'RAVENSEAT_HELPER_RUN';
+const isHelperRun = (env = process.env) => env[HELPER_RUN_ENV] === '1';
+
+/**
+ * True when the hook runs in a track, where the reminder never shows: a subagent (agent.id in the hook input as
+ * the client's hooks.read gives it, from agent_id), a helper Ravenseat started itself (isHelperRun) or a session whose cwd
+ * is a linked git worktree. False on any error (the main session is the safe default for advice).
+ */
+function inTrackSession(input, env = process.env) {
+  if (input?.agent?.id || isHelperRun(env)) return true;
   try {
     const PR = require('./projectRoot.js');
     const t = PR.gitTree(input?.cwd ?? process.cwd());
@@ -711,6 +723,8 @@ module.exports = {
   forgetQuiet,
   hookQuietSession,
   decideLine,
+  HELPER_RUN_ENV,
+  isHelperRun,
   inTrackSession,
   REMINDERS,
   OWNER_BY,

@@ -479,12 +479,14 @@ const FIXED = [
     yes: [
       `it.${ONLY}('x', fn)`, `it['${SKIP}']('x')`, `it('x', { ${SKIP}: true }, fn)`, `  ${SKIP}: true,`, `{ /* why */ ${SKIP}: true }`,
       `{ /* a */ /* b */ "${ONLY}": 1 }`, `{ /**/ ${SKIP} }`, `/* a * b / c **/ ${SKIP},`, `{ /* a\u00e9 */\n  ${ONLY}: true }`, `({ ${SKIP} }) => ${SKIP}()`,
+      // A comment that holds the start of another one.
+      `{ /* a, /* b */ ${SKIP}: 1 }`, `{ /* a ,/*/ ${SKIP}: 1 }`, `{ /**/ /* (/* */ ${SKIP}: 1 }`,
     ],
     no: [
       "it('x', fn)", `{ /* ${SKIP}: */ name: 1 }`, `{ /* open ${SKIP}: true`, `const ${SKIP}ped = 1;`, `{ /* a\nb */ ${ONLY}: 1 }`, `{ /*/ ${SKIP}: 1 }`,
       '{ /**/ /**/ x: 1 }',
     ],
-    slow: [['{', '/**/', 'x'], ['{', '/* a */ ', 'x'], ['', ',/*', ''], ['{/*', '*', 'x']],
+    slow: [['{', '/**/', 'x'], ['{', '/* a */ ', 'x'], ['', ',/*', ''], ['{/*', '*', 'x'], ['', ',/**/ /*', ''], ['', ',/* ', '*/ x']],
   },
 ];
 

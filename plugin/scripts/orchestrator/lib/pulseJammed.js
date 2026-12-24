@@ -142,12 +142,14 @@ function holderItems(tasks, waiting, opts, partial = null) {
     const what = h.deps ? ` and is a dependency of ${h.deps} task(s),` : '';
     const slots = partial ? ` ${partial.slotsFree} slot(s) free but only ${partial.startable} task(s) can start.` : '';
     const next = nextStep(o, opts);
+    const hold = next.merge ? opts.holdOf(o) : null;
     out.push({
       id,
       merge: !!next.merge,
+      hold,
       line:
         `JAMMED ${id}: ${where} with no agent, holds ${h.files.size} file(s)${what} that block ${h.blocked.length} waiting task(s) (${named}).${slots} ` +
-        `Next: ${next.text}`,
+        (hold ? `It is ${hold}` : `Next: ${next.text}`),
     });
   }
   return { items: out, counted };
@@ -195,14 +197,16 @@ function dependencyItem(tasks, waiting, { resolved, heldIds, cli, minDepWaiting 
  * `startable`: how many tasks can start now (selectNext, plus a due triage). Returns { items, ids }: `ids` the holders
  * named, so the caller can leave out their REVIEW-PILE IDLE line. HF-FLOW-A: with `mergeHeld` (MERGE-HOLD-1 on) a holder
  * whose next step is a merge is no item (that merge would exit 15): its line goes to `display`, with the hold named.
+ * MERGE-HOLD-TASK-1: `holdOf` (cli/projects.mjs taskMergeHold) gives why one task is held back from merge, or null: such a
+ * holder goes to `display` too, with that reason and no merge command.
  * `config` (the queue config) decides whether an unmerged PARTIAL would stop the merge (lib/autoAgreed.js partialMode).
  * @param {object} queue
  * @param {{ slotsFree: number, startable: number, heldIds?: Set<string>, busy?: Set<string>, unreceived?: Set<string>,
- *   now?: number, cli?: string, minDepWaiting?: number, mergeHeld?: boolean, config?: object|null,
+ *   now?: number, cli?: string, minDepWaiting?: number, mergeHeld?: boolean, holdOf?: (o: object) => string|null, config?: object|null,
  *   reviewRows?: object[]|(() => object[])|null }} facts  reviewRows: the time-log rows (JAM-FALSE-1: a started reviewer
  *   that has not answered keeps its task from being a holder); null = not read, no reviewer known to run.
  */
-function jammedItems(queue, { slotsFree, startable, heldIds = new Set(), busy = new Set(), unreceived = new Set(), now = Date.now(), cli = 'ravenseat', minDepWaiting = 5, mergeHeld = false, config = null, reviewRows = null } = {}) {
+function jammedItems(queue, { slotsFree, startable, heldIds = new Set(), busy = new Set(), unreceived = new Set(), now = Date.now(), cli = 'ravenseat', minDepWaiting = 5, mergeHeld = false, holdOf = () => null, config = null, reviewRows = null } = {}) {
   const none = { items: [], ids: new Set(), display: [] };
   const free = Number(slotsFree);
   const canStart = Math.max(0, Number(startable) || 0);
@@ -212,17 +216,17 @@ function jammedItems(queue, { slotsFree, startable, heldIds = new Set(), busy = 
   const tasks = queue?.tasks ?? [];
   const resolved = new Set(queue?.resolved ?? []);
   const spinMin = queue?.limits?.spinMin;
-  const opts = { resolved, busy, heldIds, unreceived, now, cli, minDepWaiting, config, spinMin, reviewRows: rowsOf(reviewRows) };
+  const opts = { resolved, busy, heldIds, unreceived, now, cli, minDepWaiting, holdOf, config, spinMin, reviewRows: rowsOf(reviewRows) };
   const waiting = waitingTasks(tasks, opts);
   if (!waiting.length) return none;
   const holders = holderItems(tasks, waiting, opts, canStart > 0 ? { slotsFree: free, startable: canStart } : null);
   // The dependency line stays for a full jam only; a waiter already named under a holder is not counted twice.
   const dep = canStart > 0 ? null : dependencyItem(tasks, waiting.filter((w) => !holders.counted.has(w.id)), opts);
-  const wait = (h) => mergeHeld && h.merge;
+  const wait = (h) => !!h.hold || (mergeHeld && h.merge);
   return {
     items: [...holders.items.filter((h) => !wait(h)).map((h) => h.line), ...(dep ? [dep] : [])],
     ids: new Set(holders.items.map((h) => h.id)),
-    display: holders.items.filter(wait).map((h) => `${h.line} (merges are held: it waits for the hold to end)`),
+    display: holders.items.filter(wait).map((h) => (h.hold ? h.line : `${h.line} (merges are held: it waits for the hold to end)`)),
   };
 }
 

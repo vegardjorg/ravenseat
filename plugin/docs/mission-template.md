@@ -121,9 +121,10 @@ names the file, so the owner can add it to the task.
 - Ask the owner only on unclear product requirements, hard-to-reverse choices (data model, public API, a new
   dependency, deleting data), architecture, or security and legal tradeoffs. Register it:
   `ravenseat question <id> --text "…" --category <key> --context "…" --if-yes "…" --if-no "…" --recommendation "<pick>"
-  --choice "<first>" --choice "<second>"` (`ravenseat help question`), list its id under "Owner questions" in
-  `track-result.md` and count it in `ownerQuestions=<n>`<CLIENT_ASK_BLOCKING>. Never build a hard-to-reverse choice on a guess.
-  Everything else you decide; each non-trivial assumption goes under "Assumptions" in `track-result.md`.
+  --choice "<first>" --choice "<second>"` (`ravenseat help question`), list its id under "Owner questions" in `track-result.md` and count it in
+  `ownerQuestions=<n>`<CLIENT_ASK_BLOCKING>. Never build a hard-to-reverse choice on a guess.
+  A question about a review finding names its key; a `--reading` ends right after the quoted words.
+  Decide the rest yourself; list each non-trivial assumption under "Assumptions".
 <!-- /when -->
 <!-- when: !fix -->
 - Ask the owner only on: (1) unclear product requirements; (2) hard-to-reverse choices: data model or schema, a
@@ -222,7 +223,7 @@ Fake secrets in tests start with `fake-` (or `secretScan.testPrefix`), only unde
 **Gates:** NEVER your own check script, `--quick`, `--full` or the whole suite. Before delivery: a green
 `ravenseat gates --precheck --log "<folder>/gates.log"` (foreground; on `RUNNING` run its `Next:`), the check the fix
 round names, the done command if any, and the targeted tests your fix reaches (at most 10 files a call; more:
-`ravenseat heavy -- <test command> <files>`), then `gates=TARGETED`. Read a red check's log instead of rerunning it. A
+`ravenseat heavy -- <test command> <files>`), then `gates=TARGETED`. Read a red check's log, do not rerun it. A
 check you could not run: `Not run: <check> (<reason>)`, never as passed. Commit everything before you report; your
 own gate run is never evidence; never write gate evidence or queue files<CLIENT_EVIDENCE_GUARD>.
 <!-- /when -->
@@ -247,15 +248,14 @@ again):
 **Report:** after the last commit and green precheck, Write `<folder>/judgement.json` and run `ravenseat draft-result
 <TRACK> --scratchpad "<scratchpad-root>" --judgement "<folder>/judgement.json"`: it writes the long version to
 `<folder>/track-result.md`<CLIENT_REPORT_WITH> (no `--force`), NEVER in the answer. The answer and
-`track-result.md` both START with one line, no spaces inside the values:
+`track-result.md` both START with one line, no spaces in values:
 `RESULT status=DONE|PARTIAL branch=<branch> head=<sha> commits=<n> migr=<first-last|-> gates=TARGETED|OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`
-The answer is at most about 1,500 characters: the RESULT line, at most 5 lines, then the path to `track-result.md`. In
-`track-result.md`: each finding fixed (file:line) or why not, **owner questions** and
-**Assumptions** in their own sections ("none" when there were none), the `WIRE` lines, and for each acceptance
-criterion in the track block how it is met (`acceptance`; new bonus lines: `bonus`). Also `Door: one-way` or `Door: two-way` (one-way:
-hard to undo) and `Blast radius: <one word>` (what breaks if it is wrong), each on its own line; never a guard.
-A fixed bug another change could easily repeat gets one line `GATE <failure class> @ <file:line>`. If the file is
-refused, put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say the file was refused.
+The answer is at most about 1,500 characters: the RESULT line, at most 5 lines, then the path to `track-result.md`.
+`track-result.md` holds each finding fixed (file:line) or why not, **Owner questions** and **Assumptions** ("none" if
+none), the `WIRE` lines, and how each acceptance criterion is met (`acceptance`; new bonus lines: `bonus`). Also `Door: one-way` or `Door: two-way` (one-way:
+hard to undo) and `Blast radius: <one word>` (what breaks if wrong), on own lines; never a guard.
+A fixed bug that is easy to repeat gets one line `GATE <failure class> @ <file:line>`. If the file is
+refused, put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say so.
 <!-- /when -->
 <!-- when: !fix -->
 **Report:** after the last commit and green precheck, Write `<folder>/judgement.json` (status, summary, ownerQuestions, assumptions, deviations, evidence, wire, gate, door, blast, probe, edge, acceptance, notRun, threatModel, selfReview, redFirst), run `ravenseat draft-result <TRACK> --scratchpad "<scratchpad-root>" --judgement "<folder>/judgement.json"` (no `--force`): it writes `track-result.md`, do not Read it (long version there<CLIENT_REPORT_WITH>, not in the answer). The answer STARTS with that RESULT line, no spaces in values:

@@ -61,19 +61,36 @@ The adapter (`lib/clients/codex/`) is pure: it builds text and an argument list 
 - Why the report is the final message: in a read-only sandbox the agent cannot write `track-result.md`, so the codex
   process writes the final message there (`--output-last-message`).
 - Capabilities: `sandbox` yes (read-only), `resume` no (a fix round is a new run), `usage` no (cost is not measured),
-  `hooks` no (the plugin's hooks do not run inside Codex), `cloud` no.
+  `hooks` no (a track started with `codex exec` depends on the read-only sandbox, not on hooks), `cloud` no. A Codex
+  session that hosts the queue gets the queue's guards as hooks (next).
 
 **Checked:** the flags (`exec`, `--sandbox read-only`, `--cd`, `--output-last-message`) match `codex --help` and
 `codex exec --help` of codex-cli 0.179.0 (2026-12-19). With another version, check them again first. What the help does
 not say (read-only blocks every write and the network, Codex itself writes the report file) comes from the Codex docs
 only; the facts live in `lib/clients/codex/facts.js`.
 
-Hooks setup (CODEX-HOST-SETUP-1): ravenseat setup --client codex lists the hook entries it would add to hooks.json in the Codex folder (CODEX_HOME, else ~/.codex) and writes nothing; --apply merges them in (your own entries stay, the old file is backed up to ravenseat-backups/<id>/ there) and ravenseat setup --client codex --undo <id> --apply restores it byte for byte. --apply refuses until the hook bridge can load a Codex policy host, and the file and format are NOT VERIFIED (lib/clients/codex/facts.js HOOKS).
+**Codex as the host:** `ravenseat setup --client codex` shows what it would change in the Codex folder (`CODEX_HOME`, else
+`~/.codex`) and writes nothing. With `--apply` it writes:
+
+- the queue's guards in `hooks.json`. Your own entries stay, and the entries of an earlier Ravenseat plugin folder are replaced;
+- the orchestrator instructions, in a marked block at the end of `AGENTS.md` (of `AGENTS.override.md` when Codex reads that one).
+  Codex reads them in every project;
+- the command rules in `rules/ravenseat.rules`: `ravenseat` may run, `ravenseat heavy` and `bisect` ask, `git push` may not.
+
+The old files are kept in `<data folder>/codex/backups/<id>/`, and `--undo <id> --apply` instead of
+`--apply` puts back every byte. Codex runs no hook you have not approved: approve them in Codex (`/hooks`), again after a plugin update, and
+until then nothing guards the session. The file, its format and the rules are NOT VERIFIED in a real Codex run
+(`lib/clients/codex/facts.js` HOOKS).
+
+The guards (`lib/clients/codex/policyCodex.js`) give a Codex session the answers an Antigravity one gets (next section), and
+no agent reads the logins Codex keeps (`auth.json`, `.credentials.json`) or changes Codex's own setup. They stop mistakes; they
+are no sandbox, and the head of that file lists what they do not see.
+
 Project folder: a hook or command started outside a git folder finds the project through `RAVENSEAT_PROJECT_DIR` first,
 then `CLAUDE_PROJECT_DIR`; one that names no git folder is skipped. A set `RAVENSEAT_PROJECT_DIR` wins without a message
 when the two name different projects, so unset an old one.
-Not yet: a runner that starts Codex in the background, writing tracks (`workspace-write`), Codex as a reviewer, and
-any handling of `AGENTS.md` (protected first, TTM-3).
+Not yet: a runner that starts Codex in the background, and writing tracks (`workspace-write`). Codex can review through
+`ravenseat xreview`.
 
 ## Antigravity
 
@@ -86,21 +103,75 @@ registers a hook or writes a file.
   line first and the attempt id when `pick` reserved one; save the final reply as the report file the line names.
 - Hooks: `ravenseat setup --client antigravity` shows the plugin it would install in `.agents/plugins/ravenseat`
   (`--scope global`: in `~/.gemini/config/plugins`), and `--apply` installs it with a backup and an `--undo`. Its hooks
-  then ask Claude's own write and push guards (`policyAntigravity.js`). A conversation the queue started, or any one in a
-  folder under `.claude/worktrees` (your own worktrees there too), gets a queue agent's answers, by the rules of the
-  project above that folder. So does one in a worktree elsewhere that is on a queue branch or detached. Any other one in
-  the project gets the main session's, also a queue role you start by hand in the main tree. Outside a queue project
-  every call passes, except a file path the hook cannot read safely (a colon, or a trailing dot or space). The owner's
-  "push" in the Antigravity chat is not read: push from your own terminal. Setup refuses when the policy host does not load.
+  then ask Claude's own write, push and read guards (`policyAntigravity.js`). A conversation the queue started, or any
+  one in a folder under `.claude/worktrees` (your own worktrees there too), gets a queue agent's answers, by the rules of the
+  project above that folder. So does one in a worktree elsewhere that is on a queue branch or detached. So does a
+  subagent (a `rootConversationId` that is not its own id). Any other one in the project is the orchestrator, also a
+  queue role you start by hand in the main tree (next point). Outside a queue project every call passes, except a file
+  path the hook cannot read safely (a colon, or a trailing dot or space). Setup refuses when the policy host does not load.
+- What the orchestrator may do there: ordinary commands pass, also with a pipe or the output in a file, and so does its
+  own `ravenseat gates --full --evidence`. Always denied, whatever the approval settings say:
+  - a push (`git push`, `git lfs push`, and a git command git does not have, which can be an alias for one), and a line the guard
+    cannot read that looks like one, also with `push.unreadAsk` off;
+  - an owner value (`--by owner`, `--set-by owner`) or an override (`--allow-guard`, `--i-understand`), and a `ravenseat`
+    call with a word only known when it runs (a variable, a substitution). A text with a `$` goes in single quotes;
+  - a write or a redirect into the queue's own files (`queue.json`, `gate-evidence.json`, the owner log and the like) or a
+    control file, and the reads named under "Private files" below;
+  - any other command that names one of the queue's own files. Read them with `cat`, `type`, `head`, `tail`, `less`, `wc`,
+    `ls`, `dir`, `stat`, `grep`, `rg`, `findstr`, `jq`, `Get-Content`, `Select-String`, `Get-Item`, `Test-Path`, or `git diff`,
+    `log`, `show` and `status`, as one plain command: the reader is the first word, and its output goes only to `head`, `tail`,
+    `wc`, `grep`, `sort`, `uniq`, `jq`, `Select-Object`, `Select-String`, `Measure-Object`, `ConvertFrom-Json`, `Format-List`,
+    `Format-Table` or a file of your own. `python`, `node`, `sed` and the rest are denied there, also when they only read.
+    So is a reader written with a path or `.exe` (`/usr/bin/grep`, `rg.exe`), `Git` with a capital, and git with a
+    global option other than `-C`, `-P` and `--no-pager`: write the plain name.
+    So is a read inside a substitution (`N=$(jq length data/queue.json)`), parentheses, a block or a loop, and any such line with
+    a variable, an assignment, an alias or a comment on it, or with a quote that bash and PowerShell end in different places.
+    A name that is only text is no use of the file: the `-m` message of `git commit`, `tag`, `merge` or `stash`, the text of a
+    `ravenseat` call, the `-t` of a `vitest` or `jest` run, and the pattern of a search by its plain name (`rg "queue.json" src`).
+    - The run may stand behind `timeout`, a variable, `node`, or `npx`, `npm`, `pnpm`, `yarn` or `bun` with a folder or workspace
+      flag (`pnpm --filter web`, `npm --prefix web`, `yarn workspace web`), a common flag without a value (`npx -y`, `pnpm -r`), one
+      `exec`, `run`, `dlx` or `x`, and `cross-env`. In any other form (`npx dotenv vitest`, `yarn workspaces foreach`, `node --import`,
+      `npx --cache x vitest`: write it as `--cache=x`; so may `--loglevel`, `--reporter`, `--color` and the folder, workspace
+      and package flags, but no other flag with a `=`, such as `--script-shell=x`) a `-t` that names one is refused. So it is after `-p x`, and
+      `--package x` for `pnpm`, `yarn` and `bun`, when `x` is not `vitest` or `jest`; `npx -p x` is fine. The word `vitest` or
+      `ravenseat` later in another program's line changes nothing.
+    - The search may have plain flags, such as `-l`, `-n`, `-i`, `-r` for grep (`-rn` too), `/i` for findstr and `-SimpleMatch` for
+      Select-String, and these with a value: `-m`, `-A`, `-B` and `-C` with a number (`grep`, `rg`, `git grep`), `-g`, `--glob`, `-t` and
+      `--type` (`rg`), `--include` and `--exclude` (`grep`). The value is no pattern, so one that names a queue file counts. With any
+      other flag, before or after the pattern (`-e`, `--file=x`, `-nA1`, `/c:x`), every word counts, so it passes only as a plain
+      read (`grep -e "queue.json" a.md | sort`, not into `xargs`).
+
+    What `ravenseat bisect --cmd` runs is no text. A text with an escaped quote in it passes only in a plain
+    `git commit` or `ravenseat` call, with no `git -c`, variable or other program in front. Put such a text in single quotes:
+    a backtick or a `$` in double quotes is refused there.
+
+  A line run through `ravenseat heavy` is judged by the command it runs. A subagent gets these denies too, on top of a queue
+  agent's rules.
+
+  What asks you in Claude's main session is a deny here, for example a deploy command, a GitHub write, or a shell line whose
+  program or target file is a variable (`$f.Name` as a command, `> $file`): do that step from your own terminal or on the
+  board. `guards.unreadCommand` is followed as you set it. The owner's "push" in the Antigravity chat is not read: push
+  from your own terminal. Accepted limit: this is a guard against mistakes, so a push written in an unusual way (built
+  from variables, in a script file, through `xargs`) can pass, and so can a write of a queue file whose name is not in the
+  line (a glob, a script file, a list of names saved in a file). Some lines that name one can pass too: a commit message or
+  `ravenseat` text with a backslash before a quote, which PowerShell ends earlier than bash; a text in single quotes run
+  by `cmd`, which does not read them as quotes; a message or text whose command prints it into a pipe
+  (`git commit -m "..." | xargs ...`); a search with a pattern flag, or another word before the file, that is only known when
+  the line runs (a variable, a substitution, a brace list, an unquoted `*`), or with a long dash, which PowerShell reads as a plain
+  one, so that the file is taken for the pattern; and a program or an npm script of your own that is called
+  `vitest` or `jest`.
 - Read-only for now, for every task: the hooks have not been tried in a real Antigravity run, and whether they fire
   inside its subagents is open. So the printed line never gives write tools or a `share`/`branch` workspace,
   whatever the role, and `add` and `edit` warn when an Antigravity task has class K, D or D+, as for Codex. Class U fits.
 - With write tools off the subagent has no search, list or shell tool: it reads the files the mission names by path
   (`read_file`), and the printed line says so. Seen with agy 1.6.0 on 2026-12-19 (`READ_ONLY_SUBAGENT_TOOLS` in
   `lib/clients/antigravity/facts.js`).
-- Private files: `privatePaths` with `"read": false` does not hold in an Antigravity run yet. `read_file` also reads
-  outside the active workspace (the main tree, `.git`), so the workspace keeps nothing closed. For queue agents the
-  installed hooks close only the stored board key, not `privatePaths`. Keep such files out of reach until then.
+- Private files: with the hooks installed, `read_file` and `read_resource` are denied a `privatePaths` entry with
+  `"read": false` and the stored board key, for the orchestrator and for queue agents, and secret files such as `.env`
+  when `guards.secretReads` is `block`. A shell line that reads the board key or such a secret file is denied too; only a
+  `privatePaths` entry is still open to the shell. While `queue.config.json` does not parse, these two tools read only that file,
+  since the private paths are not known. The hooks have not been tried in a real run (above). `read_file` also reads outside the active workspace (the main tree, `.git`), so without the hooks
+  nothing is closed. Keep such files out of reach until then.
 - A fix round: `resume` prints a new hand run with the round's mission (the line above). Only when `resume` can name
   the agent that delivered does it print a `send_message` line to continue that agent instead (`continueLine`). That
   agent still has write tools off, so it can correct its report (class U) but not fix code; ignore "commit" in the brief

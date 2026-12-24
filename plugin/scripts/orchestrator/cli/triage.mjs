@@ -22,12 +22,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, BASE, CONFIG, CLI, die, edit, git, L, MAIN_TREE, missionFile, positional, pulseCursor, read, readMission, require, val } from './context.mjs';
+import { a, BASE, CONFIG, CLI, die, edit, FOLDER, git, L, MAIN_TREE, missionFile, PLUGIN_BY, positional, pulseCursor, read, readMission, require, val } from './context.mjs';
 import { logEvent } from './events.mjs';
 
 export const T = require('./lib/queueTriage.js');
 const TI = require('./lib/triageImport.js');
 const ER = require('./lib/eventRows.js');
+const BH = require('./lib/baseHealth.js');
 // The plan review on the same step (DR-1) and the sensitive zones it counts (PG-5 step 0).
 const PR = require('./lib/planReview.js');
 const Z = require('./lib/catalogZones.js');
@@ -122,7 +123,7 @@ export function triageReason(queue, o, { now = Date.now() } = {}) {
 /**
  * Writes `triage-<id>.md` in the scratchpad for each task and returns the agents to start (for the same-turn block)
  * and the lines to print.
- * @returns {{ agents: { id: string, role: string, prompt: string, message: string }[], lines: string[] }}
+ * @returns {{ agents: { id: string, role: string, prompt: string, message: string, triage: boolean, plan: boolean }[], lines: string[] }}
  */
 export function writeTriageSteps(queue, steps, { scratch, head }) {
   const agents = [];
@@ -149,7 +150,8 @@ export function writeTriageSteps(queue, steps, { scratch, head }) {
       parts: queue.tasks.filter((x) => (o.merged_from ?? []).includes(x.id)),
     });
     fs.writeFileSync(prompt, text);
-    agents.push(agent);
+    // Which parts the step asks for: lib/reviewerStart.js names the command that records them when the helper has ended.
+    agents.push({ ...agent, triage: s.triage !== false, plan: s.plan === true });
     lines.push(`  ${o.id}: ${s.reason}. Prompt ${prompt}`);
   }
   const plans = steps.filter((s) => s.plan).length;
@@ -353,7 +355,9 @@ export function cmdTriage() {
       if (x) x.triage_asked = new Date().toISOString();
     });
     for (const l of w.lines) console.log(l);
-    for (const l of L.concurrentBlock(w.agents)) console.log(l);
+    // HOST-REV-1: a host that cannot run the helper as its own agent gets it started by Ravenseat.
+    const started = require('./lib/reviewerStart.js').triageLines(w.agents, { root: MAIN_TREE, cfg: CONFIG, cli: CLI });
+    for (const l of started ?? L.concurrentBlock(w.agents)) console.log(l);
     return;
   }
   if (a.includes('--compare')) {
@@ -369,13 +373,21 @@ export function cmdTriage() {
         '[--plan-files "<the FILES line>"]] [--by "..."]',
     );
   const head = git(['rev-parse', BASE]);
+  // ASK-LESS-1: a stale task the queue made itself closes when what its note points at exists on the base. Never from a plugin,
+  // and never together with a plan review (which is for a task that is to start).
+  const evidence = PLUGIN_BY || plan ? null : T.evidenceCheckFor(git, BASE, {
+    holdsRed: (o) => o.added_by === 'ci watch' && T.ciMayBeRed(() => fs.readFileSync(path.join(FOLDER, BH.CI_FILE), 'utf8')),
+    missionOf: (o) => { try { return readMission(o).text ?? null; } catch { return null; } }, // error-ignored: null asks the owner
+  });
   const r = edit((queue) => {
     let question = null;
     let o = null;
+    let closed = null;
     if (verdict) {
-      const s = T.recordVerdict(queue, id, { verdict, note: val('--note'), by: val('--by'), head });
+      const s = T.recordVerdict(queue, id, { verdict, note: val('--note'), by: val('--by'), head, evidence });
       if (s.error) die(`No verdict recorded: ${s.error}`);
       question = s.question;
+      closed = s.closed ? T.closedLine(s.task, s.closed, { cli: CLI }) : null;
       o = s.task;
     }
     let p = null;
@@ -392,7 +404,7 @@ export function cmdTriage() {
       if (p.error) die(`Nothing recorded: ${p.error}`);
       o = p.task;
     }
-    return { question, plan: p, title: o?.title };
+    return { question, closed, plan: p, title: o?.title };
   });
   if (plan) {
     const p = r.plan;
@@ -428,10 +440,11 @@ export function cmdTriage() {
   else if (verdict === 'ready') console.log(`${id}: triage ready. It can start (the next fill).`);
   else if (verdict === 'adjust')
     console.log(`${id}: triage adjust. The note is added to the mission (TRIAGE bonus in the track block); it can start (the next fill).`);
+  else if (r.closed) console.log(r.closed);
   else
     console.log(
       `${id}: triage ${verdict}. It does not start: owner question ${r.question} registered with choices ` +
         `(${T.choicesFor(verdict).join(' / ')}). Ask the owner at the end of the round; the answer: ` +
-        `${CLI} resolve ${r.question} --choice <1-3>. Nothing is closed without the owner.`,
+        `${CLI} resolve ${r.question} --choice <1-3>. It is not closed without the owner.`,
     );
 }

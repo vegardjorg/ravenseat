@@ -48,11 +48,15 @@ describe('HN-5: wakeLines and scheduleLines per host adapter', () => {
     expect(REG.clientFor('claude').wakeLines(ctx).join(' ')).toContain('run ravenseat wait --pulse with run_in_background');
   });
 
-  it('codex: the wake method is unknown and no schedule tool is claimed', () => {
+  it('codex: the session waits in short steps, no wake-up and no schedule tool is claimed', () => {
     const c = REG.clientFor('codex');
     const w = c.wakeLines(ctx).join(' ');
-    expect(w).toContain('unknown for a Codex host');
-    expect(w).toContain('ravenseat resolutions --unlogged');
+    // CDX-HOST-1: the turn stays open, and a resume by hand proves nothing.
+    expect(w).toContain('Codex promises none when a command ends');
+    expect(w).toContain('keep the turn open, run ravenseat wait --pulse, and wait on it with empty polls of at most five minutes each');
+    expect(w).toContain('run ravenseat pulse-check');
+    expect(w).toMatch(/codex queue --resume: .*its exit code proves nothing/);
+    expect(w).toContain('not tried in a real run');
     const s = c.scheduleLines(loop);
     // The prompt is lib/rescuePulse.js's (its LOOP END sentence still names CronDelete and /loop: a follow-up there).
     const all = `${w} ${s.start.join(' ').replace(loop.prompt, '')} ${s.stop}`;
@@ -63,6 +67,9 @@ describe('HN-5: wakeLines and scheduleLines per host adapter', () => {
     const g = REG.clientFor('antigravity');
     const w = g.wakeLines(ctx).join(' ');
     expect(w).toContain('start ravenseat wait --pulse with run_command and WaitMsBeforeAsync 500');
+    // AGY-HOST-1: the turn ends with a timer, and no promise that a finished command wakes the conversation.
+    expect(w).toContain('set a one-time timer with the schedule tool, with the instruction to run ravenseat pulse-check, and end the turn');
+    expect(w).toContain('the docs do not say that a finished command does');
     expect(w).toContain('not tried in a real run');
     const s = g.scheduleLines(loop);
     expect(s.start[0]).toContain('schedule tool');

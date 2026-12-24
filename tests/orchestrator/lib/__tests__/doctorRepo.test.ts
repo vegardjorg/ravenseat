@@ -8,7 +8,7 @@
 // Each must give a WARN with a fix hint, never a FAIL, and the doctor must write nothing. Tested against temporary git
 // repos and a temporary home folder (HOME/USERPROFILE), never the real project or the real ~/.claude.
 // =============================================================
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -25,7 +25,7 @@ afterAll(() => {
 
 type Check = { status: 'OK' | 'INFO' | 'WARN' | 'FAIL'; name: string; message: string; fix: string | null };
 
-function project(tasks: object[]) {
+function project(tasks: object[], extraEnv: Record<string, string> = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-doctor-repo-'));
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-doctor-home-'));
   temporary.push(root, home);
@@ -56,12 +56,11 @@ function project(tasks: object[]) {
     QUEUE_TIME_LOG: path.join(data, 'times.jsonl'),
     HOME: home,
     USERPROFILE: home,
+    ...extraEnv,
   } as Record<string, string | undefined>;
   for (const k of ['CLAUDE_CONFIG_DIR', 'RAVENSEAT_CLAUDE_DIR']) delete env[k];
-  const json = () => {
-    const r = spawnSync(process.execPath, [QUEUE, 'doctor', '--json'], { encoding: 'utf8', env, cwd: root });
-    return JSON.parse(r.stdout) as { ok: boolean; checks: Check[] };
-  };
+  const raw = () => spawnSync(process.execPath, [QUEUE, 'doctor', '--json'], { encoding: 'utf8', env, cwd: root, windowsHide: true });
+  const json = () => JSON.parse(raw().stdout) as { ok: boolean; checks: Check[] };
   const named = (name: string) => json().checks.filter((c) => c.name === name);
   /** Runs an ESM snippet that imports cli/doctorRepo.mjs as D, in this project's env; parses its last line as JSON. */
   const child = (code: string) => {
@@ -74,7 +73,7 @@ function project(tasks: object[]) {
     expect(r.status, r.stderr).toBe(0);
     return JSON.parse(r.stdout.trim().split('\n').pop() as string);
   };
-  return { root, home, data, g, write, json, named, child };
+  return { root, home, data, g, write, raw, json, named, child };
 }
 
 const HOOK = JSON.stringify({ hooks: { PermissionRequest: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'yes' }] }] } });
@@ -305,5 +304,78 @@ describe('ravenseat doctor: repo state', () => {
     fs.mkdirSync(path.join(p.root, '.claude'));
     fs.writeFileSync(path.join(p.root, '.claude', 'settings.json'), `﻿${JSON.stringify({ disableAllHooks: true })}`);
     expect(p.named('hooks-off')[0].status).toBe('WARN');
+  }, 60_000);
+});
+
+// WORK-ACCOUNT-1: company settings that switch Ravenseat's hooks or permission rules off (checkManagedSettings). The place of
+// the managed file cannot be moved for a child process (Windows sets ProgramFiles itself), so the check gets its file as an
+// argument in a child, all cases in one start.
+describe('ravenseat doctor: the managed settings file', () => {
+  const SECRETS = { ANTHROPIC_API_KEY: 'fake-key-123', ANTHROPIC_AUTH_TOKEN: 'fake-token-123', ANTHROPIC_BASE_URL: 'https://fake-gateway.example.invalid/v1' };
+  const HOOKS = { allowManagedHooksOnly: true };
+  const RULES = { allowManagedPermissionRulesOnly: true };
+  // The key an install of this plugin gets, from the two shipped manifests.
+  const nameIn = (...file: string[]) => JSON.parse(fs.readFileSync(path.join(PLUGIN, ...file), 'utf8')).name;
+  const SHIPPED = `${nameIn('.claude-plugin', 'plugin.json')}@${nameIn('..', '.claude-plugin', 'marketplace.json')}`;
+  const FILES: Record<string, string> = {
+    shipped: JSON.stringify({ ...HOOKS, enabledPlugins: { [SHIPPED]: true } }),
+    hooks: JSON.stringify({ ...HOOKS, env: SECRETS }),
+    rules: JSON.stringify({ ...RULES, env: SECRETS }),
+    both: `${String.fromCharCode(0xfeff)}${JSON.stringify({ ...HOOKS, ...RULES })}`,
+    forced: JSON.stringify({ ...HOOKS, ...RULES, enabledPlugins: { 'ravenseat@company': true } }),
+    turnedOff: JSON.stringify({ ...HOOKS, enabledPlugins: { 'ravenseat@company': false, 'other@company': true, 'not-ravenseat@company': true } }),
+    off: JSON.stringify({ allowManagedHooksOnly: false, allowManagedPermissionRulesOnly: 'true' }),
+    broken: '{ "allowManagedHooksOnly": true, ',
+    nothing: 'null',
+  };
+  let p: ReturnType<typeof project>;
+  let rows: Record<string, Check[]> & { wired?: unknown };
+  beforeAll(() => {
+    p = project([], SECRETS);
+    for (const [name, text] of Object.entries(FILES)) fs.writeFileSync(path.join(p.root, `${name}.json`), text);
+    fs.mkdirSync(path.join(p.root, 'ClaudeCode'));
+    fs.writeFileSync(path.join(p.root, 'ClaudeCode', 'managed-settings.json'), FILES.hooks);
+    rows = p.child(
+      `const out = { wired: D.REPO_CHECKS.includes(D.checkManagedSettings) };
+      for (const n of ${JSON.stringify([...Object.keys(FILES), 'missing'])}) out[n] = D.checkManagedSettings({ file: n + '.json' });
+      // With no file given it reads managedSettingsFile(): asked as Windows, whose place follows a variable of this process.
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      process.env.ProgramFiles = ${JSON.stringify(p.root)};
+      out.byDefault = D.checkManagedSettings();
+      console.log(JSON.stringify(out));`,
+    );
+  }, 60_000);
+
+  it('warns about allowManagedHooksOnly and allowManagedPermissionRulesOnly, with what stops working and who can fix it', () => {
+    expect(rows.wired).toBe(true);
+    expect(rows.hooks).toHaveLength(1);
+    expect(rows.hooks[0]).toMatchObject({ status: 'WARN', name: 'managed' });
+    expect(rows.hooks[0].message).toMatch(/allowManagedHooksOnly is true in hooks\.json: .*every queue guard .* is off/);
+    expect(rows.rules).toHaveLength(1);
+    expect(rows.rules[0].message).toMatch(/allowManagedPermissionRulesOnly is true in rules\.json: .*rules Ravenseat writes .* have no effect/);
+    for (const r of [...rows.hooks, ...rows.rules]) expect(r.fix).toMatch(/your company's IT.* enable the plugin centrally/);
+    expect(rows.both).toHaveLength(2);
+  });
+
+  it('is quiet about hooks when the managed settings enable the plugin, and only then', () => {
+    expect(rows.forced.map((r) => r.message)).toEqual([expect.stringContaining('allowManagedPermissionRulesOnly')]);
+    expect(rows.turnedOff.map((r) => r.message)).toEqual([expect.stringContaining('allowManagedHooksOnly')]);
+  });
+
+  it('general-RV39: the key of the shipped plugin counts as enabled, and with no file given the documented one is read', () => {
+    expect(SHIPPED).toMatch(/^ravenseat@./);
+    expect(rows.shipped).toEqual([]);
+    expect(rows.byDefault).toHaveLength(1);
+    expect(rows.byDefault[0].message).toContain(path.join(p.root, 'ClaudeCode', 'managed-settings.json'));
+  });
+
+  it('a file that is missing, broken, empty or has neither setting gives no row', () => {
+    for (const name of ['missing', 'broken', 'nothing', 'off']) expect(rows[name], name).toEqual([]);
+  });
+
+  it('never prints a key, a token or the gateway address: not from the file, and not from the environment', () => {
+    const r = p.raw();
+    expect(JSON.parse(r.stdout).checks.length).toBeGreaterThan(5);
+    for (const secret of ['fake-key-123', 'fake-token-123', 'fake-gateway']) expect(`${JSON.stringify(rows)}${r.stdout}${r.stderr}`).not.toContain(secret);
   }, 60_000);
 });

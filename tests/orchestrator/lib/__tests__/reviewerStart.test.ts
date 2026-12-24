@@ -1,0 +1,440 @@
+// =============================================================
+// reviewerStart.test.ts: HOST-REV-1, the reviewers Ravenseat starts itself for an orchestrator that is not Claude Code
+// (lib/reviewerStart.js), through receive's own block (cli/merge/receiveRecord.mjs reviewerBlock). No process and no model
+// call: the runner's start and the client's transport are fakes. As real processes: __tests__/clientRunner.e2e.test.ts.
+// =============================================================
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+const LIB = '../../../../plugin/scripts/orchestrator/lib';
+const RS = require(`${LIB}/reviewerStart.js`) as any;
+const CL = require(`${LIB}/clients/index.js`) as any;
+const RI = require(`${LIB}/reviewItems.js`) as any;
+const L = require(`${LIB}/queueLogic.js`) as any;
+const DR = require(`${LIB}/deltaReview.js`) as any;
+const OW = require(`${LIB}/ownerWait.js`) as any;
+const { agentRef } = require(`${LIB}/projectRoot.js`) as any;
+/* eslint-enable @typescript-eslint/no-require-imports */
+const record = () => import('../../../../plugin/scripts/orchestrator/cli/merge/receiveRecord.mjs') as Promise<any>;
+const tracks = () => import('../../../../plugin/scripts/orchestrator/cli/tracks.mjs') as Promise<any>;
+const checks = () => import('../../../../plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs') as Promise<any>;
+
+const temps: string[] = [];
+afterAll(() => {
+  for (const d of temps) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5 });
+});
+let saved: string | undefined;
+beforeEach(() => {
+  saved = process.env.RAVENSEAT_HOST;
+  process.env.RAVENSEAT_HOST = 'claude';
+});
+afterEach(() => {
+  if (saved === undefined) delete process.env.RAVENSEAT_HOST;
+  else process.env.RAVENSEAT_HOST = saved;
+});
+
+const SHA = 'a'.repeat(40);
+const BINDING = RI.bindingLine({ sha: SHA, round: 1 });
+/** Codex as a host: it does not declare host: true yet, so the registry is given one that does. */
+const codexHost = { ...CL, currentHost: () => 'codex', host: (id: string) => CL.clientFor(id), runsAsAgent: () => false };
+const PROGRAM = { command: 'fake', pre: [] };
+
+/** A review folder with a prompt per reviewer, as receive writes it. */
+function review(types = ['reviewer', 'reviewer-security']) {
+  const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-rev-')));
+  temps.push(folder);
+  const prompts = types.map((type) => {
+    const file = path.join(folder, `reviewer-${type}.md`);
+    fs.writeFileSync(file, `You are ${type}.\n${BINDING}\n`);
+    return { type, file, binding: BINDING };
+  });
+  return { folder, prompts };
+}
+
+/** The fake start: notes the run and says at once that it runs, as the real process does. */
+function starter(says: (run: any) => boolean = () => true) {
+  const started: any[] = [];
+  const spawnRunner = (file: string, o: any) => {
+    const run = JSON.parse(fs.readFileSync(file, 'utf8'));
+    started.push({ file, run, ...o });
+    if (says(run)) fs.writeFileSync(run.state_file, JSON.stringify({ run: run.run }));
+    return { pid: 0 };
+  };
+  return { started, deps: { clients: codexHost, spawnRunner, findProgram: () => PROGRAM, readyMs: 200 } };
+}
+
+async function start(types?: string[], says?: (run: any) => boolean) {
+  const r = review(types);
+  const s = starter(says);
+  const { reviewerBlock } = await record();
+  return { ...r, started: s.started, lines: reviewerBlock('T1', r.prompts, new Set(['my-helper']), s.deps) as string[] };
+}
+
+const init = (agent: string, extra: object = {}) => ({ type: 'system', subtype: 'init', session_id: 's-1', agents: ['general-purpose', agent], tools: ['Read', 'Grep', 'Glob'], ...extra });
+const OK = { type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.5, result: 'FINDINGS H=0 M=0 L=0' };
+type Script = { events: object[]; code?: number | null; error?: boolean; hang?: boolean; during?: () => void };
+
+/** Plays one run of the detached half with a fake client. */
+async function play(started: any, s: Script, limitMs = 60_000) {
+  const seen = { stops: 0, args: [] as string[], input: '', cwd: '', env: {} as Record<string, string> };
+  let end: (r: object) => void = () => {};
+  const transport = (t: any) => {
+    Object.assign(seen, { args: t.args, cwd: t.cwd, env: t.env });
+    return {
+      async start({ input }: { input: string }) {
+        if (s.error) throw new Error('ENOENT');
+        seen.input = input;
+        for (const e of s.events) t.onEvent(e);
+        s.during?.();
+      },
+      stop() {
+        seen.stops += 1;
+        end({ code: null });
+      },
+      finish: () => (s.hang && !seen.stops ?new Promise((r) => (end = r)) : Promise.resolve({ code: s.code === undefined ? 0 : s.code })),
+    };
+  };
+  const state = await RS.runHelper(started.file, { transport, program: PROGRAM, limitMs, pollMs: 5 });
+  return { state, ...seen };
+}
+
+/** The merge gate over the files in the review folder, read as cli/tracks.mjs reviewReportsFor reads them. */
+async function gate(folder: string, chosen: string[]) {
+  const clients = (await tracks()).fileReportClients(codexHost);
+  const files = fs.readdirSync(folder).map((name) => ({ name, text: fs.readFileSync(path.join(folder, name), 'utf8'), time: new Date().toISOString() }));
+  const reports = RI.fileReportsOf(files, chosen, L, { clients });
+  const task = { id: 'T1', review_reviewers: chosen, review_at: '2026-01-01T00:00:00.000Z', review_sha: SHA };
+  const stop = (config: object) => checks().then((m) => m.reviewGateStop(task, { tip: SHA, reports, config }));
+  return { reports, result: RI.mergeGate(task, { tip: SHA, reports }), stop };
+}
+
+describe('with a host that is not Claude Code, receive starts one run per reviewer', () => {
+  it('each with its own prompt, role, model and effort, in the main checkout', async () => {
+    const { prompts, started, lines, folder } = await start();
+    expect(started.map((s) => s.run.role)).toEqual(['reviewer', 'reviewer-security']);
+    for (const [i, s] of started.entries()) {
+      expect(s.run).toMatchObject({ client: 'claude', agent: agentRef(prompts[i].type), prompt_file: prompts[i].file, effort: 'high', binding: BINDING });
+      expect(s.run.model).toBeTruthy();
+      expect(s.run.input).toContain(RI.reviewerMessage(prompts[i].file, BINDING));
+      const { args, input, cwd } = await play(s, { events: [init(s.run.agent), OK] });
+      expect(args[args.indexOf('--agent') + 1]).toBe(s.run.agent);
+      expect(args[args.indexOf('--model') + 1]).toBe(s.run.model);
+      expect(args[args.indexOf('--effort') + 1]).toBe('high');
+      expect(input).toBe(s.run.input);
+      expect(cwd).toBe(s.root);
+    }
+    expect(lines[0]).toMatch(/^REVIEWERS STARTED by Ravenseat \(claude, read only\)/);
+    expect(lines[1]).toBe(`  reviewer: its report comes in ${path.join(folder, 'review-reviewer-claude.md')}`);
+    expect(lines.join('\n')).not.toContain('subagent_type=');
+    expect(lines.at(-1)).toContain('never an approval');
+  });
+
+  it('the model of a reviewer is its agent file\'s, a set one comes first, and a custom helper keeps its bare name', () => {
+    const helper = CL.clientFor('claude').helper;
+    expect(helper.settings({ role: 'reviewer-docs', root: '/none', model: null })).toEqual({ agent: agentRef('reviewer-docs'), model: 'sonnet', effort: 'high' });
+    expect(helper.settings({ role: 'reviewer-docs', root: '/none', model: 'opus' }).model).toBe('opus');
+    const { folder } = review([]);
+    fs.mkdirSync(path.join(folder, '.claude', 'agents'), { recursive: true });
+    fs.writeFileSync(path.join(folder, '.claude', 'agents', 'my-helper.md'), '---\nname: my-helper\nmodel: inherit\neffort: low\n---\nx\n');
+    expect(helper.settings({ role: 'my-helper', bare: true, root: folder })).toEqual({ agent: 'my-helper', model: null, effort: 'low' });
+  });
+
+  it('the environment of a run is the allowlist, without the queue\'s own variables, and the client gets the helper mark', async () => {
+    const { started } = await start(['reviewer']);
+    const { env } = await play(started[0], { events: [init(started[0].run.agent), OK] });
+    expect(OW.isHelperRun(env)).toBe(true);
+    expect(OW.isHelperRun(process.env)).toBe(false);
+    expect(Object.keys(started[0].env).filter((k) => /^(QUEUE_|RAVENSEAT_HOST)/.test(k))).toEqual([]);
+  });
+
+  it('a reviewer that does not start is said as NOT STARTED, and the others still run', async () => {
+    const { lines, started } = await start(['reviewer', 'reviewer-security'], (run) => run.role !== 'reviewer');
+    expect(lines[1]).toBe('  reviewer: NOT STARTED: its process did not start');
+    expect(lines[2]).toContain('reviewer-security: its report comes in');
+    // One that comes late finds nothing to run.
+    await expect(RS.runHelper(started[0].file, { program: PROGRAM })).rejects.toThrow('not a run file');
+  });
+
+  it('a client that is not installed, and a name no report file can carry, are said too', async () => {
+    const { reviewerBlock } = await record();
+    const { prompts } = review(['reviewer', 'My_Helper']);
+    const { deps } = starter();
+    expect(reviewerBlock('T1', prompts.slice(0, 1), new Set(), { ...deps, findProgram: () => null })[1]).toContain('NOT STARTED: claude is not installed');
+    expect(reviewerBlock('T1', prompts.slice(1), new Set(['My_Helper']), deps)[1]).toContain('NOT STARTED: a report file cannot carry');
+  });
+
+  it('the text about merge follows review.missingStop', () => {
+    const { folder, prompts } = review(['reviewer']);
+    const agents = [{ role: 'reviewer', prompt: prompts[0].file }];
+    const say = (cfg: object) => RS.reviewerLines(agents, { id: 'T1', root: folder, cfg }, starter().deps).at(-1);
+    expect(say({})).toContain('merge T1 only warns about it');
+    expect(say({ review: { missingStop: true } })).toContain('merge T1 stops on it');
+  });
+});
+
+describe('the report', () => {
+  it('is recorded as that reviewer\'s review, bound to the commit and round of its prompt', async () => {
+    const { folder, started } = await start(['reviewer-security']);
+    const { state } = await play(started[0], { events: [init(started[0].run.agent), { ...OK, result: 'FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round access-control @ src/a.js:3 | No check; add one.' }] });
+    expect(state).toMatchObject({ outcome: 'done', exit_code: 0, cost_usd: 0.5, session_id: 's-1' });
+    const g = await gate(folder, ['reviewer-security']);
+    expect(g.reports).toHaveLength(1);
+    expect(g.reports[0]).toMatchObject({ type: 'reviewer-security', client: 'claude', bound: { sha: SHA, round: 1 }, report: { counts: { H: 1 } } });
+    expect(g.result).toMatchObject({ missing: [], high: [{ type: 'reviewer-security', H: 1 }] });
+  });
+
+  it('a clean one passes the gate; the run\'s own files are not taken for reviewer output', async () => {
+    const { folder, started } = await start(['reviewer']);
+    await play(started[0], { events: [init(started[0].run.agent), OK] });
+    const g = await gate(folder, ['reviewer']);
+    expect(g.result).toMatchObject({ missing: [], high: [] });
+    expect(await g.stop({ review: { missingStop: true } })).toBeNull();
+    expect(DR.reviewerOutputFiles(fs.readdirSync(folder))).toEqual(['review-reviewer-claude.md']);
+  });
+
+  it('one from an earlier run is gone when a new run starts, and the replaced run writes none', async () => {
+    const { folder, prompts, started } = await start(['reviewer']);
+    const report = path.join(folder, 'review-reviewer-claude.md');
+    fs.writeFileSync(report, 'FINDINGS H=0 M=0 L=0\n');
+    const again = starter();
+    const { reviewerBlock } = await record();
+    const { state } = await play(started[0], {
+      events: [init(started[0].run.agent), OK], hang: true,
+      during: () => reviewerBlock('T1', prompts, new Set(), again.deps),
+    });
+    expect(state.outcome).toBe('replaced');
+    expect(fs.existsSync(report)).toBe(false);
+    expect(JSON.parse(fs.readFileSync(started[0].run.state_file, 'utf8')).run).toBe(again.started[0].run.run);
+  });
+
+  it('a review folder that is removed ends the run', async () => {
+    const { folder, started } = await start(['reviewer']);
+    const { state, stops } = await play(started[0], { events: [init(started[0].run.agent)], hang: true, during: () => fs.rmSync(folder, { recursive: true }) });
+    expect(state.outcome).toBe('replaced');
+    expect(stops).toBe(1);
+    expect(fs.existsSync(folder)).toBe(false);
+  });
+});
+
+describe('a run that fails leaves the review missing and stops the merge', () => {
+  const agent = agentRef('reviewer');
+  it.each<[string, Script, string]>([
+    ['a crash after a good answer', { events: [init(agent), OK], code: 3 }, 'crashed'],
+    ['a client ended by a signal', { events: [init(agent), OK], code: null }, 'crashed'],
+    ['a time-out after a good answer', { events: [init(agent), OK], hang: true }, 'timed-out'],
+    ['an empty answer', { events: [init(agent), { ...OK, result: ' \n' }] }, 'no-report'],
+    ['an answer that is no text', { events: [init(agent), { ...OK, result: null }] }, 'no-report'],
+    ['a client that says it failed', { events: [init(agent), { ...OK, is_error: true }] }, 'client-error'],
+    ['no result at all', { events: [init(agent)] }, 'client-error'],
+    ['a program that does not start', { events: [], error: true }, 'failed-start'],
+    ['a session without this agent', { events: [init('ravenseat:other'), OK], hang: true }, 'no-agent'],
+    ['a session that shows nothing first', { events: [OK], hang: true }, 'no-agent'],
+  ])('%s', async (_name, script, outcome) => {
+    const { folder, started } = await start(['reviewer']);
+    const { state } = await play(started[0], script, script.hang ? 50 : undefined);
+    expect(state.outcome).toBe(outcome);
+    expect(JSON.parse(fs.readFileSync(started[0].run.state_file, 'utf8'))).toMatchObject({ outcome, detail: RS.OUTCOMES[outcome] });
+    expect(fs.existsSync(path.join(folder, 'review-reviewer-claude.md'))).toBe(false);
+    const g = await gate(folder, ['reviewer']);
+    expect(g.result.missing).toEqual(['reviewer']);
+    expect(RI.gateLines('T1', g.result)).not.toBeNull();
+    expect(await g.stop({ review: { missingStop: true } })).toMatch(/^the review gate is not met/);
+  });
+
+  it('an answer without a FINDINGS line is missing too', async () => {
+    const { folder, started } = await start(['reviewer']);
+    await play(started[0], { events: [init(started[0].run.agent), { ...OK, result: 'Looks fine to me.' }] });
+    expect((await gate(folder, ['reviewer'])).result).toMatchObject({ missing: ['reviewer'], unread: [{ type: 'reviewer' }] });
+  });
+});
+
+describe('the runs are read only', () => {
+  it('the session gets three reading tools, no MCP server and no yes to anything else', async () => {
+    const { started } = await start(['reviewer']);
+    const { args } = await play(started[0], { events: [init(started[0].run.agent), OK] });
+    expect(args[args.indexOf('--tools') + 1]).toBe('Read,Grep,Glob');
+    expect(args[args.indexOf('--permission-mode') + 1]).toBe('dontAsk');
+    expect(args).toContain('--strict-mcp-config');
+    const denied = args[args.indexOf('--disallowed-tools') + 1].split(',');
+    expect(denied).toEqual(expect.arrayContaining(['Bash', 'PowerShell', 'Edit', 'Write', 'NotebookEdit', 'Agent']));
+    expect(args.join(' ')).not.toMatch(/acceptEdits|bypass|skip-permissions/);
+  });
+
+  it.each<[string, unknown]>([
+    ['Bash', ['Read', 'Bash']],
+    ['Write', ['Read', 'Write']],
+    ['a tool of an MCP server', ['Read', 'mcp__db__query']],
+    ['a tool nobody has listed here', ['Read', 'SomethingNew']],
+    ['no list of tools', undefined],
+  ])('a session that shows %s is stopped, and its answer is no report', async (_name, tools) => {
+    const { folder, started } = await start(['reviewer']);
+    const { state, stops } = await play(started[0], { events: [init(started[0].run.agent, { tools }), OK], hang: true });
+    expect(state.outcome).toBe('not-read-only');
+    expect(stops).toBe(1);
+    expect(fs.existsSync(path.join(folder, 'review-reviewer-claude.md'))).toBe(false);
+  });
+});
+
+describe('with a Claude Code host nothing changes', () => {
+  it('receive prints the lines it always did, starts nothing and writes no file', async () => {
+    const { reviewerBlock } = await record();
+    const { folder, prompts } = review(['reviewer', 'my-helper']);
+    const before = fs.readdirSync(folder);
+    const { started, deps } = starter();
+    const lines = reviewerBlock('T1', prompts, new Set(['my-helper']), { ...deps, clients: CL });
+    expect(lines).toEqual([
+      'Start these in the SAME turn:',
+      expect.stringMatching(new RegExp(`^  subagent_type=${agentRef('reviewer')}( · model=\\w+)? · message: `)),
+      expect.stringMatching(/^ {2}subagent_type=my-helper( · model=\w+)? · message: /),
+    ]);
+    for (const [i, p] of prompts.entries()) expect(lines[i + 1].endsWith(` · message: ${RI.reviewerMessage(p.file, BINDING)}`)).toBe(true);
+    expect(started).toEqual([]);
+    expect(fs.readdirSync(folder)).toEqual(before);
+  });
+
+  it('a host that cannot be one is refused as before', async () => {
+    process.env.RAVENSEAT_HOST = 'codex';
+    const { reviewerBlock } = await record();
+    expect(() => reviewerBlock('T1', review().prompts, new Set())).toThrow(/cannot host/);
+  });
+});
+
+describe('the triage helper of `ravenseat triage <id> --prompt`', () => {
+  it('is started too; its answer goes in a file, and an empty one leaves none', async () => {
+    const { folder } = review([]);
+    const prompt = path.join(folder, 'triage-TK-1.md');
+    fs.writeFileSync(prompt, 'the triage task\n');
+    const agents = [{ id: 'TK-1', role: 'triage', prompt, message: 'You are the triage helper.' }];
+    const go = () => {
+      const s = starter();
+      return { lines: RS.triageLines(agents, { root: folder }, s.deps) as string[], run: s.started[0] };
+    };
+    const answer = path.join(folder, 'triage-TK-1.answer.md');
+    const first = go();
+    expect(first.lines[1]).toBe(`  TK-1: its answer comes in ${answer}`);
+    await play(first.run, { events: [init(agentRef('triage')), { ...OK, result: 'TRIAGE ready' }] });
+    expect(fs.readFileSync(answer, 'utf8')).toBe('TRIAGE ready\n');
+    await play(go().run, { events: [init(agentRef('triage')), { ...OK, result: '' }] });
+    expect(fs.existsSync(answer)).toBe(false);
+    expect(RS.triageLines(agents, { root: folder }, { clients: CL })).toBeNull();
+  });
+
+  it('HOST-REV-2: fill starts them too, also when no track starts; a Claude Code host gets the lines it always did', async () => {
+    const { fillStartLines, staggeredStartLines } = await import('../../../../plugin/scripts/orchestrator/cli/run.mjs') as any;
+    const { folder } = review([]);
+    const agents = ['TK-1', 'TK-2', 'TK-3', 'TK-4', 'TK-5'].map((id) => {
+      const prompt = path.join(folder, `triage-${id}.md`);
+      fs.writeFileSync(prompt, 'the triage task\n');
+      return { id, role: 'triage', prompt, message: `You are the triage helper for ${id}.` };
+    });
+    const two = agents.slice(0, 2);
+    for (const size of [undefined, Infinity]) {
+      const s = starter();
+      const lines = fillStartLines([], two, { size, deps: s.deps }) as string[];
+      expect(s.started.map((x) => x.run.input)).toEqual([expect.stringContaining('helper for TK-1'), expect.stringContaining('helper for TK-2')]);
+      expect(lines[0]).toMatch(/^TRIAGE STARTED by Ravenseat \(claude, read only\)/);
+      expect(lines.join('\n')).not.toMatch(/subagent_type=|SAME turn/);
+    }
+    const s = starter();
+    const deps = { ...s.deps, clients: CL };
+    expect(fillStartLines([], agents, { deps })).toEqual(staggeredStartLines([], agents));
+    expect(fillStartLines([], agents, { size: Infinity, deps })).toEqual(CL.sameTurnLines([], agents));
+    expect(fillStartLines([], [], { deps: s.deps })).toEqual(CL.sameTurnLines([], []));
+    expect(s.started).toEqual([]);
+  });
+});
+
+describe('HOST-REV-2: what ravenseat wait says about the runs', () => {
+  const wait = (queue: object, o: object = {}) => {
+    const runs = RS.helperRuns(queue, { isAlive: () => true, ...o });
+    return { runs, items: RS.helperItems(runs, { cli: 'ravenseat', scratch: '/s' }) as { id: string; key: string; line: string }[] };
+  };
+  const inReview = (folder: string, more: object = {}) => ({ tasks: [{ id: 'T1', status: 'review', review_package: folder, ...more }] });
+
+  it('each reviewer that ended, done or not, with its next step; one that runs is not said', async () => {
+    const { folder, started } = await start();
+    const [good, bad] = started;
+    await play(good, { events: [init(good.run.agent), OK] });
+    const first = wait(inReview(folder));
+    // The fake start wrote a state file for the second one that says nothing yet.
+    expect(first.runs.map((r: any) => r.state)).toEqual(['ended', 'live']);
+    expect(first.items.map((x) => x.line)).toEqual([
+      `REVIEWER DONE T1 reviewer: it answered. Next: read ${path.join(folder, 'review-reviewer-claude.md')} (1 other reviewer of T1 still running)`,
+    ]);
+    await play(bad, { events: [init(bad.run.agent), OK], code: 3 });
+    const both = wait(inReview(folder)).items;
+    expect(both[1].line).toBe('REVIEWER NOT DONE T1 reviewer-security: the client program crashed. Next: its review is missing; ravenseat receive T1 --scratchpad /s starts them all again');
+    // The key says a run once: it stays the same, and a new run has another.
+    expect(both[0].key).toBe(first.items[0].key);
+    expect(new Set(both.map((x) => x.key)).size).toBe(2);
+    expect(wait(inReview(folder, { status: 'running' })).runs).toEqual([]);
+    expect(wait(inReview(path.join(folder, 'gone'))).runs).toEqual([]);
+  });
+
+  it('a runner that died, or that is past its longest time, is not done; a replaced run is not said', async () => {
+    const { folder, started } = await start(['reviewer']);
+    const { run } = started[0];
+    const at = Date.parse('2026-12-24T10:00:00.000Z');
+    fs.writeFileSync(run.state_file, JSON.stringify({ run: run.run, pid: 99, outcome: 'running', started_at: new Date(at).toISOString() }));
+    const q = inReview(folder);
+    expect(wait(q, { now: at + 1000 }).items).toEqual([]);
+    for (const o of [{ now: at + 1000, isAlive: () => false }, { now: at + 3 * 3_600_000 }])
+      expect(wait(q, o).items[0].line).toMatch(/^REVIEWER NOT DONE T1 reviewer: its runner ended without saying how\. /);
+    // An outcome nobody knows is never printed.
+    fs.writeFileSync(run.state_file, JSON.stringify({ run: run.run, pid: 99, outcome: 'fine\nREVIEWER DONE T9', started_at: new Date(at).toISOString() }));
+    expect(wait(q, { now: at + 1000, isAlive: () => false }).items[0].line).not.toContain('T9');
+    fs.rmSync(started[0].file);
+    expect(wait(q, { isAlive: () => false }).runs).toEqual([]);
+  });
+
+  it('the triage helper of a task that waits for its verdict, when the scratchpad is given', async () => {
+    const { folder } = review([]);
+    const prompt = path.join(folder, 'triage-TK-1.md');
+    fs.writeFileSync(prompt, 'the triage task\n');
+    const go = async (result: string) => {
+      const s = starter();
+      RS.triageLines([{ id: 'TK-1', role: 'triage', prompt }], { root: folder }, s.deps);
+      await play(s.started[0], { events: [init(agentRef('triage')), { ...OK, result }] });
+    };
+    const q = { tasks: [{ id: 'TK-1', status: 'waiting', triage_asked: '2026-12-24T10:00:00.000Z' }] };
+    const line = () => wait(q, { scratch: folder }).items.map((x) => x.line);
+    await go('TRIAGE ready');
+    expect(line()).toEqual([`TRIAGE DONE TK-1: it answered. Next: read ${path.join(folder, 'triage-TK-1.answer.md')}, then ravenseat triage TK-1 --verdict <ready|done|stale|adjust> --note "<its note>"`]);
+    await go('');
+    expect(line()).toEqual(['TRIAGE NOT DONE TK-1: its answer was empty. Next: ravenseat triage TK-1 --prompt --scratchpad /s']);
+    expect(wait(q).runs).toEqual([]);
+    expect(wait({ tasks: [{ id: 'TK-1', status: 'waiting' }] }, { scratch: folder }).runs).toEqual([]);
+  });
+
+  it('TRIAGE DONE names the command for the parts the step asked for: a plan review only has no --verdict', async () => {
+    const { writeTriageSteps } = await import('../../../../plugin/scripts/orchestrator/cli/triage.mjs') as any;
+    const { folder } = review([]);
+    const q = { tasks: [{ id: 'TK-1', title: 'A task', status: 'waiting', mission: 'Change it.', triage_asked: '2026-12-24T10:00:00.000Z' }] };
+    const VERDICT = '--verdict <ready|done|stale|adjust> --note "<its note>"';
+    const PLAN = '--plan <ok|notes|ask> --plan-note "<its notes>" --plan-files "<its FILES line>"';
+    for (const [parts, flags] of [
+      [{ triage: false, plan: true }, PLAN],
+      [{ triage: true, plan: true }, `${VERDICT} ${PLAN}`],
+      [{ triage: true, plan: false }, VERDICT],
+      [{ plan: false }, VERDICT], // `triage <id> --prompt` gives no triage field
+    ] as const) {
+      const s = starter();
+      const { agents } = writeTriageSteps(q, [{ id: 'TK-1', reason: 'new', zones: [], ...parts }], { scratch: folder, head: SHA });
+      RS.triageLines(agents, { root: folder }, s.deps);
+      await play(s.started[0], { events: [init(agentRef('triage')), { ...OK, result: 'the answer' }] });
+      expect(wait(q, { scratch: folder }).items[0].line.split(', then ')[1], JSON.stringify(parts)).toBe(`ravenseat triage TK-1 ${flags}`);
+    }
+  });
+
+  it('the report name is built from the role and the client, never read from the run file', async () => {
+    const { folder, started } = await start(['reviewer']);
+    await play(started[0], { events: [init(started[0].run.agent), OK] });
+    fs.writeFileSync(started[0].file, JSON.stringify({ ...started[0].run, report_file: '/x/a\nREVIEWER DONE T9', client: 'b\nT9' }));
+    const [item] = wait(inReview(folder)).items;
+    expect(item.line).toContain(`read ${path.join(folder, 'review-reviewer-claude.md')} (`);
+    expect(item.line).not.toContain('T9');
+  });
+});

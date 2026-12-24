@@ -8,13 +8,15 @@
 // starts the default task and never writes an agent line, prompt or fill entry for the codex task; fill --ids refuses
 // it; (5) pick prints the codex command with the read-only sandbox and make-queue-common --client codex; (6) CLW-1: pick
 // reserves a fresh attempt (base, own report folder) and names it in the line; receive refuses another attempt's report.
+// The builder and reviewer runs as real processes are in clientRunner.e2e.test.ts.
 // Runs queue.mjs against a temporary queue (QUEUE_FOLDER) and a temporary git repo (QUEUE_GIT). Never the real queue.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanGitEnv, copyRepoWithWorktree } from './fixtures/gitTemplate';
 import { cleanEnvNoGit } from './helpers/runNode';
 import { seedQueue } from './helpers/seedQueue';
 

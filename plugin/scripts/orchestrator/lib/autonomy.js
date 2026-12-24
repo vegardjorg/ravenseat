@@ -720,11 +720,11 @@ const MERGE_LINE = /^Merge \((?:after an approved review, )?from Bash\): /;
 /**
  * The reviewer lines and the merge line of a receive's output, read ONLY from receive's own closing block
  * (cli/merge/receiveRecord.mjs): the LAST merge line that names `merge <id>`, and directly before it either the agent
- * lines under a SAME-turn header (Claude) or the dispatch-intent lines (Antigravity), or the "Class X: no review" line
- * (`ready`). Receive prints track-written text (the report's sections) earlier in the same output, so a reviewer-shaped
+ * lines under a SAME-turn header (Claude) or the dispatch-intent lines (Antigravity), or the block that says Ravenseat
+ * started the reviewers (`started`), or the "Class X: no review" line (`ready`). Receive prints track-written text (the report's sections) earlier in the same output, so a reviewer-shaped
  * line anywhere else is never lifted (cicd review M1 of AUTONOMY-FINISH-1): it could name an agent the track chose.
  * Anything else before the merge line: nothing is lifted (the caller fails closed). Pure.
- * @returns {{ reviewers: string[], merge: string|null, ready: boolean }}
+ * @returns {{ reviewers: string[], merge: string|null, ready: boolean, started?: true }}
  */
 function liftReceiveLines(text, taskId = null) {
   const lines = String(text ?? '')
@@ -746,7 +746,12 @@ function liftReceiveLines(text, taskId = null) {
   let i = m - 1;
   while (i >= 0 && CL.dispatchAdapterOf(lines[i])) i -= 1;
   const agents = lines.slice(i + 1, m);
-  if (!agents.length) return { reviewers: [], merge, ready: i >= 0 && NO_REVIEW_LINE.test(lines[i]) };
+  if (!agents.length) {
+    // HOST-REV-1: the block that says Ravenseat started the reviewers itself; the module that writes it knows its form.
+    const started = require('./reviewerStart.js').startedBlock(lines.slice(0, m));
+    if (started) return { reviewers: started, merge, ready: false, started: true };
+    return { reviewers: [], merge, ready: i >= 0 && NO_REVIEW_LINE.test(lines[i]) };
+  }
   // Every line must be ONE adapter's exact helper form (a mix, or a loose shape, is not receive's own block), and that
   // adapter's header line must stand right above them when it has one (Claude); Antigravity's intents have none
   // (cicd-RV53: each must then be one JSON object that names a subagent_type). Else nothing is lifted.
@@ -800,11 +805,14 @@ function receiveFinish(entry, run, { text = null, read = false, task = null, cli
   const said = String(task.result?.head ?? '').toLowerCase();
   // Fix round 1 (L2): at least 7 hex characters (SHORT_SHA), so a head such as 'a' never matches a tip by its prefix.
   if (!SHORT_SHA.test(said) || !full || !full.startsWith(said)) return doubt(`but the recorded delivery is of head ${said.slice(0, 12) || '(none)'}, not ${short} (received again, or the branch moved)`);
-  const { reviewers, merge, ready } = liftReceiveLines(text, id);
+  const { reviewers, merge, ready, started } = liftReceiveLines(text, id);
   if (reviewers.length && String(task.review_sha ?? '').toLowerCase() !== full)
     return doubt(`but the recorded review is of ${String(task.review_sha ?? '').slice(0, 12) || 'no commit'}, not head ${short}`);
-  if (reviewers.length)
-    return end('completed', `AUTO RECEIVE ${id}: received at head ${short} (run ${runId}); start the reviewers:`, { lift: reviewers, show: true });
+  if (reviewers.length) {
+    const none = started && reviewers[0].startsWith('REVIEWERS NOT STARTED');
+    const next = none ? `no reviewer started, so no review comes. Next: correct the reasons below, then run ${cli} receive ${id}:` : started ? 'wait for the reviews:' : 'start the reviewers:';
+    return end('completed', `AUTO RECEIVE ${id}: received at head ${short} (run ${runId}); ${next}`, { lift: reviewers, show: true });
+  }
   if (merge && ready) return end('completed', `READY TO MERGE ${id}: received at head ${short} (run ${runId}), no reviewer to start. ${merge}`, { show: true });
   return doubt("but its closing lines name neither reviewers nor a merge without review in receive's own form");
 }

@@ -50,6 +50,8 @@ const MAX_AGENTS = 2;
 const RETRY_COMMITS = 5;
 /** An agent with no answer after this is named as missing. */
 const ANSWER_MIN = 30;
+/** An agent this session should start, but whose start line no pulse ever printed (started from the board), is given up after this. */
+const TOLD_HOURS = 3;
 /** A start that has not finished preparing, or a run that never claimed its place, is given up after this. */
 const PREPARE_MIN = 10;
 /** Parts per review. Why 3: about 120k tokens of diff at XR.DIFF_MAX_BYTES each, which one agent can still read. */
@@ -345,7 +347,42 @@ function fileReader(d) {
   };
 }
 
-/** The private keys in a file's lines: { from, to (line numbers), value (as RS.matchLines names it) }. No end: to the last line. */
+/** git's empty tree, for a repository with SHA-1 names and one with SHA-256 names. */
+const EMPTY_TREE = { 40: '4b825dc642cb6eb9a060e54bf8d69288fbee4904', 64: '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321' };
+
+/**
+ * Which of `files` name a private key anywhere at `commit`: a Set, or null when git could not say. `git diff` ends with 0
+ * also when none does, `git grep` does not. The names go in groups: a command line has a limit.
+ */
+function filesWithKey(d, commit, files) {
+  const out = new Set();
+  for (let i = 0; i < files.length; i += 100) {
+    const names = d.git(
+      ['--literal-pathspecs', 'diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--name-only', '-z', '-GPRIVATE KEY', EMPTY_TREE[commit.length] ?? EMPTY_TREE[40], commit, '--', ...files.slice(i, i + 100)],
+      { timeoutMs: READ_MS },
+    );
+    if (names == null) return null;
+    for (const n of names.split('\0')) if (n) out.add(n);
+  }
+  return out;
+}
+
+/** What git writes for a character in a name it escapes; any other control character is three octal digits. */
+const ESCAPED = { a: '\x07', b: '\b', t: '\t', n: '\n', v: '\v', f: '\f', r: '\r', '"': '"', '\\': '\\' };
+
+/**
+ * A name that git cannot be asked about as it stands in the diff: git escapes one with a quote, a backslash or a control
+ * character (always with a backslash, which no other name there has), and one that is not UTF-8 is not whole here.
+ */
+const oddName = (file) => /[\\�]/.test(file);
+
+/** The name of the file itself, for a name git escaped in the diff. */
+const realName = (file) => file.replace(/\\(?:([0-7]{3})|(.))/g, (all, octal, c) => (octal ? String.fromCharCode(parseInt(octal, 8)) : (ESCAPED[c] ?? all)));
+
+/**
+ * The private keys in a file's lines: { from, to (line numbers), value (as RS.matchLines names it), whole }. whole: it has an
+ * end, so every line of it is the key's, also one keyBody does not know. No end: to the last line.
+ */
 function keyBlocks(all, file) {
   const RS = require('./repoSecretScan.js');
   const begin = keyBegin();
@@ -354,7 +391,7 @@ function keyBlocks(all, file) {
     if (!begin.test(all[i])) continue;
     const end = all.findIndex((t, at) => at >= i && KEY_END.test(t));
     const [m] = RS.matchLines(all.slice(i, i + 10).map((text, n) => ({ line: n, text })), file);
-    out.push({ from: i + 1, to: end < 0 ? all.length : end + 1, value: m.value });
+    out.push({ from: i + 1, to: end < 0 ? all.length : end + 1, value: m.value, whole: end >= 0 });
     if (end < 0) break;
     i = end;
   }
@@ -363,12 +400,13 @@ function keyBlocks(all, file) {
 
 /**
  * The lines of a private key that begins outside its hunk, so no rule sees them: an END line with no BEGIN before it in the
- * hunk, and a line of key body (keyBody) inside a key in the file at its commit. The file is read only for such a line.
- * `skip`: the lines that are left out already.
+ * hunk, and a line of key body (keyBody) inside a key in the file at its commit. The file is read only for such a line, and
+ * for every line of a file that names a private key (`keyed`, filesWithKey) or has an odd name (oddName): a short or
+ * wrapped line of a key has no shape of its own. `skip`: the lines that are left out already.
  * @returns {{ at: number, value: string|null, own: number[] }[]} at: the line in `lines`. value: the key, once per key;
  *   null: the file could not be read, or is not what the diff says. own: the sent lines of that key.
  */
-function strayKeys(file, lines, { from, to, read, skip }) {
+function strayKeys(file, lines, { from, to, read, keyed, skip }) {
   const begin = keyBegin();
   const commitOf = (x) => (x.head || x.lead === '-' ? from : to); // git takes a hunk's heading from the old file
   const known = new Map();
@@ -390,17 +428,18 @@ function strayKeys(file, lines, { from, to, read, skip }) {
     const sides = x.lead === '-' ? ['old'] : x.lead === '+' ? ['new'] : ['old', 'new'];
     if (!x.head && begin.test(x.text)) for (const s of sides) begun.add(s);
     const ends = !x.head && KEY_END.test(x.text);
-    // After its first line the key is known already: that line is a hit, or it is left out with all that follows.
-    if (done.has(i) || sides.every((s) => begun.has(s)) || !(ends || keyBody(x.text))) continue;
     const commit = commitOf(x);
-    const all = read(commit, file);
+    const shaped = ends || keyBody(x.text);
+    // After its first line the key is known already: that line is a hit, or it is left out with all that follows.
+    if (done.has(i) || sides.every((s) => begun.has(s)) || !(shaped || (x.text.trim() && (oddName(file) || keyed(commit).has(file))))) continue;
+    const all = read(commit, realName(file));
     if (!all || (!x.head && all[x.line - 1] !== x.text)) {
       add(i, null, [...lines.keys()]); // named once for the file
       continue;
     }
     const inKey = (y, k) => y.line >= k.from && y.line <= k.to;
     // The heading of a hunk has no line number and is cut short, so it is found by its text.
-    const key = blocksAt(commit, all).find((k) => (x.head ? all.slice(k.from - 1, k.to).some((t) => t.trim().startsWith(x.text.trim())) : inKey(x, k)));
+    const key = blocksAt(commit, all).filter((k) => shaped || k.whole).find((k) => (x.head ? all.slice(k.from - 1, k.to).some((t) => t.trim().startsWith(x.text.trim())) : inKey(x, k)));
     if (key) add(i, key.value, [i, ...lines.keys()].filter((n) => n === i || (lines[n].lead && !lines[n].head && commitOf(lines[n]) === commit && inKey(lines[n], key))));
     // An end with no beginning in the whole file: all that stands above it in the hunk may be the key.
     else if (ends) add(i, `private-key\n${file}`, lines.slice(start + 1, i + 1).map((_, n) => start + 1 + n));
@@ -419,7 +458,7 @@ function strayKeys(file, lines, { from, to, read, skip }) {
  *   hits: never the value; `unread` in place of the hash when the file could not be read. parts and left: what may be
  *   sent when there is no hit.
  */
-function checkSent(d, { parts, left }, aside, { from, to, read }) {
+function checkSent(d, { parts, left }, aside, { from, to, read, keyed }) {
   const SS = require('./secretScan.js');
   const RS = require('./repoSecretScan.js');
   const prefix = d.config?.secretScan?.testPrefix;
@@ -438,7 +477,7 @@ function checkSent(d, { parts, left }, aside, { from, to, read }) {
       if (!aside.has(hash)) hits.push({ file, line: lines[m.line].line, rule: m.rule, hash });
       else for (let i = m.line, end = m.rule === 'private-key' ? keyBlockEnd(lines, i) : i + 1; i < end; i += 1) out.add(i);
     }
-    for (const k of strayKeys(file, lines, { from, to, read, skip: out })) {
+    for (const k of strayKeys(file, lines, { from, to, read, keyed, skip: out })) {
       const hash = k.value === null ? null : aside.hashOf(k.value);
       if (hash && aside.has(hash)) for (const i of k.own) out.add(i);
       else hits.push({ file, line: lines[k.at].line, rule: 'private-key', ...(hash ? { hash } : { unread: true }) });
@@ -475,7 +514,7 @@ function openHits(hits, to, aside, read) {
 function prepare(d, { id, from, to, agents }) {
   const past = `Or start after it: ${d.cli} xreview now --from <commit>.`;
   const stop = (hits) => {
-    const named = hits.slice(0, 5).map((h) => `${h.file}:${h.line} (${h.rule}${h.hash ? `, #${h.hash}` : ''})`).join(', ');
+    const named = hits.slice(0, 5).map((h) => `${JSON.stringify(h.file)}:${h.line} (${h.rule}${h.hash ? `, #${h.hash}` : ''})`).join(', ');
     return { reason: `the secret check found ${named}${hits.length > 5 ? ` and ${hits.length - 5} more` : ''}, so no code was sent. ${hits.some((h) => h.unread) ? 'Some of these lines could not be read in time, so a value you have set aside may be among them. ' : ''}${hits.some((h) => h.hash) ? `A false alarm: ${d.cli} secrets ignore <the code after #>, then ${d.cli} xreview now. ` : ''}${past}` };
   };
   const scan = d.scan(from, to);
@@ -493,7 +532,10 @@ function prepare(d, { id, from, to, agents }) {
   if (diff == null) return { reason: 'git could not make the diff' };
   const r = rangeParts(diff, { config: d.config });
   if (!r.parts.length) return { reason: r.left.length ? `every change is too large for a package: ${r.left.map((x) => JSON.stringify(x)).join(', ')}` : 'there is no change to review outside privatePaths' };
-  const sent = checkSent(d, r, aside, { from, to, read });
+  const changed = [...new Set(r.parts.flatMap((p) => XR.splitDiff(p.text).map((f) => f.paths[1])))].filter((f) => !oddName(f));
+  const withKey = new Map([from, to].map((commit) => [commit, filesWithKey(d, commit, changed)]));
+  if ([...withKey.values()].includes(null)) return { reason: `the secret check did not finish (git could not list the files that name a private key), so no code was sent. ${past}` };
+  const sent = checkSent(d, r, aside, { from, to, read, keyed: (commit) => withKey.get(commit) });
   if (sent.hits.length) return stop(sent.hits);
   const { left } = sent;
   const texts = [];
@@ -823,8 +865,9 @@ function finish(d, s) {
  */
 function gaveUp(a, { now, alive }) {
   const late = (since, min) => now - msOf(since) >= min * MIN;
-  // An agent this session starts: its time counts from when the session was told.
-  if (a.session) return a.told && late(a.told, ANSWER_MIN) ? `no answer within ${ANSWER_MIN} minutes` : null;
+  // An agent this session starts: its time counts from when the session was told, and it is told within TOLD_HOURS or never.
+  if (a.session && !a.told) return late(a.at, TOLD_HOURS * 60) ? `it was never started: no pulse told the session to within ${TOLD_HOURS} hours` : null;
+  if (a.session) return late(a.told, ANSWER_MIN) ? `no answer within ${ANSWER_MIN} minutes` : null;
   if (a.pid ? !alive({ pid: a.pid, started: a.at }) : late(a.at, PREPARE_MIN)) return 'its run stopped before it answered';
   return late(a.at, ANSWER_MIN + 2) ? `no answer within ${ANSWER_MIN} minutes` : null; // its own time limit did not end it
 }
@@ -839,8 +882,8 @@ function settle(d, run) {
   }
   for (const [name, a] of Object.entries(run.agents)) {
     if (a.state !== 'waiting') continue;
-    if (a.session && !a.told) continue;
     const reason = gaveUp(a, { now, alive: d.alive });
+    if (a.session && !a.told && !reason) continue;
     const answer = a.session ? d.sessionAnswer({ id: run.id, from: a.at, late: reason !== null }) : null;
     const result = answer ? saveAnswer(d, run.id, name, answer.text) : reason && { state: 'missing', reason };
     // The run may have written its answer since the state was read: then settleAgent changes nothing.
@@ -986,14 +1029,15 @@ function sessionAnswer({ id, from, late }, { rows, agentOf }) {
   return null;
 }
 
-/** A waiter that has beaten within this will run the next tick (cli/wait.mjs beats every minute or so). */
+/** A pulse waiter that has beaten within this will run the next tick (cli/wait.mjs beats every minute or so). */
 const BEAT_MS = 5 * MIN;
 /** How far back the time log is read for the type of an agent that hands back. */
 const TYPE_MS = 24 * 60 * MIN;
 
 /**
  * Why the hook holds the hand-back of the Claude agent of a review, or null to let it through (lib/reportJoin.js
- * onMessage): its answer is in the joint list, which comes as the one wake-up. Held only while a waiter brings that list;
+ * onMessage): its answer is in the joint list, which comes as the one wake-up. Held only while `wait --pulse` brings that list
+ * (a plain wait never does; a heartbeat with no mode, from an older version, counts as plain);
  * the answer is read from the agent's transcript, so nothing is lost. Only for the reviewer: typeOf(from) is the sender's
  * agent type in the time log since then, and another type, or none, is let through. Reads only.
  */
@@ -1005,11 +1049,11 @@ function holdHandBack({ folder, mission, text, typeOf, now = Date.now() }) {
   const a = s.running?.id === id ? ofSession(s.running)?.[1] : null;
   if (!a || a.state === 'missing') return null;
   const beat = require('./store/fileBackend.js').readJson(path.join(folder, 'wait-heartbeat.json'), { onCorrupt: 'empty', fallback: null });
-  if (!(now - msOf(beat?.beatAt) < BEAT_MS)) return null;
+  if (beat?.mode !== 'pulse' || !(now - msOf(beat.beatAt) < BEAT_MS)) return null;
   return `The Claude answer of ${id} is in. It comes with the other agents' answers in one list; nothing is lost and nothing to do.`;
 }
 
 module.exports = {
   AGENTS, REVIEWER, settingsOf, chooseAgents, readState, update, rangeParts, start, claimStart, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
-  sessionAnswer, holdHandBack, gaveUp,
+  sessionAnswer, holdHandBack, gaveUp, filesWithKey,
 };

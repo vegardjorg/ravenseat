@@ -122,12 +122,14 @@ function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAdd
       // Here and not in the template: a project keeps its own copy of the template, and this reaches it with the plugin update.
       // TOKEN-15: a fix round gets the one-line form (filterClass, flag fix); the full syntax stays for first rounds.
       '<!-- when: fix -->',
-      `**New work:** never build it; note it with \`${require('./lib/projectRoot.js').cliCommand()} finding "<title>"\` or propose it (\`${require('./lib/projectRoot.js').cliCommand()} help add\`), and name the id in the report.`,
+      `**New work:** never build it; note it with \`${require('./lib/projectRoot.js').cliCommand()} finding "<title>"\` and name the id in the report. Never ask whether to split: propose the task with \`${require('./lib/projectRoot.js').cliCommand()} add\` (\`help add\`), deliver the rest; the owner approves the proposal as usual.`,
       '<!-- /when -->',
       '<!-- when: !fix -->',
       '**New work you discover** (outside the mission, or a follow-up bug): do not build it, propose it:',
       `\`${require('./lib/projectRoot.js').cliCommand()} add --json '{"id":"<new id>","title":"<short title>","mission":"<what, why, where, how to check it>"}'\`.`,
       'It waits for approval; the owner decides size and priority. A track may have 3 open proposals.',
+      // ASK-TEXT-1: all 6 "should this be its own task?" questions got the recommended split (audit 24.12).
+      `Never ask whether to split: propose the task with \`${require('./lib/projectRoot.js').cliCommand()} add\`, deliver the rest; the owner approves the proposal as usual.`,
       'Domain, project and feature follow your track and the class is K, unless you set them (`"class":"D"` for database work). Add',
       '`"owned_files":[...]` if you know the files. Run it on its own from your worktree: no `cd`, no `QUEUE_` variable, no `--approved`,',
       `and nothing else in the same command. On Windows, or with quotes in the text, write the JSON to a file in \`<folder>\`${addendum.newWorkWrite ?? ''} and use \`--file\`.`,

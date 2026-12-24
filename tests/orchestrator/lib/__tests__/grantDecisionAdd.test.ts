@@ -72,6 +72,15 @@ describe('call site: add (cli/tasks.mjs registerFilesQuestions, queue.mjs)', () 
     expect(OFA.receiveLines(t, []).find((l: string) => l.startsWith('AUTO-GRANTED:'))).toContain('inspection.mjs (named in the mission)');
   });
 
+  it('ASK-LESS-1: a file named only in "do not print|name X" is not put in owned_files at add', () => {
+    const q = setup();
+    const F = 'plugin/scripts/orchestrator/cli/inspection.mjs';
+    for (const [id, mission] of [['GF-7', `Make the log shorter. Do not print ${F}.`], ['GF-8', `Make the log shorter. Do not name ${F} in it.`]]) {
+      expect(q.add({ id, owned_files: ['src/a.js'], mission })).not.toMatch(/AUTO-GRANT/);
+      expect(q.queue().tasks.find((x: Task) => x.id === id).owned_files, mission).toEqual(['src/a.js']);
+    }
+  });
+
   it('the exploit (review M1, round 2): an add whose JSON claims the owner gets no hard-list grant, and no approved_by', () => {
     const q = setup();
     const out = q.add({ id: 'SNEAK-2', owned_files: ['src/a.js'], added_by: 'owner', approved_by: 'owner', approved: '2026-12-13T00:00:00.000Z', mission: 'Tidy plugin/hooks/hooks.json.' });

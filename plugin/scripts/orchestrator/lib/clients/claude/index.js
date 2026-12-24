@@ -11,7 +11,9 @@
 // ./entries.js, exposed as entries (W2b1). The format canary (W4: unknown row types, a newer version, turns without
 // usage, unknown API errors, no content) is ./canary.js, exposed as canary. HN-5: wakeLines (how `ravenseat wait` in
 // the background wakes the session) and scheduleLines (the rescue pulse's /loop and CronCreate lines) are this host's
-// text for cli/wait.mjs and cli/rescuePulse.mjs.
+// text for cli/wait.mjs and cli/rescuePulse.mjs. HOST-WORK-1: builder is how lib/clientRunner.js starts Claude Code as a
+// command for another orchestrator host (the arguments, and one output row as the event the runner reads). HOST-REV-1:
+// helper is the same for a reviewer or the triage helper, read only (lib/reviewerStart.js).
 //
 // Each part is loaded the first time it is used (W2c): the hooks that run on every tool call ask the registry for
 // hooks, and must not pay for dispatch.js and lib/logic/base.js, which they never call (lib/__tests__/hookWeight.test.ts).
@@ -130,8 +132,146 @@ function scheduleLines(l) {
   };
 }
 
+/** The levels `claude --effort` takes (claude --help, 2.1.352, 2026-12-24). */
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+/**
+ * HOST-WORK-1: Claude Code started as a command, as a builder for an orchestrator that is not Claude Code
+ * (lib/clientRunner.js). Flags from `claude --help`, 2.1.352, 2026-12-24.
+ *
+ * The plugin and its hooks stay on: no flag here drops settings, plugins or permission checks, and --agent makes the
+ * session the track agent, which the push guard and the write guard always hold (lib/agentGuard.js). It is a main session,
+ * not a subagent, so what needs an agent id or SubagentStop does not run for it: hook-track-end.mjs (no stop without a
+ * report) and hook-track-context.mjs. The runner's verdict stands in for the first: no report, not done.
+ * `settings` is what it loads from the folder it starts in, and `nestedSettings` the folder name it also reads settings,
+ * skills and rules from further down: lib/clientRunner.js settingsWhy refuses the start when one of those files is not as in
+ * the main checkout or on the base branch and the task does not own it. A project's own hook and MCP scripts outside .claude
+ * are not compared. acceptEdits lets it change files in its worktree and the scratchpad; what
+ * the project's own permission rules do not allow is refused, since nobody can be asked, and counted in `denials`. The prompt goes on stdin: --add-dir takes every argument after it.
+ */
+const builder = Object.freeze({
+  program: 'claude',
+  script: '@anthropic-ai/claude-code/cli.js',
+  envPass: Object.freeze(['CLAUDE_CONFIG_DIR']),
+  settings: Object.freeze(['.claude', '.mcp.json']),
+  nestedSettings: Object.freeze(['.claude']),
+  /** @param {object} p the start file (lib/trackLauncher.js buildLaunchPayload) @returns {{ args: string[], input: string }} */
+  command(p) {
+    const x = dispatch(p);
+    return {
+      args: [
+        '-p', '--output-format', 'stream-json', '--verbose',
+        '--agent', x.subagent_type,
+        '--permission-mode', 'acceptEdits',
+        ...(EFFORTS.includes(p.effort) ? ['--effort', p.effort] : []),
+        ...(x.model ? ['--model', x.model] : []),
+        ...(p.scratchpad ? ['--add-dir', p.scratchpad] : []),
+      ],
+      input: x.message,
+    };
+  },
+  /**
+   * One stream-json row as the runner reads it. `log` goes to the events file: kinds, names and numbers, never text.
+   * `guarded` says whether the track agent is among the agents the session lists; a session that lists none says nothing,
+   * and the runner then stops it at its first `work` (an assistant turn).
+   */
+  readEvent(raw, p) {
+    const log = { kind: String(raw.type ?? 'unknown').slice(0, 40), ...(typeof raw.subtype === 'string' ? { subtype: raw.subtype.slice(0, 40) } : {}) };
+    if (raw.type === 'system' && raw.subtype === 'init') {
+      const listed = Array.isArray(raw.agents) && raw.agents.every((a) => typeof a === 'string') ? raw.agents : null;
+      return {
+        log,
+        model: typeof raw.model === 'string' ? raw.model : null,
+        session: typeof raw.session_id === 'string' ? raw.session_id : null,
+        ...(listed ? { guarded: listed.includes(dispatch(p).subagent_type) } : {}),
+      };
+    }
+    if (raw.type === 'assistant') {
+      const tools = (Array.isArray(raw.message?.content) ? raw.message.content : []).filter((c) => c?.type === 'tool_use').map((c) => String(c.name).slice(0, 80));
+      return { log: { ...log, ...(tools.length ? { tools } : {}) }, work: true };
+    }
+    if (raw.type !== 'result') return { log };
+    return {
+      log,
+      finished: true,
+      success: raw.subtype === 'success' && raw.is_error !== true,
+      session: typeof raw.session_id === 'string' ? raw.session_id : null,
+      cost: Number.isFinite(raw.total_cost_usd) ? raw.total_cost_usd : null,
+      usage: raw.usage && typeof raw.usage === 'object' ? raw.usage : null,
+      denials: Array.isArray(raw.permission_denials) ? raw.permission_denials.length : null,
+    };
+  },
+});
+
+/** The only tools a helper session may have, and the ones that write, run something or start an agent, denied by name too. */
+const READ_TOOLS = ['Read', 'Grep', 'Glob'];
+const NOT_READ_ONLY = ['Bash', 'PowerShell', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Agent', 'Task'];
+
+/** The frontmatter of an agent's file: the plugin's, or the project's for a custom helper and a vendored install. {} for none. */
+function agentFields(role, agent, { bare = false, root = '' } = {}) {
+  const own = require('node:path').join(root, require('../../queueHelpers.js').agentFile(role));
+  const shipped = require('node:path').resolve(__dirname, '..', '..', '..', '..', '..', 'agents', `${role}.md`);
+  for (const file of agent !== role ? [shipped] : bare ? [own] : [own, shipped]) {
+    try {
+      const { keys } = require('../../helperScan.js').readFrontmatter(require('node:fs').readFileSync(file, 'utf8').split(/\r?\n/));
+      return { model: keys.model?.value ?? null, effort: keys.effort?.value ?? null };
+    } catch {
+      /* error-ignored: the next place; without the file the session's own list of agents stops the run */
+    }
+  }
+  return {};
+}
+
+/**
+ * HOST-REV-1: Claude Code started as a command, as a read-only helper (a reviewer, triage) for an orchestrator that is not
+ * Claude Code (lib/reviewerStart.js). Flags from `claude --help`, 2.1.352, 2026-12-24.
+ *
+ * Read only by what the session has, not by what it is told: --tools gives it three reading tools, the others are denied by
+ * name too (an agent file lists Bash), no MCP server is loaded, and dontAsk refuses what would need a yes. readEvent then
+ * checks the tools and agents the session itself lists. The hooks and the project's deny rules stay on.
+ */
+const helper = Object.freeze({
+  program: builder.program,
+  script: builder.script,
+  envPass: builder.envPass,
+  /** The agent with the model and effort a Claude Code host would start it with: the config's model, else the agent file's. */
+  settings(x) {
+    const agent = x.bare ? x.role : require('../../projectRoot.js').agentRef(x.role);
+    const file = agentFields(x.role, agent, x);
+    const model = ('model' in x ? x.model : D().modelFor(x.role)) ?? file.model;
+    const effort = x.effort ?? file.effort;
+    return { agent, model: model && model !== 'inherit' ? model : null, effort: EFFORTS.includes(effort) ? effort : null };
+  },
+  /** @param {object} p the run file (lib/reviewerStart.js) @returns {{ args: string[], input: string }} */
+  command(p) {
+    return {
+      args: [
+        '-p', '--output-format', 'stream-json', '--verbose',
+        '--agent', p.agent,
+        '--permission-mode', 'dontAsk',
+        '--tools', READ_TOOLS.join(','),
+        '--disallowed-tools', NOT_READ_ONLY.join(','),
+        '--strict-mcp-config',
+        ...(p.effort ? ['--effort', p.effort] : []),
+        ...(p.model ? ['--model', p.model] : []),
+        // The review package, and the plugin's own docs the security reviewer's prompt points at.
+        '--add-dir', require('node:path').dirname(p.prompt_file), require('node:path').resolve(__dirname, '..', '..', '..', '..', '..'),
+      ],
+      input: p.input,
+    };
+  },
+  /** One stream-json row: as the builder's, with `agent` and `readOnly` from the session's first row and the answer's `text`. */
+  readEvent(raw, p) {
+    const e = builder.readEvent(raw, {});
+    if (raw.type === 'system' && raw.subtype === 'init') return { ...e, agent: Array.isArray(raw.agents) && raw.agents.includes(p.agent), readOnly: Array.isArray(raw.tools) && raw.tools.every((t) => READ_TOOLS.includes(t)) };
+    return e.finished ? { ...e, text: typeof raw.result === 'string' ? raw.result : null } : e;
+  },
+});
+
 module.exports = {
   id: 'claude',
+  builder,
+  helper,
   wakeLines,
   scheduleLines,
   // Optional: a fix round can continue the agent that delivered (lib/fixRound.js). An adapter without it always gets a

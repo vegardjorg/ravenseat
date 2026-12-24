@@ -301,14 +301,14 @@ describe('xreview now and status (ADV-REVIEW-1)', () => {
     expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
   }, 60_000);
 
-  it('a program that runs past its time limit is ended with what it started, and a git read past its limit gives nothing', () => {
+  it('a program is started as a helper run; past its time limit it is ended with what it started, and a git read past its limit gives nothing', () => {
     const p = withCommits();
     const url = pathToFileURL(path.join(ROOT, 'scripts', 'orchestrator', 'cli', 'advReview.mjs')).href;
     const pids = path.join(p.folder, 'pids.json');
     const slow = path.join(p.folder, 'slow.cjs');
     fs.writeFileSync(slow, `const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit' });
 require('node:fs').writeFileSync(${JSON.stringify(pids)}, JSON.stringify([process.pid, child.pid]));
-console.log('started');
+console.log('started, helper: ' + process.env.RAVENSEAT_HELPER_RUN);
 setTimeout(() => {}, 60000);
 `);
     const script = path.join(p.folder, 'limit.mjs');
@@ -320,7 +320,8 @@ console.log('ANSWER ' + JSON.stringify({ run, git }));
     const r = p.script(script);
     const line = r.out.split('\n').find((l) => l.startsWith('ANSWER '));
     expect(line, r.error + r.out).toBeTruthy();
-    expect(JSON.parse(line!.slice(7))).toEqual({ run: { code: null, tail: 'started\n', timedOut: true }, git: [null, 'export const one = 1;\n'] });
+    // The mark tells the hooks of the program that its prompt is not the owner's (clients/codex/policyCodex.js).
+    expect(JSON.parse(line!.slice(7))).toEqual({ run: { code: null, tail: 'started, helper: 1\n',timedOut: true }, git: [null, 'export const one = 1;\n'] });
     const started = JSON.parse(fs.readFileSync(pids, 'utf8')) as number[];
     return vi.waitFor(() => expect(started.filter((pid) => pidAlive(pid))).toEqual([]), { timeout: 10_000, interval: 200 });
   }, 60_000);

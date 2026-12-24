@@ -754,6 +754,20 @@ describe('AUTO-PARK-2 item 1: every no-agent wait that blocks a waiting task is 
   });
 });
 
+describe('ASK-LESS-1: a fix-round question with files is no file grant', () => {
+  it('"Keep the guard" on a parked task is not read as a declined grant, and a real grant card still is', () => {
+    const { grantAnswer } = require('../../../../plugin/scripts/orchestrator/lib/autoUnblock.js');
+    const queue = (source: string) => ({
+      question: { Q: { type: 'question', source, actions: { Change: { task: 'A', addFiles: ['a.js'] } } } },
+      tasks: [{ id: 'A', status: 'review', parked: { by: 'auto-unblock', wait_on: ['Q'], reason: 'x' } }],
+    });
+    const cap = queue('fix-round cap (A)');
+    for (const picked of ['Keep', 'Change']) expect(grantAnswer(cap, 'Q', { picked, applied: true }), picked).toEqual([]);
+    expect(cap.tasks[0].parked).not.toHaveProperty('grant');
+    expect(grantAnswer(queue('track'), 'Q', { picked: 'Keep' })).toMatchObject([{ id: 'A', approved: false }]);
+  });
+});
+
 describe('AUTO-PARK-2 item 2: soft overlap instead of a block', () => {
   afterEach(hard);
 

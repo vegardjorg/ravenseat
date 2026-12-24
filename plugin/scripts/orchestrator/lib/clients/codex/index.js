@@ -17,11 +17,12 @@
 // Every adapter exports the contract in lib/clients/index.js; lib/__tests__/clientContract.test.ts checks this one too.
 // Tested in lib/__tests__/clientCodex.test.ts.
 //
-// CX-INT-1 added, inert (nothing in the core calls them; the registry and the flow above are unchanged):
-// createConnection, an overlay that names the host, the worker and the source client of old data over the registry
-// (build plan B1), and readiness, what is still unverified. The hook codec (./hooks.js, ./policy.js, ./patchPaths.js,
-// ./bridge.cjs, ./setupPlan.js) and the exec event reader (./events.js) sit next to this file, not in its exports, so
-// capabilities.hooks stays false and the registry never loads them. Tested in lib/__tests__/clientCodexConnection.test.ts.
+// CX-INT-1 added (the registry and the flow above are unchanged): createConnection, an overlay that names the host, the
+// worker and the source client of old data over the registry (build plan B1), and readiness, what is still unverified.
+// The hook codec (./hooks.js, ./policy.js, ./policyCodex.js, ./patchPaths.js, ./bridge.cjs, ./setupPlan.js) and the exec
+// event reader (./events.js) sit next to this file, not in its exports, so capabilities.hooks stays false and the registry
+// never loads them. The hooks run in a Codex session once the owner has run `ravenseat setup --client codex --apply`
+// (./setupApply.js, CDX-HOST-1); not tried in a real one yet. Tested in lib/__tests__/clientCodexConnection.test.ts.
 // CLIENT-EVENTS-1: readOutput reads a launched run's output file through ./events.js (loaded on first use); receive
 // calls it through lib/trackActivity.js outputResult. Tested in lib/__tests__/clientEvents.test.ts.
 // =============================================================
@@ -35,7 +36,7 @@ const M = require('./mission.js');
  *   sandbox           true: the OS sandbox (read-only here) holds the agent, not the queue's hooks
  *   resume            false: a fix round is a new run; `codex exec resume` is not used until it is checked
  *   usage             false: token use is not read (no price source chosen); cost shows as not measured
- *   hooks             false: the plugin's hooks do not run inside Codex
+ *   hooks             false: the queue does not count on its hooks in a Codex run (the owner installs them, ./setupApply.js)
  *   cloud             false: ravenseat cloud starts Claude Code sessions only
  *   structuredOutput  false: the report is the final message as text, with a RESULT line
  */
@@ -146,6 +147,8 @@ function dispatch(d) {
  * ADV-REVIEW-1 (lib/advReview.js): may the adversarial review send code here, and the run it starts by itself: read-only,
  * as an argument list. Whether Codex is installed and signed in shows when it runs. --skip-git-repo-check (in `codex exec
  * --help`, codex-cli 0.179.0): `cwd` is the package folder, which is outside a repo when the data folder is.
+ * cli/advReview.mjs exec marks the run as a helper (RAVENSEAT_HELPER_RUN), so a Codex with Ravenseat's hooks does not judge it
+ * as the orchestrator (./policyCodex.js).
  * `script`: what an npm install runs behind the .cmd file on Windows. `envPass`: the names it needs on top of the basic
  * environment (lib/outsideEnv.js): where its sign-in is, or the key that stands in for it. `reviewNote`: what
  * `xreview now` says when it starts this agent.
@@ -232,15 +235,16 @@ function relayWord() {
 }
 
 /**
- * HN-5: how a Codex host is woken when `ravenseat wait` exits (cli/wait.mjs). Unknown: whether an interactive Codex
- * session wakes on a background exit is not tried (readiness.automaticWakeupVerified), so no method is claimed here.
- * @param {{ cli: string }} ctx
+ * HN-5: how a Codex host waits for `ravenseat wait` (cli/wait.mjs). Codex promises no wake-up when a command ends (not
+ * tried, readiness.automaticWakeupVerified), so the session keeps its turn open, as ./ORCHESTRATOR.md says (CDX-HOST-1).
+ * @param {{ command: string }} ctx
  * @returns {string[]}
  */
-function wakeLines({ cli }) {
+function wakeLines({ command }) {
   return [
-    'Wakeup: unknown for a Codex host (not tried in a real run: does a Codex session wake when a background command exits?). ' +
-      `Do not count on it: check the board, or run ${cli} resolutions --unlogged, yourself.`,
+    'Wakeup: Codex promises none when a command ends (from its docs, not tried in a real run), so the session waits in short steps: ' +
+      `keep the turn open, run ${command}, and wait on it with empty polls of at most five minutes each. When it ends, run ravenseat pulse-check. ` +
+      'Do not build on codex queue --resume: it exits 0 also when it resumed nothing, so its exit code proves nothing.',
   ];
 }
 
@@ -262,7 +266,7 @@ function scheduleLines(l) {
 
 /**
  * What is verified on a real Codex (build plan A1 to A5); every flag turns true only after a recorded probe.
- *   hookBridgeRegistered     no Codex hook runs ./bridge.cjs (no setup writes ./setupPlan.js's plan)
+ *   hookBridgeRegistered     setup --client codex --apply registers ./bridge.cjs; no real Codex has run it yet
  *   hookPayloadVerified      the payload and answer shapes in ./hooks.js are read from docs, not seen
  *   nativeExecutionVerified  a Codex host starting an agent in a given worktree (A1) is not tried
  *   execEventsVerified       true (CXW-2): the `codex exec --json` stream ./events.js reads matched one real read-only

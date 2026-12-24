@@ -43,6 +43,18 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Small guard corrections: no plugin question for a file written after `mkdir`, a large skill passes when the transcript cannot be read, `cmd //c` counts as `cmd /c` in the secret read check, and a chat line that answers one question twice is asked about again.
 - Board: your own plugins get the choice to stop the step, and any plugin keeps it when turned off and on; new prices show without a restart; the board is lighter with a large archive.
 - In Antigravity the add-to-queue skill now starts with the same note as the other skills: a yes in the chat is no approval.
+- The page-shots sample names every link to remove first when two worktrees are left, and cuts an address with a ' in it.
+- A plugin that returns the command `board` no longer holds up its own next commands.
+- A Claude review answer wakes a session that runs plain `ravenseat wait`, a review from the board that no session ever started ends after 3 hours, a queued message you took back no longer holds a later "push", and the code triage of a pack also checks the pack's own files.
+- The docs for the board, the Checks tab and Settings describe the tabs, names and pictures of today's board.
+- A merged track's folder stays while a test run in the gate queue still uses it, and the next cleanup after the run removes it; the merge never waits for it.
+- When the orchestrator is not Claude Code, `ravenseat wait` now says when each reviewer and triage helper Ravenseat started has ended, done or not, once.
+- When the orchestrator is not Claude Code, `ravenseat fill` starts its triage helpers itself, as `ravenseat triage <id> --prompt` does.
+- Foundry, an auth token and a company gateway now count as a 5 minute prompt cache, so long waits are cut to fit
+- The cleanup after a merge keeps a worktree that a running `ravenseat heavy --now` still uses
+- A file under a freeze heading stays frozen when a rule line stands between them, and under a freeze sentence without a colon
+- A fix round in a Jest project names a test command that a track may run
+- A mission line above a file list, such as "The files are shared, so do not touch them" or "Files not to touch", keeps the files out of the task again, and a line that only says what a script does no longer does
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
@@ -68,6 +80,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The Antigravity package and the Codex instructions now describe the whole queue loop in that client's own tool names, and say that approvals are given on the board or in your own terminal
 - A proposal from a plugin is never accepted automatically, also when your rules for automatic acceptance fit it. The same holds for a task it is packed or folded into, and for imported GitHub issues there.
 - `linear-sync` 1.2.0 makes no issue for a task the plugin `linear` imported, and a warning shows when both are on.
+- The README and the board guide show today's board, with new pictures of Statistics, Plugins and the Timeline.
+- You get fewer needless questions: a finding you answered is not asked about again once its own reviewer names it as fixed, "do not name X" is no longer read as a ban on changing X, a question about a guard change lists the protected files your one answer adds, and a stale task the queue made itself closes when its note points at something new on the main branch, and is listed for you.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive
@@ -75,6 +89,14 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Your chat lines count more exactly: a line typed before a held push never answers it, and a short yes never answers an older question when a newer one was written in quotes or code.
 - The Playwright sample asks git for uncommitted changes with the same cleaned environment as the tests.
 - The push guard reads a command behind `cmd //c`, the form Git Bash on Windows needs, the same way as behind `cmd /c`.
+- What a plugin writes on a task says which plugin wrote it and is never read as your yes to a file, held reviewer reports are marked with a code of their own, and the code review by other models also stops at a short line of a private key.
+- The stored board key stays out of an agent's reach also through `ravenseat heavy -- <command>` and `git interpret-trailers`
+- An Antigravity session that runs the queue can no longer push, approve as the owner, write the queue's own files or read closed files, and it is reminded once to run `ravenseat takeover`.
+- In an Antigravity session, a search that names a queue file and hands it to another program is refused in more spellings, and a read of a queue file passes only by the program's plain name (`grep`, not `grep.exe`, `/usr/bin/grep` or `Git log`).
+- A file named under a heading such as "Do not touch" or "Frozen files" stays off limits also when its line only says not to name it.
+- On an Antigravity host, more spellings of a line that names a queue state file are recognized, and the broken config can be read by its file address
+- On a Codex host, a push is recognised under more tool and argument names, and in a list of several lines
+- On an Antigravity host, a search glob that matches a queue state file without spelling its name counts as naming it
 
 ### Added
 - A hook can be a plugin in its own folder with a title, version, events and the environment names it needs; `ravenseat plugins` lists them and turns them on and off, and `ravenseat hooks --help` now answers.
@@ -104,6 +126,13 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - After a cut-off session, the takeover picture and `pulse-check` name the merge that was cut off with the command that goes on, and the reviewer that has not reported; `receive` on an unchanged commit says who has reported already.
 - Answer the queue from Telegram: the plugin `telegram` sends each owner question and proposed task to your private chat, and a tap or a reply is your answer.
 - The plugin `linear` turns a Linear issue with a label into a proposed task that you accept, and moves the issue to in progress, done or cancelled with the task. A proposal you turn down leaves its issue as it is.
+- An orchestrator that is not Claude Code can have Ravenseat start Claude Code for a task in the background, and `ravenseat wait` says when it is done, or that it is not and why.
+- A queue, archive or plan file that a newer Ravenseat wrote is no longer written over by an older one: the command says to update the plugin.
+- When another client than Claude Code is the orchestrator, Ravenseat starts the Claude Code reviewers itself, read only, and a reviewer that fails or answers nothing counts as a missing review.
+- `ravenseat setup --client codex --apply` now installs the queue's guards, the orchestrator instructions and command rules in your Codex folder, and `--undo` puts your own files back; not tried in a real Codex session yet.
+- `ravenseat doctor` warns when your company's managed settings switch off Ravenseat's hooks or its permission rules
+- A docs page about work accounts (Team, Enterprise, API key, cloud providers), with what is not tried yet
+- Hold one delivered task back from automatic merge while a question about it is open: `ravenseat pause --merges --task <id> --reason "<why>"`; the other tasks merge as before
 
 ## 0.34.0 (2026-12-22)
 

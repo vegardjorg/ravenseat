@@ -391,7 +391,8 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     const { decideWrite } = await import('../../../../plugin/scripts/orchestrator/hook-write-guard.mjs');
     const { decideShell } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
     claudeWrite = decideWrite;
-    guards = async () => ({ decideWrite, decideShell });
+    const { decideRead } = (await import('../../../../plugin/scripts/orchestrator/hook-read-guard.mjs')) as unknown as { decideRead: unknown };
+    guards = async () => ({ decideWrite, decideShell, decideRead });
   });
   afterAll(() => {
     fs.rmSync(path.dirname(root), { recursive: true, force: true });
@@ -444,18 +445,18 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     }
   });
 
-  it('a conversation the queue does not know is the main session: ordinary work passes, a control file asks (AC4)', async () => {
+  it('a conversation the queue does not know is the main session: ordinary work passes, a control file is refused (AC4)', async () => {
     const host = hostWith();
     // A Codex run with the same id is no Antigravity run.
     for (const id of ['conv-user', 'conv-codex']) {
-      for (const rel of ['src/a.js', 'data/queue.json']) expect(await ask(host, id, 'write_file', { Path: path.join(root, rel) })).toEqual({});
+      expect(await ask(host, id, 'write_file', { Path: path.join(root, 'src', 'a.js') })).toEqual({});
       expect(await ask(host, id, 'run_command', { CommandLine: 'git status' })).toEqual({});
       expect(await ask(host, id, 'invoke_subagent', { Role: 'x' })).toEqual({});
-      // vitest.config.mjs turns the dialogs on (CQ_TEST_DIALOG); the shipped default is a deny (antigravityBridge.e2e).
-      expect((await ask(host, id, 'write_file', { Path: path.join(root, 'CLAUDE.md') })).decision).toBe('force_ask');
+      // AGY-HOST-1: a deny on this host also with the dialogs on (vitest.config.mjs sets CQ_TEST_DIALOG).
+      for (const rel of ['CLAUDE.md', 'data/queue.json']) expect((await ask(host, id, 'write_file', { Path: path.join(root, rel) })).decision, rel).toBe('deny');
     }
     const asksOff = hostWith({ config: () => ({ ...config(), approvals: { ask: false } }) });
-    expect(await ask(asksOff, 'conv-user', 'write_file', { Path: path.join(root, 'CLAUDE.md') })).toEqual({});
+    expect((await ask(asksOff, 'conv-user', 'write_file', { Path: path.join(root, 'CLAUDE.md') })).decision).toBe('deny');
   });
 
   it('away mode: a control file write of the main session is a deny that queues the ask', async () => {
@@ -974,11 +975,11 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     expect(seen).toEqual([root, second]);
     delete answers[second];
     answers[root] = { decision: 'ask', reason: 'first', rule: 'r' };
-    expect((await run()).decision).toBe('force_ask');
+    expect(await run()).toMatchObject({ decision: 'deny', reason: expect.stringContaining('first') });
     expect(seen).toHaveLength(4);
   });
 
-  it('the stored board key is closed to a queue agent by read_file and in a shell line, and open to the main session', async () => {
+  it('the stored board key is closed to a queue agent and to the main session, by read_file and in a shell line', async () => {
     const key = path.join(root, 'data', 'board.key');
     fs.writeFileSync(key, 'fake-key');
     recorded.length = 0;
@@ -990,10 +991,9 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
       ['run_command', { CommandLine: `cat ${path.join('..', 'data', 'board.key')}`, Cwd: 'src' }],
     ];
     for (const [tool, args] of calls) {
-      expect((await ask(hostWith(), 'conv-track', tool, args)).reason, JSON.stringify(args)).toContain('the stored board key');
-      expect(await ask(hostWith(), 'conv-user', tool, args), JSON.stringify(args)).toEqual({});
+      for (const id of ['conv-track', 'conv-user']) expect((await ask(hostWith(), id, tool, args)).reason, `${id} ${JSON.stringify(args)}`).toContain('the stored board key');
     }
-    expect(recorded.map((r) => `${r.guard} ${r.rule}`)).toEqual(calls.map(() => 'secrets key-file-read'));
+    expect(recorded.map((r) => `${r.guard} ${r.rule}`)).toEqual(calls.flatMap(() => ['secrets key-file-read', 'secrets key-file-read']));
     expect(await ask(hostWith(), 'conv-track', 'read_file', { Path: path.join(root, 'src', 'a.js') })).toEqual({});
   });
 
@@ -1010,8 +1010,7 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
       { Path: path.join(root, 'src', 'a.js'), Also: ['data/board.key'] }, // a known path beside it hides nothing
     ];
     for (const args of forms) {
-      expect((await ask(hostWith(), 'conv-track', 'read_file', args)).reason, JSON.stringify(args)).toContain('the stored board key');
-      expect(await ask(hostWith(), 'conv-user', 'read_file', args), JSON.stringify(args)).toEqual({});
+      for (const id of ['conv-track', 'conv-user']) expect((await ask(hostWith(), id, 'read_file', args)).reason, `${id} ${JSON.stringify(args)}`).toContain('the stored board key');
     }
     for (const args of [{ Files: ['src/a.js', 7, null] }, { Uri: 'file://src/a%2Ejs' }, { Uri: pathToFileURL(path.join(root, 'src', 'a b.js')).href }]) {
       expect(await ask(hostWith(), 'conv-track', 'read_file', args), JSON.stringify(args)).toEqual({});
@@ -1033,10 +1032,11 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     ];
     for (const [Uri, why] of cases) {
       for (const args of [{ Uri }, { Files: ['src/a.js', { Uri }] }]) {
-        const answer = await ask(hostWith(), 'conv-track', 'read_file', args);
-        expect(answer.decision, JSON.stringify(args)).toBe('deny');
-        expect(answer.reason, JSON.stringify(args)).toContain(why);
-        expect(await ask(hostWith(), 'conv-user', 'read_file', args), JSON.stringify(args)).toEqual({});
+        for (const id of ['conv-track', 'conv-user']) {
+          const answer = await ask(hostWith(), id, 'read_file', args);
+          expect(answer.decision, `${id} ${JSON.stringify(args)}`).toBe('deny');
+          expect(answer.reason, `${id} ${JSON.stringify(args)}`).toContain(why);
+        }
       }
     }
   });

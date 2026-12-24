@@ -20,7 +20,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 
 import {
-  a, autoCleanFocus, BASE, branchFor, branchInfo, CE, CH, CONFIG, CLI, cut, die, edit, focusCleanOut, FOLDER, git, GIT_ROOT, HERE, L, MIGR,
+  a, autoCleanFocus, BASE, branchFor, branchInfo, CE, CH, CONFIG, CLI, cut, die, edit, focusCleanOut, FOLDER, git, GIT_ROOT, HERE, L, MAIN_TREE, MIGR,
   missionFile, parallelWarning, positional, pulseCursor, read, readCursor, require, startCheckLines, TIME_LOG, uncommittedPaths, val, values,
   WIDTH, writeExternalWarning,
 } from './context.mjs';
@@ -32,7 +32,7 @@ import { autoPack } from './batch.mjs';
 import { askedLine, recordCodeVerdicts, triageReason, triageState, writeTriageSteps } from './triage.mjs';
 import { detectPushes, logEvent, logLoad, logQueueSession } from './events.mjs';
 import { roundHintLines } from './events.mjs';
-import { registerQuietly } from './reviewItem.mjs';
+import { fixedByOwnReviewer, registerQuietly } from './reviewItem.mjs';
 import { tryAutoCloudSend } from './cloudParts.mjs';
 
 // The accepted git baseline: recorded silently on first use, before anything starts (lib/gitSurfaceBaseline.js).
@@ -943,7 +943,7 @@ export async function cmdFill() {
     else if (L.orchestratorStatus(readCursor()).active) pulseCursor('fill (nothing to start)');
     resolveWarning();
     parallelWarning({ fill: true });
-    for (const l of CL.sameTurnLines([], triageOut.agents)) console.log(l);
+    for (const l of fillStartLines([], triageOut.agents, { size: Infinity })) console.log(l);
     process.exit(0);
   }
   const queue = after;
@@ -962,7 +962,17 @@ export async function cmdFill() {
   parallelWarning({ fill: true });
   // Launch externally via tracks.launch when configured; print in-chat agent lines for remaining descriptors + triage.
   const { unlaunched } = launchDescriptors(descriptors, { scratch, reason: 'fill', rollbackOnFail: true });
-  for (const l of staggeredStartLines(unlaunched, triageOut.agents)) console.log(l);
+  for (const l of fillStartLines(unlaunched, triageOut.agents)) console.log(l);
+}
+
+/**
+ * fill's last lines: the agents to start. A host that cannot run the triage helpers as its own agents gets them started by
+ * Ravenseat, as `triage <id> --prompt` does (HOST-REV-2, lib/reviewerStart.js); a Claude Code host gets the lines it always did.
+ * @param {{ size?: number, hostAdapter?: object|null, deps?: object }} [o] deps: triageLines' own, for tests
+ */
+export function fillStartLines(descriptors, helpers, { size = STAGGER_SIZE, hostAdapter = null, deps = {} } = {}) {
+  const started = require('./lib/reviewerStart.js').triageLines(helpers, { root: MAIN_TREE, cfg: CONFIG, cli: CLI }, deps);
+  return [...(started ?? []), ...staggeredStartLines(descriptors, started ? [] : helpers, size, { hostAdapter })];
 }
 
 /** FILL-CONT: at most this many agent starts per turn; more are printed as groups (staggeredStartLines). */
@@ -1871,8 +1881,9 @@ export function cmdResume() {
   const EROUTE = require('./lib/errorRoute.js');
   if (DC.systemClosedRounds(queue, o).length) { edit((q) => { DC.reopenRoundQuestions(q, q.tasks.find((y) => y.id === id)); }); DC.reopenRoundQuestions(queue, o); }
   const routeCauses = EROUTE.resumeCauses(fixTask, { from: fromList, cause: causeFlag });
+  const fixed = reason === 'fix' ? fixedByOwnReviewer(fixTask) : [];
   if (reason === 'fix' && !again) {
-    const cap = DC.fixCap(fixTask, queue, CONFIG, { causes: routeCauses });
+    const cap = DC.fixCap(fixTask, queue, CONFIG, { causes: routeCauses, fixed });
     if (!cap.allowed && (queue.resolved ?? []).includes(cap.questionId))
       die(`${id}: the owner answered ${cap.questionId} with "${queue.resolutions?.[cap.questionId]?.answer}"; no fix round is started. To lift it, the owner answers that question again: ravenseat resolve ${cap.questionId} --choice 1 --by owner, then ravenseat resume ${id} --reason fix.`);
     if (cap.byOwner) { const gone = DC.withdrawRoundQuestions(queue, o); if (gone.length) { edit((q) => { DC.withdrawRoundQuestions(q, q.tasks.find((y) => y.id === id)); }); console.log(DC.withdrawnRoundLine(gone)); } }
@@ -1882,7 +1893,7 @@ export function cmdResume() {
         : null;
       edit((q) => {
         const x = q.tasks.find((y) => y.id === id);
-        const s = L.setQuestion(q, DC.capQuestion(x, cap, { lastFailure: last }));
+        const s = DC.registerCapQuestion(q, x, cap, { lastFailure: last });
         if (s.error.length) die(`Could not register the owner question: ${s.error.join('; ')}`);
         if (!(x.waiting_on ?? []).includes(cap.questionId)) x.waiting_on = [...(x.waiting_on ?? []), cap.questionId];
         const ob = L.openBlock(x, 'owner-question', { note: `fix-round cap ${cap.used}/${cap.max} (${cap.questionId})` });
@@ -1922,7 +1933,7 @@ export function cmdResume() {
     const signature = FP.failureSignature({ doneCheck, gateCheck, findingsText });
     plateauFields = { ...(tip ? { tip } : {}), ...(signature ? { signature } : {}) };
     const known = AT.deriveRunning(o.attempts, resumeRows, { taskId: id }).attempts;
-    const p0 = FP.plateauOn(CONFIG) && !DC.fixCap(fixTask, queue, CONFIG, { causes: routeCauses }).byOwner ? FP.plateauOf(o, { tip, signature, attempts: known }) : null;
+    const p0 = FP.plateauOn(CONFIG) && !DC.fixCap(fixTask, queue, CONFIG, { causes: routeCauses, fixed }).byOwner ? FP.plateauOf(o, { tip, signature, attempts: known }) : null;
     // AUD-B1-3 (2): --new-agent after a continued round is the fallback for an agent the continue could not reach, so the
     // unchanged tip is no proof that round ran: no "committed nothing" plateau (a same-failure plateau still asks).
     const p = p0?.kind === 'tip' && AT.newAgentAfterContinue(o.resumed, a.includes('--new-agent')) ? null : p0;
@@ -2009,6 +2020,8 @@ export function cmdResume() {
       findingsText,
       changedFiles: diffNames,
       mirrorPairs: CONFIG.mirrorPairs ?? CONFIG.tasks?.mirrorPairs ?? null,
+      // The plugin's source repo, by the same file as setup.mjs isPluginSource.
+      isPluginSource: fs.existsSync(path.join(GIT_ROOT, 'plugin', '.claude-plugin', 'plugin.json')),
       doneCheck,
       gateCheck,
       reason,
@@ -2081,11 +2094,22 @@ export function cmdResume() {
   // HF2-PARK (A3): the plateau tip is the tip this round starts from (after the WIP save and the sync), so the next
   // round's "committed nothing" check compares with it and not with the tip before the orchestrator's own commits.
   if (plateauFields.tip) plateauFields = { ...plateauFields, tip: git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) || plateauFields.tip };
-  // The gates the round reruns before it reports: the quick gates and the task's done command.
-  const gates = { quick: CONTROLS.commandsOf(CONFIG.gates?.quick), done: o.done_when ? String(o.done_when) : null };
+  const FR = require('./lib/fixRound.js');
+  // The gates the round reruns before it reports: the quick gates, the task's done command and the command for named test
+  // files, the same for a continued agent and a new one.
+  let rootFiles = [];
+  try {
+    rootFiles = fs.readdirSync(GIT_ROOT);
+  } catch {
+    // error-ignored: a root that cannot be listed names no test command
+  }
+  const gates = {
+    quick: CONTROLS.commandsOf(CONFIG.gates?.quick),
+    done: o.done_when ? String(o.done_when) : null,
+    runFiles: FR.roundRunFiles({ runFiles: CONFIG.tests?.runFiles, rootFiles, packageText: readText(path.join(GIT_ROOT, 'package.json')) }),
+  };
   // ---- Continuation first (lib/fixRound.js): the agent that delivered gets only the fix list, when it is still
   // addressable and its cache is warm. Otherwise a new agent below, with a short mission.
-  const FR = require('./lib/fixRound.js');
   const adapter = adapterFor(o);
   const deliverer = reason === 'fix' ? FR.lastTrackAgent(roundRows, id) : null;
   const transcriptPath = deliverer ? findTranscript(deliverer.agent, CL.clientsByAgent(roundRows).get(deliverer.agent)) : null;
@@ -2121,8 +2145,6 @@ export function cmdResume() {
     if (briefAnswer) work.unshift(`**The owner answers the track's question:** ${briefAnswer}`, '');
     const briefFile = path.join(scratch, `fix-${id}-r${round}.md`);
     const reportFolder = found.report?.folder ?? path.join(scratch, deliverer.track ?? id);
-    const hasVitest = fs.existsSync(path.join(GIT_ROOT, 'vitest.config.ts')) || fs.existsSync(path.join(GIT_ROOT, 'vitest.config.mjs'));
-    const runFiles = CONFIG.tests?.runFiles ?? (hasVitest ? null : '');
     fs.writeFileSync(
       briefFile,
       FR.continueBrief({
@@ -2135,7 +2157,7 @@ export function cmdResume() {
         reviewFolder: packageToRead,
         reviewFiles,
         work,
-        gates: { ...gates, runFiles },
+        gates,
       }),
     );
     edit((q) => {

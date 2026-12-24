@@ -355,6 +355,29 @@ describe('the looks after a late beat', () => {
   });
 });
 
+// On POSIX the machine folder has a fixed name under the shared temp folder. The user id and the owner are stand-ins.
+describe('the gate queue folder of another user', () => {
+  const ME = 1000;
+  const as = (over: object) => ({ uid: ME, fsImpl: { ...fs, lstatSync: (p: string) => Object.assign(fs.lstatSync(p), { uid: ME, mode: 0o40700 }, over) } });
+  const low = { session: 's1', platform: 'linux', read: () => ({ onBattery: true, sleepMin: 10 }) };
+
+  it.each([['owned by another user', { uid: 1001 }], ['a link', { isSymbolicLink: () => true }]])('%s: nothing is written there or read from it', (_n, over) => {
+    fs.writeFileSync(path.join(dir, 'sleep-gaps'), `${JSON.stringify(LATE)}\n`);
+    SG.record({ start: START, end: END }, dir, as(over));
+    expect(SG.ledger(dir, as(over))).toEqual([]);
+    expect(SG.powerWarning({ ...low, dir, ...as(over) })).toBe(null);
+    expect(fs.readdirSync(dir)).toEqual(['sleep-gaps']);
+    expect(fs.readFileSync(path.join(dir, 'sleep-gaps'), 'utf8')).toBe(`${JSON.stringify(LATE)}\n`);
+  });
+
+  it("this user's own folder works, also when it is not there yet", () => {
+    const own = path.join(dir, 'gate');
+    SG.record({ start: START, end: END }, own, as({}));
+    expect(SG.ledger(own, as({}))).toHaveLength(1);
+    expect(SG.powerWarning({ ...low, dir: own, ...as({}) })).toMatch(/^WARNING/);
+  });
+});
+
 describe('the two files in the gate queue folder stay small', () => {
   it('both are cut to their newest rows, and the newest row is still read', () => {
     const big = (row: (i: number) => string) => Array.from({ length: 6000 }, (_, i) => row(i)).join('\n') + '\n';

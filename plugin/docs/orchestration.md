@@ -165,7 +165,17 @@ ravenseat triage <id> --verdict ready|done|stale|adjust [--note "<the agent's no
 - **ready:** the task can start (the next `fill`).
 - **adjust:** the note is added to the mission (`TRIAGE adjust (<date>): ...` in the track block's additions), then
   the task can start.
-- **done / stale** (the note is required): never closed by itself. An owner question `triage-<id>` is registered
+- **stale, on a task the queue made itself** (`added_by` is `ci watch` or `inspection agent`): it closes without a question
+  when the note points at evidence. Every `<path>:<line>` and commit must be on the base branch, and one of them must be
+  new to the task: a commit made after it was added, or a file its mission does not name and that changed on the base
+  branch after the task was added. The command checks no more than
+  that, so open them before you record the verdict, and record `ready` when they do not show that the task is stale.
+  The command prints `CLOSED AS STALE`: list that closing in the round text to the owner (`ravenseat set <id> waiting` puts
+  the task back; a closed inspection task makes its inspection entry rejected). It is asked about as below when a person
+  approved it, when the owner was asked about it before, when it is held or waits on something, when another task depends
+  on it, or for a CI task while a CI red is open or the CI state cannot be read. An inspection task your auto-accept rules
+  took is always asked about too, since no approver is stored on it.
+- **done / every other stale** (the note is required): never closed by itself. An owner question `triage-<id>` is registered
   with the choices "Close as done" (or stale), "Keep and start anyway" and "Rewrite"; the task waits on it.
   `ravenseat resolve triage-<id> --choice 1` cancels the task (`ravenseat set <id> waiting` puts it back), 2 makes it startable, 3
   parks it so the owner can `ravenseat edit` the mission and `ravenseat continue` it.
@@ -741,7 +751,7 @@ notification turn instead of a restart every 280 s. A `STALLED:` line keeps exit
 never green: run the same command again to resume the run. A `ravenseat merge` that landed but stopped at open wiring or
 review items prints `MERGED <id>: ...` first and exits 19 (action needed, not a failed merge): close the items, then
 `merge <id> --resume`. When the line has no `In the background:` part (a 5 min
-prompt cache: API key, Bedrock, Vertex, or `wait.cacheTtlSec: 300`), the 280 s foreground cadence is the cheaper one and
+prompt cache: API key, gateway, Bedrock, Vertex, Foundry, or `wait.cacheTtlSec: 300`), the 280 s foreground cadence is the cheaper one and
 stays. The same command on the same commit is never started twice while one runs. Details, the hard cap and how
 to turn it off: [queue.md, "Long calls: the wait mode"](queue.md#long-calls-the-wait-mode).
 

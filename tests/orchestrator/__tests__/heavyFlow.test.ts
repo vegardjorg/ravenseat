@@ -97,6 +97,29 @@ describe('ravenseat heavy', () => {
     expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
   });
 
+  it('WT-BUSY-1: its row has the cwd and the worktrees of the whole command, so a long command from the main checkout keeps the folder it names', () => {
+    const p = project();
+    const copy = path.join(p.folder, 'row.json');
+    const wt = path.join(p.folder, '.claude', 'worktrees', 'agent-abc123');
+    const js = "const e=process.env;require('fs').copyFileSync(require('path').join(e.CHECK_DIR,'slot-0','holder.json'),e.ROW_COPY)";
+    const files = Array.from({ length: 8 }, (_, i) => `tests/a-long-folder-name/file-${i}.test.ts`).join(' ');
+    const r = spawnSync(process.execPath, [QUEUE, 'heavy', '--', `${nodeLine(js)} -- ${files} --root ${wt}`], {
+      encoding: 'utf8',
+      env: { ...p.env, CHECK_DIR: p.queueRoot, ROW_COPY: copy },
+      cwd: p.folder,
+      timeout: 50_000,
+      windowsHide: true,
+    });
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+    const row = JSON.parse(fs.readFileSync(copy, 'utf8'));
+    expect(fs.realpathSync.native(row.cwd)).toBe(fs.realpathSync.native(p.folder));
+    expect(row.command).not.toContain('worktrees');
+    expect(row.worktrees).toEqual([path.join('.claude', 'worktrees', 'agent-abc123')]);
+    const { busyRun } = require(path.join(HERE, 'lib', 'tidy.js'));
+    expect(busyRun(wt, { cfg: {}, rows: [row] })).toMatch(/a live heavy run/);
+    expect(busyRun(`${wt}4`, { cfg: {}, rows: [row] })).toBeNull();
+  });
+
   it('waits for a slot held by a live process, says so, and runs once it is free', async () => {
     const p = project();
     const dir = path.join(p.queueRoot, 'slot-0');
@@ -215,7 +238,7 @@ function nowProject() {
     FORCE_COLOR: '1', CI: '', VITEST: '', VITEST_MODE: '', VITEST_POOL_ID: '', VITEST_WORKER_ID: '',
     NODE_OPTIONS: hiddenWindowsEnv({ RAVENSEAT_HIDE_WINDOWS: process.env.RAVENSEAT_HIDE_WINDOWS }, process.platform).NODE_OPTIONS ?? '',
     QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_TIME_LOG: path.join(folder, 'time.jsonl'),
-    QUEUE_GATE_QUEUE: 'on', QUEUE_GATE_QUEUE_DIR: queueRoot,
+    QUEUE_GATE_QUEUE: 'on', QUEUE_GATE_QUEUE_DIR: queueRoot, QUEUE_GATE_BEAT_MS: '200',
   };
   delete env.QUEUE_GIT;
   const heavy = (...args: string[]) => {
@@ -246,11 +269,72 @@ describe('ravenseat heavy --now (TOKEN-16)', () => {
     expect(r.out).toMatch(/ravenseat heavy: command exit 1; .*1 failed \| 20 passed \(21\).*full log: /);
     expect(r.out).not.toContain('passes 3');
     expect(r.out).not.toMatch(/\u001b\[/);
-    // The holders are untouched and no other slot was made.
-    expect(fs.readdirSync(p.queueRoot).sort()).toEqual(['fast', 'slot-0']);
+    // The holders are untouched and no other slot was made; its own row is gone with the run (SMALL8-REST-1).
+    expect(fs.readdirSync(p.queueRoot).sort()).toEqual(['fast', 'now', 'slot-0']);
+    expect(fs.readdirSync(path.join(p.queueRoot, 'now', 'waiting'))).toEqual([]);
     expect(fs.readdirSync(path.join(p.queueRoot, 'fast'))).toEqual(['slot-0']);
     expect(JSON.parse(fs.readFileSync(path.join(p.queueRoot, 'slot-0', 'holder.json'), 'utf8')).project).toBe('other');
     expect(Date.now() - t0).toBeLessThan(80_000);
+  }, 100_000);
+
+  it('general-RV39: a row in nowRoot is one busyRun reads, from either lane, and no lane counts it', () => {
+    const T = require(path.join(HERE, 'lib', 'tidy.js'));
+    const GQ = require(path.join(HERE, 'lib', 'gateQueue.js'));
+    const p = nowProject();
+    const wt = path.join(p.folder, '.claude', 'worktrees', 'agent-abc123');
+    const env = { QUEUE_GATE_QUEUE: 'on', QUEUE_GATE_QUEUE_DIR: p.queueRoot };
+    const roots = [{}, { QUEUE_GATE_LANE: 'fast' }].map((lane) => T.nowRoot(GQ.setupFrom({}, { ...env, ...lane })));
+    expect(roots).toEqual([path.join(p.queueRoot, 'now'), path.join(p.queueRoot, 'now')]);
+    // busyRun skips the row of its own process, so the row is the parent's, which lives as long as this test.
+    GQ.joinLine(roots[0], { pid: process.ppid, kind: 'heavy --now', cwd: wt, arrived: new Date().toISOString() });
+    const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, env);
+    try {
+      expect(T.busyRun(wt, { cfg: {} })).toMatch(/a live heavy --now run/);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    for (const lane of GQ.laneRoots(GQ.setupFrom({}, env))) expect(GQ.readLine(lane.root, { prune: false })).toEqual([]);
+  });
+
+  it('SMALL8-REST-1: while it runs, the cleanup keeps the folder it works in or names; a dead or unreadable row keeps nothing', () => {
+    const p = nowProject();
+    const wt = path.join(p.folder, '.claude', 'worktrees', 'agent-abc123');
+    fs.mkdirSync(wt, { recursive: true });
+    fs.writeFileSync(path.join(p.folder, 'vitest.config.mjs'), 'export default { test: { globals: true } };\n');
+    // Asked from inside the run, as the cleanup of another process would: lib/tidy.js reads the rows from the files.
+    const seen = path.join(p.folder, 'seen.json');
+    const waiting = path.join(p.queueRoot, 'now', 'waiting');
+    fs.mkdirSync(waiting, { recursive: true });
+    const gone = spawnSync(process.execPath, ['-e', ''], { env: cleanEnv({}), windowsHide: true }).pid;
+    const dead = path.join(waiting, `${gone}-1.json`);
+    fs.writeFileSync(dead, JSON.stringify({ pid: gone, kind: 'heavy --now', cwd: `${wt}4`, worktrees: [`${wt}4`] }));
+    fs.writeFileSync(path.join(waiting, '1-2.json'), '{ "pid": ');
+    // The dead row is put back before the question, so the reader is asked about one too. Then the run's own row is made
+    // old: only its heartbeat (200 ms here) makes it new again.
+    const ask =
+      `const fs = require('fs'); const dir = ${JSON.stringify(waiting)}; const rows = fs.readdirSync(dir);` +
+      `fs.writeFileSync(${JSON.stringify(dead)}, ${JSON.stringify(fs.readFileSync(dead, 'utf8'))});` +
+      `const T = require(${JSON.stringify(path.join(HERE, 'lib', 'tidy.js'))}); const cfg = { projectName: 'x' };` +
+      `process.env.QUEUE_GATE_QUEUE = 'on';` +
+      `const busy = [${JSON.stringify(wt)}, ${JSON.stringify(p.folder)}, ${JSON.stringify(`${wt}4`)}].map((f) => T.busyRun(f, { cfg }));` +
+      `const own = dir + '/' + rows.find((n) => n !== '1-2.json' && n !== ${JSON.stringify(path.basename(dead))});` +
+      `fs.utimesSync(own, 1, 1); const end = Date.now() + 10000;` +
+      `while (fs.statSync(own).mtimeMs < 5000 && Date.now() < end) await new Promise((r) => setTimeout(r, 50));` +
+      `fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ rows, busy, beats: fs.statSync(own).mtimeMs >= 5000 }));`;
+    const test = path.join(wt, 'one.test.js');
+    fs.writeFileSync(test, `import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nit('asks', async () => { ${ask} }, 30000);\n`);
+    const r = p.heavy('--now', '--', 'node', VITEST, 'run', '.claude/worktrees/agent-abc123/one.test.js');
+    expect(r.code, r.out + r.err).toBe(0);
+    const { rows, busy: [named, cwd, other], beats } = JSON.parse(fs.readFileSync(seen, 'utf8'));
+    expect(named).toMatch(/a live heavy --now run \(pid \d+\) still uses it/);
+    expect(cwd).toMatch(/a live heavy --now run/);
+    expect(other).toBeNull();
+    expect(beats, 'the heartbeat of the row').toBe(true);
+    // The start took away the row of the killed run, never one it cannot read; its own row is gone with the run.
+    expect(rows).not.toContain(path.basename(dead));
+    expect(rows).toHaveLength(2);
+    expect(fs.readdirSync(waiting).sort()).toEqual(['1-2.json', path.basename(dead)].sort());
   }, 100_000);
 
   it('--now on a line that is not a targeted run is refused with exit 2 and runs nothing', () => {

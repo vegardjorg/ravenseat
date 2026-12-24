@@ -234,8 +234,8 @@ describe('antigravity bridge with the shipped policy host (AGW-POLICY-HOST-1)', 
   });
 
   /** One tool call through the installed bridge and host, started in the folder of hooks.json as Antigravity does. */
-  const call = (conversationId: string, name: string, args: object, cwd = project, workspacePaths = [cwd]) => {
-    const input = JSON.stringify({ hookEventName: 'PreToolUse', conversationId, cwd, workspacePaths, toolCall: { id: 't', name, args } });
+  const call = (conversationId: string, name: string, args: object, cwd = project, workspacePaths = [cwd], rootConversationId?: string) => {
+    const input = JSON.stringify({ hookEventName: 'PreToolUse', conversationId, rootConversationId, cwd, workspacePaths, toolCall: { id: 't', name, args } });
     const ag = path.join(orch, 'lib', 'clients', 'antigravity');
     // CQ_TEST_DIALOG off: the shipped default, where an ask is a deny with one line.
     const r = runNode(path.join(ag, 'bridge.cjs'), ['--policy', path.join(ag, 'policyAntigravity.js')], { input, cwd: hooksDir, env: cleanEnv({ CQ_TEST_DIALOG: undefined }), timeoutMs: 30_000 });
@@ -294,11 +294,30 @@ describe('antigravity bridge with the shipped policy host (AGW-POLICY-HOST-1)', 
     const control = path.join(project, 'CLAUDE.md');
     const claude = claudeMain(control);
     expect(claude.permissionDecision).toBe('deny');
-    expect(call('conv-user', 'write_file', { Path: control, Content: 'x' })).toEqual({ decision: 'deny', reason: claude.permissionDecisionReason });
+    // Claude's words, and that the owner's yes in chat does not open it on this host (AGY-HOST-1).
+    const held = call('conv-user', 'write_file', { Path: control, Content: 'x' });
+    expect(held.decision).toBe('deny');
+    expect(held.reason).toBe(`${claude.permissionDecisionReason} In an Antigravity session a yes in chat does not open it: the owner does it from their own terminal or on the board.`);
     const other = path.join(tmp, 'other');
     expect(call('conv-user', 'write_file', { Path: path.join(other, 'CLAUDE.md'), Content: 'x' }, other)).toEqual({});
     expect(call('conv-user', 'run_command', { CommandLine: 'git push origin main' }, other)).toEqual({});
   });
+
+  it('a read the Claude read hook closes to an agent is closed to the orchestrator and to a subagent, in the same words (AGY-HOST-1)', () => {
+    const config = path.join(project, 'queue.config.json');
+    const before = fs.readFileSync(config, 'utf8');
+    fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(before), privatePaths: [{ path: 'ops/', read: false }], guards: { secretReads: 'block' } }));
+    for (const file of ['ops/plan.md', 'data/board.key', '.env'].map((f) => path.join(project, f))) {
+      const input = JSON.stringify({ hook_event_name: 'PreToolUse', agent_type: 'track', agent_id: 'a1', tool_name: 'Read', tool_input: { file_path: file }, cwd: project });
+      const r = runNode(path.join(orch, 'hook-read-guard.mjs'), [], { input, cwd: project, env: cleanEnv({ QUEUE_ROOT: project }), timeoutMs: 30_000 });
+      const claude = JSON.parse(r.stdout).hookSpecificOutput;
+      expect(claude.permissionDecision, file).toBe('deny');
+      for (const root of [undefined, 'conv-user']) {
+        expect(call(root ? 'conv-sub' : 'conv-user', 'read_file', { Path: file }, project, [project], root), file).toEqual({ decision: 'deny', reason: claude.permissionDecisionReason });
+      }
+    }
+    fs.writeFileSync(config, before);
+  }, 60_000);
 
   it('a time log that cannot be read is a deny, also when an archive beside it can (the real reader)', () => {
     const log = path.join(project, 'data', 'times.jsonl');

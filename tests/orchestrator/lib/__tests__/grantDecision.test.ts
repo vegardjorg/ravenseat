@@ -424,6 +424,25 @@ describe('OWNED-FILES-AUTO-1: tests that import an owned file, and the files nev
     expect(GD.isAutoGrant(d)).toBe(false);
   });
 
+  it('ASK-TEXT-1: the first-round and the fix-round text both say that a track never asks whether to split', () => {
+    const MT = require('../../../../plugin/scripts/orchestrator/missionText.js');
+    const template = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/docs/mission-template.md'), 'utf8');
+    const common = MT.makeQueueCommon(template, '/s', {});
+    for (const fix of [false, true]) {
+      const text: string = MT.filterClass(common, 'K', { fix });
+      expect(text.match(/Never ask whether to split: propose the task with `[^`]* add`(?: \(`help add`\))?, deliver the rest; the owner approves the proposal as usual\./g), `fix ${fix}`).toHaveLength(1);
+    }
+  });
+
+  it('ASK-TEXT-1: another task\'s file is still refused for every active owner, and the reason names the two ways on', () => {
+    const p = 'src/table.ts';
+    for (const status of ['running', 'picked', 'review']) {
+      const d = GD.grantDecision(t(), p, { tasks: [{ id: 'B-1', status, owned_files: [p] }], protectedPaths: STANDARD });
+      expect(d, status).toMatchObject({ decision: 'refuse', rule: 'other-task' });
+      expect(d.reason).toBe('owned by the active task B-1: write a WIRE line in the report, or wait until B-1 is merged');
+    }
+  });
+
   it('a test another active task owns is refused, import or not', () => {
     const p = 'src/__tests__/table.test.ts';
     expect(decide(p, files({ [p]: IMPORTS }), { tasks: [{ id: 'B-1', status: 'running', owned_files: [p] }] })).toMatchObject({ decision: 'refuse', rule: 'other-task' });
@@ -1066,6 +1085,61 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
     expect(GD.reviewGrantBrief([grants[0]])).not.toContain('assertions');
     expect(GD.reviewGrantBrief([])).toBeNull();
     expect(GD.reviewGrantBrief(null)).toMatch(/could not name them. Read the whole diff/);
+  });
+});
+
+describe('ASK-LESS-1: a sentence that only describes something gives no question', () => {
+  const O = 'plugin/scripts/orchestrator';
+  const ctx = { protectedPaths: WIDE, config: {}, readText: PLAIN };
+  const agreed = (mission: string, extra: Task = {}) => T({ id: 'AL-1', mission, owned_files: ['src/a.js'], ...extra });
+  const decide = (mission: string, p: string, extra: Task = {}) => GD.grantDecision(agreed(mission, extra), p, ctx);
+  const HOOKS = `${O}/usage/hooks.txt`;
+  const NAMES = 'Fix the refusal text: usage/hooks.txt:24, do not name the new refusal.';
+  const OUTSIDE = 'Check that unpacking never writes outside the plugin folder.';
+
+  it('acceptance 2: the two sentences of 24.12 give no question', () => {
+    expect(decide(NAMES, HOOKS).decision).toBe('grant');
+    expect(decide(OUTSIDE, `${O}/lib/hookSetup.js`).decision).toBe('grant');
+    expect(GD.forbidsChange(agreed(OUTSIDE), `${O}/lib/hookSetup.js`)).toBe(false);
+    // Under a title without an end mark, also by the bare file name.
+    for (const text of [NAMES, 'hooks.txt:24, do not name the new refusal.']) expect(GD.forbidsChange(agreed(text, { title: 'Shorter refusals' }), HOOKS), text).toBe(false);
+    for (const said of ['outside of the plugin directory', "outside the 'plugin' folder", 'outside plugin/'])
+      expect(GD.forbidsChange(agreed(`Never write ${said}.`), `${O}/lib/hookSetup.js`), said).toBe(false);
+  });
+
+  it('acceptance 3: a real ban on the file, its bare name or its folder still asks', () => {
+    const p = `${O}/lib/hookSetup.js`;
+    for (const text of [
+      `Do not name or change ${p}.`, 'Do not name or change hookSetup.js.', 'Do not print hookSetup.js, and edit nothing in it.', 'Never write in the plugin folder.',
+      'Do not mention hookSetup.js\nor touch it.', 'Do not name hookSetup.js / zap it.', 'Keep hookSetup.js unchanged, do not name it.', 'Never write outside the docs folder or in the plugin folder.', 'Never edit inside the plugin folder.',
+    ]) {
+      expect(GD.forbidsChange(agreed(text), p), text).toBe(true);
+      expect(decide(text, p).decision, text).toBe('ask');
+    }
+  });
+
+  // Built at run time: the names of the file kinds the owner alone gives away.
+  it.each([
+    ['the push guard', `${O}/lib/pushGuard.js`],
+    ['the push guard hook', `${O}/hook-push-guard.mjs`],
+    ['the approval code', `${O}/lib/approval/ownerLine.js`],
+    ['the grant rules', `${O}/lib/grantDecision.js`],
+    ['a CI file', '.github/workflows/ci.yml'],
+    ['a secret', 'config/secrets.json'],
+    ['an env file', 'config/.env'],
+    ['the queue config', 'queue.config.json'],
+    ['settings.json', '.claude/settings.json'],
+  ])('acceptance 6: %s is never granted by such a sentence, also in a mission the owner approved', (_label, p) => {
+    const owner = { approved_by: 'owner', approved: '2026-12-24T00:00:00.000Z' };
+    for (const extra of [{}, owner])
+      for (const text of [NAMES, OUTSIDE, `Do not print ${p}.`, `Do not name ${p} in the log.`, `Never write outside the plugin folder, and do not show ${p}.`])
+        expect(decide(text, p, extra).decision, text).toBe('ask');
+    // As before: named by its path in a plain sentence of an owner-approved mission.
+    if (p.includes('/')) expect(decide(`Change ${p}.`, p, owner)).toMatchObject({ decision: 'grant', rule: 'owner-approved' });
+  });
+
+  it('an auth file named only in such a sentence is not granted as named', () => {
+    expect(decide(`Do not print ${O}/lib/authSession.js.`, `${O}/lib/authSession.js`).decision).toBe('ask');
   });
 });
 

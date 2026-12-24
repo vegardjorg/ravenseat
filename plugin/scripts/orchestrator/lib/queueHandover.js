@@ -5,8 +5,8 @@
 // HANDOVER-LOG-RETIRE-1: the free-text note <dataFolder>/handover-ongoing.md is retired. No hook or command reads or
 // writes it; `handover now|write|archive` print RETIRED_LINE and exit 0. The one exception is `handover migrate`, an
 // owner-run, read-only import of an old note's rule and Important bullets into handover.json (the old file is left as it
-// is). Of the pure note functions below, migrateNote still uses split; nowPart, archive and archiveAddition are no
-// longer called by any command (kept with their tests, untouched, as HANDOVER-PRUNE-1 left them).
+// is). Of the pure note functions below, migrateNote still uses split; archive is no longer called by any command (kept
+// with its tests, untouched, as HANDOVER-PRUNE-1 left it).
 //
 // The history: handover-ongoing.md grows to thousands of lines when the orchestrator
 // logs every merge and decision in it, and a takeover or a compaction that reads the whole note pays for every one of
@@ -183,19 +183,6 @@ function nowLines(text) {
   return tighten(s.entries.flatMap((o) => o.lines));
 }
 
-/** The "Now" part as text (heading + content), cut at `max` lines; null when it is missing. */
-function nowPart(text, max = 60) {
-  const s = split(text).sections.find((x) => isNow(x.heading));
-  if (!s) return null;
-  const lines = nowLines(text);
-  const cut = lines.length > max;
-  return [
-    s.heading,
-    ...lines.slice(0, max),
-    ...(cut ? [`(… ${lines.length - max} more lines in the note)`] : []),
-  ].join('\n');
-}
-
 /**
  * The archiving (pure). Answer:
  *   { keep: <new note>, archive: { '<year-month>': <text to append> }, moved: <entries>, movedLines,
@@ -289,17 +276,6 @@ function archive(text, now = new Date(), { maxNow = NOW_MAX_LINES, ageMs = AGE_M
     warnings.push(`"Now" has ${now_.length} lines, the limit is ${maxNow}: shorten it (details belong in the log)`);
 
   return { keep, archive: archived, moved, movedLines, nowLines: now_ ? now_.length : null, warnings };
-}
-
-/** "2026-10-30 09:41" in local time, the way the note itself is written. */
-function localStamp(d) {
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-
-/** The text appended to an archive file (with a local time stamp for the run). */
-function archiveAddition(text, now = new Date()) {
-  return `\n<!-- archived ${localStamp(now)} from handover-ongoing.md (ravenseat handover archive) -->\n${text}`;
 }
 
 // RULED-OUT (owner 04.12: on by default, short and factual, not a diary): a track's handover.md may carry lines
@@ -786,7 +762,5 @@ module.exports = {
   split,
   activeTrial,
   nowLines,
-  nowPart,
   archive,
-  archiveAddition,
 };

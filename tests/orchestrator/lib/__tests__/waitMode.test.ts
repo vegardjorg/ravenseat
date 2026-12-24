@@ -574,6 +574,24 @@ describe('RUN-STOP-1: stop a run by its id', () => {
     expect(W.lockedBeat({ held: () => true, write: () => { throw new Error('disk'); } })).toBe(true);
   });
 
+  it('the heartbeat says which waiter beats: only wait --pulse holds a review answer, a plain wait lets it through', async () => {
+    const { heartbeat } = await import('../../../../plugin/scripts/orchestrator/cli/wait.mjs');
+    const AR = require('../../../../plugin/scripts/orchestrator/lib/advReview.js');
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-beat-mode-'));
+    made.push(folder);
+    const at = new Date().toISOString();
+    fs.writeFileSync(path.join(folder, 'adv-review.json'), JSON.stringify({ seq: 1, running: { id: 'AR-1', at, status: 'running', agents: { claude: { state: 'waiting', at, told: at, session: true } } } }));
+    const mission = 'Read C:/q/assignment-claude.md and follow it. Adversarial review AR-1 of main, read-only.';
+    const held = (pulse: boolean) => {
+      fs.writeFileSync(path.join(folder, W.HEARTBEAT_FILE ?? 'wait-heartbeat.json'), JSON.stringify(heartbeat({ startedAt: at, pulse })));
+      return AR.holdHandBack({ folder, mission, typeOf: () => 'reviewer-challenger' });
+    };
+    expect(heartbeat({ startedAt: at, pulse: false })).toMatchObject({ pid: process.pid, startedAt: at, mode: 'plain' });
+    expect(held(false)).toBeNull();
+    expect(held(true)).toMatch(/AR-1/);
+    cleanup();
+  });
+
   it('AUD-B2-2 (11c): a stopped run with unread output wakes nobody; a finished one still does', () => {
     const PR = require('../../../../plugin/scripts/orchestrator/lib/pulseRuns.js');
     const data = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-run-stop-data-'));

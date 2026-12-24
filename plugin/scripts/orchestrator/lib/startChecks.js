@@ -547,16 +547,162 @@ function filesNeedingOwner(task, files, { config = {}, tasks = [], isHotspot } =
 const FORBIDS =
   /(^|[^\p{L}])(do not|don't|dont|does not|doesn't|never|must not|mustn't|should not|shouldn't|may not|cannot|can't|not allowed|not to|without (?:changing|editing|touching|modifying)|leave\b.*\b(?:alone|untouched|as is)|ikke)(?=[^\p{L}]|$)/iu;
 
+/** A path or file name, with its `:line`, for DESCRIBES. A folder ends in "/", so "refusal/zap" is no path. */
+const PATH_TOKEN = '[`\'"]?(?:[\\w@.-]+/)*(?:[\\w@-]*(?:\\.[\\w-]+)+|[\\w@.-]+/)[`\'"]?(?::\\d+(?:-\\d+)?)?';
+const PLAIN_WORD = "[\\p{L}\\p{N}][\\p{L}\\p{N}'_-]*";
+/** What a plain sentence is about: a path, or "the new refusal". */
+const THING = `(?:(?:(?:the|a|an|any|this|its) )?${PATH_TOKEN}|(?:the|a|an|any|this|its) (?:${PLAIN_WORD} )?${PLAIN_WORD})`;
+/**
+ * ASK-LESS-1 (owner 24.12): "do not name|mention|show|print" is about what a text says, not about changing a file. The whole
+ * sentence must have this form: such a word, the thing, at most two places ("in the log") and the end. Before it only a
+ * path, or one plain order to change something ("Fix the refusal text: X:24, do not name the new refusal."). Everything
+ * else keeps the ban, so no list of joining words (/, |, so, while) or of words that freeze a file ("keep X unchanged, do
+ * not name it") has to be complete. The end is one group, `tail`, where CHANGES is looked for too.
+ */
+const DESCRIBES = new RegExp(
+  `^(?:(?:[-*+]|\\d+[.)]) )?(?:(?:fix|change|edit|update) ${THING}(?: (?:in|on|of) ${THING}){0,2}(?:[:,;]|,? and)? )?(?:${PATH_TOKEN}[:,;]? )?` +
+    `(?:do not|don't|dont) (?:name|mention|show|print) (?<tail>(?:${THING}|${PLAIN_WORD})(?: (?:in|on|of) (?:${THING}|${PLAIN_WORD})){0,2}[.!?]?)$`,
+  'iu',
+);
+/**
+ * The words for changing a file, by their start (own: owned, ownership). One of them after DESCRIBES in the same sentence
+ * keeps it a ban. Wide on purpose: a word too many costs one question. "to" and "into" are for "do not print to X".
+ */
+const CHANGES =
+  /(?<!\p{L})(?:(?:re|over|un)-?)?(?:chang|edit|touch|modif|own|add|delet|remov|renam|mov|writ|wrot|replac|format|updat|alter|patch|fix|creat|refactor|revert|mutat|work|adjust|tweak|expand|extend|shorten|trim|cut|drop|insert|append|prepend|swap|stor|set|commit|merg|sav|stag|mak|put|clean|clear|correct|improv|convert|migrat|generat|cop[iy]|truncat|sort|tid[iy]|simplif|split|extract|bump|link|loosen|weaken|strip|eras|wip|empt|disabl|(?:in|on)?to(?!\p{L})|endr|rør|skriv|slett|flytt|fjern|legg|rediger|oppdater)\p{L}*/iu;
+
+/** Words that say a file stays as it is, without a "not". */
+const FROZEN = /(?<!\p{L})(?:frozen|freeze|hands off|off[- ]limits|unchanged|untouched|read[- ]only|as (?:it is|they are|is))(?!\p{L})/iu;
+/**
+ * What such a sentence says about the list under it: "these files", "the following", or nothing more ("Do not touch").
+ * "below the root" is a place, and in "These commands do not write files" the word goes with something else.
+ */
+const POINTS_DOWN =
+  /(?<!\p{L})(?:these|those|following|below(?! (?:the|a|an|its|this|that)(?!\p{L}))|disse|følgende|nedenfor)(?!\p{L})|^(?:hands off|(?:do not|don't|dont|never|ikke) \p{L}+)[.!]?$/iu;
+/** Only a program is such a something else, and it does it to something ("The following tests cannot change in this track" is a rule). */
+const OTHER_SUBJECT =
+  /^(?:these|those|(?:the )?following) (?:scripts|commands|tools|tests) (?:do not|don't|dont|never|cannot|can't) (?!be )\p{L}+ (?!(?:in|on|at|for|during|until|here|now|yet)(?!\p{L}))\p{L}/iu;
+/**
+ * A bare word for files does not point at the list ("The command does not write files"), unless the sentence starts as an
+ * order ("Do not touch the files") or is about them ("Frozen files", "The files must not be changed").
+ */
+const FILE_WORDS = /(?<!\p{L})(?:them|files?|paths?|folders?|anything (?:here|below)|dem|fil(?:en|er|ene)?|mapp(?:e|en|er|ene)|sti(?:en|er|ene)?)(?!\p{L})/iu;
+const ORDERS =
+  /^(?:(?:so|and|but|also|then|please|vennligst),? )*(?:do not|don't|dont|never|ikke|leave|hands off|you (?:must not|mustn't|should not|shouldn't|may not|cannot|can't)|(?:take care|be careful|be sure|make sure|remember) not to|(?:make sure|be sure) (?:that )?you (?:do not|don't)|du (?:må|skal|kan) ikke)(?!\p{L})/iu;
+const KEEPS = /^(?:please )?(?:keep|freeze)(?!\p{L})/iu;
+const ABOUT_FILES = /^(?:(?:the|all|any|our) )?(?:[\p{L}\p{N}-]+ )?(?:files?|paths?|folders?)(?!\p{L})/iu;
+/** What happens to files that have not changed ("Unchanged files are skipped"): the word describes them, it is no order. */
+const SKIPS_UNCHANGED = /^(?:(?:the|all|any) )?(?:unchanged|untouched) (?:files?|paths?|folders?) (?:are|is) (?:skipped|ignored|omitted|left out|not (?:listed|shown|printed|counted|read))[.!]?$/iu;
+/**
+ * What a program does with the files it reads ("The script reads these files and does not edit them"). The verb stands right
+ * after the program: what a team, a task or a refactor does not do ("The test team owns these files and ...") is a rule.
+ */
+const READS_THEM =
+  /^(?:the|this|that|its|our|an?) (?:script|command|tool|test) (?!(?:files|paths|folders) )\p{L}+s [^,;:]*(?<= )(?:and|but) (?:does not|doesn't) \p{L}+ them[.!]?$/iu;
+/** An order later in the sentence, after its reason: "The files are shared, so do not touch them", "...; please never edit them". */
+const LATER_ORDER = /(?:[;:]|(?<!\p{L})(?:so|therefore|thus|hence)(?!\p{L}),?) (?:please )?(?:do not|don't|dont|never|you (?:must not|mustn't|should not|shouldn't|may not|cannot|can't))(?!\p{L})(?<rest>.*)$/iu;
+/** The files are what may not be changed: "The files must not be changed", "Files not to touch", "The files cannot be changed". */
+const FILES_ARE_FIXED = /(?<!\p{L})(?:(?:must|should|may) not|mustn't|shouldn't|not allowed|not to|(?:cannot|can't|can not) be)(?!\p{L})/iu;
+/**
+ * Does a sentence without a colon freeze the files listed under it ("Do not touch these files", "Leave these alone",
+ * "Frozen files")? Not one that only describes ("Do not name these in the log"): a ban word must go with a word for
+ * changing a file, and the sentence must point at the list. `sentence` is the whole one, with single spaces. Pure.
+ */
+function freezesList(sentence) {
+  const points = POINTS_DOWN.test(sentence);
+  const files = FILE_WORDS.test(sentence);
+  const order = ORDERS.test(sentence);
+  const about = ABOUT_FILES.test(sentence);
+  if (SKIPS_UNCHANGED.test(sentence) || READS_THEM.test(sentence)) return false;
+  if (FROZEN.test(sentence) || /(?<!\p{L})leave\b.*\balone(?!\p{L})/iu.test(sentence)) {
+    if (points || (files && (order || about || KEEPS.test(sentence)))) return true;
+  }
+  if (!FORBIDS.test(sentence) || !CHANGES.test(sentence) || DESCRIBES.test(sentence)) return false;
+  if (points) return !OTHER_SUBJECT.test(sentence);
+  const later = LATER_ORDER.exec(sentence);
+  return files && (order || (about && (FILES_ARE_FIXED.test(sentence) || !!later)) || /(?<!\p{L})them(?!\p{L})/iu.test(later?.groups.rest ?? ''));
+}
+
+/**
+ * The sentences of a mission text, each with whether it forbids a change (FORBIDS). Split at a line break or at ". " /
+ * "! " / "? " (a dot inside a path has no white space after it). A sentence wrapped over several lines is one per line,
+ * as before, but DESCRIBES must fit all of it: from the end mark, empty line or list item before it to the next one, and
+ * no line that ends in ":", heading or bold line may stand above it, nor, above its list, a sentence that freezes the list.
+ * `strict`: every FORBIDS word is a ban, also "do not name X". `describes`: the sentence has such a word and is no ban, so
+ * it is no plain sentence about the file either. Pure.
+ * @returns {{ line: string, ban: boolean, describes?: boolean }[]}
+ */
+function banSentences(text, { strict = false } = {}) {
+  // The dot of a list number ("2. Change X", "## 2. Frozen files") ends no sentence.
+  const lines = String(text ?? '').split(/\r?\n|(?<=[.!?])(?<!^[ \t]*(?:#{1,6}[ \t]+)?\d+\.)\s+/m);
+  const isItem = (l) => /^\s*(?:[-*+]|\d+[.)])\s/.test(l);
+  // Does the sentence go on from line n to the next one?
+  const goesOn = (n) => !/[.!?]\s*$/.test(lines[n]) && !!lines[n].trim() && !!lines[n + 1]?.trim() && !isItem(lines[n + 1]);
+  // Can the line freeze what stands under it ("Keep these unchanged:", "## Frozen files", also underlined, "**Hands off**")?
+  // Every heading counts, whatever its words: a list of the words that freeze a file is never complete.
+  // A line of = or - underlines a heading only with text right above it; else it is a rule between two parts.
+  const isUnderline = (n) => /^\s*(?:=+|-{2,})\s*$/.test(lines[n]) && !!lines[n - 1]?.trim();
+  const isLead = (n) => /:\s*$/.test(lines[n]) || MD_HEADING.test(lines[n]) || isUnderline(n) || /^\s*(\*\*|__)\S.*\1[.!?]?\s*$/.test(lines[n]);
+  // A rule between two parts (---, ===, ***, ___) is no text: what stands above it still reaches what stands below it.
+  const isRule = (l) => /^\s*([-=*_])(?:\s*\1){2,}\s*$/.test(l);
+  // Is line n in a list, as an item or as the text that goes on under one?
+  const inList = (n) => {
+    for (let k = n; k >= 0 && lines[k].trim() && !isRule(lines[k]); k -= 1) if (isItem(lines[k])) return true;
+    return false;
+  };
+  // Does line n stand under such a line? For a list item, the one above its list, and there a plain sentence that freezes
+  // the files under it counts too ("Do not touch these files"), read whole when it stands on several lines.
+  const isText = (k) => lines[k].trim() !== '' && !isRule(lines[k]);
+  const joins = (k) => goesOn(k) && isText(k) && isText(k + 1) && !isLead(k);
+  const freezes = new Map();
+  const freezesAt = (k) => {
+    if (freezes.has(k)) return freezes.get(k);
+    let [start, end] = [k, k];
+    while (start > 0 && joins(start - 1)) start -= 1;
+    while (joins(end)) end += 1;
+    const answer = freezesList(lines.slice(start, end + 1).join(' ').replace(/\s+/g, ' ').trim());
+    for (let i = start; i <= end; i += 1) freezes.set(i, answer);
+    return answer;
+  };
+  // For a list item, an empty line with other text after it, also after a rule, ends the reach of what stands above. A rule
+  // alone does not: "## Frozen files", a rule and a line of text right above the list still freeze it.
+  const endsReach = (k, n) => {
+    if (lines[k].trim()) return false;
+    let next = k + 1;
+    while (next < n && isRule(lines[next])) next += 1;
+    return next < n && isText(next) && !isItem(lines[next]);
+  };
+  const introduced = (n) => {
+    const item = isItem(lines[n]);
+    for (let k = n - 1; k >= 0; k -= 1) {
+      if (isLead(k) || (item && isText(k) && freezesAt(k) && !inList(k))) return true;
+      if (item ? endsReach(k, n) : isText(k)) return false;
+    }
+    return false;
+  };
+  return lines.map((line, i) => {
+    if (strict || !FORBIDS.test(line)) return { line, ban: FORBIDS.test(line) };
+    let [start, end] = [i, i];
+    while (start > 0 && goesOn(start - 1)) start -= 1;
+    while (goesOn(end)) end += 1;
+    const tail = DESCRIBES.exec(lines.slice(start, end + 1).join(' ').replace(/\s+/g, ' ').trim())?.groups.tail;
+    const describes = tail !== undefined && !CHANGES.test(tail) && !introduced(start);
+    return { line, ban: !describes, describes };
+  });
+}
+
 /**
  * OWN-ADDQ (M1): the files of `files` that the title, mission or done_when names ONLY in a sentence that forbids a
- * change (FORBIDS). A path also named in a plain sentence is not forbidden. Pure.
+ * change (banSentences). A path also named in a plain sentence is not forbidden. Pure.
+ * @param {{ strict?: boolean }} o strict: for a caller to whom being named is a reason to grant or recommend the file. A
+ *   sentence that only describes it is no ban, but no such reason either ("do not print .env").
  * @returns {string[]}
  */
-function forbiddenPaths(task, files) {
+function forbiddenPaths(task, files, { strict = false } = {}) {
   const doneWhen = typeof task?.done_when === 'string' ? task.done_when : '';
-  const text = [task?.title ?? '', doneWhen, task?.mission ?? ''].join('\n').replace(/\\/g, '/');
-  // Sentences: split at a line break or at ". " / "! " / "? " (a dot inside a path has no white space after it).
-  const sentences = text.split(/\r?\n|(?<=[.!?])\s+/).filter((x) => x.trim());
+  // An empty line between them: a title without an end mark is no start of the mission's first sentence.
+  const text = [task?.title ?? '', doneWhen, task?.mission ?? ''].join('\n\n').replace(/\\/g, '/');
+  const sentences = banSentences(text, { strict });
   const out = [];
   for (const f of files ?? []) {
     const folder = String(f).endsWith('/');
@@ -566,8 +712,9 @@ function forbiddenPaths(task, files) {
     // it, a sentence's closing dot is no part of the path, and a folder key also matches a path below it.
     const esc = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(`(?<![\\w.-])${esc}(?![\\w${folder ? '' : '/'}-]|\\.[\\w])`, 'i');
-    const hits = sentences.filter((x) => re.test(x));
-    if (hits.length && hits.every((x) => FORBIDS.test(x))) out.push(f);
+    const hits = sentences.filter((x) => re.test(x.line));
+    // A sentence that only describes the file lifts no ban another sentence gives.
+    if (hits.some((x) => x.ban) && hits.every((x) => x.ban || x.describes)) out.push(f);
   }
   return out;
 }
@@ -585,7 +732,7 @@ function filesQuestion(task, files) {
   if (!task?.id || !files?.length) return null;
   const id = task.id;
   const list = files.join(', ');
-  const forbidden = forbiddenPaths(task, files);
+  const forbidden = forbiddenPaths(task, files, { strict: true });
   const adds = `${id} owns them and can start; the answer adds them, no second command.`;
   const leaves = `They stay unowned and ${id} starts without them; the merge stops on any change there.`;
   const why = forbidden.length
@@ -1460,6 +1607,7 @@ module.exports = {
   splitNotFiles,
   filesNeedingOwner,
   forbiddenPaths,
+  banSentences,
   filesQuestion,
   filesQuestionCommandFor,
   filesQuestionLine,

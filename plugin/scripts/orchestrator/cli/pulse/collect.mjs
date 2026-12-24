@@ -20,6 +20,7 @@ import path from 'node:path';
 import { autoAcceptIn, BASE, branchFor, CLI, CONFIG, FOLDER, G, gitRead, L, PREFIX, readCursor, require, TIME_LOG, TK, uncommittedPaths } from '../context.mjs';
 import { inspectionDue } from '../inspection.mjs';
 import { batchPulseItem, evidenceGate, evidenceReader } from '../merge.mjs';
+import { taskMergeHold } from '../projects.mjs';
 import { receiveRunningStop } from '../merge/mergeChecks.mjs';
 import { roundQuestions } from '../merge/receive.mjs';
 import { trackBranchHere } from '../taskEdit.mjs';
@@ -400,6 +401,7 @@ export function jammedFor(queue, state, { heldIds, found, reviewRows = null }) {
       cli: CLI,
       // HF-FLOW-A: a holder whose next step is a merge is a display line while merges are held (no wake for an exit 15).
       mergeHeld: !!L.mergeHoldOf(queue),
+      holdOf: (o) => taskMergeHold(queue, o),
       config: CONFIG,
     });
   } catch {
@@ -510,9 +512,16 @@ const wordsOf = (said) => said.split(/[\s,;()[\]"'`]+/).map((w) => w.replace(/[.
 /**
  * The wiring items a question asks about, lower case: "<id> of <task>", also a list ("W1 and W2 of T"). An item's own
  * text, quoted as lib/wiringApply.js guardAsk does (one line, at most 300 characters), is left out: it may name another item.
+ * So are its anchor and its line in backticks, cut at 60 characters, as applyEdit's reason in that question quotes them.
  */
 function wiringAskedIn(said, { id: taskId, wiring }) {
-  const quoted = (Array.isArray(wiring) ? wiring : []).flatMap((x) => [x?.full, x?.text]).map((t) => String(t ?? '').replace(/\s+/g, ' ').trim().slice(0, 300));
+  const { parseEdit } = require('./lib/wiringApply.js');
+  const items = Array.isArray(wiring) ? wiring : [];
+  const inReason = items.flatMap((x) => {
+    const e = parseEdit(x?.full ?? x?.text);
+    return e.error ? [] : [e.anchor, e.line.trim()].map((t) => `\`${t.length > 60 ? `${t.slice(0, 59)}…` : t}\``);
+  });
+  const quoted = [...items.flatMap((x) => [x?.full, x?.text]), ...inReason].map((t) => String(t ?? '').replace(/\s+/g, ' ').trim().slice(0, 300));
   const longestFirst = quoted.filter(Boolean).sort((a, b) => b.length - a.length);
   const tokens = wordsOf(longestFirst.reduce((s, t) => s.replaceAll(t, ' | '), said.replace(/\s+/g, ' ')));
   const ids = new Set();
@@ -616,7 +625,9 @@ export function autoAcceptItems(queue) {
  */
 export function batchItems(queue, { entries = null } = {}) {
   if (L.mergeHoldOf(queue)) return []; // MERGE-HOLD-1: no merge to point at while merges are held
-  const b = batchPulseItem(queue, { entries });
+  // MERGE-HOLD-TASK-1: a task held back by itself is not in the batch the item names.
+  const free = queue.merge_hold == null ? queue : { ...queue, tasks: (queue.tasks ?? []).filter((o) => !taskMergeHold(queue, o)) };
+  const b = batchPulseItem(free, { entries });
   return b ? [b.line] : [];
 }
 

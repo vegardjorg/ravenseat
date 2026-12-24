@@ -583,11 +583,13 @@ describe('HN-5: wait and rescue print the host adapter text', () => {
     const codex = project([]);
     const c = await codex.runAsync(short, { RAVENSEAT_HOST: 'codex' });
     expect(c.out).toContain('Waiting for the owner');
-    expect(c.out).toContain('Wakeup: unknown for a Codex host');
+    expect(c.out).toContain('Wakeup: Codex promises none when a command ends');
     const claude = project([]);
     const d = await claude.runAsync(short, { RAVENSEAT_HOST: 'claude' });
     expect(d.out).toContain('Waiting for the owner');
     expect(d.out).not.toContain('Wakeup');
+    const e = await project([]).runAsync(short, { RAVENSEAT_HOST: 'antigravity' });
+    expect(e.out).toContain('set a one-time timer with the schedule tool');
   }, 60_000);
 
   it('rescue on/off: an Antigravity host gets the schedule tool, the Claude host the /loop and CronDelete lines', () => {

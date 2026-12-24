@@ -41,6 +41,7 @@ const { isWatch } = require('../../lib/pluginEvents.js');
 const PF = require('../../lib/pluginFetch.js');
 const PC = require('../../lib/pluginCreate.js');
 const PP = require('../../lib/pluginPanels.js');
+const PM = require('../../lib/pluginManifest.js');
 
 /** The refusal in demo mode (the same words as lib/demoMode.js for settings). */
 export const DEMO_REFUSAL = 'Not in demo mode: hooks change your project\'s queue.config.json, so they are off on the demo board.';
@@ -82,17 +83,32 @@ export function sampleEnv(source) {
  * The one mask for every text of a plugin that the board sends (a note, a log row, why it is paused): the env values that any
  * installed plugin or any sample reads, and every secret by its name. With the name a log row was written under (`hook`), a
  * row of a plugin that is gone or cannot be read hides every env value: nothing says any more which ones it read. A hook set
- * up by hand (`hooks`, the configuration's) never named any, so its rows stay as they are.
- * @returns {(text: string, hook?: string) => string}
+ * up by hand (`hooks`, the configuration's) never named any, so its rows stay as they are. A row from before an installed
+ * plugin's manifest was last written (`time`, the row's) hides every env value too: the manifest may have named others then.
+ * @returns {(text: string, hook?: string, time?: unknown) => string}
  */
 function logMask({ root, env, hooks = {}, sampleDir = HC.SAMPLE_DIR }) {
   const { plugins } = HC.installedPlugins({ root, env });
   const names = plugins.flatMap((p) => p.env.map((e) => e.name));
   const mask = PC.masker([...names, ...HC.SAMPLES.flatMap((s) => sampleEnv(readText(path.join(sampleDir, s.file))))], env);
   const byHand = Object.values(isObject(hooks) ? hooks : {}).flat().filter((e) => isObject(e) && Array.isArray(e.cmd) && e.cmd.length && e.plugin === undefined);
-  const known = new Set([...plugins.map((p) => loggedName(p.name)), ...HC.SAMPLES.map((s) => loggedName(s.name)), ...byHand.map((e) => UH.hookName(e.cmd.map(String)))]);
+  const known = new Set([...HC.SAMPLES.map((s) => loggedName(s.name)), ...byHand.map((e) => UH.hookName(e.cmd.map(String)))]);
+  const written = new Map(plugins.map((p) => [loggedName(p.name), manifestTime(root, p.name)]));
+  const isKnown = (hook, time) => {
+    const at = Date.parse(String(time));
+    return hook === undefined || known.has(hook) || (Number.isFinite(at) && at >= written.get(hook));
+  };
   let every = null;
-  return (text, hook) => (hook === undefined || known.has(hook) ? mask(text) : (every ??= PC.masker(Object.keys(env), env))(text));
+  return (text, hook, time) => (isKnown(hook, time) ? mask(text) : (every ??= PC.masker(Object.keys(env), env))(text));
+}
+
+/** When an installed plugin's manifest was last written (ms), or NaN when that cannot be read. */
+function manifestTime(root, name) {
+  try {
+    return fs.statSync(path.join(root, ...PM.PLUGIN_DIR.split('/'), name, PM.MANIFEST_FILE)).mtimeMs;
+  } catch {
+    return NaN; // error-ignored: no row counts as newer, so more is hidden
+  }
 }
 
 /**
@@ -114,7 +130,7 @@ export function lastRuns(text, mask) {
       time: typeof row.time === 'string' ? row.time : null,
       result: typeof row.result === 'string' ? row.result : null,
       exit: Number.isInteger(row.exit) ? row.exit : null,
-      note: typeof row.note === 'string' ? mask(row.note, row.hook).slice(0, 300) : null,
+      note: typeof row.note === 'string' ? mask(row.note, row.hook, row.time).slice(0, 300) : null,
     });
   }
   return out;
@@ -311,7 +327,8 @@ export function pluginsList({ root, configFile, folder, env = process.env, sampl
   const installed = plugins.map((p) => {
     const record = isObject(cfg.plugins) && Object.hasOwn(cfg.plugins, p.name) && isObject(cfg.plugins[p.name]) ? cfg.plugins[p.name] : null;
     const hook = loggedName(p.name);
-    const paused = p.paused === null ? null : mask(p.paused); // before noticeLines puts it inside a sentence
+    // Before noticeLines puts it inside a sentence. Its time says if the manifest is newer, as for a row of the log.
+    const paused = p.paused === null ? null : mask(p.paused, hook, require('../../lib/pluginPump.js').pausedBy(folder, p.name)?.at);
     return {
       ...pluginFacts(p, env),
       source: p.source,
@@ -355,7 +372,7 @@ export function pluginLog({ root, configFile, folder, name = null, env = process
       continue; // error-ignored: a broken or empty row
     }
     if (!isObject(row) || typeof row.hook !== 'string' || (hook !== null && row.hook !== hook)) continue;
-    const text = (v, by) => (typeof v === 'string' ? PF.shown(storeText(mask(v, by))) : null);
+    const text = (v, by) => (typeof v === 'string' ? PF.shown(storeText(mask(v, by, row.time))) : null);
     const number = (v) => (Number.isFinite(v) ? v : null);
     rows.push({ time: text(row.time), event: text(row.event), hook: text(row.hook), result: text(row.result), exit: number(row.exit), ms: number(row.ms), note: text(row.note, row.hook), reason: text(row.reason, row.hook), stderr: text(row.stderr, row.hook) });
   }

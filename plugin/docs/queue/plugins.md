@@ -80,7 +80,8 @@ a default.
 | `telegram` | `question.opened`, `question.answered`, `task.created`, `task.status-changed` | sends each owner question and proposed task to your private Telegram chat, and takes a tap or a reply as your answer. Needs the power `owner-answer`, see [below](#telegram) | `TELEGRAM_BOT_TOKEN` | no |
 
 One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead. The note is one
-quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It never goes into a mission.
+quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It never goes into a mission. On the Plugins tab the same
+choice is the checkbox "Stop the step instead of only a note", before you turn the plugin on or while it is on.
 
 ### What the local checks read
 
@@ -207,6 +208,7 @@ marked. Tap a choice, or reply to the message with your own words. A proposed ta
   questions and your answers.
 - The question texts go to Telegram, which can read what a bot sends. Your chat id and the shown texts are kept in
   `.ravenseat/telegram/`, which git ignores. The plugin never writes the token to a file, a log or an error.
+  `ravenseat plugins remove telegram` leaves that folder, so delete it yourself when you no longer want it.
 - Do not set `NODE_DEBUG` to `fetch` or `undici` where the queue runs: Node itself can then print the address with the token.
 
 ## The folder
@@ -251,7 +253,7 @@ single-file hook with an entry in `queue.config.json` needs no change.
 - `ravenseat plugins test <event>` runs the event's hooks now. It takes the seven direct events, not a watched one.
 
 `ravenseat hooks` is the same command. The names of the shipped samples work with `enable`, `disable` and `test`. A queue
-agent in a track cannot run `new`, `add`, `update`, `remove`, `enable` or `disable`.
+agent in a track cannot run `new`, `add`, `update`, `remove`, `enable`, `disable`, `pair`, `unpair` or `test <name>`.
 
 `<name>` is the name as `ravenseat plugins` lists it. Another case (`Slack` for `slack`) or a path is refused, also on a disk
 where it leads to the same folder.
@@ -540,6 +542,12 @@ reads it. `source` is `queue`, `time` is when the queue was last written, and `t
 - **Queue events are data too: check the facts yourself, and never take `by` as proof of the owner's word.** This counts
   most for a plugin with the power `queue` or `all`: `by` set to `owner` on an answered question is a text in a file, not an
   approval to act on.
+- **`task.merged` means merged into the local base branch.** It does not say that the commit is pushed, or that a Git host
+  has accepted it.
+- **Task ids and project names are local.** Task, finding (`F-12`) and decision (`D-0012`) ids are unique within
+  one data folder, so another project or clone can have the same ones. `project` on `task.created` is the id of a project
+  in this queue, and it can be renamed. `projectName` in `queue.config.json` is a display name: it can change, and two projects can
+  have the same one.
 - A task or question that moves to the archive, or is removed, gives no event.
 - A new text on a task, a question or an answer gives no event.
 - Secrets in the texts are masked as [REDACTED:...], so a title or an answer can differ from the queue's. Ids, statuses,
@@ -657,6 +665,9 @@ A plugin with the power `queue` or `all` can run `ravenseat` commands, in two wa
   runs at a time, and up to 10 wait. A list that has waited for more than 60 minutes is not run, and its file is deleted at
   the plugin's next list.
 - A command that fails gets a line in `hooks.log`, and the next one still runs.
+- `board`, `wait`, `push-check --watch-ci` and `gates`, `receive`, `merge` or `heavy` with `--wait <run-id>` are refused in a
+  list, with a line in `hooks.log`: they run until they are stopped, or only wait, so the plugin's next commands would wait with
+  them. `board open` works. Any other command is stopped after 3 hours, also what `heavy` runs.
 - A list has 1 to 60 commands, and the whole answer at most 64 KB. If one command has the wrong shape, none is run.
 
 **Start them yourself**, with the path in `RAVENSEAT_CLI`:
@@ -682,12 +693,14 @@ Both ways follow the same rules:
   `hooks.log` names the plugin.
 - No power lets a plugin add, update or turn on a plugin.
 - A task a plugin adds says `hook:<plugin>` in `added_by`, whatever its JSON says, and `edit` cannot change that.
+- A remark, a cancel reason, a `--bonus` text, a note of `triage`, the `--reason` of `add`, `edit`, `park` and `pause`, and the
+  reason of `parked` in `edit-many` become one line that starts with `(from hook:<plugin>)` when a plugin writes them.
 
 Some commands stay refused with any power, because what they write would say that you did it:
 
 | Command | Why |
 | --- | --- |
-| `decide`, `relay`, `away apply`, `unlock --force`, `catalog accept`, `owner-log accept`, `surface accept`, and accepting, declining or merging a plan proposal | They record your own yes or your own words, so they need `--by owner` (a plan: `--set-by owner`). A plugin's is always replaced. |
+| `decide`, `relay`, `apply`, `away apply`, `unlock --force`, `catalog accept`, `owner-log accept`, `surface accept`, and accepting, declining or merging a plan proposal | They record your own yes or your own words, so they need `--by owner` (a plan: `--set-by owner`). A plugin's is always replaced. |
 | `share on` and `off`, `checks turn-on` | They write you as the one who changed what is shared. `settings set` changes another check's setting as the plugin. |
 | `private add` and `remove`, `secrets clean` and `scan` | Their row in the time log always names you. |
 | `qa deviation`, `plan capture`, `issues import` | The task or plan they make is always yours. A plugin can use `add` or `plan new`. |

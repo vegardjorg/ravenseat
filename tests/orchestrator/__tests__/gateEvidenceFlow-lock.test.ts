@@ -313,9 +313,10 @@ describe('runNode: a time limit and a clean environment for a nested run', () =>
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-runnode-'));
     temporary.push(folder);
     const script = path.join(folder, 'env.js');
+    // The two names cleanEnv keeps on purpose (KEEP in helpers/runNode.ts) are there or not by how the suite was started.
     fs.writeFileSync(
       script,
-      "process.stdout.write(Object.keys(process.env).filter((k) => /^(QUEUE|RAVENSEAT)_/i.test(k) && k !== 'RAVENSEAT_HIDE_WINDOWS').sort().join(','));\n",
+      "process.stdout.write(Object.keys(process.env).filter((k) => /^(QUEUE|RAVENSEAT)_/i.test(k) && !['RAVENSEAT_HIDE_WINDOWS', 'RAVENSEAT_TEST_WIDTH'].includes(k)).sort().join(','));\n",
     );
     const env = cleanEnv({ QUEUE_ROOT: folder }, { ...process.env, RAVENSEAT_GATE_PARENT: '4242', QUEUE_SESSION: 's' });
     const r = runNode(script, [], { env, timeoutMs: 30_000 });

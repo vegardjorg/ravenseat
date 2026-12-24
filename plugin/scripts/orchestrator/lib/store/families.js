@@ -234,6 +234,8 @@ const LIST = [
       'report-join.json',
       // PROJECTS-GLANCE-1: the port and pid of the running board, no key (lib/projectsGlance.js PORT_FILE).
       'board-port.json',
+      // AGY-HOST-1: the Antigravity conversations told to run takeover (lib/clients/antigravity/takeoverReminder.js STATE_FILE).
+      'antigravity-takeover.json',
     ],
     note: 'one small JSON each: cursors, caches and per-feature state',
   },
@@ -248,7 +250,7 @@ const LIST = [
   // ---- AG-HOST-SETUP-1 ------------------------------------------------------------------------------------------------
   { name: 'antigravity-package', trust: 'track-denied', dir: 'antigravity', kind: 'blob', backend: 'file-only', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/clients/antigravity/packageBuild.js', note: 'ravenseat setup --client antigravity: the built plugin package (build/<name>/, with PORT-NOTES.md) and the install backups (backups/<id>/install.json and previous/); undo re-checks the install folder and needs --apply (lib/clients/antigravity/packageBuild.js)' },
   // ---- CODEX-HOST-SETUP-1 ---------------------------------------------------------------------------------------------
-  { name: 'codex-setup', trust: 'track-denied', dir: 'codex', kind: 'blob', backend: 'file-only', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/clients/codex/setupApply.js', note: "ravenseat setup --client codex --apply: the backups of the user's Codex hook file (backups/<id>/previous) and the apply record undo reads (backups/<id>/apply.json); undo restores only from here and needs --apply (lib/clients/codex/setupApply.js)" },
+  { name: 'codex-setup', trust: 'track-denied', dir: 'codex', kind: 'blob', backend: 'file-only', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/clients/codex/setupApply.js', note: "ravenseat setup --client codex --apply: the backups of the files it changes in the user's Codex folder: the hook file (backups/<id>/previous), the instruction file (previous-agents or previous-override) and our rule file (previous-rules), and the apply record undo reads (backups/<id>/apply.json); undo restores only from here and needs --apply (lib/clients/codex/setupApply.js)" },
   // ---- CONTROL-FILE-DIFF-1 --------------------------------------------------------------------------------------------
   { name: 'control-copies', trust: 'public', dir: 'control-copies', kind: 'blob', backend: 'file-only', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/controlCopy.js', note: 'the gitignored control files at track start, one file per content hash (the newest 40), for the line diff of CONTROL FILES CHANGED; read back only when the content matches the hash on the task, never a file with a secret-like value (lib/controlCopy.js)' },
   // ---- PLUGIN-EVENTS-1 ------------------------------------------------------------------------------------------------

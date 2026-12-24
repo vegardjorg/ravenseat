@@ -15,6 +15,10 @@
 //   4. there is a launcher: the adapter's own launch(), else clients.<id>.launch (an argv list, only for this client's
 //      tasks), else tracks.launch. No adapter has launch() today, so lib/clients/index.js launchThroughClient falls
 //      back to trackLauncher.launchTrack and the launch file carries the client.
+// HOST-WORK-1: a client with a `builder` (Claude Code) on a host that is another client is launched without a setting, all
+// classes, tracks only (asBuilder): that host has no agents of this client, so the task would wait for ever. Steps 2 and 3
+// fall away; clients.<id>.autoLaunch false turns it off. A launcher of the user's own (step 4) comes first, else
+// Ravenseat's own, client-runner.mjs (lib/clientRunner.js). On a Claude Code host step 1 ends it, as before.
 // A failed launch rolls the task back to waiting and closes the attempt as launch-failed (applyLaunchFailed), as for
 // tracks.launch (cli/run.mjs launchDescriptors, HL-0 / C1).
 //
@@ -85,6 +89,29 @@ function launcherCfg(cfg, id) {
 }
 
 /**
+ * HOST-WORK-1: does Ravenseat start this client as a builder itself? Only when the client has a `builder` and the host is
+ * another client that can host the orchestrator. An unknown host, or one that cannot host, starts nothing.
+ */
+function asBuilder(adapter, clients, hostId) {
+  if (!adapter.builder || typeof clients.host !== 'function') return false;
+  try {
+    return clients.host(hostId || clients.currentHost()).id !== adapter.id;
+  } catch {
+    return false; // error-ignored: no usable host, so nothing is launched
+  }
+}
+
+/**
+ * The config with Ravenseat's own launcher, client-runner.mjs, for tracks. The time limit is fixed: a launcher ended while
+ * it starts its runner would leave a runner behind for a task that goes back to waiting.
+ */
+function runnerCfg(cfg, builder) {
+  const t = cfg?.tracks ?? {};
+  const envPass = [...(Array.isArray(t.launchEnvPass) ? t.launchEnvPass : []), ...(builder.envPass ?? [])];
+  return { ...(cfg ?? {}), tracks: { ...t, launch: [process.execPath, require('./clientRunner.js').RUNNER], launchTimeoutSec: 60, launchRoles: ['track'], launchEnvPass: envPass } };
+}
+
+/**
  * Does fill launch this task (or mission descriptor) through its client adapter? See the header for the four steps.
  * `agent` is true for a task the host starts as its own agent (not this module's business).
  * @param {{ client?: string|null, runner?: string|null, class?: string }} o a task or a mission descriptor
@@ -101,11 +128,21 @@ function launchable(o, cfg, { clients = registry(), hostId = null } = {}) {
   }
   const id = adapter.id;
   if (clients.runsAsAgent(id, hostId)) return { ok: false, agent: true, why: `${id} runs as an agent here` };
-  if (!autoLaunchOn(cfg, id)) return { ok: false, why: `clients.${id}.autoLaunch is off` };
-  const ready = readyFor(adapter, o?.class, o?.delivery);
-  if (!ready.ok) return { ok: false, why: ready.why };
+  const builds = asBuilder(adapter, clients, hostId);
+  if (builds ? clientSetting(cfg, id).autoLaunch === false : !autoLaunchOn(cfg, id)) return { ok: false, why: `clients.${id}.autoLaunch is off` };
+  if (builds) {
+    if ((o?.role ?? 'track') !== 'track') return { ok: false, why: `${id} is started as a builder only here` };
+  } else {
+    const ready = readyFor(adapter, o?.class, o?.delivery);
+    if (!ready.ok) return { ok: false, why: ready.why };
+  }
   const own = launcherCfg(cfg, id);
   if (own.error) return { ok: false, why: own.error };
+  if (builds && !require('./trackLauncher.js').isEnabled(own.cfg, 'track')) {
+    // A launcher that is set but cannot be used is said, never replaced without a word.
+    const bad = require('./trackLauncher.js').launchConfig(own.cfg).error;
+    return bad ? { ok: false, why: bad } : { ok: true, why: null, client: id, cfg: runnerCfg(own.cfg, adapter.builder) };
+  }
   // CLIENT-LAUNCH-FIX-2: the launcher must be on for tracks (isEnabled 'track'), not merely set: a tracks.launch for
   // reviewers only (launchRoles) launches no task.
   if (typeof adapter.launch !== 'function' && !require('./trackLauncher.js').isEnabled(own.cfg, 'track'))

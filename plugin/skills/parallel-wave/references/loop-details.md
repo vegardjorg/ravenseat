@@ -24,7 +24,9 @@ Part of the `parallel-wave` skill. The core states each step in one or two lines
      (read-only, cheap); start it like the others. It answers `TRIAGE ready|done|stale|adjust`; record that with
      `ravenseat triage <id> --verdict <v> --note "<its note>"`. ready and adjust start on the next fill; done and stale
      become the owner question `triage-<id>` with choices, asked at the end of the round. Never close or cancel such
-     a task yourself.
+     a task yourself. A stale task the queue made itself (added by ci watch or the inspection agent) can close at once:
+     open the lines and commits its note cites BEFORE you record stale, since the command only checks that they exist.
+     When it prints `CLOSED AS STALE`, list that closing in the round text.
 2. **When a track delivers:** `ravenseat receive <id>` BEFORE merging (status review, the review package as plain files
    in `<scratch>/rev-<id>/`, the track's RESULT line from the transcript, one reviewer prompt per reviewer for the
    class, and the merge command). Read the long report only when RESULT says PARTIAL, RED or ownerQuestions>0. Start

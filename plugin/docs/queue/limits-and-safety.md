@@ -79,6 +79,7 @@ Part of the [work queue reference](../queue.md). Limits, the heavy-gate queue, t
   not finished, or a block named on a "migration block" line in an active prompt file (a move by hand).
   `next-migr` refuses a number inside a taken block.
 - In soft lock mode (`locks.mode: "soft"`) a protected path is a hard lock only when it is an instruction, hook or config file: program source in a protected code folder (such as `scripts/orchestrator/`) is a SOFT LOCK, since protection decides who approves the merge, not who may work at once; `locks.hard` makes such a file hard again.
+- Two tasks that own the same lock file never run at once, in any folder: the JavaScript ones, `uv.lock`, `poetry.lock`, `pdm.lock`, `Pipfile.lock`, `Cargo.lock`, `go.sum`, `Gemfile.lock` and `composer.lock` are hard locks by default. Your own `locks.hard` list replaces the whole default list.
 - Times are the machine's local time: the night window, the day the daily budget counts, the weekly quota reset
   and the statistics per day. To use another time zone, set the `TZ` environment variable (for example
   `TZ=America/New_York`) for Claude Code.
@@ -118,6 +119,8 @@ macOS.
   `processGuard.heavyQueue` `warn` (default) adds a note, `deny` stops the command with the wrapped one to use, `off`
   says nothing. The hook never waits itself, and the words after `--` meet every other guard as a command of their own.
   From a track's worktree it waits in slices, see [Long calls: the wait mode](#long-calls-the-wait-mode).
+  `ravenseat heavy --now` takes no slot, but it leaves a row in `now/` under the queue folder while it runs, so the cleanup
+  of a merged track keeps a folder it still uses. With the gate queue off there is no row.
 - `ravenseat doctor` has an INFO line `gatequeue` with who holds each slot (project, track, command, minutes, last
   heartbeat) and who waits in which order, and `ravenseat pulse-check --include-owner` adds one `GATE QUEUE:` line. Both
   only read; a quiet queue gives no line.
@@ -165,11 +168,14 @@ nothing for `wait.stallSec` (default 1800 s; a `STALLED:` line first) or on an i
 the first call (`ravenseat receive <id> --until-done`); it never reaches the command itself and is not part of the run's key.
 
 The line names the backgrounded form only when the prompt cache outlives 5 min (`wait.cacheTtlSec`, or
-`QUEUE_CACHE_TTL_SEC`): a subscription session writes a 1 h cache, so a long wait keeps it warm. An API key, Bedrock or
-Vertex session gets a 5 min cache (detected from `ANTHROPIC_API_KEY`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`),
+`QUEUE_CACHE_TTL_SEC`): a subscription session writes a 1 h cache, so a long wait keeps it warm. A session
+on an API key, a token, a gateway, Bedrock, Vertex or Foundry gets a 5 min cache (detected from `ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN`, an `ANTHROPIC_BASE_URL` that is not Anthropic's, `CLAUDE_CODE_USE_BEDROCK`,
+`CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY`; their values are never printed),
 where one wait past 5 min costs a cold write of the whole context (about 12 warm rounds), so there the 280 s cadence stays
 and the line names only `Next:`. The same goes for a call from a track when Claude Code's `subagentPromptCacheTtl` is
-`5m`. A subscription in overage also falls back to 5 min and cannot be detected: set
+`5m`. A subscription in overage also falls back to 5 min and cannot be detected, and neither can a Console
+sign-in without a key ([work accounts](../work-accounts.md)): set
 `wait.cacheTtlSec: 300` then. The first call goes in the foreground with Bash timeout 600000 (the tool's maximum): it ends by itself after
 280 s, so the larger timeout costs nothing and also covers a raised budget. A `--wait <id>` on a finished run
 whose output was already shown in full prints the whole output again, with the run's exit code, since the caller has

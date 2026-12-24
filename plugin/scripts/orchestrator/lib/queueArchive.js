@@ -289,7 +289,10 @@ function load(folder, { fsImpl = fs } = {}) {
   return { ...value };
 }
 
-/** The archive read from the file now, as objects of the caller's own. */
+/**
+ * The archive read from the file now, as objects of the caller's own. `newer`: the line that stops a write, when a newer
+ * Ravenseat wrote the file (lib/formatVersion.js); its tasks can still be read.
+ */
 function readFresh(folder, { fsImpl = fs } = {}) {
   let text;
   try {
@@ -298,14 +301,16 @@ function readFresh(folder, { fsImpl = fs } = {}) {
     if (e?.code === 'ENOENT') return { state: 'missing', tasks: [], questions: {} };
     return { state: 'broken', tasks: [], questions: {}, error: `${archiveFile(folder)} cannot be read (${e?.code ?? e?.message ?? e})` };
   }
+  let newer = null;
   try {
     const s = require('./stateFile.js').parseJson(text);
+    newer = require('./formatVersion.js').newerFormat(s, FILE_NAME);
     if (isObject(s) && Array.isArray(s.tasks))
-      return { state: 'ok', tasks: s.tasks.filter((o) => isObject(o) && o.id != null), questions: isObject(s.questions) ? s.questions : {} };
+      return { state: 'ok', tasks: s.tasks.filter((o) => isObject(o) && o.id != null), questions: isObject(s.questions) ? s.questions : {}, ...(newer ? { newer } : {}) };
   } catch {
     /* below */
   }
-  return { state: 'broken', tasks: [], questions: {}, error: `${archiveFile(folder)} does not parse; nothing was archived (fix it or move it away)` };
+  return { state: 'broken', tasks: [], questions: {}, error: newer ?? `${archiveFile(folder)} does not parse; nothing was archived (fix it or move it away)` };
 }
 
 /** Writes the archive atomically, with a .prev copy of the one before (lib/stateFile.js). */
@@ -376,6 +381,8 @@ function archiveDone(queue, { folder, days, now = Date.now(), save: saveTo = nul
     // An archived question an open task names again comes back first (the archive keeps its copy).
     const restoredQuestions = back.length ? restoreQuestions(queue, cur.questions, back) : [];
     if (!list.length && !qids.length) return { moved: [], questions: [], restoredQuestions };
+    // Before both ways out (saveTo and save): archiveText always writes version 1.
+    if (cur.newer) return { moved: [], questions: [], restoredQuestions, error: cur.newer };
     const at = new Date(now).toISOString();
     const ids = new Set(list.map((o) => String(o.id)));
     // By id: a task already there (a crash between the two writes, or an id restored and archived again) is replaced.

@@ -59,10 +59,12 @@ const TEST_ENV = /(^|\/)scripts\/test-env[^/]*$/i;
  * whatever its value: `skip: false` is read as a marker too, which only costs a full run. dp1 r3 #2: the key also at the
  * start of a line (a multi-line object), after a comment, as a shorthand (`{ skip }`, then `,` `}` or `)`), and a call
  * of skip() or todo() (the test context's, `({ skip }) => skip()`). When in doubt it is a marker: a full run, never a guess.
- * A comment stops at its first end, or n comments cost 2^n steps (GATE-40).
+ * A comment stops at its first end, or n comments cost 2^n steps (GATE-40). It also stops where another start with a comment
+ * stands in it: both comments have the same end, so the match from the inner one gives the same answer, and n starts do
+ * not each read the rest of the line (n^2 steps). An inner comment that opens with its own end is the exception: not a stop.
  */
 const MARKER =
-  /\.\s*(only|skip|todo|skipIf|runIf|fails)\b|\[\s*['"`](only|skip|todo|skipIf|runIf|fails)['"`]\s*\]|\b(xit|xtest|xdescribe|fit|fdescribe)\s*\(|(?:^|[{,(])\s*(?:\/\*(?:(?!\*\/).)*\*\/\s*)*['"`]?(only|skip|todo|fails)['"`]?\s*[:,})]|\b(skip|todo)\s*\(/;
+  /\.\s*(only|skip|todo|skipIf|runIf|fails)\b|\[\s*['"`](only|skip|todo|skipIf|runIf|fails)['"`]\s*\]|\b(xit|xtest|xdescribe|fit|fdescribe)\s*\(|(?:^|[{,(])\s*(?:\/\*(?:(?!\*\/|[{,(]\s*\/\*(?!\/)).)*\*\/\s*)*['"`]?(only|skip|todo|fails)['"`]?\s*[:,})]|\b(skip|todo)\s*\(/;
 
 const baseName = (p) => p.slice(p.lastIndexOf('/') + 1);
 const dirs = (p) => p.split('/').slice(0, -1);

@@ -144,6 +144,40 @@ describe('hard locks still block in soft mode', () => {
     expect(blocked('src/api/types.generated.ts')).toHaveLength(1);
   });
 
+  // LANG-LOCKS-1: the lock files of the other languages (lib/lockfiles.js LOCKS), in the root and in a subfolder.
+  const LANG = ['Cargo.lock', 'go.sum', 'poetry.lock', 'uv.lock', 'pdm.lock', 'Pipfile.lock', 'Gemfile.lock', 'composer.lock', 'bun.lock', 'bun.lockb'];
+
+  it('LANG-LOCKS-1: a lock file of another language blocks with no locks key, in the root, a subfolder and another letter case', () => {
+    withConfig({});
+    for (const name of LANG) {
+      for (const f of [name, `services/api/${name}`, name.toUpperCase()]) {
+        const t = pair(f);
+        expect(RC.blockers(t[1], t, []), f).toEqual([`file ${f} is owned by A`]);
+        expect(RC.softLockLines(t[1], t), f).toEqual([]);
+      }
+    }
+  });
+
+  it('LANG-LOCKS-1: manifests stay soft, and a locks.hard list of the project replaces the language lock files too', () => {
+    withConfig({});
+    for (const f of ['pyproject.toml', 'Cargo.toml', 'go.mod', 'Gemfile', 'composer.json', 'requirements.txt']) expect(RC.isHardPath(f), f).toBe(false);
+    withConfig({ locks: { hard: ['src/budget.js'] } });
+    for (const f of LANG) {
+      const t = pair(f);
+      expect(RC.blockers(t[1], t, []), f).toEqual([]);
+    }
+    expect(RC.isHardPath('src/budget.js')).toBe(true);
+  });
+
+  it('LANG-LOCKS-1: every entry that was a hard lock before still is one', () => {
+    const before = [
+      'tests/guards/*.test.mjs', 'tests/guards/*.baseline.json', '**/settingsRegistry.test.ts', '**/e2eFiles.baseline.json',
+      'package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml',
+      '**/__snapshots__/', '**/*.snap', '**/generated/', '**/*.generated.*', '**/*.min.js',
+    ];
+    expect(RC.DEFAULT_HARD_LOCKS).toEqual(expect.arrayContaining(before));
+  });
+
   it('a locks.hard list from the config replaces the default', () => {
     expect(blocked('src/budget.js', { locks: { mode: 'soft', hard: ['src/budget.js'] } })).toHaveLength(1);
     withConfig({ locks: { mode: 'soft', hard: ['src/budget.js'] } });

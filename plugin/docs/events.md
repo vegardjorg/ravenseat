@@ -16,6 +16,8 @@ Every row written by Ravenseat carries these top-level fields:
 | `time` | ISO 8601 UTC string | Timestamp when the event was recorded. |
 | `event` | string | Event type identifier (see tables below). |
 
+The order of the rows is their position in the file, not their `time`: a row can have an earlier `time` than the row before it.
+
 Consumers should ignore unknown event names and unknown fields so newer Ravenseat versions remain backward-compatible.
 
 Optional non-blocking sink: configure `events.onEventCommand` (argv `string[]`, off by default), `events.filter` (`string[]`) and `events.timeoutSec` (1 to 30, default 5) in `queue.config.json`. Matching rows are sent asynchronously as `ravenseat.event.v1` NDJSON on `stdin` with an allowlisted environment and bounded concurrency; failures never block or fail the queue.

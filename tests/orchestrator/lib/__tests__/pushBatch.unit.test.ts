@@ -529,6 +529,52 @@ describe('OWNER-LINE-AGE-1: a mid-turn row that is word for word a scheduled pro
   });
 });
 
+describe('a queued message the owner took back (popAll, as Claude Code writes it) and the push word', () => {
+  const NOW = Date.parse('2026-12-24T12:00:00.000Z');
+  const ago = (min: number) => new Date(NOW - min * 60_000).toISOString();
+  const J = (o: object) => JSON.stringify(o);
+  const owner = (text: string, min: number) =>
+    J({ type: 'user', uuid: `u-${min}`, origin: { kind: 'human' }, timestamp: ago(min), message: { role: 'user', content: text } });
+  const op = (operation: string, min: number, content?: string) => J({ type: 'queue-operation', operation, timestamp: ago(min), content });
+  const midTurn = (text: string, min: number) =>
+    J({ type: 'attachment', uuid: `a-${min}`, timestamp: ago(min), attachment: { type: 'queued_command', prompt: text, origin: { kind: 'human' }, timestamp: ago(min) } });
+  const decide = (...rows: string[]) => PB.chatWordDecision({ scan: PB.chatWordScan(rows.join('\n'), [], null, NOW), now: NOW });
+  const HANDBACK = '<task-notification>done</task-notification>';
+
+  it('does not hold a push word sent after it, mid-turn or at rest', () => {
+    const back = [op('enqueue', 9, 'and the docs'), op('popAll', 8, 'and the docs')];
+    // Mid-turn: queued, then taken by the session.
+    expect(decide(...back, op('enqueue', 5, 'push'), op('remove', 4, 'push'), midTurn('push', 5))).toMatchObject({ skip: true, word: { key: 'uuid:a-5' } });
+    expect(decide(...back, op('enqueue', 5, 'push'), op('dequeue', 4), owner('push', 4))).toMatchObject({ skip: true, word: { key: 'uuid:u-4' } });
+    expect(decide(...back, owner('push', 4))).toMatchObject({ skip: true, word: { key: 'uuid:u-4' } });
+  });
+
+  it('is no push word itself: taken back it pushes nothing', () => {
+    expect(decide(op('enqueue', 9, 'push'), op('popAll', 8, 'push'))).toMatchObject({ skip: false, why: expect.stringContaining('no line of yours with "push"') });
+    expect(decide(op('enqueue', 9, 'push'), op('popAll', 8, 'push'), op('enqueue', 5, 'how far?'), op('remove', 4, 'how far?'), midTurn('how far?', 5)).skip).toBe(false);
+  });
+
+  it('taken back after the push word it holds while the owner may be rewriting it (10 minutes), then no more', () => {
+    const back = (min: number) => decide(owner('push', 60), op('enqueue', min + 1, 'wait, not yet'), op('popAll', min, 'wait, not yet'));
+    expect(back(2)).toMatchObject({ skip: false, waiting: true });
+    expect(back(11)).toMatchObject({ skip: true });
+    // Sent again as a stop, it is a newer line like any other.
+    expect(decide(owner('push', 60), op('enqueue', 31, 'wait'), op('popAll', 30, 'wait'), owner('wait, not yet', 29))).toMatchObject({ skip: false, reading: 'wait not yet' });
+  });
+
+  it('a message sent before it was taken back, but that comes in after, does not end that wait', () => {
+    const rows = [op('enqueue', 6, 'push'), op('remove', 5, 'push'), op('enqueue', 4, 'stop'), op('popAll', 3, 'stop'), midTurn('push', 6)];
+    expect(decide(...rows)).toMatchObject({ skip: false, waiting: true });
+  });
+
+  it("takes only the owner's messages back: Claude Code's own stay in the queue, and a message queued later still holds", () => {
+    const rows = [owner('push', 60), op('enqueue', 40, HANDBACK), op('enqueue', 39, 'x'), op('popAll', 38, 'x'), op('enqueue', 20, 'stop')];
+    expect(decide(...rows)).toMatchObject({ skip: false, waiting: true });
+    // This dequeue took the hand-back, the oldest entry: the stop is still unread.
+    expect(decide(...rows, op('dequeue', 19))).toMatchObject({ skip: false, waiting: true });
+  });
+});
+
 describe('the workflow scan (ravenseat doctor ci-cost)', () => {
   it('push trigger, concurrency, path filter', async () => {
     const full = [

@@ -75,6 +75,11 @@ describe('lib/trackLauncher.js (SEAM-5)', () => {
     expect(TL.buildLaunchPayload({ ...d, report_file: undefined }, { scratchpad: '/s' }).report_file).toBe(path.join('/s', 'T1-r1', 'track-result.md'));
   });
 
+  it('HOST-WORK-1: the payload says what the task hands in, so a run without a commit can be told from a report task', () => {
+    expect(TL.buildLaunchPayload({ task_id: 'T1', class: 'U', delivery: 'report' }).delivery).toBe('report');
+    expect(TL.buildLaunchPayload({ task_id: 'T1', class: 'K' }).delivery).toBeNull();
+  });
+
   it('kills a timed-out launcher and reports failure cleanly so caller can roll back', () => {
     const dir = mkTemp();
     const cfg = { tracks: { launch: [process.execPath, '-e', 'setTimeout(() => {}, 60000);'], launchTimeoutSec: 1 } };

@@ -5,3 +5,6 @@ node scripts/orchestrator/queue.mjs pause --merges [--reason "..."] | pause --me
      merges wait while a push is tested: merge, merge --batch, the pulse's auto batch and run --once --auto-merge
      print one MERGE HOLD line and exit 15; fill, start, receive, reviews, resume and continue go on, a running merge
      finishes; pulse-check shows the line and counts no STALL for it; the hold ends by itself after 2 hours)
+node scripts/orchestrator/queue.mjs pause --merges --task <id> --reason "<why>" | pause --merges --off --task <id>
+     (MERGE-HOLD-TASK-1: only this task waits, and only for the automatic merges (the pulse and run --once
+     --auto-merge); the pulse says why once; a merge typed by hand still goes and ends the hold; no end time)

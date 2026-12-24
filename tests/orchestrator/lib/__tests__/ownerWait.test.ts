@@ -73,7 +73,8 @@ const W = require('../../../../plugin/scripts/orchestrator/lib/ownerWait.js') as
     q: Queue | null | (() => Queue | null),
     o?: { reminder?: string; now?: number; quiet?: Quiet | null; stamp?: { mtimeMs: number; size: number } | null },
   ) => string | null;
-  inTrackSession: (input: { agent?: { id?: string }; cwd?: string }) => boolean;
+  HELPER_RUN_ENV: string;
+  inTrackSession: (input: { agent?: { id?: string; type?: string }; cwd?: string }, env?: Record<string, string>) => boolean;
 };
 
 const T0 = '2026-10-01T00:00:00.000Z';
@@ -175,6 +176,18 @@ describe('ownerWait.js: what counts as an owner action', () => {
     expect(W.actedLine(acts)).not.toContain(SECRET);
   });
 
+  it('an approval and a QA ok by a plugin are not owner actions; the owner in chat is', () => {
+    const acts = (by: string) => {
+      const q = baseQueue();
+      const base = W.snapshot(q);
+      Object.assign(q.tasks[2], { approved: T1, approved_by: by });
+      Object.assign(q.tasks[3], { qa_ok: T1, qa_ok_by: by });
+      return W.ownerActions(q, base);
+    };
+    expect(acts('hook:bot')).toEqual([]);
+    expect(acts('owner in chat (bot)')).toEqual([{ action: 'approve', id: 'T-3' }, { action: 'qa ok', id: 'T-4' }]);
+  });
+
   it('an auto-accepted proposal and an auto QA close are not owner actions', () => {
     const q = baseQueue();
     const base = W.snapshot(q);
@@ -195,6 +208,15 @@ describe('ownerWait.js: what counts as an owner action', () => {
     expect(acts).toEqual([{ action: 'answer', id: 'T-1' }]);
     expect(W.actedLine(acts)).toBe('OWNER ACTED: answer T-1');
     expect(W.ownerActions(q, W.snapshot(q))).toEqual([]);
+  });
+
+  it('an answer whose `by` only looks like the owner in chat, or is a plugin, is no owner answer', () => {
+    for (const by of ['owner in chat (bot)', 'hook:bot']) {
+      const q = baseQueue();
+      const base = W.snapshot(q);
+      q.tasks[0].resumed = [{ round: 1, reason: 'context', answer: SECRET, answered_at: T1, by }];
+      expect(W.ownerActions(q, base), by).toEqual([]);
+    }
   });
 
   it('trackKeys and tracksLine: a new round is a new key, and only ids are printed', () => {
@@ -264,6 +286,16 @@ describe('queue.mjs wait', () => {
     return JSON.parse(fs.readFileSync(path.join(lockFile(), names[0]), 'utf8'));
   };
   const beatFile = () => path.join(folder, W.HEARTBEAT_FILE);
+  /** Asks whether the answer of review AR-1's Claude agent is held, with the beat the running waiter has written. */
+  const holdHandBack = (): string | null => {
+    const at = new Date().toISOString();
+    const claude = { state: 'waiting', at, told: at, session: true };
+    fs.writeFileSync(path.join(folder, 'adv-review.json'), JSON.stringify({ seq: 1, running: { id: 'AR-1', at, status: 'running', agents: { claude } } }));
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const AR = require('../../../../plugin/scripts/orchestrator/lib/advReview.js');
+    const mission = 'Read C:/q/assignment-claude.md and follow it. Adversarial review AR-1 of main, read-only.';
+    return AR.holdHandBack({ folder, mission, typeOf: () => 'reviewer-challenger' });
+  };
 
   /** Starts queue.mjs with the arguments; `done` resolves with the exit code and the output. */
   function start(...args: string[]) {
@@ -299,6 +331,9 @@ describe('queue.mjs wait', () => {
     expect(fs.existsSync(lockFile())).toBe(true);
     const beat = JSON.parse(fs.readFileSync(beatFile(), 'utf8'));
     expect(beat.pid).toBe(w.p.pid);
+    expect(beat.mode).toBe('plain');
+    // The real plain waiter's beat never holds the answer of the review's Claude agent.
+    expect(holdHandBack()).toBeNull();
     expect(Number.isFinite(Date.parse(beat.startedAt))).toBe(true);
     expect(Number.isFinite(Date.parse(beat.beatAt))).toBe(true);
     expect(W.heartbeatState(folder).listening).toBe(true);
@@ -416,6 +451,10 @@ describe('queue.mjs wait', () => {
     const first = await w.done;
     expect(first.code, first.out).toBe(0);
     expect(first.out).toMatch(/^HANDED OVER: ravenseat wait --pulse \(pid \d+\) waits now/m);
+    // Its own beat says pulse, so it holds the review answer the plain waiter let through.
+    await started(p);
+    expect(JSON.parse(fs.readFileSync(beatFile(), 'utf8'))).toMatchObject({ pid: p.p.pid, mode: 'pulse' });
+    expect(holdHandBack()).toMatch(/AR-1/);
     const second = await p.done;
     expect(second.out).not.toContain('ALREADY WAITING');
     expect(second.out).toContain('Waiting for the owner');
@@ -881,6 +920,19 @@ describe('decideLine and inTrackSession: the decide-list reminder both hooks sha
     expect(W.decideLine(q, { now: NOW })).toMatch(/^\d+ waiting on you: /);
     // An empty queue: the same empty inbox.
     expect(B.inboxOnly({ tasks: [] }, { now: NOW })).toEqual(B.board({ tasks: [] }, { now: NOW }).inbox);
+  });
+
+  it('inTrackSession: a helper Ravenseat started is no owner session; an owner session with --agent is one (HOST-REV-1)', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-helper-'));
+    try {
+      // The payload is the same for both: an agent type, no agent id, the main checkout.
+      const input = { agent: { type: 'ravenseat:reviewer' }, cwd: root };
+      expect(W.inTrackSession(input, { [W.HELPER_RUN_ENV]: '1' })).toBe(true);
+      expect(W.inTrackSession(input, {})).toBe(false);
+      for (const v of ['', '0', 'true']) expect(W.inTrackSession(input, { [W.HELPER_RUN_ENV]: v })).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   });
 
   it('inTrackSession: a subagent or a linked git worktree is a track; the main tree and a plain folder are not', () => {

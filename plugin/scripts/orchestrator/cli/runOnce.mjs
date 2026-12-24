@@ -20,6 +20,7 @@ import path from 'node:path';
 
 import { a, CLI, CONFIG, die, FOLDER, HERE, L, MAIN_TREE, read, readCursor, require, val } from './context.mjs';
 import { logEvent } from './events.mjs';
+import { taskMergeHold } from './projects.mjs';
 
 const SUP = require('./lib/supervisor.js');
 const RH = require('./lib/logic/reviewHold.js');
@@ -68,6 +69,32 @@ export function autoMergeRefusal(config, autoMerge) {
 export function launchedHeld(config, tasks, ids) {
   const { launcherHold } = require('./lib/trackLauncher.js');
   return (tasks ?? []).filter((o) => ids.includes(o.id) && launcherHold(config, o)).map((o) => o.id);
+}
+
+/** The ready tasks `pause --merges --task` holds back, each { id, reason } (MERGE-HOLD-TASK-1, cli/projects.mjs taskMergeHold). */
+export function taskHolds(queue, ids) {
+  return (queue.tasks ?? []).filter((o) => ids.includes(o.id)).map((o) => ({ id: o.id, reason: taskMergeHold(queue, o) })).filter((x) => x.reason);
+}
+
+/**
+ * Merges the ready tasks one by one. The queue is read again before each (taskHolds), since the merges before it took
+ * minutes and a hold may have come on.
+ * @param {string[]} ids @param {{ readQueue: () => object, merge: (id: string) => { code: number|null } }} io
+ * @returns {{ merged: { id: string, ok: true }[], held: string[], errors: string[] }}
+ */
+export function mergeEach(ids, { readQueue, merge }) {
+  const out = { merged: [], held: [], errors: [] };
+  for (const id of ids) {
+    const late = taskHolds(readQueue(), [id])[0];
+    if (late) {
+      out.held.push(`HELD ${id}: ${late.reason}`);
+      continue;
+    }
+    const r = merge(id);
+    if (r.code === 0) out.merged.push({ id, ok: true });
+    else if (r.code !== 2) out.errors.push(`merge ${id} exited ${r.code}`);
+  }
+  return out;
 }
 
 export function cmdRunOnce() {
@@ -175,18 +202,19 @@ export function cmdRunOnce() {
       const now = read();
       const candidates = SUP.findReadyToMerge(now);
       const launched = launchedHeld(CONFIG, now.tasks, candidates);
+      const one = taskHolds(now, candidates);
       summary.held = [
+        ...one.map((x) => `HELD ${x.id}: ${x.reason}`),
         ...RH.heldLines(now.tasks ?? [], { cli: CLI, what: 'auto-merge' }),
         ...launched.map((id) => `HELD ${id}: a launcher started it, so it ran without the agent guards; skipped by auto-merge. Run ${CLI} merge ${id} after a look. ${LET_MERGE}`),
       ];
-      for (const id of candidates.filter((x) => !launched.includes(x))) {
-        if (dryRun) {
-          summary.merged.push({ id, dryRun: true });
-          continue;
-        }
-        const r = runStep(['merge', id, '--without-fill'], TIMEOUTS.merge);
-        if (r.code === 0) summary.merged.push({ id, ok: true });
-        else if (r.code !== 2) summary.errors.push(`merge ${id} exited ${r.code}`);
+      const go = candidates.filter((x) => !launched.includes(x) && !one.some((h) => h.id === x));
+      if (dryRun) summary.merged.push(...go.map((id) => ({ id, dryRun: true })));
+      else {
+        const r = mergeEach(go, { readQueue: read, merge: (id) => runStep(['merge', id, '--without-fill'], TIMEOUTS.merge) });
+        summary.merged.push(...r.merged);
+        summary.held.push(...r.held);
+        summary.errors.push(...r.errors);
       }
     }
 

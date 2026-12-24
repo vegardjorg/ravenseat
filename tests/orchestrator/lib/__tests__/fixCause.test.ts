@@ -127,6 +127,7 @@ describe('FIXROUND-META-1 inferRootCauses & L6 missionOverrides', () => {
         { class: 'tests', text: 'Missing test for edge case' },
       ],
       changedFiles: ['plugin/hooks/hooks.json'],
+      isPluginSource: true,
     });
     expect(r1.source).toBe('inferred');
     expect(r1.keys).toEqual(['mirror-file', 'guard-bypass', 'test-gap']);
@@ -143,11 +144,23 @@ describe('FIXROUND-META-1 inferRootCauses & L6 missionOverrides', () => {
     // When both mirror sides are touched, mirror-file is not inferred.
     const r2 = FR.inferRootCauses({
       changedFiles: ['plugin/hooks/hooks.json', 'plugin/settings.queue.json'],
+      isPluginSource: true,
     });
     expect(r2.keys).toEqual([]);
 
     // Context rounds never infer fix root causes.
     expect(FR.inferRootCauses({ reason: 'context', items: [{ class: 'security', text: 'bypass' }] }).keys).toEqual([]);
+  });
+
+  it('LANG-LOCKS-1: the plugin\'s own mirror pair counts in the plugin source tree, not in another project', () => {
+    const changedFiles = ['plugin/hooks/hooks.json'];
+    expect(FR.inferRootCauses({ changedFiles, isPluginSource: true }).keys).toEqual(['mirror-file']);
+    expect(FR.inferRootCauses({ changedFiles, isPluginSource: false }).keys).toEqual([]);
+    // A caller that says nothing is another project.
+    expect(FR.inferRootCauses({ changedFiles }).keys).toEqual([]);
+    // A project's own pairs count in both.
+    const own = { changedFiles: ['src/client.ts'], mirrorPairs: [['src/client.ts', 'src/server.ts']], isPluginSource: false };
+    expect(FR.inferRootCauses(own).keys).toEqual(['mirror-file']);
   });
 
   it('takes owner overrides only from answers the queue stored as the owner\'s, into 00-package.md (WEEKEND-REVIEW-1 S4)', () => {
