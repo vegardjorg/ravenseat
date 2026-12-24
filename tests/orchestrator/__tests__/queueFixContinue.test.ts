@@ -22,13 +22,19 @@ type Task = Record<string, unknown> & { id: string; status: string };
 const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
 const RES = 'RESULT status=DONE branch=queue/A commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-';
+const step = () => new Promise((resolve) => setImmediate(resolve));
+/** Lets the worker's event loop turn between CLI runs (yieldBetweenTests.setup.mjs): the first test alone blocks over 60 s. */
+const loopTurn = async () => {
+  await step();
+  await step();
+};
 const temporary: string[] = [];
 afterAll(() => {
   for (const m of temporary) fs.rmSync(m, { recursive: true, force: true });
 });
 
 describe('queue.mjs: fix round as continuation, short mission and delta review', () => {
-  it('continues the agent, then reviews only the new commits, then writes a short mission for a new agent', () => {
+  it('continues the agent, then reviews only the new commits, then writes a short mission for a new agent', async () => {
     // The long form: on a CI runner os.tmpdir() is an 8.3 short path (RUNNER~1), and git prints the long one.
     const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-fixcont-')));
     temporary.push(folder);
@@ -133,6 +139,7 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     );
 
     // 1. resume --reason fix: continuation of the same agent.
+    await loopTurn();
     fs.writeFileSync(path.join(scratch, 'findings.md'), 'FINDINGS H=1 M=0 L=0\n- H1 src/a.ts:1 the value');
     const res = run('resume', 'A', '--reason', 'fix', '--findings-file', path.join(scratch, 'findings.md'), '--from', 'reviewer');
     expect(res.error).toBe('');
@@ -168,6 +175,7 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     fs.writeFileSync(r1, `${RES.replace('commits=1', 'commits=2')}\n\n# Report A, fix round 1\n`);
     const later = Date.now() / 1000 + 120;
     fs.utimesSync(r1, later, later);
+    await loopTurn();
     const m2 = run('receive', 'A');
     expect(m2.error).toBe('');
     expect(m2.code).toBe(0);
@@ -187,6 +195,7 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     expect(find().review_sha).toBe(g(['rev-parse', 'queue/A']));
     // --full-review gives the whole package again.
     fs.utimesSync(r1, later + 60, later + 60);
+    await loopTurn();
     const m3 = run('receive', 'A', '--full-review');
     expect(m3.code).toBe(0);
     expect(fs.readFileSync(path.join(pkg, '00-package.md'), 'utf8')).not.toContain('Delta review');
@@ -203,6 +212,7 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     Object.assign(qp.tasks[0], { parked: { by: 'owner', at: new Date().toISOString(), reason: 'set aside' } });
     fs.writeFileSync(qFile, JSON.stringify(qp));
     const before = fs.readFileSync(qFile, 'utf8');
+    await loopTurn();
     const refused = run('resume', 'A', '--reason', 'fix', '--findings-file', path.join(scratch, 'findings2.md'), '--new-agent');
     expect(refused.code).not.toBe(0);
     expect(refused.error).toMatch(/A is parked by owner \(its files are released\): a parked task does not resume\. .*continue A first/);
@@ -216,7 +226,8 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     fs.writeFileSync(qFile, JSON.stringify(q0));
     // LANG-LOCKS-1: a new agent gets the project's own command for named test files.
     fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop', reviewers: { K: ['reviewer'] }, tests: { runFiles: 'pytest {files}' } }));
-    const res2= run('resume', 'A', '--reason', 'fix', '--findings-file', path.join(scratch, 'findings2.md'), '--new-agent');
+    await loopTurn();
+    const res2 = run('resume', 'A', '--reason', 'fix', '--findings-file', path.join(scratch, 'findings2.md'), '--new-agent');
     expect(res2.error).toBe('');
     expect(res2.code).toBe(0);
     expect(res2.out).toContain('RESUME A-r2 (fix)');
