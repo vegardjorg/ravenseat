@@ -3417,6 +3417,7 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     plain("cat > Makefil\\e <<'EOF'", '\nmake'),
     plain("cat > .git/hooks/pre-commit <<'EOF'", '\ngit commit -m x'),
     plain("cat > CMakeLists.txt <<'EOF'", '\ncmake .'),
+    plain("mkdir -p lib && cat > lib/x.js <<'EOF'", '\nnpm test'),
     doc("cat > lib/CMakeLists.txt <<'EOF'", '\ncmake lib'),
   ])('a plain text in a file that something on the line can run asks: %s', (command) => {
     expect(find(command, { pluginMay }), command).toMatchObject(ASKS);
@@ -3427,6 +3428,8 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     plain("cat >> plans/x.txt <<'EOF'", '\nnpm run build'),
     plain("cat > Makefile <<'EOF'"),
     plain("cat > lib/CMakeLists.txt <<'EOF'", '\nls lib'),
+    plain("mkdir -p lib && cat > lib/x.js <<'EOF'"),
+    doc("mkdir -p lib && cat > lib/x.js <<'EOF'"),
   ])('and a plain note, or a file nothing on the line can run, asks nothing: %s', (command) => {
     expect(find(command, { pluginMay }), command).toBeNull();
   });
