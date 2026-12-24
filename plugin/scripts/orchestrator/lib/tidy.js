@@ -215,7 +215,7 @@ function busyRun(wtPath, { branch = null, cfg = undefined, rows = null } = {}) {
   const track = require('./timeLogRows.js').trackFromBranch(branch, c?.branchPrefix ?? 'queue/');
   const project = c?.projectName ?? (c?.root ? path.basename(c.root) : null);
   const run = (rows ?? liveRuns(c)).find((r) => {
-    if (!r?.pid || r.pid === process.pid || r.pid === process.ppid) return false; // the merge's own row is no reason
+    if (!r?.pid || r.pid === process.pid) return false; // the caller's own row is no reason
     if (typeof r.cwd === 'string' && within(r.cwd, wtPath)) return true;
     return commandNames(r.command, wtPath) || (!!track && r.track === track && r.project === project);
   });

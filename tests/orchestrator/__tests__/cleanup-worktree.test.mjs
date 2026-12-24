@@ -558,7 +558,7 @@ function busyRepo() {
   const root = path.join(r.top, 'gate-queue');
   const before = { QUEUE_GATE_QUEUE: process.env.QUEUE_GATE_QUEUE, QUEUE_GATE_QUEUE_DIR: process.env.QUEUE_GATE_QUEUE_DIR };
   Object.assign(process.env, { QUEUE_GATE_QUEUE: 'on', QUEUE_GATE_QUEUE_DIR: root });
-  // A live process that is neither this one nor its parent (those are the merge's own rows).
+  // A live process that is not this one (the caller's own row does not count).
   // hermetic-env: it only sleeps; it reads no environment variable and starts nothing.
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
   const slot = path.join(root, 'fast', 'slot-0');
