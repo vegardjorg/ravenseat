@@ -685,10 +685,10 @@ terminal the command needs `--may owner-answer`, so when Claude runs it for you,
 It never pushes, merges, changes a setting, turns on a plugin or gives a protected file. These are for the board:
 
 - a question whose answer would run a held command line, or give a protected file or a whole folder
-- an answer that names a protected file or a folder, in the choice or in your own words, since the task that waits could be
-  given that file later without a question. The end of the path is enough (`lib/x.js`). An answer that names only ordinary files
-  goes through
 - a proposed task with a done command, a protected file or a whole folder
+
+Any other answer goes through, whatever files its text names, and the mission shows that it came from a chat. Such an answer never
+opens a protected file by itself. When the task needs one later, the usual rules decide as if the answer did not name it.
 
 A task you approve in the chat is agreed work, as one you approve on the board. When it needs a guard file later, or a protected
 file its mission names, it can be given it without a question, and the review checks the change. Only the files that are always

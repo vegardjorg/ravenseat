@@ -560,15 +560,18 @@ function ownerApproved(task) {
  * "lib/x.js" is found in every sentence that names it in a longer form too), with the bonus lines (review M1, round 2).
  * GRANT-AUTO-3: a ban on the bare file name or on a folder above the file counts too (bansNameOrFolder), unless the
  * mission also names this very path in a sentence that forbids nothing.
+ * PLUGIN-INBOX-1: read without the answers from a chat, so none of them lifts a ban, and with them, so a ban in one counts.
  */
 function forbidsChange(task, s) {
   const low = s.toLowerCase();
-  let key = low;
-  const names = AA.namedFiles(task);
-  for (const n of names) if (n.includes('/') && low.endsWith(`/${n}`) && n.length < key.length) key = n;
-  const text = { ...task, mission: AA.missionText({ mission: task?.mission, bonus: task?.bonus }) };
-  if (require('./startChecks.js').forbiddenPaths(text, [key]).length) return true;
-  return !names.has(key) && bansNameOrFolder(task, low);
+  return [{}, { chat: true }].some((o) => {
+    let key = low;
+    const names = AA.namedFiles(task, o);
+    for (const n of names) if (n.includes('/') && low.endsWith(`/${n}`) && n.length < key.length) key = n;
+    const text = { ...task, mission: AA.missionText({ mission: task?.mission, bonus: task?.bonus }, o) };
+    if (require('./startChecks.js').forbiddenPaths(text, [key]).length) return true;
+    return !names.has(key) && bansNameOrFolder(task, low, o);
+  });
 }
 
 /** What a ban leaves out ("never edit files outside lib/"): the path after these words is not the forbidden one. */
@@ -582,8 +585,9 @@ const FOLDER_WORD = /[`'"]?([\w.-]+)[`'"]?\s+(?:folder|directory)\b/gi;
  * asked about a stand-in path in the same sentence. One such sentence is enough, also when another one names the same
  * bare name or folder without a ban: which file is meant is then not clear, so the owner is asked.
  * @param {string} low the normalised path, lower case
+ * @param {{ chat?: boolean }} o as in autoAgreed.js missionText
  */
-function bansNameOrFolder(task, low) {
+function bansNameOrFolder(task, low, o) {
   const { forbiddenPaths } = require('./startChecks.js');
   const parts = low.split('/');
   const folders = parts.slice(0, -1).map((_x, i) => parts.slice(0, i + 1).join('/'));
@@ -601,7 +605,7 @@ function bansNameOrFolder(task, low) {
     if (t.endsWith('/')) return folders.some((f) => endsIn(f, t.slice(0, -1)));
     return t.includes('/') ? folders.some((f) => endsIn(f, t)) : t === parts[parts.length - 1];
   };
-  const text = AA.missionText({ title: task?.title, mission: task?.mission, bonus: task?.bonus }).replace(/\\/g, '/');
+  const text = AA.missionText({ title: task?.title, mission: task?.mission, bonus: task?.bonus }, o).replace(/\\/g, '/');
   return text.split(/\r?\n|(?<=[.!?])\s+/).some(
     (line) =>
       line.replace(BAN_LEAVES_OUT, ' ').replace(FOLDER_WORD, '$1/').split(/[\s,;()[\]{}<>]+/).some(names) &&

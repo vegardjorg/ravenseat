@@ -9,11 +9,12 @@
 // WHAT A MESSAGE CAN DO, and nothing else (planOf): answer an open question, approve a proposed task, add a task as a
 // proposal, pause new starts, resume, ask for the status. NEVER a push, a setting or a protected file: no command here can.
 // Nor does what an answer or an approval carries with it, which the message in the chat does not show: under the queue lock
-// `resolve` asks chatRefusal (a held command line of away mode, a file grant, a file the answer itself names) and `approve` asks
-// approveRefusal (the task's files and its done command), and both leave a protected file, a whole folder and a command to the
-// board (forBoard). A task approved in chat is agreed work, so later the grant rules can give it guard files, and protected files
-// its mission names, without a question; reviewer-security checks them. Only the files that are always asked about (CI, settings,
-// the push guard, secrets) wait: the approval is recorded as "owner in chat (...)", and those need exactly "owner"
+// `resolve` asks chatRefusal (a held command line of away mode, a file grant) and `approve` asks approveRefusal (the task's
+// files and its done command), and both leave a protected file, a whole folder and a command to the board (forBoard). An answer
+// in plain text always goes through: it is marked as from a chat in the mission, and a file only it names is not given for that
+// (autoAgreed.js chatAnswer, also in a pack and a rest task). A task approved in chat is agreed work, so later the grant rules
+// can give it guard files, and protected files its mission names, without a question; reviewer-security checks them. Only the
+// files that are always asked about (CI, settings, the push guard, secrets) wait: the approval is recorded as "owner in chat (...)", and those need exactly "owner"
 // (lib/grantDecision.js ownerApproved). The chat shows the title of a task, not its mission.
 //
 // WHO: `ravenseat plugins pair <name>` makes a code that lasts PAIR_MS; the sender of the message that holds it is the paired
@@ -588,33 +589,13 @@ function approveRefusal(queue, ids, { protectedPaths } = {}) {
 }
 
 /**
- * Does this text name a file or a folder that is for the board (forBoard)? An answer goes into the mission of the task that
- * waits (logic/questions.js ownerAnswerBonus), and a protected file the mission names can be given to it later without a
- * question. So the files are read with the grant rules' own function (autoAgreed.js namedFiles), also as the end of a longer
- * path, as missionNames matches them: when the repo's files cannot be listed, such a name counts. A path with a folder but
- * no extension, and a folder, are read here. A bare word ("the hooks folder") gives nothing and does not count.
- * @param {string} text @param {{ protectedPaths?: string[], repoFiles: () => string[]|null }} o
- */
-function namesForBoard(text, { protectedPaths, repoFiles }) {
-  const named = [...require('./autoAgreed.js').namedFiles({ mission: text })];
-  const words = text.split(/[\s,;()[\]{}<>]+/).map((w) => w.replace(/\\/g, '/').replace(/^[`'"]+|[`'".:!?]+$/g, ''));
-  // At least two letters in a row: "/" and "w/" are no folders.
-  const paths = words.filter((w) => w.includes('/') && /[\w-]{2}/.test(w) && !/^[a-z]+:/i.test(w));
-  if (forBoard([...named, ...paths, ...paths.filter((w) => require('./ownedFilesAdd.js').isProtected(`${w}/`, protectedPaths)).map((w) => `${w}/`)], protectedPaths) !== null) return true;
-  const ends = named.filter((n) => n.includes('/')).map((n) => `/${n}`);
-  if (!ends.length) return false;
-  const all = repoFiles();
-  return !Array.isArray(all) || forBoard(all.filter((f) => ends.some((e) => `/${f.toLowerCase()}`.endsWith(e))), protectedPaths) !== null;
-}
-
-/**
- * Why a message may not give this answer, asked under the queue lock: { line, code } or null. Reads nothing but what repoFiles
- * gives, and asks for that only when the answer names a file.
+ * Why a message may not give this answer, asked under the queue lock: { line, code } or null. Pure. The files the answer's own
+ * text names are no reason: the answer is marked as from a chat in the mission, and the grant rules leave such a line out
+ * (autoAgreed.js chatAnswer).
  * @param {object} queue @param {string[]} ids
- * @param {{ answer?: string|null, choice?: string|null, protectedPaths?: string[], repoFiles?: () => string[]|null }} o
- *   answer and choice as `resolve` was given them; repoFiles: the files git has in the repo, null when they cannot be listed
+ * @param {{ answer?: string|null, choice?: string|null, protectedPaths?: string[] }} o answer and choice as `resolve` was given them
  */
-function chatRefusal(queue, ids, { answer = null, choice = null, protectedPaths, repoFiles = () => null } = {}) {
+function chatRefusal(queue, ids, { answer = null, choice = null, protectedPaths } = {}) {
   const no = (line, code = EXIT_REFUSED) => ({ line: `Nothing resolved: ${line}`, code });
   const [id] = ids;
   const s = subject(queue, 'question', id);
@@ -623,8 +604,7 @@ function chatRefusal(queue, ids, { answer = null, choice = null, protectedPaths,
   const q = queue.question[id];
   const QU = require('./logic/questions.js');
   // The answer as `resolve` will store it.
-  const full = String((choice != null ? QU.choiceAnswer(QU.pickChoice(q, choice).choice ?? '', answer) : answer) ?? '').trim();
-  const stored = full.toLowerCase();
+  const stored = String((choice != null ? QU.choiceAnswer(QU.pickChoice(q, choice).choice ?? '', answer) : answer) ?? '').trim().toLowerCase();
   if (/^ask-\d+$/.test(id) && stored.startsWith(require('./awayMode.js').RUN.toLowerCase())) return no(`${id} runs a held command line. Answer it on the board.`);
   const QACT = require('./questionActions.js');
   for (const c of Array.isArray(q.choices) ? q.choices : []) {
@@ -632,7 +612,6 @@ function chatRefusal(queue, ids, { answer = null, choice = null, protectedPaths,
     const files = QACT.actionFor(q, c)?.addFiles ?? [];
     if (forBoard(files, protectedPaths) !== null || QACT.grantWithoutAction(q, c)) return no(`${id} gives a protected file or a whole folder. Answer it on the board.`);
   }
-  if (namesForBoard(full, { protectedPaths, repoFiles })) return no(`the answer to ${id} names a protected file or a folder. Answer it on the board.`);
   return null;
 }
 

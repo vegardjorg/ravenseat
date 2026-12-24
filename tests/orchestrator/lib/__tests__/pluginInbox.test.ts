@@ -258,43 +258,23 @@ describe('never a push, a merge flag, a setting, a protected file or a plugin', 
     expect(no({ choice: '2' })).toBeNull();
   });
 
-  // The answer is written into the mission of the task that waits, and a file the mission names can be given to it later.
+  // The text of an answer is never a reason to refuse it: it opens no file (queueAnswer.test.ts, the grant rules).
   it.each([
-    ['a protected file', 'Change hooks/a.js', true],
-    ['a protected file in other letters, with a line number', 'Change `Hooks\\A.js:12`.', true],
-    ['a protected bare name', 'Put it in CLAUDE.md', true],
-    ['a file with secrets', 'Read it from .env', true],
-    ['a migration', 'Add supabase/migrations/20260101000000_x.sql', true],
-    ['a protected file with no extension', 'Change hooks/pre-commit', true],
-    ['a protected file last of several', 'Change src/a.js, docs/b.md and (hooks/a.js)', true],
-    ['the end of the path of a protected file', 'Change deep/x.js', true],
-    ['a protected folder', 'All of hooks/', true],
-    ['a protected folder below another, with no slash at the end', 'All of tools/guard', true],
-    ['an ordinary folder', 'All of src/', true],
-    ['an ordinary file', 'Change src/a.js', false],
-    ['several ordinary files', 'Change src/a.js, docs/b.md and app/new.ts', false],
-    ['the bare name of a protected file, which gives nothing', 'Change x.js', false],
-    ['no file', 'Yes / no, w/ and/or 24/7: see https://example.com/hooks/', false],
-  ])('an answer that names %s, as a choice, a recommendation or own words: for the board is %#', (_what, text, board) => {
+    'put it in src/components/',
+    'GET /api/users/',
+    'tokens/secrets',
+    'yes/no',
+    'Change src/a.js',
+    'Change hooks/a.js, also CLAUDE.md and .env',
+    'Add workflows/deploy.yml',
+  ])('an answer goes through, as a choice, a recommendation or own words: %s', (text) => {
     const queue: Any = {
       question: { C: { text: 'Which?', choices: [text, 'Leave it'] }, R: { text: 'How?', recommendation: text }, W: { text: 'How?' }, N: { text: 'Which?', choices: ['Blue', 'Red'] } },
       resolved: [],
       resolutions: {},
     };
-    const no = (id: string, o: Any) => IB.chatRefusal(queue, [id], { protectedPaths: ['hooks/', 'tools/guard/', 'CLAUDE.md'], repoFiles: () => ['src/a.js', 'docs/b.md', 'hooks/deep/x.js'], ...o })?.code ?? null;
     const asked: [string, Any][] = [['C', { choice: '1' }], ['C', { choice: text }], ['R', { choice: '1' }], ['R', { choice: 'yes' }], ['W', { answer: ` ${text}` }], ['C', { answer: text }], ['N', { choice: '1', answer: text }]];
-    for (const [id, o] of asked) expect(no(id, o), `${id} ${JSON.stringify(o)}`).toBe(board ? IB.EXIT_REFUSED : null);
-    expect(no('C', { choice: '2' })).toBeNull();
-  });
-
-  it('an answer that names a file is for the board when the files of the repo cannot be listed; another answer does not ask for them', () => {
-    const queue: Any = { question: { W: { text: 'How?' } }, resolved: [], resolutions: {} };
-    let asked = 0;
-    const no = (answer: string) => IB.chatRefusal(queue, ['W'], { answer, protectedPaths: ['hooks/'], repoFiles: () => ((asked += 1), null) })?.code ?? null;
-    expect(no('Blue, as in theme.css')).toBeNull();
-    expect(asked).toBe(0);
-    expect(no('Change src/a.js')).toBe(IB.EXIT_REFUSED);
-    expect(asked).toBe(1);
+    for (const [id, o] of asked) expect(IB.chatRefusal(queue, [id], { protectedPaths: ['hooks/', 'CLAUDE.md'], ...o }), `${id} ${JSON.stringify(o)}`).toBeNull();
   });
 
   it.each([

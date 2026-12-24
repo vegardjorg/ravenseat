@@ -236,9 +236,13 @@ function ownerPoints(task, queue, since = null) {
     const asked = queue?.question?.[id]?.text ? ` "${queue.question[id].text}"` : '';
     const r = queue?.resolutions?.[id];
     const answered = !!r || resolved.has(id);
-    const text = answered
-      ? `- ${id}${asked} Answer: ${r?.answer == null ? 'resolved, but its text is not in the queue (see the decision log)' : `"${r.answer}"`} (${r?.by ?? '?'}, ${r?.time ?? '?'})`
-      : `- ${id}${asked} (not answered yet)`;
+    // PLUGIN-INBOX-1: an answer from a chat keeps its mark in the rest's mission, so a file only it names is not granted.
+    const from = `(${r?.by ?? '?'}, ${r?.time ?? '?'})`;
+    const text = r?.via && r.answer != null
+      ? `- ${AA.chatAnswer(id, r.time, `"${r.answer}" ${from} to${asked || ' the question'}`)}`
+      : answered
+        ? `- ${id}${asked} Answer: ${r?.answer == null ? 'resolved, but its text is not in the queue (see the decision log)' : `"${r.answer}"`} ${from}`
+        : `- ${id}${asked} (not answered yet)`;
     if (ids.has(id) && r && after(r.time)) answers.push({ id, text });
     else if (ids.has(id) && !answered) waiting.push({ id, text });
     else other.push({ id, text, answered });

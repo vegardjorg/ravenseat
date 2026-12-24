@@ -752,7 +752,9 @@ function resolveWaitsLines(list, { max = 10 } = {}) {
  * waits on the question and is not done, cancelled or external (same mechanism as `queue.mjs edit --bonus`, so
  * the track block and the prompt get the decision). Idempotent: if the same answer for the same question is already there, it is
  * not added again. Without an answer nothing happens. Mutates the queue. A hook's answer (opts.by hook:<name>) is written
- * as "HOOK_ANSWER <sp> (hook:<name>): <answer>" instead, so a mission never shows it as the owner's word.
+ * as "HOOK_ANSWER <sp> (hook:<name>): <answer>" instead, so a mission never shows it as the owner's word. The owner's answer
+ * from a chat (the resolution has `via`, PLUGIN-INBOX-1) is "OWNER_ANSWER <sp> (<date>, chat): <answer>" on one line, which
+ * the grant rules leave out (autoAgreed.js chatAnswer). The same answer given on the board later is a new line.
  * @returns {{ id: string, sp: string }[]} the additions that were made
  */
 /**
@@ -786,8 +788,12 @@ function ownerAnswerBonus(queue, ids, answer, now = new Date().toISOString(), { 
   // HOOKS-3: an answer a user hook gave (by hook:<name>) is never written as the owner's: HOOK_ANSWER, with the hook.
   const hook = typeof by === 'string' && /^hook:\S/.test(by) ? by : null;
   const head = (sp) => (hook ? `HOOK_ANSWER ${sp} (${hook})` : `OWNER_ANSWER ${sp} (${date})`);
+  const { chatAnswer, isChatAnswer } = require('../autoAgreed.js');
   const added = [];
   for (const sp of [...new Set(ids ?? [])]) {
+    const chat = !hook && !!queue?.resolutions?.[sp]?.via;
+    const line = chat ? chatAnswer(sp, date, s) : `${head(sp)}: ${s}`;
+    const said = line.slice(line.indexOf('): '));
     for (const o of queue?.tasks ?? []) {
       if (['done', 'cancelled', 'external'].includes(o.status)) continue;
       if (!(o.waiting_on ?? []).includes(sp) && !(o.merge_waiting_on ?? []).includes(sp) && !registeredOn(o).has(sp)) continue;
@@ -795,10 +801,11 @@ function ownerAnswerBonus(queue, ids, answer, now = new Date().toISOString(), { 
         (t) =>
           typeof t?.text === 'string' &&
           t.text.startsWith(hook ? `${head(sp)}: ` : `OWNER_ANSWER ${sp} (`) &&
-          t.text.endsWith(`): ${s}`),
+          t.text.endsWith(said) &&
+          (chat || !isChatAnswer(t.text)),
       );
       if (fromFor) continue;
-      if (!addToBonus(o, `${head(sp)}: ${s}`, now)) added.push({ id: o.id, sp });
+      if (!addToBonus(o, line, now)) added.push({ id: o.id, sp });
     }
   }
   return added;
