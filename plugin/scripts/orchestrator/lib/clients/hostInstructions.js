@@ -45,8 +45,9 @@ const HOST_NOTE = Object.freeze({
 /**
  * An owner approval, a yes in the chat or the board: what a ported skill may not do as written. The word "yes" alone is
  * enough, on purpose: a note too many costs a few lines, a missing one lets a chat yes approve something.
+ * skill-add-details: the add-to-queue skill sends the agent to that page, which says --by owner.
  */
-const OWNER_STEP = /--by owner|--owner-said|\bravenseat (?:board|approve|helpers approve)\b|\byes(?:es)?\b|\bowner's word\b|\bsays? "push"/i;
+const OWNER_STEP = /--by owner|\bskill-add-details\b|--owner-said|\bravenseat (?:board|approve|helpers approve)\b|\byes(?:es)?\b|\bowner's word\b|\bsays? "push"/i;
 
 /** The word with no letter, digit or underscore next to it (a word that ends in a colon needs nothing after it). */
 const wordRe = (word) => new RegExp(`\\b${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${/\w$/.test(word) ? '\\b' : ''}`, 'g');

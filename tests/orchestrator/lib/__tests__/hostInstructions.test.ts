@@ -110,8 +110,6 @@ describe('no Claude-only tool in what another client reads (acceptance 1)', () =
     const without = skills.filter(([, text]) => !text.includes(HI.HOST_NOTE.antigravity)).map(([f]) => f);
     // A new file that lands here: read it. If it acts on a yes, widen OWNER_STEP; if not, add it to this list.
     expect(without.sort()).toEqual([
-      'skills/add-to-queue/SKILL.md',
-      'skills/add-to-queue/reference.md',
       'skills/parallel-wave/references/compaction-and-rotation.md',
       'skills/parallel-wave/references/gate-from-incident.md',
       'skills/parallel-wave/references/lite-mode.md',

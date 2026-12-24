@@ -777,7 +777,8 @@ the plugin's own [timer](#on-a-timer) is used instead, also while nobody is pair
 - `replies` says how each message of the paired user went: `{ "messageId", "result", "text" }` with the result `paired`,
   `done`, `answered` (someone answered first), `unknown-code`, `empty`, `refused` or `failed`. The `text` can be sent to you as it is.
 - A message that is refused changes nothing and gives one line in `hooks.log`, without the sender and the text.
-- Send only the text of an event and its code: never the board's address or key, or a file path.
+- Send only the text of an event and its code: never the board's address or key, or a file path. Ravenseat does not check
+  what a plugin sends to its service.
 
 **The limit.** Ravenseat trusts the plugin to report the sender correctly. A plugin that lies about `from`, or whose bot key
 somebody else has, can answer as you, within the list above. Question text leaves your machine to the chat service.

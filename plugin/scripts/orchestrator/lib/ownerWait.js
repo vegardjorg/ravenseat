@@ -37,13 +37,16 @@ const path = require('node:path');
 
 /** The `by` values that mean the owner (the board writes theBoard for edits and owner for answers). */
 const OWNER_BY = new Set(['owner', 'theBoard']);
-/** An action the owner sent from a paired chat (lib/pluginInbox.js whoText): the owner's too. */
+/**
+ * A task the owner added from a paired chat (lib/pluginInbox.js whoText). Read in added_by only: an answer from a chat is
+ * stored with `by` owner, so any other `by` with this text was typed by someone.
+ */
 const IN_CHAT = /^owner in chat \(/;
 /** The heartbeat file in the data folder, and how old a beat may be before the board stops saying "listening". */
 const HEARTBEAT_FILE = 'wait-heartbeat.json';
 const LISTENING_MAX_AGE_MS = 90_000;
 
-const isOwner = (by) => OWNER_BY.has(String(by ?? '').trim()) || IN_CHAT.test(String(by ?? ''));
+const isOwner = (by) => OWNER_BY.has(String(by ?? '').trim());
 const log = (queue) => (Array.isArray(queue?.changelog) ? queue.changelog : []);
 const tasks = (queue) => (Array.isArray(queue?.tasks) ? queue.tasks : []);
 
@@ -111,7 +114,7 @@ function ownerActions(queue, base) {
       push('approve', o.id);
     if (o.qa_ok && o.qa_ok !== (base.qaOk[o.id] ?? null) && o.qa_ok_by !== 'auto') push('qa ok', o.id);
     if (o.qa_status === 'deviation' && o.qa_note && o.qa_note !== (base.qaNote[o.id] ?? null)) push('qa fail', o.id);
-    if (!known.has(o.id) && isOwner(o.added_by) && !o.qa_original) push('add', o.id);
+    if (!known.has(o.id) && (isOwner(o.added_by) || IN_CHAT.test(String(o.added_by ?? ''))) &&!o.qa_original) push('add', o.id);
     // The board answers a track with ravenseat resume: the round is ready, and only the orchestrator can start its agent.
     const answered = ownerAnswerAt(o);
     if (answered && answered !== (base.answers?.[o.id] ?? null)) push('answer', o.id);

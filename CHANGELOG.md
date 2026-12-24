@@ -42,6 +42,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The pulse names the tasks a launcher started when no new batch runs, a plugin update in the terminal names its new events, and a panel script stops when the board is killed.
 - Small guard corrections: no plugin question for a file written after `mkdir`, a large skill passes when the transcript cannot be read, `cmd //c` counts as `cmd /c` in the secret read check, and a chat line that answers one question twice is asked about again.
 - Board: your own plugins get the choice to stop the step, and any plugin keeps it when turned off and on; new prices show without a restart; the board is lighter with a large archive.
+- In Antigravity the add-to-queue skill now starts with the same note as the other skills: a yes in the chat is no approval.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
