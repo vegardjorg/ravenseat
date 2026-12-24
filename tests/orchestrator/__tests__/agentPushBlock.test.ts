@@ -8,7 +8,9 @@
 // (4) install is idempotent and a non-shell pre-push is left alone; (5) a relative core.hooksPath (husky's .husky/_) gets
 // the block in the worktree's own folder, never in a tracked folder; (6) fill/start/resume install it, also with the key
 // off (always on, SAFETY-ALWAYS-ON-1), `settings set` refuses the read-only row; (7) doctor says when it is missing or cannot be
-// installed, and names a key set off in one INFO line.
+// installed, and names a key set off in one INFO line; (8) HOST-PUSH-1: an earlier version's block is replaced, hashed and
+// removed as the block, and while another client than Claude Code is the recorded orchestrator, a push from the main folder
+// goes only from the owner's own terminal (lib/hostPush.cjs).
 // The global and system git config are switched off (a temporary GIT_CONFIG_GLOBAL), never the developer's own.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
@@ -18,6 +20,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEnv } from './helpers/runNode';
 
 const require = createRequire(import.meta.url);
 const ORCH = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
@@ -89,8 +92,8 @@ function project(config: Record<string, unknown> = {}) {
     return wt;
   };
   /** A push of HEAD to a branch on the bare remote. */
-  const push = (cwd: string, to: string) => {
-    const r = spawnSync('git', ['-C', cwd, 'push', '-q', 'origin', `HEAD:refs/heads/${to}`], { encoding: 'utf8', env });
+  const push = (cwd: string, to: string, extra: NodeJS.ProcessEnv = {}) => {
+    const r = spawnSync('git', ['-C', cwd, 'push', '-q', 'origin', `HEAD:refs/heads/${to}`], { encoding: 'utf8', env: { ...env, ...extra } });
     return { code: r.status, all: `${r.stdout ?? ''}${r.stderr ?? ''}` };
   };
   const remoteHas = (branch: string) =>
@@ -103,8 +106,8 @@ function project(config: Record<string, unknown> = {}) {
     });
     return { code: r.status, all: `${r.stdout ?? ''}${r.stderr ?? ''}` };
   };
-  const run = (args: string[], cwd = folder) => {
-    const r = spawnSync(process.execPath, [QUEUE, ...args], { encoding: 'utf8', env, cwd });
+  const run = (args: string[], cwd = folder, extra: NodeJS.ProcessEnv = {}) => {
+    const r = spawnSync(process.execPath, [QUEUE, ...args], { encoding: 'utf8', env: { ...env, ...extra }, cwd });
     return { code: r.status, out: r.stdout ?? '', err: r.stderr ?? '', all: `${r.stdout ?? ''}${r.stderr ?? ''}` };
   };
   /** The user's own pre-push: writes `ran-<n>.txt` in the folder each time git runs it. */
@@ -253,6 +256,219 @@ describe('a push from git itself', () => {
     const r = APB().prepareWorktree(track, p.repo, {});
     expect(r.result).toBe('tracked');
     expect(fs.readFileSync(path.join(track, 'githooks', 'pre-push'), 'utf8')).toBe('#!/bin/sh\nexit 0\n');
+  });
+});
+
+// HOST-PUSH-1: while a client other than Claude Code is the recorded orchestrator, git also stops a push from the main
+// folder, unless it comes from the owner's own terminal. The programs above the push are a made list (helpers/programsAbove.cjs).
+describe('the earlier block text (HOST-PUSH-1)', () => {
+  const fresh = (block: string) => `#!/bin/sh\n${block}`;
+  const users = (block: string) => `#!/bin/sh\n${block}echo mine\n`;
+
+  it('the earlier text is kept byte for byte: a changed copy would no longer be recognised', () => {
+    const { OLD_BLOCKS, BLOCK } = APB();
+    expect(OLD_BLOCKS.map((b: string) => crypto.createHash('sha256').update(b).digest('hex'))).toEqual([
+      '8ea7efb9c9870996a39183456c172fb49c2ba4dfa4b577ea84729a4e29dea543', // until HOST-PUSH-1
+    ]);
+    expect(OLD_BLOCKS).not.toContain(BLOCK);
+  });
+
+  it('hookHash is the same with the old block, the new block, both and none', () => {
+    const { hookHash, BLOCK, OLD_BLOCKS: [old] } = APB();
+    const none = hookHash(users(''), 'x');
+    for (const b of [old, BLOCK, old + BLOCK, BLOCK + old]) {
+      expect(hookHash(users(b), 'x')).toBe(none);
+      expect(hookHash(fresh(b), 'x')).toBeNull();
+    }
+    expect(hookHash(users(old.replace('exit 1', 'exit 0')), 'x')).not.toBe(none);
+  });
+
+  it('install puts the new block in the place of the old one, once, and leaves the rest of the file', () => {
+    const p = project();
+    const { install, status, BLOCK, OLD_BLOCKS: [old] } = APB();
+    fs.mkdirSync(p.hooksDir(), { recursive: true });
+    for (const both of [old, BLOCK + old]) {
+      fs.writeFileSync(p.prePush(), `#!/bin/sh\necho above\n${both}echo below\n`);
+      expect(status(p.hooksDir())).toBe('outdated');
+      expect(install(p.hooksDir())).toBe('installed');
+      expect(fs.readFileSync(p.prePush(), 'utf8')).toBe(`#!/bin/sh\necho above\n${BLOCK}echo below\n`);
+      expect(status(p.hooksDir())).toBe('installed');
+      expect(install(p.hooksDir())).toBe('present');
+    }
+    const row = APB().doctorRow(p.repo, {});
+    expect(row.status).toBe('OK');
+    fs.writeFileSync(p.prePush(), fresh(old));
+    expect(APB().doctorRow(p.repo, {})).toMatchObject({ status: 'INFO', message: expect.stringContaining('earlier version') });
+  });
+
+  it('remove takes out either version, and deletes a file that held only the block', () => {
+    const p = project();
+    const { remove, BLOCK, OLD_BLOCKS: [old] } = APB();
+    fs.mkdirSync(p.hooksDir(), { recursive: true });
+    for (const b of [old, BLOCK, old + BLOCK]) {
+      fs.writeFileSync(p.prePush(), users(b));
+      expect(remove(p.hooksDir())).toBe('removed');
+      expect(fs.readFileSync(p.prePush(), 'utf8')).toBe(users(''));
+      fs.writeFileSync(p.prePush(), fresh(b));
+      expect(remove(p.hooksDir())).toBe('removed');
+      expect(fs.existsSync(p.prePush())).toBe(false);
+    }
+  });
+});
+
+describe('a push from the main folder while another client is the recorded orchestrator (HOST-PUSH-1)', () => {
+  const marker = (p: ReturnType<typeof project>) => path.join(p.repo, '.git', APB().HOST_MARKER);
+  const cursor = (p: ReturnType<typeof project>) => path.join(p.folder, 'orchestrator.json');
+  const record = (p: ReturnType<typeof project>, host: string) => {
+    fs.writeFileSync(cursor(p), JSON.stringify({ session: 's', host }));
+    return APB().syncHost(p.repo, host, cursor(p));
+  };
+  /** The variables that give the hook's own check a made list of programs, nearest first. */
+  const above = (p: ReturnType<typeof project>, names?: string) => {
+    const e = cleanEnv({ QUEUE_FOLDER: p.folder });
+    return { NODE_OPTIONS: e.NODE_OPTIONS, TEST_PROGRAMS_ABOVE: names };
+  };
+  const CODEX = 'node.exe,codex.exe,WindowsTerminal.exe';
+  const UNCLEAR = 'sh.exe,runner.exe';
+  /** A PATH whose first `node` writes a line to ran.txt and answers nothing. */
+  const fakeNode = (p: ReturnType<typeof project>) => {
+    const bin = path.join(p.folder, 'bin');
+    const ran = path.join(p.folder, 'node-ran.txt');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'node'), `#!/bin/sh\necho ran >> "${ran.split(path.sep).join('/')}"\nexit 0\n`, { mode: 0o755 });
+    const key = Object.keys(p.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+    return { env: { [key]: `${bin}${path.delimiter}${p.env[key]}` }, ran };
+  };
+
+  it('the rule: only the owner\'s own terminal, or a host that is Claude Code again, lets the push through', () => {
+    const { refusal } = require('../../../plugin/scripts/orchestrator/lib/hostPush.cjs');
+    expect(refusal('codex', { clients: [], complete: true })).toBeNull();
+    expect(refusal('codex', { clients: ['codex'], complete: true })).toContain('runs under "codex"');
+    expect(refusal('codex', { clients: ['claude'], complete: true })).toContain('runs under "claude"');
+    expect(refusal('codex', { clients: [], complete: false })).toContain('do not show');
+    expect(refusal('', { clients: [], complete: false })).toContain('do not show');
+    expect(refusal('claude', { clients: ['claude'], complete: true })).toBeNull();
+  });
+
+  it('refused from that session and from an unclear chain, let through from the owner\'s own terminal; the user\'s hook gets its input', () => {
+    const p = project();
+    const got = path.join(p.folder, 'stdin.txt').split(path.sep).join('/');
+    fs.mkdirSync(p.hooksDir(), { recursive: true });
+    fs.writeFileSync(p.prePush(), `#!/bin/sh -eu\ncat > "${got}"\n`, { mode: 0o755 });
+    expect(record(p, 'codex')).toBeNull();
+    expect(APB().status(p.hooksDir())).toBe('installed');
+
+    const own = p.push(p.repo, 'session', above(p, CODEX));
+    expect(own.code).not.toBe(0);
+    expect(own.all).toContain('push stopped');
+    expect(own.all).toContain('runs under "codex"');
+    const unclear = p.push(p.repo, 'unclear', above(p, UNCLEAR));
+    expect(unclear.code).not.toBe(0);
+    expect(unclear.all).toContain('do not show');
+    expect(p.remoteHas('session') || p.remoteHas('unclear')).toBe(false);
+    expect(fs.existsSync(got)).toBe(false);
+
+    const terminal = p.push(p.repo, 'owner', above(p));
+    expect(terminal.code, terminal.all).toBe(0);
+    expect(p.remoteHas('owner')).toBe(true);
+    expect(fs.readFileSync(got, 'utf8')).toContain('refs/heads/owner');
+  });
+
+  it('a hand-made worktree of the same repo is refused too, and a track worktree is refused as before', () => {
+    const p = project();
+    record(p, 'codex');
+    const mine = p.push(p.worktree('mine'), 'queue/mine', above(p, CODEX));
+    expect(mine.code).not.toBe(0);
+    expect(mine.all).toContain('runs under "codex"');
+    const track = p.worktree('A');
+    expect(p.prepare(track, 'A').code).toBe(0);
+    const stopped = p.push(track, 'queue/A', above(p));
+    expect(stopped.code).not.toBe(0);
+    expect(stopped.all).toContain("this is a queue track's worktree");
+  });
+
+  it('a check that cannot run or does not answer refuses, also from the owner\'s own terminal', () => {
+    const p = project();
+    record(p, 'codex');
+    const text = fs.readFileSync(marker(p), 'utf8');
+    for (const [i, broken] of ['', `${p.folder}/gone.cjs\n${cursor(p)}\n`].entries()) {
+      fs.writeFileSync(marker(p), broken);
+      const r = p.push(p.repo, `broken${i}`, above(p));
+      expect(r.code).not.toBe(0);
+      expect(r.all).toContain('push stopped');
+    }
+    fs.writeFileSync(marker(p), text);
+    const fake = fakeNode(p);
+    expect(p.push(p.repo, 'fake', { ...above(p), ...fake.env }).code).not.toBe(0);
+    expect(fs.existsSync(fake.ran)).toBe(true);
+    // A recorded host that cannot be read is not Claude Code.
+    fs.writeFileSync(cursor(p), '{');
+    expect(p.push(p.repo, 'cursor', above(p, 'claude.exe,WindowsTerminal.exe')).code).not.toBe(0);
+  });
+
+  it('Claude Code as the host: no marker, no node started, one git call as before, and the push goes through', () => {
+    const p = project();
+    APB().install(p.hooksDir());
+    expect(record(p, 'claude')).toBeNull();
+    expect(fs.existsSync(marker(p))).toBe(false);
+    const fake = fakeNode(p);
+    const r = p.push(p.repo, 'claude', { ...above(p, 'claude.exe,WindowsTerminal.exe'), ...fake.env });
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toBe('');
+    expect(fs.existsSync(fake.ran)).toBe(false);
+    const calls = (b: string) => b.match(/\$\(\w+/g);
+    expect(calls(APB().BLOCK.split('ravenseat_host=')[0])).toEqual(calls(APB().OLD_BLOCKS[0]));
+  });
+
+  it('a host that is Claude Code again without a pulse (fill wrote the cursor) is let through, and the next sync takes the marker away', () => {
+    const p = project();
+    record(p, 'codex');
+    fs.writeFileSync(cursor(p), JSON.stringify({ session: 't', host: 'claude' }));
+    const r = p.push(p.repo, 'back', above(p, 'claude.exe,WindowsTerminal.exe'));
+    expect(r.code, r.all).toBe(0);
+    record(p, 'claude');
+    expect(fs.existsSync(marker(p))).toBe(false);
+  });
+
+  it('a stop that cannot be put in place is said: no git folder, or a pre-push that is not a shell script', () => {
+    const p = project();
+    expect(APB().syncHost(p.folder, 'codex', cursor(p))).toMatch(/^WARNING: .*push/);
+    expect(APB().syncHost(p.folder, 'claude', cursor(p))).toBeNull();
+    fs.mkdirSync(p.hooksDir(), { recursive: true });
+    fs.writeFileSync(p.prePush(), '#!/usr/bin/env node\n');
+    expect(record(p, 'codex')).toMatch(/^WARNING: .*not a shell script/);
+  });
+
+  it('ravenseat orchestrator pulse writes the marker for another host and removes it when Claude Code takes over', () => {
+    const p = project();
+    // No client but Claude Code can host yet (lib/clients/index.js): the command gets a copy where Antigravity can.
+    const can = path.join(p.folder, 'antigravity-hosts.cjs');
+    fs.writeFileSync(
+      can,
+      [
+        "const M = require('node:module'); const fs = require('node:fs'); const load = M._extensions['.js'];",
+        "M._extensions['.js'] = function (m, f) {",
+        '  if (!/[\\\\/]lib[\\\\/]clients[\\\\/]index\\.js$/.test(f)) return load.call(this, m, f);',
+        "  m._compile(fs.readFileSync(f, 'utf8').replace(/(antigravity\\/index\\.js'\\)\\), \\{ host: )false/, '$1true'), f);",
+        '};',
+        '',
+      ].join('\n'),
+    );
+    const base = above(p);
+    const pulse = (session: string, host: string, names?: string) =>
+      p.run(['orchestrator', 'pulse', '--session', session, '--host', host], p.folder, {
+        NODE_OPTIONS: `${base.NODE_OPTIONS} --require "${can.split(path.sep).join('/')}"`,
+        TEST_PROGRAMS_ABOVE: names,
+      });
+    const agy = pulse('one', 'antigravity', 'agy.exe,WindowsTerminal.exe');
+    expect(agy.all).toContain('host antigravity');
+    expect(fs.existsSync(marker(p)), agy.all).toBe(true);
+    const stopped = p.push(p.repo, 'agy', above(p, 'agy.exe,WindowsTerminal.exe'));
+    expect(stopped.code).not.toBe(0);
+    expect(stopped.all).toContain('runs under "antigravity"');
+    const claude = pulse('two', 'claude', 'claude.exe,WindowsTerminal.exe');
+    expect(claude.all).toContain('host claude');
+    expect(fs.existsSync(marker(p))).toBe(false);
   });
 });
 

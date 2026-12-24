@@ -24,8 +24,16 @@
 // hooks folder of the main checkout, and prepare-track for the worktree's own folder when it differs (a relative
 // core.hooksPath, as husky sets, points every worktree at its own folder).
 //
+// The main folder (HOST-PUSH-1): while a client other than Claude Code is the recorded orchestrator, a second marker
+// (HOST_MARKER, in the common git dir, written and removed by syncHost at the takeover, cli/orchestrator.mjs) makes the
+// block run lib/hostPush.cjs, which lets a push through only from the owner's own terminal. Without that marker the block
+// starts nothing new: the one git call is the one it always made.
+//
+// An earlier version's block (OLD_BLOCKS) is still known: install() puts BLOCK in its place, and hookHash, stripBlock and
+// remove() treat it as the block.
+//
 // The git surface (lib/gitExecSurface.js, lib/gitSurfaceBaseline.js) hashes the hooks folder. hookHash() is what it uses
-// for pre-push: the file with exactly BLOCK taken out, and a file that is only "#!/bin/sh" and BLOCK counts as no file.
+// for pre-push: the file with exactly the block taken out, and a file that is only "#!/bin/sh" and it counts as no file.
 // So installing or removing the block is never a difference from the accepted baseline (no STOP in receive the first
 // time), and anything else in the file is still seen: taking out a known, harmless text cannot hide anything.
 //
@@ -47,22 +55,51 @@ const { spawnSync } = require('node:child_process');
 const HOOK = 'pre-push';
 /** The marker file in a track worktree's own git dir. */
 const MARKER = 'ravenseat-track';
+/** The marker file in the common git dir: another client is the orchestrator's host (its two lines: lib/hostPush.cjs). */
+const HOST_MARKER = 'ravenseat-host';
 /** The first and last line of the block. */
 const BEGIN = '# >>> ravenseat agent push block (agentPushBlock in queue.config.json). Do not edit between these lines.';
 const END = '# <<< ravenseat agent push block';
+/** The stop for a track's worktree. Part of OLD_BLOCKS too: never change it here, write a new one. */
+const TRACK_STOP = [
+  '  echo "push stopped: this is a queue track\'s worktree, and queue agents never push. The orchestrator merges the branch and pushes the base in batches (agentPushBlock)." >&2',
+  '  exit 1',
+  'fi',
+];
 /**
- * The block, with its own line ending. Static text: the git surface recognises exactly this. Changing it shows as a
- * hook change once in a project that has it (the owner accepts it with `ravenseat surface accept --by owner`).
+ * The blocks earlier versions wrote, exact text, newest first. The git surface, install and remove recognise them, so a
+ * project needs no `ravenseat surface accept` after an update. Never change or drop one: a project may still have it.
+ */
+const OLD_BLOCKS = Object.freeze([
+  [BEGIN, 'if [ -f "$(git rev-parse --absolute-git-dir 2>/dev/null)/ravenseat-track" ]; then', ...TRACK_STOP, END, ''].join('\n'),
+]);
+/**
+ * The block, with its own line ending. Static text: the git surface recognises exactly this. When you change it, put the
+ * old text in OLD_BLOCKS, else it shows as a hook change in every project that has it.
+ * It goes into the user's own script, so: no read of stdin (their part gets the refs git sends), nothing that ends the
+ * script under `sh -eu`, and variable names of its own. A linked worktree's git dir has a commondir file and lies two
+ * folders under the common one.
  */
 const BLOCK = [
   BEGIN,
-  'if [ -f "$(git rev-parse --absolute-git-dir 2>/dev/null)/ravenseat-track" ]; then',
-  '  echo "push stopped: this is a queue track\'s worktree, and queue agents never push. The orchestrator merges the branch and pushes the base in batches (agentPushBlock)." >&2',
-  '  exit 1',
+  'ravenseat_git="$(git rev-parse --absolute-git-dir 2>/dev/null)" || ravenseat_git=',
+  'if [ -f "$ravenseat_git/ravenseat-track" ]; then',
+  ...TRACK_STOP,
+  'ravenseat_host="$ravenseat_git/ravenseat-host"',
+  'if [ -f "$ravenseat_git/commondir" ]; then ravenseat_host="$ravenseat_git/../../ravenseat-host"; fi',
+  'if [ -e "$ravenseat_host" ]; then',
+  '  ravenseat_check=',
+  '  read -r ravenseat_check < "$ravenseat_host" || :',
+  '  if [ "$(node "$ravenseat_check" "$ravenseat_host" </dev/null)" != "ravenseat: push allowed" ]; then',
+  '    echo "push stopped: a client other than Claude Code is the recorded orchestrator, so a push goes only from your own terminal (agentPushBlock). No reason above means the check could not run: ravenseat orchestrator pulse sets it up again." >&2',
+  '    exit 1',
+  '  fi',
   'fi',
   END,
   '',
 ].join('\n');
+/** Every block text this version knows. */
+const KNOWN = Object.freeze([BLOCK, ...OLD_BLOCKS]);
 /** The first line of a pre-push the block wrote itself. */
 const SHEBANG = '#!/bin/sh';
 const FRESH = `${SHEBANG}\n${BLOCK}`;
@@ -73,16 +110,21 @@ function isShellScript(text) {
   return /^#!\s*\S*?(?:\/|\benv\s+(?:-\S+\s+)*)(?:sh|bash|dash|zsh|ksh)\b/.test(first);
 }
 
-/** The text with exactly BLOCK taken out (the first time it is there), or the text itself. Pure. */
+const hasBlock = (text) => KNOWN.some((b) => text.includes(b));
+
+/** The text with exactly the block taken out (the first of each known version), or the text itself. Pure. */
 function stripBlock(text) {
-  const s = String(text ?? '');
-  const at = s.indexOf(BLOCK);
-  return at < 0 ? s : s.slice(0, at) + s.slice(at + BLOCK.length);
+  return KNOWN.reduce((s, b) => s.replace(b, ''), String(text ?? ''));
 }
 
-/** The text with BLOCK after its first line (a shell script), or null when it is not a shell script. Pure. */
+/**
+ * The text with BLOCK in it: in the place of an earlier version's block, else after the first line of a shell script;
+ * null when it is not a shell script. Pure.
+ */
 function insertBlock(text) {
-  const s = String(text ?? '');
+  let s = String(text ?? '');
+  // The replacement is a function: BLOCK holds "$", which replace() gives a meaning in a text.
+  for (const old of OLD_BLOCKS) s = s.replace(old, () => (s.includes(BLOCK) ? '' : BLOCK));
   if (s.includes(BLOCK)) return s;
   if (!isShellScript(s)) return null;
   const nl = s.indexOf('\n');
@@ -92,14 +134,14 @@ function insertBlock(text) {
 
 /**
  * The hash the git surface keeps for a pre-push file (lib/gitExecSurface.js hookFiles): `armed` ('x' or '-') and the
- * sha256 of the content without BLOCK; null when the file is only what install() writes into an empty place (it counts
+ * sha256 of the content without the block; null when the file is only what install() writes into an empty place (it counts
  * as no file). Pure.
  * @param {Buffer|string} content
  * @param {string} armed
  */
 function hookHash(content, armed) {
   const text = Buffer.isBuffer(content) ? content.toString('utf8') : String(content);
-  if (!text.includes(BLOCK)) return `${armed}${crypto.createHash('sha256').update(content).digest('hex')}`;
+  if (!hasBlock(text)) return `${armed}${crypto.createHash('sha256').update(content).digest('hex')}`;
   const rest = stripBlock(text);
   if (rest === `${SHEBANG}\n`) return null;
   return `${armed}${crypto.createHash('sha256').update(rest).digest('hex')}`;
@@ -119,7 +161,10 @@ function hooksDirFor(cwd) {
   return p == null ? null : path.resolve(cwd, p);
 }
 
-/** What is in a hooks folder: 'installed' | 'missing' (no block yet; install can add it) | 'unsupported'. */
+/**
+ * What is in a hooks folder: 'installed' | 'outdated' (an earlier version's block; install replaces it) | 'missing' (no
+ * block yet; install can add it) | 'unsupported'.
+ */
 function status(dir) {
   let text = null;
   try {
@@ -127,13 +172,14 @@ function status(dir) {
   } catch {
     return 'missing';
   }
+  if (OLD_BLOCKS.some((b) => text.includes(b))) return 'outdated';
   if (text.includes(BLOCK)) return 'installed';
   return isShellScript(text) ? 'missing' : 'unsupported';
 }
 
 /**
- * Puts the block into dir/pre-push. @returns 'installed' (written now) | 'present' (already there) | 'unsupported'
- * (a pre-push that is not a shell script; left alone) | 'error'.
+ * Puts the block into dir/pre-push, in the place of an earlier version's. @returns 'installed' (written now) | 'present'
+ * (already there) | 'unsupported' (a pre-push that is not a shell script; left alone) | 'error'.
  */
 function install(dir) {
   const file = path.join(dir, HOOK);
@@ -150,9 +196,9 @@ function install(dir) {
       fs.chmodSync(file, 0o755);
       return 'installed';
     }
-    if (text.includes(BLOCK)) return 'present';
     const next = insertBlock(text);
     if (next == null) return 'unsupported';
+    if (next === text) return 'present';
     fs.writeFileSync(file, next); // keeps the file's mode
     return 'installed';
   } catch {
@@ -170,7 +216,7 @@ function remove(dir) {
     } catch {
       return 'absent';
     }
-    if (!text.includes(BLOCK)) return 'absent';
+    if (!hasBlock(text)) return 'absent';
     const rest = stripBlock(text);
     if (rest === `${SHEBANG}\n`) fs.rmSync(file, { force: true });
     else fs.writeFileSync(file, rest);
@@ -195,6 +241,39 @@ function ensure(cwd) {
   const dir = hooksDirFor(cwd);
   if (!dir) return { dir: null, result: 'error' };
   return { dir, result: install(dir) };
+}
+
+/**
+ * At the takeover (cli/orchestrator.mjs, the pulse): for a host other than Claude Code, writes HOST_MARKER and installs
+ * the block, so git refuses a push that does not come from the owner's own terminal; for Claude Code, takes the marker
+ * away. The marker is in the common git dir, not next to the hook: core.hooksPath can name one folder per worktree, and
+ * the git surface hashes the hooks folder. Never throws.
+ * @param {string} cwd the main checkout
+ * @param {string} host the host the takeover recorded
+ * @param {string} cursorFile the orchestrator cursor (hostPush.cjs reads the host there)
+ * @returns {string|null} a WARNING line when the stop is not in place, or could not be taken away; else null
+ */
+function syncHost(cwd, host, cursorFile) {
+  const common = gitOut(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const marker = common && path.join(common, HOST_MARKER);
+  if (host === require('./clients/index.js').clientIds()[0]) {
+    try {
+      if (marker) fs.rmSync(marker, { force: true });
+      return null;
+    } catch (e) {
+      return `WARNING: could not remove ${marker} (${e.message}), so every push is still checked; delete the file.`;
+    }
+  }
+  const no = (why) => `WARNING: git does not stop a push from this folder while "${host}" is the orchestrator: ${why}.`;
+  if (!marker) return no('git cannot say where its folder is');
+  try {
+    fs.writeFileSync(marker, `${path.join(__dirname, 'hostPush.cjs').replace(/\\/g, '/')}\n${path.resolve(cursorFile)}\n`);
+  } catch (e) {
+    return no(`could not write ${marker} (${e.message})`);
+  }
+  const { dir, result } = ensure(cwd);
+  if (result === 'unsupported') return no(`${path.join(dir, HOOK)} is not a shell script`);
+  return result === 'error' ? no(`could not write ${HOOK} in ${dir ?? 'the hooks folder'}`) : null;
 }
 
 /**
@@ -264,13 +343,16 @@ function doctorRow(mainCheckout, _k, cli = 'ravenseat') {
       message: `agent push block cannot be installed: ${path.join(dir, HOOK)} is not a shell script, so agents can push from git itself when the text guard does not see the command`,
       fix: `make it a shell script that starts the other program, then run ${cli} fill or start`,
     };
-  return { status: 'INFO', message: 'agent push block not installed yet', fix: `the next ${cli} fill, start or resume installs it` };
+  const message = s === 'outdated' ? 'agent push block is from an earlier version' : 'agent push block not installed yet';
+  return { status: 'INFO', message, fix: `the next ${cli} fill, start or resume installs it` };
 }
 
 module.exports = {
   HOOK,
   MARKER,
+  HOST_MARKER,
   BLOCK,
+  OLD_BLOCKS,
   isShellScript,
   stripBlock,
   insertBlock,
@@ -281,6 +363,7 @@ module.exports = {
   remove,
   enabledIn,
   ensure,
+  syncHost,
   prepareWorktree,
   doctorRow,
 };

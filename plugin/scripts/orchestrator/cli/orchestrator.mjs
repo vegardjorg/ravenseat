@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  a, autoAcceptIn, autoAcceptRules, CONFIG, CLI, CURSOR, cut, die, edit, F, FOLDER, FOLLOW_FILE, FOLLOW_REPORTS, HO, KK,
+  a, autoAcceptIn, autoAcceptRules, CONFIG, CLI, CURSOR, cut, die, edit, F, FOLDER, FOLLOW_FILE, FOLLOW_REPORTS, GIT_ROOT, HO, KK,
   KV, L, missionRef, parallelWarning, positional, pulseCursor, read, readCursor, require, val, values, WIDTH, withLock, write,
 } from './context.mjs';
 import { cloudPulseLines } from './cloudParts.mjs';
@@ -258,6 +258,9 @@ export function cmdOrchestrator() {
     console.log(
       `Orchestrator marker: "${m.session}", host ${m.host}, updated ${m.updated} (expires after 2 h without a new pulse).`,
     );
+    // HOST-PUSH-1: under another host git refuses a push that is not from the owner's own terminal (lib/agentPushBlock.js).
+    const pushWarning = require('./lib/agentPushBlock.js').syncHost(GIT_ROOT, m.host, CURSOR);
+    if (pushWarning) console.log(pushWarning);
     const by = L.windDownGuard(m);
     if (by.stop)
       console.log(

@@ -124,6 +124,20 @@ describe("Ravenseat's own pre-push block (agentPushBlock) and the baseline", () 
     expect(changed.err).toContain('hook changed: pre-push');
   });
 
+  it('a baseline accepted with the earlier block: resume puts the new one in its place, and no accept is needed (HOST-PUSH-1)', () => {
+    const p = project();
+    const hook = p.plant('pre-push');
+    const text = fs.readFileSync(hook.file, 'utf8');
+    const nl = text.indexOf('\n') + 1;
+    fs.writeFileSync(hook.file, text.slice(0, nl) + APB().OLD_BLOCKS[0] + text.slice(nl));
+    expect(p.run(['surface', 'accept', '--by', 'owner']).code).toBe(0);
+    p.run(['resume', 'A', '--reason', 'context', '--scratchpad', p.scratch]);
+    expect(fs.readFileSync(hook.file, 'utf8')).toBe(text.slice(0, nl) + APB().BLOCK + text.slice(nl));
+    const r = p.run(['receive', 'A']);
+    expect(r.code, r.all).toBe(0);
+    expect(p.run(['surface']).all).not.toMatch(/hook (added|changed|removed)/);
+  });
+
   it('installed first, baseline after: removing the block again (off) is not a difference either', () => {
     const p = project();
     APB().install(p.hooksDir());

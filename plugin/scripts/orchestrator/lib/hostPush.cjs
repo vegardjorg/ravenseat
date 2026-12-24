@@ -1,0 +1,58 @@
+// =============================================================
+// hostPush.cjs: may this push go, while a client other than Claude Code is the recorded orchestrator? (HOST-PUSH-1)
+//
+// Why: Claude Code's push hook compares a push with the owner's own words. Codex and Antigravity have no such proven hook,
+// so git itself stops the push, and only the owner's own terminal lets it through.
+//
+// Run by the pre-push block (lib/agentPushBlock.js BLOCK) as `node hostPush.cjs <marker file>`, only while the marker is
+// there. The marker (lib/agentPushBlock.js syncHost) has two lines: this file's path and the orchestrator cursor's path.
+// Lets through: prints ALLOWED on stdout. Refuses: the reason on stderr, exit 1. The block asks for the exact ALLOWED
+// line, so a crash, a missing file or an empty marker (node with an empty name exits 0) refuses.
+//
+// The cursor is read because every command that writes it can record Claude Code again, not only the pulse that takes the
+// marker away. Its path comes from the marker, never from QUEUE_FOLDER, which the caller of the push can set.
+//
+// Limits: a layer, not a wall (see lib/hostProcess.js and lib/agentPushBlock.js): `git push --no-verify` skips it.
+// Tested in: tests/orchestrator/__tests__/agentPushBlock.test.ts.
+// =============================================================
+'use strict';
+
+const fs = require('node:fs');
+
+/** The answer the pre-push block waits for. The block's text has the same words: change neither alone. */
+const ALLOWED = 'ravenseat: push allowed';
+
+/**
+ * Why the push is refused, or null. Pure.
+ * @param {string} host the recorded host ('' when it cannot be read, which is never read as Claude Code)
+ * @param {{ clients: string[], complete: boolean }} above lib/hostProcess.js programsAbove
+ */
+function refusal(host, above) {
+  if (host === require('./clients/index.js').clientIds()[0]) return null;
+  if (above.clients.length) return `This push runs under "${above.clients[0]}".`;
+  if (!above.complete)
+    return 'The programs above this push do not show who started it ("ravenseat orchestrator programs" lists them). If this is your own terminal, push from an ordinary terminal window.';
+  return null;
+}
+
+/** The recorded host named by the marker's second line, or ''. */
+function hostIn(marker) {
+  try {
+    const cursor = fs.readFileSync(marker, 'utf8').split(/\r?\n/)[1];
+    const host = require('./stateFile.js').parseJson(fs.readFileSync(cursor, 'utf8'))?.host;
+    return typeof host === 'string' ? host : '';
+  } catch {
+    return ''; // error-ignored: '' is the answer "not known", and refusal() then asks for the owner's own terminal
+  }
+}
+
+if (require.main === module) {
+  const HP = require('./hostProcess.js');
+  const why = refusal(hostIn(process.argv[2]), HP.programsAbove(HP.readProcesses()));
+  if (why) {
+    console.error(why);
+    process.exitCode = 1;
+  } else console.log(ALLOWED);
+}
+
+module.exports = { ALLOWED, refusal };
