@@ -424,6 +424,25 @@ describe('OWNED-FILES-AUTO-1: tests that import an owned file, and the files nev
     expect(GD.isAutoGrant(d)).toBe(false);
   });
 
+  it('ASK-TEXT-1: the first-round and the fix-round text both say that a track never asks whether to split', () => {
+    const MT = require('../../../../plugin/scripts/orchestrator/missionText.js');
+    const template = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/docs/mission-template.md'), 'utf8');
+    const common = MT.makeQueueCommon(template, '/s', {});
+    for (const fix of [false, true]) {
+      const text: string = MT.filterClass(common, 'K', { fix });
+      expect(text.match(/Never ask whether to split: propose the task with `[^`]* add`(?: \(`help add`\))?, deliver the rest; the owner approves the proposal as usual\./g), `fix ${fix}`).toHaveLength(1);
+    }
+  });
+
+  it('ASK-TEXT-1: another task\'s file is still refused for every active owner, and the reason names the two ways on', () => {
+    const p = 'src/table.ts';
+    for (const status of ['running', 'picked', 'review']) {
+      const d = GD.grantDecision(t(), p, { tasks: [{ id: 'B-1', status, owned_files: [p] }], protectedPaths: STANDARD });
+      expect(d, status).toMatchObject({ decision: 'refuse', rule: 'other-task' });
+      expect(d.reason).toBe('owned by the active task B-1: write a WIRE line in the report, or wait until B-1 is merged');
+    }
+  });
+
   it('a test another active task owns is refused, import or not', () => {
     const p = 'src/__tests__/table.test.ts';
     expect(decide(p, files({ [p]: IMPORTS }), { tasks: [{ id: 'B-1', status: 'running', owned_files: [p] }] })).toMatchObject({ decision: 'refuse', rule: 'other-task' });

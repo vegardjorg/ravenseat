@@ -2009,6 +2009,8 @@ export function cmdResume() {
       findingsText,
       changedFiles: diffNames,
       mirrorPairs: CONFIG.mirrorPairs ?? CONFIG.tasks?.mirrorPairs ?? null,
+      // The plugin's source repo, by the same file as setup.mjs isPluginSource.
+      isPluginSource: fs.existsSync(path.join(GIT_ROOT, 'plugin', '.claude-plugin', 'plugin.json')),
       doneCheck,
       gateCheck,
       reason,
@@ -2081,11 +2083,22 @@ export function cmdResume() {
   // HF2-PARK (A3): the plateau tip is the tip this round starts from (after the WIP save and the sync), so the next
   // round's "committed nothing" check compares with it and not with the tip before the orchestrator's own commits.
   if (plateauFields.tip) plateauFields = { ...plateauFields, tip: git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) || plateauFields.tip };
-  // The gates the round reruns before it reports: the quick gates and the task's done command.
-  const gates = { quick: CONTROLS.commandsOf(CONFIG.gates?.quick), done: o.done_when ? String(o.done_when) : null };
+  const FR = require('./lib/fixRound.js');
+  // The gates the round reruns before it reports: the quick gates, the task's done command and the command for named test
+  // files, the same for a continued agent and a new one.
+  let rootFiles = [];
+  try {
+    rootFiles = fs.readdirSync(GIT_ROOT);
+  } catch {
+    // error-ignored: a root that cannot be listed names no test command
+  }
+  const gates = {
+    quick: CONTROLS.commandsOf(CONFIG.gates?.quick),
+    done: o.done_when ? String(o.done_when) : null,
+    runFiles: FR.roundRunFiles({ runFiles: CONFIG.tests?.runFiles, rootFiles, packageText: readText(path.join(GIT_ROOT, 'package.json')) }),
+  };
   // ---- Continuation first (lib/fixRound.js): the agent that delivered gets only the fix list, when it is still
   // addressable and its cache is warm. Otherwise a new agent below, with a short mission.
-  const FR = require('./lib/fixRound.js');
   const adapter = adapterFor(o);
   const deliverer = reason === 'fix' ? FR.lastTrackAgent(roundRows, id) : null;
   const transcriptPath = deliverer ? findTranscript(deliverer.agent, CL.clientsByAgent(roundRows).get(deliverer.agent)) : null;
@@ -2121,8 +2134,6 @@ export function cmdResume() {
     if (briefAnswer) work.unshift(`**The owner answers the track's question:** ${briefAnswer}`, '');
     const briefFile = path.join(scratch, `fix-${id}-r${round}.md`);
     const reportFolder = found.report?.folder ?? path.join(scratch, deliverer.track ?? id);
-    const hasVitest = fs.existsSync(path.join(GIT_ROOT, 'vitest.config.ts')) || fs.existsSync(path.join(GIT_ROOT, 'vitest.config.mjs'));
-    const runFiles = CONFIG.tests?.runFiles ?? (hasVitest ? null : '');
     fs.writeFileSync(
       briefFile,
       FR.continueBrief({
@@ -2135,7 +2146,7 @@ export function cmdResume() {
         reviewFolder: packageToRead,
         reviewFiles,
         work,
-        gates: { ...gates, runFiles },
+        gates,
       }),
     );
     edit((q) => {

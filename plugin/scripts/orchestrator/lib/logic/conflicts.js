@@ -24,6 +24,7 @@ const {
   queueBranch,
 } = require('./base.js');
 const { indexFor } = require('./projects.js');
+const { LOCKS } = require('../lockfiles.js');
 
 /** Normalizes a path: slashes, no leading ./. */
 function norm(p) {
@@ -135,12 +136,10 @@ const DEFAULT_HARD_LOCKS = Object.freeze([
   'tests/guards/*.baseline.json',
   '**/settingsRegistry.test.ts',
   '**/e2eFiles.baseline.json',
-  // Dependency and lock files.
+  // Dependency and lock files. LANG-LOCKS-1: the lock files of every language lib/lockfiles.js knows (Cargo.lock, go.sum,
+  // uv.lock …), as bare names, so one in a subfolder counts too. requirements.txt is written by hand there: not one.
   'package.json',
-  'package-lock.json',
-  'npm-shrinkwrap.json',
-  'yarn.lock',
-  'pnpm-lock.yaml',
+  ...new Set(LOCKS.flatMap(([, locks]) => locks).filter((f) => f !== 'requirements.txt')),
   // Generated files: a hand merge of generated output is never right; the generator runs again instead.
   '**/__snapshots__/',
   '**/*.snap',

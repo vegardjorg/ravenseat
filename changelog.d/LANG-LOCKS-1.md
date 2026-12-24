@@ -1,0 +1,1 @@
+Fixed: two tasks that own the same Python, Rust, Go, Ruby, PHP or Bun lock file no longer run at once, and a fix round names `npx vitest run` only in a project that uses Vitest or Vite, else your `tests.runFiles` command or none.
