@@ -28,7 +28,7 @@
 // commit that opens in a comment (`# -m "`) hides the lines up to its end; a folder a program changes to by a flag of its own
 // (`env --chdir=docs`, `tar --directory docs`), or glued to the command or the flag (`tar -Cdocs`, `cd/d docs`, `cd\docs`), is not
 // followed, only cd and its like and `-C` as words of their own; a line in an unknown tool that is one path with a space in it,
-// or a list of two or more paths under a command key (`script: ["CLAUDE.md", "b.md"]`), is judged as a line, not as paths to
+// or a list of two or more paths under a command key (`script: ["CLAUDE.md", ...]`), is judged as a line, not as paths to
 // write; a list under such a key whose first item is one word is read as one command, unless the key is a plural (linesOf); a
 // glob of only dots and stars, and a recursive read from a folder above a closed one (`grep -r x .`), are not seen as a read of
 // what is in it; a push or a command line in an unknown tool is found by the names of the tool and its arguments (PUSH_TOOL,

@@ -712,7 +712,8 @@ export function taskMergeHold(queue, task) {
   const h = store.tasks[task.id];
   const since = plain(h) && typeof h.since === 'string' ? Date.parse(h.since) : NaN;
   if (Number.isNaN(since)) return UNREAD_HOLD;
-  if (Date.parse(task.t_merge ?? '') > since) return null;
+  const merged = Date.parse(task.t_merge ?? '');
+  if (Number.isFinite(merged) && merged > since) return null;
   return `held back from automatic merge since ${h.since.slice(0, 16).replace('T', ' ')} UTC: ${h.reason ?? 'no reason given'} (${CLI} pause --merges --off --task ${task.id} lifts it)`;
 }
 
