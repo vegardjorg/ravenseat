@@ -255,7 +255,7 @@ and the board ask nothing extra, and an add with other powers asks nothing new.
 - A clear yes has a yes word, names the plugin and each power, and says nothing else: "Yes, give slack-merged push-force" or
   "Ja, gi slack-merged push-force". For every other line, such as a plain "yes", one with other words in it or one with the word
   "all", Claude must also write how it reads the line (`--reading`), and you are shown that.
-- An `update --yes` that runs after a `cd` to another project, or with `QUEUE_ROOT` or `QUEUE_CONFIG` on the line, is asked
+- An `update --yes` that runs after a `cd` to another project, or with `QUEUE_ROOT` or `QUEUE_CONFIG` or CDPATH on the line, is asked
   about too: the guard does not know which powers the plugin has there.
 - The question says where the plugin comes from, `acme/slack-merged` or the folder. When your line does not name that, Claude
   is told to show it to you.
