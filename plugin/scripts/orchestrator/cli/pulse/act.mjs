@@ -753,7 +753,11 @@ export function autoReceiveEndStep(queue, { heldIds = new Set(), now = Date.now(
   const none = { items: [], held: [], lines: [], show: [], runIds: new Set() };
   const folder = deps?.folder ?? FOLDER;
   if ((deps?.mode ?? AU.modeOf(CONFIG)) === 'off') return none;
-  if ((deps?.fromTrack ?? fromTrackWorktree)()) return none; // cicd-RV38: a track worktree writes no state
+  // cicd-RV38: a track worktree writes no state. The real check stays written out, as in autoReentryStep; a test double may
+  // answer in its place, but only for a data folder of its own.
+  if (typeof deps?.fromTrack === 'function' && deps.folder) {
+    if (deps.fromTrack()) return none;
+  } else if (fromTrackWorktree()) return none;
   const W = require('./lib/waitMode.js');
   const d = {
     note,
