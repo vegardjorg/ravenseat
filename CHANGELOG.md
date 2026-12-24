@@ -59,6 +59,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A merge or a receive on a queue file from a newer Ravenseat version stops earlier, and `doctor` and `archive --dry-run` say so for a newer archive
 - The cut-off merge of a task held back from merge is shown with the hold's reason and no longer wakes the pulse, and the takeover does not suggest merging it.
 - The review package lists the briefs a track had at its start, and names apart those that only fit since its files grew.
+- A task in a new fix round is called long-running by that round's time, not from its first start
+- `--help` as the last word of a queue command, such as `ravenseat plan cleanup --help`, prints the help instead of running the command
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
@@ -86,6 +88,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `linear-sync` 1.2.0 makes no issue for a task the plugin `linear` imported, and a warning shows when both are on.
 - The README and the board guide show today's board, with new pictures of Statistics, Plugins and the Timeline.
 - You get fewer needless questions: a finding you answered is not asked about again once its own reviewer names it as fixed, "do not name X" is no longer read as a ban on changing X, a question about a guard change lists the protected files your one answer adds, and a stale task the queue made itself closes when its note points at something new on the main branch, and is listed for you.
+- A delivery with red gates is no longer listed as waiting on you, since the orchestrator starts its fix round
+- `resume --answer` is no longer refused by a file question that is not answered yet; an answered grant whose files are not owned still refuses
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive

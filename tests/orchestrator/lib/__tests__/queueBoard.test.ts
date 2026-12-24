@@ -1547,4 +1547,15 @@ describe('aging marks real waits (test round 2: M15)', () => {
     expect(stuck('review', true)).toEqual([]);
     expect(stuck('running', true)).toEqual(['A']);
   });
+  it('FRIC-CARDS-1: a running task in a new fix round is aged from that round; without a readable round time, from its first start', () => {
+    const round = (...times: (string | undefined)[]) => ({ ...card('running', 300), resumed: times.map((time, i) => ({ round: i + 1, reason: 'fix', time })) });
+    expect(K.aging(round(since(200), since(10)), limits, now)).toBeNull();
+    expect(K.aging(round(since(200), since(45)), limits, now)).toMatchObject({ measure: 'work', age: 45 });
+    expect(K.aging(round(), limits, now)).toMatchObject({ age: 300 });
+    expect(K.aging(round(undefined, 'no time'), limits, now)).toMatchObject({ age: 300 });
+    // Put back and started again after the round: the newer start counts.
+    expect(K.aging({ ...round(since(200)), started: since(60) }, limits, now)).toMatchObject({ age: 60 });
+    // A task in review is still measured over the whole cycle.
+    expect(K.aging({ ...round(since(10)), status: 'review' }, limits, now)).toMatchObject({ measure: 'cycle', age: 300 });
+  });
 });

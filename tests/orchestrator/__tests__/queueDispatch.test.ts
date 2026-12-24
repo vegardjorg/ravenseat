@@ -207,6 +207,27 @@ describe('ravenseat.mjs runs a queue command in its own process', () => {
     expect(bad.stderr).toBe(direct.stderr);
     expect(bad.stderr).toMatch(/Unknown command "stats-typo"/);
   });
+
+  it('FRIC-CARDS-1: --help as the last word prints the help and runs nothing; the words after heavy -- and a relay line are not ours', () => {
+    const plan = spawnIt('ravenseat.mjs', ['help', 'plan']).stdout;
+    expect(plan).toContain('ravenseat plan show');
+    for (const args of [['plan', 'cleanup', '--help'], ['plan', 'cleanup', '-h'], ['queue', 'plan', 'cleanup', '--help']])
+      expect(spawnIt('ravenseat.mjs', args), args.join(' ')).toMatchObject({ status: 0, stdout: plan });
+    // A command that writes: the same line without --help saves a finding, with it nothing is written.
+    const files = () => (fs.existsSync(path.join(root, 'q')) ? fs.readdirSync(path.join(root, 'q'), { recursive: true }).map(String).sort() : []);
+    const before = files();
+    expect(spawnIt('ravenseat.mjs', ['finding', 'A title', '--help']).stdout).toBe(spawnIt('ravenseat.mjs', ['help', 'finding']).stdout);
+    expect(files()).toEqual(before);
+
+    const echo = path.join(root, 'echo.cjs');
+    fs.writeFileSync(echo, "console.log('ARGS ' + process.argv.slice(2).join(' '));\n");
+    for (const lead of [['heavy', '--'], ['queue', 'heavy', '--']]) {
+      const r = spawnIt('ravenseat.mjs', [...lead, process.execPath, echo, 'x', '--help']);
+      expect(r.stdout, lead.join(' ')).toContain('ARGS x --help');
+      expect(r.status, lead.join(' ')).toBe(0);
+    }
+    expect(spawnIt('ravenseat.mjs', ['relay', 'T-1', 'fix', '--help']).stdout).not.toBe(spawnIt('ravenseat.mjs', ['help', 'relay']).stdout);
+  });
 });
 
 // PLUGIN-CMD-1: a plugin's own command through the real CLI. The rules are unit tested in lib/__tests__/pluginCommand.test.ts.

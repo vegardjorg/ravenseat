@@ -43,7 +43,10 @@
   /** The note `ravenseat block` gets when the owner flags stuck work (the orchestrator sees it in pulse and blockers). */
   const FLAG_NOTE = 'owner: looks stuck, please check';
 
-  /** The stops that wait on someone (a task in review with one of these open): what to call it and the next step. */
+  /**
+   * The stops that get an owner card (a task in review with one of these open): what to call it and the next step.
+   * FRIC-CARDS-1: never gate-red. Its fix round is the orchestrator's, which sees it in blockers, show and the pulse.
+   */
   const STOP_TEXT = {
     'merge-conflict': {
       name: 'Merge conflict',
@@ -67,10 +70,6 @@
       next: (id) =>
         `Next: answer it, and a new agent gets the answer (ravenseat resume ${id} --reason context --answer "<text>"), or ravenseat set ${id} cancelled. ` +
         `If it needs a file the task does not own: ravenseat edit ${id} --add-files <files> --by owner first (it adds, and keeps the files the task owns). A finished delivery that needs no answer can be merged.`,
-    },
-    'gate-red': {
-      name: 'Gates red',
-      next: (id) => `Next: the orchestrator starts a fix round (ravenseat resume ${id} --reason fix), or ravenseat merge ${id} --resume once the cause is fixed.`,
     },
   };
 
