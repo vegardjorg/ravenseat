@@ -1,6 +1,6 @@
 {
   "about": "E2E-RATCHET-1: at most this many E2E test files (the vitest e2e include list minus the unit pool, scripts/lib/e2eFiles.mjs). A new E2E file replaces one, or raises max with a { file, reason } entry in the same change; a deletion lowers max. Read by scripts/precheck-guards.mjs.",
-  "max": 361,
+  "max": 362,
   "reasons": [
     {
       "file": "tests/orchestrator/lib/__tests__/pulseSpawnCount.test.ts",
@@ -49,6 +49,10 @@
     {
       "file": "tests/orchestrator/lib/__tests__/boardPlugins.test.ts",
       "reason": "PLUGIN-TAB-1 (owner yes 23.12, 360 to 361; the mission asks for this new file): what the Plugins tab shows, and what it never sends before a yes, needs the whole board mounted in jsdom; no process starts"
+    },
+    {
+      "file": "tests/orchestrator/__tests__/resumeProof.test.ts",
+      "reason": "RESUME-PROOF-1 (owner 24.12 asks for the proof, and the mission names this new file; 361 to 362): that a new session goes on from the printed state after a restart, a merge killed in the middle and a cut-off review needs the real CLI, hooks, gates and git on one temporary queue; no existing file has that state, and rt07 and rt24 each build their own"
     }
   ]
 }
