@@ -11,7 +11,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
+import { cleanGitEnv, copyRepo } from '../../__tests__/fixtures/gitTemplate';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 type Rules = { enabled: boolean; classes: string[]; maxEstimateMin: number | null; maxValue: number | null };
@@ -284,8 +285,8 @@ describe('queue.mjs proposals, add and orchestrator pulse (against a temporary r
     temporary.push(folder);
     const repo = path.join(folder, 'repo');
     copyRepo(repo);
-    const queueFile = path.join(folder, 'queue.json');
-    fs.writeFileSync(queueFile, JSON.stringify({ limits: {}, resolved: [], tasks: [], proposals: { autoAccept: { enabled: true, classes: ['K'], maxEstimateMin: 600 } } }));
+    const extra = { proposals: { autoAccept: { enabled: true, classes: ['K'], maxEstimateMin: 600 } } };
+    const { file: queueFile } = seedQueue(folder, { extra });
     fs.writeFileSync(path.join(folder, 'queue.config.json'), '{}');
     const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
     const dir = path.join(repo, '.ravenseat', 'hooks', 'linear');
@@ -313,8 +314,7 @@ describe('queue.mjs proposals, add and orchestrator pulse (against a temporary r
         '};',
       ].join('\n'),
     );
-    const env = {
-      ...process.env,
+    const childEnv = cleanGitEnv({
       QUEUE_FOLDER: folder,
       QUEUE_CONFIG: path.join(folder, 'queue.config.json'),
       QUEUE_ROOT: folder,
@@ -327,10 +327,10 @@ describe('queue.mjs proposals, add and orchestrator pulse (against a temporary r
       LINEAR_API_KEY: 'fake-lin-key-1',
       LINEAR_LABEL: '',
       LINEAR_TEAM_ID: '',
-    };
+    });
     const plugin = (events: object[]) => {
       const input = JSON.stringify({ schema: 'ravenseat.events.v1', plugin: 'linear', dropped: 0, events, poll: { cursor: null } });
-      const r = spawnSync(process.execPath, ['--import', pathToFileURL(fake).href, path.join(dir, 'index.mjs')], { encoding: 'utf8', cwd: repo, env, input });
+      const r = spawnSync(process.execPath, ['--import', pathToFileURL(fake).href, path.join(dir, 'index.mjs')], { encoding: 'utf8', cwd: repo, env: childEnv, input });
       return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
     };
     const tasks = () => JSON.parse(fs.readFileSync(queueFile, 'utf8')).tasks as Task[];
@@ -342,9 +342,8 @@ describe('queue.mjs proposals, add and orchestrator pulse (against a temporary r
     }
     expect(tasks().map((t) => [t.id, t.status, t.added_by, t.class])).toEqual([['LIN-ENG-12', 'proposed', 'hook:linear', 'K']]);
 
-    const queue = JSON.parse(fs.readFileSync(queueFile, 'utf8'));
-    queue.tasks[0].status = 'running';
-    fs.writeFileSync(queueFile, JSON.stringify(queue));
+    const [task] = tasks();
+    seedQueue(folder, { extra, after: (q) => void (q.tasks = [{ ...task, status: 'running' }]) });
     setWorld({ issues: [issue], down: true });
     const down = plugin([{ id: 'e1', name: 'task.status-changed', task: 'LIN-ENG-12', data: { from: 'proposed', to: 'running' } }]);
     expect(down.code, down.error).toBe(0);
