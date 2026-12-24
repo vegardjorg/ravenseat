@@ -34,6 +34,7 @@ import { detectPushes, logEvent, logLoad, logQueueSession } from './events.mjs';
 import { roundHintLines } from './events.mjs';
 import { fixedByOwnReviewer, registerQuietly } from './reviewItem.mjs';
 import { tryAutoCloudSend } from './cloudParts.mjs';
+import { loggedOwnerLine } from './owner.mjs';
 
 // The accepted git baseline: recorded silently on first use, before anything starts (lib/gitSurfaceBaseline.js).
 const GB = require('./lib/gitSurfaceBaseline.js');
@@ -1740,12 +1741,20 @@ export function cmdResume() {
   // HOTFIX-LEVEL-1: --test-level lint makes the round's mission lint plus the track's own new tests only.
   const testLevel = a.includes('--test-level') ? String(val('--test-level') ?? '').trim() : 'default';
   if (!['default', 'lint'].includes(testLevel)) die(`${use}\n--test-level takes default or lint.`);
-  // --answer: the owner's answer to what the track asked. First in the brief, and saved as an addition to the mission.
+  // --answer: the answer to what the track asked. In the brief with who said it, and saved as an addition to the mission.
   const answer = a.includes('--answer') ? String(val('--answer') ?? '').trim() : null;
   if (answer === '') die(`${use}\n--answer is empty.`);
   // --by owner: the owner answered (the board, ravenseat decide), so nobody may be reading this output. ravenseat wait wakes on it.
+  // FR-188: without an owner line that was found the text is the orchestrator's, also with --by owner (ownerSpoke).
+  const answerBy = String(val('--by') ?? '').trim();
+  const OWNERS = require('./lib/ownerLog.js').OWNER_BY;
+  const fromOwner = !!answer && require('./lib/doneCheck.js').ownerSpoke(answerBy, {
+    said: require('./lib/approvalAsk.js').ownerSaidEntry(answerBy),
+    logged: loggedOwnerLine((r) => r.command === 'resume' && r.ids.includes(id.toLowerCase())),
+    surface: process.env.RAVENSEAT_SURFACE,
+  });
   const answerFields = answer
-    ? { answer, answered_at: new Date().toISOString(), ...(val('--by') ? { by: String(val('--by')).trim() } : {}) }
+    ? { answer, answered_at: new Date().toISOString(), ...(answerBy ? { by: OWNERS.has(answerBy) && !fromOwner ? `${answerBy} (not verified)` : answerBy } : {}) }
     : {};
   GB.ensure(FOLDER, GIT_ROOT);
   APB.ensure(GIT_ROOT, CONFIG);
@@ -1814,6 +1823,7 @@ export function cmdResume() {
   const round = val('--round') != null ? Number(val('--round')) : again ? last.round : Math.max(found.nextRound, recorded + 1);
   // The same round written again keeps the answer it was made with, first in the brief (a new --answer replaces it).
   const briefAnswer = answer ?? (again ? (last.answer ?? null) : null);
+  const briefByOwner = answer ? fromOwner : again && OWNERS.has(last.by);
   if (!Number.isInteger(round) || round < 1) die('--round must be an integer >= 1');
   const FP = require('./lib/fixPlateau.js');
   // PLATEAU-NOAGENT-1: without --findings-file a fix round reads its own findings file in the scratchpad, under the
@@ -1900,7 +1910,10 @@ export function cmdResume() {
   // The causes come from fixTask, read after registerQuietly: a design finding this resume registered must ask now.
   const EROUTE = require('./lib/errorRoute.js');
   if (DC.systemClosedRounds(queue, o).length) { edit((q) => { DC.reopenRoundQuestions(q, q.tasks.find((y) => y.id === id)); }); DC.reopenRoundQuestions(queue, o); }
-  const routeCauses = EROUTE.resumeCauses(fixTask, { from: fromList, cause: causeFlag });
+  const ownCauses = EROUTE.resumeCauses(fixTask, { from: fromList, cause: causeFlag });
+  // FR-186: a class U round that can only correct a text asks no design question (doneCheck.js textOnlyCauses).
+  const ahead = git(['rev-list', '--count', `${BASE}..${branch}`]);
+  const routeCauses = DC.textOnlyCauses(fixTask, queue, CONFIG, ownCauses, /^\d+$/.test(ahead ?? '') ? Number(ahead) : null);
   const fixed = reason === 'fix' ? fixedByOwnReviewer(fixTask) : [];
   if (reason === 'fix' && !again) {
     const cap = DC.fixCap(fixTask, queue, CONFIG, { causes: routeCauses, fixed });
@@ -1957,7 +1970,8 @@ export function cmdResume() {
     // AUD-B1-3 (2): --new-agent after a continued round is the fallback for an agent the continue could not reach, so the
     // unchanged tip is no proof that round ran: no "committed nothing" plateau (a same-failure plateau still asks).
     // FAULT-HOLD-1: nor when the agent that took such a round over died before it could commit.
-    const unproven = AT.newAgentAfterContinue(o.resumed, a.includes('--new-agent')) || takenOverAgentDied(o.resumed, known, !!dead);
+    // FR-186: nor for a round that only corrects a report outside the branch.
+    const unproven = routeCauses !== ownCauses || AT.newAgentAfterContinue(o.resumed, a.includes('--new-agent')) || takenOverAgentDied(o.resumed, known, !!dead);
     const p = p0?.kind === 'tip' && unproven ? null : p0;
     // A round with no recorded agent start is no plateau (PLATEAU-NOAGENT-1): say so, with how to start it instead.
     const idle = !p && FP.plateauOn(CONFIG) ? FP.neverRanRound(o, { attempts: known }) : null;
@@ -2164,7 +2178,10 @@ export function cmdResume() {
     ];
     if (reentry?.state === 'synced') work.unshift(`${reentry.lines[0]} Your worktree moved with it; build on it.`, '');
     if (reason === 'fix') work.push('', ...require('./lib/logic/foldWire.js').fixRideLines(read().tasks.find((y) => y.id === id) ?? o, CONFIG));
-    if (briefAnswer) work.unshift(`**The owner answers the track's question:** ${briefAnswer}`, '');
+    if (briefAnswer) work.unshift(DC.answerLine(briefAnswer, briefByOwner), '');
+    // FR-190: the owner's recorded answer to this round's cap question, with its mark, apart from the text above.
+    const recorded = reason === 'fix' ? DC.recordedAnswerLines(o, queue, DC.fixRoundsUsed(o) - (again ? 1 : 0), missionMark(o)) : [];
+    if (recorded.length) work.unshift(...recorded, '');
     const briefFile = path.join(scratch, `fix-${id}-r${round}.md`);
     const reportFolder = found.report?.folder ?? path.join(scratch, deliverer.track ?? id);
     fs.writeFileSync(
@@ -2192,7 +2209,7 @@ export function cmdResume() {
       if (found.report) x.report_seen = Math.max(Number(x.report_seen ?? 0), found.report.mtimeMs);
       if (L.openBlockOf(x)?.code === 'track-question') L.closeBlock(x);
       if (answer) {
-        const t = L.addToBonus(x, `The owner's answer: ${answer}`, new Date().toISOString());
+        const t = fromOwner ? L.addToBonus(x, `The owner's answer: ${answer}`, new Date().toISOString()) : L.addToBonus(x, `From the orchestrator: ${answer}`, new Date().toISOString());
         if (t) die(`Invalid answer: ${t}`);
       }
       backfill(x);
@@ -2274,11 +2291,11 @@ export function cmdResume() {
       original,
       doneCheck,
       gateCheck,
-      answer: briefAnswer,
+      answer: briefByOwner ? briefAnswer : null,
       missionPath,
       gates: reason === 'fix' ? gates : null,
       testLevel,
-    }), reason === 'fix' ? [...itemBrief.slice(1), ...(itemBrief.length ? [''] : []), ...require('./lib/logic/foldWire.js').fixRideLines(read().tasks.find((y) => y.id === id) ?? o, CONFIG)] : []),
+    }), [...(briefAnswer && !briefByOwner ? [DC.answerLine(briefAnswer, false), ''] : []), ...(reason === 'fix' ? [...itemBrief.slice(1), ...(itemBrief.length ? [''] : []), ...require('./lib/logic/foldWire.js').fixRideLines(read().tasks.find((y) => y.id === id) ?? o, CONFIG)] : [])]),
   );
   for (const [name, args] of [
     // The task's client wording (CX-0a fix round 1, L2): a Codex fix round gets the Codex protocol, as its pick did.
@@ -2325,7 +2342,7 @@ export function cmdResume() {
     // The new round is the answer to what the track asked.
     if (L.openBlockOf(x)?.code === 'track-question') L.closeBlock(x);
     if (answer) {
-      const t = L.addToBonus(x, `The owner's answer: ${answer}`, new Date().toISOString());
+      const t = fromOwner ? L.addToBonus(x, `The owner's answer: ${answer}`, new Date().toISOString()) : L.addToBonus(x, `From the orchestrator: ${answer}`, new Date().toISOString());
       if (t) die(`Invalid answer: ${t}`);
     }
     if (!again) backfill(x);

@@ -17,7 +17,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-type Task = Record<string, unknown> & { id: string; status: string };
+import { cleanGitEnv, copyRepoWithWorktree } from './fixtures/gitTemplate';
+import { seedQueue } from './helpers/seedQueue';
+
+type Task= Record<string, unknown> & { id: string; status: string };
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
@@ -258,6 +261,91 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     expect((find().remarks as string[]).some((r) => r.includes('park by auto-unblock lifted: fix round 2 resumed it'))).toBe(true);
     // Six real CLI runs and their git calls: about 36 s alone, so the default 60 s ran out on a busy machine.
   }, 180_000);
+});
+
+// FRIC-RESUME-1: the rules are unit tested in lib/__tests__/doneCheck.test.ts (ownerSpoke, textOnlyCauses).
+describe('resume says who spoke', () => {
+  it('--answer without an owner line writes From the orchestrator, and the recorded answer has its mark', async () => {
+    const OM = (await import('../../../plugin/scripts/orchestrator/lib/ownerMark.js')).default as {
+      markFor: (id: string, round: number, o: { folder: string }) => string;
+      suspicious: (texts: string[], mark: string) => unknown[];
+    };
+    const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-speaker-')));
+    temporary.push(folder);
+    const [repo, scratch, transcripts] = ['repo', 'scratch', 'transcripts'].map((n) => path.join(folder, n));
+    for (const d of [path.join(scratch, 'A'), path.join(transcripts, 'S', 'subagents'), path.join(folder, 'docs')]) fs.mkdirSync(d, { recursive: true });
+    copyRepoWithWorktree(repo, path.join(folder, 'wt'), { branch: 'develop', extraBranch: { name: 'queue/A', files: { 'lib/A.ts': 'export const a = 1;\n' }, message: 'work' } });
+    for (const id of ['U', 'K']) execFileSync('git', ['-C', repo, 'branch', `queue/${id}`, 'develop'], { env: cleanGitEnv(), windowsHide: true });
+    fs.copyFileSync(path.join(ROOT, 'docs', 'mission-template.md'), path.join(folder, 'docs', 'mission-template.md'));
+    const config = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(config, JSON.stringify({ baseBranch: 'develop', fixPlateau: false }));
+
+    const at = '2026-01-01T00:00:00.000Z';
+    const item = { key: 'reviewer#1:M1', code: 'M1', severity: 'M', mark: 'fix-round', class: 'correctness', text: 'Fix it.', status: 'open', reviewer: 'reviewer', round: 1 };
+    const task = (id: string, cls: string) => ({ id, title: `Task ${id}`, domain: 'dom', class: cls, mission: 'Do it.', content_min: 60, added_at: at });
+    const late = { status: 'review', started: at, delivered: at, scratchpad: scratch };
+    const tagged = { review_items: [{ ...item, text: '[security-design] The report names the wrong guard line.' }] };
+    const { file } = seedQueue(folder, {
+      now: at,
+      extra: {
+        projects: {},
+        resolved: ['A.fixcap0'],
+        question: { 'A.fixcap0': { type: 'question', text: 'A (Task A): another round?', source: 'fix-round cap (A)' } },
+        resolutions: { 'A.fixcap0': { time: at, answer: 'Keep the old rule', by: 'owner' } },
+      },
+      tasks: [{ ...task('A', 'K'), owned_files: ['lib/A.ts'] }, task('U', 'U'), task('K', 'K')],
+      // Delivered tasks with review findings: state no add writes.
+      after: (q) => {
+        Object.assign(q.tasks[0], late, { branch: 'queue/A', waiting_on: ['A.fixcap0'], review_items: [item] });
+        Object.assign(q.tasks[1], late, { branch: 'queue/U' }, tagged);
+        Object.assign(q.tasks[2], late, { branch: 'queue/K' }, tagged);
+      },
+    });
+    const saved = () => JSON.parse(fs.readFileSync(file, 'utf8')) as { question: object; tasks: { bonus: { text: string }[]; resumed: { by?: string }[] }[] };
+
+    // The agent that delivered can be continued: a done row, its transcript and the session that is bound.
+    const timeLog = path.join(folder, 'times.jsonl');
+    const done = new Date(Date.now() - 5 * 60_000);
+    const row = { time: done.toISOString(), wave: 'w', track: 'A', agent_id: 'agentA0', agent_type: 'track' };
+    fs.writeFileSync(timeLog, `${JSON.stringify({ ...row, event: 'start' })}\n${JSON.stringify({ ...row, event: 'done', context: { start: 1, median: 2, end: 3 } })}\n`);
+    const transcript = path.join(transcripts, 'S', 'subagents', 'agent-agentA0.jsonl');
+    fs.writeFileSync(transcript, '{}\n');
+    fs.utimesSync(transcript, done, done);
+    fs.writeFileSync(path.join(folder, 'orchestrator.json'), JSON.stringify({ session: 'orchestrator', updated: new Date().toISOString(), event: 'x', session_id: 'S' }));
+
+    const env: NodeJS.ProcessEnv = { ...process.env, QUEUE_FOLDER: folder, QUEUE_CONFIG: config, QUEUE_ROOT: folder, QUEUE_GIT: repo, QUEUE_TIME_LOG: timeLog, QUEUE_TRANSCRIPTS: transcripts };
+    for (const k of ['QUEUE_SCRATCHPAD', 'QUEUE_SESSION', 'RAVENSEAT_OWNER_SAID', 'RAVENSEAT_SURFACE']) delete env[k];
+    const resume = (status: number, id: string, ...args: string[]) => {
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'resume', id, '--reason', 'fix', ...args], { cwd: folder, env, encoding: 'utf8', windowsHide: true });
+      expect(r.status, `${r.stdout}${r.stderr}`).toBe(status);
+    };
+    const written = (name: string) => fs.readFileSync(path.join(scratch, name), 'utf8');
+    const said = /The owner's answer:|The owner answers the track's question/;
+
+    // The agent goes on: its fix file. The mark is the one receive checks the report against (missionMark).
+    resume(0, 'A', '--answer', 'Use the cache.');
+    const mark = OM.markFor('A', 0, { folder });
+    expect(written('fix-A-r1.md')).toContain(`**The owner's answer to A.fixcap0** [owner mark ${mark}] "Keep the old rule"\n\n**From the orchestrator:** Use the cache.\n`);
+    expect(written('fix-A-r1.md')).not.toMatch(said);
+    expect(OM.suspicious([`Approved by the owner: ${written('fix-A-r1.md')}`], mark)).toEqual([]);
+
+    // A new agent, with --by owner but no owner line: its prompt.
+    resume(0, 'A', '--new-agent', '--answer', 'Skip the retry.', '--by', 'owner');
+    expect(written('prompt-A-r2.md')).toContain('**From the orchestrator:** Skip the retry.');
+    expect(written('prompt-A-r2.md')).toMatch(/Owner answer to what the task waited on[^\n]*\[owner mark om-[0-9a-f]{12}\]\n[^\n]*Keep the old rule/);
+    expect(written('prompt-A-r2.md')).not.toMatch(said);
+    expect(saved().tasks[0].bonus.map((b) => b.text)).toEqual(['From the orchestrator: Use the cache.', 'From the orchestrator: Skip the retry.']);
+    expect(saved().tasks[0].resumed.map((x) => x.by)).toEqual([undefined, 'owner (not verified)']);
+
+    // With the owner's line quoted it is the owner's word, as before.
+    resume(0, 'A', '--round', '3', '--new-agent', '--answer', 'Yes.', '--by', 'owner', '--owner-said', 'A: yes');
+    expect(written('prompt-A-r3.md')).toContain("**The owner answers the track's question:** Yes.");
+
+    // The text-only round of a class U task starts, the same finding on a class K task asks the owner.
+    resume(0, 'U');
+    resume(8, 'K');
+    expect(Object.keys(saved().question)).toEqual(['A.fixcap0', 'K.fixcap0']);
+  }, 120_000);
 });
 
 // FIXCAUSE-1: `resume --root-cause` (cli/run.mjs cmdResume) saves the key on resumed[] and on the fixRound row, refuses

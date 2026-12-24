@@ -46,6 +46,57 @@ describe('receivePlans', () => {
     expect(fs.readFileSync(p.inMain('a.md'), 'utf8')).toBe('old\n');
   });
 
+  it('a corrected report replaces this task\'s own unchanged copy, also from a later round\'s folder', () => {
+    const p = setup();
+    p.plan('a.md', 'first\n');
+    receivePlans({ cls: 'U', dir: p.dir, root: p.root });
+    p.plan('a.md', 'second\n');
+    expect(receivePlans({ cls: 'U', dir: p.dir, root: p.root })).toEqual([`PLAN: replaced ${p.inMain('a.md')} with the corrected a.md (it was this task's own copy, unchanged).`]);
+    expect(fs.readFileSync(p.inMain('a.md'), 'utf8')).toBe('second\n');
+    const round = `${p.dir}-r2`;
+    fs.mkdirSync(path.join(round, 'plans'), { recursive: true });
+    fs.writeFileSync(path.join(round, 'plans', 'a.md'), 'third\n');
+    expect(receivePlans({ cls: 'U', dir: round, root: p.root })[0]).toMatch(/^PLAN: replaced /);
+    expect(fs.readFileSync(p.inMain('a.md'), 'utf8')).toBe('third\n');
+    expect(fs.readdirSync(path.join(p.root, 'plans'))).toEqual(['a.md']); // no temporary file is left
+  });
+
+  it('a copy someone edited, another task\'s copy and a damaged record keep the file, with one PLAN NOT COPIED line', () => {
+    const p = setup();
+    const kept = (dir: string, text: string) => {
+      const lines = receivePlans({ cls: 'U', dir, root: p.root });
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/^PLAN NOT COPIED: a\.md \(plans\/a\.md is there with other text\)/);
+      expect(fs.readFileSync(p.inMain('a.md'), 'utf8')).toBe(text);
+    };
+    p.plan('a.md', 'first\n');
+    receivePlans({ cls: 'U', dir: p.dir, root: p.root });
+    p.plan('a.md', 'second\n');
+    fs.writeFileSync(p.inMain('a.md'), 'first\nand a note by hand\n');
+    kept(p.dir, 'first\nand a note by hand\n');
+    // The first text again, so only the record decides: another task has none for it.
+    fs.writeFileSync(p.inMain('a.md'), 'first\n');
+    const other = path.join(path.dirname(p.dir), 'U-2');
+    fs.mkdirSync(path.join(other, 'plans'), { recursive: true });
+    fs.writeFileSync(path.join(other, 'plans', 'a.md'), 'from U-2\n');
+    kept(other, 'first\n');
+    for (const bad of ['{', 'null', '{"a.md":1}']) {
+      fs.writeFileSync(path.join(path.dirname(p.dir), 'plans-copied-U-1.json'), bad);
+      kept(p.dir, 'first\n');
+    }
+  });
+
+  it('a replace that fails keeps the earlier copy and leaves no temporary file', () => {
+    const p = setup();
+    p.plan('a.md', 'first\n');
+    receivePlans({ cls: 'U', dir: p.dir, root: p.root });
+    p.plan('a.md', 'second\n');
+    const fsImpl = { ...fs, renameSync: () => { throw new Error('EIO'); } };
+    expect(receivePlans({ cls: 'U', dir: p.dir, root: p.root, fsImpl })[0]).toMatch(/^PLAN NOT COPIED: a\.md \(EIO\)/);
+    expect(fs.readFileSync(p.inMain('a.md'), 'utf8')).toBe('first\n');
+    expect(fs.readdirSync(path.join(p.root, 'plans'))).toEqual(['a.md']);
+  });
+
   it('another class, or no plans folder in the scratchpad: nothing', () => {
     const p = setup();
     p.plan('a.md', 'x\n');

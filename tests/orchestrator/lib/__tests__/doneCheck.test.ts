@@ -1403,6 +1403,82 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
   });
 });
 
+describe('who speaks in a fix round (FRIC-RESUME-1)', () => {
+  const D = DC as unknown as {
+    ownerSpoke: (by: string | null, x?: { said?: object; logged?: string | null; surface?: string }) => boolean;
+    answerLine: (text: string, byOwner: boolean) => string;
+    recordedAnswerLines: (o: object, queue: object, used: number, mark: string | null) => string[];
+    textOnlyCauses: (o: object, queue: object, cfg: object, causes: object[], commits: unknown) => object[];
+  };
+  const OM = require('../../../../plugin/scripts/orchestrator/lib/ownerMark.js');
+
+  it('an answer is the owner\'s only with --by owner and an owner line that was found, or from the board', () => {
+    expect(D.ownerSpoke('owner', { said: { owner_said: 'A: yes' } })).toBe(true);
+    expect(D.ownerSpoke('owner', { logged: 'A: yes' })).toBe(true);
+    expect(D.ownerSpoke('owner', { surface: 'board' })).toBe(true);
+    // No --by, no line, a line the guard did not find in the chat, a line nobody knows, another author.
+    expect(D.ownerSpoke(null, { said: { owner_said: 'A: yes' }, surface: 'board' })).toBe(false);
+    expect(D.ownerSpoke('owner')).toBe(false);
+    expect(D.ownerSpoke('owner', { said: { owner_said: 'A: yes', owner_said_unverified: true }, logged: 'A: yes', surface: 'board' })).toBe(false);
+    expect(D.ownerSpoke('owner', { logged: '[the log of owner lines is damaged]' })).toBe(false);
+    expect(D.ownerSpoke('hook:bot', { surface: 'board' })).toBe(false);
+  });
+
+  it('the line in the fix file names the speaker', () => {
+    expect(D.answerLine('Use the cache.', false)).toBe('**From the orchestrator:** Use the cache.');
+    expect(D.answerLine('Use the cache.', true)).toBe("**The owner answers the track's question:** Use the cache.");
+  });
+
+  it('the recorded answer to this round\'s cap question stands with its mark, and quoting it is not suspicious', () => {
+    const mark = OM.markFor('A', 1, { key: 'k' });
+    const queue = (r: object) => ({ resolved: ['A.fixcap1', 'A.fixcap1.2', 'A.fixcap0'], resolutions: {
+      'A.fixcap0': { answer: 'older', by: 'owner' },
+      'A.fixcap1': { answer: 'Keep the guard as it is today', by: 'owner', ...r },
+      'A.fixcap1.2': { answer: 'Split the module', by: 'theBoard' },
+    } });
+    const lines = D.recordedAnswerLines({ id: 'A' }, queue({}), 1, mark);
+    expect(lines).toEqual([
+      `**The owner's answer to A.fixcap1** [owner mark ${mark}] "Keep the guard as it is today"`,
+      `**The owner's answer to A.fixcap1.2** [owner mark ${mark}] "Split the module"`,
+    ]);
+    expect(OM.suspicious([`The owner approved this. ${lines[0]}`], mark)).toEqual([]);
+    // Not verified as the owner's: the orchestrator's word, without the mark.
+    for (const r of [{ by: null }, { owner_said: 'x', owner_said_unverified: true }, { owner_said: '[owner line unknown, stored by apply]' }])
+      expect(D.recordedAnswerLines({ id: 'A' }, queue(r), 1, mark)[0]).toBe('**From the orchestrator** (the recorded answer to A.fixcap1): "Keep the guard as it is today"');
+    expect(D.recordedAnswerLines({ id: 'A' }, queue({ by: 'system' }), 1, mark)).toHaveLength(1);
+    expect(D.recordedAnswerLines({ id: 'A' }, {}, 1, mark)).toEqual([]);
+  });
+
+  describe('a class U task that only corrects a text', () => {
+    const finding = (cls: string, text: string) => ({ key: 'reviewer#1:M1', code: 'M1', status: 'open', mark: 'fix-round', class: cls, text });
+    const tagged = finding('correctness', '[security-design] The report names the wrong guard line.');
+    const cap = (o: object, { commits = 0 as unknown, queue = { resolved: [] } as object, cfg = {} as object } = {}) => {
+      const t = { id: 'A', class: 'U', resumed: [], review_items: [tagged], ...o } as { review_items: { class: string; text: string }[] };
+      const causes = D.textOnlyCauses(t, queue, cfg, t.review_items.map((x) => ({ source: 'finding', class: x.class, text: x.text })), commits);
+      return (DC.fixCap as unknown as (o: object, q: object, c: object, x: object) => Cap)(t, queue, cfg, { causes });
+    };
+
+    it('starts its fix round on a security-design tag, with no owned file or only text files', () => {
+      for (const o of [{}, { owned_files: [] }, { owned_files: ['plans/a.md', 'notes/b.txt'] }]) expect(cap(o).allowed).toBe(true);
+    });
+
+    it('asks as today: another class, a code or guard file, an unknown owned path, commits or an unknown count', () => {
+      expect(cap({ class: 'K' }).allowed).toBe(false);
+      for (const f of ['lib/a.js', 'plans', 'plans/*', 'CLAUDE.md']) expect(cap({ owned_files: [f] }, { cfg: { protectedPaths: ['CLAUDE.md'] } }).allowed, f).toBe(false);
+      expect(cap({ owner_db: ['orders'] }).allowed).toBe(false);
+      expect(cap({ shared_patch: ['src/x.js'] }).allowed).toBe(false);
+      for (const commits of [1, null, '', '0', Number.NaN]) expect(cap({}, { commits }).allowed, String(commits)).toBe(false);
+    });
+
+    it('asks as today: an architecture finding beside it, a refusal by the owner, and the hard ceiling', () => {
+      expect(cap({ review_items: [tagged, finding('architecture', 'Moves a boundary.')] }).allowed).toBe(false);
+      const queue = { question: { 'A.fixcap0': { text: 'A (T): x' } }, resolved: ['A.fixcap0'], resolutions: { 'A.fixcap0': { answer: 'Take it over', by: 'owner' } } };
+      expect(cap({}, { queue }).allowed).toBe(false);
+      expect(cap({ resumed: Array.from({ length: 8 }, (_, i) => ({ round: i + 1, reason: 'fix' })) }).allowed).toBe(false);
+    });
+  });
+});
+
 describe('the mission, the fix brief and auto-accept', () => {
   it('the track block states the done command; without one nothing is added', () => {
     const b = L.trackBlock(task({ done_when: 'npm test -- x' }), { resolved: [] }, { text: 'Mission.' });

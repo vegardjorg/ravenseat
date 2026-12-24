@@ -1,0 +1,1 @@
+Fixed: A fix round says whether you or the orchestrator spoke and quotes your recorded answer with its mark, a corrected report replaces its own unchanged copy in plans/, and a round that only corrects a report no longer asks you about a guard.

@@ -1283,6 +1283,61 @@ function capQuestion(o, cap, { lastFailure = null, files = false } = {}) {
   };
 }
 
+/** An owner line nobody could check: the guard did not find it in the chat, or a bracketed text stands in for one. */
+const lineUnknown = (r) => !!r?.owner_said_unverified || /^\s*\[/.test(String(r?.owner_said ?? ''));
+
+/**
+ * FR-188: is the text of `resume --answer` the owner's? Only with --by owner and an owner line: `said` (approvalAsk.js
+ * ownerSaidEntry), else `logged` (cli/owner.mjs loggedOwnerLine), or a click on the board. Anything else is the
+ * orchestrator's. It names the speaker in a text; it lets nothing through.
+ */
+function ownerSpoke(by, { said = {}, logged = null, surface = null } = {}) {
+  if (!OWNER_BY.has(String(by ?? '').trim())) return false;
+  const line = said?.owner_said ? said : logged ? { owner_said: logged } : null;
+  return line ? !lineUnknown(line) : surface === 'board';
+}
+
+/** The line in a fix file for the text of `resume --answer`. */
+const answerLine = (text, byOwner) => (byOwner ? `**The owner answers the track's question:** ${text}` : `**From the orchestrator:** ${text}`);
+
+/**
+ * FR-190: the recorded answers to the cap questions of the round after `used` fix rounds, for the fix file of an agent
+ * that goes on (a new agent's mission has them, logic/questions.js answerBlock). The owner's stand with the owner mark; one
+ * that cannot be verified as the owner's is the orchestrator's word, without it.
+ */
+function recordedAnswerLines(o, queue, used, mark) {
+  const out = [];
+  for (let part = 1, id = capQuestionId(o?.id, used); (queue?.resolved ?? []).includes(id); id = capQuestionId(o.id, used, ++part)) {
+    const r = queue.resolutions?.[id];
+    if (!r?.answer || r.by === SYSTEM_BY) continue;
+    out.push(
+      OWNER_BY.has(r.by) && !lineUnknown(r)
+        ? `${require('./ownerMark.js').tag(`**The owner's answer to ${id}**`, mark)} "${r.answer}"`
+        : `**From the orchestrator** (the recorded answer to ${id}): "${r.answer}"`,
+    );
+  }
+  return out;
+}
+
+/**
+ * FR-186: the causes of a fix round, with a security-design finding counted as code when the round can only correct a
+ * text: a class U task that owns nothing but unprotected .md and .txt files and has no commit. No guard can change there,
+ * so the owner is not asked. The same list comes back, and the owner is asked as before, in every other case: an unknown
+ * commit count, an architecture cause, or a round question the owner answered with a no.
+ * @param {number|null} commits the commits on the task's branch ahead of the base; null when they could not be counted
+ */
+function textOnlyCauses(o, queue, cfg, causes, commits) {
+  const ER = require('./errorRoute.js');
+  const OFA = require('./ownedFilesAdd.js');
+  const classes = causes.map(ER.classify);
+  if (o?.class !== 'U' || commits !== 0 || !classes.includes('security-design') || classes.includes('architecture')) return causes;
+  const guarded = OFA.protectedList(cfg?.protectedPaths);
+  const text = (f) => typeof f === 'string' && /^[^*?]+\.(?:md|txt)$/i.test(f) && !OFA.isProtected(f, guarded);
+  if (!(o.owned_files ?? []).every(text) || ['owner_db', 'shared_patch', 'hotspot_patch'].some((k) => o[k]?.length)) return causes;
+  if (roundQuestionIds(queue, o.id).some((id) => (queue.resolved ?? []).includes(id) && !answerAllowsRound(queue, id))) return causes;
+  return causes.map((c, i) => (classes[i] === 'security-design' ? { source: 'finding', class: 'correctness' } : c));
+}
+
 /** The lines in the track block (the mission) when the task has a done command; null without one. */
 function doneWhenBlock(o) {
   const d = typeof o?.done_when === 'string' ? o.done_when.trim() : '';
@@ -1356,6 +1411,10 @@ module.exports = {
   withdrawnRoundLine,
   capQuestion,
   registerCapQuestion,
+  ownerSpoke,
+  answerLine,
+  recordedAnswerLines,
+  textOnlyCauses,
   askedAbout,
   STUCK_CHOICES,
   stuckLines,
