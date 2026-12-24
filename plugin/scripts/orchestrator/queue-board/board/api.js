@@ -70,6 +70,10 @@ $('key-form').addEventListener('submit', (e) => {
   if (t.view === 'statistics') getStatistics();
   if (t.view === 'cloud') getCloudQueue();
   if (t.view === 'timeline') getTimeline();
+  if (t.view === 'plugins' && !demoOn()) {
+    readPlugins();
+    pluginPanelsAsk('plugins', { now: true });
+  }
 });
 
 // The write calls that are the owner's actions (approve, resolve, mark, bulk, move, focus). After a successful call the

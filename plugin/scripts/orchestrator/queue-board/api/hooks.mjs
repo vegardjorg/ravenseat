@@ -196,8 +196,9 @@ export function hooksList({ root, configFile, folder, env = process.env, sampleD
   }
   const hooks = isObject(cfg) && isObject(cfg.hooks) ? cfg.hooks : {};
   const runs = lastRuns(readLogTail(path.join(folder, UH.LOG_FILE)), logMask({ root, env, hooks, sampleDir }));
-  const sampleTests = new Map(HC.SAMPLES.map((s) => [s.name, HC.runsSample(root, s.name)]));
-  const samples = HC.SAMPLES.map((s) => {
+  const folders = HC.folderSamples(sampleDir);
+  const sampleTests = new Map([...HC.SAMPLES.map((s) => [s.name, HC.runsSample(root, s.name)]), ...folders.map((p) => [p.name, HC.runsPlugin(root, p.name)])]);
+  const files = HC.SAMPLES.map((s) => {
     const rel = HC.scriptRel(s.name);
     const runsIt = sampleTests.get(s.name);
     // FIX-HOOKS-SAMPLES-1 (external review M2): a multi-event sample (notify-sound, the team syncs) is wired on each of
@@ -225,6 +226,27 @@ export function hooksList({ root, configFile, folder, env = process.env, sampleD
       last,
     };
   });
+  /** A plugin that ships as a folder (hookCatalog.js folderSamples), with the same fields as a sample that is one file. */
+  const folderRow = (p) => {
+    const entries = Object.entries(hooks).flatMap(([ev, list]) => (Array.isArray(list) ? list : []).filter(sampleTests.get(p.name)).map((e) => ({ ev, e })));
+    return {
+      name: p.name,
+      event: p.events[0],
+      events: p.events,
+      onEvents: [...new Set(entries.map((x) => x.ev))],
+      purpose: p.description,
+      title: p.title, category: p.category,
+      blockable: p.canBlock,
+      on: entries.length > 0,
+      blocking: entries.some((x) => x.e.cmd.includes('--block')),
+      script: `${HC.HOOK_DIR}/${p.name}/`,
+      shipped: true,
+      copy: HC.folderCopy(root, p.name, sampleDir),
+      env: p.env.map(({ name }) => ({ name, set: typeof env[name] === 'string' && env[name] !== '' })),
+      last: newest([...new Set(p.events.map(loggedAs))].map((ev) => runs.get(`${ev} ${p.name}`))),
+    };
+  };
+  const samples = [...files, ...folders.map(folderRow)];
   const own = [];
   for (const [event, list] of Object.entries(hooks)) {
     if (!Array.isArray(list)) continue;
@@ -242,19 +264,20 @@ export function hooksList({ root, configFile, folder, env = process.env, sampleD
 /**
  * On or off for one sample: hookCatalog.enableSample / disableSample, the code `ravenseat hooks enable|disable` runs.
  * @param {{ name?: unknown, on?: unknown, block?: unknown }} b the POST body
- * @param {{ root: string, configFile: string, write?: Function }} o write: a test writer (default: the atomic write)
+ * @param {{ root: string, configFile: string, write?: Function, sampleDir?: string }} o write: a test writer (default: the atomic write)
  * @returns {{ status: number, answer: object }}
  */
-export function hooksToggle(b, { root, configFile, write }) {
+export function hooksToggle(b, { root, configFile, write, sampleDir = HC.SAMPLE_DIR }) {
   const no = (message) => ({ status: 400, answer: { ok: false, message } });
   const name = typeof b?.name === 'string' ? b.name : '';
-  const s = HC.sampleFor(name);
+  const folder = HC.folderSamples(sampleDir).find((p) => p.name === name);
+  const s = HC.sampleFor(name) ?? (folder && { blockable: folder.canBlock });
   if (!s) return no('unknown sample');
   if (typeof b.on !== 'boolean') return no('on must be true or false');
   if (b.block != null && typeof b.block !== 'boolean') return no('block must be true or false');
   const block = b.block === true;
   if (block && !s.blockable) return no(`${name} never blocks`);
-  const opts = { root, configFile, ...(write ? { write } : {}) };
+  const opts = { root, configFile, sampleDir, ...(write ? { write } : {}) };
   const r = b.on ? HC.enableSample(name, { ...opts, block }) : HC.disableSample(name, opts);
   const message = r.lines.join('\n');
   return r.code === 0
@@ -277,9 +300,9 @@ const configOf = (configFile) => {
 
 /** What the page may show of a plugin: the manifest's facts, each env name as set or not, never a value. */
 function pluginFacts(p, env) {
-  const { name, version, title, description, author, homepage, category, events, laterEvents, canBlock, timeoutSec, wants, commands, panels, pages } = p;
+  const { name, version, title, description, author, homepage, category, events, laterEvents, canBlock, timeoutSec, poll, wants, commands, panels, pages } = p;
   return {
-    name, version, title, description, author, homepage, category, events, laterEvents, canBlock, wants,
+    name, version, title, description, author, homepage, category, events, laterEvents, canBlock, poll, wants,
     timeoutSec: timeoutSec ?? UH.DEFAULT_TIMEOUT_SEC,
     run: p.run.join(' '),
     commands: commands.map((c) => ({ name: c.name, help: c.help })),
@@ -295,12 +318,12 @@ function pluginFacts(p, env) {
  * The tab's list: what is installed (plugins and samples), the lines of the folders that could not be read, and the catalog.
  * @param {{ root: string, configFile: string, folder: string, env?: object }} o
  */
-export function pluginsList({ root, configFile, folder, env = process.env }) {
-  const { samples: catalog, configError } = hooksList({ root, configFile, folder, env });
+export function pluginsList({ root, configFile, folder, env = process.env, sampleDir = HC.SAMPLE_DIR }) {
+  const { samples: catalog, configError } = hooksList({ root, configFile, folder, env, sampleDir });
   const cfg = configError ? {} : configOf(configFile);
   const mask = logMask({ root, env, hooks: cfg.hooks });
   const runs = lastRuns(readLogTail(path.join(folder, UH.LOG_FILE)), mask);
-  const { plugins, problems } = HC.installedPlugins({ root, hooks: isObject(cfg.hooks) ? cfg.hooks : {}, records: cfg.plugins, env });
+  const { plugins, problems } = HC.installedPlugins({ root, hooks: isObject(cfg.hooks) ? cfg.hooks : {}, records: cfg.plugins, env, sampleDir });
   const installed = plugins.map((p) => {
     const record = isObject(cfg.plugins) && Object.hasOwn(cfg.plugins, p.name) && isObject(cfg.plugins[p.name]) ? cfg.plugins[p.name] : null;
     const hook = loggedName(p.name);
@@ -309,9 +332,12 @@ export function pluginsList({ root, configFile, folder, env = process.env }) {
       ...pluginFacts(p, env),
       source: p.source,
       on: p.on,
+      blocking: p.on.some((ev) => cfg.hooks[ev].some((e) => (p.source === 'sample' ? HC.runsSample : HC.runsPlugin)(root, p.name)(e) && e.cmd.includes('--block'))),
       may: p.may,
       stored: p.stored,
       paused,
+      // When a plugin on a timer last looked, and if its service answers. Null: it has no timer, or is off or paused.
+      polling: p.poll !== null && p.on.some(isWatch) && paused === null ? require('../../lib/pluginPump.js').lookState(folder, p.name) : null,
       from: typeof record?.source === 'string' ? PF.shown(record.source) : null,
       commit: typeof record?.commit === 'string' ? record.commit : null,
       notices: HC.noticeLines({ ...p, paused }),
@@ -607,9 +633,9 @@ export function hookRoutes(ctx, deps) {
     hooks: (b) => {
       if (ctx.demoOn) return { status: 409, answer: { ok: false, message: DEMO_REFUSAL } };
       const r = hooksToggle(b, where());
-      // The name is logged only when it is a catalog sample (the same sampleFor as hooksToggle), so a request can never
+      // The name is logged only when it is in the catalog (the same names as in hooksToggle), so a request can never
       // forge a console line; oneLine holds even if a sample name ever had a control character.
-      const name = typeof b?.name === 'string' && HC.sampleFor(b.name) ? oneLine(b.name).slice(0, 40) : '(unknown sample)';
+      const name = typeof b?.name === 'string' && (HC.sampleFor(b.name) || HC.folderSamples().some((p) => p.name === b.name)) ? oneLine(b.name).slice(0, 40) : '(unknown sample)';
       console.log(`${new Date().toLocaleTimeString('en-GB')} hooks ${b?.on === true ? 'enable' : 'disable'} ${name}: ${r.answer.ok ? 'ok' : 'failed'}`);
       return r;
     },

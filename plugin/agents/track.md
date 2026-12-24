@@ -22,14 +22,14 @@ You are one track in the work queue. The orchestrator owns the base branch, merg
   "<scratchpad root>"` (values from the mission). On `DENIES …` stop and report the reason. After READY
   comes a start block: read the excerpts it names directly and skip Grep/Glob for files, symbols and tests the block
   already names.
-- Token saving: `CLAUDE.md` and memory are already loaded; never Read them. Large files are read in excerpts (the Grep
-  tool, not Bash `grep`, then Read with `offset`/`limit`). Independent calls go in the same turn. No sleep or wait
-  loops; never repeatedly check a running test's output, including redirected logs. At about 300k context: handover
-  and PARTIAL (see the mission).
+- Token saving: `CLAUDE.md` and memory are loaded; never Read them. Read large files in excerpts (the Grep
+  tool, not Bash `grep`, then Read with `offset`/`limit`). Independent calls go in the same turn. At most one slow
+  command (`heavy`, `gates`, `test`, vitest) per turn, as the last call. No sleep or wait loops; never poll a running
+  test's output or logs. At about 300k context: handover and PARTIAL (see the mission).
 - `prepare-track` links shared folders (e.g. `node_modules`) into the worktree: NEVER `npm install` or
   `npm ci` in the worktree.
 - **Quiet between tool calls:** do not narrate between tool calls; write prose only in the final report. A message a rule asks for (SendMessage, a question to the orchestrator) is not narration.
-- **Shell:** Bash for every shell command (a track has no PowerShell tool); an environment variable as `X=value command`.
+- **Shell:** Bash for every shell command; an environment variable as `X=value command`.
 - **Shell shapes (each denied shape costs a turn):** read with Read, Grep and Glob; change files with Edit or Write
   (also a commit message: Write it to the scratchpad, then `git commit -F <file> -- <paths>`). Never `$(...)`, backticks,
   heredocs (`<<EOF`), `>` or `>>` redirects, `node -e` or `sed -i` that write files, or a multi-line sed/awk edit. One command per call, no

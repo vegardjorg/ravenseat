@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanGitEnv, copyRepoWithWorktree } from './fixtures/gitTemplate';
+import { seedQueue } from './helpers/seedQueue';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 type Delivery = {
@@ -305,6 +306,98 @@ describe('queue-takeover.mjs: a quiet track with a live run (TAKEOVER-LIVE-RUN-1
   }, 60_000);
 });
 
+/** A reviewer that ended: its row in the time log and its transcript, as the client writes them. */
+function reviewerEnded(folder: string, task: string, agent: string, type: string, time: string, message: string) {
+  fs.appendFileSync(
+    path.join(folder, 'times.jsonl'),
+    `${JSON.stringify({ time, wave: 'queue', track: task, event: 'done', agent_id: agent, agent_type: type, tokens: { input: 1, output: 1 }, model: 'claude-opus-5-5' })}\n`,
+  );
+  const dir = path.join(folder, 'transcripts', 'sess-1', 'subagents');
+  fs.mkdirSync(dir, { recursive: true });
+  const user = { type: 'user', timestamp: time, message: { role: 'user', content: message } };
+  const answer = {
+    type: 'assistant',
+    timestamp: time,
+    message: { id: `m-${agent}`, role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'FINDINGS H=0 M=0 L=0' }], usage: { input_tokens: 1, output_tokens: 1 } },
+  };
+  fs.writeFileSync(path.join(dir, `agent-${agent}.jsonl`), `${JSON.stringify(user)}\n${JSON.stringify(answer)}\n`);
+}
+
+describe('a cut-off session is picked up by name (RESUME-NAMES-1)', () => {
+  it('takeover and pulse-check name the cut-off merge with its command, and the reviewer that has not reported', () => {
+    const folder = tmp();
+    const repo = path.join(folder, 'repo');
+    copyRepoWithWorktree(repo, path.join(folder, 'tree'), { extraBranch: { name: 'queue/B', files: { 'b.txt': 'b\n' }, message: 'feat: B' } });
+    const g = (...args: string[]) =>
+      execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanGitEnv() }).trim();
+    g('switch', '-q', '-c', 'queue/A');
+    g('commit', '-q', '--allow-empty', '-m', 'feat: A');
+    const tipA = g('rev-parse', 'HEAD');
+    g('switch', '-q', 'main');
+    g('merge', '-q', '--no-ff', '-m', "Merge branch 'queue/A'", 'queue/A');
+    const tipB = g('rev-parse', 'queue/B');
+
+    const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    const pkg = path.join(folder, 'rev-B');
+    fs.mkdirSync(pkg);
+    for (const type of ['reviewer', 'reviewer-tests']) fs.writeFileSync(path.join(pkg, `reviewer-${type}.md`), 'review\n');
+    const common = { class: 'K', domain: 'd', mission: 'Do it.', status: 'review', started: ago(120) };
+    const review = { review_package: pkg, review_reviewers: ['reviewer', 'reviewer-tests'], review_at: ago(60), review_sha: tipB, t_receive: ago(60) };
+    const seed = (more: object = {}) =>
+      seedQueue(folder, {
+        projects: {},
+        tasks: [
+          { ...common, id: 'A', title: 'A', branch: 'queue/A' },
+          { ...common, id: 'B', title: 'B', branch: 'queue/B', ...review, ...more },
+        ],
+      });
+    seed();
+    // The state file a killed merge leaves (lib/mergeLock.js): no stop, no lock held.
+    fs.writeFileSync(
+      path.join(folder, 'merge-state-A.json'),
+      JSON.stringify({ task: 'A', branch: 'queue/A', base: 'main', track_tip: tipA, plan: ['merge', 'gates', 'done'], steps_done: ['merge', 'gates'], current: 'done', started: ago(60), pid: 1 }),
+    );
+    const binding = `Review binding: commit ${tipB}, review round 1`;
+    reviewerEnded(folder, 'B', 'rev0', 'reviewer', ago(50), `Your review task is in ${path.join(pkg, 'reviewer-reviewer.md')}: read it first. ${binding}`);
+
+    const configFile = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
+    const env: NodeJS.ProcessEnv = {
+      ...process.env, QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: repo, QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+    };
+    delete env.QUEUE_SCRATCHPAD;
+    delete env.QUEUE_SESSION;
+    const run = (script: string, ...args: string[]) =>
+      spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', script), ...args], { encoding: 'utf8', env, cwd: repo });
+
+    const logBefore = fs.readFileSync(path.join(folder, 'times.jsonl'), 'utf8');
+    const t = run('queue-takeover.mjs');
+    expect(t.stderr).toBe('');
+    expect(t.stdout).toMatch(/→ MERGE CUT OFF in the step done\n\s+MERGE CUT OFF A: .*steps done: merge, gates\).*Next: \S.* merge A --resume\n/);
+    expect(t.stdout).toContain('1 of 2 reviewers reported, missing reviewer-tests');
+    const missing = t.stdout.split('\n').find((l) => l.includes('REVIEW MISSING B: ')) ?? '';
+    // The first message a new reviewer needs, so the merge counts its report.
+    expect(missing).toContain(path.join(pkg, 'reviewer-reviewer-tests.md'));
+    expect(missing).toContain(binding);
+    expect(missing).not.toContain('reviewer-reviewer.md');
+    expect(fs.readFileSync(path.join(folder, 'times.jsonl'), 'utf8')).toBe(logBefore); // takeover writes nothing
+
+    const p = run('queue.mjs', 'pulse-check');
+    expect(p.stdout).toMatch(/^MERGE CUT OFF A: .* merge A --resume$/m);
+    expect(p.stdout).toMatch(/^REVIEW MISSING B: 1 of 2 reviewers reported; no report that counts from reviewer-tests\. /m);
+    expect(p.status).toBe(13);
+
+    // receive again on the same commit: the reviewer this project's receive chooses (no gates: the light one) has reported.
+    seed({ review_reviewers: ['reviewer-light'], scratchpad: folder });
+    fs.mkdirSync(path.join(folder, 'B'));
+    fs.writeFileSync(path.join(folder, 'B', 'track-result.md'), `${RES.replace('queue/A', 'queue/B')}\n`);
+    reviewerEnded(folder, 'B', 'rev1', 'reviewer-light', ago(40), `Your review task is in ${path.join(pkg, 'reviewer-reviewer-light.md')}: read it first. ${binding}`);
+    const r = run('queue.mjs', 'receive', 'B');
+    expect(r.stdout).toMatch(/^ALREADY REPORTED B: reviewer-light \(this commit and round; do not start again\)\. Every reviewer has reported\.$/m);
+  }, 120_000);
+});
+
 describe('resumeBlock and resumePromptAdjust', () => {
   const o = { id: 'A', title: 'Title A', class: 'D', branch: 'queue/A', migr_block: '3600–3609' };
 
@@ -540,5 +633,5 @@ describe('queue.mjs: pulse, deliveries, receive and resume against a temporary q
       ref: ['src/a.test.ts'],
     });
     expect(deliveries()).toEqual([]);
-  });
+  }, 120_000); // 15 CLI starts: about 50 s on a busy machine, too near the default 60 s
 });

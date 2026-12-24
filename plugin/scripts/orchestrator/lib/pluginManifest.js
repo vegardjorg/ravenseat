@@ -21,7 +21,8 @@
 // A plugin that cannot be read gives one plain line in `problems`; the others are still listed. Texts from the file are
 // shown with control, format and invisible characters as spaces (a shared plugin must not write escape codes to a terminal); in run
 // such a character is an error.
-// Pure except readPlugins, scriptProblem and builtInNames (read files). Used by: lib/hookCatalog.js, cli/pluginCommand.mjs.
+// Pure except readPlugins, pollOf, scriptProblem and builtInNames (read files). Used by: lib/hookCatalog.js, lib/pluginPump.js,
+// cli/pluginCommand.mjs.
 // Tested in tests/orchestrator/lib/__tests__/pluginManifest.test.ts.
 // =============================================================
 'use strict';
@@ -37,8 +38,10 @@ const MANIFEST_FILE = 'ravenseat-plugin.json';
 /** The plugin folder in the project root (forward slashes on every OS). */
 const PLUGIN_DIR = '.ravenseat/hooks';
 const CATEGORIES = Object.freeze(['notify', 'issues', 'checks', 'setup', 'other']);
-/** The words `needs` may hold in this version. A task that adds a feature adds its word here. events.all: watched events. commands: its own commands. decide: the task order and the number of tracks (lib/pluginDecide.js). panels: its panels on the board (lib/pluginPanels.js). pages: its own pages on the board (queue-board/api/pluginPages.mjs). */
-const FEATURES = Object.freeze(['events.all', 'commands', 'decide', 'panels', 'pages']);
+/** The words `needs` may hold in this version. A task that adds a feature adds its word here. events.all: watched events. commands: its own commands. decide: the task order and the number of tracks (lib/pluginDecide.js). panels: its panels on the board (lib/pluginPanels.js). pages: its own pages on the board (queue-board/api/pluginPages.mjs). poll: it is run on a timer too (lib/pluginPump.js). */
+const FEATURES = Object.freeze(['events.all', 'commands', 'decide', 'panels', 'pages', 'poll']);
+/** The shortest wait between two looks of a plugin with `poll`. */
+const POLL_MIN_SEC = 5;
 const MAX_BYTES = 64 * 1024;
 const TEXT_MAX = 500;
 /** The most panels, and the most pages, one plugin can have. */
@@ -152,8 +155,8 @@ function checkBoard(board) {
  * One manifest object checked.
  * @param {unknown} m the parsed file
  * @returns {{ plugin: object|null, error: string|null }} plugin: { name, version, title, description, author, homepage,
- *   category, run, script, events, laterEvents, needs, unknownNeeds, timeoutSec, env, canBlock, wants, panels, pages, boardParts, commands }.
- *   events: the ones this version delivers, direct and watched; laterEvents: the rest; panels: [{ name, title, run, script }],
+ *   category, run, script, events, laterEvents, needs, unknownNeeds, timeoutSec, poll, env, canBlock, wants, panels, pages, boardParts, commands }.
+ *   poll: the seconds between two looks for answers, or null; events: the ones this version delivers, direct and watched; laterEvents: the rest; panels: [{ name, title, run, script }],
  *   run by lib/pluginPanels.js; pages: [{ name, title, file }]; boardParts: it has board parts this version does not know (never run); commands: [{ name, run, script, help }], run by cli/pluginCommand.mjs
  */
 function checkManifest(m) {
@@ -176,6 +179,11 @@ function checkManifest(m) {
   const words = (v, re) => Array.isArray(v) && v.every((x) => typeof x === 'string' && re.test(x));
   say(words(m.events, EVENT) && m.events.length > 0, 'events must be a list with at least one event name ("after.merge"), group ("gate.*") or "*"');
   say(m.needs === undefined || words(m.needs, WORD), 'needs must be a list of feature words');
+  say(m.poll === undefined || (Number.isFinite(m.poll) && m.poll >= POLL_MIN_SEC), `poll must be a number of seconds, ${POLL_MIN_SEC} or more`);
+  // The reader runs only the plugins that watch, so with direct events alone the timer would never start.
+  if (m.poll !== undefined && words(m.events, EVENT)) say(!m.events.every((e) => EVENTS.includes(e)), 'poll needs an event to watch in events, such as "question.opened"');
+  // Without the word an older Ravenseat turns the plugin on without its timer and says nothing.
+  if (m.poll !== undefined && (m.needs === undefined || words(m.needs, WORD))) say(Boolean(m.needs?.includes('poll')), 'poll needs the word "poll" in needs: add "needs": ["events.all", "poll"]');
   const run = checkRun(m.run);
   const env = checkEnv(m.env);
   const wants = checkWants(m.wants);
@@ -200,6 +208,7 @@ function checkManifest(m) {
       needs: [...(m.needs ?? [])],
       unknownNeeds: (m.needs ?? []).filter((w) => !FEATURES.includes(w)),
       timeoutSec: m.timeoutSec === undefined ? null : Math.min(Math.ceil(m.timeoutSec), MAX_TIMEOUT_SEC),
+      poll: m.poll ?? null,
       env: env.env,
       canBlock: m.canBlock === true,
       wants: wants.wants,
@@ -264,6 +273,16 @@ function readFolder(root, folder) {
 }
 
 /**
+ * The `poll` of the plugin in a folder: the seconds, null when it has none, undefined when its files cannot be read now (an
+ * update that is being written).
+ */
+function pollOf(root, name) {
+  const { plugin } = readFolder(root, name);
+  if (!plugin) return undefined;
+  return plugin.name === name ? plugin.poll : null;
+}
+
+/**
  * Every plugin folder under .ravenseat/hooks/, in name order. A single-file hook there is no plugin folder and is left
  * alone.
  * @param {string} root the project root
@@ -315,4 +334,4 @@ function readPlugins(root, { taken = [] } = {}) {
   return { plugins, problems };
 }
 
-module.exports = { FORMAT, MANIFEST_FILE, PLUGIN_DIR, CATEGORIES, clean, checkManifest, readPlugins, scriptProblem, builtInNames };
+module.exports = { FORMAT, MANIFEST_FILE, PLUGIN_DIR, CATEGORIES, POLL_MIN_SEC, clean, checkManifest, pollOf, readPlugins, scriptProblem, builtInNames };

@@ -15,6 +15,8 @@
 //      from the line); the heuristic is the fallback. Running tracks are adopted: `queue.mjs orchestrator pulse` reports
 //      new reports, and `queue.mjs resume <id>` makes the mission for a new agent on the same branch (fix round or
 //      continuation).
+//      A merge of a review task that was cut off or stopped is named with its next command, and a review that is not
+//      complete names the reviewer that has not reported (lib/cutOff.js).
 //   4. How many slots can be filled now, and the owner questions that unlock the most tasks.
 //   5. Picked tasks (a person or session is doing them): who, age, commits on the branch, and "OLD" when it has been
 //      picked for over 72 h without commits (never released automatically; ask the owner). Plus the count in the QA list.
@@ -138,6 +140,47 @@ const noAgent = new Map(
 // then UNCERTAIN, never delivered.
 const W = require('./lib/waitMode.js');
 const live = W.liveRuns(W.runsFolder(QUEUE_FOLDER), { now: NOW });
+// RESUME-NAMES-1 (lib/cutOff.js): a review task's merge that was cut off, and the reviewer that has not reported.
+const CO = require('./lib/cutOff.js');
+const CLI_WORD = require('./lib/projectRoot.js').cliCommand();
+const ML = require('./lib/mergeLock.js');
+const mergeStates = new Map(
+  tasks.filter((o) => o.status === 'review').map((o) => [o.id, ML.readState(QUEUE_FOLDER, o.id)]).filter(([, s]) => s),
+);
+// These load the queue's command modules, which stop the process on a config that cannot be read: not asked then.
+const mergeRules = mergeStates.size > 0 && !K.configError;
+const { stillFinishing } = mergeRules ? await import('./cli/merge/afterMerge.mjs') : { stillFinishing: () => null };
+const { containsCommit } = mergeRules
+  ? await import('./cli/merge/lock.mjs')
+  : { containsCommit: (sha, ref) => git(['merge-base', '--is-ancestor', sha, ref]) != null };
+const reviewFilesOf = !K.configError && tasks.some((o) => CO.awaitsReview(o)) ? await import('./cli/tracks.mjs') : null;
+const mergeHolder = mergeStates.size ? ML.heldBy(QUEUE_FOLDER) : null;
+let timeRows = null;
+const logRows = () => {
+  if (timeRows) return timeRows;
+  try {
+    timeRows = TK.readRows(require('./lib/timeLogArchive.js').readText(timeLog()));
+  } catch {
+    timeRows = []; // error-ignored: no time log yet, so no reviewer has reported
+  }
+  return timeRows;
+};
+let findTranscript = null;
+function reviewOf(o, tip) {
+  if (!CO.awaitsReview(o)) return null;
+  try {
+    findTranscript ??= require('./lib/trackActivity.js').transcriptFinder(MAIN_TREE);
+    const reports = CO.readReports(o, {
+      rows: logRows(),
+      find: findTranscript,
+      files: reviewFilesOf?.reviewFiles(o) ?? [],
+      clients: reviewFilesOf?.fileReportClients() ?? [],
+    });
+    return CO.missingReviewers(o, { reports, rows: logRows(), tipOf: () => tip, exists: fs.existsSync, now: NOW, cli: CLI_WORD });
+  } catch (e) {
+    return { short: 'the reviewer reports could not be read', line: `REVIEW ${o.id}: the reviewer reports could not be read (${String(e?.message ?? e).split('\n')[0].slice(0, 200)})` };
+  }
+}
 const activeOnes = tasks
   .filter((o) => ['running', 'review'].includes(o.status))
   .map((o) => {
@@ -171,6 +214,16 @@ const activeOnes = tasks
       anotherBranch: () =>
         git(['log', '--all', '-1', '--format=%h', `--grep=${o.id}\\b`, '--extended-regexp']) || null,
     });
+    const tip = exists ? git(['rev-parse', g]) : null;
+    const state = mergeStates.get(o.id) ?? null;
+    const cut = CO.cutOffMerge(o, {
+      state,
+      running: Boolean(state) && (mergeHolder?.task === o.id || Boolean(stillFinishing(state))),
+      branchTip: tip,
+      inBase: (sha) => containsCommit(sha, BASE),
+      cli: CLI_WORD,
+    });
+    const review = cut || delivery ? null : reviewOf(o, tip);
     return {
       id: o.id,
       status: o.status,
@@ -182,7 +235,8 @@ const activeOnes = tasks
       started: age(startedMs),
       uncommitted,
       worktree: wtPath ?? null,
-      assessment,
+      assessment: cut?.short ?? (review ? `${assessment}; ${review.short}` : assessment),
+      next_step: cut?.line ?? review?.line ?? null,
       report: delivery ? { line: delivery.line, path: delivery.path } : null,
     };
   });
@@ -255,7 +309,6 @@ const launched = (x) => tasks.find((o) => o.id === x.id)?.attempts?.find((t) => 
 const unknownLines = unknown
   .filter((x) => !launched(x))
   .map((x) => `UNKNOWN ${x.id}: ${x.client} keeps no transcript to read, so whether attempt ${x.attempt}'s agent still runs is not known; look in ${x.client} or for its report`);
-const CLI_WORD = require('./lib/projectRoot.js').cliCommand();
 const goneLines = gone.map((x) => require('./lib/logic/attempt.js').goneLine(x.id, x, CLI_WORD, age));
 // Under 15 min since the last change, and an orchestrator has checked in within its 2 hours or a task is running: another
 // orchestrator is probably alive. Two at once give double starts and double merges, so the skill stops then and asks the owner. Without
@@ -402,6 +455,7 @@ if (AS_JSON) {
         `${String(a.commits).padStart(2)} commits, last ${a.last_commit}, started ${a.started}, ` +
         `uncommitted ${a.uncommitted ?? '-'}  → ${a.assessment}`,
     );
+    if (a.next_step) out.push(`    ${a.next_step}`);
   }
   if (!activeOnes.length) out.push('  (none)');
   for (const l of [...goneLines, ...unknownLines]) out.push(`  ${l}`);

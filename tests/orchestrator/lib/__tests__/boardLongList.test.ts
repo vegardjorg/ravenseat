@@ -318,6 +318,23 @@ describe('longList', () => {
     expect(document.activeElement).toBe(byText('A-15'));
   });
 
+  it('a ticked box keeps the focus through a redraw, and its selection, which it has none of, is not set', async () => {
+    const L = long();
+    const set: unknown[] = [];
+    const rowOf = (selectionStart: number | null) => (r: any) =>
+      Object.assign(L.el('input', { type: selectionStart === null ? 'checkbox' : 'text', 'data-focus': `box:${r.id}` }), {
+        selectionStart, selectionEnd: selectionStart, setSelectionRange: (...a: unknown[]) => set.push(a),
+      });
+    const boxes = (root: El) => [...root.querySelectorAll('input')] as El[];
+    for (const [at, want] of [[null, []], [3, [[3, 3]]]] as const) {
+      boxes(mount(L, { rows: items(2), row: rowOf(at) }))[1].focus();
+      const main = mount(L, { rows: items(2), row: rowOf(at) });
+      await later();
+      expect(document.activeElement).toBe(boxes(main)[1]);
+      expect(set).toEqual(want);
+    }
+  });
+
   it('a redraw takes no focus from another place, and none after a click outside the list', async () => {
     const L = long();
     mount(L);

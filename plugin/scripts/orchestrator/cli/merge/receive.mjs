@@ -62,6 +62,8 @@ const SUMMARY_KEEP = [
   /^E2E-GROWTH: /,
   // CLW-2: a report delivery ends without a merge; this line says what comes instead.
   /^REPORT DELIVERY: /,
+  // RESUME-NAMES-1: the start lines follow in the same block; this line says which of them not to use (lib/cutOff.js).
+  /^ALREADY REPORTED \S+: /,
 ];
 
 /** At most this many copied lines (a long dispatch list stays readable; the frame says how many were left out). */
@@ -1378,6 +1380,16 @@ export function receivePackage({
   // merge gate counts a report only when its prompt carried the task's review_sha and round. The round is the one the
   // record gets (lib/deltaReview.js reviewRecord keeps review_at only while no fix round came since).
   const binding = reviewTip ? RI.bindingLine({ sha: reviewTip, round: RI.roundOf(o0.resumed, new Date().toISOString()) }) : null;
+  // RESUME-NAMES-1: the same commit and round again: who has reported, so only the rest is started. Read after the package
+  // folder was made anew (a report file it held no longer counts). A reading that fails says nothing: every reviewer starts.
+  if (result?.status !== 'PARTIAL') {
+    try {
+      const reported = require('./lib/cutOff.js').alreadyReportedLine(o0, { tip: reviewTip, mergeBase: reviewBase, reviewers, reports: () => reviewReportsFor(o0) });
+      if (reported) console.log(reported);
+    } catch (err) {
+      console.log(`WARN ${id}: which reviewers have reported could not be read (${String(err?.message ?? err).slice(0, 200)}).`);
+    }
+  }
   noteGivenReview(o0, reviewTip); // REVIEW-GATE-GRANT-1: a late HIGH of this review still stops after the next one
   const prompts = reviewers.map((type) => {
     const file = path.join(folder, `reviewer-${type}.md`);

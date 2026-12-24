@@ -17,7 +17,8 @@ ravenseat plugins enable diff-hygiene
 ravenseat plugins test diff-hygiene
 ```
 
-`enable` copies the script to `.ravenseat/hooks/` and turns it on. `test` runs it once, so you see what it answers.
+`enable` copies the script, or the folder of a plugin with more files, to `.ravenseat/hooks/` and turns it on. A copy that is
+already there is never overwritten. `test` runs it once, so you see what it answers.
 `ravenseat plugins disable diff-hygiene` turns it off again.
 
 **Add one from a link.** You see what it is and what it asks for before its code is fetched. See [Add a plugin](#add-a-plugin):
@@ -39,6 +40,7 @@ ravenseat plugins new deploy-note --event after.merge --want "Post the task's ti
 |---|---|
 | run at one of seven points, such as after a merge | [the direct events](user-hooks.md#the-events) |
 | follow what happens in the queue | [watched events](#watched-events) |
+| ask a service for answers every few seconds, also when the queue is quiet | [on a timer](#on-a-timer) |
 | add a note, or stop a merge or the start of a track | [the contract](user-hooks.md#the-contract-ravenseathookv1) |
 | add its own `ravenseat` commands | [plugin commands](#plugin-commands) |
 | change the queue, when you give it the power | [powers](#powers) and [acting back](#acting-back) |
@@ -72,8 +74,10 @@ a default.
 | `notify-discord` | `owner.needed`, `queue.idle` | a Discord message: how many questions wait on you, or that the queue is idle | `DISCORD_WEBHOOK_URL` | no |
 | `notify-sound` | `owner.needed`, `queue.idle` | a short sound when questions wait or the queue is idle. No network | none | no |
 | `slack-queue-idle` | `queue.idle`, `owner.needed` | a Slack message: the queue has nothing active or startable, or how many questions wait on you | `SLACK_WEBHOOK_URL` | no |
+| `linear` | `task.status-changed` | turns a Linear issue with a label into a proposed task, and the issue follows the task, see [below](#linear-issues-as-proposals) | `LINEAR_API_KEY`, `LINEAR_LABEL` (optional), `LINEAR_TEAM_ID` (optional) | no |
 | `linear-sync` | `task.added`, `after.merge`, `after.push` | makes or links a Linear issue per task, moves it to done on merge and comments the pushed commit | `LINEAR_API_KEY`, `LINEAR_TEAM_ID` (optional) | no |
 | `jira-sync` | `task.added`, `after.merge`, `after.push` | the same for Jira | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_ISSUE_TYPE` (optional) | no |
+| `telegram` | `question.opened`, `question.answered`, `task.created`, `task.status-changed` | sends each owner question and proposed task to your private Telegram chat, and takes a tap or a reply as your answer. Needs the power `owner-answer`, see [below](#telegram) | `TELEGRAM_BOT_TOKEN` | no |
 
 One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead. The note is one
 quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It never goes into a mission.
@@ -113,6 +117,36 @@ quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It nev
 - It sets `CI=1` when you have not set `CI`. The usual `reuseExistingServer: !process.env.CI` then starts a new server, and
   does not test the one you have running from another folder. If that one holds the port, the run fails and says so.
 
+### Linear issues as proposals
+
+`ravenseat plugins enable linear` reads your Linear issues with the label `ravenseat-import` every 5 minutes. Each one becomes a
+proposed task, such as `LIN-ENG-12`. Set `LINEAR_API_KEY` (a personal API key) where the queue runs. `LINEAR_LABEL` sets another
+label, and `LINEAR_TEAM_ID` reads one team only. Two projects that use the same Linear need a label each, or both import the issue.
+
+- **Nothing starts before you accept the proposal.** Automatic acceptance never takes it, whatever your rules say, also
+  when it is packed or folded into another task. This holds for what any plugin adds.
+- The task gets the issue's title, marked as reporter text: anyone who can write in Linear can write it. The description is
+  not copied. Comments are never read, so a comment never answers a question to you.
+- The issue moves to the first state of its team that means in progress, done or cancelled, when the task does. When the
+  task is packed into a batch or folded into another task, the issue follows that one. A team without such a state gives one
+  line in `hooks.log`, and the issue stays.
+- **A proposal you turn down leaves its issue as it is.** The issue is cancelled only when you had approved the task. An issue
+  that someone else completed, cancelled or marked as a duplicate in Linear is left alone too.
+- Issues that had the label before you turned the plugin on are taken too, at most 10 at each look.
+- An issue is imported once. Taking the label off keeps the task, and setting it again gives no second one. An issue that is
+  already done or cancelled is not imported.
+- A look is one small request for what changed. Linear does not say that a new label counts as a change, so once an hour the
+  plugin asks for every issue with the label. An old issue can therefore take up to an hour. Linear prefers webhooks to such looks, but a
+  webhook needs a public address, which your computer does not have.
+- When Linear does not answer, the newest state is kept and sent at a later look. An issue that cannot be imported 5 times gives
+  one line in `hooks.log`, and is then tried again about once an hour.
+- Not yet tried against the real Linear. Only that can show if its filters and states work as Linear's published schema says,
+  and how it reports a wrong key and its rate limit. If your first look fails, `hooks.log` says why.
+- **Use `linear` or `linear-sync`, not both.** `linear` makes tasks from issues, `linear-sync` makes issues from tasks. With both
+  on, `ravenseat plugins` and the board warn you. `linear` leaves an issue that `linear-sync` made or linked alone, and from
+  version 1.2.0 `linear-sync` makes no issue for an imported task.
+- What is imported is in `.ravenseat/linear/linear.json`, which git ignores. It is kept when you turn the plugin off.
+
 ### Before and after pictures
 
 `page-shots` takes a picture of each page you name, before and after a task, when the task changed UI files. Set these where the
@@ -147,6 +181,33 @@ PAGE_SHOTS_WIDTHS=1440,390
 - When a worktree could not be removed, the note says what to do. If it names a link, remove that link first, as the note shows.
   It leads to your real `node_modules`, and a forced removal can empty that folder.
 - The app gets the same cleaned environment as the Playwright tests above. `PAGE_SHOTS_ENV` names the secrets it needs.
+
+### Telegram
+
+`telegram` sends each owner question to your private chat with the bot, with its choices as buttons and the recommended one
+marked. Tap a choice, or reply to the message with your own words. A proposed task comes with an Approve button. Set it up:
+
+1. In Telegram, open **@BotFather**, send `/newbot` and choose a name. It gives you a token.
+2. Set `TELEGRAM_BOT_TOKEN` to that token where the queue runs, never in a file in the project.
+3. Run `ravenseat plugins enable telegram`.
+4. In `queue.config.json`, add `"may": ["owner-answer"]` to the plugin's entry under `hooks`, `question.opened`.
+5. Run `ravenseat plugins pair telegram` in your own terminal. It shows a code.
+6. Open the chat with your bot, tap Start and send the code within 10 minutes. The bot says that you are paired.
+
+- **Commands:** `/status`, `/pause` (no new starts), `/resume` and `/add <title>`, a proposal with the mission on the lines after
+  the title. What an answer from a chat can do, and what is left for the board: see [Answers from a chat](#answers-from-a-chat).
+- **Only you, in a private chat.** Messages from other users and from groups change nothing and get no answer.
+- When you answer on the board, the message in the chat shows the answer and loses its buttons.
+- While Telegram is down, what is to be sent waits, and comes when it answers again. Telegram keeps your taps and messages for up to
+  24 hours. A message can take about 20 seconds to come, since the plugin is then waiting for one from you.
+- If Telegram took a message but its answer was lost on the way, that message comes twice. Only one answer counts.
+- **One bot per project.** Only one program can read a bot's messages, so two projects need two bots, and Claude Code's own Telegram
+  channel needs its own bot too. When you change to another bot, run `ravenseat plugins unpair telegram` first, then pair again.
+- To talk with Claude itself from your phone, use Claude Code's Channels or Remote Control. This plugin only carries the queue's
+  questions and your answers.
+- The question texts go to Telegram, which can read what a bot sends. Your chat id and the shown texts are kept in
+  `.ravenseat/telegram/`, which git ignores. The plugin never writes the token to a file, a log or an error.
+- Do not set `NODE_DEBUG` to `fetch` or `undici` where the queue runs: Node itself can then print the address with the token.
 
 ## The folder
 
@@ -325,7 +386,8 @@ A plugin can also add commands of its own: see [Plugin commands](#plugin-command
 | `category` | no | `notify`, `issues`, `checks`, `setup` or `other` (the default). |
 | `env` | no | The environment variables it reads: `name`, `required` (default false) and `help`. Never put a value here. |
 | `canBlock` | no | `true` when the script reads `--block` and then answers `block`. It is a description, not a limit: a plugin on `before.merge` or `worktree.created` can stop that step with or without it, and the list and `enable` say so. |
-| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows `["events.all", "commands", "decide", "panels", "pages"]`: [watched events](#watched-events), [plugin commands](#plugin-commands), [deciding](#deciding-the-task-order-and-the-number-of-tracks), and panels and pages on the board (`board`). |
+| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows `["events.all", "commands", "decide", "panels", "pages", "poll"]`: [watched events](#watched-events), [plugin commands](#plugin-commands), [deciding](#deciding-the-task-order-and-the-number-of-tracks), [a timer](#on-a-timer), and panels and pages on the board (`board`). |
+| `poll` | no | Run the script on a timer too, this many seconds apart, 5 or more. It needs a watched event in `events`, and `"poll"` in `needs`. See [On a timer](#on-a-timer). |
 | `commands` | no | Its own commands: a list of `{ "name", "run", "help" }`. See [Plugin commands](#plugin-commands). |
 | `wants` | no | The powers it would like: `"approve"` or `{ "power": "approve", "why": "..." }`. See [Powers](#powers). |
 | `board` | no | Its parts on the board: `{ "panels": [{ "name", "title", "run" }], "pages": [{ "name", "title", "file" }] }`, at most 10 of each, with `"needs": ["panels"]` or `["pages"]`. See [A page of your own](../board.md#a-page-of-your-own). |
@@ -423,9 +485,34 @@ One batch on stdin is one JSON object on one line:
 
 One background process per project reads the log and the queue. A queue command or the board starts it when a plugin watches (also the
 receive that starts by itself when an agent stops), and no command waits for it. It ends after 15 quiet minutes, but not while a plugin
-listens to a [chat](#answers-from-a-chat). After 6 hours it ends in any case: the next queue command starts a new one, and
-while a plugin listens it starts the next one itself. With no plugin that watches it never starts. Write `"needs": ["events.all"]`
-in the file, so that an older Ravenseat says it cannot turn the plugin on.
+listens to a [chat](#answers-from-a-chat) or is on [a timer](#on-a-timer). After 6 hours it ends in any case: the next queue command
+starts a new one, and while a plugin listens or is on a timer it starts the next one itself. With no plugin that watches it never
+starts. Write `"needs": ["events.all"]` in the file, so that an older Ravenseat says it cannot turn the plugin on.
+
+### On a timer
+
+A plugin with `poll` is also run when nothing happens, so it can ask a service for answers:
+
+```json
+"events": ["question.opened"], "needs": ["events.all", "poll"], "poll": 30
+```
+
+- Such a run gets a batch with an empty `events`. It also gets `"poll": { "cursor": 7 }`, as every batch of the plugin does. Print
+  `{ "cursor": 8 }` to move on: the cursor is `null`, a whole number or a text of at most 512 characters, and it is saved before
+  anything else in the answer is used. So the plugin goes on from there after a restart, and an answer is not used twice.
+- **`null` means from now**: read where the service is, print that as the cursor, and use no older answer. It is `null` the first
+  time, and when the saved place is damaged. The last case gives one row in `hooks.log` (`place-lost`).
+- A plugin with the power `owner-answer` has its cursor in `inbox` instead, see [Answers from a chat](#answers-from-a-chat).
+- When a run fails or is stopped at `timeoutSec`, the wait doubles each time, to at most 5 minutes. `hooks.log` gets one row when
+  the service goes down and one when it answers again. The plugin is never paused for it, and other plugins go on. So exit with
+  another code than 0 when the service does not answer.
+- A run can wait for the service (long polling), but not longer than `timeoutSec`. Events wait while it goes on, and are sent when
+  it ends, before the next look.
+- After the computer has slept, the plugin is run once, not once for each time that was missed.
+- The Plugins tab shows when it last looked and if the service answers. `ravenseat plugins disable <name>` stops the timer.
+- The background process looks every 2 seconds, so 5 seconds can be 6. After a restart of the computer, the next queue command or
+  board look starts it again.
+- Each look starts your script once. Choose the longest wait you can live with.
 
 ### Changes in the queue
 
@@ -703,7 +790,8 @@ code when its question or task was changed before it was sent: answer that one o
 was sent before you paired, or before another user pairs, has no code that works, and it is not sent again: that one is for the
 board too. While you are
 paired or a code is open, the plugin also gets a batch without events every 15 seconds, so it can look for messages. When such
-a run fails, the next ones come less often, at most 2 minutes apart, and the plugin is not paused for it.
+a run fails, the next ones come less often, at most 2 minutes apart, and the plugin is not paused for it. With `poll` in its file
+the plugin's own [timer](#on-a-timer) is used instead, also while nobody is paired.
 
 **What it prints:**
 
@@ -722,7 +810,8 @@ a run fails, the next ones come less often, at most 2 minutes apart, and the plu
 - `replies` says how each message of the paired user went: `{ "messageId", "result", "text" }` with the result `paired`,
   `done`, `answered` (someone answered first), `unknown-code`, `empty`, `refused` or `failed`. The `text` can be sent to you as it is.
 - A message that is refused changes nothing and gives one line in `hooks.log`, without the sender and the text.
-- Send only the text of an event and its code: never the board's address or key, or a file path.
+- Send only the text of an event and its code: never the board's address or key, or a file path. Ravenseat does not check
+  what a plugin sends to its service.
 
 **The limit.** Ravenseat trusts the plugin to report the sender correctly. A plugin that lies about `from`, or whose bot key
 somebody else has, can answer as you, within the list above. Question text leaves your machine to the chat service.

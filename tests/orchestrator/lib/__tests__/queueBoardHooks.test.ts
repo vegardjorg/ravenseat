@@ -41,9 +41,11 @@ describe('GET list shape', () => {
     const r = hooksList({ ...p, env: {} });
     expect(r.ok).toBe(true);
     expect(r.configError).toBeNull();
-    expect(r.samples.map((s: { name: string }) => s.name)).toEqual(HC.SAMPLES.map((s: { name: string }) => s.name));
-    for (const s of r.samples) {
-      const c = HC.sampleFor(s.name);
+    const folders = HC.folderSamples().map((p: any) => ({ ...p, event: p.events[0], purpose: p.description, blockable: p.canBlock }));
+    const shipped = [...HC.SAMPLES, ...folders]; // one file, or a folder
+    expect(r.samples.map((s: { name: string }) => s.name)).toEqual(shipped.map((s: { name: string }) => s.name));
+    for (const [i, s] of r.samples.entries()) {
+      const c = shipped[i];
       expect(s).toMatchObject({ event: c.event, purpose: c.purpose, blockable: c.blockable, on: false, blocking: false, copy: 'none', shipped: true, last: null });
     }
     expect(r.own).toEqual([]);
@@ -56,7 +58,7 @@ describe('GET list shape', () => {
     await routes.getPlugins({}, {}, new URL('http://127.0.0.1/api/plugins'));
     routes.getHooks({}, {});
     expect(sent.map((s) => s.status)).toEqual([200, 200]);
-    const want = HC.SAMPLES.map((s: any) => [s.name, s.title, s.category]);
+    const want = [...HC.SAMPLES, ...HC.folderSamples()].map((s: any) => [s.name, s.title, s.category]);
     for (const rows of [sent[0].body.catalog, sent[1].body.samples]) expect(rows.map((s: any) => [s.name, s.title, s.category])).toEqual(want);
   });
 

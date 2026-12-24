@@ -21,7 +21,9 @@
 //   - never a task whose auto-accept the owner has undone before,
 //   - never a proposal from the inspection queue (added_by "inspection agent"; lib/inspection.js): the owner decides whether
 //     a repeated failure is worth a guard,
-//   - never an imported GitHub issue (added_by "issue import agent"; lib/githubIssues.js): issue text is anyone's.
+//   - never an imported GitHub issue (added_by "issue import agent"; lib/githubIssues.js): issue text is anyone's,
+//   - never what a plugin added (added_by "hook:<plugin>"): its text can come from outside too,
+//   - never a pack or a host task that holds one of these two, at any depth (merged_from).
 // Applied by `queue.mjs add` (the new proposals) and `queue.mjs orchestrator pulse` (older ones). Pure functions without I/O;
 // tested in lib/__tests__/queueProposals.test.ts.
 // =============================================================
@@ -119,11 +121,48 @@ function missionNamesProtected(task, protectedPaths) {
   return null;
 }
 
+/** Why the owner must accept this task himself when its text can come from outside the queue, or null. */
+function fromOutside(task) {
+  const by = String(task.added_by ?? '');
+  // An imported GitHub issue (GH-1, added_by "issue import agent", lib/githubIssues.js): its title is written by anyone
+  // who can open an issue, so only the owner accepts it.
+  if (/^issue import\b/i.test(by)) return 'an imported GitHub issue: its text comes from the issue tracker, so the owner accepts it';
+  // What a plugin adds (added_by "hook:<plugin>", lib/pluginActions.js) can come from outside the queue too: a Linear
+  // issue, a chat.
+  if (/^hook:/i.test(by)) return 'a proposal from a plugin: its text can come from outside, so the owner accepts it';
+  return null;
+}
+
+/**
+ * The same for what is packed or folded into the task (merged_from), at any depth: `batch pack` puts the parts' missions in
+ * the new task, whose added_by is the pack's own. A part that is not in `tasks` (archived, removed) cannot be checked, so
+ * the owner accepts that one too.
+ */
+function holdsOutside(task, tasks) {
+  const byId = new Map(tasks.map((o) => [o?.id, o]));
+  const seen = new Set([task.id]);
+  const left = [task];
+  while (left.length) {
+    const { merged_from: ids } = left.pop();
+    for (const id of Array.isArray(ids) ? ids : []) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const part = byId.get(id);
+      if (!part) return `holds ${id}, which is not in the queue any more, so the owner accepts it`;
+      const why = fromOutside(part);
+      if (why) return `holds ${id}, ${why}`;
+      left.push(part);
+    }
+  }
+  return null;
+}
+
 /**
  * Should the queue accept this proposal by itself?
  * @param {object} task
  * @param {{ enabled, classes, maxEstimateMin, maxValue }} rules rulesFor(...)
- * @param {{ protectedPaths?: string[], openLegalPlans?: Set<string>, undone?: Set<string> }} [ctx]
+ * @param {{ protectedPaths?: string[], openLegalPlans?: Set<string>, undone?: Set<string>, tasks?: object[] }} [ctx]
+ *   tasks: the queue's tasks, to look up what a pack holds; without them no pack is accepted
  * @returns {{ accept: boolean, reason: string }}
  */
 function autoAcceptDecision(task, rules, ctx = {}) {
@@ -149,10 +188,8 @@ function autoAcceptDecision(task, rules, ctx = {}) {
   // added_by "inspection agent" (an agent label, so `add` makes it proposed); the label "inspection" alone counts too.
   if (/^inspection\b/i.test(String(task.added_by ?? '')))
     return no('a proposal from the inspection queue: the owner decides whether a guard is worth building');
-  // An imported GitHub issue (GH-1, added_by "issue import agent", lib/githubIssues.js): its title is written by anyone
-  // who can open an issue, so only the owner accepts it.
-  if (/^issue import\b/i.test(String(task.added_by ?? '')))
-    return no('an imported GitHub issue: its text comes from the issue tracker, so the owner accepts it');
+  const outside = fromOutside(task) ?? holdsOutside(task, ctx.tasks ?? []);
+  if (outside) return no(outside);
   // ---- The owner's rules ----
   const r = rules ?? DEFAULT_RULES;
   if (!r.enabled) return no('auto-accept is off');
@@ -199,7 +236,7 @@ function applyAutoAccept(queue, rules, ctx = {}, { ids = null, now = new Date().
   const accepted = [];
   for (const o of queue?.tasks ?? []) {
     if (o.status !== 'proposed' || (ids && !ids.includes(o.id))) continue;
-    const d = autoAcceptDecision(o, rules, { ...ctx, undone });
+    const d = autoAcceptDecision(o, rules, { ...ctx, undone, tasks: queue.tasks });
     if (!d.accept) continue;
     const r = L.approve(queue, [o.id], now);
     if (r.error.length) continue;

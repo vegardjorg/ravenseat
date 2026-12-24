@@ -59,7 +59,8 @@ function longKeepFocus(root) {
     const same = key && [...root.querySelectorAll('[data-focus]')].find((x) => x.dataset.focus === key);
     if (same) {
       if (same !== now) same.focus({ preventScroll: true });
-      if (same.tagName === 'INPUT') same.setSelectionRange(was.selectionStart, was.selectionEnd);
+      // A checkbox has no selection (null), and setting one throws.
+      if (was.selectionStart != null && same.selectionStart != null) same.setSelectionRange(was.selectionStart, was.selectionEnd);
       return;
     }
     const row = was.closest('[data-row]')?.dataset.row;
