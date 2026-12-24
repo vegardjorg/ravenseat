@@ -8,7 +8,7 @@
 //   assessShell      hook-push-guard.mjs decideShell, once per folder the call may run in; the board key check also
 //                    reads the line as PowerShell does (backslash paths), since agy's shell on Windows is not known
 //   assessRead       hook-read-guard.mjs decideRead: privatePaths, the stored board key and guards.secretReads
-//   assessOtherTool  pass: Claude's guards have no rule for these tools either
+//   assessOtherTool  read_resource as a read; the rest pass: Claude's guards have no rule for these tools either
 // Which session is it (runOf)? The queue's launch record comes first (the run's id in its output file, else the task's
 // worktree), then a row in the time log (HN-8b), which a run could write itself. Any other conversation in a folder under
 // .claude/worktrees is a helper (owner decision 22.12), launched or not, never the main session; so is one in a worktree
@@ -485,6 +485,30 @@ function createHost({
     }
   };
 
+  // A call can name its file in an argument ./toolPaths.js does not know, so every text in the arguments is tried too.
+  // The first question of a call covers all its paths and arguments, so the ones after it (again) have nothing left.
+  const readFile = async ({ input, context, again = false }) => {
+    if (again) return PASS;
+    const { decideRead } = await guards();
+    const forms = [...input.tool.paths, ...textsIn(Object.values(input.tool.input))].filter(Boolean).map(pathForms);
+    if (forms.includes(null)) return UNDECODED;
+    const named = new Set(forms.flat().flatMap((p) => input.cwds.flatMap((cwd) => readings(p, cwd))));
+    const cfg = reads.config();
+    const ctx = { config: () => cfg, dataFolder: reads.dataFolder };
+    let tried = 0;
+    let noted = null;
+    for (const p of named) {
+      if (tried++ && elapsed() >= BUDGET_MS) return LATE; // a list made long enough would else end in the bridge's kill
+      const r = decideRead({ cwd: input.cwd, tool: { name: 'Read', input: { file_path: p } } }, ctx);
+      const answer = answerOf(r, 'read');
+      if (answer.kind !== 'pass') return answer;
+      noted ??= r;
+    }
+    // guards.secretReads "log": the read goes on, with one row for the call.
+    if (noted) record({ guard: noted.guard, rule: noted.rule, decision: noted.decision, input: payloadOf(input, context, input.tool) });
+    return PASS;
+  };
+
   const policy = createPolicy({
     lookupRun: ({ conversationId, rootConversationId, cwd, workspacePaths }) => {
       const base = { client: CLIENT, session: conversationId };
@@ -532,31 +556,10 @@ function createHost({
       return worst;
     },
 
-    // A call can name its file in an argument ./toolPaths.js does not know, so every text in the arguments is tried too.
-    // The first question of a call covers all its paths and arguments, so the ones after it (again) have nothing left.
-    assessRead: async ({ input, context, again }) => {
-      if (again) return PASS;
-      const { decideRead } = await guards();
-      const forms = [...input.tool.paths, ...textsIn(Object.values(input.tool.input))].filter(Boolean).map(pathForms);
-      if (forms.includes(null)) return UNDECODED;
-      const named = new Set(forms.flat().flatMap((p) => input.cwds.flatMap((cwd) => readings(p, cwd))));
-      const cfg = reads.config();
-      const ctx = { config: () => cfg, dataFolder: reads.dataFolder };
-      let tried = 0;
-      let noted = null;
-      for (const p of named) {
-        if (tried++ && elapsed() >= BUDGET_MS) return LATE; // a list made long enough would else end in the bridge's kill
-        const r = decideRead({ cwd: input.cwd, tool: { name: 'Read', input: { file_path: p } } }, ctx);
-        const answer = answerOf(r, 'read');
-        if (answer.kind !== 'pass') return answer;
-        noted ??= r;
-      }
-      // guards.secretReads "log": the read goes on, with one row for the call.
-      if (noted) record({ guard: noted.guard, rule: noted.rule, decision: noted.decision, input: payloadOf(input, context, input.tool) });
-      return PASS;
-    },
+    assessRead: readFile,
 
-    assessOtherTool: () => PASS,
+    // A resource can be a file: URL, so it is read as a file is.
+    assessOtherTool: (input, context) => (input.tool.name === 'read_resource' ? readFile({ input, context }) : PASS),
   });
 
   return {

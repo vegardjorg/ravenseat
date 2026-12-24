@@ -120,6 +120,7 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
   it('a read of the stored board key, by read_file and in a shell line, with guards.secretReads at its default', async () => {
     settings.guards = {};
     await denied(['read_file', { Path: path.join(data, 'board.key') }], /the stored board key/);
+    await denied(['read_resource', { Uri: 'file://data/board.key' }], /the stored board key/);
     await lines(['cat data/board.key', `cat ${path.join('data', 'board.key')}`], /the stored board key/);
   });
 
