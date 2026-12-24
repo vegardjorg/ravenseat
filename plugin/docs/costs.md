@@ -76,10 +76,10 @@ one, so its 6 % is not a like-for-like saving. The same suite would cost about t
 
 | Week | Per commit, plain chat | Per commit, queue | Per 1,000 lines, plain chat | Per 1,000 lines, queue | Per turn, plain chat | Per turn, queue |
 |---|---|---|---|---|---|---|
-| 1 (10-27 to 11-02) | 2.43 * | 3.37 | 5.5 * | 9.8 | 0.069 | 0.047 |
-| 2 (11-03 to 11-09) | 2.59 | 3.74 | 9.7 | 14.7 | 0.106 | 0.085 |
+| 1 (10-27 to 11-02) | 2.43 * | 3.37 | 5.5 * | 9.8 | 0.069 | 0.052 |
+| 2 (11-03 to 11-09) | 2.59 | 3.74 | 9.7 | 14.7 | 0.093 | 0.085 |
 | 3 (11-10 to 11-14) | 4.76 | 3.33 | 11.9 | 11.7 | 0.068 | 0.059 |
-| All 19 days | 2.95 * | 3.50 | 7.9 * | 11.9 | 0.077 | 0.061 |
+| All 19 days | 2.95 * | 3.50 | 7.9 * | 11.9 | 0.075 | 0.063 |
 
 \* Without the first 11 commits (the import of the code and a full translation, 145k lines together), made before the
 measured sessions.
@@ -278,6 +278,28 @@ session in another folder have their transcripts there (`QUEUE_TRANSCRIPTS` poin
 read budget means a long window on a busy project reads the newest transcripts first, and the header says how many
 were skipped.
 
+## Measured: this repo built with Ravenseat, on Opus 5.5 and 5.6
+
+This repo, all sessions and agents, checks and fix rounds included. List prices of each model.
+
+| | Plain chat, Opus 5.5 (27 October to 24 November 2026) | With the queue, Opus 5.5 (6 to 21 December) | With the queue, Opus 5.6 (21 to 24 December) |
+|---|---|---|---|
+| Turns | 41,269 | 116,160 * | 20,834 |
+| Cost per turn (USD) | 0.071 | 0.049 * | 0.094 |
+| Cost per commit | 3.84 | 2.02 * | 2.66 |
+| Cost per 1,000 inserted lines | 9.8 | 15.7 * | 16.0 |
+| Cost per finished task | not comparable | 6.8 * | 9.4 (larger tasks) |
+
+\* The orchestrator's main log for 12 to 18 December is lost. About 944 USD and 16,543 turns were filled in from
+Ravenseat's own logged figures. Without them, Opus 5.5 is 13.1 USD per 1,000 lines, and Opus 5.6 about 22 % more
+expensive per line.
+
+- **The queue is not cheaper overall here.** A turn and a commit cost less than in the plain chat, a line cost more. The
+  repo was also new and small in October and had a large test suite in December, so this is not a controlled comparison.
+- **Compare models per finished task or line, not per turn.** On Opus 5.6 agents take fewer and heavier turns. The Opus 5.6
+  figures cover a little over two days.
+- **Where the money goes on Opus 5.6:** tracks 54 %, reviewers 21 %, the orchestrator 20 %, other agents 5 %.
+
 ## Measured: compacting the orchestrator against starting a new chat
 
 The orchestrator runs in one chat, and Claude Code compacts it automatically (`autoCompactWindow`, set to 300,000).
@@ -374,7 +396,9 @@ all subagents (subagents compact as their own window fills and inherit the sessi
 
 **The cost line.** In the larger private project above, the orchestrator's turns from 5 to 19 November 2026 (n 8,031,
 Opus 5.5, turns without a long pause, list prices) fit: a turn costs about 0.020 USD plus about 0.0215 USD per 100k
-tokens of context. The fit covers contexts up to about 270k; above that it is an extrapolation.
+tokens of context. The fit covers contexts up to about 270k; above that it is an extrapolation. A later recount gave
+the same line only with the first turn after each compaction left out; with those turns included there is no slope,
+because they write a small context to the cache.
 
 The same project, Opus 5.5 only, before (the old default) and after the setting:
 
@@ -384,14 +408,19 @@ The same project, Opus 5.5 only, before (the old default) and after the setting:
 | Main chat: cost per turn | 0.157 USD (n 5,689) | 0.065 USD (n 27,771) |
 | Subagents: median context per turn | 215k | 122k |
 | Subagents: largest context | 907k | 293k (under 275k from 16 October) |
-| Subagents: cost per turn | 0.109 USD (n 41,498) | 0.056 USD (n 225,907) |
+| Subagents: cost per turn | 0.109 USD (n 41,498) | 0.056 USD (n 215,219) |
 
 So a main-chat turn cost about 2.4 times less after the change, and a subagent turn about 1.9 times less. The two
 halves of the after window give 0.062 and 0.073 USD (main) and 0.051 and 0.070 (subagents); early November had a
 thinking spike from outside the project (see the drift under the median cost per task).
 
+**Per delivered work the fall is less certain.** Cost per commit went from 6.56 to 3.27 USD (the after figure runs to
+6 December). Cost per 1,000 inserted lines went from 11.7 to 9.4 USD over that whole period, but was 13.2 from
+8 November to 6 December, so it did not fall in every period.
+
 **How much of that is context size.** The cost line predicts about 2.0 times for the main chat (464k against 190k), so
-context size accounts for most of the main-chat gain. For subagents it predicts only about 1.45 times (215k against
+context size accounts for most of the main-chat gain. The main chat also moved from mostly high or xhigh effort to
+medium around the same time (28 September to 5 October), so its gain is not from context alone. For subagents it predicts only about 1.45 times (215k against
 120k) against the 1.9 measured; the rest fits the 1-hour subagent cache and the lower effort per agent type, which
 cannot be split from each other. The changes landed close together: the 1-hour subagent cache and effort per agent type
 (before, every track and reviewer ran at the highest effort) on 1 October, target task sizes on 6 October, the track
@@ -410,7 +439,7 @@ much as you choose to run.
 - **Method.** Reconstructed from the per-turn usage export of the project's transcripts; each turn is counted and
   priced exactly as in [cost per turn by context size](#measured-cost-per-turn-by-context-size). Main sessions (rows
   with no agent id) and subagents are kept apart, Opus 5.5 turns only. The export also holds this repo's own
-  development chat; it is left out of the main-chat figures. Opus 5.5 main-chat turns start on 25 September, so the
+  development chat; that chat and the subagents it started are left out of the turn counts above. Opus 5.5 main-chat turns start on 25 September, so the
   before window is six days. The week from 1 to 7 October, before the window changed, is left out of both columns.
 
 ## Measured: cost per turn by context size
@@ -455,7 +484,8 @@ they include resume turns that write the whole context to the cache again.
 ## Measured: your own long sessions
 
 In one large project, from August to early October, the long main sessions (the developer's own and the
-orchestrator's, mixed models) were about 66% of all usage, about twice as much as all the agents together. A main-chat
+orchestrator's, mixed models) were about 66% of all usage, about twice as much as all the agents together, priced at
+Opus 5.5 rates (about 76% at the list prices of the models used then). A main-chat
 turn in those long sessions cost about 2.4 times a turn with compaction at 300k, in the same model
 ([cost per turn by context size](#measured-cost-per-turn-by-context-size)). Resuming a long session after more than an hour away wrote the
 whole context to the cache again, about 15% of those sessions' cost; in the orchestrator from 2026-10-28 to 11-11 it

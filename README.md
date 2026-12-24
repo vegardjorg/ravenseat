@@ -197,7 +197,7 @@ Ask **“What checks are missing in this project?”** For a guided walkthrough,
 
 ## Where the tokens go
 
-Across 300,865 turns on the same project and model, **average cost per turn fell 59% in the main conversation and 49% for subagents.**
+Across 290,177 turns on the same project and model, **average cost per turn fell 58% in the main conversation and 49% for subagents.**
 
 | Measurement | Sep 25–30 · near 1M | Oct 8–Nov 15 · 300k window |
 |---|---:|---:|
@@ -206,9 +206,9 @@ Across 300,865 turns on the same project and model, **average cost per turn fell
 | Subagents · median context | 215k | 122k |
 | Subagents · cost per turn | $0.109 | $0.056 |
 
-*Opus 5.5 in 2026, priced at API list rates.*
+*Opus 5.5 in 2026, priced at API list rates. Cost per commit fell by about half over the same change. Cost per inserted line did not fall in every period.*
 
-The earlier runs used Claude Code's former default near 1M. The later runs used a 300k window, longer subagent caching and adjusted model effort. Recent 1M models typically default to about 400k.
+The earlier runs used Claude Code's former default near 1M. The later runs used a 300k window, longer subagent caching and lower model effort, in the main conversation as well. Recent 1M models typically default to about 400k.
 
 Earlier compaction accounted for much of the drop in the main conversation. You can set a smaller window directly in Claude Code. Ravenseat makes that practical on long projects by restoring the current plan, active work and pending decisions from disk.
 
