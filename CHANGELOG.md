@@ -111,6 +111,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - After a cut-off session, the takeover picture and `pulse-check` name the merge that was cut off with the command that goes on, and the reviewer that has not reported; `receive` on an unchanged commit says who has reported already.
 - Answer the queue from Telegram: the plugin `telegram` sends each owner question and proposed task to your private chat, and a tap or a reply is your answer.
 - The plugin `linear` turns a Linear issue with a label into a proposed task that you accept, and moves the issue to in progress, done or cancelled with the task. A proposal you turn down leaves its issue as it is.
+- An orchestrator that is not Claude Code can have Ravenseat start Claude Code for a task in the background, and `ravenseat wait` says when it is done, or that it is not and why.
 
 ## 0.34.0 (2026-12-22)
 

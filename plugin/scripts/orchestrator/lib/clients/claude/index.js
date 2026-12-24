@@ -11,7 +11,8 @@
 // ./entries.js, exposed as entries (W2b1). The format canary (W4: unknown row types, a newer version, turns without
 // usage, unknown API errors, no content) is ./canary.js, exposed as canary. HN-5: wakeLines (how `ravenseat wait` in
 // the background wakes the session) and scheduleLines (the rescue pulse's /loop and CronCreate lines) are this host's
-// text for cli/wait.mjs and cli/rescuePulse.mjs.
+// text for cli/wait.mjs and cli/rescuePulse.mjs. HOST-WORK-1: builder is how lib/clientRunner.js starts Claude Code as a
+// command for another orchestrator host (the arguments, and one output row as the event the runner reads).
 //
 // Each part is loaded the first time it is used (W2c): the hooks that run on every tool call ask the registry for
 // hooks, and must not pay for dispatch.js and lib/logic/base.js, which they never call (lib/__tests__/hookWeight.test.ts).
@@ -130,8 +131,80 @@ function scheduleLines(l) {
   };
 }
 
+/** The levels `claude --effort` takes (claude --help, 2.1.352, 2026-12-24). */
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+/**
+ * HOST-WORK-1: Claude Code started as a command, as a builder for an orchestrator that is not Claude Code
+ * (lib/clientRunner.js). Flags from `claude --help`, 2.1.352, 2026-12-24.
+ *
+ * The plugin and its hooks stay on: no flag here drops settings, plugins or permission checks, and --agent makes the
+ * session the track agent, which the push guard and the write guard always hold (lib/agentGuard.js). It is a main session,
+ * not a subagent, so what needs an agent id or SubagentStop does not run for it: hook-track-end.mjs (no stop without a
+ * report) and hook-track-context.mjs. The runner's verdict stands in for the first: no report, not done.
+ * `settings` is what it loads from the folder it starts in, and `nestedSettings` the folder name it also reads settings,
+ * skills and rules from further down: lib/clientRunner.js settingsWhy refuses the start when one of those files is not as in
+ * the main checkout or on the base branch and the task does not own it. A project's own hook and MCP scripts outside .claude
+ * are not compared. acceptEdits lets it change files in its worktree and the scratchpad; what
+ * the project's own permission rules do not allow is refused, since nobody can be asked, and counted in `denials`. The prompt goes on stdin: --add-dir takes every argument after it.
+ */
+const builder = Object.freeze({
+  program: 'claude',
+  script: '@anthropic-ai/claude-code/cli.js',
+  envPass: Object.freeze(['CLAUDE_CONFIG_DIR']),
+  settings: Object.freeze(['.claude', '.mcp.json']),
+  nestedSettings: Object.freeze(['.claude']),
+  /** @param {object} p the start file (lib/trackLauncher.js buildLaunchPayload) @returns {{ args: string[], input: string }} */
+  command(p) {
+    const x = dispatch(p);
+    return {
+      args: [
+        '-p', '--output-format', 'stream-json', '--verbose',
+        '--agent', x.subagent_type,
+        '--permission-mode', 'acceptEdits',
+        ...(EFFORTS.includes(p.effort) ? ['--effort', p.effort] : []),
+        ...(x.model ? ['--model', x.model] : []),
+        ...(p.scratchpad ? ['--add-dir', p.scratchpad] : []),
+      ],
+      input: x.message,
+    };
+  },
+  /**
+   * One stream-json row as the runner reads it. `log` goes to the events file: kinds, names and numbers, never text.
+   * `guarded` says whether the track agent is among the agents the session lists; a session that lists none says nothing,
+   * and the runner then stops it at its first `work` (an assistant turn).
+   */
+  readEvent(raw, p) {
+    const log = { kind: String(raw.type ?? 'unknown').slice(0, 40), ...(typeof raw.subtype === 'string' ? { subtype: raw.subtype.slice(0, 40) } : {}) };
+    if (raw.type === 'system' && raw.subtype === 'init') {
+      const listed = Array.isArray(raw.agents) && raw.agents.every((a) => typeof a === 'string') ? raw.agents : null;
+      return {
+        log,
+        model: typeof raw.model === 'string' ? raw.model : null,
+        session: typeof raw.session_id === 'string' ? raw.session_id : null,
+        ...(listed ? { guarded: listed.includes(dispatch(p).subagent_type) } : {}),
+      };
+    }
+    if (raw.type === 'assistant') {
+      const tools = (Array.isArray(raw.message?.content) ? raw.message.content : []).filter((c) => c?.type === 'tool_use').map((c) => String(c.name).slice(0, 80));
+      return { log: { ...log, ...(tools.length ? { tools } : {}) }, work: true };
+    }
+    if (raw.type !== 'result') return { log };
+    return {
+      log,
+      finished: true,
+      success: raw.subtype === 'success' && raw.is_error !== true,
+      session: typeof raw.session_id === 'string' ? raw.session_id : null,
+      cost: Number.isFinite(raw.total_cost_usd) ? raw.total_cost_usd : null,
+      usage: raw.usage && typeof raw.usage === 'object' ? raw.usage : null,
+      denials: Array.isArray(raw.permission_denials) ? raw.permission_denials.length : null,
+    };
+  },
+});
+
 module.exports = {
   id: 'claude',
+  builder,
   wakeLines,
   scheduleLines,
   // Optional: a fix round can continue the agent that delivered (lib/fixRound.js). An adapter without it always gets a
