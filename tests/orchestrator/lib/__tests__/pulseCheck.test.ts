@@ -460,6 +460,55 @@ describe('PULSE-WIRING-TEST-1: autoUnblockStep (cli/pulseCheck.mjs) hands the pu
   });
 });
 
+describe('SMALL11-REST-1: a task held back from merge (pause --merges --task) gets its reason where a line would suggest its merge', () => {
+  const HEAD = 'a'.repeat(40);
+  let folder = '';
+  beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-held-'));
+  });
+  afterEach(() => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const hold = (id: string, h: unknown = { since: '2026-12-24T10:00:00.000Z', reason: 'asked in chat' }) => ({ merge_hold: { tasks: { [id]: h } } });
+
+  /** Two automatic receives that ended with no reviewer to start: the end step's answer, and what it logged. */
+  const ended = async (more: object = {}) => {
+    const { autoReceiveEndStep } = (await import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs')) as any;
+    const ids = ['A-1', 'B-1'];
+    AUT.writeState(folder, ids.map((id) => ({ kind: 'auto-receive', status: 'started', task_id: id, head_sha: HEAD, run: `r-${id}` })));
+    const queue = { tasks: ids.map((id) => task(id, { status: 'review', review_sha: HEAD, result: { status: 'DONE', head: HEAD } })), ...more };
+    const logged: any[] = [];
+    const marked: string[] = [];
+    const deps = {
+      mode: 'safe', folder, fromTrack: () => false, queue: () => queue, state: () => ({ done: true, exit: 0 }), mark: (run: string) => marked.push(run),
+      output: (run: string) => ({ text: `Class A: no review (docs only)\nMerge (from Bash): ravenseat merge ${run.slice(2)}\n`, read: false, out: 1, err: 0 }),
+      note: (_kind: string, row: object) => logged.push(row), logEvent: () => {},
+    };
+    const r = autoReceiveEndStep(queue, { deps });
+    for (const m of r.show) m();
+    return { ...r, logged, marked };
+  };
+
+  it('READY TO MERGE after an automatic receive: the held task gets no action and no merge command, the other one keeps its line', async () => {
+    const free = await ended();
+    expect(free.items).toEqual([expect.stringMatching(/^READY TO MERGE A-1: .*merge A-1$/), expect.stringMatching(/^READY TO MERGE B-1: .*merge B-1$/)]);
+    const r = await ended(hold('A-1'));
+    expect(r.items).toEqual([free.items[1]]);
+    expect(r.held).toEqual([expect.stringMatching(/^AUTO RECEIVE A-1: received at head a{12} \(run r-A-1\), no reviewer to start\. It is held back from automatic merge since .*asked in chat .*--off --task A-1 lifts it\)$/)]);
+    expect(JSON.stringify([r.held, r.logged[0]])).not.toContain('ravenseat merge');
+    expect(r.marked).toEqual(['r-A-1', 'r-B-1']); // both are told, so both outputs are read
+    expect((await ended(hold('A-1', { since: 'x' }))).held[0]).toContain('no reviewer to start. Its merge hold cannot be read (');
+    expect((await ended(hold('OTHER'))).items).toEqual(free.items);
+  });
+
+  it('a merge that was cut off: the held task gets the reason; one whose commit is in the base is finished as before', async () => {
+    const { heldCutOff } = (await import('../../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs')) as any;
+    const cut = (id: string, merged = false) => ({ id, merged, line: `MERGE CUT OFF ${id}: its merge was cut off (steps done: none); the branch is not in the base. Next: ravenseat merge ${id}` });
+    const queue = { tasks: [task('A-1', { status: 'review' }), task('B-1', { status: 'review' })], ...hold('A-1') };
+    expect(heldCutOff(queue, queue.tasks[0], cut('A-1')).line).toMatch(/not in the base\. It is held back from automatic merge .*asked in chat/);
+    expect(heldCutOff(queue, queue.tasks[0], cut('A-1')).line).not.toContain('merge A-1');
+    for (const [o, c] of [[queue.tasks[1], cut('B-1')], [queue.tasks[0], cut('A-1', true)], [queue.tasks[0], null]] as const) expect(heldCutOff(queue, o, c)).toBe(c);
+  });
+});
+
 // AUD-B5-1: the sweep's drop set comes from the actions that succeeded, and it filters the GONE lines too.
 const { goneLines, sweepDrop } = await import('../../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs');
 const SWP = require('../../../../plugin/scripts/orchestrator/lib/stuckSweep.js') as any;

@@ -15,19 +15,23 @@
 // Refused from a track's worktree (the write never archives there) and a no-op line when the setting is null.
 // The push guard denies it to queue agents (it is not in lib/pushGuard.js AGENT_QUEUE_COMMANDS).
 //
-// Used by: queue.mjs. Tested in: __tests__/archiveCommand.test.ts.
+// Used by: queue.mjs. Tested in: lib/__tests__/queueArchive.test.ts.
 // =============================================================
 
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { a, ARCHIVE_DAYS, CLI, FILE, die, edit, queueBranchId, read, require } from './context.mjs';
+import { a, ARCHIVE_DAYS, CLI, FILE, FOLDER, die, edit, queueBranchId, read, require } from './context.mjs';
 
 const QA = require('./lib/queueArchive.js');
 
 /** Prints the result as text or JSON. */
-function report({ dryRun, moved, next }) {
+function report({ dryRun, moved, next, newer = null }) {
   if (a.includes('--json')) {
-    console.log(JSON.stringify({ ok: true, dryRun, days: ARCHIVE_DAYS, moved, next }));
+    console.log(JSON.stringify({ ok: true, dryRun, days: ARCHIVE_DAYS, moved, next, ...(newer ? { newer } : {}) }));
+    return;
+  }
+  if (newer) {
+    console.log(`Archive would move nothing: ${newer}`);
     return;
   }
   const verb = dryRun ? 'would move' : 'moved';
@@ -50,8 +54,9 @@ export function cmdArchive() {
     const copy = JSON.parse(JSON.stringify(read()));
     const now = Date.now();
     QA.stamp(copy, now);
-    const moved = QA.candidates(copy, { days: ARCHIVE_DAYS, now }).map((o) => String(o.id));
-    report({ dryRun, moved, next: QA.nextPass(copy, { days: ARCHIVE_DAYS, now }) });
+    const { newer } = QA.stats(FOLDER); // an archive a newer Ravenseat wrote: every pass is refused
+    const moved = newer ? [] : QA.candidates(copy, { days: ARCHIVE_DAYS, now }).map((o) => String(o.id));
+    report({ dryRun, moved, newer, next: QA.nextPass(copy, { days: ARCHIVE_DAYS, now }) });
     return;
   }
   if (queueBranchId() !== null) die(`${CLI} archive runs in the main tree only (a track's worktree never archives).`);

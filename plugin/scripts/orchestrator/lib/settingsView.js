@@ -906,7 +906,9 @@ function historyLines(config, { cli = 'ravenseat', timeLog = null, queue = null,
       fix: `${cli} settings set history.archiveDoneAfterDays 30 moves the old ones to queue-archive.json`,
     });
   }
-  if (archive?.state === 'broken')
+  if (archive?.newer)
+    out.push({ status: 'WARN', name, message: `no done task is archived: ${archive.newer}`, fix: 'update the plugin' });
+  else if (archive?.state === 'broken')
     out.push({
       status: 'WARN',
       name,

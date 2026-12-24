@@ -733,6 +733,23 @@ describe('AUTO-PARK-2 item 1: every no-agent wait that blocks a waiting task is 
     expect(r.lines[0]).toMatch(/ready, waits for merge \(no agent\).*ravenseat merge KS-S5 or ravenseat resume KS-S5/);
   });
 
+  it('SMALL11-REST-1: the park line of a task held back from merge gives the reason and no merge; another task keeps its line', () => {
+    soft();
+    readers();
+    const lineOf = (hold: string | null, heldId = 'KS-S5') =>
+      stepF(queueWith([review('KS-S5'), waiter()]), { now: NOW, mergeHoldOf: (_q: object, o: { id: string }) => (o.id === heldId ? hold : null) }).lines[0];
+    const held = lineOf('held back from automatic merge: asked in chat');
+    expect(held).toMatch(/^AUTO-PARK KS-S5: .* released\. It is held back from automatic merge: asked in chat\. ravenseat resume KS-S5 takes it back with no continue\.$/);
+    expect(held).not.toContain('ravenseat merge');
+    expect(lineOf('its merge hold cannot be read (x lifts it)')).toContain('released. Its merge hold cannot be read (x lifts it). ');
+    expect(lineOf('held back', 'OTHER')).toBe(lineOf(null));
+    expect(lineOf(null)).toContain('ravenseat merge KS-S5 or ravenseat resume KS-S5');
+    // The mark of a parked task whose agent came back.
+    const cleared = (hold: string | null) => AU.clearedLine({ id: 'A', parked: { by: 'auto-unblock', wait_kind: 'merge-ready' } }, { hold });
+    expect(cleared('held back: x')).toMatch(/until ravenseat resume A\. It is held back: x\.$/);
+    expect(cleared(null)).toMatch(/until ravenseat merge A or ravenseat resume A\.$/);
+  });
+
   it('an owner wait under OWNER_WAIT_MIN is not parked; a FILE GRANT card for the task parks at once', () => {
     soft();
     readers();

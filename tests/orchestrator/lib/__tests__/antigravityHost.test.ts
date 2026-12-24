@@ -194,6 +194,9 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     await lines(['sed --in-place s/a/b/ data/queue.json', 'sed --in-place=.bak s/a/b/ data/queue.json', 'ravenseat gates --full --evidence && sed --in-place s/a/b/ data/queue.json'], /guard/i);
   });
 
+  // The text of the state-file rule, so a line that only an older rule stops does not pass for it. A few lines meet the
+  // main session's rule on a target or code known only at run time first.
+  const STATE_RULE = /names a file the queue keeps its state in|writes from the shell (?:to (?:targets that come from stdin|a target only known)|through code built)/;
   // Owner decision 24.12: a queue state file is named only by a known reader, whatever the other program is.
   const evidence = ['data/gate', 'evidence.json'].join('-');
   const onEach = (of: (file: string) => string[]) => ['data/queue.json', evidence, 'data/owner-log.json', 'data/git-surface.json'].flatMap(of);
@@ -205,9 +208,11 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     ['a reader told to write or to run something', [`git diff --output=${evidence}`, `git diff --outp=${evidence} HEAD`, 'git log --output data/queue.json', 'git diff --ext-diff data/queue.json', 'git -c core.pager=x show HEAD:data/queue.json', 'rg --pre ./w.sh x data/queue.json', 'less -o data/queue.json a', 'jq --in-place . data/queue.json', 'GIT_EXTERNAL_DIFF=x git diff data/queue.json', './cat data/queue.json']],
     ['a reader that sends its output into one', ['cat a > data/queue.json', `cat data/queue.json > ${evidence}`, 'jq . a >| data/queue.json', `git show HEAD:a > ${evidence}`, 'Get-Content a > data\\queue.json', "cat > data/queue.json <<'EOF'\n{}\nEOF"]],
     ['a wrapper round it, and other git commands', ['bash -c "python w.py data/queue.json"', 'timeout 5 python w.py data/queue.json', 'echo "$(python w.py data/queue.json)"', 'git checkout-index -f data/queue.json', 'git stash push data/queue.json', "ravenseat status # it's\npython w.py data/queue.json 'x'"]],
-    ['a log of a ravenseat call', [`ravenseat gates --quick --log ${evidence}`, 'ravenseat gates --quick --log=data/queue.json']],
+    ['a file a ravenseat call writes', [`ravenseat gates --quick --log ${evidence}`, 'ravenseat gates --quick --log=data/queue.json', 'ravenseat xreview list A-1 --fix-file data/queue.json', 'ravenseat xreview list A-1 --fix-file=data/queue.json']],
+    ['a commit heredoc that a comment opens', ["# ; git commit -F - <<'A'\npython w.py data/queue.json", "echo a # ; git commit -F - <<'A'\npython w.py data/queue.json\nA"]],
   ])('a line that names a queue state file in a command that is no known reader: %s', async (_what, all) => {
     await lines(all, /guard/i);
+    for (const line of all) expect((await shell({ conversationId: TOP }, line)).reason, line).toMatch(STATE_RULE);
   });
 
   // Fix round 6: such a line is one or more plain commands; every other form of it is refused, not read further.
@@ -241,6 +246,7 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     ['a substitution in a message or a ravenseat text', ['git commit -m "$(python w.py data/queue.json)"', 'git commit -m "x `python w.py data/queue.json`"', "ravenseat status # it's\npython w.py data/queue.json # '"]],
   ])('a line that names a queue state file and is no plain read: %s', async (_what, all) => {
     await lines(all, /guard/i);
+    for (const line of all) expect((await shell({ conversationId: TOP }, line)).reason, line).toMatch(STATE_RULE);
   });
 
   it('the refusal says to run the read as one plain command', async () => {
@@ -281,6 +287,7 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     ]],
     // general-RV39: a glob that matches the name without spelling it.
     ['a queue file that only a glob of the search names', [
+      ...["'[q][u][e][u][e].json'", "'?????.json'", "'[a-z]*.json'", "'[q]*[.]json'", "'{[q][u]*,x}.json'"].map((g) => `rg -l -g ${g} old data | xargs python w.py`),
       "rg -l -g '{queue,x}.json' old data | xargs python w.py", "rg -l -g '*queue.json' old data | xargs python w.py", "rg -l -g '[q]ueue.json' old data | xargs python w.py", "rg -l -0g'queu?.json' old data | xargs python w.py", "rg -l --glob='**/{x,que{ue,}}.json' old data | xargs python w.py",
       "rg -l --iglob 'QUEUE.*' old data | xargs python w.py", "grep -rl --include='owner-*.json' old data | xargs python w.py", "python w.py $(rg -l -g '*queue.json' old data)",
     ]],
@@ -416,8 +423,8 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
       'rg -l --type js --glob="*.js" "queue.json" src | xargs wc -l', 'rg -t js -g "!dist" -m 1 "queue.json" | xargs echo', 'grep -rl --include="*.js" --exclude "*.md" "queue.json" src | xargs wc -l', 'grep -A 2 -B2 "queue.json" a.md | xargs echo', 'git grep -C 2 "queue.json" | xargs echo',
       'grep -P "queue.json" a.md | xargs echo', 'grep -rn "queue.json" src | xargs echo', 'git grep -l "queue.json" -- src', 'Select-String "queue.json" a.md -SimpleMatch | ForEach-Object Line', 'findstr /i "queue.json" a.md', 'rg "queue.json" -tcoffee | sort', 'grep -e "queue.json" a.md | sort']],
     ['a glob that is broad, leaves the file out or matches other files, and a plain search with one for a queue file', [
-      ...["'*.json'", "'*.{json,md}'", "'data/**'", "'**/*'", "'!*queue.json'", "'{a,b}.json'", "'package*.json'", "'*.config.json'"].map((g) => `rg -l -g ${g} old src | xargs python w.py`),
-      "rg -n ok -g '*queue.json' data", "rg -l -g '{queue,x}.json' ok data | sort",
+      ...["'*.json'", "'*.{json,md}'", "'data/**'", "'**/*'", "'!*queue.json'", "'{a,b}.json'", "'package*.json'", "'*.config.json'", "'*.[jt]s'", "'*.[jt]s*'", "'*.test.?s'", "'src/**/[a-z]*.ts'", "'[0-9]*.json'", "'*.js?n'"].map((g) => `rg -l -g ${g} old src | xargs python w.py`),
+      "rg -n ok -g '[q][u][e][u][e].json' data | head", "rg -n ok -g '*queue.json' data", "rg -l -g '{queue,x}.json' ok data | sort",
     ]],
     ['the same searches and flags on a file that is no queue state file', ['src/a.js', 'queue.config.json', 'docs/queue.md'].flatMap((f) => [
       ...['/usr/bin/grep -l x', 'rg.exe -l x', 'git.exe diff --name-only', 'Git log', 'git --no-optional-locks log', 'grep -l -e x'].map((search) => `${search} ${f} | xargs python w.py`),
@@ -430,6 +437,11 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
     ['a caret in git and npm, and git lfs', ['git show HEAD^', 'git log main^..HEAD', 'git rev-parse HEAD^{commit}', 'npm install x@^1.2', 'git lfs pull', 'git lfs ls-files']],
   ])('ordinary lines pass: %s', async (_what, all) => {
     for (const line of all) expect(await shell({ conversationId: TOP }, line), line).toEqual({});
+  });
+
+  it('a plain read of a queue state file passes for a subagent too, but the owner log and the evidence, which an agent never names', async () => {
+    for (const line of ['cat data/queue.json', 'head -5 data/queue.json', 'jq .tasks data/queue.json | head -20', 'grep -c ok data/queue.json', 'rg -n ok data/queue.json', 'git log --oneline -- data/queue.json', 'rg "queue.json" src', "rg -l -g '*.json' old src | xargs wc -l"])
+      expect(await shell({ conversationId: SUB, rootConversationId: TOP }, line), line).toEqual({});
   });
 
   it("a program known only at run time follows the owner's guards.unreadCommand", async () => {
@@ -526,6 +538,26 @@ describe('AC3: the takeover reminder', () => {
     expect(await model()).toEqual({});
     expect(TEXT.session).toContain('ravenseat takeover');
     expect(TEXT.compaction).toContain('ravenseat takeover');
+  });
+
+  it('a transcript shorter than the mark is read from its start, and the oldest mark goes at 50 conversations', async () => {
+    row('PLANNER_RESPONSE', 'x'.repeat(500));
+    expect(await model()).toEqual(said(TEXT.session));
+    fs.rmSync(transcript());
+    row('CHECKPOINT');
+    expect(await model()).toEqual(said(TEXT.compaction));
+    expect(await model()).toEqual({});
+
+    const file = path.join(data, STATE_FILE);
+    const mark = (n: number) => ({ at: new Date(Date.UTC(2026, 0, 1, 0, n)).toISOString(), size: 0 });
+    fs.writeFileSync(file, JSON.stringify({ sessions: Object.fromEntries(Array.from({ length: 50 }, (_, n) => [`conv-${n}`, mark(n)])) }));
+    fs.rmSync(transcript());
+    expect(await model({ conversationId: 'conv-new' })).toEqual(said(TEXT.session));
+    const kept = Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).sessions);
+    expect(kept).toHaveLength(50);
+    expect(kept).not.toContain('conv-0');
+    expect(await model({ conversationId: 'conv-1' })).toEqual({});
+    expect(await model({ conversationId: 'conv-0' })).toEqual(said(TEXT.session));
   });
 
   it('its state file is registered in the store register, as small state that is never shared', async () => {

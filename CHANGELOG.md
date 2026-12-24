@@ -55,6 +55,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A file under a freeze heading stays frozen when a rule line stands between them, and under a freeze sentence without a colon
 - A fix round in a Jest project names a test command that a track may run
 - A mission line above a file list, such as "The files are shared, so do not touch them" or "Files not to touch", keeps the files out of the task again, and a line that only says what a script does no longer does
+- The pulse no longer suggests a merge for a task you hold back with `pause --merges --task`; its lines give the reason and the command that lifts the hold instead
+- A merge or a receive on a queue file from a newer Ravenseat version stops earlier, and `doctor` and `archive --dry-run` say so for a newer archive
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
@@ -99,6 +101,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - On an Antigravity host, a search glob that matches a queue state file without spelling its name counts as naming it
 - A Codex or Antigravity session that says it is Claude Code is refused as the orchestrator's host; Ravenseat looks at which program started the command. `ravenseat orchestrator programs` lists the programs it sees.
 - While a client other than Claude Code is the recorded orchestrator, git refuses a push from the main folder unless it comes from your own terminal; with Claude Code nothing changes, and no hook change needs accepting.
+- On a Codex or Antigravity host, a push in the arguments of an unknown tool and a search that finds a queue file by an unusual pattern are recognized in more forms
 
 ### Added
 - A hook can be a plugin in its own folder with a title, version, events and the environment names it needs; `ravenseat plugins` lists them and turns them on and off, and `ravenseat hooks --help` now answers.

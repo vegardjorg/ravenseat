@@ -155,6 +155,13 @@ describe('MERGE-HOLD-TASK-1: a holder held with --task', () => {
     }
   });
 
+  it('a hold that cannot be read gives a sentence with the command that lifts it', async () => {
+    const { taskMergeHold } = (await import('../../../../plugin/scripts/orchestrator/cli/projects.mjs')) as any;
+    const q = { tasks: [partial(plain), ...waiters()], merge_hold: { tasks: { CUT: { since: 'x' } } } };
+    const [line] = jammedItems(q, { ...facts, holdOf: (o: object) => taskMergeHold(q, o) }).display;
+    expect(line).toMatch(/\(W1, W2\)\. Its merge hold cannot be read \(\S+ pause --merges --off --task CUT lifts it\)$/);
+  });
+
   it('another next step stays an item', () => {
     expect(jammedItems({ tasks: [partial(), ...waiters()] }, { ...facts, holdOf }).items).toEqual([expect.stringMatching(/resume CUT --reason context/)]);
   });

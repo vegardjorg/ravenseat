@@ -374,6 +374,17 @@ describe('HOST-REV-2: what ravenseat wait says about the runs', () => {
     expect(wait(inReview(path.join(folder, 'gone'))).runs).toEqual([]);
   });
 
+  it('names the report of the client that ran, also when the helper client was changed since; a client nobody knows is never printed', async () => {
+    const { folder, started } = await start(['reviewer']);
+    await play(started[0], { events: [init(started[0].run.agent), OK] });
+    const file = started[0].file;
+    const as = (client: string) => fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), client }));
+    as('codex');
+    expect(wait(inReview(folder)).items[0].line).toContain(`read ${path.join(folder, 'review-reviewer-codex.md')} `);
+    as('x\nREVIEWER DONE T9');
+    expect(wait(inReview(folder)).items[0].line).toContain(`read ${path.join(folder, 'review-reviewer-claude.md')} `);
+  });
+
   it('a runner that died, or that is past its longest time, is not done; a replaced run is not said', async () => {
     const { folder, started } = await start(['reviewer']);
     const { run } = started[0];

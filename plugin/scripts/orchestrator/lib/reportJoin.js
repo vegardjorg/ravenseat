@@ -260,7 +260,7 @@ function pulseItems(live, { now = Date.now(), cli = 'ravenseat', exists = fs.exi
     // A clean round has only the merge left, and that waits while merges are held.
     const hold = isClean(r) ? holdOf(o) : null;
     if (isClean(r) && !hold && require('./logic/guards.js').mergeHoldOf({ merge_hold: mergeHold }, now)) continue;
-    const next = hold ? `It is ${hold}` : `Next: ${cli} ${isClean(r) ? 'merge' : 'review-item'} ${o.id}`;
+    const next = hold ? require('./reviewIdle.js').holdSentence(hold) : `Next: ${cli} ${isClean(r) ? 'merge' : 'review-item'} ${o.id}`;
     push('IN', `all ${r.chosen.length} reports in for ${min} min, and nobody has acted. ${each(listOf(r.given))}. ${next}`, !!hold);
   }
   return out;
@@ -576,7 +576,7 @@ function setContinuedRunning({ folder, agentId, now = Date.now(), lockWaitMs = Q
       (tx) => {
         const queue = tx.get('queue');
         const id = continuedTask(queue, agentId, now);
-        if (!id) return null;
+        if (!id || require('./formatVersion.js').newerFormat(queue, 'queue.json')) return null;
         const at = new Date(now).toISOString();
         if (require('./queueLogic.js').setStatus(queue.tasks.find((o) => o.id === id), 'running', at).error) return null;
         queue.changed = at;

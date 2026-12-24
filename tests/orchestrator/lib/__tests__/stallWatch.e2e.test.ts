@@ -12,7 +12,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { project, registerTempCleanup, RESULT, task } from '../../__tests__/helpers/queueAttemptProject';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
@@ -162,9 +162,6 @@ describe('the marker under a claim (HOST-ID-1)', () => {
   beforeEach(() => {
     for (const k of KEYS) if (k !== 'QUEUE_FOLDER') delete process.env[k];
   });
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
   afterAll(() => {
     for (const [k, v] of saved)
       if (v === undefined) delete process.env[k];
@@ -173,10 +170,11 @@ describe('the marker under a claim (HOST-ID-1)', () => {
 
   it('a command that is not the pulse goes on: nothing thrown, the marker unchanged, and one line however often it pulses', () => {
     const before = record('claude');
-    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const said: string[] = [];
+    const say = (line: string) => said.push(line);
     process.env.QUEUE_SESSION = 'orch 2';
-    for (const event of ['fill', 'start A', 'receive A']) expect(pulseCursor(event, { above: UNDER_CODEX })).toBeNull();
-    expect(said.mock.calls).toEqual([[expect.stringMatching(/^NOTE: the orchestrator marker is unchanged \(host claude\): This command runs under "codex"/)]]);
+    for (const event of ['fill', 'start A', 'receive A']) expect(pulseCursor(event, { above: UNDER_CODEX, say })).toBeNull();
+    expect(said).toEqual([expect.stringMatching(/^NOTE: the orchestrator marker is unchanged \(host claude\): This command runs under "codex"/)]);
     expect(marker()).toBe(before);
   });
 

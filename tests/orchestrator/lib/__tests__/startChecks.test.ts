@@ -361,6 +361,14 @@ describe('ASK-LESS-1: a sentence that only describes something is no ban', () =>
       for (const text of texts(lead)) expect(banned(text), text).toBe(true);
   });
 
+  it('SMALL11-REST-1: a rule about the listed tests or scripts, or about who owns the files, is a ban; what a program does with files is none', () => {
+    const texts = (lead: string) => [`${lead}\n- ${X}: do not name it.`, `${lead}\n\n- lib/a.js\n- ${X}, do not name it.`];
+    for (const lead of ['The test harness owns these files and does not share them.', 'The following tests cannot change without approval.', 'The following scripts cannot change before the release.'])
+      for (const text of texts(lead)) expect(banned(text), text).toBe(true);
+    for (const lead of ['The following commands do not write files.', 'These commands do not write files.', 'These scripts never change the output.', 'The script reads these files and does not edit them.', 'The tool scans these files and does not change them.', 'This test uses these files but does not edit them.'])
+      for (const text of texts(lead)) expect(banned(text), text).toBe(false);
+  });
+
   it('SMALL-2412-10: only an empty line with text after it ends the reach of a freeze heading, not a rule line', () => {
     for (const rule of ['***', '___', '- - -', '---'])
       for (const lead of ['## Frozen files', 'Hands off:', '**Hands off**']) {

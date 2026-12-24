@@ -1,7 +1,8 @@
 # Clients
 
-Ravenseat is a Claude Code plugin, and the orchestrator is always a Claude Code session. Other coding clients only
-run tracks or reviews, by hand, through the same pick, deliver and receive path as any task. Each client is an adapter
+Ravenseat is a Claude Code plugin, and the orchestrator is a Claude Code session unless you set up another client for it
+(`ravenseat setup --client codex` or `antigravity`, below; not tried in a real run yet). Other coding clients run tracks or
+reviews, by hand, through the same pick, deliver and receive path as any task. Each client is an adapter
 in `scripts/orchestrator/lib/clients/<client>/`, registered in `lib/clients/index.js`.
 
 | Client | Id | How a task runs | Status |
@@ -153,7 +154,7 @@ registers a hook or writes a file.
   board. `guards.unreadCommand` is followed as you set it. The owner's "push" in the Antigravity chat is not read: push
   from your own terminal. Accepted limit: this is a guard against mistakes, so a push written in an unusual way (built
   from variables, in a script file, through `xargs`) can pass, and so can a write of a queue file whose name is not in the
-  line (a glob, a script file, a list of names saved in a file). Some lines that name one can pass too: a commit message or
+  line (a glob of only stars such as `*.json`, a glob outside a search, a script file, a list of names saved in a file). Some lines that name one can pass too: a commit message or
   `ravenseat` text with a backslash before a quote, which PowerShell ends earlier than bash; a text in single quotes run
   by `cmd`, which does not read them as quotes; a message or text whose command prints it into a pipe
   (`git commit -m "..." | xargs ...`); a search with a pattern flag, or another word before the file, that is only known when

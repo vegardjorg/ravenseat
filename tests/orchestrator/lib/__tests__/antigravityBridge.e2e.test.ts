@@ -307,16 +307,19 @@ describe('antigravity bridge with the shipped policy host (AGW-POLICY-HOST-1)', 
     const config = path.join(project, 'queue.config.json');
     const before = fs.readFileSync(config, 'utf8');
     fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(before), privatePaths: [{ path: 'ops/', read: false }], guards: { secretReads: 'block' } }));
-    for (const file of ['ops/plan.md', 'data/board.key', '.env'].map((f) => path.join(project, f))) {
-      const input = JSON.stringify({ hook_event_name: 'PreToolUse', agent_type: 'track', agent_id: 'a1', tool_name: 'Read', tool_input: { file_path: file }, cwd: project });
-      const r = runNode(path.join(orch, 'hook-read-guard.mjs'), [], { input, cwd: project, env: cleanEnv({ QUEUE_ROOT: project }), timeoutMs: 30_000 });
-      const claude = JSON.parse(r.stdout).hookSpecificOutput;
-      expect(claude.permissionDecision, file).toBe('deny');
-      for (const root of [undefined, 'conv-user']) {
-        expect(call(root ? 'conv-sub' : 'conv-user', 'read_file', { Path: file }, project, [project], root), file).toEqual({ decision: 'deny', reason: claude.permissionDecisionReason });
+    try {
+      for (const file of ['ops/plan.md', 'data/board.key', '.env'].map((f) => path.join(project, f))) {
+        const input = JSON.stringify({ hook_event_name: 'PreToolUse', agent_type: 'track', agent_id: 'a1', tool_name: 'Read', tool_input: { file_path: file }, cwd: project });
+        const r = runNode(path.join(orch, 'hook-read-guard.mjs'), [], { input, cwd: project, env: cleanEnv({ QUEUE_ROOT: project }), timeoutMs: 30_000 });
+        const claude = JSON.parse(r.stdout).hookSpecificOutput;
+        expect(claude.permissionDecision, file).toBe('deny');
+        for (const root of [undefined, 'conv-user']) {
+          expect(call(root ? 'conv-sub' : 'conv-user', 'read_file', { Path: file }, project, [project], root), file).toEqual({ decision: 'deny', reason: claude.permissionDecisionReason });
+        }
       }
+    } finally {
+      fs.writeFileSync(config, before);
     }
-    fs.writeFileSync(config, before);
   }, 60_000);
 
   it('a time log that cannot be read is a deny, also when an archive beside it can (the real reader)', () => {

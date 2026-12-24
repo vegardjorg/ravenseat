@@ -36,6 +36,18 @@ describe('HF-FLOW-A: merge hold and re-entry conflicts', () => {
     expect(reviewIdleItems({ resolved: ['A-1'], tasks: [task('A', { blocks: [qBlock(['A-1'])] })] }, { now: NOW, holdOf })).toEqual([expect.stringMatching(/^RESUME A /)]);
   });
 
+  it('MERGE-HOLD-TASK-1: the STUCK line of a held task gives the reason and no merge; another task keeps its line', () => {
+    const stuck = (id: string) => task(id, { blocks: [{ code: 'gate-red', from: OLD }] });
+    const items = (hold: string | null) => reviewIdleItems({ tasks: [stuck('A'), stuck('B')] }, { now: NOW, holdOf: (o: { id: string }) => (o.id === 'A' ? hold : null) });
+    const free = items(null);
+    expect(free[0]).toMatch(/^STUCK A .* or ravenseat unblock A and merge\.$/);
+    const held = items('held back from automatic merge: asked in chat');
+    expect(held[0]).toMatch(/^STUCK A .*resume A --reason fix\)\. It is held back from automatic merge: asked in chat\.$/);
+    expect(held[0]).not.toMatch(/and merge|ravenseat merge/);
+    expect(held[1]).toBe(free[1]);
+    expect(items('its merge hold cannot be read (x lifts it)')[0]).toMatch(/\. Its merge hold cannot be read \(x lifts it\)\.$/);
+  });
+
   it('REENTRY CONFLICT for a review task back from a park with a conflict and no agent; no IDLE beside it', () => {
     const q = { tasks: [task('A', reentry)] };
     expect(reentryConflictItems(q, { now: NOW })).toEqual(['REENTRY CONFLICT A: lib/a.js, lib/b.js; Next: ravenseat resume A --reason fix']);

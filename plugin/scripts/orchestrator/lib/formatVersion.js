@@ -9,8 +9,9 @@
 // THE RULE: no version means 1. A version above 1, or one that is not a number, stops the write of that file with one
 // line; reading and showing go on. Nothing here adds a version to a file.
 //
-// Used by: cli/context.mjs (write, writePlans) and lib/queueArchive.js (readFresh, archiveDone). A writer that goes around
-// those is not covered: lib/reportJoin.js setContinuedRunning, and lib/store/index.js, which finishes a stopped commit.
+// Used by: cli/context.mjs (write, writePlans, and read under the queue lock), cli/projects.mjs (a rename), lib/queueArchive.js
+// (readFresh, archiveDone) and lib/reportJoin.js (setContinuedRunning). Not covered: lib/store/index.js, which finishes a
+// stopped commit.
 // Tested in: lib/__tests__/formatVersion.test.ts and lib/__tests__/queueArchive.test.ts (the command line, all three files).
 // =============================================================
 'use strict';
