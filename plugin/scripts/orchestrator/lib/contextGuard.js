@@ -282,7 +282,7 @@ const COMPACT_FOCUS = [
   '5. Your last message to the user and any open question, with your recommendation.',
   '6. Session state (branch, failing tests, worktrees) stays in the project files, never in memory.',
   'To meet the length, shorten first: old user messages to one line each (the newest stay verbatim), finished tasks to one line each, and error lessons already in memory or a file to a path.',
-  'Never drop a decision in force, an open question or running work to meet the length.',
+  'Never drop a decision in force, a standing instruction, a rejection, an open question or running work to meet the length.',
   'Shorten to a path or one line: file contents, tool output, dead ends, and anything re-read from disk after compaction (CLAUDE.md, memory, handover.json, queue file).',
 ].join('\n');
 

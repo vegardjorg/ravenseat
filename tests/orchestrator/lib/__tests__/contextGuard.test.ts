@@ -429,7 +429,7 @@ describe('COMPACT: /compact with focus before wind-down', () => {
     expect(t).toMatch(/finished tasks/);
     expect(t).toMatch(/error lessons already in memory or a file/);
     // What the length target may never cost, named as such and still in the numbered list.
-    expect(t).toContain('Never drop a decision in force, an open question or running work to meet the length.');
+    expect(t).toContain('Never drop a decision in force, a standing instruction, a rejection, an open question or running work to meet the length.');
     expect(t).toMatch(/^1\. .*decisions and rejections/m);
     expect(t).toMatch(/^2\. Work still running or waiting/m);
     expect(t).toMatch(/^5\. .*any open question/m);
