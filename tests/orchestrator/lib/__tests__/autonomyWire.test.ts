@@ -178,6 +178,57 @@ describe('autoWire (the executor)', () => {
   });
 });
 
+describe('autoReceiveEndStep: the live branch tip decides whether the reviewer lines are printed', () => {
+  const MOVED = 'd'.repeat(40);
+  const REVIEWER = 'subagent_type=ravenseat:reviewer';
+
+  /** One ended automatic receive at TIP; `tip` is the live branch head the step reads; `clean`: no reviewer to start. */
+  const ended = async (tip: () => string | null, clean = false) => {
+    const { autoReceiveEndStep } = await import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs');
+    const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js');
+    const folder = tmp();
+    AU.writeState(folder, [{ kind: 'auto-receive', status: 'started', task_id: 'T-1', head_sha: TIP, run: 'r-1' }]);
+    const queue = { tasks: [{ id: 'T-1', class: 'K', status: 'review', review_sha: TIP, result: { status: 'DONE', head: TIP } }] };
+    const start = clean ? ['Class K: no review (docs only)'] : L.concurrentBlock([{ subagent_type: 'reviewer', prompt: '/x/reviewer-reviewer.md' }]);
+    const text = [...start, `Merge (${clean ? '' : 'after an approved review, '}from Bash): ravenseat merge T-1`, ''].join('\n');
+    const marked: string[] = [];
+    const deps = {
+      mode: 'safe', folder, fromTrack: () => false, queue: () => queue, state: () => ({ done: true, exit: 0 }), tip,
+      output: () => ({ text, read: false, out: 1, err: 0 }), mark: (run: string) => marked.push(run), note: () => {}, logEvent: () => {},
+    };
+    const r = autoReceiveEndStep(queue, { deps } as never) as unknown as { items: string[]; show: (() => void)[] };
+    for (const m of r.show) m();
+    return { text: r.items.join('\n'), marked, state: AU.readState(folder)[0].status };
+  };
+
+  it('a moved head prints no reviewer lines, says the head moved, and leaves the output unread', async () => {
+    const same = await ended(() => TIP);
+    expect(same.text).toContain(REVIEWER); // the control: the head stands, so the reviewers are printed
+    expect(same.marked).toEqual(['r-1']);
+    const r = await ended(() => MOVED);
+    expect(r.text).not.toContain(REVIEWER);
+    expect(r.text).toContain(`but the head moved: the branch is now at ${'d'.repeat(12)}, not ${'c'.repeat(12)}`);
+    expect(r.marked).toEqual([]);
+    expect(r.state).toBe('completed');
+  });
+
+  it('a moved head gives no READY TO MERGE either', async () => {
+    expect((await ended(() => TIP, true)).text).toMatch(/^READY TO MERGE T-1: /);
+    const r = await ended(() => MOVED, true);
+    expect(r.text).toMatch(/^AUTO RECEIVE T-1: .*the head moved/);
+    expect(r.text).not.toContain('ravenseat merge T-1');
+  });
+
+  it('a branch tip that cannot be read: the reviewers are printed as today', async () => {
+    const same = (await ended(() => TIP)).text;
+    expect((await ended(() => null)).text).toBe(same);
+    const broken = await ended(() => {
+      throw new Error('fake-git');
+    });
+    expect(broken.text).toBe(same);
+  });
+});
+
 /** The step around it, with git, the gate, the queue and the copy faked (a temp folder for the copy and the state). */
 function stepFixture(gateOk: boolean) {
   const data = tmp();

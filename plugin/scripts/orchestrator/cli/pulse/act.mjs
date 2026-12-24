@@ -739,6 +739,25 @@ export function autonomyLogLines({ folder = FOLDER, now = Date.now(), session = 
 }
 
 /**
+ * The end of an automatic receive whose branch has moved since: lib/autonomy.js receiveFinish compares only recorded
+ * shas, so it is asked again with the live head as the recorded one, which gives its own doubt line (no reviewers, no
+ * READY TO MERGE, the output stays unread). null when the head stands or cannot be read: the first answer holds.
+ * @param {(branch: string) => string|null} tipOf the live branch head
+ */
+function movedHeadFinish(e, run, facts, tipOf) {
+  let tip = '';
+  try {
+    tip = String(tipOf(facts.task.branch ?? branchFor(facts.task.id)) ?? '').trim().toLowerCase();
+  } catch {
+    return null; // error-ignored: the head cannot be read, so the recorded shas decide as before
+  }
+  if (!/^[0-9a-f]{40,64}$/.test(tip) || tip === String(e.head_sha ?? '').toLowerCase()) return null;
+  const fin = AU.receiveFinish(e, run, { ...facts, task: { ...facts.task, result: { ...facts.task.result, head: tip } } });
+  fin.line = fin.line.replace(/but the recorded delivery is of head (\S+), not (\S+) \(received again, or the branch moved\)/, 'but the head moved: the branch is now at $1, not $2');
+  return fin;
+}
+
+/**
  * AUTONOMY-FINISH-1: the end of an automatic receive. Each auto-receive entry still 'started' in auto-transitions.json
  * whose run has ended gets its final state (lib/autonomy.js receiveFinish: completed, failed or lost), written under
  * the lock before anything is printed, so a run is ended once and never looped. A completed run's reviewer lines, or a
@@ -766,6 +785,8 @@ export function autoReceiveEndStep(queue, { heldIds = new Set(), now = Date.now(
     queue: () => read(),
     output: (run) => PR.runOutput(FOLDER, run),
     mark: (run, sizes) => PR.markShown(FOLDER, run, sizes),
+    // Read now, not from the pulse round's snapshot (branchTip): the head may have moved since the round began.
+    tip: (branch) => gitRead(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]),
     ...(deps ?? {}),
   };
   const open = (list) => (list ?? []).filter((e) => e?.kind === 'auto-receive' && e.status === 'started');
@@ -788,8 +809,10 @@ export function autoReceiveEndStep(queue, { heldIds = new Set(), now = Date.now(
         const out = e.run && run?.done && run.exit === 0 ? d.output(e.run) : null;
         live ??= d.queue() ?? queue;
         const task = (live.tasks ?? []).find((o) => o.id === e.task_id) ?? null;
-        const fin = AU.receiveFinish(e, run, { text: out?.text ?? null, read: Boolean(out?.read), task, cli: CLI, now });
+        const facts = { text: out?.text ?? null, read: Boolean(out?.read), task, cli: CLI, now };
+        let fin = AU.receiveFinish(e, run, facts);
         if (!fin) continue;
+        if (fin.show) fin = movedHeadFinish(e, run, facts, d.tip) ?? fin;
         state = AU.withEntry(state, { ...e, ...fin.patch });
         const hold = fin.line.startsWith('READY TO MERGE ') ? taskMergeHold(live, task) : null;
         if (hold) fin.line = fin.line.replace(/^READY TO MERGE (.*? no reviewer to start\.).*$/s, (_, told) => `AUTO RECEIVE ${told} ${require('./lib/reviewIdle.js').holdSentence(hold)}`);
