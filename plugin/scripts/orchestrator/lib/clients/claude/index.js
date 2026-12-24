@@ -139,7 +139,11 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
  * (lib/clientRunner.js). Flags from `claude --help`, 2.1.352, 2026-12-24.
  *
  * The plugin and its hooks stay on: no flag here drops settings, plugins or permission checks, and --agent makes the
- * session the track agent, which the push, write and end guards always hold (lib/agentGuard.js). acceptEdits lets it
+ * session the track agent, which the push guard and the write guard always hold (lib/agentGuard.js). It is a main session,
+ * not a subagent, so what needs an agent id or SubagentStop does not run for it: hook-track-end.mjs (no stop without a
+ * report) and hook-track-context.mjs. The runner's verdict stands in for the first: no report, not done.
+ * `settings` is what it loads from the folder it starts in: lib/clientRunner.js settingsWhy refuses the start when those
+ * files are not the main checkout's. acceptEdits lets it
  * change files in its worktree and the scratchpad; what the project's own permission rules do not allow is refused, since
  * nobody can be asked, and counted in `denials`. The prompt goes on stdin: --add-dir takes every argument after it.
  */
@@ -147,6 +151,7 @@ const builder = Object.freeze({
   program: 'claude',
   script: '@anthropic-ai/claude-code/cli.js',
   envPass: Object.freeze(['CLAUDE_CONFIG_DIR']),
+  settings: Object.freeze(['.claude', '.mcp.json']),
   /** @param {object} p the start file (lib/trackLauncher.js buildLaunchPayload) @returns {{ args: string[], input: string }} */
   command(p) {
     const x = dispatch(p);
@@ -164,7 +169,8 @@ const builder = Object.freeze({
   },
   /**
    * One stream-json row as the runner reads it. `log` goes to the events file: kinds, names and numbers, never text.
-   * `guarded` is false only when the session lists its agents and the track agent is not one of them.
+   * `guarded` says whether the track agent is among the agents the session lists; a session that lists none says nothing,
+   * and the runner then stops it at its first `work` (an assistant turn).
    */
   readEvent(raw, p) {
     const log = { kind: String(raw.type ?? 'unknown').slice(0, 40), ...(typeof raw.subtype === 'string' ? { subtype: raw.subtype.slice(0, 40) } : {}) };
@@ -179,7 +185,7 @@ const builder = Object.freeze({
     }
     if (raw.type === 'assistant') {
       const tools = (Array.isArray(raw.message?.content) ? raw.message.content : []).filter((c) => c?.type === 'tool_use').map((c) => String(c.name).slice(0, 80));
-      return { log: { ...log, ...(tools.length ? { tools } : {}) } };
+      return { log: { ...log, ...(tools.length ? { tools } : {}) }, work: true };
     }
     if (raw.type !== 'result') return { log };
     return {

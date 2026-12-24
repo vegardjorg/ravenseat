@@ -28,7 +28,8 @@
 // built: a command that takes its prompt on stdin and prints JSON lines. stop ends the process tree the transport itself
 // started, by its pid, and never after that process has exited (its pid can be another program's by then).
 //
-// What a client needs: an adapter with `builder` ({ program, script, envPass, command(payload), readEvent(raw, payload) }).
+// What a client needs: an adapter with `builder` ({ program, script, envPass, settings, command(payload),
+// readEvent(raw, payload) }). readEvent says `guarded` (the session has the track agent or not) and `work` (its own turn).
 //
 // Used by client-runner.mjs, lib/clientLaunch.js (RUNNER) and cli/wait.mjs (builderRuns, builderItems).
 // Tested in lib/__tests__/clientRunner.test.ts and __tests__/queueClient.test.ts.
@@ -84,7 +85,7 @@ const writeObject = (file, value) => require('./store/fileBackend.js').writeJson
 
 // ---- git: the worktree and the commits ---------------------------------------------------------------------------------
 
-/** One read-only git call in `cwd`: its trimmed output, or null when it failed. */
+/** One git call in `cwd`: its trimmed output, or null when it failed. */
 function git(cwd, args) {
   const r = require('node:child_process').spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', windowsHide: true, timeout: 60_000 });
   return r.status === 0 && !r.error ? String(r.stdout).trim() : null;
@@ -92,12 +93,13 @@ function git(cwd, args) {
 
 const topOf = (dir) => git(dir, ['rev-parse', '--show-toplevel']);
 const branchOf = (dir) => git(dir, ['symbolic-ref', '--short', 'HEAD']);
-const tipOf = (dir) => git(dir, ['rev-parse', '--verify', 'HEAD']);
+const refOf = (branch) => `refs/heads/${branch}`;
+const tipOf = (dir, branch) => git(dir, ['rev-parse', '--verify', refOf(branch)]);
 
-/** How many commits HEAD has that neither the start tip nor the base branch has; null when git cannot say. */
-function newCommits({ worktree, before, base }) {
+/** How many commits the branch has that neither its start tip nor the base branch has; null when git cannot say. */
+function newCommits({ worktree, branch, before, base }) {
   if (!before || !str(base)) return null;
-  const out = git(worktree, ['rev-list', '--count', 'HEAD', `^${before}`, `^${base}`, '--']);
+  const out = git(worktree, ['rev-list', '--count', refOf(branch), `^${before}`, `^${base}`, '--']);
   return out !== null && /^\d+$/.test(out) ? Number(out) : null;
 }
 
@@ -115,13 +117,51 @@ function sameDir(a, b) {
   return real(a) === real(b);
 }
 
+/** The folder under .claude that holds the worktrees themselves: no settings are read from it. */
+const NOT_SETTINGS = path.join('.claude', 'worktrees');
+
+/** Every file at or under `rel` in `root`, as relative path -> text, or null for a link or anything else that is no file. */
+function filesUnder(root, rel, out = new Map()) {
+  const full = path.join(root, rel);
+  const s = fs.lstatSync(full, { throwIfNoEntry: false });
+  if (!s || rel === NOT_SETTINGS) return out;
+  if (s.isDirectory()) for (const name of fs.readdirSync(full)) filesUnder(root, path.join(rel, name), out);
+  else out.set(rel, s.isFile() ? fs.readFileSync(full, 'latin1').replace(/\r\n/g, '\n') : null);
+  return out;
+}
+
 /**
- * Why this start file cannot be run, or null. The client may change files, so it runs only in the task's own worktree, on
- * the task's branch, and never in the main checkout.
- * @param {object} p the start file (lib/trackLauncher.js buildLaunchPayload)
+ * Why the client's project settings in the worktree cannot be trusted, or null. The client loads them from the folder it
+ * starts in, and an earlier builder could write there (its own hooks, permission rules or MCP servers), so they must be
+ * the same files as in the main checkout: every file on disk counts, also untracked and ignored ones, and a file that
+ * only one side has is a difference. A link is never the same. Line endings do not count.
+ * @param {{ worktree: string, root: string }} p
+ * @param {string[]} settings the adapter's builder.settings
  */
-function checkStart(p, deps = {}) {
-  const d = { topOf, branchOf, exists: fs.existsSync, ...deps };
+function settingsWhy(p, settings) {
+  for (const rel of settings) {
+    let own;
+    let main;
+    try {
+      own = filesUnder(p.worktree, rel);
+      main = filesUnder(p.root, rel);
+    } catch {
+      return `${rel} in the worktree could not be compared with the main checkout`; // error-ignored: said as the reason
+    }
+    for (const file of new Set([...own.keys(), ...main.keys()])) {
+      if (own.has(file) && own.get(file) !== null && own.get(file) === main.get(file)) continue;
+      // A builder can choose a file name, so only a plain one is printed.
+      const name = file.replace(/\\/g, '/');
+      const shown = /^[\w./-]{1,120}$/.test(name) ? name : `a file in ${rel}`;
+      return `${shown} is not the same in the worktree as in the main checkout, and the client would load its settings from the worktree. Look at the difference, then make them the same`;
+    }
+  }
+  return null;
+}
+
+/** The first checks of a start file: what it names, and that the worktree is one, and not the main checkout. */
+function checkPlace(p, deps = {}) {
+  const d = { topOf, exists: fs.existsSync, ...deps };
   if (p?.schema !== START_SCHEMA) return `the start file is not ${START_SCHEMA}`;
   if (p.role !== 'track') return 'only builders (role track) are started here';
   if (p.mode !== 'local') return 'only a local launch is run here';
@@ -132,8 +172,33 @@ function checkStart(p, deps = {}) {
   if (sameDir(p.worktree, p.root)) return 'the worktree is the main checkout';
   const top = d.topOf(p.worktree);
   if (!top || !sameDir(top, p.worktree)) return 'the worktree is not a git worktree of its own';
-  if (d.branchOf(p.worktree) !== p.branch) return `the worktree is not on ${p.branch}`;
   return null;
+}
+
+/**
+ * Puts a detached worktree back on the task's branch, after checkPlace. `ravenseat resume` detaches the old worktree
+ * before it launches the next round there (cli/run.mjs, lib/logic/resume.js freeHolderDecision). Only when the branch has
+ * every commit of the detached HEAD, so none is left behind; git itself refuses when files would be overwritten or
+ * another worktree has the branch. A worktree on any branch is left as it is: checkStart judges it.
+ * @returns {string|null} why it cannot be used, or null
+ */
+function takeBranch(p, deps = {}) {
+  const d = { branchOf, git, ...deps };
+  if (d.branchOf(p.worktree) !== null) return null;
+  if (d.git(p.worktree, ['rev-list', '--count', 'HEAD', `^${refOf(p.branch)}`, '--']) !== '0') return `the worktree is detached, and ${p.branch} does not have all its commits`;
+  return d.git(p.worktree, ['switch', '--no-guess', p.branch]) === null ? `the detached worktree could not be switched to ${p.branch}` : null;
+}
+
+/**
+ * Why this start file cannot be run, or null. The client may change files, so it runs only in the task's own worktree, on
+ * the task's branch, with the main checkout's settings, and never in the main checkout.
+ * @param {object} p the start file (lib/trackLauncher.js buildLaunchPayload)
+ */
+function checkStart(p, deps = {}) {
+  const why = checkPlace(p, deps);
+  if (why) return why;
+  if ((deps.branchOf ?? branchOf)(p.worktree) !== p.branch) return `the worktree is not on ${p.branch}`;
+  return settingsWhy(p, require('./clients/index.js').clientFor(p.client).builder?.settings ?? []);
 }
 
 // ---- The transport for a command that prints JSON lines ----------------------------------------------------------------
@@ -223,9 +288,9 @@ const OUTCOMES = Object.freeze({
   stopped: 'it was stopped',
   'timed-out': 'it ran out of time and was stopped',
   'failed-start': 'the client program did not start',
-  'no-guards': "the client did not load Ravenseat's track agent, so its guards were off, and it was stopped",
+  'no-guards': "the client did not show that it had loaded Ravenseat's track agent, so its guards could be off, and it was stopped",
   crashed: 'the client program crashed',
-  'client-error': 'the client did not say that it succeeded',
+  'client-error': 'the client did not say that it succeeded (if it signs in through an environment variable, name that variable in tracks.launchEnvPass)',
   'no-report': 'it left no report with a RESULT line',
   partial: 'its report does not say DONE',
   unchecked: 'its commits could not be counted',
@@ -295,7 +360,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
     }
   };
 
-  const seen = { client: null, model: null, session: null, cost: null, usage: null, denials: null, success: false };
+  const seen = { client: null, model: null, session: null, cost: null, usage: null, denials: null, success: false, guarded: false };
   let ended = null;
   let startError = false;
   let runnerError = false;
@@ -324,7 +389,9 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
     log('client_event', e.log, false);
     for (const k of ['model', 'session', 'cost', 'usage', 'denials']) if (e[k] != null) seen[k] = e[k];
     if (e.permission) log('permission', line.permission(e.permission));
-    if (e.guarded === false) end('no-guards');
+    // Fails closed: the session must have shown the track agent before its first own turn, and before any success.
+    if (e.guarded === true) seen.guarded = true;
+    if (e.guarded === false || (!seen.guarded && (e.work || e.success === true))) end('no-guards');
     if (e.finished) {
       seen.success = e.success === true;
       if (seen.success) log('work_done');
@@ -334,7 +401,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
   beat();
   timers.push(setInterval(beat, BEAT_MS));
   try {
-    before = d.tipOf(p.worktree);
+    before = d.tipOf(p.worktree, p.branch);
     reportBefore = stampOf(p.report_file);
     log('run_started', { pid: process.pid });
     if (!program) throw Object.assign(new Error('not installed'), { startError: true });
@@ -366,7 +433,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
   let commits = null;
   try {
     status = reportStatus(p.report_file, reportBefore);
-    commits = startError ? null : num(d.newCommits({ worktree: p.worktree, before, base: p.base_branch }));
+    commits = startError ? null : num(d.newCommits({ worktree: p.worktree, branch: p.branch, before, base: p.base_branch }));
     const needsCommit = require('./taskFields.js').deliveryOf({ class: p.class, delivery: p.delivery }) !== 'report';
     if (!runnerError) outcome = verdict({ ended, startError, code, success: seen.success, reportStatus: status, needsCommit, commits });
   } catch {
@@ -395,7 +462,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
     denials: seen.denials,
     session_id: seen.session,
     branch: p.branch,
-    head: startError ? before : d.tipOf(p.worktree),
+    head: startError ? before : d.tipOf(p.worktree, p.branch),
     commits,
     report_file: p.report_file,
     report_status: status,
@@ -423,10 +490,12 @@ function programFor(p, env = process.env) {
 async function launchRun(launchFile) {
   const p = readObject(launchFile);
   if (!p) throw new Error('no start file to read (RAVENSEAT_LAUNCH_FILE)');
-  const why = checkStart(p);
-  if (why) throw new Error(why);
+  const place = checkPlace(p);
+  if (place) throw new Error(place);
   const { adapter, program } = programFor(p);
   if (!program) throw new Error(`${adapter.id} is not installed (no ${adapter.builder.program} to start on PATH)`);
+  const why = takeBranch(p) ?? checkStart(p);
+  if (why) throw new Error(why);
   const files = runFiles(p.report_file, p.attempt_id);
   fs.mkdirSync(path.dirname(files.start), { recursive: true });
   try {
@@ -496,13 +565,17 @@ function builderRuns(queue, { now = Date.now(), isAlive = require('./pidIdentity
       const files = l?.heartbeat_file ? runFiles(l.report_file, x.id) : null;
       if (!files || path.resolve(l.heartbeat_file) !== files.beat) continue;
       const run = { id: t.id, attempt: x.id, file: files.finish };
+      const alive = () => isAlive({ pid: l.pid, started: l.pid_started ?? l.at ?? null });
       if (fs.existsSync(files.finish)) {
-        out.push({ ...run, state: 'finished', ...readFinish(files.finish, t.id, x.id) });
+        // The runner exits right after it wrote the file. While it lives the run has not ended: the line for a run that is
+        // not done says to close the attempt, and that must never be said while a client can still be working.
+        if (alive()) out.push({ ...run, state: 'live', done: false, outcome: null });
+        else out.push({ ...run, state: 'finished', ...readFinish(files.finish, t.id, x.id) });
         continue;
       }
       const at = Date.parse(readObject(files.beat)?.beatAt ?? l.at ?? '');
       const fresh = Number.isFinite(at) && now - at <= BEAT_STALE_MS;
-      if (fresh || isAlive({ pid: l.pid, started: l.pid_started ?? null })) out.push({ ...run, state: 'live', done: false, outcome: null });
+      if (fresh || alive()) out.push({ ...run, state: 'live', done: false, outcome: null });
       else out.push({ ...run, state: 'dead', done: false, outcome: 'runner-gone', code: null, commits: null, at: str(l.at) });
     }
   return out;
@@ -518,7 +591,9 @@ function builderItems(runs, { cli, scratch = null }) {
     .map((r) => {
       const more = [r.outcome === 'crashed' && r.code !== null ? `exit code ${r.code}` : null, r.commits > 0 ? `${r.commits} new commit${r.commits === 1 ? '' : 's'}` : null].filter(Boolean);
       // A PARTIAL report goes through receive too: it reads what is left and prints the way on.
-      const next = r.done || r.outcome === 'partial' ? `receive ${r.id}${scratch ? ` --scratchpad ${scratch}` : ''}` : `resume ${r.id} --reason context`;
+      // Any other end leaves the attempt running in the queue, and resume refuses a running one, so it is closed first.
+      const at = scratch ? ` --scratchpad ${scratch}` : '';
+      const next = r.done || r.outcome === 'partial' ? `receive ${r.id}${at}` : `attempt close ${r.id} --outcome interrupted, then ${cli} resume ${r.id} --reason context${at}`;
       return {
         id: r.id,
         key: `builder ${r.id} ${r.attempt} ${r.outcome} ${r.at ?? ''}`,
@@ -532,6 +607,8 @@ module.exports = {
   RUN_LIMIT_MS,
   OUTCOMES,
   runFiles,
+  settingsWhy,
+  takeBranch,
   checkStart,
   jsonLines,
   verdict,

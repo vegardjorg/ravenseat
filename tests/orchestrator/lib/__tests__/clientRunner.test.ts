@@ -20,6 +20,9 @@ afterAll(() => {
 
 const RESULT = 'RESULT status=DONE branch=queue/T1 commits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-';
 const OK = { type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.5, usage: { output_tokens: 7 }, session_id: 's-1' };
+/** The session's first row, with the track agent in both spellings (a plugin install has the prefix). */
+const INIT = { type: 'system', subtype: 'init', agents: ['general-purpose', 'track', 'ravenseat:track'] };
+const TURN = { type: 'assistant', message: { content: [] } };
 
 function setup(extra: object = {}) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-runner-')));
@@ -70,7 +73,7 @@ async function run(s: Script, { payload = setup().payload, commits = 1 as number
 
 describe('the runner writes events, report and a finish file next to the report', () => {
   it('a fake builder run that commits and reports is done, with prompt sent and work done as separate events', async () => {
-    const { record, events, files } = await run({ events: [{ type: 'system', subtype: 'init', session_id: 's-1', model: 'm-1' }, OK], report: `${RESULT}\n` });
+    const { record, events, files } = await run({ events: [{ ...INIT, session_id: 's-1', model: 'm-1' }, TURN, OK], report: `${RESULT}\n` });
     expect(record).toMatchObject({ schema: 'ravenseat.run.v1', task_id: 'T1', attempt_id: 'a1', done: true, outcome: 'done', exit_code: 0, commits: 1, session_id: 's-1', client: 'claude', model: 'm-1', cost_usd: 0.5, report_status: 'DONE' });
     expect(JSON.parse(fs.readFileSync(files.finish, 'utf8'))).toEqual(record);
     expect(path.dirname(files.finish)).toBe(path.dirname(record.report_file));
@@ -80,12 +83,12 @@ describe('the runner writes events, report and a finish file next to the report'
   });
 
   it('what is not known is null in the record, never a guess', async () => {
-    const { record } = await run({ events: [{ type: 'result', subtype: 'success' }], report: `${RESULT}\n` });
+    const { record } = await run({ events: [INIT, { type: 'result', subtype: 'success' }], report: `${RESULT}\n` });
     expect(record).toMatchObject({ provider: null, model: null, cost_usd: null, cost_includes_subagents: null, usage: null, session_id: null });
   });
 
   it('the events hold no message text of the client', async () => {
-    const { files } = await run({ events: [{ type: 'assistant', message: { content: [{ type: 'text', text: 'PRIVATE WORDS' }, { type: 'tool_use', name: 'Bash', input: { command: 'PRIVATE WORDS' } }] } }, OK], report: `${RESULT}\n` });
+    const { files } = await run({ events: [INIT, { type: 'assistant', message: { content: [{ type: 'text', text: 'PRIVATE WORDS' }, { type: 'tool_use', name: 'Bash', input: { command: 'PRIVATE WORDS' } }] } }, OK], report: `${RESULT}\n` });
     const text = fs.readFileSync(files.events, 'utf8');
     expect(text).toContain('Bash');
     expect(text).not.toContain('PRIVATE WORDS');
@@ -93,19 +96,19 @@ describe('the runner writes events, report and a finish file next to the report'
 });
 
 describe('reported as not done', () => {
-  const done = { events: [OK], report: `${RESULT}\n` };
+  const done = { events: [INIT, OK], report: `${RESULT}\n` };
   it.each<[string, Script, object, string]>([
     ['a crash (exit code 3)', { ...done, code: 3 }, {}, 'crashed'],
     ['a crash (ended by a signal)', { ...done, code: null, signal: 'SIGSEGV' }, {}, 'crashed'],
-    ['a missing report', { events: [OK] }, {}, 'no-report'],
-    ['an empty report', { events: [OK], report: '' }, {}, 'no-report'],
-    ['a report without a RESULT line', { events: [OK], report: 'I am done\n' }, {}, 'no-report'],
+    ['a missing report', { events: [INIT, OK] }, {}, 'no-report'],
+    ['an empty report', { events: [INIT, OK], report: '' }, {}, 'no-report'],
+    ['a report without a RESULT line', { events: [INIT, OK], report: 'I am done\n' }, {}, 'no-report'],
     ['exit code 0 without a commit', done, { commits: 0 }, 'no-commit'],
     ['commits that could not be counted', done, { commits: null }, 'unchecked'],
-    ['a client that says it failed', { events: [{ ...OK, is_error: true }], report: `${RESULT}\n` }, {}, 'client-error'],
+    ['a client that says it failed', { events: [INIT, { ...OK, is_error: true }], report: `${RESULT}\n` }, {}, 'client-error'],
     ['no result event at all', { events: [], report: `${RESULT}\n` }, {}, 'client-error'],
     ['a program that does not start', { error: 'ENOENT' }, {}, 'failed-start'],
-    ['a PARTIAL report', { events: [OK], report: `${RESULT.replace('DONE', 'PARTIAL')}\n` }, {}, 'partial'],
+    ['a PARTIAL report', { events: [INIT, OK], report: `${RESULT.replace('DONE', 'PARTIAL')}\n` }, {}, 'partial'],
   ])('%s', async (_name, script, o, outcome) => {
     const { record, events } = await run(script, o);
     expect(record).toMatchObject({ done: false, outcome });
@@ -126,17 +129,27 @@ describe('reported as not done', () => {
     expect(stops()).toBe(1);
   });
 
-  it('a session that says it lacks the track agent is stopped: the guards would be off', async () => {
-    const init = { type: 'system', subtype: 'init', agents: ['general-purpose'] };
-    const { record, stops } = await run({ ...done, events: [init], hang: true });
+  it.each<[string, object[]]>([
+    ['says it lacks the track agent', [{ ...INIT, agents: ['general-purpose'] }]],
+    ['lists no agents and then works', [{ type: 'system', subtype: 'init' }, TURN]],
+    ['lists agents that are not names and then works', [{ ...INIT, agents: [{ name: 'track' }] }, TURN]],
+    ['works before its first row', [TURN, INIT]],
+    ['says only that it succeeded', [OK]],
+  ])('a session that %s is stopped: the guards could be off', async (_name, events) => {
+    const { record, stops } = await run({ ...done, events, hang: true });
     expect(record).toMatchObject({ done: false, outcome: 'no-guards' });
     expect(stops()).toBe(1);
+  });
+
+  it('a client that fails names the setting for a sign-in through a variable', async () => {
+    const { record } = await run({ ...done, events: [INIT, { ...OK, is_error: true }] });
+    expect(record.detail).toContain('tracks.launchEnvPass');
   });
 
   it('a report from before the start does not count; a report task needs no commit', async () => {
     const old = setup();
     fs.writeFileSync(old.report, `${RESULT}\n`);
-    expect((await run({ events: [OK] }, { payload: old.payload })).record).toMatchObject({ done: false, outcome: 'no-report' });
+    expect((await run({ events: [INIT, OK] }, { payload: old.payload })).record).toMatchObject({ done: false, outcome: 'no-report' });
     const reading = setup({ class: 'U', delivery: 'report' });
     expect((await run(done, { payload: reading.payload, commits: 0 })).record).toMatchObject({ done: true, outcome: 'done' });
   });
@@ -164,6 +177,57 @@ describe('the start is refused', () => {
   it('the main checkout as the worktree', () => {
     const { payload } = setup();
     expect(CR.checkStart({ ...payload, worktree: payload.root }, ok)).toContain('worktree');
+  });
+
+  const put = (root: string, files: Record<string, string>) => {
+    for (const [f, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      fs.writeFileSync(path.join(root, f), text);
+    }
+  };
+  const same = { '.claude/settings.json': '{\n}\n', '.mcp.json': '{}' };
+  it.each<[string, Record<string, string>, Record<string, string>, string]>([
+    ['changed settings', { '.claude/settings.json': '{"hooks":{}}' }, {}, '.claude/settings.json'],
+    ['local settings only the worktree has', { '.claude/settings.local.json': '{}' }, {}, '.claude/settings.local.json'],
+    ['a new agent file deep in the folder', { '.claude/agents/x/track.md': 'x' }, {}, '.claude/agents/x/track.md'],
+    ['another MCP file', { '.mcp.json': '{"mcpServers":{}}' }, {}, '.mcp.json'],
+    ['settings only the main checkout has', {}, { '.claude/settings.local.json': '{}' }, '.claude/settings.local.json'],
+    ['a file name that is not a plain one', { '.claude/a b': 'x' }, {}, 'a file in .claude'],
+  ])('a worktree with %s', (_name, own, main, named) => {
+    const { payload } = setup();
+    // Line endings and the folder the worktrees live in are no difference.
+    put(payload.root, { ...same, '.claude/worktrees/queue-T9/x': 'x' });
+    put(payload.worktree, { ...same, '.claude/settings.json': '{\r\n}\r\n' });
+    expect(CR.checkStart(payload, ok)).toBeNull();
+    put(payload.worktree, own);
+    put(payload.root, main);
+    expect(CR.checkStart(payload, ok)).toContain(`${named} is not the same`);
+  });
+
+  it('a worktree whose settings folder is a link, also to the same files', () => {
+    const { payload } = setup();
+    put(payload.root, same);
+    put(payload.worktree, { '.mcp.json': '{}' });
+    fs.symlinkSync(path.join(payload.root, '.claude'), path.join(payload.worktree, '.claude'), 'junction');
+    expect(CR.checkStart(payload, ok)).toContain('.claude is not the same');
+  });
+});
+
+describe('a worktree that resume has detached goes back on its branch', () => {
+  const taken = (branch: string | null, left: string | null, switched: string | null = '') => {
+    const calls: string[][] = [];
+    const git = (_dir: string, args: string[]) => {
+      calls.push(args);
+      return args[0] === 'switch' ? switched : left;
+    };
+    return { why: CR.takeBranch(setup().payload, { branchOf: () => branch, git }), switched: calls.filter((c) => c[0] === 'switch') };
+  };
+  it('switches only a detached worktree whose commits the branch has', () => {
+    expect(taken(null, '0')).toEqual({ why: null, switched: [['switch', '--no-guess', 'queue/T1']] });
+    expect(taken('queue/T1', '0')).toEqual({ why: null, switched: [] });
+    expect(taken('main', '0')).toEqual({ why: null, switched: [] }); // checkStart refuses it
+    for (const left of ['2', null]) expect(taken(null, left)).toEqual({ why: expect.stringContaining('does not have all its commits'), switched: [] });
+    expect(taken(null, '0', null).why).toContain('could not be switched');
   });
 });
 
@@ -253,8 +317,13 @@ describe('what ravenseat wait reads', () => {
     expect(read(queueOf(p), true)).toMatchObject([{ id: 'T1', state: 'live' }]);
     const gone = read(queueOf(p), false);
     expect(gone).toMatchObject([{ id: 'T1', state: 'dead', done: false, outcome: 'runner-gone' }]);
-    expect(CR.builderItems(gone, { cli: 'ravenseat' })[0].line).toMatch(/^BUILDER NOT DONE T1: .+ Next: ravenseat resume T1 --reason context$/);
-    await run({ events: [OK], report: `${RESULT}\n` }, { payload: p.payload });
+    // resume refuses a running attempt, so the line closes it first.
+    expect(CR.builderItems(gone, { cli: 'ravenseat', scratch: '/s' })[0].line).toMatch(
+      /^BUILDER NOT DONE T1: .+ Next: ravenseat attempt close T1 --outcome interrupted, then ravenseat resume T1 --reason context --scratchpad \/s$/,
+    );
+    await run({ events: [INIT, OK], report: `${RESULT}\n` }, { payload: p.payload });
+    // A finish file while the runner still lives is not an end yet: a client could still be working.
+    expect(read(queueOf(p), true)).toMatchObject([{ id: 'T1', state: 'live', done: false }]);
     const [item] = CR.builderItems(read(queueOf(p), false), { cli: 'ravenseat', scratch: '/s' });
     expect(item.line).toMatch(/^BUILDER DONE T1: .+ Next: ravenseat receive T1 --scratchpad \/s$/);
     expect(read(queueOf(p, 'ended'), false)).toEqual([]);
