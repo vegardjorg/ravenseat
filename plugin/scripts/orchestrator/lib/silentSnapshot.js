@@ -460,8 +460,8 @@ function unansweredCall(text, { client, sourceOf = null } = {}) {
 const CALL_LINE = 'Tool call with no result: ';
 
 /**
- * The unanswered call a snapshot file holds (snapshotText wrote it), or null. The file belongs to one silence, so the
- * transcript has not changed since and is not read again on each pulse. Never throws.
+ * The unanswered call a snapshot file holds (snapshotText wrote it), or null. The file belongs to one silence, so
+ * what it says still holds and the agent's log is not read again on each pulse. Never throws.
  */
 function unansweredIn(file) {
   try {
