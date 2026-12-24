@@ -62,6 +62,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A numbered answer such as "1,3 as you suggest" to a held merge now gives the orchestrator a ready next step to copy, as a plain short yes does, and a line that says no gives none.
 - The update dialog of a plugin names the new events it asks for, and warns when it would get rows of the time log.
 - Compaction asks for a shorter summary, and one line a day tells you when the context starts large after a compaction and what fills it; the session log line now says what its size really costs.
+- Tracks are told to start at most one slow command per turn, as the last call, so the prompt cache expires less often while they wait.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive

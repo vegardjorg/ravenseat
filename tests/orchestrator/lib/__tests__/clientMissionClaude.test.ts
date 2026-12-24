@@ -99,6 +99,12 @@ describe('Claude mission addendum (lib/clients/claude/mission.js)', () => {
     expect(core).toContain('write the JSON to a file in `<folder>`');
   });
 
+  it('ONE-SLOW-CALL-1: the mission says at most one slow command per turn, next to the independent calls', () => {
+    expect(MT.makeQueueCommon(TEMPLATE, 'C:\\scratch', CONFIG).replace(/\n\s*/g, ' ')).toContain(
+      'Make independent calls in the same turn, but at most one slow command (`heavy`, `gates`, `test`, vitest), as the last call.',
+    );
+  });
+
   it('fillClient leaves a placeholder without a piece in place', () => {
     expect(MT.fillClient('a <CLIENT_X> b', {})).toBe('a <CLIENT_X> b');
     expect(MT.fillClient('a\n<CLIENT_X>\nb', { X: '' })).toBe('a\nb');

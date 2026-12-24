@@ -45,15 +45,14 @@ Before starting tracks:
   `protectedPaths` in `queue.config.json` (it REPLACES the default, `STANDARD.protectedPaths` in
   `scripts/orchestrator/lib/queueConfig.js`, which covers the check configs too). Otherwise `merge-track.mjs` stops
   (exit 4, before the merge); `ravenseat merge <ID> --allow-guard` overrides after reading the diff and logs
-  `guard-overridden`. A file ANOTHER active task owns (running, in review or picked) stops it the same way.
+  `guard-overridden`. A file ANOTHER active task owns (running, in review or picked) stops it too.
   Other files outside the ownership only warn.
 
 After tracks:
-- `ravenseat receive` runs the quick gates on the delivered tip (`gate_check`), once per delivery; a track's own gate
-  runs are never evidence.
+- `ravenseat receive` runs the quick gates on the delivered tip (`gate_check`), once per delivery.
 - `ravenseat merge` (`scripts/orchestrator/merge-track.mjs`) runs the quick gates on the base. The full gate
   (`ravenseat gates --full`) runs at the orchestrator before a batch push: green on the base tip in the main checkout,
-  no uncommitted changes. No track runs it.
+  no uncommitted changes.
 
 ## Fix round and continuation (new agent)
 
@@ -89,7 +88,8 @@ creates `<scratchpad>/<TRACK>/` (`<folder>` below) and sets the branch. Answer: 
 **Reading and context:**
 <!-- when: fix -->
 <CLIENT_AUTOLOAD>
-- Independent calls in the same turn; no sleep or wait loops.
+- Independent calls in one turn, at most one slow command (`heavy`, `gates`, `test`, vitest) per turn, as the
+  last call; no sleep or wait loops.
 - <CLIENT_CONTEXT_CAP>: commit what is done, write `<folder>/handover.md` (done, remaining, next command, open
   questions, at most 5 `Ruled out: tried X, failed because Y` lines), run `git switch --detach` and deliver PARTIAL.
 <!-- /when -->
