@@ -123,6 +123,7 @@ function startOne(x, { adapter, root, cfg, review }, d) {
     prompt_file: x.prompt,
     input: `${x.message ?? fs.readFileSync(x.prompt, 'utf8')}\n\n${NOTE}`,
     binding: bound ? RI().bindingLine(bound) : null,
+    asks: { triage: x.triage !== false, plan: x.plan === true }, // a triage helper: the parts its answer has
     report_file: report,
     state_file: files.state,
   };
@@ -212,7 +213,10 @@ function helperRun(id, kind, prompt, { now, isAlive }) {
   const s = readObject(besides(prompt, 'state.json'));
   const mine = s?.run === p.run ? s : null;
   const role = kind === 'triage' ? kind : path.basename(prompt, '.md').slice('reviewer-'.length);
-  const run = { id, kind, role, run: String(p.run), report: path.join(path.dirname(prompt), path.basename(String(p.report_file))) };
+  // The report name is built as startOne builds it, never read from the run file: it is printed in a wake line.
+  const client = registry().adapters.find((a) => a.helper)?.id;
+  const report = kind === 'triage' ? besides(prompt, 'answer.md') : path.join(path.dirname(prompt), `review-${role}-${client}.md`);
+  const run = { id, kind, role, run: String(p.run), report, asks: { triage: p.asks?.triage !== false, plan: p.asks?.plan === true } };
   if (mine && mine.outcome !== 'running' && Object.hasOwn(OUTCOMES, String(mine.outcome))) return { ...run, state: 'ended', outcome: mine.outcome };
   // It says that it runs, or nothing yet. Past the longest run, a live pid is another program's.
   const from = Date.parse(mine?.started_at ?? '');
@@ -245,6 +249,14 @@ function helperRuns(queue, { scratch = null, now = Date.now(), isAlive = require
   return out.filter(Boolean);
 }
 
+/** The flags that record a triage helper's answer, by the parts it was asked for (lib/planReview.js planOnlyLines). */
+function recordFlags({ triage, plan }) {
+  const verdictFlags = '--verdict <ready|done|stale|adjust> --note "<its note>"';
+  const planFlags = '--plan <ok|notes|ask> --plan-note "<its notes>" --plan-files "<its FILES line>"';
+  if (!plan) return verdictFlags;
+  return triage ? `${verdictFlags} ${planFlags}` : planFlags;
+}
+
 /**
  * The wake lines for the runs that have ended, each with its next step and the key that says it once.
  * @returns {{ id: string, key: string, line: string }[]}
@@ -260,7 +272,7 @@ function helperItems(runs, { cli, scratch = null }) {
         review: done
           ? `read ${r.report} (${others || 'no'} other reviewer${others === 1 ? '' : 's'} of ${r.id} still running)`
           : `its review is missing; ${others ? `when the ${others} still running ${others === 1 ? 'has' : 'have'} ended, ` : ''}${cli} receive ${r.id}${at} starts them all again`,
-        triage: done ? `read ${r.report}, then ${cli} triage ${r.id} --verdict <ready|done|stale|adjust> --note "<its note>"` : `${cli} triage ${r.id} --prompt${at}`,
+        triage: done ? `read ${r.report}, then ${cli} triage ${r.id} ${recordFlags(r.asks)}` : `${cli} triage ${r.id} --prompt${at}`,
       }[r.kind];
       return {
         id: r.id,

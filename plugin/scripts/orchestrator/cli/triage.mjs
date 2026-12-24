@@ -123,7 +123,7 @@ export function triageReason(queue, o, { now = Date.now() } = {}) {
 /**
  * Writes `triage-<id>.md` in the scratchpad for each task and returns the agents to start (for the same-turn block)
  * and the lines to print.
- * @returns {{ agents: { id: string, role: string, prompt: string, message: string }[], lines: string[] }}
+ * @returns {{ agents: { id: string, role: string, prompt: string, message: string, triage: boolean, plan: boolean }[], lines: string[] }}
  */
 export function writeTriageSteps(queue, steps, { scratch, head }) {
   const agents = [];
@@ -150,7 +150,8 @@ export function writeTriageSteps(queue, steps, { scratch, head }) {
       parts: queue.tasks.filter((x) => (o.merged_from ?? []).includes(x.id)),
     });
     fs.writeFileSync(prompt, text);
-    agents.push(agent);
+    // Which parts the step asks for: lib/reviewerStart.js names the command that records them when the helper has ended.
+    agents.push({ ...agent, triage: s.triage !== false, plan: s.plan === true });
     lines.push(`  ${o.id}: ${s.reason}. Prompt ${prompt}`);
   }
   const plans = steps.filter((s) => s.plan).length;

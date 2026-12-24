@@ -101,6 +101,14 @@ export function heavyLine(words, { shell = true, platform = process.platform } =
   return { line: quoted.map((q, i) => q ?? JSON.stringify(words[i])).join(' ') };
 }
 
+/**
+ * WT-BUSY-1: the .claude/worktrees/ paths a whole command names, each from .claude on and once. The row's `command` is
+ * cut (lib/waitMode.js shownCommand), so a path late in a long command is only here.
+ */
+export function worktreePaths(command) {
+  return [...new Set(String(command).match(/\.claude[\\/]+worktrees[\\/]+[^\s"'`;|&<>()]+/gi) ?? [])];
+}
+
 /** The track of the current branch (queue/<id>), or null. */
 function trackHere() {
   const r = spawnSync('git', ['-C', ROOT, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8', windowsHide: true });
@@ -320,7 +328,9 @@ export async function cmdHeavy() {
         kind: 'heavy',
         track: trackHere(),
         command: shownCommand(command),
-        cwd: process.cwd(), // WT-BUSY-1: the cleanup after a merge keeps the folder this run works in (lib/tidy.js busyRun)
+        // WT-BUSY-1: the cleanup after a merge keeps a folder this run works in or names (lib/tidy.js busyRun).
+        cwd: process.cwd(),
+        worktrees: worktreePaths(command),
         ...GQ.beatFields(setup),
       },
       order: { cls: GQ.priorityClass({ mainTree, evidence: false }), agingMs: setup.agingMin * 60_000, prio: setup.priority },

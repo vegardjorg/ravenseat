@@ -588,11 +588,13 @@ function banSentences(text, { strict = false } = {}) {
   const goesOn = (n) => !/[.!?]\s*$/.test(lines[n]) && !!lines[n].trim() && !!lines[n + 1]?.trim() && !isItem(lines[n + 1]);
   // Can the line freeze what stands under it ("Keep these unchanged:", "## Frozen files", also underlined, "**Hands off**")?
   // Every heading counts, whatever its words: a list of the words that freeze a file is never complete.
-  const isLead = (l) => /:\s*$/.test(l) || MD_HEADING.test(l) || /^\s*(?:=+|-{2,})\s*$/.test(l) || /^\s*(\*\*|__)\S.*\1[.!?]?\s*$/.test(l);
+  // A line of = or - underlines a heading only with text right above it; else it is a rule between two parts.
+  const isUnderline = (n) => /^\s*(?:=+|-{2,})\s*$/.test(lines[n]) && !!lines[n - 1]?.trim();
+  const isLead = (n) => /:\s*$/.test(lines[n]) || MD_HEADING.test(lines[n]) || isUnderline(n) || /^\s*(\*\*|__)\S.*\1[.!?]?\s*$/.test(lines[n]);
   // Does line n stand under such a line? For a list item, the one above its list.
   const introduced = (n) => {
     for (let k = n - 1; k >= 0; k -= 1) {
-      if (isLead(lines[k])) return true;
+      if (isLead(k)) return true;
       if (isItem(lines[n]) ? !lines[k].trim() && k + 1 < n && lines[k + 1].trim() && !isItem(lines[k + 1]) : lines[k].trim()) return false;
     }
     return false;

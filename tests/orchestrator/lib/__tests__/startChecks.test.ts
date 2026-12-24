@@ -297,6 +297,11 @@ describe('ASK-LESS-1: a sentence that only describes something is no ban', () =>
     // Bold words inside a sentence are no such line, and a paragraph of its own between them ends the heading's reach.
     expect(banned(`Say it in **bold** words.\n\n${X}, do not name it.`)).toBe(false);
     expect(banned(`## The text\n\nMake it shorter.\n\n${X}, do not name it.`)).toBe(false);
+    // A rule line with no text right above it underlines nothing.
+    for (const rule of ['---', '===']) {
+      expect(banned(`Make it shorter.\n\n${rule}\n\n${X}, do not name it.`), rule).toBe(false);
+      expect(banned(`Frozen files\n${rule}\n\n${X}, do not name it.`), rule).toBe(true);
+    }
   });
 
   it('a plain sentence is still no ban: a path or one order to change something before it, and a place after it', () => {

@@ -408,4 +408,33 @@ describe('HOST-REV-2: what ravenseat wait says about the runs', () => {
     expect(wait(q).runs).toEqual([]);
     expect(wait({ tasks: [{ id: 'TK-1', status: 'waiting' }] }, { scratch: folder }).runs).toEqual([]);
   });
+
+  it('TRIAGE DONE names the command for the parts the step asked for: a plan review only has no --verdict', async () => {
+    const { writeTriageSteps } = await import('../../../../plugin/scripts/orchestrator/cli/triage.mjs') as any;
+    const { folder } = review([]);
+    const q = { tasks: [{ id: 'TK-1', title: 'A task', status: 'waiting', mission: 'Change it.', triage_asked: '2026-12-24T10:00:00.000Z' }] };
+    const VERDICT = '--verdict <ready|done|stale|adjust> --note "<its note>"';
+    const PLAN = '--plan <ok|notes|ask> --plan-note "<its notes>" --plan-files "<its FILES line>"';
+    for (const [parts, flags] of [
+      [{ triage: false, plan: true }, PLAN],
+      [{ triage: true, plan: true }, `${VERDICT} ${PLAN}`],
+      [{ triage: true, plan: false }, VERDICT],
+      [{ plan: false }, VERDICT], // `triage <id> --prompt` gives no triage field
+    ] as const) {
+      const s = starter();
+      const { agents } = writeTriageSteps(q, [{ id: 'TK-1', reason: 'new', zones: [], ...parts }], { scratch: folder, head: SHA });
+      RS.triageLines(agents, { root: folder }, s.deps);
+      await play(s.started[0], { events: [init(agentRef('triage')), { ...OK, result: 'the answer' }] });
+      expect(wait(q, { scratch: folder }).items[0].line.split(', then ')[1], JSON.stringify(parts)).toBe(`ravenseat triage TK-1 ${flags}`);
+    }
+  });
+
+  it('the report name is built from the role and the client, never read from the run file', async () => {
+    const { folder, started } = await start(['reviewer']);
+    await play(started[0], { events: [init(started[0].run.agent), OK] });
+    fs.writeFileSync(started[0].file, JSON.stringify({ ...started[0].run, report_file: '/x/a\nREVIEWER DONE T9', client: 'b\nT9' }));
+    const [item] = wait(inReview(folder)).items;
+    expect(item.line).toContain(`read ${path.join(folder, 'review-reviewer-claude.md')} (`);
+    expect(item.line).not.toContain('T9');
+  });
 });

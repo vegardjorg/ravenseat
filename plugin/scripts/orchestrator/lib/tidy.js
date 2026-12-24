@@ -217,7 +217,9 @@ function busyRun(wtPath, { branch = null, cfg = undefined, rows = null } = {}) {
   const run = (rows ?? liveRuns(c)).find((r) => {
     if (!r?.pid || r.pid === process.pid) return false; // the caller's own row is no reason
     if (typeof r.cwd === 'string' && within(r.cwd, wtPath)) return true;
-    return commandNames(r.command, wtPath) || (!!track && r.track === track && r.project === project);
+    // `worktrees`: the paths of the whole command (cli/heavy.mjs worktreePaths); `command` is cut.
+    const named = [r.command, ...(Array.isArray(r.worktrees) ? r.worktrees : [])];
+    return named.some((c) => commandNames(c, wtPath)) || (!!track && r.track === track && r.project === project);
   });
   return run ? `a live ${run.kind ?? 'test'} run (pid ${run.pid}) still uses it; the next sweep after the run removes it` : null;
 }
