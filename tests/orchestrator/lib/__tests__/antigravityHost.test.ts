@@ -194,6 +194,9 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     await lines(['sed --in-place s/a/b/ data/queue.json', 'sed --in-place=.bak s/a/b/ data/queue.json', 'ravenseat gates --full --evidence && sed --in-place s/a/b/ data/queue.json'], /guard/i);
   });
 
+  // The text of the state-file rule, so a line that only an older rule stops does not pass for it. A few lines meet the
+  // main session's rule on a target or code known only at run time first.
+  const STATE_RULE = /names a file the queue keeps its state in|writes from the shell (?:to (?:targets that come from stdin|a target only known)|through code built)/;
   // Owner decision 24.12: a queue state file is named only by a known reader, whatever the other program is.
   const evidence = ['data/gate', 'evidence.json'].join('-');
   const onEach = (of: (file: string) => string[]) => ['data/queue.json', evidence, 'data/owner-log.json', 'data/git-surface.json'].flatMap(of);
@@ -205,9 +208,11 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     ['a reader told to write or to run something', [`git diff --output=${evidence}`, `git diff --outp=${evidence} HEAD`, 'git log --output data/queue.json', 'git diff --ext-diff data/queue.json', 'git -c core.pager=x show HEAD:data/queue.json', 'rg --pre ./w.sh x data/queue.json', 'less -o data/queue.json a', 'jq --in-place . data/queue.json', 'GIT_EXTERNAL_DIFF=x git diff data/queue.json', './cat data/queue.json']],
     ['a reader that sends its output into one', ['cat a > data/queue.json', `cat data/queue.json > ${evidence}`, 'jq . a >| data/queue.json', `git show HEAD:a > ${evidence}`, 'Get-Content a > data\\queue.json', "cat > data/queue.json <<'EOF'\n{}\nEOF"]],
     ['a wrapper round it, and other git commands', ['bash -c "python w.py data/queue.json"', 'timeout 5 python w.py data/queue.json', 'echo "$(python w.py data/queue.json)"', 'git checkout-index -f data/queue.json', 'git stash push data/queue.json', "ravenseat status # it's\npython w.py data/queue.json 'x'"]],
-    ['a log of a ravenseat call', [`ravenseat gates --quick --log ${evidence}`, 'ravenseat gates --quick --log=data/queue.json']],
+    ['a file a ravenseat call writes', [`ravenseat gates --quick --log ${evidence}`, 'ravenseat gates --quick --log=data/queue.json', 'ravenseat xreview list A-1 --fix-file data/queue.json', 'ravenseat xreview list A-1 --fix-file=data/queue.json']],
+    ['a commit heredoc that a comment opens', ["# ; git commit -F - <<'A'\npython w.py data/queue.json", "echo a # ; git commit -F - <<'A'\npython w.py data/queue.json\nA"]],
   ])('a line that names a queue state file in a command that is no known reader: %s', async (_what, all) => {
     await lines(all, /guard/i);
+    for (const line of all) expect((await shell({ conversationId: TOP }, line)).reason, line).toMatch(STATE_RULE);
   });
 
   // Fix round 6: such a line is one or more plain commands; every other form of it is refused, not read further.
@@ -241,6 +246,7 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     ['a substitution in a message or a ravenseat text', ['git commit -m "$(python w.py data/queue.json)"', 'git commit -m "x `python w.py data/queue.json`"', "ravenseat status # it's\npython w.py data/queue.json # '"]],
   ])('a line that names a queue state file and is no plain read: %s', async (_what, all) => {
     await lines(all, /guard/i);
+    for (const line of all) expect((await shell({ conversationId: TOP }, line)).reason, line).toMatch(STATE_RULE);
   });
 
   it('the refusal says to run the read as one plain command', async () => {
@@ -432,6 +438,11 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
     for (const line of all) expect(await shell({ conversationId: TOP }, line), line).toEqual({});
   });
 
+  it('a plain read of a queue state file passes for a subagent too, but the owner log and the evidence, which an agent never names', async () => {
+    for (const line of ['cat data/queue.json', 'head -5 data/queue.json', 'jq .tasks data/queue.json | head -20', 'grep -c ok data/queue.json', 'rg -n ok data/queue.json', 'git log --oneline -- data/queue.json', 'rg "queue.json" src', "rg -l -g '*.json' old src | xargs wc -l"])
+      expect(await shell({ conversationId: SUB, rootConversationId: TOP }, line), line).toEqual({});
+  });
+
   it("a program known only at run time follows the owner's guards.unreadCommand", async () => {
     const line = 'ForEach-Object { $_.Name }';
     for (const [mode, answer] of [[undefined, undefined], ['agents', undefined], ['off', undefined], ['all', 'deny']]) {
@@ -526,6 +537,26 @@ describe('AC3: the takeover reminder', () => {
     expect(await model()).toEqual({});
     expect(TEXT.session).toContain('ravenseat takeover');
     expect(TEXT.compaction).toContain('ravenseat takeover');
+  });
+
+  it('a transcript shorter than the mark is read from its start, and the oldest mark goes at 50 conversations', async () => {
+    row('PLANNER_RESPONSE', 'x'.repeat(500));
+    expect(await model()).toEqual(said(TEXT.session));
+    fs.rmSync(transcript());
+    row('CHECKPOINT');
+    expect(await model()).toEqual(said(TEXT.compaction));
+    expect(await model()).toEqual({});
+
+    const file = path.join(data, STATE_FILE);
+    const mark = (n: number) => ({ at: new Date(Date.UTC(2026, 0, 1, 0, n)).toISOString(), size: 0 });
+    fs.writeFileSync(file, JSON.stringify({ sessions: Object.fromEntries(Array.from({ length: 50 }, (_, n) => [`conv-${n}`, mark(n)])) }));
+    fs.rmSync(transcript());
+    expect(await model({ conversationId: 'conv-new' })).toEqual(said(TEXT.session));
+    const kept = Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).sessions);
+    expect(kept).toHaveLength(50);
+    expect(kept).not.toContain('conv-0');
+    expect(await model({ conversationId: 'conv-1' })).toEqual({});
+    expect(await model({ conversationId: 'conv-0' })).toEqual(said(TEXT.session));
   });
 
   it('its state file is registered in the store register, as small state that is never shared', async () => {

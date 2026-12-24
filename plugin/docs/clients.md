@@ -1,7 +1,8 @@
 # Clients
 
-Ravenseat is a Claude Code plugin, and the orchestrator is always a Claude Code session. Other coding clients only
-run tracks or reviews, by hand, through the same pick, deliver and receive path as any task. Each client is an adapter
+Ravenseat is a Claude Code plugin, and the orchestrator is a Claude Code session unless you set up another client for it
+(`ravenseat setup --client codex` or `antigravity`, below; not tried in a real run yet). Other coding clients run tracks or
+reviews, by hand, through the same pick, deliver and receive path as any task. Each client is an adapter
 in `scripts/orchestrator/lib/clients/<client>/`, registered in `lib/clients/index.js`.
 
 | Client | Id | How a task runs | Status |

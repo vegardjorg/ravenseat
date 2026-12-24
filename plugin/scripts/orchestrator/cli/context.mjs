@@ -485,7 +485,7 @@ function stopIfLockLost(what) {
     );
 }
 /** Stops the command before it writes a file a newer Ravenseat made (lib/formatVersion.js). `data` is that file as read. */
-function stopIfNewer(data, file) {
+export function stopIfNewer(data, file) {
   const line = require('./lib/formatVersion.js').newerFormat(data, file);
   if (line) die(line);
 }
@@ -499,6 +499,9 @@ export function read() {
     // as long as the file is still the one read here (same mtime and size before and after the read).
     FB.markGoodIf(FILE, before);
     keepOwnerKeys(queue, before);
+    // A read under the queue lock is the first half of a write, so it stops here, before the command does anything else
+    // (merge reads under the lock before its git merge). A plain read goes on.
+    if (held) stopIfNewer(queue, 'queue.json');
     return queue;
   } catch (e) {
     // A broken queue.json: stop with the error and, when queue.json.prev parses, how to get the last good state back

@@ -242,7 +242,7 @@ function isOwnText(t) {
   if (plainGitSub(t) === 'commit') return true;
   if (!t.length || SC.firstWordIndex(t) !== 0 || !CALLS.callAt(t, 0)) return false;
   const value = (flag) => CALLS.valuesOf(t.slice(1), flag);
-  return !['--log', '--out', '--output'].some((flag) => value(flag).some((v) => writesState(`echo > ${v}`))) && !value('--cmd').some((v) => namesState(v, true));
+  return !['--log', '--out', '--output', '--fix-file'].some((flag) => value(flag).some((v) => writesState(`echo > ${v}`))) && !value('--cmd').some((v) => namesState(v, true));
 }
 
 const isTestProgram = (word) => /^(?:vitest|jest)(?:\.mjs)?$/.test(SC.commandWord(word));
@@ -416,8 +416,8 @@ function plainStatements(list) {
   });
 }
 
-/** A quoted heredoc that is a commit message, with nothing after it on its line. */
-const COMMIT_HEREDOC = /(?:^|[;&\n])\s*git\s+commit\s[^;&|\n<]*<<-?\s*(['"])[\w-]+\1\s*(?=\n)/g;
+/** A quoted heredoc that is a commit message, with nothing after it on its line. One in a comment starts no heredoc. */
+const COMMIT_HEREDOC = /(?:^|[;&\n])(?<!(?:^|[\s;&|(])#[^\n]*)\s*git\s+commit\s[^;&|\n<]*<<-?\s*(['"])[\w-]+\1\s*(?=\n)/g;
 
 /**
  * Does the line write a queue state file from the shell, or name one in any other way than a plain read? A redirect into one

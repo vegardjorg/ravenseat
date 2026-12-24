@@ -215,8 +215,10 @@ function helperRun(id, kind, prompt, { now, isAlive }) {
   const s = readObject(besides(prompt, 'state.json'));
   const mine = s?.run === p.run ? s : null;
   const role = kind === 'triage' ? kind : path.basename(prompt, '.md').slice('reviewer-'.length);
-  // The report name is built as startOne builds it, never read from the run file: it is printed in a wake line.
-  const client = registry().adapters.find((a) => a.helper)?.id;
+  // The report name is built as startOne builds it, never read from the run file: it is printed in a wake line. The client is
+  // the one that ran, when it is one we know: the helper client may have been changed since.
+  const { adapters } = registry();
+  const client = (adapters.find((a) => a.id === p.client) ?? adapters.find((a) => a.helper))?.id;
   const report = kind === 'triage' ? besides(prompt, 'answer.md') : path.join(path.dirname(prompt), `review-${role}-${client}.md`);
   const run = { id, kind, role, run: String(p.run), report, asks: { triage: p.asks?.triage !== false, plan: p.asks?.plan === true } };
   if (mine && mine.outcome !== 'running' && Object.hasOwn(OUTCOMES, String(mine.outcome))) return { ...run, state: 'ended', outcome: mine.outcome };

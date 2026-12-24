@@ -576,7 +576,7 @@ function setContinuedRunning({ folder, agentId, now = Date.now(), lockWaitMs = Q
       (tx) => {
         const queue = tx.get('queue');
         const id = continuedTask(queue, agentId, now);
-        if (!id) return null;
+        if (!id || require('./formatVersion.js').newerFormat(queue, 'queue.json')) return null;
         const at = new Date(now).toISOString();
         if (require('./queueLogic.js').setStatus(queue.tasks.find((o) => o.id === id), 'running', at).error) return null;
         queue.changed = at;

@@ -16,7 +16,7 @@ import fs from 'node:fs';
 
 import {
   a, byName, checkExpect, CLI, CONFIG, cut, die, edit, editLogged, hasLock, L, lastEntry, LOCK, P, PLUGIN_BY, positional, queueBranchId,
-  read, readPlans, require, uncommittedPaths, undoHint, val, values, WIDTH, withLock, write, writePlans,
+  read, readPlans, require, stopIfNewer, uncommittedPaths, undoHint, val, values, WIDTH, withLock, write, writePlans,
 } from './context.mjs';
 import { reenterTasks } from './run.mjs';
 
@@ -91,6 +91,9 @@ function renameOrDelete(pid, to) {
     const queue = read();
     checkExpect(queue);
     const reg = readPlans();
+    const linked = to == null ? [] : planEntriesFor(reg, pid);
+    // Before the queue is written: a plans.json that cannot be changed would leave its entries on the old id.
+    if (linked.length) stopIfNewer(reg, 'plans.json');
     const was = L.cloneJson({ tasks: queue.tasks ?? [], projects: queue.projects ?? {}, order: queue.focus?.order ?? null });
     const s =
       to == null
@@ -103,9 +106,9 @@ function renameOrDelete(pid, to) {
     const entry = L.logChange(queue, { by: byName(), action, changes, now: new Date().toISOString() });
     write(queue);
     let plans = 0;
-    if (to != null && planEntriesFor(reg, pid).length) {
+    if (linked.length) {
       const before = L.cloneJson({ entries: reg.entries, documents: reg.documents });
-      for (const p of planEntriesFor(reg, pid)) p.project = to;
+      for (const p of linked) p.project = to;
       plans = P.planDiff(before, reg).length;
       if (P.logChange(reg, { by: byName(), action, changes: P.planDiff(before, reg) })) writePlans(reg);
     }

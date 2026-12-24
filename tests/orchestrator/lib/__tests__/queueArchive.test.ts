@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const QA = require('../../../../plugin/scripts/orchestrator/lib/queueArchive.js') as any;
+const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js') as any;
 const OL = require('../../../../plugin/scripts/orchestrator/lib/ownerLog.js') as any;
 const S = require('../../../../plugin/scripts/orchestrator/lib/queueStatistics.js') as any;
 const RC = require('../../../../plugin/scripts/orchestrator/lib/roundCause.js') as any;
@@ -260,10 +261,14 @@ describe('archiveDone', () => {
       expect(ids(q)).toEqual(['OLD']);
       expect(fs.readFileSync(file, 'utf8')).toBe(text);
       expect(QA.lookup(folder, 'KEPT')).toMatchObject({ id: 'KEPT' });
+      expect(QA.stats(folder)).toMatchObject({ state: 'ok', tasks: 1, newer: expect.stringMatching(/update the plugin/) });
     }
     // A shape this version does not know: the text says update, not that the file is broken.
     fs.writeFileSync(file, '{"version":2,"months":{}}');
     expect(QA.archiveDone(queueOf([task('OLD')]), { folder, days: 30, now: NOW }).error).toContain('has version 2, written by a newer Ravenseat');
+    // doctor says to update, never to put an older copy back.
+    const [row] = SV.historyLines({}, { cli: 'ravenseat', archive: QA.stats(folder) });
+    expect(row).toMatchObject({ status: 'WARN', message: expect.stringContaining('written by a newer Ravenseat'), fix: 'update the plugin' });
   });
 
   it('an archive without a version is written as before', () => {
@@ -835,13 +840,19 @@ describe('files written by a newer Ravenseat, through the command line (FORMAT-N
   beforeEach(() => fs.writeFileSync(path.join(folder, 'queue.config.json'), '{}\n'));
 
   it('queue.json and plans.json with version 2: the write stops with one line, nothing changes, and reading goes on', () => {
-    seedQueue(path.join(folder, 'q'), { extra: { version: 2 } });
+    const open = { id: 'EX-1', title: 'Open', class: 'K', domain: 'general', mission: 'm', project: 'example', feature: 'f', status: 'waiting', added_at: OLD };
+    seedQueue(path.join(folder, 'q'), { tasks: [open], extra: { version: 2 } });
     const queue = text('queue.json');
     const limit = ravenseat('limit', 'maxConcurrent', '2');
     expect(limit.code, limit.out).toBe(1);
     expect(limit.stderr.trim()).toBe(`queue.json ${NEWER}`);
     expect(text('queue.json')).toBe(queue);
     expect(ravenseat('show').code).toBe(0);
+    // The read under the lock stops, before the command does its work: merge begins with this same owner row check.
+    const check = ravenseat('owner-log', 'EX-1');
+    expect(check.code, check.out).toBe(1);
+    expect(check.stderr.trim()).toBe(`queue.json ${NEWER}`);
+    expect(fs.existsSync(at('owner-log.json'))).toBe(false);
 
     seedQueue(path.join(folder, 'q'));
     const first = planNew('PL-EX-1');
@@ -853,6 +864,13 @@ describe('files written by a newer Ravenseat, through the command line (FORMAT-N
     expect(second.stderr).toContain(`plans.json ${NEWER}`);
     expect(text('plans.json')).toBe(plans);
     expect(ravenseat('plan', 'show').out).toContain('PL-EX-1');
+    // A rename touches both files, so it stops before the first one is written.
+    const before = text('queue.json');
+    const rename = ravenseat('project', 'example', '--rename', 'webshop');
+    expect(rename.code, rename.out).toBe(1);
+    expect(rename.stderr.trim()).toBe(`plans.json ${NEWER}`);
+    expect(text('queue.json')).toBe(before);
+    expect(text('plans.json')).toBe(plans);
   }, 120_000);
 
   it('queue-archive.json with version 2 stays as it is, with a warning; files with version 1 or none are written as before', () => {
@@ -866,6 +884,9 @@ describe('files written by a newer Ravenseat, through the command line (FORMAT-N
     expect(text('queue-archive.json')).toBe('{"version":2,"tasks":[]}\n');
     expect(ids(json('queue.json'))).toEqual(['EX-1']);
     expect(json('queue.json').limits.maxConcurrent).toBe(2);
+    const dry = ravenseat('archive', '--dry-run');
+    expect(dry.stdout.trim()).toBe(`Archive would move nothing: queue-archive.json ${NEWER}`);
+    expect(JSON.parse(ravenseat('archive', '--dry-run', '--json').stdout)).toMatchObject({ moved: [], newer: `queue-archive.json ${NEWER}` });
 
     for (const archive of ['{"version":1,"tasks":[]}\n', '{"tasks":[]}\n']) {
       seed();

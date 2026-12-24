@@ -310,7 +310,7 @@ function readFresh(folder, { fsImpl = fs } = {}) {
   } catch {
     /* below */
   }
-  return { state: 'broken', tasks: [], questions: {}, error: newer ?? `${archiveFile(folder)} does not parse; nothing was archived (fix it or move it away)` };
+  return { state: 'broken', tasks: [], questions: {}, error: newer ?? `${archiveFile(folder)} does not parse; nothing was archived (fix it or move it away)`, ...(newer ? { newer } : {}) };
 }
 
 /** Writes the archive atomically, with a .prev copy of the one before (lib/stateFile.js). */
@@ -508,7 +508,7 @@ function restore(queue, folder, ids) {
   return { restored, missing };
 }
 
-/** For doctor: { tasks, bytes, state } of the archive file. */
+/** For doctor and `ravenseat archive --dry-run`: { tasks, bytes, state, newer? } of the archive file (newer: see readFresh). */
 function stats(folder) {
   let bytes = 0;
   try {
@@ -517,7 +517,7 @@ function stats(folder) {
     bytes = 0;
   }
   const cur = load(folder);
-  return { state: cur.state, tasks: cur.tasks.length, bytes, error: cur.error };
+  return { state: cur.state, tasks: cur.tasks.length, bytes, error: cur.error, ...(cur.newer ? { newer: cur.newer } : {}) };
 }
 
 module.exports = {

@@ -539,6 +539,15 @@ describe('REPORT-JOIN-1 B: a continued track agent sets its own task running', (
     }
   });
 
+  it('a queue.json a newer Ravenseat wrote is not changed', () => {
+    setQueue(task({ resumed: [round()] }));
+    const file = path.join(dir, 'queue.json');
+    const newer = JSON.stringify({ ...queue(), version: 2 });
+    fs.writeFileSync(file, newer);
+    expect(start()).toBeNull();
+    expect(fs.readFileSync(file, 'utf8')).toBe(newer);
+  });
+
   it('the queue is locked: the agent starts at once and nothing is changed', () => {
     setQueue(task({ resumed: [round()] }));
     const before = fs.readFileSync(path.join(dir, 'queue.json'), 'utf8');
