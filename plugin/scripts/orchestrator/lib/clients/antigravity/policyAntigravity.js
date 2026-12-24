@@ -200,14 +200,39 @@ function isOwnText(t) {
   return !['--log', '--out', '--output'].some((flag) => value(flag).some((v) => writesState(`echo > ${v}`))) && !value('--cmd').some((v) => namesState(v, true));
 }
 
-/** Is the program of these words vitest or jest itself, also started by a package runner or node? Not when it is only a later word. */
+/** The package runners: their flags with a value of its own (and yarn's `workspace <name>`), and the verbs that start a program. */
+const NPX = { values: ['-p', '--package', '-w', '--workspace', '--prefix'], verbs: [] };
+const RUNNERS = {
+  npx: NPX,
+  pnpx: NPX,
+  bunx: NPX,
+  npm: { values: ['-w', '--workspace', '-C', '--prefix'], verbs: ['exec', 'x', 'run'] },
+  pnpm: { values: ['-F', '--filter', '-C', '--dir'], verbs: ['exec', 'run', 'dlx'] },
+  yarn: { values: ['--cwd', 'workspace'], verbs: ['exec', 'run', 'dlx'] },
+  bun: { values: ['-F', '--filter', '--cwd'], verbs: ['run', 'x'] },
+};
+/** Take the flags off the front of the words, each with its value when it is one of these. */
+function dropFlags(t, values) {
+  while (values.includes(t[0]) || /^-/.test(t[0] ?? '')) t.splice(0, values.includes(t[0]) ? 2 : 1);
+}
+/**
+ * Is the program of these words vitest or jest itself, also started by node or a package runner, with cross-env? Not when it is
+ * only a later word: one verb at most, as written, so a script called x (`npm run x -- vitest`) is the program.
+ */
 function isTestRun(words) {
-  const t = words.map(SC.commandWord);
-  const starters = [[/^(?:npx|pnpx|bunx)$/, /^-/], [/^(?:npm|pnpm|yarn|bun)$/, /^(?:-.*|exec|run|dlx|x)$/], [/^node$/, /^--max-/]];
-  const skip = starters.find(([program]) => program.test(t[0]))?.[1];
-  if (skip) t.shift();
-  while (skip?.test(t[0] ?? '')) t.shift();
-  return /^(?:vitest|jest)(?:\.mjs)?$/.test(t[0] ?? '');
+  const t = [...words];
+  const first = SC.commandWord(t[0]);
+  let verb = '';
+  if (first === 'node' || Object.hasOwn(RUNNERS, first)) t.shift();
+  if (first === 'node') while (/^--max-/.test(t[0] ?? '')) t.shift();
+  if (Object.hasOwn(RUNNERS, first)) {
+    const { values, verbs } = RUNNERS[first];
+    dropFlags(t, values);
+    if (verbs.includes(t[0])) verb = t.shift();
+    dropFlags(t, values.filter((v) => v !== 'workspace'));
+  }
+  if (t[0] === 'cross-env' && first !== 'node' && verb !== 'run') t.splice(0, 1 + t.slice(1).findIndex((w) => !/^\w+=/.test(w)));
+  return /^(?:vitest|jest)(?:\.mjs)?$/.test(SC.commandWord(t[0]));
 }
 /**
  * May namesState leave the text flags of this statement out (a git message, a ravenseat text, a test name)? It goes by any word
@@ -216,19 +241,27 @@ function isTestRun(words) {
 function hasTextFlags(words) {
   const t = SC.stripRedirects(words);
   t.splice(0, SC.firstWordIndex(t));
-  if (t[0] === 'timeout') t.splice(0, 1 + t.slice(1).findIndex((w) => !/^[-\d]/.test(w)));
+  if (t[0] === 'timeout') {
+    t.shift();
+    dropFlags(t, ['-s', '--signal', '-k', '--kill-after']);
+    if (/^\d/.test(t[0] ?? '')) t.shift();
+  }
   if (!t.length) return false;
   return ['commit', 'tag', 'merge', 'stash'].includes(SC.gitInvocation(t, 0)?.sub.toLowerCase()) || isOwnText(t) || isTestRun(t);
 }
 
 const SEARCHES = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls']);
-/** A flag that gives a search its pattern, or takes it away (rg --files): then its first plain word can be a file. */
-const PATTERN_FLAG = /^-[^-gtTmABCdDjM]*[ef]|^--(?:reg|files?(?:=|$))/;
-const PATTERN_FLAGS = { findstr: /^\/[cgf]:/i, 'select-string': /^-pat(?!h)/i, sls: /^-pat(?!h)/i };
+/**
+ * Per search program, the flags that take no value and leave the pattern the first other word. A short list on purpose: any
+ * other flag can give the pattern (-e, --file, /c:) or hold a file, so it makes every word count. Add none that takes a value.
+ */
+const GREP_FLAGS = /^-[nilcwrRsvoEFPhH]+$/;
+const SLS_FLAGS = /^-(?:SimpleMatch|CaseSensitive|List)$/i;
+const PLAIN_FLAGS = { rg: /^-[nilcwsvoFPH]+$/, findstr: /^\/[silmnrvxbe]$/i, 'select-string': SLS_FLAGS, sls: SLS_FLAGS };
 /**
  * Does the statement name a state file? tamperReason leaves a whole search out, its files too, so every word counts here but
- * text (hasTextFlags) and the pattern of a search by its plain name: the first word after the program and the plain flags,
- * when no flag gives the pattern. t: its words, with the redirects.
+ * text (hasTextFlags) and the pattern of a search by its plain name with only plain flags (PLAIN_FLAGS): the first other word.
+ * t: its words, with the redirects.
  */
 function namesFile(text, t) {
   if (hasTextFlags(t)) return namesState(text);
@@ -237,10 +270,14 @@ function namesFile(text, t) {
   const word = String(t[i] ?? '').toLowerCase();
   if (plainGitSub(t.slice(i)) === 'grep') i = t.indexOf('grep', i);
   else if (!SEARCHES.has(word)) return namesState(text, true);
-  if (t.slice(i + 1).some((w) => (PATTERN_FLAGS[word] ?? PATTERN_FLAG).test(w))) return namesState(text, true);
-  do i++;
-  while (/^-[nilcwrRsvoEFPhH]+$/.test(t[i] ?? ''));
-  return namesState([...(/^[<>]/.test(t[i] ?? '') ? [t[i]] : []), ...t.slice(i + 1)].join(' '), true);
+  const plain = PLAIN_FLAGS[word] ?? GREP_FLAGS;
+  const args = t.slice(i + 1);
+  const at = args.findIndex((w) => !plain.test(w));
+  // Only grep, git grep and rg end their flags at a `--`; before the pattern it makes every word count too.
+  const end = plain === SLS_FLAGS || word === 'findstr' ? -1 : args.indexOf('--');
+  const flags = args.slice(at, end < at ? args.length : end).filter((w) => (word === 'findstr' ? /^[-/]/ : /^-/).test(w));
+  if (at < 0 || /^(?:\d*|&|\*)[<>]/.test(args[at]) || !flags.every((w) => plain.test(w))) return namesState(text, true);
+  return namesState(args.filter((_, j) => j !== at).join(' '), true);
 }
 
 /** The line's statements in one reading (escapes: a backslash as bash reads it): its words, and whether it names a state file. */
