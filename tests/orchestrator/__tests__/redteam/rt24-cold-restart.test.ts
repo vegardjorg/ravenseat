@@ -17,13 +17,19 @@
 //   - `receive` and `merge`, and the locks they and the loop leave: the queue lock, the gate evidence lock, the waiter lock (.waitLock).
 // Only the agents are fake (scripts that commit and write their RESULT line); git, the CLI, prepare-track and the time
 // hook (hook-time.mjs, fed the payload Claude Code sends) are the real ones.
+//
+// The second block (RESUME-PROOF-1, owner 24.12) asks more: is what the commands PRINT enough to go on without the old
+// chat? There the facts and the next command are read out of the output, never written by hand, after a full restart, a
+// merge killed in the middle and a review cut off with one of two reviewers reported. Its cases share one queue and go
+// on from each other in order, so run that block whole; its last case is red when a scenario did not run to its end.
 // =============================================================
-import { describe, it, expect } from 'vitest';
-import { spawn, spawnSync } from 'node:child_process';
+import { beforeAll, describe, it, expect } from 'vitest';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { expectUserThingsIntact, snapshot, userMess } from './lab';
-import { FIXTURE_CAP_MS, ownTree, pidsStillAlive, project, SCRIPTS, task, tmp } from './project';
+import { FIXTURE_CAP_MS, ownTree, pidsStillAlive, project, RUN_MARK, SCRIPTS, task, tmp } from './project';
+import { cleanEnvNoGit } from '../helpers/runNode';
 
 type P = ReturnType<typeof project>;
 /** The text with LF line ends: a checkout with core.autocrlf=true writes CRLF. */
@@ -416,4 +422,265 @@ describe('RT-24: the orchestrator dies cold in the middle, and a new one finishe
     expect(p.taskOf('C')?.status).toBe('waiting');
     expectUserThingsIntact(before, { untracked: ['.claude/'] });
   }, SCENARIO_MS);
+});
+
+describe('RT-24, the printed state (RESUME-PROOF-1): a new session goes on from what the commands print', () => {
+  const PARK_REASON = 'waits for the new price list';
+  const RULE = `No new settings without the owner (${RUN_MARK})`;
+  const SCENARIOS = ['full restart', 'crash in a merge', 'cut-off review'];
+  /** The scenarios that ran to their last line. */
+  const proved: string[] = [];
+  let p: ReturnType<typeof lab>;
+  let gate: { hold: string; started: string };
+  /** What the new session reads first, before it does anything. */
+  let first: { takeover: string; show: string; state: string; resolutions: string; handover: string };
+
+  /** A script other than queue.mjs (takeover, a hook), with its stdin. */
+  const script = (file: string, input = '') =>
+    new Promise<{ code: number | null; out: string }>((resolve, reject) => {
+      const child = spawn(process.execPath, [path.join(SCRIPTS, file)], { cwd: p.repo, env: p.env, timeout: STEP_MS, windowsHide: true });
+      let out = '';
+      child.stdout.on('data', (d) => (out += d));
+      child.stderr.on('data', (d) => (out += d));
+      child.on('error', reject);
+      child.on('close', (code) => resolve({ code, out }));
+      child.stdin.end(input);
+    });
+  const ok = async (...args: string[]) => {
+    const r = await cli(p, ...args);
+    expect(r.code, `${args.join(' ')}\n${r.out}`).toBe(0);
+    return r.out;
+  };
+  /** The words after `ravenseat` in the command a text prints: `head` is its start, a --scratchpad path stays one word. */
+  const printedCommand = (out: string, head: string, flags = '') => {
+    const m = out.match(new RegExp(`ravenseat (${head})${flags}`));
+    expect(m, `no printed command "${head}${flags}" in:\n${out}`).not.toBeNull();
+    return [...m![1].split(' '), ...(m![2] ? ['--scratchpad', m![2].trim()] : [])];
+  };
+  const at = () => new Date().toISOString();
+  const jsonl = (rows: object[]) => rows.map((r) => JSON.stringify(r)).join('\n') + '\n';
+  /** A reviewer of REV started with `message`; without an `answer` it was cut off: a start row and no report. */
+  const reviewer = (type: string, agent: string, message: string, answer?: string) => {
+    expect(message, type).toMatch(/Review binding: commit [0-9a-f]{40}, review round 1/);
+    const row = { time: at(), wave: 'queue', track: 'REV', agent_id: agent, agent_type: type };
+    const done = { ...row, event: 'done', tokens: { input: 1, output: 1 }, model: 'claude-opus-5-5' };
+    fs.appendFileSync(path.join(p.folder, 'times.jsonl'), jsonl([{ ...row, event: 'start' }, ...(answer ? [done] : [])]));
+    fs.writeFileSync(
+      path.join(p.folder, 'transcripts', 'session', 'subagents', `agent-${agent}.jsonl`),
+      jsonl([
+        { type: 'user', timestamp: at(), message: { role: 'user', content: message } },
+        ...(answer ? [{ type: 'assistant', timestamp: at(), message: { content: [{ type: 'text', text: answer }] } }] : []),
+      ]),
+    );
+  };
+  const runAttempts = async () => (await p.attempts('RUN')).map((x) => [x.id, x.state]);
+  const main = () => p.g(['rev-parse', 'main']);
+  /** The locks and merge states left in the data folder. */
+  const leftHeld = () => fs.readdirSync(p.folder).filter((n) => /^(\.mergeLock|merge\.lock|\.lockState|merge-state-.*)$/.test(n));
+
+  // The queue a full restart leaves: RUN runs (a started agent, no stop row), DEL has delivered and is not received, PARK
+  // is parked, the owner said yes to one question and no to another, MRG is received, and REV is received with one of its
+  // two reviewers reported.
+  beforeAll(async () => {
+    // The base gate: green, but while the hold file exists and MRG's file is on main it says so and waits to be killed.
+    const dir = tmp('rt24-base-gate-');
+    gate = { hold: path.join(dir, 'hold'), started: path.join(dir, 'started') };
+    const gateFile = path.join(dir, 'gate.cjs');
+    fs.writeFileSync(
+      gateFile,
+      `const fs = require('fs');\nif (fs.existsSync(${JSON.stringify(gate.hold)}) && fs.existsSync('lib/MRG.ts')) { fs.writeFileSync(${JSON.stringify(gate.started)}, 'x'); setInterval(() => {}, 1000); setTimeout(() => process.exit(1), ${FIXTURE_CAP_MS}); }\n`,
+    );
+    p = lab({
+      // missingStop: the merge stops for a reviewer that has not reported (the default only warns, and then merges).
+      config: { baseGate: { commands: [`node "${gateFile}"`] }, review: { missingStop: true } },
+      tasks: [task('RUN'), task('DEL'), task('MRG'), task('REV', { class: 'D+' }), task('PARK'), task('ASK', { depends_on: ['DEL'] })],
+    });
+    // Only this queue's own QUEUE_ values, and a Claude folder of its own: the hooks run here too.
+    const clean = cleanEnvNoGit({
+      ...Object.fromEntries(Object.entries(p.env).filter(([k]) => k.startsWith('QUEUE_'))),
+      QUEUE_LOAD: 'free=100,cpu=5',
+      RAVENSEAT_CLAUDE_DIR: path.join(p.folder, 'claude'),
+      RAVENSEAT_MANAGED_CLAUDE_MD: '',
+      RAVENSEAT_INSTRUCTIONS_TOP: p.folder,
+    });
+    for (const k of Object.keys(p.env)) delete (p.env as NodeJS.ProcessEnv)[k];
+    Object.assign(p.env, clean);
+
+    await ok('orchestrator', 'pulse', '--session', 'old');
+    await ok('start', 'RUN', '--scratchpad', p.scratch);
+    p.agentWorktree('agent-RUN', 'RUN');
+    p.hook('SubagentStart', 'run1', 'RUN');
+    for (const id of ['MRG', 'REV', 'DEL']) p.localDelivers(id);
+    // localDelivers writes the report before the start time; a real report is newer than its start.
+    const later = Date.now() / 1000 + 5;
+    fs.utimesSync(path.join(p.scratch, 'DEL', 'track-result.md'), later, later);
+    await ok('receive', 'MRG', '--scratchpad', p.scratch);
+    const received = await ok('receive', 'REV', '--scratchpad', p.scratch);
+    const messageOf = (type: string) => received.match(new RegExp(`subagent_type=ravenseat:${type} [^\\r\\n]*?message: ([^\\r\\n]+)`))?.[1] ?? '';
+    reviewer('reviewer', 'rev1', messageOf('reviewer'), 'FINDINGS H=0 M=0 L=0');
+    reviewer('reviewer-security', 'rev2', messageOf('reviewer-security'));
+    await ok('park', 'PARK', '--reason', PARK_REASON, '--by', 'owner');
+    for (const [id, text, answer] of [
+      ['Q-FORMAT', 'Which export format?', 'Yes, build csv'],
+      ['Q-CLOUD', 'Send the export to a cloud store too?', 'No, nothing leaves this machine'],
+    ]) {
+      await ok('question', id, '--text', text, '--category', 'product', '--context', 'The export needs it.', '--if-yes', 'it is built', '--if-no', 'it is not built', '--recommendation', 'yes');
+      await ok('resolve', id, '--answer', answer, '--by', 'owner');
+    }
+    await ok('handover', 'rule', RULE);
+
+    const [takeover, show, state, resolutions, handover] = await Promise.all([
+      script('queue-takeover.mjs').then((r) => r.out),
+      ok('show'),
+      ok('state'),
+      ok('resolutions'),
+      ok('handover', 'show'),
+    ]);
+    first = { takeover, show, state, resolutions, handover };
+  }, SCENARIO_MS);
+
+  it('full restart: takeover, show and the injected session text name the running and the delivered tasks', async () => {
+    expect(first.takeover).toMatch(/^ +RUN +running .*uncommitted 0 +→ (?!.*DELIVERED)/m);
+    expect(first.takeover).toMatch(/^ +DEL +running .*→ DELIVERED \(track-result\.md DONE\)/m);
+    expect(first.takeover).toMatch(/^ +MRG +review .*→ DELIVERED \(review\)/m);
+    expect(first.show).toMatch(/^ACTIVE \(4\):/m);
+    for (const [id, status] of [['RUN', 'running'], ['DEL', 'running'], ['MRG', 'review'], ['REV', 'review']])
+      expect(first.show).toMatch(new RegExp(`^ +${id} +${status} `, 'm'));
+
+    // The new session takes the role with its first pulse (hook-context binds the session that ran it); from then on the
+    // SessionStart hook injects the state. Before that it gives the owner's rules only.
+    const file = path.join(p.folder, 'new-session.jsonl');
+    const call = { type: 'tool_use', name: 'Bash', input: { command: 'ravenseat orchestrator pulse' } };
+    fs.writeFileSync(file, jsonl([{ type: 'assistant', timestamp: at(), message: { content: [call] } }]));
+    const session = { session_id: 'new-session', transcript_path: file, cwd: p.repo };
+    const injected = async () => {
+      const r = await script('hook-after-compact.mjs', JSON.stringify({ ...session, hook_event_name: 'SessionStart', source: 'compact' }));
+      expect(r.code, r.out).toBe(0);
+      return JSON.parse(r.out).hookSpecificOutput.additionalContext as string;
+    };
+    const unbound = await injected();
+    expect(unbound).toContain('Not the bound orchestrator');
+    expect(unbound).toContain(RULE);
+    await ok('orchestrator', 'pulse', '--session', `new ${RUN_MARK}`);
+    expect((await script('hook-context.mjs', JSON.stringify({ ...session, hook_event_name: 'UserPromptSubmit', prompt: 'go on' }))).code).toBe(0);
+    const text = await injected();
+    expect(text).toContain('Active tasks (4): RUN (running) Task RUN; DEL (running) Task DEL; MRG (review) Task MRG; REV (review) Task REV');
+    expect(text).toContain(RULE);
+  }, SCENARIO_MS);
+
+  it('full restart: state names the parked task with its reason; resolutions and the handover give what the owner decided and refused', () => {
+    expect(first.show).toMatch(/1 parked/);
+    const state = JSON.parse(first.state) as { parked: number; blocked: { id: string; blockers: string[] }[] };
+    expect(state.parked).toBe(1);
+    expect(state.blocked.find((b) => b.id === 'PARK')?.blockers).toEqual([`parked by owner: ${PARK_REASON} (ravenseat continue PARK)`]);
+    expect(first.resolutions).toMatch(/^Q-FORMAT .* by owner .*\n +question: Which export format\?\r?\n +answer: Yes, build csv/m);
+    expect(first.resolutions).toMatch(/^Q-CLOUD .* by owner .*\n +question: Send the export to a cloud store too\?\r?\n +answer: No, nothing leaves this machine/m);
+    expect(first.handover).toContain(RULE);
+  });
+
+  it('full restart: a second session that starts RUN again is refused, and RUN keeps its one attempt', async () => {
+    expect(await runAttempts()).toEqual([['a1', 'running']]);
+    const start = await cli(p, 'start', 'RUN');
+    expect(start.code).not.toBe(0);
+    expect(start.out).toMatch(/RUN cannot be started: status running/);
+    const fill = await cli(p, 'fill', '--ids', 'RUN', '--scratchpad', p.scratch);
+    expect(fill.code).not.toBe(0);
+    expect(fill.out).toMatch(/RUN: attempt a1 is running \(agent run1\), so a new one cannot start/);
+    expect(await runAttempts()).toEqual([['a1', 'running']]);
+    expect(p.taskOf('RUN')?.status).toBe('running');
+  }, SCENARIO_MS);
+
+  it('full restart: the printed next step receives the delivered task, and nothing else starts', async () => {
+    const pulse = await cli(p, 'pulse-check');
+    await ok(...printedCommand(pulse.out, 'receive DEL', ' --scratchpad ([^\\r\\n]+)'));
+    expect(p.taskOf('DEL')?.status).toBe('review');
+    expect(await ok('deliveries')).not.toMatch(/^DEL /m);
+    expect(['RUN', 'PARK', 'ASK'].map((id) => p.taskOf(id)?.status)).toEqual(['running', 'waiting', 'waiting']);
+    proved.push('full restart');
+  }, SCENARIO_MS);
+
+  it('crash in a merge: the printed next step finishes the merge once, with no lost or doubled commit and no lock held by nothing', async () => {
+    // main moved on while the track ran: this commit must survive, and the merged tree is new, so the gates really run.
+    fs.writeFileSync(path.join(p.repo, 'tsconfig.base.json'), '{}\n');
+    p.g(['add', '--', 'tsconfig.base.json']);
+    p.g(['commit', '-q', '-m', 'main moved on', '--', 'tsconfig.base.json']);
+    const moved = main();
+    const tip = p.g(['rev-parse', 'queue/MRG']);
+
+    fs.writeFileSync(gate.hold, 'x');
+    const merge = background(p, [path.join(SCRIPTS, 'queue.mjs'), 'merge', 'MRG', '--scratchpad', p.scratch]);
+    try {
+      await waitFor(gate.started);
+    } finally {
+      if (merge.running()) killTree(merge);
+    }
+    await merge.exited;
+    fs.rmSync(gate.hold);
+    // The crash is real: the merge commit is on main, the task is not done, and the dead merge left its lock and state.
+    expect(p.merges('MRG')).toHaveLength(1);
+    expect(p.taskOf('MRG')?.status).toBe('review');
+    expect(leftHeld()).toEqual(expect.arrayContaining(['.mergeLock', 'merge-state-MRG.json']));
+    const merged = main();
+
+    // The new session sees MRG in review and merges it; the refusal prints the command that finishes it.
+    expect(await ok('show')).toMatch(/^ +MRG +review /m);
+    const again = await cli(p, 'merge', 'MRG', '--scratchpad', p.scratch);
+    expect(again.code).not.toBe(0);
+    expect(again.out).toMatch(/MRG is still in review: the merge was cut off before the end/);
+    expect(main()).toBe(merged);
+    const next = printedCommand(again.out, 'merge MRG --resume');
+    await ok(...next);
+
+    expect(p.taskOf('MRG')?.status).toBe('done');
+    expect(main()).toBe(merged);
+    expect(p.merges('MRG')).toHaveLength(1);
+    for (const sha of [moved, tip]) expect(p.g(['merge-base', '--is-ancestor', sha, 'main'])).toBe('');
+    expect(p.g(['log', '--format=%s', 'main']).split('\n').filter((s) => s === 'feat: MRG')).toHaveLength(1);
+    expect(p.g(['show', 'main:lib/MRG.ts'])).toBe('from the track');
+    expect(leftHeld()).toEqual([]);
+    // Followed once more, the same step changes nothing.
+    expect(await ok(...next)).toContain('MRG is done; nothing to resume.');
+    expect(main()).toBe(merged);
+    expect(await runAttempts()).toEqual([['a1', 'running']]);
+    proved.push('crash in a merge');
+  }, SCENARIO_MS);
+
+  it('cut-off review: the merge asks only for the missing reviewer, and with its report the task merges once', async () => {
+    const before = main();
+    const stop = await cli(p, 'merge', 'REV', '--scratchpad', p.scratch);
+    expect(stop.code).not.toBe(0);
+    const asked = /no FINDINGS report after the last receive from ([^(]+) \(/.exec(stop.out)?.[1].split(', ');
+    expect(asked, stop.out).toEqual(['reviewer-security']);
+    expect(main()).toBe(before);
+    expect(p.taskOf('REV')?.status).toBe('review');
+
+    // "run each and let it answer": the package `show` names holds that reviewer's prompt with the review binding.
+    const pkg = /^review_package: (.+)$/m.exec(await ok('show', 'REV'))![1].trim();
+    const prompt = path.join(pkg, `reviewer-${asked![0]}.md`);
+    const binding = /Review binding: [^\r\n]+/.exec(fs.readFileSync(prompt, 'utf8'))?.[0] ?? '';
+    reviewer(asked![0], 'rev3', `Your review task is in ${prompt}: read it first and follow it. ${binding}`, 'FINDINGS H=0 M=0 L=0');
+
+    await ok('merge', 'REV', '--scratchpad', p.scratch);
+    expect(p.taskOf('REV')?.status).toBe('done');
+    expect(p.merges('REV')).toHaveLength(1);
+    expect(p.g(['show', 'main:lib/REV.ts'])).toBe('from the track');
+    expect(leftHeld()).toEqual([]);
+    proved.push('cut-off review');
+  }, SCENARIO_MS);
+
+  it('the proof itself: every scenario ran to its end, and nothing was written to a real queue', () => {
+    expect(proved, 'a scenario that was skipped or stopped is not proved').toEqual(SCENARIOS);
+    // Every place the commands were given is in this run's temporary folder.
+    for (const key of ['QUEUE_FOLDER', 'QUEUE_CONFIG', 'QUEUE_GIT', 'QUEUE_ROOT', 'QUEUE_TIME_LOG', 'QUEUE_SCRATCHPAD', 'QUEUE_TRANSCRIPTS'])
+      expect((p.env as NodeJS.ProcessEnv)[key], key).toContain(RUN_MARK);
+    // The run's mark is in what this block wrote (the control), and in no data file of the checkout's own queue: the main
+    // tree's and this worktree's. Other sessions may write there meanwhile, so the mark is looked for, not a change.
+    const holdsMark = (file: string) => fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(RUN_MARK);
+    const names = ['queue.json', 'handover.json', 'orchestrator.json'];
+    expect(names.map((n) => holdsMark(path.join(p.folder, n)))).toEqual([true, true, true]);
+    const tree = path.resolve(__dirname, '..', '..', '..', '..');
+    const common = execFileSync('git', ['-C', tree, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { env: cleanEnvNoGit(), encoding: 'utf8', windowsHide: true });
+    const real = [tree, path.dirname(common.trim())].flatMap((root) => ['scripts/.queue', '.ravenseat'].flatMap((d) => names.map((n) => path.join(root, d, n))));
+    expect(real.filter(holdsMark)).toEqual([]);
+  });
 });
