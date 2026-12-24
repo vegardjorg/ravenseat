@@ -294,6 +294,8 @@ export const PRODUCT_TEMP = [
   'ravenseat-redteam-',
   'ravenseat-test-run-',
   'ravenseat-test-phase-',
+  'ravenseat-test-width-', // scripts/lib/testWidth.mjs: the markers of the test runs that are active now, one folder per user
+  'ravenseat-plugin.json', // lib/pluginManifest.js MANIFEST_FILE: a file in a plugin's folder, not a temp folder
   'ravenseat-node-compile-cache-', // one per day, tidied by scripts/test-env.mjs (with the old folder without a date)
   'queue-common.md', // with queue-fill.json: files fill writes in the scratchpad (cli/run.mjs), by default under queue-track
   'queue-fill.json',
