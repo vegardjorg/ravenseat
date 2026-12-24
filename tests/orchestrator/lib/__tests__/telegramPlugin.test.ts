@@ -20,6 +20,7 @@ const IB = require(`${LIB}/pluginInbox.js`);
 const PM = require(`${LIB}/pluginManifest.js`);
 const HC = require(`${LIB}/hookCatalog.js`);
 const UH = require(`${LIB}/userHooks.js`);
+const CF = require(`${LIB}/controlFiles.js`);
 const TG = await import('../../../../plugin/docs/queue/hooks-examples/telegram/index.mjs');
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -50,7 +51,7 @@ function fakeTelegram(clock: { now: number }) {
     getUpdates: (b) => {
       if (b.offset !== undefined) t.updates = t.updates.filter((u: Any) => u.update_id >= b.offset);
       if (!t.updates.length) clock.now += b.timeout * 1000;
-      return t.updates.slice(0, b.limit);
+      return t.updates.slice(0, t.limit ?? b.limit);
     },
     sendMessage: (b) => {
       const id = t.nextMessage++;
@@ -137,7 +138,7 @@ async function project({ paired = true, may = ['owner-answer'] as string[] } = {
     }
   };
   p.rows = () => (fs.existsSync(path.join(folder, UH.LOG_FILE)) ? fs.readFileSync(path.join(folder, UH.LOG_FILE), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
-  p.stateFile = path.join(root, '.ravenseat', 'hooks', '.telegram', 'state.json');
+  p.stateFile = path.join(root, '.ravenseat', 'telegram', 'state.json');
   p.state = () => JSON.parse(fs.readFileSync(p.stateFile, 'utf8'));
   p.pair = async (from = OWNER) => {
     const { code } = IB.pair(folder, 'telegram', { now: p.now });
@@ -300,6 +301,20 @@ describe('acceptance 3: a question answered on the board', () => {
     expect(p.tg.find('Q-2')).toEqual([]);
   });
 
+  it('a message you deleted in the chat is not tried again, and what comes after it is shown', async () => {
+    const p = await project();
+    p.ask('Q-1');
+    await p.look();
+    p.tg.fail = (method: string) => (method === 'editMessageText' ? { status: 400 } : null);
+    p.answer('Q-1', 'Red');
+    p.ask('Q-2');
+    await p.look(3 * MIN);
+    expect(p.tg.of('editMessageText')).toHaveLength(1);
+    expect(p.tg.find('Question Q-2')).toHaveLength(1);
+    expect(p.tg.find('could not be shown')).toEqual([]);
+    expect(p.errs).toEqual([]);
+  });
+
   it('a question that was reworded or taken back closes at the tap', async () => {
     const p = await project();
     p.ask('Q-1');
@@ -347,6 +362,27 @@ describe('acceptance 5: the commands', () => {
     expect(p.tg.tooFast).toBe(0);
   });
 
+  it('a command with its slash is a command also as a reply, and never the answer to that question', async () => {
+    const p = await project();
+    p.ask('Q-1');
+    await p.look();
+    p.tg.say('/pause', { replyTo: p.tg.find('Q-1')[0].id });
+    p.tg.say('/status', { replyTo: 5 });
+    await p.look();
+    expect(p.ran.map((a: string[]) => a[0])).toEqual(['pause']);
+    expect(p.queue.resolved).toEqual([]);
+    expect(p.tg.find('Running 1, waiting 0')).toHaveLength(1);
+  });
+
+  it('a reply of exactly 2000 characters is taken whole', async () => {
+    const p = await project();
+    p.ask('Q-1');
+    await p.look();
+    p.tg.say('y'.repeat(2_000), { replyTo: p.tg.find('Q-1')[0].id });
+    await p.look();
+    expect(p.queue.resolutions['Q-1']?.answer).toBe('y'.repeat(2_000));
+  });
+
   it('the first look skips messages older than 10 minutes', () => {
     const o = { paired: true, first: true, now: START };
     const u = (ago: number) => ({ update_id: 1, message: { message_id: 1, from: { id: 1 }, chat: { id: 1, type: 'private' }, text: '/pause', date: (START - ago) / 1000 } });
@@ -380,6 +416,17 @@ describe('acceptance 6: Telegram is down', () => {
     expect(PP.pausedBy(p.folder, 'telegram')).toBeNull();
     expect(p.batches.filter((b: Any) => b.n > 0 && b.code !== 0)).toEqual([]);
     expect(p.tg.tooFast).toBe(0);
+  });
+
+  it('what came of a message is said once, also when the looks after it fail', async () => {
+    const p = await project();
+    p.tg.say('/status');
+    p.tg.fail = () => (p.outs.some((o: Any) => o.inbox.some((m: Any) => m.text === '/status')) ? 'down' : null);
+    await p.look(5 * MIN);
+    expect(p.errs.length).toBeGreaterThan(2);
+    p.tg.fail = null;
+    await p.look(6 * MIN);
+    expect(p.tg.find('Running 1, waiting 0')).toHaveLength(1);
   });
 
   it('a 429 waits as long as Telegram says: from the answer first, else the header', async () => {
@@ -499,5 +546,54 @@ describe('acceptance 7 and 8: no power but owner-answer, and no token anywhere',
     await p.look(2 * MIN);
     expect(p.ran).toHaveLength(40);
     for (const out of p.outs) expect(Buffer.byteLength(JSON.stringify(out))).toBeLessThan(64 * 1024);
+  });
+
+  it('at most 50 messages go on at a time, and many messages from strangers do not keep out yours', async () => {
+    const p = await project();
+    p.tg.limit = 1_000; // Telegram gives more than was asked for
+    const before = p.outs.length;
+    for (let i = 0; i < 60; i += 1) p.tg.say('/status');
+    await p.look();
+    expect(p.outs.slice(before).map((o: Any) => o.inbox.length)).toEqual([50, 10]);
+    p.tg.limit = undefined;
+    for (let i = 0; i < 120; i += 1) p.tg.say('/pause', { from: 666 });
+    p.tg.say('/resume');
+    await p.look(4 * MIN);
+    expect(p.ran.map((a: string[]) => a[0])).toEqual(['resume']);
+  });
+});
+
+describe('the state file', () => {
+  it('is no control file, so a task that runs meanwhile gets no warning, and its folder ignores itself in git', async () => {
+    const p = await project({ paired: false });
+    const before = CF.fingerprint({ mainTree: p.root });
+    expect(Object.keys(before.files)).toContain('.ravenseat/hooks/telegram/index.mjs');
+    await p.pair();
+    p.ask('Q-1');
+    await p.look();
+    expect(Object.keys(p.state().items)).toHaveLength(1);
+    expect(CF.compare(before, CF.fingerprint({ mainTree: p.root }))).toEqual([]);
+    expect(fs.readFileSync(path.join(path.dirname(p.stateFile), '.gitignore'), 'utf8')).toBe('*\n');
+  });
+
+  it.each([
+    ['held by a reader for a moment', 'EPERM', 2, 3, 0],
+    ['held all the time', 'EBUSY', 99, 5, 1],
+    ['another error', 'ENOSPC', 99, 1, 1],
+  ])('%s: the rename is tried again only when that can help, and no tmp file is left', async (_what, code, fails, tries, exit) => {
+    const p = await project();
+    const before = fs.readFileSync(p.stateFile, 'utf8');
+    let n = 0;
+    const rename = async (from: string, to: string) => {
+      n += 1;
+      if (n <= fails) throw Object.assign(new Error('no'), { code });
+      fs.renameSync(from, to);
+    };
+    const event = { id: 'e', name: 'question.opened', task: null, data: { question: 'Q-9', text: 'x', code: 'ABCD2345', choices: [] } };
+    const r = await TG.run({ schema: 'ravenseat.events.v1', events: [event], inbox: { paired: true, cursor: 1, replies: [] } }, { env: p.env, dir: path.join(p.root, '.ravenseat', 'hooks', 'telegram'), sleep: async () => {}, rename });
+    expect([n, r]).toEqual([tries, exit ? { code: 1, err: TG.LINES.state } : { code: 0 }]);
+    expect(fs.readdirSync(path.dirname(p.stateFile)).sort()).toEqual(['.gitignore', 'state.json']);
+    if (exit) expect(fs.readFileSync(p.stateFile, 'utf8')).toBe(before);
+    else expect(p.state().items.ABCD2345).toMatchObject({ id: 'Q-9' });
   });
 });

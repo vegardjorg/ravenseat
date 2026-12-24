@@ -14,8 +14,8 @@
 // ONCE: an update's own id is the message id, and Ravenseat uses an id once. Its cursor is the update to read from next.
 // If Telegram took a message but its answer was lost, that message is sent once more: twice is better than never.
 //
-// THE STATE is in .ravenseat/hooks/.telegram/state.json: your chat id and the texts shown and not yet shown. The folder ignores itself
-// in git. THE TOKEN comes from TELEGRAM_BOT_TOKEN. It is part of every address, so no error of a request is ever printed:
+// THE STATE is in .ravenseat/telegram/state.json: your chat id and the texts shown and not yet shown. The folder ignores itself in git.
+// It is not under .ravenseat/hooks: Ravenseat warns when a file there changes while a task runs. THE TOKEN comes from TELEGRAM_BOT_TOKEN. It is part of every address, so no error of a request is ever printed:
 // only the fixed texts in LINES are. It is sent to api.telegram.org only, and no redirect is followed.
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -74,10 +74,11 @@ export function cut(v, max) {
 /**
  * chat: the paired user's chat id, or null. items: code -> a question or task shown or to be shown: { kind, id, text, buttons, note,
  * closed, messageId, dirty }; dirty: Telegram has not got it as it is now. notes: plain messages to send: { text, chat?, about? }.
- * asked: update id -> { chat, code, tap } of a message Ravenseat has not answered yet. notBefore: when a 429 ends. trouble: the
+ * asked: update id -> { chat, code, tap } of a message Ravenseat has not answered yet. taken: the replies of the last batch, as text:
+ * after a look that failed they come again. notBefore: when a 429 ends. trouble: the
  * failure that was printed last, a key of LINES.
  */
-const EMPTY = { chat: null, items: {}, notes: [], asked: {}, notBefore: 0, trouble: null };
+const EMPTY = { chat: null, items: {}, notes: [], asked: {}, taken: [], notBefore: 0, trouble: null };
 
 function readState(file) {
   let text;
@@ -98,6 +99,7 @@ function readState(file) {
     items: isMap(s?.items) ? s.items : {},
     notes: Array.isArray(s?.notes) ? s.notes : [],
     asked: isMap(s?.asked) ? s.asked : {},
+    taken: Array.isArray(s?.taken) ? s.taken : [],
     notBefore: Number(s?.notBefore) || 0,
     trouble: typeof s?.trouble === 'string' ? s.trouble : null,
   };
@@ -106,7 +108,7 @@ function readState(file) {
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Writes the state with a rename, so a crash never leaves half a file. A rename on Windows can fail while someone reads. */
-async function writeState(file, state) {
+async function writeState(file, state, { rename, sleep }) {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true });
   if (!fs.existsSync(path.join(dir, '.gitignore'))) fs.writeFileSync(path.join(dir, '.gitignore'), '*\n');
@@ -115,11 +117,11 @@ async function writeState(file, state) {
     fs.writeFileSync(tmp, `${JSON.stringify(state, null, 1)}\n`, { mode: 0o600 });
     for (let i = 1; ; i += 1) {
       try {
-        await fs.promises.rename(tmp, file);
+        await rename(tmp, file);
         return;
       } catch (e) {
         if (i === 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(e?.code)) throw e;
-        await pause(50 * i);
+        await sleep(50 * i);
       }
     }
   } finally {
@@ -225,7 +227,11 @@ function takeReply(state, r) {
 /** Takes in what a batch says. The replies first: what the queue itself says about a question then has the last word. */
 function takeBatch(state, { events, inbox }) {
   if (inbox && !inbox.paired) Object.assign(state, { chat: null, items: {}, notes: state.notes.filter((n) => n.chat) });
-  for (const r of Array.isArray(inbox?.replies) ? inbox.replies : []) takeReply(state, r);
+  if (inbox) {
+    const replies = Array.isArray(inbox.replies) ? inbox.replies : [];
+    for (const r of replies) if (!state.taken.includes(JSON.stringify(r))) takeReply(state, r);
+    state.taken = replies.map((r) => JSON.stringify(r));
+  }
   if (inbox?.paired || (!inbox && state.chat)) for (const e of events) takeEvent(state, e);
   // Decided before it was ever shown: there is nothing to show.
   for (const [code, x] of Object.entries(state.items)) if (x.closed && !x.messageId) delete state.items[code];
@@ -402,22 +408,22 @@ async function look(ctx, state, { paired, cursor }) {
 /**
  * One run of the plugin, for one batch.
  * @param {object} batch ravenseat.events.v1
- * @param {{ env?: object, dir?: string, send?: typeof fetch, now?: () => number, sleep?: (ms: number) => Promise<void> }} [o] dir: the plugin's folder
+ * @param {{ env?: object, dir?: string, send?: typeof fetch, now?: () => number, sleep?: (ms: number) => Promise<void>, rename?: typeof fs.promises.rename }} [o] dir: the plugin's folder
  * @returns {Promise<{ code: number, out?: object|null, err?: string }>} out: the answer; err: one of LINES
  */
-export async function run(batch, { env = process.env, dir = env.RAVENSEAT_PLUGIN_DIR || path.dirname(fileURLToPath(import.meta.url)), send = fetch, now = Date.now, sleep = pause } = {}) {
+export async function run(batch, { env = process.env, dir = env.RAVENSEAT_PLUGIN_DIR || path.dirname(fileURLToPath(import.meta.url)), send = fetch, now = Date.now, sleep = pause, rename = fs.promises.rename } = {}) {
   const bad = (kind) => ({ code: 1, err: LINES[kind] });
   if (batch?.schema !== 'ravenseat.events.v1' || !Array.isArray(batch.events)) return bad('noBatch');
   const inbox = isMap(batch.inbox) ? batch.inbox : null;
   const looks = !batch.events.length;
   if (looks && !inbox) return bad('noPower');
-  const file = path.join(path.dirname(dir), '.telegram', 'state.json');
+  const file = path.resolve(dir, '..', '..', 'telegram', 'state.json'); // dir is .ravenseat/hooks/telegram
   try {
     const state = readState(file);
     let saved = JSON.stringify(state);
     const save = async (s) => {
       const text = JSON.stringify(s);
-      if (text !== saved) await writeState(file, s);
+      if (text !== saved) await writeState(file, s, { rename, sleep });
       saved = text;
     };
     takeBatch(state, { events: batch.events, inbox });

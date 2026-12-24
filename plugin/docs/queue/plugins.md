@@ -175,7 +175,8 @@ marked. Tap a choice, or reply to the message with your own words. A proposed ta
 - To talk with Claude itself from your phone, use Claude Code's Channels or Remote Control. This plugin only carries the queue's
   questions and your answers.
 - The question texts go to Telegram, which can read what a bot sends. Your chat id and the shown texts are kept in
-  `.ravenseat/hooks/.telegram/`, which git ignores. The token is never written to a file, a log or an error.
+  `.ravenseat/telegram/`, which git ignores. The plugin never writes the token to a file, a log or an error.
+- Do not set `NODE_DEBUG` to `fetch` or `undici` where the queue runs: Node itself can then print the address with the token.
 
 ## The folder
 

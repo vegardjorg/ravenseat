@@ -456,42 +456,39 @@ describe('queue.mjs: add/edit reject, state/show give notices, resolve writes th
 const LIB ='../../../../plugin/scripts/orchestrator/lib';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
-const IB: Any = require(`${LIB}/pluginInbox.js`);
-const PP: Any = require(`${LIB}/pluginPump.js`);
-const OW: Any = require(`${LIB}/ownerWait.js`);
-const QD: Any = require(`${LIB}/queueDiff.js`);
-const HC: Any = require(`${LIB}/hookCatalog.js`);
-const UH: Any = require(`${LIB}/userHooks.js`);
+const [IB, PP, OW, QD, HC, UH]: Any[] = ['pluginInbox', 'pluginPump', 'ownerWait', 'queueDiff', 'hookCatalog', 'userHooks'].map((f) => require(`${LIB}/${f}.js`));
 
-it.each(['lite', 'full'])("%s mode: saves the answer as the owner's with service and message id, wakes ravenseat wait, and gives no protected file", (mode) => {
+/** A project with this config and queue, and the environment the real commands get in it. */
+function chatProject(config: { mode: string; protectedPaths?: string[] }, queue: object) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'rs-inbox-')));
   onTestFinished(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const folder = join(root, 'data');
   const configFile = join(root, 'queue.config.json');
-  writeFileSync(configFile, JSON.stringify({ mode, protectedPaths: ['hooks/', '.github/'] }));
-  const { file } = seedQueue(folder, {
-    mode: mode as Any,
-    after: (q) =>
-      void Object.assign(q, {
-        tasks: [
-          { id: 'A-1', status: 'waiting', title: 'One', mission: 'Fix the build.', waiting_on: ['Q-5'], approved_by: 'owner', approved: T1 },
-          { id: 'P-1', status: 'proposed', title: 'A proposal', mission: 'Do it', added_by: 'A-1', owned_files: ['src/a.js'] },
-          { id: 'P-2', status: 'proposed', title: 'With a hook', mission: 'Do it', added_by: 'A-1', owned_files: ['hooks/a.js'] },
-          { id: 'P-3', status: 'proposed', title: 'With a command', mission: 'Do it', added_by: 'A-1', done_when: 'node x.mjs' },
-          { id: 'P-4', status: 'proposed', title: 'Four', mission: 'Do it', added_by: 'A-1' },
-          { id: 'P-5', status: 'proposed', title: 'Five', mission: 'Do it', added_by: 'A-1' },
-        ],
-        question: { 'Q-4': { text: 'Which day?' }, 'Q-5': { text: 'How?' }, 'Q-2': { text: 'What name?' }, 'Q-3': { text: 'Add it?', choices: ['Yes, add', 'No'], actions: { 'Yes, add': { task: 'A-1', addFiles: ['hooks/a.js'] } } } },
-      }),
-  });
-  const read = () => JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(configFile, JSON.stringify(config));
+  const { file } = seedQueue(folder, { mode: config.mode as Any, after: (q) => void Object.assign(q, queue) });
   const env: NodeJS.ProcessEnv = { ...PP.readerEnv(process.env), QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile };
   // Hermetic (HE-1): the real commands never see the parent's git, home or track.
   for (const k of Object.keys(env)) if (/^(GIT_|RAVENSEAT_)/i.test(k) || k.toUpperCase() === 'HOME') delete env[k];
+  return { root, folder, configFile, env, read: () => JSON.parse(readFileSync(file, 'utf8')) };
+}
+const NOTHING_SEEN = { mark: '', tasks: {}, archived: {}, open: [], resolved: [], plans: null };
+
+it.each(['lite', 'full'])("%s mode: saves the answer as the owner's with service and message id, wakes ravenseat wait, and gives no protected file", (mode) => {
+  const { root, folder, env, read } = chatProject({ mode, protectedPaths: ['hooks/', '.github/'] }, {
+    tasks: [
+      { id: 'A-1', status: 'waiting', title: 'One', mission: 'Fix the build.', waiting_on: ['Q-5'], approved_by: 'owner', approved: T1 },
+      { id: 'P-1', status: 'proposed', title: 'A proposal', mission: 'Do it', added_by: 'A-1', owned_files: ['src/a.js'] },
+      { id: 'P-2', status: 'proposed', title: 'With a hook', mission: 'Do it', added_by: 'A-1', owned_files: ['hooks/a.js'] },
+      { id: 'P-3', status: 'proposed', title: 'With a command', mission: 'Do it', added_by: 'A-1', done_when: 'node x.mjs' },
+      { id: 'P-4', status: 'proposed', title: 'Four', mission: 'Do it', added_by: 'A-1' },
+      { id: 'P-5', status: 'proposed', title: 'Five', mission: 'Do it', added_by: 'A-1' },
+    ],
+    question: { 'Q-4': { text: 'Which day?' }, 'Q-5': { text: 'How?' }, 'Q-2': { text: 'What name?' }, 'Q-3': { text: 'Add it?', choices: ['Yes, add', 'No'], actions: { 'Yes, add': { task: 'A-1', addFiles: ['hooks/a.js'] } } } },
+  });
   const rows: Any[] = [];
   const give = (...list: Any[]) => IB.apply({ name: 'chat', plugin: 'chat', may: ['owner-answer'] }, { list: list.map((m) => ({ from: 4711, ...m })) }, { root, folder, env, log: (r: Any) => rows.push(r) });
   give({ messageId: 'p', text: IB.pair(folder, 'chat').code });
-  const { events } = QD.diff({ mark: '', tasks: {}, archived: {}, open: [], resolved: [], plans: null }, QD.read(folder));
+  const { events } = QD.diff(NOTHING_SEEN, QD.read(folder));
   const code = Object.fromEntries(IB.forBatch(folder, 'chat', events, read()).events.map((e: Any) => [e.data.question ?? e.task, e.data.code]));
   const base = OW.snapshot(read());
   rows.length = 0;
@@ -554,27 +551,18 @@ it.each(['lite', 'full'])("%s mode: saves the answer as the owner's with service
 // PLUGIN-TELEGRAM-1: the shipped plugin as its own process, against a stand-in for Telegram on this machine, up to the real queue
 // command. The rules are in telegramPlugin.test.ts.
 it('the telegram plugin: turned on, paired, a question sent, and a tap that answers it in queue.json', async () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'rs-telegram-')));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
-  const folder = join(root, 'data');
-  const configFile = join(root, 'queue.config.json');
-  writeFileSync(configFile, JSON.stringify({ mode: 'lite' }));
-  const { file } = seedQueue(folder, { mode: 'lite' as Any, after: (q) => void Object.assign(q, { tasks: [], question: { 'Q-1': { text: 'Blue or red?', choices: ['Blue', 'Red'] } } }) });
-  const read = () => JSON.parse(readFileSync(file, 'utf8'));
-
+  const { root, folder, configFile, env, read } = chatProject({ mode: 'lite' }, { tasks: [], question: { 'Q-1': { text: 'Blue or red?', choices: ['Blue', 'Red'] } } });
   const updates: Any[] = [];
   const calls: Any[] = [];
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
     let text = '';
-    req.on('data', (d) => (text += d));
-    req.on('end', () => {
-      const method = String(req.url).split('/').at(-1);
-      const body = JSON.parse(text);
-      if (method !== 'getUpdates') calls.push({ method, ...body });
-      const result = method === 'getUpdates' ? updates.filter((u) => u.update_id >= (body.offset ?? 0)) : { message_id: 70 + calls.length };
-      const known = String(req.url).startsWith('/bot1:fake-telegram-token/');
-      res.writeHead(known ? 200 : 401, { 'content-type': 'application/json' }).end(JSON.stringify(known ? { ok: true, result } : { ok: false }));
-    });
+    for await (const d of req) text += d;
+    const method = String(req.url).split('/').at(-1);
+    const body = JSON.parse(text);
+    if (method !== 'getUpdates') calls.push({ method, ...body });
+    const result = method === 'getUpdates' ? updates.filter((u) => u.update_id >= (body.offset ?? 0)) : { message_id: 70 + calls.length };
+    const known = String(req.url).startsWith('/bot1:fake-telegram-token/');
+    res.writeHead(known ? 200 : 401, { 'content-type': 'application/json' }).end(JSON.stringify(known ? { ok: true, result } : { ok: false }));
   });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   onTestFinished(() => void server.close());
@@ -583,8 +571,7 @@ it('the telegram plugin: turned on, paired, a question sent, and a tap that answ
   const [watcher] = UH.readWatchers(JSON.parse(readFileSync(configFile, 'utf8'))).watchers;
   // This test is the reader. With the plugin still on, the queue command would start a real one in the background.
   writeFileSync(configFile, JSON.stringify({ mode: 'lite' }));
-  const env: NodeJS.ProcessEnv = { ...PP.readerEnv(process.env), QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, TELEGRAM_BOT_TOKEN: '1:fake-telegram-token', RAVENSEAT_TELEGRAM_TEST_SERVER: `http://127.0.0.1:${(server.address() as Any).port}` };
-  for (const k of Object.keys(env)) if (/^(GIT_|RAVENSEAT_(?!TELEGRAM))/i.test(k) || k.toUpperCase() === 'HOME') delete env[k];
+  Object.assign(env, { TELEGRAM_BOT_TOKEN: '1:fake-telegram-token', RAVENSEAT_TELEGRAM_TEST_SERVER: `http://127.0.0.1:${(server.address() as Any).port}` });
   /** One run, as the reader gives it: the batch with its inbox, and its answer taken in. */
   const run = async (events: Any[] = []) => {
     const x = IB.forBatch(folder, 'telegram', events, read());
@@ -596,11 +583,10 @@ it('the telegram plugin: turned on, paired, a question sent, and a tap that answ
   const sender = { from: { id: 4711 }, chat: { id: 4711, type: 'private' }, date: Math.floor(Date.now() / 1000) };
   updates.push({ update_id: 1, message: { message_id: 1, ...sender, text: `/start ${IB.pair(folder, 'telegram').code}` } });
   await run();
-  await run(QD.diff({ mark: '', tasks: {}, archived: {}, open: [], resolved: [], plans: null }, QD.read(folder)).events);
-  // The next look sends what waits and finds the tap.
-  updates.push({ update_id: 2, callback_query: { id: 't', from: { id: 4711 }, message: { message_id: 72, ...sender }, data: '' } });
-  const tapped = updates[1].callback_query;
-  Object.defineProperty(tapped, 'data', { enumerable: true, get: () => calls.find((c) => c.reply_markup)?.reply_markup.inline_keyboard[1][0].callback_data ?? '' });
+  await run(QD.diff(NOTHING_SEEN, QD.read(folder)).events);
+  await run(); // sends the question
+  const red = calls.at(-1).reply_markup.inline_keyboard[1][0].callback_data;
+  updates.push({ update_id: 2, callback_query: { id: 't', from: { id: 4711 }, message: { message_id: 72, ...sender }, data: red } });
   await run();
   expect(read().resolutions['Q-1']).toMatchObject({ answer: 'Red', by: 'owner', via: { service: 'telegram', messageId: '2' } });
   await run();
