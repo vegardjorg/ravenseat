@@ -629,6 +629,14 @@ describe('add from link', () => {
     expect(($('plugin-link') as HTMLInputElement).value).toBe('');
   });
 
+  it('shows owner-answer unticked, with a line that says so', async () => {
+    await board();
+    onPlugin = () => ({ body: look({ powers: [{ power: 'owner-answer', why: null, what: 'takes messages as yours', known: true }, { power: 'approve', why: null, what: 'x', known: true }] }) });
+    await lookUp();
+    expect([...dialog().querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].map((b) => [b.value, b.checked])).toEqual([['approve', true], ['owner-answer', false]]);
+    expect(text(dialog())).toContain('owner-answer is not ticked');
+  });
+
   it('gives push-force when the user ticks it in the same dialog', async () => {
     await board();
     await lookUp();

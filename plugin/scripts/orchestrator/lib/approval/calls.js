@@ -235,10 +235,13 @@ function builtIn(call, word) {
   return SC.isBuiltWord(word) && !(typeof call?.line === 'string' && singleQuotedLiteral(word, call.line));
 }
 
-/** PLUGIN-PUSH-1: the powers a plugin gets from Claude only on the owner's yes (userHookPowers.js): a push with no checks, or a forced one. */
-const ASKED_POWERS = Object.freeze(['push-override', 'push-force', 'all']);
-/** PLUGIN-PUSH-1: `--may` with one of them, or with a value known only at run time, for a part the reading cannot see into. */
-const POWER_TOKEN = /--may\b[\s=]+["'\\]*(?:[$`]|[\w, -]{0,120}?\b(?:push-override|push-force|all)\b)/i;
+/**
+ * PLUGIN-PUSH-1: the powers a plugin gets from Claude only on the owner's yes (userHookPowers.js): a push with no checks, or a
+ * forced one, and (PLUGIN-INBOX-1, owner 24.12) the one to answer as the owner.
+ */
+const ASKED_POWERS = Object.freeze(['push-override', 'push-force', 'owner-answer', 'all']);
+/** PLUGIN-PUSH-1: `--may` with one of them, or with a value known only at run time, or `plugins pair`, for a part the reading cannot see into. */
+const POWER_TOKEN = /--may\b[\s=]+["'\\]*(?:[$`]|[\w, -]{0,120}?\b(?:push-override|push-force|owner-answer|all)\b)|\b(?:plugins|hooks)["'\\]*\s+["'\\]*pair\b/i;
 
 /** PLUGIN-PUSH-1: a pattern of file names, which the shell fills in (a brace list ends the reading: findings.js powerUnread). */
 const GLOB_WORD = /[*?]|\[[^\]\s]*\]/;
@@ -262,8 +265,9 @@ function targetOf(target) {
 
 /**
  * PLUGIN-PUSH-1: the ASKED_POWERS a `plugins` or `hooks` command gives, or null when it gives none: { sub, plugin, from,
- * powers, unread }. By name in any --may; and, for `update --yes`, the ones the plugin already has, since its new code gets
- * them. unread: a word known only at run time (also a GLOB_WORD) may give one. plugin and from: targetOf.
+ * powers, unread }. By name in any --may; for `update --yes`, the ones the plugin already has, since its new code gets
+ * them; and for `pair`, owner-answer: the chat user it pairs then answers as the owner. unread: a word known only at run
+ * time (also a GLOB_WORD) may give one. plugin and from: targetOf.
  * @param {string[]} words the words after the CLI's name, without --owner-said and --reading
  * @param {{ line?: string, held?: (name: string|null) => string[] }} [o] held: the powers a plugin has now (null: any plugin)
  */
@@ -275,7 +279,9 @@ function pluginPowerOf(words, { line = '', held = () => [] } = {}) {
   const given = valuesOf([sub, target, ...rest], '--may').flatMap((v) => v.split(',')).map((v) => v.trim().toLowerCase());
   const powers = new Set(given.filter((w) => ASKED_POWERS.includes(w)));
   // An unquoted variable can hold more than one word, so the line's own text is looked at too.
-  let unread = given.some(built) || ([name, sub, target].some(built) && /push-(?:override|force)|--may\b[^;&|\n]{0,200}\ball\b/i.test(line));
+  let unread = given.some(built) || ([name, sub, target].some(built) && /push-(?:override|force)|owner-answer|\bpair\b|--may\b[^;&|\n]{0,200}\ball\b/i.test(line));
+  // Its help pairs nobody (cli/hooks.mjs parseHooksArgs reads the same two words first).
+  if (may(sub, ['pair']) && !built(sub) && ![target, ...rest].some((w) => w === '--help' || w === '-h')) powers.add('owner-answer');
   if (may(sub, ['add', 'update'])) {
     unread ||= rest.some(built);
     if (may(sub, ['update']) && (rest.includes('--yes') || [sub, target, ...rest].some(built))) {

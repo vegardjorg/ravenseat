@@ -297,6 +297,30 @@ describe('ownerPoints and openPoints: an owner answer newer than the report is a
   });
 });
 
+// PLUGIN-INBOX-1: the rest keeps an answer from a chat, but a file only that answer (or its question) names is not granted to it.
+describe('an answer from a chat in the rest task', () => {
+  const GD = require('../../../../plugin/scripts/orchestrator/lib/grantDecision.js');
+  const FILE = 'docs/CLAUDE.md';
+  const diff = `diff --git a/${FILE} b/${FILE}\n--- a/${FILE}\n+++ b/${FILE}\n@@ -1 +1 @@\n-Old words.\n+New words.\n`;
+  const rest = (via?: object) => {
+    const task = A({ waiting_on: ['Q-1'] });
+    const time = '2026-10-10T10:00:00.000Z';
+    const queue = { question: { 'Q-1': { text: `Which one?\n${FILE}?` } }, resolved: ['Q-1'], resolutions: { 'Q-1': { time, answer: `Yes\nadd ${FILE}`, by: 'owner', ...(via ? { via } : {}) } } };
+    const p = PS.openPoints({ report: '', owner: PS.ownerPoints(task, queue, null) });
+    return PS.buildRest(task, { id: 'A-REST', mission: PS.restMission({ task, rest: p.text, known: p.open === true }), questions: p.questions });
+  };
+  const decide = (o: object) => GD.grantDecision(o, FILE, { config: {}, protectedPaths: ['CLAUDE.md'], diff, realPath: (x: string) => x, readText: () => null, readMission: () => null });
+
+  it('is there with its mark and gives no file; the same answer from the board gives it as before', () => {
+    const chat = rest({ service: 'chat', messageId: '1' });
+    expect(chat.waiting_on).toEqual(['Q-1']);
+    expect(chat.mission).toContain(`- OWNER_ANSWER Q-1 (2026-10-10, chat): "Yes add ${FILE}"`);
+    expect(decide(chat)).toMatchObject({ decision: 'ask' });
+    expect(rest().mission).toContain(`Answer: "Yes\nadd ${FILE}" (owner, `);
+    expect(decide(rest())).toMatchObject({ decision: 'grant', rule: 'text-edit' });
+  });
+});
+
 describe('restSection', () => {
   it('takes the Not done section with its subsections, up to the next heading of its level', () => {
     const s = PS.restSection(REPORT);

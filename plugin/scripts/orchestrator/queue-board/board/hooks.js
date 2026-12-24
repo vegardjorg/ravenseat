@@ -310,13 +310,13 @@ function pluginDialog({ title, body, buttons }) {
 const pluginFact = (label, ...value) => [el('dt', { text: label }), el('dd', null, value)];
 
 /**
- * The powers to say yes to: all ticked, each can be unticked. push-force stands in a list of its own and is not ticked
- * (owner 23.12): the user ticks it. Answers { nodes, may }: may() is what is ticked now. A power this version cannot give
+ * The powers to say yes to: all ticked, each can be unticked. push-force and owner-answer stand in a list of their own
+ * and are not ticked (owner 23.12): the user ticks them. Answers { nodes, may }: may() is what is ticked now. A power this version cannot give
  * is named, with no box.
  */
 function powerChoices(powers) {
   const boxes = [];
-  const force = (p) => p.power === 'push-force';
+  const force = (p) => ['push-force', 'owner-answer'].includes(p.power);
   const row = (p) => {
     const words = [el('strong', { text: p.power }), p.what ? `: ${p.what}` : '', p.why ? el('span', { class: 'plugin-why', text: `The plugin says why: ${p.why}` }) : null];
     if (!p.known) return el('li', null, words, el('span', { class: 'plugin-why', text: 'This version of Ravenseat cannot give it.' }));
@@ -329,7 +329,7 @@ function powerChoices(powers) {
   return {
     nodes: [
       list(powers.filter((p) => !force(p))),
-      strong.some((p) => p.known) ? el('p', { text: 'push-force is not ticked. Tick it yourself if you want to give it.' }) : null,
+      ...strong.filter((p) => p.known).map((p) => el('p', { text: `${p.power} is not ticked. Tick it yourself if you want to give it.` })),
       list(strong, ' is-strong'),
     ],
     may: () => boxes.filter((b) => b.checked).map((b) => b.value),

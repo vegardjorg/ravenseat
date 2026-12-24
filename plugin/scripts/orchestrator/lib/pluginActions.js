@@ -250,8 +250,8 @@ function admit({ args, name, cwd, root, main, folder, hooks, counted = false, no
       return { refuse: `"${shown}" of ${name} could not be counted (${e?.code ?? 'error'}), so it was not run.` };
     }
   }
-  if (/^(plugins|hooks)$/.test(own[0]) && own.some((x) => /^(add|update|enable)$/i.test(x)))
-    return { refuse: `${name} may not run "${shown}" to add, update or turn on a plugin: only you can. Nothing was changed.` };
+  if (/^(plugins|hooks)$/.test(own[0]) && own.some((x) => /^(add|update|enable|pair)$/i.test(x)))
+    return { refuse: `${name} may not run "${shown}" to add, update, turn on or pair a plugin: only you can. Nothing was changed.` };
   if (Object.hasOwn(OWNER_ONLY, own[0] ?? '') && own.some((x) => OWNER_ONLY[own[0]].includes(x)))
     return { refuse: `${name} may not run "${shown} ${OWNER_ONLY[own[0]].join('|')}": it is always recorded as you. Nothing was changed.` };
   // The commands read their flags after a "--" too, so one there would be read and not be seen above.
@@ -286,7 +286,8 @@ function atCli({ args, cwd = process.cwd(), root, main, folder, hooks, env = pro
   if (r.power && !step && env[UH.COUNTED_ENV] !== RETURNED)
     logRow({ folder, name, event: env.RAVENSEAT_HOOK_EVENT || 'command', result: 'power', detail: `ravenseat ${args.slice(0, 2).join(' ')}, started by the plugin itself` });
   if (name) {
-    for (const k of [UH.CLI_ENV, UH.DIR_ENV, 'RAVENSEAT_OWNER_SAID', ...(r.by ? [] : [UH.ACTOR_ENV, UH.COUNTED_ENV])]) delete env[k];
+    // CHAT_ENV: only the core sets it, on a command of its own (lib/pluginInbox.js run), so a plugin's is never the owner's chat.
+    for (const k of [UH.CLI_ENV, UH.DIR_ENV, 'RAVENSEAT_OWNER_SAID', require('./pluginInbox.js').CHAT_ENV, ...(r.by ? [] : [UH.ACTOR_ENV, UH.COUNTED_ENV])]) delete env[k];
     if (r.by) env[UH.COUNTED_ENV] = r.power ? RECORDED : '1';
   }
   return { args: r.args, by: r.by, step };

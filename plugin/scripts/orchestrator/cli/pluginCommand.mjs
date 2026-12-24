@@ -87,6 +87,37 @@ export function pluginMain([name, word, ...rest], o) {
   return asked ? 0 : 1;
 }
 
+/**
+ * `ravenseat plugins pair <name>` and `unpair <name>` (from cli/hooks.mjs, which refuses them in a track worktree; a plugin is
+ * refused in lib/pluginActions.js). pair prints the code the owner sends to the bot; the core takes the sender as the paired user.
+ * @param {{ mode: 'pair'|'unpair', name: string }} p
+ * @param {{ root: string, folder: string, cfg: object, out: (line: string) => void }} o folder: the data folder
+ * @returns {number} the exit code
+ */
+export function pairMain({ mode, name }, { root, folder, cfg, out }) {
+  const IB = require('../lib/pluginInbox.js');
+  const busy = 'Another process has the inbox now. Nothing was changed: try again.';
+  if (mode === 'unpair') {
+    const r = IB.unpair(folder, name);
+    out(r.ok ? (r.was ? `${name} has no paired user now. Messages through it change nothing.` : `${name} had no paired user.`) : busy);
+    return r.ok ? 0 : 1;
+  }
+  const plugin = readFolders({ root, hooks: cfg.hooks }).plugins.find((x) => x.name === name);
+  if (!plugin) {
+    out(`There is no plugin named ${name}. Nothing was changed.`);
+    return 1;
+  }
+  const entries = require('../lib/userHooks.js').readWatchers({ hooks: cfg.hooks }).watchers.filter((w) => w.name === name);
+  if (!entries.some((w) => require('../lib/userHookPowers.js').hasPower(w.may, IB.WORD))) {
+    out(`${name} does not have the power ${IB.WORD} on a watched event, so it cannot take your messages. Nothing was changed.`);
+    return 1;
+  }
+  const r = IB.pair(folder, name);
+  out(r.ok ? `Send this code to the bot of ${name} within ${IB.PAIR_MS / 60_000} minutes, from your own account in a private chat: ${r.code}` : busy);
+  if (r.ok) out('Whoever sends it can answer your questions and approve proposed tasks as you. Do not share it.');
+  return r.ok ? 0 : 1;
+}
+
 /** Where the plugins of this project are and which are on: the main tree and its config, also from a track worktree. */
 function here() {
   const roots = require('../lib/projectRoot.js');

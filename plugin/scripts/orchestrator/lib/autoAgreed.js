@@ -100,19 +100,35 @@ function isTrackTest(p) {
   return TEST_FILE.test(s) && !RED_TEAM.test(s);
 }
 
-/** The text that says what the task is for: title, mission and the bonus lines. */
-function missionText(task) {
-  const bonus = Array.isArray(task?.bonus) ? task.bonus.map((b) => (typeof b === 'string' ? b : (b?.text ?? ''))) : [];
-  return [task?.title ?? '', task?.mission ?? '', ...bonus].join('\n');
+/**
+ * PLUGIN-INBOX-1: the line an answer from the owner's chat gets in a mission: "OWNER_ANSWER <question> (<date>, chat): <text>".
+ * It is the owner's answer for the track, but it never opens a protected file by itself, so missionText leaves the line out.
+ * Always one line, so the mark holds for the whole answer, also where only the mission's text is left (a pack, a rest task).
+ */
+function chatAnswer(id, time, text) {
+  return `OWNER_ANSWER ${id} (${String(time ?? '?').slice(0, 10)}, chat): ${String(text ?? '').replace(/\s+/g, ' ').trim()}`;
+}
+/** Is this line one of chatAnswer's? Up to two words may be before it: "- <time>: " in a pack, "- " in a rest task. */
+const isChatAnswer = (line) => /^\s*(?:\S+\s+){0,2}OWNER_ANSWER \S+ \([^()]*, chat\): /.test(line);
+
+/**
+ * The text that says what the task is for: title, mission and the bonus lines. Without the answers from a chat (chatAnswer),
+ * since the grant rules read here which files the mission names; `chat` true has them too (a ban in one still counts).
+ */
+function missionText(task, { chat = false } = {}) {
+  const bonus = Array.isArray(task?.bonus) ? task.bonus.map((b) => String((typeof b === 'string' ? b : b?.text) ?? '')) : [];
+  const mission = String(task?.mission ?? '');
+  if (chat) return [task?.title ?? '', mission, ...bonus].join('\n');
+  return [task?.title ?? '', ...mission.split('\n').filter((l) => !isChatAnswer(l)), ...bonus.filter((b) => !isChatAnswer(b))].join('\n');
 }
 
 /**
  * The file names the mission text names: tokens with a file extension, without quotes, brackets, a `:line` or
- * `:a-b` suffix or the punctuation that ends a sentence, lower case and with "/" separators.
+ * `:a-b` suffix or the punctuation that ends a sentence, lower case and with "/" separators. `o` as in missionText.
  */
-function namedFiles(task) {
+function namedFiles(task, o) {
   const out = new Set();
-  for (const raw of missionText(task).split(/[\s,;()[\]{}<>]+/)) {
+  for (const raw of missionText(task, o).split(/[\s,;()[\]{}<>]+/)) {
     let s = String(raw)
       .replace(/\\/g, '/')
       .replace(/^[`'"]+/, '')
@@ -226,6 +242,8 @@ module.exports = {
   partialLine,
   partialHow,
   isTrackTest,
+  chatAnswer,
+  isChatAnswer,
   missionText,
   namedFiles,
   missionNames,

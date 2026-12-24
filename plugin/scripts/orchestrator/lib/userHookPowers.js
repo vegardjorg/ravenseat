@@ -19,7 +19,9 @@
 //                                                                           every word above but push
 //   push-override { "push-override": ... } a background event (a plugin)    git push with none of our checks (lib/pluginPush.js)
 //   push-force    { "push-force": ... }    as push-override                 a forced push or a delete, the old commit logged first
-//   all           as queue                 as queue                         every word but push-force
+//   owner-answer  { "inbox": [...] }       watched events (a plugin)        the owner's own paired chat user, recorded as the
+//                                                                           owner: only what lib/pluginInbox.js lists
+//   all           as queue                 as queue                         every word but push-force and owner-answer
 // hasPower is the one place that says what a word implies.
 //
 // Each queue change runs the queue's own command with `--by hook:<name>`, so its lock, write and refusal rules apply
@@ -36,9 +38,11 @@
 const path = require('node:path');
 
 /** The may words, in the order doctor shows them. */
-const MAY_WORDS = Object.freeze(['approve', 'grant-files', 'answer', 'push', 'queue', 'push-override', 'push-force', 'all']);
+const MAY_WORDS = Object.freeze(['approve', 'grant-files', 'answer', 'push', 'queue', 'push-override', 'push-force', 'owner-answer', 'all']);
 /** The words that count on a watched event ("*", "gate.*"): of an answer there only what these give is read. */
-const WATCH_WORDS = Object.freeze(['queue', 'push-override', 'push-force', 'all']);
+const WATCH_WORDS = Object.freeze(['queue', 'push-override', 'push-force', 'owner-answer', 'all']);
+/** The words that "all" does not give and no dialog ticks in advance: the user names each one. */
+const NAMED_WORDS = Object.freeze(['push-force', 'owner-answer']);
 /** The words of a push that passes the push rules (lib/pluginPush.js): a plugin's only, as the actions. */
 const PUSH_WORDS = Object.freeze(['push-override', 'push-force']);
 /** What the word queue implies: each of these is a queue command of its own. */
@@ -46,7 +50,7 @@ const QUEUE_IMPLIES = Object.freeze(['approve', 'grant-files', 'answer']);
 
 /** Does this may list give the power `word`? THE one rule for what a word implies; every reader of a may list asks here. */
 const hasPower = (may, word) =>
-  Array.isArray(may) && (may.includes(word) || (may.includes('all') && word !== 'push-force') || (may.includes('queue') && QUEUE_IMPLIES.includes(word)));
+  Array.isArray(may) && (may.includes(word) || (may.includes('all') && !NAMED_WORDS.includes(word)) || (may.includes('queue') && QUEUE_IMPLIES.includes(word)));
 
 /** The words of a may list that count on an event; watched: it is a name of the time log. */
 const wordsOn = (may, watched) => (Array.isArray(may) ? may.filter((w) => !watched || WATCH_WORDS.includes(w)) : []);
@@ -120,6 +124,18 @@ function argValue(v) {
 /** A question id a hook may name: starts with a letter, digit, dot or underscore (never "-"), at most 40 characters. */
 const QUESTION_ID = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,39}$/;
 
+/** A hook's stdout as one JSON object, or null. */
+function answerObject(stdout) {
+  const text = typeof stdout === 'string' ? stdout.trim() : '';
+  if (!text) return null;
+  try {
+    const obj = require('./clients/jsonAnswer.cjs').parseObject(text, { maxBytes: 64 * 1024 });
+    return isObject(obj) ? obj : null;
+  } catch {
+    return null; // error-ignored: the caller of the hook logs an answer that is no JSON object
+  }
+}
+
 /**
  * The power requests in a hook's stdout (one JSON object). Keys that are there but malformed go in `bad`.
  * @param {string} stdout
@@ -128,15 +144,8 @@ const QUESTION_ID = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,39}$/;
  */
 function requestsOf(stdout) {
   const out = { approve: false, grant: null, answer: null, push: false, actions: null, bad: [] };
-  const text = typeof stdout === 'string' ? stdout.trim() : '';
-  if (!text) return out;
-  let obj;
-  try {
-    obj = require('./clients/jsonAnswer.cjs').parseObject(text, { maxBytes: 64 * 1024 });
-  } catch {
-    return out;
-  }
-  if (!isObject(obj)) return out;
+  const obj = answerObject(stdout);
+  if (!obj) return out;
   if ('approve' in obj) {
     if (obj.approve === true) out.approve = true;
     else out.bad.push('approve must be true');
@@ -369,6 +378,7 @@ function applySync(event, runs, o = {}) {
         lines.push(v.line);
         log(powerRow({ event, hook: entry.name, power: v.missing.join(',') || 'none', result: 'power-refused', detail: v.line, now: now() }));
       }
+      changed += takeInbox(event, entry, stdout, { ...o, log, now }, lines);
       for (const key of v.allowed) {
         if (Array.isArray(o.applyKeys) && !o.applyKeys.includes(key)) continue;
         if (key === 'push') {
@@ -412,6 +422,22 @@ function applySync(event, runs, o = {}) {
     }
   }
   return { lines, changed, pushes, direct };
+}
+
+/** The messages from a chat that a plugin returned for a batch (lib/pluginInbox.js). Adds its lines; returns the changes. */
+function takeInbox(event, entry, stdout, o, lines) {
+  if (event !== 'events' || !entry?.plugin || !o.folder) return 0;
+  const IB = require('./pluginInbox.js');
+  const { list, cursor, problem } = IB.readInbox(answerObject(stdout) ?? {});
+  if (problem) {
+    const detail = `your plugin ${entry.name}: ${problem}`;
+    lines.push(detail);
+    o.log(powerRow({ event, hook: entry.name, power: IB.WORD, result: 'power-refused', detail, now: o.now() }));
+  }
+  if (!list) return 0;
+  const r = IB.apply(entry, { list, cursor }, o);
+  lines.push(...r.lines);
+  return r.changed;
 }
 
 /**
@@ -490,6 +516,7 @@ function shownAnswer(r) {
 module.exports = {
   MAY_WORDS,
   WATCH_WORDS,
+  NAMED_WORDS,
   hasPower,
   wordsOn,
   REQUESTS,
@@ -499,6 +526,7 @@ module.exports = {
   byOf,
   isHookBy,
   argValue,
+  cleanText,
   QUESTION_ID,
   readMay,
   requestsOf,

@@ -29,7 +29,7 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 const HC = require('./hookCatalog.js');
 const PM = require('./pluginManifest.js');
-const { MAY_WORDS, hasPower, wordsOn } = require('./userHookPowers.js');
+const { MAY_WORDS, NAMED_WORDS, hasPower, wordsOn } = require('./userHookPowers.js');
 const { isWatch } = require('./pluginEvents.js');
 const { parseJson, renameWithRetry } = require('./stateFile.js');
 
@@ -58,7 +58,8 @@ const POWER_TEXT = Object.freeze({
   queue: 'runs any ravenseat command, with merge and settings',
   'push-override': 'pushes any branch or tag with no checks, not even the secret scan: a published key or private file cannot be taken back',
   'push-force': 'force pushes and deletes remote branches: commits others have not fetched can be lost for good',
-  all: 'every power except push-force, with pushes that skip all checks: a published key or private file cannot be taken back',
+  'owner-answer': 'takes messages from your own paired chat user as yours: answers, approvals of proposed tasks, new proposals, pause and resume. You trust it to say truly who sent them',
+  all: 'every power except push-force and owner-answer, with pushes that skip all checks: a published key or private file cannot be taken back',
 });
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -997,14 +998,17 @@ const removeState = step(async (name, { root, configFile }) => {
 
 /**
  * Turns a plugin off, takes its powers and its record away, and removes its folder. An edited copy is kept unless
- * discardEdits. The config goes first, so a stop halfway leaves no powers.
+ * discardEdits. The config goes first, so a stop halfway leaves no powers. folder (the data folder): its paired chat user is
+ * forgotten too, so another plugin with the same name does not start with that user.
  * @returns {Promise<object>} name, kept (the folder is still there because it was edited), stuck (it could not be removed)
  */
 const removePlugin = step(async (name, { discardEdits = false }, o) => {
-  const { root, configFile, io = {} } = o;
+  const { root, configFile, folder = null, io = {} } = o;
   const state = await removeState(name, o);
   if (!state.ok) refuse(state.line.replace(/ Nothing was changed\.$/, ''));
   saveConfig(name, { root, configFile, io }, { on: false, record: null });
+  if (folder && !require('./pluginInbox.js').forget(folder, name))
+    refuse(`${name} is off and has no powers, but its paired chat user could not be forgotten now, and its folder is still there. Try again: ravenseat plugins unpair ${name}, then remove it again`, { changed: true });
   const kept = state.exists && state.edited && !discardEdits;
   let stuck = false;
   if (state.exists && !kept) {
@@ -1111,10 +1115,10 @@ function diffLines(a, b) {
 }
 
 /**
- * Is this power ticked before the user has answered? Every one that can be given, but push-force: that one the user ticks
- * (owner 23.12). The board's dialog has the same rule.
+ * Is this power ticked before the user has answered? Every one that can be given, but push-force and owner-answer: those
+ * the user ticks (owner 23.12). The board's dialog has the same rule.
  */
-const isTicked = (p) => p.known && p.power !== 'push-force';
+const isTicked = (p) => p.known && !NAMED_WORDS.includes(p.power);
 
 /** The powers as lines, one each: a number for the ones that can be given, and a tick for the ones a plain Enter gives. */
 function powerLines(powers) {

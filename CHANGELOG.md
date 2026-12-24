@@ -93,6 +93,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A plugin can have its own page on the board, with a place in the menu that you turn on and move on the Plugins tab. The page reads tasks, focus and figures in a sandboxed frame that never gets the board key.
 - Two powers you can give a plugin: `push-override` pushes any branch or tag with no checks, and `push-force` force pushes or deletes a remote branch, with the old commit logged first. `push-force` is never ticked in advance, and Claude can give either one, or `all`, only after your yes in the chat.
 - The orchestrator chat no longer loads a large outside skill such as `claude-api`; it asks a helper agent instead, so the skill does not come back after every compaction.
+- A chat plugin can bring your answers back. Pair your own chat user with `ravenseat plugins pair <name>`, and answer questions, approve proposed tasks, add proposals, pause and resume from your phone.
 
 ## 0.34.0 (2026-12-22)
 

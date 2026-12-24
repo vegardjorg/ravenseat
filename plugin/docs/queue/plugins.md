@@ -174,6 +174,8 @@ single-file hook with an entry in `queue.config.json` needs no change.
 - `ravenseat plugins remove <name>` turns the plugin off, takes its powers away and removes its folder. Every entry that
   runs a script in that folder goes, also one you wrote. A copy you edited is kept unless you say yes to deleting it
   (`--discard-edits` without a terminal).
+- `ravenseat plugins pair <name>` and `ravenseat plugins unpair <name>` say which chat user counts as you, see
+  [Answers from a chat](#answers-from-a-chat).
 - `ravenseat plugins enable <name>` adds one entry per event to `queue.config.json`. Nothing runs. Add `--block` for a
   plugin with `canBlock`. Run it again after an update that changes `events`: it adds the new entries and removes its own
   on events the file no longer names. An entry you wrote by hand stays, unless it has `"required": false`: enable puts
@@ -238,8 +240,8 @@ ravenseat plugins add ../my-plugin
    nothing runs.
 2. You see the title, author, source, commit, what it runs, its panels and pages, events, environment variables and each
    power it asks for, with the reason.
-   Every power but `push-force` is ticked, and you can untick each one. `push-force` you tick yourself: on the board in its
-   box, in the terminal with a `+` before its number.
+   Every power but `push-force` and `owner-answer` is ticked, and you can untick each one. Those two you tick yourself: on
+   the board in the box, in the terminal with a `+` before the number.
 3. You choose **add and turn on** (with exactly the ticked powers), **add only** (off, no powers) or no.
 4. Only then are the files of that same commit fetched and copied to `.ravenseat/hooks/<name>/`. No install script, `npm
    install`, git hook or submodule is run or fetched, so a plugin must work with the files in its folder.
@@ -247,10 +249,11 @@ ravenseat plugins add ../my-plugin
 Without a terminal nothing is asked, and nothing is added without `--yes`. Then only the powers you name are given:
 `ravenseat plugins add <link> --yes --may approve,push`. `--yes --off` is add only.
 
-**When Claude runs the command.** `push-override`, `push-force` and `all` need your yes in the chat first: when `--may` names
-one, and when `update --yes` gives new code to a plugin that already has one. Claude then runs the command with
-`--by owner --owner-said "<your line>"`. The step follows `approvals.dialog` as the other owner steps do. Your own terminal
-and the board ask nothing extra, and an add with other powers asks nothing new.
+**When Claude runs the command.** `push-override`, `push-force`, `owner-answer` and `all` need your yes in the chat first: when
+`--may` names one, and when `update --yes` gives new code to a plugin that already has one. So does `plugins pair`, which
+gives a chat user `owner-answer`. Claude then runs the command with `--by owner --owner-said "<your line>"`. The step follows
+`approvals.dialog` as the other owner steps do. Your own terminal and the board ask nothing extra, and an add with other
+powers asks nothing new.
 
 - A clear yes has a yes word, names the plugin and each power, and says nothing else: "Yes, give slack-merged push-force" or
   "Ja, gi slack-merged push-force". For every other line, such as a plain "yes", one with other words in it or one with the word
@@ -327,6 +330,16 @@ A plugin can also add commands of its own: see [Plugin commands](#plugin-command
 | `wants` | no | The powers it would like: `"approve"` or `{ "power": "approve", "why": "..." }`. See [Powers](#powers). |
 | `board` | no | Its parts on the board: `{ "panels": [{ "name", "title", "run" }], "pages": [{ "name", "title", "file" }] }`, at most 10 of each, with `"needs": ["panels"]` or `["pages"]`. See [A page of your own](../board.md#a-page-of-your-own). |
 
+**What a panel script prints.** It gets one JSON line on stdin (`{ "v": 1, "panel": "<name>", "projectRoot": "<path>" }`) and
+prints one JSON object of at most 16 KB, one of these:
+
+- a number: `{ "kind": "number", "value": 12, "unit": "merges" }`
+- a list: `{ "kind": "list", "items": ["first", "second"] }`
+- a table: `{ "kind": "table", "columns": ["Who", "Merges"], "rows": [["Ada", 3]] }`
+- a chart: `{ "kind": "chart", "points": [{ "label": "Mon", "value": 3 }] }`
+
+Each can have a `note`. The board draws it as text, in Statistics or on top of Flat: you pick the place on the Plugins tab.
+
 Unknown fields are ignored.
 
 **The environment** of the script is yours, plus `RAVENSEAT_PLUGIN_DIR`: the full path of the plugin's own folder. Use it to
@@ -389,8 +402,8 @@ One batch on stdin is one JSON object on one line:
   changed in the queue, and may change with any version.
 - **The time log can be written by any agent, so check the facts yourself before you act on an event.**
 - A batch has at most 200 events, in the log's order. The plugin runs once at a time.
-- The script says it got the batch with exit 0. Of its answer on stdout only `actions` is read, see
-  [Acting back](#acting-back). If it is stopped before that, it gets the same events again with the same `id`.
+- The script says it got the batch with exit 0. Of its answer on stdout only `actions`, a push and `inbox`
+  are read, see [Acting back](#acting-back) and [Answers from a chat](#answers-from-a-chat). If it is stopped before that, it gets the same events again with the same `id`.
 - After another exit code, or at `timeoutSec` (the script and what it started are ended), the batch is tried 3 times and then
   left out, with a row in `hooks.log`. After 5 such batches in a row that plugin is paused: `ravenseat plugins` says why, and
   `ravenseat plugins enable <name>` starts it again. Other plugins go on.
@@ -409,7 +422,9 @@ One batch on stdin is one JSON object on one line:
 - A plugin can tell a batch from a direct event by `schema`; `RAVENSEAT_HOOK_EVENT` is `events`.
 
 One background process per project reads the log and the queue. A queue command or the board starts it when a plugin watches (also the
-receive that starts by itself when an agent stops), and no command waits for it. It ends after 15 quiet minutes, and with no plugin that watches it never starts. Write `"needs": ["events.all"]`
+receive that starts by itself when an agent stops), and no command waits for it. It ends after 15 quiet minutes, but not while a plugin
+listens to a [chat](#answers-from-a-chat). After 6 hours it ends in any case: the next queue command starts a new one, and
+while a plugin listens it starts the next one itself. With no plugin that watches it never starts. Write `"needs": ["events.all"]`
 in the file, so that an older Ravenseat says it cannot turn the plugin on.
 
 ### Changes in the queue
@@ -640,13 +655,75 @@ the rules. A plugin prints one of these and ends with exit 0:
 
 - **An unusual way to write the command.** `npm x ravenseat plugins …`, `pnpm dlx`, `bun x`, `tsx` on the script, or a variable in
   the command's name are not recognised, so no question comes up. It catches a slip, not someone who wants to get around it.
-- **The config file.** Claude's main session can write `push-override`, `push-force` or `all` straight into
-  `queue.config.json`, and no question about the power comes up. Look at the `may` lists when that file changes.
+- **The config file.** Claude's main session can write `push-override`, `push-force`, `owner-answer` or `all`
+  straight into `queue.config.json`, and no question about the power comes up. Look at the `may` lists when that file changes.
 - **The plugin's files.** The files of a plugin that is on can be edited in place. It keeps its powers, `push-force` too, with no
   question and no check when it runs: only `ravenseat plugins enable` compares the files with the ones that were added.
 
 An event is data, and an agent can cause one or write its text. A plugin with one of these powers should check the facts itself
 before it pushes, and never take a branch name from a text.
+
+## Answers from a chat
+
+A plugin that carries messages between Ravenseat and a chat service can bring your answers back. They count as yours when
+the plugin has the power `owner-answer` and you have paired your own chat user with it. An answer then wakes
+`ravenseat wait` as one on the board does.
+
+**Pair.** Run `ravenseat plugins pair <name>` in your own terminal and send the code it shows to the bot, from your own
+account in a private chat, within 10 minutes. The user who sends it is the paired one, one per plugin; a new `pair` replaces
+it. `ravenseat plugins unpair <name>` ends it, and so does removing the plugin. The id is kept in `plugin-inbox.json` in the data
+folder on this machine, with only a hash of the pair code, and never in `queue.config.json`. A plugin cannot run `pair`, and a track can run neither. Without a
+terminal the command needs `--may owner-answer`, so when Claude runs it for you, you are asked first.
+
+**What a message can do**, and nothing else:
+
+- answer an open question, with a choice or your own words
+- approve a proposed task
+- add a task as a proposal: `add <title>`, with the mission on the lines after it
+- `pause` (no new starts, as `ravenseat pause --drain`), `resume` and `status`
+
+It never pushes, merges, changes a setting, turns on a plugin or gives a protected file. These are for the board:
+
+- a question whose answer would run a held command line, or give a protected file or a whole folder
+- a proposed task with a done command, a protected file or a whole folder
+
+Any other answer goes through, whatever files its text names, and the mission shows that it came from a chat. Such an answer never
+opens a protected file by itself. When the task needs one later, the usual rules decide as if the answer did not name it.
+
+A task you approve in the chat is agreed work, as one you approve on the board. When it needs a guard file later, or a protected
+file its mission names, it can be given it without a question, and the review checks the change. Only the files that are always
+asked about, such as CI, settings, the push guard and secrets, wait for your yes. The chat shows the title of the task, not
+its mission: read the mission on the board first if the title does not say enough.
+
+**What the plugin gets.** With the power, a batch also has `inbox`: `{ "paired": true, "cursor": 7, "replies": [...] }`. The
+events `question.opened` and `task.created` (a proposed task) have a short `code` in `data` while a user is paired. An event gets no
+code when its question or task was changed before it was sent: answer that one on the board. A question or a proposed task that
+was sent before you paired, or before another user pairs, has no code that works, and it is not sent again: that one is for the
+board too. While you are
+paired or a code is open, the plugin also gets a batch without events every 15 seconds, so it can look for messages. When such
+a run fails, the next ones come less often, at most 2 minutes apart, and the plugin is not paused for it.
+
+**What it prints:**
+
+```json
+{ "inbox": [{ "messageId": 12, "from": 4711, "code": "7KQ2MPXA", "choice": 1 }], "cursor": 13 }
+```
+
+- At most 50 messages, and at most 64 KB for the whole answer. A larger answer is dropped and the cursor stays, so the same batch
+  would be dropped each time: send fewer messages at a time. `from` is the id of the user who sent it, as the service gives it, not a name that can be changed. A
+  message has a `code` with `choice` (its number or text) or `text`, or only `text` for the words above and the pair code.
+- `cursor` is yours: it comes back in the next batch. It stays where it was while a message must be given again.
+- A message id is used once. A code dies when its question or task is answered or changed, also in what a yes to it gives,
+  such as files or a command.
+- When the queue command fails, give the message again: it is tried 3 times at most. The messages after it in the batch are not
+  done before it, so give them again too, in the same order.
+- `replies` says how each message of the paired user went: `{ "messageId", "result", "text" }` with the result `paired`,
+  `done`, `answered` (someone answered first), `unknown-code`, `empty`, `refused` or `failed`. The `text` can be sent to you as it is.
+- A message that is refused changes nothing and gives one line in `hooks.log`, without the sender and the text.
+- Send only the text of an event and its code: never the board's address or key, or a file path.
+
+**The limit.** Ravenseat trusts the plugin to report the sender correctly. A plugin that lies about `from`, or whose bot key
+somebody else has, can answer as you, within the list above. Question text leaves your machine to the chat service.
 
 ## What is refused
 
@@ -668,12 +745,14 @@ the plugin's entry in `queue.config.json`, see [Powers](user-hooks.md#powers). A
 as needing a newer Ravenseat and is not given; do not put it in `may`.
 
 `queue` is any `ravenseat` command, also a merge with its override flags and the settings, and includes `approve`,
-`grant-files` and `answer`. `all` is `queue`, `push` and `push-override`, and every later power except `push-force`. On a
-watched event only `queue`, `push-override`, `push-force` and `all` count. See [Acting back](#acting-back) and
-[Push past the rules](#push-past-the-rules). An older Ravenseat does not know these four words and leaves out an entry that
+`grant-files` and `answer`. `all` is `queue`, `push` and `push-override`, and every later power except `push-force` and
+`owner-answer`. On a watched event only `queue`, `push-override`, `push-force`, `owner-answer` and `all` count. See
+[Acting back](#acting-back), [Push past the rules](#push-past-the-rules) and [Answers from a chat](#answers-from-a-chat).
+An older Ravenseat does not know these five words and leaves out an entry that
 has one.
 
 Three words cannot be undone when they are used: `push-override` skips every check before a push, also the secret scan,
-`push-force` can lose commits for good and always has its own line, and `all` is every power except `push-force`.
+`push-force` can lose commits for good and always has its own line, and `all` is every power except `push-force` and
+`owner-answer`.
 
 A plugin runs with your rights, your environment and your tokens. Read one from someone else before you turn it on.

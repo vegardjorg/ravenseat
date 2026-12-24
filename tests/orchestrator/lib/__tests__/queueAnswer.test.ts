@@ -10,11 +10,12 @@
 //   3. resolve --answer puts "OWNER_ANSWER <id> (<date>): <answer>" in the mission of every waiting task, once.
 // Red first: without these rules waitingOnError/resolveWaits/ownerAnswerBonus do not exist, and add with free text exits 0.
 // =============================================================
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';
+import { describe, it, expect, beforeEach, afterEach, onTestFinished } from 'vitest';
+import { execFileSync, spawnSync } from 'child_process';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 type Bonus = { time: string; text: string };
@@ -39,7 +40,7 @@ type Queue = {
   tasks: Task[];
   resolved?: string[];
   question?: Record<string, { type: string; text: string; added_at?: string }>;
-  resolutions?: Record<string, { time: string; answer: string | null; by: string | null }>;
+  resolutions?: Record<string, { time: string; answer: string | null; by: string | null; via?: { service: string; messageId: string } }>;
   limits?: Record<string, unknown>;
   next_migr?: number;
 };
@@ -59,6 +60,12 @@ const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic') as {
   ) => { id: string; sp: string }[];
   setQuestion: (queue: Queue, input: unknown, now?: string) => { set: string[]; error: string[] };
   trackBlock: (o: Task, queue: Queue) => string;
+  batchMissionText: (fresh: object, parts: Task[], texts: Map<string, { text: string; path: string | null }>, now?: string) => string;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const GD = require('../../../../plugin/scripts/orchestrator/lib/grantDecision') as {
+  grantDecision: (task: object, path: string, ctx: object) => { decision: string; rule: string };
+  forbidsChange: (task: object, path: string) => boolean;
 };
 
 const T1 = '2026-10-10T10:00:00.000Z';
@@ -181,6 +188,72 @@ describe('ownerAnswerBonus (the answer goes into the mission)', () => {
     const queue: Queue = { tasks: [up('A', { waiting_on: ['SP-M8d'] })], question: registered() };
     L.ownerAnswerBonus(queue, ['SP-M8d'], 'tear down', T1);
     expect(L.trackBlock(queue.tasks[0], queue)).toContain('OWNER_ANSWER SP-M8d (2026-10-10): tear down');
+  });
+});
+
+// PLUGIN-INBOX-1: an answer from a chat is the owner's, but it never opens a protected file by itself. The task is approved by
+// the owner, so a file its mission names is given to it without a question: that is what the board's answer does.
+describe('an answer from a chat names no file for the grant rules', () => {
+  const CI = '.github/workflows/deploy.yml';
+  const task = (more: object = {}) => up('A', { waiting_on: ['Q'], mission: 'Fix the build.', ...{ approved_by: 'owner', approved: T1 }, ...more });
+  const rule = (o: object, p: string, more: object = {}) => {
+    const d = GD.grantDecision(o, p, { config: {}, protectedPaths: ['.github/', 'CLAUDE.md'], realPath: (x: string) => x, readText: () => null, readMission: () => null, ...more });
+    return `${d.decision} ${d.rule}`;
+  };
+  const answered = (answer: string, chat: boolean, o: Task = task()) => {
+    const queue: Queue = { tasks: [o], resolutions: { Q: { time: T1, answer, by: 'owner', ...(chat ? { via: { service: 'chat', messageId: '1' } } : {}) } } };
+    expect(L.ownerAnswerBonus(queue, ['Q'], answer, T1)).toEqual([{ id: 'A', sp: 'Q' }]);
+    return o;
+  };
+
+  it.each([
+    ['the end of the path', 'Add workflows/deploy.yml', CI],
+    ['the whole path', `Add ${CI}`, CI],
+    ['a file git does not have yet', 'Add workflows/new.yml', '.github/workflows/new.yml'],
+    ['a line break before the name', 'Yes\nAdd workflows/deploy.yml', CI],
+    ['other line breaks before the name', 'Yes\r\n\r\nand\rmore Add workflows/deploy.yml\n', CI],
+  ])('%s: asked about when the answer came from a chat, granted when it came from the board', (_what, answer, file) => {
+    expect(rule(answered(answer, true), file)).toBe('ask hard');
+    expect(rule(answered(answer, false), file)).toBe('grant owner-approved');
+  });
+
+  it('the bonus line says chat, on one line, and stays the answer in the mission', () => {
+    const o = answered('Yes\nAdd a/b.js', true);
+    expect(o.bonus?.[0].text).toBe('OWNER_ANSWER Q (2026-10-10, chat): Yes Add a/b.js');
+    expect(L.trackBlock(o, { tasks: [o] })).toContain('OWNER_ANSWER Q (2026-10-10, chat): Yes Add a/b.js');
+  });
+
+  it('a small text edit to an instruction file is not granted on a name from a chat', () => {
+    const diff = 'diff --git a/CLAUDE.md b/CLAUDE.md\n--- a/CLAUDE.md\n+++ b/CLAUDE.md\n@@ -1 +1 @@\n-Old words.\n+New words.\n';
+    const mine = { approved_by: undefined, approved: undefined };
+    expect(rule(answered('Fix CLAUDE.md', true, task(mine)), 'CLAUDE.md', { diff })).toBe('ask hard');
+    expect(rule(answered('Fix CLAUDE.md', false, task(mine)), 'CLAUDE.md', { diff })).toBe('grant text-edit');
+  });
+
+  it('a packed task keeps the mark, also when the pack is packed again', () => {
+    const pack = (o: Task, text = o.mission ?? '') => L.batchMissionText({ ...task(), id: 'PACK', content_min: 5 }, [o], new Map([[o.id, { text, path: null }]]), T1);
+    for (const [chat, want] of [[true, 'ask hard'], [false, 'grant owner-approved']] as [boolean, string][]) {
+      const once = pack(answered('Yes\nAdd workflows/deploy.yml', chat));
+      expect(once).toContain('Add workflows/deploy.yml');
+      expect(rule(task({ mission: once }), CI)).toBe(want);
+      expect(rule(task({ mission: pack(task(), once) }), CI)).toBe(want);
+    }
+  });
+
+  it('a chat answer lifts no "do not touch", and one that says it still counts', () => {
+    const banned = () => task({ mission: 'Fix the build. Do not touch a/x.js.' });
+    expect(GD.forbidsChange(answered('Change a/x.js', true, banned()), 'a/x.js')).toBe(true);
+    expect(GD.forbidsChange(answered('Change a/x.js', false, banned()), 'a/x.js')).toBe(false);
+    expect(GD.forbidsChange(task(), 'a/x.js')).toBe(false);
+    for (const text of ['Do not touch a/x.js', 'Do not touch the a/ folder']) expect(GD.forbidsChange(answered(text, true), 'a/x.js'), text).toBe(true);
+  });
+
+  it('the same answer given again on the board gets its own line, without the mark; a chat adds none after the board', () => {
+    const o = answered('Add workflows/deploy.yml', true);
+    expect(rule(answered('Add workflows/deploy.yml', false, o), CI)).toBe('grant owner-approved');
+    const queue: Queue = { tasks: [o], resolutions: { Q: { time: T2, answer: 'x', by: 'owner', via: { service: 'chat', messageId: '2' } } } };
+    expect(L.ownerAnswerBonus(queue, ['Q'], 'Add workflows/deploy.yml', T2)).toEqual([]);
+    expect(o.bonus).toHaveLength(2);
   });
 });
 
@@ -377,3 +450,100 @@ describe('queue.mjs: add/edit reject, state/show give notices, resolve writes th
     expect(none.out.trim()).toBe('show: 0 of 3 row(s) match --filter "zzzqq".');
   });
 });
+
+// PLUGIN-INBOX-1: a message from the owner's paired chat user, through the real queue command. The rules are in pluginInbox.test.ts.
+const LIB ='../../../../plugin/scripts/orchestrator/lib';
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Any = any;
+const IB: Any = require(`${LIB}/pluginInbox.js`);
+const PP: Any = require(`${LIB}/pluginPump.js`);
+const OW: Any = require(`${LIB}/ownerWait.js`);
+const QD: Any = require(`${LIB}/queueDiff.js`);
+
+it.each(['lite', 'full'])("%s mode: saves the answer as the owner's with service and message id, wakes ravenseat wait, and gives no protected file", (mode) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'rs-inbox-')));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const folder = join(root, 'data');
+  const configFile = join(root, 'queue.config.json');
+  writeFileSync(configFile, JSON.stringify({ mode, protectedPaths: ['hooks/', '.github/'] }));
+  const { file } = seedQueue(folder, {
+    mode: mode as Any,
+    after: (q) =>
+      void Object.assign(q, {
+        tasks: [
+          { id: 'A-1', status: 'waiting', title: 'One', mission: 'Fix the build.', waiting_on: ['Q-5'], approved_by: 'owner', approved: T1 },
+          { id: 'P-1', status: 'proposed', title: 'A proposal', mission: 'Do it', added_by: 'A-1', owned_files: ['src/a.js'] },
+          { id: 'P-2', status: 'proposed', title: 'With a hook', mission: 'Do it', added_by: 'A-1', owned_files: ['hooks/a.js'] },
+          { id: 'P-3', status: 'proposed', title: 'With a command', mission: 'Do it', added_by: 'A-1', done_when: 'node x.mjs' },
+          { id: 'P-4', status: 'proposed', title: 'Four', mission: 'Do it', added_by: 'A-1' },
+          { id: 'P-5', status: 'proposed', title: 'Five', mission: 'Do it', added_by: 'A-1' },
+        ],
+        question: { 'Q-4': { text: 'Which day?' }, 'Q-5': { text: 'How?' }, 'Q-2': { text: 'What name?' }, 'Q-3': { text: 'Add it?', choices: ['Yes, add', 'No'], actions: { 'Yes, add': { task: 'A-1', addFiles: ['hooks/a.js'] } } } },
+      }),
+  });
+  const read = () => JSON.parse(readFileSync(file, 'utf8'));
+  const env: NodeJS.ProcessEnv = { ...PP.readerEnv(process.env), QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile };
+  // Hermetic (HE-1): the real commands never see the parent's git, home or track.
+  for (const k of Object.keys(env)) if (/^(GIT_|RAVENSEAT_)/i.test(k) || k.toUpperCase() === 'HOME') delete env[k];
+  const rows: Any[] = [];
+  const give = (...list: Any[]) => IB.apply({ name: 'chat', plugin: 'chat', may: ['owner-answer'] }, { list: list.map((m) => ({ from: 4711, ...m })) }, { root, folder, env, log: (r: Any) => rows.push(r) });
+  give({ messageId: 'p', text: IB.pair(folder, 'chat').code });
+  const { events } = QD.diff({ mark: '', tasks: {}, archived: {}, open: [], resolved: [], plans: null }, QD.read(folder));
+  const code = Object.fromEntries(IB.forBatch(folder, 'chat', events, read()).events.map((e: Any) => [e.data.question ?? e.task, e.data.code]));
+  const base = OW.snapshot(read());
+  rows.length = 0;
+
+  give({ messageId: 41, code: code['Q-2'], text: '--keep' }, { messageId: 42, code: code['P-1'], text: 'yes' }, { messageId: 43, text: 'pause' }, { messageId: 44, text: 'add Fix the login' }, { messageId: 45, code: code['Q-3'], choice: 1 });
+
+  const q = read();
+  expect(rows.map((r) => r.detail)).toEqual([/^resolve Q-2: done/, /^approve P-1: done/, /^pause --drain: done/, /^add: done/, /is not for a message/].map((x) => expect.stringMatching(x)));
+  expect(q.resolutions['Q-2']).toMatchObject({ answer: '--keep', by: 'owner', via: { service: 'chat', messageId: '41' } });
+  expect(q.tasks.find((t: Any) => t.id === 'P-1')).toMatchObject({ status: 'waiting', approved_by: 'owner in chat (chat, message 42)' });
+  expect(q.drain.by).toBe('owner');
+  expect(q.tasks.at(-1)).toMatchObject({ title: 'Fix the login', status: 'proposed' });
+  expect(q.resolutions['Q-3']).toBeUndefined();
+  expect(q.tasks[0].owned_files ?? []).toEqual([]);
+  expect(OW.ownerActions(q, base)).toEqual(expect.arrayContaining([{ action: 'resolve', id: 'Q-2' }, { action: 'approve', id: 'P-1' }]));
+
+  // The board was first: the command itself stops, under the queue lock.
+  const late = IB.run(['resolve', 'Q-2', '--answer', ' other', '--by', 'owner'], { root, name: 'chat', messageId: '46', env });
+  expect(late.status).toBe(IB.EXIT_ANSWERED);
+  expect(read().resolutions['Q-2'].answer).toBe('--keep');
+  for (const [id, why] of [['P-2', /gets a protected file or a whole folder. Approve it on the board/], ['P-3', /has a done command. Approve it on the board/]] as [string, RegExp][]) {
+    const no = IB.run(['approve', id], { root, name: 'chat', messageId: '47', env });
+    expect([no.status, String(no.stderr)], id).toEqual([IB.EXIT_REFUSED, expect.stringMatching(why)]);
+    expect(read().tasks.find((t: Any) => t.id === id).status, id).toBe('proposed');
+  }
+
+  // An answer that names a protected file goes through, but gives the file only when it is given on the board: one git has and
+  // one it does not have yet.
+  copyRepo(root, { files: { '.github/workflows/deploy.yml': 'x\n' }, message: 'start' });
+  const cli = (...args: string[]) => spawnSync(process.execPath, [join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs'), ...args], { cwd: root, env, encoding: 'utf8' });
+  const files = ['.github/workflows/deploy.yml', '.github/workflows/new.yml'];
+  const answer = 'Add workflows/deploy.yml\nand workflows/new.yml';
+  const chat = IB.run(['resolve', 'Q-5', '--answer', ` ${answer}`, '--by', 'owner'], { root, name: 'chat', messageId: '50', env });
+  expect([chat.status, String(chat.stderr)]).toEqual([0, expect.anything()]);
+  expect(read().resolutions['Q-5']).toMatchObject({ answer, by: 'owner', via: { service: 'chat', messageId: '50' } });
+  expect(read().tasks[0].bonus.map((b: Bonus) => b.text)).toEqual([expect.stringMatching(/^OWNER_ANSWER Q-5 \(\d{4}-\d\d-\d\d, chat\): Add workflows\/deploy\.yml and workflows\/new\.yml$/)]);
+  for (const f of files) {
+    const r = cli('edit', 'A-1', '--add-files', f);
+    expect([r.status, r.stdout + r.stderr], f).toEqual([1, expect.stringMatching(/Not changed/)]);
+  }
+  expect(read().tasks[0].owned_files ?? []).toEqual([]);
+  expect(cli('resolve', 'Q-5', '--answer', answer, '--by', 'owner').status).toBe(0);
+  for (const f of files) {
+    const r = cli('edit', 'A-1', '--add-files', f);
+    expect([r.status, r.stdout + r.stderr], f).toEqual([0, expect.stringMatching(/named in the mission of an owner-approved task/)]);
+  }
+  expect(read().tasks[0].owned_files).toEqual(files);
+
+  // Without --by owner the name of the chat is not used: the row says what the caller said.
+  for (const [args, by] of [[['approve', 'P-4'], undefined], [['approve', 'P-5', '--by', 'hook:other'], 'hook:other']] as [string[], string | undefined][]) {
+    const r = IB.run(args, { root, name: 'chat', messageId: '48', env });
+    expect([r.status, r.stderr], args[1]).toEqual([0, expect.anything()]);
+    expect(read().tasks.find((t: Any) => t.id === args[1]).approved_by, args[1]).toBe(by);
+  }
+  expect(IB.run(['resolve', 'Q-4', '--answer', ' x', '--by', 'hook:other'], { root, name: 'chat', messageId: '49', env }).status).toBe(0);
+  expect(read().resolutions['Q-4']).toMatchObject({ answer: 'x', by: 'hook:other' });
+  expect(read().resolutions['Q-4'].via).toBeUndefined();
+}, 120_000);

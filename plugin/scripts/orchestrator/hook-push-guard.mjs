@@ -689,7 +689,7 @@ const GRANT_SHAPED = /\bsettings\s+set\s+\S*permissions\./i;
 // PLUGIN-PUSH-1: a line that can give a plugin a push past the rules (approval/calls.js pluginPowerOf); it asks with
 // approvals.ask off too. Read without quotes and escapes, as canHit does. The words may stand anywhere: an option can come
 // before add or update, and xargs or a brace list puts them together (approval/findings.js powerUnread).
-const POWER_SHAPED = [/ravenseat|queue/i, /--may|plugins|hooks/i, /--ma|add|update|[$({*?[]/i];
+const POWER_SHAPED = [/ravenseat|queue/i, /--may|plugins|hooks/i, /--ma|add|update|pair|[$({*?[]/i];
 const powerShaped = (command) => {
   const text = command.replace(/["'\\`^]/g, '');
   return POWER_SHAPED.every((re) => re.test(text));
