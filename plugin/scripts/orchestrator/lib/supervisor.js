@@ -25,6 +25,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { holdOf } = require('./logic/base.js');
 const { mergeWaitingOn } = require('./logic/conflicts.js');
 const { openBlockOf } = require('./logic/monitor.js');
 const RH = require('./logic/reviewHold.js');
@@ -37,13 +38,14 @@ const EXIT_WAITING_OWNER = 14;
 
 const LOCK_FILE = '.lockRunOnce';
 
-/** Tasks in review that are safe for --auto-merge (no partial delivery, no open blocker, no unresolved owner wait). */
+/** Tasks in review that are safe for --auto-merge (no hold or park, no partial delivery, no open blocker, no unresolved owner wait). */
 function findReadyToMerge(queue) {
   const resolved = queue?.resolved ?? [];
   return (queue?.tasks ?? [])
     .filter((o) => {
       if (o?.status !== 'review') return false;
-      if (RH.heldInReview(o)) return false;
+      // FAULT-HOLD-1: the owner's hold (pulse-check --hold) holds here too; cli/runOnce.mjs taskHolds says why.
+      if (RH.heldInReview(o) || holdOf(o)) return false;
       if (o.delivered_partial) return false;
       if (openBlockOf(o)) return false;
       if (mergeWaitingOn(o, resolved).length > 0) return false;

@@ -593,3 +593,113 @@ describe('AUD-B6-2: an abandoned new-mode round frees its review slot (config re
     expect(RH.reviewWaitReason(cont, { now: NOW })).toBeNull();
   });
 });
+
+describe('FAULT-HOLD-1: a fix round taken over with --new-agent is a new agent\'s round', () => {
+  const MIN = 60_000;
+  const now = Date.now();
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const C = require('../../../../plugin/scripts/orchestrator/lib/logic/conflicts.js') as any;
+  const load = () => import('../../../../plugin/scripts/orchestrator/cli/run.mjs') as Promise<any>;
+  const continued = { round: 1, reason: 'fix', mode: 'continue', agent: 'old-agent', from: ['done_when'], time: iso(now - 40 * MIN), tip: 'abc1234', signature: 's1' };
+  const gone = { at: iso(now), sign: 'quiet' };
+
+  it('takeOverRound: mode new, a fresh time and the old agent as taken_over; any other round is left as it is', async () => {
+    const { takeOverRound } = await load();
+    expect(takeOverRound({ ...continued }, iso(now))).toEqual({ round: 1, reason: 'fix', mode: 'new', taken_over: 'old-agent', from: ['done_when'], time: iso(now), tip: 'abc1234', signature: 's1' });
+    const fresh = { round: 1, reason: 'fix', mode: 'new', time: iso(now - 40 * MIN) };
+    expect(takeOverRound({ ...fresh }, iso(now))).toEqual(fresh);
+    const context = { round: 1, reason: 'context', time: iso(now - 40 * MIN) };
+    expect(takeOverRound({ ...context }, iso(now))).toEqual(context);
+  });
+
+  it('the files and the slot are freed when the new agent is gone (the continued round kept both)', async () => {
+    const { takeOverRound } = await load();
+    const attempts = [{ id: 'a2', round: 1, state: 'running', reserved: iso(now - 40 * MIN), started: iso(now - 39 * MIN), gone }];
+    const base = { review_items: [], delivered: iso(now - 90 * MIN), report_received: now - 90 * MIN, attempts };
+    const taken = reviewTask('T-1', { ...base, resumed: [takeOverRound({ ...continued }, iso(now - 40 * MIN))] });
+    C.setClaimDiffReader(() => ({ key: 'k', files: [] }));
+    try {
+      expect(C.effectiveClaims(reviewTask('T-1', { ...base, resumed: [continued] }), { now })).toEqual(['lib/T-1.ts']);
+      expect(C.effectiveClaims(taken, { now })).toEqual([]);
+      // While the new agent lives, the round holds its files and its slot.
+      const live = { ...taken, attempts: [{ ...attempts[0], gone: undefined }] };
+      expect(C.effectiveClaims(live, { now })).toEqual(['lib/T-1.ts']);
+      expect(RH.reviewWaitReason(live, { now })).toBeNull();
+    } finally {
+      C.setClaimDiffReader(null);
+    }
+    expect(RH.reviewWaitReason(taken, { now })).toBe('ready, waits for merge');
+  });
+
+  it('takenOverAgentDied: only a taken-over round whose own agent died, never one that stopped by itself', async () => {
+    const { takenOverAgentDied } = await load();
+    const taken = [{ round: 1, reason: 'fix', mode: 'new', taken_over: 'old-agent' }];
+    const run = { id: 'a2', round: 1, state: 'running', started: iso(now) };
+    expect(takenOverAgentDied(taken, [{ ...run, state: 'ended', outcome: 'interrupted' }], false)).toBe(true);
+    expect(takenOverAgentDied(taken, [run], true)).toBe(true);
+    expect(takenOverAgentDied(taken, [{ ...run, state: 'ended', outcome: 'stopped' }], false)).toBe(false);
+    expect(takenOverAgentDied([{ round: 1, reason: 'fix', mode: 'new' }], [run], true)).toBe(false);
+    expect(takenOverAgentDied([...taken, { round: 2, reason: 'fix', mode: 'new' }], [{ ...run, round: 2 }], true)).toBe(false);
+    expect(takenOverAgentDied(undefined, undefined, true)).toBe(false);
+  });
+
+  it('through the CLI: resume --new-agent records the new agent, and the round after its death is no plateau', () => {
+    const fs = require('fs');
+    const folder = fs.realpathSync.native(mkdtempSync(join(tmpdir(), 'queue-takeover-')));
+    try {
+      const repo = join(folder, 'repo');
+      const scratch = join(folder, 'scratch');
+      for (const d of [repo, scratch, join(folder, 'docs')]) fs.mkdirSync(d);
+      const plugin = join(__dirname, '..', '..', '..', '..', 'plugin');
+      fs.copyFileSync(join(plugin, 'docs', 'mission-template.md'), join(folder, 'docs', 'mission-template.md'));
+      const env: NodeJS.ProcessEnv = {};
+      for (const [k, v] of Object.entries(process.env)) if (!/^(GIT_|QUEUE_|RAVENSEAT_)/.test(k)) env[k] = v;
+      const git = (args: string[]) =>
+        execFileSync('git', ['-C', repo, '-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', ...args], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      git(['init', '-q', '-b', 'main']);
+      writeFileSync(join(repo, 'README.md'), 'start\n');
+      git(['add', '--', 'README.md']);
+      git(['commit', '-q', '-m', 'start']);
+      git(['branch', 'queue/T-1']);
+      const configFile = join(folder, 'queue.config.json');
+      writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', fixPlateau: true })); // off by default
+      Object.assign(env, {
+        QUEUE_FOLDER: folder, QUEUE_ROOT: folder, QUEUE_GIT: repo, QUEUE_CONFIG: configFile, QUEUE_WAIT: 'off',
+        QUEUE_TIME_LOG: join(folder, 'times.jsonl'), QUEUE_TRANSCRIPTS: join(folder, 'transcripts'),
+      });
+      const qFile = join(folder, 'queue.json');
+      const old = iso(now - 60 * MIN);
+      const t = reviewTask('T-1', {
+        worktree: undefined, evidence: undefined, review_items: [], gate_check: undefined, delivered: old, started: old, scratchpad: scratch,
+        resumed: [{ ...continued, tip: git(['rev-parse', 'queue/T-1']) }],
+        attempts: [{ id: 'a1', client: 'claude', role: 'track', round: 1, state: 'reserved', reserved: iso(now - 41 * MIN) }],
+      });
+      writeFileSync(qFile, JSON.stringify({ created: old, limits: {}, next_migr: 1000, resolved: [], tasks: [t] }));
+      const read = () => JSON.parse(readFileSync(qFile, 'utf8'));
+      const resume = () => {
+        try {
+          return { code: 0, out: execFileSync(process.execPath, [join(plugin, 'scripts', 'orchestrator', 'queue.mjs'), 'resume', 'T-1', '--reason', 'fix', '--new-agent'], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) };
+        } catch (e) {
+          const x = e as { status: number; stdout: string; stderr: string };
+          return { code: x.status, out: `${x.stdout}\n${x.stderr}` };
+        }
+      };
+      const first = resume();
+      expect(first.code, first.out).toBe(0);
+      const q = read();
+      expect(q.tasks[0].resumed).toHaveLength(1);
+      expect(q.tasks[0].resumed[0]).toMatchObject({ round: 1, mode: 'new', taken_over: 'old-agent' });
+      expect(q.tasks[0].resumed[0].agent).toBeUndefined();
+      expect(Date.parse(q.tasks[0].resumed[0].time)).toBeGreaterThanOrEqual(now);
+      // The new agent started and was killed with no commit: the next round starts, with no owner question.
+      Object.assign(q.tasks[0].attempts.at(-1), { state: 'ended', started: iso(Date.now()), ended: iso(Date.now()), outcome: 'interrupted' });
+      writeFileSync(qFile, JSON.stringify(q));
+      const next = resume();
+      expect(next.out).not.toContain('FIX-ROUND PLATEAU');
+      expect(next.code, next.out).toBe(0);
+      expect(read().tasks[0].resumed).toMatchObject([{ round: 1, mode: 'new' }, { round: 2, mode: 'new' }]);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }, 120_000);
+});
