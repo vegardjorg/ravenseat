@@ -2813,29 +2813,42 @@ describe('The Learn coach', () => {
 
   it('an element behind the card is scrolled to above it; one that is in sight stays', async () => {
     await board();
-    // jsdom has no layout: the card and the element get their places here.
-    const place = (e: Element, left: number, top: number, width: number, height: number) => {
-      e.getBoundingClientRect = () => new DOMRect(left, top, width, height);
-    };
-    place(card(), 576, 604, 360, 172);
-    const box = document.body.appendChild(document.createElement('div'));
-    box.id = 'spot';
-    let margins: string[] = [];
-    box.scrollIntoView = () => void margins.push(box.style.scrollMarginBottom);
+    // jsdom has no layout: the card, a column in an outer box and the element in it get their places and ranges here.
+    card().getBoundingClientRect = () => new DOMRect(576, 604, 360, 172);
+    const make = (parent: Element) => parent.appendChild(document.createElement('div'));
+    const outer = make(document.body);
+    const column = make(outer);
+    const spot = make(column);
+    spot.id = 'spot';
+    const range = new Map<Element, number>();
+    const at = new Map<Element, number>();
+    for (const box of [outer, column]) {
+      box.style.overflowY = 'auto';
+      Object.defineProperty(box, 'scrollTop', {
+        get: () => at.get(box) ?? 0,
+        set: (v: number) => void at.set(box, Math.max(0, Math.min(v, range.get(box)!))),
+      });
+    }
+    outer.getBoundingClientRect = () => new DOMRect(0, 100, 960, 700);
+    column.getBoundingClientRect = () => new DOMRect(700, 200 - outer.scrollTop, 212, 600);
     addLesson([{ text: 'Here.', target: '#spot' }]);
-    const scrolls = (...at: [number, number, number, number]) => {
-      margins = [];
-      place(box, ...at);
+    /** How far the column and the outer box are scrolled for an element at this place, when they can go this far. */
+    const scrolls = (place: [number, number, number, number], columnRange: number, outerRange: number) => {
+      at.clear();
+      range.set(column, columnRange).set(outer, outerRange);
+      const [x, y, w, h] = place;
+      spot.getBoundingClientRect = () => new DOMRect(x, y - column.scrollTop - outer.scrollTop, w, h);
       (window as any).QueueLearn.close();
       (window as any).QueueLearn.open('mine');
-      return margins;
+      return [column.scrollTop, outer.scrollTop];
     };
-    const above = `${window.innerHeight - 604 + 16}px`;
-    expect(scrolls(700, 650, 200, 100), 'low on the right').toEqual(['', above]);
-    expect(box.style.scrollMarginBottom).toBe('');
-    expect(scrolls(736, 293, 212, 490), 'a tall column that ends behind the card').toEqual(['']);
-    expect(scrolls(20, 650, 200, 100), 'low on the left').toEqual(['']);
-    box.remove();
+    // 750 (the element's end) to 604 (the card's top) is 146, and 16 of air.
+    expect(scrolls([700, 650, 200, 100], 900, 900), 'the column takes it all').toEqual([162, 0]);
+    expect(scrolls([700, 650, 200, 100], 40, 900), 'the outer box takes only the rest').toEqual([40, 122]);
+    expect(scrolls([700, 650, 200, 100], 0, 0), 'no room to scroll').toEqual([0, 0]);
+    expect(scrolls([736, 293, 212, 490], 900, 900), 'a tall column that ends behind the card').toEqual([0, 0]);
+    expect(scrolls([20, 650, 200, 100], 900, 900), 'low on the left').toEqual([0, 0]);
+    outer.remove();
   });
 
   it('a step whose element is missing shows its text and where to look, and throws nothing', async () => {

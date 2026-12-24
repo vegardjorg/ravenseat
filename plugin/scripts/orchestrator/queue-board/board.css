@@ -9598,7 +9598,7 @@ body.with-option-line .learn {
 }
 body.panel-float .learn:not([hidden]) ~ .toaster {
   left: calc((100vw - var(--panel-side) - var(--learn-space)) / 2);
-  max-width: max(240px, calc(100vw - var(--panel-side) - var(--learn-space) - 32px));
+  max-width: clamp(240px, calc(100vw - var(--panel-side) - var(--learn-space) - 32px), 640px);
 }
 .learn-head {
   display: flex;
@@ -9710,6 +9710,15 @@ body.panel-float .learn:not([hidden]) ~ .toaster {
    The outline is transparent and not gone: forced colors drop the shadow and show the outline. */
 .toggles[role='tablist'] .toggles-button.learn-target {
   outline-color: transparent;
+  box-shadow:
+    inset 0 0 0 3px var(--color-primary),
+    0 0 0 6px color-mix(in srgb, var(--color-primary) 25%, transparent);
+}
+/* Keyboard focus on the marked element is a second ring outside the lesson's, in the text color, so the two differ. */
+.learn-target:focus-visible,
+.toggles[role='tablist'] .toggles-button.learn-target:focus-visible {
+  outline: 2px solid var(--color-on-surface);
+  outline-offset: 2px;
   box-shadow:
     inset 0 0 0 3px var(--color-primary),
     0 0 0 6px color-mix(in srgb, var(--color-primary) 25%, transparent);

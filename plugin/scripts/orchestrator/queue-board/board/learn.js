@@ -152,15 +152,21 @@ function learnMark() {
  * card; a tall column that only ends behind the card stays where it is.
  */
 function learnScrollTo(target) {
-  const to = { block: 'nearest', behavior: 'instant' };
-  target.scrollIntoView?.(to);
+  target.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
   const a = target.getBoundingClientRect();
   const c = learnCard.getBoundingClientRect();
   const hidden = Math.min(a.bottom, c.bottom) - Math.max(a.top, c.top);
   if (a.right <= c.left || a.left >= c.right || hidden <= a.height / 2) return;
-  target.style.scrollMarginBottom = `${Math.ceil(window.innerHeight - c.top) + 16}px`;
-  target.scrollIntoView?.(to);
-  target.style.scrollMarginBottom = '';
+  // Only as far as it takes, the innermost scroll box first, and never past the top of a box: a scroll margin would
+  // count in every box around the target, also in one that ends above the card.
+  let left = Math.ceil(a.bottom - c.top) + 16;
+  for (let box = target.parentElement; box && left > 0; box = box.parentElement) {
+    if (!/auto|scroll/.test(getComputedStyle(box).overflowY)) continue;
+    const room = target.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    const before = box.scrollTop;
+    box.scrollTop = before + Math.max(0, Math.min(left, room));
+    left -= box.scrollTop - before;
+  }
 }
 function learnWatch(on) {
   learn.observer?.disconnect();
