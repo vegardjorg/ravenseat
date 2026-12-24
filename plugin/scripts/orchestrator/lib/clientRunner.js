@@ -745,6 +745,7 @@ module.exports = {
   settingsWhy,
   takeBranch,
   checkStart,
+  readObject,
   jsonLines,
   verdict,
   runBuilder,

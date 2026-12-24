@@ -354,7 +354,9 @@ export function cmdTriage() {
       if (x) x.triage_asked = new Date().toISOString();
     });
     for (const l of w.lines) console.log(l);
-    for (const l of L.concurrentBlock(w.agents)) console.log(l);
+    // HOST-REV-1: a host that cannot run the helper as its own agent gets it started by Ravenseat.
+    const started = require('./lib/reviewerStart.js').triageLines(w.agents, { root: MAIN_TREE, cfg: CONFIG, cli: CLI });
+    for (const l of started ?? L.concurrentBlock(w.agents)) console.log(l);
     return;
   }
   if (a.includes('--compare')) {

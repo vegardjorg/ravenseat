@@ -114,6 +114,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The plugin `linear` turns a Linear issue with a label into a proposed task that you accept, and moves the issue to in progress, done or cancelled with the task. A proposal you turn down leaves its issue as it is.
 - An orchestrator that is not Claude Code can have Ravenseat start Claude Code for a task in the background, and `ravenseat wait` says when it is done, or that it is not and why.
 - A queue, archive or plan file that a newer Ravenseat wrote is no longer written over by an older one: the command says to update the plugin.
+- When another client than Claude Code is the orchestrator, Ravenseat starts the Claude Code reviewers itself, read only, and a reviewer that fails or answers nothing counts as a missing review.
 
 ## 0.34.0 (2026-12-22)
 
