@@ -243,6 +243,9 @@ const BADGES = [
   ['badge deviation', 'Merged, not verified', 'No gates, no done command and no agent review ran on this task.'],
   ['badge qa', 'Audited', 'An agent reviewed the change, but no check ran. Not the same as verified.'],
 ];
+/** The words on every button that opens the Learn coach: here, on the first-run card and on the demo offer. */
+const LEARN_LINK = 'Learn Ravenseat in short lessons';
+
 function legend(idPrefix) {
   const row = (badge, text) =>
     el('div', { class: 'explanation-row' }, el('dt', null, badge), el('dd', { text }));
@@ -341,6 +344,17 @@ function openHelp(o) {
         icon('close'),
       ),
     ),
+    // The short course (board/learn.js) comes first: a new user wants it before the reference below.
+    el('button', {
+      type: 'button',
+      class: 'button button-outline',
+      'data-focus': 'help:learn',
+      text: LEARN_LINK,
+      onclick: () => {
+        closePanel(); // on a narrow screen the panel lies over the lesson's card
+        window.QueueLearn?.open();
+      },
+    }),
     helpContents(),
     ...HELP.map(({ id, title, text }) =>
       el(

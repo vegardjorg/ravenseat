@@ -19,36 +19,161 @@
 
 /**
  * The lessons. A lesson: { id, title, minutes, demo, steps }; demo true offers the demo board. A step:
- * { text, target?, view?, doc? }: target is a CSS selector, view a name from LEARN_PLACES, doc an https address.
+ * { text, target?, view?, doc?, check? }: target is a CSS selector, view a name from LEARN_PLACES, doc an https address.
  * text is plain, apart from <code>, <strong> and <term tip="a HELP_TEXTS key or the text itself"> (learnText below).
- * These two are placeholders that show every part of the coach; LRN-2 writes the real ones.
+ * check { options, answer, why } makes the step a question: answer is the right option's index, why the line after an
+ * answer. It is never required: Finish works without one. The targets are checked against the demo board's data
+ * (tests/orchestrator/lib/__tests__/queueBoardTips.test.ts). Install, common problems and bug reports are in LEARN.start.
  */
 const LEARN = {
   version: 1,
+  start: 'https://github.com/vegardjorg/ravenseat/blob/main/plugin/docs/start-here.md',
   lessons: [
     {
-      id: 'example-board',
-      title: 'Example: find your way on the board',
-      minutes: 1,
-      demo: false,
+      id: 'first-task',
+      title: 'Your first task, end to end',
+      minutes: 2,
+      demo: true,
       steps: [
-        { text: 'This card stays here while you use the board. Go on with <strong>Next</strong> or the right arrow key.' },
-        { text: 'New tasks start in the column <strong>In queue</strong>.', view: 'flat', target: '.column[data-col="queue"]' },
         {
-          text: 'What waits on you is under <strong>Decisions</strong>, as one <term tip="Something only you can answer, with a recommendation.">decision</term> per card.',
-          view: 'decisions',
-          target: '#show-decisions',
+          text: 'You ask for work in the Claude Code chat: <strong>"Add to the queue: ..."</strong>. It becomes a card in <strong>In queue</strong>. Adding a task does not start it.',
+          view: 'flat',
+          target: '.column[data-col="queue"]',
+        },
+        {
+          text: 'Say <strong>"Start the queue"</strong> or type <code>/ravenseat:queue</code>. <strong>Next up</strong> shows what starts in the next free slot.',
+          view: 'flat',
+          target: '.stripe-next',
+        },
+        {
+          text: 'The card moves to <strong>In progress</strong>. One agent works on it in its own <term tip="A separate working copy of your project on its own branch, so your files and the other agents are left alone.">worktree</term>.',
+          view: 'flat',
+          target: '.column[data-col="inProgress"]',
+        },
+        {
+          text: 'When the agent delivers, the card moves to <strong>Review</strong>. Ravenseat runs your checks itself, on the exact commit it got.',
+          view: 'flat',
+          target: '.column[data-col="review"]',
+        },
+        {
+          text: 'Merged work ends in <strong>Built</strong>. It is on your own machine; nothing has been pushed.',
+          view: 'flat',
+          target: '.column[data-col="built"]',
+        },
+        {
+          text: 'You said "Add to the queue: dark mode". Is it running now?',
+          check: {
+            options: ['Yes, it starts at once', 'Not until the queue runs'],
+            answer: 1,
+            why: 'Adding puts the task in the queue. It starts when the queue runs and a slot is free.',
+          },
         },
       ],
     },
     {
-      id: 'example-demo',
-      title: 'Example: a lesson on the demo board',
-      minutes: 1,
+      id: 'board-decisions',
+      title: 'The board and Decisions',
+      minutes: 2,
       demo: true,
       steps: [
-        { text: 'This lesson uses a made-up project, so you can click freely.', target: '#demo-banner' },
-        { text: 'Tasks an agent works on now are in the column <strong>In progress</strong>.', view: 'flat', target: '.column[data-col="inProgress"]' },
+        {
+          text: 'The tabs at the top are the rooms. The red count on <strong>Decisions</strong> is how many things wait on you.',
+          view: 'flat',
+          target: '#show-decisions',
+        },
+        {
+          text: 'Decisions has one card for each: questions, finished work to look at, and tasks an agent proposed.',
+          view: 'decisions',
+          target: '.decide-card',
+        },
+        {
+          text: 'The filled button is the recommendation. On the demo board, press <strong>As recommended</strong> and see the card go. Nothing there is real.',
+          view: 'decisions',
+          target: '.decide-group[aria-labelledby="decide-decide"] .decide-recommended',
+        },
+        {
+          text: 'Back on the cards: a click on one opens what the task is about, what stands in its way and what you can do. <code>Esc</code> closes it.',
+          view: 'flat',
+          target: '.column[data-col="review"] .summary',
+        },
+        {
+          text: 'Decisions shows a red 3. What does it mean?',
+          check: {
+            options: ['Three things wait on you', 'Three tasks failed', 'Three agents are working'],
+            answer: 0,
+            why: 'The count is what waits for your answer. Work in progress is in the Queue room.',
+          },
+        },
+      ],
+    },
+    {
+      id: 'questions',
+      title: 'Questions and recommendations',
+      minutes: 2,
+      demo: true,
+      steps: [
+        {
+          text: 'Agents fix technical problems themselves. They ask you about unclear requirements and choices that are hard to undo.',
+          view: 'decisions',
+          target: '.decide-group[aria-labelledby="decide-decide"] .decide-card',
+        },
+        {
+          text: 'A question can say what follows if you take the recommendation, and what follows if you choose something else.',
+          view: 'decisions',
+          target: '.sp-if',
+        },
+        {
+          text: 'Not sure, or want to add something? <strong>Other / Comment</strong> takes your own words.',
+          view: 'decisions',
+          target: '.decide-other',
+        },
+        {
+          text: 'You can answer here or in the chat with <code>/ravenseat:decide</code>. It is the same list, and there is no hurry.',
+          view: 'decisions',
+          target: '#show-decisions',
+        },
+        {
+          text: 'You leave a question open until tomorrow. What waits?',
+          check: {
+            options: ['The whole queue', 'That task and the ones that depend on it', 'Nothing, the agent guesses'],
+            answer: 1,
+            why: 'Everything else that is ready goes on. Your answer lets the task go on too.',
+          },
+        },
+      ],
+    },
+    {
+      id: 'review-push',
+      title: 'Review, merge and push',
+      minutes: 2,
+      demo: true,
+      steps: [
+        {
+          text: 'A card in <strong>Review</strong> is delivered, but not merged. Your checks run first, and then reviewers may read the change.',
+          view: 'flat',
+          target: '.column[data-col="review"] .summary',
+        },
+        {
+          text: 'What a reviewer reports is a <term tip="A problem or a risk a reviewer saw in the change, from LOW to HIGH.">finding</term>. A HIGH one goes back to an agent to fix before the merge. Click the card to see what is open.',
+          view: 'flat',
+          target: '.column[data-col="review"] .summary',
+        },
+        {
+          text: 'A clean delivery is merged into your base branch, on this machine only, and the card moves to <strong>Built</strong>.',
+          view: 'flat',
+          target: '.column[data-col="built"]',
+        },
+        {
+          text: 'Pushing is your call. Say <strong>"push"</strong> when you want the merged work on your remote. <code>ravenseat push-check</code> says whether it is ready.',
+        },
+        {
+          text: 'When does code reach your remote?',
+          check: {
+            options: ['When the agent is done', 'When the task is merged', 'When you say push'],
+            answer: 2,
+            why: 'Merges stay on your machine. Unless you turn on automatic push in the settings, nothing leaves it before you say so.',
+          },
+        },
       ],
     },
   ],
@@ -233,7 +358,22 @@ function learnListNodes() {
         ),
       ),
     ),
+    el('a', { class: 'learn-doc', href: LEARN.start, target: '_blank', rel: 'noopener noreferrer', text: 'Install, common problems and bug reports' }),
   ];
+}
+
+/** A step's question: the options as buttons, and under them whether the pressed one is right, and why. */
+function learnCheck({ options, answer, why }) {
+  const said = el('p', { class: 'learn-hint', 'data-learn': 'answer', hidden: true });
+  const buttons = options.map((text, i) =>
+    learnButton(`option:${i}`, text, () => {
+      buttons.forEach((b, j) => b.setAttribute('aria-pressed', String(j === i)));
+      said.textContent = `${i === answer ? 'Right.' : `Not quite. The answer: ${options[answer]}.`} ${why}`;
+      said.hidden = false;
+      $('learn-live').textContent = said.textContent;
+    }, 'button-outline', { 'aria-pressed': 'false' }),
+  );
+  return el('div', { class: 'learn-check', role: 'group', 'aria-label': 'Check yourself' }, buttons, said);
 }
 
 function learnStepNodes() {
@@ -249,6 +389,7 @@ function learnStepNodes() {
     el('p', { class: 'learn-count', text: `Step ${learn.step + 1} of ${lesson.steps.length}` }),
     el('p', { class: 'learn-text' }, learnText(step.text)),
     el('p', { id: 'learn-hint', class: 'learn-hint', hidden: true }),
+    step.check ? learnCheck(step.check) : null,
     step.doc ? el('a', { class: 'learn-doc', href: step.doc, target: '_blank', rel: 'noopener noreferrer', text: 'Read more' }) : null,
     demo ? el('div', { class: 'learn-demo' }, demo) : null,
     el(

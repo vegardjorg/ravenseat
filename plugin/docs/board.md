@@ -890,17 +890,20 @@ moved to now. A restarted board starts on your own queue.
 ## Learn
 
 `#view=learn` opens a small coach card at the bottom right with the list of lessons; `#view=learn&lesson=<id>` opens one.
-The board stays usable beside it. There are two example lessons so far.
+The board stays usable beside it. **Learn Ravenseat in short lessons** opens it from the help ("How to use the board"), the
+card on an empty queue and the demo offer. The four lessons are your first task, the board and Decisions, questions and
+recommendations, and review, merge and push. Install, common problems and bug reports are in [Start here](start-here.md).
 
 - **Back** and **Next**, or the left and right arrow keys, move through the steps, and `Esc` closes the card. The keys work
   while focus is in the card or on nothing, never from a field or a card on the board.
 - A step can open a view and put a ring around what it talks about. When that is not on the page, the card says where to
   find it.
 - A lesson on the demo board has **Open the demo board**. The lesson and the step are still there after the switch.
+- A lesson ends with one question. It says at once whether you were right, and why; you can finish without an answer.
 - The lessons you have done and your place in the last one are kept in this browser only.
 
 The lessons are `LEARN` in `board/learn.js`: per step the `text` (plain, apart from `<code>`, `<strong>` and
-`<term tip="…">`), and optionally `target` (a CSS selector), `view` and `doc` (a link).
+`<term tip="…">`), and optionally `target` (a CSS selector), `view`, `doc` (a link) and `check` (a question).
 
 ## Stale data
 

@@ -77,6 +77,13 @@ function demoOfferCard() {
         text: T.show,
         onclick: (e) => demoDo('enter', e.currentTarget),
       }),
+      // The lessons use the demo board too, and offer it themselves (board/learn.js).
+      el('button', {
+        type: 'button',
+        class: 'button button-outline',
+        text: LEARN_LINK,
+        onclick: () => window.QueueLearn?.open(),
+      }),
       el('button', {
         type: 'button',
         class: 'button button-outline',
