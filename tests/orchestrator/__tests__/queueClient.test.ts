@@ -550,6 +550,7 @@ describe('resume writes the common protocol per client', () => {
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const LIB = '../../../plugin/scripts/orchestrator/lib';
 const CR = require(`${LIB}/clientRunner.js`) as any;
+const RVS = require(`${LIB}/reviewerStart.js`) as any;
 const CLN = require(`${LIB}/clientLaunch.js`) as any;
 const TL = require(`${LIB}/trackLauncher.js`) as any;
 const CL = require(`${LIB}/clients/index.js`) as any;
@@ -649,6 +650,65 @@ const until = async (what: () => boolean, ms = 30_000) => {
 
 /** Lets the test worker answer its parent between the blocking commands: after 60 s without that vitest reports an error. */
 const breathe = () => new Promise((r) => setTimeout(r, 20));
+
+describe('HOST-REV-1: the reviewers Ravenseat starts itself, as processes', () => {
+  it('a reviewer leaves its report file; one that is replaced is stopped with its client and leaves none', async () => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-reviewer-')));
+    temporary.push(dir);
+    // The fake client notes its start beside its prompt, then answers, or hangs as the security reviewer.
+    const fake = `
+const fs = require('fs'), path = require('path');
+const input = fs.readFileSync(0, 'utf8');
+const args = process.argv.slice(2), agent = args[args.indexOf('--agent') + 1];
+const hangs = agent.endsWith('reviewer-security');
+fs.writeFileSync(path.join(${JSON.stringify(dir)}, hangs ? 'hangs.json' : 'answers.json'), JSON.stringify({ pid: process.pid, cwd: process.cwd(), args, input }));
+console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'fake-session', agents: [agent], tools: ['Read', 'Grep', 'Glob'] }));
+if (hangs) setTimeout(() => {}, 300_000);
+else console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'FINDINGS H=0 M=0 L=0' }));
+`;
+    const bin = path.join(dir, 'bin');
+    const script = path.join(bin, 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js');
+    fs.mkdirSync(path.dirname(script), { recursive: true });
+    fs.writeFileSync(script, fake);
+    fs.writeFileSync(path.join(bin, 'claude.cmd'), '');
+    fs.writeFileSync(path.join(bin, 'claude'), `#!${process.execPath}\n${fake}`, { mode: 0o755 });
+    const agents = ['reviewer', 'reviewer-security'].map((role) => {
+      const prompt = path.join(dir, `reviewer-${role}.md`);
+      fs.writeFileSync(prompt, `the task of ${role}\n`);
+      return { role, prompt };
+    });
+    const noted = (name: string) => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+    const state = () => noted('reviewer-reviewer-security.state.json');
+    const clients = { ...CL, currentHost: () => 'codex', host: (id: string) => CL.clientFor(id), runsAsAgent: () => false };
+    const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+    const before = process.env[pathKey];
+    process.env[pathKey] = `${bin}${path.delimiter}${before}`;
+    try {
+      const lines = RVS.reviewerLines(agents, { id: 'T1', root: dir }, { clients });
+      expect(lines.join('\n')).not.toContain('NOT STARTED');
+      const report = path.join(dir, 'review-reviewer-claude.md');
+      await until(() => fs.existsSync(report) && fs.existsSync(path.join(dir, 'hangs.json')));
+      expect(fs.readFileSync(report, 'utf8')).toBe('FINDINGS H=0 M=0 L=0\n');
+      const s = noted('answers.json');
+      expect(fs.realpathSync.native(s.cwd)).toBe(dir);
+      expect(s.input).toContain('the task of reviewer');
+      expect(s.args[s.args.indexOf('--tools') + 1]).toBe('Read,Grep,Glob');
+
+      // The next receive replaces the prompt's run file: the old runner stops its own client and ends.
+      const { pid } = noted('hangs.json');
+      const runner = state().pid;
+      expect(PI.pidAlive(pid)).toBe(true);
+      fs.rmSync(path.join(dir, 'reviewer-reviewer-security.run.json'));
+      await until(() => !PI.pidAlive(pid) && !PI.pidAlive(runner));
+      expect(fs.existsSync(path.join(dir, 'review-reviewer-security-claude.md'))).toBe(false);
+    } finally {
+      if (before === undefined) delete process.env[pathKey];
+      else process.env[pathKey] = before;
+      // Whatever the test left ends itself: a runner without its run file stops its client.
+      for (const a of agents) fs.rmSync(a.prompt.replace(/\.md$/, '.run.json'), { force: true });
+    }
+  }, 120_000);
+});
 
 describe('HOST-WORK-1: the builder runner, as processes', () => {
   it('a fake builder run writes events, report and finish file, and ravenseat wait reports it as done, once', async () => {

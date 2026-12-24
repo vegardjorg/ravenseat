@@ -154,6 +154,23 @@ export function wiringReaders(tip, { small = git, large = gitLarge, show = gitSh
   return /^[0-9a-f]{40,64}$/.test(tree) ? [at(tree)] : [at(base), at(tip)];
 }
 
+/**
+ * The reviewers' lines at the end of receive: the ones the host starts them with, or, for a host that cannot run them as its
+ * own agents, what Ravenseat started itself (HOST-REV-1, lib/reviewerStart.js). `deps` is for tests.
+ */
+export function reviewerBlock(id, prompts, customReviewers, deps = {}) {
+  // REVIEW-SHA-1 fix round 1 (H1): with a binding, the dispatch line is a pointer message that carries it, so the
+  // reviewer's first message binds its report however the orchestrator starts it (the file's content holds it too).
+  // HN-4: neutral helper descriptors (role, prompt, message); the running host's adapter writes the lines.
+  const agents = prompts.map((p) => ({
+    role: p.type,
+    prompt: p.file,
+    bare: customReviewers.has(p.type),
+    ...(p.binding ? { message: require('./lib/reviewItems.js').reviewerMessage(p.file, p.binding) } : {}),
+  }));
+  return require('./lib/reviewerStart.js').reviewerLines(agents, { id, root: MAIN_TREE, cfg: CONFIG, cli: CLI }, deps) ?? L.concurrentBlock(agents);
+}
+
 /** The record and the closing lines of `ravenseat receive` (the last step; everything before it is passed in). */
 export function receiveRecord({
   id, o0, gi, folder, scratch, branch, result, asked, openQuestion, trackFound, trackReply, files, reportText,
@@ -421,17 +438,7 @@ export function receiveRecord({
   const reviewed = prompts.length > 0 && !noReview;
   if (noReview && prompts.length) console.log(noReview);
   if (prompts.length)
-    startBlock.push(...L.concurrentBlock(
-      // REVIEW-SHA-1 fix round 1 (H1): with a binding, the dispatch line is a pointer message that carries it, so the
-      // reviewer's first message binds its report however the orchestrator starts it (the file's content holds it too).
-      // HN-4: neutral helper descriptors (role, prompt, message); the running host's adapter writes the lines.
-      prompts.map((p) => ({
-        role: p.type,
-        prompt: p.file,
-        bare: customReviewers.has(p.type),
-        ...(p.binding ? { message: require('./lib/reviewItems.js').reviewerMessage(p.file, p.binding) } : {}),
-      })),
-    ));
+    startBlock.push(...reviewerBlock(id, prompts, customReviewers));
   else
     console.log(
       noReview ??
