@@ -187,20 +187,31 @@ function appendRow(file, row) {
   fs.writeFileSync(file, kept.slice(kept.indexOf('\n') + 1)); // the first row in it may be cut
 }
 
+const myUid = () => (typeof process.getuid === 'function' ? process.getuid() : null);
+
+/**
+ * Is the machine folder this user's own (gateQueue.js runDirSafe, as lib/projectsGlance.js asks)? On POSIX another user can
+ * have made it, or a link with its name, first. make: it is made first, for this user only. Windows (uid null): always true.
+ */
+function ownDir(dir, { fsImpl = fs, uid = myUid(), make = false } = {}) {
+  if (make) fsImpl.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return uid == null || !require('./gateQueue.js').runDirSafe(dir, { fs: fsImpl, uid });
+}
+
 /** Appends one stretch to the ledger. Never throws. */
-function record(gap, dir = machineDir()) {
+function record(gap, dir = machineDir(), { fsImpl, uid } = {}) {
   if (!dir) return;
   try {
-    fs.mkdirSync(dir, { recursive: true });
+    if (!ownDir(dir, { fsImpl, uid, make: true })) return;
     appendRow(path.join(dir, LEDGER), JSON.stringify({ start: new Date(gap.start).toISOString(), end: new Date(gap.end).toISOString(), pid: process.pid }));
   } catch {
     // error-ignored: a stretch that is not noted is left to the system's record
   }
 }
 
-/** The ledger's stretches, [] when there is none. */
-function ledger(dir = machineDir()) {
-  if (!dir) return [];
+/** The ledger's stretches, [] when there is none or the folder is another user's. */
+function ledger(dir = machineDir(), { fsImpl, uid } = {}) {
+  if (!dir || !ownDir(dir, { fsImpl, uid })) return [];
   const out = [];
   for (const l of tail(path.join(dir, LEDGER)).split('\n')) {
     try {
@@ -462,14 +473,14 @@ const KEEP_AWAKE = {
  * The warning before it happens (`ravenseat fill`): on battery with a sleep timer set. The power is read at most once per
  * session: the session is noted first, and when it cannot be noted nothing is read. null: no warning.
  */
-function powerWarning({ session, dir = machineDir(), read = readPower, platform = process.platform } = {}) {
+function powerWarning({ session, dir = machineDir(), read = readPower, platform = process.platform, fsImpl, uid } = {}) {
   if (!dir) return null;
   try {
+    if (!ownDir(dir, { fsImpl, uid, make: true })) return null;
     const file = path.join(dir, POWER_MARK);
     // No known session: once a day. One row per session, so two projects on one machine do not ask again in turn.
     const key = String(session ?? `${os.hostname()} ${new Date().toISOString().slice(0, 10)}`);
     if (tail(file).split('\n').includes(key)) return null;
-    fs.mkdirSync(dir, { recursive: true });
     appendRow(file, key);
     const p = read();
     if (p?.onBattery !== true || !(p.sleepMin > 0)) return null;
