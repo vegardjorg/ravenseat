@@ -550,6 +550,89 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
       for (const n of [1, 2]) expect(cap(o(n), answered('Take it over')).allowed).toBe(false);
     });
 
+    describe('the question names the protected files the change needs (ASK-LESS-1)', () => {
+      const QA = require('../../../../plugin/scripts/orchestrator/lib/questionActions.js');
+      const GUARD = 'plugin/scripts/orchestrator/lib/pushGuard.js';
+      const HOOK = 'plugin/scripts/orchestrator/hook-push-guard.mjs';
+      const CHANGE = 'Change the guard as the finding says';
+      type Q = { question: Record<string, Card & { actions?: Record<string, { task: string; addFiles: string[] }> }>; tasks: Record<string, unknown>[]; resolved?: string[]; resolutions?: object };
+      type Reg = (q: object, o: object, c: object, x?: object) => { error: string[] };
+      const register = (items: object[], { more = [], cfg = {}, n = 1, extra = {} }: { more?: object[]; cfg?: object; n?: number; extra?: object } = {}) => {
+        const o = { id: 'A', title: 'Task A', status: 'review', owned_files: ['src/a.js'], resumed: fix(n), review_items: items, ...extra };
+        const q = { question: {}, tasks: [o, ...more] } as unknown as Q;
+        const c = cap(o, q, cfg);
+        expect((DC as unknown as { registerCapQuestion: Reg }).registerCapQuestion(q, o, c).error).toEqual([]);
+        return { q, o, c, card: q.question[`A.fixcap${n}`] };
+      };
+      const onGuard = design({ file: GUARD, line: 12, text: `[security-design] The guard (${HOOK}:40) allows a space. See lib/other.js and "${GUARD}".` });
+
+      it('acceptance 4: names each file, and one answer adds exactly those files', () => {
+        const { q, card } = register([onGuard]);
+        expect(card.text).toContain(`"${CHANGE}" also gives A the protected files the finding names: ${GUARD}, ${HOOK}. No other choice adds a file.`);
+        expect(card.text).toMatch(/Findings in this question: \S+ \([0-9a-f]{12}\)\.$/);
+        expect(card.actions).toEqual({ [CHANGE]: { task: 'A', addFiles: [GUARD, HOOK] } });
+        expect(QA.actionsError(card.actions, card.choices, { taskIds: ['A'] })).toEqual([]);
+        expect(QA.applyAction(q, QA.actionFor(card, CHANGE), {}).add).toEqual([GUARD, HOOK]);
+        expect(q.tasks[0].owned_files).toEqual(['src/a.js', GUARD, HOOK]);
+      });
+
+      it('it is no pending file grant, so resume --answer is not refused while it is open; a grant question still is (reviewer#2:M1)', () => {
+        const { q, card } = register([onGuard]);
+        expect(QA.answerRefusal('A', QA.ungrantedFiles(q, 'A'))).toBeNull();
+        q.question['A-FILES'] = { ...card, source: 'track' } as Card;
+        expect(QA.answerRefusal('A', QA.ungrantedFiles(q, 'A'))).toContain('A-FILES (not answered yet');
+      });
+
+      it('only the change-the-guard choice adds files, never the recommended one', () => {
+        const { card } = register([onGuard]);
+        expect(card.recommendation).toBe('Keep the guard as it is today');
+        for (const c of card.choices.filter((x) => x !== CHANGE)) expect(QA.actionFor(card, c), c).toBeNull();
+      });
+
+      it('no protected file, a file the task owns, and files no answer can give are not named', () => {
+        const none = [
+          register([design({ file: 'src/b.js' })]),
+          register([design({ file: GUARD })], { extra: { owned_files: [GUARD] } }),
+          register([design({ file: GUARD })], { more: [{ id: 'B', status: 'running', owned_files: [GUARD] }] }),
+          register([design({ file: GUARD })], { cfg: { hotspots: [GUARD] } }),
+          register([design({ file: `../x/${GUARD}`, text: `[security-design] See plugin/ and https://example.test/${GUARD}?x=1 and plugin/lib/*.js.` })]),
+          register([design({ file: ['config', '.env'].join('/'), text: '[security-design] Reads plugin/secrets.json.' })], { cfg: { protectedPaths: ['plugin/', 'config/'] } }),
+          register([design({ class: 'architecture', file: GUARD, text: 'Moves the lock.' })]),
+        ];
+        for (const { card } of none) {
+          expect(card.actions, card.text).toBeUndefined();
+          expect(card.text).not.toMatch(/also gives/);
+        }
+      });
+
+      it('an answer to a question without the names gives nothing: capQuestion alone, and a question from before', () => {
+        const { o, c } = register([onGuard]);
+        const card = DC.capQuestion(o, c)['A.fixcap1'] as unknown as Card;
+        expect(card.text).not.toMatch(/also gives/);
+        expect(QA.actionFor(card, CHANGE)).toBeNull();
+      });
+
+      it('a question that is still open keeps its files when it is registered again', () => {
+        const { q, o, card } = register([onGuard]);
+        const before = structuredClone(card);
+        const again = { ...o, review_items: [onGuard, design({ key: 'reviewer#2:H1', file: 'plugin/hooks/hooks.json' })] };
+        expect((DC as unknown as { registerCapQuestion: Reg }).registerCapQuestion(q, again, cap(again, q)).error).toEqual([]);
+        expect(q.question['A.fixcap1']).toEqual(before);
+      });
+
+      it('the fullest question still fits, and every file the action adds stands in its text', () => {
+        const many = Array.from({ length: 9 }, (_, i) =>
+          design({ key: `reviewer-security#12:M${i}`, class: 'security-design', file: `plugin/scripts/orchestrator/lib/${'x'.repeat(150)}${i}.js`, text: 'word '.repeat(200) }));
+        const cfg = { protectedPaths: ['plugin/'] };
+        const { card } = register([...many, ...many.map((x, i) => ({ ...x, class: 'architecture', key: `reviewer#12:H${i}` }))], { n: 8, cfg });
+        const files = card.actions?.[CHANGE].addFiles ?? [];
+        expect(card.text.length).toBeLessThanOrEqual(4000);
+        for (const f of files) expect(card.text).toContain(f);
+        expect(files.length).toBeLessThan(5);
+        expect(register(many.slice(0, 3), { cfg }).card.actions?.[CHANGE].addFiles).toHaveLength(3);
+      });
+    });
+
     describe('the answer covers only the findings its question named (reviewer-security#1:M2)', () => {
       type Q = { question: Record<string, Card>; resolved: string[]; resolutions: Record<string, object> };
       const later = design({ key: 'reviewer#2:H1', text: '[security-design] Lets the guard allow a delete.' });
@@ -688,6 +771,121 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
           expect(rounds.question['A.fixcap1'].text).not.toContain('reviewer-security#1:M1');
           expect(cap(o([design(), later], 1), rounds)).toMatchObject({ allowed: true, byOwner: true, questionId: 'A.fixcap0, A.fixcap1' });
           expect(cap(o([design(), later], 2), rounds)).toMatchObject({ allowed: true, questionId: 'A.fixcap0, A.fixcap1' });
+        });
+
+        describe('a finding its own reviewer names as fixed (ASK-LESS-1)', () => {
+          const WORDS = 'Change the guard as the finding says (note: and log each refusal)';
+          const KEY = 'reviewer-security#1:M1';
+          const capF = (t: object, q: object, fixed?: string[]) =>
+            (DC.fixCap as unknown as (o: object, q: object, c: object, x: object) => Routed)(t, q, {}, { route: true, ...(fixed ? { fixed } : {}) });
+
+          it('acceptance 1: an answered finding on a FIXED line is not asked about again, and it stays open', () => {
+            const q = answer(none(), [design()], WORDS, 0);
+            for (const text of [WORDS, 'yes, and keep the old name']) {
+              const t = o([design(), item('correctness')]);
+              const c = capF(t, answer(none(), [design()], text, 0), [KEY]);
+              expect(c, text).toMatchObject({ allowed: true, byOwner: false, questionId: 'A.fixcap0' });
+              expect(c.note).toContain(`names ${KEY} as fixed`);
+              expect((t.review_items as { status: string }[]).map((x) => x.status)).toEqual(['open', 'open']);
+            }
+            expect(capF(o([design()]), q, [KEY.toUpperCase()]).allowed).toBe(true);
+          });
+
+          it('failure path: no FIXED line, or one about another finding, asks as before', () => {
+            const q = answer(none(), [design()], WORDS, 0);
+            for (const fixed of [undefined, [], ['reviewer-security#1:M2'], ['reviewer#1:M1']])
+              expect(capF(o([design()]), q, fixed), String(fixed)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+          });
+
+          it('only the findings without an answer are asked about, and an unanswered one on a FIXED line is one of them', () => {
+            const q = answer(none(), [design()], WORDS, 0);
+            const c = capF(o([design(), later]), q, [KEY, 'reviewer#2:H1']);
+            expect(c).toMatchObject({ allowed: false, covered: [KEY] });
+            const text = DC.capQuestion(o([design(), later]), c)['A.fixcap1'].text;
+            expect(text).toContain('Finding reviewer#2:H1: ');
+            expect(text).not.toContain(`Finding ${KEY}`);
+          });
+
+          it('a changed text, a refusal, a limit, an answer that is not the owner\'s and the hard cap ask as before', () => {
+            const q = answer(none(), [design()], WORDS, 0);
+            expect(capF(o([design({ text: '[security-design] Lets any branch through.' })]), q, [KEY]).allowed).toBe(false);
+            for (const text of ['Take it over', 'yes, but only this once', 'no, keep it out', 'Change the guard as the finding says (note: until Friday)'])
+              expect(capF(o([design()]), answer(none(), [design()], text, 0), [KEY]).allowed, text).toBe(false);
+            const hook = { ...q, resolutions: { 'A.fixcap0': { time: 't', answer: WORDS, by: 'orchestrator' } } };
+            expect(capF(o([design()]), hook, [KEY]).allowed).toBe(false);
+            expect(capF(o([design()], 8), q, [KEY])).toMatchObject({ allowed: false, questionId: 'A.fixcap8' });
+            // A newer answer of someone else about the finding: the older one counts no more.
+            const newer = answer(q, [design()], 'go on', 1);
+            newer.resolutions['A.fixcap1'] = { time: 't', answer: 'go on', by: 'orchestrator' };
+            expect(capF(o([design()], 2), newer, [KEY]).allowed).toBe(false);
+          });
+
+          // reviewer-security#2:L1: what the answer is stored with, and whether a FIXED line lets it count again.
+          it.each([
+            ['the board or a terminal', WORDS, {}, true],
+            ['a line with words', KEEP, { owner_said: 'yes, and log each refusal' }, true],
+            ['a line with words and its reading', KEEP, { owner_said: "yes, and log it [read as: A.fixcap0: 1 because 'yes, and log it']" }, true],
+            ['the part about this question has words', KEEP, { owner_said: "1 ja logg det, 2 nei [read as: A.fixcap0: 1 because '1 ja logg det']" }, true],
+            ['a line the guard did not find in the chat', WORDS, { owner_said: 'yes, and log each refusal', owner_said_unverified: true }, false],
+            ['no line known at apply', WORDS, { owner_said: '[owner line unknown, stored by apply]' }, false],
+            ['a damaged log', WORDS, { owner_said: '[the log of owner lines is damaged]' }, false],
+            ['an empty flag', WORDS, { owner_said: '[--owner-said was empty]' }, false],
+            ['the words are not in the line', WORDS, { owner_said: 'ja' }, false],
+            ['the reading names another choice', KEEP, { owner_said: "yes, and log it [read as: A.fixcap0: 2 because 'yes, and log it']" }, false],
+            ['a plain part of a batch line', KEEP, { owner_said: "1 ja, 2 nei [read as: A.fixcap0: 1 because '1 ja']" }, false],
+          ] as [string, string, object, boolean][])('%s: "%s" %j counts with a FIXED line: %s', (_why, text, over, counts) => {
+            const q = answer(none(), [design()], text, 0);
+            Object.assign(q.resolutions['A.fixcap0'], over);
+            expect(capF(o([design()]), q, [KEY]).allowed).toBe(counts);
+            // Its own round starts all the same, and without a FIXED line the next one asks.
+            expect(capF(o([design()], 0), q).allowed).toBe(true);
+            expect(capF(o([design()]), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+          });
+
+          describe('ownFixedKeys (cli/reviewItem.mjs): whose FIXED line counts', () => {
+            const cli = () => import('../../../../plugin/scripts/orchestrator/cli/reviewItem.mjs');
+            const T1 = { id: 'A', review_items: [{ key: KEY, status: 'open' }], review_sha: 'tip2', review_at: '2026-12-24T09:00:00.000Z', resumed: [{ reason: 'fix', time: '2026-12-24T08:00:00.000Z' }] };
+            const rep = (type: string, fixed: string[], over: object = {}) => ({
+              type, time: '2026-12-24T10:00:00.000Z', report: { counts: { H: 0, M: 1, L: 0 }, items: [], fixed: fixed.map((x) => x.toLowerCase()) }, bound: { sha: 'tip2', round: 2 }, ...over,
+            });
+
+            it('the newest report of the same reviewer counts, also with other findings in it', async () => {
+              const { ownFixedKeys, closingReports } = await cli();
+              expect(ownFixedKeys(T1, [rep('reviewer-security', [KEY])])).toEqual([KEY]);
+              expect(ownFixedKeys(T1, [rep('reviewer-security', [], { time: '2026-12-24T07:00:00.000Z', bound: { sha: 'tip1', round: 1 } }), rep('reviewer-security', [KEY])])).toEqual([KEY]);
+              // It closes nothing: a report with a MEDIUM is not green.
+              expect(closingReports(T1, [rep('reviewer-security', [KEY])])).toEqual([]);
+            });
+
+            it('failure path: another reviewer\'s line, an older report, a missing line or another binding names nothing', async () => {
+              const { ownFixedKeys } = await cli();
+              const old = rep('reviewer-security', [KEY]);
+              for (const [why, reports] of [
+                ['another reviewer', [rep('reviewer', [KEY])]],
+                ['no line', [rep('reviewer-security', [])]],
+                ['an older report', [old, rep('reviewer-security', [], { time: '2026-12-24T11:00:00.000Z' })]],
+                ['a newer one of another review', [old, rep('reviewer-security', [], { time: '2026-12-24T11:00:00.000Z', bound: { sha: 'tip3', round: 3 } })]],
+                ['another commit', [rep('reviewer-security', [KEY], { bound: { sha: 'tip1', round: 2 } })]],
+                ['another round', [rep('reviewer-security', [KEY], { bound: { sha: 'tip2', round: 1 } })]],
+                ['no binding', [rep('reviewer-security', [KEY], { bound: null })]],
+                ['no readable time', [rep('reviewer-security', [KEY], { time: 'soon' })]],
+                ['not all counts', [rep('reviewer-security', [KEY], { incomplete: true })]],
+                ['no answer', [rep('reviewer-security', [KEY], { report: null })]],
+                ['another client that does not say so', [old, rep('reviewer-security', [], { file: 'review-reviewer-security-codex.md', client: 'codex', time: '2026-12-24T09:30:00.000Z' })]],
+                ['none', []],
+              ] as [string, object[]][])
+                expect(ownFixedKeys(T1, reports), why).toEqual([]);
+              expect(ownFixedKeys({ ...T1, review_sha: undefined }, [old])).toEqual([]);
+            });
+
+            it('a finding two reviewers raised needs both, and a closed item is never listed', async () => {
+              const { ownFixedKeys } = await cli();
+              const two = { ...T1, review_items: [{ key: KEY, also: ['reviewer#1:H1'], status: 'open' }] };
+              expect(ownFixedKeys(two, [rep('reviewer-security', [KEY, 'reviewer#1:H1'])])).toEqual([]);
+              expect(ownFixedKeys(two, [rep('reviewer-security', [KEY]), rep('reviewer', ['reviewer#1:H1'])])).toEqual([KEY]);
+              expect(ownFixedKeys({ ...T1, review_items: [{ key: KEY, status: 'fixed' }] }, [rep('reviewer-security', [KEY])])).toEqual([]);
+            });
+          });
         });
 
         it('a finding no answered question names asks: a new key with the same words, a changed text or class, no key, a key used twice', () => {

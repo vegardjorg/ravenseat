@@ -299,7 +299,7 @@ function namesExactly(task, s) {
   const low = OFA.norm(s).toLowerCase();
   let named = false;
   for (const n of AA.namedFiles(task)) if (low === n || (n.includes('/') && low.endsWith(`/${n}`))) named = true;
-  return named && !forbidsChange(task, s);
+  return named && !forbidsChange(task, s, { strict: true });
 }
 
 /**
@@ -352,6 +352,9 @@ function textEditCheck(task, s, { diff, protectedPaths, config, readMission } = 
   }
   return { grant: true, reason: `text-edit: a small text edit (${fd.changed} line${fd.changed === 1 ? '' : 's'}) to an instruction or doc file the mission names`, lines: fd.changed };
 }
+
+/** Is it a secrets, env or package-manager credentials file, by its name? */
+const isSecretFile = (p) => SECRET_FILE.test(OFA.norm(p).toLowerCase());
 
 /** The protected bare name or glob (not a folder entry) that matches the path, or null. */
 function protectedName(s, protectedPaths) {
@@ -561,34 +564,39 @@ function ownerApproved(task) {
  * GRANT-AUTO-3: a ban on the bare file name or on a folder above the file counts too (bansNameOrFolder), unless the
  * mission also names this very path in a sentence that forbids nothing.
  * PLUGIN-INBOX-1: read without the answers from a chat, so none of them lifts a ban, and with them, so a ban in one counts.
+ * ASK-LESS-1: "do not name X" is no ban on X. `strict` is for the rules that grant BECAUSE the mission names the file: there
+ * such a sentence is still no reason, so "do not print .env" in an owner-approved mission never grants .env.
  */
-function forbidsChange(task, s) {
+function forbidsChange(task, s, { strict = false } = {}) {
   const low = s.toLowerCase();
   return [{}, { chat: true }].some((o) => {
     let key = low;
     const names = AA.namedFiles(task, o);
     for (const n of names) if (n.includes('/') && low.endsWith(`/${n}`) && n.length < key.length) key = n;
     const text = { ...task, mission: AA.missionText({ mission: task?.mission, bonus: task?.bonus }, o) };
-    if (require('./startChecks.js').forbiddenPaths(text, [key]).length) return true;
-    return !names.has(key) && bansNameOrFolder(task, low, o);
+    if (require('./startChecks.js').forbiddenPaths(text, [key], { strict }).length) return true;
+    return !names.has(key) && bansNameOrFolder(task, low, { ...o, strict });
   });
 }
 
-/** What a ban leaves out ("never edit files outside lib/"): the path after these words is not the forbidden one. */
-const BAN_LEAVES_OUT = /\b(?:outside(?: of)?|except(?: for| in)?|other than)\s+[`'"]?[\w./*-]+/gi;
+/**
+ * What a ban leaves out ("never edit files outside lib/", "never writes outside the plugin folder"): the path after these
+ * words is not the forbidden one.
+ */
+const BAN_LEAVES_OUT =
+  /\boutside(?: of)?\s+the\s+[`'"]?[\w./*-]+[`'"]?\s+(?:folder|directory)\b|\b(?:outside(?: of)?|except(?: for| in)?|other than)\s+[`'"]?[\w./*-]+/gi;
 /** "the hooks folder": a folder named by one word. One word alone ("tests") is prose, so without this or a "/" it is no path. */
 const FOLDER_WORD = /[`'"]?([\w.-]+)[`'"]?\s+(?:folder|directory)\b/gi;
 
 /**
  * GRANT-AUTO-3: does a sentence that forbids a change name the file by its bare name, a folder above it (whole, or its
- * end: "lib/approval/" for plugin/lib/approval/) or a glob? What counts as a ban is startChecks.js forbiddenPaths' rule,
- * asked about a stand-in path in the same sentence. One such sentence is enough, also when another one names the same
- * bare name or folder without a ban: which file is meant is then not clear, so the owner is asked.
+ * end: "lib/approval/" for plugin/lib/approval/) or a glob? What counts as a ban is startChecks.js banSentences' rule, as
+ * for a path. One such sentence is enough, also when another one names the same bare name or folder without a ban: which
+ * file is meant is then not clear, so the owner is asked.
  * @param {string} low the normalised path, lower case
- * @param {{ chat?: boolean }} o as in autoAgreed.js missionText
+ * @param {{ chat?: boolean, strict?: boolean }} o chat: as in autoAgreed.js missionText; strict: as in forbidsChange
  */
-function bansNameOrFolder(task, low, o) {
-  const { forbiddenPaths } = require('./startChecks.js');
+function bansNameOrFolder(task, low, { strict = false, ...o }) {
   const parts = low.split('/');
   const folders = parts.slice(0, -1).map((_x, i) => parts.slice(0, i + 1).join('/'));
   const endsIn = (full, t) => full === t || full.endsWith(`/${t}`);
@@ -605,12 +613,11 @@ function bansNameOrFolder(task, low, o) {
     if (t.endsWith('/')) return folders.some((f) => endsIn(f, t.slice(0, -1)));
     return t.includes('/') ? folders.some((f) => endsIn(f, t)) : t === parts[parts.length - 1];
   };
-  const text = AA.missionText({ title: task?.title, mission: task?.mission, bonus: task?.bonus }, o).replace(/\\/g, '/');
-  return text.split(/\r?\n|(?<=[.!?])\s+/).some(
-    (line) =>
-      line.replace(BAN_LEAVES_OUT, ' ').replace(FOLDER_WORD, '$1/').split(/[\s,;()[\]{}<>]+/).some(names) &&
-      forbiddenPaths({ mission: `a/b.c ${line}` }, ['a/b.c']).length > 0,
-  );
+  // An empty line after the title, as in forbiddenPaths: it is no start of the mission's first sentence.
+  const text = `${task?.title ?? ''}\n${AA.missionText({ mission: task?.mission, bonus: task?.bonus }, o)}`.replace(/\\/g, '/');
+  return require('./startChecks.js')
+    .banSentences(text, { strict })
+    .some(({ line, ban }) => ban && line.replace(BAN_LEAVES_OUT, ' ').replace(FOLDER_WORD, '$1/').split(/[\s,;()[\]{}<>]+/).some(names));
 }
 
 /** A doc by its folder (docs/, doc/) or its extension: plausibleReason's doc test. */
@@ -632,7 +639,7 @@ function plausibleReason(task, s, { diff } = {}) {
   // grant a long or rule-changing edit to a protected docs/ or plugin/docs/ file. Without a diff (add, edit), as before.
   if (typeof diff === 'string' && isTextEditFile(s) && fileDiff(diff, s)) return null;
   // A name only in a "do not touch X" sentence is no reason (the other reasons below still are).
-  if (AA.missionNames(task, s) && !forbidsChange(task, s)) return NAMED;
+  if (AA.missionNames(task, s) && !forbidsChange(task, s, { strict: true })) return NAMED;
   if (AA.isTrackTest(s)) return 'a test file of the track';
   if (/^changelog(\.[a-z]+)?$/.test(name)) return 'the CHANGELOG';
   if (isDocFile(s)) return 'a doc';
@@ -1134,7 +1141,7 @@ function grantDecision(task, path, ctx = {}) {
   if (hard) {
     // The exception needs an owner approval on record and a mission that names the file in a sentence that does not
     // forbid changing it (review M1, round 2: "do not touch X" names X to keep it out).
-    if (AA.on(config) && ownerApproved(task) && AA.missionNames(full, s) && !forbidsChange(full, s))
+    if (AA.on(config) && ownerApproved(task) && AA.missionNames(full, s) && !forbidsChange(full, s, { strict: true }))
       return granted({ decision: GRANT, reason: `named in the mission of an owner-approved task (${hard})`, rule: 'owner-approved' });
     // GRANT-AUTO-3: a doc the text-edit rule said no to (te) stays the owner's, as before.
     if (!te && review()) return reviewed(hard);
@@ -1168,7 +1175,7 @@ function grantDecision(task, path, ctx = {}) {
   const never = neverAutoFor(task, s, { config, readText });
   const why = plausibleReason(full, s, { diff });
   if (never) {
-    if (ownerApproved(task) && AA.missionNames(full, s) && !forbidsChange(full, s))
+    if (ownerApproved(task) && AA.missionNames(full, s) && !forbidsChange(full, s, { strict: true }))
       return granted({ decision: GRANT, reason: `named in the mission of an owner-approved task (${never})`, rule: 'owner-approved' });
     if (!te && review({ anyKind: why != null })) return reviewed(never);
     // ALIAS-READ-1: an alias only main has never turns a grant into a question.
@@ -1360,6 +1367,7 @@ module.exports = {
   withMissionText,
   hardCode,
   hardReason,
+  isSecretFile,
   ownerApproved,
   forbidsChange,
   plausibleReason,

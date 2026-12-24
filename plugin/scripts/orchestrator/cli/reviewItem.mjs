@@ -132,16 +132,15 @@ function deltaReports(id, reports) {
 }
 
 /**
- * The reports that may close findings: per reviewer type at most one, bound to the review the task recorded (the commit
- * AND the round of RI.gateOf). A transcript wins over a file report of the same type, as in the merge gate
- * (lib/reviewItems.js reviewGate). Why: any other binding was taken at its word, so a file in the review folder with a
- * made-up commit and round closed findings. Fail closed: no recorded review, a report without a readable time, or a
- * newer report of the type that is not the recorded review's gives the type none (an unbound file never holds a
- * transcript). AUDIT-1812D-FLOW-1: the type also gets none while any client's newest report bound to this review is not
- * green, a transcript's beside a file's too: one report per type hid what another client still holds. Pure.
- * @param {object} o the task @param {object[]} reports @returns {object[]}
+ * The newest report of each reviewer type, bound to the review the task recorded (the commit AND the round of RI.gateOf).
+ * A transcript wins over a file report of the same type, as in the merge gate (lib/reviewItems.js reviewGate). Why: any
+ * other binding was taken at its word, so a file in the review folder with a made-up commit and round closed findings.
+ * Fail closed: no recorded review, a report without a readable time, or a newer report of the type that is not the
+ * recorded review's gives the type none (an unbound file never holds a transcript). Pure.
+ * @param {object} o the task @param {object[]} reports
+ * @returns {{ pick: object, all: object[] }[]} all: each client's newest report bound to this review (pick is one of them)
  */
-export function closingReports(o, reports) {
+function recordedReports(o, reports) {
   const { sha, round } = RI.gateOf(o);
   if (!sha || !Number.isInteger(round)) return [];
   const timed = (reports ?? []).filter((r) => r?.type).map((r) => {
@@ -156,9 +155,47 @@ export function closingReports(o, reports) {
     const bound = mine.filter((r) => r.bound?.sha === sha && r.bound.round === round);
     const pick = bound.filter((r) => !r.file).at(-1) ?? bound.at(-1);
     if (!pick || pick !== mine.filter((r) => pick.file || !r.file).at(-1)) continue;
-    if (RI.newestPerClient(bound).every(RI.isGreen)) out.push(pick);
+    out.push({ pick, all: RI.newestPerClient(bound) });
   }
   return out;
+}
+
+/**
+ * The reports that may close findings: per reviewer type at most one (recordedReports). AUDIT-1812D-FLOW-1: the type gets
+ * none while any client's newest report bound to this review is not green, a transcript's beside a file's too: one report
+ * per type hid what another client still holds. Pure.
+ * @param {object} o the task @param {object[]} reports @returns {object[]}
+ */
+export function closingReports(o, reports) {
+  return recordedReports(o, reports).filter((x) => x.all.every(RI.isGreen)).map((x) => x.pick);
+}
+
+/**
+ * ASK-LESS-1 (owner 24.12): the open items whose own reviewer says in its newest report that they are fixed (a FIXED line,
+ * `report.fixed`), also when that report has other findings, so it is not green and closes nothing. lib/doneCheck.js
+ * fixCap then does not ask the owner again about one that is answered. It closes nothing: the item stays open for the
+ * merge gate. Fail closed: only the recorded review of a later round (recordedReports), read with all three counts; each
+ * client's newest report there must name the item, by every key it has (`also` too), each by its own reviewer. Pure.
+ * @param {object} o the task @param {object[]} reports deltaReports' answer @returns {string[]} the item keys
+ */
+export function ownFixedKeys(o, reports) {
+  const byType = new Map(recordedReports(o, reports).map((x) => [x.pick.type.toLowerCase(), x]));
+  const named = (key) => {
+    const [, type, round] = /^([^#]+)#(\d+):[^#]+$/.exec(String(key).toLowerCase()) ?? [];
+    const own = byType.get(type);
+    return !!own && Number(round) < own.pick.bound.round && own.all.every((r) => !r.incomplete && (r.report?.fixed ?? []).includes(String(key).toLowerCase()));
+  };
+  return RI.openItems(o).filter((x) => !x.invalid && [x.key, ...(x.also ?? [])].every(named)).map((x) => x.key);
+}
+
+/** ownFixedKeys for `resume --reason fix`, with the reports read now. A failed read names nothing, so the owner is asked as before. */
+export function fixedByOwnReviewer(o) {
+  try {
+    return ownFixedKeys(o, deltaReports(o.id, reviewReports(o)));
+  } catch (e) {
+    console.log(`NOTE: the FIXED lines of the reviews of ${o.id} could not be read (${e?.message ?? e}); the owner is asked as if there were none.`);
+    return [];
+  }
 }
 
 /** RI.greenDeltaCloses on the reports that may close findings (closingReports), with all three counts. Pure. */

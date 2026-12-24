@@ -437,6 +437,8 @@ function answeredChoice(answer, choices) {
  * add files to it. Answered with a granting choice: the files of that choice the task does not own (the answer was
  * stored but its action did not run, e.g. a resolve without --by owner). Not answered yet: the files any of its
  * granting options would add. A "no" (a choice without an action for the task) or files already owned: nothing. Pure.
+ * ASK-LESS-1: never a fix-round question (lib/doneCheck.js registerCapQuestion), as in lib/autoUnblock.js grantCard: it
+ * asks what a guard should do, its files only follow one choice, and resolve refuses that choice when they are not added.
  * @param {{ tasks?: object[], question?: object, resolutions?: object }} queue
  * @param {string} id the task
  * @returns {{ question: string, answered: boolean, choice: string|null, option: number, files: string[] }[]}
@@ -446,6 +448,7 @@ function ungrantedFiles(queue, id) {
   const owned = new Set(Array.isArray(o?.owned_files) ? o.owned_files : []);
   const out = [];
   for (const [qid, q] of Object.entries(isObject(queue?.question) ? queue.question : {})) {
+    if (/^fix-round cap \(/.test(String(q?.source ?? ''))) continue;
     const choices = Array.isArray(q?.choices) ? q.choices : [];
     const answer = isObject(queue?.resolutions?.[qid]) ? queue.resolutions[qid].answer : null;
     const answered = answer != null;

@@ -489,6 +489,126 @@ describe('the verdicts (recordVerdict) and the owner choice', () => {
   });
 });
 
+describe('a stale task the queue made itself (ASK-LESS-1)', () => {
+  const at = new Date(NOW).toISOString();
+  const SHA = '0f3b20d36';
+  const NOTE = `the next main CI run, on ${SHA}, is green and src/a.js:2 has the fix`;
+  const OLD = '5e0c1d2aa';
+  const times: Record<string, string> = { [SHA]: ago(1), [OLD]: ago(20) };
+  /** The git of a base branch with a commit after the task, one before it, and one file of two lines. */
+  const git = (args: string[]) => {
+    if (args[0] === 'merge-base') return args[2] in times ? '' : null;
+    if (args[1] === '-s') return args[3] in times ? String(Date.parse(times[args[3]]) / 1000) : null;
+    // The file's own last commit on the base: src/a.js after the task was added, old.js long before.
+    if (args[0] === 'log') return args[3] === 'main' ? ({ ':(top)src/a.js': seconds(1), ':(top)old.js': seconds(20), ':(top)gone.js': '' } as Record<string, string>)[args[5]] ?? null : null;
+    return ['main:src/a.js', 'main:old.js', 'main:gone.js'].includes(args[1]) ? 'one\ntwo' : null;
+  };
+  const seconds = (days: number) => String(Date.parse(ago(days)) / 1000);
+  const evidence = T.evidenceCheckFor(git, 'main');
+  const ci = (over: Task | object = {}) => task('CI-a665dda', { title: 'Make CI green again on main at a665dda', added_by: 'ci watch', added_at: ago(10), ...over });
+  const record = (o: Task, over: object = {}, more: Task[] = [], q0: object = {}) => {
+    const q = { tasks: [o, ...more], resolved: [], ...q0 } as Queue;
+    const r = T.recordVerdict(q, o.id, { verdict: 'stale', note: NOTE, now: at, evidence, ...over });
+    expect(r.error).toBeNull();
+    return { q, r, o };
+  };
+  const asks = (x: { q: Queue; r: { question: string | null; closed: unknown }; o: Task }, why: string) => {
+    expect(x.r.closed, why).toBeNull();
+    expect(x.r.question, why).toBeTruthy();
+    expect(x.o.status, why).toBe('waiting');
+    expect(x.o.waiting_on, why).toContain(x.r.question);
+  };
+
+  it('acceptance 5: closes without a question when the evidence holds, and the round text line lists it', () => {
+    const insp = { added_by: 'inspection agent', added_at: ago(10) };
+    for (const o of [ci(), task('INSP-52', insp), task('X-1', { ...insp, approved: at, approved_by: 'orchestrator' })]) {
+      const { q, r } = record(o);
+      expect(o.status).toBe('cancelled');
+      expect(r).toMatchObject({ question: null, closed: ['src/a.js:2', SHA] });
+      expect(q.question ?? {}).toEqual({});
+      expect(o.waiting_on ?? []).toEqual([]);
+      expect(o.triage).toMatchObject({ verdict: 'stale', note: NOTE, closed: true });
+      expect((o.remarks as string[]).at(-1)).toContain(`references that exist on the base branch: src/a.js:2, ${SHA}`);
+      const line = T.closedLine(o, r.closed);
+      expect(line).toContain(`These references exist on the base branch (what they mean is not checked): src/a.js:2, ${SHA}.`);
+      expect(line.includes('Its inspection entry becomes rejected')).toBe(o.added_by === 'inspection agent');
+      expect(line).toContain(`CLOSED AS STALE: ${o.id} `);
+      expect(line).toContain(NOTE);
+      expect(line).toContain('List this closing in the round text to the owner');
+      expect(line).toContain(`ravenseat set ${o.id} waiting`);
+    }
+  });
+
+  it('failure path: a task the owner added or approved by hand keeps the question, whatever its id is', () => {
+    for (const [why, over] of [
+      ['approved by the owner', { approved: at, approved_by: 'owner' }],
+      ['approved on the board', { approved: at, approved_by: 'theBoard' }],
+      ['approved, nobody named', { approved: at }],
+      ['approver without a time', { approved_by: 'Owner' }],
+      ['approved by a person under their own name', { approved: at, approved_by: 'Kari' }],
+      ['a person name without a time', { approved_by: 'Kari' }],
+      ['a name that only holds the word', { approved: at, approved_by: 'Kari, for the orchestrator' }],
+      ['added by the owner', { added_by: 'owner' }],
+      ['added by an agent under a CI id', { added_by: 'SOME-TRACK-1' }],
+      ['no added_by', { added_by: undefined }],
+      ['a near name', { added_by: 'CI watch agent' }],
+    ] as [string, object][])
+      asks(record(ci(over)), why);
+  });
+
+  it('failure path: a queue-made task without evidence that holds keeps the question', () => {
+    for (const [why, note] of [
+      ['no reference', 'the red CI run is overtaken'],
+      ['only the red commit of the task itself', 'a665dda is overtaken by a green run'],
+      ['a commit that is not on the base', 'green on 1234abc'],
+      ['a line past the end', 'src/a.js:3 has the fix'],
+      ['line 0', 'src/a.js:0 has the fix'],
+      ['a file that is not there', 'src/b.js:1 has the fix'],
+      ['one good and one bad', `${SHA} is green, see src/b.js:1`],
+      ['a path out of the repo', '../src/a.js:1 has it'],
+      ['a word in hex letters, a date and a run number', 'defaced on 20261219, run 12345678'],
+    ])
+      asks(record(ci(), { note }), why);
+    asks(record(ci(), { evidence: null }), 'no check given');
+    asks(record(ci(), { evidence: T.evidenceCheckFor(() => null, 'main') }), 'git does not answer');
+    asks(record(ci(), { evidence: T.evidenceCheckFor(git, 'main', { holdsRed: () => true }) }), 'a CI red is open');
+  });
+
+  it('a reference must be new to the task: a later commit, or a file changed later that its own text does not name', () => {
+    const named = { mission: 'Fix src/a.js, line 1.' };
+    asks(record(ci(), { note: 'old.js:1 has it' }), 'an old file the mission does not name');
+    asks(record(ci(), { note: `old.js:1 has it since ${OLD}` }), 'an old file and an old commit');
+    asks(record(ci(), { note: 'gone.js:1 has it' }), 'git gives no time for the file');
+    asks(record(ci({ added_at: undefined }), { note: 'src/a.js:2 has it' }), 'a file, and no time to compare with');
+    asks(record(ci(), { note: `overtaken by ${OLD}` }), 'a commit from before the task');
+    asks(record(ci(named), { note: 'src/a.js:2 has it' }), 'a file the mission names');
+    asks(record(ci({ bonus: [{ text: 'see a.js' }] }), { note: 'src/a.js:2 has it' }), 'a file an addition names');
+    asks(record(ci(named), { note: `src/a.js:2 has it since ${OLD}` }), 'both old');
+    asks(record(ci({ added_at: undefined, ...named }), { note: NOTE }), 'no time to compare with');
+    asks(record(ci(), { note: 'src/a.js:2 has it', evidence: T.evidenceCheckFor(git, 'main', { missionOf: () => null }) }), 'the mission cannot be read');
+    for (const [o, note] of [[ci(), 'src/a.js:2 has it'], [ci(named), `src/a.js:2, since ${SHA}`], [ci(named), `${OLD}, then ${SHA}`]] as [Task, string][])
+      expect(record(o, { note }).o.status, note).toBe('cancelled');
+  });
+
+  it('ciMayBeRed: no file is no red; a file that cannot be read, is broken or is not green may be red', () => {
+    const fails = (code: string) => () => { throw Object.assign(new Error(code), { code }); };
+    expect(T.ciMayBeRed(fails('ENOENT'))).toBe(false);
+    expect(T.ciMayBeRed(() => '{"current":{"status":"green"}}')).toBe(false);
+    for (const read of [fails('EACCES'), ...['', '{', 'null', '[]', '{}', '{"current":null}', '{"current":{"status":"red"}}'].map((s) => () => s)]) expect(T.ciMayBeRed(read), String(read)).toBe(true);
+  });
+
+  it('a done verdict, an earlier question or close, a hold, a wait and a task that depends on it keep the question', () => {
+    asks(record(ci(), { verdict: 'done' }), 'done');
+    asks(record(ci(), {}, [], { question: { 'triage-CI-a665dda': { type: 'question', text: 'x' } }, resolved: ['triage-CI-a665dda'] }), 'asked before');
+    asks(record(ci({ triage: { verdict: 'stale', at, kept_at: at } })), 'kept by the owner');
+    asks(record(ci({ triage_log: [{ verdict: 'stale', at, closed: true }] })), 'closed once and put back');
+    asks(record(ci({ hold: { reason: 'x' } })), 'hold');
+    asks(record(ci({ waiting_on: ['Q-1'] })), 'waits on another question');
+    asks(record(ci(), {}, [task('B', { depends_on: ['CI-a665dda'] })]), 'a task depends on it');
+    expect(record(ci(), {}, [task('B', { depends_on: ['CI-a665dda'], status: 'done' })]).o.status).toBe('cancelled');
+  });
+});
+
 describe('triage in the helper framework', () => {
   it('is a builtin helper, on by default, with its rule as the "When" text and the verdicts as the measurement', () => {
     const q = { tasks: [task('A', { triage_log: [{ verdict: 'done', at: ago(1) }] })] };
@@ -611,6 +731,23 @@ describe('queue.mjs: fill, next, start, triage and resolve', () => {
     const res = h.run('resolve', 'triage-GONE', '--choice', '1', '--by', 'owner');
     expect(res.out).toMatch(/Triage GONE: cancelled/);
     expect(h.find('GONE').status).toBe('cancelled');
+  }, 60_000);
+
+  it('ASK-LESS-1: a stale CI task with evidence on the base closes and is listed; with an open CI red it asks', () => {
+    const h = harness([task('CI-1', { added_by: 'ci watch', added_at: realAgo(10) }), task('CI-2', { added_by: 'ci watch', added_at: realAgo(10) })]);
+    const sha = h.g(['rev-parse', 'HEAD']).trim();
+    const note = `green on ${sha}, README.md:1`;
+    // The file alone: its last commit is later than the task, read from the real git.
+    const closed = h.run('triage', 'CI-1', '--verdict', 'stale', '--note', 'README.md:1 has it');
+    expect(closed.error).toBe('');
+    expect(closed.out).toContain('CLOSED AS STALE: CI-1 ');
+    expect(closed.out).toContain('List this closing in the round text');
+    expect(h.find('CI-1').status).toBe('cancelled');
+    const BH = require('../../../../plugin/scripts/orchestrator/lib/baseHealth.js');
+    // A state file cut off in the middle: the CI red is unknown, so it asks.
+    fs.writeFileSync(path.join(h.folder, BH.CI_FILE), JSON.stringify({ current: { status: 'red', sha, fix_task: 'CI-2' }, history: [] }).slice(0, -5));
+    expect(h.run('triage', 'CI-2', '--verdict', 'stale', '--note', note).out).toMatch(/owner question triage-CI-2 registered/);
+    expect(h.find('CI-2').status).toBe('waiting');
   }, 60_000);
 
   // AUD-B1-5 (13b): a fill --ids the drain stops logs no code-verdict row (the queue write was dropped); after the drain

@@ -73,6 +73,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A proposal from a plugin is never accepted automatically, also when your rules for automatic acceptance fit it. The same holds for a task it is packed or folded into, and for imported GitHub issues there.
 - `linear-sync` 1.2.0 makes no issue for a task the plugin `linear` imported, and a warning shows when both are on.
 - The README and the board guide show today's board, with new pictures of Statistics, Plugins and the Timeline.
+- You get fewer needless questions: a finding you answered is not asked about again once its own reviewer names it as fixed, "do not name X" is no longer read as a ban on changing X, a question about a guard change lists the protected files your one answer adds, and a stale task the queue made itself closes when its note points at something new on the main branch, and is listed for you.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive

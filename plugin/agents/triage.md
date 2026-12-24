@@ -41,7 +41,7 @@ labelled security, needs an acceptance criterion that says what must never happe
 an `invariant` field), and its criteria together must cover the mission's Why line. If either is missing, the verdict
 is `adjust`, with the missing criterion written out in the note.
 
-`done` and `stale` never close the task: the owner decides. So do not soften the evidence, and do not overstate it.
+`done` never closes the task: the owner decides. `stale` can close a task the queue made itself (added by ci watch or the inspection agent) without the owner, when the `file:line` or commit you cite is on the base branch and new to the task; every other one the owner decides. So do not soften the evidence, and do not overstate it.
 
 ## Answer
 
