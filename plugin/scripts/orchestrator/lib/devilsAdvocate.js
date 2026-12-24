@@ -4,7 +4,7 @@
 //
 // WHY: the person who wrote a plan also wrote its "strongest case against", so it tends to be the weakest case. A
 // reviewer that never saw the investigation, only the decision section and the code, is not anchored by it. It
-// answers with the three strongest objections and the cheapest test that would show the plan is wrong, and that is
+// answers with one to three objections and the cheapest test that would show the plan is wrong, and that is
 // appended under the section for the owner to read.
 //
 // The setting: plans.devilsAdvocate, OFF by default (setup). It costs one agent run (tokens) per use and a few minutes
@@ -16,8 +16,8 @@
 //   offer({ on, entry, zones })      should /plans offer a run: on, and size XL or a zone hit.
 //   brief({ entry, section, code })  the prompt for the reviewer-challenger agent: the decision section's text and the
 //                                    code paths, never the investigation document's path or text.
-//   parseAnswer(text)                the agent's answer as { objections: [3], test } or the errors (exactly three
-//                                    OBJECTION lines and one CHEAPEST TEST line).
+//   parseAnswer(text)                the agent's answer as { objections, test } or the errors (one to three
+//                                    OBJECTION lines, numbered without a gap, and one CHEAPEST TEST line).
 //   appendBlock(text, anchor, a, o)  the document with the block appended at the end of the decision section.
 //
 // Pure, without I/O. Used by cli/plans.mjs (`plan challenge`) and the /plans skill (step 3c). Tested in
@@ -27,7 +27,7 @@
 
 /** The helper agent type that runs it (lib/queueHelpers.js CATALOG). */
 const AGENT = 'reviewer-challenger';
-/** How many objections the answer must have. */
+/** The most objections an answer may have; one is enough, so none has to be made up. */
 const OBJECTIONS = 3;
 /** The heading of the appended block; not one of the decision headings, so it never completes a section by itself. */
 const HEADING = "Devil's advocate";
@@ -56,7 +56,7 @@ function offer({ on = false, entry = null, zones = [] } = {}) {
     offer: true,
     why,
     text:
-      `${entry.id} is ${why}. Run a devil's advocate on its decision section (one ${AGENT} run: three objections and ` +
+      `${entry.id} is ${why}. Run a devil's advocate on its decision section (one ${AGENT} run: one to three objections and ` +
       'the cheapest test, appended under the section)?',
   };
 }
@@ -71,6 +71,9 @@ function brief({ entry, section, code = [] }) {
   const where = (code ?? []).filter(Boolean);
   return [
     `You are the devil's advocate for plan ${entry.id}${entry.title ? ` (${entry.title})` : ''}.`,
+    'This is a decision before anything is built, not a delivered track. There is no review package, so look for none.',
+    'The format below replaces the answer format in your own instructions (no FINDINGS line).',
+    '',
     'You get only its decision section and the code. You do not get the investigation behind it, on purpose: do not',
     'look for it. Read the code that the plan would change, then argue against the decision as strongly as you can.',
     '',
@@ -81,10 +84,11 @@ function brief({ entry, section, code = [] }) {
     '',
     where.length ? `The code it would change: ${where.join(', ')}.` : 'The code: this repository.',
     '',
-    'Answer with exactly these four lines and nothing else:',
+    'Answer with one to three OBJECTION lines and one CHEAPEST TEST line, and nothing else. Give only objections you',
+    'stand behind: leave out the lines you do not need, and never make one up to reach three.',
     'OBJECTION 1: <the strongest reason this plan is wrong, too big or not needed, with the evidence from the code>',
-    'OBJECTION 2: <the second strongest>',
-    'OBJECTION 3: <the third strongest>',
+    'OBJECTION 2: <the second strongest, if there is one>',
+    'OBJECTION 3: <the third strongest, if there is one>',
     'CHEAPEST TEST: <the cheapest experiment that would show the plan is wrong before it is built>',
     'Read only: change no file and run no command that writes.',
   ].join('\n');
@@ -96,8 +100,8 @@ const oneLine = (s) => {
 };
 
 /**
- * The agent's answer. Exactly OBJECTIONS numbered OBJECTION lines (1, 2, 3, each once) and one CHEAPEST TEST line, each
- * with text; other lines are ignored. Any case; "**OBJECTION 1:**" is read too.
+ * The agent's answer. One to OBJECTIONS OBJECTION lines, numbered from 1 without a gap, each once, and one CHEAPEST TEST
+ * line, each with text; other lines are ignored. Any case; "**OBJECTION 1:**" is read too.
  * @returns {{ objections: string[], test: string|null, error: string[] }}
  */
 function parseAnswer(text) {
@@ -117,13 +121,15 @@ function parseAnswer(text) {
   }
   const error = [];
   const objections = [];
-  for (let n = 1; n <= OBJECTIONS; n++) {
+  if (!found.size) error.push(`no OBJECTION line: give one to ${OBJECTIONS}, numbered from 1`);
+  const last = Math.min(OBJECTIONS, Math.max(0, ...found.keys()));
+  for (let n = 1; n <= last; n++) {
     const list = found.get(n) ?? [];
     if (list.length !== 1 || !list[0]) error.push(`OBJECTION ${n} must be there once, with text`);
     else objections.push(list[0]);
   }
   const extra = [...found.keys()].filter((n) => n < 1 || n > OBJECTIONS);
-  if (extra.length) error.push(`exactly ${OBJECTIONS} objections, not ${OBJECTIONS + extra.length}`);
+  for (const n of extra) error.push(`at most ${OBJECTIONS} objections, numbered from 1: OBJECTION ${n} does not fit`);
   if (tests.length !== 1 || !tests[0]) error.push('CHEAPEST TEST must be there once, with text');
   return error.length ? { objections: [], test: null, error } : { objections, test: tests[0], error: [] };
 }

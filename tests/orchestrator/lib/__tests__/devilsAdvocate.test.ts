@@ -5,7 +5,7 @@
 // What the tests prove:
 //   - plans.devilsAdvocate is off by default; off means no offer, and on offers only for XL or a zone,
 //   - the brief has the decision section and not the investigation (neither its path nor its text),
-//   - the answer must have exactly three objections and one cheapest test,
+//   - the answer must have one to three objections, numbered without a gap, and one cheapest test,
 //   - the block goes at the end of the decision section, and never completes a missing decision heading.
 // =============================================================
 import { describe, it, expect } from 'vitest';
@@ -68,6 +68,13 @@ describe('the brief', () => {
     expect(text).toMatch(/OBJECTION 1:[\s\S]*CHEAPEST TEST:/);
   });
 
+  it('says nothing is built, there is no review package, and its format replaces the agent\'s own', () => {
+    expect(text).toContain('a decision before anything is built');
+    expect(text).toContain('There is no review package');
+    expect(text).toContain('The format below replaces the answer format in your own instructions');
+    expect(text).toContain('one to three OBJECTION lines');
+  });
+
   it('has neither the investigation path nor its text', () => {
     expect(text).not.toContain('plans/exports.md');
     expect(text).not.toContain('old-notes');
@@ -87,10 +94,30 @@ describe('the answer', () => {
     expect(a.test).toBe("Open last week's export in the spreadsheet by hand.");
   });
 
-  it('refuses two, four, a repeated or an empty objection, and a missing test', () => {
+  it.each([1, 2, 3])('%i objection(s) and a cheapest test are accepted, and the block follows the number', (n) => {
+    const texts = ['a', 'b', 'c'].slice(0, n);
+    const a = DA.parseAnswer([...texts.map((t, i) => `OBJECTION ${i + 1}: ${t}`), 'CHEAPEST TEST: try it'].join('\n'));
+    expect(a).toEqual({ objections: texts, test: 'try it', error: [] });
+    const block = DA.appendBlock(DOC, '#decision', a, { date: '2026-11-21' }).text;
+    expect(block.match(/^- Objection \d+: .*$/gm)).toEqual(texts.map((t, i) => `- Objection ${i + 1}: ${t}`));
+  });
+
+  it('refuses no objection, four, and numbers with a gap, each with a clear text', () => {
+    const refused = (...lines: string[]) => {
+      const a = DA.parseAnswer([...lines, 'CHEAPEST TEST: try it'].join('\n'));
+      expect(a.objections).toEqual([]);
+      expect(a.test).toBeNull();
+      return a.error;
+    };
+    expect(refused()).toEqual(['no OBJECTION line: give one to 3, numbered from 1']);
+    expect(refused('OBJECTION 1: a', 'OBJECTION 2: b', 'OBJECTION 3: c', 'OBJECTION 4: d')).toEqual(['at most 3 objections, numbered from 1: OBJECTION 4 does not fit']);
+    expect(refused('OBJECTION 1: a', 'OBJECTION 3: c')).toEqual(['OBJECTION 2 must be there once, with text']);
+    expect(refused('OBJECTION 2: b')).toEqual(['OBJECTION 1 must be there once, with text']);
+    expect(refused('OBJECTION 0: z', 'OBJECTION 1: a')).toEqual(['at most 3 objections, numbered from 1: OBJECTION 0 does not fit']);
+  });
+
+  it('refuses a repeated or an empty objection, and a missing test', () => {
     const lines = ANSWER.split('\n');
-    expect(DA.parseAnswer(lines.filter((l) => !l.startsWith('OBJECTION 3')).join('\n')).error.join(' ')).toMatch(/OBJECTION 3/);
-    expect(DA.parseAnswer(`${ANSWER}\nOBJECTION 4: one more`).error.join(' ')).toMatch(/exactly 3 objections/);
     expect(DA.parseAnswer(`${ANSWER}\nOBJECTION 1: again`).error.join(' ')).toMatch(/OBJECTION 1/);
     expect(DA.parseAnswer(ANSWER.replace('The data model change is the real cost.', '')).error.join(' ')).toMatch(/OBJECTION 3/);
     expect(DA.parseAnswer(lines.slice(0, 4).join('\n')).error.join(' ')).toMatch(/CHEAPEST TEST/);

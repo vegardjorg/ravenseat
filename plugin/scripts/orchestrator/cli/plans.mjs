@@ -162,7 +162,7 @@ function planPostcheck(json) {
 /**
  * `plan challenge <id> [--answer <file>] [--json]` (PG-7, lib/devilsAdvocate.js): with plans.devilsAdvocate on and an
  * XL or zone plan, the brief for one reviewer-challenger run (the decision section and the code, not the
- * investigation). With --answer, the agent's answer is checked (three objections, one cheapest test) and appended under
+ * investigation). With --answer, the agent's answer is checked (one to three objections, one cheapest test) and appended under
  * the decision section in the plan's document. Off, or a plan that is not XL and meets no zone: nothing.
  */
 function planChallenge(json) {
@@ -220,7 +220,8 @@ function planChallenge(json) {
     console.log(JSON.stringify({ ok: true, on, written: source.path, objections: answer.objections, test: answer.test }));
     return;
   }
-  console.log(`Appended the devil's advocate (3 objections and the cheapest test) under ${source.path}${source.anchor ? ` ${source.anchor}` : ''}.`);
+  const count = answer.objections.length === 1 ? '1 objection' : `${answer.objections.length} objections`;
+  console.log(`Appended the devil's advocate (${count} and the cheapest test) under ${source.path}${source.anchor ? ` ${source.anchor}` : ''}.`);
   console.log('It changes nothing by itself: weigh it with the owner before the plan goes to ready.');
 }
 
