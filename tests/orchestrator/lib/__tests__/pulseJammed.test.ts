@@ -138,6 +138,44 @@ describe('jammedItems: a review task with no agent holding files', () => {
   });
 });
 
+describe('MERGE-HOLD-TASK-1: a holder held with --task', () => {
+  const plain = { delivered_partial: false, merge_commit: null, t_merge: null };
+  const holdOf = (o: { id: string }) => (o.id === 'CUT' ? 'held back from automatic merge: asked in chat' : null);
+
+  it('is a display line with the reason and no merge as next step; another holder stays an item', () => {
+    const other = partial({ ...plain, id: 'OTHER', owned_files: ['lib/other.js'] });
+    const q = { tasks: [partial(plain), other, ...waiters(), task('W3', { owned_files: ['lib/other.js'] })] };
+    for (const mergeHeld of [false, true]) {
+      const r = jammedItems(q, { ...facts, holdOf, mergeHeld });
+      const held = r.display.filter((l: string) => l.startsWith('JAMMED CUT: '));
+      expect(held).toEqual([expect.stringMatching(/block 2 waiting task\(s\) \(W1, W2\)\. It is held back from automatic merge: asked in chat$/)]);
+      expect(held[0]).not.toContain('ravenseat merge');
+      expect(r.items).toEqual(mergeHeld ? [] : [expect.stringMatching(/^JAMMED OTHER: .*Next: ravenseat merge OTHER /)]);
+      expect([...r.ids].sort()).toEqual(['CUT', 'OTHER']);
+    }
+  });
+
+  it('another next step stays an item', () => {
+    expect(jammedItems({ tasks: [partial(), ...waiters()] }, { ...facts, holdOf }).items).toEqual([expect.stringMatching(/resume CUT --reason context/)]);
+  });
+
+  it('through the pulse: jammedFor and idleFor read the hold from the queue, for that task only', async () => {
+    const { jammedFor } = (await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs')) as any;
+    const { idleFor } = (await import('../../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs')) as any;
+    const hold = { merge_hold: { tasks: { CUT: { since: OLD, reason: 'asked in chat' } } } };
+    const tasks = [partial({ ...plain, review_items: [] }), ...waiters()];
+    const state = { slotsFree: 2, startable: 0 };
+    const known = { heldIds: new Set(), found: [] };
+    expect(jammedFor({ tasks }, state, known).items).toEqual([expect.stringMatching(/^JAMMED CUT: .*Next: .* merge CUT /)]);
+    const jammed = jammedFor({ tasks, ...hold }, state, known);
+    expect(jammed.items).toEqual([]);
+    expect(jammed.display).toEqual([expect.stringMatching(/^JAMMED CUT: .*asked in chat/)]);
+    const display: string[] = [];
+    expect(idleFor({ tasks: [...tasks, partial({ ...plain, id: 'OTHER' })], ...hold }, display)).toEqual([expect.stringMatching(/^IDLE OTHER /)]);
+    expect(display).toEqual([expect.stringMatching(/^IDLE CUT .*asked in chat/)]);
+  });
+});
+
 // JAM-FALSE-1 (FR-125): three false JAMMED alarms on 17.12.
 describe('jammedItems: a parked or worked-on review task is no holder', () => {
   const plain = { delivered_partial: false, merge_commit: null, t_merge: null };

@@ -707,11 +707,11 @@ function setHolds(queue, top, tasks) {
 export function taskMergeHold(queue, task) {
   if (!task || task.status === 'done' || task.status === 'cancelled') return null;
   const store = holdStore(queue);
-  if (!store.ok) return UNREAD_HOLD;
+  if (!store.ok) return `${UNREAD_HOLD} (${CLI} pause --merges --off clears it)`;
   if (!Object.hasOwn(store.tasks, task.id)) return null;
   const h = store.tasks[task.id];
   const since = plain(h) && typeof h.since === 'string' ? Date.parse(h.since) : NaN;
-  if (Number.isNaN(since)) return UNREAD_HOLD;
+  if (Number.isNaN(since)) return `${UNREAD_HOLD} (${CLI} pause --merges --off --task ${task.id} lifts it)`;
   const merged = Date.parse(task.t_merge ?? '');
   if (Number.isFinite(merged) && merged > since) return null;
   return `held back from automatic merge since ${h.since.slice(0, 16).replace('T', ' ')} UTC: ${h.reason ?? 'no reason given'} (${CLI} pause --merges --off --task ${task.id} lifts it)`;
@@ -738,7 +738,7 @@ function pauseTaskMerge() {
       setHolds(queue, top, live);
       return was ? `${id} is no longer held back; the next pulse may merge it.` : `${id} is not held back; nothing changed.`;
     }
-    const since = was && was !== UNREAD_HOLD ? live[id].since : new Date().toISOString();
+    const since = was && !was.startsWith(UNREAD_HOLD) ? live[id].since : new Date().toISOString();
     setHolds(queue, top, { ...live, [id]: { since, reason, by: byName() } });
     return `MERGE HOLD ${id}: ${taskMergeHold(queue, o)}. A merge typed by hand still goes and ends the hold; other tasks merge as before.`;
   });

@@ -22,6 +22,20 @@ describe('HF-FLOW-A: merge hold and re-entry conflicts', () => {
     expect(display).toEqual([expect.stringMatching(/^IDLE B .*merges are held, so ravenseat merge B waits for the hold to end/)]);
   });
 
+  it('MERGE-HOLD-TASK-1: a task held with --task gets a display line with the reason and no merge as next step; the others keep theirs', () => {
+    const holdOf = (o: { id: string }) => (o.id === 'A' ? 'held back from automatic merge: asked in chat' : null);
+    for (const mergeHeld of [false, true]) {
+      const display: string[] = [];
+      const items = reviewIdleItems({ tasks: [task('A'), task('B')] }, { now: NOW, mergeHeld, holdOf, display });
+      const held = display.filter((l) => l.startsWith('IDLE A '));
+      expect(held).toEqual([expect.stringMatching(/^IDLE A .*in review, nothing open on it; held back from automatic merge: asked in chat/)]);
+      expect(held[0]).not.toContain('ravenseat merge A');
+      expect(items).toEqual(mergeHeld ? [] : [expect.stringMatching(/^IDLE B .*then ravenseat merge B/)]);
+    }
+    // Another next step is no merge: it stays an item for a held task.
+    expect(reviewIdleItems({ resolved: ['A-1'], tasks: [task('A', { blocks: [qBlock(['A-1'])] })] }, { now: NOW, holdOf })).toEqual([expect.stringMatching(/^RESUME A /)]);
+  });
+
   it('REENTRY CONFLICT for a review task back from a park with a conflict and no agent; no IDLE beside it', () => {
     const q = { tasks: [task('A', reentry)] };
     expect(reentryConflictItems(q, { now: NOW })).toEqual(['REENTRY CONFLICT A: lib/a.js, lib/b.js; Next: ravenseat resume A --reason fix']);

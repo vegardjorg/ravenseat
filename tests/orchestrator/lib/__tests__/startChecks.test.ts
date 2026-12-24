@@ -354,6 +354,8 @@ describe('ASK-LESS-1: a sentence that only describes something is no ban', () =>
       for (const text of texts(lead)) expect(banned(text), text).toBe(false);
     for (const lead of [
       'The files are shared, so do not touch them.', 'They are shared, so do not touch them.', 'The files are shared; please do not touch them.', 'Files not to touch', 'The files cannot be changed.', "These files can't be changed", 'The files are not to be edited.',
+      'The API team owns these files and does not share them.', 'The following modules cannot change in this track.', 'The refactor uses these files and does not edit them.',
+      'The test team owns these files and does not share them.', 'The following tests cannot change in this track.',
       'The following files do not change.', 'Unchanged files are listed below.', 'Unchanged files stay unchanged.', 'These files are shared and do not touch them.',
     ])
       for (const text of texts(lead)) expect(banned(text), text).toBe(true);

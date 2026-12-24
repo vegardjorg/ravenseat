@@ -579,7 +579,9 @@ const FROZEN = /(?<!\p{L})(?:frozen|freeze|hands off|off[- ]limits|unchanged|unt
  */
 const POINTS_DOWN =
   /(?<!\p{L})(?:these|those|following|below(?! (?:the|a|an|its|this|that)(?!\p{L}))|disse|følgende|nedenfor)(?!\p{L})|^(?:hands off|(?:do not|don't|dont|never|ikke) \p{L}+)[.!]?$/iu;
-const OTHER_SUBJECT = /^(?:these|those|(?:the )?following) (?!(?:files?|paths?|folders?) )\p{L}+ (?:do not|don't|dont|never|cannot|can't) (?!be )\p{L}+ \p{L}/iu;
+/** Only a program is such a something else, and it does it to something ("The following tests cannot change in this track" is a rule). */
+const OTHER_SUBJECT =
+  /^(?:these|those|(?:the )?following) (?:scripts|commands|tools|tests) (?:do not|don't|dont|never|cannot|can't) (?!be )\p{L}+ (?!(?:in|on|at|for|during|until|here|now|yet)(?!\p{L}))\p{L}/iu;
 /**
  * A bare word for files does not point at the list ("The command does not write files"), unless the sentence starts as an
  * order ("Do not touch the files") or is about them ("Frozen files", "The files must not be changed").
@@ -591,9 +593,12 @@ const KEEPS = /^(?:please )?(?:keep|freeze)(?!\p{L})/iu;
 const ABOUT_FILES = /^(?:(?:the|all|any|our) )?(?:[\p{L}\p{N}-]+ )?(?:files?|paths?|folders?)(?!\p{L})/iu;
 /** What happens to files that have not changed ("Unchanged files are skipped"): the word describes them, it is no order. */
 const SKIPS_UNCHANGED = /^(?:(?:the|all|any) )?(?:unchanged|untouched) (?:files?|paths?|folders?) (?:are|is) (?:skipped|ignored|omitted|left out|not (?:listed|shown|printed|counted|read))[.!]?$/iu;
-/** What a program does with the files it reads ("The script reads these files and does not edit them"). A task's own is a rule. */
+/**
+ * What a program does with the files it reads ("The script reads these files and does not edit them"). The verb stands right
+ * after the program: what a team, a task or a refactor does not do ("The test team owns these files and ...") is a rule.
+ */
 const READS_THEM =
-  /^(?:the|this|that|its|our|an?) (?!(?:[\p{L}\p{N}-]+ )?(?:files?|paths?|folders?|tasks?|tracks?|missions?|changes?)(?!\p{L}))\p{L}[^,;:]* (?:and|but) (?:does not|doesn't) \p{L}+ them[.!]?$/iu;
+  /^(?:the|this|that|its|our|an?) (?:script|command|tool|test) (?!(?:files|paths|folders) )\p{L}+s [^,;:]*(?<= )(?:and|but) (?:does not|doesn't) \p{L}+ them[.!]?$/iu;
 /** An order later in the sentence, after its reason: "The files are shared, so do not touch them", "...; please never edit them". */
 const LATER_ORDER = /(?:[;:]|(?<!\p{L})(?:so|therefore|thus|hence)(?!\p{L}),?) (?:please )?(?:do not|don't|dont|never|you (?:must not|mustn't|should not|shouldn't|may not|cannot|can't))(?!\p{L})(?<rest>.*)$/iu;
 /** The files are what may not be changed: "The files must not be changed", "Files not to touch", "The files cannot be changed". */

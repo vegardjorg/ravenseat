@@ -401,6 +401,7 @@ export function jammedFor(queue, state, { heldIds, found, reviewRows = null }) {
       cli: CLI,
       // HF-FLOW-A: a holder whose next step is a merge is a display line while merges are held (no wake for an exit 15).
       mergeHeld: !!L.mergeHoldOf(queue),
+      holdOf: (o) => taskMergeHold(queue, o),
       config: CONFIG,
     });
   } catch {

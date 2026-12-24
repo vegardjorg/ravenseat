@@ -216,6 +216,12 @@ describe('ravenseat pause --merges', () => {
     const set = p.run('pause', '--merges', '--task', 'A', '--reason', 'asked in\nchat');
     expect(set.out).toMatch(/^MERGE HOLD A: held back from automatic merge since .*: asked in chat/);
     expect(L.mergeHoldOf(p.queue())).toBeNull();
+    // The pulse points at the merge of B only: A is a display line, after the items, with the reason.
+    const pulse = p.run('pulse-check').out;
+    expect(pulse).toMatch(/^IDLE A .*held back from automatic merge since .*: asked in chat/m);
+    expect(pulse).not.toContain('ravenseat merge A');
+    expect(pulse).toMatch(/^IDLE B .*then ravenseat merge B/m);
+    expect(pulse.indexOf('IDLE B '), pulse).toBeLessThan(pulse.indexOf('IDLE A '));
     for (const id of ['A', 'B']) expect(p.run('merge', id, '--scratchpad', p.scratch).all).not.toContain('MERGE HOLD');
     // The hold on every merge comes and goes beside it.
     p.run('pause', '--merges', '--reason', 'proof run');
@@ -238,6 +244,9 @@ describe('ravenseat pause --merges', () => {
     expect(taskMergeHold(one, inReview('B'))).toBeNull();
     expect(taskMergeHold({ tasks: [] }, inReview('A'))).toBeNull();
     for (const bad of [q({ A: null }), q({ A: { since: 'x' } }), q('A'), q(['A']), { merge_hold: 'A' }]) expect(taskMergeHold(bad, inReview('A')), JSON.stringify(bad)).toMatch(/cannot be read/);
+    // It names the way out: one bad entry goes with --task, a store that cannot be read only with the plain --off.
+    for (const bad of [q({ A: null }), q({ A: { since: 'x' } })]) expect(taskMergeHold(bad, inReview('A'))).toMatch(/cannot be read \(.* pause --merges --off --task A lifts it\)$/);
+    for (const bad of [q('A'), q(['A']), { merge_hold: 'A' }]) expect(taskMergeHold(bad, inReview('A'))).toMatch(/cannot be read \(.* pause --merges --off clears it\)$/);
   });
 
   it('help pause names --merges', () => {

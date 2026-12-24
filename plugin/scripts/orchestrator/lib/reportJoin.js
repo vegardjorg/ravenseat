@@ -233,9 +233,11 @@ function actedSince(o, since) {
 
 /**
  * The pulse's lines: a review where a held report has waited HELD_MIN, or where every report is in and nobody has acted.
- * @returns {{ id: string, line: string, sig: string }[]} sig: what the line says without its minutes (said once)
+ * MERGE-HOLD-TASK-1: `holdOf` (cli/projects.mjs taskMergeHold) gives why one task is held back from merge, or null. Its clean
+ * round gets `held: true`, that reason and no merge command: the caller shows the line, and it is no item.
+ * @returns {{ id: string, line: string, sig: string, held: boolean }[]} sig: what the line says without its minutes (said once)
  */
-function pulseItems(live, { now = Date.now(), cli = 'ravenseat', exists = fs.existsSync } = {}) {
+function pulseItems(live, { now = Date.now(), cli = 'ravenseat', exists = fs.existsSync, holdOf = () => null } = {}) {
   const out = [];
   const each = (list) => list.map((h) => `${h.type}: ${countsOf(h)} (${exists(h.path) ? '' : 'the full text is missing, the transcript is gone: '}${h.path})`).join('; ');
   for (const { task: o, record: r, mergeHold } of live) {
@@ -246,7 +248,7 @@ function pulseItems(live, { now = Date.now(), cli = 'ravenseat', exists = fs.exi
     const min = Math.floor((now - since) / MIN);
     const missing = missingOf(r);
     if (actedSince(o, since)) continue;
-    const push = (kind, text) => out.push({ id: o.id, line: `REVIEW ${kind} ${o.id}: ${text}`, sig: `${kind} ${keyOf(r)} ${[...held, ...listOf(r.given)].map((h) => h.agent).join(',')}` });
+    const push = (kind, text, isHeld = false) => out.push({ id: o.id, held: isHeld, line: `REVIEW ${kind} ${o.id}: ${text}`, sig: `${kind} ${keyOf(r)} ${[...held, ...listOf(r.given)].map((h) => h.agent).join(',')}` });
     if (held.length) {
       if (min >= HELD_MIN)
         push('HELD', `${inCount(r)} of ${r.chosen.length} reports in, held for ${min} min, and nobody has acted. ${each(held)}. ` +
@@ -256,8 +258,10 @@ function pulseItems(live, { now = Date.now(), cli = 'ravenseat', exists = fs.exi
     // Registered items of the round mean the reports were read (cli/reviewItem.mjs).
     if (missing.length || min < ALL_IN_MIN || listOf(o.review_items).some((i) => i?.round === r.round)) continue;
     // A clean round has only the merge left, and that waits while merges are held.
-    if (isClean(r) && require('./logic/guards.js').mergeHoldOf({ merge_hold: mergeHold }, now)) continue;
-    push('IN', `all ${r.chosen.length} reports in for ${min} min, and nobody has acted. ${each(listOf(r.given))}. Next: ${cli} ${isClean(r) ? 'merge' : 'review-item'} ${o.id}`);
+    const hold = isClean(r) ? holdOf(o) : null;
+    if (isClean(r) && !hold && require('./logic/guards.js').mergeHoldOf({ merge_hold: mergeHold }, now)) continue;
+    const next = hold ? `It is ${hold}` : `Next: ${cli} ${isClean(r) ? 'merge' : 'review-item'} ${o.id}`;
+    push('IN', `all ${r.chosen.length} reports in for ${min} min, and nobody has acted. ${each(listOf(r.given))}. ${next}`, !!hold);
   }
   return out;
 }

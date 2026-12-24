@@ -147,6 +147,26 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
     expect(autoMergeRefusal({ ...config, pluginDecides: {} }, true)).toBeNull(); // unpicked: launchedHeld holds its tasks
   });
 
+  it('MERGE-HOLD-TASK-1: taskHolds names the held ready tasks, and a hold set while the tick merges is read before each merge', async () => {
+    const { taskHolds, mergeEach } = await load();
+    const tasks = ['A', 'B', 'C'].map((id) => ({ id, status: 'review' }));
+    const hold = (id: string) => ({ tasks, merge_hold: { tasks: { [id]: { since: '2026-12-24T10:00:00.000Z', reason: 'asked in chat' } } } });
+    expect(taskHolds(hold('A'), ['A', 'B'])).toEqual([{ id: 'A', reason: expect.stringMatching(/asked in chat/) }]);
+    expect(taskHolds(hold('A'), ['B'])).toEqual([]); // not ready
+    expect(taskHolds({ tasks }, ['A', 'B'])).toEqual([]);
+    // The hold on B comes while A is merged.
+    let queue: object = { tasks };
+    const ran: string[] = [];
+    const merge = (id: string) => {
+      ran.push(id);
+      queue = hold('B');
+      return { code: id === 'C' ? 1 : 0 };
+    };
+    const r = mergeEach(['A', 'B', 'C'], { readQueue: () => queue, merge });
+    expect(ran).toEqual(['A', 'C']);
+    expect(r).toEqual({ merged: [{ id: 'A', ok: true }], held: [expect.stringMatching(/^HELD B: held back from automatic merge .*asked in chat/)], errors: ['merge C exited 1'] });
+  });
+
   it('a task any launcher started is held, whatever the config says now, and only tracks.autoMerge lets it through', async () => {
     const { launchedHeld } = await load();
     const at = '2026-12-23T12:00:00.000Z';

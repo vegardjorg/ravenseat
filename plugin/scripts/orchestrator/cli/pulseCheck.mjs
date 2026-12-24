@@ -35,7 +35,8 @@
 //                  plain `JAMMED:` line names the root dependency when 5 or more tasks wait only on dependencies
 //   REENTRY CONFLICT <id>  HF-FLOW-A (lib/reviewIdle.js): back from a park with a conflict and no agent; resume --reason
 //                  fix. Said once per state (lib/pulseSaid.js). While merges are held (MERGE-HOLD-1) an IDLE or JAMMED
-//                  line whose next step is a merge is a display line; `HELD <id> blocks <n> ...` (display, once per
+//                  line whose next step is a merge is a display line, and so is an IDLE, JAMMED or REVIEW IN line of a
+//                  task held with pause --merges --task, with the reason and no merge command; `HELD <id> blocks <n> ...` (display, once per
 //                  state) names a held task that blocks waiting work.
 //   START REENTRY FIX <id>  REENTRY-AUTO-RESUME-1 (lib/reentryAutoResume.js): under autonomy.transitions safe or full,
 //                  a REENTRY CONFLICT with fix-round budget left, a free slot and no hard conflict gets its resume --reason
@@ -188,6 +189,7 @@ import { logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
 import { a, BASE, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, pulseCursor, read, readCursor, REMOTE, require, TIME_LOG } from './context.mjs';
 import { containsCommit, evidenceReader, ML, stillFinishing } from './merge.mjs';
+import { taskMergeHold } from './projects.mjs';
 import { pulseRetry } from './autoPush.mjs';
 import { pulseAutoSync } from './sync.mjs';
 import { findDeliveries, findGone, findSilent, readTimeLog, reviewReportsFor } from './tracks.mjs';
@@ -413,17 +415,25 @@ export function cmdWakeStep(args = {}) {
 
 /**
  * REPORT-JOIN-1: the reviews with a held report nobody has acted on, or with every report in and nobody acting, as
- * { line, once } (lib/reportJoin.js pulseItems). `once` is the pulseSaid entry: said again when it changes or after an hour.
+ * { id, held, line, once } (lib/reportJoin.js pulseItems). `once` is the pulseSaid entry: said again when it changes or
+ * after an hour. `held`: a clean round of a task held back from merge (pause --merges --task), a display line and no item.
  */
 export function reviewJoinItems(queue, { heldIds = new Set(), folder = FOLDER, now = Date.now() } = {}) {
   try {
     const RJ = require('./lib/reportJoin.js');
-    return RJ.pulseItems(RJ.liveOf(folder, queue), { now, cli: CLI })
+    return RJ.pulseItems(RJ.liveOf(folder, queue), { now, cli: CLI, holdOf: (o) => taskMergeHold(queue, o) })
       .filter((x) => !heldIds.has(x.id))
-      .map((x) => ({ line: x.line, once: { key: `review-join ${x.id}`, sig: x.sig, kind: 'stuck' } }));
+      .map((x) => ({ id: x.id, held: x.held, line: x.line, once: { key: `review-join ${x.id}`, sig: x.sig, kind: 'stuck' } }));
   } catch {
     return []; // error-ignored: the rest of the pulse
   }
+}
+
+/** The RESUME, STUCK and IDLE items (lib/reviewIdle.js); an IDLE line whose merge waits for a hold goes to `display`. */
+export function idleFor(queue, display) {
+  return require('./lib/reviewIdle.js').reviewIdleItems(queue, {
+    idleMin: CONFIG.stuck?.reviewIdleMin ?? 60, cli: CLI, mergeHeld: !!L.mergeHoldOf(queue), holdOf: (o) => taskMergeHold(queue, o), display,
+  });
 }
 
 /**
@@ -454,7 +464,7 @@ function wakeRound(args) {
   const PW = require('./lib/pulseWake.js');
   const repeated = [...s.hungLines, ...(s.auto.items ?? [])];
   const once = new Map(repeated.map((l) => [l, PW.wakeKey(l)]));
-  for (const x of reviewJoinItems(s.live, { heldIds: s.heldIds })) {
+  for (const x of reviewJoinItems(s.live, { heldIds: s.heldIds }).filter((y) => !y.held)) {
     repeated.push(x.line);
     once.set(x.line, { key: `wake ${x.once.key}`, sig: x.once.sig, kind: 'wake' });
   }
@@ -502,7 +512,8 @@ function pulseRound(args, ciRecheckLine) {
     found.filter((d) => !endedIds.has(d.id) && !autoRecv.hide.has(d.id)),
     PR.runFacts(FOLDER, Date.now()),
   );
-  const joined = reviewJoinItems(live, { heldIds });
+  const allJoined = reviewJoinItems(live, { heldIds });
+  const joined = allJoined.filter((x) => !x.held);
   const head = [
     ...deliveryItems(seen, scratch, inflight.keep),
     ...joined.map((x) => x.line),
@@ -536,7 +547,10 @@ function pulseRound(args, ciRecheckLine) {
   const notNamed = (l) => !named(l.split(' ')[1].replace(/:$/, '')) && !jammed.ids.has(l.split(' ')[1].replace(/:$/, ''));
   // HF2-PULSE (B2e): the queue as it is after this tick's hold and unblock steps, as START and JAMMED read it: a task
   // the tick parked or continued got an IDLE line for its old state before.
-  const idleItems = RI.reviewIdleItems(live, { idleMin: CONFIG.stuck?.reviewIdleMin ?? 60, cli: CLI, mergeHeld: !!L.mergeHoldOf(live), display: idleShown }).filter(notNamed);
+  const idleItems = idleFor(live, idleShown).filter(notNamed);
+  // MERGE-HOLD-TASK-1: one display line per task held back from merge: JAMMED, else REVIEW IN, else IDLE.
+  const joinedHeld = allJoined.filter((x) => x.held && !named(x.id) && !jammed.ids.has(x.id));
+  const joinedIds = new Set(joinedHeld.map((x) => x.id));
   // HF-FLOW-A: a held task that blocks waiting tasks, said once per state as a display line (lib/pulseSaid.js).
   let heldBlocks = [];
   try {
@@ -602,7 +616,7 @@ function pulseRound(args, ciRecheckLine) {
   const mergeHold = L.mergeHoldLine(queue, CLI);
   if (mergeHold) lines.push(mergeHold);
   // HF-FLOW-A: what waits for the hold (IDLE, JAMMED with a merge next) and the held tasks that block waiting work.
-  lines.push(...idleShown.filter(notNamed), ...(jammed.display ?? []), ...heldBlocks.filter((l) => !said.hidden.has(l)));
+  lines.push(...joinedHeld.map((x) => x.line), ...idleShown.filter((l) => notNamed(l) && !joinedIds.has(l.split(' ')[1].replace(/:$/, ''))), ...(jammed.display ?? []), ...heldBlocks.filter((l) => !said.hidden.has(l)));
   if (ciRecheckLine) lines.push(`CI recheck: ${ciRecheckLine}`);
   // PPM-2: push mode per-merge: a failed background push is retried once its backoff is due (a pending tip is taken
   // along); one display line only on a failure or a pause, never an item or the exit code.
