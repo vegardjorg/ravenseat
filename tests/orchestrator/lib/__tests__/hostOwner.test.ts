@@ -33,7 +33,7 @@ const BOARD_CMD = '"C:\\Program Files\\nodejs\\node.exe" C:\\x\\scripts\\orchest
 const CLICK = chain(['node.exe', BOARD_CMD]);
 const NOTE = { pid: 100, started: new Date(1_000_500).toISOString() };
 
-type Call = { name: string; args: string[]; config?: object; queue?: () => object; alias?: (row: object, raw: string) => string; interactive?: boolean };
+type Call = { name: string; args: string[]; config?: object; queue?: () => object; interactive?: boolean };
 const ask = (call: Call, list: Row[] | null, o: { host?: string; board?: object | null } = {}): string | null =>
   HO.check(call, { list: () => list, host: o.host ?? 'claude', board: () => o.board ?? null, pid: 100 });
 
@@ -133,9 +133,9 @@ describe('under Codex or Antigravity', () => {
     expect(ask({ ...line('settings set proposals.autoAccept.enabled on'), config: OFF, queue }, CODEX)).toMatch(/weakens a guard/);
   });
 
-  it('the value is read as the command reads it (the alias of a true or false choice)', () => {
-    const alias = (_row: object, raw: string) => (raw === 'false' ? 'off' : raw);
-    expect(ask({ ...line('settings set baseGate.enabled false'), config: OFF, alias }, CODEX)).toMatch(/weakens a guard/);
+  it('the value is read as the command reads it: false, no and off are one answer, and so are true, yes and on', () => {
+    for (const raw of ['false', 'No', 'off']) expect(ask({ ...line(`settings set baseGate.enabled ${raw}`), config: OFF }, CODEX), raw).toMatch(/weakens a guard/);
+    for (const raw of ['true', 'YES', 'on', 'nonsense']) expect(ask({ ...line(`settings set baseGate.enabled ${raw}`), config: OFF }, CODEX), raw).toBeNull();
   });
 });
 

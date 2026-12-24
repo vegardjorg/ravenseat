@@ -38,7 +38,7 @@ const BOARD_LINE = /^"?(?:(?:(?!\s-)[^"])*[\\/])?(?:node|nodejs|bun)(?:\.exe)?"?
  * Every other command that writes a setting stops a weakening without --i-understand, which overrideOf knows. A value the
  * command refuses itself is no weakening; a queue.json that cannot be read counts as one.
  */
-function weakensGuard(args, { config = {}, queue = () => ({}), alias = (row, raw) => raw }) {
+function weakensGuard(args, { config = {}, queue = () => ({}) }) {
   const [sub, key, raw] = args;
   if (sub !== 'set' || key == null || raw == null) return false;
   const SV = require('../settingsView.js');
@@ -50,7 +50,12 @@ function weakensGuard(args, { config = {}, queue = () => ({}), alias = (row, raw
   } catch {
     return true; // error-ignored: the value now is not known, so the owner decides
   }
-  const parsed = SV.parseValue(row, alias(row, raw), { limits: q.limits });
+  let parsed = SV.parseValue(row, raw, { limits: q.limits });
+  // A choice of true and false also takes true, yes, false and no, as an on/off row does (cli/settings.mjs choiceAlias).
+  if ('error' in parsed && row.type === 'choice') {
+    const word = SV.parseValue({ ...row, type: 'onoff' }, raw);
+    if (!('error' in word) && row.choices?.includes(word.value)) parsed = word;
+  }
   if ('error' in parsed) return false;
   const standard = SV.standardOf(row, { config, mode: config.mode === 'lite' ? 'lite' : 'full' });
   return SV.needsConfirm(row, parsed.value, { now: SV.valueOf(row, { config, queue: q }), standard });
@@ -58,11 +63,11 @@ function weakensGuard(args, { config = {}, queue = () => ({}), alias = (row, raw
 
 /**
  * What in one call is the owner's to say, as words for the refusal (never a value's free text), or null.
- * @param {{ name?: string, args?: string[], config?: object, queue?: () => object, alias?: Function,
+ * @param {{ name?: string, args?: string[], config?: object, queue?: () => object,
  *   interactive?: boolean }} call name: the command word; args: the words after it, without --owner-said; config: the
- *   project's settings in force; alias: cli/settings.mjs choiceAlias; interactive: the command can ask in a terminal
+ *   project's settings in force; interactive: the command can ask in a terminal
  */
-function ownerCallOf({ name = '', args = [], config = {}, queue, alias, interactive = false }) {
+function ownerCallOf({ name = '', args = [], config = {}, queue, interactive = false }) {
   const o = overrideOf({ name, args });
   if (o) return [name, ...o.flags].join(' ');
   // As the push guard reads them (hook-push-guard.mjs pluginMay): `plugins update --yes` keeps the powers a plugin has.
@@ -71,7 +76,7 @@ function ownerCallOf({ name = '', args = [], config = {}, queue, alias, interact
   if (power) return `${name} ${power.sub} with ${power.powers.join(', ') || 'a power that cannot be read'}`;
   // Without --yes, add and update ask for the powers in the terminal, which an agent can also have.
   if (interactive && ['plugins', 'hooks'].includes(name) && ['add', 'update'].includes(args[0]) && !args.includes('--yes')) return `${name} ${args[0]}, which asks for the plugin's powers`;
-  if (name === 'settings' && weakensGuard(args, { config, queue, alias })) return `settings set ${args[1]}, which weakens a guard`;
+  if (name === 'settings' && weakensGuard(args, { config, queue })) return `settings set ${args[1]}, which weakens a guard`;
   return null;
 }
 

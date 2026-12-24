@@ -1,3 +1,4 @@
+/* e2e-ok: runs queue.mjs, setup.mjs, merge-track.mjs and one real board in a temporary folder (the call sites of HOST-OWNER-1, and a click that must pass the running board's process) */
 // =============================================================
 // hostOwner.e2e.test.ts: the owner check at its real entries (HOST-OWNER-1): queue.mjs, setup.mjs, merge-track.mjs and the
 // board. The rules are in hostOwner.test.ts. The commands see a made list of the programs above them (helpers/programsAbove.cjs),

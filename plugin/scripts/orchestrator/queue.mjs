@@ -56,14 +56,12 @@ if (command === 'show') {
 // HOST-OWNER-1 (lib/approval/hostOwner.js): an owner call from under Codex or Antigravity is refused here, before any command
 // or side effect, so no command needs a check of its own. A call that is not the owner's to say costs no process query.
 {
-  const setting = command === 'settings' && a[1] === 'set';
   const refused = require('./lib/approval/hostOwner.js').check(
     {
       name: command,
       args: a.slice(1),
       config: CONFIG,
       queue: () => require('./lib/stateFile.js').readQueueOrEmpty(FILE),
-      alias: setting ? (await import('./cli/settings.mjs')).choiceAlias : undefined,
       interactive: !!process.stdin.isTTY,
     },
     { folder: FOLDER },
