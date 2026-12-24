@@ -579,7 +579,7 @@ const FROZEN = /(?<!\p{L})(?:frozen|freeze|hands off|off[- ]limits|unchanged|unt
  */
 const POINTS_DOWN =
   /(?<!\p{L})(?:these|those|following|below(?! (?:the|a|an|its|this|that)(?!\p{L}))|disse|følgende|nedenfor)(?!\p{L})|^(?:hands off|(?:do not|don't|dont|never|ikke) \p{L}+)[.!]?$/iu;
-const OTHER_SUBJECT = /^(?:these|those) (?!(?:files?|paths?|folders?) )\p{L}+ (?:do not|don't|dont|never|cannot|can't) (?!be )\p{L}+ \p{L}/iu;
+const OTHER_SUBJECT = /^(?:these|those|(?:the )?following) (?!(?:files?|paths?|folders?) )\p{L}+ (?:do not|don't|dont|never|cannot|can't) (?!be )\p{L}+ \p{L}/iu;
 /**
  * A bare word for files does not point at the list ("The command does not write files"), unless the sentence starts as an
  * order ("Do not touch the files") or is about them ("Frozen files", "The files must not be changed").
@@ -589,6 +589,15 @@ const ORDERS =
   /^(?:(?:so|and|but|also|then|please|vennligst),? )*(?:do not|don't|dont|never|ikke|leave|hands off|you (?:must not|mustn't|should not|shouldn't|may not|cannot|can't)|(?:take care|be careful|be sure|make sure|remember) not to|(?:make sure|be sure) (?:that )?you (?:do not|don't)|du (?:må|skal|kan) ikke)(?!\p{L})/iu;
 const KEEPS = /^(?:please )?(?:keep|freeze)(?!\p{L})/iu;
 const ABOUT_FILES = /^(?:(?:the|all|any|our) )?(?:[\p{L}\p{N}-]+ )?(?:files?|paths?|folders?)(?!\p{L})/iu;
+/** What happens to files that have not changed ("Unchanged files are skipped"): the word describes them, it is no order. */
+const SKIPS_UNCHANGED = /^(?:(?:the|all|any) )?(?:unchanged|untouched) (?:files?|paths?|folders?) (?:are|is) (?:skipped|ignored|omitted|left out|not (?:listed|shown|printed|counted|read))[.!]?$/iu;
+/** What a program does with the files it reads ("The script reads these files and does not edit them"). A task's own is a rule. */
+const READS_THEM =
+  /^(?:the|this|that|its|our|an?) (?!(?:[\p{L}\p{N}-]+ )?(?:files?|paths?|folders?|tasks?|tracks?|missions?|changes?)(?!\p{L}))\p{L}[^,;:]* (?:and|but) (?:does not|doesn't) \p{L}+ them[.!]?$/iu;
+/** An order later in the sentence, after its reason: "The files are shared, so do not touch them", "...; please never edit them". */
+const LATER_ORDER = /(?:[;:]|(?<!\p{L})(?:so|therefore|thus|hence)(?!\p{L}),?) (?:please )?(?:do not|don't|dont|never|you (?:must not|mustn't|should not|shouldn't|may not|cannot|can't))(?!\p{L})(?<rest>.*)$/iu;
+/** The files are what may not be changed: "The files must not be changed", "Files not to touch", "The files cannot be changed". */
+const FILES_ARE_FIXED = /(?<!\p{L})(?:(?:must|should|may) not|mustn't|shouldn't|not allowed|not to|(?:cannot|can't|can not) be)(?!\p{L})/iu;
 /**
  * Does a sentence without a colon freeze the files listed under it ("Do not touch these files", "Leave these alone",
  * "Frozen files")? Not one that only describes ("Do not name these in the log"): a ban word must go with a word for
@@ -599,12 +608,14 @@ function freezesList(sentence) {
   const files = FILE_WORDS.test(sentence);
   const order = ORDERS.test(sentence);
   const about = ABOUT_FILES.test(sentence);
+  if (SKIPS_UNCHANGED.test(sentence) || READS_THEM.test(sentence)) return false;
   if (FROZEN.test(sentence) || /(?<!\p{L})leave\b.*\balone(?!\p{L})/iu.test(sentence)) {
     if (points || (files && (order || about || KEEPS.test(sentence)))) return true;
   }
   if (!FORBIDS.test(sentence) || !CHANGES.test(sentence) || DESCRIBES.test(sentence)) return false;
   if (points) return !OTHER_SUBJECT.test(sentence);
-  return files && (order || (about && /(?<!\p{L})(?:(?:must|should|may) not|mustn't|shouldn't|not allowed)(?!\p{L})/iu.test(sentence)));
+  const later = LATER_ORDER.exec(sentence);
+  return files && (order || (about && (FILES_ARE_FIXED.test(sentence) || !!later)) || /(?<!\p{L})them(?!\p{L})/iu.test(later?.groups.rest ?? ''));
 }
 
 /**

@@ -27,12 +27,13 @@
 // a wildcard (`~/.?????/hooks.json`): the guard is there to stop mistakes, not somebody who tries to fool it; the text of a
 // commit that opens in a comment (`# -m "`) hides the lines up to its end; a folder a program changes to by a flag of its own
 // (`env --chdir=docs`, `tar --directory docs`), or glued to the command or the flag (`tar -Cdocs`, `cd/d docs`, `cd\docs`), is not
-// followed, only cd and its like and `-C` as words of their own; a line in an unknown tool that is one path with a space in it
-// is judged as a line, not as a path to write; a glob of only dots and stars, and a recursive read from a folder above a closed
-// one (`grep -r x .`), are not seen as a read of what is in it; a
-// push or a command line in an unknown tool is found by its name (PUSH_TOOL, LINE_ARG), so not as `gitpush`, under another key, in
-// a list of git's words, or split over two calls; a tool whose argument is a program text of its own (JavaScript) is not
-// read; a tool Codex sends no hook for is never seen.
+// followed, only cd and its like and `-C` as words of their own; a line in an unknown tool that is one path with a space in it,
+// or a list of two or more paths under a command key (`script: ["CLAUDE.md", "b.md"]`), is judged as a line, not as paths to
+// write; a list under such a key whose first item is one word is read as one command, unless the key is a plural (linesOf); a
+// glob of only dots and stars, and a recursive read from a folder above a closed one (`grep -r x .`), are not seen as a read of
+// what is in it; a push or a command line in an unknown tool is found by the names of the tool and its arguments (PUSH_TOOL,
+// LINE_ARG, ARGS_ARG), so not under another key, or split over two calls; a tool whose argument is a program text of its own
+// (JavaScript) is not read; a tool Codex sends no hook for is never seen.
 // Refused though harmless: a commit message in a heredoc or a here-string that names a closed folder or Codex's setup (write
 // it to a file and use `git commit -F`), and a heredoc with several lines of prose after the word cd, each a folder change.
 // A failure is a deny in the answer. What hangs is ended by the bridge (exit 2). Loading this file has no side effect.
@@ -74,10 +75,12 @@ const LOGIN_DENY = deny("read-guard: this call names a login Codex keeps (auth.j
 const MAX_FOLDERS = 32;
 const FOLDERS_DENY = deny('read-guard: this line changes folder too many times for its paths to be checked, so it was not run. Split it into several calls.');
 
-/** The arguments that hold a command line, as a text or as a list of words. */
-const LINE_ARG = /^(?:command|cmd|script|chars)$/i;
+/** The arguments that hold a command line, as a text or as a list (linesOf), and those with a program and its words apart. */
+const LINE_ARG = /^(?:commands?|cmds?|script|chars|(?:command|cmd)[_-]?lines?)$/i;
+const ARGS_ARG = /^(?:args|argv|arguments)$/i;
+const PROGRAM_ARG = /^(?:program|executable|exe|binary)$/i;
 const SPAWN = /(?:^|[._])spawn_agents?(?:_|$)/i;
-const PUSH_TOOL = /(?:^|_)push|Push/;
+const PUSH_TOOL = /(?:^|[_-]|git)push|(?:^|[_-]|GIT)PUSH|Push/;
 /**
  * The known tools that only read, by the last part of the name (mcp__server__tool): exact names, so a tool that is not here
  * (search_and_replace) is judged as one that writes.
@@ -108,28 +111,53 @@ const runsQueue = (line) => SC.looksLikePush(line) || SC.commandList(line).comma
 /** The shared answer says Antigravity where it means the client it answers. */
 const inCodex = (reason) => reason.replace(/\b(an) Antigravity/gi, (_, an) => `${an[0]} Codex`).replace(/Antigravity/g, 'Codex');
 
-/** The command line an argument holds, a text or a list of words, or null. A list with an object in it is none: its items are looked into. */
-function lineIn(key, value) {
-  if (!LINE_ARG.test(key)) return null;
-  if (typeof value === 'string') return value;
-  return Array.isArray(value) && value.every((word) => typeof word !== 'object') ? lineOf(value.map(String)) : null;
+const isObject = (value) => value !== null && typeof value === 'object';
+/** The plain items of a list as words. */
+const plainIn = (list) => list.filter((item) => typeof item !== 'object').map(String);
+
+/**
+ * The command lines the value of a command key holds. A list is the words of one command; when its first word has a space in it,
+ * or the key is a plural, it can also be a list of whole lines, which run in order. The lists and objects in it are looked into.
+ */
+function linesOf(key, value) {
+  if (typeof value === 'string') return [value];
+  if (!Array.isArray(value)) return isObject(value) ? linesIn(value) : [];
+  const words = plainIn(value);
+  const areLines = /\s/.test((words[0] ?? '').trim()) || (/s$/i.test(key) && words.length > 1);
+  return [...(words.length ? [lineOf(words)] : []), ...(areLines ? [words.join('\n')] : []), ...value.filter(isObject).flatMap((item) => linesOf(key, item))];
+}
+
+/**
+ * The line of a program whose arguments stand under a key of their own (`command: "bash", args: ["-lc", "..."]`). With no program
+ * named they can be git's words, so they count when git would push with them.
+ */
+function programLine(args) {
+  const [, value] = Object.entries(args).find(([key]) => ARGS_ARG.test(key)) ?? [];
+  const words = Array.isArray(value) ? lineOf(plainIn(value)) : typeof value === 'string' ? value : '';
+  if (!words) return [];
+  const program = Object.entries(args).find(([key, text]) => (PROGRAM_ARG.test(key) || LINE_ARG.test(key)) && typeof text === 'string' && text.trim());
+  if (program) return [`${program[1]} ${words}`];
+  return SC.looksLikePush(`git ${words}`) ? [`git ${words}`] : [];
 }
 
 /** The command lines in a tool call's arguments, at any depth. */
 function linesIn(args) {
-  return Object.entries(args).flatMap(([key, value]) => {
-    const line = lineIn(key, value);
-    if (line !== null) return [line];
-    return value && typeof value === 'object' ? linesIn(value) : [];
-  });
+  const inside = Object.entries(args).flatMap(([key, value]) => (LINE_ARG.test(key) ? linesOf(key, value) : isObject(value) ? linesIn(value) : []));
+  return Array.isArray(args) ? inside : [...inside, ...programLine(args)];
 }
 
 /** The arguments without those command lines: what is left can be a path. A line of one word stays, since it can be one too. */
 function withoutLines(args) {
-  const inner = (value) => (value && typeof value === 'object' ? withoutLines(value) : value);
+  const inner = (value) => (isObject(value) ? withoutLines(value) : value);
   if (Array.isArray(args)) return args.map(inner);
-  const isKept = ([key, value]) => !/\s/.test((lineIn(key, value) ?? '').trim());
-  return Object.fromEntries(Object.entries(args).filter(isKept).map(([key, value]) => [key, inner(value)]));
+  const isLine = (words) => /\s/.test(words.join(' ').trim());
+  const strip = (value) => {
+    if (typeof value === 'string') return isLine([value]) ? [] : [value];
+    if (!Array.isArray(value)) return [inner(value)];
+    const hasLine = isLine(plainIn(value));
+    return [value.flatMap((item) => (isObject(item) ? strip(item) : hasLine ? [] : [item]))];
+  };
+  return Object.fromEntries(Object.entries(args).flatMap(([key, value]) => (LINE_ARG.test(key) ? strip(value) : [inner(value)]).map((left) => [key, left])));
 }
 
 /** The parts of a path in key form (pathKey.js), as Windows reads each name. */

@@ -279,6 +279,11 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
       'rg -l -0gqueue.json old data | xargs python w.py', 'rg -l -.gqueue.json old data | xargs python w.py', 'rg -l0.gqueue.json old data | xargs python w.py', 'rg -l -g{queue.json,x} old data | xargs python w.py', 'rg -l -g={queue.json,x} old data | xargs python w.py',
       "rg -l -g '{queue.json,x}' old data | xargs python w.py", "rg -l '-0g{x,queue.json}' old data | xargs python w.py", "rg -l --glob='{x,queue.json}' old data | xargs python w.py", "grep -rl --include='{queue.json,x}' old data | xargs python w.py",
     ]],
+    // general-RV39: a glob that matches the name without spelling it.
+    ['a queue file that only a glob of the search names', [
+      "rg -l -g '{queue,x}.json' old data | xargs python w.py", "rg -l -g '*queue.json' old data | xargs python w.py", "rg -l -g '[q]ueue.json' old data | xargs python w.py", "rg -l -0g'queu?.json' old data | xargs python w.py", "rg -l --glob='**/{x,que{ue,}}.json' old data | xargs python w.py",
+      "rg -l --iglob 'QUEUE.*' old data | xargs python w.py", "grep -rl --include='owner-*.json' old data | xargs python w.py", "python w.py $(rg -l -g '*queue.json' old data)",
+    ]],
     ['a redirect or an empty word where a search flag has its value', [
       'rg -l -g >o data/queue.json old data | xargs python w.py', 'rg -l -g 2>o data/queue.json old data | xargs python w.py', 'grep -rl --include >o data/queue.json old data | xargs python w.py', "rg -l -g '' data/queue.json old | xargs python w.py",
     ]],
@@ -410,6 +415,10 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
     ['a search with a queue file only in its pattern', ['rg --files-with-matches "queue.json" src', 'rg -l "queue.json" src | xargs wc -l', 'rg "queue.json" src --files-with-matches | xargs wc -l', 'rg "queue.json" -tcoffee | xargs echo', 'rg "queue.json" src -g "*.js" | xargs wc -l',
       'rg -l --type js --glob="*.js" "queue.json" src | xargs wc -l', 'rg -t js -g "!dist" -m 1 "queue.json" | xargs echo', 'grep -rl --include="*.js" --exclude "*.md" "queue.json" src | xargs wc -l', 'grep -A 2 -B2 "queue.json" a.md | xargs echo', 'git grep -C 2 "queue.json" | xargs echo',
       'grep -P "queue.json" a.md | xargs echo', 'grep -rn "queue.json" src | xargs echo', 'git grep -l "queue.json" -- src', 'Select-String "queue.json" a.md -SimpleMatch | ForEach-Object Line', 'findstr /i "queue.json" a.md', 'rg "queue.json" -tcoffee | sort', 'grep -e "queue.json" a.md | sort']],
+    ['a glob that is broad, leaves the file out or matches other files, and a plain search with one for a queue file', [
+      ...["'*.json'", "'*.{json,md}'", "'data/**'", "'**/*'", "'!*queue.json'", "'{a,b}.json'", "'package*.json'", "'*.config.json'"].map((g) => `rg -l -g ${g} old src | xargs python w.py`),
+      "rg -n ok -g '*queue.json' data", "rg -l -g '{queue,x}.json' ok data | sort",
+    ]],
     ['the same searches and flags on a file that is no queue state file', ['src/a.js', 'queue.config.json', 'docs/queue.md'].flatMap((f) => [
       ...['/usr/bin/grep -l x', 'rg.exe -l x', 'git.exe diff --name-only', 'Git log', 'git --no-optional-locks log', 'grep -l -e x'].map((search) => `${search} ${f} | xargs python w.py`),
       `grep -l ${f} -e x | xargs python w.py`, `rg ${f} --files | xargs python w.py`, `Select-String ${f} -Pattern x | python w.py`, `python w.py $(rg.exe -l x ${f})`, `python w.py -t ${f} vitest`, `python w.py --title ${f} ravenseat`,

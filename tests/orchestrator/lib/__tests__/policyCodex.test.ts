@@ -340,6 +340,27 @@ describe('review round 4: each of these got past the fourth version', () => {
     await denied('mcp__x__apply', { command: ['git', 'push', 1] }, /push/);
   });
 
+  // general-RV39: an odd item in the list, a list of whole lines, other keys and other names of a push tool.
+  it.each([
+    ['an object, null or a list among the words', [{ command: ['git', 'push', {}] }, { command: ['git', 'push', null] }, { command: ['git', 'push', ['x']] }, { command: [['git', 'push']] }, { command: ['ls', { command: push }] }]],
+    ['one of several whole lines', [{ script: ['cd src', push] }, { commands: ['ls', push] }, { commands: ['git', 'push'] }]],
+    ['another key', [{ commands: push }, { commandLine: push }, { command_line: push }, { cmdline: push }]],
+    ["git's words, or a program's, in args", [{ args: ['push'] }, { args: ['-C', 'x', 'push', 'origin'] }, { args: 'push origin main' }, { command: 'git', args: ['push'] }, { program: 'git', args: ['push'] }, { command: 'bash', args: ['-lc', push] }]],
+  ])('a push in the arguments of an unknown tool: %s', async (_, calls) => {
+    for (const input of calls as Row[]) await denied('mcp__x__run', input, /which branch is pushed|agents never push|push-guard/);
+  });
+
+  it('a tool that pushes, by its name', async () => {
+    for (const tool of ['git-push', 'gitpush', 'GIT_PUSH', 'git_push', 'gitPush', 'push_files']) await denied(`mcp__x__${tool}`, {}, /this tool pushes/);
+    await passes('mcp__x__pull', {});
+  });
+
+  it('whole lines are read in order, so a folder change reaches the next one, and the objects beside the words are paths too', async () => {
+    await denied('mcp__x__run', { script: ['cd ops', 'cat a.txt'] }, /private/);
+    await denied('mcp__x__apply', { script: ['ls', { path: 'CLAUDE.md' }] }, /CLAUDE\.md/);
+    for (const input of [{ script: ['cd src', 'cat a.js'] }, { commands: ['npm test', 'git status'] }, { command: 'npm', args: ['test'] }, { args: ['status', 'src/a.js'] }, { command: ['git', 'commit', '-m', 'docs: say what ops/ holds'] }]) await passes('mcp__x__run', input);
+  });
+
   it('a list of words is a line, not paths to write', async () => {
     await passes('exec_command', { command: ['git', 'log', '--', 'docs/AGENTS.md'] });
   });
