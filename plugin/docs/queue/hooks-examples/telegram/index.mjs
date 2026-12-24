@@ -115,7 +115,7 @@ async function writeState(file, state) {
     fs.writeFileSync(tmp, `${JSON.stringify(state, null, 1)}\n`, { mode: 0o600 });
     for (let i = 1; ; i += 1) {
       try {
-        fs.renameSync(tmp, file);
+        await fs.promises.rename(tmp, file);
         return;
       } catch (e) {
         if (i === 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(e?.code)) throw e;

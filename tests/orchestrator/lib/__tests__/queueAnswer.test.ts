@@ -581,6 +581,8 @@ it('the telegram plugin: turned on, paired, a question sent, and a tap that answ
 
   expect(HC.enableSample('telegram', { root, configFile }).code).toBe(0);
   const [watcher] = UH.readWatchers(JSON.parse(readFileSync(configFile, 'utf8'))).watchers;
+  // This test is the reader. With the plugin still on, the queue command would start a real one in the background.
+  writeFileSync(configFile, JSON.stringify({ mode: 'lite' }));
   const env: NodeJS.ProcessEnv = { ...PP.readerEnv(process.env), QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, TELEGRAM_BOT_TOKEN: '1:fake-telegram-token', RAVENSEAT_TELEGRAM_TEST_SERVER: `http://127.0.0.1:${(server.address() as Any).port}` };
   for (const k of Object.keys(env)) if (/^(GIT_|RAVENSEAT_(?!TELEGRAM))/i.test(k) || k.toUpperCase() === 'HOME') delete env[k];
   /** One run, as the reader gives it: the batch with its inbox, and its answer taken in. */
