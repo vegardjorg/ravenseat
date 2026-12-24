@@ -55,6 +55,10 @@
 //   REVIEW HELD <id>, REVIEW IN <id>  REPORT-JOIN-1 (lib/reportJoin.js pulseItems): a reviewer report held for 15 min
 //                  while another reviewer has not answered, or every report in, and nobody has acted; with the FINDINGS
 //                  line and the path of each report. Said once, again after an hour (lib/pulseSaid.js)
+//   MERGE CUT OFF <id>  RESUME-NAMES-1 (lib/cutOff.js): a merge that was killed or interrupted, with the command that goes
+//                  on (merge <id> --resume once the branch is in the base). Said on every pulse; one that stopped by itself is not
+//   REVIEW MISSING <id>  the reviewer that has not reported, by name, when none runs and the review has been quiet for
+//                  15 min. Said once, again after an hour (lib/pulseSaid.js)
 //   XREVIEW START <id>, XREVIEW IN <id>  ADV-REVIEW-1 (lib/advReview.js; adversarialReview.enabled, off by default): the
 //                  start line of this session's agent for an adversarial review of the base branch, and its one joint
 //                  list when every agent has answered or is named as missing. Each is said once. A plain `XREVIEW ...`
@@ -173,6 +177,7 @@
 // what it changes in cli/pulse/act.mjs (SPLIT-PULSE-2: the five autonomy executors too), its text in cli/pulse/format.mjs.
 
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 
 import { advReviewStep } from './advReview.mjs';
@@ -185,11 +190,13 @@ import { a, BASE, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, pulseC
 import { evidenceReader } from './merge.mjs';
 import { pulseRetry } from './autoPush.mjs';
 import { pulseAutoSync } from './sync.mjs';
-import { findDeliveries, findGone, findSilent, readTimeLog } from './tracks.mjs';
+import { stillFinishing } from './merge/afterMerge.mjs';
+import { containsCommit, ML } from './merge/lock.mjs';
+import { findDeliveries, findGone, findSilent, readTimeLog, reviewReportsFor } from './tracks.mjs';
 import {
   batchItems, beginPulseRound, busyIds, deliveryItems, endPulseRound, refreshPulseRound, endedItems, fixRouteItems, gateQueueLine, gateSnapshot, gateWaiting,
   grantStartItems, hungItems, inspectionItems, jammedFor, notDeliveredReports, autoAcceptItems, ownerOnlyLines, pulseLog, quotaLine, scratchText,
-  startItems, wiringItems,
+  startItems, taskTip, wiringItems,
 } from './pulse/collect.mjs';
 import {
   autoBatchStep, autoDeferStep, autoFixStep, autoHoldStep, autonomyLogLines, autoPackStep, autoReceiveEndStep, autoReceiveStep, autoReentryStep,
@@ -421,6 +428,28 @@ export function reviewJoinItems(queue, { heldIds = new Set(), folder = FOLDER, n
   }
 }
 
+/**
+ * RESUME-NAMES-1: the merges that were cut off and the reviewers nobody waits for any more, as { id, line, once }
+ * (lib/cutOff.js cutOffItems). `skip`: the ids another line of this pulse names already (a cut-off merge is said anyway).
+ */
+export function cutOffItems(queue, { skip = new Set(), folder = FOLDER, rows = () => [], reportsOf = reviewReportsFor, now = Date.now() } = {}) {
+  try {
+    const CO = require('./lib/cutOff.js');
+    let holder;
+    const running = (o, state) => {
+      if (holder === undefined) holder = ML.heldBy(folder);
+      return holder?.task === o.id || Boolean(stillFinishing(state));
+    };
+    const mergeOf = (o) => {
+      const state = ML.readState(folder, o.id);
+      return state && CO.cutOffMerge(o, { state, running: running(o, state), branchTip: taskTip(o), inBase: (sha) => containsCommit(sha, BASE), cli: CLI });
+    };
+    return CO.cutOffItems(queue, { mergeOf, reportsOf, rows, tipOf: taskTip, exists: fs.existsSync, skip, now, cli: CLI });
+  } catch {
+    return []; // error-ignored: the rest of the pulse
+  }
+}
+
 /** The round of cmdWakeStep. */
 function wakeRound(args) {
   const s = automaticSteps(read(), args, scratchText(args.scratchpad));
@@ -495,6 +524,9 @@ function pulseRound(args, ciRecheckLine) {
   // REVIEW-PILE: a review task with no other line gets RESUME/STUCK/IDLE (lib/reviewIdle.js); one already named above
   // (open wiring, a delivery) is not listed twice.
   const named = (id) => head.some((l) => new RegExp(`(^|\\s)${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[:\\s]`).test(l));
+  // RESUME-NAMES-1: before IDLE and JAMMED, so a task named here keeps this line only.
+  const cutOff = cutOffItems(live, { skip: new Set(live.tasks.filter((o) => o.status === 'review' && named(o.id)).map((o) => o.id)), rows: log.rows });
+  head.push(...cutOff.map((x) => x.line));
   // PULSE-IDLE-1: start first (its slot reading feeds JAMMED); a JAMMED holder line replaces that task's IDLE line.
   const startState = {};
   const starts = startItems(live, scratch, startState);
@@ -557,7 +589,7 @@ function pulseRound(args, ciRecheckLine) {
     full: args.full,
     skip: process.env.QUEUE_TICK === 'run-once',
     cli: CLI,
-    once: new Map([...ownerOnlyLines(live, allItems), ...joined.map((x) => [x.line, x.once])]), // WAKE-ONCE-1: what only waits on the owner is said once, until it changes
+    once: new Map([...ownerOnlyLines(live, allItems), ...[...joined, ...cutOff].filter((x) => x.once).map((x) => [x.line, x.once])]), // WAKE-ONCE-1: what only waits on the owner is said once, until it changes
   });
   const items = allItems.filter((l) => !said.hidden.has(l));
   const lines = items.length ? [`ACTION: ${items.length}`, ...items] : ['SILENT'];

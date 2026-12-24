@@ -1,0 +1,1 @@
+Added: after a cut-off session, the takeover picture and `pulse-check` name the merge that was cut off with the command that goes on, and the reviewer that has not reported; `receive` on an unchanged commit says who has reported already.

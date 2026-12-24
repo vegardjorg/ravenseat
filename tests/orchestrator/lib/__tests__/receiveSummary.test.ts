@@ -212,6 +212,65 @@ describe('the receive summary block (RECEIVE-SUMMARY-1)', () => {
     expect(out.text()).toBe('SUMMARY Z (WIRE lines: not read; 0 key line(s) copied from above):\nEND SUMMARY Z\n');
   });
 
+  // RESUME-NAMES-1 (lib/cutOff.js): the rules, with the readers passed in.
+  describe('what a cut-off session left (RESUME-NAMES-1)', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const CO = require('../../../../plugin/scripts/orchestrator/lib/cutOff.js');
+    const TIP = 'a'.repeat(40);
+    const now = Date.parse('2026-12-24T12:00:00.000Z');
+    const at = (min: number) => new Date(now - min * 60_000).toISOString();
+    const task = (more = {}) => ({
+      id: 'X', status: 'review', review_package: 'C:/s/rev-X', review_reviewers: ['reviewer', 'reviewer-tests'], review_at: at(60), review_sha: TIP, ...more,
+    });
+    const report = (type: string, min = 50, sha = TIP) => ({ type, time: at(min), report: { H: 0, M: 0, L: 0 }, bound: { sha, round: 1 } });
+
+    it('receive on an unchanged commit names who has reported, and the summary copies the line', async () => {
+      const line = (o: object, reports: object[], x = {}) =>
+        CO.alreadyReportedLine(o, { tip: TIP, mergeBase: null, reviewers: ['reviewer', 'reviewer-tests'], reports: () => reports, now: at(0), ...x });
+      const one = line(task(), [report('reviewer')]);
+      expect(one).toBe('ALREADY REPORTED X: reviewer (this commit and round; do not start again). Start only: reviewer-tests.');
+      expect((await load()).summaryKeeps(one)).toBe(true);
+      expect(line(task(), [report('reviewer'), report('reviewer-tests')])).toContain('Every reviewer has reported.');
+      expect(line(task(), [])).toBeNull();
+      expect(line(task(), [report('reviewer', 50, 'b'.repeat(40))])).toBeNull(); // a report on another commit
+      expect(line(task(), [report('reviewer')], { tip: 'b'.repeat(40) })).toBeNull(); // a new commit: a new review
+      expect(line(task({ resumed: [{ round: 1, reason: 'fix', time: at(30) }] }), [report('reviewer')])).toBeNull(); // a fix round since
+    });
+
+    it('a merge is cut off only when it began on this tip and does not run; --resume only when the branch is in the base', () => {
+      const state = { task: 'X', track_tip: TIP, steps_done: ['merge', 'gates'], current: 'done' };
+      const cut = (x = {}) => CO.cutOffMerge(task(), { state, branchTip: TIP, inBase: () => true, ...x });
+      expect(cut().next).toBe('ravenseat merge X --resume');
+      expect(cut({ branchTip: null }).next).toBe('ravenseat merge X --resume'); // the branch was deleted
+      expect(cut({ inBase: () => false }).next).toBe('ravenseat merge X');
+      expect(cut({ running: true })).toBeNull();
+      expect(cut({ state: null })).toBeNull();
+      expect(cut({ branchTip: 'b'.repeat(40), inBase: () => false })).toBeNull(); // commits since: an old state
+      expect(cut({ state: { ...state, stopped: { step: 'gates' } } })).toMatchObject({ stopped: true, short: 'MERGE STOPPED in the step gates' });
+    });
+
+    it('the pulse waits while a reviewer runs or the review is fresh, and leaves a merge that stopped by itself out', () => {
+      const items = (o: object, x = {}) =>
+        CO.cutOffItems({ tasks: [o] }, { mergeOf: () => null, reportsOf: () => [report('reviewer')], rows: () => [], tipOf: () => TIP, exists: () => true, now, ...x })
+          .map((i: { line: string }) => i.line.split(': ')[0]);
+      expect(items(task())).toEqual(['REVIEW MISSING X']);
+      expect(items(task({ review_at: at(5) }))).toEqual([]);
+      expect(items(task(), { reportsOf: () => [report('reviewer', 5)] })).toEqual([]);
+      expect(items(task(), { rows: () => [{ time: at(20), event: 'start', agent_id: 'r1', agent_type: 'reviewer-tests' }] })).toEqual([]);
+      expect(items(task(), { skip: new Set(['X']) })).toEqual([]);
+      expect(items(task(), { reportsOf: () => [report('reviewer'), report('reviewer-tests')] })).toEqual([]);
+      expect(items(task(), { mergeOf: () => ({ stopped: false, line: 'MERGE CUT OFF X: y' }) })).toEqual(['MERGE CUT OFF X']);
+      expect(items(task(), { mergeOf: () => ({ stopped: true, merged: true, line: 'MERGE STOPPED X: y' }) })).toEqual([]);
+    });
+
+    it('the missing reviewer gets its first message, or receive when the package is gone or the branch has moved', () => {
+      const next = (x = {}) => CO.missingReviewers(task(), { reports: [report('reviewer')], tipOf: () => TIP, exists: () => true, now, ...x }).line.split('Next: ')[1];
+      expect(next()).toContain(`commit ${TIP}, review round 1`);
+      expect(next({ exists: () => false })).toBe('ravenseat receive X, then start the reviewers it names');
+      expect(next({ tipOf: () => 'b'.repeat(40) })).toBe('ravenseat receive X, then start the reviewers it names');
+    });
+  });
+
   it('summaryKeeps picks only the key lines, and summaryBlock caps a long list and says so', async () => {
     const R = await load();
     expect(R.summaryKeeps('Gates green at 0123 (stored run); not run again.')).toBe(true);
