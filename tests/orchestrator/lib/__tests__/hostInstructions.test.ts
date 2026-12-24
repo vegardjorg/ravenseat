@@ -104,6 +104,32 @@ describe('no Claude-only tool in what another client reads (acceptance 1)', () =
     expect(port('Use SendMessage.\n', 'agent')).toBe('Use send_message.\n');
     expect(port('---\nname: x\ndescription: Uses SendMessage.\n---\nBody.\n')).toContain('description: Uses send_message.\n');
   });
+
+  it('every built skill file that acts on a yes in the chat has the note; the ones without it are named here', () => {
+    const skills = Object.entries(builtPackage()).filter(([f]) => f.startsWith('skills/') && f.endsWith('.md'));
+    const without = skills.filter(([, text]) => !text.includes(HI.HOST_NOTE.antigravity)).map(([f]) => f);
+    // A new file that lands here: read it. If it acts on a yes, widen OWNER_STEP; if not, add it to this list.
+    expect(without.sort()).toEqual([
+      'skills/add-to-queue/SKILL.md',
+      'skills/add-to-queue/reference.md',
+      'skills/parallel-wave/references/compaction-and-rotation.md',
+      'skills/parallel-wave/references/gate-from-incident.md',
+      'skills/parallel-wave/references/lite-mode.md',
+      'skills/start/SKILL.md',
+    ]);
+    // No file without the note tells the agent to act on a yes or an approval in the chat.
+    for (const [f, text] of skills.filter(([name]) => without.includes(name))) {
+      expect(text, f).not.toMatch(/\byes(?:es)?\b|owner's word|says? "push"|--force|ravenseat (?:helpers )?approve/i);
+    }
+  });
+
+  it('the note says what a yes in the chat may do, and where the rest is given', () => {
+    const note = HI.HOST_NOTE.antigravity as string;
+    expect(note).toContain('A yes in this chat may start the loop, but never counts as an answer, an approval or a push');
+    expect(note).toContain('in their own terminal');
+    expect(note).toContain('never add `--by owner`');
+    expect(note).toContain('The owner starts the board, never you');
+  });
 });
 
 describe('the size limits (acceptance 2)', () => {
@@ -179,6 +205,9 @@ describe('approvals and the board (acceptance 4)', () => {
       const text = texts()[client];
       const part = section(text, 'Approvals');
       expect(part).toContain('An approval given in this chat is refused');
+      // The takeover asks in chat, so the text says what that yes is good for and what it never is.
+      expect(section(text, 'Take over')).toContain('On yes: `ravenseat orchestrator pulse');
+      expect(part.replace(/\s+/g, ' ')).toContain('A yes in this chat may start the loop (Take over, step 3), but it never counts as an answer, an approval or a push');
       expect(part).toContain('on the board, or in a terminal the owner opened');
       expect(part).toMatch(/Never (?:use|add) `--by owner`/);
       expect(part).toContain('The owner starts the board');

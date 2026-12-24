@@ -62,7 +62,7 @@ const BODY_NAMES = Object.freeze([
 ]);
 /** What a text swaps: the tool parameters (hostInstructions.js), then the names above that TOOL_MAP has. */
 const BODY_WORDS = Object.freeze([...HOST_WORDS.antigravity, ...BODY_NAMES.filter((n) => TOOL_MAP[n]).map((n) => [n, TOOL_MAP[n]])]);
-const MODEL_MAP =Object.freeze({ opus: 'pro', sonnet: 'flash', haiku: 'flash_lite', inherit: 'inherit' });
+const MODEL_MAP = Object.freeze({ opus: 'pro', sonnet: 'flash', haiku: 'flash_lite', inherit: 'inherit' });
 const KEPT_KEYS = new Set(['name', 'description']);
 const TOOL_KEYS = new Set(['tools', 'allowed-tools']);
 const SCOPES = Object.freeze(['workspace', 'global']);

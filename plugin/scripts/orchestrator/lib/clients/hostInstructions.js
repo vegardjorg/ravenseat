@@ -4,7 +4,7 @@
 //
 //   replaceWords      pure: Claude's words in a text become the client's own (HOST_WORDS, plus pairs the caller passes)
 //   claudeOnlyLines   pure: where a built set of files still names a Claude-only word, as "file:line: word"
-//   needsHostNote, HOST_NOTE   the paragraph a ported skill gets when it names a swapped tool, an owner approval or the board
+//   needsHostNote, HOST_NOTE   the paragraph a ported skill gets when it names a swapped tool, an owner's yes or the board
 //   checkSize         throws with the file and its size when a rule text is not under its client's limit
 //   codexInstructions the Codex text (codex/ORCHESTRATOR.md), size checked. Codex has no package build: the installer
 //                     (CDX-HOST-1) is to call this and passes the size of the AGENTS.md files the user already has
@@ -35,13 +35,18 @@ const HOST_WORDS = Object.freeze({
 const HOST_NOTE = Object.freeze({
   antigravity:
     '> **In Antigravity:** this text was written for Claude Code, and `rules/AGENTS.md` wins where the two differ. ' +
-    'Bash is `run_command`, and `WaitMsBeforeAsync` belongs to `run_command` only. An approval given in this chat is refused: ' +
-    'never add `--by owner`; the owner answers on the board or in their own terminal. The owner starts the board, never you. ' +
+    'Bash is `run_command`, and `WaitMsBeforeAsync` belongs to `run_command` only. ' +
+    'A yes in this chat may start the loop, but never counts as an answer, an approval or a push. Where the text below acts on ' +
+    'such a yes, give the owner the command to run in their own terminal, and never add `--by owner` yourself; a registered ' +
+    'question can also be answered on the board. The owner starts the board, never you. ' +
     'A Ravenseat docs file it points to may still use Claude\'s tool names.',
 });
 
-/** An owner approval or the board: what a ported skill may not do as written. */
-const OWNER_STEP = /--by owner|--owner-said|\bravenseat board\b/;
+/**
+ * An owner approval, a yes in the chat or the board: what a ported skill may not do as written. The word "yes" alone is
+ * enough, on purpose: a note too many costs a few lines, a missing one lets a chat yes approve something.
+ */
+const OWNER_STEP = /--by owner|--owner-said|\bravenseat (?:board|approve|helpers approve)\b|\byes(?:es)?\b|\bowner's word\b|\bsays? "push"/i;
 
 /** The word with no letter, digit or underscore next to it (a word that ends in a colon needs nothing after it). */
 const wordRe = (word) => new RegExp(`\\b${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${/\w$/.test(word) ? '\\b' : ''}`, 'g');
@@ -78,7 +83,7 @@ function claudeOnlyLines(files) {
   return found;
 }
 
-/** Does a ported skill text need HOST_NOTE: a word was swapped, or it names an owner approval or the board. */
+/** Does a ported skill text need HOST_NOTE: a word was swapped, or OWNER_STEP matches. */
 const needsHostNote = (text, replaced) => replaced.length > 0 || OWNER_STEP.test(text);
 
 /**
