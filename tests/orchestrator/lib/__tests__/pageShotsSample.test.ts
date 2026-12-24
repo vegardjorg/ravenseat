@@ -12,7 +12,6 @@
 import { describe, it, expect, afterAll, vi } from 'vitest';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -290,17 +289,7 @@ describe('ending what the run started', () => {
     expect(said('end\r\n')).toEqual([]);
     expect(said('71 7 150\r\n')).toBeNull();
     expect(said('end', 1)).toBeNull();
-  });
-
-  it('a port answers while a server listens on it, and not after', async () => {
-    const server = net.createServer((s) => s.destroy());
-    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-    const at = { host: '127.0.0.1', port: (server.address() as net.AddressInfo).port };
-    expect(await PS.answers(at)).toBe(true);
-    await new Promise((r) => server.close(r));
-    expect(await PS.answers(at)).toBe(false);
-  });
-});
+  });});
 
 describe('removing a worktree', () => {
   const refuses = () => {

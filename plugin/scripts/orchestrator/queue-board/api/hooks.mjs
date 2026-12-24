@@ -94,7 +94,10 @@ function logMask({ root, env, hooks = {}, sampleDir = HC.SAMPLE_DIR }) {
   const byHand = Object.values(isObject(hooks) ? hooks : {}).flat().filter((e) => isObject(e) && Array.isArray(e.cmd) && e.cmd.length && e.plugin === undefined);
   const known = new Set([...HC.SAMPLES.map((s) => loggedName(s.name)), ...byHand.map((e) => UH.hookName(e.cmd.map(String)))]);
   const written = new Map(plugins.map((p) => [loggedName(p.name), manifestTime(root, p.name)]));
-  const isKnown = (hook, time) => hook === undefined || known.has(hook) || Date.parse(String(time)) >= written.get(hook);
+  const isKnown = (hook, time) => {
+    const at = Date.parse(String(time));
+    return hook === undefined || known.has(hook) || (Number.isFinite(at) && at >= written.get(hook));
+  };
   let every = null;
   return (text, hook, time) => (isKnown(hook, time) ? mask(text) : (every ??= PC.masker(Object.keys(env), env))(text));
 }

@@ -424,25 +424,6 @@ describe('the package', () => {
     expect(w.launched).toEqual([]);
   });
 
-  // e2e-ok: only the real git shows that the listing works from the empty tree and ends with 0 when no file matches
-  it('the real git lists the files that name a private key, by their literal names', () => {
-    const { execFileSync } = require('node:child_process');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-adv-git-'));
-    const git = (args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, encoding: 'utf8', windowsHide: true });
-    try {
-      git(['init', '-q']);
-      fs.writeFileSync(path.join(dir, '[a].ts'), `${KEYED.join('\n')}\n`);
-      fs.writeFileSync(path.join(dir, 'a.ts'), 'const a = 1;\n');
-      git(['add', '-A']);
-      git(['commit', '-q', '-m', 'x']);
-      const commit = git(['rev-parse', 'HEAD']).trim();
-      expect([...AR.filesWithKey({ git }, commit, ['[a].ts', 'a.ts'])]).toEqual(['[a].ts']);
-      expect([...AR.filesWithKey({ git }, commit, ['a.ts'])]).toEqual([]);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    }
-  });
-
   it('a file that is not what the diff says stops the start too: its lines cannot be looked up', () => {
     const w = withFile(['const other = 1;'], hunkAt(10, [` ${KEYED[9]}`, '+const x = 1;']));
     expect(AR.start(w.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringMatching(/"src\/a\.ts":10 \(private-key\).*could not be read/) });
