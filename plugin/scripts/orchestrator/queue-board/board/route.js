@@ -36,7 +36,9 @@ function drawTabTitle() {
 }
 
 // ---- J2: deep links ----
-const ROUTE_VIEWS = new Set([...VIEWS, 'decisions', 'checks', 'plugins', 'page']);
+const ROUTE_VIEWS = new Set([...VIEWS, 'decisions', 'checks', 'plugins', 'page', 'learn']);
+/** A lesson id of the Learn coach (board/learn.js); an id no lesson has opens the lesson list. */
+const ROUTE_LESSON = /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/;
 /** A task id as the queue writes them (letters, digits, dot, dash, underscore); anything else is ignored. */
 const ROUTE_TASK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
@@ -46,7 +48,8 @@ const ROUTE_CHECKS_SUBS = new Set(['suggestions', 'inplace', 'guards', 'secrets'
 /**
  * The view, task and Checks sub-tab in a hash ('#view=flat&task=EX-1', '#view=checks&sub=guards'); unknown values are
  * null, and sub only counts with view=checks. view=page names an own page of a plugin in `page` ('#view=page&page=ping/week',
- * board/pluginPages.js), and is no view without one. The key is never read here.
+ * board/pluginPages.js), and is no view without one. view=learn may name a `lesson` ('#view=learn&lesson=<id>'). The key
+ * is never read here.
  */
 function readRoute(hash) {
   const p = new URLSearchParams(String(hash ?? '').replace(/^#/, ''));
@@ -55,26 +58,32 @@ function readRoute(hash) {
   const task = p.get('task');
   const sub = p.get('sub');
   const page = view === 'page' && PLUGIN_PAGE_ID.test(p.get('page') ?? '') ? p.get('page') : null;
+  const lesson = view === 'learn' && ROUTE_LESSON.test(p.get('lesson') ?? '') ? p.get('lesson') : null;
   return {
     view: ROUTE_VIEWS.has(view) && (view !== 'page' || page) ? view : null,
     task: task && ROUTE_TASK.test(task) ? task : null,
     sub: view === 'checks' && ROUTE_CHECKS_SUBS.has(sub) ? sub : null,
     ...(page ? { page } : {}),
+    ...(lesson ? { lesson } : {}),
   };
 }
 
-/** The hash for a view, a task, a Checks sub-tab and an own page: only these fields, so the key can never be written back. */
-function routeHash({ view, task, sub, page }) {
+/** The hash for a view, a task, a Checks sub-tab, an own page and a lesson: only these fields, so the key can never be written back. */
+function routeHash({ view, task, sub, page, lesson }) {
   const parts = [];
   if (view && ROUTE_VIEWS.has(view)) parts.push(`view=${encodeURIComponent(view)}`);
   if (view === 'page' && PLUGIN_PAGE_ID.test(page ?? '')) parts.push(`page=${page}`);
   if (view === 'checks' && ROUTE_CHECKS_SUBS.has(sub)) parts.push(`sub=${encodeURIComponent(sub)}`);
+  if (view === 'learn' && ROUTE_LESSON.test(lesson ?? '')) parts.push(`lesson=${lesson}`);
   if (task && ROUTE_TASK.test(task)) parts.push(`task=${encodeURIComponent(task)}`);
   return parts.length ? `#${parts.join('&')}` : '';
 }
 
-/** Where the board is now, as routeHash takes it. */
-const routeNow = () => ({ view: t.view, task: t.selected, sub: t.view === 'checks' ? t.checks?.sub : null, page: t.pluginPage });
+/** Where the board is now, as routeHash takes it. While the Learn coach is open the address is the lesson's, whatever view is behind it. */
+const routeNow = () =>
+  learn.open
+    ? { view: 'learn', lesson: learn.lesson?.id }
+    : { view: t.view, task: t.selected, sub: t.view === 'checks' ? t.checks?.sub : null, page: t.pluginPage };
 
 /** False until the first state has applied the link in the address: until then nothing may overwrite it. */
 let routeReady = false;
@@ -126,12 +135,35 @@ function applyRoute(r) {
   }
 }
 
+/**
+ * Follows a link: view=learn opens the Learn coach (board/learn.js) beside the view the board has; any other link closes
+ * the coach and goes to applyRoute.
+ */
+function followRoute(r) {
+  if (r.view === 'learn') {
+    // An unknown lesson leaves the address at once, so Back does not return to it.
+    if (r.lesson && !learnLesson(r.lesson))
+      history.replaceState(null, '', location.pathname + location.search + routeHash({ view: 'learn' }));
+    openLearn(r.lesson ?? null);
+    return;
+  }
+  if (learn.open) {
+    routeApplying = true;
+    try {
+      closeLearn();
+    } finally {
+      routeApplying = false;
+    }
+  }
+  applyRoute(r);
+}
+
 /** The first state is in: apply the link that opened the board (it wins over the queue view used last). */
 function routeFirstState() {
   if (routeReady || !t.data) return;
   routeReady = true;
   const r = readRoute(location.hash);
-  if (r.view || r.task) applyRoute(r);
+  if (r.view || r.task) followRoute(r);
   if (document.body.classList.contains('room-plans')) return;
   // The address now says where the board is, without adding a history step.
   history.replaceState(null, '', location.pathname + location.search + routeHash(routeNow()));
@@ -141,7 +173,7 @@ function routeFirstState() {
 window.addEventListener('hashchange', () => {
   if (/[#&]key=/.test(location.hash)) t.key = getKey();
   if (!routeReady || document.body.classList.contains('room-plans')) return;
-  applyRoute(readRoute(location.hash));
+  followRoute(readRoute(location.hash));
 });
 
 window.QueueRoute = { readRoute, routeHash, drawTitle: drawTabTitle };

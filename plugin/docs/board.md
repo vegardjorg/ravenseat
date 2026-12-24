@@ -694,7 +694,8 @@ since the preview answers in words and asks for a new preview, and the toast off
 `?` opens an overview of every key on the board (also from the gear: Help, Keyboard shortcuts). `/` goes to the
 search, `g` and a letter opens a tab (`d` Decisions, `q` Queue, `c` Checks, `s` Statistics, `p` Plans), and `j`/`k`
 move between the cards in Flat and Project lanes; `Enter` opens one. Decisions keeps its own keys. No shortcut fires in a
-text field, a dialog or with Ctrl, Alt or Cmd held, so the browser's own keys are untouched.
+text field, a dialog or with Ctrl, Alt or Cmd held, so the browser's own keys are untouched. The left and right arrows
+belong to the [Learn](#learn) card while it is open.
 
 ## Command palette
 
@@ -718,7 +719,7 @@ unknown field or a bad value shows a hint under the box and is ignored, so a typ
 ## Deep links and the tab title
 
 The view and the open card stand in the address, for example `#view=flat&task=EX-12`, so the back button works and a
-link opens the card directly. The board key is never written there: a link with `#key=` is stored for the tab and the key
+link opens the card directly. `#view=learn&lesson=<id>` opens a [lesson](#learn). The board key is never written there: a link with `#key=` is stored for the tab and the key
 taken out at once. `ravenseat board open --task <id>` opens the running board on that card the same way; with
 `--no-open`, or when no browser opens, it prints the link without the key, to paste into the board's tab. The tab title starts with the number of decisions waiting on you, `(3) Queue board`; running tracks are not counted.
 
@@ -886,6 +887,21 @@ writes only there. Nothing is copied from it into your queue, **Back to my board
 in the project never sees it. **Reset demo** makes the folder again from the snapshot in the plugin, with its dates
 moved to now. A restarted board starts on your own queue.
 
+## Learn
+
+`#view=learn` opens a small coach card at the bottom right with the list of lessons; `#view=learn&lesson=<id>` opens one.
+The board stays usable beside it. There are two example lessons so far.
+
+- **Back** and **Next**, or the left and right arrow keys, move through the steps, and `Esc` closes the card. The keys work
+  while focus is in the card or on nothing, never from a field or a card on the board.
+- A step can open a view and put a ring around what it talks about. When that is not on the page, the card says where to
+  find it.
+- A lesson on the demo board has **Open the demo board**. The lesson and the step are still there after the switch.
+- The lessons you have done and your place in the last one are kept in this browser only.
+
+The lessons are `LEARN` in `board/learn.js`: per step the `text` (plain, apart from `<code>`, `<strong>` and
+`<term tip="…">`), and optionally `target` (a CSS selector), `view` and `doc` (a link).
+
 ## Stale data
 
 When the board cannot get a fresh state, it says so instead of looking live. One banner below the top says what is
@@ -1040,7 +1056,7 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
 - `board/longlist.js` and `board/longlist.css`: the one long list (`longList`: groups, 10 rows first, **Show all**), long
   text (`longText`), fold (`longFold`) and queue reason in plain words (`reasonInWords`). Use them on every page with
   many rows or a long text, never a "show more" of the page's own.
-- `board/`: the board itself, 40 classic scripts that `index.html` loads in this order with `defer`:
+- `board/`: the board itself, 42 classic scripts that `index.html` loads in this order with `defer`:
   `core.js` (constants, the state, helpers, toasts), `helptexts.js` (the `HELP_TEXTS` registry), `tips.js` (tips and
   toggletips, see below), `api.js` (key, API calls, fetching, the warning dialog), `lazyParts.js` (a view in parts), `longlist.js` (above),
   `cards.js` (filters, search, the card), `draw.js` (the columns, the chain, the strip), `views.js` (Focus wiring,
@@ -1048,7 +1064,7 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
   gear), `projectsGlance.js` (the Other projects list), `clients.js` (Settings > Other clients and the client choice on a task), `advReview.js` (the adversarial review: its section in Settings, the counter at the top and the last results under Checks), `securityAudit.js` (the last security audit on the Checks tab), `hooks.js` with `plugins.css` (the Plugins tab), `pluginPanels.js` (the panels of plugins in Statistics and on top of Flat), `pluginPages.js` (the plugins' own pages: menu, frame and message channel), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and the "Waiting on you" button), `checks.js` (the Checks tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
   `select.js` (multi-select and the selection bar), `bulk.js` (bulk dialog and undo), `interact.js` (writing, drag, keyboard), `top.js`
   (theme, gear sections, modules, view tabs), `cloud.js` (the Cloud view), `timeline.js` (the Timeline tab), `timelinemove.js` (the Timeline's drag for order), `route.js` (deep links and the count in the
-  tab title), `keys.js` (the shortcuts and the `?` overview), `palette.js` (the Ctrl+K palette), `search.js` (the structured search's suggestions and hint) and `start.js` (update banner, logo and
+  tab title), `keys.js` (the shortcuts and the `?` overview), `palette.js` (the Ctrl+K palette), `search.js` (the structured search's suggestions and hint), `learn.js` (the Learn coach) and `start.js` (update banner, logo and
   the start). They share the page's global scope, so a top-level name in one is visible in the others, as when they
   were one `board.js`. Code that runs while a script loads may only use names from the scripts before it; a new
   file goes into `BOARD_SCRIPTS` in `queue-board.mjs` and into `index.html` in the same place.

@@ -9559,3 +9559,158 @@ html[data-motion='off'] :is(.board-tip, .toggletip) {
   width: 100%;
   min-width: 0;
 }
+
+/* ---- The Learn coach (LRN-1, board/learn.js) ----
+   A card at the bottom right, beside the board and under a dialog's scrim (10) and the side panel (11). It stands left
+   of the floating panel and above the selection bar, and the messages center over what is left of the width. */
+:root {
+  --learn-width: 360px;
+  --learn-space: calc(var(--learn-width) + var(--distance-lg));
+}
+.learn {
+  position: fixed;
+  z-index: 9;
+  right: var(--distance-lg);
+  bottom: var(--distance-lg);
+  width: var(--learn-width);
+  max-height: calc(100vh - var(--top-height) - 2 * var(--distance-lg));
+  overflow-y: auto;
+  padding: var(--distance-md);
+  border: 1px solid var(--color-outline-variant);
+  border-top: 4px solid var(--color-primary);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-on-surface);
+  box-shadow: var(--elevation-overlay);
+}
+.learn[hidden] {
+  display: none;
+}
+body.panel-float .learn {
+  right: calc(var(--panel-side) + var(--distance-lg));
+}
+body.with-option-line .learn {
+  bottom: calc(var(--option-line-height) + 2 * var(--distance-md));
+}
+.learn:not([hidden]) ~ .toaster {
+  left: calc((100vw - var(--learn-space)) / 2);
+  max-width: min(640px, calc(100vw - var(--learn-space) - 32px));
+}
+body.panel-float .learn:not([hidden]) ~ .toaster {
+  left: calc((100vw - var(--panel-side) - var(--learn-space)) / 2);
+  max-width: calc(100vw - var(--panel-side) - var(--learn-space) - 32px);
+}
+.learn-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--distance-sm);
+}
+.learn-title {
+  margin: var(--distance-xs) 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.learn-count {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--color-on-surface-variant);
+}
+.learn-text,
+.learn-hint {
+  margin: var(--distance-sm) 0;
+  overflow-wrap: anywhere;
+}
+.learn-text strong {
+  font-weight: 600;
+}
+.learn-hint {
+  padding: var(--distance-sm);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container);
+}
+.learn-hint[hidden] {
+  display: none;
+}
+.learn-term {
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  cursor: help;
+}
+.learn-doc {
+  color: var(--color-primary);
+}
+.learn-demo {
+  margin: var(--distance-sm) 0;
+}
+.learn-buttons {
+  display: flex;
+  align-items: center;
+  gap: var(--distance-sm);
+  margin-top: var(--distance-md);
+}
+.learn-buttons .link-button {
+  margin: 0 auto 0 0;
+}
+.learn-progress progress {
+  display: block;
+  width: 100%;
+  margin-top: var(--distance-xs);
+  accent-color: var(--color-primary);
+}
+.learn-list {
+  display: grid;
+  gap: var(--distance-sm);
+  margin: var(--distance-md) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.learn-lesson {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--distance-sm);
+  width: 100%;
+  min-height: 44px;
+  padding: var(--distance-sm) var(--distance-md);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-lowest);
+  text-align: left;
+  cursor: pointer;
+}
+.learn-lesson:hover {
+  background-image: linear-gradient(var(--state-hover), var(--state-hover));
+}
+.learn-lesson-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.learn-lesson-info {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--distance-xs);
+  font-size: var(--text-xs);
+  color: var(--color-on-surface-variant);
+}
+.learn-lesson-info .icon {
+  width: 16px;
+  height: 16px;
+}
+/* The ring on what a step points at. An outline takes no space, so nothing on the board moves; it is drawn inward, since
+   a column's own scroll box would cut it outside. */
+.learn-target {
+  outline: 3px solid var(--color-primary);
+  outline-offset: -3px;
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--color-primary) 25%, transparent);
+}
+@media (forced-colors: active) {
+  .learn {
+    border-color: CanvasText;
+  }
+  .learn-target {
+    outline-color: Highlight;
+  }
+}

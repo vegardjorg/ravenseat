@@ -1,0 +1,342 @@
+// =============================================================
+// learn.js: the Learn coach (LRN-1), a small card at the bottom right that walks through a lesson step by step while the
+// board stays usable beside it (docs/board.md "Learn").
+//
+//   - #view=learn opens the lesson list, #view=learn&lesson=<id> a lesson (board/route.js followRoute). The coach is not
+//     a view of its own: t.view keeps the view behind it, and a step that names one switches to it.
+//   - A step can point at an element (`target`): it gets the class learn-target (board.css) and is scrolled into sight.
+//     The board redraws often, so the mark is put back after every redraw. A target that is not there gives a line
+//     that says where it is, never an error.
+//   - Back, Next, the left and right arrows, and Esc (close) work while focus is in the card or on nothing at all.
+//   - Kept in this browser: the lessons done (LEARN_DONE_KEY) and the place in the lesson read last (LEARN_AT_KEY), so
+//     the reload into the demo board (board/demo.js) comes back to the same step. Anything broken there is ignored.
+//
+// One of the board's classic scripts in queue-board/board/ (see docs/board.md). They load in order with defer and
+// share the page's global scope, so a top-level name in one is visible in all of them, as when they were one
+// board.js. Code that runs while a script loads may only use names from the scripts before it.
+// =============================================================
+'use strict';
+
+/**
+ * The lessons. A lesson: { id, title, minutes, demo, steps }; demo true offers the demo board. A step:
+ * { text, target?, view?, doc? }: target is a CSS selector, view a name from LEARN_PLACES, doc an https address.
+ * text is plain, apart from <code>, <strong> and <term tip="a HELP_TEXTS key or the text itself"> (learnText below).
+ * These two are placeholders that show every part of the coach; LRN-2 writes the real ones.
+ */
+const LEARN = {
+  version: 1,
+  lessons: [
+    {
+      id: 'example-board',
+      title: 'Example: find your way on the board',
+      minutes: 1,
+      demo: false,
+      steps: [
+        { text: 'This card stays here while you use the board. Go on with <strong>Next</strong> or the right arrow key.' },
+        { text: 'New tasks start in the column <strong>In queue</strong>.', view: 'flat', target: '.column[data-col="queue"]' },
+        {
+          text: 'What waits on you is under <strong>Decisions</strong>, as one <term tip="Something only you can answer, with a recommendation.">decision</term> per card.',
+          view: 'decisions',
+          target: '#show-decisions',
+        },
+      ],
+    },
+    {
+      id: 'example-demo',
+      title: 'Example: a lesson on the demo board',
+      minutes: 1,
+      demo: true,
+      steps: [
+        { text: 'This lesson uses a made-up project, so you can click freely.', target: '#demo-banner' },
+        { text: 'Tasks an agent works on now are in the column <strong>In progress</strong>.', view: 'flat', target: '.column[data-col="inProgress"]' },
+      ],
+    },
+  ],
+};
+
+/** The views a step may name, as the tabs call them. */
+const LEARN_PLACES = {
+  flat: 'Flat',
+  lanes: 'Project lanes',
+  plan: 'Focus',
+  graph: 'Dependencies',
+  timeline: 'Timeline',
+  cloud: 'Cloud',
+  statistics: 'Statistics',
+  decisions: 'Decisions',
+  checks: 'Checks',
+  plugins: 'Plugins',
+};
+
+const LEARN_DONE_KEY = 'ravenseat-learn:v1'; // { [lesson id]: { done: true, t: ms } }
+const LEARN_AT_KEY = 'ravenseat-learn-at:v1'; // { lesson, step }
+
+const learn = {
+  open: false,
+  lesson: null, // the lesson shown, or null for the list
+  step: 0,
+  note: '', // a line above the list
+  from: null, // the element focus goes back to on close
+  target: null, // the element marked now
+  scrolled: false, // this step's target has been scrolled into sight
+  observer: null, // puts the mark back after a redraw
+};
+const learnCard = $('learn');
+
+const learnLesson = (id) => LEARN.lessons.find((l) => l.id === id) ?? null;
+
+// ---- What this browser remembers ----
+/** A stored JSON object, or {} when it is missing, broken or something else. */
+function learnStored(key) {
+  try {
+    const v = JSON.parse(store.getItem(key) ?? 'null');
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch {
+    return {};
+  }
+}
+/** The lessons done, without entries that are not in the right shape. */
+function learnDone() {
+  return Object.fromEntries(Object.entries(learnStored(LEARN_DONE_KEY)).filter(([, v]) => v?.done === true && Number.isFinite(v.t)));
+}
+/** The step to start `lesson` on: where it was left, or 0. */
+function learnStepAt(lesson) {
+  const at = learnStored(LEARN_AT_KEY);
+  return at.lesson === lesson.id && Number.isInteger(at.step) && at.step >= 0 && at.step < lesson.steps.length ? at.step : 0;
+}
+const learnKeepPlace = () => store.setItem(LEARN_AT_KEY, JSON.stringify({ lesson: learn.lesson.id, step: learn.step }));
+
+// ---- The mark on the board ----
+/** The step's element when it is on the page and not in something hidden. A selector that is no selector finds nothing. */
+function learnFind(step) {
+  if (!step?.target) return null;
+  try {
+    const e = document.querySelector(step.target);
+    return e && !e.closest('[hidden]') ? e : null;
+  } catch {
+    return null;
+  }
+}
+/** The line for a target that is not there. */
+function learnMissing(step) {
+  if (learn.lesson.demo && !demoOn()) return 'Open the demo board to see this.';
+  const place = LEARN_PLACES[step.view];
+  return place && t.view !== step.view ? `Open ${place} to see this.` : 'This is not on the board right now.';
+}
+function learnUnmark() {
+  learn.target?.classList.remove('learn-target');
+  learn.target = null;
+}
+/** Marks the step's element and shows or hides the line for a missing one. Runs again after every change to the page. */
+function learnMark() {
+  const step = learn.lesson?.steps[learn.step];
+  const hint = $('learn-hint');
+  if (!step?.target || !hint) return;
+  const target = learnFind(step);
+  if (target !== learn.target) learnUnmark();
+  if (target) {
+    learn.target = target;
+    target.classList.add('learn-target');
+    if (!learn.scrolled) target.scrollIntoView?.({ block: 'nearest' });
+    learn.scrolled = true;
+  }
+  // Written only when it changes: the observer sees this too.
+  const text = target ? '' : learnMissing(step);
+  if (hint.textContent !== text) hint.textContent = text;
+  hint.hidden = !text;
+}
+function learnWatch(on) {
+  learn.observer?.disconnect();
+  learn.observer = null;
+  if (!on) return;
+  learn.observer = new MutationObserver(learnMark);
+  learn.observer.observe(document.body, { childList: true, subtree: true });
+}
+
+// ---- The card ----
+/** A step's text as nodes: <code>, <strong> and <term tip="..."> become elements, everything else stays text. */
+function learnText(text) {
+  const out = [];
+  let from = 0;
+  for (const m of text.matchAll(/<(code|strong)>([^<]*)<\/\1>|<term tip="([^"]*)">([^<]*)<\/term>/g)) {
+    out.push(text.slice(from, m.index));
+    // A term takes focus, so its tip is there for the keyboard too (board/tips.js).
+    out.push(m[1] ? el(m[1], { text: m[2] }) : el('span', { class: 'learn-term', tabindex: '0', ...tipAttrs(m[3]), text: m[4] }));
+    from = m.index + m[0].length;
+  }
+  out.push(text.slice(from));
+  return out;
+}
+const learnButton = (name, text, onclick, level = 'button-outline', more = {}) =>
+  el('button', { type: 'button', class: `button ${level}`, 'data-learn': name, text, onclick, ...more });
+
+function learnHead(title) {
+  return el(
+    'div',
+    { class: 'learn-head' },
+    el('h2', { id: 'learn-title', class: 'learn-title', text: title }),
+    el('button', { type: 'button', class: 'button-icon', 'aria-label': 'Close Learn', title: 'Close (Esc)', onclick: closeLearn }, icon('close')),
+  );
+}
+
+function learnListNodes() {
+  const done = learnDone();
+  const count = LEARN.lessons.filter((l) => done[l.id]).length;
+  const total = LEARN.lessons.length;
+  return [
+    learnHead('Learn Ravenseat'),
+    learn.note ? el('p', { class: 'learn-text', text: learn.note }) : null,
+    total
+      ? el(
+          'div',
+          { class: 'learn-progress' },
+          el('span', { id: 'learn-progress-text', text: `${count} of ${total} lessons done` }),
+          el('progress', { max: total, value: count, 'aria-labelledby': 'learn-progress-text' }),
+        )
+      : el('p', { class: 'learn-text', text: 'There are no lessons yet.' }),
+    el(
+      'ul',
+      { class: 'learn-list' },
+      LEARN.lessons.map((l) =>
+        el(
+          'li',
+          null,
+          el(
+            'button',
+            { type: 'button', class: 'learn-lesson', 'data-learn': `lesson:${l.id}`, onclick: () => openLearn(l.id) },
+            el('span', { class: 'learn-lesson-title', text: l.title }),
+            el('span', { class: 'learn-lesson-info' }, done[l.id] ? [icon('checkmark'), 'Done'] : `${l.minutes} min`),
+          ),
+        ),
+      ),
+    ),
+  ];
+}
+
+function learnStepNodes() {
+  const { lesson } = learn;
+  const step = lesson.steps[learn.step];
+  const last = learn.step === lesson.steps.length - 1;
+  const D = DEMO_UI();
+  let demo = null;
+  if (lesson.demo && D && !demoOn()) demo = learnButton('demo', 'Open the demo board', (e) => learnDemo('enter', e.currentTarget));
+  else if (lesson.demo && D && last) demo = learnButton('leave', D.TEXTS.back, (e) => learnDemo('leave', e.currentTarget));
+  return [
+    learnHead(lesson.title),
+    el('p', { class: 'learn-count', text: `Step ${learn.step + 1} of ${lesson.steps.length}` }),
+    el('p', { class: 'learn-text' }, learnText(step.text)),
+    el('p', { id: 'learn-hint', class: 'learn-hint', hidden: true }),
+    step.doc ? el('a', { class: 'learn-doc', href: step.doc, target: '_blank', rel: 'noopener noreferrer', text: 'Read more' }) : null,
+    demo ? el('div', { class: 'learn-demo' }, demo) : null,
+    el(
+      'div',
+      { class: 'learn-buttons' },
+      el('button', { type: 'button', class: 'link-button', 'data-learn': 'list', text: 'All lessons', onclick: () => openLearn(null) }),
+      learnButton('back', 'Back', () => learnGo(-1), 'button-outline', { disabled: learn.step === 0 }),
+      last ? learnButton('next', 'Finish', finishLearn, 'button-filled') : learnButton('next', 'Next', () => learnGo(1), 'button-filled'),
+    ),
+  ];
+}
+
+/** Draws the card and puts focus on the control `focus` names (data-learn), or on Next, or on the card itself. */
+function drawLearn(focus) {
+  learnUnmark();
+  learn.scrolled = false;
+  learnCard.replaceChildren(...(learn.lesson ? learnStepNodes() : learnListNodes()).filter(Boolean));
+  learnCard.hidden = false;
+  learnMark();
+  learnWatch(!!learn.lesson?.steps[learn.step].target);
+  // Focus is on a button, so the step is read through the live region.
+  const said = learn.lesson ? '.learn-count, .learn-text, .learn-hint:not([hidden])' : '.learn-text, #learn-progress-text';
+  $('learn-live').textContent = [...learnCard.querySelectorAll(said)].map((e) => e.textContent).join('. ');
+  const find = (name) => learnCard.querySelector(`[data-learn="${CSS.escape(name)}"]:not(:disabled)`);
+  (find(focus ?? 'next') ?? find('next') ?? learnCard).focus({ preventScroll: true });
+  // The address names the lesson (or the list), also after a step that left the Plans room.
+  syncRoute();
+}
+
+/** Shows the step learn.step: its view first, then the card with the mark. */
+function showLearnStep(focus) {
+  learnKeepPlace();
+  const { view } = learn.lesson.steps[learn.step];
+  // The open card is named too, so applyRoute leaves its panel open.
+  if (view && (view !== t.view || document.body.classList.contains('room-plans'))) applyRoute({ view, task: t.selected });
+  drawLearn(focus);
+}
+
+/** One step back (-1) or on (1); past either end nothing happens. */
+function learnGo(by) {
+  const n = learn.step + by;
+  if (!learn.lesson?.steps[n]) return;
+  learn.step = n;
+  showLearnStep(by < 0 ? 'back' : 'next');
+}
+
+/** Opens lesson `id` where it was left, or the list (null, or an id no lesson has). */
+function openLearn(id) {
+  if (!learn.open) learn.from = document.activeElement;
+  learn.open = true;
+  const before = learn.lesson;
+  learn.lesson = id ? learnLesson(id) : null;
+  learn.note = id && !learn.lesson ? 'That lesson does not exist. Pick one from the list.' : '';
+  if (learn.lesson) {
+    learn.step = learnStepAt(learn.lesson);
+    showLearnStep();
+  } else drawLearn(`lesson:${(before ?? LEARN.lessons[0])?.id}`);
+}
+
+/** The last step's Finish: the lesson is done, and the list shows it. */
+function finishLearn() {
+  const { lesson } = learn;
+  store.setItem(LEARN_DONE_KEY, JSON.stringify({ ...learnDone(), [lesson.id]: { done: true, t: Date.now() } }));
+  store.removeItem(LEARN_AT_KEY);
+  learn.lesson = null;
+  learn.note = `Done: ${lesson.title}.`;
+  drawLearn(`lesson:${lesson.id}`);
+}
+
+/** Closes the coach. The place in the lesson is kept. */
+function closeLearn() {
+  if (!learn.open) return;
+  learn.open = false;
+  learn.lesson = null;
+  learnUnmark();
+  learnWatch(false);
+  const hadFocus = learnCard.contains(document.activeElement);
+  learnCard.hidden = true;
+  learnCard.replaceChildren();
+  $('learn-live').textContent = '';
+  const back = learn.from?.isConnected && learn.from !== document.body ? learn.from : $('room-queue');
+  learn.from = null;
+  if (hadFocus) back.focus();
+  syncRoute();
+}
+
+/**
+ * Into the demo board or back out: board/demo.js switches and reloads the page. The address names the lesson and
+ * LEARN_AT_KEY the step, so the reload comes back here. Leaving from the last step finishes the lesson first.
+ */
+function learnDemo(action, button) {
+  if (action === 'leave') finishLearn();
+  window.QueuePlans?.showQueue?.(); // the Plans room has its own address, without the lesson
+  syncRoute();
+  return demoDo(action, button);
+}
+
+function learnKeys(e) {
+  if (!learn.open || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+  if (e.key === 'Escape') closeLearn();
+  else if (learn.lesson && e.key === 'ArrowRight') learnGo(1);
+  else if (learn.lesson && e.key === 'ArrowLeft') learnGo(-1);
+  else return;
+  e.preventDefault();
+  e.stopPropagation(); // Esc closes the coach only, not the panel or the chain too
+}
+learnCard.addEventListener('keydown', learnKeys);
+// Focus on nothing (after a click on the background): the keys still reach the coach, unless a dialog or the panel is open.
+document.addEventListener('keydown', (e) => {
+  const active = document.activeElement;
+  if ((!active || active === document.body) && !keysBusy()) learnKeys(e);
+});
+
+window.QueueLearn = { LEARN, open: openLearn, close: closeLearn };
