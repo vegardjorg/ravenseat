@@ -1,5 +1,5 @@
 // =============================================================
-// clientContract.test.ts:the shared contract every client adapter in lib/clients/index.js must keep.
+// clientContract.test.ts: the shared contract every client adapter in lib/clients/index.js must keep.
 //
 // Each adapter has an id, its capabilities as data (the six boolean keys), the interface functions, and dispatches
 // its own sample descriptor (tests/fixtures/clients/<id>/descriptor.json) into its format. A new client is done when it

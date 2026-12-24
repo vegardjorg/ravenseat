@@ -201,8 +201,8 @@ function claimRefusal(above, recorded) {
  *
  * HOST-ID-1: the default client is a claim whichever way it comes (flag, variable or fallback), and a claim the programs
  * above the command do not support throws (claimRefusal). They are not looked up while the same live session keeps the
- * same host. An expired cursor is nobody's session, so its old name is checked like a new one (owner decision
- * om-2b80075485dc). RAVENSEAT_HOST naming the default is ignored while another client is recorded.
+ * same host. An expired cursor is nobody's session, so its old name is checked like a new one.
+ * RAVENSEAT_HOST naming the default is ignored while another client is recorded.
  * @param {{ flag?: string|null, env?: object, previous?: object|null, sameSession?: boolean,
  *   above?: () => { clients: string[], complete: boolean } }} [opts] sameSession: the previous cursor has not expired and
  *   has the session name about to be recorded; above: the lookup (default: this machine's process list; tests)

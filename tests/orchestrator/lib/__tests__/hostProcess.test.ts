@@ -48,11 +48,13 @@ const REAL_LISTS = [
   },
   {
     where: 'the owner\'s own terminal',
-    from: 'written by hand', // the owner records it
+    from: 'recorded in the owner\'s own terminal on Windows 11, 2026-12-24',
     lines: `
-      5212 powershell.exe
-      2816 WindowsTerminal.exe
-      1200 explorer.exe`,
+      29148 cmd.exe
+      26716 WindowsTerminal.exe
+      1608 svchost.exe
+      1336 services.exe
+      1216 wininit.exe`,
     expected: { clients: [], complete: true },
   },
 ];
