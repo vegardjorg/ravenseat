@@ -71,14 +71,15 @@ describe('the samples and the command as plugins (PLUGIN-FORMAT-1)', () => {
     const doc = fs.readFileSync(path.join(__dirname, '../../../../plugin/docs/queue/plugins.md'), 'utf8');
     const part = doc.split(/^## /m).find((p) => p.startsWith('The catalog\n') || p.startsWith('The catalog\r\n')) ?? '';
     const rows = [...part.matchAll(/^\| `([a-z0-9-]+)` \|(.*)$/gm)].map((m) => ({ name: m[1], text: m[2] }));
-    expect(rows.map((r) => r.name).sort()).toEqual([...HC.SAMPLES, ...HC.folderSamples()].map((s: { name: string }) => s.name).sort());
+    const shipped = [...HC.SAMPLES, ...HC.folderSamples()]; // one file, or a folder
+    expect(rows.map((r) => r.name).sort()).toEqual(shipped.map((s: { name: string }) => s.name).sort());
     for (const { name, text } of rows) {
-      const s = HC.sampleFor(name) ?? HC.folderSample(name);
+      const s = HC.sampleFor(name) ?? { ...HC.folderSample(name), blockable: HC.folderSample(name).canBlock };
       const [events, , env, block] = text.split('|').map((c) => c.trim());
       const words = (cell: string) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
       expect(words(events), name).toEqual([...s.events]);
       expect(words(env), name).toEqual(s.env.map((e: { name: string }) => e.name));
-      expect(block, name).toBe(s.blockable || s.canBlock ? 'yes' : 'no');
+      expect(block, name).toBe(s.blockable ? 'yes' : 'no');
     }
     const contract = fs.readFileSync(path.join(__dirname, '../../../../plugin/docs/queue/user-hooks.md'), 'utf8');
     expect(contract).toContain('(plugins.md#the-catalog)');

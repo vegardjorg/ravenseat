@@ -74,8 +74,8 @@ a default.
 | `notify-discord` | `owner.needed`, `queue.idle` | a Discord message: how many questions wait on you, or that the queue is idle | `DISCORD_WEBHOOK_URL` | no |
 | `notify-sound` | `owner.needed`, `queue.idle` | a short sound when questions wait or the queue is idle. No network | none | no |
 | `slack-queue-idle` | `queue.idle`, `owner.needed` | a Slack message: the queue has nothing active or startable, or how many questions wait on you | `SLACK_WEBHOOK_URL` | no |
-| `linear-sync` | `task.added`, `after.merge`, `after.push` | makes or links a Linear issue per task, moves it to done on merge and comments the pushed commit | `LINEAR_API_KEY`, `LINEAR_TEAM_ID` (optional) | no |
 | `linear` | `task.status-changed` | turns a Linear issue with a label into a proposed task, and the issue follows the task, see [below](#linear-issues-as-proposals) | `LINEAR_API_KEY`, `LINEAR_LABEL` (optional), `LINEAR_TEAM_ID` (optional) | no |
+| `linear-sync` | `task.added`, `after.merge`, `after.push` | makes or links a Linear issue per task, moves it to done on merge and comments the pushed commit | `LINEAR_API_KEY`, `LINEAR_TEAM_ID` (optional) | no |
 | `jira-sync` | `task.added`, `after.merge`, `after.push` | the same for Jira | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_ISSUE_TYPE` (optional) | no |
 
 One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead. The note is one
@@ -116,6 +116,31 @@ quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It nev
 - It sets `CI=1` when you have not set `CI`. The usual `reuseExistingServer: !process.env.CI` then starts a new server, and
   does not test the one you have running from another folder. If that one holds the port, the run fails and says so.
 
+### Linear issues as proposals
+
+`ravenseat plugins enable linear` reads your Linear issues with the label `ravenseat-import` every 5 minutes. Each one becomes a
+proposed task, such as `LIN-ENG-12`. Set `LINEAR_API_KEY` (a personal API key) where the queue runs. `LINEAR_LABEL` sets another
+label, and `LINEAR_TEAM_ID` reads one team only. Two projects that use the same Linear need a label each, or both import the issue.
+
+- **Nothing starts before you accept the proposal.** Automatic acceptance never takes it, whatever your rules say. This holds
+  for what any plugin adds.
+- The task gets the issue's title, marked as reporter text: anyone who can write in Linear can write it. The description is
+  not copied. Comments are never read, so a comment never answers a question to you.
+- The issue moves to the first state of its team that means in progress, done or cancelled, when the task does. A proposal you
+  turn down is a cancelled task, so its issue is cancelled too. When the task is packed into a batch or folded into another
+  task, the issue follows that one. A team without such a state gives one line in `hooks.log`, and the issue stays.
+- Issues that had the label before you turned the plugin on are taken too, at most 10 at each look.
+- An issue is imported once. Taking the label off keeps the task, and setting it again gives no second one. An issue that is
+  already done or cancelled is not imported.
+- A look is one small request for what changed. Linear does not say that a new label counts as a change, so once an hour the
+  plugin asks for every issue with the label. An old issue can therefore take up to an hour. Linear prefers webhooks to such looks, but a
+  webhook needs a public address, which your computer does not have.
+- When Linear does not answer, the newest state is kept and sent at a later look.
+- **Use `linear` or `linear-sync`, not both.** `linear` makes tasks from issues, `linear-sync` makes issues from tasks. With both
+  on, `ravenseat plugins` and the board warn you. `linear` leaves an issue that `linear-sync` made or linked alone, and from
+  version 1.2.0 `linear-sync` makes no issue for an imported task.
+- What is imported is in `.ravenseat/hooks/linear.json`. It is kept when you turn the plugin off.
+
 ### Before and after pictures
 
 `page-shots` takes a picture of each page you name, before and after a task, when the task changed UI files. Set these where the
@@ -150,31 +175,6 @@ PAGE_SHOTS_WIDTHS=1440,390
 - When a worktree could not be removed, the note says what to do. If it names a link, remove that link first, as the note shows.
   It leads to your real `node_modules`, and a forced removal can empty that folder.
 - The app gets the same cleaned environment as the Playwright tests above. `PAGE_SHOTS_ENV` names the secrets it needs.
-
-### Linear issues as proposals
-
-`ravenseat plugins enable linear` reads your Linear issues with the label `ravenseat-import` every 5 minutes. Each one becomes a
-proposed task, such as `LIN-ENG-12`. Set `LINEAR_API_KEY` (a personal API key) where the queue runs. `LINEAR_LABEL` sets another
-label, and `LINEAR_TEAM_ID` reads one team only. Two projects that use the same Linear need a label each, or both import the issue.
-
-- **Nothing starts before you accept the proposal.** Automatic acceptance never takes it, whatever your rules say. This holds
-  for what any plugin adds.
-- The task gets the issue's title, marked as reporter text: anyone who can write in Linear can write it. The description is
-  not copied. Comments are never read, so a comment never answers a question to you.
-- The issue moves to the first state of its team that means in progress, done or cancelled, when the task does. A proposal you
-  turn down is a cancelled task, so its issue is cancelled too. When the task is packed into a batch or folded into another
-  task, the issue follows that one. A team without such a state gives one line in `hooks.log`, and the issue stays.
-- Issues that had the label before you turned the plugin on are taken too, at most 10 at each look.
-- An issue is imported once. Taking the label off keeps the task, and setting it again gives no second one. An issue that is
-  already done or cancelled is not imported.
-- A look is one small request for what changed. Linear does not say that a new label counts as a change, so once an hour the
-  plugin asks for every issue with the label. An old issue can therefore take up to an hour. Linear prefers webhooks to such looks, but a
-  webhook needs a public address, which your computer does not have.
-- When Linear does not answer, the newest state is kept and sent at a later look.
-- **Use `linear` or `linear-sync`, not both.** `linear` makes tasks from issues, `linear-sync` makes issues from tasks. With both
-  on, `ravenseat plugins` and the board warn you. `linear` leaves an issue that `linear-sync` made or linked alone, and from
-  version 1.2.0 `linear-sync` makes no issue for an imported task.
-- What is imported is in `.ravenseat/hooks/linear.json`. It is kept when you turn the plugin off.
 
 ## The folder
 
