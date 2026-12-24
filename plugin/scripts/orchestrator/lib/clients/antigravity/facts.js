@@ -7,8 +7,9 @@
 // TO BE CHECKED: HOOK_EVENTS, MODELS, WORKSPACE_MODES and PLUGIN_LAYOUT. `agy --help` does not list them, so
 // they still come from the docs only; check them against a running Antigravity (AGW-3, open questions A1-A5 in
 // plans/antigravity-orchestrator-build-plan-2026-12-07.md) before anything is registered or installed.
+// The web docs were read again on 2026-12-24 (they describe CLI 1.6.3) for HOOK_RULES and WAKE.
 //
-// Source: plans/antigravity-orchestrator-research-2026-12-07.md and the prototype in plans/antigravity-adapter-prototype/
+// Source: plans/orchestrator-hosts-docs-2026-12-24.md, plans/antigravity-orchestrator-research-2026-12-07.md and the prototype in plans/antigravity-adapter-prototype/
 // (facts.js, 2026-12-07), which read Antigravity's built-in docs and the web docs listed in SOURCE. The URLs are
 // sources only: nothing here opens the network.
 // Pure data, no I/O. Used by the other files in this folder. Tested in lib/__tests__/antigravityAdapter.test.ts.
@@ -17,8 +18,8 @@
 
 /** Where the facts come from and when they were last checked against an installed agy (null: not yet). */
 const SOURCE = Object.freeze({
-  date: '2026-12-07',
-  docs: 'plans/antigravity-orchestrator-research-2026-12-07.md (prototype facts, 2026-12-07)',
+  date: '2026-12-24',
+  docs: 'plans/orchestrator-hosts-docs-2026-12-24.md (web docs for CLI 1.6.3); plans/antigravity-orchestrator-research-2026-12-07.md (prototype facts, 2026-12-07)',
   builtinDocs: Object.freeze([
     'agy-customizations/SKILL.md',
     'agy-customizations/docs/hooks.md',
@@ -41,6 +42,19 @@ const SOURCE = Object.freeze({
 
 /** The hook events Antigravity documents (no PreCompact, no SubagentStart: see the build plan, B3). */
 const HOOK_EVENTS = Object.freeze(['SessionStart', 'PreToolUse', 'PostToolUse', 'PreInvocation', 'PostInvocation', 'Stop']);
+
+/**
+ * What the hooks doc says about a hook (web docs, 2026-12-24; the doc agy 1.6.2 ships does not name rootConversationId).
+ * Hooks fail open: a crash, another exit code or a time-out lets the tool run, so ./bridge.cjs answers every error with a
+ * deny and exit 0. In a subagent, rootConversationId is the ID of the top-level conversation it belongs to.
+ */
+const HOOK_RULES = Object.freeze({ failOpen: true, defaultTimeoutSec: 30, subagentField: 'rootConversationId', compactionEvent: null });
+
+/**
+ * What wakes an idle conversation (web docs, 2026-12-24): a timer from the schedule tool, and a message (a subagent that
+ * finishes). For a finished background command no page says so (null). None of it is tried in a real run.
+ */
+const WAKE = Object.freeze({ timer: true, message: true, finishedCommand: null });
 
 /**
  * Antigravity's tool names, grouped by what the queue cares about: exactly the 17 tools agy 1.6.1 declares (AGW-3 hand
@@ -115,4 +129,4 @@ const PLUGIN_LAYOUT = Object.freeze({
   maxRuleBytes: 24000,
 });
 
-module.exports = { SOURCE, HOOK_EVENTS, TOOLS, READ_ONLY_SUBAGENT_TOOLS, MODELS, WORKSPACE_MODES, CLI_FLAGS, CLI_FLAGS_NOT_USED, PLUGIN_LAYOUT };
+module.exports = { SOURCE, HOOK_EVENTS, HOOK_RULES, WAKE, TOOLS, READ_ONLY_SUBAGENT_TOOLS, MODELS, WORKSPACE_MODES, CLI_FLAGS, CLI_FLAGS_NOT_USED, PLUGIN_LAYOUT };

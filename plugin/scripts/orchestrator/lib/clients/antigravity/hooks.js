@@ -64,6 +64,18 @@ const str = (v) => (typeof v === 'string' && v ? v : null);
 const int = (v) => (Number.isSafeInteger(v) ? v : null);
 
 /**
+ * The top-level conversation a subagent belongs to, or null in the top-level conversation itself. The hooks doc: "In a
+ * subagent, this is the ID of the top-level conversation it belongs to". A client that sends none, or an empty one, says
+ * nothing about a parent; a value that is no string throws (fail closed).
+ */
+function rootOf(raw) {
+  const root = raw?.rootConversationId;
+  if (root === undefined || root === null || root === '') return null;
+  const id = nonempty(root, 'rootConversationId');
+  return id === raw.conversationId ? null : id;
+}
+
+/**
  * The normalized hook input. Fails closed on an unknown event or a missing conversationId/cwd; it never decides a role.
  * @param {Record<string, unknown>} raw the hook's stdin JSON
  */
@@ -95,6 +107,7 @@ function read(raw) {
     event,
     session: conversationId,
     conversationId,
+    rootConversationId: rootOf(raw),
     cwd,
     workspacePaths: Array.isArray(raw.workspacePaths) ? raw.workspacePaths.filter((p) => typeof p === 'string') : [],
     transcript: str(raw.transcriptPath),
@@ -225,6 +238,7 @@ module.exports = {
   ALLOWED_ROLES,
   READ_ONLY_ROLES,
   WRITING_ROLES,
+  rootOf,
   read,
   deny,
   ask,

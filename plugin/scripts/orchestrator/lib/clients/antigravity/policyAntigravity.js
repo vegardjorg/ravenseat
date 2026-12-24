@@ -7,20 +7,25 @@
 //                    session's control file ask is built from the same lib/approvalAsk.js calls (mainControlAsk)
 //   assessShell      hook-push-guard.mjs decideShell, once per folder the call may run in; the board key check also
 //                    reads the line as PowerShell does (backslash paths), since agy's shell on Windows is not known
-//   assessRead       the stored board key, closed to queue agents as in hook-read-guard.mjs (lib/secretReads.js
-//                    isBoardKey). The rest of that guard (privatePaths, guards.secretReads) is not asked here yet
+//   assessRead       hook-read-guard.mjs decideRead: privatePaths, the stored board key and guards.secretReads
 //   assessOtherTool  pass: Claude's guards have no rule for these tools either
 // Which session is it (runOf)? The queue's launch record comes first (the run's id in its output file, else the task's
 // worktree), then a row in the time log (HN-8b), which a run could write itself. Any other conversation in a folder under
 // .claude/worktrees is a helper (owner decision 22.12), launched or not, never the main session; so is one in a worktree
-// elsewhere on a queue branch or detached (isHelperTree). What is left is the user's own session: the answers Claude's main
-// session gets. The guards see a helper as a track, the type they always guard.
+// elsewhere on a queue branch or detached (isHelperTree), and so is a conversation with a rootConversationId that is not its
+// own (a subagent). The guards see a helper as a track, the type they always guard. What is left is the user's own session,
+// the orchestrator (AGY-HOST-1): the answers Claude's main session gets, and on top of them a deny for what is the owner's
+// or the queue's own: a push in any push.mode, an owner value or override whatever approvals.ask says, a write of a state
+// or control file, the board key, and the reads decideRead closes (assessWrite, ownerShell, assessRead).
 // Outside a queue project every call passes, as Claude's hooks do nothing there. The project is found from the payload's
 // cwd and workspacePaths, never from process.cwd(): Antigravity starts a hook in the folder that holds hooks.json. Under
 // .claude/worktrees it is the folder above, read from the path and never from the worktree's .git, which a run can rewrite.
 // A call whose folders name two queue projects is denied before anything is read from either, except in the user's own
 // session with both open (projectsOf).
-// An ask goes through lib/noDialog.js like every hook's (a deny with one line unless approvals.dialog is on).
+// An ask is always a deny here, worded by lib/noDialog.js as with approvals.dialog off: that a dialog reaches a person is
+// not tried in a real run, and there is no owner's chat word to read.
+// PreInvocation: the line about `ravenseat takeover`, once per conversation and compaction (./takeoverReminder.js). Any
+// error there is no line, since a refusal on that event ends the conversation.
 // Not carried over: the prompt shape and owner-first checks (Claude Code's own dialogs and chat), the soft write warnings
 // (PreToolUse takes no context here), and the owner's chat word (the transcript is Antigravity's format, so none is read).
 // An error is thrown on purpose: the bridge turns it into a deny. Time: the push guard's git calls block the bridge's own
@@ -39,6 +44,7 @@ const { ALLOWED_ROLES } = require('./hooks.js');
 const { WRITE_TOOLS, targets } = require('./toolPaths.js');
 const PR = require('../../projectRoot.js');
 const PK = require('../../pathKey.js');
+const SC = require('../../shellCommands.js');
 const SR = require('../../secretReads.js');
 
 const CLIENT = 'antigravity';
@@ -56,8 +62,44 @@ const UNDECODED = Object.freeze({
   rule: 'file-url',
   reason: 'read-guard: a file: URL in this call cannot be decoded, so the file it names is not known. Give the file as a plain path.',
 });
-/** The answer hook-read-guard.mjs and hook-push-guard.mjs give an agent that reads the stored board key. */
-const boardKeyDeny = (by) => ({ kind: 'deny', reason: `${by}-guard: ${SR.boardKeyReason()}`, rule: 'key-file-read', guard: 'secrets' });
+/** Added to a held ask: the way on it names for Claude Code (--owner-said after a yes in chat) does not open the step here. */
+const OWNER_ONLY = 'In an Antigravity session a yes in chat does not open it: the owner does it from their own terminal or on the board.';
+/** The answer hook-push-guard.mjs gives an agent that reads the stored board key. */
+const KEY_DENY = Object.freeze({ kind: 'deny', reason: `push-guard: ${SR.boardKeyReason()}`, rule: 'key-file-read', guard: 'secrets' });
+
+/** The agent type the user's own session is judged as, on top of the main session's rules, for the files no agent touches. */
+const AS_AGENT = 'reviewer';
+/** The push guard's agent rules that hold for the orchestrator too; the others (the queue's CLI, the network) are its work. */
+const FILE_RULES = new Set(['state-file', 'control-file', 'owner-record-write', 'away-file', 'key-file-read', ...SR.RULES]);
+const PUSH_DENY = Object.freeze({
+  kind: 'deny',
+  rule: 'agent-push',
+  guard: 'push',
+  reason: 'push-guard: this line pushes, or runs a git command the guard cannot read (an alias?). An Antigravity session never pushes: the owner does it from their own terminal.',
+});
+const BY_DENY = Object.freeze({
+  kind: 'deny',
+  rule: 'override-unread',
+  guard: 'push',
+  reason: 'push-guard: the value of --by in this line is only known when it runs, so it could name the owner. Write it as a plain word.',
+});
+
+/** Is every command of the line a call of the queue's own CLI? */
+const onlyQueue = ({ commands }) => commands.length > 0 && commands.every((c) => SC.queueCall(c.t, c.i0));
+
+/** Does the line push, or can it (a git alias, or git with the push verb behind a wrapper)? Text for the queue's CLI is no push. */
+function canPush(command) {
+  const line = SC.commandList(command);
+  const git = line.commands.map((c) => SC.gitInvocation(c.t, c.i0)).filter(Boolean);
+  if (git.some((g) => SC.isGitPush(g) || g.aliasFromEnv || !SC.GIT_SUBCOMMANDS.has(String(g.sub).toLowerCase()))) return true;
+  return !onlyQueue(line) && SC.looksLikePush(command);
+}
+
+/** Does a call of the queue's CLI take its --by from a variable or a substitution? */
+const hidesBy = (command) =>
+  SC.commandList(command).commands.some(
+    (c) => SC.queueCall(c.t, c.i0) && c.t.some((w, i) => /^--by(?:=|$)/.test(w) && !/^[\w.:@-]+$/.test(w === '--by' ? (c.t[i + 1] ?? '') : w.slice('--by='.length))),
+  );
 
 /** Every text in a tool argument, the names in an object too. */
 function textsIn(value) {
@@ -99,7 +141,7 @@ function pathForms(text) {
 }
 
 let guardsLoading = null;
-/** Claude's two guards as libraries (as lib/userHookPowers.js decideWithGuard loads one), with this hook's time budget. */
+/** Claude's guards as libraries (as lib/userHookPowers.js decideWithGuard loads one), with this hook's time budget. */
 function loadGuards() {
   guardsLoading ??= (async () => {
     globalThis.RAVENSEAT_HOOK_LIBRARY = true;
@@ -108,7 +150,8 @@ function loadGuards() {
     try {
       const { decideWrite } = await import(pathToFileURL(path.join(SCRIPTS, 'hook-write-guard.mjs')).href);
       const { decideShell } = await import(pathToFileURL(path.join(SCRIPTS, 'hook-push-guard.mjs')).href);
-      return { decideWrite, decideShell };
+      const { decideRead } = await import(pathToFileURL(path.join(SCRIPTS, 'hook-read-guard.mjs')).href);
+      return { decideWrite, decideShell, decideRead };
     } finally {
       if (before === undefined) delete process.env.QUEUE_PUSH_GUARD_BUDGET_MS;
       else process.env.QUEUE_PUSH_GUARD_BUDGET_MS = before;
@@ -357,17 +400,26 @@ function payloadOf(input, context, tool, cwd = input.cwd) {
   return { ...input, cwd, permissionMode: null, transcript: null, agent: { ...agent, transcript: null }, tool };
 }
 
-/** A guard's answer ({ decision, reason, rule, guard }) as a policy answer; rule and guard go on the guard log row. */
+/**
+ * A guard's answer ({ decision, reason, rule, guard }) as a policy answer; rule and guard go on the guard log row. No
+ * decision, 'allow' and 'log' pass; a word this file does not know throws, so it is a deny.
+ */
 function answerOf(r, guard) {
   const kind = { deny: 'deny', ask: 'force_ask' }[r?.decision];
+  if (!kind && ![undefined, null, 'allow', 'log'].includes(r?.decision)) throw new Error(`Unknown decision of the ${guard} guard`);
   return kind ? { kind, reason: r.reason, rule: r.rule, guard: r.guard ?? guard } : PASS;
 }
 
-/** The main session's write of a control file, as hook-write-guard.mjs mainSessionAsk decides it (that one also answers). */
+/** The config with approvals.ask on: what asks there is the owner's to answer, and here a deny (see the header). */
+const asking = (cfg) => ({ ...cfg, approvals: { ...cfg.approvals, ask: true } });
+
+/**
+ * The main session's write of a control file, as hook-write-guard.mjs mainSessionAsk decides it (that one also answers),
+ * whatever approvals.ask says.
+ */
 function mainControlAsk(p, reads) {
   const AA = require('../../approvalAsk.js');
-  const cfg = reads.config();
-  if (!AA.setupOf(cfg).ask) return null;
+  const cfg = asking(reads.config());
   const filePath = p.tool.input.file_path;
   const finding = AA.controlWriteFinding({ filePath, mainTree: cfg.root, scriptsDir: SCRIPTS, configFile: reads.configFile(cfg.root) });
   if (!finding) return null;
@@ -396,8 +448,45 @@ function createHost({
   startedIn = HERE.startedIn,
 } = {}) {
   const from = { readings, startedIn };
+  /** The agent type of a call in this project, or null for the user's own session: a subagent never is that one. */
+  const typeOf = ({ conversationId, rootConversationId }, dirs) => runOf(conversationId, dirs, reads, env) ?? (rootConversationId ? 'helper' : null);
+
+  /** The orchestrator's shell line: the main session's rules, then what holds for every session here (see the header). */
+  const ownerShell = (decideShell, input, command, cwd) => {
+    const tool = { name: 'Bash', input: { command } };
+    const k = asking(shellContext.k ?? reads.config());
+    const main = answerOf(decideShell(payloadOf(input, { agentType: null }, tool, cwd), { ...shellContext, k }), 'push');
+    if (main.kind !== 'pass') return main;
+    if (canPush(command)) return PUSH_DENY;
+    if (hidesBy(command)) return BY_DENY;
+    // The queue's own CLI writes its files itself, and its gate runs with --evidence are the orchestrator's: queueRules off.
+    const queueRules = !onlyQueue(SC.commandList(command));
+    const files = { ...shellContext, k: { ...k, agentGuard: { enabled: true, except: [], queueRules } }, guardedTypes: () => new Set([AS_AGENT]), logSecretRead: () => {} };
+    const r = decideShell(payloadOf(input, { agentType: AS_AGENT }, tool, cwd), files);
+    return FILE_RULES.has(r?.rule) ? answerOf(r, 'push') : PASS;
+  };
+
+  /** The line a model call of the orchestrator is due, or PASS. */
+  const remind = (input) => {
+    try {
+      const folders = { cwd: input.cwd, workspacePaths: input.workspacePaths };
+      const projects = input.rootConversationId ? [] : projectsOf(folders, env, from);
+      if (projects.length !== 1 || namedFolders(folders, from).includes(null) || elapsed() >= BUDGET_MS / 2) return PASS;
+      enter(projects[0]);
+      const text = require('./takeoverReminder.js').takeoverLine({
+        conversationId: input.conversationId,
+        transcript: input.transcript,
+        folder: reads.dataFolder(),
+        isRun: () => typeOf(input, foldersOf(folders, from)) !== null,
+      });
+      return text ? { kind: 'context', text } : PASS;
+    } catch {
+      return PASS; // error-ignored: a refusal here ends the conversation; the next model call tries again
+    }
+  };
+
   const policy = createPolicy({
-    lookupRun: ({ conversationId, cwd, workspacePaths }) => {
+    lookupRun: ({ conversationId, rootConversationId, cwd, workspacePaths }) => {
       const base = { client: CLIENT, session: conversationId };
       const dirs = foldersOf({ cwd, workspacePaths }, from);
       const projects = projectsOf({ cwd, workspacePaths }, env, from);
@@ -407,7 +496,7 @@ function createHost({
       if (namedFolders({ cwd, workspacePaths }, from).includes(null)) return { ...base, role: 'helper', agentType: 'track', inQueue: true, refusal: UNREAD_FOLDER };
       // What was checked, never a folder of the call: a link in the project can lead out of it.
       enter(projects[0]);
-      const type = runOf(conversationId, dirs, reads, env);
+      const type = typeOf({ conversationId, rootConversationId }, dirs);
       const role = type ? roleOf(type) : 'orchestrator';
       // By default the guards leave a type they do not know unguarded (lib/agentGuard.js), so a helper is a track there.
       return { ...base, role, agentType: role === 'helper' ? 'track' : type, inQueue: true };
@@ -418,8 +507,13 @@ function createHost({
       let asked = null;
       const { config, configFile, dataFolder } = reads;
       const p = payloadOf(input, context, { name: input.tool.name === 'edit_file' ? 'Edit' : 'Write', input: { file_path: filePath } });
-      const r = decideWrite(p, { config, configFile, dataFolder, mainAsk: (i) => (asked = mainControlAsk(i, reads)) !== null });
-      return answerOf(asked ?? r, 'write');
+      const ctx = { config, configFile, dataFolder, mainAsk: (i) => (asked = mainControlAsk(i, reads)) !== null };
+      const own = answerOf(decideWrite(p, ctx), 'write');
+      const answer = asked ? answerOf(asked, 'write') : own;
+      if (context.agentType || answer.kind !== 'pass') return answer;
+      // The queue's state files are no agent's to write, and the main session's rules leave them to its own prompts.
+      const asAgent = { ...ctx, config: () => ({ ...config(), agentGuard: { enabled: true, except: [] } }), guardedTypes: () => new Set([AS_AGENT]) };
+      return answerOf(decideWrite({ ...p, agent: { ...p.agent, id: input.conversationId, type: AS_AGENT } }, asAgent), 'write');
     },
 
     assessShell: async (input, context) => {
@@ -427,9 +521,11 @@ function createHost({
       const command = input.tool.name === 'run_command' ? input.tool.input.CommandLine : input.tool.input.Input;
       let worst = PASS;
       for (const cwd of new Set(shellDirs(input, readings))) {
-        const answer = answerOf(decideShell(payloadOf(input, context, { name: 'Bash', input: { command } }, cwd), shellContext), 'push');
+        const answer = context.agentType
+          ? answerOf(decideShell(payloadOf(input, context, { name: 'Bash', input: { command } }, cwd), shellContext), 'push')
+          : ownerShell(decideShell, input, command, cwd);
         if (answer.kind === 'deny') return answer;
-        if (context.agentType && SR.shellReadsBoardKey(command, { folder: reads.dataFolder(), cwd, shell: 'powershell' })) return boardKeyDeny('push');
+        if (SR.shellReadsBoardKey(command, { folder: reads.dataFolder(), cwd, shell: 'powershell' })) return KEY_DENY;
         if (answer.kind !== 'pass') worst = answer;
         if (elapsed() >= BUDGET_MS) break; // decide() makes it a deny
       }
@@ -438,16 +534,25 @@ function createHost({
 
     // A call can name its file in an argument ./toolPaths.js does not know, so every text in the arguments is tried too.
     // The first question of a call covers all its paths and arguments, so the ones after it (again) have nothing left.
-    assessRead: ({ input, context, again }) => {
-      if (!context.agentType || again) return PASS;
+    assessRead: async ({ input, context, again }) => {
+      if (again) return PASS;
+      const { decideRead } = await guards();
       const forms = [...input.tool.paths, ...textsIn(Object.values(input.tool.input))].filter(Boolean).map(pathForms);
       if (forms.includes(null)) return UNDECODED;
       const named = new Set(forms.flat().flatMap((p) => input.cwds.flatMap((cwd) => readings(p, cwd))));
+      const cfg = reads.config();
+      const ctx = { config: () => cfg, dataFolder: reads.dataFolder };
       let tried = 0;
+      let noted = null;
       for (const p of named) {
         if (tried++ && elapsed() >= BUDGET_MS) return LATE; // a list made long enough would else end in the bridge's kill
-        if (SR.isBoardKey(p, reads.dataFolder())) return boardKeyDeny('read');
+        const r = decideRead({ cwd: input.cwd, tool: { name: 'Read', input: { file_path: p } } }, ctx);
+        const answer = answerOf(r, 'read');
+        if (answer.kind !== 'pass') return answer;
+        noted ??= r;
       }
+      // guards.secretReads "log": the read goes on, with one row for the call.
+      if (noted) record({ guard: noted.guard, rule: noted.rule, decision: noted.decision, input: payloadOf(input, context, input.tool) });
       return PASS;
     },
 
@@ -462,6 +567,7 @@ function createHost({
         ? policy.resolveContext(raw)
         : { client: CLIENT, session: raw?.conversationId, role: 'orchestrator', agentType: null, inQueue: false },
     async decide(raw, context) {
+      if (raw.event === 'PreInvocation') return remind(raw);
       if (!context.inQueue) return PASS;
       if (context.refusal) return { kind: 'deny', reason: context.refusal }; // no log row: it would go to one of the two
       const input = localInput(raw, from);
@@ -473,9 +579,9 @@ function createHost({
       const asks = answer.kind !== 'deny';
       // policy.js's own answers carry no rule: its ask is always about an agent control file.
       const rule = answer.rule ?? (asks ? 'control-file' : 'role');
-      const { decision, reason } = require('../../noDialog.js').held(asks ? 'ask' : 'deny', answer.reason, { cfg: reads.config, rule });
+      const { decision, reason } = require('../../noDialog.js').held(asks ? 'ask' : 'deny', answer.reason, { cfg: {}, env: {}, rule }); // no dialog, see the header
       record({ guard: answer.guard ?? CLIENT, rule, decision, input: payloadOf(input, context, input.tool) });
-      return { kind: decision === 'deny' ? 'deny' : 'force_ask', reason };
+      return { kind: 'deny', reason: asks ? `${reason} ${OWNER_ONLY}` : reason };
     },
   };
 }

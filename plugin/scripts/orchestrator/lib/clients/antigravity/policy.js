@@ -4,7 +4,8 @@
 // createPolicy takes the rules as callbacks (the shipped host, ./policyAntigravity.js, passes the decisions of Claude's
 // write and push guards) and returns { resolveContext, decide } for ./bridge.cjs:
 //   resolveContext   the trusted run context for a conversationId (lookupRun); a conversation lookupRun gives nothing for
-//                    throws, so it never gets a role by default (fail closed); the host names the user's own session itself
+//                    throws, so it never gets a role by default (fail closed); the host names the user's own session itself.
+//                    lookupRun also gets the payload's rootConversationId (null at the top level), which tells a subagent
 //   decide           PreToolUse only: every write target through assessWrite (strictest answer wins: deny > force_ask
 //                    > ask > pass); run_command and manage_task send_input through assessShell; BypassSandbox=true
 //                    from any role but the orchestrator is denied before assessShell runs; reads through assessRead
@@ -30,7 +31,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { TOOLS } = require('./facts.js');
 const { WRITE_TOOLS, READ_TOOLS } = require('./toolPaths.js');
-const { READ_ONLY_ROLES } = require('./hooks.js');
+const { READ_ONLY_ROLES, rootOf } = require('./hooks.js');
 const PK = require('../../pathKey.js');
 const TT = require('../../turnTools.js');
 const SC = require('../../shellCommands.js');
@@ -270,7 +271,7 @@ function createPolicy({
     async resolveContext(raw) {
       const conversationId = raw?.conversationId;
       if (typeof conversationId !== 'string' || !conversationId.trim()) throw new Error('Missing Antigravity conversationId');
-      const context = await lookupRun({ conversationId, cwd: raw.cwd ?? null, workspacePaths: raw.workspacePaths ?? [] });
+      const context = await lookupRun({ conversationId, rootConversationId: rootOf(raw), cwd: raw.cwd ?? null, workspacePaths: raw.workspacePaths ?? [] });
       if (!context) throw new Error('Unknown Antigravity conversation (fail-closed)');
       return context;
     },

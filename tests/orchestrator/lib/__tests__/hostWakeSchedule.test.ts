@@ -63,6 +63,9 @@ describe('HN-5: wakeLines and scheduleLines per host adapter', () => {
     const g = REG.clientFor('antigravity');
     const w = g.wakeLines(ctx).join(' ');
     expect(w).toContain('start ravenseat wait --pulse with run_command and WaitMsBeforeAsync 500');
+    // AGY-HOST-1: the turn ends with a timer, and no promise that a finished command wakes the conversation.
+    expect(w).toContain('set a one-time timer with the schedule tool, with the instruction to run ravenseat pulse-check, and end the turn');
+    expect(w).toContain('the docs do not say that a finished command does');
     expect(w).toContain('not tried in a real run');
     const s = g.scheduleLines(loop);
     expect(s.start[0]).toContain('schedule tool');

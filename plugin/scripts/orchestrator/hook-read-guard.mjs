@@ -39,6 +39,8 @@
 // denied for every caller, the main session too, since agent_type is not known at that point. Once the payload parses,
 // the main session (no agent_type) and the read-hygiene rules after the privatePaths decision fail OPEN: no output and
 // exit 0.
+// AGY-HOST-1: decideRead is the privatePaths, board key and guards.secretReads decision with no output. This hook answers it,
+// and lib/clients/antigravity/policyAntigravity.js asks it too, importing the file as a library (AS_LIBRARY).
 // Smoke test: echo '{"agent_type":"track","tool_input":{"file_path":"CLAUDE.md"}}' | node scripts/orchestrator/hook-read-guard.mjs
 // =============================================================
 import fs from 'node:fs';
@@ -47,16 +49,21 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
+/**
+ * Imported as a library (globalThis.RAVENSEAT_HOOK_LIBRARY set before the import, as for the push and write guards): the
+ * file only exports decideRead: no stdin, no exit, no time-out timer. A real hook process never has the flag.
+ */
+const AS_LIBRARY = globalThis.RAVENSEAT_HOOK_LIBRARY === true;
 // Q-U3 (owner 12.12): surely outside a Ravenseat project (lib/outsideProject.js, node builtins only): exit at once.
 try {
-  if (require('./lib/outsideProject.js').outside()) process.exit(0);
+  if (!AS_LIBRARY && require('./lib/outsideProject.js').outside()) process.exit(0);
 } catch {
   // error-ignored: not sure, so the full check below decides
 }
 // Not a queue project (no queue.config.json): do nothing. A plugin's hooks run in every project the user opens.
 // V1 (P1-3): queueActive, not hasQueue (U3): a project set up but with no queue.json yet keeps its privatePaths
 // read: false, which an agent (one the owner starts by hand) must never read.
-if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
+if (!AS_LIBRARY && !require('./lib/projectRoot.js').queueActive()) process.exit(0);
 
 // HOOK-FAILCLOSED-1 (c): hooks.json marks this hook `"onFailure": "block"` with a 30 s limit (its privatePaths deny
 // guards data), so a run too slow to decide must not let the read through. Before the privatePaths decision the budget
@@ -66,7 +73,7 @@ if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
 const BUDGET_CAP_MS = 25_000;
 const BUDGET_MS = Math.min(BUDGET_CAP_MS, Math.max(50, Number(process.env.READ_GUARD_BUDGET_MS) || BUDGET_CAP_MS));
 let finished = false;
-const guard = setTimeout(() => {
+const guard = AS_LIBRARY ? null : setTimeout(() => {
   if (finished) return;
   finished = true;
   if (!deciding) process.exit(0); // the privatePaths decision is made: the hygiene rules fail open
@@ -90,7 +97,7 @@ const guard = setTimeout(() => {
   }
   process.stdout.write(text, () => process.exit(0));
 }, BUDGET_MS);
-guard.unref();
+guard?.unref();
 
 // Loaded in main() only once the payload shows an agent (U3, audit 12.12 P1-1): the main session, which never gets a
 // decision here, pays for none of them.
@@ -212,6 +219,64 @@ function decideFailed(error) {
   }
 }
 
+/** The absolute path a Read or Grep call names (a Grep with no path: the folder it runs in), or null when it names none. */
+function readTarget(input) {
+  const ti = input.tool.input || {};
+  const here = input.cwd || process.cwd();
+  const grepPath = typeof ti.path === 'string' && ti.path.trim() ? ti.path : here;
+  const named = input.tool.name === 'Grep' ? grepPath : ti.file_path;
+  if (typeof named !== 'string' || !named) return null;
+  return path.isAbsolute(named) ? named : path.resolve(here, named);
+}
+
+/**
+ * What closes a file to an agent, with no output and no log row: the owner's private paths, the stored board key, then
+ * guards.secretReads. The caller decides who counts as an agent. An error throws, and the caller fails closed.
+ * Returns { decision: 'deny', reason, rule, guard }, { decision: 'log', rule, guard } (guards.secretReads "log": the read
+ * goes on and gets a row), or null.
+ * @param {object} input the payload in the core's names (HK.read), tool.name Read or Grep
+ * @param {{ config?: () => object, dataFolder?: () => string }} [ctx] the project's own by default
+ */
+export function decideRead(input, ctx = {}) {
+  const abs = readTarget(input);
+  if (!abs) return null;
+  const ti = input.tool.input || {};
+  const isGrep = input.tool.name === 'Grep';
+  const cfg = (ctx.config ?? require('./lib/queueConfig.js').config)();
+  // A private path the owner closed to the agents (privatePaths read:false): deny before anything else.
+  // For Grep, also check `glob` (e.g. `vault/**`, `**/vault/**`, `{src,vault}/**`, `vau?t/**`).
+  // Known limit: a Grep above a private path is not denied. With no glob, ripgrep honors `.gitignore` (setup and doctor
+  // add the privatePaths entries there) and skips it; with a broad glob (`*`, `**`) it does not, since a glob overrides
+  // the ignore rules, so such a Grep does search the private files.
+  const PP = require('./lib/privatePaths.js');
+  const closed =
+    PP.readDenied(abs, { root: cfg.root, cfg }) ||
+    (isGrep && ti.glob ? PP.globDenied(ti.glob, { abs, root: cfg.root, cfg }) : null);
+  if (closed) {
+    const reason =
+      `read-guard: ${closed.line} is private, and the owner has closed it to the queue's agents (privatePaths, "read": false). ` +
+      'Do not read it another way either; if the task needs something from it, say so in your report and the owner decides.';
+    return { decision: 'deny', reason, rule: 'private-path', guard: 'read' };
+  }
+  const SR = require('./lib/secretReads.js');
+  // BOARD-KEY-1: the stored board key is never read by an agent, in every guards.secretReads mode (still fails closed).
+  const folder = (ctx.dataFolder ?? require('./lib/queueConfig.js').dataFolder)();
+  const boardKey = isGrep
+    ? SR.grepReadsBoardKey({ path: abs, glob: ti.glob, type: ti.type, cwd: input.cwd || process.cwd(), folder })
+    : SR.isBoardKey(abs, folder);
+  if (boardKey) return { decision: 'deny', reason: `read-guard: ${SR.boardKeyReason()}`, rule: 'key-file-read', guard: 'secrets' };
+  return checkSecretRead(abs, SR, SR.modeOf(cfg), isGrep ? ti.glob : null);
+}
+
+/** The row in the time log for what decideRead closed or logged. Never throws. */
+function logClosed(input, { guard, rule, decision }) {
+  try {
+    require('./lib/guardLog.js').recordHook({ guard, rule, decision, input });
+  } catch {
+    // error-ignored: measurement only
+  }
+}
+
 async function main() {
   const raw = await readIn();
   // The main session (no agent_type) is never stopped here: decide that before loading the guard modules.
@@ -235,57 +300,13 @@ async function main() {
   if (!inReadTypes && !guardedByAgentGuard) return;
   const ti = input.tool.input || {};
   const isGrep = input.tool.name === 'Grep';
-  const rawPath = isGrep
-    ? typeof ti.path === 'string' && ti.path.trim()
-      ? ti.path
-      : input.cwd || process.cwd()
-    : typeof ti.file_path === 'string'
-      ? ti.file_path
-      : '';
-  if (!rawPath) return;
-  const abs = path.isAbsolute(rawPath) ? rawPath : path.resolve(input.cwd || process.cwd(), rawPath);
-  // A private path the owner closed to the agents (privatePaths read:false): deny before anything else.
-  // For Grep, also check `glob` (e.g. `vault/**`, `**/vault/**`, `{src,vault}/**`, `vau?t/**`) while deciding === true.
-  // Known limit: a Grep above a private path is not denied. With no glob, ripgrep honors `.gitignore` (setup and doctor
-  // add the privatePaths entries there) and skips it; with a broad glob (`*`, `**`) it does not, since a glob overrides
-  // the ignore rules, so such a Grep does search the private files.
-  const PP = require('./lib/privatePaths.js');
-  const closed =
-    PP.readDenied(abs, { root: cfg.root, cfg }) ||
-    (isGrep && ti.glob ? PP.globDenied(ti.glob, { abs, root: cfg.root, cfg }) : null);
-  if (closed) {
-    process.stdout.write(
-      JSON.stringify(
-        HK.deny(
-          'PreToolUse',
-          `read-guard: ${closed.line} is private, and the owner has closed it to the queue's agents (privatePaths, "read": false). ` +
-            'Do not read it another way either; if the task needs something from it, say so in your report and the owner decides.',
-        ),
-      ),
-    );
-    logDeny(input, 'private-path');
-    return;
-  }
-  // guards.secretReads (lib/secretReads.js): log or block direct Read/Grep calls on .env / *.pem / *.key files.
-  // Keep `deciding = true` while mode === 'block' so an internal error fails closed (HOOK-FAILCLOSED-1); log/off fail open.
-  const SR = require('./lib/secretReads.js');
-  // BOARD-KEY-1: the stored board key is never read by an agent, in every guards.secretReads mode (still fails closed).
-  const folder = require('./lib/queueConfig.js').dataFolder();
-  const boardKey = isGrep
-    ? SR.grepReadsBoardKey({ path: abs, glob: ti.glob, type: ti.type, cwd: input.cwd || process.cwd(), folder })
-    : SR.isBoardKey(abs, folder);
-  if (boardKey) {
-    process.stdout.write(JSON.stringify(HK.deny('PreToolUse', `read-guard: ${SR.boardKeyReason()}`)));
-    try {
-      require('./lib/guardLog.js').recordHook({ guard: 'secrets', rule: 'key-file-read', decision: 'deny', input });
-    } catch {
-      // error-ignored: measurement only
-    }
-    return;
-  }
-  const srMode = SR.modeOf(cfg);
-  if (srMode !== 'block') deciding = false;
-  if (checkSecretRead(input, abs, cfg, SR, srMode, isGrep ? ti.glob : null)) return;
+  const abs = readTarget(input);
+  if (!abs) return;
+  // privatePaths, the board key and guards.secretReads, before anything else. An error in here fails closed (deciding).
+  const closed = decideRead(input, { config: () => cfg });
+  if (closed?.decision === 'deny') process.stdout.write(JSON.stringify(HK.deny('PreToolUse', closed.reason)));
+  if (closed) logClosed(input, closed);
+  if (closed?.decision === 'deny') return;
   deciding = false; // privatePaths and blocking secretReads decisions are made; read-hygiene rules below fail open
   // Grep and non-queue subagents guarded via agentGuard.enabled get privatePaths + secretReads above, not read-hygiene caps.
   if (isGrep || !inReadTypes) return;
@@ -412,10 +433,10 @@ function logToolOutputRead(input, abs, ti) {
 /**
  * guards.secretReads for Read and Grep tools (lib/secretReads.js fileRule/globRule): logs or blocks a guarded agent
  * reading or grepping a .env (excluding .example/.sample/.template) or *.pem/*.key file so Read/Grep do not silently
- * bypass Bash logging. Returns true when it denied the call. Fails closed when mode === 'block', fails open in log/off.
+ * bypass Bash logging. decideRead's answer, or null. Fails closed when mode === 'block', fails open in log/off.
  */
-function checkSecretRead(input, abs, cfg, SR = require('./lib/secretReads.js'), mode = SR.modeOf(cfg), glob = null) {
-  if (mode === 'off') return false;
+function checkSecretRead(abs, SR, mode, glob = null) {
+  if (mode === 'off') return null;
   const run = () => {
     let rule = SR.fileRule(abs);
     if (!rule && glob) rule = SR.globRule(glob);
@@ -427,21 +448,15 @@ function checkSecretRead(input, abs, cfg, SR = require('./lib/secretReads.js'), 
         // file may not exist yet; lexical check already ran
       }
     }
-    if (!rule) return false;
-    const decision = mode === 'block' ? 'deny' : 'log';
-    if (mode === 'block') process.stdout.write(JSON.stringify(HK.deny('PreToolUse', SR.blockReason(rule))));
-    try {
-      require('./lib/guardLog.js').recordHook({ guard: 'secrets', rule, decision, input });
-    } catch {
-      // error-ignored: measurement only
-    }
-    return mode === 'block';
+    if (!rule) return null;
+    if (mode === 'block') return { decision: 'deny', reason: SR.blockReason(rule), rule, guard: 'secrets' };
+    return { decision: 'log', rule, guard: 'secrets' };
   };
   if (mode === 'block') return run();
   try {
     return run();
   } catch {
-    return false; // error-ignored: log mode fails open after privatePaths
+    return null; // error-ignored: log mode fails open after privatePaths
   }
 }
 
@@ -454,14 +469,16 @@ function logDeny(input, rule) {
   }
 }
 
-main()
-  // No process.exit here: stdout must be flushed before the process exits (the guard timer is unref'd).
-  // HOOK-FAILCLOSED-1: an error before the privatePaths decision is a deny (decideFailed); one in the read-hygiene
-  // rules after it stays open (they only shape how an agent reads).
-  .catch((e) => {
-    if (deciding && !finished) decideFailed(e);
-  })
-  .finally(() => {
-    finished = true;
-    clearTimeout(guard);
-  });
+if (!AS_LIBRARY) {
+  main()
+    // No process.exit here: stdout must be flushed before the process exits (the guard timer is unref'd).
+    // HOOK-FAILCLOSED-1: an error before the privatePaths decision is a deny (decideFailed); one in the read-hygiene
+    // rules after it stays open (they only shape how an agent reads).
+    .catch((e) => {
+      if (deciding && !finished) decideFailed(e);
+    })
+    .finally(() => {
+      finished = true;
+      clearTimeout(guard);
+    });
+}

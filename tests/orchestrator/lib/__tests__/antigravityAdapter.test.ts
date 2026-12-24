@@ -88,6 +88,10 @@ describe('antigravity adapter: registry and the cli form', () => {
     expect(typeof AG.facts.docs).toBe('string');
     // AGW-2, AGW-3: CLI_FLAGS were checked against `agy --help` (1.6.1, 2026-12-19); hook events and models still wait.
     expect(AG.facts.checkedAgainstHelp).toBe('agy 1.6.1, 2026-12-19 (CLI_FLAGS only)');
+    // AGY-HOST-1: the web docs read again. What they do not say stays null.
+    expect(AG.facts.date).toBe('2026-12-24');
+    expect(FACTS.HOOK_RULES).toEqual({ failOpen: true, defaultTimeoutSec: 30, subagentField: 'rootConversationId', compactionEvent: null });
+    expect(FACTS.WAKE).toEqual({ timer: true, message: true, finishedCommand: null });
   });
 
   it('the prompt follows -p and never starts with a dash, so agy cannot read it as a flag', () => {

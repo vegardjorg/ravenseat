@@ -232,15 +232,17 @@ function missionAddendum() {
 }
 
 /**
- * HN-5: how an Antigravity host is woken when `ravenseat wait` exits (cli/wait.mjs): build plan B8, from the docs only
- * (run_command with WaitMsBeforeAsync, then a reactive wake). Not tried in a real run (READINESS.automaticWakeupVerified).
+ * HN-5: how an Antigravity host is woken while `ravenseat wait` runs (cli/wait.mjs), from the docs only (facts.js WAKE):
+ * a timer wakes the agent, and no page says that a finished command does, so the turn ends with a timer set (AGY-HOST-1).
+ * Not tried in a real run (READINESS.automaticWakeupVerified).
  * @param {{ command: string }} ctx command: the whole wait command (`ravenseat wait --pulse`)
  * @returns {string[]}
  */
 function wakeLines({ command }) {
   return [
     `Wakeup (from the Antigravity docs, not tried in a real run): start ${command} with run_command and WaitMsBeforeAsync 500, ` +
-      'then stop calling tools; Antigravity is to wake this conversation when it ends. If it does not, check the board yourself.',
+      'then set a one-time timer with the schedule tool, with the instruction to run ravenseat pulse-check, and end the turn. ' +
+      'The timer is what wakes this conversation: the docs do not say that a finished command does.',
   ];
 }
 

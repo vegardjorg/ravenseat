@@ -588,6 +588,8 @@ describe('HN-5: wait and rescue print the host adapter text', () => {
     const d = await claude.runAsync(short, { RAVENSEAT_HOST: 'claude' });
     expect(d.out).toContain('Waiting for the owner');
     expect(d.out).not.toContain('Wakeup');
+    const e = await project([]).runAsync(short, { RAVENSEAT_HOST: 'antigravity' });
+    expect(e.out).toContain('set a one-time timer with the schedule tool');
   }, 60_000);
 
   it('rescue on/off: an Antigravity host gets the schedule tool, the Claude host the /loop and CronDelete lines', () => {
