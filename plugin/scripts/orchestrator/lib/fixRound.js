@@ -134,6 +134,27 @@ function continuation(x) {
   };
 }
 
+const VITEST_CONFIG = /^vite(?:st)?\.config\.[cm]?[jt]s$/;
+
+/**
+ * The `runFiles` value gateLines takes, for a new agent and a continued one alike: the project's tests.runFiles when it
+ * is set, else null (the Vitest command) in a project with a vitest or vite config or the vitest dependency, else ''
+ * (no command named). Pure: the caller reads the root's file names and the text of its package.json.
+ * @param {{ runFiles?: string|null, rootFiles?: string[], packageText?: string|null }} [o]
+ * @returns {string|null}
+ */
+function roundRunFiles({ runFiles = null, rootFiles = [], packageText = null } = {}) {
+  if (typeof runFiles === 'string') return runFiles.trim();
+  if (rootFiles.some((f) => VITEST_CONFIG.test(f))) return null;
+  let pkg = null;
+  try {
+    pkg = packageText ? require('./stateFile.js').parseJson(packageText) : null;
+  } catch {
+    // error-ignored: a package.json that cannot be read names no Vitest
+  }
+  return pkg?.devDependencies?.vitest || pkg?.dependencies?.vitest ? null : '';
+}
+
 /**
  * The gates line: what to run before the report. Never the quick gates (FIX-RERUN-1): `ravenseat receive` runs them once
  * on the delivered tip, so asking for them here ran them twice per fix round (KS-S8 987 s + 1042 s, same files). The
@@ -232,7 +253,7 @@ function parseRootCause(value) {
   return { ok: true, keys: [...new Set(parts)] };
 }
 
-/** Default parallel mirror-file pairs whose single-sided edits suggest a mirror-file fix round. */
+/** The plugin's own mirror-file pairs (single-sided edits suggest a mirror-file fix round); only in its source tree. */
 const DEFAULT_MIRROR_PAIRS = Object.freeze([
   ['plugin/hooks/hooks.json', 'plugin/settings.queue.json'],
 ]);
@@ -251,10 +272,11 @@ const INFER_RULES = Object.freeze([
 /**
  * FIXROUND-META-1: deterministic root-cause fallback when `--root-cause` is omitted on a fix round.
  * Reads structured open review items, findings text, single-sided mirror-file diffs, and red check tails.
- * Never invents `other` when nothing clearly matches. Pure, no I/O.
+ * Never invents `other` when nothing clearly matches. Pure, no I/O. isPluginSource false (another project, as in
+ * lib/ownershipHints.js mirrorHints) leaves DEFAULT_MIRROR_PAIRS out; the project's own `mirrorPairs` always count.
  * @returns {{ keys: string[], source: 'inferred', why: string[] }}
  */
-function inferRootCauses({ items = [], findingsText = '', changedFiles = [], mirrorPairs = null, doneCheck = null, gateCheck = null, reason = 'fix' } = {}) {
+function inferRootCauses({ items = [], findingsText = '', changedFiles = [], mirrorPairs = null, isPluginSource = true, doneCheck = null, gateCheck = null, reason = 'fix' } = {}) {
   if (reason !== 'fix') return { keys: [], source: 'inferred', why: [] };
   const found = new Map();
   const hit = (key, note) => {
@@ -285,7 +307,7 @@ function inferRootCauses({ items = [], findingsText = '', changedFiles = [], mir
   }
   const normFile = (p) => String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
   const normChanged = new Set((Array.isArray(changedFiles) ? changedFiles : []).map(normFile));
-  const pairs = [...DEFAULT_MIRROR_PAIRS, ...(Array.isArray(mirrorPairs) ? mirrorPairs : [])];
+  const pairs = [...(isPluginSource !== false ? DEFAULT_MIRROR_PAIRS : []), ...(Array.isArray(mirrorPairs) ? mirrorPairs : [])];
   for (const pair of pairs) {
     if (Array.isArray(pair) && pair.length >= 2) {
       const touched = pair.filter((p) => normChanged.has(normFile(p)));
@@ -369,6 +391,7 @@ module.exports = {
   lastTrackAgent,
   sessionOfTranscript,
   continuation,
+  roundRunFiles,
   gateLines,
   continueBrief,
   continueMessage,

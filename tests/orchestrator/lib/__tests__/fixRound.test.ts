@@ -208,4 +208,35 @@ describe('continueBrief and continueMessage', () => {
     expect(FR.gateLines({ quick: [], done: null, runFiles: 'pytest {files}' })).toContain('(`pytest <files>`)');
     expect(FR.gateLines({ quick: [], done: null, runFiles: '' })).not.toContain('vitest');
   });
+
+  // LANG-LOCKS-1 (bonus): one answer for a new agent and a continued one (cli/run.mjs `gates`).
+  describe('roundRunFiles', () => {
+    const line = (o: object) => FR.gateLines({ quick: [], done: null, runFiles: FR.roundRunFiles(o) });
+    const VITEST = '(`npx vitest run <files>`)';
+
+    it('a project without Vitest names no command', () => {
+      for (const o of [{}, { rootFiles: ['Cargo.toml', 'src'] }, { rootFiles: ['package.json'], packageText: '{"devDependencies":{"jest":"29"}}' }]) {
+        expect(FR.roundRunFiles(o)).toBe('');
+        expect(line(o)).not.toContain('vitest');
+      }
+    });
+
+    it('tests.runFiles names that command, also in a project with Vitest; an empty one names none', () => {
+      expect(line({ runFiles: 'pytest {files}' })).toContain('(`pytest <files>`)');
+      expect(line({ runFiles: 'npm test -- {files}', rootFiles: ['vitest.config.ts'] })).toContain('(`npm test -- <files>`)');
+      expect(line({ runFiles: ' ', rootFiles: ['vitest.config.ts'] })).not.toContain('vitest');
+    });
+
+    it('a project with Vitest is unchanged: any vitest or vite config, or the dependency', () => {
+      for (const stem of ['vitest', 'vite'])
+        for (const ext of ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs']) expect(line({ rootFiles: [`${stem}.config.${ext}`] }), `${stem} ${ext}`).toContain(VITEST);
+      expect(line({ packageText: '﻿{"devDependencies":{"vitest":"3.2.4"}}' })).toContain(VITEST);
+      expect(line({ packageText: '{"dependencies":{"vitest":"3.2.4"}}' })).toContain(VITEST);
+    });
+
+    it('a broken package.json or a near-miss name is no Vitest', () => {
+      for (const packageText of ['{ broken', 'null', '[]', '{"devDependencies":null}', null]) expect(FR.roundRunFiles({ packageText })).toBe('');
+      expect(FR.roundRunFiles({ rootFiles: ['vitest.config.ts.bak', 'my-vitest.config.ts', 'vitest.config.json'] })).toBe('');
+    });
+  });
 });

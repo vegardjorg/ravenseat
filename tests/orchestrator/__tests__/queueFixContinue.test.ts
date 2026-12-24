@@ -149,6 +149,9 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     expect(briefText).toContain(path.join(scratch, 'findings-A-r1.md'));
     expect(briefText).toContain(wt);
     expect(briefText).not.toContain('The long original mission text for A.');
+    // LANG-LOCKS-1: this repo has no Vitest, so no round names its command.
+    expect(briefText).toContain('Run before you report');
+    expect(briefText).not.toContain('npx vitest');
     expect(fs.readFileSync(path.join(scratch, 'findings-A-r1.md'), 'utf8')).toContain('H1 src/a.ts:1');
     expect(fs.existsSync(path.join(scratch, 'prompt-A-r1.md'))).toBe(false);
     const cont = find();
@@ -211,13 +214,17 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
       parked: { by: 'auto-unblock', at: new Date().toISOString(), reason: 'waits: gate-red', wait_on: ['gate-red'], wait_kind: 'gate-red' },
     });
     fs.writeFileSync(qFile, JSON.stringify(q0));
-    const res2 = run('resume', 'A', '--reason', 'fix', '--findings-file', path.join(scratch, 'findings2.md'), '--new-agent');
+    // LANG-LOCKS-1: a new agent gets the project's own command for named test files.
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop', reviewers: { K: ['reviewer'] }, tests: { runFiles: 'pytest {files}' } }));
+    const res2= run('resume', 'A', '--reason', 'fix', '--findings-file', path.join(scratch, 'findings2.md'), '--new-agent');
     expect(res2.error).toBe('');
     expect(res2.code).toBe(0);
     expect(res2.out).toContain('RESUME A-r2 (fix)');
     expect(res2.out).toContain('new agent: asked for a new agent (--new-agent)');
     const prompt = fs.readFileSync(path.join(scratch, 'prompt-A-r2.md'), 'utf8');
     expect(prompt).toContain('## Fix round 2 for A');
+    expect(prompt).toContain('that your fix touches (`pytest <files>`)');
+    expect(prompt).not.toContain('npx vitest');
     expect(prompt).toContain('prepare-track A-r2 --branch queue/A --continue');
     expect(prompt).toContain('**Ownership in the queue:** files src/a.ts, src/b.ts');
     expect(prompt).toContain(path.join(scratch, 'findings-A-r2.md'));
@@ -332,6 +339,10 @@ describe('resume --root-cause', () => {
     expect(none.error).toBe('');
     expect(none.code).toBe(0);
     expect(none.out).toContain(`No root cause recorded. Next time add --root-cause <key>[,<key>]: ${KEYS}.`);
+    // LANG-LOCKS-1: a new agent in a repo without Vitest and without tests.runFiles is told no command.
+    const promptB = fs.readFileSync(path.join(scratch, 'prompt-B-r1.md'), 'utf8');
+    expect(promptB).toContain('Run before you report');
+    expect(promptB).not.toContain('npx vitest');
     const b = find('B').resumed as Record<string, unknown>[];
     expect(b).toHaveLength(1);
     expect(b[0].rootCause).toBeUndefined();
