@@ -632,7 +632,8 @@ async function cmdMergeBatch() {
     if (busy.length)
       die(`git has an unfinished ${busy.map((b) => b.kind).join(', ')} in ${GIT_ROOT}: settle it first. Nothing was done.`);
   }
-  const folder = scratchpadFor(null) ?? FOLDER;
+  // The batch logs belong to no task: with no scratchpad named they stay in the data folder's own gate-logs/.
+  const folder = scratchpadFor(FOLDER) ?? FOLDER;
   if (!plan) guardBeforeMerge({ id: 'batch', force: false, folder });
   const queue = read();
   const tasks = queue.tasks;

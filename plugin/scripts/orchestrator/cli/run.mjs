@@ -13,9 +13,7 @@
 //   queueOrchestrator.test.ts, queueBoard.test.ts.
 // =============================================================
 
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 
@@ -26,8 +24,10 @@ import {
 } from './context.mjs';
 import {
   attemptRows, dailyUsageFor, findGone, findTranscript, findWithoutAgent, loadSlotsLine, logStart, makeTrackBlocks, markStarted, measureLoad, readTimeLog,
-  missionMark, reserveAttempt, runningAttempt, scratchpadFor, scratchpadHint, syncAttempts, takenForMigr, trackReport, trackRoots,
+  missionMark, namedScratch, reserveAttempt, runningAttempt, scratchpadFor, scratchpadHint, syncAttempts, takenForMigr, tempRunFolder, trackReport,
+  trackRoots, workRootFor,
 } from './tracks.mjs';
+export { ownRunFolder } from './tracks.mjs';
 import { autoPack } from './batch.mjs';
 import { askedLine, recordCodeVerdicts, triageReason, triageState, writeTriageSteps } from './triage.mjs';
 import { detectPushes, logEvent, logLoad, logQueueSession } from './events.mjs';
@@ -544,9 +544,9 @@ export function cmdStart() {
     `Started ${id}: branch ${r.branch}${r.migr_block ? `, migration block ${r.migr_block}` : ''}, estimate ${SC.estimateText(r, shownMinutesFor(read())(id))}.`,
   );
   // IN-14 (#52): `start --force` is the owner's way past a guard, so it does what `fill --ids <id>` does: the mission
-  // prompt file and the same-turn agent line, from the shared writeMissionFiles. It needs a scratchpad (--scratchpad
-  // or QUEUE_SCRATCHPAD) and a base commit; without them it says the one command that writes them. A plain start keeps
-  // its one agent line (its output is locked in claudeDispatchCompat.test.ts). Friction: none, it only writes files.
+  // prompt file and the same-turn agent line, from the shared writeMissionFiles. It needs a base commit; without
+  // one it says the one command that writes them. No scratchpad named: the default in the data folder (scratchpadFor).
+  // A plain start keeps its one agent line (its output is locked in claudeDispatchCompat.test.ts). Friction: none, it only writes files.
   if (launches) {
     const descriptors = writeMissionFiles(read(), [{ id, new: true }], { scratch, head: r.head_start });
     for (const l of startCheckLines(r)) console.log(l);
@@ -1078,9 +1078,10 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
     const key = own.length ? CL.commonFileName(client) : 'queue-common.md';
     if (!groups.has(key)) {
       const trackName = own.length ? `queue-track-fill-${own[own.length - 1]}.md` : 'queue-track-fill.md';
-      groups.set(key, { commonFile: path.join(scratch, key), trackFile: path.join(scratch, trackName), args: own, blocks: [] });
+      groups.set(key, { commonFile: path.join(scratch, key), trackFile: path.join(scratch, trackName), args: own, blocks: [], tasks: [] });
     }
     groups.get(key).blocks.push(blocks[i]);
+    groups.get(key).tasks.push(queue.tasks.find((x) => x.id === v.id));
   });
   for (const g of groups.values()) fs.writeFileSync(g.trackFile, g.blocks.join('\n'));
   const newIds = selected.filter((v) => v.new).map((v) => v.id);
@@ -1104,7 +1105,7 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
   // A failing child dies with the fill --ids hint (runScript), so no half-written prompt set is read as done.
   const promptWarnings = [];
   for (const g of groups.values()) {
-    runScript('make-queue-common.mjs', ['--out', g.commonFile, '--scratchpad', scratch, ...g.args]);
+    runScript('make-queue-common.mjs', ['--out', g.commonFile, '--scratchpad', missionRoot(scratch, g.tasks), ...g.args]);
     // FEEDBACK #77: make-mission.mjs says WARNING for a prompt with hidden bidi or control characters; passed on below.
     promptWarnings.push(...hiddenWarnings(runScript('make-mission.mjs', [
       '--common',
@@ -1233,35 +1234,10 @@ function attemptFolderReady(attempt) {
   }
 }
 
-/**
- * WIN-NAMES-ALL-1: a run folder in the temp folder that only this user can open. Where users share the temp folder (Linux,
- * macOS: `uid` is set) another user can make <tmp>/queue-track/<name> first, and then read or swap the mission. So it is
- * used only when it and its parent are real folders of this user's own, the parent not writable and the folder not open to
- * others; else a new folder with a random name (mode 0700). On Windows the temp folder is the user's own already.
- * @param {string} name @param {{ tmpdir?: string, uid?: number|null, fsImpl?: object }} [o] for the tests
- */
-export function ownRunFolder(name, { tmpdir = os.tmpdir(), uid = process.getuid?.() ?? null, fsImpl = fs } = {}) {
-  const parent = path.join(tmpdir, 'queue-track');
-  const dir = path.join(parent, name);
-  if (uid == null) return dir;
-  const own = (p, closed) => {
-    try {
-      fsImpl.mkdirSync(p, { mode: 0o700 });
-    } catch {
-      // error-ignored: there already (the check below), or it cannot be made (then the check fails)
-    }
-    try {
-      const st = fsImpl.lstatSync(p);
-      return st.isDirectory() && st.uid === uid && !(st.mode & closed);
-    } catch {
-      return false; // error-ignored: a folder that cannot be checked is not used
-    }
-  };
-  return own(parent, 0o022) && own(dir, 0o077) ? dir : fsImpl.mkdtempSync(path.join(tmpdir, 'queue-track-'));
-}
-
-/** OWNER-SHELL-1: a hand run's scratchpad when none is named: prepare-track's own default folder, one per project. */
-const handScratch = () => ownRunFolder(`${path.basename(GIT_ROOT)}-${createHash('sha256').update(path.resolve(GIT_ROOT)).digest('hex').slice(0, 8)}`);
+/** SCRATCH-OUT-TEMP: does the host start this task as its own agent (in a worktree it cannot write outside of)? */
+const inChatAgent = (o) => CLN.plan([o], CONFIG, { noLaunch: a.includes('--no-launch') }).agent.length > 0;
+/** The root the mission names for the tasks' work folders: a launched run gets the scratchpad itself (its --add-dir). */
+const missionRoot = (scratch, tasks) => (tasks.some(inChatAgent) ? workRootFor(scratch) : scratch);
 
 /**
  * OWNER-SHELL-1: where a hand run's worktree is or goes, read before the pick writes anything. A branch or worktree that
@@ -1353,8 +1329,9 @@ export function cmdPick() {
   // Claude task one. Its rows, the base commit and the scratchpad are read before the lock (as fill and resume do).
   const before = read().tasks.find((x) => x.id === id);
   const handRun = !!(before && L.clientWait(before));
-  // OWNER-SHELL-1: a hand run always has a scratchpad (the owner's terminal and the board name none).
-  const scratchNow = scratchpadFor(null) ?? (handRun ? handScratch() : null);
+  // OWNER-SHELL-1: a hand run with no scratchpad named (the owner's terminal, the board) uses the temp folder, not the
+  // data folder: the other client writes its report there itself, and its sandbox may not reach the main checkout.
+  const scratchNow = handRun && !namedScratch() ? tempRunFolder() : scratchpadFor(null);
   const pickHead = handRun ? git(['rev-parse', '--verify', '-q', `${BASE}^{commit}`]) || null : null;
   const pickRows = handRun ? attemptRows([before]) : [];
   const place = handRun ? handWorktree(id, branchFor(id), pickHead) : null;
@@ -2144,7 +2121,9 @@ export function cmdResume() {
     if (reason === 'fix') work.push('', ...require('./lib/logic/foldWire.js').fixRideLines(read().tasks.find((y) => y.id === id) ?? o, CONFIG));
     if (briefAnswer) work.unshift(`**The owner answers the track's question:** ${briefAnswer}`, '');
     const briefFile = path.join(scratch, `fix-${id}-r${round}.md`);
-    const reportFolder = found.report?.folder ?? path.join(scratch, deliverer.track ?? id);
+    // The folder the agent can write in: a report found only as the data folder's copy still means its work folder.
+    const at = found.report?.folder ?? path.join(scratch, deliverer.track ?? id);
+    const reportFolder = path.join(missionRoot(path.dirname(at), [o]), path.basename(at));
     fs.writeFileSync(
       briefFile,
       FR.continueBrief({
@@ -2260,7 +2239,7 @@ export function cmdResume() {
   );
   for (const [name, args] of [
     // The task's client wording (CX-0a fix round 1, L2): a Codex fix round gets the Codex protocol, as its pick did.
-    ['make-queue-common.mjs', ['--out', commonFile, '--scratchpad', scratch, ...CL.commonArgs(TF.clientOf(o))]],
+    ['make-queue-common.mjs', ['--out', commonFile, '--scratchpad', missionRoot(scratch, [o]), ...CL.commonArgs(TF.clientOf(o))]],
     ['make-mission.mjs', ['--common', commonFile, '--track', trackFile, '--head', head, '--out', scratch]],
   ]) {
     try {

@@ -23,17 +23,23 @@ afterAll(() => {
   for (const m of temporary) fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
 });
 
-function setup(config: Record<string, unknown> = {}) {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-start-checks-'));
-  temporary.push(folder);
-  const repo = path.join(folder, 'repo');
+function setup(config: Record<string, unknown> = {}, { dataInRepo = false } = {}) {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-start-checks-')));
+  temporary.push(base);
+  const repo = path.join(base, 'repo');
+  const tmp = path.join(base, 'tmp');
+  fs.mkdirSync(tmp);
+  // dataInRepo: the data folder where setup puts it, scripts/.queue in the repo, with setup's own .gitignore line.
+  const folder = dataInRepo ? path.join(repo, 'scripts', '.queue') : base;
+  fs.mkdirSync(folder, { recursive: true });
   fs.mkdirSync(path.join(repo, 'src', 'widgets'), { recursive: true });
   const g = (args: string[]) =>
     execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   g(['init', '-q', '-b', 'develop']);
   fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
   fs.writeFileSync(path.join(repo, 'src', 'widgets', 'a.ts'), 'export {};\n');
-  g(['add', '--', 'README.md', 'src/widgets/a.ts']);
+  if (dataInRepo) fs.writeFileSync(path.join(repo, '.gitignore'), 'scripts/.queue/\n');
+  g(['add', '--', 'README.md', 'src/widgets/a.ts', ...(dataInRepo ? ['.gitignore'] : [])]);
   g(['commit', '-q', '-m', 'start']);
   const queueFile = path.join(folder, 'queue.json');
   seedQueue(path.dirname(queueFile), { projects: {}, extra: { next_migr: 3600 }, now: '2026-01-01T00:00:00.000Z' });
@@ -48,6 +54,9 @@ function setup(config: Record<string, unknown> = {}) {
     QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
     QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
     QUEUE_LOAD: 'free=100,cpu=5', // a free machine, so a start without --force is not stopped by the load guard
+    TEMP: tmp, // the tracks' work folders are made there, not in the shared temp folder
+    TMP: tmp,
+    TMPDIR: tmp,
   } as NodeJS.ProcessEnv;
   delete env.QUEUE_SCRATCHPAD;
   delete env.QUEUE_SESSION;
@@ -60,7 +69,7 @@ function setup(config: Record<string, unknown> = {}) {
     return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
   };
   const tasks = () => (JSON.parse(fs.readFileSync(queueFile, 'utf8')) as { tasks: Record<string, unknown>[] }).tasks;
-  return { run, tasks, repo };
+  return { run, tasks, repo, tmp, g };
 }
 
 const dTask = (extra: Record<string, unknown> = {}) => ({
@@ -144,6 +153,31 @@ describe('the checks before a task starts, at add and start', () => {
     expect(r.out).toMatch(/estimate \d+ min \(size not set, a guess\)/);
     expect(r.out).toContain('WARNING: D1: the mission names paths');
     expect(r.out).toContain('WARNING: D1: class D with no owned_files');
+  });
+
+  // e2e-ok: only the real start writes the prompt file, and only git itself says what it ignores
+  it('start with no scratchpad writes the prompt in the data folder, git status stays clean, and the work folder is in temp (SCRATCH-OUT-TEMP)', () => {
+    const p = setup({}, { dataInRepo: true });
+    expect(p.run('add', '--json', JSON.stringify(dTask())).code).toBe(0);
+    const r = p.run('start', 'D1', '--force');
+    expect(r.code, r.error).toBe(0);
+    const root = path.join(p.repo, 'scripts', '.queue', 'mission', 'tracks');
+    const prompt = path.join(root, 'prompt-D1.md');
+    expect(fs.existsSync(prompt), r.out).toBe(true);
+    expect(p.tasks()[0].scratchpad).toBe(root);
+    expect(p.g(['status', '--porcelain', '--untracked-files=all'])).toBe('');
+    // The mission names the temp folder as the scratchpad root: an isolated agent cannot write in the main checkout.
+    const text = fs.readFileSync(prompt, 'utf8');
+    const work = /--scratchpad "([^"]+)"/.exec(text)?.[1] ?? '';
+    expect(path.dirname(path.resolve(work))).toBe(path.join(p.tmp, 'queue-track'));
+
+    // A named scratchpad is used as before, for the prompt and for the work folder.
+    const named = path.join(p.tmp, 'named');
+    expect(p.run('add', '--json', JSON.stringify(dTask({ id: 'D2', domain: 'other' }))).code).toBe(0);
+    const s = p.run('start', 'D2', '--force', '--scratchpad', named);
+    expect(s.code, s.error).toBe(0);
+    expect(fs.readFileSync(path.join(named, 'prompt-D2.md'), 'utf8')).toContain(`--scratchpad "${named}"`);
+    expect(fs.existsSync(path.join(root, 'prompt-D2.md'))).toBe(false);
   });
 
   it('start.uncommittedCheck: an owned file uncommitted in the main tree refuses start by default; false starts it (off switch)', () => {

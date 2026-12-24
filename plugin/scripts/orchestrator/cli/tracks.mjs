@@ -15,7 +15,9 @@
 //   gitShare.test.ts, contextGuard.test.ts and the other tests that spawn queue.mjs.
 // =============================================================
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
@@ -376,10 +378,74 @@ export function gitLarge(args, { buffer = false } = {}) {
 export function gitShowAt(rev, filePath, { buffer = false } = {}) {
   return require('./lib/gitShow.js').showAt(rev, filePath, { cwd: GIT_ROOT, buffer });
 }
-/** The orchestrator's scratchpad: --scratchpad, otherwise QUEUE_SCRATCHPAD, otherwise `reserve` (saved on the task). */
+/**
+ * SCRATCH-OUT-TEMP: the scratchpad when none is named and none is saved on the task, in the queue data folder, so a reboot
+ * or a temp cleanup does not take the prompts, review packages and results. Under mission/ (the store family of the files
+ * agents read by path), so git and the guards treat it as the data folder. Never a folder named "scratchpad": the shell
+ * rules let writes into one through (lib/orchShellRule.js, lib/promptShape.js).
+ */
+export const DEFAULT_SCRATCH = path.join(FOLDER, 'mission', 'tracks');
+const samePath = (x, y) => {
+  const [p, q] = [path.resolve(x), path.resolve(y)];
+  return process.platform === 'win32' ? p.toLowerCase() === q.toLowerCase() : p === q;
+};
+/** Is `root` the default scratchpad in the data folder? */
+export const isDefaultScratch = (root) => typeof root === 'string' && root !== '' && samePath(root, DEFAULT_SCRATCH);
+/** The scratchpad this command was given (--scratchpad, otherwise QUEUE_SCRATCHPAD), or null. */
+export const namedScratch = () => val('--scratchpad') ?? process.env.QUEUE_SCRATCHPAD ?? null;
+/**
+ * The orchestrator's scratchpad: the named one, otherwise `reserve` (saved on the task), otherwise DEFAULT_SCRATCH. Null
+ * only for an empty name (`--scratchpad ""`), which the callers refuse.
+ */
 export function scratchpadFor(reserve = null) {
-  const s = val('--scratchpad') ?? process.env.QUEUE_SCRATCHPAD ?? reserve;
+  const s = namedScratch() ?? (reserve || DEFAULT_SCRATCH);
   return s ? path.resolve(s) : null;
+}
+/**
+ * WIN-NAMES-ALL-1: a run folder in the temp folder that only this user can open. Where users share the temp folder (Linux,
+ * macOS: `uid` is set) another user can make <tmp>/queue-track/<name> first, and then read or swap the mission. So it is
+ * used only when it and its parent are real folders of this user's own, the parent not writable and the folder not open to
+ * others; else a new folder with a random name (mode 0700). On Windows the temp folder is the user's own already.
+ * `make: false` only looks: nothing is made, and null when the folder is not there or not this user's own.
+ * @param {string} name
+ * @param {{ tmpdir?: string, uid?: number|null, fsImpl?: object, make?: boolean }} [o] all but `make` for the tests
+ */
+export function ownRunFolder(name, { tmpdir = os.tmpdir(), uid = process.getuid?.() ?? null, fsImpl = fs, make = true } = {}) {
+  const parent = path.join(tmpdir, 'queue-track');
+  const dir = path.join(parent, name);
+  if (uid == null) return dir;
+  const own = (p, closed) => {
+    try {
+      if (make) fsImpl.mkdirSync(p, { mode: 0o700 });
+    } catch {
+      // error-ignored: there already (the check below), or it cannot be made (then the check fails)
+    }
+    try {
+      const st = fsImpl.lstatSync(p);
+      return st.isDirectory() && st.uid === uid && !(st.mode & closed);
+    } catch {
+      return false; // error-ignored: a folder that cannot be checked is not used
+    }
+  };
+  if (own(parent, 0o022) && own(dir, 0o077)) return dir;
+  return make ? fsImpl.mkdtempSync(path.join(tmpdir, 'queue-track-')) : null;
+}
+/** The temp folder for this project's work folders and hand runs (OWNER-SHELL-1), one per project. */
+export const tempRunFolder = (o = {}) =>
+  ownRunFolder(`${path.basename(GIT_ROOT)}-${createHash('sha256').update(path.resolve(GIT_ROOT)).digest('hex').slice(0, 8)}`, o);
+/**
+ * The root of the tracks' own work folders (<root>/<id>/, the mission's <folder>) for a scratchpad root. Claude Code
+ * refuses an isolated agent's writes in the main checkout, and the data folder lies there, so with DEFAULT_SCRATCH the
+ * work folders are in the temp folder (SCRATCH-WRITE-1, owner answer 24.12). Any other root is its own work root.
+ */
+export const workRootFor = (scratch, o = {}) => (isDefaultScratch(scratch) ? tempRunFolder(o) : scratch);
+/**
+ * Report roots with the temp work root in front when DEFAULT_SCRATCH is one of them: the track's own folder (its handover
+ * and plans) wins over the copy draft-result keeps in the data folder, which is written just before it.
+ */
+export function withWorkRoot(roots, o = {}) {
+  const list = (roots ?? []).filter(Boolean);
+  return list.some(isDefaultScratch) ? [workRootFor(DEFAULT_SCRATCH, { ...o, make: false }), ...list].filter(Boolean) : list;
 }
 /**
  * The hint after "Needs --scratchpad <folder>" (CMD-HINTS-1, for resume in cli/run.mjs): the exact command again with
@@ -415,8 +481,8 @@ export function questionIdSlip(queue, ids, args) {
   return `Nothing resolved: ${slip} is not a question; the question is ${base(slip)}. Run:\n  ${CLI} ${words.join(' ')}`;
 }
 // ---- Adoption: deliveries without <task-notification> (a new session has adopted the tracks) ----
-/** The scratchpad roots where the track folder can lie: the orchestrator's (--scratchpad/env) and the one saved on the task. */
-export const trackRoots = (o) => [scratchpadFor(), o?.scratchpad ?? null].filter(Boolean);
+/** The roots where the track folder can lie: the orchestrator's (named or the default), the task's saved one, the work root. */
+export const trackRoots = (o) => withWorkRoot([scratchpadFor(), o?.scratchpad ?? null]);
 /** Active tasks (running, review; not picked) with a track-result.md that has not been received (queueLogic.assessDelivery). */
 export function findDeliveries(queue) {
   return queue.tasks
@@ -729,7 +795,7 @@ export function mergeBlock(id, code, note) {
 }
 // ---- Attempts (the rules in lib/logic/attempt.js) ----
 /** The report and handover for a task: its current attempt's folder when it names one, otherwise the mtime rule. */
-export const trackReport = (o, roots = trackRoots(o)) => L.findTrackReport(o.id, roots, undefined, undefined, at().current(o));
+export const trackReport = (o, roots = trackRoots(o)) => L.findTrackReport(o.id, withWorkRoot(roots), undefined, undefined, at().current(o));
 /** The label an agent's mission gives it, from its transcript; null when there is none yet. `row` names its client. */
 function labelFromTranscript(agentId, row = null) {
   // Only the lines up to the mission row are read (the loop stops there; readLines closes the file).
