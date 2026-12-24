@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const CR = require('../../../../plugin/scripts/orchestrator/lib/clientRunner.js') as any;
@@ -29,7 +29,7 @@ function setup(extra: object = {}) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-runner-')));
   temps.push(dir);
   const report = path.join(dir, 'T1', 'a1', 'track-result.md');
-  fs.mkdirSync(path.dirname(report), { recursive: true });
+  for (const d of [path.dirname(report), path.join(dir, 'repo'), path.join(dir, 'wt')]) fs.mkdirSync(d, { recursive: true });
   const payload = {
     schema: 'ravenseat.launch.v1', mode: 'local', role: 'track', task_id: 'T1', track_id: 'T1', attempt_id: 'a1', client: 'claude', class: 'K',
     delivery: 'code', model: null, effort: 'medium', branch: 'queue/T1', base_branch: 'main', root: path.join(dir, 'repo'),
@@ -240,6 +240,119 @@ describe('the start is refused', () => {
     expect(CR.checkStart(payload, deps)).toBeNull();
     put(payload.worktree, { '.mcp.json': '{"mcpServers":{}}' });
     expect(CR.checkStart(payload, deps)).toContain('.mcp.json is not the same');
+  });
+
+  const skill = 'src/.claude/skills/x/SKILL.md';
+  it.each<[string, Record<string, string>, string]>([
+    ['a changed file', { [skill]: 'changed' }, skill],
+    ['a new file next to it', { 'src/.claude/settings.json': '{}' }, 'src/.claude/settings.json'],
+    ['one in a new folder far down', { 'a/b/c/.claude/agents/track.md': 'x' }, 'a/b/c/.claude/agents/track.md'],
+    ['a folder name in another case', { 'b/.Claude/x.md': 'x' }, 'b/.Claude/x.md'],
+    ['one in a folder that is a git repository of its own', { 'sub/.git/HEAD': 'x', 'sub/.claude/x.md': 'x' }, 'sub/.claude/x.md'],
+    ['a folder name that is not a plain one', { 'a b/.claude/xæ.md': 'x' }, 'a file in a nested settings folder'],
+  ])('a .claude folder further down with %s', (_name, own, named) => {
+    const { payload } = setup();
+    put(payload.root, { ...same, [skill]: 'x' });
+    put(payload.worktree, { ...same, [skill]: 'x' });
+    expect(CR.checkStart(payload, ok)).toBeNull();
+    put(payload.worktree, own);
+    expect(CR.checkStart(payload, ok)).toContain(`${named} is not the same`);
+  });
+
+  it('a .claude folder further down follows the same rule: the base branch, a deleted file, and a task that owns it', () => {
+    const { payload } = setup();
+    put(payload.root, { [skill]: 'x', 'only/main/.claude/x.md': 'x' });
+    put(payload.worktree, { [skill]: 'newer' });
+    const base = new Map([[skill, blob('newer')], ['src/a.js', blob('a')]]);
+    const deps = { ...ok, baseFiles: () => base };
+    expect(CR.checkStart(payload, deps)).toBeNull();
+    fs.rmSync(path.join(payload.worktree, 'src'), { recursive: true });
+    expect(CR.checkStart(payload, deps)).toContain(`${skill} is not the same`);
+    put(payload.worktree, { [skill]: 'mine' });
+    expect(CR.checkStart(payload, { ...deps, ownedFiles: () => [skill] })).toBeNull();
+    expect(CR.checkStart(payload, { ...deps, ownedFiles: () => ['src/.claude/'] })).toBeNull();
+    // Owning the folder around it is no approval of its settings.
+    expect(CR.checkStart(payload, { ...deps, ownedFiles: () => ['src/'] })).toContain(`${skill} is not the same`);
+  });
+
+  it('looks in no node_modules or .git folder and follows no link, but a .claude folder that is a link stops it', () => {
+    const { dir, payload } = setup();
+    put(payload.worktree, { 'node_modules/p/.claude/x.md': 'x', 'src/node_modules/p/.claude/x.md': 'x', '.git/x/.claude/x.md': 'x' });
+    put(dir, { 'elsewhere/.claude/x.md': 'x' });
+    fs.symlinkSync(path.join(dir, 'elsewhere'), path.join(payload.worktree, 'linked'), 'junction');
+    expect(CR.checkStart(payload, ok)).toBeNull();
+    fs.mkdirSync(path.join(payload.worktree, 'src'), { recursive: true });
+    fs.symlinkSync(path.join(dir, 'elsewhere', '.claude'), path.join(payload.worktree, 'src', '.claude'), 'junction');
+    expect(CR.checkStart(payload, { ...ok, ownedFiles: () => ['src/.claude', 'src/.claude/'] })).toContain('src/.claude is not the same');
+  });
+
+  it('a folder in the worktree that cannot be read, since a settings file could lie there', () => {
+    const { payload } = setup();
+    put(payload.worktree, { 'shut/x': 'x' });
+    const readdir = fs.readdirSync;
+    const spy = vi.spyOn(fs, 'readdirSync').mockImplementation(((f: string, o: object) => {
+      if (String(f).includes('shut')) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      return readdir(f, o as never);
+    }) as never);
+    try {
+      expect(CR.checkStart(payload, ok)).toContain('could not be read');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('not for a locked file only the main checkout has; one the worktree has too must be readable', () => {
+    const { payload } = setup();
+    const lock = '.claude/scheduled_tasks.lock';
+    put(payload.root, { ...same, [lock]: 'x' });
+    put(payload.worktree, same);
+    const deps = { ...ok, baseFiles: () => new Map() };
+    const read = fs.readFileSync;
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((f: string, o: object) => {
+      if (f === path.join(payload.root, lock)) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+      return read(f, o as never);
+    }) as never);
+    try {
+      expect(CR.checkStart(payload, deps)).toBeNull();
+      put(payload.worktree, { [lock]: 'x' });
+      expect(CR.checkStart(payload, deps)).toContain('could not be compared');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('a base branch name that both a local and a remote branch have', () => {
+    const { payload } = setup({ base_branch: 'origin/x' });
+    put(payload.root, same);
+    put(payload.worktree, { ...same, '.claude/settings.json': '{"newer":1}' });
+    const { id } = blob('{"newer":1}');
+    const [local, remote] = ['refs/heads/origin/x', 'refs/remotes/origin/x'];
+    const start = (refs: string[] | null) => {
+      const asked: string[][] = [];
+      const git = (_dir: string, args: string[]) => {
+        asked.push(args);
+        if (args.includes('ls-tree')) return `100644 blob ${id}\t.claude/settings.json\0`;
+        return refs && refs.map((r, i) => `${String(i + 1).repeat(40)} ${r}`).join('\n');
+      };
+      const why = CR.checkStart(payload, { ...ok, baseFiles: undefined, git });
+      return { why, tree: asked.find((a) => a.includes('ls-tree')) };
+    };
+    // One of them, also next to a branch git lists because its name goes on from there.
+    for (const ref of [local, remote]) {
+      const r = start([ref, `${remote}/more`]);
+      expect(r.why).toBeNull();
+      expect(r.tree).toContain('1'.repeat(40));
+    }
+    expect(start([local, remote]).why).toMatch(/both a local and a remote branch/);
+    // Without an answer from git only the main checkout counts.
+    for (const refs of [null, []]) expect(start(refs).why).toContain('.claude/settings.json is not the same');
+  });
+
+  it('the refusal names the usual way on: merge the base branch into the branch of the task', () => {
+    const { payload } = setup();
+    put(payload.root, { '.mcp.json': '{"newer":1}' });
+    put(payload.worktree, { '.mcp.json': '{}' });
+    expect(CR.checkStart(payload, ok)).toContain('merge the base branch into the branch of the task');
   });
 
   it('line endings are no difference on Windows only', () => {

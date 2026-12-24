@@ -142,9 +142,10 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
  * session the track agent, which the push guard and the write guard always hold (lib/agentGuard.js). It is a main session,
  * not a subagent, so what needs an agent id or SubagentStop does not run for it: hook-track-end.mjs (no stop without a
  * report) and hook-track-context.mjs. The runner's verdict stands in for the first: no report, not done.
- * `settings` is what it loads from the folder it starts in: lib/clientRunner.js settingsWhy refuses the start when one of
- * those files is not as in the main checkout or on the base branch and the task does not own it. A project's own hook and
- * MCP scripts outside .claude are not compared. acceptEdits lets it change files in its worktree and the scratchpad; what
+ * `settings` is what it loads from the folder it starts in, and `nestedSettings` the folder name it also reads settings,
+ * skills and rules from further down: lib/clientRunner.js settingsWhy refuses the start when one of those files is not as in
+ * the main checkout or on the base branch and the task does not own it. A project's own hook and MCP scripts outside .claude
+ * are not compared. acceptEdits lets it change files in its worktree and the scratchpad; what
  * the project's own permission rules do not allow is refused, since nobody can be asked, and counted in `denials`. The prompt goes on stdin: --add-dir takes every argument after it.
  */
 const builder = Object.freeze({
@@ -152,6 +153,7 @@ const builder = Object.freeze({
   script: '@anthropic-ai/claude-code/cli.js',
   envPass: Object.freeze(['CLAUDE_CONFIG_DIR']),
   settings: Object.freeze(['.claude', '.mcp.json']),
+  nestedSettings: Object.freeze(['.claude']),
   /** @param {object} p the start file (lib/trackLauncher.js buildLaunchPayload) @returns {{ args: string[], input: string }} */
   command(p) {
     const x = dispatch(p);

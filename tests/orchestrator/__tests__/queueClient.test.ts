@@ -639,7 +639,7 @@ function launched(mission: string) {
   };
   const git = (...a: string[]) => execFileSync('git', ['-C', worktree, ...a], { env, encoding: 'utf8', windowsHide: true }).trim();
   const started = () => JSON.parse(fs.readFileSync(path.join(path.dirname(report), 'started.json'), 'utf8'));
-  return { env, dir, repo, scratch, worktree,report, res, start, wait, cli, git, started, files: CR.runFiles(report, 'a1') };
+  return { env, dir, repo, scratch, worktree, report, res, start, wait, cli, git, started, files: CR.runFiles(report, 'a1') };
 }
 
 const until = async (what: () => boolean, ms = 30_000) => {

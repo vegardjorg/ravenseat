@@ -10,8 +10,8 @@
 //   node client-runner.mjs --stop <start file>  asks that runner to stop its client; <start file> is run-start-<attempt>.json
 //                                               next to the report
 //
-// It refuses a project Ravenseat is copied into, and a worktree whose .claude/ or .mcp.json is not as in the main checkout
-// or on the base branch (a task may change one it owns). A project's own hook and MCP scripts outside .claude are not
+// It refuses a project Ravenseat is copied into, and a worktree where a .claude/ (in any folder) or .mcp.json is not as in
+// the main checkout or on the base branch (a task may change one it owns). A project's own hook and MCP scripts outside .claude are not
 // compared.
 //
 // Tested in __tests__/queueClient.test.ts.

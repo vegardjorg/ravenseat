@@ -29,10 +29,11 @@
 // started, by its pid, and never after that process has exited (its pid can be another program's by then).
 //
 // Where it starts nothing (checkStart): outside the task's own worktree and branch; in a project Ravenseat is copied into
-// (scripts/orchestrator); and with settings the builder may have changed (settingsWhy). That last check reads .claude/ and
-// .mcp.json only: a project's own hook and MCP scripts outside .claude are NOT compared, also when the settings run them.
+// (scripts/orchestrator); and with settings the builder may have changed (settingsWhy). That last check reads .mcp.json and
+// every .claude/ in the worktree, at any depth, but not in node_modules, .git or behind a link. A project's own hook and MCP
+// scripts outside .claude are NOT compared, also when the settings run them.
 //
-// What a client needs: an adapter with `builder` ({ program, script, envPass, settings, command(payload),
+// What a client needs: an adapter with `builder` ({ program, script, envPass, settings, nestedSettings, command(payload),
 // readEvent(raw, payload) }). readEvent says `guarded` (the session has the track agent or not) and `work` (its own turn).
 //
 // Used by client-runner.mjs, lib/clientLaunch.js (RUNNER) and cli/wait.mjs (builderRuns, builderItems).
@@ -53,8 +54,11 @@ const BEAT_MS = 30_000;
 /** A dead pid counts only when the last beat is older than this (3 beats). */
 const BEAT_STALE_MS = 3 * BEAT_MS;
 const POLL_MS = 1000;
-/** How long the launcher waits for the runner's first beat; under tracks.launchTimeoutSec's default of 60 s. */
-const READY_MS = 15_000;
+/**
+ * How long the launcher waits for the runner's first beat; under tracks.launchTimeoutSec's default of 60 s. The runner looks
+ * through the whole worktree for settings before it (settingsWhy), which takes seconds in a very large one.
+ */
+const READY_MS = 30_000;
 /** How long the output may stay open after the program has exited, and a stopped program may take to end. */
 const CLOSE_GRACE_MS = 5000;
 const STOP_WAIT_MS = 20_000;
@@ -91,7 +95,7 @@ const writeObject = (file, value) => require('./store/fileBackend.js').writeJson
 
 /** One git call in `cwd`: its trimmed output, or null when it failed. */
 function git(cwd, args) {
-  const r = require('node:child_process').spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', windowsHide: true, timeout: 60_000 });
+  const r = require('node:child_process').spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', windowsHide: true, timeout: 60_000, maxBuffer: 256 * 1024 * 1024 }); // a whole file list fits
   return r.status === 0 && !r.error ? String(r.stdout).trim() : null;
 }
 
@@ -124,34 +128,62 @@ function sameDir(a, b) {
 /** The folder under .claude that holds the worktrees themselves: no settings are read from it. */
 const NOT_SETTINGS = '.claude/worktrees';
 
+/** Folders the search for nested settings does not go into (names as they are on disk; another spelling is searched). */
+const NOT_SEARCHED = new Set(['node_modules', '.git']);
+
 /**
- * Every file at or under `rel` in `root`: relative path (forward slashes) -> { bytes, text, exec }, or null for a link or
- * anything else that is no file. On Windows `text` has the line endings git would store, and there is no mode to compare;
- * elsewhere a changed line ending or a lost executable bit can stop a hook from running, so both count.
+ * The settings folders (or files) with one of these names (lower case) anywhere in `root`: relative paths. Read from the
+ * disk, not from git: `git ls-files` leaves out what lies in a submodule or in a folder with its own .git, and on Windows it
+ * follows a folder link (tried with git, 2026-12-24). Here no link is followed, so settings that can only be reached
+ * through a link to another folder are not seen. Throws when a folder cannot be read.
  */
-function filesUnder(root, rel, d, out = new Map()) {
-  const full = path.join(root, rel);
-  const s = d.lstat(full, { throwIfNoEntry: false });
-  if (!s || rel === NOT_SETTINGS) return out;
-  if (s.isDirectory()) for (const name of fs.readdirSync(full)) filesUnder(root, `${rel}/${name}`, d, out);
-  else if (!s.isFile()) out.set(rel, null);
-  else {
-    const win = d.platform === 'win32';
-    const bytes = fs.readFileSync(full);
-    const text = win ? Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1') : bytes;
-    out.set(rel, { bytes, text, exec: win ? null : (s.mode & 0o100) !== 0 });
+function nestedIn(root, names, rel = '', out = []) {
+  for (const e of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+    const at = rel ? `${rel}/${e.name}` : e.name;
+    if (names.includes(e.name.toLowerCase())) out.push(at);
+    else if (e.isDirectory() && !NOT_SEARCHED.has(e.name)) nestedIn(root, names, at, out);
   }
   return out;
 }
 
+/** The name of every file (or link) at or under `rel` in `root`, with forward slashes. Reads no file. */
+function namesUnder(root, rel, d, out = []) {
+  const s = d.lstat(path.join(root, rel), { throwIfNoEntry: false });
+  if (!s || rel === NOT_SETTINGS) return out;
+  if (s.isDirectory()) for (const name of fs.readdirSync(path.join(root, rel))) namesUnder(root, `${rel}/${name}`, d, out);
+  else out.push(rel);
+  return out;
+}
+
 /**
- * The settings files the base branch has: relative path -> { mode, id }; null when git cannot say. The full ref name and no
- * replaced objects: a tag named as the base branch, or a git replace, is something a builder could make.
+ * One file: { bytes, text, exec }, null for a link or anything else that is no file, undefined when it is not there. On
+ * Windows `text` has the line endings git would store, and there is no mode to compare; elsewhere a changed line ending or a
+ * lost executable bit can stop a hook from running, so both count.
  */
-function baseFiles(p, settings) {
+function fileAt(root, rel, d) {
+  const full = path.join(root, rel);
+  const s = d.lstat(full, { throwIfNoEntry: false });
+  if (!s) return undefined;
+  if (!s.isFile()) return null;
+  const win = d.platform === 'win32';
+  const bytes = fs.readFileSync(full);
+  const text = win ? Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1') : bytes;
+  return { bytes, text, exec: win ? null : (s.mode & 0o100) !== 0 };
+}
+
+/**
+ * The files the base branch has: relative path -> { mode, id }; null when git cannot say; a text when the name fits both a
+ * local and a remote branch (`origin/x`), since a builder could make the local one. The full ref name and no replaced
+ * objects: a tag named as the base branch, or a git replace, is something a builder could make too.
+ */
+function baseFiles(p, ask) {
   if (!str(p.base_branch)) return null;
-  const tip = tipOf(p.root, p.base_branch) ?? git(p.root, ['rev-parse', '--verify', `refs/remotes/${p.base_branch}`]);
-  const out = tip && git(p.root, ['--no-replace-objects', 'ls-tree', '-r', '-z', '--full-tree', tip, ...settings]);
+  const refs = [refOf(p.base_branch), `refs/remotes/${p.base_branch}`];
+  // git also lists refs/heads/x/y for refs/heads/x, so the names are compared here.
+  const rows = (ask(p.root, ['for-each-ref', '--format=%(objectname) %(refname)', ...refs]) ?? '').split('\n').map((l) => l.trim().split(' '));
+  const tips = rows.filter(([, ref]) => refs.includes(ref));
+  if (tips.length > 1) return 'both a local and a remote branch have the name of the base branch, so it is not clear which one the settings must be as on. Rename or delete the local one, or set baseBranch to another name';
+  const out = tips.length ? ask(p.root, ['--no-replace-objects', 'ls-tree', '-r', '-z', '--full-tree', tips[0][0]]) : null;
   if (typeof out !== 'string') return null;
   const files = new Map();
   for (const row of out.split('\0').filter(Boolean)) {
@@ -189,34 +221,64 @@ function ownedFiles(p) {
  * (2026-12-24): each file on disk, also an untracked or ignored one, is the same as in the main checkout or as on the base
  * branch, unless the task owns it. A file that is missing in the worktree follows the same rule: one the base branch does
  * not have either (the main checkout's ignored settings.local.json) stops nothing, a deleted one does. A link never passes.
- * Not compared: what the settings point to outside `settings`, such as a project's own hook and MCP scripts.
+ * A file in the main checkout is read only when the worktree has it too, so a locked one that only lies there stops nothing.
+ * Not compared: what the settings point to outside these places, such as a project's own hook and MCP scripts; settings in
+ * node_modules or behind a folder link (nestedIn); and, when git cannot read the base branch, a nested settings folder that
+ * is gone from the worktree.
  * @param {object} p the start file
- * @param {string[]} settings the adapter's builder.settings
+ * @param {{ settings?: string[], nestedSettings?: string[] }} builder the adapter's: paths from the top folder, and names
+ *   (lower case) the client also loads settings from in any folder below it
  */
-function settingsWhy(p, settings, deps = {}) {
-  const d = { baseFiles, ownedFiles, lstat: fs.lstatSync, platform: process.platform, ...deps };
-  let base; // asked for only when a file differs from the main checkout
-  for (const rel of settings) {
-    let own;
-    let main;
-    try {
-      own = filesUnder(p.worktree, rel, d);
-      main = filesUnder(p.root, rel, d);
-    } catch {
-      return `${rel} in the worktree could not be compared with the main checkout`; // error-ignored: said as the reason
+function settingsWhy(p, { settings = [], nestedSettings = [] }, deps = {}) {
+  const d = { git, ownedFiles, lstat: fs.lstatSync, platform: process.platform, ...deps };
+  const base = (deps.baseFiles ?? baseFiles)(p, d.git);
+  if (typeof base === 'string') return base;
+
+  /** The settings place a path lies in, or null: `.claude` for .claude/a.json, `src/.claude` for src/.claude/a.json. */
+  const placeOf = (file) => {
+    const top = settings.find((s) => file === s || file.startsWith(`${s}/`));
+    if (top) return top;
+    const parts = file.split('/');
+    const at = parts.findIndex((x) => nestedSettings.includes(x.toLowerCase()));
+    return at < 0 ? null : parts.slice(0, at + 1).join('/');
+  };
+  const places = new Map(settings.map((s) => [s, []])); // place -> the files the base branch has there
+  try {
+    for (const place of nestedIn(p.worktree, nestedSettings)) places.set(place, []);
+  } catch {
+    return 'a folder in the worktree could not be read, so it is not known which settings the client would load'; // error-ignored: said as the reason
+  }
+  for (const file of base?.keys() ?? []) {
+    const place = file.startsWith(`${NOT_SETTINGS}/`) ? null : placeOf(file);
+    if (!place) continue;
+    if (!places.has(place)) places.set(place, []);
+    places.get(place).push(file);
+  }
+
+  /** May this file be as it is in the worktree? */
+  const passes = (file) => {
+    const mine = fileAt(p.worktree, file, d);
+    if (mine === null) return false;
+    if (!mine) {
+      if (!d.lstat(path.join(p.root, file), { throwIfNoEntry: false }) || (base && !base.has(file))) return true;
+    } else {
+      if (base && isBlob(mine, base.get(file))) return true;
+      const theirs = fileAt(p.root, file, d);
+      if (theirs && mine.exec === theirs.exec && mine.text.equals(theirs.text)) return true;
     }
-    for (const file of new Set([...own.keys(), ...main.keys()])) {
-      const mine = own.get(file);
-      const theirs = main.get(file);
-      if (mine !== null) {
-        if (mine && theirs && mine.exec === theirs.exec && mine.text.equals(theirs.text)) continue;
-        if (base === undefined) base = d.baseFiles(p, settings);
-        if (base && (mine ? isBlob(mine, base.get(file)) : !base.has(file))) continue;
-        if (require('./ownedFilesAdd.js').covered(file, d.ownedFiles(p))) continue;
-      }
-      // A builder can choose a file name, so only a plain one is printed.
-      const shown = /^[\w./-]{1,120}$/.test(file) ? file : `a file in ${rel}`;
-      return `${shown} is not the same in the worktree as in the main checkout or on the base branch, and the client would load its settings from the worktree. Look at the difference, then make them the same (a task may change a settings file it owns, but not make it a link)`;
+    // Only an entry that names the settings themselves is an approval, not one for the folder around them.
+    return require('./ownedFilesAdd.js').covered(file, d.ownedFiles(p).filter(placeOf));
+  };
+  // A builder can choose a file name, so only a plain one is printed.
+  const plain = (name) => /^[\w./-]{1,120}$/.test(name);
+  for (const [place, inBase] of places) {
+    const where = plain(place) ? place : 'a nested settings folder';
+    try {
+      const file = [...new Set([...namesUnder(p.worktree, place, d), ...(base ? inBase : namesUnder(p.root, place, d))])].find((f) => !passes(f));
+      if (file !== undefined)
+        return `${plain(file) ? file : `a file in ${where}`} is not the same in the worktree as in the main checkout or on the base branch, and the client would load its settings from the worktree. Look at the difference. If the base branch has changed since the task started, merge the base branch into the branch of the task; otherwise make them the same (a task may change a settings file it owns, but not make it a link)`;
+    } catch {
+      return `${where} in the worktree could not be compared with the main checkout`; // error-ignored: said as the reason
     }
   }
   return null;
@@ -270,7 +332,7 @@ function checkStart(p, deps = {}) {
   const why = checkPlace(p, deps);
   if (why) return why;
   if ((deps.branchOf ?? branchOf)(p.worktree) !== p.branch) return `the worktree is not on ${p.branch}`;
-  return settingsWhy(p, require('./clients/index.js').clientFor(p.client).builder?.settings ?? [], deps);
+  return settingsWhy(p, require('./clients/index.js').clientFor(p.client).builder ?? {}, deps);
 }
 
 // ---- The transport for a command that prints JSON lines ----------------------------------------------------------------
