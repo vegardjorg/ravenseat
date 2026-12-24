@@ -277,6 +277,26 @@ describe('ravenseat heavy --now (TOKEN-16)', () => {
     expect(Date.now() - t0).toBeLessThan(80_000);
   }, 100_000);
 
+  it('general-RV39: a row in nowRoot is one busyRun reads, from either lane, and no lane counts it', () => {
+    const T = require(path.join(HERE, 'lib', 'tidy.js'));
+    const GQ = require(path.join(HERE, 'lib', 'gateQueue.js'));
+    const p = nowProject();
+    const wt = path.join(p.folder, '.claude', 'worktrees', 'agent-abc123');
+    const env = { QUEUE_GATE_QUEUE: 'on', QUEUE_GATE_QUEUE_DIR: p.queueRoot };
+    const roots = [{}, { QUEUE_GATE_LANE: 'fast' }].map((lane) => T.nowRoot(GQ.setupFrom({}, { ...env, ...lane })));
+    expect(roots).toEqual([path.join(p.queueRoot, 'now'), path.join(p.queueRoot, 'now')]);
+    // busyRun skips the row of its own process, so the row is the parent's, which lives as long as this test.
+    GQ.joinLine(roots[0], { pid: process.ppid, kind: 'heavy --now', cwd: wt, arrived: new Date().toISOString() });
+    const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, env);
+    try {
+      expect(T.busyRun(wt, { cfg: {} })).toMatch(/a live heavy --now run/);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    for (const lane of GQ.laneRoots(GQ.setupFrom({}, env))) expect(GQ.readLine(lane.root, { prune: false })).toEqual([]);
+  });
+
   it('SMALL8-REST-1: while it runs, the cleanup keeps the folder it works in or names; a dead or unreadable row keeps nothing', () => {
     const p = nowProject();
     const wt = path.join(p.folder, '.claude', 'worktrees', 'agent-abc123');

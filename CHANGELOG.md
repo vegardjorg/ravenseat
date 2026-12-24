@@ -54,6 +54,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The cleanup after a merge keeps a worktree that a running `ravenseat heavy --now` still uses
 - A file under a freeze heading stays frozen when a rule line stands between them, and under a freeze sentence without a colon
 - A fix round in a Jest project names a test command that a track may run
+- A mission line above a file list, such as "The files are shared, so do not touch them" or "Files not to touch", keeps the files out of the task again, and a line that only says what a script does no longer does
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
@@ -94,6 +95,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - In an Antigravity session, a search that names a queue file and hands it to another program is refused in more spellings, and a read of a queue file passes only by the program's plain name (`grep`, not `grep.exe`, `/usr/bin/grep` or `Git log`).
 - A file named under a heading such as "Do not touch" or "Frozen files" stays off limits also when its line only says not to name it.
 - On an Antigravity host, more spellings of a line that names a queue state file are recognized, and the broken config can be read by its file address
+- On a Codex host, a push is recognised under more tool and argument names, and in a list of several lines
+- On an Antigravity host, a search glob that matches a queue state file without spelling its name counts as naming it
 
 ### Added
 - A hook can be a plugin in its own folder with a title, version, events and the environment names it needs; `ravenseat plugins` lists them and turns them on and off, and `ravenseat hooks --help` now answers.
@@ -129,6 +132,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat setup --client codex --apply` now installs the queue's guards, the orchestrator instructions and command rules in your Codex folder, and `--undo` puts your own files back; not tried in a real Codex session yet.
 - `ravenseat doctor` warns when your company's managed settings switch off Ravenseat's hooks or its permission rules
 - A docs page about work accounts (Team, Enterprise, API key, cloud providers), with what is not tried yet
+- Hold one delivered task back from automatic merge while a question about it is open: `ravenseat pause --merges --task <id> --reason "<why>"`; the other tasks merge as before
 
 ## 0.34.0 (2026-12-22)
 

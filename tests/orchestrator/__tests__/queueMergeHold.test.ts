@@ -195,6 +195,60 @@ describe('ravenseat pause --merges', () => {
     expect(p.run('pulse-check').out).not.toContain('MERGE HOLD');
   });
 
+  it('--task holds one task only: a merge by hand still goes; unknown, finished or no reason is refused and writes nothing', () => {
+    const p = project([inReview('A'), inReview('B'), task('D', { status: 'done' })]);
+    for (const id of ['A', 'B']) p.g(['branch', `queue/${id}`]);
+    const before = JSON.stringify(p.queue());
+    const refused: [RegExp, string[]][] = [
+      [/no task NOPE/, ['--task', 'NOPE', '--reason', 'x']],
+      [/D is done/, ['--task', 'D', '--reason', 'x']],
+      [/--reason/, ['--task', 'A']],
+      [/--task takes/, ['--task']],
+      [/--task takes/, ['--task', '--off']],
+    ];
+    for (const [why, args] of refused) {
+      const r = p.run('pause', '--merges', ...args);
+      expect(r.code, args.join(' ')).toBe(1);
+      expect(r.err.trim()).toMatch(why);
+      expect(r.err.trim()).not.toContain('\n');
+      expect(JSON.stringify(p.queue())).toBe(before);
+    }
+    const set = p.run('pause', '--merges', '--task', 'A', '--reason', 'asked in\nchat');
+    expect(set.out).toMatch(/^MERGE HOLD A: held back from automatic merge since .*: asked in chat/);
+    expect(L.mergeHoldOf(p.queue())).toBeNull();
+    // The pulse points at the merge of B only: A is a display line, after the items, with the reason.
+    const pulse = p.run('pulse-check').out;
+    expect(pulse).toMatch(/^IDLE A .*held back from automatic merge since .*: asked in chat/m);
+    expect(pulse).not.toContain('ravenseat merge A');
+    expect(pulse).toMatch(/^IDLE B .*then ravenseat merge B/m);
+    expect(pulse.indexOf('IDLE B '), pulse).toBeLessThan(pulse.indexOf('IDLE A '));
+    for (const id of ['A', 'B']) expect(p.run('merge', id, '--scratchpad', p.scratch).all).not.toContain('MERGE HOLD');
+    // The hold on every merge comes and goes beside it.
+    p.run('pause', '--merges', '--reason', 'proof run');
+    expect(p.run('pause', '--merges', '--off').out).toMatch(/Merge hold lifted.*still held back by --task: A/);
+    expect(Object.keys(p.queue().merge_hold.tasks)).toEqual(['A']);
+    expect(p.run('pause', '--merges', '--off', '--task', 'A').out).toMatch(/A is no longer held back/);
+    expect(p.queue().merge_hold).toBeUndefined();
+    expect(p.run('pause', '--merges', '--off', '--task', 'A').out).toMatch(/A is not held back; nothing changed/);
+  });
+
+  it('taskMergeHold (pure): a merge after the hold, or a finished task, ends it; one that cannot be read holds', async () => {
+    const { taskMergeHold } = await import('../../../plugin/scripts/orchestrator/cli/projects.mjs');
+    const since = '2026-12-24T10:00:00.000Z';
+    const q = (tasks: unknown) => ({ tasks: [], merge_hold: { tasks } });
+    const one = q({ A: { since, reason: 'asked in chat' } });
+    expect(taskMergeHold(one, inReview('A'))).toMatch(/since 2026-12-24 10:00 UTC: asked in chat/);
+    expect(taskMergeHold(one, { ...inReview('A'), t_merge: '2026-12-24T09:00:00.000Z' })).toBeTruthy();
+    expect(taskMergeHold(one, { ...inReview('A'), t_merge: '2026-12-24T11:00:00.000Z' })).toBeNull();
+    expect(taskMergeHold(one, task('A', { status: 'done' }))).toBeNull();
+    expect(taskMergeHold(one, inReview('B'))).toBeNull();
+    expect(taskMergeHold({ tasks: [] }, inReview('A'))).toBeNull();
+    for (const bad of [q({ A: null }), q({ A: { since: 'x' } }), q('A'), q(['A']), { merge_hold: 'A' }]) expect(taskMergeHold(bad, inReview('A')), JSON.stringify(bad)).toMatch(/cannot be read/);
+    // It names the way out: one bad entry goes with --task, a store that cannot be read only with the plain --off.
+    for (const bad of [q({ A: null }), q({ A: { since: 'x' } })]) expect(taskMergeHold(bad, inReview('A'))).toMatch(/cannot be read \(.* pause --merges --off --task A lifts it\)$/);
+    for (const bad of [q('A'), q(['A']), { merge_hold: 'A' }]) expect(taskMergeHold(bad, inReview('A'))).toMatch(/cannot be read \(.* pause --merges --off clears it\)$/);
+  });
+
   it('help pause names --merges', () => {
     const p = project();
     expect(p.run('help', 'pause').out).toContain('pause --merges');

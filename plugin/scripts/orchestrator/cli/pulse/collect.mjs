@@ -20,6 +20,7 @@ import path from 'node:path';
 import { autoAcceptIn, BASE, branchFor, CLI, CONFIG, FOLDER, G, gitRead, L, PREFIX, readCursor, require, TIME_LOG, TK, uncommittedPaths } from '../context.mjs';
 import { inspectionDue } from '../inspection.mjs';
 import { batchPulseItem, evidenceGate, evidenceReader } from '../merge.mjs';
+import { taskMergeHold } from '../projects.mjs';
 import { receiveRunningStop } from '../merge/mergeChecks.mjs';
 import { roundQuestions } from '../merge/receive.mjs';
 import { trackBranchHere } from '../taskEdit.mjs';
@@ -400,6 +401,7 @@ export function jammedFor(queue, state, { heldIds, found, reviewRows = null }) {
       cli: CLI,
       // HF-FLOW-A: a holder whose next step is a merge is a display line while merges are held (no wake for an exit 15).
       mergeHeld: !!L.mergeHoldOf(queue),
+      holdOf: (o) => taskMergeHold(queue, o),
       config: CONFIG,
     });
   } catch {
@@ -623,7 +625,9 @@ export function autoAcceptItems(queue) {
  */
 export function batchItems(queue, { entries = null } = {}) {
   if (L.mergeHoldOf(queue)) return []; // MERGE-HOLD-1: no merge to point at while merges are held
-  const b = batchPulseItem(queue, { entries });
+  // MERGE-HOLD-TASK-1: a task held back by itself is not in the batch the item names.
+  const free = queue.merge_hold == null ? queue : { ...queue, tasks: (queue.tasks ?? []).filter((o) => !taskMergeHold(queue, o)) };
+  const b = batchPulseItem(free, { entries });
   return b ? [b.line] : [];
 }
 

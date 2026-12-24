@@ -155,6 +155,41 @@ function namesState(text, anywhere = false) {
   return names(text) || (anywhere && /[{},]/.test(text) && names(text.replace(/[{},]/g, ' ')));
 }
 
+/** The names of the state files in the register (lib/store/families.js) that namesState knows, read once. */
+let stateNames = null;
+const stateFileNames = () => (stateNames ??= require('../../store/families.js').all().filter((f) => f.file).map((f) => path.basename(f.file)).filter((name) => namesState(`data/${name}`, true)));
+/** The globs a search takes its files by: `-g x`, `-gx`, `-0g=x`, `--glob=x`, `--iglob x`, `--include=x`; a `!` one leaves files out. */
+const SEARCH_GLOB = /\s(?:-(?!-)[^\s=]*?g=?\s*|--(?:i?glob|include)(?:=|\s+))(?!!)([^\s;|&<>()]+)/gi;
+const MAX_ALTERNATIVES = 200;
+/** A glob without its brace lists: every text they stand for, or null when they are too many. */
+function alternatives(glob) {
+  let list = [glob];
+  while (list.some((g) => /\{[^{}]*\}/.test(g))) {
+    list = list.flatMap((g) => {
+      const m = /\{([^{}]*)\}/.exec(g);
+      return m ? m[1].split(',').map((part) => g.slice(0, m.index) + part + g.slice(m.index + m[0].length)) : [g];
+    });
+    if (list.length > MAX_ALTERNATIVES) return null;
+  }
+  return list;
+}
+/**
+ * Does a glob of a search match a state file without spelling its name (`-g '[q]ueue.json'`, `-g '{queue,x}.json'`)? One with no
+ * letter before the extension (`*.json`) is any file and does not count.
+ */
+function globsState(text) {
+  if (!/\b(?:rg|grep)\b/i.test(text)) return false;
+  return [...text.replace(/["']/g, '').matchAll(SEARCH_GLOB)].some(([, glob]) => {
+    if (!/[*?[{]/.test(glob)) return false;
+    const all = alternatives(glob);
+    if (!all) return true;
+    return all.map((g) => g.split('/').at(-1)).some((g) => {
+      const isBroad = !/[a-z]/i.test(g.replace(/\[[^\]]*\]/g, '').replace(/\.[^.]*$/, ''));
+      return !isBroad && stateFileNames().some((name) => SR.globBaseToRegex(g).test(name));
+    });
+  });
+}
+
 /**
  * A redirect outside quotes and its target. First how bash reads a quoted text, with escapes; then PowerShell and cmd, by
  * line, so a quote in a comment does not hide the next line.
@@ -312,7 +347,7 @@ const VALUE_FLAGS = { grep: GREP_TEXT_FLAG, egrep: GREP_TEXT_FLAG, fgrep: GREP_T
  * of a short flag word, whatever flags stand before it (`-0g`, `-.g`).
  */
 function mentionsState(text) {
-  if (namesState(text, true)) return true;
+  if (namesState(text, true) || globsState(text)) return true;
   const bare = text.replace(/["']/g, '');
   return /\brg\b/i.test(bare) && namesState(bare.replace(/(\s-(?!-)[^\s=]*?[gt])=?(?=[^\s=-])/gi, '$1 '), true);
 }
@@ -356,7 +391,7 @@ function namesFile(text, t) {
   if (plainGitSub(t.slice(i)) === 'grep') i = t.indexOf('grep', i);
   else if (!SEARCHES.has(word)) return mentionsState(text);
   const rest = wordsBesidePattern(t.slice(i + 1), word);
-  return rest ? namesState(rest.join(' '), true) : mentionsState(text);
+  return rest ? namesState(rest.join(' '), true) || globsState(text) : mentionsState(text);
 }
 
 /** The line's statements in one reading (escapes: a backslash as bash reads it): its words, and whether it names a state file. */

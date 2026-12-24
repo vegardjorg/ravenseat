@@ -348,6 +348,19 @@ describe('ASK-LESS-1: a sentence that only describes something is no ban', () =>
       for (const text of texts(lead)) expect(banned(text), text).toBe(true);
   });
 
+  it('general-RV39: what a command, a script or a skipped file does gives no ban; the reason before an order, and a plain "not to touch", does', () => {
+    const texts = (lead: string) => [`${lead}\n- ${X}: do not name it.`, `${lead}\n\n- lib/a.js\n- ${X}, do not name it.`];
+    for (const lead of ['The following commands do not write files.', 'Unchanged files are skipped.', 'All untouched files are left out.', 'The script reads these files and does not edit them.', 'The files are read first, so the report does not change them.', 'The commands are safe, so do not write files.'])
+      for (const text of texts(lead)) expect(banned(text), text).toBe(false);
+    for (const lead of [
+      'The files are shared, so do not touch them.', 'They are shared, so do not touch them.', 'The files are shared; please do not touch them.', 'Files not to touch', 'The files cannot be changed.', "These files can't be changed", 'The files are not to be edited.',
+      'The API team owns these files and does not share them.', 'The following modules cannot change in this track.', 'The refactor uses these files and does not edit them.',
+      'The test team owns these files and does not share them.', 'The following tests cannot change in this track.',
+      'The following files do not change.', 'Unchanged files are listed below.', 'Unchanged files stay unchanged.', 'These files are shared and do not touch them.',
+    ])
+      for (const text of texts(lead)) expect(banned(text), text).toBe(true);
+  });
+
   it('SMALL-2412-10: only an empty line with text after it ends the reach of a freeze heading, not a rule line', () => {
     for (const rule of ['***', '___', '- - -', '---'])
       for (const lead of ['## Frozen files', 'Hands off:', '**Hands off**']) {

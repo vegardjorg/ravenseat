@@ -314,7 +314,11 @@ describe('ravenseat doctor: the managed settings file', () => {
   const SECRETS = { ANTHROPIC_API_KEY: 'fake-key-123', ANTHROPIC_AUTH_TOKEN: 'fake-token-123', ANTHROPIC_BASE_URL: 'https://fake-gateway.example.invalid/v1' };
   const HOOKS = { allowManagedHooksOnly: true };
   const RULES = { allowManagedPermissionRulesOnly: true };
+  // The key an install of this plugin gets, from the two shipped manifests.
+  const nameIn = (...file: string[]) => JSON.parse(fs.readFileSync(path.join(PLUGIN, ...file), 'utf8')).name;
+  const SHIPPED = `${nameIn('.claude-plugin', 'plugin.json')}@${nameIn('..', '.claude-plugin', 'marketplace.json')}`;
   const FILES: Record<string, string> = {
+    shipped: JSON.stringify({ ...HOOKS, enabledPlugins: { [SHIPPED]: true } }),
     hooks: JSON.stringify({ ...HOOKS, env: SECRETS }),
     rules: JSON.stringify({ ...RULES, env: SECRETS }),
     both: `${String.fromCharCode(0xfeff)}${JSON.stringify({ ...HOOKS, ...RULES })}`,
@@ -329,9 +333,15 @@ describe('ravenseat doctor: the managed settings file', () => {
   beforeAll(() => {
     p = project([], SECRETS);
     for (const [name, text] of Object.entries(FILES)) fs.writeFileSync(path.join(p.root, `${name}.json`), text);
+    fs.mkdirSync(path.join(p.root, 'ClaudeCode'));
+    fs.writeFileSync(path.join(p.root, 'ClaudeCode', 'managed-settings.json'), FILES.hooks);
     rows = p.child(
       `const out = { wired: D.REPO_CHECKS.includes(D.checkManagedSettings) };
       for (const n of ${JSON.stringify([...Object.keys(FILES), 'missing'])}) out[n] = D.checkManagedSettings({ file: n + '.json' });
+      // With no file given it reads managedSettingsFile(): asked as Windows, whose place follows a variable of this process.
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      process.env.ProgramFiles = ${JSON.stringify(p.root)};
+      out.byDefault = D.checkManagedSettings();
       console.log(JSON.stringify(out));`,
     );
   }, 60_000);
@@ -350,6 +360,13 @@ describe('ravenseat doctor: the managed settings file', () => {
   it('is quiet about hooks when the managed settings enable the plugin, and only then', () => {
     expect(rows.forced.map((r) => r.message)).toEqual([expect.stringContaining('allowManagedPermissionRulesOnly')]);
     expect(rows.turnedOff.map((r) => r.message)).toEqual([expect.stringContaining('allowManagedHooksOnly')]);
+  });
+
+  it('general-RV39: the key of the shipped plugin counts as enabled, and with no file given the documented one is read', () => {
+    expect(SHIPPED).toMatch(/^ravenseat@./);
+    expect(rows.shipped).toEqual([]);
+    expect(rows.byDefault).toHaveLength(1);
+    expect(rows.byDefault[0].message).toContain(path.join(p.root, 'ClaudeCode', 'managed-settings.json'));
   });
 
   it('a file that is missing, broken, empty or has neither setting gives no row', () => {

@@ -77,11 +77,13 @@ function answeredClosedBlock(o, resolved, queue) {
  * HF-FLOW-A: with `mergeHeld` (MERGE-HOLD-1 on) an IDLE line, whose next step is a merge that would exit 15, is no
  * item: it goes to the `display` array when one is given (a display line, no exit 13 wake). A task back from a park
  * with a re-entry conflict gets its REENTRY CONFLICT item (reentryConflictItems) instead of these lines.
+ * MERGE-HOLD-TASK-1: `holdOf` (cli/projects.mjs taskMergeHold) gives why one task is held back from merge, or null; its
+ * IDLE line goes to `display` too, with that reason and no merge command.
  * @param {object} queue
- * @param {{ now?: number, idleMin?: number, cli?: string, mergeHeld?: boolean, display?: string[]|null }} [opts]
+ * @param {{ now?: number, idleMin?: number, cli?: string, mergeHeld?: boolean, holdOf?: (o: object) => string|null, display?: string[]|null }} [opts]
  * @returns {string[]} one ACTION line per idle review task
  */
-function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravenseat', mergeHeld = false, display = null } = {}) {
+function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravenseat', mergeHeld = false, holdOf = () => null, display = null } = {}) {
   // stuck.reviewIdleMin 0 (or less) turns the lines off.
   if (!(Number(idleMin) > 0)) return [];
   const resolved = new Set(queue?.resolved ?? []);
@@ -128,7 +130,9 @@ function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravense
       out.push(`STUCK ${o.id}${since}: in review with block ${block.code}${block.note ? ` (${String(block.note).slice(0, 80)})` : ''}. Next: ${cli} show ${o.id}, then a fix round (${cli} resume ${o.id} --reason fix) or ${cli} unblock ${o.id} and merge.`);
     else if (round)
       out.push(`STALE ROUND ${o.id}${since}: ${roundText}. Next: check that its agent still works; if it is gone, ${cli} resume ${o.id} --reason fix --new-agent.`);
-    else if (mergeHeld) {
+    else if (holdOf(o)) {
+      if (Array.isArray(display)) display.push(`IDLE ${o.id}${since}: in review, nothing open on it; ${holdOf(o)}. ${cli} review-item ${o.id} meanwhile.`);
+    } else if (mergeHeld) {
       if (Array.isArray(display))
         display.push(`IDLE ${o.id}${since}: in review, nothing open on it; merges are held, so ${cli} merge ${o.id} waits for the hold to end (${cli} review-item ${o.id} meanwhile).`);
     } else

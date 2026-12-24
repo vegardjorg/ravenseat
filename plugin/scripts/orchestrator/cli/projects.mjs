@@ -619,7 +619,7 @@ export function cmdPause() {
   if (!a.includes('--drain'))
     die(
       `pause --drain [--reason "..."]: stop starting new tracks and let the running ones finish (${CLI} resume lifts it). ` +
-        `pause --merges [--reason "..."]: only merges wait while a push is tested (${CLI} pause --merges --off lifts it).`,
+        `pause --merges [--reason "..."]: only merges wait while a push is tested (${CLI} pause --merges --off lifts it); with --task <id> only that task's automatic merge waits.`,
     );
   const reason = reasonGiven()?.trim() || null;
   const d = edit((queue) => {
@@ -639,31 +639,110 @@ export function cmdPause() {
  * setting it again keeps the first `since` and the new reason, and moves `until` to MERGE_HOLD_MS from now.
  */
 function pauseMerges() {
+  if (a.includes('--task')) return pauseTaskMerge();
   if (a.includes('--off')) {
-    const was = edit((queue) => {
+    const { was, tasks } = edit((queue) => {
       const h = L.mergeHoldOf(queue);
-      delete queue.merge_hold;
-      return h;
+      // Per-task holds that cannot be read go here: this is the command that clears them.
+      const kept = holdStore(queue);
+      const live = kept.ok ? liveHolds(queue, kept.tasks) : {};
+      setHolds(queue, {}, live);
+      return { was: h, tasks: Object.keys(live) };
     });
-    if (!was) console.log('Merges are not held; nothing changed.');
-    else console.log(`Merge hold lifted (it was on since ${String(was.since).slice(0, 16).replace('T', ' ')} UTC). Merges go again.`);
+    const still = tasks.length ? ` still held back by --task: ${tasks.join(' ')}.` : '';
+    if (!was) console.log(`Merges are not held; nothing changed.${still}`);
+    else console.log(`Merge hold lifted (it was on since ${String(was.since).slice(0, 16).replace('T', ' ')} UTC). Merges go again.${still}`);
     return;
   }
   const reason = reasonGiven()?.trim() || null;
   const now = Date.now();
   const h = edit((queue) => {
     const was = L.mergeHoldOf(queue, now);
+    const tasks = queue.merge_hold?.tasks; // the holds on one task stand beside it
     queue.merge_hold = {
       since: was?.since ?? new Date(now).toISOString(),
       until: new Date(now + L.MERGE_HOLD_MS).toISOString(),
       reason: reason ?? was?.reason ?? null,
       by: byName(),
+      ...(tasks === undefined ? {} : { tasks }),
     };
     return queue.merge_hold;
   });
   console.log(
     `${L.mergeHoldLine({ merge_hold: h }, CLI, now)} Only merges wait; fill, start, receive, reviews, resume and continue go on.`,
   );
+}
+
+const plain = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+const UNREAD_HOLD = 'its merge hold cannot be read';
+
+/** The holds on single tasks, queue.merge_hold.tasks { <id>: { since, reason, by } }; ok false when they cannot be read. */
+function holdStore(queue) {
+  const h = queue?.merge_hold;
+  if (h == null) return { ok: true, tasks: {} };
+  if (!plain(h) || (h.tasks !== undefined && !plain(h.tasks))) return { ok: false, tasks: {} };
+  return { ok: true, tasks: h.tasks ?? {} };
+}
+
+/** The entries whose task still has something to hold: a merged, finished or removed task's entry goes at the next write. */
+function liveHolds(queue, tasks) {
+  const byId = new Map((queue.tasks ?? []).map((o) => [o.id, o]));
+  return Object.fromEntries(Object.entries(tasks).filter(([id]) => byId.has(id) && taskMergeHold(queue, byId.get(id))));
+}
+
+/** Writes the record: `top` is the hold on every merge ({} for none), `tasks` the holds on single tasks; empty: no record. */
+function setHolds(queue, top, tasks) {
+  const next = { ...top, ...(Object.keys(tasks).length ? { tasks } : {}) };
+  if (Object.keys(next).length) queue.merge_hold = next;
+  else delete queue.merge_hold;
+}
+
+/**
+ * MERGE-HOLD-TASK-1: why the automatic merges leave this task alone (`pause --merges --task <id>`), or null. Read by the
+ * pulse's auto batch and merge of one (cli/pulse/act.mjs) and `run --once --auto-merge`; a merge typed by hand never asks,
+ * and ends the hold: a merge after `since`, or a finished task, is no hold. One that cannot be read holds (fail closed).
+ * It has no end time, since it waits for an answer. Pure.
+ * @param {object} queue @param {{ id: string, status?: string, t_merge?: string }} task @returns {string|null}
+ */
+export function taskMergeHold(queue, task) {
+  if (!task || task.status === 'done' || task.status === 'cancelled') return null;
+  const store = holdStore(queue);
+  if (!store.ok) return `${UNREAD_HOLD} (${CLI} pause --merges --off clears it)`;
+  if (!Object.hasOwn(store.tasks, task.id)) return null;
+  const h = store.tasks[task.id];
+  const since = plain(h) && typeof h.since === 'string' ? Date.parse(h.since) : NaN;
+  if (Number.isNaN(since)) return `${UNREAD_HOLD} (${CLI} pause --merges --off --task ${task.id} lifts it)`;
+  const merged = Date.parse(task.t_merge ?? '');
+  if (Number.isFinite(merged) && merged > since) return null;
+  return `held back from automatic merge since ${h.since.slice(0, 16).replace('T', ' ')} UTC: ${h.reason ?? 'no reason given'} (${CLI} pause --merges --off --task ${task.id} lifts it)`;
+}
+
+/** `pause --merges [--off] --task <id> [--reason "<why>"]`: sets or lifts the hold on one task (taskMergeHold). */
+function pauseTaskMerge() {
+  const id = val('--task');
+  if (!id || id.startsWith('--')) die('pause --merges: --task takes one task id.');
+  const off = a.includes('--off');
+  const reason = (reasonGiven() ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  if (!off && (!reason || reason.startsWith('--'))) die('pause --merges --task needs --reason "<why>": the pulse shows it.');
+  const line = edit((queue) => {
+    const o = (queue.tasks ?? []).find((x) => x.id === id);
+    if (!o) die(`pause --merges: no task ${id}; nothing changed.`);
+    if (!off && (o.status === 'done' || o.status === 'cancelled')) die(`pause --merges: ${id} is ${o.status}; there is no merge to hold.`);
+    const { ok, tasks } = holdStore(queue);
+    if (!ok) die(`pause --merges: the holds on single tasks cannot be read; ${CLI} pause --merges --off clears them.`);
+    const was = taskMergeHold(queue, o);
+    const live = liveHolds(queue, tasks);
+    const { tasks: _old, ...top } = queue.merge_hold ?? {};
+    if (off) {
+      delete live[id];
+      setHolds(queue, top, live);
+      return was ? `${id} is no longer held back; the next pulse may merge it.` : `${id} is not held back; nothing changed.`;
+    }
+    const since = was && !was.startsWith(UNREAD_HOLD) ? live[id].since : new Date().toISOString();
+    setHolds(queue, top, { ...live, [id]: { since, reason, by: byName() } });
+    return `MERGE HOLD ${id}: ${taskMergeHold(queue, o)}. A merge typed by hand still goes and ends the hold; other tasks merge as before.`;
+  });
+  console.log(line);
 }
 
 /** `ravenseat resume` with no id (IN-18): lifts the drain. `resume <id>` is the fix round or continuation (cli/run.mjs). */
