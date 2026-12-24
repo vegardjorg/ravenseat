@@ -829,8 +829,8 @@ function showsMark(e, mark) {
  * the text (exact when the text starts at a row). `earlier`: the scheduled prompts from before the text
  * (scheduledBefore). `now` ends the wait for a queue entry that lost its dequeue. Pure.
  * PUSH-WORD-HOLD-1: with a word and newer lines also `later`, those lines ({ key, text: pushWords, typed: when the owner
- * typed it, ms or NaN }), `unread`: one more cannot be named, and `waiting`: because it is still in the input queue or on
- * its way in (else BLIND). With `holdMark` (a secret hold's code) `hold` is the same for the owner lines after the first
+ * typed it, ms or NaN }), `unread`: one more cannot be named, and `waiting`: because it is still in the input queue, on
+ * its way in, or just taken back to be edited (else BLIND). With `holdMark` (a secret hold's code) `hold` is the same for the owner lines after the first
  * deny of this guard that shows it, with `at`, that row's time, or null.
  * @returns {{ word: { key: string, at: string, line: string, pos: number }|null, newer: boolean,
  *   later?: { key: string, text: string, typed: number }[], unread?: boolean, waiting?: boolean,
@@ -849,6 +849,9 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
   // and `taken` holds the owner's entries a dequeue or remove took whose message has not come in yet.
   const queued = [];
   const taken = [];
+  // When the owner last took waiting messages back to edit them (popAll), ms, or null. Those were never sent, but one may
+  // come back as a stop: the push waits until an owner message typed after it comes in, at most QUEUED_MAX_MS.
+  let tookBack = null;
   const isSystem = (text) => chatRowWords(text) === null || isScheduledText(text, scheduled);
   const hash = (line) => shortHash(line, 32);
   const dropOwner = (test) => {
@@ -859,6 +862,7 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
   const take = (e, line, words, at, typed, start, upTo) => {
     if (words === null) return;
     if (words !== BLIND) for (const q of queued) if (q.at <= upTo) q.passed = true;
+    if (typed >= tookBack) tookBack = null;
     const key = typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hash(line)}`;
     const add = (s) => {
       if (words === BLIND) s.blind = true;
@@ -896,9 +900,9 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
         const q = takeQueued(queued, e.content, isSystem);
         if (q && !q.system && !q.blind) taken.push(q);
       } else if (e.operation === 'popAll') {
-        // The owner took the waiting messages back to edit them: what they meant to say is not known yet.
-        taken.push(...queued.filter((q) => !q.system));
-        queued.length = 0;
+        // The owner's own go back into the input field; Claude Code's stay in the queue.
+        if (queued.some((q) => !q.system)) tookBack = Date.parse(e.timestamp ?? ''); // node-safety-ok: NaN keeps waiting
+        dropOwner(() => true);
       }
       continue;
     }
@@ -948,7 +952,8 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
   // never ends the wait: a stop typed during a long agent call is unread for as long as the call runs. An entry whose time
   // (or `now`) is no number keeps waiting.
   const left = queued.filter((q) => !q.system && !(q.passed && now - q.at > QUEUED_MAX_MS));
-  const waiting = taken.length > 0 || left.some((q) => !q.blind);
+  const editing = tookBack !== null && !(now - tookBack > QUEUED_MAX_MS);
+  const waiting = taken.length > 0 || editing || left.some((q) => !q.blind);
   const blind = left.some((q) => q.blind);
   const newer = since.later.length > 0 || since.blind || blind || waiting;
   const state = (s) => ({ later: s.later, unread: s.blind || blind || waiting, waiting });

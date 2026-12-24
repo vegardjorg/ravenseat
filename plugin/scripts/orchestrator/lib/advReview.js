@@ -50,6 +50,8 @@ const MAX_AGENTS = 2;
 const RETRY_COMMITS = 5;
 /** An agent with no answer after this is named as missing. */
 const ANSWER_MIN = 30;
+/** An agent this session should start, but whose start line no pulse ever printed (started from the board), is given up after this. */
+const TOLD_HOURS = 3;
 /** A start that has not finished preparing, or a run that never claimed its place, is given up after this. */
 const PREPARE_MIN = 10;
 /** Parts per review. Why 3: about 120k tokens of diff at XR.DIFF_MAX_BYTES each, which one agent can still read. */
@@ -851,8 +853,9 @@ function finish(d, s) {
  */
 function gaveUp(a, { now, alive }) {
   const late = (since, min) => now - msOf(since) >= min * MIN;
-  // An agent this session starts: its time counts from when the session was told.
-  if (a.session) return a.told && late(a.told, ANSWER_MIN) ? `no answer within ${ANSWER_MIN} minutes` : null;
+  // An agent this session starts: its time counts from when the session was told, and it is told within TOLD_HOURS or never.
+  if (a.session && !a.told) return late(a.at, TOLD_HOURS * 60) ? `it was never started: no pulse told the session to within ${TOLD_HOURS} hours` : null;
+  if (a.session) return late(a.told, ANSWER_MIN) ? `no answer within ${ANSWER_MIN} minutes` : null;
   if (a.pid ? !alive({ pid: a.pid, started: a.at }) : late(a.at, PREPARE_MIN)) return 'its run stopped before it answered';
   return late(a.at, ANSWER_MIN + 2) ? `no answer within ${ANSWER_MIN} minutes` : null; // its own time limit did not end it
 }
@@ -867,8 +870,8 @@ function settle(d, run) {
   }
   for (const [name, a] of Object.entries(run.agents)) {
     if (a.state !== 'waiting') continue;
-    if (a.session && !a.told) continue;
     const reason = gaveUp(a, { now, alive: d.alive });
+    if (a.session && !a.told && !reason) continue;
     const answer = a.session ? d.sessionAnswer({ id: run.id, from: a.at, late: reason !== null }) : null;
     const result = answer ? saveAnswer(d, run.id, name, answer.text) : reason && { state: 'missing', reason };
     // The run may have written its answer since the state was read: then settleAgent changes nothing.
@@ -1014,14 +1017,15 @@ function sessionAnswer({ id, from, late }, { rows, agentOf }) {
   return null;
 }
 
-/** A waiter that has beaten within this will run the next tick (cli/wait.mjs beats every minute or so). */
+/** A pulse waiter that has beaten within this will run the next tick (cli/wait.mjs beats every minute or so). */
 const BEAT_MS = 5 * MIN;
 /** How far back the time log is read for the type of an agent that hands back. */
 const TYPE_MS = 24 * 60 * MIN;
 
 /**
  * Why the hook holds the hand-back of the Claude agent of a review, or null to let it through (lib/reportJoin.js
- * onMessage): its answer is in the joint list, which comes as the one wake-up. Held only while a waiter brings that list;
+ * onMessage): its answer is in the joint list, which comes as the one wake-up. Held only while `wait --pulse` brings that list
+ * (a plain wait never does; a heartbeat with no mode, from an older version, counts as plain);
  * the answer is read from the agent's transcript, so nothing is lost. Only for the reviewer: typeOf(from) is the sender's
  * agent type in the time log since then, and another type, or none, is let through. Reads only.
  */
@@ -1033,7 +1037,7 @@ function holdHandBack({ folder, mission, text, typeOf, now = Date.now() }) {
   const a = s.running?.id === id ? ofSession(s.running)?.[1] : null;
   if (!a || a.state === 'missing') return null;
   const beat = require('./store/fileBackend.js').readJson(path.join(folder, 'wait-heartbeat.json'), { onCorrupt: 'empty', fallback: null });
-  if (!(now - msOf(beat?.beatAt) < BEAT_MS)) return null;
+  if (beat?.mode !== 'pulse' || !(now - msOf(beat.beatAt) < BEAT_MS)) return null;
   return `The Claude answer of ${id} is in. It comes with the other agents' answers in one list; nothing is lost and nothing to do.`;
 }
 

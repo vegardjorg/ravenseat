@@ -59,8 +59,9 @@
 // holder started before the last boot (lib/pidIdentity.js holderAlive), or whose holder has not beaten for
 // BEAT_STALE_MS (90 s, 3 beats) is taken over (LH-5: a reaped waiter's pid reused by another process). A wait.lock file
 // from an older version is honoured the same way. The lock and the heartbeat are removed on
-// exit, SIGINT and SIGTERM. The heartbeat <dataFolder>/wait-heartbeat.json ({ pid, startedAt, beatAt }) is
-// rewritten every 30 s; the board shows "Orchestrator listening" while it is fresh.
+// exit, SIGINT and SIGTERM. The heartbeat <dataFolder>/wait-heartbeat.json ({ pid, startedAt, beatAt, mode }) is
+// rewritten every 30 s; the board shows "Orchestrator listening" while it is fresh, and lib/advReview.js holds a review
+// answer only while its mode is 'pulse'.
 //
 // Watching: fs.watch on the data folder (queue.json is replaced by a rename, so the folder is watched, not the file)
 // plus a stat every 2 s, because fs.watch is unreliable on Windows and network drives.
@@ -343,6 +344,11 @@ function runWakeStep(scratch) {
   });
 }
 
+/** What the heartbeat file holds: this waiter, now, and its mode (a plain waiter runs no pulse). Exported for tests. */
+export function heartbeat({ startedAt, pulse }) {
+  return { pid: process.pid, startedAt, beatAt: new Date().toISOString(), mode: pulse ? 'pulse' : 'plain' };
+}
+
 /** Removes a file only when it is ours (a waiter that took over a stale lock must not lose it to the old one). */
 function removeOwn(file) {
   try {
@@ -406,7 +412,7 @@ export async function cmdWait() {
       write: () =>
         require('./lib/store/fileBackend.js').writeText(
           HEARTBEAT,
-          JSON.stringify({ pid: process.pid, startedAt, beatAt: new Date().toISOString() }) + '\n',
+          JSON.stringify(heartbeat({ startedAt, pulse })) + '\n',
           { mkdir: false },
         ),
     });

@@ -1,0 +1,1 @@
+Fixed: a Claude review answer wakes a session that runs plain `ravenseat wait`, a review from the board that no session ever started ends after 3 hours, a queued message you took back no longer holds a later "push", and the code triage of a pack also checks the pack's own files.

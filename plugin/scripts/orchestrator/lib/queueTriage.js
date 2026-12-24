@@ -230,6 +230,18 @@ function partsNeedingTriage(o, queue, { now, setup, partMtimeMs = () => null }) 
   return out;
 }
 
+/** Every path a task touches or reads, not only owned_files (AUD-B1-5, 13a). */
+const pathsOf = (o) => [...new Set(['owned_files', 'shared_patch', 'hotspot_patch', 'reads']
+  .flatMap((k) => (Array.isArray(o?.[k]) ? o[k] : []))
+  .filter((f) => typeof f === 'string' && f.trim()))];
+
+/** Why the paths may have changed since `base`, or null when git says they have not. */
+function changedWhy(base, paths, commitsSince) {
+  const n = commitsSince(base, paths);
+  if (typeof n !== 'number' || !Number.isFinite(n)) return 'git could not count the commits';
+  return n > 0 ? `an owned file changed since ${base.slice(0, 12)}` : null;
+}
+
 /**
  * TRIAGE-SKIP-1: may this task get a ready verdict from code, with no triage agent? Yes only when every owned path (a
  * file or a folder) has zero commits on the base branch between the task's base and now: the code it was written
@@ -259,6 +271,14 @@ function codeVerdict(o, queue, { now = Date.now(), setup, planNeed = false, head
     const checked = parts.map((p) => ({ id: p.id, ...(p.task ? codeVerdict(p.task, queue, { now, setup, headAt, commitsSince }) : no(p.reason)) }));
     const failed = checked.find((c) => !c.skip);
     if (failed) return no(`part ${failed.id}: ${failed.why}`);
+    // What the pack holds beside the checked parts (a path added to the pack itself, or from a part that needs no verdict
+    // alone) is checked from the base of every checked part, so from the oldest one.
+    const covered = new Set(parts.flatMap((p) => pathsOf(p.task)));
+    const own = pathsOf(o).filter((f) => !covered.has(f));
+    for (const base of own.length ? new Set(checked.map((c) => c.base)) : []) {
+      const why = changedWhy(base, own, commitsSince);
+      if (why) return no(`the pack's own files: ${why}`);
+    }
     return { skip: true, base: checked[0].base, note: checked.map((c) => `${c.id}: ${c.note}`).join('; ') };
   }
   const added = ms(o?.added_at);
@@ -268,10 +288,6 @@ function codeVerdict(o, queue, { now = Date.now(), setup, planNeed = false, head
   // AUD-B1-5 (13a): a stale or done verdict waits on the owner's answer; a code "ready" must never replace it.
   if (isObject(o?.triage) && (o.triage.verdict === 'stale' || o.triage.verdict === 'done')) return no(`the last verdict is ${o.triage.verdict}; the owner decides`);
   if (!(Array.isArray(o?.owned_files) ? o.owned_files : []).some((f) => typeof f === 'string' && f.trim())) return no('no owned files');
-  // Every path the task touches or reads counts, not only owned_files (AUD-B1-5, 13a).
-  const paths = [...new Set(['owned_files', 'shared_patch', 'hotspot_patch', 'reads']
-    .flatMap((k) => (Array.isArray(o?.[k]) ? o[k] : []))
-    .filter((f) => typeof f === 'string' && f.trim()))];
   const last = isObject(o?.triage) && typeof o.triage.head === 'string' && o.triage.head ? o.triage : null;
   const baseAt = last ? Math.max(added, verdictTime(o)) : added;
   const tasks = queue?.tasks ?? [];
@@ -291,9 +307,8 @@ function codeVerdict(o, queue, { now = Date.now(), setup, planNeed = false, head
   }
   const base = last ? last.head : proposedAt ?? headAt(new Date(added).toISOString());
   if (typeof base !== 'string' || !base) return no('no base sha');
-  const n = commitsSince(base, paths);
-  if (typeof n !== 'number' || !Number.isFinite(n)) return no('git could not count the commits');
-  if (n > 0) return no(`an owned file changed since ${base.slice(0, 12)}`);
+  const why = changedWhy(base, pathsOf(o), commitsSince);
+  if (why) return no(why);
   return { skip: true, base, note: `owned files unchanged since ${base.slice(0, 12)}` };
 }
 
