@@ -28,10 +28,10 @@ const { execFileSync } = require('node:child_process');
  */
 const PROGRAMS = Object.freeze({
   claude: { exe: /^claude(?:\.exe)?$/i, bin: 'claude', script: /@anthropic-ai[\\/]claude-code[\\/]/i },
-  // Codex's own helpers and per-platform programs by name (codex-command-runner.exe, codex-linux-sandbox, which Linux
-  // cuts to 15 characters, codex-x86_64-pc-windows-msvc.exe), never every name that starts with codex.
+  // Codex's own programs, helpers and per-platform names (codex-exec, codex-app-server and codex-linux-sandbox, which Linux
+  // cuts to 15 characters, codex-acp in an editor, codex-x86_64-pc-windows-msvc.exe), never every name that starts with codex.
   codex: {
-    exe: /^codex(?:-command-runner|-command-r|-linux-san(?:dbox)?|-windows-sandbox(?:-setup)?|-(?:x86_64|aarch64)[\w-]*)?(?:\.exe)?$/i,
+    exe: /^codex(?:-command-runner|-command-r|-linux-san(?:dbox)?|-windows-sandbox(?:-setup)?|-exec|-app-server?|-acp|-(?:x86_64|aarch64)[\w-]*)?(?:\.exe)?$/i,
     bin: 'codex',
     script: /@openai[\\/]codex[\\/]/i,
   },

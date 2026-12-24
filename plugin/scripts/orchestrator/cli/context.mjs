@@ -313,7 +313,8 @@ export function readCursor() {
     return null;
   }
 }
-let hostRefusalSaid = false; // the refusal line below, once per command
+const sayOnStderr = (line) => console.error(line);
+const refusalSaidTo = new WeakSet(); // the refusal line below, once per command to each `say`
 /**
  * Updates the cursor (session name: --session, otherwise QUEUE_SESSION, otherwise the previous). An error never stops the
  * queue. HN-1 (owner 18.12): it also records the host client (`host`: --host, otherwise RAVENSEAT_HOST, otherwise the
@@ -321,9 +322,9 @@ let hostRefusalSaid = false; // the refusal line below, once per command
  * currentHost() reads. A client that cannot host, or a claim to be Claude Code from under another client (HOST-ID-1), is
  * refused: the cursor is not written (null). With `strict` the error is thrown, so `orchestrator pulse` stops on it; any
  * other command says it in one line on stderr (its --json answer stays clean) and goes on with the recorded host.
- * `above`: the lookup of the programs above this command (default: the machine's process list; tests).
+ * `above`: the lookup of the programs above this command (default: the machine's process list; tests). `say`: takes that line.
  */
-export function pulseCursor(event, { strict = false, above = null } = {}) {
+export function pulseCursor(event, { strict = false, above = null, say = sayOnStderr } = {}) {
   if (process.env.QUEUE_TICK === 'run-once') return null; // STALL-1: a run --once tick's steps are not the orchestrator's pulse
   const previous = readCursor();
   let m;
@@ -333,8 +334,8 @@ export function pulseCursor(event, { strict = false, above = null } = {}) {
     m.host = require('./lib/clients/index.js').cursorHost({ flag: val('--host'), previous, sameSession, above });
   } catch (e) {
     if (strict) throw e;
-    if (!hostRefusalSaid) console.error(`NOTE: the orchestrator marker is unchanged (host ${previous?.host ?? 'not recorded'}): ${e?.message ?? e}`);
-    hostRefusalSaid = true;
+    if (!refusalSaidTo.has(say)) say(`NOTE: the orchestrator marker is unchanged (host ${previous?.host ?? 'not recorded'}): ${e?.message ?? e}`);
+    refusalSaidTo.add(say);
     return null;
   }
   try {
