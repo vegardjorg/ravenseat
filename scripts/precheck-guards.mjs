@@ -6,7 +6,7 @@
 //        npm run test:guards (scripts/test-phases.mjs) adds --store-register: the store register check whatever changed,
 //        --register-cases: every case of the register test files (REGISTER_TESTS), without starting vitest (esbuild, which
 //        reads the TypeScript, is a child process), and --changed: it asks git for the changed code files itself
-//        (scripts/lib/changedCodeFiles.mjs), so their number has no limit from the command line.
+//        (scripts/lib/guardChangedFiles.mjs), so their number has no limit from the command line.
 //
 // Runs hermeticEnv (HE-1), renameGuard, noRawQueueSeed (SEED-QUEUE-2), GATE-23 path lists on changed plugin/scripts
 // files (PRECHECK-GUARDS-QUOTEPATH-1), the settings doc row and sink register row on changed files
@@ -582,7 +582,7 @@ function onceUnresolved(problems) {
   return problems.filter((p) => !UNRESOLVED.test(p) || (!seen.has(p) && seen.add(p)));
 }
 
-/** test:guards' argument: also check every changed code file (scripts/lib/changedCodeFiles.mjs). */
+/** test:guards' argument: also check every changed code file (scripts/lib/guardChangedFiles.mjs). */
 export const CHANGED_FLAG = '--changed';
 
 /** test:guards' argument: run the store register check whatever changed. */
@@ -793,7 +793,7 @@ if (isMain) {
     fs.writeSync(2, `${redLines([...problems, ...cases, ended]).join('\n')}\n`);
   });
   if (args.includes(CHANGED_FLAG)) {
-    const changed = (await import('./lib/changedCodeFiles.mjs')).changedCodeFiles(REPO);
+    const changed = (await import('./lib/guardChangedFiles.mjs')).changedCodeFiles(REPO);
     problems.push(...changed.problems);
     files.push(...changed.files);
     notes.push(`changed files: ${changed.files.length} code files checked, ${changed.base ? `all since ${changed.base}` : 'only the uncommitted ones: no origin/main or main here'}`);

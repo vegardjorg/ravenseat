@@ -68,7 +68,7 @@ it('--changed is red on the last file of a list over 24,000 characters and on an
       expect(r.stderr + r.status).toBe('0');
     };
     const run = () => spawnSync(process.execPath, ['scripts/precheck-guards.mjs', '--changed'], { cwd: tmp, encoding: 'utf8', env, timeout: 30000, windowsHide: true });
-    for (const rel of ['scripts/precheck-guards.mjs', 'scripts/lib/changedCodeFiles.mjs', 'scripts/lib/repoGuardScans.mjs', 'scripts/lib/e2eFiles.mjs', 'scripts/test-pools.mjs', ...['hermeticEnv', 'rawQueueSeed', 'renameAllowed', 'e2eFiles'].map((b) => `tests/orchestrator/__tests__/redteam/${b}.baseline.json`)]) put(rel, fs.readFileSync(path.join(REPO, rel), 'utf8'));
+    for (const rel of ['scripts/precheck-guards.mjs', 'scripts/lib/guardChangedFiles.mjs', 'scripts/lib/repoGuardScans.mjs', 'scripts/lib/e2eFiles.mjs', 'scripts/test-pools.mjs', ...['hermeticEnv', 'rawQueueSeed', 'renameAllowed', 'e2eFiles'].map((b) => `tests/orchestrator/__tests__/redteam/${b}.baseline.json`)]) put(rel, fs.readFileSync(path.join(REPO, rel), 'utf8'));
 
     // No repo at all: every git call fails, and the check is not green.
     const noGit = run();

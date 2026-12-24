@@ -85,8 +85,8 @@ test('the real check is wired: npm run test:guards runs the store register check
   const { guardExtraSteps } = await import('../../scripts/test-phases.mjs');
   const { checkStoreRegister, STORE_REGISTER_FLAG } = await import('../../scripts/precheck-guards.mjs');
   const S = await import('../../scripts/lib/storeRegisterScan.mjs');
-  // With no changed file at all: the flag alone starts it.
-  const step = guardExtraSteps({ changed: [] }).find((s) => s.args[0].endsWith('precheck-guards.mjs'));
+  // The step always has the flag, and the flag alone starts the check, whatever changed.
+  const step = guardExtraSteps().find((s) => s.args[0].endsWith('precheck-guards.mjs'));
   assert.ok(step?.args.includes(STORE_REGISTER_FLAG), 'npm run test:guards no longer runs the store register check');
   const main = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'precheck-guards.mjs'), 'utf8');
   assert.match(main, /await checkStoreRegister\(files, \{ always: args\.includes\(STORE_REGISTER_FLAG\)[,\s]/, 'precheck-guards.mjs no longer runs the check on the flag');
