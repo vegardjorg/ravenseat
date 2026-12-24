@@ -178,7 +178,8 @@ function currentHost({ env = process.env, cursor, folder } = {}) {
 /**
  * Why a claim to be the default client is refused, or null (HOST-ID-1, owner decision om-901cafd0f9ea). Another client
  * anywhere above the command refuses it, also with the default client's own program nearer. An unclear chain (cut, or
- * not readable) refuses it only while another client is the recorded host; else it is accepted, as before the check.
+ * not readable) refuses it only while another client is the recorded host; else it is accepted, as before the check. That
+ * refusal names the way on, so a terminal hostProcess.js does not know never locks the owner out.
  * @param {{ clients: string[], complete: boolean }} above lib/hostProcess.js programsAbove
  * @param {string} recorded the recorded host id ('' for none)
  */
@@ -188,7 +189,7 @@ function claimRefusal(above, recorded) {
   const other = above.clients.find((x) => x !== claim);
   if (other) return `This command runs under "${other}", so it cannot make "${claim}" the orchestrator's host. ${from}`;
   if (recorded && recorded !== claim && !above.complete)
-    return `The recorded host is "${recorded}", and the programs above this command do not show who started it, so the host does not change to "${claim}". ${from}`;
+    return `The recorded host is "${recorded}", and the programs above this command do not show who started it, so the host does not change to "${claim}". ${from} If this is your own terminal, run "ravenseat orchestrator stop" first, then the same command again.`;
   return null;
 }
 
@@ -199,20 +200,21 @@ function claimRefusal(above, recorded) {
  * without `host: true` or an unknown one, so the cursor never names a client that cannot host.
  *
  * HOST-ID-1: the default client is a claim whichever way it comes (flag, variable or fallback), and a claim the programs
- * above the command do not support throws (claimRefusal). They are looked up only when the host or the session name
- * differs from the record. RAVENSEAT_HOST naming the default is ignored while another client is recorded.
- * @param {{ flag?: string|null, env?: object, previous?: object|null, sameSession?: boolean, session?: string|null,
- *   above?: () => { clients: string[], complete: boolean } }} [opts] session: the session name about to be recorded;
- *   above: the lookup (default: this machine's process list; tests)
+ * above the command do not support throws (claimRefusal). They are not looked up while the same live session keeps the
+ * same host. An expired cursor is nobody's session, so its old name is checked like a new one (owner decision
+ * om-2b80075485dc). RAVENSEAT_HOST naming the default is ignored while another client is recorded.
+ * @param {{ flag?: string|null, env?: object, previous?: object|null, sameSession?: boolean,
+ *   above?: () => { clients: string[], complete: boolean } }} [opts] sameSession: the previous cursor has not expired and
+ *   has the session name about to be recorded; above: the lookup (default: this machine's process list; tests)
  * @returns {string}
  */
-function cursorHost({ flag = null, env = process.env, previous = null, sameSession = false, session = null, above = null } = {}) {
+function cursorHost({ flag = null, env = process.env, previous = null, sameSession = false, above = null } = {}) {
   const claim = ADAPTERS[0].id;
   const recorded = hostIdOf(previous?.host);
   let fromEnv = hostIdOf(env?.[HOST_ENV]);
   if (fromEnv === claim && recorded && recorded !== claim) fromEnv = '';
   const id = host(hostIdOf(flag) || fromEnv || (sameSession ? recorded : '') || claim).id;
-  if (id !== claim || (recorded === claim && session != null && previous.session === session)) return id;
+  if (id !== claim || (sameSession && recorded === claim)) return id;
   const HP = require('../hostProcess.js');
   const why = claimRefusal(above ? above() : HP.programsAbove(HP.readProcesses()), recorded);
   if (why) throw new Error(why);

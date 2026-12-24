@@ -8,30 +8,48 @@
 //   readProcesses()          the process list, or null when it cannot be read (one query, about a second on Windows)
 //   chainAbove(list, pid)    the rows from pid up to the root
 //   programsAbove(list)      { clients, complete }: the clients above, and whether the chain reaches a terminal or desktop
+//   programLines(list)       the same chain as "<process number> <program name>" lines (ravenseat orchestrator programs)
 //
 // Limits: a layer, not a wall. A program that starts its command through the desktop itself, or edits the marker, is not
 // seen. A terminal that is not in TERMINAL_OR_DESKTOP makes the chain unclear, which only matters while another client is
 // the recorded host.
-// Used by: lib/clients/index.js, cli/ghWrite.mjs. Tested in: tests/orchestrator/lib/__tests__/hostProcess.test.ts.
+// Used by: lib/clients/index.js, cli/ghWrite.mjs, cli/orchestrator.mjs. Tested in: tests/orchestrator/lib/__tests__/hostProcess.test.ts.
 // =============================================================
 'use strict';
 
 const { execFileSync } = require('node:child_process');
 
-/** Per client id: its program's name, and its script when it runs behind node (an npm install). */
+/**
+ * Per client id: its program's name, and behind node (an npm install) its command's name and its package's folder. Only
+ * the client itself: a script of someone else's named codex-review is not Codex.
+ */
 const PROGRAMS = Object.freeze({
-  claude: { exe: /^claude(?:\.exe)?$/i, script: /@anthropic-ai[\\/]claude-code[\\/]/i },
-  // Codex starts commands through helpers of its own (codex-command-runner.exe), so its prefix counts too.
-  codex: { exe: /^codex(?:-[\w-]+)?(?:\.exe)?$/i, script: /@openai[\\/]codex[\\/]/i },
-  antigravity: { exe: /^agy(?:\.exe)?$/i, script: null },
+  claude: { exe: /^claude(?:\.exe)?$/i, bin: 'claude', script: /@anthropic-ai[\\/]claude-code[\\/]/i },
+  // Codex's own helpers and per-platform programs by name (codex-command-runner.exe, codex-linux-sandbox, which Linux
+  // cuts to 15 characters, codex-x86_64-pc-windows-msvc.exe), never every name that starts with codex.
+  codex: {
+    exe: /^codex(?:-command-runner|-command-r|-linux-san(?:dbox)?|-windows-sandbox(?:-setup)?|-(?:x86_64|aarch64)[\w-]*)?(?:\.exe)?$/i,
+    bin: 'codex',
+    script: /@openai[\\/]codex[\\/]/i,
+  },
+  antigravity: { exe: /^agy(?:\.exe)?$/i, bin: 'agy', script: null },
 });
 
 /**
  * Where a chain that was not cut ends. On Windows the program that started explorer.exe has always exited, so the end of
- * the list says nothing: the chain must hold one of these. Linux cuts a name to 15 characters.
+ * the list says nothing: the chain must hold one of these: a desktop, a terminal, or an editor with a terminal in it (an
+ * editor started from a shell that has exited has no desktop above it). Linux cuts a name to 15 characters. conhost.exe
+ * is not here: it hosts any console program, also one nobody sees.
  */
-const TERMINAL_OR_DESKTOP =
-  /^(?:(?:explorer|windowsterminal|sshd)(?:\.exe)?|sshd-session|login|terminal|iterm2|gnome-terminal.*|gnome-shell|plasmashell|konsole|xterm|alacritty|kitty|ghostty|wezterm-gui)$/i;
+const TERMINAL_OR_DESKTOP = new RegExp(
+  `^(?:${[
+    'explorer|windowsterminal|sshd|sshd-session|login|terminal|gnome-shell|plasmashell',
+    'iterm2|gnome-terminal.*|konsole|xterm|xfce4-terminal|alacritty|kitty|ghostty|wezterm-gui|mintty|conemu(?:64)?|tabby|hyper',
+    'code|code - insiders|code helper.*|code - insiders helper.*|codium|vscodium|cursor|cursor helper.*|windsurf|zed',
+    '(?:idea|webstorm|pycharm|rider|goland|phpstorm|clion)(?:64)?|devenv',
+  ].join('|')})(?:\\.exe)?$`,
+  'i',
+);
 
 const RUNTIME = /^(?:node|nodejs|bun)(?:\.exe)?$/i;
 const FLAG_WITH_VALUE = /^(?:-r|--require|--import|--loader|--experimental-loader|-C|--conditions)$/;
@@ -63,19 +81,33 @@ function readProcesses() {
       return Array.isArray(parsed) ? parsed : [parsed];
     }
     // -ww: the whole command line (ps cuts it to the screen width otherwise, and the --post may be in the cut part).
-    const out = execFileSync('ps', ['-ww', '-eo', 'pid=,ppid=,comm=,args='], { encoding: 'utf8', timeout: 45_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-    const list = [];
-    for (const l of out.split('\n')) {
-      const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(l);
-      if (m) list.push({ pid: Number(m[1]), ppid: Number(m[2]), name: m[3], cmd: m[4] });
-    }
-    return list;
+    const ps = (columns) =>
+      execFileSync('ps', ['-ww', '-eo', columns], { encoding: 'utf8', timeout: 45_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    return parsePs(ps('pid=,ppid=,comm='), ps('pid=,args='));
   } catch {
     return null; // error-ignored: null is the answer "could not be read", and both callers treat it as unclear
   }
 }
 
-/** The rows from `pid` up to the root, nearest first. */
+/**
+ * The rows from two ps answers. Two, because a name can hold spaces (on macOS it is the program's whole path), so in one
+ * line nothing says where the name ends and the command line starts.
+ */
+function parsePs(names, commands) {
+  const cmds = new Map();
+  for (const l of commands.split('\n')) {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(l);
+    if (m) cmds.set(m[1], m[2]);
+  }
+  const list = [];
+  for (const l of names.split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*\S)\s*$/.exec(l);
+    if (m) list.push({ pid: Number(m[1]), ppid: Number(m[2]), name: m[3], cmd: cmds.get(m[1]) ?? '' });
+  }
+  return list;
+}
+
+/** The rows from `pid` up to the root, nearest first, as the process numbers link them (programsAbove also cuts a reused number). */
 function chainAbove(list, pid = process.ppid) {
   const byPid = new Map(list.filter((p) => p && Number.isFinite(Number(p.pid))).map((p) => [Number(p.pid), p]));
   const chain = [];
@@ -102,10 +134,28 @@ function scriptOf(p) {
 function clientOfProcess(p) {
   const name = baseName(p.name);
   const script = scriptOf(p);
-  const scriptName = script == null ? null : baseName(script).replace(/\.[cm]?js$/i, '');
   for (const [id, x] of Object.entries(PROGRAMS))
-    if (x.exe.test(name) || (script != null && (x.exe.test(scriptName) || x.script?.test(script)))) return id;
+    if (x.exe.test(name) || (script != null && (baseName(script).toLowerCase() === x.bin || x.script?.test(script)))) return id;
   return null;
+}
+
+/**
+ * The real chain above `pid`. Windows keeps the parent's number after it exits and can give the number to a new program:
+ * a "parent" that started after its child is not its parent, so the chain ends below it.
+ */
+function realChain(list, pid) {
+  const chain = chainAbove(list, pid);
+  const cut = chain.findIndex((p, i) => i > 0 && p.started != null && chain[i - 1].started != null && Number(p.started) > Number(chain[i - 1].started));
+  return cut < 0 ? chain : chain.slice(0, cut);
+}
+
+/**
+ * `ravenseat orchestrator programs`: one "<process number> <program name>" line per program above the command, nearest
+ * first. Never a command line or a folder (either can hold a secret or a user name). null: the list cannot be read.
+ */
+function programLines(list, { pid = process.ppid } = {}) {
+  if (!Array.isArray(list)) return null;
+  return realChain(list, pid).map((p) => `${Number(p.pid)} ${baseName(p.name).replace(/\p{Cc}/gu, '')}`);
 }
 
 /**
@@ -117,15 +167,11 @@ function clientOfProcess(p) {
  */
 function programsAbove(list, { pid = process.ppid } = {}) {
   if (!Array.isArray(list)) return { clients: [], complete: false };
-  const chain = chainAbove(list, pid);
-  // Windows keeps the parent's number after it exits and can give the number to a new program: a "parent" that started
-  // after its child is not its parent, so the chain ends below it.
-  const cut = chain.findIndex((p, i) => i > 0 && p.started != null && chain[i - 1].started != null && Number(p.started) > Number(chain[i - 1].started));
-  const real = cut < 0 ? chain : chain.slice(0, cut);
+  const real = realChain(list, pid);
   return {
     clients: [...new Set(real.map(clientOfProcess).filter(Boolean))],
     complete: real.some((p) => TERMINAL_OR_DESKTOP.test(baseName(p.name))),
   };
 }
 
-module.exports = { PROGRAMS, readProcesses, chainAbove, clientOfProcess, programsAbove };
+module.exports = { PROGRAMS, readProcesses, parsePs, chainAbove, clientOfProcess, programLines, programsAbove };

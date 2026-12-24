@@ -12,7 +12,9 @@ import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
+import { project, registerTempCleanup, RESULT, task } from '../../__tests__/helpers/queueAttemptProject';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
@@ -20,6 +22,7 @@ const QUEUE_MJS = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scr
 const GIT_ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', '-c', 'core.autocrlf=false'];
 const LOCK_FILE = '.lockRunOnce';
 
+registerTempCleanup();
 const temps: string[] = [];
 afterAll(() => {
   for (const d of temps) {
@@ -174,7 +177,7 @@ describe('the orchestrator marker records the host (HN-1)', { concurrent: true, 
     expect(same.out).toMatch(REFUSED);
     expect(marker(s.folder)).toBe(before);
     // ... while a new session records the default host, and its next pulse without --host keeps it. (From a recorded codex
-    // that depends on the programs above the command, HOST-ID-1: clientContract.test.ts.)
+    // that depends on the programs above the command, HOST-ID-1: 'from a recorded codex ...' below.)
     const n = setup({ cursor: { session: 'orch', updated: minAgo(5), event: 'pulse' } });
     const fresh = await n.run(['orchestrator', 'pulse', '--session', 'orch 2'], NO_HOST);
     expect(fresh.code, fresh.out).toBe(0);
@@ -185,11 +188,13 @@ describe('the orchestrator marker records the host (HN-1)', { concurrent: true, 
   });
 
   // HOST-ID-1 through the real entry and the real process list: a program named codex starts the command. The programs
-  // are small scripts behind node (codex.js, claude.js), which is how an npm install of either client runs.
-  const under = (s: ReturnType<typeof setup>, programs: string[], args: string[]) =>
+  // are small scripts behind node in the client's own package folder, which is how an npm install of either client runs.
+  const PACKAGE_SCRIPT = { codex: '@openai/codex/bin/codex.js', claude: '@anthropic-ai/claude-code/cli.js' };
+  const under = (s: { folder: string; env: NodeJS.ProcessEnv }, programs: (keyof typeof PACKAGE_SCRIPT)[], args: string[]) =>
     new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
       const files = programs.map((name) => {
-        const file = path.join(s.folder, `${name}.js`);
+        const file = path.join(s.folder, 'node_modules', PACKAGE_SCRIPT[name]);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(
           file,
           "const r = require('node:child_process').spawnSync(process.execPath, process.argv.slice(2), { stdio: 'inherit', windowsHide: true });\nprocess.exit(r.status ?? 1);\n",
@@ -204,12 +209,21 @@ describe('the orchestrator marker records the host (HN-1)', { concurrent: true, 
   it('orchestrator pulse stops when a codex program is above it, also with a claude program in between', async () => {
     const s = setup({ cursor: { session: 'orch', updated: minAgo(5), event: 'pulse', host: 'claude' } });
     const before = marker(s.folder);
-    for (const programs of [['codex'], ['codex', 'claude']]) {
-      const r = await under(s, programs, ['orchestrator', 'pulse', '--session', 'orch 2', '--host', 'claude']);
+    for (const programs of [['codex'], ['codex', 'claude']] as const) {
+      const r = await under(s, [...programs], ['orchestrator','pulse', '--session', 'orch 2', '--host', 'claude']);
       expect(r.code, r.stdout + r.stderr).toBe(1);
       expect(r.stderr).toMatch(/This command runs under "codex", so it cannot make "claude" the orchestrator's host/);
       expect(marker(s.folder)).toBe(before);
     }
+  });
+
+  it('an expired claude marker under its old name is checked again: orchestrator pulse without --session stops', async () => {
+    const s = setup({ cursor: { session: 'orch', updated: minAgo(150), event: 'pulse', host: 'claude' } });
+    const before = marker(s.folder);
+    const r = await under(s, ['codex'], ['orchestrator', 'pulse']);
+    expect(r.code, r.stdout + r.stderr).toBe(1);
+    expect(r.stderr).toMatch(/This command runs under "codex"/);
+    expect(marker(s.folder)).toBe(before);
   });
 
   it('start, set, fill and pulse-check go on: the recorded host is unchanged, and one line says so', async () => {
@@ -231,7 +245,58 @@ describe('the orchestrator marker records the host (HN-1)', { concurrent: true, 
     }
   });
 
-  // receive, resume and triage need a delivered track to get that far; they go through the same not-strict call.
+  it('receive, resume and triage go on under codex too, with a real delivery: the same one line, the marker unchanged', async () => {
+    const p = project([task('A'), task('B')], { gateEvidence: { mode: 'off' }, baseGate: { enabled: false }, gitSurface: 'off' });
+    expect(p.run(['start', 'A']).code).toBe(0);
+    p.branch('A');
+    p.report('A', RESULT('A'));
+    fs.writeFileSync(path.join(p.folder, 'orchestrator.json'), JSON.stringify({ session: 'orch', updated: minAgo(5), event: 'pulse', host: 'claude' }));
+    const before = marker(p.folder);
+    for (const [args, done] of [
+      [['receive', 'A'], () => expect(p.find('A').status).toBe('review')],
+      [['resume', 'A', '--reason', 'context'], (out: string) => expect(out).toContain('RESUME A-r1 (context)')],
+      [['triage', 'B', '--verdict', 'ready'], () => expect(p.find('B').triage).toMatchObject({ verdict: 'ready' })],
+    ] as const) {
+      const r = await under(p, ['codex'], [...args, '--session', 'orch 2']);
+      expect(r.code, r.stdout + r.stderr).toBe(0);
+      expect(r.stderr.match(/NOTE: the orchestrator marker is unchanged \(host claude\): This command runs under "codex"/g), r.stderr).toHaveLength(1);
+      expect(marker(p.folder)).toBe(before);
+      done(r.stdout);
+    }
+  });
+
+  // The real pulseCursor and marker file, with the programs above passed in: which ones run this test is not known here.
+  it('from a recorded codex a new session takes over in the owner\'s terminal, and not on an unclear chain', () => {
+    const s = setup({ cursor: { session: 'orch', updated: minAgo(5), event: 'pulse', host: 'codex' } });
+    const before = marker(s.folder);
+    const script = path.join(s.folder, 'pulse.mjs');
+    const context = pathToFileURL(path.join(path.dirname(QUEUE_MJS), 'cli', 'context.mjs')).href;
+    fs.writeFileSync(
+      script,
+      `const { pulseCursor } = await import(${JSON.stringify(context)});\n` +
+        "try { pulseCursor('pulse', { strict: true, above: () => ({ clients: [], complete: process.argv.includes('--complete') }) }); }\n" +
+        'catch (e) { console.log(e.message); }\n',
+    );
+    const pulse = (...more: string[]) =>
+      execFileSync(process.execPath, [script, 'orchestrator', 'pulse', '--session', 'orch 2', ...more], { cwd: path.join(s.folder, 'repo'), env: { ...s.env, ...NO_HOST }, encoding: 'utf8', timeout: 60_000 });
+    expect(pulse()).toMatch(/The recorded host is "codex"/);
+    expect(marker(s.folder)).toBe(before);
+    expect(pulse('--complete')).toBe('');
+    expect(JSON.parse(marker(s.folder))).toMatchObject({ session: 'orch 2', host: 'claude' });
+  });
+
+  it('orchestrator programs prints a process number and a name per line, and changes nothing', async () => {
+    const s = setup({ cursor: { session: 'orch', updated: minAgo(5), event: 'pulse', host: 'claude' } });
+    const before = marker(s.folder);
+    const r = await under(s, ['codex'], ['orchestrator', 'programs']);
+    expect(r.code, r.stderr).toBe(0);
+    const lines = r.stdout.trimEnd().split(/\r?\n/);
+    expect(lines[0]).toMatch(/^\d+ (?:node|MainThread)(?:\.exe)?$/); // the codex.js of this test, without its script's name
+    for (const l of lines) expect(l).toMatch(/^\d+ [^\\/]+$/);
+    expect(r.stdout).not.toContain('codex.js');
+    expect(marker(s.folder)).toBe(before);
+  });
+
   it('only orchestrator pulse makes the strict call', () => {
     const cli = path.join(path.dirname(QUEUE_MJS), 'cli');
     const callers = (fs.readdirSync(cli, { recursive: true }) as string[])

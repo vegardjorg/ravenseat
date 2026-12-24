@@ -2,8 +2,9 @@
 // hostProcess.test.ts: the programs above a command (lib/hostProcess.js, HOST-ID-1), on process lists passed in.
 //
 // The first block is the question the guard stands on: does the chain on Windows tell the owner's own terminal from an
-// agent's shell? The lists are written by hand in the shape readProcesses returns; no process is started here. The claim
-// rules on top are in clientContract.test.ts, and the real walk through the CLI in stallWatch.e2e.test.ts.
+// agent's shell? REAL_LISTS holds one list per kind, as `ravenseat orchestrator programs` prints it (its `from` says
+// whether it is recorded); the other lists are written by hand in the shape readProcesses returns. No process is started
+// here. The claim rules on top are in clientContract.test.ts, and the real walk through the CLI in stallWatch.e2e.test.ts.
 // =============================================================
 import { describe, expect, it } from 'vitest';
 
@@ -24,7 +25,50 @@ const CODEX = { name: 'codex.exe', cmd: 'codex.exe exec' };
 const CODEX_NODE = { name: 'node.exe', cmd: '"C:\\Program Files\\nodejs\\node.exe" "C:\\npm\\node_modules\\@openai\\codex\\bin\\codex.js" exec' };
 const AGY = { name: 'agy.exe', cmd: 'C:\\Users\\x\\AppData\\Local\\agy\\bin\\agy.exe -p' };
 
+/**
+ * The two lists the guard stands on. To record one: run `ravenseat orchestrator programs` there, paste its lines over
+ * `lines` as they are, and set `from` to 'recorded <date>'. The expected answer stays: if a recorded list does not give
+ * it, the rule in lib/hostProcess.js is wrong, not the list.
+ */
+const REAL_LISTS = [
+  {
+    where: 'a Claude Code shell',
+    from: 'written by hand', // the orchestrator records it
+    lines: `
+      4120 bash.exe
+      3988 claude.exe
+      3304 powershell.exe
+      2816 WindowsTerminal.exe
+      1200 explorer.exe`,
+    expected: { clients: ['claude'], complete: true },
+  },
+  {
+    where: 'the owner\'s own terminal',
+    from: 'written by hand', // the owner records it
+    lines: `
+      5212 powershell.exe
+      2816 WindowsTerminal.exe
+      1200 explorer.exe`,
+    expected: { clients: [], complete: true },
+  },
+];
+
 describe('the owner\'s terminal and an agent\'s shell on Windows', () => {
+  it.each(REAL_LISTS)('$where ($from)', ({ lines, expected }) => {
+    const rows = lines.trim().split('\n').map((l) => /^\s*(\d+) (.+?)\s*$/.exec(l)!);
+    // Each program's parent is the next line; the last one's parent has exited.
+    const list = rows.map((m, i) => ({ pid: Number(m[1]), ppid: Number(rows[i + 1]?.[1] ?? 1), name: m[2] }));
+    expect(HP.programsAbove(list, { pid: list[0].pid })).toEqual(expected);
+    // The command prints what was pasted, so a recorded list and the check read the same chain.
+    expect(HP.programLines(list, { pid: list[0].pid })).toEqual(rows.map((m) => `${m[1]} ${m[2]}`));
+  });
+
+  it('an editor\'s terminal is the owner\'s own, also when the shell that started the editor has exited', () => {
+    for (const name of ['Code.exe', 'Code - Insiders.exe', 'Cursor.exe', 'idea64.exe', 'mintty.exe', '/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin)'])
+      expect(above(PWSH, { name }), name).toEqual({ clients: [], complete: true });
+    expect(above(PWSH, CODEX, { name: 'Code.exe' })).toEqual({ clients: ['codex'], complete: true });
+  });
+
   it('the owner\'s own terminal: no client, and the chain reaches the terminal or the desktop', () => {
     expect(above(PWSH, WT, DESKTOP)).toEqual({ clients: [], complete: true });
     expect(above({ name: 'cmd.exe' }, DESKTOP)).toEqual({ clients: [], complete: true });
@@ -71,6 +115,34 @@ describe('which program is a client', () => {
     expect(HP.clientOfProcess({ name: 'node', cmd: 'node queue.mjs orchestrator pulse --host codex' })).toBeNull();
     expect(HP.clientOfProcess({ name: 'node', cmd: 'node lib/clients/codex/index.js' })).toBeNull();
     expect(HP.clientOfProcess({ name: undefined, cmd: undefined })).toBeNull();
+  });
+
+  it('someone else\'s script or program whose name starts with codex is not Codex; Codex\'s own programs are', () => {
+    const id = (name: string, cmd = name) => HP.clientOfProcess({ name, cmd });
+    for (const script of ['scripts/codex-review.mjs', 'codex-launch.mjs', '/usr/local/bin/codex-review', 'tools/codex.js', 'claude-stats.js'])
+      expect(id('node.exe', `node ${script} --all`), script).toBeNull();
+    for (const name of ['codex-review', 'codex-stats.exe', 'codexbar', 'claude-monitor.exe']) expect(id(name), name).toBeNull();
+    for (const name of ['codex', 'Codex.exe', 'codex-command-runner.exe', 'codex-linux-sandbox', 'codex-linux-san', 'codex-x86_64-pc-windows-msvc.exe', 'codex-aarch64-ap'])
+      expect(id(name), name).toBe('codex');
+  });
+
+  it('ps: a program whose path has spaces keeps its whole name and its own command line', () => {
+    const names = '    1     0 /sbin/launchd\n  310     1 /Users/x/My Tools/codex\n  311   310 -zsh\n';
+    const commands = '    1 /sbin/launchd\n  310 /Users/x/My Tools/codex exec --json\n  311 -zsh\n';
+    const list = HP.parsePs(names, commands);
+    expect(list[1]).toEqual({ pid: 310, ppid: 1, name: '/Users/x/My Tools/codex', cmd: '/Users/x/My Tools/codex exec --json' });
+    expect(HP.programsAbove(list, { pid: 311 }).clients).toEqual(['codex']);
+    // A program that exited between the two answers has no command line; its name still counts.
+    expect(HP.parsePs(names, '')[1]).toMatchObject({ pid: 310, cmd: '' });
+  });
+
+  it('the printed lines hold the process number and the name only: no folder, no command line', () => {
+    const list = chain({ name: '/Users/x/My Tools/codex', cmd: 'codex --key fake-secret' }, { name: 'odd\u001b[31m', cmd: 'y' });
+    expect(HP.programLines(list, { pid: 100 })).toEqual(['100 codex', '101 odd[31m']);
+    expect(HP.programLines([], { pid: 100 })).toEqual([]);
+    expect(HP.programLines(null)).toBeNull();
+    // A reused parent number ends the printed chain where the check ends it.
+    expect(HP.programLines(chain({ ...BASH, started: 2000 }, { ...DESKTOP, started: 5000 }), { pid: 100 })).toEqual(['100 bash.exe']);
   });
 
   it('macOS and Linux: the chain always ends at pid 1, so it must hold a terminal', () => {

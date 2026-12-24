@@ -334,6 +334,12 @@ export function cmdOrchestrator() {
   } else if (under === 'stop') {
     fs.rmSync(CURSOR, { force: true });
     console.log('The orchestrator cursor is removed: no orchestrator is active.');
+  } else if (under === 'programs') {
+    // HOST-ID-1: what the host check sees above this command, names and process numbers only (lib/hostProcess.js). Read-only.
+    const HP = require('./lib/hostProcess.js');
+    const lines = HP.programLines(HP.readProcesses());
+    if (!lines) die('The process list could not be read.');
+    for (const l of lines) console.log(l);
   } else if (!under) {
     const s = L.orchestratorStatus(readCursor());
     if (a.includes('--json')) console.log(JSON.stringify(s, null, 2));
@@ -351,6 +357,6 @@ export function cmdOrchestrator() {
           'Whoever has picked a task merges it themselves (the pick skill).',
       );
   } else {
-    die('orchestrator [pulse [--session "<name>"] [--host <client>] | stop]');
+    die('orchestrator [pulse [--session "<name>"] [--host <client>] | stop | programs]');
   }
 }

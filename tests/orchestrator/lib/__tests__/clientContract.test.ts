@@ -16,7 +16,7 @@ const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const HP = require('../../../../plugin/scripts/orchestrator/lib/hostProcess.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const MD =require('../../../../plugin/scripts/orchestrator/lib/logic/missionDescriptor.js');
+const MD = require('../../../../plugin/scripts/orchestrator/lib/logic/missionDescriptor.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AT = require('../../../../plugin/scripts/orchestrator/lib/logic/attempt.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -308,12 +308,12 @@ describe('a claim to be Claude Code (HOST-ID-1)', () => {
     for (const previous of RECORDS)
       for (const [client, exe] of [['codex', 'codex.exe'], ['antigravity', 'agy.exe']])
         for (const above of [up('powershell.exe', exe, ...DESK), up('bash.exe', 'claude.exe', 'bash.exe', exe, ...DESK), up('bash.exe', exe)])
-          expect(() => CL.cursorHost({ ...claim, previous, session: 'new', above })).toThrow(`runs under "${client}"`);
+          expect(() => CL.cursorHost({ ...claim, previous, above })).toThrow(`runs under "${client}"`);
   });
 
   it.each(CLAIMS)('%s changes a recorded non-Claude host from Claude Code or the owner\'s terminal, not from an unclear chain', (_, claim) => {
     for (const host of ['codex', 'antigravity']) {
-      const o = { ...claim, previous: { session: 'old', host }, session: 'new' };
+      const o = { ...claim, previous: { session: 'old', host } };
       expect(CL.cursorHost({ ...o, above: CLAUDE_CODE })).toBe('claude');
       expect(CL.cursorHost({ ...o, above: OWN_TERMINAL })).toBe('claude');
       for (const above of [ORPHAN, UNREADABLE, up('bash.exe', 'claude.exe')])
@@ -327,7 +327,7 @@ describe('a claim to be Claude Code (HOST-ID-1)', () => {
     expect(CL.currentHost({ env, cursor: { host: 'antigravity' } })).toBe('antigravity');
     expect(CL.currentHost({ env, cursor: null })).toBe('claude');
     // The same session keeps codex, which cannot host, so nothing is recorded; not even from Claude Code itself.
-    expect(() => CL.cursorHost({ env, previous: { session: 's', host: 'codex' }, sameSession: true, session: 's', above: CLAUDE_CODE })).toThrow(
+    expect(() => CL.cursorHost({ env, previous: { session: 's', host: 'codex' }, sameSession: true, above: CLAUDE_CODE })).toThrow(
       /Client "codex" cannot host/,
     );
   });
@@ -336,7 +336,7 @@ describe('a claim to be Claude Code (HOST-ID-1)', () => {
     for (const [, claim] of CLAIMS)
       for (const previous of [null, { session: 'old' }, { session: 'old', host: 'claude' }])
         for (const above of [CLAUDE_CODE, OWN_TERMINAL, ORPHAN, UNREADABLE])
-          expect(CL.cursorHost({ ...claim, previous, session: 'new', above })).toBe('claude');
+          expect(CL.cursorHost({ ...claim, previous, above })).toBe('claude');
   });
 
   it('never: a process walk when the host and the session name are the same as in the record', () => {
@@ -346,12 +346,19 @@ describe('a claim to be Claude Code (HOST-ID-1)', () => {
       return CLAUDE_CODE();
     };
     const previous = { session: 's', host: 'claude' };
-    for (const [, claim] of CLAIMS)
-      for (const sameSession of [true, false]) CL.cursorHost({ ...claim, previous, sameSession, session: 's', above });
+    for (const [, claim] of CLAIMS) CL.cursorHost({ ...claim, previous, sameSession: true, above });
     expect(walks).toBe(0);
-    CL.cursorHost({ env: {}, previous, session: 'new', above });
-    CL.cursorHost({ env: {}, previous: { session: 's' }, sameSession: true, session: 's', above });
+    // A new name, an expired record under its old name (both sameSession false), and a record without a host are checked.
+    CL.cursorHost({ env: {}, previous, above });
+    CL.cursorHost({ env: {}, previous: { session: 's' }, sameSession: true, above });
     expect(walks).toBe(2);
+  });
+
+  it('a refusal on an unclear chain names the way on for the owner, and that way works', () => {
+    const o = { flag: 'claude', env: {}, above: UNREADABLE };
+    expect(() => CL.cursorHost({ ...o, previous: { session: 'old', host: 'codex' } })).toThrow('ravenseat orchestrator stop');
+    expect(CL.cursorHost({ ...o, previous: null })).toBe('claude'); // the marker is gone after the stop
+    expect(() => CL.cursorHost({ ...o, previous: null, above: up('bash.exe', 'codex.exe') })).toThrow('runs under "codex"');
   });
 });
 

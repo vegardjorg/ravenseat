@@ -330,7 +330,7 @@ export function pulseCursor(event, { strict = false, above = null } = {}) {
   try {
     m = L.newCursor(previous, { session: val('--session') ?? process.env.QUEUE_SESSION, event });
     const sameSession = previous != null && L.orchestratorStatus(previous).active && previous.session === m.session;
-    m.host = require('./lib/clients/index.js').cursorHost({ flag: val('--host'), previous, sameSession, session: m.session, above });
+    m.host = require('./lib/clients/index.js').cursorHost({ flag: val('--host'), previous, sameSession, above });
   } catch (e) {
     if (strict) throw e;
     if (!hostRefusalSaid) console.error(`NOTE: the orchestrator marker is unchanged (host ${previous?.host ?? 'not recorded'}): ${e?.message ?? e}`);
