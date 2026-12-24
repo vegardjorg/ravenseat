@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, editLogged, FOLDER, git, HELP, L, MAIN_TREE, MIGR, positional, read, require, ROOT, val } from '../context.mjs';
+import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, editLogged, FOLDER, git, GIT_ROOT, HELP, L, MAIN_TREE, MIGR, positional, read, require, ROOT, val } from '../context.mjs';
 import { attemptRows, gitLarge, gitShowAt, lastTrackReply, logTime, missionMark, readTimeLog, reviewReportsFor, scratchpadFor, taskAgents, trackReport } from '../tracks.mjs';
 import { notBuildingLines } from '../notBuilding.mjs';
 import { stopOnDrift, stopOnMovedPin, stopOnOwnerRows } from './evidence.mjs';
@@ -60,6 +60,8 @@ const SUMMARY_KEEP = [
   /^Parts of \S+ done: /,
   /^UNFOLDED: part /,
   /^E2E-GROWTH: /,
+  // FRIC-RECEIVE-1: a raised ratchet baseline stops the merge until the owner's yes (baselineRaiseLine).
+  /^RATCHET BASELINE: /,
   // CLW-2: a report delivery ends without a merge; this line says what comes instead.
   /^REPORT DELIVERY: /,
   // RESUME-NAMES-1: the start lines follow in the same block; this line says which of them not to use (lib/cutOff.js).
@@ -925,7 +927,7 @@ export function reviewGrantReviewer(reviewerList, readGrants) {
  * the branch, it is gone from disk, git gave no answer, or it is the main folder (which no reviewer should work in).
  * `list`, `exists` and `main` are for tests.
  */
-export function reviewerWorktree(branch, tip, { list = () => git(['worktree', 'list', '--porcelain']), exists = fs.existsSync, main = MAIN_TREE } = {}) {
+export function reviewerWorktree(branch, tip, { list = () => git(['worktree', 'list', '--porcelain']), exists = fs.existsSync, main = GIT_ROOT } = {}) {
   try {
     const where = DC.trackWorktree(list(), branch, tip)?.path ?? null;
     return where && path.relative(main, where) !== '' && exists(where) ? where : null;
@@ -940,7 +942,7 @@ export function reviewerWorktree(branch, tip, { list = () => git(['worktree', 'l
  * The counts come from the track's file, so control characters are taken out and the line stays one line.
  * `git` (tests): (...args) => { status, stdout, error? }.
  */
-export function baselineRaiseLine(id, { tip, base, changedNames, cwd = MAIN_TREE, git: run = null }) {
+export function baselineRaiseLine(id, { tip, base, changedNames, cwd = GIT_ROOT, git: run = null }) {
   const RM = require('./lib/ratchetMerge.js');
   if (!(changedNames ?? []).some((p) => RM.isRatchetBaseline(p))) return null;
   try {
