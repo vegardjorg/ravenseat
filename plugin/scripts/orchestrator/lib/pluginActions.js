@@ -130,6 +130,16 @@ function byValues(args) {
   return own.flatMap((x, i) => (x === '--by' ? [String(own[i + 1] ?? '')] : x.startsWith('--by=') ? [x.slice(5)] : []));
 }
 
+/**
+ * Free text a command writes into a task or a hold (a remark, a bonus, a reason, a note). A plugin's (`by` is hook:<plugin>)
+ * says who wrote it, so it never reads as the owner's or the queue's, and is one line: a new line would stand there without
+ * that mark. Anyone else's text, and one with nothing in it, comes back as it was.
+ */
+function signedText(by, text) {
+  const line = String(text ?? '').replace(/[\s\u0085]+/g, ' ').trim();
+  return line && /^hook:/.test(by ?? '') ? `(from ${by}) ${line}` : text;
+}
+
 const AUTHOR_KEY = /^(by|.+_by|.+By)$/;
 const OWNER_NAME = /^\s*(owner|theBoard)\b/i;
 
@@ -157,7 +167,8 @@ function ownerInJson(args, cwd) {
   for (const [i, x] of own.entries()) {
     const at = x.indexOf('=');
     let file = null;
-    if (own[i - 1] === '--file')
+    // At finding, --file is the place of the finding, not JSON the command reads.
+    if (own[i - 1] === '--file' && args[0] !== 'finding')
       try {
         file = fs.readFileSync(path.resolve(cwd, x), 'utf8');
       } catch {
@@ -352,6 +363,13 @@ function start({ name, event, actions, root, folder }, { env = process.env, spaw
   }
 }
 
+/** Why a returned command is not run: the board does not end by itself, so the plugin's other commands would wait for it. */
+function endless(args, name) {
+  const command = args[0] === 'queue' ? args[1] : args[0];
+  if (command !== 'board' && command !== 'queue-board') return null;
+  return `${name} may not return "ravenseat ${command}": the board runs until it is stopped, and the plugin's next commands would wait for it. Nothing was started.`;
+}
+
 /**
  * Runs one list, one hooks.log row per command. The powers are read again before each command.
  * @param {{ name: string, event: string, actions: string[][], root: string, folder: string }} job
@@ -371,8 +389,9 @@ async function runActions({ name, event, actions, root, folder }, deps) {
     }
     const v = admit({ args: wanted, name, cwd, root, main: root, folder, hooks: hooks() ?? {}, now: now() });
     if (v.paused) return log('power-refused', `${v.refuse}. ${left}`);
-    if (v.refuse) {
-      log('power-refused', v.refuse);
+    const refuse = v.refuse ?? endless(wanted, name);
+    if (refuse) {
+      log('power-refused', refuse);
       continue;
     }
     const shown = `ravenseat ${wanted.slice(0, 2).join(' ')}`;
@@ -416,7 +435,7 @@ async function runMain(file, seal, { secret, cwd = process.cwd(), root = require
   }
 }
 
-module.exports = { LIMIT, LIMIT_MS, WAIT_MAX_MS, pauseOf, clearPause, admit, atCli, start, runActions, runMain };
+module.exports = { LIMIT, LIMIT_MS, WAIT_MAX_MS, pauseOf, clearPause, admit, atCli, start, runActions, runMain, signedText };
 
 // After the exports: lib/pluginPump.js requires this file while the list runs, and must not get an empty module.
 if (require.main === module && process.argv[2] === 'run' && process.argv[3]) {

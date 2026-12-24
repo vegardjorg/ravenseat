@@ -845,7 +845,8 @@ newest gets an answer. Any other message is ignored, and noted once in the brows
 The sandbox keeps the page from the board key, the board's storage and every owner action. It does not make the page honest or
 quick: it can show what it likes inside its frame (the board writes the plugin's name above it), and it can be slow. **It can
 also send what it reads, such as task titles, to another machine:** the board asks the browser to block direct connections (WebRTC),
-but Chrome did not follow that rule when we tried it (December 2026). In its frame it cannot move on to another site; opened by its own address in a
+but Chrome did not follow that rule when we tried it (December 2026). A resource hint (`preconnect` or `dns-prefetch`) with data in
+the host name may get out too. In its frame it cannot move on to another site; opened by its own address in a
 tab it can, but there it gets no data from the board. The plugin's own script still runs with your rights, so turn on only plugins you trust. An open page has its own address,
 `#view=page&page=<plugin>/<name>`, which opens only a page you have put in the menu.
 

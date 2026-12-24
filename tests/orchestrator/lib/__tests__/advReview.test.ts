@@ -224,7 +224,7 @@ describe('the package', () => {
     w.scan = { hits: [{ file: 'src/a.ts', line: 1, rule: 'a key', commit: 'c2' }] };
     const r = w.pulse();
     expect(r.items).toEqual([]);
-    expect(r.lines.join('\n')).toMatch(/src\/a\.ts:1 \(a key\)/);
+    expect(r.lines.join('\n')).toMatch(/"src\/a\.ts":1 \(a key\)/);
     expect(w.launched).toEqual([]);
     expect(fs.existsSync(path.join(w.folder, 'adv-review', 'AR-1'))).toBe(false);
     w.scan = { hits: [] };
@@ -257,7 +257,7 @@ describe('the package', () => {
     const r = w.pulse();
     expect(r.items).toEqual([]);
     expect(r.lines).toHaveLength(1);
-    expect(r.lines[0]).toContain(`src/a.ts:${at} (github-token, #`);
+    expect(r.lines[0]).toContain(`"src/a.ts":${at} (github-token, #`);
     expect(r.lines[0]).not.toContain(KEY);
     expect(w.launched).toEqual([]);
     expect(fs.existsSync(path.join(w.folder, 'adv-review'))).toBe(false);
@@ -320,7 +320,7 @@ describe('the package', () => {
     const x = due();
     setAside(x, first);
     x.diff = hunk(`+const k = '${uri(first)}';\n+const m = '${uri(PW)}';`);
-    expect(AR.start(x.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringMatching(/src\/a\.ts:8 \(uri-credentials/) });
+    expect(AR.start(x.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringMatching(/"src\/a\.ts":8 \(uri-credentials/) });
     expect(fs.existsSync(path.join(x.folder, 'adv-review'))).toBe(false);
   });
 
@@ -339,7 +339,7 @@ describe('the package', () => {
     expect(text).not.toContain(OTHER);
     expect(text).toContain(`+${LEFT_OUT}`);
     const alone = start(2);
-    expect(AR.start(alone.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringMatching(/src\/a\.ts:2 \(shopify-access-token\)/) });
+    expect(AR.start(alone.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringMatching(/"src\/a\.ts":2 \(shopify-access-token\)/) });
     expect(fs.existsSync(path.join(alone.folder, 'adv-review'))).toBe(false);
   });
 
@@ -385,7 +385,7 @@ describe('the package', () => {
     for (const lines of [file, null]) {
       const w = withFile(lines, diff);
       const r = AR.start(w.deps, { by: 'command', agents: ['codex'] });
-      expect(r).toMatchObject({ ok: false, reason: expect.stringContaining(`src/a.ts:${at} (private-key`) });
+      expect(r).toMatchObject({ ok: false, reason: expect.stringContaining(`"src/a.ts":${at} (private-key`) });
       if (!lines) expect(r.reason).toMatch(/could not be read/);
       for (const l of KEYED.slice(2, 23)) expect(r.reason).not.toContain(l);
       expect(w.shown).toEqual([`${commit}:src/a.ts`]);
@@ -394,9 +394,39 @@ describe('the package', () => {
     }
   });
 
+  /** A git that names src/a.ts as a file with a private key in it (null: it cannot say). */
+  const naming = (w: any, names: string | null = 'src/a.ts\0') => {
+    const git = w.deps.git;
+    w.asked = [];
+    w.deps.git = (args: string[]) => (args.includes('--name-only') ? (w.asked.push(args), names) : git(args));
+    return w;
+  };
+
+  it('a line of a key with no shape of its own stops the start too, in a file that names a private key', () => {
+    // The short last line, and a key wrapped at 20 characters: no line of either looks like key body.
+    const wrapped = ['const note = 1;', BEGIN, ...Array.from({ length: 12 }, (_, i) => body64(i).slice(0, 20)), END, 'const after = 2;'];
+    for (const [lines, n] of [[KEYED, 23], [wrapped, 6]] as [string[], number][]) {
+      const w = naming(withFile(lines, hunkAt(n, [` ${lines[n - 1]}`])));
+      const r = AR.start(w.deps, { by: 'command', agents: ['codex'] });
+      expect(r).toMatchObject({ ok: false, reason: expect.stringContaining(`"src/a.ts":${n} (private-key`) });
+      expect(r.reason).not.toContain(lines[n - 1]);
+      for (const args of w.asked) expect(args.slice(-2)).toEqual(['--', 'src/a.ts']);
+    }
+    // The other lines of such a file are sent, also after a first line that never ends.
+    expect(packed(naming(withFile(KEYED, hunkAt(25, ['+const after = 2;']))))).toContain('+const after = 2;');
+    const open = ['const a = 1;', `const begin = '${BEGIN}';`, 'const b = 2;', 'const c = 3;'];
+    expect(packed(naming(withFile(open, hunkAt(4, ['+const c = 3;']))))).toContain('+const c = 3;');
+  });
+
+  it('git cannot list the files that name a private key: nothing is sent', () => {
+    const w = naming(due(), null);
+    expect(AR.start(w.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringContaining('could not list the files') });
+    expect(w.launched).toEqual([]);
+  });
+
   it('a file that is not what the diff says stops the start too: its lines cannot be looked up', () => {
     const w = withFile(['const other = 1;'], hunkAt(10, [` ${KEYED[9]}`, '+const x = 1;']));
-    expect(AR.start(w.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringMatching(/src\/a\.ts:10 \(private-key\).*could not be read/) });
+    expect(AR.start(w.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringMatching(/"src\/a\.ts":10 \(private-key\).*could not be read/) });
   });
 
   it('an ordinary base64 line or a hash does not stop it, also in a file that holds a key somewhere else', () => {
@@ -425,7 +455,7 @@ describe('the package', () => {
     // An end with no beginning anywhere in the file: named with a code, and what stands above it goes with it.
     const w = withFile(['const above = 1;', END, 'const after = 2;'], hunkAt(1, [' const above = 1;', ` ${END}`, '+const after = 2;']));
     const { reason } = AR.start(w.deps, { by: 'command', agents: ['codex'] });
-    RS.addIgnore(w.folder, /src\/a\.ts:2 \(private-key, #([0-9a-f]{16})\)/.exec(reason)![1]);
+    RS.addIgnore(w.folder, /"src\/a\.ts":2 \(private-key, #([0-9a-f]{16})\)/.exec(reason)![1]);
     const text = packed(w);
     expect(text).not.toMatch(/above|PRIVATE/);
     expect(text).toContain('+const after = 2;');
@@ -483,7 +513,7 @@ describe('the package', () => {
       return o?.timeoutMs < ms ? null : '';
     };
     const r = AR.start(slow.deps, { by: 'command', agents: ['codex'] });
-    expect(r).toMatchObject({ ok: false, reason: expect.stringMatching(/src\/a\.ts:1 \(github-token\).*could not be read in time/) });
+    expect(r).toMatchObject({ ok: false, reason: expect.stringMatching(/"src\/a\.ts":1 \(github-token\).*could not be read in time/) });
     expect(shown).toEqual(['c2:src/a.ts']);
     expect(fs.existsSync(path.join(slow.folder, 'adv-review'))).toBe(false);
   });

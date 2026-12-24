@@ -69,6 +69,7 @@ const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic') as {
   answerBlock: (o: Task, queue: Queue) => string | null;
   blockers: (o: Task, tasks: Task[], resolved?: string[]) => string[];
   selectNext: (queue: Queue, now?: number) => { id: string }[];
+  statusAtAdd: (fresh: { added_by?: string }, tasks?: Task[]) => string;
 };
 
 const T1 = '2026-10-01T10:00:00.000Z';
@@ -91,6 +92,13 @@ function up(id: string, field: Partial<Task> = {}): Task {
     ...field,
   };
 }
+
+describe('statusAtAdd', () => {
+  it('a plugin with the word agent in its name is treated as any other plugin; an agent label still proposes', () => {
+    for (const by of ['hook:bot', 'hook:my-agent', 'hook:agent']) expect(L.statusAtAdd({ added_by: by }), by).toBe('waiting');
+    for (const by of ['kickstart agent', 'review A-1', 'A-1-r2']) expect(L.statusAtAdd({ added_by: by }, [up('A-1')]), by).toBe('proposed');
+  });
+});
 
 describe('setQuestion', () => {
   it('sets new questions with added_at; type is question when not given', () => {

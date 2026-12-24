@@ -6,7 +6,7 @@
 // WHERE, not a DROP CONSTRAINT and not the rollback part of a migration; a file git shows no text for is named as not
 // checked; with nothing found the note says what it can read; (2) bundle-size measures an uncommitted bundle in the task's
 // worktree, never in the main folder, and says "not built" without a size when there is none; (3) bootstrap-codegen never
-// runs drizzle-kit, which writes migration files. Unit level: no child process (git is a function passed in).
+// runs drizzle-kit, which writes migration files. Unit level: no child process (git is a function passed in; hookMergeSpawn.test.ts has one case with the real git).
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';

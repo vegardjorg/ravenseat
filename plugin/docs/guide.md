@@ -13,7 +13,7 @@ instead, and the part that does it.
 
 | The pain | Without Ravenseat | With Ravenseat | Feature |
 |---|---|---|---|
-| The long chat is the memory | It grows toward 1M tokens, every turn pays for all of it, and a compaction keeps a summary, not the plan | Each task gets a **fresh agent** and a short mission; the main chat compacts at 300k and reloads the queue from files (about 6 turns back to work, against 17 from a handover note) | [Missions](mission-template.md), [compaction](costs.md) |
+| The long chat is the memory | It grows to hundreds of thousands of tokens, every turn pays for all of it, and a compaction keeps a summary, not the plan | Each task gets a **fresh agent** and a short mission; the main chat compacts at 300k and reloads the queue from files (about 6 turns back to work, against 17 from a handover note) | [Missions](mission-template.md), [compaction](costs.md) |
 | The plan lives in a chat that ends | Close it, crash, or start a second chat, and the plan is gone or split in two | The queue, each task, the plan register and accepted design choices are **plain files** in your repo | `queue.json`, [plan register](plan-register.md), [catalog](catalog.md) |
 | Two chats, one checkout | They edit the same files and undo each other | Each task has its **own worktree and branch**; merges go one at a time | [Worktrees and merge order](orchestration.md) |
 | "Tests passed," says the agent | You take its word, or check every run yourself | Ravenseat **runs your checks itself** on the exact commit, and only that record opens a merge | [Gates](queue.md), [guarantees](#guarantees-and-limits) |

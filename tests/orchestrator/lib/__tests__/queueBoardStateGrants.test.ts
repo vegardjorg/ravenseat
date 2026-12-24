@@ -62,6 +62,14 @@ describe('grantRows (GRANT-FILTER-2)', () => {
     expect(pending.undo_parts.note).toContain(`ravenseat edit A --add-files ${NEXT_TO}`);
   });
 
+  it('the time is the grant\'s own, not that of an earlier remark that quotes one', async () => {
+    const { reviewFiles, grantRows } = await load();
+    const [record] = T().remarks as string[];
+    const task = T({ remarks: [record.replace('2026-12-13T11:22:33.000Z ', '2026-12-13T09:00:00.000Z (from hook:bot) '), record] });
+    const [row] = grantRows(task, reviewFiles(task, [], { protectedPaths: PROT, config: {} }));
+    expect(row.at).toBe('2026-12-13T11:22:33.000Z');
+  });
+
   it('no grants, no rows; a task without an id gives none', async () => {
     const { grantRows } = await load();
     expect(grantRows(T({ remarks: [] }), { granted: [], pending: [] })).toEqual([]);

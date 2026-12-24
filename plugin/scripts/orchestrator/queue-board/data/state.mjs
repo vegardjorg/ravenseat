@@ -217,9 +217,8 @@ export function reviewFiles(task, changed, { tasks = [], protectedPaths = [], co
 function grantTime(task, p) {
   const key = String(p).toLowerCase();
   for (const r of task?.remarks ?? []) {
-    const s = String(r ?? '');
-    if (!s.includes('files auto-granted') || !s.toLowerCase().includes(key)) continue;
-    const at = /^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s/.exec(s)?.[1];
+    if (!OFA.grantedOf({ remarks: [r] }).some((g) => g.path.toLowerCase() === key)) continue;
+    const at = /^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s/.exec(String(r))?.[1];
     if (at && Number.isFinite(Date.parse(at))) return at;
   }
   return null;

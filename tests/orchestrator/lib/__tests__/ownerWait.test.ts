@@ -175,6 +175,18 @@ describe('ownerWait.js: what counts as an owner action', () => {
     expect(W.actedLine(acts)).not.toContain(SECRET);
   });
 
+  it('an approval and a QA ok by a plugin are not owner actions; the owner in chat is', () => {
+    const acts = (by: string) => {
+      const q = baseQueue();
+      const base = W.snapshot(q);
+      Object.assign(q.tasks[2], { approved: T1, approved_by: by });
+      Object.assign(q.tasks[3], { qa_ok: T1, qa_ok_by: by });
+      return W.ownerActions(q, base);
+    };
+    expect(acts('hook:bot')).toEqual([]);
+    expect(acts('owner in chat (bot)')).toEqual([{ action: 'approve', id: 'T-3' }, { action: 'qa ok', id: 'T-4' }]);
+  });
+
   it('an auto-accepted proposal and an auto QA close are not owner actions', () => {
     const q = baseQueue();
     const base = W.snapshot(q);

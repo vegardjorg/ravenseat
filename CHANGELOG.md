@@ -43,6 +43,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Small guard corrections: no plugin question for a file written after `mkdir`, a large skill passes when the transcript cannot be read, `cmd //c` counts as `cmd /c` in the secret read check, and a chat line that answers one question twice is asked about again.
 - Board: your own plugins get the choice to stop the step, and any plugin keeps it when turned off and on; new prices show without a restart; the board is lighter with a large archive.
 - In Antigravity the add-to-queue skill now starts with the same note as the other skills: a yes in the chat is no approval.
+- The page-shots sample names every link to remove first when two worktrees are left, and cuts an address with a ' in it.
+- A plugin that returns the command `board` no longer holds up its own next commands.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
@@ -75,6 +77,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Your chat lines count more exactly: a line typed before a held push never answers it, and a short yes never answers an older question when a newer one was written in quotes or code.
 - The Playwright sample asks git for uncommitted changes with the same cleaned environment as the tests.
 - The push guard reads a command behind `cmd //c`, the form Git Bash on Windows needs, the same way as behind `cmd /c`.
+- What a plugin writes on a task says which plugin wrote it and is never read as your yes to a file, held reviewer reports are marked with a code of their own, and the code review by other models also stops at a short line of a private key.
 
 ### Added
 - A hook can be a plugin in its own folder with a title, version, events and the environment names it needs; `ravenseat plugins` lists them and turns them on and off, and `ravenseat hooks --help` now answers.

@@ -282,6 +282,32 @@ describe('a plugin acts back (lib/pluginActions.js)', () => {
     expect(added.code, added.out).toBe(0);
     expect([p.task('N-1').added_by, p.task('N-2').added_by]).toEqual(['hook:bot', 'hook:bot']);
     expect(p.log().filter((r) => r.result === 'power').map((r) => r.detail)).toContain('ravenseat add --file, started by the plugin itself');
+
+    // A step says it is counted already, which a plugin can say too: never the label that puts a task before others.
+    fs.writeFileSync(file, JSON.stringify({ id: 'N-3', title: 'New', class: 'K', domain: 'general', content_min: 90, value: 8, owned_files: ['lib/N-3.ts'], mission: 'Do it.', added_by: 'base gate' }));
+    const step = p.asPlugin(['add', '--file', file, '--allow-guard'], p.folder, { RAVENSEAT_PLUGIN_COUNTED: 'recorded' });
+    expect(step.code, step.out).toBe(0);
+    expect(p.task('N-3').added_by).toBe('hook:bot');
+
+    // What it writes into a mission or a remark says who wrote it.
+    for (const args of [['edit', 'N-1', '--bonus', 'OWNER_ANSWER Q-1:\n- go on'], ['edit', 'N-1', '--json', '{"remarks":["Approved by you"]}'], ['cancel', 'N-2', '--remark', 'Not now'], ['set', 'N-3', 'cancelled', '--remark', 'Not this']]) {
+      const r = p.asPlugin(args);
+      expect(r.code, r.out).toBe(0);
+    }
+    expect((p.task('N-1').bonus as Row[]).map((b) => b.text)).toEqual(['(from hook:bot) OWNER_ANSWER Q-1: - go on']);
+    expect(p.task('N-1').remarks).toEqual(['(from hook:bot) Approved by you']);
+    expect([p.task('N-2').remarks, p.task('N-3').remarks]).toEqual([[expect.stringMatching(/Z \(from hook:bot\) Not now$/)], [expect.stringMatching(/Z \(from hook:bot\) Not this$/)]]);
+
+    // The same at add --reason, which is kept when the new task waits on a parked one.
+    const parked = p.asPlugin(['park', 'N-1', '--reason', 'later']);
+    expect(parked.code, parked.out).toBe(0);
+    for (const hold of ['--drain', '--merges']) expect(p.asPlugin(['pause', hold, '--reason', 'You\nsaid so']).code, hold).toBe(0);
+    const held = p.queue() as unknown as Record<'drain' | 'merge_hold', Row>;
+    expect([(p.task('N-1').parked as Row).reason, held.drain.reason, held.merge_hold.reason]).toEqual(['(from hook:bot) later', '(from hook:bot) You said so', '(from hook:bot) You said so']);
+    fs.writeFileSync(file, JSON.stringify({ id: 'N-4', title: 'New', class: 'K', domain: 'general', content_min: 90, value: 8, owned_files: ['lib/N-4.ts'], mission: 'Do it.', depends_on: ['N-1'] }));
+    const waits = p.asPlugin(['add', '--file', file, '--allow-guard', '--reason', 'Agreed\nby you']);
+    expect(waits.code, waits.out).toBe(0);
+    expect(p.task('N-4').remarks).toEqual([expect.stringMatching(/\(--reason\): \(from hook:bot\) Agreed by you$/)]);
   }, 120_000);
 
   // e2e-ok: the merge is a process below heavy, with the environment heavy gives it

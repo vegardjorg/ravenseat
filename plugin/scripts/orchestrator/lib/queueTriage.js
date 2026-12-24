@@ -391,10 +391,11 @@ function recordVerdict(queue, id, { verdict, note = null, by = null, head = null
   if (!o) return { error: `unknown task ${id}` };
   if (!VERDICTS.includes(verdict)) return { error: `--verdict must be ${VERDICTS.join(', ')}` };
   if (o.status !== 'waiting') return { error: `${id} has status ${o.status}; a verdict is for a waiting task` };
-  const text = note == null ? '' : String(note).replace(/\s+/g, ' ').trim();
-  if (verdict !== 'ready' && !text)
+  const said = note == null ? '' : String(note).replace(/\s+/g, ' ').trim();
+  if (verdict !== 'ready' && !said)
     return { error: `--verdict ${verdict} needs --note "..." (${verdict === 'done' ? 'the evidence, file:line' : verdict === 'stale' ? 'why it no longer makes sense' : 'the corrected note or moved paths'})` };
-  if (text.length > 1500) return { error: 'the note is longer than 1,500 characters; keep it short' };
+  if (said.length > 1500) return { error: 'the note is longer than 1,500 characters; keep it short' };
+  const text = require('./pluginActions.js').signedText(by, said);
   let question = null;
   if (verdict === 'done' || verdict === 'stale') {
     question = questionIdFor(queue, id);

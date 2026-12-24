@@ -510,9 +510,16 @@ const wordsOf = (said) => said.split(/[\s,;()[\]"'`]+/).map((w) => w.replace(/[.
 /**
  * The wiring items a question asks about, lower case: "<id> of <task>", also a list ("W1 and W2 of T"). An item's own
  * text, quoted as lib/wiringApply.js guardAsk does (one line, at most 300 characters), is left out: it may name another item.
+ * So are its anchor and its line in backticks, cut at 60 characters, as applyEdit's reason in that question quotes them.
  */
 function wiringAskedIn(said, { id: taskId, wiring }) {
-  const quoted = (Array.isArray(wiring) ? wiring : []).flatMap((x) => [x?.full, x?.text]).map((t) => String(t ?? '').replace(/\s+/g, ' ').trim().slice(0, 300));
+  const { parseEdit } = require('./lib/wiringApply.js');
+  const items = Array.isArray(wiring) ? wiring : [];
+  const inReason = items.flatMap((x) => {
+    const e = parseEdit(x?.full ?? x?.text);
+    return e.error ? [] : [e.anchor, e.line.trim()].map((t) => `\`${t.length > 60 ? `${t.slice(0, 59)}…` : t}\``);
+  });
+  const quoted = [...items.flatMap((x) => [x?.full, x?.text]), ...inReason].map((t) => String(t ?? '').replace(/\s+/g, ' ').trim().slice(0, 300));
   const longestFirst = quoted.filter(Boolean).sort((a, b) => b.length - a.length);
   const tokens = wordsOf(longestFirst.reduce((s, t) => s.replaceAll(t, ' | '), said.replace(/\s+/g, ' ')));
   const ids = new Set();

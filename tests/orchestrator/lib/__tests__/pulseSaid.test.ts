@@ -204,6 +204,32 @@ describe('pulseSaid: the memory file', () => {
     expect(second.find((l) => l.startsWith('Unchanged: '))).toMatch(/^Unchanged: 1 conflict, 0 inspections/);
   });
 
+  it('an anchor or a line that a guardAsk reason quotes asks about no other wiring item (cli/pulse/collect.mjs)', async () => {
+    const { ownerOnlyLines } = await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const WA = require('../../../../plugin/scripts/orchestrator/lib/wiringApply.js');
+    const at = '.github/workflows/ci.yml';
+    const long = `# W2 of W ${'and more words '.repeat(6)}`.trim();
+    const cases = [
+      { full: 'after `# W2 of W`: `x`', content: 'no such line' },
+      { full: `before \`${long}\`: \`x\``, content: 'no such line' },
+      { full: 'after `here`: `# W2 of W`', content: 'here\n# W2 of W' },
+    ];
+    for (const { full, content } of cases) {
+      const item = { id: 'W1', status: 'open', file: at, text: 'cut', full };
+      const why = WA.applyEdit(content, WA.parseEdit(full), at).error;
+      expect(why, full).toContain('`# W2 of W');
+      const queue = (more: string) => ({
+        resolved: [],
+        question: { Q: { text: `${WA.guardAsk('W', item, why)}${more}` } },
+        tasks: [{ id: 'W', status: 'done', waiting_on: ['Q'], wiring: [item, { id: 'W2', status: 'open', file: at, text: 'other' }] }],
+      });
+      const line = [`WIRING W: 2 open item(s) (W1 ${at}; W2 ${at}). Apply each on the base branch and commit it.`];
+      expect(ownerOnlyLines(queue(''), line).size, full).toBe(0);
+      expect(ownerOnlyLines(queue(' And W2 of W?'), line).size, full).toBe(1);
+    }
+  });
+
   it('keeps no line text in the memory', () => {
     const d = folder();
     PS.apply(d, [conflicts(AB)], { now: NOW });

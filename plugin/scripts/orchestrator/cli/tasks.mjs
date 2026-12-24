@@ -306,10 +306,11 @@ export function cmdAdd() {
   // By place, since the lite defaults and the plan link below replace the task objects in the same order.
   const droppedAt = newOnes.map((n) => TF.dropQueueOwned(n));
   // PLUGIN-ACT-1: a task a plugin adds is from the plugin, whatever its JSON says. In a step of a command the plugin started
-  // the queue's own label stays, such as "kickstart agent", which makes the task a proposal.
+  // the queue's own label stays, such as "kickstart agent", which makes the task a proposal. Not "base gate" or "ci watch",
+  // which put a task before others: those tasks never come through add, and PLUGIN_STEP is a variable the plugin can set.
   if (PLUGIN_BY)
     for (const n of newOnes)
-      if (n && typeof n === 'object' && !(PLUGIN_STEP && n.added_by && !/^\s*(owner|theBoard)\b/i.test(String(n.added_by)))) n.added_by = PLUGIN_BY;
+      if (n && typeof n === 'object' && !(PLUGIN_STEP && n.added_by && !/^\s*(owner|theBoard|base gate|ci watch)\b/i.test(String(n.added_by)))) n.added_by = PLUGIN_BY;
   if (combined && !newOnes.length && !Object.keys(newQuestion ?? {}).length)
     refuse('Nothing to add (both tasks and question are empty).', read().projects);
   // --accept "<criterion>" (repeatable): the acceptance criteria of the ONE task added (lib/doneCheck.js; locked once
@@ -573,7 +574,7 @@ export function cmdAdd() {
       if (parkedDeps.has(n.id))
         stored.remarks = [
           ...(Array.isArray(stored.remarks) ? stored.remarks : []),
-          `${new Date().toISOString()} waits on a parked task on purpose (--reason): ${parkReason}`,
+          `${new Date().toISOString()} waits on a parked task on purpose (--reason): ${require('./lib/pluginActions.js').signedText(PLUGIN_BY, parkReason)}`,
         ];
       // A mission longer than queue.missionInlineMax goes to <dataFolder>/mission/<id>.md now that every check has
       // passed (cli/context.mjs moveLongMission), so queue.json stays small; the agent reads the file as before. Only
