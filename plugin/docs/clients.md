@@ -77,8 +77,8 @@ only; the facts live in `lib/clients/codex/facts.js`.
   Codex reads them in every project;
 - the command rules in `rules/ravenseat.rules`: `ravenseat` may run, `ravenseat heavy` and `bisect` ask, `git push` may not.
 
-The old files are kept in `<data folder>/codex/backups/<id>/`, and `ravenseat setup --client codex --undo <id> --apply` puts
-back every byte. Codex runs no hook you have not approved: approve them in Codex (`/hooks`), again after a plugin update, and
+The old files are kept in `<data folder>/codex/backups/<id>/`, and `--undo <id> --apply` instead of
+`--apply` puts back every byte. Codex runs no hook you have not approved: approve them in Codex (`/hooks`), again after a plugin update, and
 until then nothing guards the session. The file, its format and the rules are NOT VERIFIED in a real Codex run
 (`lib/clients/codex/facts.js` HOOKS).
 

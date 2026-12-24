@@ -24,7 +24,8 @@
 //   - setup --apply for a client is the owner's, since it can take these hooks away.
 // Limits, beside the shared ones: a path that is built when the line runs (a variable) is not seen, and neither is a file name
 // the shell puts together from parts (`~/.code{x,y}/auth.json`, `.co{d..d}ex`, `.co$'dex'`) or a write through a part that is only
-// a wildcard (`~/.?????/hooks.json`): the guard is there to stop mistakes, not somebody who tries to fool it; a commit's text that opens in a comment (`# -m "`) hides the lines up to its end; a glob of only
+// a wildcard (`~/.?????/hooks.json`): the guard is there to stop mistakes, not somebody who tries to fool it; the text of a
+// commit that opens in a comment (`# -m "`) hides the lines up to its end; a glob of only
 // dots and stars, and a recursive read from a folder above a closed one (`grep -r x .`), are not seen as a read of what is in it; a
 // push or a command line in an unknown tool is found by its name (PUSH_TOOL, LINE_ARG), so not as `gitpush`, under another key, in
 // a list of git's words, or split over two calls; a tool whose argument is a program text of its own (JavaScript) is not
