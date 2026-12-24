@@ -6,7 +6,7 @@ node scripts/orchestrator/queue.mjs batch pack <id> <id> ... --id <new-id> [--ti
       depends_on union minus the parts, ownership/requires/labels union, project/feature shared or the first,
       merged_from; mission file <dataFolder>/mission/<new-id>.md with the parts' missions in full; the parts
       cancelled with the remark "merged into <new-id>"; depends_on in other tasks repointed. All or nothing.
-      The parts' bonus findings go along: in the mission under each part, their files owned, 5 min each, counted
+      The parts' bonus findings go along: in the mission under each part, 5 min each, counted
       in the default title, and the answer says "N bonuses taken along".)
 node scripts/orchestrator/queue.mjs batch pack --auto [--execute]   (proposals for the ready groups, with id <prefix>S<n>;
                                                                --execute packs all of them in one write)

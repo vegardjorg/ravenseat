@@ -63,6 +63,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `--help` as the last word of a queue command, such as `ravenseat plan cleanup --help`, prints the help instead of running the command
 - The quick check of this repo now looks at every changed code file, new ones included, and says so when git cannot give the list.
 - The Plans room no longer saves while the board says changes are paused, and the board counts agent slots and heavy tasks with the queue's own numbers
+- `review-item` closes several findings in one call (all or none), moves a mechanical finding to a task with `--note`, and `--defer-all-L` leaves out a finding another task already holds; finding text is kept up to 500 characters, and `batch pack` no longer brings back a file taken out of a task.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.

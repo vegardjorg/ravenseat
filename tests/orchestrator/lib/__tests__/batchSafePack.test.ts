@@ -190,6 +190,28 @@ describe('criterion 3: merge --batch-stop reads the locks again under the merge 
   });
 });
 
+describe('batch pack owns what its parts own', () => {
+  it('a file taken out of a part stays out, although a finding placed in the part names it', () => {
+    const { batchPack } = require('../../../../plugin/scripts/orchestrator/lib/logic/batch.js');
+    const part = (id: string, x: object = {}) => ({ id, title: id, class: 'K', domain: 'ci', status: 'waiting', mission: 'm', value: 5, content_min: 30, depends_on: [], waiting_on: [], owned_files: [`src/${id}.js`], ...x });
+    const bonus = [{ time: '2026-12-22T00:00:00.000Z', text: 'Review finding(s) from Z placed here: reviewer#1:L1 src/out.js:3: a low', files: ['src/out.js'], findings: 1 }];
+    const r = batchPack({ tasks: [part('A', { bonus }), part('B')], resolved: [] }, ['A', 'B'], { newId: 'P-1', mission: 'm' });
+    expect(r.error).toEqual([]);
+    expect(r.new.owned_files).toEqual(['src/A.js', 'src/B.js']);
+    expect(r.bonuses).toBe(1);
+  });
+
+  it('the file cap counts owned files only: files a placed finding names do not keep two tasks apart', () => {
+    const { batchSuggestion } = require('../../../../plugin/scripts/orchestrator/lib/logic/batch.js');
+    const k = (id: string) => ({
+      id, title: id, status: 'waiting', class: 'K', domain: 'core', value: 2, source: 'test', mission: 'm.md', batched: true, content_min: 50, owned_files: [`${id}.js`],
+      bonus: [{ time: '2026-12-22T00:00:00.000Z', text: 'x', files: [`${id}-b1.js`, `${id}-b2.js`], findings: 1 }],
+    });
+    const q = { projects: { app: { title: 'App', prefixes: ['A-'] } }, tasks: [k('A-1'), k('A-2')] };
+    expect(batchSuggestion(q, { maxFiles: 2 })).toMatchObject([{ parts: ['A-1', 'A-2'], files: 2, out: false }]);
+  });
+});
+
 describe('failure path: a receive lock that appeared before the landing', () => {
   it('only that task is left out, and the rest is gated once more in the same run', async () => {
     const M = (await import('../../../../plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs')) as unknown as Checks;

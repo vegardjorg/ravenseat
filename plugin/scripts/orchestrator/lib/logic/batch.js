@@ -9,7 +9,7 @@
 // Tested in lib/__tests__/queueBatch.test.ts and queueSmall.test.ts (through queueLogic.js).
 // =============================================================
 
-const { WITHOUT_PROJECT, WITHOUT_FEATURE, isExternalRow, inBatchQueue, openTask, openQuestion, bonusFindings, bonusFiles, holdOf, stuckBlockOf, cfg } = require('./base.js');
+const { WITHOUT_PROJECT, WITHOUT_FEATURE, isExternalRow, inBatchQueue, openTask, openQuestion, bonusFindings, holdOf, stuckBlockOf, cfg } = require('./base.js');
 const { projectFor, projectOrder, projectPaused } = require('./projects.js');
 const { validate } = require('./validate.js');
 const { norm, childrenMap, successors, blockerParts, mergeWaitingOn, softLockOverlaps } = require('./conflicts.js');
@@ -351,9 +351,7 @@ function batchSuggestion(queue, { taken = () => false, maxFiles = null, checkCyc
   const fileCap = Number.isInteger(maxFiles) && maxFiles > 0 ? maxFiles : null;
   const filesOf = (id) => {
     const task = perId.get(id);
-    const owned = (task?.owned_files ?? []).map((p) => String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean);
-    const bonus = (task ? bonusFiles(task) : []).map((p) => String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean);
-    return [...new Set([...owned, ...bonus])];
+    return [...new Set((task?.owned_files ?? []).map((p) => String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean))];
   };
   const leave = (g, b) =>
     left?.push({
@@ -394,7 +392,7 @@ function batchSuggestion(queue, { taken = () => false, maxFiles = null, checkCyc
         if (cur.parts.length && cur.sum >= g.measure.min) packages.push(cur);
         else leave(g, cur);
       } else {
-        // Hard fileCap bin-packing: never emit a multi-part package whose unique owned + bonus files exceed fileCap.
+        // Hard fileCap bin-packing: never emit a multi-part package whose unique owned files exceed fileCap.
         // As above, a package under the lower target may pass the upper one (two 70 min K tasks), never the file cap.
         const open = [];
         for (const r of rows) {
@@ -638,10 +636,9 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
   };
   const sources = parts.filter((o) => o.source).map((o) => `${o.id}: ${o.source}`);
   // IN-10c #4: the parts' bonus entries (review findings placed in them, and the orchestrator's additions) go along:
-  // batchMissionText writes them under each part, the files they name are owned, and the title and minutes count them.
+  // batchMissionText writes them under each part, and the title and minutes count them. Their files are not added here:
+  // placing a finding adds its file to the part (cli/reviewItem.mjs ownItemFiles), so one missing now was taken out.
   const bonus = bonusOf(parts);
-  const ownedFiles = unionField(parts, 'owned_files');
-  for (const f of bonus.files) if (!ownedFiles.includes(f)) ownedFiles.push(f);
   const fresh = {
     value: Math.max(...parts.map((o) => Number(o.value ?? 5))),
     content_min: parts.reduce((s, o) => s + contentMin(o), 0) + bonus.findings * BONUS_FINDING_MIN,
@@ -649,7 +646,7 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
     depends_on,
     waiting_on: unionField(parts, 'waiting_on'),
     ...(unionField(parts, 'merge_waiting_on').length ? { merge_waiting_on: unionField(parts, 'merge_waiting_on') } : {}),
-    owned_files: ownedFiles,
+    owned_files: unionField(parts, 'owned_files'),
     owner_db: unionField(parts, 'owner_db'),
     shared_patch: unionField(parts, 'shared_patch'),
     ...(unionField(parts, 'reads').length ? { reads: unionField(parts, 'reads') } : {}),
@@ -758,13 +755,10 @@ function workAddedAt(o, tasks = [], opt = {}) {
  * minutes for a handful of deferred findings, so about 5 each; the estimate only sizes the track (no stop, no tokens).
  */
 const BONUS_FINDING_MIN = 5;
-/** The bonus entries of the parts: how many findings they carry and the files they name (logic/base.js). */
+/** The bonus entries of the parts: how many findings they carry (logic/base.js). */
 function bonusOf(parts) {
   const entries = parts.flatMap((o) => (Array.isArray(o.bonus) ? o.bonus : []));
-  return {
-    findings: entries.reduce((s, e) => s + bonusFindings(e), 0),
-    files: [...new Set(entries.flatMap(bonusFiles))],
-  };
+  return { findings: entries.reduce((s, e) => s + bonusFindings(e), 0) };
 }
 
 /**
