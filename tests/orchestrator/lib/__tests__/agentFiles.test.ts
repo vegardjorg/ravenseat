@@ -57,6 +57,18 @@ describe('the agent files', () => {
     expect(read(f).replace(/\r?\n\s*/g, ' ')).toContain('Independent calls go in the same turn.');
   });
 
+  // ONE-SLOW-CALL-1: slow commands in one turn add up past the 5 minute prompt cache, so a track starts at most one.
+  const ONE_SLOW = 'at most one slow command (`heavy`, `gates`, `test`, vitest) per turn, as the last call';
+  it.each(['agents/track.md', 'agents/track-d.md', 'docs/mission-template.md'])('%s says at most one slow command per turn, last', (f) => {
+    const s = fs.readFileSync(path.resolve(DIR, '..', f), 'utf8').replace(/\r?\n\s*/g, ' ');
+    expect(s.replace(/At most one slow/g, 'at most one slow').split(ONE_SLOW)).toHaveLength(2);
+  });
+
+  it('the one-slow-command rule is text only: the rule inventory names no guard for it', () => {
+    const s = fs.readFileSync(path.resolve(DIR, '..', 'docs', 'orchestration.md'), 'utf8');
+    expect(s).toMatch(/^\| [^|]*at most one slow command per turn[^|]*\| text only \|/m);
+  });
+
   // QUIET-TOOLS-1 (owner 22.12): nobody reads the text between tool calls, and every later turn pays for it again. The
   // list comes from the folder, so a new reviewer or track file without the line fails here.
   const QUIET =
