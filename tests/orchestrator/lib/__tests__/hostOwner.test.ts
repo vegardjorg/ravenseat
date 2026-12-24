@@ -1,0 +1,220 @@
+// =============================================================
+// hostOwner.test.ts: who may make an owner call, by the programs above the command (lib/approval/hostOwner.js, HOST-OWNER-1).
+//
+// On process lists, a recorded host and a board note passed in: no process is started and no process list is read. The real
+// entries (queue.mjs, setup.mjs, merge-track.mjs, the board) are in hostOwner.e2e.test.ts.
+// =============================================================
+import { describe, it, expect } from 'vitest';
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const require = createRequire(import.meta.url);
+const HO = require('../../../../plugin/scripts/orchestrator/lib/approval/hostOwner.js');
+
+type Row = { pid: number; ppid: number; name: string; cmd: string; started?: number };
+/** A chain, nearest first: a name, or [name, command line]. Started one second apart, the nearest last. */
+const chain = (...rows: (string | [string, string])[]): Row[] =>
+  rows.map((r, i) => {
+    const [name, cmd] = Array.isArray(r) ? r : [r, r];
+    return { pid: 100 + i, ppid: 101 + i, name, cmd, started: 1_000_000 - i * 1000 };
+  });
+
+const CODEX = chain('bash.exe', 'codex.exe', 'WindowsTerminal.exe');
+const AGY = chain('powershell.exe', 'agy.exe', 'WindowsTerminal.exe');
+const CLAUDE = chain('bash.exe', 'claude.exe', 'WindowsTerminal.exe');
+const TERMINAL = chain('pwsh.exe', 'WindowsTerminal.exe', 'explorer.exe');
+const CUT = chain('bash.exe', 'node.exe');
+/** A Claude Code builder a runner of another client started detached: the runner's own parent has exited. */
+const BUILDER = chain('bash.exe', 'claude.exe', ['node.exe', 'node client-runner.mjs']);
+const BOARD_CMD = '"C:\\Program Files\\nodejs\\node.exe" C:\\x\\scripts\\orchestrator\\queue-board.mjs --port 2000';
+/** A click on a board whose terminal is closed: nothing stands above it any more. */
+const CLICK = chain(['node.exe', BOARD_CMD]);
+const NOTE = { pid: 100, started: new Date(1_000_500).toISOString() };
+
+type Call = { name: string; args: string[]; config?: object; queue?: () => object; alias?: (row: object, raw: string) => string; interactive?: boolean };
+const ask = (call: Call, list: Row[] | null, o: { host?: string; board?: object | null } = {}): string | null =>
+  HO.check(call, { list: () => list, host: o.host ?? 'claude', board: () => o.board ?? null, pid: 100 });
+
+const line = (text: string): Call => {
+  const [name, ...args] = text.split(' ');
+  return { name, args };
+};
+
+/** Every form calls.js overrideOf knows, the commands of the mission first. */
+const OWNER_CALLS = [
+  'away on --by owner',
+  'decide --seen Q-1 --by owner',
+  'settings set queue.x 1 --by owner',
+  'plan accept PLAN-1 --set-by owner', // the plan inbox (cli/planInbox.mjs): accept, decline and merge
+  'plan decline PLAN-1 --set-by owner',
+  'plan merge PLAN-1 --into PLAN-2 --set-by owner',
+  'edit A-1 --add-files a.js --by owner',
+  'edit A-1 --add-files a.js --by=owner',
+  'approve A-1 --by theBoard',
+  'plan prioritize PLAN-1 --set-by=Owner',
+  'mode lite --i-understand',
+  'merge A-1 --allow-guard',
+  'merge A-1 --force',
+  'merge-track queue/A-1 --allow-guard',
+  'surface accept',
+  'owner-log accept',
+  'helpers approve x',
+  'decide --apply-recommended',
+  'board --key-file x',
+  'pr --post',
+  'settings set permissions.queueWork on',
+  'setup --preset solo --i-understand --by owner',
+].map(line);
+
+/** The powers and pairings, which carry no owner value. */
+const POWER_CALLS = [
+  'plugins pair phone --may owner-answer',
+  'plugins pair phone',
+  'hooks pair phone',
+  'plugins add ./phone --yes --may owner-answer,push-force',
+  'plugins add ./phone --yes --may=all',
+].map(line);
+
+const OFF = { approvals: { ask: false } };
+const WEAKER: Call[] = [
+  { ...line('settings set secretScan.enabled off'), config: OFF },
+  { ...line('settings set secretScan.enabled off'), config: {} },
+  { ...line('settings set gitSurface off'), config: { ...OFF, gitSurface: 'stop' } },
+  { ...line('settings set proposals.autoAccept.enabled on'), config: OFF, queue: () => ({}) },
+];
+const STRONGER: Call[] = [
+  { ...line('settings set secretScan.enabled on'), config: { ...OFF, secretScan: { enabled: false } } },
+  { ...line('settings set gitSurface stop'), config: { ...OFF, gitSurface: 'off' } },
+  { ...line('settings set proposals.autoAccept.enabled off'), config: OFF, queue: () => ({ proposals: { autoAccept: { enabled: true } } }) },
+  { ...line('settings set communication.mode engineer'), config: OFF },
+];
+const ALL = [...OWNER_CALLS, ...POWER_CALLS, ...WEAKER];
+const words = (c: Call) => [c.name, ...c.args].join(' ');
+
+describe('under Codex or Antigravity', () => {
+  for (const [client, list] of [['codex', CODEX], ['antigravity', AGY]] as const) {
+    it(`${client}: every form of owner call is refused, also with Claude Code recorded as the host`, () => {
+      for (const c of OWNER_CALLS) {
+        const text = ask(c, list);
+        expect(text, words(c)).toContain(`runs under "${client}"`);
+        expect(text).toMatch(/on the board or in your own terminal/);
+      }
+    });
+
+    it(`${client}: plugins pair, and plugins add with a power, are refused without any --by`, () => {
+      for (const c of POWER_CALLS) expect(ask(c, list), words(c)).toContain(`runs under "${client}"`);
+    });
+
+    it(`${client}: a setting that weakens a guard is refused with approvals.ask off; one that strengthens it is not`, () => {
+      for (const c of WEAKER) expect(ask(c, list), words(c)).toMatch(/weakens a guard/);
+      for (const c of STRONGER) expect(ask(c, list), words(c)).toBeNull();
+    });
+  }
+
+  it('Codex above a Claude Code session is still Codex, and so is Codex above the running board', () => {
+    expect(ask(OWNER_CALLS[0], chain('bash', 'claude', 'node', 'codex'))).toContain('runs under "codex"');
+    const board = { pid: 100, started: NOTE.started };
+    expect(ask(OWNER_CALLS[0], chain(['node.exe', BOARD_CMD], 'codex.exe'), { host: 'codex', board })).toContain('runs under "codex"');
+  });
+
+  it('plugins update --yes is refused when the plugin already has an asked power, and plugins add when it would ask in the terminal', () => {
+    const update = { ...line('plugins update phone --yes'), config: { root: os.tmpdir(), hooks: {}, plugins: { phone: { may: ['push-force'] } } } };
+    expect(ask(update, CODEX)).toContain('push-force');
+    expect(ask({ ...line('plugins add ./phone'), interactive: true }, CODEX)).toContain("asks for the plugin's powers");
+    expect(ask({ ...line('plugins add ./phone'), interactive: false }, CODEX)).toBeNull(); // it only shows, and adds nothing
+  });
+
+  it('a queue.json that cannot be read leaves a weakening the owner\'s', () => {
+    const queue = () => {
+      throw new Error('broken');
+    };
+    expect(ask({ ...line('settings set proposals.autoAccept.enabled on'), config: OFF, queue }, CODEX)).toMatch(/weakens a guard/);
+  });
+
+  it('the value is read as the command reads it (the alias of a true or false choice)', () => {
+    const alias = (_row: object, raw: string) => (raw === 'false' ? 'off' : raw);
+    expect(ask({ ...line('settings set baseGate.enabled false'), config: OFF, alias }, CODEX)).toMatch(/weakens a guard/);
+  });
+});
+
+describe('another client is the recorded host', () => {
+  it('an unclear chain, an unreadable list, and a Claude Code builder its runner started are refused', () => {
+    for (const host of ['codex', 'antigravity'])
+      for (const list of [CUT, null, [], BUILDER, CLAUDE])
+        for (const c of ALL) expect(ask(c, list, { host }), `${words(c)} ${JSON.stringify(list)}`).toContain(`the recorded host is "${host}"`);
+  });
+
+  it('the owner\'s own terminal and the running board pass, also when the terminal that started the board is closed', () => {
+    const open = chain(['node.exe', BOARD_CMD], ['node.exe', 'node ravenseat.mjs board'], 'pwsh.exe', 'WindowsTerminal.exe');
+    const macos = chain('node', ['node', '/opt/my tools/node /Users/a b/scripts/orchestrator/queue-board.mjs']);
+    for (const c of ALL) {
+      expect(ask(c, TERMINAL, { host: 'codex' }), words(c)).toBeNull();
+      expect(ask(c, CLICK, { host: 'codex', board: NOTE }), words(c)).toBeNull();
+      expect(ask(c, open, { host: 'codex', board: NOTE }), words(c)).toBeNull();
+      expect(ask(c, macos, { host: 'codex', board: { ...NOTE, pid: 101 } }), words(c)).toBeNull();
+    }
+  });
+
+  it('what only looks like the board is refused', () => {
+    const cases: [string, Row[], object | null][] = [
+      ['no board is noted', CLICK, null],
+      ['another process number', CLICK, { ...NOTE, pid: 4 }],
+      ['the noted number runs another script', chain(['node.exe', 'node.exe C:\\x\\evil.js queue-board.mjs']), NOTE],
+      ['the noted number runs code from its arguments', chain(['node.exe', 'node.exe -e 1 queue-board.mjs']), NOTE],
+      ['the noted number is no node', chain(['bash.exe', 'bash queue-board.mjs']), NOTE],
+      ['the number was given to a newer process', CLICK, { ...NOTE, started: new Date(900_000).toISOString() }],
+      ['the note has no time', CLICK, { pid: 100, started: 'x' }],
+      ['an agent between the board and the call', chain('bash.exe', 'claude.exe', ['node.exe', BOARD_CMD]), { ...NOTE, pid: 102 }],
+      ['the board above a reused number', [{ ...CUT[0], started: 5 }, { pid: 101, ppid: 1, name: 'node.exe', cmd: BOARD_CMD, started: 10 }], { ...NOTE, pid: 101 }],
+    ];
+    for (const [why, list, board] of cases) expect(ask(OWNER_CALLS[0], list, { host: 'codex', board }), why).toContain('the recorded host is "codex"');
+  });
+
+  it('a call that is not the owner\'s to say goes through, and no process list is read for it', () => {
+    const list = () => {
+      throw new Error('the process list was read');
+    };
+    for (const text of ['show', 'add --json {}', 'merge A-1', 'approve A-1 --by orchestrator', 'plugins list', 'plugins add ./x --yes', 'setup --dry', 'settings gates'])
+      expect(HO.check(line(text), { list, host: 'codex' }), text).toBeNull();
+    for (const c of STRONGER) expect(HO.check(c, { list, host: 'codex' }), words(c)).toBeNull();
+  });
+});
+
+describe('Claude Code is the host', () => {
+  it('nothing changes: every owner call goes on to the command, whatever stands above it but another client', () => {
+    for (const list of [CLAUDE, BUILDER, TERMINAL, CUT, CLICK, [], null]) for (const c of ALL) expect(ask(c, list), words(c)).toBeNull();
+  });
+});
+
+describe('the board\'s own start', () => {
+  const start = (list: Row[] | null, host: string) => HO.startRefusal({ list: () => list, host, pid: 100 });
+  it('is refused under Codex or Antigravity, and by any agent or unclear chain while one of them is the recorded host', () => {
+    for (const host of ['claude', 'codex']) for (const list of [CODEX, AGY]) expect(start(list, host)).toMatch(/^The board was not started: this command runs under "(codex|antigravity)"/);
+    for (const list of [CUT, null, BUILDER]) expect(start(list, 'codex')).toContain('the recorded host is "codex"');
+  });
+  it('goes on from the owner\'s terminal, and as before with Claude Code as the host', () => {
+    expect(start(TERMINAL, 'codex')).toBeNull();
+    for (const list of [CLAUDE, TERMINAL, CUT, null]) expect(start(list, 'claude')).toBeNull();
+  });
+});
+
+describe('the note of the running board', () => {
+  it('gives the process number while that process lives, and null for a dead one, a broken note or none', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-owner-'));
+    try {
+      const note = (o: unknown) => fs.writeFileSync(path.join(dir, 'board-port.json'), typeof o === 'string' ? o : JSON.stringify(o));
+      expect(HO.boardNow(dir)).toBeNull();
+      const started = new Date().toISOString();
+      note({ port: 2000, pid: process.pid, started });
+      expect(HO.boardNow(dir)).toEqual({ pid: process.pid, started });
+      note({ port: 2000, pid: 0, started });
+      expect(HO.boardNow(dir)).toBeNull();
+      note('{');
+      expect(HO.boardNow(dir)).toBeNull();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

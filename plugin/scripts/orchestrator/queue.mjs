@@ -27,7 +27,7 @@
 // it runs (and what that module imports), not all of them. __tests__/queueDispatch.test.ts reads the branches and loads
 // each module on its own, so a module that only worked after the others had loaded is caught there.
 import fs from 'node:fs';
-import { a, command, CONFIG, CLI, die, HERE, KK, require } from './cli/context.mjs';
+import { a, command, CONFIG, CLI, die, FILE, FOLDER, HERE, KK, require } from './cli/context.mjs';
 // WINHIDE-1: every process call of a queue command defaults to windowsHide, however it was started (twice is one wrap).
 require('./lib/hideWindows.cjs').installHideDefault();
 
@@ -51,6 +51,24 @@ if (command === 'show') {
     console.error(bad);
     process.exit(2);
   }
+}
+
+// HOST-OWNER-1 (lib/approval/hostOwner.js): an owner call from under Codex or Antigravity is refused here, before any command
+// or side effect, so no command needs a check of its own. A call that is not the owner's to say costs no process query.
+{
+  const setting = command === 'settings' && a[1] === 'set';
+  const refused = require('./lib/approval/hostOwner.js').check(
+    {
+      name: command,
+      args: a.slice(1),
+      config: CONFIG,
+      queue: () => require('./lib/stateFile.js').readQueueOrEmpty(FILE),
+      alias: setting ? (await import('./cli/settings.mjs')).choiceAlias : undefined,
+      interactive: !!process.stdin.isTTY,
+    },
+    { folder: FOLDER },
+  );
+  if (refused) die(refused);
 }
 
 // The stuck sweep's throttled run (JAM-9, lib/stuckPiggyback.js) rides on the commands that touch the queue.

@@ -1,0 +1,137 @@
+// =============================================================
+// approval/hostOwner.js: an owner call from a Codex or Antigravity session is refused, in one place (HOST-OWNER-1).
+//
+// Why: a command takes --by owner as typed. Claude Code's hooks compare such a call with the owner's chat; no other client
+// has that check, so an agent there could write the owner's yes itself. The owner answers on the board or in a terminal.
+//
+//   ownerCallOf(call)       what in the call is the owner's to say, as words for the refusal, or null (calls.js knows the forms)
+//   whyRefused(list, o)     why the programs above the command do not let it through, or null
+//   check(call, o)          both: the refusal text or null. The process list is read only for an owner call
+//   startRefusal(o)         the same for the board's own start
+//
+// The rule: another client anywhere above the command refuses it. While another client is the recorded host, only the owner's
+// own terminal (a terminal or the desktop above, and no client) and the running board pass, so a Claude Code builder that
+// host's runner started is refused too. With Claude Code as the host and no other client above, nothing changes.
+//
+// The board runs queue.mjs as its child, so a call is the board's when the chain above it passes the process noted in
+// board-port.json, that process runs queue-board.mjs, and no client stands between. RAVENSEAT_SURFACE=board proves nothing.
+//
+// Limits: a layer, not a wall. An agent with an open shell can still get round a local check: it can edit the recorded host
+// or board-port.json, write queue.json itself, or start a command detached while Claude Code is the recorded host. The
+// limits of hostProcess.js apply too. An owner call takes about 0.8 seconds longer on Windows (the process query).
+//
+// Used by: queue.mjs (every queue command, also from the board), merge-track.mjs, setup.mjs, queue-board.mjs.
+// Tested in: tests/orchestrator/lib/__tests__/hostOwner.test.ts and hostOwner.e2e.test.ts.
+// =============================================================
+'use strict';
+
+const HP = require('../hostProcess.js');
+const { overrideOf, pluginPowerOf } = require('./calls.js');
+
+/** The process start time and the note's time may differ by this much and still be the same board. */
+const NOTE_SLACK_MS = 5_000;
+/** `node [path]queue-board.mjs`: no flag and no other script before it (a path may hold spaces, and ps prints no quotes). */
+const BOARD_LINE = /^"?(?:(?:(?!\s-)[^"])*[\\/])?(?:node|nodejs|bun)(?:\.exe)?"?\s+"?(?:(?:(?!\s-|\.[cm]?js["\s]).)*[\\/])?queue-board\.mjs(?=["\s]|$)/i;
+
+/**
+ * Does `settings set <key> <value>` weaken a guard? The row's own rule with the values cli/settings.mjs guardWeakening uses.
+ * Every other command that writes a setting stops a weakening without --i-understand, which overrideOf knows. A value the
+ * command refuses itself is no weakening; a queue.json that cannot be read counts as one.
+ */
+function weakensGuard(args, { config = {}, queue = () => ({}), alias = (row, raw) => raw }) {
+  const [sub, key, raw] = args;
+  if (sub !== 'set' || key == null || raw == null) return false;
+  const SV = require('../settingsView.js');
+  const row = require('../settingsRegistry.js').rowFor(key);
+  if (!row?.weakens) return false;
+  let q = {};
+  try {
+    q = row.store === 'queue' ? (queue() ?? {}) : {};
+  } catch {
+    return true; // error-ignored: the value now is not known, so the owner decides
+  }
+  const parsed = SV.parseValue(row, alias(row, raw), { limits: q.limits });
+  if ('error' in parsed) return false;
+  const standard = SV.standardOf(row, { config, mode: config.mode === 'lite' ? 'lite' : 'full' });
+  return SV.needsConfirm(row, parsed.value, { now: SV.valueOf(row, { config, queue: q }), standard });
+}
+
+/**
+ * What in one call is the owner's to say, as words for the refusal (never a value's free text), or null.
+ * @param {{ name?: string, args?: string[], config?: object, queue?: () => object, alias?: Function,
+ *   interactive?: boolean }} call name: the command word; args: the words after it, without --owner-said; config: the
+ *   project's settings in force; alias: cli/settings.mjs choiceAlias; interactive: the command can ask in a terminal
+ */
+function ownerCallOf({ name = '', args = [], config = {}, queue, alias, interactive = false }) {
+  const o = overrideOf({ name, args });
+  if (o) return [name, ...o.flags].join(' ');
+  // As the push guard reads them (hook-push-guard.mjs pluginMay): `plugins update --yes` keeps the powers a plugin has.
+  const held = (plugin) => require('../pluginFetch.js').powersNow(config, plugin, config.root);
+  const power = pluginPowerOf([name, ...args], { held });
+  if (power) return `${name} ${power.sub} with ${power.powers.join(', ') || 'a power that cannot be read'}`;
+  // Without --yes, add and update ask for the powers in the terminal, which an agent can also have.
+  if (interactive && ['plugins', 'hooks'].includes(name) && ['add', 'update'].includes(args[0]) && !args.includes('--yes')) return `${name} ${args[0]}, which asks for the plugin's powers`;
+  if (name === 'settings' && weakensGuard(args, { config, queue, alias })) return `settings set ${args[1]}, which weakens a guard`;
+  return null;
+}
+
+/** The running board as it noted itself ({ pid, started }), or null when none runs. */
+function boardNow(folder) {
+  let note = null;
+  const { portNow } = require('../projectsGlance.js');
+  const { holderAlive } = require('../pidIdentity.js');
+  const port = portNow(folder, { alive: (d) => holderAlive((note = d)) });
+  return port == null ? null : { pid: Number(note.pid), started: note.started };
+}
+
+/** Does the chain above `pid` pass the running board, with no client nearer than it? */
+function passesBoard(list, board, pid) {
+  if (!board) return false;
+  // programLines leaves out what stands above a reused process number; chainAbove has the command lines.
+  const real = new Set((HP.programLines(list, { pid }) ?? []).map((l) => Number(l.split(' ')[0])));
+  const chain = HP.chainAbove(list, pid).filter((p) => real.has(Number(p.pid)));
+  const at = chain.findIndex((p) => Number(p.pid) === board.pid);
+  if (at < 0 || !BOARD_LINE.test(String(chain[at].cmd ?? ''))) return false;
+  const noted = Date.parse(board.started);
+  if (chain[at].started != null && !(Number.isFinite(noted) && Number(chain[at].started) <= noted + NOTE_SLACK_MS)) return false;
+  return !chain.slice(0, at).some((p) => HP.clientOfProcess(p));
+}
+
+/**
+ * Why the programs above the command refuse an owner call, or null.
+ * @param {object[]|null} list hostProcess.js readProcesses()
+ * @param {{ host: string, claim: string, board?: () => ({ pid: number, started: string }|null), pid?: number }} o host: the
+ *   recorded host; claim: the default client, the one whose hooks check the owner's word; board: boardNow, asked last
+ */
+function whyRefused(list, { host, claim, board = () => null, pid = process.ppid }) {
+  const above = HP.programsAbove(list, { pid });
+  const other = above.clients.find((x) => x !== claim);
+  if (other) return `this command runs under "${other}"`;
+  if (host === claim || (above.complete && !above.clients.length)) return null;
+  if (Array.isArray(list) && passesBoard(list, board(), pid)) return null;
+  return `the recorded host is "${host}" and the programs above this command are neither your own terminal nor the running board`;
+}
+
+/** whyRefused with this machine's process list, the recorded host and the running board; each can be passed in (tests). */
+function whyNow({ folder, list = HP.readProcesses, host = null, board = null, pid } = {}) {
+  const CL = require('../clients/index.js');
+  const dir = () => folder ?? require('../queueConfig.js').dataFolder();
+  return whyRefused(list(), { host: host ?? CL.currentHost({ folder }), claim: CL.clientIds()[0], board: board ?? (() => boardNow(dir())), pid });
+}
+
+const OWN_TERMINAL = 'your own terminal (one the check knows, such as Windows Terminal, the macOS Terminal or the one in VS Code)';
+
+/** The refusal of one call, or null when it is no owner call or may go through. */
+function check(call, o = {}) {
+  const what = ownerCallOf(call);
+  const why = what && whyNow(o);
+  return why ? `Refused: "${what}" is the owner's to say, and ${why}. The owner does it on the board or in ${OWN_TERMINAL}. Nothing was changed.` : null;
+}
+
+/** The refusal of a board start, or null: a board an agent started would make the agent's clicks the owner's. */
+function startRefusal(o = {}) {
+  const why = whyNow({ ...o, board: () => null });
+  return why ? `The board was not started: ${why}, and a click on the board counts as the owner's. The owner starts it in ${OWN_TERMINAL}.` : null;
+}
+
+module.exports = { ownerCallOf, whyRefused, check, startRefusal, boardNow };

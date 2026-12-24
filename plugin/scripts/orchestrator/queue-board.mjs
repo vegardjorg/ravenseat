@@ -254,6 +254,15 @@ const KEY_FILE = val('--key-file') ?? null;
 /** A task id in `board open --task` and POST /open: the same pattern as the page's deep link (board/route.js ROUTE_TASK). */
 const OPEN_TASK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 if (a[0] === 'open') await openRunningBoard();
+// HOST-OWNER-1: a click here is the owner's, so the owner starts the board: never Codex or Antigravity, and never an agent
+// those started. Before the key is made and the port is taken.
+{
+  const refused = require('./lib/approval/hostOwner.js').startRefusal({ folder: REAL.FOLDER });
+  if (refused) {
+    console.error(refused);
+    process.exit(1);
+  }
+}
 
 /**
  * `ravenseat board open`: asks the board on PORT to open itself in the browser; exits. Never sees the key. Plain

@@ -1477,6 +1477,12 @@ const isMain =
 if (isMain) {
   const args = process.argv.slice(2);
   const flags = new Set(args.filter((a) => a.startsWith('--')));
+  // HOST-OWNER-1: an owner confirm from under Codex or Antigravity is refused, as in queue.mjs (setup does not run there).
+  const refused = require('./lib/approval/hostOwner.js').check({ name: 'setup', args });
+  if (refused) {
+    console.error(refused);
+    process.exit(1);
+  }
   const i = args.indexOf('--target');
   if (args.includes('--client')) {
     // AUDIT-1812E-AFTER-1: outside a git folder the plain no-project message (never a build in the plugin folder); git

@@ -1,0 +1,1 @@
+Hardened: a Codex or Antigravity session can no longer give your approval: owner calls, plugin powers and settings that weaken a guard are refused there, and you give them on the board or in your own terminal.
