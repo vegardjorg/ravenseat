@@ -22,6 +22,12 @@
 // read the board key (board.key in the data folder) can post to the running board as a click. The limits of hostProcess.js
 // apply too. An owner call takes about 0.8 seconds longer on Windows (the process query).
 //
+// After "orchestrator stop" no host is recorded. An unclear chain is then refused while the marker in the git folder says that
+// another client was the last host (clients/index.js otherHostMarker, with its limit); without it nothing changes.
+//
+// Routine work, so it passes: a plain `add --approved`, `resume --answer`, `secrets unignore`, every other `private add` and
+// `checks turn-on`. JSON that names the owner as the one who did it makes any command an owner call.
+//
 // A paired chat's answer runs as the owner from a detached reader, so while another client is the recorded host it is refused
 // too: queue.mjs then exits with pluginInbox.js EXIT_REFUSED, so the message is settled once and not tried again.
 //
@@ -30,6 +36,7 @@
 // =============================================================
 'use strict';
 
+const path = require('node:path');
 const HP = require('../hostProcess.js');
 const { overrideOf, pluginPowerOf } = require('./calls.js');
 
@@ -62,15 +69,49 @@ function weakensGuard(args, { config = {}, queue = () => ({}) }) {
   } catch {
     return true; // error-ignored: the value now is not known, so the owner decides
   }
-  let parsed = SV.parseValue(row, raw, { limits: q.limits });
-  // A choice of true and false also takes true, yes, false and no, as an on/off row does (cli/settings.mjs choiceAlias).
-  if ('error' in parsed && row.type === 'choice') {
-    const word = SV.parseValue({ ...row, type: 'onoff' }, raw);
-    if (!('error' in word) && row.choices?.includes(word.value)) parsed = word;
-  }
+  const parsed = SV.parseValue(row, SV.choiceAlias(row, raw), { limits: q.limits });
   if ('error' in parsed) return false;
   const standard = SV.standardOf(row, { config, mode: config.mode === 'lite' ? 'lite' : 'full' });
   return SV.needsConfirm(row, parsed.value, { now: SV.valueOf(row, { config, queue: q }), standard });
+}
+
+/**
+ * Does `checks turn-on <key>` share the queue files? Asked of the card, not of its name: a project's own card can have that
+ * setting too. The same catalog as cli/checks.mjs reads; one that cannot be read counts as sharing.
+ */
+function sharesQueue(key, root) {
+  try {
+    const own = path.join(require('../projectRoot.js').configHome(root ?? require('../projectRoot.js').roots().main).docsDir, 'checks');
+    const { templates } = require('../checksCatalog.js').loadCatalog({ builtin: path.join(__dirname, '..', '..', 'checks-catalog'), own });
+    return templates.some((card) => card.key === key && card.setting === 'share.queueData');
+  } catch {
+    return true; // error-ignored: not known what the card turns on, so the owner decides
+  }
+}
+
+/**
+ * Does `private add` let agents read a path they may not read now? Without --no-read it replaces that path's entry
+ * (privatePaths.js addEntry). A list that cannot be read counts as one that has it.
+ */
+function liftsNoRead(args, config) {
+  if (args.includes('--no-read')) return false;
+  if (config.configError || (config.privatePaths != null && !Array.isArray(config.privatePaths))) return true;
+  const PP = require('../privatePaths.js');
+  // The first word that is no flag, as cli/private.mjs reads it.
+  const target = PP.projectPath(args.slice(1).find((x) => !x.startsWith('--')));
+  return target != null && PP.entries(config).some((e) => !e.read && e.path === target);
+}
+
+/** The owner named in the JSON of a call (pluginActions.js ownerInJson), as words for the refusal, or null. */
+function namesOwner(name, args) {
+  let field = '--file';
+  try {
+    field = require('../pluginActions.js').ownerInJson([name, ...args], process.cwd(), { strict: true });
+  } catch {
+    // error-ignored: JSON that cannot be looked through counts as one that names the owner
+  }
+  if (!field) return null;
+  return field === '--file' ? `${name} with a --file that cannot be checked first` : `${name} with JSON that names the owner in "${/^\w{1,40}$/.test(field) ? field : 'by'}"`;
 }
 
 /**
@@ -85,6 +126,10 @@ function ownerCallOf({ name = '', args = [], config = {}, queue, interactive = f
   // Always recorded as the owner's, with no --by (pluginActions.js). `secrets clean --dry-run` only lists.
   const { OWNER_HARM } = require('../pluginActions.js');
   if (Object.hasOwn(OWNER_HARM, name) && OWNER_HARM[name].includes(args[0]) && !(name === 'secrets' && args.includes('--dry-run'))) return `${name} ${args[0]}`;
+  // One form each of a command that is routine otherwise.
+  if (name === 'secrets' && args[0] === 'ignore') return 'secrets ignore';
+  if (name === 'checks' && args[0] === 'turn-on' && sharesQueue(args[1], config.root)) return 'checks turn-on for the card that shares the queue files';
+  if (name === 'private' && args[0] === 'add' && liftsNoRead(args, config)) return 'private add without --no-read, for a path agents may not read now';
   // As the push guard reads them (hook-push-guard.mjs pluginMay): `plugins update --yes` keeps the powers a plugin has.
   const held = (plugin) => require('../pluginFetch.js').powersNow(config, plugin, config.root);
   const power = pluginPowerOf([name, ...args], { held });
@@ -92,7 +137,7 @@ function ownerCallOf({ name = '', args = [], config = {}, queue, interactive = f
   // Without --yes, add and update ask for the powers in the terminal, which an agent can also have.
   if (interactive && ['plugins', 'hooks'].includes(name) && ['add', 'update'].includes(args[0]) && !args.includes('--yes')) return `${name} ${args[0]}, which asks for the plugin's powers`;
   if (name === 'settings' && weakensGuard(args, { config, queue })) return `settings set ${args[1]}, which weakens a guard`;
-  return null;
+  return namesOwner(name, args);
 }
 
 /** The running board as it noted itself ({ pid, started }), or null when none runs. */
@@ -121,22 +166,27 @@ function passesBoard(list, board, pid) {
  * Why the programs above the command refuse an owner call, or null.
  * @param {object[]|null} list hostProcess.js readProcesses()
  * @param {{ host: string, claim: string, board?: () => ({ pid: number, started: string }|null), pid?: number }} o host: the
- *   recorded host; claim: the default client, the one whose hooks check the owner's word; board: boardNow, asked last
+ *   recorded host; claim: the default client, the one whose hooks check the owner's word; board: boardNow, asked last;
+ *   last: with no recorded host, clients/index.js otherHostMarker; asked only for an unclear chain
  */
-function whyRefused(list, { host, claim, board = () => null, pid = process.ppid }) {
+function whyRefused(list, { host, claim, board = () => null, last = () => null, pid = process.ppid }) {
   const above = HP.programsAbove(list, { pid });
   const other = above.clients.find((x) => x !== claim);
   if (other) return `this command runs under "${other}"`;
-  if (host === claim || (above.complete && !above.clients.length)) return null;
+  if (above.complete && (host === claim || !above.clients.length)) return null;
+  const before = host === claim ? last() : null;
+  if (host === claim && !before) return null;
   if (Array.isArray(list) && passesBoard(list, board(), pid)) return null;
+  if (before) return `${before.why}, and the programs above this command do not show who started it`;
   return `the recorded host is "${host}" and the programs above this command are neither your own terminal nor the running board`;
 }
 
-/** whyRefused with this machine's process list, the recorded host and the running board; each can be passed in (tests). */
-function whyNow({ folder, list = HP.readProcesses, host = null, board = null, pid } = {}) {
+/** whyRefused with this machine's process list, the recorded or last host and the running board; each can be passed in (tests). */
+function whyNow({ folder, list = HP.readProcesses, host = null, last = null, board = null, pid } = {}) {
   const CL = require('../clients/index.js');
   const dir = () => folder ?? require('../queueConfig.js').dataFolder();
-  return whyRefused(list(), { host: host ?? CL.currentHost({ folder }), claim: CL.clientIds()[0], board: board ?? (() => boardNow(dir())), pid });
+  const lastNow = () => (host || CL.recordedHost(folder) ? null : CL.otherHostMarker({ folder }));
+  return whyRefused(list(), { host: host ?? CL.currentHost({ folder }), claim: CL.clientIds()[0], last: last ?? lastNow, board: board ?? (() => boardNow(dir())), pid });
 }
 
 const OWN_TERMINAL = 'your own terminal (one the check knows, such as Windows Terminal, the macOS Terminal or the one in VS Code)';

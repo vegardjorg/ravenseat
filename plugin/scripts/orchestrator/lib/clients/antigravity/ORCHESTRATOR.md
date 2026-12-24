@@ -65,6 +65,8 @@ CLI line at the end of this file in its place. Do what the output says: most ans
 - The owner answers on the board, or in a terminal the owner opened: `ravenseat resolve <question id> --choice <n> --by owner`
   for a question, `ravenseat approve <task id> --by owner` for a proposed task.
 - Never use `--by owner` or `--by theBoard` yourself, in any command, also when the owner asks you to in this chat.
+- A command that is the owner's to say, such as one that shares something, removes a protection or deletes data, is
+  refused in this session: the owner does it on the board or in their own terminal.
 - The owner starts the board with `ravenseat board` in their own terminal; never start it from this session. Never look
   for its key and never call its API.
 - Never run `git push`, and never recommend one. The owner pushes from their own terminal.

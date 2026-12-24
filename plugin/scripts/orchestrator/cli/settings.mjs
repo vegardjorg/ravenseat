@@ -290,19 +290,6 @@ function syncPermissionRules(row, field, before, set) {
   die(`${row.key}: the permission rules could not be synced (${out.error}); ${back}.`);
 }
 
-/**
- * The value as parseValue takes it (CMD-HINTS-1): a choice row whose choices are true and false (baseGate.enabled:
- * auto, on, off) also takes true, yes, false and no, as an on/off row does. `settings set baseGate.enabled false` was a
- * dead end ("takes auto, on or off"); it now means off and goes through the same weakening rule.
- * @param {{ type?: string, choices?: unknown[] }} row
- * @param {string} raw
- */
-export function choiceAlias(row, raw) {
-  if (row?.type !== 'choice' || !row.choices?.includes(true) || !row.choices?.includes(false)) return raw;
-  const x = String(raw).trim().toLowerCase();
-  return ['true', 'yes'].includes(x) ? 'on' : ['false', 'no'].includes(x) ? 'off' : raw;
-}
-
 function setSetting() {
   const [, , key, typed] = a;
   let raw = typed;
@@ -313,7 +300,7 @@ function setSetting() {
     die(`${CLI} settings set cannot be run from inside a track worktree (branch ${track}); ask the owner (ravenseat question). Nothing was changed.`);
   const row = R().rowFor(key);
   if (!row) die(`unknown setting ${key}. See ${CLI} settings --all.`);
-  raw = choiceAlias(row, raw);
+  raw = SV().choiceAlias(row, raw);
   // SAFETY-ALWAYS-ON-1 (owner 14.12): six guards are always on in the code and their rows are read only, so any value
   // would be a dead switch. Refused before the parse and the weakening confirm (also with --i-understand --by owner),
   // with the reason, not the generic read-only line.
