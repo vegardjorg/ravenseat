@@ -626,7 +626,7 @@ function launched(mission: string) {
   });
   seedQueue(dir, {
     projects: {},
-    tasks: [{ id: 'T1', title: 'T1', domain: 'd', class: 'K', status: 'running', started: now, branch: 'queue/T1', mission: 'm', value: 5, content_min: 60, migr_tens: 0, depends_on: [], waiting_on: [], owned_files: ['new.txt'], added_by: 'owner', added_at: now }],
+    tasks: [{ id: 'T1', title: 'T1', domain: 'd', class: 'K', status: 'running', started: now, branch: 'queue/T1', mission: 'm', value: 5, content_min: 60, migr_tens: 0, depends_on: [], waiting_on: [], owned_files: ['new.txt', '.mcp.json'], added_by: 'owner', added_at: now }],
     after: (queue) => {
       queue.tasks[0].attempts = attempts;
     },
@@ -686,15 +686,14 @@ describe('HOST-WORK-1: the builder runner, as processes', () => {
     fs.rmSync(path.join(t.repo, '.claude', 'settings.json'));
     expect(start()).toContain('was started before');
     await breathe();
-    // A file the task owns in the queue of the main checkout.
+    // A file the task owns: refused while the launcher finds no queue, allowed once the main checkout says where it is.
     put(t.worktree, '.mcp.json', '{}\n');
     expect(start()).toContain('.mcp.json is not the same');
     put(t.repo, 'queue.config.json', JSON.stringify({ baseBranch: 'main', dataFolder: '..' }));
-    const queueFile = path.join(t.dir, 'queue.json');
-    const queue = JSON.parse(fs.readFileSync(queueFile, 'utf8'));
-    queue.tasks[0].owned_files.push('.mcp.json');
-    fs.writeFileSync(queueFile, JSON.stringify(queue));
     expect(start()).toContain('was started before');
+    // One it does not own is still refused.
+    put(t.worktree, '.claude/settings.json', '{"mine":2}\n');
+    expect(start()).toContain('.claude/settings.json is not the same');
     // A project Ravenseat is copied into.
     put(t.repo, 'scripts/orchestrator/ravenseat.mjs', '');
     expect(start()).toContain('Ravenseat is copied into this project');

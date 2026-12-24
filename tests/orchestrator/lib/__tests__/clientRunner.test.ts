@@ -232,24 +232,14 @@ describe('the start is refused', () => {
     expect(CR.checkStart(payload, deps)).toContain('.claude/settings.json is not the same');
   });
 
-  it('not for a settings file the task owns in the queue; another one still stops it', () => {
-    const { payload, dir } = setup();
+  it('not for a settings file the task owns; another one still stops it', () => {
+    const { payload } = setup();
     put(payload.root, same);
     put(payload.worktree, { ...same, '.claude/settings.json': '{"mine":1}' });
-    const before = process.env.QUEUE_FOLDER;
-    process.env.QUEUE_FOLDER = dir;
-    try {
-      const deps: Partial<typeof ok> = { ...ok };
-      delete deps.ownedFiles; // the real reader
-      expect(CR.checkStart(payload, deps)).toContain('.claude/settings.json is not the same'); // no queue to read: owns nothing
-      fs.writeFileSync(path.join(dir, 'queue.json'), JSON.stringify({ tasks: [{ id: 'T1', owned_files: ['.claude/settings.json'] }, { id: 'T2', owned_files: ['.mcp.json'] }] }));
-      expect(CR.checkStart(payload, deps)).toBeNull();
-      put(payload.worktree, { '.mcp.json': '{"mcpServers":{}}' });
-      expect(CR.checkStart(payload, deps)).toContain('.mcp.json is not the same');
-    } finally {
-      if (before === undefined) delete process.env.QUEUE_FOLDER;
-      else process.env.QUEUE_FOLDER = before;
-    }
+    const deps = { ...ok, ownedFiles: () => ['.claude/settings.json'] };
+    expect(CR.checkStart(payload, deps)).toBeNull();
+    put(payload.worktree, { '.mcp.json': '{"mcpServers":{}}' });
+    expect(CR.checkStart(payload, deps)).toContain('.mcp.json is not the same');
   });
 
   it('line endings are no difference on Windows only', () => {
