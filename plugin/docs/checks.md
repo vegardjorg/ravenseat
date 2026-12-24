@@ -5,7 +5,7 @@ it already have for checking its code, and what would be worth adding? The answe
 are sorted by priority, and each one has a button that does the next step for you, or hands it to an agent as an
 investigation.
 
-<p align="center"><img src="../../assets/screenshots/light-13-checks.jpg" alt="The Checks tab: what the project has for checking its code, and suggestions for what to add" width="800"></p>
+<p align="center"><img src="../../assets/screenshots/light-13-checks.jpg" alt="The Checks tab, In place: a table of the CI config and each check found, with where it runs, its command and its file" width="800"></p>
 
 ## Contents
 
@@ -46,21 +46,36 @@ nothing, and a card you set aside stays away.
 
 From the top down:
 
-1. **The header.** "Read again" reads the files once more (the board keeps an answer for a minute otherwise), and the
-   "?" opens the help at Checks. Under them, the reminder that nothing was run. The tab is turned off in Settings (the
+1. **The header.** "Rescan config" reads the files once more (the board keeps an answer for a minute otherwise), the
+   "?" says what the tab is, and to the right stands when the files were read. The tab is turned off in Settings (the
    line at the end of the tab opens it) or with `ravenseat checks off`.
-2. **How it works**, a box that is open until you close it (the board remembers that in this browser). Four steps, as
-   the code runs them: clicking "Add investigation to queue" puts one investigation, a class U task `KS-PLAN-<KEY>`, in
-   the queue, and the click is your yes; an agent investigates how the check fits your project and writes a plan
-   (recommendation, cost, risk and build steps; "not worth it" is a fine answer) and changes no files; you choose which
-   build steps become tasks; the ones you approve are built in the queue. One line says that "Turn on" and "Use as
-   gates" need no agent. While the first read runs, placeholders in the cards' shape stand under it, so the view does
-   not jump when the cards come.
-3. **The summary**, only when there is something to say: the important (high) suggestions that are open, each as a
-   button that scrolls to its card and puts focus on it (also when the category filter hid it), with "Go to
-   suggestions" for the list, and under "Skipped" the important ones you set aside, each with "Bring back".
-4. **What you have.** One card per CI config file (the host, the file, what it runs on and its jobs), and one card per
-   kind of check found, with every place it was found and a badge "In CI" or "Not in CI". The places are:
+2. **The tab row**: Suggestions, In place, Guards and failures and Secret reads, each with its count and a status dot.
+   The first time, the tab that most needs you is open. Each tab starts with one line on what it shows and one line on
+   its state. While the first read runs, placeholder rows stand in the view.
+3. **Suggestions**, one table with the highest level first: the level, the suggestion, its category, the effort and the
+   action. The line above it counts the open ones per level and names the top one, and "Show suggestion" goes to its
+   row. "Details" opens why it is suggested, what an investigation and a build involve, and sometimes a line read from
+   your project (the stacks, how many `uses:` lines are not pinned, the test command Ravenseat found).
+
+   How a suggestion becomes work stands behind the "?" on Action. "Add investigation to queue" puts one investigation,
+   a class U task `KS-PLAN-<KEY>`, in the queue, and the click is your yes. An agent looks at how the check fits your
+   project, writes a plan (recommendation, cost, risk and build steps; "not worth it" is a fine answer) and changes no
+   files. You choose which build steps become tasks, and the ones you approve are built in the queue. "Turn on" and
+   "Use as gates" need no agent.
+
+   Under the table are two closed groups:
+   - **More ideas (n)**: the low suggestions that observe nothing in the project, only its setup (it has gates and
+     tests, CI, a stack, or an opt-in check is off). They fit most projects, so they wait here instead of filling the
+     list. One leaves the group by itself once something is found (its `medium_when` or `important_when` holds), and
+     one in the queue stays in the table. Nothing is removed and no priority changes; `ravenseat checks --json` marks
+     it `"quiet": true`. Any condition other than the setup ones in `lib/checksCatalog.js` (`CONTEXT`) counts as
+     something found, so a new kind of gap is never folded. One suggestion is never folded: `security-audit`, because
+     its row shows how far the last security audit came and what it cost.
+   - **Set aside (n)**: every suggestion you set aside, each with "Bring back", also one that does not apply to the
+     project now (its note says so).
+4. **In place**, one table with a row per CI config file (the host, the file, what it runs on and its jobs) and a row
+   per place a check was found, with its command and whether CI runs it too. A gate that cannot run comes first, as
+   **Broken**. The places are:
    - **CI**: a command in GitHub Actions (`.github/workflows/*.yml`), GitLab CI, Bitbucket Pipelines, Azure
      Pipelines, CircleCI or a Jenkinsfile, with the file and the job.
    - **Gate**: a command in `gates.quick` or `gates.full`.
@@ -72,32 +87,22 @@ From the top down:
 
    A command that runs a `package.json` script counts as what the script does: `npm run check` with
    `"check": "tsc && eslint ."` is a type check and a lint.
-5. **Gates from known bugs**, one line, when there are any: how many wait for your yes, how many are approved and how
-   many are done (see [Known bugs become gates](queue.md#known-bugs-become-gates)).
-6. **Guards** and **Repeated failures**: the guard registry and the failures that went red the same way more than once
-   (see [below](#the-guard-registry-and-repeated-failures)).
-7. **Suggestions by category.** One card per suggestion that applies to the project now, in one group per category
-   with a heading and the category's one line, in the order of the categories below; a category with no card has no
-   group. A card shows its priority, a title, why it is suggested and sometimes a line read from your project (the
-   stacks, how many `uses:` lines are not pinned, the test command Ravenseat found). With two or more categories, a
-   "Show" list filters by category.
-   **More ideas (n)**, folded and closed: the low cards that observe nothing in the project, only its setup (it has
-   gates and tests, CI, a stack, or an opt-in check is off). They fit most projects, so they wait here instead of
-   filling the list. A card leaves the fold by itself once something is found (its `medium_when` or `important_when`
-   holds), and a card in the queue stays in the list. Nothing is removed and no priority changes; `ravenseat checks
-   --json` marks such a card `"quiet": true`. Any condition other than the setup ones in `lib/checksCatalog.js`
-   (`CONTEXT`) counts as something found, so a new kind of gap is never folded. One card is never folded:
-   `security-audit`, because its row shows how far the last security audit came and what it cost.
-8. **Set aside (n)**, folded: every card you set aside, each with "Bring back", also one that does not apply to the
-   project now (marked "does not apply now").
-9. **A suggestion file has a mistake**, in red, when a card file cannot be read. That card is left out; the rest show.
+   When there are any, the last row is **Gates from known bugs**: how many wait for your yes, how many are approved and
+   how many are done (see [Known bugs become gates](queue.md#known-bugs-become-gates)). Under the table stand the last
+   security audit and the last adversarial reviews.
+5. **Guards and failures**: the failures that went red the same way more than once and the guard registry (see
+   [below](#the-guard-registry-and-repeated-failures)).
+6. **Secret reads**: how often an agent printed a secret file or all environment variables, per track, in the last 7
+   days. The tab is there only while `guards.secretReads` is on.
 
-<p align="center"><img src="../../assets/screenshots/light-22-checks-suggestions.jpg" alt="Suggestions by category: one card per suggestion with its priority and button" width="800"></p>
+**A suggestion file has a mistake** stands in red at the end of the tab when a card file cannot be read. That card is
+left out; the rest show.
 
-The order of the suggestions: one group per category, in the order of the categories (Using what you have, Tests, CI,
-Code quality, Security, Dependencies, Database, Claude's instructions, Claude Code); inside a group high first, then
-medium, then low, then by key. `ravenseat checks` in the terminal and `--json` keep the flat order: high first, then
-medium, then low, within a priority by category.
+<p align="center"><img src="../../assets/screenshots/light-22-checks-suggestions.jpg" alt="The Checks tab, Suggestions: one table with the level, the category, the effort and a button per suggestion, highest level first" width="800"></p>
+
+The order of the suggestions: high first, then medium, then low, and within a level by category (Using what you have,
+Tests, CI, Code quality, Security, Dependencies, Database, Claude's instructions, Claude Code, Processes on this
+machine). `ravenseat checks` in the terminal and `--json` use the same order.
 
 A card is in one of four states:
 
@@ -133,18 +138,17 @@ Each card file has a priority: high, medium or low. Two fields can raise it whil
 So a high card lights the dot whether it is high by itself (seven cards are, such as "Run your tests in CI" or "Keep
 secret files out of git") or raised for a while. Setting it aside, or adding its investigation, puts the dot out for
 that card. The board reads the overview in the background at most every two minutes, so the dot can lag behind a change
-in the files by that much; "Read again" on the tab updates the tab itself at once. `ravenseat checks marker off` hides
+in the files by that much; "Rescan config" on the tab updates the tab itself at once. `ravenseat checks marker off` hides
 only the dot: the cards stay as they are.
 
 ## Set aside and Bring back
 
 "Set aside" (`ravenseat checks dismiss <key>`) moves a card out of the suggestions into the folded "Set aside" list. It
 stays there until you bring it back: a set-aside card never returns by itself, also when its condition goes away and
-comes back. It does not light the red dot. An important card you set aside is also listed in the summary at the top
-under "Skipped", so it is not forgotten.
+comes back. It does not light the red dot.
 
-A card you set aside stays in the "Set aside" list also when its condition no longer holds, marked "does not apply
-now", so you can still bring it back. Such a card never counts for the red dot and is not in the summary. Brought back,
+A card you set aside stays in the "Set aside" list also when its condition no longer holds, with the note "Does not
+apply now", so you can still bring it back. Such a card never counts for the red dot. Brought back,
 it shows among the suggestions again once it applies. In `ravenseat checks --json` it has `"applies": false`; every
 other card has `"applies": true`.
 
@@ -331,7 +335,7 @@ gate, the task that built it and the date. For a gate with a command the row say
 runs)" and the last red, counted from the gate rows in the time log when the tab is read. A guard that stayed green on
 sabotage comes first, a retired one last. With no entries the section says so; a built inspection proposal adds one.
 
-<p align="center"><img src="../../assets/screenshots/light-21-checks-guards.jpg" alt="The Guards and Repeated failures sections of the Checks tab" width="800"></p>
+<p align="center"><img src="../../assets/screenshots/light-21-checks-guards.jpg" alt="The Checks tab, Guards and failures: no repeated failures, and three active guards with the first one open" width="800"></p>
 
 **Repeated failures** lists the entries of the inspection queue that are more than "watching": due, proposed, approved,
 built, rejected or snoozed, each with the error line, how many red runs and incidents, where (gates or CI) and when it
@@ -409,7 +413,7 @@ Everything else is the same as in full mode.
 ## Turning the tab off
 
 `ravenseat checks off`, or "Show the Checks tab" in Settings (`checksPanel.mode`, stored in `queue.json`). The tab
-itself keeps only **Read again** in its header; a quiet line at the end of the tab, **Turn it off in Settings**, opens
+itself keeps only **Rescan config** in its header; a quiet line at the end of the tab, **Turn it off in Settings**, opens
 Settings at that switch. Off removes the tab, the overview of `ravenseat checks` and the
 suggestions in setup. It changes no gates and no guards. `ravenseat checks on` brings it back.
 
@@ -657,7 +661,7 @@ again once it applies), but `plan` and `turn-on` refuse it.
 
 ### Why is the red dot on?
 
-At least one open card is high. Look at the summary at the top of the tab: it names them. A card is high by itself (for
+At least one open card is high. They stand first under Suggestions, with the level High. A card is high by itself (for
 example "Run your tests in CI") or raised by its `important_when` while a gap lasts (a key in a tracked file, scope
 drift three times in one area, a guard that did not hold). The dot goes out when you fix the gap, set the card aside,
 or add its investigation. `ravenseat checks marker off` hides the dot for good.

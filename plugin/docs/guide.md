@@ -454,7 +454,7 @@ Next, Later, Done, and an Inbox for findings nobody has sorted), each with one p
 step in words. A wide screen shows the horizons side by side as columns, a narrow one as a list. A click opens the
 plan page with the plan document first and the technical facts folded under Details. The **Overview** (one card per
 area with priority and maturity, open questions, legal points and stale plans, plus what is being worked on right
-now) and the maps below are under **More views**.
+now) and the maps below are under **Tools**.
 
 <p align="center"><img src="../../assets/screenshots/light-09-priority-map.jpg" alt="The priority map: plan entries per area and priority column" width="800"></p>
 
@@ -475,7 +475,7 @@ the keyboard); changes are collected in a draft you review before anything is sa
 
 ### Settings
 
-<p align="center"><img src="../../assets/screenshots/light-11-settings.jpg" alt="The settings panel with help, guidance, checks and theme" width="800"></p>
+<p align="center"><img src="../../assets/screenshots/light-11-settings.jpg" alt="Settings beside the queue: the search field, the four tabs, and Run &amp; Cost open with the model choices and the track limit" width="800"></p>
 
 The gear holds the help, the switches for guidance and the Checks tab, the theme, the mascot and the queue's limits (how many tracks run at once, how many heavy
 D+ tracks, tracks per domain, daily budget, night pause, automatic compaction). Each setting shows its current
