@@ -12,6 +12,7 @@
 import { describe, it, expect, afterAll, vi } from 'vitest';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -244,6 +245,61 @@ describe('a run that does not get there', () => {
     expect(note).toContain(`could not remove /tmp/x/after, and do not force it: a link in it leads to your real files. First remove only the link: ${process.platform === 'win32' ? 'cmd /c rmdir' : 'rm'} "${link}"`);
     expect(note).not.toContain('--force');
   });
+
+  it('two worktrees with links: one warning, and both links stand in the 300 characters a note keeps', async () => {
+    const links = ['after', 'before'].map((side) => `C:\\Users\\someone\\AppData\\Local\\Temp\\rs-page-shots-AbC123\\${side}\\node_modules`);
+    const { note } = await hook(place(), { result: { left: [{ tree: 'C:\\x\\plain', links: [] }, ...links.map((l) => ({ tree: path.win32.dirname(l), links: [l] }))] } });
+    const kept = note.slice(0, 300);
+    for (const l of links) expect(kept).toContain(`"${l}"`);
+    expect(kept.match(/force/g)).toHaveLength(1);
+    expect(note).toContain('could not remove C:\\x\\plain: run git worktree remove --force on it');
+  });
+});
+
+describe('ending what the run started', () => {
+  const ended = (pid: number, from: number, to: number) => ({ child: { pid, exitCode: 0, signalCode: null }, from, to });
+  const living = (pid: number) => ({ child: { pid, exitCode: null, signalCode: null }, from: 1 });
+
+  it('Windows: a living run is ended with its tree, and of an ended one only the children it started itself', () => {
+    const kills: number[] = [];
+    const asked: number[][] = [];
+    const children = (pids: number[]) => (asked.push(pids), [{ pid: 71, parent: 7, created: 150 }, { pid: 72, parent: 7, created: 999 }]);
+    const r = PS.endAll([living(5), ended(7, 100, 200)] as Any, { windows: true, kill: (p: number) => (kills.push(p), true), children });
+    expect(r).toEqual({ stuck: [], unchecked: false });
+    expect([kills, asked]).toEqual([[5, 71], [[7]]]);
+  });
+
+  it('Windows: a child that could not be ended is stuck only when it still lives; no answer is said', () => {
+    const child = [{ pid: 71, parent: 7, created: 150 }];
+    const run = (...lists: Any[]) => PS.endAll([ended(7, 100, 200)] as Any, { windows: true, kill: () => false, children: () => lists.shift() });
+    expect(run(child, child)).toEqual({ stuck: [71], unchecked: false });
+    expect(run(child, [])).toEqual({ stuck: [], unchecked: false });
+    expect(run(child, null)).toEqual({ stuck: [71], unchecked: false });
+    expect(run(null)).toEqual({ stuck: [], unchecked: true });
+  });
+
+  it('elsewhere: a living run and all below it get the signal, and an ended one only its group', () => {
+    const sent: number[] = [];
+    expect(PS.endAll([living(5), ended(7, 100, 200)] as Any, { windows: false, send: (p: number) => sent.push(p), under: () => [6] } as Any)).toEqual({ stuck: [], unchecked: false });
+    expect(sent).toEqual([-5, 5, -6, 6, -7]);
+  });
+
+  it('the list of children is read only when Windows gave all of it', () => {
+    const said = (stdout: string, status = 0) => PS.childrenOf([7], (() => ({ stdout, status })) as Any);
+    expect(said('71 7 150\r\n72 7 160\r\nend\r\n')).toEqual([{ pid: 71, parent: 7, created: 150 }, { pid: 72, parent: 7, created: 160 }]);
+    expect(said('end\r\n')).toEqual([]);
+    expect(said('71 7 150\r\n')).toBeNull();
+    expect(said('end', 1)).toBeNull();
+  });
+
+  it('a port answers while a server listens on it, and not after', async () => {
+    const server = net.createServer((s) => s.destroy());
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const at = { host: '127.0.0.1', port: (server.address() as net.AddressInfo).port };
+    expect(await PS.answers(at)).toBe(true);
+    await new Promise((r) => server.close(r));
+    expect(await PS.answers(at)).toBe(false);
+  });
 });
 
 describe('removing a worktree', () => {
@@ -337,6 +393,14 @@ describe('the parts of the run', () => {
   it('an error of Playwright that holds the address is told without its query', async () => {
     const { shots } = await shoot('goto', 'page.goto: net::ERR_ABORTED at http://me:fake-2@a:1/x?token=fake-1#fake-3\nCall log');
     expect(shots).toEqual([{ page: '/x', width: 800, error: 'page.goto: net::ERR_ABORTED at http://a:1/x Call log' }]);
+  });
+
+  it("an address with a ' in its password, path or query is cut as a whole", async () => {
+    const q = String.fromCharCode(39);
+    for (const [address, bare] of [[`http://me:fake${q}a@b@a:1/x`, 'http://a:1/x'], [`http://a:1/it${q}s?token=fake-1`, `http://a:1/it${q}s`], [`http://a:1/x?q=it${q}s&token=fake-1`, 'http://a:1/x']]) {
+      const { shots } = await shoot('goto', `page.goto: failed at ${address} now`);
+      expect(shots[0].error).toBe(`page.goto: failed at ${bare} now`);
+    }
   });
 });
 

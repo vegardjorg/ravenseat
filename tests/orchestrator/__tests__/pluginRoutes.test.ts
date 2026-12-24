@@ -225,7 +225,7 @@ describe("a plugin's own page", () => {
   const configFile = () => path.join(root, 'queue.config.json');
   const WEEK = { name: 'week', title: 'My week', file: 'week.html' };
   const manifest = (...pages: object[]) => fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'ping', version: '1.0.0', title: 'Ping', run: ['node', 'index.mjs'], events: ['after.merge'], needs: ['pages'], board: { pages } }));
-  const turn= (on: boolean) => fs.writeFileSync(configFile(), on ? JSON.stringify({ mode: 'full', hooks: { 'after.merge': [{ plugin: 'ping', cmd: ['node', '.ravenseat/hooks/ping/index.mjs'], required: false }] } }) : config);
+  const turn = (on: boolean) => fs.writeFileSync(configFile(), on ? JSON.stringify({ mode: 'full', hooks: { 'after.merge': [{ plugin: 'ping', cmd: ['node', '.ravenseat/hooks/ping/index.mjs'], required: false }] } }) : config);
   beforeAll(() => {
     dir = path.join(root, '.ravenseat', 'hooks', 'ping');
     config = fs.readFileSync(configFile(), 'utf8');

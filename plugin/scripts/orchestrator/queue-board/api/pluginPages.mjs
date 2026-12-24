@@ -16,7 +16,8 @@
 // What it gets, it asks the board's page for with a message (board/pluginPages.js): read only.
 //
 // Not stopped, and said in the docs: a page can be slow or loop, and draw what it likes inside its own frame. It can send what it
-// reads out over WebRTC: `webrtc 'block'` stands below, but Chrome did not follow it in December 2026. Its plugin's script
+// reads out over WebRTC: `webrtc 'block'` stands below, but Chrome did not follow it in December 2026. A resource hint
+// (preconnect or dns-prefetch) loads nothing, so no rule here covers it for sure, and a host name can carry data. Its plugin's script
 // runs with the user's rights anyway, so the page is kept from the owner's key, not from the user's data.
 //
 // GET /api/plugins?pages=1 (behind the key, api/hooks.mjs) lists the pages that can be shown, each with why it cannot be read.

@@ -158,8 +158,11 @@ function worktreeOf(listing, branch) {
   return null;
 }
 
-/** Addresses in a text without what can hold a secret: the user name and password, the query and the hash. */
-const bareAddresses = (text) => text.replace(/\b(https?:\/\/)(?:[^\s/?#"'@]*@)?([^\s?#"']*)(?:[?#][^\s"']*)?/gi, '$1$2');
+/**
+ * Addresses in a text without what can hold a secret: the user name and password, the query and the hash. An address ends at a
+ * space or a ", never at a ', which can be a part of it.
+ */
+const bareAddresses = (text) => text.replace(/\b(https?:\/\/)(?:[^\s/?#"]*@)?([^\s?#"]*)(?:[?#][^\s"]*)?/gi, '$1$2');
 
 /** One short line: no colour codes, control characters as spaces, addresses without their query. */
 const line = (text, max = 160) =>
@@ -289,9 +292,9 @@ const taskkill = (pid) => spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'
 export const leftBehind = (rows, runs) => rows.filter((p) => runs.some((r) => p.parent === r.pid && p.created >= r.from && p.created <= r.to)).map((p) => p.pid);
 
 /** The living processes whose parent has one of these pids (Windows), or null when Windows did not say. */
-function childrenOf(pids) {
+export function childrenOf(pids, spawnIt = spawnSync) {
   const list = `Get-CimInstance Win32_Process -ErrorAction Stop -Filter '${pids.map((p) => `ParentProcessId=${p}`).join(' OR ')}' | ForEach-Object { if ($_.CreationDate) { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } }; 'end'`;
-  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', list], { encoding: 'utf8', timeout: 20_000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  const r = spawnIt('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', list], { encoding: 'utf8', timeout: 20_000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
   const rows = String(r.stdout ?? '').trim().split(/\r?\n/);
   if (r.status !== 0 || rows.pop() !== 'end') return null;
   return rows.map((l) => l.split(' ').map(Number)).map(([pid, parent, created]) => ({ pid, parent, created }));
@@ -300,19 +303,20 @@ function childrenOf(pids) {
 /**
  * Ends the runs and everything they started: { stuck, unchecked }. Of one that has ended, what is left of its group (POSIX) or what
  * it started itself (Windows); its own pid can be another's by now. stuck: pids that live on. unchecked: Windows did not say.
+ * The second argument is for the tests.
  */
-function endAll(runs) {
+export function endAll(runs, { windows = WINDOWS, kill = taskkill, send = signal, under = below, children = childrenOf } = {}) {
   const ended = runs.filter((r) => r.child.pid && hasEnded(r.child));
   for (const { child } of runs.filter((r) => !hasEnded(r.child))) {
-    if (WINDOWS) taskkill(child.pid);
-    else for (const p of [child.pid, ...below(child.pid)]) [-p, p].forEach(signal);
+    if (windows) kill(child.pid);
+    else for (const p of [child.pid, ...under(child.pid)]) [-p, p].forEach((t) => send(t));
   }
-  if (!WINDOWS) ended.forEach((r) => signal(-r.child.pid));
-  if (!WINDOWS || !ended.length) return { stuck: [], unchecked: false };
+  if (!windows) ended.forEach((r) => send(-r.child.pid));
+  if (!windows || !ended.length) return { stuck: [], unchecked: false };
   const spans = ended.map((r) => ({ pid: r.child.pid, from: r.from, to: r.to ?? Date.now() }));
-  const list = () => childrenOf(spans.map((s) => s.pid));
+  const list = () => children(spans.map((s) => s.pid));
   const rows = list();
-  const refused = leftBehind(rows ?? [], spans).filter((p) => !taskkill(p));
+  const refused = leftBehind(rows ?? [], spans).filter((p) => !kill(p));
   // A refused one can have ended by itself: ask again. Without an answer it counts as alive.
   const now = refused.length ? list() : [];
   return { stuck: now ? leftBehind(now, spans).filter((p) => refused.includes(p)) : refused, unchecked: !rows };
@@ -321,7 +325,7 @@ function endAll(runs) {
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Does something answer on this port? */
-const answers = ({ host, port }) =>
+export const answers = ({ host, port }) =>
   new Promise((resolve) => {
     const s = net.connect({ host, port, autoSelectFamily: true });
     const done = (yes) => {
@@ -578,18 +582,25 @@ function gaps(shots, side) {
   ];
 }
 
-/** What to do about a worktree that could not be removed. The links come first: a note is cut at the end. */
-function leftText({ tree, links = [] }) {
-  if (!links.length) return `could not remove ${tree}: run git worktree remove --force on it`;
-  const how = WINDOWS ? 'cmd /c rmdir' : 'rm';
-  return `could not remove ${tree}, and do not force it: a link in it leads to your real files. First remove only the link: ${links.map((l) => `${how} "${l}"`).join(' and ')}`;
+/**
+ * What to do about the worktrees that could not be removed. Those with a link come first, in one sentence with every link in
+ * one command: a note is cut at 300 characters, and a second warning would push the second link out of it.
+ */
+function leftTexts(left = []) {
+  const linked = left.filter((t) => t.links?.length);
+  const command = `${WINDOWS ? 'cmd /c rmdir' : 'rm'} ${linked.flatMap((t) => t.links).map((l) => `"${l}"`).join(' ')}`;
+  return [
+    ...(linked.length === 1 ? [`could not remove ${linked[0].tree}, and do not force it: a link in it leads to your real files. First remove only the link: ${command}`] : []),
+    ...(linked.length > 1 ? [`could not remove ${linked.length} worktrees. Do not force it: links in them lead to your real files. First remove only the links: ${command}`] : []),
+    ...left.filter((t) => !t.links?.length).map(({ tree }) => `could not remove ${tree}: run git worktree remove --force on it`),
+  ];
 }
 
 /** The note for a finished run. Moves its pictures from temp to out. */
 function answerFor(r, { temp, out, limitSec }) {
   const first = [
     ...(r.alive?.length ? [`end process ${r.alive.join(', ')} yourself, it could not be stopped`] : []),
-    ...(r.left ?? []).map(leftText),
+    ...leftTexts(r.left),
     ...(r.answering && !r.busy ? [`something still answers at ${r.answering}, most likely a server your app left running: end it yourself`] : []),
     ...(r.unchecked ? ['could not check whether the app left a process running'] : []),
   ];

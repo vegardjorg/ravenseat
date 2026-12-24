@@ -6,7 +6,7 @@
 // WHERE, not a DROP CONSTRAINT and not the rollback part of a migration; a file git shows no text for is named as not
 // checked; with nothing found the note says what it can read; (2) bundle-size measures an uncommitted bundle in the task's
 // worktree, never in the main folder, and says "not built" without a size when there is none; (3) bootstrap-codegen never
-// runs drizzle-kit, which writes migration files. Unit level: no child process (git is a function passed in).
+// runs drizzle-kit, which writes migration files. Unit level: git is a function passed in, but for one test with the real git.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -153,6 +153,25 @@ describe('bundle-size', () => {
     const s = setup();
     s.build(2048);
     expect(await s.run()).toEqual({ note: 'bundle-size: dist/index.js is 2.0 KB, within the limits' });
+  });
+
+  // e2e-ok: only the real git shows that a file .gitignore covers is in no commit, and how it lists a worktree
+  it('the same with the real git: a dist folder in .gitignore, built in the worktree only', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const root = tempDir();
+    const tree = path.join(tempDir(), 'tree');
+    const git = (args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    git(['init', '-q', '-b', 'main']);
+    fs.writeFileSync(path.join(root, '.gitignore'), 'dist/\n');
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'x']);
+    git(['worktree', 'add', '-q', '-b', 'queue/A-1', tree]);
+    for (const [dir, bytes] of [[root, MB], [tree, 2048]] as [string, number][]) {
+      fs.mkdirSync(path.join(dir, 'dist'));
+      fs.writeFileSync(path.join(dir, 'dist', 'index.js'), 'x'.repeat(bytes));
+    }
+    const input = JSON.stringify({ projectRoot: root, baseBranch: 'main', task: { branch: 'queue/A-1' } });
+    expect((await load()).run({ input, block: true, env: {}, git })).toEqual({ note: 'bundle-size: dist/index.js is 2.0 KB, within the limits' });
   });
 
   const notBuilt = { note: "bundle-size: not built: no dist/index.js in the task's worktree, so nothing checked" };
