@@ -13,7 +13,8 @@
 // NOT VERIFIED (build plan A3): the shell tool's name in a Codex hook payload. SHELL_TOOLS holds the prototype's guess;
 // a shell call under another name goes to assessOtherTool, so a wrong guess is refused there, not let through.
 //
-// INERT: nothing outside the tests calls it. Pure. Tested in lib/__tests__/clientCodexHooks.test.ts.
+// The shipped host is ./policyCodex.js. A patch in a shell call is read from every folder the call can run in (shellDirs).
+// Pure. Tested in lib/__tests__/clientCodexHooks.test.ts and policyCodex.test.ts.
 // =============================================================
 'use strict';
 
@@ -25,16 +26,16 @@ const WRITE_KINDS = new Set(['pass', 'deny', 'ask']);
 
 /**
  * @param {{ lookupRun: Function, assessWrite: Function, assessShell: Function, assessOtherTool: Function,
- *   onEvent?: Function }} rules
+ *   onEvent?: Function, shellDirs?: (input: object) => string[] }} rules
  */
-function createPolicy({ lookupRun, assessWrite, assessShell, assessOtherTool, onEvent } = {}) {
+function createPolicy({ lookupRun, assessWrite, assessShell, assessOtherTool, onEvent, shellDirs = (input) => [input.cwd] } = {}) {
   for (const [name, callback] of Object.entries({ lookupRun, assessWrite, assessShell, assessOtherTool })) {
     if (typeof callback !== 'function') throw new TypeError(`${name} callback required`);
   }
   return {
     /** The trusted run for a payload's session and agent; an unknown run throws. */
     async resolveContext(raw) {
-      const context = await lookupRun({ session: raw?.session_id, agent: raw?.agent_id ?? null });
+      const context = await lookupRun({ session: raw?.session_id, agent: raw?.agent_id ?? null, cwd: raw?.cwd });
       if (!context) throw new Error('Unknown Codex run');
       return context;
     },
@@ -58,9 +59,10 @@ function createPolicy({ lookupRun, assessWrite, assessShell, assessOtherTool, on
         if (typeof input.tool.input?.command !== 'string') throw new Error('Missing shell command');
         // CX-INT-1b (review L3): Codex runs `apply_patch <<'EOF'` from the shell as a patch, so its targets go to the
         // write rule like an apply_patch call's; a form the reader cannot follow is denied, never left to the shell rule.
-        const patch = PATCH.fromShell(input.tool.input.command, input.cwd);
-        if (patch?.refused) return { kind: 'deny', reason: patch.refused };
-        if (patch) return assessTargets(patch.paths);
+        const patches = shellDirs(input).map((dir) => PATCH.fromShell(input.tool.input.command, dir)).filter(Boolean);
+        const refused = patches.find((patch) => patch.refused)?.refused;
+        if (refused) return { kind: 'deny', reason: refused };
+        if (patches.length) return assessTargets(new Set(patches.flatMap((patch) => patch.paths)));
         return assessShell(input, context);
       }
       return assessOtherTool(input, context);

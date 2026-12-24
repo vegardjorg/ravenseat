@@ -49,7 +49,9 @@ export function gitText(args, { timeoutMs } = {}) {
 /** Runs a program to its end or the time limit: { code, tail, timedOut }. Never throws. */
 export function exec(command, args, { cwd, timeoutMs, envPass }) {
   return new Promise((resolve) => {
-    const env = HW.hiddenWindowsEnv(require('./lib/outsideEnv.js').outsideEnv({ allowPass: envPass }));
+    // The mark tells the hooks in that program that its prompt is not the owner's (lib/ownerWait.js isHelperRun).
+    const extra = { [require('./lib/ownerWait.js').HELPER_RUN_ENV]: '1' };
+    const env = HW.hiddenWindowsEnv(require('./lib/outsideEnv.js').outsideEnv({ extra, allowPass: envPass }));
     let tail = '';
     let timedOut = false;
     let timer = null;

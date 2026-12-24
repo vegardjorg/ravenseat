@@ -148,7 +148,7 @@ export const ELSEWHERE = {
   'README.md': 'a project doc', 'readme.md': 'a project doc (lib/deltaClass.js docs list)', 'CHANGELOG.md': 'a project doc', 'changelog.md': 'a project doc (lib/deltaClass.js docs list)',
   'install.md': 'a project doc (lib/deltaClass.js docs list)', 'architecture.md': 'a project doc (lib/deltaClass.js docs list)', 'contributing.md': 'a project doc (lib/deltaClass.js docs list)',
   'CLAUDE.md': 'an instruction file', 'CLAUDE.local.md': 'an instruction file', 'CLAUDE.queue.md': 'an instruction file', 'claude.queue.md': 'an instruction file',
-  'AGENTS.md': 'an instruction file', 'agents.md': 'an instruction file', 'GEMINI.md': 'an instruction file', 'gemini.md': 'an instruction file', 'ORCHESTRATOR.md': 'an instruction file (antigravity setup)',
+  'AGENTS.md': 'an instruction file', 'agents.md': 'an instruction file', 'AGENTS.override.md': 'an instruction file (Codex)', 'agents.override.md': 'an instruction file (Codex)', 'GEMINI.md': 'an instruction file', 'gemini.md': 'an instruction file', 'ORCHESTRATOR.md': 'an instruction file (antigravity setup)',
   'MEMORY.md': "Claude Code's auto-memory index", 'SKILL.md': 'a skill folder of the plugin', 'mission-template.md': 'docs/queue in the tree',
   'stack.md': 'docs/queue/catalog in the tree', 'reuse.md': 'docs/queue/catalog in the tree',
   // A track's scratchpad and a review package folder: generic names, so each is excused only in the scripts that use it.

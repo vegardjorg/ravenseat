@@ -61,19 +61,36 @@ The adapter (`lib/clients/codex/`) is pure: it builds text and an argument list 
 - Why the report is the final message: in a read-only sandbox the agent cannot write `track-result.md`, so the codex
   process writes the final message there (`--output-last-message`).
 - Capabilities: `sandbox` yes (read-only), `resume` no (a fix round is a new run), `usage` no (cost is not measured),
-  `hooks` no (the plugin's hooks do not run inside Codex), `cloud` no.
+  `hooks` no (a track started with `codex exec` depends on the read-only sandbox, not on hooks), `cloud` no. A Codex
+  session that hosts the queue gets the queue's guards as hooks (next).
 
 **Checked:** the flags (`exec`, `--sandbox read-only`, `--cd`, `--output-last-message`) match `codex --help` and
 `codex exec --help` of codex-cli 0.179.0 (2026-12-19). With another version, check them again first. What the help does
 not say (read-only blocks every write and the network, Codex itself writes the report file) comes from the Codex docs
 only; the facts live in `lib/clients/codex/facts.js`.
 
-Hooks setup (CODEX-HOST-SETUP-1): ravenseat setup --client codex lists the hook entries it would add to hooks.json in the Codex folder (CODEX_HOME, else ~/.codex) and writes nothing; --apply merges them in (your own entries stay, the old file is backed up to ravenseat-backups/<id>/ there) and ravenseat setup --client codex --undo <id> --apply restores it byte for byte. --apply refuses until the hook bridge can load a Codex policy host, and the file and format are NOT VERIFIED (lib/clients/codex/facts.js HOOKS).
+**Codex as the host:** `ravenseat setup --client codex` shows what it would change in the Codex folder (`CODEX_HOME`, else
+`~/.codex`) and writes nothing. With `--apply` it writes:
+
+- the queue's guards in `hooks.json`. Your own entries stay, and the entries of an earlier Ravenseat plugin folder are replaced;
+- the orchestrator instructions, in a marked block at the end of `AGENTS.md` (of `AGENTS.override.md` when Codex reads that one).
+  Codex reads them in every project;
+- the command rules in `rules/ravenseat.rules`: `ravenseat` may run, `ravenseat heavy` and `bisect` ask, `git push` may not.
+
+The old files are kept in `<data folder>/codex/backups/<id>/`, and `--undo <id> --apply` instead of
+`--apply` puts back every byte. Codex runs no hook you have not approved: approve them in Codex (`/hooks`), again after a plugin update, and
+until then nothing guards the session. The file, its format and the rules are NOT VERIFIED in a real Codex run
+(`lib/clients/codex/facts.js` HOOKS).
+
+The guards (`lib/clients/codex/policyCodex.js`) give a Codex session the answers an Antigravity one gets (next section), and
+no agent reads the logins Codex keeps (`auth.json`, `.credentials.json`) or changes Codex's own setup. They stop mistakes; they
+are no sandbox, and the head of that file lists what they do not see.
+
 Project folder: a hook or command started outside a git folder finds the project through `RAVENSEAT_PROJECT_DIR` first,
 then `CLAUDE_PROJECT_DIR`; one that names no git folder is skipped. A set `RAVENSEAT_PROJECT_DIR` wins without a message
 when the two name different projects, so unset an old one.
-Not yet: a runner that starts Codex in the background, writing tracks (`workspace-write`), Codex as a reviewer, and
-any handling of `AGENTS.md` (protected first, TTM-3).
+Not yet: a runner that starts Codex in the background, and writing tracks (`workspace-write`). Codex can review through
+`ravenseat xreview`.
 
 ## Antigravity
 

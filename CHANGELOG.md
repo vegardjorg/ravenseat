@@ -121,6 +121,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - An orchestrator that is not Claude Code can have Ravenseat start Claude Code for a task in the background, and `ravenseat wait` says when it is done, or that it is not and why.
 - A queue, archive or plan file that a newer Ravenseat wrote is no longer written over by an older one: the command says to update the plugin.
 - When another client than Claude Code is the orchestrator, Ravenseat starts the Claude Code reviewers itself, read only, and a reviewer that fails or answers nothing counts as a missing review.
+- `ravenseat setup --client codex --apply` now installs the queue's guards, the orchestrator instructions and command rules in your Codex folder, and `--undo` puts your own files back; not tried in a real Codex session yet.
 
 ## 0.34.0 (2026-12-22)
 

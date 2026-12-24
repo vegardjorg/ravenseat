@@ -10,16 +10,17 @@
 // Rules kept from the prototype on purpose:
 //   - a missing identity is never promoted to the owner: an unknown role, session or agent throws;
 //   - there is no automatic allow: decision('allow') throws, a policy can only pass (no answer), deny, ask or add context;
-//   - PreToolUse cannot open a Codex approval, so `ask` there is a deny that names the owner decision; on
-//     PermissionRequest `ask` gives no answer, so Codex shows its own approval prompt.
+//   - PreToolUse cannot open a Codex approval, and an empty answer on PermissionRequest would leave the question to
+//     Codex's own prompt, which knows nothing of the queue's rules (CDX-HOST-1). So `ask` is a deny on both, with what the
+//     owner can do.
 //
 // NOT VERIFIED against an installed Codex (plans/codex-orchestrator-build-plan-2026-12-07.md A3): the event names, the
 // payload fields (hook_event_name, session_id, turn_id, agent_id, tool_name, tool_input.command for apply_patch) and the
 // answer shapes come from the prototype's reading of the Codex hook docs (7 Dec 2026). A payload that does not match
 // throws, so a wrong guess fails closed in ./bridge.cjs.
 //
-// INERT: no hook is registered and the registry never asks for this module (capabilities.hooks stays false). Pure, no
-// I/O. Tested in lib/__tests__/clientCodexHooks.test.ts.
+// Registered by `ravenseat setup --client codex --apply` (./bridge.cjs with ./policyCodex.js); not tried in a real run, so
+// the registry's readiness values stay false. Pure, no I/O. Tested in lib/__tests__/clientCodexHooks.test.ts.
 // =============================================================
 'use strict';
 
@@ -118,11 +119,10 @@ function deny(event, reason) {
   throw new Error(`A tool denial is not supported for ${event}`);
 }
 
-/** PreToolUse cannot request a Codex approval: stop the action until the owner resolves it. */
+/** A hook cannot put the question to the owner: stop the action, and say where the owner takes it. */
 function ask(event, reason) {
-  if (event === 'PermissionRequest') return {};
-  if (event === 'PreToolUse') return deny(event, `Owner decision required: ${reason}`);
-  throw new Error(`An approval request is not supported for ${event}`);
+  if (!['PreToolUse', 'PermissionRequest'].includes(event)) throw new Error(`An approval request is not supported for ${event}`);
+  return deny(event, `Owner decision required: ${nonempty(reason, 'reason')} The owner runs the command from their own terminal, or decides it on the board.`);
 }
 
 /** Add text to the model's context. */

@@ -583,7 +583,7 @@ describe('HN-5: wait and rescue print the host adapter text', () => {
     const codex = project([]);
     const c = await codex.runAsync(short, { RAVENSEAT_HOST: 'codex' });
     expect(c.out).toContain('Waiting for the owner');
-    expect(c.out).toContain('Wakeup: unknown for a Codex host');
+    expect(c.out).toContain('Wakeup: Codex promises none when a command ends');
     const claude = project([]);
     const d = await claude.runAsync(short, { RAVENSEAT_HOST: 'claude' });
     expect(d.out).toContain('Waiting for the owner');

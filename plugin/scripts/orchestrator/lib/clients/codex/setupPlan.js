@@ -31,8 +31,12 @@ const PLAN_EVENTS = Object.freeze([
   'PreCompact',
   'UserPromptSubmit',
 ]);
-/** The hook timeout in seconds; ./bridge.cjs DEADLINE_MS stays under it. */
-const HOOK_TIMEOUT_SEC = 5;
+/**
+ * The hook timeout in seconds. ./bridge.cjs DEADLINE_MS stays under it, and so does the policy's budget: a git call in the
+ * guards blocks the bridge's own timer until then (antigravity/policyAntigravity.js BUDGET_MS, 6 s), and what Codex does
+ * with a hook that is too slow is not known.
+ */
+const HOOK_TIMEOUT_SEC = 15;
 const REQUIRED_CHECKS = Object.freeze([
   'policy session binding',
   'hook trust',
