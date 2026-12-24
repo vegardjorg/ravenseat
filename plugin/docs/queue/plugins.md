@@ -769,6 +769,8 @@ A plugin that carries messages between Ravenseat and a chat service can bring yo
 the plugin has the power `owner-answer` and you have paired your own chat user with it. An answer then wakes
 `ravenseat wait` as one on the board does.
 
+While Codex or Antigravity is the recorded orchestrator, answers from the chat are refused: answer on the board or in your own terminal.
+
 **Pair.** Run `ravenseat plugins pair <name>` in your own terminal and send the code it shows to the bot, from your own
 account in a private chat, within 10 minutes. The user who sends it is the paired one, one per plugin; a new `pair` replaces
 it. `ravenseat plugins unpair <name>` ends it, and so does removing the plugin. The id is kept in `plugin-inbox.json` in the data

@@ -27,7 +27,7 @@
 // it runs (and what that module imports), not all of them. __tests__/queueDispatch.test.ts reads the branches and loads
 // each module on its own, so a module that only worked after the others had loaded is caught there.
 import fs from 'node:fs';
-import { a, command, CONFIG, CLI, die, HERE, KK, require } from './cli/context.mjs';
+import { a, command, CONFIG, CLI, die, FILE, FOLDER, HERE, KK, require } from './cli/context.mjs';
 // WINHIDE-1: every process call of a queue command defaults to windowsHide, however it was started (twice is one wrap).
 require('./lib/hideWindows.cjs').installHideDefault();
 
@@ -50,6 +50,26 @@ if (command === 'show') {
   if (bad) {
     console.error(bad);
     process.exit(2);
+  }
+}
+
+// HOST-OWNER-1 (lib/approval/hostOwner.js): an owner call from under Codex or Antigravity is refused here, before any command
+// or side effect, so no command needs a check of its own. A call that is not the owner's to say costs no process query.
+{
+  const refused = require('./lib/approval/hostOwner.js').check(
+    {
+      name: command,
+      args: a.slice(1),
+      config: CONFIG,
+      queue: () => require('./lib/stateFile.js').readQueueOrEmpty(FILE),
+      interactive: !!process.stdin.isTTY,
+    },
+    { folder: FOLDER },
+  );
+  if (refused) {
+    // From a paired chat: the code that settles the message, so it is not tried again and does not hold the later ones.
+    const { CHAT_ENV, EXIT_REFUSED } = require('./lib/pluginInbox.js');
+    die(refused, process.env[CHAT_ENV] ? EXIT_REFUSED : 1);
   }
 }
 
