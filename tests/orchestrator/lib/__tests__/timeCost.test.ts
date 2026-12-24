@@ -3,7 +3,12 @@
 // "done" rows must not be double counted, usage is split by local day, cache writes are priced by type, track ids
 // with hyphens are recognized, and cache expiry is counted from the transcript.
 // =============================================================
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+// @ts-expect-error: a plain .mjs module without types
+import { statisticsData } from '../../../../plugin/scripts/orchestrator/queue-board/data/statistics.mjs';
 
 type Tokens = {
   input?: number;
@@ -181,6 +186,47 @@ describe('price rows per version (COST-OPUS56-1)', () => {
   it('a `prices` override makes such a version known', () => {
     T.setPriceOverrides({ 'opus-5-7': { input: 3, output: 15, cache_read: 0.1 } });
     expect(T.priceFor('claude-opus-5-7')).toMatchObject({ family: 'opus-5-7', known: true });
+  });
+});
+
+describe('the prices in the settings while the board runs', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prices-'));
+  const config = path.join(dir, 'queue.config.json');
+  const was = process.env.QUEUE_CONFIG;
+  let saves = 0;
+  /** Saves the config file as a new version, also on a disk with a coarse clock. */
+  const save = (own: object) => {
+    fs.writeFileSync(config, JSON.stringify(own));
+    const at = new Date(Date.now() + (saves += 1) * 5000);
+    fs.utimesSync(config, at, at);
+  };
+  afterAll(() => {
+    if (was === undefined) delete process.env.QUEUE_CONFIG;
+    else process.env.QUEUE_CONFIG = was;
+    T.setPriceOverrides(undefined);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  it('new prices show in the next statistics without a restart, and the built-in ones come back when they are removed', () => {
+    process.env.QUEUE_CONFIG = config;
+    save({});
+    const file = path.join(dir, 'queue.json');
+    fs.writeFileSync(file, JSON.stringify({ tasks: [] }));
+    const row = { time: new Date(Date.now() - 60_000).toISOString(), event: 'done', track: 'A-1', agent_id: 'a', agent_type: 'track', model: 'claude-opus-5-5', tokens: { output: MILL } };
+    fs.writeFileSync(path.join(dir, 'times.jsonl'), `${JSON.stringify(row)}\n`);
+    const board = statisticsData({
+      ROOT: dir, MAIN_TREE: dir, FOLDER: dir, REAL: { FOLDER: dir }, FILE: file, PLAN_FILE: path.join(dir, 'plans.json'), TIME_LOG: path.join(dir, 'times.jsonl'),
+      revertedNow: () => new Set(), STAT_WORKER: false,
+    });
+    const shown = () => {
+      const days = board.statistics(14).data.costPerDay as { usd: number }[];
+      return [days.reduce((sum, d) => sum + d.usd, 0), board.usage()[0].usd];
+    };
+    expect(shown()).toEqual([20, 20]);
+    save({ prices: { 'opus-5-5': { input: 1, output: 7, cache_read: 0.1 } } });
+    expect(shown()).toEqual([7, 7]);
+    save({});
+    expect(shown()).toEqual([20, 20]);
   });
 });
 

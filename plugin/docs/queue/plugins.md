@@ -77,6 +77,7 @@ a default.
 | `linear` | `task.status-changed` | turns a Linear issue with a label into a proposed task, and the issue follows the task, see [below](#linear-issues-as-proposals) | `LINEAR_API_KEY`, `LINEAR_LABEL` (optional), `LINEAR_TEAM_ID` (optional) | no |
 | `linear-sync` | `task.added`, `after.merge`, `after.push` | makes or links a Linear issue per task, moves it to done on merge and comments the pushed commit | `LINEAR_API_KEY`, `LINEAR_TEAM_ID` (optional) | no |
 | `jira-sync` | `task.added`, `after.merge`, `after.push` | the same for Jira | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_ISSUE_TYPE` (optional) | no |
+| `telegram` | `question.opened`, `question.answered`, `task.created`, `task.status-changed` | sends each owner question and proposed task to your private Telegram chat, and takes a tap or a reply as your answer. Needs the power `owner-answer`, see [below](#telegram) | `TELEGRAM_BOT_TOKEN` | no |
 
 One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead. The note is one
 quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It never goes into a mission.
@@ -180,6 +181,33 @@ PAGE_SHOTS_WIDTHS=1440,390
 - When a worktree could not be removed, the note says what to do. If it names a link, remove that link first, as the note shows.
   It leads to your real `node_modules`, and a forced removal can empty that folder.
 - The app gets the same cleaned environment as the Playwright tests above. `PAGE_SHOTS_ENV` names the secrets it needs.
+
+### Telegram
+
+`telegram` sends each owner question to your private chat with the bot, with its choices as buttons and the recommended one
+marked. Tap a choice, or reply to the message with your own words. A proposed task comes with an Approve button. Set it up:
+
+1. In Telegram, open **@BotFather**, send `/newbot` and choose a name. It gives you a token.
+2. Set `TELEGRAM_BOT_TOKEN` to that token where the queue runs, never in a file in the project.
+3. Run `ravenseat plugins enable telegram`.
+4. In `queue.config.json`, add `"may": ["owner-answer"]` to the plugin's entry under `hooks`, `question.opened`.
+5. Run `ravenseat plugins pair telegram` in your own terminal. It shows a code.
+6. Open the chat with your bot, tap Start and send the code within 10 minutes. The bot says that you are paired.
+
+- **Commands:** `/status`, `/pause` (no new starts), `/resume` and `/add <title>`, a proposal with the mission on the lines after
+  the title. What an answer from a chat can do, and what is left for the board: see [Answers from a chat](#answers-from-a-chat).
+- **Only you, in a private chat.** Messages from other users and from groups change nothing and get no answer.
+- When you answer on the board, the message in the chat shows the answer and loses its buttons.
+- While Telegram is down, what is to be sent waits, and comes when it answers again. Telegram keeps your taps and messages for up to
+  24 hours. A message can take about 20 seconds to come, since the plugin is then waiting for one from you.
+- If Telegram took a message but its answer was lost on the way, that message comes twice. Only one answer counts.
+- **One bot per project.** Only one program can read a bot's messages, so two projects need two bots, and Claude Code's own Telegram
+  channel needs its own bot too. When you change to another bot, run `ravenseat plugins unpair telegram` first, then pair again.
+- To talk with Claude itself from your phone, use Claude Code's Channels or Remote Control. This plugin only carries the queue's
+  questions and your answers.
+- The question texts go to Telegram, which can read what a bot sends. Your chat id and the shown texts are kept in
+  `.ravenseat/telegram/`, which git ignores. The plugin never writes the token to a file, a log or an error.
+- Do not set `NODE_DEBUG` to `fetch` or `undici` where the queue runs: Node itself can then print the address with the token.
 
 ## The folder
 
@@ -780,7 +808,8 @@ the plugin's own [timer](#on-a-timer) is used instead, also while nobody is pair
 - `replies` says how each message of the paired user went: `{ "messageId", "result", "text" }` with the result `paired`,
   `done`, `answered` (someone answered first), `unknown-code`, `empty`, `refused` or `failed`. The `text` can be sent to you as it is.
 - A message that is refused changes nothing and gives one line in `hooks.log`, without the sender and the text.
-- Send only the text of an event and its code: never the board's address or key, or a file path.
+- Send only the text of an event and its code: never the board's address or key, or a file path. Ravenseat does not check
+  what a plugin sends to its service.
 
 **The limit.** Ravenseat trusts the plugin to report the sender correctly. A plugin that lies about `from`, or whose bot key
 somebody else has, can answer as you, within the list above. Question text leaves your machine to the chat service.
