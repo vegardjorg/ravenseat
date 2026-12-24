@@ -18,6 +18,7 @@
 //   postCheckSetup()               { on: true } (the shape the callers read).
 //   successMeasure(text, anchor)   the success measure from a decision section, one line, or null.
 //   decisionMeasure(entry, read)   the same from a plan entry's decision source (read: path -> text|null).
+//   fixRounds(task)                a task's fix rounds, context continuations left out (lib/planTolerance.js too).
 //   planRow(entry, queue, o)       the Statistics row of one built plan, or null when it is not built.
 //   rows(entries, queue, o)        the rows of all built plans, the last finished first.
 //   accuracy(rows)                 per size: plans, estimate against actual, time ratio, and the answers.
@@ -128,6 +129,15 @@ function answerOf(queue, id) {
 }
 
 /**
+ * A task's fix rounds: the `resumed` entries with reason fix (a continuation after a context limit is none). A task with
+ * no `resumed` entry at all has only the measured number (costMeasures.costPhases), which may count a warm continuation.
+ */
+function fixRounds(o) {
+  if (Array.isArray(o?.resumed) && o.resumed.length) return require('./doneCheck.js').fixRoundsUsed(o);
+  return Number(o?.cost?.phases?.fix_rounds) || 0;
+}
+
+/**
  * The Statistics row of one plan, or null when not every queue task of it is done.
  * @param {object} entry the plan entry
  * @param {object} queue the queue (with the archived tasks, so a row does not change when a task is archived)
@@ -140,7 +150,7 @@ function planRow(entry, queue, { estimate = () => 0, usd = null, measure = null 
   const m = P.derivedMaturity(entry, tasks);
   if (m.maturity !== 'built' && m.maturity !== 'verified') return null;
   const list = P.queueTasksFor(entry, tasks);
-  const fix = list.reduce((s, o) => s + (Number(o?.cost?.phases?.fix_rounds ?? (o.resumed ?? []).length) || 0), 0);
+  const fix = list.reduce((s, o) => s + fixRounds(o), 0);
   const est = list.reduce((s, o) => s + (Number(estimate(o)) || 0), 0);
   const spans = list
     .map((o) => Date.parse(o.done ?? '') - Date.parse(o.started ?? ''))
@@ -285,6 +295,7 @@ module.exports = {
   decisionMeasure,
   questionId,
   answerOf,
+  fixRounds,
   planRow,
   rows,
   accuracy,

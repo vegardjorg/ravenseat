@@ -1,6 +1,6 @@
 // =============================================================
 // compactRestore.test.ts: the U5 blocks hook-after-compact.mjs adds back (lib/compactRestore.js): the shell and git
-// bullets, the owner's last messages (verbatim, cut, bounded, redacted, no tool or hook text), the track block, the
+// bullets, the owner's last messages (excerpts, the cut marked, bounded, redacted, no tool or hook text), the track block, the
 // PreCompact snapshot and its per-session file. The hook's own run: __tests__/hookAfterCompactOnce.test.ts.
 // =============================================================
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -55,6 +55,33 @@ describe('ownerMessages', () => {
     expect(m.every((x) => x.length <= CR.OWNER_EACH)).toBe(true);
     expect(m.join('\n')).not.toContain('AKIAIOSFODNN7EXAMPLE');
     expect(m.join('\n')).toContain('[REDACTED');
+  });
+
+  it('a long message keeps its start and the condition at its end, with the cut marked; a short one is whole', () => {
+    const m = CR.ownerMessages([user(`Merge the board work ${'and more '.repeat(60)}but wait with the push until I say so`), user('short')].join('\n'), { fromStart: true });
+    expect(m[0]).toMatch(/^Merge the board work .* \[…\] .*but wait with the push until I say so$/);
+    expect(m[0].length).toBe(CR.OWNER_EACH);
+    expect(m[1]).toBe('short');
+    const block = CR.ownerBlock(m);
+    expect(block).toContain('excerpts');
+    expect(block).toContain('[…] marks a cut');
+    expect(block).not.toContain('verbatim');
+  });
+
+  it('takes the text beside an image; never an image alone, a tool result or another block', () => {
+    const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aaaa' } };
+    const text = (t: string) => ({ type: 'text', text: t });
+    const rows = [
+      user([image, text('this button is wrong')]),
+      user([text('and this one'), image]),
+      user([image]),
+      user([{ type: 'tool_result', tool_use_id: 't1', content: [image, text('TOOL TEXT')] }]),
+      user([{ type: 'tool_result', tool_use_id: 't2', content: 'x' }, image, text('BESIDE A RESULT')]),
+      user([image, text('<system-reminder>hook text</system-reminder>')]),
+      user([image, text('META')], { isMeta: true }),
+      user([{ type: 'unknown_block' }, text('OTHER')]),
+    ].join('\n');
+    expect(CR.ownerMessages(rows, { fromStart: true, max: 20 })).toEqual(['this button is wrong', 'and this one']);
   });
 
   it('keeps the total under the cap (newest kept first) and the block about 250 tokens at most', () => {

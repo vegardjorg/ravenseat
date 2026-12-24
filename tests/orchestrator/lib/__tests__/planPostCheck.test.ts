@@ -80,7 +80,7 @@ describe('the row for a built plan', () => {
   const queue = {
     tasks: [
       task('A-1', 'PL-A', { cost: { phases: { fix_rounds: 2 } } }),
-      task('A-2', 'PL-A', { resumed: [{}] }),
+      task('A-2', 'PL-A', { resumed: [{ reason: 'context' }, { reason: 'fix' }, { reason: 'context' }] }),
       task('A-3', 'PL-A', { status: 'cancelled', done: null }),
       task('B-1', 'PL-B'),
       task('B-2', 'PL-B', { status: 'waiting', done: null, started: null }),
@@ -105,6 +105,11 @@ describe('the row for a built plan', () => {
       question: null,
       success: null,
     });
+  });
+
+  it('counts one fix round for a plan with one fix round and two context rounds', () => {
+    const q = { tasks: [task('G-1', 'PL-G', { resumed: [{ reason: 'context' }, { reason: 'fix' }] }), task('G-2', 'PL-G', { resumed: [{ reason: 'context' }], cost: { phases: { fix_rounds: 1 } } })] };
+    expect(PC.planRow(plan('PL-G'), q)).toMatchObject({ tasks: 2, fix_rounds: 1, actual: 3 });
   });
 
   it('a plan with an open task has no row; an unsized plan shows no estimate', () => {

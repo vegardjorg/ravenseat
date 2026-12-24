@@ -4,8 +4,9 @@
 //
 //   SHELL_GIT_BLOCK              the shell shape and git rules of CLAUDE.queue.md in six bullets (about 120 tokens), for
 //                                the bound orchestrator and for a queue track
-//   ownerMessages(text, o)       the owner's last real messages from a transcript tail, verbatim, each cut, total bounded,
-//                                secrets redacted (lib/askBundle.js redact); tool results, system and hook text skipped
+//   ownerMessages(text, o)       excerpts of the owner's last real messages from a transcript tail: a long one keeps its
+//                                start and end with the cut marked, total bounded, secrets redacted (lib/askBundle.js redact);
+//                                tool results, system and hook text skipped
 //   ownerBlock(list)             those messages as one block (at most about 250 tokens)
 //   trackTaskFor(queue, o)       the queue task a session in a worktree works on: RAVENSEAT_TASK_ID, else its branch
 //   trackBlock(task, git)        id, owned files, acceptance, done command, `git status --short` (bounded) and the last
@@ -41,6 +42,8 @@ const SHELL_GIT_BLOCK = [
 const OWNER_MAX = 5;
 const OWNER_EACH = 150;
 const OWNER_TOTAL = 1_000; // characters, about 250 tokens
+/** Marks what was cut out of the middle of an owner message. */
+const OWNER_CUT = ' […] ';
 /** Bytes read from the end of the transcript for the owner messages. */
 const OWNER_TAIL_BYTES = 2 * 1024 * 1024;
 
@@ -59,6 +62,13 @@ const storeOf = (folder) => require('./store/index.js').openStore({ folder });
 const NOT_OWNER = /^\s*(?:<[a-z][\w-]*[\s>]|\[hook-|\[Request interrupted|Caveat:|This session is being continued)/i;
 
 const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+/** At most `n` characters: the start and the end, the end a little longer (a condition often stands last), the cut marked. */
+function cutMiddle(s, n) {
+  if (s.length <= n) return s;
+  const room = Math.max(0, n - OWNER_CUT.length);
+  const tail = Math.ceil(room * 0.6);
+  return `${s.slice(0, room - tail)}${OWNER_CUT}${s.slice(s.length - tail)}`;
+}
 const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 /** About four characters per token: the estimate the hooks use elsewhere for the cost of an injected block. */
 const tokensOf = (s) => Math.ceil(String(s ?? '').length / 4);
@@ -97,8 +107,8 @@ function redacted(s) {
 
 /**
  * The owner's last real messages in a transcript (JSON lines), oldest first: user rows with plain text, not meta, not a
- * notification, no tool result, not the compaction summary and not hook or system text. Each message is one line, cut
- * at `each` characters and redacted; the newest come first under `total`.
+ * notification, no tool result, not the compaction summary and not hook or system text. The text beside an image counts.
+ * Each message is one line, redacted, and cut in the middle to `each` characters; the newest come first under `total`.
  * @param {string} text the transcript or its tail
  * @param {{ fromStart?: boolean, max?: number, each?: number, total?: number }} [o]
  * @returns {string[]}
@@ -120,10 +130,11 @@ function ownerMessages(text, { fromStart = false, max = OWNER_MAX, each = OWNER_
     const e = E.entry(r);
     if (e.kind !== 'user' || e.meta || e.notification) continue;
     if (e.compactSummary || e.sidechain) continue;
-    if (e.parts && e.parts.some((p) => p.kind !== 'text')) continue; // a tool result or an image
+    // A tool result or any other block is not the owner's words; an image is skipped, the text beside it is kept.
+    if (e.parts && e.parts.some((p) => p.kind !== 'text' && !(p.kind === 'other' && p.type === 'image'))) continue;
     const t = oneLine(e.text);
     if (!t || NOT_OWNER.test(e.text)) continue;
-    found.push(cut(redacted(t), each));
+    found.push(cutMiddle(redacted(t), each));
   }
   const out = [];
   let used = 0;
@@ -139,7 +150,7 @@ function ownerMessages(text, { fromStart = false, max = OWNER_MAX, each = OWNER_
 function ownerBlock(list) {
   const l = (list ?? []).filter(Boolean);
   if (!l.length) return '';
-  return [`The owner's last ${l.length} message(s), verbatim (oldest first; answer any that has no answer yet):`, ...l.map((m) => `- "${m}"`)].join('\n');
+  return [`The owner's last ${l.length} message(s), as excerpts (oldest first; […] marks a cut; answer any that has no answer yet):`, ...l.map((m) => `- "${m}"`)].join('\n');
 }
 
 /** The owner messages of a transcript file, as the block (`client`: a hook's own adapter). '' on any error. */

@@ -1,0 +1,1 @@
+Fixed: Cut scope and Stop no longer raise a plan's size, continuing after a context limit no longer counts as a fix round, a parked or held rest task takes no new findings, and after a compaction your long messages keep their end and text sent with an image is included.
