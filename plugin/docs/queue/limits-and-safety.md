@@ -119,6 +119,8 @@ macOS.
   `processGuard.heavyQueue` `warn` (default) adds a note, `deny` stops the command with the wrapped one to use, `off`
   says nothing. The hook never waits itself, and the words after `--` meet every other guard as a command of their own.
   From a track's worktree it waits in slices, see [Long calls: the wait mode](#long-calls-the-wait-mode).
+  `ravenseat heavy --now` takes no slot, but it leaves a row in `now/` under the queue folder while it runs, so the cleanup
+  of a merged track keeps a folder it still uses. With the gate queue off there is no row.
 - `ravenseat doctor` has an INFO line `gatequeue` with who holds each slot (project, track, command, minutes, last
   heartbeat) and who waits in which order, and `ravenseat pulse-check --include-owner` adds one `GATE QUEUE:` line. Both
   only read; a quiet queue gives no line.
@@ -166,11 +168,14 @@ nothing for `wait.stallSec` (default 1800 s; a `STALLED:` line first) or on an i
 the first call (`ravenseat receive <id> --until-done`); it never reaches the command itself and is not part of the run's key.
 
 The line names the backgrounded form only when the prompt cache outlives 5 min (`wait.cacheTtlSec`, or
-`QUEUE_CACHE_TTL_SEC`): a subscription session writes a 1 h cache, so a long wait keeps it warm. An API key, Bedrock or
-Vertex session gets a 5 min cache (detected from `ANTHROPIC_API_KEY`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`),
+`QUEUE_CACHE_TTL_SEC`): a subscription session writes a 1 h cache, so a long wait keeps it warm. A session
+on an API key, a token, a gateway, Bedrock, Vertex or Foundry gets a 5 min cache (detected from `ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN`, an `ANTHROPIC_BASE_URL` that is not Anthropic's, `CLAUDE_CODE_USE_BEDROCK`,
+`CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY`; their values are never printed),
 where one wait past 5 min costs a cold write of the whole context (about 12 warm rounds), so there the 280 s cadence stays
 and the line names only `Next:`. The same goes for a call from a track when Claude Code's `subagentPromptCacheTtl` is
-`5m`. A subscription in overage also falls back to 5 min and cannot be detected: set
+`5m`. A subscription in overage also falls back to 5 min and cannot be detected, and neither can a Console
+sign-in without a key ([work accounts](../work-accounts.md)): set
 `wait.cacheTtlSec: 300` then. The first call goes in the foreground with Bash timeout 600000 (the tool's maximum): it ends by itself after
 280 s, so the larger timeout costs nothing and also covers a raised budget. A `--wait <id>` on a finished run
 whose output was already shown in full prints the whole output again, with the run's exit code, since the caller has

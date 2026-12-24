@@ -278,7 +278,8 @@ names a runaway track; the daily budget (`ravenseat limit dailyBudget <usd>`) is
 set it before the first long run. Agents use Opus unless you set `models` per agent. When the plan's usage limit is
 reached, new tracks and fix rounds pause until the reset. The minute estimates on the cards are rough (read them as
 relative size); the `~$x` estimates come from measured cost, and `ravenseat calibrate` shows how far both are off in
-your project.
+your project. On a company account (Team, Enterprise, an API key or a cloud provider), see
+[Ravenseat on a work account](work-accounts.md).
 
 **Verified by:** [`fixPlateau`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/fixPlateau.test.ts),
 [`queueSaverMode`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueSaverMode.test.ts) (the daily budget),

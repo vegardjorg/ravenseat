@@ -25,7 +25,7 @@
 //     It still ends early, never green (exit 75): when the run printed nothing for wait.stallSec (a stall), or on an
 //     interrupt; the same command resumes the same run by id (the shown offsets are saved as it goes). The RUNNING line
 //     names this form when the client's prompt cache lasts longer than 5 min (wait.cacheTtlSec; default 1 h, 5 min with
-//     an API key, Bedrock or Vertex, where the 280 s cadence stays cheaper than one cold cache write).
+//     an API key, a gateway, Bedrock, Vertex or Foundry, where the 280 s cadence stays cheaper than one cold cache write).
 //     "Until the run ends or needs a decision" has no decision detection of its own, on purpose: a command that needs a
 //     decision (receive or merge asking the owner, a red gate, a refusal) prints it and ENDS its run with its exit code,
 //     so the wait ends with it and shows that output. A run that sits waiting on input it never gets prints nothing, so
@@ -104,9 +104,22 @@ const UNTIL_DONE = '--until-done';
 const DEFAULT_STALL_SEC = 1800;
 /** TOKEN-3: the signals that end a backgrounded wait not done (the run goes on; the same command resumes it). */
 const SIGNALS = Object.freeze(['SIGINT', 'SIGTERM', 'SIGHUP']);
-/** TOKEN-3: the prompt cache TTL of a subscription session (1 h) and of an API key, Bedrock or Vertex session (5 min). */
+/** TOKEN-3: the prompt cache TTL of a subscription session (1 h) and of the others (5 min, SHORT_CACHE_ENV). */
 const LONG_CACHE_TTL_SEC = 3600;
 const SHORT_CACHE_TTL_SEC = 300;
+/** Claude Code's variables for a client that does not run on a plan's sign-in. */
+const SHORT_CACHE_ENV = Object.freeze(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY']);
+
+/** Does the address lead to Anthropic itself? One that cannot be read does not. */
+function isAnthropicUrl(value) {
+  const text = String(value).trim();
+  try {
+    const { hostname } = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(text) ? text : `https://${text}`);
+    return /(?:^|\.)anthropic\.com\.?$/i.test(hostname);
+  } catch {
+    return false;
+  }
+}
 /** RUN-STOP-1: the exit a stopped run's done file holds (stopRun), shown as such by `status --runs` and the RUN line. */
 const STOPPED = 'stopped';
 /** RUN-STOP-1: how long stopRun waits for the stopped runner's pid to be gone. */
@@ -143,8 +156,9 @@ function setupFrom(cfg = {}, env = process.env, { mainTree = null, readSettings 
 
 /**
  * TOKEN-3: the prompt cache TTL (s) the session gets. A setting wins (QUEUE_CACHE_TTL_SEC, then wait.cacheTtlSec: the
- * only way to say "subscription in overage", which no environment shows). Otherwise 5 min when the client bills through
- * an API key, Bedrock or Vertex (they write a 5 min cache), else 1 h (a subscription writes 1 h: 1,154 of 1,154 rounds
+ * only way to say "subscription in overage" or "Console sign-in", which no environment shows). Otherwise 5 min when the
+ * client bills through an API key, a token, a gateway, Bedrock, Vertex or Foundry (SHORT_CACHE_ENV, ANTHROPIC_BASE_URL;
+ * their values are never printed), else 1 h (a subscription writes 1 h: 1,154 of 1,154 rounds
  * measured 10.12, CACHE-TTL-AGENT). HEAVY-WAIT-SLICES-1: a call from a track (`mainTree`) runs in a subagent, whose
  * cache is 5 min when Claude Code's subagentPromptCacheTtl is 5m; settings that cannot be read change nothing. The
  * settings are read from the main tree: .claude/settings.json is often not in git, so a worktree lacks it.
@@ -153,7 +167,7 @@ function cacheTtlFrom(cfg = {}, env = process.env, { mainTree = null, readSettin
   const set = wholeOrNull(env.QUEUE_CACHE_TTL_SEC) ?? wholeOrNull(cfg?.wait?.cacheTtlSec);
   if (set !== null && set > 0) return set;
   const on = (v) => v != null && String(v).trim() !== '' && !/^(0|false|no|off)$/i.test(String(v).trim());
-  if (on(env.ANTHROPIC_API_KEY) || on(env.CLAUDE_CODE_USE_BEDROCK) || on(env.CLAUDE_CODE_USE_VERTEX)) return SHORT_CACHE_TTL_SEC;
+  if (SHORT_CACHE_ENV.some((name) => on(env[name])) || (on(env.ANTHROPIC_BASE_URL) && !isAnthropicUrl(env.ANTHROPIC_BASE_URL))) return SHORT_CACHE_TTL_SEC;
   if (mainTree) {
     try {
       if (String(readSettings(mainTree, env)?.values?.subagentPromptCacheTtl ?? '').trim().toLowerCase() === '5m') return SHORT_CACHE_TTL_SEC;
