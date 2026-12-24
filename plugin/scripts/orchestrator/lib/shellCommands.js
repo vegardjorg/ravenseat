@@ -425,8 +425,11 @@ const PS_COMMAND_FLAG = /^(--?|\/)(c|co|com|comm|comma|comman|command|commandw|c
 /** PowerShell's options that take a value (prefixes as PowerShell reads them); -File runs a script instead. */
 const PS_VALUE_OPTION = /^(--?|\/)(ex|ep|executionpolicy|w|windowstyle|v|version|config|configurationname|wd|wo|workingdirectory|o|of|outputformat|in|if|inputformat|psconsolefile|settingsfile|custompipename)$/i;
 const PS_FILE_OPTION = /^(--?|\/)(f|fi|fil|file)$/i;
-/** cmd's run flags: /c, /k and /r, also glued to the command (`/cgit …`, rest5 fix round 2). */
-const CMD_FLAG = /^\/[ckr](.*)$/is;
+/**
+ * cmd's run flags: /c, /k and /r, also glued to the command (`/cgit …`, rest5 fix round 2), and with two slashes, which
+ * Git Bash on Windows needs (`cmd //c …`: it turns a single slash into a path).
+ */
+const CMD_FLAG = /^\/{1,2}[ckr](.*)$/is;
 /**
  * PowerShell's encoded command flag: any prefix of -EncodedCommand from -e, and -ec, written with -, -- or / and with
  * its value glued after a colon (`-enc:<b64>`; rest5 fix round 1). hook-push-guard.mjs canHit uses it too.
