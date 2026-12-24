@@ -12,7 +12,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { boardOpen, keyFileArgs } from './boardKey';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -60,7 +60,7 @@ describe('queue.mjs: a JSON file the user saved', () => {
   const BOM = String.fromCharCode(0xfeff);
   const NEW = { id: 'EX-2', title: 'A small thing', mission: 'Change one line.', class: 'K', domain: 'docs', project: 'example' };
   /** One command on in.json in a temporary queue of its own, so the commands run side by side. */
-  const call = async (args: string[], text: string, config = '{ "features": { "follow": true } }') => {
+  const call = async (args: string[], text: string, config = '{ "features": { "follow": true } }', prepare?: (folder: string) => void) => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-json-file-'));
     try {
       seedQueue(folder, { tasks: [task('EX-1', 'waiting', { domain: 'docs', project: 'example', mission: 'm' })] });
@@ -68,6 +68,7 @@ describe('queue.mjs: a JSON file the user saved', () => {
       fs.writeFileSync(conf, config);
       const file = path.join(folder, 'in.json');
       fs.writeFileSync(file, text);
+      prepare?.(folder);
       const env = cleanEnvNoGit({ QUEUE_ROOT: folder, QUEUE_FOLDER: folder, QUEUE_CONFIG: conf, QUEUE_GIT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') });
       const r = await new Promise<{ code: number | null; out: string }>((done) => {
         const p = spawn(process.execPath, [QUEUE_MJS, ...args.map((x) => (x === 'FILE' ? file : x))], { cwd: folder, env, windowsHide: true });
@@ -123,6 +124,20 @@ describe('queue.mjs: a JSON file the user saved', () => {
     const r = await call(['cloud', 'off'], '', `${BOM}{ "baseBranch": "trunk" }\n`);
     expect(r.code, r.out).toBe(0);
     expect(JSON.parse(r.config)).toMatchObject({ baseBranch: 'trunk', features: { cloud: false } });
+    // checks packs --apply (checks.mjs ownConfig).
+    const packs = await call(['checks', 'packs', '--apply'], '', `${BOM}{ "baseBranch": "trunk" }\n`, (folder) =>
+      fs.writeFileSync(path.join(folder, 'package.json'), '{ "dependencies": { "next": "1.0.0" } }'),
+    );
+    expect(packs.code, packs.out).toBe(0);
+    expect(JSON.parse(packs.config)).toMatchObject({ baseBranch: 'trunk', review: { packs: expect.arrayContaining(['nextjs']) } });
+    // A first init in a repo on master (tasks.mjs pickBaseBranch).
+    const init = await call(['init'], '', `${BOM}{ "mode": "lite" }\n`, (folder) => {
+      fs.rmSync(path.join(folder, 'queue.json'));
+      execFileSync('git', ['init', '-q', '-b', 'master', folder], { env: cleanEnvNoGit({}), windowsHide: true });
+    });
+    expect(init.code, init.out).toBe(0);
+    expect(init.out).toContain('Base branch: master');
+    expect(JSON.parse(init.config)).toEqual({ mode: 'lite', baseBranch: 'master' });
   }, 60_000);
 });
 

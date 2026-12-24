@@ -170,16 +170,17 @@ function ownerField(key, value) {
 /**
  * The same for the JSON a command is given: in an argument, in `--field name=value`, or in the file after `--file`.
  *
+ * A byte order mark is read past, as the commands do (stateFile.js parseJson), so it never hides a name from this check.
+ *
  * strict: for a caller that is no plugin (approval/hostOwner.js). added_by at add counts too, since add keeps the one in the
- * JSON there. A byte order mark is read past, so the answer does not rest on the command refusing such a file (add and
- * edit-many do: plain JSON.parse). A --file that is there and cannot be read here, or is no
- * plain file, gives '--file': a pipe is never read, since the command would then find it empty.
+ * JSON there. A --file that is there and cannot be read here, or is no plain file, gives '--file': a pipe is never read,
+ * since the command would then find it empty.
  */
 function ownerInJson(args, cwd, { strict = false } = {}) {
   const own = ownWords(args);
   const parsed = (text) => {
     try {
-      return strict ? require('./stateFile.js').parseJson(text) : JSON.parse(text);
+      return parseJson(text);
     } catch {
       return text; // error-ignored: plain text, or something the command itself refuses
     }

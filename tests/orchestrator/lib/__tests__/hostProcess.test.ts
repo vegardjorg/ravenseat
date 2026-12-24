@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const HP = require('../../../../plugin/scripts/orchestrator/lib/hostProcess.js');
@@ -17,6 +17,8 @@ const HP = require('../../../../plugin/scripts/orchestrator/lib/hostProcess.js')
 const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { HOST_MARKER } = require('../../../../plugin/scripts/orchestrator/lib/agentPushBlock.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { roots } = require('../../../../plugin/scripts/orchestrator/lib/projectRoot.js');
 
 type Row = { name: string; cmd?: string; started?: number };
 /** A chain, nearest first: each row's parent is the next one, and the last one's parent (pid 1) has exited. */
@@ -228,7 +230,14 @@ describe('a claim to be Claude Code after "orchestrator stop"', () => {
       expect(left(['/outside', '/repo'], folder)).toBe(true);
       expect(left('/repo', path.join(root, 'link', 'q'))).toBe(true);
       expect(left('/repo', path.join(root, 'real', 'other'))).toBe(false);
+      // Without a list: the default asks QUEUE_GIT first, then the main checkout.
+      vi.stubEnv('QUEUE_GIT', '/outside');
+      const asked: string[] = [];
+      const found = CL.otherHostMarker({ folder, git: (cmd: string, args: string[]) => (asked.push(args[1]), git(cmd, args)) });
+      expect(asked).toEqual(['/outside', roots().main]);
+      expect(found).toMatchObject({ file: path.join(root, HOST_MARKER) });
     } finally {
+      vi.unstubAllEnvs();
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });

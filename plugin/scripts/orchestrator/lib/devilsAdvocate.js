@@ -99,10 +99,15 @@ const oneLine = (s) => {
   return t.length > LINE_MAX ? `${t.slice(0, LINE_MAX - 1)}…` : t;
 };
 
+/** The word before the first colon or dash, or right before a full stop with text after it: "Third objection: ...". */
+const OBJECTION_HEAD = /^[^:–—]*\bobjections?\b(?:[^:–—]*[:–—]|\s+-\s|\s*[.)]\s+\S)/i;
+/** Does a line parseAnswer cannot read look like an objection: the word with a number, first on the line, or as its heading? */
+const looksLikeObjection = (l) => /objection/i.test(l) && (/\p{N}/u.test(l) || /^\W*objection/i.test(l) || OBJECTION_HEAD.test(l));
+
 /**
  * The agent's answer. One to OBJECTIONS OBJECTION lines, numbered from 1 without a gap, each once, and one CHEAPEST TEST
- * line, each with text; other lines are ignored. Any case; "**OBJECTION 1:**" is read too. A line that names an objection
- * and a number but cannot be read ("### OBJECTION 3: ...") is an error, so no objection is dropped without a word.
+ * line, each with text; other lines are ignored. Any case; "**OBJECTION 1:**" is read too. A line that looks like an
+ * objection but cannot be read ("### OBJECTION 3: ...", "Third objection: ...") is an error, so none is dropped without a word.
  * @returns {{ objections: string[], test: string|null, error: string[] }}
  */
 function parseAnswer(text) {
@@ -120,7 +125,7 @@ function parseAnswer(text) {
     }
     const c = l.match(/^cheapest\s+test\s*[:.)-]\s*(.*)$/i);
     if (c) tests.push(oneLine(c[1]));
-    else if (/objection/i.test(l.replace(/[*_`~]/g, '')) && /\p{N}/u.test(l)) unread.push(l);
+    else if (looksLikeObjection(l.replace(/[*_`~]/g, ''))) unread.push(l);
   }
   const error = unread.map((l) => `cannot read this line as an objection: "${l.length > 80 ? `${l.slice(0, 79)}…` : l}" (write "OBJECTION <n>: <text>")`);
   const objections = [];
