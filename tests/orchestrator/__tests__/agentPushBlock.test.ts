@@ -493,14 +493,29 @@ describe('a push from the main folder while another client is the recorded orche
     expect(fs.existsSync(marker(p)), claude.all).toBe(false);
   });
 
-  it('another queue of the same repo: neither its Claude Code pulse nor its own other host moves the marker while the first queue records another client', () => {
+  it('two queues of one repo: each has its own line, and the marker stays until neither records another client', () => {
     const p = project();
     const temp = path.join(p.folder, 'temp-orchestrator.json');
     record(p, 'codex');
-    const text = fs.readFileSync(marker(p), 'utf8');
+    const lines = () => fs.readFileSync(marker(p), 'utf8').trim().split('\n').slice(1);
     expect(record(p, 'claude', CLAUDE, temp)).toMatch(/^WARNING: .*another queue.*orchestrator\.json.*codex/);
-    expect(record(p, 'antigravity', CLAUDE, temp)).toBeNull();
-    expect(fs.readFileSync(marker(p), 'utf8')).toBe(text);
+    expect(lines()).toEqual([cursor(p)]);
+    for (const again of [1, 2]) {
+      expect(record(p, 'antigravity', CLAUDE, temp), String(again)).toBeNull();
+      expect(lines()).toEqual([cursor(p), temp]);
+    }
+    // The first queue goes back to Claude Code: the second one still holds the stop, for a push under Claude Code too.
+    expect(record(p, 'claude')).toMatch(/^WARNING: .*temp-orchestrator\.json records antigravity/);
+    expect(lines()).toEqual([temp]);
+    expect(record(p, 'codex')).toBeNull();
+    fs.writeFileSync(cursor(p), JSON.stringify({ session: 't', host: 'claude' }));
+    fs.writeFileSync(marker(p), [fs.readFileSync(marker(p), 'utf8').split('\n')[0], cursor(p), temp, ''].join('\n'));
+    const { hostIn } = require('../../../plugin/scripts/orchestrator/lib/hostPush.cjs');
+    expect(hostIn(marker(p))).toBe('antigravity');
+    fs.rmSync(temp);
+    expect(hostIn(marker(p))).toBe('');
+    fs.writeFileSync(temp, JSON.stringify({ host: 'claude' }));
+    expect(hostIn(marker(p))).toBe('claude');
     // A record that cannot be read may be another client's; one that is gone, or names Claude Code, holds nothing.
     fs.writeFileSync(cursor(p), '{');
     expect(record(p, 'claude', CLAUDE, temp)).toMatch(/^WARNING: /);
@@ -515,7 +530,7 @@ describe('a push from the main folder while another client is the recorded orche
     record(p, 'codex');
     fs.rmSync(cursor(p));
     for (const by of [{ clients: [], complete: false }, { clients: ['codex', 'claude'], complete: true }]) {
-      expect(record(p, 'claude', by)).toMatch(/^WARNING: .*still checked.*orchestrator pulse/);
+      expect(record(p, 'claude', by)).toMatch(/^WARNING: .*still checked.*orchestrator pulse.*Only the owner deletes .*never an agent/);
       expect(fs.existsSync(marker(p))).toBe(true);
     }
     const unclear = p.push(p.repo, 'unclear', above(p, UNCLEAR));
@@ -562,6 +577,25 @@ describe('doctor', () => {
     const warn = doctorRow(p.repo, {});
     expect(warn.status).toBe('WARN');
     expect(warn.message).toContain('agents can push from git itself when the text guard does not see the command');
+  });
+
+  // BRIEF-STALE-1, through the real entry: a warning only (exit 0), and none when git cannot list the files.
+  it('ravenseat doctor gives one WARN for a brief path that matches no tracked file, and still exits 0', () => {
+    const p = project();
+    const briefs = path.join(p.repo, 'docs', 'queue', 'briefs');
+    fs.mkdirSync(briefs, { recursive: true });
+    const env = { QUEUE_ROOT: p.repo, QUEUE_DOCTOR_CHECKS: 'briefs' };
+    const rows = () => {
+      const r = p.run(['doctor', '--json'], p.repo, env);
+      expect(r.code, r.all).toBe(0);
+      return JSON.parse(r.out).checks;
+    };
+    fs.writeFileSync(path.join(briefs, 'S-s.md'), '---\npaths: ["README.md", "lib/moved.js"]\n---\n1. Do the thing.\n');
+    const found = rows();
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ status: 'WARN', name: 'briefs', message: 'S-s.md: the path "lib/moved.js" matches no tracked file' });
+    fs.renameSync(path.join(p.repo, '.git'), path.join(p.repo, 'git-gone'));
+    expect(rows()).toEqual([]);
   });
 
   // SAFETY-ALWAYS-ON-1 acceptance 2: a config that still sets one of the six off gives one INFO line, no WARN.

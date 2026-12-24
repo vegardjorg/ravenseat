@@ -17,6 +17,29 @@ const { assess } = require('../../../../plugin/scripts/orchestrator/lib/pushGuar
 
 const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 const main = (c: string) => assess(c, { baseBranch: 'main' });
+
+describe('git subtree: the verb after options with a value, in each reading by itself', () => {
+  const words = (line: string) => line.split(' ');
+  const readings: [string, (line: string) => boolean][] = [
+    ['isGitPush', (line) => SC.isGitPush(SC.gitInvocation(words(line), 0))],
+    ['looksLikePush', (line) => SC.looksLikePush(line)],
+  ];
+  for (const [name, isPush] of readings) {
+    it.each([
+      'git subtree push --prefix=dir origin main',
+      'git subtree -P dir push',
+      'git subtree --annotate -b push --prefix dir origin main',
+      'git subtree --prefix=lib --annotate --onto push origin staging',
+      'git subtree -b --onto push origin main',
+    ])(`${name}: a push: %s`, (line) => expect(isPush(line)).toBe(true));
+    it.each(['git subtree -P push split', 'git subtree -P dir pull origin main', 'git subtree split -b push'])(`${name}: no push: %s`, (line) =>
+      expect(isPush(line)).toBe(false),
+    );
+  }
+  it('looksLikePush keeps the first plain word when the walk ends on no verb', () => {
+    expect(SC.looksLikePush('git subtree --annotate "" push origin main')).toBe(true);
+  });
+});
 const agent = (c: string) => assess(c, { baseBranch: 'main', agentType: 'queue-agent', guardedTypes: new Set(['queue-agent']) });
 
 describe('quotes and backslashes inside a word', () => {

@@ -56,7 +56,8 @@ file per brief: a frontmatter with `id` (else the file name up to the first `-`)
 catalog's dimensions and matching: class, domain, project, feature, label), `paths` or `always: true`, then at most 12
 lines. `paths` is a list of globs, such as `["src/auth/**"]`: the brief is also chosen when one of them matches a file in
 the task's `owned_files`, `shared_patch` or `reads` (a folder entry there does not count). A `paths` that is not a list
-of strings is ignored.
+of strings is ignored. `ravenseat doctor` gives one WARN per path that matches no tracked file (the file was moved or
+split), with the brief's file name; it is a warning only and changes nothing about which briefs are chosen.
 A track's mission gets a "Briefs for this task" section after the acceptance criteria, chosen from the task's fields
 only (never from the mission text). At most 3 briefs and 600 tokens; over that the most specific match wins (label,
 feature, project, domain and paths, class, then always) and the heading names what was cut. The review package lists the ids

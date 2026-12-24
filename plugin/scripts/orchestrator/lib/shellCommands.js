@@ -1486,10 +1486,27 @@ function looksLikePush(command) {
       while (j < w.length && w[j].startsWith('-')) j += GIT_VALUE_OPTIONS.has(w[j]) ? 2 : 1;
       if (j >= w.length) continue;
       if (isVerb(w[j])) return true;
-      if (clean(w[j]) === 'subtree' && isVerb(w.slice(j + 1).find((x) => !x.startsWith('-')) ?? '')) return true;
+      if (clean(w[j]) !== 'subtree') continue;
+      const args = w.slice(j + 1);
+      const verb = subtreeVerb(args) ?? '';
+      // An empty value ("") is no word here, so the walk can pass the verb: then the first plain word counts too.
+      if (isVerb(verb) || (!SUBTREE_OTHER.has(clean(verb)) && isVerb(args.find((x) => !x.startsWith('-')) ?? ''))) return true;
     }
   }
   return false;
+}
+
+/** The options of git subtree whose value is the next word, also shortened as git allows (`--pre`) or in one word (`-qP`). */
+const SUBTREE_VALUE = /^(?:-[hqd]*[Pmb]|--[pmabo][a-z]*)$/;
+const SUBTREE_OTHER = new Set(['add', 'merge', 'pull', 'split']);
+/**
+ * The subcommand of git subtree: the first word that is no option and no option's value (`-P dir push`). Read from left to
+ * right, as git does: a value can look like an option (`--annotate -b push`).
+ */
+function subtreeVerb(args) {
+  let i = 0;
+  while (i < args.length && args[i].startsWith('-')) i += SUBTREE_VALUE.test(args[i]) ? 2 : 1;
+  return args[i];
 }
 
 /** Is this git call a push in some form (push, send-pack, `subtree push`)? */
@@ -1497,7 +1514,7 @@ function isGitPush(g) {
   if (!g) return false;
   const sub = String(g.sub).toLowerCase();
   if (sub === 'push' || sub === 'send-pack') return true;
-  if (sub === 'subtree') return g.args.find((x) => !x.startsWith('-')) === 'push';
+  if (sub === 'subtree') return subtreeVerb(g.args) === 'push';
   return false;
 }
 
