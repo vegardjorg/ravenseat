@@ -6895,7 +6895,7 @@ body.stale .summary.stuck::before {
 }
 
 .onboarding .link-button {
-  margin: 0;
+  margin: 0 var(--distance-sm) 0 0;
 }
 
 /* ---- Forecast (lib/queueForecast.js): the box in Focus and the line in Statistics ---- */
@@ -9640,6 +9640,27 @@ body.panel-float .learn:not([hidden]) ~ .toaster {
 }
 .learn-doc {
   color: var(--color-primary);
+}
+.learn-list + .learn-doc {
+  display: inline-block;
+  margin-top: var(--distance-md);
+}
+/* The question at the end of a lesson: one option per row, so a long one wraps inside its own button. */
+.learn-check {
+  display: grid;
+  gap: var(--distance-sm);
+}
+.learn-check .button {
+  padding-block: var(--distance-xs);
+  white-space: normal;
+  text-align: left;
+}
+.learn-check .button[aria-pressed='true'] {
+  border-color: var(--color-primary);
+  box-shadow: inset 0 0 0 1px var(--color-primary);
+}
+.learn-check .learn-hint {
+  margin: 0;
 }
 .learn-demo {
   margin: var(--distance-sm) 0;

@@ -153,6 +153,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat doctor` warns when a path in a category brief matches no tracked file; and with two queues in one repo, git's push stop now stays on until neither has another client as its orchestrator.
 - `#view=learn` on the board opens a coach card that walks through a lesson step by step, marks what it talks about, and keeps your place, also into the demo board. Two example lessons for now.
 - Ask "be critical" or "give me a second opinion" before something is built and get one short look with one recommendation; it runs only when you ask, and a devil's advocate may now answer with one to three objections.
+- Four short lessons on the board (your first task, Decisions, questions, review and push), opened from the help, the empty queue or the demo offer.
 
 ## 0.34.0 (2026-12-22)
 

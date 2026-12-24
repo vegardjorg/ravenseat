@@ -415,6 +415,12 @@ function onboardingCard() {
     el('button', {
       type: 'button',
       class: 'link-button',
+      text: LEARN_LINK,
+      onclick: () => window.QueueLearn?.open(),
+    }),
+    el('button', {
+      type: 'button',
+      class: 'link-button',
       text: 'How to use the board',
       onclick: openHelp,
     }),
