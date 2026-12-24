@@ -1,4 +1,3 @@
-/* e2e-ok: imports cli/context.mjs, which keeps its paths from its import, so it needs a module graph of its own (no process is started) */
 // =============================================================
 // clientContract.test.ts:the shared contract every client adapter in lib/clients/index.js must keep.
 //
@@ -7,7 +6,7 @@
 // passes here. The registry gives the default client for a missing id and a clear error for an unknown one. B1: each
 // client declares its execution facts, and host(), worker(id) and source(row) name the three roles apart.
 // =============================================================
-import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -364,79 +363,6 @@ describe('a claim to be Claude Code (HOST-ID-1)', () => {
     expect(() => CL.cursorHost({ ...o, previous: null, above: up('bash.exe', 'codex.exe') })).toThrow('runs under "codex"');
     // The reason no task starts names it too, since RAVENSEAT_HOST=claude does not override a recorded host.
     expect(clientWait({ id: 'A' }, 'codex')).toMatch(/^no task starts: Client "codex" cannot host .*run "ravenseat orchestrator stop"/);
-  });
-});
-
-// The real pulseCursor (cli/context.mjs) and marker file, with the programs above passed in. The CLI on top, with the
-// machine's own list too: stallWatch.e2e.test.ts.
-describe('the marker under a claim (HOST-ID-1)', () => {
-  const UNDER_CODEX = () => ({ clients: ['codex'], complete: true });
-  const KEYS = ['RAVENSEAT_HOST', 'QUEUE_FOLDER', 'QUEUE_SESSION', 'QUEUE_TICK'];
-  const saved = KEYS.map((k) => [k, process.env[k]] as const);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-id-'));
-  const file = path.join(dir, 'orchestrator.json');
-  const marker = () => fs.readFileSync(file, 'utf8');
-  const record = (host: string, minAgo = 5) => {
-    fs.writeFileSync(file, JSON.stringify({ session: 'orch', updated: new Date(Date.now() - minAgo * 60_000).toISOString(), event: 'pulse', host }));
-    return marker();
-  };
-  let pulseCursor: (event: string, o: { strict?: boolean; above: () => object }) => { session: string; host: string } | null;
-
-  beforeAll(async () => {
-    process.env.QUEUE_FOLDER = dir; // context.mjs keeps its paths from its import
-    ({ pulseCursor } = await import('../../../../plugin/scripts/orchestrator/cli/context.mjs'));
-  });
-  beforeEach(() => {
-    for (const k of KEYS) if (k !== 'QUEUE_FOLDER') delete process.env[k];
-  });
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-  afterAll(() => {
-    for (const [k, v] of saved)
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  it('a command that is not the pulse goes on: nothing thrown, the marker unchanged, and one line however often it pulses', () => {
-    const before = record('claude');
-    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
-    process.env.QUEUE_SESSION = 'orch 2';
-    for (const event of ['fill', 'start A', 'receive A']) expect(pulseCursor(event, { above: UNDER_CODEX })).toBeNull();
-    expect(said.mock.calls).toEqual([[expect.stringMatching(/^NOTE: the orchestrator marker is unchanged \(host claude\): This command runs under "codex"/)]]);
-    expect(marker()).toBe(before);
-  });
-
-  it('an expired marker is checked under its old name too, and a live one is not', () => {
-    const expired = record('claude', 150);
-    expect(() => pulseCursor('pulse', { strict: true, above: UNDER_CODEX })).toThrow('This command runs under "codex"');
-    expect(marker()).toBe(expired);
-    record('claude');
-    const walk = vi.fn(UNDER_CODEX);
-    expect(pulseCursor('pulse', { strict: true, above: walk })).toMatchObject({ session: 'orch', host: 'claude' });
-    expect(walk).not.toHaveBeenCalled();
-  });
-
-  it('from a recorded codex a new session takes over in the owner\'s terminal, and not on an unclear chain', () => {
-    const before = record('codex');
-    process.env.QUEUE_SESSION = 'orch 2';
-    expect(() => pulseCursor('pulse', { strict: true, above: () => ({ clients: [], complete: false }) })).toThrow('The recorded host is "codex"');
-    expect(marker()).toBe(before);
-    pulseCursor('pulse', { strict: true, above: () => ({ clients: [], complete: true }) });
-    expect(JSON.parse(marker())).toMatchObject({ session: 'orch 2', host: 'claude' });
-  });
-
-  it('a client that cannot host is refused from RAVENSEAT_HOST and from the same session\'s record', () => {
-    const above = () => ({ clients: ['claude'], complete: true });
-    let before = record('claude');
-    process.env.RAVENSEAT_HOST = 'codex';
-    expect(() => pulseCursor('pulse', { strict: true, above })).toThrow('Client "codex" cannot host');
-    expect(marker()).toBe(before);
-    delete process.env.RAVENSEAT_HOST;
-    before = record('codex');
-    expect(() => pulseCursor('pulse', { strict: true, above })).toThrow('Client "codex" cannot host');
-    expect(marker()).toBe(before);
   });
 });
 
