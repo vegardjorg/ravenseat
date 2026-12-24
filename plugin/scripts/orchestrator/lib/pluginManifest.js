@@ -182,6 +182,8 @@ function checkManifest(m) {
   say(m.poll === undefined || (Number.isFinite(m.poll) && m.poll >= POLL_MIN_SEC), `poll must be a number of seconds, ${POLL_MIN_SEC} or more`);
   // The reader runs only the plugins that watch, so with direct events alone the timer would never start.
   if (m.poll !== undefined && words(m.events, EVENT)) say(!m.events.every((e) => EVENTS.includes(e)), 'poll needs an event to watch in events, such as "question.opened"');
+  // Without the word an older Ravenseat turns the plugin on without its timer and says nothing.
+  if (m.poll !== undefined && (m.needs === undefined || words(m.needs, WORD))) say(Boolean(m.needs?.includes('poll')), 'poll needs the word "poll" in needs: add "needs": ["events.all", "poll"]');
   const run = checkRun(m.run);
   const env = checkEnv(m.env);
   const wants = checkWants(m.wants);

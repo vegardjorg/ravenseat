@@ -447,6 +447,8 @@ A plugin with `poll` is also run when nothing happens, so it can ask a service f
 - When a run fails or is stopped at `timeoutSec`, the wait doubles each time, to at most 5 minutes. `hooks.log` gets one row when
   the service goes down and one when it answers again. The plugin is never paused for it, and other plugins go on. So exit with
   another code than 0 when the service does not answer.
+- A run can wait for the service (long polling), but not longer than `timeoutSec`. Events wait while it goes on, and are sent when
+  it ends, before the next look.
 - After the computer has slept, the plugin is run once, not once for each time that was missed.
 - The Plugins tab shows when it last looked and if the service answers. `ravenseat plugins disable <name>` stops the timer.
 - The background process looks every 2 seconds, so 5 seconds can be 6. After a restart of the computer, the next queue command or

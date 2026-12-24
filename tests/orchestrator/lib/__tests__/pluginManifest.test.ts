@@ -505,7 +505,9 @@ describe('open for later', () => {
     expect(check({ ...watch, poll: 5 })).toMatchObject({ error: null, plugin: { poll: 5 } });
     expect(check(watch).plugin.poll).toBeNull();
     for (const poll of [4, 0, -5, '5', true, null]) expect(check({ ...watch, poll }).error, String(poll)).toMatch(/poll must be a number of seconds, 5 or more/);
-    expect(check({ poll: 5 }).error).toMatch(/poll needs an event to watch/);
+    expect(check({ needs: ['poll'], poll: 5 }).error).toMatch(/poll needs an event to watch/);
+    // Without the word an older Ravenseat would turn it on without the timer and say nothing.
+    for (const needs of [undefined, ['events.all']]) expect(check({ ...watch, needs, poll: 5 }).error).toMatch(/poll needs the word "poll" in needs: add "needs": \["events\.all", "poll"\]/);
     const p = project();
     plugin(p.root, 'slack-merged', { ...base, ...watch, poll: 7 });
     expect(PM.pollOf(p.root, 'slack-merged')).toBe(7);

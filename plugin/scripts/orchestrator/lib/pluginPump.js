@@ -48,8 +48,8 @@
 // ones only come less often (POLL_SLOW_MS), and the first failure in a row is logged.
 // A plugin the limit on commands paused gets no events either.
 // ON A TIMER (PLUGIN-POLL-1): a plugin with `poll` in its file (lib/pluginManifest.js pollOf) is run without events that often, on
-// the same path: a look. Looks have a clock of their own, so a stream of events never takes their place, nor they that of the
-// events. While such a plugin is on the reader is never quiet, and at its age limit it starts the next one. After a sleep the
+// the same path: a look. Looks have a clock of their own, so a stream of events never takes their place, and after a look the
+// waiting events go first, also when a look lasts as long as `poll` (offer). While such a plugin is on the reader is never quiet, and at its age limit it starts the next one. After a sleep the
 // time since the last look counts, so one look makes up for all the missed ones.
 // ITS PLACE is `poll` in the state file: { cursor, at, downAt, fails }. The cursor is saved before anything the answer asks for
 // is done, and an answer whose cursor cannot be saved counts as failed (keepCursor), so none is used twice. With owner-answer
@@ -290,7 +290,7 @@ const okCursor = (cursor) => cursor !== undefined && IB.readInbox({ inbox: [], c
 function placeOf(v) {
   const o = v !== null && typeof v === 'object' ? v : {};
   const lost = !okCursor(o.cursor);
-  const time = (t) => (Number.isFinite(t) ? t : null);
+  const time = (t) => (Number.isFinite(t) && Number.isFinite(new Date(t).getTime()) ? t : null); // 1e20 is a number but no date
   return { cursor: lost ? null : o.cursor, at: time(o.at), downAt: time(o.downAt), fails: Number.isInteger(o.fails) && o.fails > 0 ? o.fails : 0, ...(lost ? { lost } : {}) };
 }
 
@@ -511,12 +511,19 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
   /** A log line about the timer. Its event is not `events`, so the board does not take it for the plugin's last run. */
   const tell = (p, result, reason) => UH.appendLog(folder, { time: new Date(now()).toISOString(), event: 'poll', hook: p.watcher.name, result, reason });
 
-  /** The plugin's `poll`, read again now and then since an update can change it. While its file cannot be read it stays as it was. */
+  /**
+   * The plugin's `poll`, read again now and then since an update can change it. While its file cannot be read it stays as it was.
+   * A file that is gone twice in a row was deleted by hand, so the timer ends; once can be an update that is being put in place.
+   */
   const readPoll = (p) => {
     if (now() - p.pollReadAt < SAVE_MS) return;
     p.pollReadAt = now();
-    const poll = PM.pollOf(root, p.watcher.name);
+    const { name } = p.watcher;
+    const poll = PM.pollOf(root, name);
+    const noFile = poll === undefined && !fs.existsSync(path.join(root, PM.PLUGIN_DIR, name, PM.MANIFEST_FILE));
     if (poll !== undefined) p.poll = poll;
+    else if (noFile && p.noFile) p.poll = null;
+    p.noFile = noFile;
     if (p.poll !== null) p.place ??= { cursor: null, at: null, downAt: null };
   };
 
@@ -529,7 +536,7 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
     // gone: turned off, or given a new start by enable; it is loaded again when its run has ended.
     // poll: the seconds between two looks, or null; place: placeOf, with its fails in polls.
     const place = s.poll ? { cursor: s.poll.cursor, at: s.poll.at, downAt: s.poll.downAt } : null;
-    const p = { watcher, ...s, copy, savedCopy: copy, read: s.pos, copyRead: copy, waiting: [], over: 0, cut: false, batch: null, tries: 0, sentAt: -Infinity, retryAt: 0, polls: s.poll?.fails ?? 0, poll: null, place, pollReadAt: -Infinity, lookedAt: -Infinity, running: false, stop: null, gone: false, fresh: true, unsaved: false, savedAt: now() };
+    const p = { watcher, ...s, copy, savedCopy: copy, read: s.pos, copyRead: copy, waiting: [], over: 0, cut: false, batch: null, tries: 0, sentAt: -Infinity, retryAt: 0, polls: s.poll?.fails ?? 0, poll: null, place, pollReadAt: -Infinity, noFile: false, lookedAt: -Infinity, lookedLast: false, running: false, stop: null, gone: false, fresh: true, unsaved: false, savedAt: now() };
     readPoll(p);
     if (p.poll !== null && (broken || s.poll?.lost)) tell(p, 'place-lost', 'its saved place could not be read, so it starts from now');
     save(p);
@@ -760,18 +767,23 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
     return now() - p.lookedAt >= (p.polls ? Math.min(every * 2 ** p.polls, POLL_MAX_MS) : every);
   };
 
+  /** Do its waiting events make a batch now? */
+  const eventsDue = (p) => p.waiting.length > 0 && (p.cut || p.waiting.length >= BATCH_MAX || now() - p.sentAt >= BATCH_MS);
+
   const offer = (p) => {
     if (p.running || now() < p.retryAt) return;
-    if (!p.batch && lookDue(p)) p.batch = { items: [], via: '', look: null, skipped: 0, over: 0 };
     if (!p.batch) {
-      if (!p.waiting.length || (!p.cut && p.waiting.length < BATCH_MAX && now() - p.sentAt < BATCH_MS)) return;
-      p.batch = take(p);
+      // After a look the events go first. A look can last as long as `poll` (long polling), and the next one is then due at once.
+      if (lookDue(p) && !(p.lookedLast && eventsDue(p))) p.batch = { items: [], via: '', look: null, skipped: 0, over: 0 };
+      else if (eventsDue(p)) p.batch = take(p);
+      else return;
     }
     if (!copyOnDisk(p)) return;
     p.running = true;
     const { batch } = p;
     const timed = p.poll !== null && !batch.items.length;
     p[timed ? 'lookedAt' : 'sentAt'] = now();
+    p.lookedLast = timed;
     const body = withInbox(p, PE.buildBatch(p.watcher.name, batch.items.map((x) => x.event), batch.skipped + batch.over));
     // Without its inbox the plugin has no cursor, and what it brings could not be used: the look fails without a run.
     const noInbox = timed && !batch.inbox && hasPower(p.watcher.may, IB.WORD);

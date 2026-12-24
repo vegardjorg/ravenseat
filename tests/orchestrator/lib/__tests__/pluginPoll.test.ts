@@ -115,6 +115,33 @@ describe('acceptance 1: an answer that comes after 20 quiet minutes is picked up
     expect(p.runs.filter((r: Any) => r.n === 0).length).toBeGreaterThanOrEqual(15);
     expect(p.runs.reduce((n: number, r: Any) => n + r.n, 0)).toBeGreaterThanOrEqual(55);
   });
+
+  it.each([4_500, 6_000, 25_000])('looks that take %i ms at poll 5 (long polling) and a steady stream of events take turns', async (takes) => {
+    const p = project({ chat: { poll: 5 } });
+    let going: { until: number; end: (r: Any) => void } | null = null;
+    // A look ends when the clock has moved on by `takes`; a batch with events ends at once.
+    const pump = p.pump({
+      runOne: (_w: Any, batch: Any) => {
+        p.runs.push({ to: 'chat', at: p.now, n: batch.events.length });
+        return batch.events.length ? Promise.resolve(OK) : new Promise((end) => (going = { until: p.now + takes, end }));
+      },
+    });
+    const written: number[] = [];
+    for (let i = 0; i < 150; i += 1) {
+      p.now += PP.LOOK_MS;
+      if (i > 0) written.push((p.gate(), p.now));
+      if (going && p.now >= going.until) going.end(OK);
+      await new Promise((r) => setImmediate(r));
+      pump.tick();
+      await new Promise((r) => setImmediate(r));
+    }
+    const given = p.runs.flatMap((r: Any) => Array(r.n).fill(r.at));
+    const waits = given.map((at: number, i: number) => at - written[i]);
+    expect(given.length).toBeGreaterThan(100);
+    expect(Math.max(...waits), 'an event waits for one look, not for the next ones').toBeLessThanOrEqual(takes + PP.BATCH_MS + 2 * PP.LOOK_MS);
+    const kinds = p.runs.map((r: Any) => (r.n ? 'events' : 'look'));
+    expect(kinds.slice(0, 10)).toEqual(Array.from({ length: 10 }, (_, i) => (i % 2 ? 'events' : 'look')));
+  });
 });
 
 describe('acceptance 2: a plugin without poll behaves as today', () => {
@@ -380,6 +407,21 @@ describe('the failure paths', () => {
     fs.writeFileSync(file, text.replace('"poll":5', '"x":5'));
     expect(await p.look(pump, 20 * MIN)).toBe('quiet'); // the new version has no timer
   });
+
+  it('a folder that was deleted by hand ends the timer, but not when it is gone at one reading only (an update)', async () => {
+    const p = project({ chat: { poll: 5 } });
+    const dir = path.join(p.root, '.ravenseat', 'hooks', 'chat');
+    const pump = p.pump();
+    await p.look(pump, 10_000);
+    fs.renameSync(dir, `${dir}-away`);
+    await p.look(pump, 32_000);
+    fs.renameSync(`${dir}-away`, dir);
+    p.runs.length = 0;
+    expect(await p.look(pump, 20 * MIN)).toBeNull();
+    expect(new Set(p.gaps('chat'))).toEqual(new Set([6_000]));
+    fs.rmSync(dir, { recursive: true });
+    expect(await p.look(pump, 20 * MIN)).toBe('quiet');
+  });
 });
 
 describe('what the board says', () => {
@@ -402,6 +444,15 @@ describe('what the board says', () => {
     expect(listed(p).find((x) => x.name === 'plain').polling).toBeNull();
     fs.writeFileSync(p.configFile, '{}');
     expect(row().polling).toBeNull(); // off
+  });
+
+  it('a damaged time in the state file counts as none, and the list still opens', () => {
+    const p = project({ chat: { poll: 10 } });
+    fs.mkdirSync(path.dirname(p.state('chat')), { recursive: true });
+    const pos = { head: null, offset: 0, len: 0, sha: null, at: START };
+    fs.writeFileSync(p.state('chat'), JSON.stringify({ from: START, pos, fails: 0, skipped: 0, paused: null, poll: { cursor: 4, at: 1e20, downAt: -1e20, fails: 0 } }));
+    expect(PP.readState(p.folder, 'chat').poll).toEqual({ cursor: 4, at: null, downAt: null, fails: 0 });
+    expect(listed(p)[0].polling).toEqual({ at: null, downSince: null });
   });
 
   it('in words', () => {
