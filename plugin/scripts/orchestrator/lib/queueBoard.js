@@ -255,9 +255,8 @@ function aging(o, ageLimits, now = Date.now()) {
   // own warning, so "flag it for the orchestrator" would only be noise (test round 5, Q7).
   if (o.status === 'review' && L.roundOpen(o)) return null;
   const measure = o.status === 'running' ? 'work' : o.status === 'review' ? 'cycle' : null;
-  const first = Date.parse(o.started ?? o.picked_at ?? '');
   const round = measure === 'work' ? require('./logic/resume.js').resumedMs(o) : NaN;
-  const start = Number.isFinite(round) && !(first > round) ? round : first;
+  const start = Math.max(...[Date.parse(o.started ?? o.picked_at ?? ''), round].filter(Number.isFinite));
   const limit = ageLimits?.[o.class]?.[measure];
   if (!measure || !Number.isFinite(start) || !(limit > 0)) return null;
   const age = Math.round((now - start) / 60_000);
