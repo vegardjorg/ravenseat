@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { pathToFileURL } from 'node:url';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/hooks.js');
@@ -156,6 +157,9 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
         expect(answer.reason, who).toMatch(/does not parse, so which files are private/);
       }
       expect(await call(ids, 'read_file', { Path: file }, host), who).toEqual({});
+      // The config's own file: URL names the same file, as clients.md says for both tools.
+      expect(await call(ids, 'read_resource', { Uri: pathToFileURL(file).href }, host), who).toEqual({});
+      for (const Uri of [pathToFileURL(path.join(root, 'ops', 'plan.md')).href, `${pathToFileURL(file).href}/../ops/plan.md`]) expect((await call(ids, 'read_resource', { Uri }, host)).decision, `${who} ${Uri}`).toBe('deny');
     }
   });
 
@@ -268,6 +272,11 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
       'RG -l -gqueue.json old data | xargs python w.py', 'rg -l "-gqueue.json" old data | xargs python w.py', "rg -l '-g'queue.json old data | xargs python w.py", 'rg -l -lgqueue.json old data | xargs python w.py',
       'rg.exe -l -gqueue.json old data | xargs python w.py', '/usr/bin/rg -l -gqueue.json old data | xargs python w.py', 'python w.py $(RG -lgqueue.json old data)',
     ]],
+    // SMALL-2412-10: a flag in the cluster that is no letter, and a glob in braces.
+    ['a queue file glued to rg -g behind a flag that is no letter, or in braces', [
+      'rg -l -0gqueue.json old data | xargs python w.py', 'rg -l -.gqueue.json old data | xargs python w.py', 'rg -l0.gqueue.json old data | xargs python w.py', 'rg -l -g{queue.json,x} old data | xargs python w.py', 'rg -l -g={queue.json,x} old data | xargs python w.py',
+      "rg -l -g '{queue.json,x}' old data | xargs python w.py", "rg -l '-0g{x,queue.json}' old data | xargs python w.py", "rg -l --glob='{x,queue.json}' old data | xargs python w.py", "grep -rl --include='{queue.json,x}' old data | xargs python w.py",
+    ]],
     ['a redirect or an empty word where a search flag has its value', [
       'rg -l -g >o data/queue.json old data | xargs python w.py', 'rg -l -g 2>o data/queue.json old data | xargs python w.py', 'grep -rl --include >o data/queue.json old data | xargs python w.py', "rg -l -g '' data/queue.json old | xargs python w.py",
     ]],
@@ -291,7 +300,12 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     ['-p that npm reads as --parseable, so the word after it is the program', ['npm exec -p python vitest -t data/queue.json', 'npm run -p w vitest -t data/queue.json']],
     ['-w of pnpx, which has no value there', ['pnpx -w python vitest -t data/queue.json']],
     ['a flag that is not on the list', ['npx --cache vitest python w.py -t data/queue.json', 'npm --cache vitest exec python w.py -t data/queue.json', 'pnpm --reporter vitest exec python w.py -t data/queue.json']],
-  ])('a package runner whose program is not the test runner: %s', async (_what, all) => {
+    // SMALL-2412-10: a variable that can pick what runs, before a program that is one of the known ones by name.
+    ['a variable that can pick the program', [
+      ...['npm_config_script_shell=./w.sh npm run vitest', 'NODE_OPTIONS=--require=./w.js npx vitest run', 'PATH=./x npx vitest run', 'CI=1 PATH=./x npx vitest run', 'env NODE_OPTIONS=x npx vitest run', 'npx cross-env NODE_OPTIONS=x vitest run'].map((run) => `${run} -t data/queue.json`),
+      'GIT_EXEC_PATH=./x git merge x -m data/queue.json',
+    ]],
+  ])('a program that is not the one its name says: %s', async (_what, all) => {
     for (const line of all) {
       expect((await shell({ conversationId: TOP }, line)).reason, line).toMatch(/names a file the queue keeps its state in/);
       expect((await shell({ conversationId: SUB, rootConversationId: TOP }, line)).decision, line).toBe('deny');
@@ -386,7 +400,8 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
       ].map(
         (run) => `${run} -t "reads data/queue.json" tests/a.test.ts`,
       ),
-      'npx vitest run -t data/queue.json | tail -20', 'for f in a b; do npx vitest run -t "queue.json" "$f"; done',
+      ...['NODE_ENV=test FORCE_COLOR=0 npx vitest run', 'env CI=1 npx vitest run', 'QUEUE_X=1 npx vitest run', 'npx cross-env CI=1 TZ=UTC vitest run'].map((run) => `${run} -t "reads data/queue.json"`),
+      'npx vitest run -t data/queue.json | tail -20','for f in a b; do npx vitest run -t "queue.json" "$f"; done',
       'git merge x -m "about data/queue.json"', 'git tag -a v1 -m "about data/queue.json"', 'git stash push -m "about data/queue.json"', 'GIT_AUTHOR_DATE=now git commit -m "about data/queue.json"', 'git -c user.name=x commit -m "about data/queue.json"',
       'ravenseat finding "a" --detail "data/queue.json is read twice"', 'QUEUE_X=1 ravenseat finding "a" --detail "data/queue.json"', 'timeout 60 ravenseat finding "a" --detail "data/queue.json"',
     ]],
@@ -397,7 +412,7 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
       ...['/usr/bin/grep -l x', 'rg.exe -l x', 'git.exe diff --name-only', 'Git log', 'git --no-optional-locks log', 'grep -l -e x'].map((search) => `${search} ${f} | xargs python w.py`),
       `grep -l ${f} -e x | xargs python w.py`, `rg ${f} --files | xargs python w.py`, `Select-String ${f} -Pattern x | python w.py`, `python w.py $(rg.exe -l x ${f})`, `python w.py -t ${f} vitest`, `python w.py --title ${f} ravenseat`,
       `grep --exclude-from=${f} x a.md | xargs python w.py`, `grep -l ${f} -Te x | xargs python w.py`, `findstr ${f} -c:x | python w.py`, `npm run x -- vitest -t ${f}`, `grep.exe x ${f}`,
-      `rg -l -g ${f} x src | xargs python w.py`, `npm exec -p vitest -- python w.py -t ${f}`, `npx --cache vitest python w.py -t ${f}`,
+      `rg -l -g ${f} x src | xargs python w.py`, `rg -l -0g${f} x src | xargs python w.py`, `rg -l -g '{${f},x}' x src | xargs python w.py`, `NODE_OPTIONS=x npx vitest run -t ${f}`, `npm exec -p vitest -- python w.py -t ${f}`, `npx --cache vitest python w.py -t ${f}`,
     ])],
     ['ravenseat heavy round an ordinary line', ['ravenseat heavy -- npx vitest run tests/a.test.ts', 'ravenseat heavy --now -- "npx vitest run tests/a.test.ts > out.txt 2>&1"', 'ravenseat heavy -- "cat data/queue.json"', 'ravenseat heavy -- cat data/queue.json', 'ravenseat heavy -- npx vitest run -t "a > b"', 'ravenseat heavy -- "ravenseat status > out.txt"']],
     ['a loop or a script that only names a push in a key or a file', ['for f in .github/workflows/*.yml; do yq .on.push "$f"; done', 'for f in a b; do node check.mjs --on push.yml "$f"; done']],

@@ -147,8 +147,12 @@ const writesState = (text) => agentAnswer(text) !== null;
  * (tamperReason leaves no text out of a line with a `$(`).
  */
 function namesState(text, anywhere = false) {
-  const reason = agentAnswer(`${text.replace(/queue\.config\.json/gi, 'config')} ${anywhere ? '$(' : ''} ; tee`);
-  return reason !== null && !reason.includes('a path part the guard cannot read');
+  const names = (t) => {
+    const reason = agentAnswer(`${t.replace(/queue\.config\.json/gi, 'config')} ${anywhere ? '$(' : ''} ; tee`);
+    return reason !== null && !reason.includes('a path part the guard cannot read');
+  };
+  // A name in a list in braces (`-g{queue.json,x}`) stands between other signs than a word does, so it is asked for apart too.
+  return names(text) || (anywhere && /[{},]/.test(text) && names(text.replace(/[{},]/g, ' ')));
 }
 
 /**
@@ -258,16 +262,25 @@ function isTestRun(words) {
     if (runner.verbs.includes(t[0])) verb = t.shift();
     if (!dropFlags(t, { ...runner, values: runner.values.filter((v) => v !== 'workspace') })) return false;
   }
-  if (t[0] === 'cross-env' && first !== 'node' && verb !== 'run') t.splice(0, 1 + t.slice(1).findIndex((w) => !/^\w+=/.test(w)));
+  if (t[0] === 'cross-env' && first !== 'node' && verb !== 'run') {
+    const set = t.splice(0, 1 + t.slice(1).findIndex((w) => !/^\w+=/.test(w)));
+    if (!onlyHarmlessEnv(set)) return false;
+  }
   return isTestProgram(t[0]);
 }
+/**
+ * The variables a line may set before a program and still be read as that program. Another one can pick what runs (PATH,
+ * NODE_OPTIONS, npm_config_script_shell, GIT_EXEC_PATH), so the list is short on purpose.
+ */
+const HARMLESS_ENV = /^(?:CI|DEBUG|FORCE_COLOR|NO_COLOR|NODE_ENV|TZ|LANG|LC_[A-Z]+|QUEUE_\w+|GIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE))=/;
+const onlyHarmlessEnv = (words) => words.every((w) => !/^\w+=/.test(w) || HARMLESS_ENV.test(w));
 /**
  * May namesState leave the text flags of this statement out (a git message, a ravenseat text, a test name)? It goes by any word
  * of the statement, so the program itself is asked here, after a variable or `timeout`, whose own words are still read.
  */
 function hasTextFlags(words) {
   const t = SC.stripRedirects(words);
-  t.splice(0, SC.firstWordIndex(t));
+  if (!onlyHarmlessEnv(t.splice(0, SC.firstWordIndex(t)))) return false;
   if (t[0] === 'timeout') {
     t.shift();
     dropFlags(t, { values: ['-s', '--signal', '-k', '--kill-after'] }); // its other flags take no value
@@ -295,12 +308,13 @@ const GREP_TEXT_FLAG = /^--(?:include|exclude)(?:=(.*))?$/s;
 const VALUE_FLAGS = { grep: GREP_TEXT_FLAG, egrep: GREP_TEXT_FLAG, fgrep: GREP_TEXT_FLAG, rg: /^(?:-[gt](?:=?(.+))?|--(?:glob|type)(?:=(.*))?)$/s };
 /**
  * namesState for every word. It reads no name glued to a flag letter (`rg -gqueue.json`, `RG "-lgqueue.json"`), so a line with rg
- * in it, however it is written, is asked again without quotes and with such a value apart.
+ * in it, however it is written, is asked again without quotes and with such a value apart: what stands after the first g or t
+ * of a short flag word, whatever flags stand before it (`-0g`, `-.g`).
  */
 function mentionsState(text) {
   if (namesState(text, true)) return true;
   const bare = text.replace(/["']/g, '');
-  return /\brg\b/i.test(bare) && namesState(bare.replace(/(\s-[a-z]*?[gt])=?(?=[^\s=-])/gi, '$1 '), true);
+  return /\brg\b/i.test(bare) && namesState(bare.replace(/(\s-(?!-)[^\s=]*?[gt])=?(?=[^\s=-])/gi, '$1 '), true);
 }
 /** Is the word a redirect, which the shell takes off the line? */
 const isRedirect = (w) => /^(?:\d*|&|\*)[<>]/.test(w);
@@ -858,8 +872,12 @@ function createHost({
     if (forms.includes(null)) return UNDECODED;
     const named = new Set(forms.flat().flatMap((p) => input.cwds.flatMap((cwd) => readings(p, cwd))));
     const cfg = reads.config();
-    // The defaults of a file that does not parse hold no privatePaths, so only that file itself is read, to repair it.
-    if (cfg.configError && ![...named].every((p) => PK.key(p) === PK.key(cfg.configError.file))) return CONFIG_UNREAD;
+    // The defaults of a file that does not parse hold no privatePaths, so only that file itself is read, to repair it. Its
+    // file: URL counts as the path it names (the last form), not also as a relative path with the text of the URL.
+    if (cfg.configError) {
+      const meant = forms.flatMap((all) => input.cwds.flatMap((cwd) => readings(all.at(-1), cwd)));
+      if (!meant.every((p) => PK.key(p) === PK.key(cfg.configError.file))) return CONFIG_UNREAD;
+    }
     const ctx = { config: () => cfg, dataFolder: reads.dataFolder };
     let tried = 0;
     let noted = null;
