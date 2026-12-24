@@ -294,6 +294,7 @@ describe('FRICTION-FLOW-1 (FR-176): the FIX ROUTE line only when no round is on 
 // PULSE-WIRING-TEST-1: the pulse's own call sites, with injected doubles and a temporary data folder (no process start:
 // the resume command, the track worktree check, the slot reading and the event log are doubles).
 const { autoReentryStep, autoUnblockStep } = await import('../../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs');
+const ACT = (await import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs')) as any;
 const AUT = require('../../../../plugin/scripts/orchestrator/lib/autonomy.js') as any;
 
 describe('PULSE-WIRING-TEST-1: autoReentryStep (cli/pulseCheck.mjs) around lib/reentryAutoResume.js runStep', () => {
@@ -459,6 +460,63 @@ describe('PULSE-WIRING-TEST-1: autoUnblockStep (cli/pulseCheck.mjs) hands the pu
     const broken = { dryStep: () => { throw new Error('fake-broken'); }, step: vi.fn() };
     expect(autoUnblockStep({ tasks: [] }, { heldIds: new Set(), deps: { lib: broken, busy: () => new Set(), merging: () => new Set() } })).toEqual({ lines: [], items: [], changed: false });
     expect(broken.step).not.toHaveBeenCalled();
+  });
+
+  describe('AUDIT-QUEUE-1: a failing step keeps what it changed and is said once per cause', () => {
+    let folder = '';
+    beforeEach(() => {
+      folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-unblock-'));
+      ACT.DECISIONS.splice(0);
+    });
+    afterEach(() => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+
+    const rows = [{ id: 'A', event: 'auto-parked', remark: 'x' }, { id: 'B', event: 'auto-parked', remark: 'y' }];
+    const done = { changed: true, lines: ['AUTO-PARK A: x'], items: [], rows };
+    const fail = (message: string, code?: string) => () => {
+      throw Object.assign(new Error(message), code ? { code } : {});
+    };
+    /** One pulse: the step, then the lines the pulse prints from the decision log. */
+    const pulse = (over: Record<string, unknown> = {}) => {
+      const lib = { dryStep: () => done, step: () => done };
+      const deps = { lib, busy: () => new Set(), merging: () => new Set(), edit: (fn: any) => fn({ tasks: [] }), logTime: () => {}, logEvent: () => true, ...over };
+      const r = autoUnblockStep({ tasks: [] }, { heldIds: new Set(), deps });
+      return { r, said: ACT.autonomyLogLines({ folder }) as string[] };
+    };
+
+    it('red first: a log error after the edit still returns changed=true with its lines, and the other rows are logged', () => {
+      const events: string[] = [];
+      const logTime = (id: string) => {
+        if (id === 'A') throw new Error('fake-log-broken');
+      };
+      const over = { logTime, logEvent: (list: any[]) => events.push(list[0].task) };
+      const { r, said } = pulse(over);
+      expect(r).toEqual({ lines: ['AUTO-PARK A: x'], items: [], changed: true });
+      expect(events).toEqual(['B']);
+      expect(said).toEqual([expect.stringMatching(/^AUTO SKIP auto-park \(unblock\): .*log.*fake-log-broken/)]);
+      expect(pulse(over).said).toEqual([]);
+    });
+
+    it('red first: an error before the edit gives changed=false and one line, not one per pulse; a new cause gives its own', () => {
+      const broken = (message: string, code?: string) => ({ lib: { dryStep: fail(message, code), step: () => done } });
+      const first = pulse(broken('fake-broken at 101'));
+      expect(first.r).toEqual({ lines: [], items: [], changed: false });
+      expect(first.said).toEqual([expect.stringMatching(/^AUTO SKIP auto-park \(unblock\): .*fake-broken/)]);
+      expect(pulse(broken('fake-broken at 202')).said).toEqual([]); // the same cause, another number
+      expect(pulse(broken('fake-path-1', 'EPERM')).said).toHaveLength(1);
+      expect(pulse(broken('fake-path-other', 'EPERM')).said).toEqual([]); // the same code, another path
+    });
+
+    it('an edit that fails before it ran changed nothing; one that fails after it is read again (changed=true)', () => {
+      expect(pulse({ edit: fail('fake-lock-busy') }).r).toEqual({ lines: [], items: [], changed: false });
+      const late = pulse({
+        edit: (fn: any) => {
+          fn({ tasks: [] });
+          throw new Error('fake-write-cut');
+        },
+      });
+      expect(late.r).toEqual({ lines: [], items: [], changed: true });
+      expect(late.said).toEqual([expect.stringMatching(/fake-write-cut/)]);
+    });
   });
 });
 
