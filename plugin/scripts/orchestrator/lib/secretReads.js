@@ -649,7 +649,8 @@ function segmentRule(segment, depth = 0) {
   }
   // Inspect wrapped shells (`powershell -c "dir env:"`, `pwsh -Command Get-Content .env`, `cmd /c set`, `bash -lc "cat .env"`).
   if (depth < MAX_DEPTH && SHELLS.has(program)) {
-    const flagIdx = args.findIndex((a) => /^(?:-[a-z]*c|-command|\/c)$/i.test(a));
+    // Git Bash needs two slashes (`cmd //c set`): it turns a single one into a path (shellCommands.js CMD_FLAG).
+    const flagIdx = args.findIndex((a) => /^(?:-[a-z]*c|-command|\/{1,2}c)$/i.test(a));
     if (flagIdx >= 0 && flagIdx + 1 < args.length) {
       const cleanRest = stripRedirections(args.slice(flagIdx + 1));
       if (!cleanRest.length) return null;

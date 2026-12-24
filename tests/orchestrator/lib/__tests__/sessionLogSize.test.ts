@@ -1,5 +1,5 @@
 // =============================================================
-// sessionLogSize.test.ts: the restart advice when the orchestrator's session log passes sessionLog.warnMb
+// sessionLogSize.test.ts: the line on what the size costs when the orchestrator's session log passes sessionLog.warnMb
 // (SESSION-SIZE-WARN-1, lib/sessionLogSize.js).
 //
 // Locks: under, at and over the threshold; a missing file (no line, no throw); warnMb 0 (off); once per day (a second
@@ -288,6 +288,14 @@ describe('the start line and the log line share one line a day (BASE-CONTEXT-1)'
     expect(once(low, DAY1, { start: false, tail })).toBe(log);
     expect(once(low, DAY2, { start: false, tail })).toBeNull();
     expect(once(low, DAY2, { tail })).toBe(log);
+  });
+
+  it('the brief gives the log line again when no pulse has taken the day after it', () => {
+    const DAY3 = DAY2 + 24 * 3_600_000;
+    const fs = fakeFs({ [FILE]: 300 * MB });
+    const brief = (now: number) => once(fs, now, { start: false });
+    expect([DAY1, DAY2, DAY3].map(brief)).toEqual([S.warningLine(300 * MB), null, S.warningLine(300 * MB)]);
+    expect(brief(DAY3)).toBeNull();
   });
 
   it('a huge transcript: only its tail is read', () => {

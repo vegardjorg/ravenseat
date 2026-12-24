@@ -784,8 +784,8 @@ function onlyLiteralQueueCalls(text) {
   }
 }
 
-/** PLUGIN-PUSH-1: programs that only read, print or change the folder, by their plain name. */
-const READS_ONLY = new Set(['cd', 'echo', 'ls', 'cat', ...INERT_TAIL]);
+/** PLUGIN-PUSH-1: programs that only read, print, or change or make a folder, by their plain name: none runs a file. */
+const READS_ONLY = new Set(['cd', 'echo', 'ls', 'cat', 'mkdir', ...INERT_TAIL]);
 
 /**
  * PLUGIN-PUSH-1: is every command of the line a queue call that runs no words of its own, git or one of READS_ONLY, with only

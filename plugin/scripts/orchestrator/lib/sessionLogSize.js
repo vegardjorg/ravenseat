@@ -22,8 +22,8 @@
 //
 // WHEN the start can be measured: Claude Code writes the compaction row after the SessionStart(compact) hooks have run, and
 // the first call comes later still. So the brief could only see the start of the period that just ended: it gives the log
-// line only (start: false), and the pulse, which the brief asks for, gives the start line. When the last line shown was the
-// log line, the brief gives none and leaves the day to the pulse.
+// line only (start: false), and the pulse, which the brief asks for, gives the start line. The day after
+// a log line the brief gives none and leaves the day to the pulse; where no pulse runs, it gives the line every other day.
 //
 // The record is <dataFolder>/session-log-warn.json { day, bytes, kind, waiting, session, owner } (local date), shared by the
 // pulse and the brief. When both lines are due the start line wins and `waiting` gives the log line the next day. The pulse
@@ -208,6 +208,12 @@ function dayOf(now) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
+/** The local date of the day before `now` (by the calendar, so a 23 or 25 hour day counts as one). */
+function dayBefore(now) {
+  const d = new Date(now);
+  return dayOf(new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1));
+}
+
 /** The day record, or null (none yet, or a broken one: not shown today). */
 function readRecord(folder, fs) {
   try {
@@ -232,8 +238,9 @@ function warnOnce({ file, config, folder = null, now = Date.now(), fs = nodeFs, 
     const day = dayOf(now);
     const seen = folder ? readRecord(folder, fs) : null;
     if (seen?.day === day) return null;
-    // The brief never gives the log line twice in a row: it would take the day from a start line only the pulse can see.
-    if (!withStart && seen?.kind === 'log') return null;
+    // The day after a log line is the pulse's: the brief would take it from a start line only the pulse can see. An older
+    // log line means no pulse came, so the brief gives it again.
+    if (!withStart && seen?.kind === 'log' && seen.day === dayBefore(now)) return null;
     const m = measure({ file, config, fs });
     if (m.bytes == null) return null;
     let start = null;

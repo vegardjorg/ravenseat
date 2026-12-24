@@ -66,6 +66,10 @@ describe('readRule: which commands print secrets', () => {
     expect(SR.readRule('powershell -c "dir env:"')).toBe('env-dump');
     expect(SR.readRule('pwsh -Command "Get-ChildItem env:"')).toBe('env-dump');
     expect(SR.readRule('cmd /c set')).toBe('env-dump');
+    // Git Bash needs two slashes.
+    expect(SR.readRule('cmd //c set')).toBe('env-dump');
+    expect(SR.readRule('cmd.exe //C "type .env.local"')).toBe('env-file-read');
+    expect(SR.readRule('cmd //c dir')).toBeNull();
     expect(SR.readRule('bash -c "cat .env.local"')).toBe('env-file-read');
     expect(SR.readRule('bash -lc "cat .env.local"')).toBe('env-file-read');
     expect(SR.readRule('pwsh -Command Get-Content .env')).toBe('env-file-read');

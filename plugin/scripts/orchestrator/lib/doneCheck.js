@@ -722,9 +722,11 @@ function saidAbout(said, id) {
   const own = [...reading.matchAll(new RegExp(`(?<![\\p{L}\\p{N}._-])${name}: ([^'":,;]*)because '([^']+)'`, 'giu'))];
   const named = reading.match(new RegExp(`(?<![\\p{L}\\p{N}._-])${name}(?![\\p{L}\\p{N}_-])`, 'giu')) ?? [];
   if (own.length !== 1 || named.length !== 1) return said;
-  const number = (p) => /^\d{1,2}(?:[-–]\d{1,2})?/.exec(p)[0];
+  // The question numbers of each part, lowest first. A number in two parts ("1-3 ja, 2 nei") has no clear answer.
+  const spans = parts.map((p) => /^(\d{1,2})(?:[-–](\d{1,2}))?/.exec(p)).map(([, a, b = a]) => [Number(a), Number(b)].sort((x, y) => x - y));
+  const twice = spans.some(([a, b], i) => spans.slice(i + 1).some(([c, d]) => a <= d && c <= b));
   const hit = parts.filter((p) => plainWords(p) === plainWords(rangesRead(own[0][2])));
-  return hit.length === 1 && new Set(parts.map(number)).size === parts.length ? `${hit[0]} [read as: ${own[0][1]}]` : said;
+  return hit.length === 1 && !twice ? `${hit[0]} [read as: ${own[0][1]}]` : said;
 }
 
 /** One of these phrases as whole words, in a text in plainWords form with a space on each side. */

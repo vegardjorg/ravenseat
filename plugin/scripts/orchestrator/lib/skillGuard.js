@@ -47,7 +47,7 @@ const base = (name) => name.slice(name.lastIndexOf(':') + 1);
  */
 const TAIL_BYTES = 4 * 1024 * 1024;
 
-/** The end of the transcript as text, '' when it cannot be read. */
+/** The end of the transcript as text, null when it is missing or cannot be read. */
 function readTail(file) {
   const fs = require('node:fs');
   let fd;
@@ -58,7 +58,7 @@ function readTail(file) {
     const got = fs.readSync(fd, buffer, 0, buffer.length, size - buffer.length);
     return buffer.toString('utf8', 0, got);
   } catch {
-    return ''; // error-ignored: no message known, so the skill counts as not asked for
+    return null; // error-ignored: the owner may have asked for the skill, so the call passes
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
   }
@@ -91,7 +91,7 @@ function ownerNamed(text, name) {
 /**
  * The reason to refuse one hook payload in the core's names (clients/claude/hookInput.js read), or null to let it pass.
  * @param {object|null} p
- * @param {{ folder: string, fsImpl?: object, tail?: (file: string) => string }} o folder = the queue's data folder
+ * @param {{ folder: string, fsImpl?: object, tail?: (file: string) => string|null }} o folder = the queue's data folder
  * @returns {string|null}
  */
 function skillRefusal(p, { folder, fsImpl = require('node:fs'), tail = readTail }) {
@@ -101,7 +101,8 @@ function skillRefusal(p, { folder, fsImpl = require('node:fs'), tail = readTail 
   const cursor = readObject(require('node:path').join(folder, 'orchestrator.json'), fsImpl);
   if (!require('./contextGuard.js').afterCompactBound({ cursor, sessionId: p.session })) return null;
   if (!LARGE_SKILLS.includes(base(name)) && !seenLarge(folder, fsImpl).includes(name)) return null;
-  if (ownerNamed(tail(p.transcript), name)) return null;
+  const text = tail(p.transcript);
+  if (text === null || ownerNamed(text, name)) return null;
   return (
     `LARGE SKILL: ${name.replace(/[^\w:.@/-]/g, '').slice(0, 60)} is not loaded in the orchestrator chat, because it would stay in the context ` +
     'and come back after every compaction. Start a helper agent with the question instead: it loads the skill and returns only the answer.'

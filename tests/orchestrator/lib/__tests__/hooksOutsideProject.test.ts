@@ -103,7 +103,9 @@ it('hook-skill-guard in a project: refused in the bound session, silent for a su
     expect([r.status, r.stderr]).toEqual([0, '']);
     return r.stdout;
   };
-  const call = { hook_event_name: 'PreToolUse', session_id: 'orch', transcript_path: path.join(data, 'missing.jsonl'), tool_name: 'Skill', tool_input: { skill: 'claude-api' } };
+  const transcript = path.join(data, 't.jsonl');
+  fs.writeFileSync(transcript, '{}\n');
+  const call = { hook_event_name: 'PreToolUse', session_id: 'orch', transcript_path: transcript, tool_name: 'Skill', tool_input: { skill: 'claude-api' } };
   expect(JSON.parse(ask(JSON.stringify(call))).hookSpecificOutput).toMatchObject({ hookEventName: 'PreToolUse', permissionDecision: 'deny' });
   expect(ask(JSON.stringify({ ...call, agent_id: 'a1' }))).toBe('');
   expect(ask('{"tool_name":')).toBe('');

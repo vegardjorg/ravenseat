@@ -126,6 +126,10 @@ describe('acceptance 4: a broken or incomplete payload passes with no output', (
     for (const input of [undefined, null, {}, 'claude-api', { skill: null }, { skill: 7 }, { skill: '' }]) expect(ask(payload({ tool_input: input }))).toBe('');
     expect(ask(payload({ tool_name: 'Read' }))).toBe('');
   });
+  it('a missing or unreadable transcript passes: the owner may have asked for the skill', () => {
+    const real = (p: object) => G.answer(JSON.stringify(p), { folder: () => 'data', fsImpl: { readFileSync: () => BOUND['orchestrator.json'] } });
+    for (const transcript_path of [undefined, '', path.join(os.tmpdir(), 'skill-guard-none', 't.jsonl')]) expect(real(payload({ transcript_path }))).toBe('');
+  });
   it('broken state files pass; a broken notice file still leaves the fixed list', () => {
     expect(ask(payload(), { 'orchestrator.json': '{half' })).toBe('');
     for (const text of ['{half', '[]', '{"s":null}', '{"s":{"said":[7,null]}}']) {

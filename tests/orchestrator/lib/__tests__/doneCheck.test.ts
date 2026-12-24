@@ -974,6 +974,11 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
             "1 ja, 2 ja. Bare i kveld [read as: A.fixcap1: 1 because '1 ja']",
             "1 ja, 2 runder til [read as: A.fixcap1: 1 because '1 ja']",
             "1 ja, 1 nei [read as: A.fixcap1: 1 because '1 ja']",
+            // Two parts about the same question, one of them inside a range.
+            "1 til 3 ja, 2 nei [read as: A.fixcap1: 1 because '1 til 3 ja']",
+            "1-3 ja, 2 nei [read as: A.fixcap1: 1 because '1-3 ja']",
+            "3 nei, 1-3 ja [read as: A.fixcap1: 1 because '1-3 ja']",
+            "1-3 ja, 3-5 nei [read as: A.fixcap1: 1 because '1-3 ja']",
             "1 til 3 nei, 4 ja [read as: A.fixcap1: 1 because '1 til 3 nei']",
             "1 til 3 dager ja, 4 ja [read as: A.fixcap1: 1 because '4 ja']",
             // A range that is no question numbers.
