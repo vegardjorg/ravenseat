@@ -173,6 +173,58 @@ describe('item 2: more wait kinds park', () => {
   });
 });
 
+// AUDIT-QUEUE-1 (Q2): a park helps only a waiter that could start once the files are free.
+describe('AUDIT-QUEUE-1: a waiter that could not start anyway parks nobody', () => {
+  const shared = { owned_files: ['lib/shared.ts'] };
+  const parkedIds = (q: any) => {
+    readers();
+    const r = stepF(q);
+    const ids = q.tasks.filter((o: any) => o.parked).map((o: any) => o.id);
+    expect(r.lines.filter((l: string) => l.startsWith('AUTO-PARK'))).toHaveLength(ids.length);
+    return ids;
+  };
+  const withHolder = (w: Record<string, unknown>, more: any[] = [], extra: Record<string, unknown> = {}) => ({
+    ...queueWith([review('R1', 300, shared), task('W1', { ...shared, ...w }), ...more]),
+    ...extra,
+  });
+
+  it('red first: it depends on the holder, or on another unfinished task', () => {
+    expect(parkedIds(withHolder({ depends_on: ['R1'] }))).toEqual([]);
+    expect(parkedIds(withHolder({ depends_on: ['T2'] }, [task('T2', { status: 'running' })]))).toEqual([]);
+    expect(parkedIds(withHolder({ depends_on: ['T2'] }, [task('T2', { status: 'done' })]))).toEqual(['R1']);
+  });
+
+  it('red first: it has its own open question or an open block; answered, it counts', () => {
+    expect(parkedIds(withHolder({ waiting_on: ['q-w1'] }))).toEqual([]);
+    expect(parkedIds(withHolder({ waiting_on: ['q-w1'] }, [], { resolved: ['q-w1'] }))).toEqual(['R1']);
+    expect(parkedIds(withHolder({ blocks: [{ code: 'gate-red', from: ago(60) }] }))).toEqual([]);
+  });
+
+  it('red first: it is outside a focus that keeps the rest out; with rest fill, or inside the focus, it counts', () => {
+    const focus = (order: string[], rest: string) => ({ focus: { order, rest, from: ago(60) } });
+    const other = () => [task('F1')];
+    expect(parkedIds(withHolder({}, other(), focus(['task:F1'], 'wait')))).toEqual([]);
+    expect(parkedIds(withHolder({}, other(), focus(['task:F1'], 'fill')))).toEqual(['R1']);
+    expect(parkedIds(withHolder({}, other(), focus(['task:W1'], 'wait')))).toEqual(['R1']);
+  });
+
+  it('a waiter held by two file holders still gets both parked, and then starts', () => {
+    const q = queueWith([
+      review('R1', 300, { owned_files: ['lib/a.ts'] }),
+      review('R2', 200, { owned_files: ['lib/b.ts'] }),
+      task('W1', { owned_files: ['lib/a.ts', 'lib/b.ts'] }),
+    ]);
+    expect(parkedIds(q)).toEqual(['R1', 'R2']);
+    expect(startable(q)).toEqual(['W1']);
+  });
+
+  it('a waiter that counts still gets its park beside one that does not, and only it is named', () => {
+    const q = withHolder({ depends_on: ['R1'] }, [task('W2', shared)]);
+    expect(parkedIds(q)).toEqual(['R1']);
+    expect(byId(q, 'R1').parked.reason).toMatch(/its claim blocked W2$/);
+  });
+});
+
 describe('item 3: a parked task frees its per-domain and DB slot', () => {
   it('acceptance 2: a parked task no longer counts in perDomain or the DB count', () => {
     readers();

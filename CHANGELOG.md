@@ -64,6 +64,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The quick check of this repo now looks at every changed code file, new ones included, and says so when git cannot give the list.
 - The Plans room no longer saves while the board says changes are paused, and the board counts agent slots and heavy tasks with the queue's own numbers
 - `review-item` closes several findings in one call (all or none), moves a mechanical finding to a task with `--note`, and `--defer-all-L` leaves out a finding another task already holds; finding text is kept up to 500 characters, and `batch pack` no longer brings back a file taken out of a task.
+- A review task is no longer parked for a waiting task that could not start anyway, a failing automatic park says so once, and a released test slot is never taken from its new holder
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
