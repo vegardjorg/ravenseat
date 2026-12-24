@@ -1,450 +1,332 @@
-
-
-
-
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo/ravenseat-dark.svg">
-    <img src="assets/logo/ravenseat-light.svg" alt="Ravenseat: two ravens on a high seat" width="110">
+    <img src="assets/logo/ravenseat-light.svg" alt="Two ravens on a high seat" width="110">
   </picture>
 </p>
 
 <h1 align="center">Ravenseat</h1>
 <p align="center"><a href="https://github.com/vegardjorg/ravenseat/actions/workflows/ci.yml"><img src="https://github.com/vegardjorg/ravenseat/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI: tests on Linux and Windows"></a></p>
-<p align="center"><b>Engineering discipline for Claude Code agents. Evidence over trust.</b></p>
-<p align="center">Run your whole project from one conversation. Every task gets a fresh agent, and nothing is merged until its checks pass.</p>
-<p align="center">Plan the work once. Agents build eligible tasks in parallel, Ravenseat checks each delivered commit and merges passing work locally, and you make the decisions that matter. Come back to a summary of what merged, what got stuck, what waits on you and what it cost.</p>
+<p align="center"><strong>Good old software engineering for Claude Code.</strong></p>
 
-- **Parallel development.** Each task runs in its own Git worktree, started by dependencies and priority, with fewer
-  new starts when free memory runs low.
-- **Independent verification.** Your checks run on the exact delivered commit, acceptance criteria are locked when a
-  task starts, and optional reviewers check the delivery.
-- **Persistent project knowledge.** Plans, tasks, decisions and design choices live in files and survive compaction,
-  restarts and new sessions.
-- **Recovery.** Fix rounds for red checks, merges that resume after an interruption, a bisect that names the task
-  behind a regression, and undo for one merged task.
-- **Visibility.** An optional local board for progress, checks, decisions and cost.
+- Does Claude forget what you agreed on after context compaction?
+- Does it sometimes overlook rules in `CLAUDE.md`, skills or memory?
+- Does your project drift away from the plan, one small change at a time?
+- Does your usage allowance disappear during long coding sessions?
 
-<p align="center"><sub>Open source · Local-first · No telemetry · Runs inside Claude Code</sub></p>
-<p align="center"><a href="#quick-start">Quick start</a> · <a href="plugin/docs/board.md#demo-mode">Explore the demo</a> · <a href="#how-do-you-know-the-agents-got-it-right">How verification works</a></p>
+**Ravenseat is a local-first Claude Code plugin that keeps track of your project, coordinates parallel agents and verifies their work.** Your plans, tasks and decisions live in project files, so a new conversation can pick up where the last one ended.
+
+**The conversation is the interface. The board is optional.** Tell Claude what to build, what to leave alone and when to ask you. Start with one bug fix or manage a whole project from the same chat.
+
+Under the hood, agents work in separate Git worktrees. Ravenseat runs your checks on each delivery, sends failures back for repair and merges passing changes locally once the required approvals are in place.
+
+[Quick start](#quick-start) · [Try the demo](#try-the-demo) · [Plain English examples](#manage-the-project-in-plain-english) · [Plugins](#build-your-own-plugins) · [Verification](#what-a-green-check-means) · [Token usage](#where-the-tokens-go) · [Architecture](ARCHITECTURE.md)
+
+MIT licensed · No Ravenseat telemetry · [15+ bundled plugins](plugin/docs/queue/plugins.md#the-catalog) · [Build your own](#hook-in-your-own-code)
 
 https://github.com/user-attachments/assets/66301953-d1b1-4ab8-a82e-42ee5a101195
 
-**One delivery, checked.** *Illustration: the task is made up; the Red on base line uses the wording Ravenseat prints.*
+**One delivery, checked.** *The task is made up. The Red on base line uses the wording Ravenseat prints.*
 
 ```text
-T-014  Fix expired session handling   (delivered by an agent, commit 3f9c2a1)
+T-014  Hide the trial banner for paid subscribers   (delivered by an agent, commit 3f9c2a1)
   quick gate on 3f9c2a1   green
   Red on base T-014: 1 of 1 new or changed test file(s) fail without the change and pass with it.
   merged locally; nothing pushed
 ```
 
-The agent wrote a fix and a regression test. Ravenseat ran your checks on that commit, then ran the new test once more
-with the fix taken away, where it failed. So the test shows the bug, and the fix makes it pass. Had it passed without
-the fix too, the delivery would carry a warning before the merge ([how](#how-do-you-know-the-agents-got-it-right)).
+The agent reported that the bug was fixed. Ravenseat checked whether the new test could actually detect it. With [Red on base](#what-a-green-check-means) enabled, Ravenseat reran the test with the fix removed.
 
-## Your project shouldn't depend on you babysitting agents
+## What happened while I was away?
 
-Claude Code can build a feature in one conversation. But a project spanning days or weeks is a different problem.
+Suppose you're adding a free trial to a habit tracker. You queue the work in the morning and come back after lunch.
 
-Tasks depend on other tasks. Agents need to work without overwriting each other. Tests fail. Fixes introduce
-regressions. Conversations grow, compact, or end. Someone has to remember the plan, coordinate the work, verify the
-results, and decide what happens next.
+> **You**  
+> What merged this morning? What's waiting on me?
+>
+> **Claude**  
+> Eight changes merged locally. Two needed repairs and passed on the next try. The signup page is ready. Billing is waiting for you to choose a trial length.
+>
+> **You**  
+> Go with 14 days so people can try two full weekly cycles. Save that decision. Keep existing subscribers on their current terms and leave reminder emails for a later release.
 
-Without orchestration, **that someone is you.**
+*Illustrative conversation. The screenshot shows Pebble, the demo project.*
 
-Ravenseat takes over that role: it keeps the plan, picks what runs next, and sends failed checks back for a fix round
-before anything is merged.
+![A trial-length decision with a 14-day recommendation, the reasoning, alternatives and the billing task it unlocks](assets/screenshots/light-06-waiting-on-you.jpg)
 
-<p align="center"><b>Stop managing agents. Start managing decisions.</b></p>
+Ask **“What's waiting on me?”** and Claude walks you through the decisions in order of how much work they unblock. You can also answer on the board. The orchestrator picks up those answers the next time it runs. While the queue is running, other eligible work can continue.
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/infographics/workflow-shift-dark.webp"><img src="assets/infographics/workflow-shift.webp" width="640" alt="Two panels. Left, the traditional agent workflow: a loop of prompt, monitor, fix and repeat, where the developer is the workflow. Right, with Ravenseat: the developer sets objectives, Ravenseat orchestrates the queue, agents, checks and recovery, and work moves through build, verify, and fix or merge, with a fix round for a failed check, local merges for verified work and no push until the developer says so. Exceptions and consequential decisions return to the developer."></picture></p>
+The board's [Since you left](plugin/docs/board.md#since-you-left) view and `ravenseat since` use the same local records. Both show estimated spend and work that recovered without your help.
 
-## What changes?
+## Your context window is temporary. Your project isn't.
 
-| Without orchestration | With Ravenseat |
+Three days and two compactions later, a new agent picks up the billing work. How much of that conversation do you want to reconstruct?
+
+| What you agreed on | Where it goes |
 |---|---|
-| You carry the plan from chat to chat | Plans, tasks, dependencies and decisions are [plain files](#why-the-architecture-matters) in your repo; the chat can compact or restart |
-| You pick what runs next | The queue starts eligible tasks by dependencies and priority, with optional focus areas |
-| Agents share one checkout | Each task runs in [its own Git worktree and branch](#why-the-architecture-matters); merges go one at a time |
-| You trust the agent's "tests passed" | Ravenseat [runs your checks](#guarantees-and-limits) on the delivered commit, and only that record opens a merge |
-| You chase every red run | A failed check starts a fix round; still blocked, it becomes one decision |
-| Gaps in your checks go unnoticed | The [Checks system](#improving-your-projects-checks) suggests improvements and investigations |
-| Rules in `CLAUDE.md` rely on model compliance | Hooks and the CLI block recognized pushes and control-file writes from queue agents, and the orchestrator writes the check record ([limits](#guarantees-and-limits)) |
-| Small things interrupt you, big ones pass silently | [Decisions](#what-needs-your-attention) are collected, ranked by what they unblock, and come with a recommendation |
-| The bill arrives at the end of the week | [`ravenseat cost`](#what-about-cost) per task, and an optional daily budget stops new starts |
+| New accounts get a 14-day trial | A design decision you can save with its reasoning and the files it applies to |
+| Existing subscribers keep their terms | An acceptance criterion locked when the task starts, which you can back with a regression test |
+| Reminder emails can wait | A separate plan entry you can revisit later |
 
-Ravenseat doesn't replace Claude Code. It provides the persistent coordination layer around it.
+That last row keeps the scope of the billing task clear. You can put a good idea on the roadmap without adding it to the work already underway.
+
+After compaction, Ravenseat brings active work, open questions, stop instructions and the next steps back into the conversation. In a fresh session, say **“Take over the queue”** to pick up the project again.
+
+The [project catalog](plugin/docs/catalog.md#the-excerpt-in-the-mission-and-the-review-package) gives agents and reviewers a selection of relevant decisions, conventions and reusable code. Record the choices you want to keep. Details left only in chat can still disappear.
+
+## Is it for you?
+
+Ravenseat is useful as soon as a project spans several conversations, even with one agent. Start with the checks you already have, improve them over time and run independent tasks in parallel when you're ready.
+
+For a quick script, an isolated idea or one small edit, a regular Claude Code conversation may be all you need.
 
 ## Quick start
 
-**Requirements:** Node.js 20+, Git 2.38+ (older Git works, but without the trial merge and the conflict prediction,
-so a conflicting merge can stop half done in your checkout), and Windows or Linux. macOS has not been tested yet. If
-you try it, reports of what works and what doesn't are welcome.
+Use Claude Code in a Git repository with at least one commit. You'll need Node.js 20+ and Git 2.38+ for the full merge safeguards. Tested on Windows and Linux. macOS is untested.
 
-**1. Install** it in your project (project scope, the recommended default: each project keeps its own version, and a
-project without a queue loads nothing). Open Claude Code in your project (the desktop app or a terminal) and paste
-this:
+### 1. Install in your project
 
-> Install the Ravenseat plugin for this project: in this project's folder, run
-> `claude plugin marketplace add https://raw.githubusercontent.com/vegardjorg/ravenseat/main/.claude-plugin/marketplace.json --scope project` and then
-> `claude plugin install ravenseat@ravenseat --scope project`, then `claude plugin marketplace update ravenseat` and
-> `claude plugin update ravenseat@ravenseat --scope project`.
+Open Claude Code in your project and paste the block below **as a message**.
 
-Claude shows you the commands and asks before it runs them. You never need to open a terminal yourself. To run the
-same four commands in a terminal, or with `/plugin` inside Claude Code, see [Install](plugin/docs/guide.md#install)
-in the guide.
+Prefer a terminal? Run just the four `claude plugin` commands from your project directory.
 
-What the commands do: the first tells Claude Code where Ravenseat lives (this GitHub repository) and writes that into
-the project's `.claude/settings.json`, so a teammate who clones the repo is offered it too; the second installs it for
-this project, and the last two fetch the newest copy and update to it. Commit `.claude/settings.json`. Restart Claude
-Code if it was open. In the desktop app, start a new session (or restart the app) after install or update; a running
-session keeps the old skills and agents. `claude plugin list` shows `ravenseat` when it worked. Had it installed
-before? `install` keeps the old version, so run the two update commands. Other scopes (every project, or only for
-yourself in a shared repo): [Which scope?](plugin/docs/guide.md#which-scope)
+```text
+Install Ravenseat for this project. Run these commands in order from the project directory.
 
-**2. Set up your project.** Type `/ravenseat:setup` yourself; Claude cannot start the setup skill for you. The guided setup fills in your project's
-checks with you and asks before changing settings. Not sure yet? *"Run ravenseat doctor."* reports what it finds
-without making changes.
+claude plugin marketplace add https://raw.githubusercontent.com/vegardjorg/ravenseat/main/.claude-plugin/marketplace.json --scope project
+claude plugin install ravenseat@ravenseat --scope project
+claude plugin marketplace update ravenseat
+claude plugin update ravenseat@ravenseat --scope project
+```
 
-**Try the demo board.** Want to look around before any agent runs? After setup, open the board with
-`/ravenseat:board`. A project that has never had a task offers a demo: Pebble, a made-up habit tracker with work in
-every column, questions to answer and a few days of history (later, **Show demo board** at the bottom of Settings opens
-it). You can answer questions, approve, move cards and change the focus. Agents, git, checks, merge and push are off
-in the demo, and it reads and writes only its own folder, never your queue. Commands you copy from it run on your real
-queue. [Demo mode](plugin/docs/board.md#demo-mode)
+Restart Claude Code or open a new desktop session. Check the installation with `claude plugin list`. Already installed? The last two commands update it. See [installation options](plugin/docs/guide.md#which-scope) for a personal install in a shared repository.
 
-**3. Add work.** *"Add to the queue: fix the login bug and add a regression test."* For larger features, describe the
-objective and ask Claude to break it into tasks with dependencies.
+### 2. Set up the queue
 
-**4. Start execution.** *"Start the queue."* or `/ravenseat:queue`. It reports and asks before starting, dispatches
-eligible tasks, runs the configured checks, and merges passing work locally.
+Type `/ravenseat:setup` yourself in Claude Code. Review the checks it found and choose the setup you want. The recommended setup starts in Lite mode, allows up to three concurrent tasks and makes a local setup commit. From here, you can handle everyday work in conversation.
 
-**5. Return to the decisions.** *"What's waiting on me?"* or `/ravenseat:decide`.
+<details>
+<summary>What changes in my repository?</summary>
 
-**Nothing is pushed until you explicitly ask for a push** (the default; a push threshold can be turned on).
+- Project installation updates `.claude/settings.json`. Teammates can see the plugin recommendation if you commit that file.
+- Setup creates `queue.config.json`, `CLAUDE.queue.md` and project guides under `docs/queue/`. It adds ignore rules for local state and worktrees.
+- Shared setup adds a reference in `CLAUDE.md` and offers project settings. The Local option uses `CLAUDE.local.md` and `.claude/settings.local.json` for those changes. The queue configuration and guides are still project files.
+- Queue data lives in `scripts/.queue/` by default. Setup checks the queue by adding and cancelling a sample task. It commits the setup files locally and leaves pushing to you.
 
-Natural language works throughout. Commands are available when you want more explicit control.
-[All commands](plugin/docs/commands.md) · [Full setup and usage guide](plugin/docs/guide.md)
+You can ask Claude to run `ravenseat setup --dry` for a preview. The plugin makes the `ravenseat` command available inside Claude Code's Bash tool.
 
-### What setup changes
+**Uninstalling a project-scoped installation.** Run `claude plugin uninstall ravenseat@ravenseat --scope project` from the project directory. Keep any plans, queue history, catalog entries and custom settings you need. If you also want to remove the project setup, review the setup commit and remove only the files, references and ignore rules Ravenseat added. Without `queue.config.json` the hooks are inactive.
 
-- `.claude/settings.json`: the recommended settings, after you approve them. One sets automatic compaction at 300k
-  for every Claude Code session in the project. Existing values are preserved.
-- `queue.config.json` and `CLAUDE.queue.md`.
-- `docs/queue/`: the mission template, the project catalog and a copy of the Ravenseat docs.
-- `scripts/.queue/`: tasks, queue state and the plan register.
-- `.gitignore`: lines for the queue data, the agents' worktrees, personal settings and `.env` files.
-- An `@CLAUDE.queue.md` reference in `CLAUDE.md`, if you approve it.
+</details>
 
-Running tasks create separate branches and worktrees, removed after a successful merge.
+### Try the demo
 
-To uninstall, run `claude plugin uninstall ravenseat@ravenseat`, then remove the project files, the `.gitignore` lines
-and the settings above, including the `@CLAUDE.queue.md` reference. The hooks remain inactive in projects without
-`queue.config.json`.
+Say **“Open the board”** and choose **Show demo board** in Settings, or accept the demo offer if it appears. Answer the trial question, move a card and explore the dependency graph. The demo uses fictional data and runs no agents, checks or Git operations. Commands you copy out of it run against your real project.
 
-## How it works
+### 3. Queue one small change
 
-1. **Define the work.** Tasks, optionally with dependencies, completion criteria and priorities.
-2. **Dispatch agents.** Eligible tasks start in parallel, each with a focused brief in its own worktree.
-3. **Build and commit.** Each agent commits on its own branch. Detailed reports are written to files rather than
-   filling the main conversation.
-4. **Verify independently.** Ravenseat runs your configured checks against the exact delivered commit.
-5. **Recover or merge.** Passing work is merged locally. Failing work gets a fix round on the same branch and another
-   check run, up to three rounds by default.
-6. **Park blockers, keep working.** A task that needs your judgment waits with its dependents; other eligible work
-   continues. The queue waits only when nothing else can run.
+Pick a bug you can reproduce. Here's how you might describe one in the trial project.
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/infographics/ravenseat-workflow-dark.webp"><img src="assets/infographics/ravenseat-workflow.webp" width="900" alt="From queue to push: the owner and the board feed the queue, the orchestrator picks and starts tasks, tracks run in parallel in their own worktrees by risk (checks, receive, review, fix rounds on the same branch), then merge, quick checks on main, full checks and a batch push when the owner says so"></picture></p>
+> Add one task to the queue. Fix the trial banner showing up for existing paid subscribers. Add a regression test for a paid subscriber and keep the banner visible for an active trial. Leave billing rules and email reminders alone.
 
-The plan and execution state live outside the conversation. A compaction, restart, or new Claude Code session doesn't
-require you to reconstruct the project from memory. [How the orchestration loop works](plugin/docs/orchestration.md#the-loop).
+### 4. Start the queue
 
-## What it feels like to use
+Say **“Start the queue.”** Claude shows you the proposed work and asks for confirmation. By default, changes merge locally and pushing requires your request.
 
-You don't learn a new interface: you talk to Claude Code. Add work, start the queue, get on with something else.
-Later, from your computer or through Claude Code's Remote Control on your phone:
+## Manage the project in plain English
 
-> **You:** What happened while I was away?
+> I use Ravenseat to build Ravenseat. I've typed the command to open the board fewer than ten times. That's about it. For almost everything else, I just talk to Claude.
 >
-> **Claude:** 6 tasks merged with passing checks. One task is blocked after its fix rounds. There are 3 decisions
-> waiting for you. Independent work is continuing. Nothing has been pushed.
->
-> **You:** What's the most important decision?
->
-> **Claude:** The CSV export format is blocking two downstream tasks. I recommend option B because it preserves the
-> existing API contract. Here are the tradeoffs.
+> **Vegard Cowie Jørgensen**, creator of Ravenseat
 
-You decide. Ravenseat continues.
+| What you say | What Claude can do |
+|---|---|
+| “Break this feature into tasks and show me the plan before starting.” | Map out the tasks and show which ones depend on others. |
+| “Investigate the billing bug. Leave the code alone.” | Prepare a read-only investigation. |
+| “Work on billing first. Leave the redesign for later.” | Adjust priorities or set a focus in Full mode. |
+| “Run at most two tasks at a time.” | Set the concurrency limit. |
+| “Stop starting new tasks. Let the running ones finish.” | Drain the queue. |
+| “Remember why we chose a 14-day trial.” | Propose a design decision for the project catalog. |
+| “What changed while I was away?” | Summarize deliveries, repairs and open decisions. |
+| “Where did we spend the most tokens this week?” | Inspect the cost reports by task and model. |
 
-*Illustrative conversation. Exact responses depend on the project, configuration, and work being performed.*
+<details>
+<summary>Prefer explicit commands?</summary>
 
-### What happens while you're away?
+| In Claude Code | Command |
+|---|---|
+| Start or take over the queue | `/ravenseat:queue` |
+| Open the board | `/ravenseat:board` |
+| Go through pending decisions | `/ravenseat:decide` |
+| Summarize recent work | `ravenseat since` |
+| Inspect cost by task | `ravenseat cost` |
 
-Leave Claude Code running and step away: Ravenseat can keep dispatching, checking, fixing and merging eligible tasks
-for hours. When no work is eligible, it waits without consuming tokens. Local execution requires an awake machine.
+[Full command reference](plugin/docs/commands.md)
 
-When you are back, `ravenseat since` prints what happened since you last looked (or the last 24 hours or 7 days):
-Done, Stuck, Waiting on you and Spend, one line each, then the latest events with failures marked. What waits on you is
-grouped, for example decisions to make before a build and work held for release. The board shows the same numbers in
-the **Since you left** band on Decisions. [Since you left](plugin/docs/board.md#since-you-left)
+</details>
 
-Keep three words apart. **Merged** means merged into your local base branch. **Pushed** happens only when you ask
-(commits waiting for a push can show as a held push under "Before release"). **Deployed** is not a Ravenseat step at
-all: it has no deploy of its own, and if you list your deploy commands in `deployCommands`, the push guard asks you
-before any of them runs.
+## What a green check means
 
-## What needs your attention?
+An instruction such as “always run the billing tests” depends on the agent following it. Configure that test command as a **gate** and Ravenseat runs it independently, recording the result against the delivered Git commit.
 
-<p align="center"><img src="assets/screenshots/light-06-waiting-on-you.jpg" alt="Owner questions with recommendations and an Answer button" width="800"></p>
+For the trial banner fix, you can ask four different questions.
 
-Decisions collect what Ravenseat cannot or should not resolve on its own: unclear product requirements; architecture
-and hard-to-reverse choices (the data model, a public API or file format, a new dependency, deleting data); security or
-legal tradeoffs; visual or functional acceptance of a delivery; tasks still blocked after the fix rounds; tasks agents
-propose; pushes or overrides your settings route to you; and work that looks stuck or runs long.
+| Question | What you can inspect |
+|---|---|
+| Which code passed? | The configured check results and the commit SHA they ran against. |
+| Could the new test catch the original bug? | Optional **Red on base** runs changed tests with the implementation change removed. A test that still passes deserves a look. |
+| Did the agent preserve the active trial experience? | The locked criteria and, in Full mode, an optional gap reviewer's assessment of each one. |
+| Would our guard catch the bug if it came back? | `ravenseat guards prove G-<n>` introduces a specific regression in a disposable copy and checks whether the registered guard detects it. |
 
-**A decision doesn't stop the queue.** Only the affected task and its dependents wait. Your answer clears that blocker,
-and the work resumes once its remaining dependencies are satisfied, without restarting the project.
+Red on base warns by default when enabled. Strict mode can stop a fix from merging. A test can fail on old code for unrelated reasons, so inspect the failure.
 
-Decisions come with context and a recommendation. Ravenseat shows which work is blocked and what your answer would
-unlock, most impact first. You can answer through Claude Code (`/ravenseat:decide`) or the optional board.
+The board distinguishes a passed check (**verified**), an agent review alone (**audited**) and a merge with neither (**unverified**). A passing command only tells you what that command checked.
 
-**You remain responsible for the requirements, architecture, and delivered product.** Passing checks cannot prove that
-an agent understood what you wanted. Each delivery lists what the agent assumed: review assumptions and consequential
-changes before accepting them.
+### Starting with few tests?
 
-## How do you know the agents got it right?
+Ask **“What checks are missing in this project?”** For a guided walkthrough, type `/ravenseat:kickstart`. The **Checks** tab maps tests, linters and CI configuration, highlights gaps and lets you queue an investigation before committing to more work. You can add project-specific checks such as database probes as you go.
 
-A green check only shows what the check looks at. Three tools each answer a narrower question:
+<details>
+<summary>See how Ravenseat suggests improvements</summary>
 
-- **Does the new test show the fix?** With Red on base on (set `gates.redOnBase` to your test command; off by
-  default), `ravenseat receive` runs the track's new or changed tests on the delivered commit, then again with the rest of
-  the change taken away. At least one should fail without the change. If all of them pass without it too, the receive
-  output and the review package warn that the tests do not show the change works. It is a warning, not a stop: a pure
-  refactor under existing tests is right to have no failing test, and a test can also fail on the old code for another
-  reason, such as importing a module the change adds. [Red on base](plugin/docs/queue/checks-and-gates.md#red-on-base)
-- **Does your guard catch what it is meant to catch?** `ravenseat guards prove G-<n>` breaks the guarded code on
-  purpose in a throwaway copy of HEAD (it undoes the fix of the task that built the guard, or applies a patch you
-  name), runs the guard's command and records CATCHES, PARTIAL or BLIND. The result is about that one break, not every
-  possible bug. A guard that is already red without the break gives no verdict.
-  [Guard registry](plugin/docs/checks.md#the-guard-registry-and-repeated-failures)
-- **Did it build what you asked for?** Acceptance criteria are locked when a task starts. In full mode the gap
-  reviewer (off by default: `ravenseat helpers on reviewer-gap`) compares the delivery with the mission point by point
-  and answers MET, NOT MET or UNCLEAR for each criterion. A NOT MET is a high finding.
-  [Helper agents](plugin/docs/orchestration.md#helper-agents)
+![The Checks tab showing suggested improvements and options for investigating them](assets/screenshots/light-22-checks-suggestions.jpg)
 
-## What happens when something goes wrong?
+[Checks guide](plugin/docs/checks.md) · [Red on base](plugin/docs/queue/checks-and-gates.md#red-on-base) · [Guard registry](plugin/docs/checks.md#the-guard-registry-and-repeated-failures)
 
-- **A red check** gets a fix round by a fresh agent on the same branch. Still red after the rounds, it becomes a
-  decision for you.
-- **Which merge broke the base branch?** `ravenseat bisect --cmd "npm test"` runs `git bisect` over the base branch's
-  merges (by default the last 20 commits on its first-parent line) in a temporary copy, never in your checkout. It needs a command that is green at the
-  good end and red at the bad end; otherwise nothing is bisected. It names the first bad merge and its task, and prints
-  the `undo` line for it.
-- **Take one task back out.** `ravenseat undo <id> --dry` shows the plan: the files, later tasks that share a file or
-  depend on it, hand commits that touch the same files, and the tasks that will wait for it again. Without `--dry` it
-  asks y/N, then reverts the merge as one new local commit (`git revert -m 1`, so history is kept; nothing is forced,
-  reset or pushed) and runs the base check on the new tip. A revert that conflicts is aborted, with the steps to do by
-  hand.
-- **An interrupted merge** (Ctrl-C, a crash) finishes with `ravenseat merge <id> --resume`.
+</details>
 
-## Your project remembers
+## Where the tokens go
 
-Write a design choice, a building block to reuse or a stack rule once, in the project catalog (`docs/queue/catalog/`,
-tracked in git). When the queue writes a mission, it picks the parts that meet the files the task owns or reads, within
-a fixed size cap. A design choice the owner accepted is binding; a proposed one is only a suggestion. The reviewers get
-the same excerpt, so a helper written again or a broken design rule becomes a finding. Only you accept a design choice.
-[Project catalog](plugin/docs/catalog.md#the-excerpt-in-the-mission-and-the-review-package)
+Across 300,865 turns on the same project and model, **average cost per turn fell 59% in the main conversation and 49% for subagents.**
 
-## The board is optional
+| Measurement | Sep 25–30 · near 1M | Oct 8–Nov 15 · 300k window |
+|---|---:|---:|
+| Main conversation · median context | 464k | 183k |
+| Main conversation · cost per turn | $0.157 | $0.065 |
+| Subagents · median context | 215k | 122k |
+| Subagents · cost per turn | $0.109 | $0.056 |
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark-01-queue.jpg">
-    <img src="assets/screenshots/light-01-queue.jpg" alt="The board's Queue room: cards in In queue, In progress, Review and Built, the focus line and the next task to start" width="800">
-  </picture>
-</p>
+*Opus 5.5 in 2026, priced at API list rates.*
 
-Ravenseat works entirely through Claude Code. The optional local board is a wider view of the same orchestrator, not a
-separate workflow or another system you need to keep synchronized. Open it with `/ravenseat:board`. It shows
-decisions, the queue, dependencies, focus areas, checks, statistics, plans and settings. Its controls have matching
-`ravenseat` commands and use the same state and guards. Weakening a guard requires deliberate confirmation and is logged.
+The earlier runs used Claude Code's former default near 1M. The later runs used a 300k window, longer subagent caching and adjusted model effort. Recent 1M models typically default to about 400k.
 
-[Take the board tour](plugin/docs/board.md#a-tour) · [CLI parity](plugin/docs/cli-parity.md)
+Earlier compaction accounted for much of the drop in the main conversation. You can set a smaller window directly in Claude Code. Ravenseat makes that practical on long projects by restoring the current plan, active work and pending decisions from disk.
 
-## Why the architecture matters
+[Full measurements, including 19 days against regular Claude Code at 300k](plugin/docs/costs.md)
 
-Ravenseat coordinates work across sessions, failures and concurrent agents:
+- **Compact earlier.** Setup recommends a 300k window and preserves existing values. Subagents normally inherit the window.
+- **Keep routine work in code.** Local scripts handle task selection, Git operations, configured checks and background waiting.
+- **Keep raw logs on disk.** Supported test runs return a short result with the failures and a path to the full log.
+- **Measure what remains.** `ravenseat cost` estimates cost per merged change. Use `--reads`, `--context` and `--polls` to investigate repeated reads, expensive output and agents repeatedly checking a running test.
 
-1. **Persistent state and recovery.** Tasks, plans and decisions live in files. Ravenseat can recover interrupted merges,
-   detect abandoned agents and protect uncommitted changes during merges. [Guide](plugin/docs/guide.md#what-it-solves)
-2. **Isolated execution and serialized merges.** Each task uses its own Git worktree and branch. Dependencies govern
-   dispatch, and merges happen one at a time. Queue updates and merges are designed to survive interruptions without
-   losing tasks or silently marking unfinished work complete. In one private project, roughly 1,200 tasks finished in
-   three weeks; measured medians were about 60 agent turns for code tasks and 105 for database tasks.
-   [Orchestration](plugin/docs/orchestration.md) · [Measurements](plugin/docs/costs.md#measured-median-cost-per-finished-task-subagents-only)
-3. **Guards beyond prompts.** Claude Code hooks and Ravenseat's CLI check the commands queue agents run and block the pushes
-   and control-file writes they recognize, while the orchestrator owns check records. These mechanisms are not a
-   security sandbox. [Red team](plugin/docs/redteam.md)
+An optional daily budget stops new starts. Running work can still incur costs.
 
-## Guarantees and limits
+## Build your own plugins
 
-### Enforced safeguards
+Hook your own scripts into the queue. Plugins can react to failed checks, watch review findings, add CLI commands and put their own panels or pages on the board. You can also choose a plugin to control scheduling, concurrency, model selection or reviewer assignments.
 
-- **Independent check records.** Each run is recorded by Ravenseat with the commit SHA, and merge and push read only
-  that record (the default; letting CI or the agent's own run count is a logged, weakened setting).
-- **Queue-agent push protection.** Claude Code hooks block recognized push commands from queue agents. By default
-  the main session pushes only when you ask. Hooks inspect commands, not every possible effect of executed code.
-- **Protected control files.** Hooks block recognized queue-agent writes to `CLAUDE*.md`, `.claude/`, Git hooks,
-  Git config and queue configuration. A direct write from the main session asks you first.
-- **Focused-test protection.** A new `.only`, `fit` or `fdescribe` stops the merge. Deleted tests and new skip
-  markers are flagged for review.
-- **Protected paths.** A change to CI config, lockfiles or Ravenseat's own scripts stops the merge unless the task
-  owns the file or you approve it. In lite mode (the default), lockfiles and other dependency files only warn.
-- **Explicit overrides.** An override opens Claude Code's permission dialog, so an agent cannot approve one by writing
-  an approval into its report.
-- **A fixed finish line.** A task's completion criteria are locked when execution begins.
+**Plugins run with your local permissions and can access environment variables and credentials.** Review third-party code before testing or enabling it. A plugin test runs the script and can send a real message.
 
-### What Ravenseat does not guarantee
+Want to see the trial banner before and after a UI change? Configure [`page-shots`](plugin/docs/queue/plugins.md#before-and-after-pictures) with the pages to capture and the command that starts your app. For a daily changelog, try `standup-note`. Both run without an extra model call.
 
-- **It is not a security sandbox.** Queue agents run as your OS user. Hooks inspect commands, but do not inspect
-  the contents of scripts those commands execute; a blocked action may be expressed another way. Hooks fail open if
-  they crash. Keep production credentials off the machine and use Claude Code permissions or sandboxing for stronger isolation.
-- **Green checks do not guarantee correct software.** Without meaningful tests a green merge shows little;
-  `ravenseat doctor` warns when a project has no checks.
-- **It cannot replace architectural judgment.** That stays with you.
-- **It is a young project.** Public since late October 2026 and released often. Developed on Windows, tested on
-  Windows and Linux.
+Ask Claude to **“Enable the standup-note plugin for this project.”** Claude can run `ravenseat plugins enable standup-note` for you. Each subsequent local merge adds a line to a daily Markdown file in `.ravenseat/standup/`.
 
-The full list, with the test behind each guarantee: [red team](plugin/docs/redteam.md) ·
-[guarantees and limits](plugin/docs/guide.md#guarantees-and-limits)
+<details>
+<summary>All bundled plugins · off until you enable them</summary>
 
-## What Ravenseat runs, sends and fetches
+| What you want to do | Plugins |
+|---|---|
+| Run your Playwright tests and capture before-and-after screenshots | `playwright-check`, `page-shots` |
+| Flag debug code, destructive migrations, commit message violations and bundle growth | `diff-hygiene`, `migration-safety`, `commitlint`, `bundle-size` |
+| Generate code, load a direnv environment or copy a SQLite test database into each new worktree | `bootstrap-codegen`, `direnv-allow`, `sqlite-test-clone` |
+| Get a Slack, Discord, ntfy or local sound notification when the queue needs you | `slack-queue-idle`, `notify-discord`, `ntfy-owner-needed`, `notify-sound` |
+| Link tasks to issues and update them on merge | `linear-sync`, `jira-sync` |
+| Write a daily merge log | `standup-note` |
+| Approve small docs-only or tests-only changes under explicit rules and permission | `auto-approve-rules` |
 
-Ravenseat is plain, readable Node.js in `plugin/`. It has no telemetry, no analytics and no server of its own. Its
-state lives in your project (`scripts/.queue/`, `plans/`, `docs/`).
+The five pre-merge checks report findings by default. Enable a check with `--block` to stop a merge on a reported failure. See the [catalog](plugin/docs/queue/plugins.md#the-catalog) for prerequisites, environment variables and events, or [read the scripts](plugin/docs/queue/hooks-examples/).
 
-- **Runs locally:** Node.js scripts, called by its hooks, skills and the `ravenseat` command; `git` in your
-  repository and its worktrees; your project's own check commands (tests, lint, build) as you configure them; and
-  Claude Code itself, to start queue agents.
-- **The board:** an optional local web server that listens on `127.0.0.1` only and reads the same files.
-- **GitHub, through your own `gh` login, only when you use the feature:** CI status and logs (the optional CI watch after a push), repository
-  visibility, branch protection, and issue import (`issues import`). `git push` and `git fetch` go to your own remote,
-  and a push happens only when you ask for one.
-- **Anthropic, only if you set up cloud tracks:** `ravenseat cloud send` sends the task text to the routine trigger
-  URL you configure (`api.anthropic.com`), with the trigger token you put in an environment variable. Nothing else
-  reads or sends that token.
-- **A web page, only on request:** `ravenseat plan doc` can read a public page you name as a plan source (GET only,
-  no login, 10 second limit). A repository visibility check may call the public GitHub API without credentials.
+</details>
 
-Nothing is fetched or installed at run time: Ravenseat has no runtime dependencies to download.
+### Hook in your own code
 
-## What about cost?
+Already have a script that checks whether an API change would break existing clients? Have it report breaking changes before a merge. Start with a working event handler.
 
-Ravenseat aims to reduce supervision, not promise cheaper code generation. Smaller conversations reduce repeated
-context costs; setup offers automatic compaction at 300k tokens. In one before-and-after measurement on the same model:
+```sh
+ravenseat plugins new api-compat --event before.merge --want "Run our API compatibility check and report breaking changes"
+```
 
-| Metric | Compaction near 1M | Compaction at 300k |
-|---|---|---|
-| Main chat: median context per turn | 464k | 183k |
-| Main chat: cost per turn | $0.157 | $0.065 |
-| Subagents: cost per turn | $0.109 | $0.056 |
+The generated script receives JSON on standard input and returns a sample note. Connect your checker in `.ravenseat/hooks/api-compat/index.mjs` or give Claude the instructions printed by `new`.
 
-### What orchestration costs
+When the checker finds a breaking change, return a `note` to warn and continue or a `block` to stop the merge. Test the result with a sample event, then turn it on.
 
-Against a well-kept chat also compacting at 300k, both cost about $12 per 1,000 inserted lines in the last measured
-week, the queue's checks included. Across all 19 days, the plain chat was cheaper per line. Checks and review were
-about a third of queue spending; with them taken out of both, the two approaches were about cost-neutral in this
-sample.
+```sh
+ravenseat plugins test api-compat
+ravenseat plugins enable api-compat
+```
 
-Starting a new chat with handover notes cost approximately the same as compaction at a comparable context size.
-After compaction, dispatching resumed in about 6 turns, versus about 17 after a new-chat handover. These observations come
-from one developer, two repositories and a few weeks, not a controlled benchmark.
+Share the folder in a public GitHub repository. Others can install it from the link, inspect the commit and requested permissions, and review the diff before updating.
 
-Amounts are API-equivalent list prices; subscription users consume quota rather than pay those dollar amounts.
-`ravenseat cost` tracks spending and can flag unusual token use and inefficient file reads;
-`ravenseat limit dailyBudget <usd>` limits new starts. [Measurements and methodology](plugin/docs/costs.md)
+[Write a plugin](plugin/docs/queue/plugins.md#make-a-plugin) · [Events](plugin/docs/queue/plugins.md#watched-events) · [Share on GitHub](plugin/docs/queue/plugins.md#share-a-plugin-on-github)
 
-## Is Ravenseat for you?
+## When several tasks are ready
 
-**Yes, if:**
-- your project spans multiple sessions, days, or weeks;
-- you want agents to work independently without managing every handoff;
-- your project has meaningful automated checks;
-- you want parallel execution without manually coordinating Git worktrees and merges;
-- you want to return to progress reports and decisions rather than unfinished conversations.
+Each coding task gets a branch and a Git worktree. The queue considers dependencies, priority, file ownership and available memory before starting work. In [Full mode](plugin/docs/full-mode.md), use **Focus** to prioritize a feature or pause an area of the project.
 
-**Probably not, if:**
-- your change is small and fits in one session;
-- you have no meaningful way to validate generated changes;
-- you don't need persistent planning, dependencies, or concurrent execution.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark-01-queue.jpg">
+  <img src="assets/screenshots/light-01-queue.jpg" alt="The queue board showing tasks in progress, work awaiting review and completed deliveries">
+</picture>
 
-## Why not just use subagents and worktrees manually?
+<details>
+<summary>See which decision unlocks the most work</summary>
 
-You can. For a handful of independent tasks, Claude Code's existing capabilities may be all you need. Ravenseat
-becomes useful when the coordination itself takes significant time: keeping the plan, tracking dependencies, selecting
-work, reconciling branches, verifying delivered commits, recovering from failures and keeping state between sessions.
+![A dependency graph showing open questions, the tasks they block and the longest chain of work](assets/screenshots/light-03-dependencies.jpg)
 
-## Going further
+</details>
 
-- **Lite and full mode.** Start with a simple queue. [Full mode](plugin/docs/full-mode.md) adds focus-driven
-  execution, file ownership, risk classes and specialist reviewers. Security-sensitive changes can trigger additional
-  review even in ordinary tasks, and serious findings can block merges.
-- **Planning and priorities.** Areas, plans and features in a plan register, with a roadmap of Waiting on you, Now,
-  Next and Later. [Plan register](plugin/docs/plan-register.md)
-- **Machine-aware concurrency.** Fewer agents start as free memory drops, and heavy check runs take turns.
-  [Machine load](plugin/docs/full-mode.md#my-pc-chokes-on-parallel-builds)
-- **Optional cloud execution.** Eligible tasks can run in Claude Code cloud sessions while your local machine is off.
-  Returned changes are verified locally before merging. Disabled by default and requires additional security setup.
-  [FAQ](plugin/docs/faq.md#are-cloud-sessions-safe-to-turn-on)
+If a check fails, the agent can submit a repair on the same branch. The default allows up to three repair rounds. If work stalls, the queue can park eligible tasks and release their files and capacity. Returning tasks check file ownership and the current base branch before continuing. Conflicts can still need a decision.
 
-<p align="center"><img src="assets/screenshots/light-08-plans-roadmap.jpg" alt="The Plans room on the Roadmap: Waiting on you, Now, Next, Later and Done as columns" width="800"></p>
+| Ask Claude | What Ravenseat can do |
+|---|---|
+| “Why isn't the queue moving?” | Identify stuck work and dependency problems. |
+| “The merge for BILL-3 was interrupted. Can you resume it?” | Resume the interrupted merge. |
+| “This test passed yesterday. Which merge broke it?” | Use a reproducible test and a known passing commit to locate the first failing merge. |
+| “What would happen if we reverted BILL-3?” | Preview affected files and later work. A confirmed undo creates a local revert commit. |
 
-### Improving your project's checks
+<details>
+<summary>Recovery commands for these examples</summary>
 
-The Checks system inspects your project's tests, CI, linting, security tools, and validation configuration to identify
-gaps and opportunities. Repeated failures can reveal weaknesses worth turning into permanent regression checks.
+- Diagnose a stalled queue with `ravenseat sweep`.
+- Resume an interrupted merge with `ravenseat merge BILL-3 --resume`.
+- Find a regression with `ravenseat bisect --cmd "npm test" --good <commit>`, where `<commit>` is one where the test passed.
+- Preview a revert with `ravenseat undo BILL-3 --dry`.
 
-Suggestions are prioritized. You can dismiss them, enable existing tools, or send an investigation to an agent. The
-agent proposes an implementation plan, and you decide what gets built.
+</details>
 
-Over time, recurring failures can become stronger validation rather than recurring manual work.
+## What runs where
 
-[Explore the Checks system](plugin/docs/checks.md)
+Ravenseat runs Node.js scripts, Git and your configured checks locally. The optional board listens on `127.0.0.1`. Ravenseat collects no telemetry. Claude Code still uses its configured model service.
+
+GitHub features use your own `gh` login. Optional cloud tasks send task text to the Anthropic trigger you configure. Plugins can send data to the external services they connect to.
+
+**Worktrees separate changes but provide no security sandbox.** Agents and test commands run with your local permissions. Hooks can block recognized push commands and writes to protected files, but they cannot inspect every effect of a script. The push, read and write guards block the call if the guard process crashes or times out (Claude Code 2.1.295 or newer). Keep production credentials off the machine, and review the repository and its commands before running the queue.
+
+Public since October 2026. Developed on Windows and tested on Windows and Linux. You remain responsible for the requirements, the architecture and what you ship.
+
+[Safeguards and limits](plugin/docs/redteam.md) · [Frequently asked questions](plugin/docs/faq.md)
 
 ## Documentation
 
-**Getting started:** [Guide](plugin/docs/guide.md) · [Commands](plugin/docs/commands.md) · [FAQ](plugin/docs/faq.md) ·
-[INSTALL.md](INSTALL.md) (vendored install)
-
-**Using Ravenseat:** [Board tour](plugin/docs/board.md#a-tour) · [CLI parity](plugin/docs/cli-parity.md) ·
-[Full mode](plugin/docs/full-mode.md) · [Plan register](plugin/docs/plan-register.md) · [The Checks tab](plugin/docs/checks.md)
-
-**Architecture and evidence:** [Orchestration](plugin/docs/orchestration.md) ·
-[Queue reference](plugin/docs/queue.md) · [Catalog](plugin/docs/catalog.md) · [Red team](plugin/docs/redteam.md) ·
-[Costs](plugin/docs/costs.md) · [Why I built it](plugin/docs/why-i-built-it.md) · [Changelog](CHANGELOG.md)
+- [Installation and daily use](plugin/docs/guide.md) · [Commands](plugin/docs/commands.md) · [Board tour](plugin/docs/board.md)
+- [Plans](plugin/docs/plan-register.md) · [Project catalog](plugin/docs/catalog.md) · [Checks and CI](plugin/docs/queue/checks-and-gates.md)
+- [Orchestration](plugin/docs/orchestration.md) · [Custom launchers and automation](plugin/docs/headless.md) · [Architecture](ARCHITECTURE.md)
+- [Why I built Ravenseat](plugin/docs/why-i-built-it.md) · [Release history](CHANGELOG.md)
 
 ## Development
 
-```
-npm install
-npm test                # the whole suite; run it before every push
-npm run test:changed    # only the tests your change can reach; run it before each commit
-```
-
-A new file in the data folder is registered as a family in `plugin/scripts/orchestrator/lib/store/families.js` and
-written through the storage layer ([ARCHITECTURE.md, the storage layer](ARCHITECTURE.md#the-storage-layer)).
+From a checkout of this repository, run `npm install` to install development dependencies. Use `npm run test:changed` for affected tests and `npm test` for the full suite.
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Third-party material and credits are in [NOTICE](NOTICE).
-
-## The idea behind the name
-
-Ravenseat is named after Odin's high seat, Hliðskjálf, from which Odin could see every world while the ravens brought
-news. You sit in the seat. Your agents fly out, do the work, and return with the results.
-
-Ravenseat grew out of a queue built inside a real Claude Code project that had become too large to manage through
-individual conversations. [The longer story](plugin/docs/why-i-built-it.md)
-
-Created by Vegard Cowie Jørgensen.
+[MIT](LICENSE) · [Third-party notices](NOTICE) · Created by Vegard Cowie Jørgensen.
