@@ -155,4 +155,28 @@ describe('which program is a client', () => {
     expect(above({ name: '-zsh' }, { name: 'login' }, { name: '/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal' })).toEqual({ clients: [], complete: true });
     expect(above({ name: 'bash' }, INIT)).toEqual({ clients: [], complete: false });
   });
+
+  it('sshd above the shell is the owner\'s own login; a tmux server is not known, so that chain is unclear', () => {
+    const INIT = { name: 'systemd', cmd: '/sbin/init' };
+    expect(above({ name: 'bash', cmd: '-bash' }, { name: 'sshd' }, { name: 'sshd' }, INIT)).toEqual({ clients: [], complete: true });
+    expect(above({ name: 'bash', cmd: '-bash' }, { name: 'sshd-session' }, { name: 'sshd' }, INIT)).toEqual({ clients: [], complete: true });
+    // Today's rule: the tmux server's parent is systemd, not the terminal that shows it. It counts only while another
+    // client is the recorded host, and the refusal then names 'ravenseat orchestrator stop'.
+    expect(above({ name: 'bash', cmd: '-bash' }, { name: 'tmux: server', cmd: 'tmux' }, INIT)).toEqual({ clients: [], complete: false });
+    expect(above({ name: 'bash' }, { name: 'codex' }, { name: 'tmux: server', cmd: 'tmux' }, INIT)).toEqual({ clients: ['codex'], complete: false });
+  });
+});
+
+describe('chainAbove', () => {
+  const pids = (list: object[], pid: number) => HP.chainAbove(list, pid).map((p: { pid: number }) => p.pid);
+
+  it('ends where the parents go in a circle, each program once', () => {
+    expect(pids([{ pid: 1, ppid: 2 }, { pid: 2, ppid: 3 }, { pid: 3, ppid: 1 }], 1)).toEqual([1, 2, 3]);
+    expect(pids([{ pid: 4, ppid: 4 }], 4)).toEqual([4]); // its own parent, as Windows' System Idle Process
+  });
+
+  it('stops after 64 programs, the nearest ones', () => {
+    const list = Array.from({ length: 100 }, (_, i) => ({ pid: i + 1, ppid: i + 2 }));
+    expect(pids(list, 1)).toEqual(list.slice(0, 64).map((p) => p.pid));
+  });
 });

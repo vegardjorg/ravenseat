@@ -12,7 +12,9 @@
 //
 // Limits: a layer, not a wall. A program that starts its command through the desktop itself, or edits the marker, is not
 // seen. A terminal that is not in TERMINAL_OR_DESKTOP makes the chain unclear, which only matters while another client is
-// the recorded host.
+// the recorded host; a tmux or screen server is one such (it is started apart from the terminal that shows it). A Codex
+// sandbox that hides the programs above it, or blocks ps, also makes the chain unclear, so a claim from inside it is
+// accepted while no host or Claude Code is recorded.
 // Used by: lib/clients/index.js, cli/ghWrite.mjs, cli/orchestrator.mjs. Tested in: tests/orchestrator/lib/__tests__/hostProcess.test.ts.
 // =============================================================
 'use strict';
