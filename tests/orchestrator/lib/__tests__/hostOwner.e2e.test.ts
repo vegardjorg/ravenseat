@@ -126,19 +126,28 @@ describe('owner calls at the real entries', { timeout: 180_000 }, () => {
     expect(JSON.parse(fs.readFileSync(config, 'utf8')).privatePaths).toEqual(['notes/']);
   });
 
-  it('after "orchestrator stop" an unclear chain is refused the host only when another client was the last one', () => {
+  it('after "orchestrator stop" an unclear chain is refused the host and the owner\'s calls only when another client was the last one, also with two queues', () => {
+    expect(CL.otherHostMarker({ cwd: root, folder })).toBeNull(); // no git repo yet
     copyRepo(root);
     const cursor = path.join(folder, 'orchestrator.json');
     const marker = path.join(root, '.git', 'ravenseat-host');
     recordHost('codex');
-    expect(APB.syncHost(root, 'codex', cursor)).toBeNull();
+    // The other queue first: a queue writes its own line last.
+    const other = path.join(root, 'q2', 'orchestrator.json');
+    fs.mkdirSync(path.dirname(other));
+    fs.copyFileSync(cursor, other);
+    for (const c of [other, cursor]) expect(APB.syncHost(root, 'codex', c)).toBeNull();
+    const ownerCall = () => run('queue.mjs', ['edit', 'EX-1', '--add-files', 'a.js', '--by', 'owner'], UNCLEAR);
     const pulse = (above: string) => run('queue.mjs', ['orchestrator', 'pulse', '--session', 'new'], above);
     const stop = () => expect(run('queue.mjs', ['orchestrator', 'stop'], UNCLEAR).code).toBe(0);
     stop();
     const refused = pulse(UNCLEAR);
     expect(refused.code, refused.out).toBe(1);
-    expect(refused.stderr).toMatch(/last recorded host was another client.*delete .*ravenseat-host/);
+    expect(refused.stderr).toMatch(/last recorded host was another client.*an ordinary terminal window.*Only the owner deletes .*ravenseat-host, never an agent/);
     expect(fs.existsSync(cursor)).toBe(false);
+    const said = ownerCall();
+    expect(said.code, said.out).toBe(1);
+    expect(said.stderr).toMatch(/^Refused: .*the last recorded host was another client/);
     // Which marker counts: this queue's, one that names no cursor and one that cannot be read; not another queue's.
     const left = () => CL.otherHostMarker({ cwd: root, folder }) !== null;
     const own = fs.readFileSync(marker, 'utf8');
@@ -157,11 +166,16 @@ describe('owner calls at the real entries', { timeout: 180_000 }, () => {
     const check = run('queue.mjs', ['pulse-check', '--scratchpad', path.join(root, 's')], 'bash.exe,claude.exe,WindowsTerminal.exe', { QUEUE_SESSION: 'two' });
     expect(fs.existsSync(cursor), check.out).toBe(true);
     expect(JSON.parse(fs.readFileSync(cursor, 'utf8')).host, check.out).toBe('claude');
-    expect(fs.existsSync(marker)).toBe(false);
+    // Only the other queue is named now.
+    expect(fs.readFileSync(marker, 'utf8').trim().split('\n').slice(1)).toEqual([other]);
     stop();
+    expect(ownerCall().code).toBe(0);
     const ok = pulse(UNCLEAR);
     expect(ok.code, ok.out).toBe(0);
     expect(ok.stdout).toContain('host claude');
+    // A recorded Claude Code answers by itself, whatever the marker says.
+    fs.writeFileSync(marker, own);
+    expect(ownerCall().stderr).not.toContain('Refused:');
   });
 
   it('a click on the running board is written with Codex recorded and the board\'s terminal closed', async () => {

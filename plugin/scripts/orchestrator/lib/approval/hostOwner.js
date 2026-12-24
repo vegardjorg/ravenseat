@@ -20,8 +20,10 @@
 // or board-port.json, write queue.json itself, or start a command detached while Claude Code is the recorded host. With
 // QUEUE_FOLDER set to another folder the recorded host reads as Claude Code, so an unclear chain passes. An agent that can
 // read the board key (board.key in the data folder) can post to the running board as a click. The limits of hostProcess.js
-// apply too. An owner call takes about 0.8 seconds longer on Windows (the process query). After "orchestrator stop" no host
-// is recorded, so an unclear chain passes here; cursorHost (clients/index.js) still refuses it the host.
+// apply too. An owner call takes about 0.8 seconds longer on Windows (the process query).
+//
+// After "orchestrator stop" no host is recorded. An unclear chain is then refused while the marker in the git folder says that
+// another client was the last host (clients/index.js otherHostMarker, with its limit); without it nothing changes.
 //
 // Routine work, so it passes: a plain `add --approved`, `resume --answer`, `secrets unignore`, every other `private add` and
 // `checks turn-on`. JSON that names the owner as the one who did it makes any command an owner call.
@@ -164,22 +166,27 @@ function passesBoard(list, board, pid) {
  * Why the programs above the command refuse an owner call, or null.
  * @param {object[]|null} list hostProcess.js readProcesses()
  * @param {{ host: string, claim: string, board?: () => ({ pid: number, started: string }|null), pid?: number }} o host: the
- *   recorded host; claim: the default client, the one whose hooks check the owner's word; board: boardNow, asked last
+ *   recorded host; claim: the default client, the one whose hooks check the owner's word; board: boardNow, asked last;
+ *   last: with no recorded host, clients/index.js otherHostMarker; asked only for an unclear chain
  */
-function whyRefused(list, { host, claim, board = () => null, pid = process.ppid }) {
+function whyRefused(list, { host, claim, board = () => null, last = () => null, pid = process.ppid }) {
   const above = HP.programsAbove(list, { pid });
   const other = above.clients.find((x) => x !== claim);
   if (other) return `this command runs under "${other}"`;
-  if (host === claim || (above.complete && !above.clients.length)) return null;
+  if (above.complete && (host === claim || !above.clients.length)) return null;
+  const before = host === claim ? last() : null;
+  if (host === claim && !before) return null;
   if (Array.isArray(list) && passesBoard(list, board(), pid)) return null;
+  if (before) return `${before.why}, and the programs above this command do not show who started it`;
   return `the recorded host is "${host}" and the programs above this command are neither your own terminal nor the running board`;
 }
 
-/** whyRefused with this machine's process list, the recorded host and the running board; each can be passed in (tests). */
-function whyNow({ folder, list = HP.readProcesses, host = null, board = null, pid } = {}) {
+/** whyRefused with this machine's process list, the recorded or last host and the running board; each can be passed in (tests). */
+function whyNow({ folder, list = HP.readProcesses, host = null, last = null, board = null, pid } = {}) {
   const CL = require('../clients/index.js');
   const dir = () => folder ?? require('../queueConfig.js').dataFolder();
-  return whyRefused(list(), { host: host ?? CL.currentHost({ folder }), claim: CL.clientIds()[0], board: board ?? (() => boardNow(dir())), pid });
+  const lastNow = () => (host || CL.recordedHost(folder) ? null : CL.otherHostMarker({ folder }));
+  return whyRefused(list(), { host: host ?? CL.currentHost({ folder }), claim: CL.clientIds()[0], last: last ?? lastNow, board: board ?? (() => boardNow(dir())), pid });
 }
 
 const OWN_TERMINAL = 'your own terminal (one the check knows, such as Windows Terminal, the macOS Terminal or the one in VS Code)';

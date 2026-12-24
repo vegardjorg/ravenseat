@@ -175,21 +175,38 @@ describe('which program is a client', () => {
 // and only the marker in the git folder (agentPushBlock.js syncHost) tells who the last one was.
 describe('a claim to be Claude Code after "orchestrator stop"', () => {
   const UNCLEAR = [above(BASH), above(BASH, CLAUDE), HP.programsAbove(null)];
-  const claim = (by: object, marker: () => string | null) => CL.cursorHost({ env: {}, previous: null, above: () => by, marker });
+  const claim = (by: object, marker: () => object | null) => CL.cursorHost({ env: {}, previous: null, above: () => by, marker });
 
   it('Claude Code was the last host, so no marker is there: every chain but another client\'s takes over', () => {
     for (const by of [...UNCLEAR, above(BASH, CLAUDE, WT), above(PWSH, WT)]) expect(claim(by, () => null)).toBe('claude');
     expect(() => claim(above(BASH, CODEX, WT), () => null)).toThrow('runs under "codex"');
   });
 
-  it('another client was: an unclear chain is refused with the file to delete, Claude Code and the own terminal take over unasked', () => {
-    for (const by of UNCLEAR) expect(() => claim(by, () => '/repo/.git/ravenseat-host')).toThrow(/last recorded host was another client.*delete \/repo\/\.git\/ravenseat-host/);
+  it('another client was: an unclear chain is refused and named the terminal first, Claude Code and the own terminal take over unasked', () => {
+    const last = { why: 'the last recorded host was another client', file: '/repo/.git/ravenseat-host' };
+    for (const by of UNCLEAR)
+      expect(() => claim(by, () => last)).toThrow(/^The last recorded host was another client.*an ordinary terminal window.*Only the owner deletes \/repo\/\.git\/ravenseat-host, never an agent\.$/);
     const asked = () => {
       throw new Error('the marker was read');
     };
     for (const by of [above(BASH, CLAUDE, WT), above(PWSH, WT)]) expect(claim(by, asked)).toBe('claude');
     // A recorded host answers by itself.
     expect(CL.cursorHost({ env: {}, previous: { session: 'old', host: 'claude' }, above: () => UNCLEAR[0], marker: asked })).toBe('claude');
+  });
+
+  it('only git\'s own "not a git repository" says that no marker was written; any other failure refuses an unclear chain, and no other', () => {
+    const ask = (answer: object) => CL.otherHostMarker({ cwd: '/repo', folder: '/repo/q', git: () => answer });
+    expect(ask({ status: 128, stderr: 'fatal: not a git repository (or any of the parent directories): .git\n' })).toBeNull();
+    const failed = [
+      { status: null, error: new Error('spawn git ENOENT') },
+      { status: null, signal: 'SIGKILL', stderr: '' },
+      { status: 128, stderr: "fatal: detected dubious ownership in repository at '/repo'\n" },
+      { status: 128, stderr: 'fatal: not a git repository: /gone/.git/worktrees/x\n' },
+    ];
+    for (const answer of failed) {
+      expect(() => claim(UNCLEAR[0], () => ask(answer)), JSON.stringify(answer)).toThrow(/^Git cannot say who the last recorded host was.*"git status"/);
+      expect(claim(above(BASH, CLAUDE, WT), () => ask(answer))).toBe('claude');
+    }
   });
 });
 

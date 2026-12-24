@@ -183,7 +183,7 @@ function currentHost({ env = process.env, cursor, folder } = {}) {
  * after "orchestrator stop", an unclear chain is refused while the marker of the last one is there (HOST-OWNER-2).
  * @param {{ clients: string[], complete: boolean }} above lib/hostProcess.js programsAbove
  * @param {string} recorded the recorded host id ('' for none)
- * @param {() => string|null} marker otherHostMarker, asked only for an unclear chain with no recorded host
+ * @param {() => { why: string, file?: string }|null} marker otherHostMarker, asked only for an unclear chain with no recorded host
  */
 function claimRefusal(above, recorded, marker) {
   const claim = ADAPTERS[0].id;
@@ -191,31 +191,44 @@ function claimRefusal(above, recorded, marker) {
   const other = above.clients.find((x) => x !== claim);
   if (other) return `This command runs under "${other}", so it cannot make "${claim}" the orchestrator's host. ${from}`;
   if (recorded && recorded !== claim && !above.complete)
-    return `The recorded host is "${recorded}", and the programs above this command do not show who started it, so the host does not change to "${claim}". ${from} If this is your own terminal, run "ravenseat orchestrator stop" first, then the same command again, which names one file to delete.`;
-  const left = recorded || above.complete ? null : marker();
-  if (left)
-    return `The last recorded host was another client, and the programs above this command do not show who started it, so the host does not change to "${claim}". ${from} If this is your own terminal, delete ${left}, then run the same command again.`;
+    return `The recorded host is "${recorded}", and the programs above this command do not show who started it, so the host does not change to "${claim}". ${from} If this is your own terminal and you have no other, run "ravenseat orchestrator stop" first, then the same command again: it names the file that only the owner deletes, never an agent.`;
+  const last = recorded || above.complete ? null : marker();
+  if (last)
+    return (
+      `${last.why[0].toUpperCase()}${last.why.slice(1)}, and the programs above this command do not show who started it, so the host does not change to "${claim}". ` +
+      `Run it from ${claim} or an ordinary terminal window. ${last.file ? `Only the owner deletes ${last.file}, never an agent.` : 'Check that "git status" works in this folder.'}`
+    );
   return null;
 }
 
 /**
- * The marker file that says another client was the last host this queue recorded, or null (HOST-OWNER-2). "orchestrator stop"
- * removes the cursor; this file in the git folder (agentPushBlock.js syncHost: written for another client, taken away when
- * Claude Code or the owner's own terminal takes over) stays, and its second line names the cursor. Claude Code as the last
- * host leaves none. Null without a git repo, where none was written, and when it names another queue; a marker that cannot
- * be read counts.
- * @param {{ cwd?: string, folder?: string }} [o] cwd: the main checkout; folder: the queue's data folder
+ * Was another client the last host this queue recorded (HOST-OWNER-2)? Null when it was not. "orchestrator stop" removes the
+ * cursor, but not the marker in the git folder (agentPushBlock.js syncHost: one line per queue that records another client,
+ * the queue's cursor; a queue's line goes when Claude Code or the owner's own terminal takes over there). So Claude Code as
+ * the last host leaves no line. A marker that cannot be read, or names no queue, counts. Without a git repo none was written;
+ * any other failure of git counts, since then nobody knows. Git's own variables are left out, so they cannot point it at
+ * another repo.
+ *
+ * Limit: another queue of the repo that writes the marker after the stop drops the stopped queue's line.
+ * @param {{ cwd?: string, folder?: string, git?: typeof import('node:child_process').spawnSync }} [o] cwd: the main checkout;
+ *   folder: the queue's data folder; git: runs git (tests)
+ * @returns {{ why: string, file?: string }|null} why: words for the refusal; file: the marker
  */
-function otherHostMarker({ cwd = process.env.QUEUE_GIT ?? require('../projectRoot.js').roots().main, folder = require('../queueConfig.js').dataFolder() } = {}) {
+function otherHostMarker({ cwd = process.env.QUEUE_GIT ?? require('../projectRoot.js').roots().main, folder = require('../queueConfig.js').dataFolder(), git = require('node:child_process').spawnSync } = {}) {
   const path = require('node:path');
-  const r = require('node:child_process').spawnSync('git', ['-C', cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', windowsHide: true });
-  if (r.status !== 0) return null;
-  const marker = path.join(r.stdout.trim(), require('../agentPushBlock.js').HOST_MARKER);
+  const { GIT_ENV } = require('../gitHead.js');
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !GIT_ENV.includes(k.toUpperCase())));
+  const r = git('git', ['-C', cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', windowsHide: true, env: { ...env, LC_ALL: 'C' } });
+  // "(or any ...": git looked and found none. "not a git repository: <path>" is a worktree whose repo is gone.
+  if (r.status !== 0) return !r.error && /not a git repository \(or any/.test(r.stderr ?? '') ? null : { why: 'git cannot say who the last recorded host was' };
+  const file = path.join(r.stdout.trim(), require('../agentPushBlock.js').HOST_MARKER);
+  const marked = { why: 'the last recorded host was another client', file };
   try {
-    const cursor = require('node:fs').readFileSync(marker, 'utf8').split(/\r?\n/)[1];
-    return !cursor || path.relative(path.resolve(folder, 'orchestrator.json'), path.resolve(cursor)) === '' ? marker : null;
+    const cursors = require('node:fs').readFileSync(file, 'utf8').split(/\r?\n/).slice(1).filter(Boolean);
+    const own = path.resolve(folder, 'orchestrator.json');
+    return !cursors.length || cursors.some((cursor) => path.relative(own, path.resolve(cursor)) === '') ? marked : null;
   } catch (e) {
-    return e?.code === 'ENOENT' ? null : marker;
+    return e?.code === 'ENOENT' ? null : marked;
   }
 }
 
@@ -230,7 +243,7 @@ function otherHostMarker({ cwd = process.env.QUEUE_GIT ?? require('../projectRoo
  * same host. An expired cursor is nobody's session, so its old name is checked like a new one.
  * RAVENSEAT_HOST naming the default is ignored while another client is recorded.
  * @param {{ flag?: string|null, env?: object, previous?: object|null, sameSession?: boolean,
- *   above?: () => { clients: string[], complete: boolean }, marker?: () => string|null }} [opts] sameSession: the previous
+ *   above?: () => { clients: string[], complete: boolean }, marker?: typeof otherHostMarker }} [opts] sameSession: the previous
  *   cursor has not expired and has the session name about to be recorded; above: the lookup (default: this machine's process
  *   list; tests); marker: the marker of another client as the last host (default otherHostMarker; tests)
  * @returns {string}
@@ -444,6 +457,7 @@ module.exports = {
   currentHost,
   cursorHost,
   otherHostMarker,
+  recordedHost,
   HOST_ENV,
   worker,
   source,

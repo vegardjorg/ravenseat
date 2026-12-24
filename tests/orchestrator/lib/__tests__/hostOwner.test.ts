@@ -306,6 +306,26 @@ describe('Claude Code is the host', () => {
   });
 });
 
+describe('no host is recorded, as after "orchestrator stop"', () => {
+  const LAST = () => ({ why: 'the last recorded host was another client', file: '/r/.git/ravenseat-host' });
+  const after = (c: Call, list: Row[] | null, last: () => object | null, board: object | null = null) =>
+    HO.check(c, { list: () => list, host: 'claude', last, board: () => board, pid: 100 });
+
+  it('another client was the last host: an unclear chain is refused; Claude Code, the own terminal and the board pass', () => {
+    for (const c of ALL) {
+      for (const list of [CUT, null, [], BUILDER]) expect(after(c, list, LAST), words(c)).toContain('the last recorded host was another client, and');
+      for (const list of [CLAUDE, TERMINAL]) expect(after(c, list, LAST), words(c)).toBeNull();
+      expect(after(c, CLICK, LAST, NOTE), words(c)).toBeNull();
+    }
+    for (const c of [...ROUTINE_CALLS, ...NEAR]) expect(after(c, CUT, LAST), words(c)).toBeNull();
+    expect(HO.startRefusal({ list: () => CUT, host: 'claude', last: LAST, pid: 100 })).toContain('the last recorded host was another client');
+  });
+
+  it('no marker: nothing changes', () => {
+    for (const list of [CLAUDE, BUILDER, TERMINAL, CUT, CLICK, [], null]) for (const c of ALL) expect(after(c, list, () => null), words(c)).toBeNull();
+  });
+});
+
 describe('the board\'s own start', () => {
   const start = (list: Row[] | null, host: string) => HO.startRefusal({ list: () => list, host, pid: 100 });
   it('is refused under Codex or Antigravity, and by any agent or unclear chain while one of them is the recorded host', () => {
