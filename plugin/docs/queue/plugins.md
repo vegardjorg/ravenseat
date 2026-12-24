@@ -164,6 +164,7 @@ label, and `LINEAR_TEAM_ID` reads one team only. Two projects that use the same 
 - The issue moves to the first state of its team that means in progress, done or cancelled, when the task does. A proposal you
   turn down is a cancelled task, so its issue is cancelled too. When the task is packed into a batch or folded into another
   task, the issue follows that one. A team without such a state gives one line in `hooks.log`, and the issue stays.
+- Issues that had the label before you turned the plugin on are taken too, at most 10 at each look.
 - An issue is imported once. Taking the label off keeps the task, and setting it again gives no second one. An issue that is
   already done or cancelled is not imported.
 - A look is one small request for what changed. Linear does not say that a new label counts as a change, so once an hour the
