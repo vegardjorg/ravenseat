@@ -414,7 +414,7 @@ describe('the routes of the Plugins tab', () => {
     const list = pluginsList({ ...p, env });
     expect(list.installed.map((x: Any) => [x.name, x.last?.result])).toEqual([['my-plugin', 'crashed'], ['second', 'ok']]);
     expect(list.installed[1].env).toEqual([{ name: 'MY_PLACE', required: true, help: '', set: true }]);
-    expect(list.catalog).toHaveLength(HC.SAMPLES.length);
+    expect(list.catalog).toHaveLength(HC.SAMPLES.length + HC.folderSamples().length);
     expect(list.installed[1].last.note).toBe('"to [the value of MY_PLACE]"');
     const log = pluginLog({ ...p, env });
     expect(log.rows.map((r: Any) => r.hook)).toEqual(['second', 'my-plugin']);
