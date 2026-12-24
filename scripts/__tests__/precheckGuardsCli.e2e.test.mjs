@@ -53,6 +53,52 @@ it('is red with exit 1 and the guard message on a test that spawns a child with 
   }
 });
 
+// GUARD-FILES-1: test:guards starts it with --changed, and it asks git itself. A real repo whose list is well over the old
+// limit of 24,000 characters: the fault is in the last file of the branch, and one more in a new untracked file.
+it('--changed is red on the last file of a list over 24,000 characters and on an untracked file with a space, and red without git', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-chg-'));
+  const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_CONFIG_GLOBAL: path.join(tmp, 'no-config'), GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: path.dirname(tmp) };
+  try {
+    const put = (rel, text) => {
+      fs.mkdirSync(path.dirname(path.join(tmp, rel)), { recursive: true });
+      fs.writeFileSync(path.join(tmp, rel), text);
+    };
+    const git = (...args) => {
+      const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.autocrlf=false', ...args], { cwd: tmp, encoding: 'utf8', env, timeout: 30000, windowsHide: true });
+      expect(r.stderr + r.status).toBe('0');
+    };
+    const run = () => spawnSync(process.execPath, ['scripts/precheck-guards.mjs', '--changed'], { cwd: tmp, encoding: 'utf8', env, timeout: 30000, windowsHide: true });
+    for (const rel of ['scripts/precheck-guards.mjs', 'scripts/lib/changedCodeFiles.mjs', 'scripts/lib/repoGuardScans.mjs', 'scripts/lib/e2eFiles.mjs', 'scripts/test-pools.mjs', ...['hermeticEnv', 'rawQueueSeed', 'renameAllowed', 'e2eFiles'].map((b) => `tests/orchestrator/__tests__/redteam/${b}.baseline.json`)]) put(rel, fs.readFileSync(path.join(REPO, rel), 'utf8'));
+
+    // No repo at all: every git call fails, and the check is not green.
+    const noGit = run();
+    expect(noGit.stderr).toContain('changed files: the list is unknown');
+    expect(noGit.status).toBe(1);
+
+    git('init', '-q', '-b', 'main');
+    git('add', '.');
+    git('commit', '-q', '-m', 'base');
+    git('checkout', '-q', '-b', 'work');
+    const names = Array.from({ length: 320 }, (_, i) => `lib/${'a'.repeat(80)}${String(i).padStart(3, '0')}.js`);
+    expect(names.join(' ').length).toBeGreaterThan(24_000);
+    for (const n of names) put(n, '');
+    const fault = "import { spawnSync } from 'node:child_process';\nspawnSync('node', ['-v']);\n";
+    const last = 'tests/orchestrator/__tests__/zLast.test.ts';
+    const loose = 'tests/orchestrator/__tests__/new file.test.ts';
+    put(last, fault);
+    git('add', '.');
+    git('commit', '-q', '-m', 'work');
+    put(loose, fault);
+    const r = run();
+    expect(r.stderr).toContain(`hermeticEnv: ${last}: 1 hit(s)`);
+    expect(r.stderr).toContain(`hermeticEnv: ${loose}: 1 hit(s)`);
+    expect(r.stderr).not.toContain('the list is unknown');
+    expect(r.status).toBe(1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}, 60000);
+
 // GUARD-GATE-FAST-1: test:guards starts it with --register-cases. The same kind of copy, with four small register tests:
 // the first one's register misses a row. The packages come from this repo (NODE_PATH), so nothing is linked.
 it('--register-cases is red with exit 1, the file and the case on a broken register, also when a later case calls process.exit(0)', () => {
