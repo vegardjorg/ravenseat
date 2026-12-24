@@ -167,6 +167,29 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
     expect(r).toEqual({ merged: [{ id: 'A', ok: true }], held: [expect.stringMatching(/^HELD B: held back from automatic merge .*asked in chat/)], errors: ['merge C exited 1'] });
   });
 
+  it('FAULT-HOLD-1: a task the owner holds is never a merge candidate, and a hold or park set while the tick merges is read before each merge', async () => {
+    const { mergeEach } = await load();
+    const free = { id: 'A', status: 'review' };
+    const hold = { reason: 'wait for the owner', from: '2026-12-24T10:00:00.000Z' };
+    const parked = { by: 'auto-unblock', at: '2026-12-24T11:00:00.000Z', reason: 'waits: gate-red' };
+    expect(SUP.findReadyToMerge({ tasks: [free, { id: 'B', status: 'review', hold }] })).toEqual(['A']);
+    // The hold on B and the park on C come while A is merged.
+    let queue: object = { tasks: [free, { id: 'B', status: 'review' }, { id: 'C', status: 'review' }] };
+    expect(SUP.findReadyToMerge(queue)).toEqual(['A', 'B', 'C']);
+    const ran: string[] = [];
+    const merge = (id: string) => {
+      ran.push(id);
+      queue = { tasks: [free, { id: 'B', status: 'review', hold }, { id: 'C', status: 'review', parked }] };
+      return { code: 0 };
+    };
+    const r = mergeEach(['A', 'B', 'C'], { readQueue: () => queue, merge });
+    expect(ran).toEqual(['A']);
+    expect(r.held).toEqual([
+      expect.stringMatching(/^HELD B: held by the owner since 2026-12-24 10:00 UTC: wait for the owner; skipped by auto-merge until .* pulse-check --unhold B$/),
+      expect.stringMatching(/^HELD C: held in review by auto-unblock since 2026-12-24 11:00 UTC: waits: gate-red; skipped by auto-merge until .* continue C$/),
+    ]);
+  });
+
   it('a task any launcher started is held, whatever the config says now, and only tracks.autoMerge lets it through', async () => {
     const { launchedHeld } = await load();
     const at = '2026-12-23T12:00:00.000Z';
@@ -265,6 +288,30 @@ describe('run --once --auto-merge --dry-run through the CLI (AM-1b)', { concurre
     const summary = JSON.parse(r.out.slice(r.out.indexOf('{'), r.out.lastIndexOf('}') + 1));
     expect(summary.merged).toEqual([{ id: 'IN-CHAT-K', dryRun: true }]);
     expect(summary.held).toEqual([expect.stringMatching(/^HELD ASKED-K: held back from automatic merge .*asked in chat/), expect.stringMatching(/^HELD LAUNCHED-K: a launcher started it, .*tracks\.autoMerge/)]);
+  });
+
+  it('FAULT-HOLD-1: a held or parked review task is not merged, and each gets exactly one HELD line with its reason', async () => {
+    const at = '2026-12-24T10:00:00.000Z';
+    const review = (id: string, more: object = {}) => ({ id, title: id, domain: 'other', class: 'K', status: 'review', branch: `queue/${id}`, waiting_on: [], attempts: [{ id: 'a1' }], ...more });
+    const more = [
+      review('FREE-K'),
+      review('HOLD-K', { hold: { reason: 'the owner looks first', from: at } }),
+      review('AUTO-K', { parked: { by: 'auto-unblock', at, reason: 'waits: gate-red' } }),
+      review('PARK-K', { parked: { by: 'owner', at, reason: 'low value' } }),
+      // Held twice, and started by a launcher: still one line.
+      review('BOTH-K', { hold: { reason: 'the owner looks first', from: at }, attempts: [{ id: 'a1', launched: { mode: 'local' } }] }),
+    ];
+    const extra = { merge_hold: { tasks: { 'BOTH-K': { since: at, reason: 'asked in chat' } } } };
+    const r = await tick({}, { more, extra });
+    const summary = JSON.parse(r.out.slice(r.out.indexOf('{'), r.out.lastIndexOf('}') + 1));
+    expect(summary.merged).toEqual([{ id: 'FREE-K', dryRun: true }]);
+    expect(summary.held).toEqual([
+      expect.stringMatching(/^HELD HOLD-K: held by the owner .*the owner looks first/),
+      expect.stringMatching(/^HELD AUTO-K: held in review by auto-unblock .*waits: gate-red/),
+      expect.stringMatching(/^HELD PARK-K: held in review by owner .*low value; skipped by auto-merge until .* continue PARK-K$/),
+      expect.stringMatching(/^HELD BOTH-K: held by the owner /),
+      expect.stringMatching(/^HELD LAUNCHED-K: a launcher started it/),
+    ]);
   });
 
   // KS-S7-REST-1 (STALL-1 review L1): run --once itself on a drained queue, not stopped earlier by the stale path.

@@ -1687,6 +1687,26 @@ export function reenterTasks(ids) {
   }
 }
 
+/**
+ * FAULT-HOLD-1: a continued round that a new agent takes over is that agent's round. With mode continue left on,
+ * logic/reviewHold.js and conflicts.js idleReview held its files and slot after the new agent was gone. Changes and
+ * returns the `resumed` entry; `taken_over` keeps the old agent's id. A round of any other mode is left as it is.
+ */
+export function takeOverRound(entry, time) {
+  if (entry?.mode !== 'continue') return entry;
+  Object.assign(entry, { mode: 'new', time, taken_over: entry.agent ?? true });
+  delete entry.agent;
+  return entry;
+}
+
+/** Did the agent of the last fix round, one taken over (takeOverRound), die: ended as interrupted, or `gone` (findGone)? */
+export function takenOverAgentDied(resumed, attempts, gone) {
+  const r = (resumed ?? []).filter((x) => x?.reason === 'fix').at(-1);
+  const x = (attempts ?? []).at(-1);
+  if (!r?.taken_over || x?.round !== r.round) return false;
+  return x.state === 'ended' ? x.outcome === 'interrupted' : gone;
+}
+
 /** `ravenseat resume` (the usage is at the top of queue.mjs). */
 export function cmdResume() {
   // ---- Adoption: the mission for a NEW agent that continues a track on the same branch (fix round or continuation) ----
@@ -1936,7 +1956,9 @@ export function cmdResume() {
     const p0 = FP.plateauOn(CONFIG) && !DC.fixCap(fixTask, queue, CONFIG, { causes: routeCauses, fixed }).byOwner ? FP.plateauOf(o, { tip, signature, attempts: known }) : null;
     // AUD-B1-3 (2): --new-agent after a continued round is the fallback for an agent the continue could not reach, so the
     // unchanged tip is no proof that round ran: no "committed nothing" plateau (a same-failure plateau still asks).
-    const p = p0?.kind === 'tip' && AT.newAgentAfterContinue(o.resumed, a.includes('--new-agent')) ? null : p0;
+    // FAULT-HOLD-1: nor when the agent that took such a round over died before it could commit.
+    const unproven = AT.newAgentAfterContinue(o.resumed, a.includes('--new-agent')) || takenOverAgentDied(o.resumed, known, !!dead);
+    const p = p0?.kind === 'tip' && unproven ? null : p0;
     // A round with no recorded agent start is no plateau (PLATEAU-NOAGENT-1): say so, with how to start it instead.
     const idle = !p && FP.plateauOn(CONFIG) ? FP.neverRanRound(o, { attempts: known }) : null;
     if (idle != null) console.log(FP.restartHint(id, idle));
@@ -2320,7 +2342,7 @@ export function cmdResume() {
         ...plateauFields,
         ...answerFields,
       });
-    else if (answer) Object.assign(x.resumed.at(-1), answerFields);
+    else Object.assign(takeOverRound(x.resumed.at(-1), new Date().toISOString()), answerFields);
     return reserved;
   });
   attemptFolderReady(attempt);
