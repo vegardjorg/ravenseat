@@ -22,9 +22,12 @@
 // .claude/worktrees it is the folder above, read from the path and never from the worktree's .git, which a run can rewrite.
 // A call whose folders name two queue projects is denied before anything is read from either, except in the user's own
 // session with both open (projectsOf).
-// Also a deny for the orchestrator: a program or a word of a ravenseat call that is only known when the line runs (hidesBy).
-// Accepted limits, for every session here: a line that hands its command to another program (xargs, npx or Start-Process with
-// a variable, git for-each-repo) or to a script file is read no further than Claude's guards read it.
+// Ordinary lines of the orchestrator pass (owner decision 24.12): stopped are a push, an owner value or override, and a write of
+// the queue's own files, beside the closed reads above and what asks in Claude's main session (a deploy, a GitHub write).
+// So the shell shape rule (lib/orchShellRule.js, Claude Code's dialogs) does not hold here, guards.unreadCommand is followed as set,
+// and its gate run may record evidence. A word of a ravenseat call that is only known when the line runs is a deny (hidesBy).
+// Accepted limits, for every session here: a push written in an unusual way (built from variables, or in a line that hands
+// its command to another program or a script file: xargs, npx or Start-Process with a variable, git for-each-repo) can pass.
 // An ask is always a deny here, worded by lib/noDialog.js as with approvals.dialog off: that a dialog reaches a person is
 // not tried in a real run, and there is no owner's chat word to read.
 // PreInvocation: the line about `ravenseat takeover`, once per conversation and compaction (./takeoverReminder.js). Any
@@ -73,8 +76,21 @@ const KEY_DENY = Object.freeze({ kind: 'deny', reason: `push-guard: ${SR.boardKe
 
 /** The agent type the user's own session is judged as, on top of the main session's rules, for the files no agent touches. */
 const AS_AGENT = 'reviewer';
+/**
+ * The agent type its shell line gets the main session's rules as: one the agent guard leaves out has them all but the shell
+ * shapes (hook-push-guard.mjs decideShell), which are there for Claude Code's dialogs and stop an ordinary `echo x > notes.txt`.
+ */
+const AS_USER = 'antigravity-orchestrator';
 /** The push guard's agent rules that hold for the orchestrator too; the others (the queue's CLI, the network) are its work. */
-const FILE_RULES = new Set(['state-file', 'control-file', 'owner-record-write', 'away-file', 'key-file-read', ...SR.RULES]);
+const FILE_RULES = new Set(['control-file', 'owner-record-write', 'away-file', 'key-file-read', ...SR.RULES]);
+const STATE_DENY = Object.freeze({
+  kind: 'deny',
+  rule: 'state-file',
+  guard: 'push',
+  reason:
+    "push-guard: this line writes, or may write, a file the queue keeps its state in (queue.json, gate-evidence.json, the owner log and the like). " +
+    'Only the ravenseat commands write them; reading one is fine. For a file of your own, name another path.',
+});
 const PUSH_DENY = Object.freeze({
   kind: 'deny',
   rule: 'agent-push',
@@ -86,8 +102,8 @@ const BY_DENY = Object.freeze({
   rule: 'override-unread',
   guard: 'push',
   reason:
-    'push-guard: a word of this ravenseat call is only known when it runs (a variable, a substitution, a bracket, a brace list or an escape), so it could be --by or name the owner. ' +
-    'Write every word of the call as a plain word; a text with a $ in it goes without the $.',
+    'push-guard: a word of this ravenseat call is only known when it runs (a variable, a substitution, a bracket or a brace list), so it could be --by or name the owner. ' +
+    'Write every word of the call as a plain word; a text with a $ in it goes in single quotes.',
 });
 
 /** Is every command of the line a call of the queue's own CLI? */
@@ -97,25 +113,52 @@ const onlyQueue = ({ commands }) => commands.length > 0 && commands.every((c) =>
 function canPush(command) {
   const line = SC.commandList(command);
   const git = line.commands.map((c) => SC.gitInvocation(c.t, c.i0)).filter(Boolean);
-  if (git.some((g) => SC.isGitPush(g) || g.aliasFromEnv || !SC.GIT_SUBCOMMANDS.has(String(g.sub).toLowerCase()))) return true;
+  const pushes = (g) => SC.isGitPush(g) || (String(g.sub).toLowerCase() === 'lfs' && g.args.find((x) => !x.startsWith('-')) === 'push');
+  if (git.some((g) => pushes(g) || g.aliasFromEnv || !SC.GIT_SUBCOMMANDS.has(String(g.sub).toLowerCase()))) return true;
   return !onlyQueue(line) && SC.looksLikePush(command);
 }
 
-/** Does the line write a file by a redirect? Any `>` but one to another stream (`2>&1`) counts, one in quotes too. */
-const redirects = (command) => />(?!&\d(?:$|[\s;|&)]))/.test(command);
+/** The state files gateEvidence.js tamperReason refuses to an agent by name alone, also when they are only read. */
+const CLOSED_BY_NAME = /\b(?:(?:gate-evidence|prepush-evidence|owner-log|git-surface(?:-watched)?|catalog-accepted|catalog-index|claim-cache)\.json|gate-evidence\.d\b)/gi;
+/** The flags of a gate run that records evidence, which only an agent is refused. */
+const GATE_FLAGS = /(^|\s)["']?--(?:evidence|cwd|in)\b["']?/g;
+/**
+ * Does the text write a queue state file, by the rule a queue agent has (tamperReason)? That one also refuses an agent a gate
+ * run with evidence and any mention of the files above, so those are read as the queue file, which it lets be read.
+ */
+const writesState = (text) =>
+  require('../../gateEvidence.js').tamperReason(text.replace(GATE_FLAGS, '$1').replace(CLOSED_BY_NAME, 'queue.json')) !== null;
+
+/**
+ * A redirect outside quotes and its target. First how bash reads a quoted text, with escapes; then PowerShell and cmd, by
+ * line, so a quote in a comment does not hide the next line.
+ */
+const REDIRECTS = [`\\\\[\\s\\S]|"(?:[^"\\\\]|\\\\[\\s\\S])*"|'[^']*'`, `"[^"\\n]*"|'[^'\\n]*'`].map(
+  (quoted) => new RegExp(`${quoted}|>>?[|&]?\\s*((?:"[^"]*"|'[^']*'|\\\\[\\s\\S]|[^\\s;&|<>()"'\\\\])+)`, 'g'),
+);
+/**
+ * Does the line write a queue state file from the shell? In a line of only the queue's own calls the words are the CLI's,
+ * which writes its files itself, so only where a redirect goes counts; any other line, or one inside another, counts whole.
+ */
+function stateWrite(command) {
+  const line = SC.commandList(command);
+  if (!onlyQueue(line) || line.commands.some((c) => c.nested)) return writesState(command);
+  return REDIRECTS.some((re) => [...command.matchAll(re)].some((m) => m[1] && writesState(`echo > ${m[1]}`)));
+}
 
 /**
  * Can a call of the queue's CLI in the line name the owner without the main session's rules seeing it? Then a word of it is
- * built when it runs (any word: it can be the flag itself), a flag has PowerShell's or cmd's escape in it, or the value of
- * --by or --set-by is no plain word. A word in single quotes counts too: they can stand in a string. Brackets and brace
- * lists: SHELL_BUILT. No owner's name is looked for here: the main session's rules do that.
+ * built when it runs (any word: it can be the flag itself), or the value of --by or --set-by is no plain word. A word in
+ * single quotes is as written, but not in a string another shell reads (nested). Brackets and brace lists: SHELL_BUILT. No
+ * owner's name is looked for here: the main session's rules do that.
  */
 const hidesBy = (command) =>
   SC.commandList(command).commands.some((c) => {
     if (!CALLS.callAt(c.t, c.i0)) return false;
     const words = c.t.slice(c.i0 + 1);
     const values = ['--by', '--set-by'].flatMap((flag) => CALLS.valuesOf(words, flag));
-    return words.some((w) => SC.isBuiltWord(w) || /^(?:--?\w*)?[\^`]/.test(w)) || values.some((v) => !/^[\w.:@-]+$/.test(v));
+    const built = (w) => SC.isBuiltWord(w) && (c.nested || !CALLS.singleQuotedLiteral(w, command));
+    return words.some(built) || values.some((v) => !/^[\w.:@-]+$/.test(v));
   });
 
 /** The push guard's answer to an agent whose queue call has a `$`, a bracket or a brace outside single quotes (queueCallUnread). */
@@ -431,15 +474,10 @@ function answerOf(r, guard) {
 }
 
 /**
- * The config with approvals.ask on, and a program known only at run time asked about as for an agent (guards.unreadCommand,
- * unless it is off): what asks there is the owner's to answer, and here a deny (see the header). The spread loses the
- * configError of a file that does not parse, which is not enumerable: ownerShell asks that rule first.
+ * The config with approvals.ask on: what asks there is the owner's to answer, and here a deny (see the header). The spread
+ * loses the configError of a file that does not parse, which is not enumerable: ownerLine asks that rule first.
  */
-const asking = (cfg) => ({
-  ...cfg,
-  approvals: { ...cfg.approvals, ask: true },
-  guards: { ...cfg.guards, unreadCommand: SC.unreadMode(cfg.guards?.unreadCommand) === 'off' ? 'off' : 'all' },
-});
+const asking = (cfg) => ({ ...cfg, approvals: { ...cfg.approvals, ask: true } });
 
 /**
  * The main session's write of a control file, as hook-write-guard.mjs mainSessionAsk decides it (that one also answers),
@@ -479,26 +517,33 @@ function createHost({
   /** The agent type of a call in this project, or null for the user's own session: a subagent never is that one. */
   const typeOf = ({ conversationId, rootConversationId }, dirs) => runOf(conversationId, dirs, reads, env) ?? (rootConversationId ? 'helper' : null);
 
-  /** The orchestrator's shell line: the main session's rules, then what holds for every session here (see the header). */
-  const ownerShell = (decideShell, input, command, cwd, logSecretRead) => {
+  /** One reading of the orchestrator's shell line: the main session's rules, then what holds for every session here (see the header). */
+  const ownerLine = (decideShell, input, command, cwd, logSecretRead) => {
     const tool = { name: 'Bash', input: { command } };
     const cfg = shellContext.k ?? reads.config();
     const k = asking(cfg);
+    const ask = (settings, agentType, guardedTypes) => decideShell(payloadOf(input, { agentType }, tool, cwd), { ...shellContext, k: settings, guardedTypes: () => new Set(guardedTypes), logSecretRead });
+    const asUser = { ...k, agentGuard: { enabled: false, except: [] } };
     // A broken config: the guard's answer to a deploy or a migration, after which it reads no other rule. So the rules
-    // are asked again with the defaults (k has no configError).
-    for (const settings of cfg.configError ? [cfg, k] : [k]) {
-      const main = answerOf(decideShell(payloadOf(input, { agentType: null }, tool, cwd), { ...shellContext, k: settings }), 'push');
+    // are asked again with the defaults (asUser has no configError).
+    const broken = cfg.configError ? [Object.defineProperty({ ...asUser }, 'configError', { value: cfg.configError })] : [];
+    for (const settings of [...broken, asUser]) {
+      const main = answerOf(ask(settings, AS_USER, []), 'push');
       if (main.kind !== 'pass') return main;
     }
     if (canPush(command)) return PUSH_DENY;
     if (hidesBy(command)) return BY_DENY;
-    // The queue's own CLI writes its files itself, and its gate runs with --evidence are the orchestrator's: queueRules off.
-    // Not when its output goes to a file: that write is the shell's.
-    const queueRules = redirects(command) || !onlyQueue(SC.commandList(command));
-    const files = { ...shellContext, k: { ...k, agentGuard: { enabled: true, except: [], queueRules } }, guardedTypes: () => new Set([AS_AGENT]), logSecretRead };
-    const r = decideShell(payloadOf(input, { agentType: AS_AGENT }, tool, cwd), files);
+    if (stateWrite(command)) return STATE_DENY;
+    // queueRules off: its gate runs are its own, and stateWrite has judged the state files.
+    const r = ask({ ...k, agentGuard: { enabled: true, except: [], queueRules: false } }, AS_AGENT, [AS_AGENT]);
     if (r?.rule === 'queue-command' && SHELL_BUILT.test(r.reason)) return BY_DENY;
     return FILE_RULES.has(r?.rule) ? answerOf(r, 'push') : PASS;
+  };
+
+  /** One reading of a queue agent's shell line: the guard's answer, and a push that one does not know (git lfs push). */
+  const agentLine = (decideShell, input, context, command, cwd) => {
+    const answer = answerOf(decideShell(payloadOf(input, context, { name: 'Bash', input: { command } }, cwd), shellContext), 'push');
+    return answer.kind === 'pass' && canPush(command) ? PUSH_DENY : answer;
   };
 
   /** The line a model call of the orchestrator is due, or PASS. */
@@ -582,11 +627,15 @@ function createHost({
       const command = written.replace(/(?<![\\^`])>\|/g, '>');
       let worst = PASS;
       let noted = null; // guards.secretReads "log" in the orchestrator's line: one row, when the line goes on
+      // Asked once more without cmd's and PowerShell's escapes, which can stand in any word (`--set-b^y`).
+      const lines = new Set([command, command.replace(/[\^`]/g, '')]);
       for (const cwd of new Set(shellDirs(input, readings))) {
-        const answer = context.agentType
-          ? answerOf(decideShell(payloadOf(input, context, { name: 'Bash', input: { command } }, cwd), shellContext), 'push')
-          : ownerShell(decideShell, input, command, cwd, (_p, _k, rule) => (noted = rule));
-        if (answer.kind === 'deny') return answer;
+        let answer = PASS;
+        for (const line of lines) {
+          const next = context.agentType ? agentLine(decideShell, input, context, line, cwd) : ownerLine(decideShell, input, line, cwd, (_p, _k, rule) => (noted = rule));
+          if (next.kind === 'deny') return next;
+          if (next.kind !== 'pass') answer = next;
+        }
         if (SR.shellReadsBoardKey(command, { folder: reads.dataFolder(), cwd, shell: 'powershell' })) return KEY_DENY;
         if (answer.kind !== 'pass') worst = answer;
         if (elapsed() >= BUDGET_MS) break; // decide() makes it a deny

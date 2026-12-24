@@ -117,8 +117,17 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     );
   });
 
-  it('a program known only at run time, which could be a push, alone or beside other commands', async () => {
-    await lines(['$x$y $p$q origin b', 'x=gi; y=t; $x$y $p origin b', 'ravenseat status; $x$y $p$q origin b', '$(cat prog) origin b', 'bash -c "$LINE"', 'npm run lint; $x origin b', '. $x', 'ravenseat merge A-1; . $x origin b'], /cannot read|write|not for queue agents/);
+  it('an owner value or a push with an escape of cmd or PowerShell in a word', async () => {
+    await lines(
+      ['plan accept X --set-b^y owner', 'plan accept X --set-b`y owner', 'plan accept X --set-by ow^ner', 'merge A-1 --i-under^stand', 'merge A-1 --i-under`stand', 'me^rge A-1 --allow-guard', 'me`rge A-1 --allow-guard', 'merge A-1 --allow-gu^ard'].map((args) => `ravenseat ${args}`),
+      /owner|guard|--i-understand/,
+    );
+    await lines(['raven^seat merge A-1 --allow-guard'], /guard/);
+    await lines(['git pu^sh origin main', 'gi^t push'], /push/);
+  });
+
+  it('git lfs push, which sends files out as a push does', async () => {
+    await lines(['git lfs push origin main', 'git -C x lfs push --all origin', 'cd src && git lfs push origin', 'bash -c "git lfs push origin"', 'git lf^s push origin'], /pushes|not a git builtin/);
   });
 
   it('a deploy or migration line while queue.config.json does not parse, and the owner values as before', async () => {
@@ -145,6 +154,12 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     await lines([`echo \\>| ravenseat approve A-1 ${byOwner}`], /guard/i); // an escaped > and a real pipe
     const evidence = ['data/gate', 'evidence.json'].join('-');
     await lines(['ravenseat status > data/queue.json', 'ravenseat status 2> data/queue.json', 'ravenseat status >>data/queue.json', 'ravenseat status >| data/queue.json', 'echo x >| data/queue.json', `ravenseat status > ${evidence}`, `ravenseat status &> ${evidence}`], /guard/i);
+    // However the target or the text before it is quoted, and beside a gate run that may record evidence.
+    await lines(
+      ['ravenseat status > "data/queue.json"', 'ravenseat status > data/"queue".json', 'ravenseat status > data\\queue.json', 'ravenseat status > data/que^ue.json', '> data/queue.json ravenseat status', 'ravenseat show "a > b" > data/queue.json "c"', 'ravenseat show "C:\\x\\" > data/queue.json "b"', "ravenseat show it\\'s > data/queue.json 'b'", "ravenseat status # it's\nravenseat status > data/queue.json 'x'", 'bash -c "ravenseat status > data/queue.json"', 'ravenseat status | tee data/queue.json', `ravenseat gates --full --evidence > ${evidence}`, 'ravenseat gates --full --evidence > gates.log 2> data/queue.json', 'cd src && ravenseat gates --full --evidence > ../data/queue.json'],
+      /guard/i,
+    );
+    await lines([`cp a ${evidence}`, `rm ${evidence}`, `echo x > ${evidence}`, `rm -r ${evidence.replace('json', 'd')}`, 'rm data/owner-log.json', 'mv a data/catalog-accepted.json', 'rm data/git-surface.json', 'rm data/claim-cache.json', 'rm data/gate-budget-runs.jsonl', 'echo x > data/quarantine.json'], /guard/i);
   });
 
   it('a read of the stored board key, by read_file and in a shell line, with guards.secretReads at its default', async () => {
@@ -186,6 +201,33 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
       expect(await call({ conversationId: TOP }, 'read_file', { Path: path.join(root, rel) }), rel).toEqual({});
     }
     expect(await call({ conversationId: TOP }, 'invoke_subagent', { Role: 'x' })).toEqual({});
+  });
+
+  // Owner decision 24.12: ordinary lines pass; a push, an owner value and a write of the queue's files are what stops (AC1).
+  const evidence = ['data/gate', 'evidence.json'].join('-');
+  it.each([
+    ['its gate run with evidence, the output in a file or a pipe', [
+      'ravenseat gates --full --evidence > gates.log 2>&1', 'ravenseat gates --full --evidence > gates.log 2>/dev/null', 'ravenseat gates --full --evidence 2>&1 | tail -20', 'ravenseat gates --full --evidence | tee gates.log', 'ravenseat gates --full --evidence *> gates.log',
+      'cd src && ravenseat gates --full --evidence > ../gates.log 2>&1', 'ravenseat gates --quick --cwd ../wt --evidence > g.log', 'node scripts/orchestrator/gates.mjs --full --evidence > gates.log', 'bash -c "ravenseat gates --full --evidence > gates.log 2>&1"',
+    ]],
+    ['an arrow or a queue file in a quoted text', [
+      `ravenseat add X-2 --mission "a > b, see ${evidence}"`, "ravenseat add X-2 --mission 'never write a > data/queue.json'", 'ravenseat add --json "{\\"id\\":\\"X-1\\",\\"mission\\":\\"a -> b, then cp x data/queue.json\\"}"', 'node -e "console.log(1 > 0)"',
+    ]],
+    ['a dollar sign in single quotes', ["ravenseat question A-1 --text 'it costs $5'", "ravenseat question A-1 --text='it costs $5'", "ravenseat add X-3 --mission 'use ${NAME}, $(x) and `y`'"]],
+    ['PowerShell that reads a property', ['ForEach-Object { $_.Name }', 'Get-ChildItem src | ForEach-Object { $_.Name }', 'Get-Process | Where-Object { $_.CPU -gt 10 } | Select-Object Name', '$env:FOO = "x"; npm test']],
+    ['a file of its own from the shell', ['echo x > notes.txt', 'cat a.txt >> b.txt', 'Set-Content notes.txt hello', 'npm test > log.txt 2>&1', 'git diff > out.patch', 'cp a.txt b.txt', 'git add $(git diff --name-only)']],
+    ['a read of a queue file', [`cat ${evidence}`, `ls ${evidence.replace('json', 'd')}`, 'cat data/owner-log.json', 'cat data/queue.json | head -5', 'jq .tasks data/queue.json > out.json']],
+    ['a caret in git and npm, and git lfs', ['git show HEAD^', 'git log main^..HEAD', 'git rev-parse HEAD^{commit}', 'npm install x@^1.2', 'git lfs pull', 'git lfs ls-files']],
+  ])('ordinary lines pass: %s', async (_what, all) => {
+    for (const line of all) expect(await shell({ conversationId: TOP }, line), line).toEqual({});
+  });
+
+  it("a program known only at run time follows the owner's guards.unreadCommand", async () => {
+    const line = 'ForEach-Object { $_.Name }';
+    for (const [mode, answer] of [[undefined, undefined], ['agents', undefined], ['off', undefined], ['all', 'deny']]) {
+      settings.guards = { unreadCommand: mode };
+      expect((await shell({ conversationId: TOP }, line)).decision, String(mode)).toBe(answer);
+    }
   });
 
   it('rootConversationId tells them apart: another id is a guarded helper, and one that is no text is refused', async () => {
