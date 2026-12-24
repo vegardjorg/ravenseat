@@ -160,6 +160,42 @@ describe('selection by file path', () => {
   });
 });
 
+// BRIEF-STALE-1: the lines `ravenseat doctor` prints as WARN rows (its smoke test is in agentPushBlock.test.ts).
+describe('a brief path that matches no tracked file', () => {
+  const FILES = ['lib/a.js', 'src/auth/login.ts'];
+  const stale = (root: string, files: string[] | null = FILES) => B.stalePaths(B.readBriefs(B.dirIn(root)), files);
+
+  it('one path that matches and one that does not: exactly one line, with the file and the path', () => {
+    const root = tree({ 'S-s.md': brief('paths: ["src/auth/**", "lib/moved.js"]') });
+    expect(stale(root)).toEqual(['S-s.md: the path "lib/moved.js" matches no tracked file']);
+    expect(stale(tree({ 'S-s.md': brief('paths: ["x/*.js", "y.js"]') }))).toHaveLength(2);
+  });
+
+  it('no briefs folder, a brief without paths, a bad paths value and an unknown file list give nothing', () => {
+    const none = fs.mkdtempSync(path.join(os.tmpdir(), 'briefs-none-'));
+    temps.push(none);
+    expect(stale(none)).toEqual([]);
+    expect(stale(tree({ 'R-ready.md': brief('always: true') }))).toEqual([]);
+    expect(stale(tree({ 'S-s.md': brief('paths: "gone.js"') }))).toEqual([]);
+    expect(stale(tree({ 'S-s.md': brief('paths: ["gone.js"]') }), null)).toEqual([]);
+  });
+
+  it('a stale path never changes which brief is chosen, and only doctor asks for it: no start, merge or gate does', () => {
+    const paths = (list: string) => tree({ 'S-s.md': brief(`title: s\npaths: ${list}`), 'R-ready.md': brief('title: ready\nalways: true') });
+    const [fresh, withStale] = [paths('["lib/a.js"]'), paths('["lib/a.js", "gone.js"]')];
+    expect(stale(withStale)).toHaveLength(1);
+    for (const o of [task({ owned_files: ['lib/a.js'] }), task({ owned_files: ['b.js'] })]) {
+      expect(B.forTask(o, { root: withStale })).toEqual(B.forTask(o, { root: fresh }));
+      expect(B.stamp(o, { root: withStale })).toEqual(B.stamp(o, { root: fresh }));
+    }
+    const orch = path.join(LIB, '..');
+    const users = (fs.readdirSync(orch, { recursive: true }) as string[]).filter(
+      (f) => /\.(js|cjs|mjs)$/.test(f) && fs.readFileSync(path.join(orch, f), 'utf8').includes('stalePaths'),
+    );
+    expect(users.map((f) => f.replace(/\\/g, '/')).sort()).toEqual(['cli/doctor.mjs', 'lib/briefs.js']);
+  });
+});
+
 describe('the cap: 3 blocks and 600 tokens, the heading names the cut', () => {
   it('over 3 blocks: the most specific match wins and the heading names the rest', () => {
     const r = tree({
@@ -240,6 +276,13 @@ describe('the review package and the shipped briefs', () => {
     // A brief that no longer fits, or is gone, was still in the mission; a task that got none has no section.
     expect(B.packageText({ ...grown, briefs: ['Q@123456'] }, { root: r })).toContain('- Q (chosen at the start)');
     expect(B.packageText({ ...grown, briefs: [] }, { root: r })).toBe('');
+  });
+
+  it('packageText of a started task names a brief the cap left out with its reason, not as one that fits only now', () => {
+    const r = tree(Object.fromEntries(['A', 'B', 'C', 'D'].map((id) => [`${id}-x.md`, brief('always: true')])));
+    const t = B.packageText({ ...task(), briefs: B.stamp(task(), { root: r }) }, { root: r });
+    expect(t).toContain('- Cut over the cap: D (over 3 blocks)');
+    expect(t).not.toContain('Fits the task now');
   });
 
   // M1 (review 18.12): receive passes the queue, so a brief chosen by a project the task gets through its id prefix is

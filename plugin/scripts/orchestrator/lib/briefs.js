@@ -16,7 +16,7 @@
 // Fixed defaults, no setting (owner 18.12, scope freeze 14.12): always on. Without a briefs folder, or with nothing
 // that matches, nothing is added and the mission is byte-identical to before. Friction: a few short lines in the
 // mission; a brief never adds a question or a stop. Fails open: an unreadable folder or file gives no brief, never a
-// lost mission. The review package lists the ids the track got (packageText). Tested in lib/__tests__/briefs.test.ts.
+// lost mission. A path that matches no tracked file is one WARN in doctor (stalePaths), nothing else. The review package lists the ids the track got (packageText). Tested in lib/__tests__/briefs.test.ts.
 // =============================================================
 'use strict';
 
@@ -47,10 +47,10 @@ function dirIn(tree, fsLike = fs) {
 }
 
 /**
- * One brief from its file: the id (frontmatter `id`, else the file name up to the first "-", e.g. R-ready.md = R),
+ * One brief from its file: the file name, the id (frontmatter `id`, else the file name up to the first "-", e.g. R-ready.md = R),
  * title, applies, paths ([] when it is not a list of strings), always and the body lines (blank lines dropped, at most
  * MAX_BODY_LINES). null when it has no frontmatter, no usable id or no body.
- * @returns {{ id: string, title: string, applies: object|null, paths: string[], always: boolean, body: string[], cutLines: number }|null}
+ * @returns {{ file: string, id: string, title: string, applies: object|null, paths: string[], always: boolean, body: string[], cutLines: number }|null}
  */
 function parseBrief(name, source) {
   const C = require('./catalog.js');
@@ -65,6 +65,7 @@ function parseBrief(name, source) {
   const all = fm.body.split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim());
   if (!all.length) return null;
   return {
+    file: String(name),
     id,
     title,
     applies,
@@ -144,6 +145,19 @@ function matchOf(brief, task, { register = null } = {}) {
   if (brief.paths?.length && require('./catalogExcerpt.js').scopeOf(task).some((f) => C.covers(brief, f))) return { rank: RANK.paths, why: 'files' };
   if (byApplies) return byApplies;
   return brief.always && !brief.applies ? { rank: RANK.always, why: 'always' } : null;
+}
+
+/**
+ * One line per brief path that matches no tracked file (BRIEF-STALE-1): the file was moved or split, and the brief is then
+ * silently not chosen. The match is the one that chooses a brief (lib/catalog.js covers). Only cli/doctor.mjs asks. Pure.
+ * @param {{ file: string, paths: string[] }[]} briefs readBriefs' result
+ * @param {string[]|null} files the tracked files; null (git cannot list them) gives no line
+ * @returns {string[]}
+ */
+function stalePaths(briefs, files) {
+  if (!Array.isArray(files)) return [];
+  const { covers } = require('./catalog.js');
+  return briefs.flatMap((b) => b.paths.filter((p) => !files.some((f) => covers({ paths: [p] }, f))).map((p) => `${b.file}: the path "${p}" matches no tracked file`));
 }
 
 /** The lines of one block in the mission. */
@@ -245,7 +259,8 @@ function stamp(task, { root, register = null, fsLike = fs } = {}) {
  * the projects register when no `register` is passed, so a brief chosen by a project the task gets through its prefix
  * is listed here as it was in the mission (M1 review 18.12; the mission passes queue.projects the same way).
  * A started task has the ids in its stamp (`briefs`), and those are listed: its files can have grown since, so the briefs
- * that fit it now but are not in the stamp are named apart. Without a stamp the task's fields as they are now decide.
+ * that fit it now but are not in the stamp are named apart, and one the cap leaves out keeps its reason (it can have been cut
+ * at the start too). Without a stamp the task's fields as they are now decide.
  * @param {object} task
  * @param {{ root?: string, register?: object|null, queue?: object|null, fsLike?: typeof fs }} [o]
  */
@@ -255,15 +270,15 @@ function packageText(task, { queue = null, register, ...o } = {}) {
   if (stamped ? !stamped.length : !s) return '';
   const out = ['', '## Briefs the track got', ''];
   if (stamped) {
-    const now = [...(s?.picked ?? []), ...(s?.cut ?? [])];
     for (const id of stamped) {
       const p = s?.picked.find((x) => x.id === id);
       out.push(p ? `- ${id}: ${p.title} (${p.why})` : `- ${id} (chosen at the start)`);
     }
-    const later = now.filter((x) => !stamped.includes(x.id)).map((x) => x.id);
+    const later = (s?.picked ?? []).filter((x) => !stamped.includes(x.id)).map((x) => x.id);
     if (later.length) out.push(`- Fits the task now, but was not in the mission it started with: ${later.join(', ')}`);
   } else for (const p of s.picked) out.push(`- ${p.id}: ${p.title} (${p.why})`);
-  if (!stamped && s.cut.length) out.push(`- Cut over the cap: ${s.cut.map((c) => `${c.id} (${c.reason})`).join(', ')}`);
+  const cut = (s?.cut ?? []).filter((c) => !stamped?.includes(c.id));
+  if (cut.length) out.push(`- Cut over the cap: ${cut.map((c) => `${c.id} (${c.reason})`).join(', ')}`);
   out.push('', 'Cite a missed item as "brief <id> item <n>" in a finding.');
   return `${out.join('\n')}\n`;
 }
@@ -277,6 +292,7 @@ module.exports = {
   parseBrief,
   readBriefs,
   matchOf,
+  stalePaths,
   choose,
   section,
   forTask,

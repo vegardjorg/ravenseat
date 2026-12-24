@@ -53,6 +53,8 @@
 //               approval questions (INFO, never changed)
 //   taxonomy    only when something is wrong: one WARN naming what a project's docs/queue/failure-classes.json or
 //               failure-rules.json has that was ignored (lib/failureRules.js projectWarnings); the core list applies
+//   briefs      only when something is wrong: one WARN per path in docs/queue/briefs/ that matches no tracked file
+//               (lib/briefs.js stalePaths)
 //   canary      the client format canary on the tail of the project's newest transcript (lib/clientCanary.js): OK when
 //               it reads as expected, INFO for a Claude Code version newer than the fixtures (only with --all: it
 //               reads as expected, so it is no gap), WARN for rows read differently (unknown row types, turns without
@@ -107,7 +109,7 @@ import { cloudSetupFacts } from './cloudParts.mjs';
 import { BASELINE_CHECKS } from './doctorBaseline.mjs';
 import { detachedWorktreeState, REPO_CHECKS } from './doctorRepo.mjs';
 import { fixtureDoctorLine, idleGuardLines } from './inspection.mjs';
-import { checkTree } from './catalog.mjs';
+import { checkTree, trackedFiles } from './catalog.mjs';
 import { doctorNotBuilding } from './notBuilding.mjs';
 import { doctorDepsAudit } from './depsAudit.mjs';
 import { doctorUpdateRows } from './update.mjs';
@@ -1026,6 +1028,17 @@ function checkCatalog() {
 }
 
 /**
+ * The category briefs (docs/queue/briefs/, lib/briefs.js): one WARN row per path that matches no tracked file. git is asked
+ * only when a brief has paths. Never FAIL, and nothing else reads it: a stale path stops no start, merge or gate.
+ */
+function checkBriefs() {
+  const B = require('./lib/briefs.js');
+  const briefs = B.readBriefs(B.dirIn(MAIN_TREE)).filter((b) => b.paths.length);
+  if (!briefs.length) return [];
+  return B.stalePaths(briefs, trackedFiles(MAIN_TREE)).map((line) => warn('briefs', line, 'name where the file is now, or take the path out of the brief: it chooses the brief for no task'));
+}
+
+/**
  * The client format canary (lib/clientCanary.js): one row about the tail of the project's newest transcript. Read only
  * (doctor never writes, so the shape log is left to `ravenseat checks`), never FAIL, nothing with client.canary off or
  * without a transcript.
@@ -1448,7 +1461,7 @@ export async function cmdDoctor() {
     ['node', checkNode], ['hooks', checkHooks], ['config', checkConfig], ['issues', checkIssues], ['queue', checkState],
     ['store', checkStore], ['surface', checkSurface], ['push', checkPushBlock], ['lock', checkLock], ['worktrees', checkWorktrees],
     ['branches', checkBranches], ['tidy', checkTidy], ['cleanup', checkCleanup], ['files', checkProjectFiles], ['session rows', checkSessionRows], ['plugin', checkPluginInstall],
-    ['settings', checkSettings], ['taxonomy', checkTaxonomy], ['catalog', checkCatalog], ['not-building', checkNotBuilding],
+    ['settings', checkSettings], ['taxonomy', checkTaxonomy], ['catalog', checkCatalog], ['briefs', checkBriefs], ['not-building', checkNotBuilding],
     ['deps', checkDepsAudit], ['links', checkLinks], ['guards', checkGuards], ['guard-decisions', checkGuardDecisions],
     // AUTO-MERGE-1: merge.autoAgreed in one INFO row (lib/autoAgreed.js doctorRow); neither value is a weakened guard.
     ['auto-agreed', () => [require('./lib/autoAgreed.js').doctorRow(CONFIG)]],
