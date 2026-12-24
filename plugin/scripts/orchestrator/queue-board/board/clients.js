@@ -101,7 +101,7 @@ function clientSwitch(r, d) {
   const id = clientControlId(row.key);
   const demo = demoOn();
   const error = el('p', { class: 'setting-error', role: 'alert', hidden: true });
-  const send = settingSender(row, id, error);
+  const send = settingSender(row, id, error, () => (clientsAsked = null)); // the next form asks again
   const box = registryControl(row, id, send);
   box.disabled = demo;
   const why = demo ? CLIENT_DEMO_TEXT : r.launchBlock ? `A launch cannot work yet: ${r.launchBlock}.` : null;
@@ -172,17 +172,22 @@ let clientsAsked = null;
 /** Fills clientsKnown from the server. When that fails the last list stays, and the next form asks again. */
 function readClients(now = Date.now()) {
   if (clientsAsked && now - clientsAsked.at < 60_000) return clientsAsked.done;
+  const ask = { at: now, done: null };
+  clientsAsked = ask;
   const load = async () => {
+    let list = null;
     try {
       const answer = await api('/api/settings?part=clients');
-      if (hasClientList(answer?.clients)) clientsKnown = answer.clients.list;
-      else clientsAsked = null;
+      if (hasClientList(answer?.clients)) list = answer.clients.list;
     } catch {
-      clientsAsked = null; // error-ignored: a form without the choice is the form as it always was
+      // error-ignored: a form without the choice is the form as it always was
     }
+    if (clientsAsked !== ask) return; // a setting was saved meanwhile: this answer is from before it
+    if (list) clientsKnown = list;
+    else clientsAsked = null;
   };
-  clientsAsked = { at: now, done: load() };
-  return clientsAsked.done;
+  ask.done = load();
+  return ask.done;
 }
 
 /** Why the client cannot take the task, or null. The task's own delivery wins over its class. */

@@ -209,6 +209,28 @@ function drawPlugins() {
   if (typeof pluginPanelsAsk === 'function') pluginPanelsAsk('plugins');
 }
 
+// ---- Blocking ----
+// Turning a plugin off takes its entries away, and --block with them, so the choice is kept in this browser until it is on again.
+const PLUGIN_BLOCK_STORE = 'queue-board-plugin-block';
+const pluginBlockSave = (picks) => store.setItem(PLUGIN_BLOCK_STORE, JSON.stringify(picks));
+/** The kept choices: { <plugin>: true or false }. Broken or empty storage gives none. */
+function pluginBlockPicks() {
+  try {
+    const saved = JSON.parse(store.getItem(PLUGIN_BLOCK_STORE) ?? 'null');
+    return saved && typeof saved === 'object' ? saved : {};
+  } catch {
+    return {}; // error-ignored: no choice, so a plugin is turned on without blocking
+  }
+}
+/** Is an installed plugin on with --block? The catalog knows it for one that ships. Undefined: an older server does not say. */
+const pluginBlocking = (p, catalog) => p.blocking ?? catalog.find((s) => s.name === p.name)?.blocking;
+/** Keeps how the plugins that are on block now, and forgets the ones that are gone. */
+function pluginBlocksSeen({ installed, catalog }) {
+  const picks = pluginBlockPicks();
+  const now = installed.filter((p) => p.canBlock).map((p) => [p.name, p.on.length ? pluginBlocking(p, catalog) : picks[p.name]]);
+  pluginBlockSave(Object.fromEntries(now.filter(([, v]) => typeof v === 'boolean')));
+}
+
 /** Reads the list; the page keeps the old one until the answer is here. */
 async function readPlugins() {
   const round = ++pluginsPage.round;
@@ -217,6 +239,7 @@ async function readPlugins() {
     if (round !== pluginsPage.round) return;
     pluginsPage.data = { installed: list.installed ?? [], problems: list.problems ?? [], configError: list.configError ?? null, catalog: hooksView({ ok: true, samples: list.catalog ?? [] }).samples, hooks: hooksView(hooks) };
     pluginsPage.error = null;
+    pluginBlocksSeen(pluginsPage.data);
   } catch (e) {
     if (round !== pluginsPage.round) return;
     pluginsPage.error = e.message;
@@ -599,8 +622,14 @@ function installedRow(p) {
   const sampleOf = p.source === 'sample' ? pluginsPage.data.catalog.find((s) => s.name === p.name) : null;
   const missing = p.env.filter((e) => e.required && !e.set);
   const failed = p.last && p.last.result && p.last.result !== 'ok';
-  const block = p.canBlock && sampleOf
-    ? el('input', { type: 'checkbox', checked: sampleOf.blocking, 'data-focus': `block:${p.name}`, onchange: (e) => (on ? setPlugin(p, true, e.target.checked) : undefined) })
+  const blocking = pluginBlocking(p, pluginsPage.data.catalog);
+  const block = p.canBlock && blocking !== undefined
+    ? el('input', {
+        type: 'checkbox',
+        checked: on ? blocking : pluginBlockPicks()[p.name] === true,
+        'data-focus': `block:${p.name}`,
+        onchange: (e) => (on ? setPlugin(p, true, e.target.checked) : pluginBlockSave({ ...pluginBlockPicks(), [p.name]: e.target.checked })),
+      })
     : null;
   const powers = [...new Set([...p.may, ...p.stored])];
   const code = p.source === 'sample' ? null : pluginButton('Read the code', `code:${p.name}`, () => readPluginCode(p), `Read the code of ${p.title}`);

@@ -711,11 +711,16 @@ export function statisticsData(ctx) {
     }
   };
 
-  // The usage from the time log (night cost and the weekly quota), computed again only when the time log has changed.
+  // The usage from the time log (night cost and the weekly quota), computed again only when the time log or the config file
+  // (its `prices`) has changed. Every build asks for it before it prices anything else.
   let usageCache = { key: null, list: [] };
   function usage() {
     const log = timeLogRows();
-    if (usageCache.key !== log.key) usageCache = { key: log.key, list: TK.usageEvents(log.rows) };
+    const key = `${log.key}|${mtimeOf(CONFIG_FILE)}`;
+    if (usageCache.key !== key) {
+      TK.setPriceOverrides(undefined); // the prices are read again from the file
+      usageCache = { key, list: TK.usageEvents(log.rows) };
+    }
     return usageCache.list;
   }
 

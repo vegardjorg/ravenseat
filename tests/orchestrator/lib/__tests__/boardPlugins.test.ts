@@ -276,6 +276,18 @@ describe('the panels of plugins', () => {
     expect(main().querySelector('[data-focus="panel-place:ping/merges"]')).toBeNull();
   });
 
+  it('a panel at work is asked for again in 2 seconds, and one that is hidden meanwhile is not', async () => {
+    panelRows = [row({ running: true })];
+    await board({ open: false });
+    const waits: number[] = [];
+    const real = window.setTimeout;
+    (window as any).setTimeout = (fn: () => void, ms?: number, ...a: any[]) => ((ms ?? 0) >= 2000 && waits.push(ms!), real(fn, ms, ...a));
+    await open('show-plugins');
+    expect(waits.filter((ms) => ms === 2000 || ms === 30_000).at(-1)).toBe(2000);
+    await place('ping/merges', 'off');
+    expect(waits.filter((ms) => ms === 2000 || ms === 30_000).at(-1)).toBe(30_000);
+  });
+
   it('demo mode asks for no panel', async () => {
     demo = true;
     await board({ open: false });
@@ -965,6 +977,40 @@ describe('installed plugins', () => {
     expect(calls.filter((c) => c.path === '/api/plugins')).toHaveLength(2);
   });
 
+  it('a new key in the banner reads the list and the panels again', async () => {
+    await board();
+    installed = [plugin({ title: 'Changed while the key was old' })];
+    calls = [];
+    ($('key-link') as HTMLInputElement).value = 'http://localhost:2077/#key=fake-new-key';
+    $('key-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+    expect(calls.map((c) => c.path)).toContain('/api/plugins');
+    expect(calls.map((c) => c.path)).toContain('/api/plugins?panels=1');
+    expect(text(main().querySelector('[data-plugin="ping"]'))).toContain('Changed while the key was old');
+  });
+
+  it('a ticked box keeps the focus through the redraw, and gives no error', async () => {
+    installed = [plugin({ canBlock: true, blocking: false })];
+    await board();
+    const errors: unknown[] = [];
+    const failed = (e: ErrorEvent) => errors.push(e.error ?? e.message);
+    const rejected = (e: unknown) => errors.push(e);
+    window.addEventListener('error', failed);
+    process.on('uncaughtException', rejected);
+    try {
+      const tick = main().querySelector<HTMLInputElement>('[data-focus="block:ping"]')!;
+      tick.focus();
+      tick.click();
+      await settle();
+      await settle();
+      expect((document.activeElement as HTMLElement).dataset.focus).toBe('block:ping');
+      expect(errors).toEqual([]);
+    } finally {
+      window.removeEventListener('error', failed);
+      process.off('uncaughtException', rejected);
+    }
+  });
+
   it('a remove asks first, and asks about changed files before they are deleted', async () => {
     onPlugin = (b) => (b.discardEdits === undefined ? { status: 409, body: { ok: false, ask: 'discardEdits', message: 'The files of ping are not as they were added.' } } : { body: { ok: true, name: 'ping', kept: true, stuck: false } });
     await board();
@@ -1041,6 +1087,65 @@ describe('installed plugins', () => {
       await board();
       expect(row()).not.toBeNull();
       expect(box()).toBeNull();
+    });
+
+    describe('a plugin of the user\'s own, a folder', () => {
+      const own = (over: object = {}) => {
+        installed = [plugin({ name: NAME, canBlock: true, on: ['before.merge'], blocking: false, ...over })];
+        catalog = [];
+      };
+      const flip = async () => {
+        row().querySelector<HTMLElement>('[role="switch"]')!.click();
+        await settle();
+      };
+
+      it('has the same choice, and a tick is sent at once', async () => {
+        own();
+        await board();
+        expect(box()!.checked).toBe(false);
+        box()!.click();
+        await settle();
+        expect(sent('on').map((c) => c.body)).toEqual([{ do: 'on', name: NAME, block: true }]);
+      });
+
+      it('has no checkbox when it cannot block', async () => {
+        own({ canBlock: false });
+        await board();
+        expect(row()).not.toBeNull();
+        expect(box()).toBeNull();
+      });
+
+      it.each([['its own', () => own({ blocking: true })], ['one that ships', () => has(['before.merge'], true)]])('turned off and on again it keeps the choice (%s)', async (_what, start) => {
+        start();
+        // The server as it is: turning a plugin off takes --block away with its entries.
+        onPlugin = (b) => {
+          const [on, blocking] = [b.do === 'on', b.do === 'on' && b.block === true];
+          installed = [{ ...installed[0], on: on ? ['before.merge'] : [], ...('blocking' in installed[0] ? { blocking } : {}) }];
+          catalog = catalog.map((s) => ({ ...s, on, blocking }));
+          return { body: { ok: true } };
+        };
+        await board();
+        expect(box()!.checked).toBe(true);
+        await flip();
+        expect(box()!.checked).toBe(true);
+        await flip();
+        expect(sent('on').map((c) => c.body)).toEqual([{ do: 'on', name: NAME, block: true }]);
+        expect(box()!.checked).toBe(true);
+        // Unticked while it is off: that is kept too.
+        await flip();
+        box()!.click();
+        $('show-plugins').click();
+        await settle();
+        expect(box()!.checked).toBe(false);
+        await flip();
+        expect(sent('on').at(-1)!.body).toEqual({ do: 'on', name: NAME });
+      });
+
+      it('a server that does not say if it blocks: no checkbox that could show the wrong state', async () => {
+        own({ blocking: undefined });
+        await board();
+        expect(box()).toBeNull();
+      });
     });
   });
 
