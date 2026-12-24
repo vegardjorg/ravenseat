@@ -9,33 +9,18 @@
 // Inbox later; nothing else is asked here (no id, project, priority or category).
 //
 // `h` is the helpers from plans.js (captureHelp): el, featureOn (features.plans), capture/setCapture (the form's
-// state, kept in plans.js so a live redraw keeps what is typed), message, undoToast and refresh. The POST is here.
+// state, kept in plans.js so a live redraw keeps what is typed), message, undoToast and refresh.
 // =============================================================
 (function () {
   'use strict';
   const V = window.QueuePlanView;
   const LIMIT = V.CAPTURE;
-  const KEY = 'queue-board-key'; // same as board.js (sessionStorage)
 
-  /** POST with the board key, as work.js does (an error answer becomes an Error with the server's message). */
-  async function postJson(filePath, body) {
-    const res = await fetch(filePath, {
-      method: 'POST',
-      headers: { 'X-Queue-Key': sessionStorage.getItem(KEY) ?? '', 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    let answer = null;
-    try {
-      answer = await res.json();
-    } catch {
-      answer = null;
-    }
-    if (!res.ok) throw new Error(answer?.message ?? `HTTP ${res.status}`);
-    return answer;
-  }
-
-  /** The write: `h.post` when the caller gives one (the tests), otherwise the board's own POST above. */
-  const post = (h, filePath, body) => (h.post ? h.post(filePath, body) : postJson(filePath, body));
+  /**
+   * The write: `h.post` when the caller gives one (the tests), otherwise the board's shared write (board/start.js
+   * planWrite), which refuses while the board says changes are paused.
+   */
+  const post = (h, filePath, body) => (h.post ? h.post(filePath, body) : window.QueueBoard.write(filePath, body));
 
   /** The "+ New plan" button (the Roadmap's toolbar, Plan entries and the empty register), or null when it is off. */
   function button(h, { cls = 'button button-filled' } = {}) {

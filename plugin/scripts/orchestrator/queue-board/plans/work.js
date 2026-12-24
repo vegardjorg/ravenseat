@@ -23,7 +23,6 @@
   // UXD-6: the Now categories to offer; "before prod" only with plans.launch on.
   const categories = () =>
     Object.entries(V.CATEGORY).filter(([k]) => k !== 'for-prod' || window.QueueFeatures?.on?.('plans.launch') !== false);
-  const KEY = 'queue-board-key'; // same as board.js (sessionStorage)
   const RECENT_STORAGE = 'queue-board-plans-recent';
   const CHANGED_MS = 12_000; // how long "changed by session" shows
 
@@ -76,22 +75,8 @@
   }
 
   // ---- The write calls ----
-  async function postJson(filePath, body) {
-    const key = sessionStorage.getItem(KEY) ?? '';
-    const res = await fetch(filePath, {
-      method: 'POST',
-      headers: { 'X-Queue-Key': key, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    let answer = null;
-    try {
-      answer = await res.json();
-    } catch {
-      answer = null;
-    }
-    if (!res.ok) throw new Error(answer?.message ?? `HTTP ${res.status}`);
-    return answer;
-  }
+  /** The shared write (board/start.js planWrite): refused while the board says changes are paused. */
+  const postJson = (filePath, body) => window.QueueBoard.write(filePath, body);
 
   /** One change straight from the row or keys: saved with --expect-changed against the register you see, and can be undone. */
   async function saveDirect(h, body) {

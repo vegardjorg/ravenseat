@@ -110,14 +110,8 @@
     h.draw();
   }
 
-  async function postJson(filePath, body) {
-    const res = await fetch(filePath, {
-      method: 'POST',
-      headers: { ...header(), 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    return readAnswer(res);
-  }
+  /** The shared write (board/start.js planWrite): refused while the board says changes are paused. */
+  const postJson = (filePath, body) => window.QueueBoard.write(filePath, body);
 
   // ---- The reader ----
   function openOnes(h, context, filePath, anchor, { back = true } = {}) {

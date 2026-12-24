@@ -62,6 +62,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A task in a new fix round is called long-running by that round's time, not from its first start
 - `--help` as the last word of a queue command, such as `ravenseat plan cleanup --help`, prints the help instead of running the command
 - The quick check of this repo now looks at every changed code file, new ones included, and says so when git cannot give the list.
+- The Plans room no longer saves while the board says changes are paused, and the board counts agent slots and heavy tasks with the queue's own numbers
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.

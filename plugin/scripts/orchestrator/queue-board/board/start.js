@@ -217,8 +217,25 @@ $('search').addEventListener('input', () => {
   }, 150);
 });
 
+/**
+ * The Plans room's one write: api() (board/api.js), so nothing is sent while the board shows old data and says changes
+ * are paused. The error keeps the words Plans always used: the server's message, else "HTTP 500", else the browser's own
+ * network error. `status` and `answer` are on it, as api() sets them.
+ */
+async function planWrite(filePath, body) {
+  try {
+    return await api(filePath, body);
+  } catch (e) {
+    if (e.blocked) throw e;
+    if (!e.status) throw e.cause ?? e;
+    if (e.answer?.message == null) e.message = `HTTP ${e.status}`;
+    throw e;
+  }
+}
+
 // The Plans room (plans/plans.js) shows a queue task in Queue and uses the message from here.
 window.QueueBoard = {
+  write: planWrite,
   /** Redraws the "Next step" bar (board/decide.js): Plans calls it when its register changes (the plan hint). */
   nextStep() {
     drawNextStep();
