@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // =============================================================
-// clients/codex/bridge.cjs: the command a Codex hook would run (CX-INT-1, from plans/codex-adapter-prototype/bridge.cjs,
+// clients/codex/bridge.cjs: the command a Codex hook runs (CX-INT-1, from plans/codex-adapter-prototype/bridge.cjs,
 // read line by line). Build plan B6.
 //
 // `node bridge.cjs --policy <absolute path of a trusted policy module>` reads one hook payload from stdin, asks the
@@ -9,8 +9,9 @@
 // error text are never echoed: they can hold secrets).
 //
 // Bounds (the waitBounds guard): stdin is read up to MAX_BYTES (1 MiB) and the whole run (read, resolve, decide) has a
-// deadline of DEADLINE_MS, under the 5 s hook timeout in ./setupPlan.js; on the deadline the input is destroyed and the
-// run fails. It starts no process, opens no network and writes no file.
+// deadline of DEADLINE_MS, under the 15 s hook timeout in ./setupPlan.js; on the deadline the input is destroyed and the
+// run fails. A git call in the policy's guards blocks that timer, so the policy has a time budget of its own. This file starts
+// no process, opens no network and writes no file.
 // Exit code as a process (fix round 1, M1): it is 2 from the start of main() and turns 0 only after the answer is
 // written; main() then ends the process with process.exit, so a policy that never settles (with or without a live
 // handle) gives exit 2 with no answer at the deadline, never exit 0 with an empty answer and never a process that lives on.
@@ -27,7 +28,8 @@
 // loaded, so the test host in tests/fixtures/clients/codex/ can run it with a fixture policy that main() refuses.
 //
 // NOT VERIFIED (build plan A3, B6): what Codex does with exit code 2, a timeout or a crash (fail closed or open).
-// INERT: no hook registers this file and no setup writes it anywhere (./setupPlan.js only returns data).
+// Registered by `ravenseat setup --client codex --apply` (./setupPlan.js the plan, ./setupApply.js the write), with
+// ./policyCodex.js as the policy; no real Codex has run it yet (./index.js readiness).
 // Tested in lib/__tests__/clientCodexBridge.test.ts and clientCodexSec.test.ts (run() with in-memory streams), and as a
 // child process in antigravityBridge.e2e.test.ts (main() and, through the test host, serve() with ./fixtures/).
 // =============================================================

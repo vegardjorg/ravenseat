@@ -4,7 +4,8 @@
 //
 //   codexHome    the user's Codex folder: CODEX_HOME when set (absolute only), else ~/.codex (facts.js HOOKS)
 //   mergeHooks   pure: the user's config with the plan's entries appended per event; a user entry is never removed or
-//                changed, and an entry with the same command is not added twice
+//                changed, and an entry with the same command is not added twice. Ravenseat's own entries from another
+//                plugin folder (isEarlier) go: a plugin update has a new folder, and the old hooks would run beside the new
 //   applyHooks   without apply (the default): what would change, nothing written. With apply: the old files are copied
 //                to <data folder>/codex/backups/<id> first (COPIES), then the new ones are written atomically (a temp
 //                file and a rename), then the record (apply.json) undo reads
@@ -49,8 +50,8 @@ const BLOCK = Object.freeze({ begin: '<!-- ravenseat:begin -->', end: '<!-- rave
 /**
  * Our own rule file in the Codex folder. A prefix rule matches every command that starts with its words, whatever comes
  * after them, so `ravenseat` allows every subcommand with every argument, outside the sandbox: the two that run any program
- * on their line ask, and the rest is the hook's to judge (./policyCodex.js: --by owner, an override). A push written in
- * another way (`git -C x push`) is not matched here either; the hook refuses it.
+ * on their line ask (also as `ravenseat queue <name>`, the same command), and the rest is the hook's to judge
+ * (./policyCodex.js: --by owner, an override, a run the queue started itself). A push written in another way (`git -C x push`) is not matched here either; the hook refuses it.
  */
 const RULES = Object.freeze({
   file: ['rules', 'ravenseat.rules'],
@@ -60,6 +61,8 @@ const RULES = Object.freeze({
     'prefix_rule(pattern=["ravenseat"], decision="allow")',
     'prefix_rule(pattern=["ravenseat", "heavy"], decision="prompt")',
     'prefix_rule(pattern=["ravenseat", "bisect"], decision="prompt")',
+    'prefix_rule(pattern=["ravenseat", "queue", "heavy"], decision="prompt")',
+    'prefix_rule(pattern=["ravenseat", "queue", "bisect"], decision="prompt")',
     '# The owner pushes, from their own terminal.',
     'prefix_rule(pattern=["git", "push"], decision="forbidden")',
   ],
@@ -147,18 +150,42 @@ function commandsOf(list, matcher) {
   return out;
 }
 
+/** The command setup writes: codex/bridge.cjs of a plugin folder with that folder's policy (setupPlan.js quotes both). */
+const OUR_COMMAND = /[\\/]clients[\\/]codex[\\/]bridge\.cjs["'] --policy ["'][^\r\n]*[\\/]clients[\\/]codex[\\/]policyCodex\.js["']$/;
+/** Is this hook one an earlier apply wrote, from a plugin folder the plan (its commands) does not name? */
+const isEarlier = (hook, planned) => isPlain(hook) && typeof hook.command === 'string' && OUR_COMMAND.test(hook.command) && !planned.has(hook.command);
+
+/** An event's groups without our earlier hooks; a group that is then empty goes too, and any other group is the same object. */
+function withoutEarlier(list, planned) {
+  return list.flatMap((group) => {
+    if (!isPlain(group) || !Array.isArray(group.hooks) || !group.hooks.some((h) => isEarlier(h, planned))) return [group];
+    const rest = group.hooks.filter((h) => !isEarlier(h, planned));
+    return rest.length ? [{ ...group, hooks: rest }] : [];
+  });
+}
+
 /**
- * Pure. The user's config with the plan's groups appended to each event, unless every command of a group is there
- * already. Returns { merged, added: [{ event, command }] }. Throws when the result would not keep every user entry.
+ * Pure. The user's config without our earlier hooks, and with the plan's groups appended to each event, unless every command
+ * of a group is there already. Returns { merged, added, removed }, both lists of { event, command }. Throws when the
+ * result would not keep every user entry.
  */
 function mergeHooks(config, planHooks) {
   if (!isPlain(config) || (config.hooks !== undefined && !isPlain(config.hooks))) throw new Error('The Codex hook config is not an object of hook lists');
   if (!isPlain(planHooks)) throw new Error('The hook plan has no hooks');
   const own = config.hooks ?? {};
+  const planned = new Set(Object.values(planHooks).flatMap((groups) => groups.flatMap((g) => g.hooks.map((h) => h.command))));
   const hooks = { ...own };
   const added = [];
+  const removed = [];
+  for (const [event, list] of Object.entries(own)) {
+    if (!Array.isArray(list)) throw new Error(`hooks.${event} is not a list`);
+    const earlier = hooksIn(list).filter((h) => isEarlier(h, planned));
+    if (!earlier.length) continue;
+    for (const h of earlier) removed.push({ event, command: h.command });
+    hooks[event] = withoutEarlier(list, planned);
+    if (!hooks[event].length) delete hooks[event];
+  }
   for (const [event, groups] of Object.entries(planHooks)) {
-    if (own[event] !== undefined && !Array.isArray(own[event])) throw new Error(`hooks.${event} is not a list`);
     const fresh = [];
     for (const group of groups) {
       const have = commandsOf(own[event], group.matcher);
@@ -167,21 +194,26 @@ function mergeHooks(config, planHooks) {
       fresh.push(group);
       for (const c of commands) added.push({ event, command: c });
     }
-    if (fresh.length) hooks[event] = [...(own[event] ?? []), ...fresh];
+    if (fresh.length) hooks[event] = [...(hooks[event] ?? []), ...fresh];
   }
   const merged = { ...config, hooks };
-  keepsUserEntries(config, merged);
-  return { merged, added };
+  keepsUserEntries(config, merged, planned);
+  return { merged, added, removed };
 }
 
-/** Throws unless every top-level key and every event entry of the user's config is in merged, unchanged and in place. */
-function keepsUserEntries(config, merged) {
+/** The hooks of an event's groups, in order; an entry that is no group counts as itself. */
+const hooksIn = (list) => list.flatMap((group) => (isPlain(group) && Array.isArray(group.hooks) ? group.hooks : [group]));
+
+/** Throws unless every top-level key and every hook of the user's config is in merged, unchanged and in the same order. */
+function keepsUserEntries(config, merged, planned) {
   for (const key of Object.keys(config)) {
     if (key !== 'hooks' && merged[key] !== config[key]) throw new Error(`The merge changed the user's "${key}": nothing was written`);
   }
   for (const [event, list] of Object.entries(config.hooks ?? {})) {
-    const now = merged.hooks[event];
-    if (!Array.isArray(now) || now.length < list.length || list.some((entry, i) => now[i] !== entry)) {
+    const now = merged.hooks[event] ?? [];
+    const users = hooksIn(list).filter((h) => !isEarlier(h, planned));
+    const untouched = list.filter((group) => !hooksIn([group]).some((h) => isEarlier(h, planned)));
+    if (users.some((h, i) => hooksIn(now)[i] !== h) || untouched.some((group) => !now.includes(group))) {
       throw new Error(`The merge changed the user's hooks.${event}: nothing was written`);
     }
   }
@@ -279,7 +311,7 @@ function putBack({ name, file, bytes }, id) {
 }
 
 /**
- * Without apply: { applied: false, file, existed, added, changes, backup, id } and nothing is written. With apply and
+ * Without apply: { applied: false, file, existed, added, removed, changes, backup, id } and nothing is written. With apply and
  * something to change: a backup of each file, then the atomic writes, then the record; a failure on the way puts every
  * file back. Nothing to change: nothing is written either way.
  * @param {{ plan: { hooks: object }, home: string, backupRoot: string, apply?: boolean, now?: number, extras?: object[] }} o
@@ -291,15 +323,16 @@ function applyHooks({ plan, home, backupRoot, apply = false, now, extras = [] })
   checkFolders(home, backupRoot);
   const file = path.join(home, HOOKS.file);
   const current = readHookFile(file);
-  const { merged, added } = mergeHooks(current.config, plan.hooks);
+  const { merged, added, removed } = mergeHooks(current.config, plan.hooks);
+  const changesHooks = added.length + removed.length > 0;
   const id = stamp(now);
   const backup = path.join(backupRoot, id);
   const fresh = extras.filter((c) => !c.bytes?.equals(c.text));
-  const shown = [...(added.length ? [{ name: 'hooks', file, bytes: current.bytes }] : []), ...fresh].map((c) => ({ name: c.name, file: c.file, existed: c.bytes !== null }));
-  const preview = { applied: false, file, existed: current.existed, added, changes: shown, backup, id };
+  const shown = [...(changesHooks ? [{ name: 'hooks', file, bytes: current.bytes }] : []), ...fresh].map((c) => ({ name: c.name, file: c.file, existed: c.bytes !== null }));
+  const preview = { applied: false, file, existed: current.existed, added, removed, changes: shown, backup, id };
   if (!apply || shown.length === 0) return preview;
   if (fs.existsSync(backup)) throw new Error(`A backup with this id exists already, so nothing was written: ${backup}`);
-  const hooks = added.length ? [{ name: 'hooks', file, bytes: current.bytes, text: Buffer.from(`${JSON.stringify(merged, null, 2)}\n`, 'utf8') }] : [];
+  const hooks = changesHooks ? [{ name: 'hooks', file, bytes: current.bytes, text: Buffer.from(`${JSON.stringify(merged, null, 2)}\n`, 'utf8') }] : [];
   const changes = [...hooks, ...fresh];
   fs.mkdirSync(backup, { recursive: true });
   for (const c of changes.filter((x) => x.bytes)) {
@@ -316,7 +349,7 @@ function applyHooks({ plan, home, backupRoot, apply = false, now, extras = [] })
       written.push(c);
     }
     const files = changes.map((c) => ({ name: c.name, file: c.file, existed: c.bytes !== null, previousSha256: c.bytes ? sha(c.bytes) : null, appliedSha256: sha(c.text) }));
-    const record = { files, added, at: new Date(now ?? Date.now()).toISOString(), undone: false };
+    const record = { files, added, removed, at: new Date(now ?? Date.now()).toISOString(), undone: false };
     fs.writeFileSync(path.join(backup, RECORD_FILE), `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' });
   } catch (e) {
     // Without a record undo cannot run, so the old files go back now.
@@ -463,6 +496,8 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, hom
     }
     if (r.added.length) out(`[DRY] ${r.file}: would add ${r.added.length} hook entries${r.existed ? ' (your own entries stay; the old file is backed up first)' : ' (a new file)'}:`);
     for (const a of r.added) out(`  ${a.event}: ${a.command}`);
+    if (r.removed.length) out(`[DRY] ${r.file}: would remove ${r.removed.length} hook entries of an earlier Ravenseat, from another plugin folder:`);
+    for (const command of new Set(r.removed.map((x) => x.command))) out(`  ${command}`);
     for (const c of r.changes) {
       if (c.name === 'rules') out(`[DRY] ${c.file}: would write the command rules:\n${RULES.lines.filter((l) => !l.startsWith('#')).map((l) => `  ${l}`).join('\n')}`);
       else if (c.name !== 'hooks') out(`[DRY] ${c.file}: would write the queue instructions in a block of their own${c.existed ? ' (your own text stays; the old file is backed up first)' : ' (a new file)'}. Codex reads them in every project.`);

@@ -9,24 +9,30 @@
 //   apply_patch               a write of every target (./policy.js, ./patchPaths.js)
 //   Bash, and any argument that holds a command line (command, cmd, script, chars)   a shell line, from every folder it names
 //   spawn_agent               a subagent call: an agent that was started starts none
-//   any other tool            its texts are tried as paths to read, and to write unless the tool's name says it only reads
+//   any other tool            its texts are tried as paths to read, and to write unless it is a known read tool (READS)
 // PreToolUse and PermissionRequest get the same answer; the other events pass without a look at the queue.
 // Who is it? A payload with an agent_id is an agent the session started, so never the orchestrator. A Codex run the queue
-// launched works in its worktree, and is known by that.
+// started is known by its worktree, or by the mark in its environment (isMarked): the helper mark of cli/advReview.mjs, or
+// the task id a launched track gets. It is a helper, also in a folder outside the project.
 // On top of the shared rules, what only holds for Codex:
 //   - it reads files through the shell, so a shell line that names a path the owner closed (privatePaths, read: false) is
-//     refused (closedIn). A bare word that is the folder's name counts; a text with a space in it, in a commit or a
-//     ravenseat call, does not;
+//     refused (namedIn). A bare word that is the folder's name counts; the text of a commit or a ravenseat call does not
+//     (withoutTexts);
 //   - its hooks, rules and instructions (.codex, CODEX_HOME, AGENTS.override.md) and this folder are not written by an
-//     agent, and a shell line that names them only reads (ownSetup, SETUP_IN_SHELL);
+//     agent. A shell line that names one, judged by the path it leads to (setupIn), only reads, one named file at a time: the
+//     folder itself or a glob in it would print the login too;
 //   - setup --apply for a client is the owner's, since it can take these hooks away.
-// Limits, beside the shared ones: a path that is built when the line runs (a variable) is not seen; a tool whose argument is
-// a program text of its own (JavaScript) is not read; a tool Codex sends no hook for is never seen.
+// Limits, beside the shared ones: a path that is built when the line runs (a variable) is not seen; a glob of only dots and
+// stars, and a recursive read from a folder above a closed one (`grep -r x .`), are not seen as a read of what is in it; a
+// push or a command line in an unknown tool is found by its name (PUSH_TOOL, LINE_ARG), so not as `gitpush`, under another key, in
+// a list of git's words, or split over two calls; a tool whose argument is a program text of its own (JavaScript) is not
+// read; a tool Codex sends no hook for is never seen.
 // A failure is a deny in the answer. What hangs is ended by the bridge (exit 2). Loading this file has no side effect.
 // NOT VERIFIED in a real Codex run: the payloads and the tool names (./hooks.js). Tested in policyCodex.test.ts.
 // =============================================================
 'use strict';
 
+const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const AG = require('../antigravity/policyAntigravity.js');
@@ -35,6 +41,8 @@ const { shellDirs } = require('../antigravity/policy.js');
 const { createPolicy } = require('./policy.js');
 const PK = require('../../pathKey.js');
 const PP = require('../../privatePaths.js');
+const SR = require('../../secretReads.js');
+const OW = require('../../ownerWait.js');
 const SC = require('../../shellCommands.js');
 const CALLS = require('../../approval/calls.js');
 
@@ -45,9 +53,10 @@ const FAILED = 'Ravenseat: the checks of this call failed, so it was not run. Ru
 const LATE = deny('Ravenseat: the checks of this call ran out of time, so it was not run. Run it again, in smaller parts if the line is long.');
 const SETUP_DENY = deny(
   "Hook guard: this call changes, or can change, Codex's own setup (its hooks, rules and instructions in .codex or CODEX_HOME, AGENTS.override.md) or the files the hooks run. " +
-    'The owner changes it from their own terminal. To read one, run the read as one plain command.',
+    'The owner changes it from their own terminal. To read one, name that one file in one plain command, never the folder or a glob.',
 );
 const APPLY_DENY = deny('Hook guard: setup --apply changes the hooks that guard this session. The owner runs it from their own terminal; without --apply it only shows the plan.');
+const MARKED_DENY = deny('push-guard: the queue started this run itself, so it runs no ravenseat command and no push. It gives its answer as its last message.');
 
 /** Codex's own login, in its folder. */
 const LOGIN = /auth\.json/i;
@@ -57,26 +66,35 @@ const LOGIN_DENY = deny("read-guard: this call names Codex's own login (auth.jso
 const LINE_ARG = /^(?:command|cmd|script|chars)$/i;
 const SPAWN = /(?:^|[._])spawn_agents?(?:_|$)/i;
 const PUSH_TOOL = /(?:^|_)push|Push/;
-/** A client's setup that writes, also inside a line another command runs (ravenseat heavy). */
-const SETUP_APPLY = /\bsetup\b(?=[^;&|\n]*\s--client\b)(?=[^;&|\n]*\s--apply\b)/i;
-/** The last part of a tool name (mcp__server__tool) that starts with one of these verbs only reads. */
-const READS = /^(?:get|list|read|search|find|fetch|view|show|describe|query|grep|glob|ls|stat|tree|wait|open)(?![a-z])/;
+/**
+ * The known tools that only read, by the last part of the name (mcp__server__tool): exact names, so a tool that is not here
+ * (search_and_replace) is judged as one that writes.
+ */
+const READS = new Set(
+  ('read_file read_text_file read_media_file read_multiple_files read_resource read_mcp_resource list_mcp_resources list_mcp_resource_templates ' +
+    'list_directory list_directory_with_sizes directory_tree list_dir list_files search_files find_files get_file_info get_file_contents search grep glob fetch view_image').split(' '),
+);
 /** Codex's own tools whose texts are for a person, an agent or the web, never a file. */
 const TALK = new Set(['update_plan', 'request_user_input', 'send_message', 'send_input', 'followup_task', 'wait_agent', 'close_agent', 'resume_agent', 'web_search']);
 
-/** Codex's setup in a shell line, however the folder is named; its worktrees are ordinary folders. */
-const SETUP_IN_SHELL = /(^|[\s"'`=\\/(;,|&<>])(?:\.codex(?![\w-]|[\\/]+worktrees[\\/])|(?:\$(?:env:)?\{?codex_home\b\}?|%codex_home%)|agents\.override\.md)/gi;
+/**
+ * Codex's setup in a shell line where the path is not known (a variable before it); setupIn judges the rest. Its worktrees are
+ * ordinary folders.
+ */
+const SETUP_IN_SHELL = /(^|[\s"'`=\\/(;,|&<>])(?:\.codex(?![\w-]|[\\/]+worktrees[\\/](?!\S*\.\.))|(?:\$(?:env:)?\{?codex_home\b\}?|%codex_home%)|agents\.override\.md)/i;
+const HOME_VAR = /^(?:\$(?:env:)?codex_home\b|\$\{(?:env:)?codex_home\}|%codex_home%)/i;
+/** The flags of a commit and of the queue's CLI whose value is a text, never a file, and the calls that begin with one. */
+const TEXT_FLAG = /^(?:-[asnqve]*m|--(?:message|title|detail|text|context|note|answer|description|accept|choice|recommendation|if-yes|if-no|why-now|risk-first)|ravenseat\s.*)$/;
 const CHANGE_DIR = new Set(['cd', 'chdir', 'pushd', 'set-location', 'push-location', 'sl', '-C']);
 const TEXT_CALLS = new Set(['add', 'edit', 'question', 'finding', 'block', 'resume']);
 
 const wordsOf = (command, escapes) => SC.segments(command, escapes).map((seg) => SC.stripRedirects(SC.tokens(seg.text, escapes)));
 /** A list of words as the line it runs. */
 const lineOf = (words) => words.map((w) => (/^[\w./:=@,+\\-]+$/.test(w) ? w : `'${String(w).replace(/'/g, "'\\''")}'`)).join(' ');
+/** Does the line run the queue's CLI, or push? */
+const runsQueue = (line) => SC.looksLikePush(line) || SC.commandList(line).commands.some((c) => SC.queueCall(c.t, c.i0));
 /** The shared answer says Antigravity where it means the client it answers. */
 const inCodex = (reason) => reason.replace(/\b(an) Antigravity/gi, (_, an) => `${an[0]} Codex`).replace(/Antigravity/g, 'Codex');
-
-/** Every text in a tool argument. */
-const textsIn = (value) => (typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(textsIn) : []);
 
 /** The command lines in a tool call's arguments, at any depth. */
 function linesIn(args) {
@@ -87,56 +105,98 @@ function linesIn(args) {
   });
 }
 
-/** Is this path part of Codex's setup, or of the folder the hook runs from? As written and with links resolved. */
-function ownSetup(file, home) {
-  const keys = PK.keys(file).map((k) => k.toLowerCase().split('/').map((part) => part.replace(/:.*$/, '').replace(/[. ]+$/, '')));
-  if (keys.some((parts) => parts.at(-1) === 'agents.override.md' || parts.some((p, i) => p === '.codex' && parts[i + 1] !== 'worktrees'))) return true;
-  return PK.rels(file, home).some((rel) => !rel.startsWith('worktrees/')) || PK.rels(file, __dirname).length > 0;
+/** The parts of a path in key form (pathKey.js), as Windows reads each name. */
+const partsOf = (key) => key.toLowerCase().split('/').map((part) => part.replace(/:.*$/, '').replace(/(?<![. ])[. ]+$/, ''));
+const GLOB = /[*?[]/;
+/** Is this part of a path the name, or a glob for it? One of only dots, stars and classes is too broad to count. */
+const isName = (part, name) => part === name || (GLOB.test(part) && /[a-z]/.test(part.replace(/\[[^\]]*\]/g, '')) && SR.globBaseToRegex(part).test(name));
+
+/**
+ * What a path (its key forms, pathKey.js keys) is in Codex's setup: 'login', 'folder' (a Codex folder itself, or a glob
+ * there), 'file' (another file in it, an instruction file, or one of the folder the hook runs from), or null.
+ */
+function setupIn(home) {
+  const [codex, here] = [home, __dirname].map((dir) => partsOf(PK.key(dir)));
+  const below = (parts, dir) => (parts.length >= dir.length && dir.every((name, i) => isName(parts[i], name)) ? parts.slice(dir.length) : null);
+  const inFolder = (rest, exact) => {
+    if (rest[0] === 'worktrees') return null;
+    if (rest.some((part) => LOGIN.test(part))) return 'login';
+    return !exact || rest.length === 0 || rest.some((part) => GLOB.test(part)) ? 'folder' : 'file';
+  };
+  const kindOf = (parts) => {
+    const named = parts.flatMap((part, i) => (isName(part, '.codex') ? [inFolder(parts.slice(i + 1), part === '.codex')] : []));
+    const rest = below(parts, codex);
+    if (rest) named.push(inFolder(rest, codex.every((name, i) => parts[i] === name)));
+    if (parts.at(-1) === 'agents.override.md' || below(parts, here)) named.push('file');
+    return named;
+  };
+  return (keys) => {
+    const found = keys.flatMap((key) => kindOf(partsOf(key)));
+    return ['login', 'folder', 'file'].find((kind) => found.includes(kind)) ?? null;
+  };
 }
 
-/** The line without the quoted texts of a commit or of a ravenseat call that takes one, when it runs nothing else. */
+/**
+ * The line without the texts of a commit or of a ravenseat call that takes one, when it runs nothing else: the quoted value of
+ * a text flag, and the title right after `ravenseat finding` or `add`. The value of any other flag can be a file.
+ */
 function withoutTexts(command) {
   const { commands } = SC.commandList(command);
-  const takesText = (c) => String(SC.gitInvocation(c.t, c.i0)?.sub) === 'commit' || TEXT_CALLS.has(CALLS.callAt(c.t, c.i0)?.name);
-  if (!commands.length || !commands.every(takesText)) return command;
-  return command.replace(/"(?:[^"\\]|\\[\s\S])*"|'[^']*'/g, (q) => (/\s/.test(q) && !/\$\(|`/.test(q) ? ' ' : q));
+  const isCommit = (c) => String(SC.gitInvocation(c.t, c.i0)?.sub) === 'commit';
+  if (!commands.length || !commands.every((c) => isCommit(c) || TEXT_CALLS.has(CALLS.callAt(c.t, c.i0)?.name))) return command;
+  return command.replace(/(?:(?<=^|\s)(-[\w-]+|ravenseat\s+(?:finding|add))(?:\s+|=)?)?("(?:[^"\\]|\\[\s\S])*"|'[^']*')/g, (all, flag, text) => (TEXT_FLAG.test(flag ?? '') && /\s/.test(text) && !/\$\(|`/.test(text) ? ' ' : all));
 }
 
+/** A word with the home folder, or Codex's, in place of its short name. */
+const expand = (word, home) => word.replace(/^(?:~|\$HOME)(?=[\\/]|$)/, () => os.homedir()).replace(HOME_VAR, () => home);
+
 /** The folders the line runs in: `dirs`, and every folder it changes to on the way. */
-function foldersOf(lines, dirs) {
+function foldersOf(lines, dirs, home) {
   const found = new Set(dirs);
   for (const t of lines)
     for (const [i, word] of t.entries())
       if (t[i + 1] && CHANGE_DIR.has(word === '-C' ? word : word.toLowerCase()) && found.size < 32)
-        for (const dir of [...found]) found.add(path.resolve(dir, t[i + 1].replace(/\\/g, '/')));
+        for (const dir of [...found]) for (const to of PK.localPaths(expand(t[i + 1], home).replace(/\\/g, '/'), dir)) found.add(to);
   return found;
 }
 
 /**
- * The closed path (privatePaths, read: false) the line names, or null; undefined when `late` says the time is up. Each word,
- * and each piece of one between quotes, operators and `=`, is a path from every folder of the line, with a backslash as bash
- * and as PowerShell read it.
+ * What the paths in the line (its text, without the texts of a commit) lead to: { setup: the kinds of setupIn, closed: the
+ * closed path (privatePaths, read: false) or null }; null when `late` says the time is up. Each word, and each piece of one
+ * between quotes, operators and `=`, is a path from every folder of the line, with a backslash as bash and as PowerShell read it.
  */
-function closedIn(command, dirs, cfg, late) {
-  if (!PP.entries(cfg).some((e) => !e.read)) return null;
-  const text = withoutTexts(command);
+function namedIn(text, { dirs, cfg, home, late }) {
   const lines = [true, false].flatMap((escapes) => wordsOf(text, escapes));
   const pieces = [...lines.flat(), ...text.split(/[\s"'`=(),;|&<>{}[\]@]+/), ...text.split(/[\s"'`=(),;|&<>{}[\]@:]+/)];
-  const words = new Set(pieces.filter(Boolean).flatMap((p) => [p, p.replace(/[\^`]/g, ''), p.replace(/\\/g, '/')]).map((p) => p.replace(/^(?:~|\$HOME)(?=[\\/])/, () => os.homedir())));
-  for (const dir of foldersOf(lines, dirs))
+  const words = new Set(pieces.filter(Boolean).flatMap((p) => [p, p.replace(/[\^`]/g, ''), p.replace(/\\/g, '/')]).map((p) => expand(p, home)));
+  const kindOf = setupIn(home);
+  const seen = new Map();
+  /** Is the first part of the word there? A path under a name that is not there has no link in it, and a line can have thousands. */
+  const isThere = (word, dir) => {
+    const first = path.resolve(dir, word.split(/[\\/]/)[0] || '/');
+    if (!seen.has(first)) seen.set(first, fs.existsSync(first));
+    return seen.get(first);
+  };
+  const at = { root: cfg.root, cfg };
+  const closes = PP.entries(cfg).some((e) => !e.read);
+  const setup = new Set();
+  let closed = null;
+  for (const dir of foldersOf(lines, dirs, home))
     for (const word of words) {
-      if (late()) return undefined;
+      if (late()) return null;
       if (word.includes('\0')) continue;
-      const at = { root: cfg.root, cfg };
-      const hit = PP.readDenied(path.resolve(dir, word), at) ?? (/[*?[{]/.test(word) ? PP.globDenied(word, { ...at, abs: dir }) : null);
-      if (hit) return hit;
+      for (const file of PK.localPaths(word, dir)) {
+        setup.add(kindOf(isThere(word, dir) ? PK.keys(file) : [PK.abs(file)]));
+        if (closes) closed ??= PP.readDenied(file, at);
+      }
+      if (closes && GLOB.test(word.replace('{', '['))) closed ??= PP.globDenied(word, { ...at, abs: dir });
     }
-  return null;
+  return { setup, closed };
 }
 
 /** A text as the file a tool would write there, as Windows reads the name, or null when it is no path. */
 function pathIn(text) {
-  const plain = text.trim().replace(/^file:\/*(?=[a-z]:)|^file:\/\/(?=\/)/i, '');
+  const plain = text.trim();
   if (!plain || plain.length > 1024 || /[\0\r\n]|^[a-z][\w+.-]+:\/\//i.test(plain)) return null;
   const drive = /^[a-z]:(?=[\\/])/i.exec(plain)?.[0] ?? '';
   return drive + plain.slice(drive.length).replace(/:[^\\/]*/g, '').replace(/[. ]+$/, (end) => (/^\.+$/.test(plain) ? end : '')) || null;
@@ -146,17 +206,26 @@ function pathIn(text) {
  * The host. The options are those of the Antigravity host's createHost, for the tests; the bridge uses the defaults.
  */
 function createHost(opts = {}) {
-  const shared = AG.createHost(opts);
+  /** Every form of a text the shared read check tries as a path (its pathForms: a file: URL as written and decoded), while it is a set. */
+  let forms = null;
+  const readings = (p, base) => {
+    forms?.add(p);
+    return (opts.readings ?? PK.localPaths)(p, base);
+  };
+  const shared = AG.createHost({ ...opts, readings });
+  const env = opts.env ?? process.env;
+  /** Did the queue start this run itself? */
+  const isMarked = () => OW.isHelperRun(env) || Boolean(env.RAVENSEAT_TASK_ID);
   const elapsed = opts.elapsed ?? (() => performance.now());
   const late = () => elapsed() >= AG.BUDGET_MS;
   const config = () => (opts.reads?.config ?? require('../../queueConfig.js').config)();
-  const home = () => require('./setupApply.js').codexHome({ env: opts.env ?? process.env });
+  const home = () => require('./setupApply.js').codexHome({ env });
 
-  /** The call in Antigravity's words. An agent's root is never its own id, so it is never read as the top-level session. */
+  /** The call in Antigravity's words. An agent's or a marked run's root is never its own id, so it is never read as the top-level session. */
   const rawOf = ({ session, agent, cwd }, name, args) => ({
     hookEventName: 'PreToolUse',
     conversationId: agent ?? session,
-    rootConversationId: agent === null ? null : `root:${session}`,
+    rootConversationId: agent === null && !isMarked() ? null : `root:${session}`,
     cwd,
     workspacePaths: [],
     toolCall: { id: null, name, args },
@@ -166,22 +235,26 @@ function createHost(opts = {}) {
     const answer = await shared.decide(asAntigravity(raw), context.shared);
     return answer.kind === 'pass' ? PASS : deny(inCodex(answer.reason));
   };
-  const write = async (input, context, file) => (ownSetup(file, home()) ? SETUP_DENY : ask(input, context, 'write_file', { TargetFile: file }));
+  const write = async (input, context, file) => (setupIn(home())(PK.keys(file)) ? SETUP_DENY : ask(input, context, 'write_file', { TargetFile: file }));
 
   const shell = async (input, context) => {
     const { command, ...args } = input.tool.input;
     const answer = await ask(input, context, 'run_command', { ...args, CommandLine: command });
     if (answer.kind !== 'pass') return answer;
     const dirs = shellDirs(input);
-    if (dirs.some((dir) => ownSetup(dir, home()))) return SETUP_DENY;
-    // The same line with Codex's setup named as Antigravity's: that host lets it be read and nothing else.
-    const homes = [home(), home().replace(/\\/g, '/')];
-    const named = homes.reduce((line, dir) => line.replaceAll(dir, '.agents'), command).replace(SETUP_IN_SHELL, '$1.agents');
-    if (named !== command && LOGIN.test(command)) return LOGIN_DENY;
-    if (named !== command && (await ask(input, context, 'run_command', { ...args, CommandLine: named })).kind !== 'pass') return SETUP_DENY;
-    if (SETUP_APPLY.test(withoutTexts(command).replace(/\\\r?\n/g, ' ').replace(/[\\^`'"]/g, ''))) return APPLY_DENY;
-    const closed = closedIn(command, dirs, config(), late);
-    if (closed === undefined) return LATE;
+    const kindOf = setupIn(home());
+    if (dirs.some((dir) => kindOf(PK.keys(dir)))) return SETUP_DENY;
+    const text = withoutTexts(command);
+    const plain = text.replace(/[\\^`'"]/g, '');
+    if (['setup', '--client', '--apply'].every((word) => plain.toLowerCase().includes(word))) return APPLY_DENY;
+    const named = namedIn(text, { dirs, cfg: config(), home: home(), late });
+    if (!named) return LATE;
+    const inText = SETUP_IN_SHELL.test(text);
+    if (named.setup.has('login') || (inText && LOGIN.test(plain))) return LOGIN_DENY;
+    if (named.setup.has('folder')) return SETUP_DENY;
+    // With Antigravity's setup named beside it, that host lets the line read and nothing else.
+    if ((inText || named.setup.has('file')) && (await ask(input, context, 'run_command', { ...args, CommandLine: `ls .agents ; ${text}` })).kind !== 'pass') return SETUP_DENY;
+    const { closed } = named;
     return closed ? deny(`read-guard: ${closed.line} is private, and the owner has closed it to the queue's agents (privatePaths, "read": false). Do not read it another way either; if the task needs something from it, say so and the owner decides.`) : PASS;
   };
 
@@ -191,10 +264,16 @@ function createHost(opts = {}) {
     if (TALK.has(name)) return PASS;
     const tool = name.split(/__|\./).at(-1);
     if (PUSH_TOOL.test(tool)) return deny('push-guard: this tool pushes. A Codex session never pushes: the owner does it from their own terminal.');
-    const files = new Set(textsIn(args).map(pathIn).filter(Boolean).map((file) => path.resolve(input.cwd, file)));
-    if ([...files].some((file) => LOGIN.test(file) && ownSetup(file, home()))) return LOGIN_DENY;
+    forms = new Set();
     const read = await ask(input, context, 'read_resource', args);
-    if (read.kind !== 'pass' || READS.test(tool)) return read;
+    const files = new Set([...forms].map(pathIn).filter(Boolean).flatMap((file) => PK.localPaths(file, input.cwd)));
+    forms = null;
+    files.delete(path.resolve(input.cwd)); // the shared check tries the call's own folder too
+    const kindOf = setupIn(home());
+    const kinds = new Set([...files].map((file) => kindOf(PK.keys(file))));
+    if (kinds.has('login')) return LOGIN_DENY;
+    if (kinds.has('folder')) return SETUP_DENY;
+    if (read.kind !== 'pass' || READS.has(tool)) return read;
     for (const file of files) {
       const answer = late() ? LATE : await write(input, context, file);
       if (answer.kind !== 'pass') return answer;
@@ -227,9 +306,10 @@ function createHost(opts = {}) {
     async decide(input, context) {
       if (!TOOL_CALLS.has(input.event)) return PASS;
       if (context.failed) return deny(FAILED);
-      if (!context.shared.inQueue) return PASS;
       if (context.shared.refusal) return deny(inCodex(context.shared.refusal));
       try {
+        // A marked run can start outside the project: an outside reviewer works in its package folder.
+        if (!context.shared.inQueue) return isMarked() && linesIn(input.tool.input).some(runsQueue) ? MARKED_DENY : PASS;
         if (input.tool.name === 'apply_patch') return await policy.decide(input, context);
         // The shell under any name: each command line in the arguments, then the rest of an unknown tool's arguments.
         for (const command of linesIn(input.tool.input)) {

@@ -192,6 +192,46 @@ describe("AC4: install and undo leave the user's other settings as they were, an
     expect(snapshot(home)).toEqual(before);
   });
 
+  it('an apply after a plugin update replaces the hooks of the earlier plugin folder, and each undo gives every byte back', () => {
+    const planOf = (version: string) => {
+      const at = `/home/me/.claude/plugins/cache/x/ravenseat/${version}/scripts/orchestrator/lib/clients/codex`;
+      return buildHookPlan({ node: '/usr/bin/node', bridge: `${at}/bridge.cjs`, policy: `${at}/policyCodex.js`, platform: 'linux' });
+    };
+    const commands = () => Object.values(JSON.parse(fs.readFileSync(hookFile(), 'utf8')).hooks as Record<string, { hooks: { command: string }[] }[]>).flatMap((groups) => groups.flatMap((g) => g.hooks.map((h) => h.command)));
+    writeHooks(USER);
+    const before = snapshot(home);
+    expect(setup(['--apply'], { plan: planOf('0.31.0') }).code).toBe(0);
+    // The user put a hook of their own in one of our groups, and has one whose command only looks like ours.
+    const edited = JSON.parse(fs.readFileSync(hookFile(), 'utf8'));
+    edited.hooks.Stop[0].hooks.push({ type: 'command', command: 'my-stop' });
+    edited.hooks.SessionEnd.push({ hooks: [{ type: 'command', command: "'/usr/bin/node' '/home/me/codex/bridge.cjs' --policy '/home/me/codex/mine.js'" }] });
+    writeHooks(edited);
+    const first = snapshot(home);
+
+    const dry = setup([], { plan: planOf('0.32.0'), now: NOW + 1000 });
+    expect(dry.text).toMatch(/would remove 9 hook entries of an earlier Ravenseat/);
+    expect(snapshot(home)).toEqual(first);
+    const r = setup(['--apply'], { plan: planOf('0.32.0'), now: NOW + 1000 });
+    expect(r.code, r.text).toBe(0);
+    expect(commands().filter((c) => c.includes('/0.31.0/'))).toEqual([]);
+    expect(commands().filter((c) => c.includes('/0.32.0/'))).toHaveLength(PLAN_EVENTS.length);
+    expect(commands()).toEqual(expect.arrayContaining(['my-lint --fast', 'my-log end', 'my-stop', expect.stringContaining('/home/me/codex/mine.js')]));
+    expect(JSON.parse(fs.readFileSync(hookFile(), 'utf8')).hooks.PreToolUse[0]).toEqual(USER.hooks.PreToolUse[0]);
+    expect(setup(['--apply'], { plan: planOf('0.32.0'), now: NOW + 2000 }).text).toMatch(/Nothing written/);
+
+    expect(setup(['--undo', new Date(NOW + 1000).toISOString().replace(/[:.]/g, '-'), '--apply']).code).toBe(0);
+    expect(snapshot(home)).toEqual(first);
+    expect(Object.keys(before)).toEqual(['hooks.json']);
+  });
+
+  it('an earlier entry beside the current one is still removed', () => {
+    const at = (v: string) => `/p/${v}/lib/clients/codex`;
+    const plan = (v: string) => buildHookPlan({ node: '/n', bridge: `${at(v)}/bridge.cjs`, policy: `${at(v)}/policyCodex.js`, platform: 'linux' }).hooks;
+    const both = SA.mergeHooks({ hooks: { Stop: [...plan('1').Stop, ...plan('2').Stop] } }, { Stop: plan('2').Stop });
+    expect(both).toMatchObject({ added: [], merged: { hooks: { Stop: plan('2').Stop } } });
+    expect(both.removed).toHaveLength(1);
+  });
+
   it('an empty home: undo removes what the apply made, the rules folder too', () => {
     fs.mkdirSync(home);
     expect(setup(['--apply']).code).toBe(0);
@@ -295,7 +335,7 @@ describe('AC5: the written rules allow ravenseat and forbid git push', () => {
 
   it('a prefix rule lets through more than the one command, so the subcommands that run any program ask, and the hook does the rest', () => {
     setup(['--apply']);
-    for (const line of ['ravenseat heavy -- npm test', 'ravenseat bisect --cmd x']) expect(verdict(line), line).toBe('prompt');
+    for (const line of ['ravenseat heavy -- npm test', 'ravenseat bisect --cmd x', 'ravenseat queue heavy -- npm test', 'ravenseat queue bisect --cmd x']) expect(verdict(line), line).toBe('prompt');
     // Every other argument comes with the allow: that --by owner is refused is the hook's work (policyCodex.test.ts).
     expect(verdict(['ravenseat approve A-1 --by', 'owner'].join(' '))).toBe('allow');
     // And a push that does not start with the two words is not seen by the rule, only by the hook.

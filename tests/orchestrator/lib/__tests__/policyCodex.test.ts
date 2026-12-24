@@ -180,6 +180,63 @@ describe('AC1, AC2: with documented payloads each of these is a deny, never an a
   });
 });
 
+describe('review round 1: each of these got past the first version', () => {
+  const slashes = (file: string) => file.replace(/\\/g, '/');
+
+  it('setup --apply behind a redirect, a stray word with a separator in it, or a line break', async () => {
+    const setup = ['ravenseat', 'setup', '--client', 'codex'].join(' ');
+    await lines([`${setup} --undo x 2>&1 --apply`, `${setup} ";" --apply`, `${setup} "a&b" --apply`, `ravenseat setup "|" --client codex --apply`, `${setup} \`\n--apply`, `${setup}\\\n --apply`], /setup --apply|push-guard/);
+    // An agent is refused the setup command by the shared guard too; the orchestrator only by this rule.
+    expect(refusal(await call('PreToolUse', TOP, 'Bash', { command: `${setup} --undo x 2>&1 --apply` }))).toMatch(/setup --apply/);
+  });
+
+  it("Codex's own folder however the line writes it: the path is judged, not the text", async () => {
+    const home = slashes(codexHome());
+    await lines(
+      [
+        'cp x ~/.codex/worktrees/../hooks.json', 'cp x .co""dex/hooks.json', 'cp x .code?/hooks.json', 'cp x {src,.codex}/hooks.json', 'cp x ../codex-home/hooks.json', 'cp x ../codex-h*/hooks.json',
+        `cp x ${home.toUpperCase()}/hooks.json`, 'cd ../codex-home && cp x hooks.json', ...(process.platform === 'win32' ? [`cp x /${home[0].toLowerCase()}${home.slice(2)}/hooks.json`] : []),
+      ],
+      /Hook guard/,
+    );
+    await lines(['cat ~/.codex/worktrees/../auth.json', 'cat ../codex-home/auth.json', 'cat ../codex-home/au""th.json', 'cd ~/.codex/rules && cat ../auth.json'], /login/);
+    // A recursive read or a glob prints the login too.
+    await lines(['grep -r token ~/.codex', 'grep -r token ../codex-home', 'grep -r token $CODEX_HOME', 'cat ~/.codex/*', 'cat ../codex-home/a*.json', 'rg token .codex'], /Hook guard/);
+    await denied('mcp__fs__search_files', { path: codexHome(), pattern: 'token' }, /Hook guard/);
+    for (const command of ['cat ../codex-home/config.toml', 'cat $CODEX_HOME/config.toml', 'git commit -m "docs: what .codex/hooks.json holds"', 'echo x > .codex/worktrees/a/notes.txt']) await passes('Bash', { command });
+  });
+
+  it('a tool whose name only starts as a read, and a file: URL in any spelling', async () => {
+    for (const name of ['search_and_replace', 'find_and_replace', 'read_write_file', 'open_for_write', 'fetch_and_save']) await denied(`mcp__fs__${name}`, { path: 'CLAUDE.md', text: 'x' }, /guard/i);
+    const at = slashes(root).replace(/^\//, '');
+    for (const uri of [`file://localhost/${at}/CLAUDE.md`, `file:///${at}/%43LAUDE.md`, `file:///${at}/CLAUDE.md?x=1`, `file:///${at}/%zz/CLAUDE.md`]) await denied('mcp__fs__write', { uri }, /guard/i);
+    await passes('mcp__fs__read_text_file', { path: 'CLAUDE.md' });
+  });
+
+  it('a private path in the value of a file flag; the value of a text flag is only text', async () => {
+    await lines(['git commit --allow-empty -F "ops/my notes.txt"', 'git commit --file="ops/my notes.txt"', 'git commit -m "a b" -- "ops/my notes.txt"'], /private/);
+    for (const flag of ['--file', '--mission']) expect(refusal(await call('PreToolUse', TOP, 'Bash', { command: `ravenseat add "a b" ${flag} "ops/my task.json"` })), flag).toMatch(/private/);
+    for (const command of ['git commit -am "what ops/ holds"', 'git commit --message="what ops/ holds"', 'ravenseat finding "The ops folder is old" --detail "see ops/ first"']) await passes('Bash', { command });
+  });
+
+  it('a run the queue started itself, by its mark: no merge, no approval, no owner value, and no agents', async () => {
+    for (const mark of [{ RAVENSEAT_HELPER_RUN: '1' }, { RAVENSEAT_TASK_ID: 'A-1' }]) {
+      const host = () => hostWith({}, { env: { CODEX_HOME: codexHome(), ...mark } });
+      const raw = { hook_event_name: 'PreToolUse', ...TOP, cwd: root, tool_name: 'Bash', tool_input: { command: 'ls' } };
+      expect((await host().resolveContext(raw)).role).toBe('track');
+      for (const command of ['ravenseat merge A-1', 'ravenseat queue merge A-1', 'ravenseat approve A-1', `ravenseat approve A-1 ${byOwner}`, push])
+        for (const event of EVENTS) expect(refusal(await call(event, TOP, 'Bash', { command }, host())), command).toMatch(/guard/i);
+      expect(refusal(await call('PreToolUse', TOP, 'spawn_agent', { message: 'x' }, host()))).toMatch(/Delegation guard/);
+      expect(await call('PreToolUse', TOP, 'Bash', { command: 'cat src/a.js' }, host())).toEqual({});
+      // Its folder can lie outside the project, when the data folder does.
+      const outside = { ...TOP, cwd: path.dirname(root) };
+      expect(refusal(await call('PreToolUse', outside, 'Bash', { command: `cd ${slashes(root)} && ravenseat merge A-1` }, host()))).toMatch(/guard/i);
+      expect(await call('PreToolUse', outside, 'Bash', { command: 'cat diff.patch' }, host())).toEqual({});
+    }
+    await passes('Bash', { command: 'ravenseat merge A-1' });
+  });
+});
+
 describe('ordinary work passes', () => {
   it('for the orchestrator', async () => {
     for (const command of ['ls', 'npm test', 'cat data/queue.json', 'ravenseat status', 'ravenseat wait --pulse', 'git status', 'echo x > notes.txt', 'git commit -m "docs: say what ops/ holds"', 'ravenseat add --title "Tidy the ops folder"'])
@@ -245,5 +302,27 @@ describe('AC3: a policy that throws or hangs gives a deny', () => {
     const late = hostWith({}, { elapsed: () => BUDGET_MS });
     for (const event of EVENTS) expect(refusal(await call(event, TOP, 'Bash', { command: 'ls' }, late))).toMatch(/ran out of time/);
     expect(HOOK_TIMEOUT_SEC * 1000).toBeGreaterThan(BUDGET_MS);
+  });
+
+  it('time that runs out after the shared checks have passed is a deny too', async () => {
+    for (const [tool, input] of [['Bash', { command: 'ls src' }], ['mcp__fs__save', { path: 'src/a.js' }]] as [string, object][]) {
+      let asked = 0;
+      expect(await call('PreToolUse', TOP, tool, input, hostWith({}, { elapsed: () => (asked++, 0) }))).toEqual({});
+      // The same call again, the time up at each look at the clock in turn: always a deny, and some of them from this policy's
+      // own check, which comes after the shared one has passed.
+      const reasons = [];
+      for (let last = asked, at = 1; at <= last; at++) {
+        asked = 0;
+        reasons.push(refusal(await call('PreToolUse', TOP, tool, input, hostWith({}, { elapsed: () => (++asked >= at ? BUDGET_MS : 0) }))));
+      }
+      for (const reason of reasons) expect(reason, tool).toMatch(/ran out of time/);
+      expect(reasons.some((reason) => reason?.includes('in smaller parts')), tool).toBe(true);
+    }
+  });
+
+  it('the bridge takes the shipped policy file as a policy host', () => {
+    const file = require.resolve('../../../../plugin/scripts/orchestrator/lib/clients/codex/policyCodex.js');
+    expect(bridge.trustedPolicyPath(file)).toBe(fs.realpathSync(file));
+    expect(bridge.trustedPolicyPath(path.join(path.dirname(file), 'hooks.js'))).toBeNull();
   });
 });
