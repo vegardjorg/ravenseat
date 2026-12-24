@@ -269,6 +269,16 @@ describe('ASK-LESS-1: a sentence that only describes something is no ban', () =>
       expect(banned(`Do not name the refusal in ${X}${next.startsWith(' ') ? '.' : ''}${next}`), JSON.stringify(next)).toBe(false);
   });
 
+  it('another clause after the word keeps the ban, whatever its verb is', () => {
+    for (const more of [', and wipe it', ' and zap it', ' or tune it', ' nor break it', '; zap it', ', zap it', ': zap it', ' - zap it', ' (zap nothing)', ' but zap nothing', ',\nzap it', '\nand zap it'])
+      expect(banned(`Do not name ${X}${more}.`), JSON.stringify(more)).toBe(true);
+  });
+
+  it('a sentence that only describes the file lifts no ban from another sentence; a plain sentence still does', () => {
+    for (const text of [`Never edit ${X}. Do not name the refusal in ${X}.`, `Do not show ${X}. Do not touch ${X}.`]) expect(banned(text), text).toBe(true);
+    expect(banned(`Never edit ${X} on Fridays. Change ${X}. Do not name the refusal in ${X}.`)).toBe(false);
+  });
+
   it('strict reads every "do not" as before, and the files question still recommends to leave such a file out', () => {
     expect(banned(`Do not print ${X}.`, { strict: true })).toBe(true);
     const q = SC.filesQuestion({ id: 'T1', mission: 'Do not print config/secrets.json.' }, ['config/secrets.json']);

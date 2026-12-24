@@ -493,8 +493,14 @@ describe('a stale task the queue made itself (ASK-LESS-1)', () => {
   const at = new Date(NOW).toISOString();
   const SHA = '0f3b20d36';
   const NOTE = `the next main CI run, on ${SHA}, is green and src/a.js:2 has the fix`;
-  /** The git of a base branch with one commit and one file of two lines. */
-  const git = (args: string[]) => (args[0] === 'show' ? (args[1] === 'main:src/a.js' ? 'one\ntwo' : null) : args[2] === SHA ? '' : null);
+  const OLD = '5e0c1d2aa';
+  const times: Record<string, string> = { [SHA]: ago(1), [OLD]: ago(20) };
+  /** The git of a base branch with a commit after the task, one before it, and one file of two lines. */
+  const git = (args: string[]) => {
+    if (args[0] === 'merge-base') return args[2] in times ? '' : null;
+    if (args[1] === '-s') return args[3] in times ? String(Date.parse(times[args[3]]) / 1000) : null;
+    return args[1] === 'main:src/a.js' ? 'one\ntwo' : null;
+  };
   const evidence = T.evidenceCheckFor(git, 'main');
   const ci = (over: Task | object = {}) => task('CI-a665dda', { title: 'Make CI green again on main at a665dda', added_by: 'ci watch', added_at: ago(10), ...over });
   const record = (o: Task, over: object = {}, more: Task[] = [], q0: object = {}) => {
@@ -518,8 +524,10 @@ describe('a stale task the queue made itself (ASK-LESS-1)', () => {
       expect(q.question ?? {}).toEqual({});
       expect(o.waiting_on ?? []).toEqual([]);
       expect(o.triage).toMatchObject({ verdict: 'stale', note: NOTE, closed: true });
-      expect((o.remarks as string[]).at(-1)).toContain(`evidence checked: src/a.js:2, ${SHA}`);
+      expect((o.remarks as string[]).at(-1)).toContain(`references that exist on the base branch: src/a.js:2, ${SHA}`);
       const line = T.closedLine(o, r.closed);
+      expect(line).toContain(`These references exist on the base branch (what they mean is not checked): src/a.js:2, ${SHA}.`);
+      expect(line.includes('Its inspection entry becomes rejected')).toBe(o.added_by === 'inspection agent');
       expect(line).toContain(`CLOSED AS STALE: ${o.id} `);
       expect(line).toContain(NOTE);
       expect(line).toContain('List this closing in the round text to the owner');
@@ -533,6 +541,9 @@ describe('a stale task the queue made itself (ASK-LESS-1)', () => {
       ['approved on the board', { approved: at, approved_by: 'theBoard' }],
       ['approved, nobody named', { approved: at }],
       ['approver without a time', { approved_by: 'Owner' }],
+      ['approved by a person under their own name', { approved: at, approved_by: 'Kari' }],
+      ['a person name without a time', { approved_by: 'Kari' }],
+      ['a name that only holds the word', { approved: at, approved_by: 'Kari, for the orchestrator' }],
       ['added by the owner', { added_by: 'owner' }],
       ['added by an agent under a CI id', { added_by: 'SOME-TRACK-1' }],
       ['no added_by', { added_by: undefined }],
@@ -557,6 +568,25 @@ describe('a stale task the queue made itself (ASK-LESS-1)', () => {
     asks(record(ci(), { evidence: null }), 'no check given');
     asks(record(ci(), { evidence: T.evidenceCheckFor(() => null, 'main') }), 'git does not answer');
     asks(record(ci(), { evidence: T.evidenceCheckFor(git, 'main', { holdsRed: () => true }) }), 'a CI red is open');
+  });
+
+  it('a reference must be new to the task: a later commit, or a file its own text does not name', () => {
+    const named = { mission: 'Fix src/a.js, line 1.' };
+    asks(record(ci(), { note: `overtaken by ${OLD}` }), 'a commit from before the task');
+    asks(record(ci(named), { note: 'src/a.js:2 has it' }), 'a file the mission names');
+    asks(record(ci({ bonus: [{ text: 'see a.js' }] }), { note: 'src/a.js:2 has it' }), 'a file an addition names');
+    asks(record(ci(named), { note: `src/a.js:2 has it since ${OLD}` }), 'both old');
+    asks(record(ci({ added_at: undefined, ...named }), { note: NOTE }), 'no time to compare with');
+    asks(record(ci(), { note: 'src/a.js:2 has it', evidence: T.evidenceCheckFor(git, 'main', { missionOf: () => null }) }), 'the mission cannot be read');
+    for (const [o, note] of [[ci(), 'src/a.js:2 has it'], [ci(named), `src/a.js:2, since ${SHA}`], [ci(named), `${OLD}, then ${SHA}`]] as [Task, string][])
+      expect(record(o, { note }).o.status, note).toBe('cancelled');
+  });
+
+  it('ciMayBeRed: no file is no red; a file that cannot be read, is broken or is not green may be red', () => {
+    const fails = (code: string) => () => { throw Object.assign(new Error(code), { code }); };
+    expect(T.ciMayBeRed(fails('ENOENT'))).toBe(false);
+    expect(T.ciMayBeRed(() => '{"current":{"status":"green"}}')).toBe(false);
+    for (const read of [fails('EACCES'), ...['', '{', 'null', '[]', '{}', '{"current":null}', '{"current":{"status":"red"}}'].map((s) => () => s)]) expect(T.ciMayBeRed(read), String(read)).toBe(true);
   });
 
   it('a done verdict, an earlier question or close, a hold, a wait and a task that depends on it keep the question', () => {
@@ -705,7 +735,8 @@ describe('queue.mjs: fill, next, start, triage and resolve', () => {
     expect(closed.out).toContain('List this closing in the round text');
     expect(h.find('CI-1').status).toBe('cancelled');
     const BH = require('../../../../plugin/scripts/orchestrator/lib/baseHealth.js');
-    fs.writeFileSync(path.join(h.folder, BH.CI_FILE), JSON.stringify({ current: { status: 'red', sha, fix_task: 'CI-2' }, history: [] }));
+    // A state file cut off in the middle: the CI red is unknown, so it asks.
+    fs.writeFileSync(path.join(h.folder, BH.CI_FILE), JSON.stringify({ current: { status: 'red', sha, fix_task: 'CI-2' }, history: [] }).slice(0, -5));
     expect(h.run('triage', 'CI-2', '--verdict', 'stale', '--note', note).out).toMatch(/owner question triage-CI-2 registered/);
     expect(h.find('CI-2').status).toBe('waiting');
   }, 60_000);

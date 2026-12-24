@@ -1188,7 +1188,7 @@ function stuckLines(id, questionId, finding = false) {
 }
 
 /**
- * ASK-LESS-1: the guard change question with the protected files the change needs named in it (cap.guardFiles, for the
+ * ASK-LESS-1: the guard change question with the protected files its findings name written in it (cap.guardFiles, for the
  * findings the question quotes), and the action that adds exactly those files under the change-the-guard choice alone
  * (lib/questionActions.js; resolve applies it only for the owner's own answer). Only as many as the text has room for.
  * @param {string} text the question before its last sentence `about`
@@ -1197,7 +1197,7 @@ function stuckLines(id, questionId, finding = false) {
 function withGuardFiles(o, cap, calls, text, about) {
   const all = [...new Set(calls.flatMap((x) => cap.guardFiles?.[findingName(x)] ?? []))].slice(0, GUARD_FILES_MAX);
   const says = (files) =>
-    ` "${DESIGN_CHOICES[1]}" also gives ${o.id} the protected file${files.length === 1 ? '' : 's'} the change needs: ${files.join(', ')}. No other choice adds a file.`;
+    ` "${DESIGN_CHOICES[1]}" also gives ${o.id} the protected file${files.length === 1 ? '' : 's'} the finding names: ${files.join(', ')}. No other choice adds a file.`;
   while (all.length && `${text}${says(all)}${about}`.length > CARD_TEXT_MAX) all.pop();
   if (!all.length) return { text: `${text}${about}`, actions: null };
   return { text: `${text}${says(all)}${about}`, actions: { [DESIGN_CHOICES[1]]: { task: o.id, addFiles: all } } };

@@ -370,9 +370,12 @@ export function cmdTriage() {
         '[--plan-files "<the FILES line>"]] [--by "..."]',
     );
   const head = git(['rev-parse', BASE]);
-  // ASK-LESS-1: a stale task the queue made itself closes when its evidence holds on the base branch. Never from a plugin,
+  // ASK-LESS-1: a stale task the queue made itself closes when what its note points at exists on the base. Never from a plugin,
   // and never together with a plan review (which is for a task that is to start).
-  const evidence = PLUGIN_BY || plan ? null : T.evidenceCheckFor(git, BASE, { holdsRed: (o) => o.added_by === 'ci watch' && !!BH.ciRedOpen(BH.readCiState(FOLDER)) });
+  const evidence = PLUGIN_BY || plan ? null : T.evidenceCheckFor(git, BASE, {
+    holdsRed: (o) => o.added_by === 'ci watch' && T.ciMayBeRed(() => fs.readFileSync(path.join(FOLDER, BH.CI_FILE), 'utf8')),
+    missionOf: (o) => { try { return readMission(o).text ?? null; } catch { return null; } }, // error-ignored: null asks the owner
+  });
   const r = edit((queue) => {
     let question = null;
     let o = null;

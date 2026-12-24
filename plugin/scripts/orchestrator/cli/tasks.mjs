@@ -924,7 +924,8 @@ function registerFilesQuestions(queue, newOnes) {
         isHotspot: (p) => H.isHotspot(p, hotspots),
         config: CONFIG,
       });
-      const forbidden = new Set(SC.forbiddenPaths({ ...o, mission: text }, split.grant.map((g) => g.path)));
+      // ASK-LESS-1: strict, since the file is here only because the mission names it, so "do not print X" gives no file either.
+      const forbidden = new Set(SC.forbiddenPaths({ ...o, mission: text }, split.grant.map((g) => g.path), { strict: true }));
       const granted = split.grant.filter((g) => !forbidden.has(g.path));
       if (granted.length) {
         o.owned_files = [...(o.owned_files ?? []), ...granted.map((g) => g.path)];

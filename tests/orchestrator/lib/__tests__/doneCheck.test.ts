@@ -568,7 +568,7 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
 
       it('acceptance 4: names each file, and one answer adds exactly those files', () => {
         const { q, card } = register([onGuard]);
-        expect(card.text).toContain(`"${CHANGE}" also gives A the protected files the change needs: ${GUARD}, ${HOOK}. No other choice adds a file.`);
+        expect(card.text).toContain(`"${CHANGE}" also gives A the protected files the finding names: ${GUARD}, ${HOOK}. No other choice adds a file.`);
         expect(card.text).toMatch(/Findings in this question: \S+ \([0-9a-f]{12}\)\.$/);
         expect(card.actions).toEqual({ [CHANGE]: { task: 'A', addFiles: [GUARD, HOOK] } });
         expect(QA.actionsError(card.actions, card.choices, { taskIds: ['A'] })).toEqual([]);

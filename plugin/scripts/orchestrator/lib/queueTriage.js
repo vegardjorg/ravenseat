@@ -395,19 +395,18 @@ function choicesFor(verdict) {
 
 /** ASK-LESS-1: `added_by` of the tasks the queue makes itself (lib/ciWatch.js, lib/inspection.js): the CI-* and INSP-* tasks. */
 const MADE_BY_QUEUE = Object.freeze(['ci watch', 'inspection agent']);
+/** The only `approved_by` that is known not to be a person. `approve --by "<who>"` stores any name, so every other is a hand. */
+const NOT_A_PERSON = Object.freeze(['orchestrator']);
 
 /**
  * ASK-LESS-1 (owner 24.12): may a stale verdict close this task without a question? Only one the queue made itself, by
- * its `added_by` (never by the id, which anyone can choose), and that the owner has had no hand in: no approval by the
- * owner or by nobody named, no earlier triage question or automatic close (put back since), no hold, no open wait, and no
- * task that waits on it. Everything else keeps the question. Pure.
+ * its `added_by` (never by the id, which anyone can choose), and that no person has had a hand in: no approval but one by
+ * NOT_A_PERSON, no earlier triage question or automatic close (put back since), no hold, no open wait, and no task that
+ * waits on it. Everything else keeps the question. Pure.
  */
 function closesStale(queue, o) {
   if (!MADE_BY_QUEUE.includes(o?.added_by)) return false;
-  const by = String(o.approved_by ?? '').trim();
-  const approved = o.approved != null || by !== '';
-  if (approved && (!by || /owner|board/i.test(by))) return false;
-  if (require('./grantDecision.js').ownerApproved(o)) return false;
+  if ((o.approved != null || o.approved_by != null) && !NOT_A_PERSON.includes(o.approved_by)) return false;
   if (questionIdFor(queue, o.id) !== `triage-${o.id}`.slice(0, 37) || o.triage?.kept_at || (o.triage_log ?? []).some((x) => x?.closed)) return false;
   if (o.hold || o.parked || (o.waiting_on ?? []).length || (o.blocks ?? []).some((b) => b && !b.to)) return false;
   return !(queue?.tasks ?? []).some((x) => !['done', 'cancelled'].includes(x?.status) && (x?.depends_on ?? []).includes(o.id));
@@ -428,12 +427,25 @@ function evidenceRefs(o, note) {
 
 /**
  * ASK-LESS-1: the check of that evidence, on the project's git (`git`: cli/context.mjs git, null on any failure) and base
- * branch. Every reference must hold: the file is on the base branch and has that line, the commit is in it. No reference,
- * one that does not hold, or a git that does not answer is no evidence, so the owner is asked. `holdsRed`: is there an
- * open CI red this task may be the fix of? Then it is not stale, whatever the note says.
+ * branch. Every reference must exist: the file is on the base branch and has that line, the commit is in it. And one of
+ * them must be new to the task: a commit made after it was added, or a file its own text does not name (what the task
+ * already pointed at says nothing about it now). Else the owner is asked, also when git or the mission cannot be read.
+ * It shows that the references exist, not what they mean: the orchestrator opens them (docs/orchestration.md).
+ * @param {{ holdsRed?: (o: object) => boolean, missionOf?: (o: object) => string|null }} x holdsRed: is there an open CI
+ *   red this task may be the fix of? Then it is not stale, whatever the note says. missionOf: the mission's text (it may
+ *   be in a file), null when it cannot be read
  * @returns {(o: object, note: string) => { ok: boolean, refs: string[] }}
  */
-function evidenceCheckFor(git, base, { holdsRed = () => false } = {}) {
+function evidenceCheckFor(git, base, { holdsRed = () => false, missionOf = (o) => o.mission ?? '' } = {}) {
+  const isNew = (o, { files, commits }) => {
+    const added = Date.parse(o.added_at ?? '');
+    const after = (c) => Number(git(['show', '-s', '--format=%ct', c])) * 1000 > added;
+    if (Number.isFinite(added) && commits.some(after)) return true;
+    const mission = missionOf(o);
+    if (typeof mission !== 'string') return false;
+    const told = [o.title, mission, JSON.stringify(o.bonus ?? '')].join('\n').toLowerCase();
+    return files.some((f) => !told.includes(f.path.split('/').pop().toLowerCase()));
+  };
   return (o, note) => {
     const { files, commits } = evidenceRefs(o, note);
     const refs = [...files.map((f) => `${f.path}:${f.line}`), ...commits];
@@ -442,15 +454,32 @@ function evidenceCheckFor(git, base, { holdsRed = () => false } = {}) {
       const text = p.split('/').includes('..') ? null : git(['show', `${base}:${p}`]);
       return typeof text === 'string' && line >= 1 && line <= text.split('\n').length;
     };
-    return { ok: files.every(inFile) && commits.every((c) => git(['merge-base', '--is-ancestor', c, base]) != null), refs };
+    const exist = files.every(inFile) && commits.every((c) => git(['merge-base', '--is-ancestor', c, base]) != null);
+    return { ok: exist && isNew(o, { files, commits }), refs };
   };
 }
 
-/** The line `ravenseat triage` prints for a task it closed: what was closed, on which evidence, and what the orchestrator does. */
+/**
+ * ASK-LESS-1: may the base branch have an open CI red? `read` gives the text of the CI state file (lib/baseHealth.js
+ * CI_FILE). No such file: no. A file that cannot be read, or whose newest verdict is not green: yes.
+ */
+function ciMayBeRed(read) {
+  try {
+    return require('./stateFile.js').parseJson(read())?.current?.status !== 'green';
+  } catch (e) {
+    return e?.code !== 'ENOENT';
+  }
+}
+
+/** The line `ravenseat triage` prints for a task it closed: what was closed, on which references, and what the orchestrator does. */
 function closedLine(o, refs, { cli = 'ravenseat' } = {}) {
+  const inspection = o.added_by === 'inspection agent'
+    ? ' Its inspection entry becomes rejected: the same failure is proposed again only when its incidents have doubled.'
+    : '';
   return (
-    `CLOSED AS STALE: ${o.id} ("${String(o.title ?? o.id).slice(0, 120)}"), added by ${o.added_by}, no owner question. Evidence checked: ${refs.join(', ')}. ` +
-    `${String(o.triage?.note ?? '').slice(0, 300)}\nList this closing in the round text to the owner. To take it back: ${cli} set ${o.id} waiting.`
+    `CLOSED AS STALE: ${o.id} ("${String(o.title ?? o.id).slice(0, 120)}"), added by ${o.added_by}, no owner question. ` +
+    `These references exist on the base branch (what they mean is not checked): ${refs.join(', ')}. The note: ${String(o.triage?.note ?? '').slice(0, 300)}\n` +
+    `List this closing in the round text to the owner.${inspection} To take it back: ${cli} set ${o.id} waiting.`
   );
 }
 
@@ -526,7 +555,7 @@ function recordVerdict(queue, id, { verdict, note = null, by = null, head = null
   o.triage_log = [...(Array.isArray(o.triage_log) ? o.triage_log : []), record].slice(-10);
   delete o.triage_asked;
   o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : []), `${now} triage: ${verdict}${text ? `: ${text.slice(0, 200)}` : ''}`];
-  if (closed) o.remarks.push(`${now} cancelled by the queue: a stale task it made itself (${o.added_by}); evidence checked: ${closed.join(', ')}`);
+  if (closed) o.remarks.push(`${now} cancelled by the queue: a stale task it made itself (${o.added_by}); references that exist on the base branch: ${closed.join(', ')}`);
   return { error: null, task: o, question, closed };
 }
 
@@ -817,6 +846,7 @@ module.exports = {
   choicesFor,
   closesStale,
   evidenceCheckFor,
+  ciMayBeRed,
   closedLine,
   recordVerdict,
   ownerChoice,

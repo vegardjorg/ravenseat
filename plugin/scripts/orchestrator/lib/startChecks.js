@@ -560,9 +560,18 @@ const DESCRIBES =
 const CHANGES =
   /(?<!\p{L})(?:(?:re|over|un)-?)?(?:chang|edit|touch|modif|own|add|delet|remov|renam|mov|writ|wrot|replac|format|updat|alter|patch|fix|creat|refactor|revert|mutat|work|adjust|tweak|expand|extend|shorten|trim|cut|drop|insert|append|prepend|swap|stor|set|commit|merg|sav|stag|mak|put|clean|clear|correct|improv|convert|migrat|generat|cop[iy]|truncat|sort|tid[iy]|simplif|split|extract|bump|link|loosen|weaken|strip|eras|wip|empt|disabl|(?:in|on)?to(?!\p{L})|endr|rør|skriv|slett|flytt|fjern|legg|rediger|oppdater)\p{L}*/iu;
 
+/**
+ * More text after a comma, a semicolon, a colon, a dash, a bracket or a joining word: another clause, which may forbid a
+ * change in any words ("do not name X, and wipe it"). It keeps the ban whatever it says, so no list of verbs decides.
+ */
+const MORE_CLAUSES = /[,;(–—]\s*[^\s.!?]|:\s+\S|\s-+\s+\S|[&+]|(?<!\p{L})(?:and|or|nor|but|then|og|eller|men)(?!\p{L})/iu;
+
 /** Does the sentence still forbid a change without its "do not name ..." parts? `next`: the lines it goes on over. */
 function forbids(line, next) {
-  const left = line.replace(DESCRIBES, (all, at) => (CHANGES.test(`${line.slice(at + all.length)} ${next}`) ? all : ' '));
+  const left = line.replace(DESCRIBES, (all, at) => {
+    const rest = `${line.slice(at + all.length)} ${next}`;
+    return MORE_CLAUSES.test(rest) || CHANGES.test(rest) ? all : ' ';
+  });
   return FORBIDS.test(left);
 }
 
@@ -570,8 +579,9 @@ function forbids(line, next) {
  * The sentences of a mission text, each with whether it forbids a change (FORBIDS). Split at a line break or at ". " /
  * "! " / "? " (a dot inside a path has no white space after it). A sentence wrapped over several lines is one per line,
  * as before, but the words for a change (CHANGES) are looked for in all of it: up to its end mark, an empty line or the
- * next list item. `strict`: every FORBIDS word is a ban, also "do not name X". Pure.
- * @returns {{ line: string, ban: boolean }[]}
+ * next list item. `strict`: every FORBIDS word is a ban, also "do not name X". `describes`: the sentence has such a word
+ * and is no ban, so it is no plain sentence about the file either. Pure.
+ * @returns {{ line: string, ban: boolean, describes?: boolean }[]}
  */
 function banSentences(text, { strict = false } = {}) {
   const lines = String(text ?? '').split(/\r?\n|(?<=[.!?])\s+/);
@@ -579,7 +589,8 @@ function banSentences(text, { strict = false } = {}) {
     if (strict || !FORBIDS.test(line)) return { line, ban: FORBIDS.test(line) };
     let end = i;
     while (!/[.!?]\s*$/.test(lines[end]) && lines[end + 1]?.trim() && !/^\s*(?:[-*+]|\d+[.)])\s/.test(lines[end + 1])) end += 1;
-    return { line, ban: forbids(line, lines.slice(i + 1, end + 1).join(' ')) };
+    const ban = forbids(line, lines.slice(i + 1, end + 1).join(' '));
+    return { line, ban, describes: !ban };
   });
 }
 
@@ -604,7 +615,8 @@ function forbiddenPaths(task, files, { strict = false } = {}) {
     const esc = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(`(?<![\\w.-])${esc}(?![\\w${folder ? '' : '/'}-]|\\.[\\w])`, 'i');
     const hits = sentences.filter((x) => re.test(x.line));
-    if (hits.length && hits.every((x) => x.ban)) out.push(f);
+    // A sentence that only describes the file lifts no ban another sentence gives.
+    if (hits.some((x) => x.ban) && hits.every((x) => x.ban || x.describes)) out.push(f);
   }
   return out;
 }
