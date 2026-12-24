@@ -200,20 +200,36 @@ function isOwnText(t) {
   return !['--log', '--out', '--output'].some((flag) => value(flag).some((v) => writesState(`echo > ${v}`))) && !value('--cmd').some((v) => namesState(v, true));
 }
 
-/** The package runners: their flags with a value of its own (and yarn's `workspace <name>`), and the verbs that start a program. */
-const NPX = { values: ['-p', '--package', '-w', '--workspace', '--prefix'], verbs: [] };
+const isTestProgram = (word) => /^(?:vitest|jest)(?:\.mjs)?$/.test(SC.commandWord(word));
+/**
+ * The package runners: their flags with a value of its own (and yarn's `workspace <name>`), those that have one only in some
+ * versions or under some verbs (`npm exec -p` is --parseable), those that never have one, and the verbs that start a program.
+ */
+const NPM_PLAIN = ['--', '-y', '--yes', '--no', '-q', '--quiet', '-s', '--silent', '--if-present', '--ignore-scripts', '--offline', '--prefer-offline', '--workspaces', '-ws', '--include-workspace-root'];
+const NPX = { values: ['-p', '--package', '-w', '--workspace', '--prefix'], plain: [...NPM_PLAIN, '--no-install'], verbs: [] };
+const PACKAGE = ['-p', '--package'];
 const RUNNERS = {
   npx: NPX,
   pnpx: NPX,
-  bunx: NPX,
-  npm: { values: ['-w', '--workspace', '-C', '--prefix'], verbs: ['exec', 'x', 'run'] },
-  pnpm: { values: ['-F', '--filter', '-C', '--dir'], verbs: ['exec', 'run', 'dlx'] },
-  yarn: { values: ['--cwd', 'workspace'], verbs: ['exec', 'run', 'dlx'] },
-  bun: { values: ['-F', '--filter', '--cwd'], verbs: ['run', 'x'] },
+  bunx: { ...NPX, plain: [...NPX.plain, '--bun'] },
+  npm: { values: ['-w', '--workspace', '-C', '--prefix', '--package'], either: ['-p'], plain: NPM_PLAIN, verbs: ['exec', 'x', 'run'] },
+  pnpm: { values: ['-F', '--filter', '-C', '--dir'], either: PACKAGE, plain: ['--', '-r', '--recursive', '-w', '--workspace-root', '-s', '--silent', '--parallel', '--stream', '--no-bail'], verbs: ['exec', 'run', 'dlx'] },
+  yarn: { values: ['--cwd', 'workspace'], either: PACKAGE, plain: ['--', '-s', '--silent'], verbs: ['exec', 'run', 'dlx'] },
+  bun: { values: ['-F', '--filter', '--cwd'], either: PACKAGE, plain: ['--', '-b', '--bun', '--silent'], verbs: ['run', 'x'] },
 };
-/** Take the flags off the front of the words, each with its value when it is one of these. */
-function dropFlags(t, values) {
-  while (values.includes(t[0]) || /^-/.test(t[0] ?? '')) t.splice(0, values.includes(t[0]) ? 2 : 1);
+/**
+ * Take the flags off the front of the words, each with its value when it is one of `values`. False at a flag that may leave its
+ * value as the program: one that is not `plain` and has no `=`, or one of `either` before a word that is no test program.
+ */
+function dropFlags(t, { values, either = [], plain }) {
+  for (;;) {
+    const flag = t[0] ?? '';
+    const valued = values.includes(flag) || either.includes(flag);
+    if (!valued && !flag.startsWith('-')) return true;
+    if (either.includes(flag) && !isTestProgram(t[1])) return false;
+    if (!valued && plain && !plain.includes(flag) && !flag.includes('=')) return false;
+    t.splice(0, valued ? 2 : 1);
+  }
 }
 /**
  * Is the program of these words vitest or jest itself, also started by node or a package runner, with cross-env? Not when it is
@@ -226,13 +242,13 @@ function isTestRun(words) {
   if (first === 'node' || Object.hasOwn(RUNNERS, first)) t.shift();
   if (first === 'node') while (/^--max-/.test(t[0] ?? '')) t.shift();
   if (Object.hasOwn(RUNNERS, first)) {
-    const { values, verbs } = RUNNERS[first];
-    dropFlags(t, values);
-    if (verbs.includes(t[0])) verb = t.shift();
-    dropFlags(t, values.filter((v) => v !== 'workspace'));
+    const runner = RUNNERS[first];
+    if (!dropFlags(t, runner)) return false;
+    if (runner.verbs.includes(t[0])) verb = t.shift();
+    if (!dropFlags(t, { ...runner, values: runner.values.filter((v) => v !== 'workspace') })) return false;
   }
   if (t[0] === 'cross-env' && first !== 'node' && verb !== 'run') t.splice(0, 1 + t.slice(1).findIndex((w) => !/^\w+=/.test(w)));
-  return /^(?:vitest|jest)(?:\.mjs)?$/.test(SC.commandWord(t[0]));
+  return isTestProgram(t[0]);
 }
 /**
  * May namesState leave the text flags of this statement out (a git message, a ravenseat text, a test name)? It goes by any word
@@ -243,7 +259,7 @@ function hasTextFlags(words) {
   t.splice(0, SC.firstWordIndex(t));
   if (t[0] === 'timeout') {
     t.shift();
-    dropFlags(t, ['-s', '--signal', '-k', '--kill-after']);
+    dropFlags(t, { values: ['-s', '--signal', '-k', '--kill-after'] }); // its other flags take no value
     if (/^\d/.test(t[0] ?? '')) t.shift();
   }
   if (!t.length) return false;
@@ -253,15 +269,49 @@ function hasTextFlags(words) {
 const SEARCHES = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls']);
 /**
  * Per search program, the flags that take no value and leave the pattern the first other word. A short list on purpose: any
- * other flag can give the pattern (-e, --file, /c:) or hold a file, so it makes every word count. Add none that takes a value.
+ * other flag can give the pattern (-e, --file, /c:) or hold a file, so it makes every word count. One that takes a value goes in
+ * VALUE_FLAGS.
  */
-const GREP_FLAGS = /^-[nilcwrRsvoEFPhH]+$/;
+const GREP_FLAGS = /^(?:-[nilcwrRsvoEFPhH]+|--files-with-matches)$/;
 const SLS_FLAGS = /^-(?:SimpleMatch|CaseSensitive|List)$/i;
-const PLAIN_FLAGS = { rg: /^-[nilcwsvoFPH]+$/, findstr: /^\/[silmnrvxbe]$/i, 'select-string': SLS_FLAGS, sls: SLS_FLAGS };
+const PLAIN_FLAGS = { rg: /^(?:-[nilcwsvoFPH]+|--files-with-matches)$/, findstr: /^\/[silmnrvxbe]$/i, 'select-string': SLS_FLAGS, sls: SLS_FLAGS };
+/**
+ * The flags that always take a value and never the pattern or a file with patterns, with the value when it is in the same word:
+ * a number (all but Windows' own), and a text. git grep has no text one: it reads --exclude as --exclude-standard.
+ */
+const NUMBER_FLAG = /^-[mABC](\d+)?$/;
+const GREP_TEXT_FLAG = /^--(?:include|exclude)(?:=(.*))?$/s;
+const VALUE_FLAGS = { grep: GREP_TEXT_FLAG, egrep: GREP_TEXT_FLAG, fgrep: GREP_TEXT_FLAG, rg: /^(?:-[gt](?:=?(.+))?|--(?:glob|type)(?:=(.*))?)$/s };
+/** namesState for every word; it reads no name glued to a flag letter (`rg -gqueue.json`), so it is asked with such a value apart. */
+const mentionsState = (text) => namesState(/\brg\b/.test(text) ? text.replace(/(\s-[gt])=?(?=[^\s=-])/g, '$1 ') : text, true);
+/** The words of a search that count,all but its pattern, or null when a flag is on no list or no pattern is found. */
+function wordsBesidePattern(args, word) {
+  const plain = PLAIN_FLAGS[word] ?? GREP_FLAGS;
+  const windows = plain === SLS_FLAGS || word === 'findstr';
+  const rest = [];
+  let pattern = false;
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i];
+    // Only grep, git grep and rg end their flags at a `--`; before the pattern it makes every word count too.
+    if (w === '--' && !windows && pattern) return [...rest, ...args.slice(i)];
+    const number = windows ? null : NUMBER_FLAG.exec(w);
+    const text = VALUE_FLAGS[word]?.exec(w);
+    if (number || text) {
+      const value = number?.[1] ?? text?.[1] ?? text?.[2] ?? args[++i] ?? '';
+      if (number && !/^\d+$/.test(value)) return null;
+      rest.push(value);
+    } else if (plain.test(w)) rest.push(w);
+    else if (/^-/.test(w) || (word === 'findstr' && w.startsWith('/'))) return null;
+    else if (pattern) rest.push(w);
+    else if (/^(?:\d*|&|\*)[<>]/.test(w)) return null;
+    else pattern = true;
+  }
+  return pattern ? rest : null;
+}
 /**
  * Does the statement name a state file? tamperReason leaves a whole search out, its files too, so every word counts here but
- * text (hasTextFlags) and the pattern of a search by its plain name with only plain flags (PLAIN_FLAGS): the first other word.
- * t: its words, with the redirects.
+ * text (hasTextFlags) and the pattern of a search by its plain name with only known flags (PLAIN_FLAGS, VALUE_FLAGS): the first
+ * other word. t: its words, with the redirects.
  */
 function namesFile(text, t) {
   if (hasTextFlags(t)) return namesState(text);
@@ -270,14 +320,8 @@ function namesFile(text, t) {
   const word = String(t[i] ?? '').toLowerCase();
   if (plainGitSub(t.slice(i)) === 'grep') i = t.indexOf('grep', i);
   else if (!SEARCHES.has(word)) return namesState(text, true);
-  const plain = PLAIN_FLAGS[word] ?? GREP_FLAGS;
-  const args = t.slice(i + 1);
-  const at = args.findIndex((w) => !plain.test(w));
-  // Only grep, git grep and rg end their flags at a `--`; before the pattern it makes every word count too.
-  const end = plain === SLS_FLAGS || word === 'findstr' ? -1 : args.indexOf('--');
-  const flags = args.slice(at, end < at ? args.length : end).filter((w) => (word === 'findstr' ? /^[-/]/ : /^-/).test(w));
-  if (at < 0 || /^(?:\d*|&|\*)[<>]/.test(args[at]) || !flags.every((w) => plain.test(w))) return namesState(text, true);
-  return namesState(args.filter((_, j) => j !== at).join(' '), true);
+  const rest = wordsBesidePattern(t.slice(i + 1), word);
+  return rest ? namesState(rest.join(' '), true) : mentionsState(text);
 }
 
 /** The line's statements in one reading (escapes: a backslash as bash reads it): its words, and whether it names a state file. */
@@ -317,10 +361,10 @@ function stateWrite(command) {
   const line = SC.commandList(command);
   // In a line of only the queue's own calls the words are the CLI's, which writes its files itself.
   const rest = (text) => (!onlyQueue(line) || line.commands.some((c) => c.nested)) && writesState(text);
-  if (!namesState(command, true)) return rest(command); // most lines
+  if (!mentionsState(command)) return rest(command); // most lines
   const heredocs = (command.match(/<<(?!<)/g) ?? []).length;
   const text = heredocs && heredocs === (command.match(COMMIT_HEREDOC) ?? []).length ? SC.withoutHeredocBodies(command) : command;
-  if (!namesState(text, true)) return rest(command);
+  if (!mentionsState(text)) return rest(command);
   const [bash, ps] = [true, false].map((escapes) => statements(text, escapes));
   const outside = bashOutside(text);
   const inQuotes = (re) => (text.match(BASH_QUOTED) ?? []).some((q) => q[0] === '"' && re.test(q));

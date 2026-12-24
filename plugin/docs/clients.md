@@ -111,12 +111,16 @@ registers a hook or writes a file.
     A name that is only text is no use of the file: the `-m` message of `git commit`, `tag`, `merge` or `stash`, the text of a
     `ravenseat` call, the `-t` of a `vitest` or `jest` run, and the pattern of a search by its plain name (`rg "queue.json" src`).
     - The run may stand behind `timeout`, a variable, `node`, or `npx`, `npm`, `pnpm`, `yarn` or `bun` with a folder or workspace
-      flag (`pnpm --filter web`, `npm --prefix web`, `yarn workspace web`), one `exec`, `run`, `dlx` or `x`, and `cross-env`. In any
-      other form (`npx dotenv vitest`, `yarn workspaces foreach`, `node --import`) a `-t` that names one is refused. The word
-      `vitest` or `ravenseat` later in another program's line changes nothing.
-    - The search may have only plain flags, such as `-l`, `-n`, `-i`, `-r` for grep (`-rn` too), `/i` for findstr and
-      `-SimpleMatch` for Select-String. With any other flag, before or after the pattern (`-e`, `-g`, `--file=x`, `-A1`, `/c:x`),
-      every word counts, so it passes only as a plain read (`rg "queue.json" -g "*.js" | sort`, not into `xargs`).
+      flag (`pnpm --filter web`, `npm --prefix web`, `yarn workspace web`), a common flag without a value (`npx -y`, `pnpm -r`), one
+      `exec`, `run`, `dlx` or `x`, and `cross-env`. In any other form (`npx dotenv vitest`, `yarn workspaces foreach`, `node --import`,
+      `npx --cache x vitest`: write a flag with a value as `--cache=x`) a `-t` that names one is refused. So it is after `-p x`, and
+      `--package x` for `pnpm`, `yarn` and `bun`, when `x` is not `vitest` or `jest`; `npx -p x` is fine. The word `vitest` or
+      `ravenseat` later in another program's line changes nothing.
+    - The search may have plain flags, such as `-l`, `-n`, `-i`, `-r` for grep (`-rn` too), `/i` for findstr and `-SimpleMatch` for
+      Select-String, and these with a value: `-m`, `-A`, `-B` and `-C` with a number (`grep`, `rg`, `git grep`), `-g`, `--glob`, `-t` and
+      `--type` (`rg`), `--include` and `--exclude` (`grep`). The value is no pattern, so one that names a queue file counts. With any
+      other flag, before or after the pattern (`-e`, `--file=x`, `-nA1`, `/c:x`), every word counts, so it passes only as a plain
+      read (`grep -e "queue.json" a.md | sort`, not into `xargs`).
 
     What `ravenseat bisect --cmd` runs is no text. A text with an escaped quote in it passes only in a plain
     `git commit` or `ravenseat` call, with no `git -c`, variable or other program in front. Put such a text in single quotes:
@@ -133,8 +137,9 @@ registers a hook or writes a file.
   line (a glob, a script file, a list of names saved in a file). Some lines that name one can pass too: a commit message or
   `ravenseat` text with a backslash before a quote, which PowerShell ends earlier than bash; a text in single quotes run
   by `cmd`, which does not read them as quotes; a message or text whose command prints it into a pipe
-  (`git commit -m "..." | xargs ...`); a search whose pattern flag is in a variable or has a long dash, which PowerShell reads
-  as a plain one, so that the file is taken for the pattern; and a program or an npm script of your own that is called
+  (`git commit -m "..." | xargs ...`); a search with a pattern flag, or another word before the file, that is only known when
+  the line runs (a variable, a substitution, a brace list, an unquoted `*`), or with a long dash, which PowerShell reads as a plain
+  one, so that the file is taken for the pattern; and a program or an npm script of your own that is called
   `vitest` or `jest`.
 - Read-only for now, for every task: the hooks have not been tried in a real Antigravity run, and whether they fire
   inside its subagents is open. So the printed line never gives write tools or a `share`/`branch` workspace,
