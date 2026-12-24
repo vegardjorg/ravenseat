@@ -80,7 +80,8 @@ a default.
 | `telegram` | `question.opened`, `question.answered`, `task.created`, `task.status-changed` | sends each owner question and proposed task to your private Telegram chat, and takes a tap or a reply as your answer. Needs the power `owner-answer`, see [below](#telegram) | `TELEGRAM_BOT_TOKEN` | no |
 
 One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead. The note is one
-quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It never goes into a mission.
+quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It never goes into a mission. On the Plugins tab the same
+choice is the checkbox "Stop the step instead of only a note", before you turn the plugin on or while it is on.
 
 ### What the local checks read
 

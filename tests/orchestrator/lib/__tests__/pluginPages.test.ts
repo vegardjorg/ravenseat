@@ -13,7 +13,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { PAGE_CSP, pageAnswer, pageRows } from '../../../../plugin/scripts/orchestrator/queue-board/api/pluginPages.mjs';
-import { pluginLog, pluginsList } from '../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs';
+import { pluginAction, pluginLog, pluginsList } from '../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs';
 
 const PM = createRequire(import.meta.url)(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', 'pluginManifest.js'));
 
@@ -70,6 +70,23 @@ describe('the log of an updated plugin (queue-board/api/hooks.mjs logMask)', () 
     fs.writeFileSync(path.join(p.root, 'hooks.log'), `${[row(at(-60_000)), row(undefined), row(at(60_000))].join('\n')}\n`);
     const { rows } = pluginLog({ root: p.root, configFile: p.configFile, folder: p.root, env: { OLD_PLACE: value } });
     expect(rows.map((r: { note: string }) => r.note)).toEqual([`to ${value}`, 'to [the value of OLD_PLACE]', 'to [the value of OLD_PLACE]']);
+  });
+});
+
+describe("the Plugins tab's blocking choice on the server (pluginAction, pluginsList)", () => {
+  it('on with block turns it on with --block and the list says so; on without it, or off, takes it away', async () => {
+    const p = project({ on: false, plugin: manifest({ events: ['before.merge'], canBlock: true }) });
+    const o = { ...p, folder: p.root, env: {} };
+    const press = async (b: object) => {
+      const r = (await pluginAction({ name: 'ping', ...b }, o as never)) as { status: number };
+      const [x] = (pluginsList(o) as { installed: { on: string[]; blocking: boolean }[] }).installed;
+      return [r.status, x.on, x.blocking];
+    };
+    expect(await press({ do: 'on', block: true })).toEqual([200, ['before.merge'], true]);
+    expect(await press({ do: 'on', block: false })).toEqual([200, ['before.merge'], false]);
+    expect(await press({ do: 'on', block: 'yes' })).toEqual([400, ['before.merge'], false]);
+    expect(await press({ do: 'on', block: true })).toEqual([200, ['before.merge'], true]);
+    expect(await press({ do: 'off' })).toEqual([200, [], false]);
   });
 });
 
