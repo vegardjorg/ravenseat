@@ -56,6 +56,7 @@ const GI = require('./lib/githubIssues.js');
 const QA = require('./lib/queueArchive.js');
 const AA = require('./lib/approvalAsk.js');
 const PG = require('./lib/pushGuard.js');
+const HP = require('./lib/hostProcess.js');
 
 // The GitHub write log, from the register (lib/store/families.js, family 'gh-write-ledger').
 const LEDGER = path.join(FOLDER, require('./lib/store/families.js').family('gh-write-ledger').file);
@@ -156,8 +157,7 @@ async function confirmed(label, summary) {
 // QUEUE_POST_PROCESSES: a JSON list of { pid, ppid, name, cmd } instead of the machine's (tests); honoured only with
 // QUEUE_GH, so it never judges a real gh. With QUEUE_GH alone (the gh test module) the check is skipped: that module,
 // not gh, does the post.
-const CLAUDE_PROCESS = /^claude(?:\.exe)?$/i;
-const CLAUDE_CLI = /@anthropic-ai[\\/]claude-code[\\/]/i;
+const { exe: CLAUDE_PROCESS, script: CLAUDE_CLI } = HP.PROGRAMS.claude;
 const LITERAL_POST = /--post\b/i;
 
 /** The process list for the walk, or null when it cannot be read. */
@@ -169,37 +169,7 @@ function processTree() {
       return null;
     }
   }
-  try {
-    if (process.platform === 'win32') {
-      // One process query, then only the chain above this process goes back (the whole list's JSON is large).
-      const script =
-        '[Console]::OutputEncoding = [Text.Encoding]::UTF8; $p = ' +
-        Number(process.ppid) +
-        '; $all = @{}; foreach ($x in (Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine)) { $all[[int]$x.ProcessId] = $x }; ' +
-        '$out = @(); for ($i = 0; $i -lt 64 -and $p; $i++) { $o = $all[[int]$p]; ' +
-        'if (-not $o) { break }; $out += [pscustomobject]@{ pid = $o.ProcessId; ppid = $o.ParentProcessId; name = $o.Name; cmd = $o.CommandLine }; ' +
-        'if ($o.ParentProcessId -eq $p) { break }; $p = $o.ParentProcessId }; ConvertTo-Json -InputObject $out -Compress';
-      const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-        encoding: 'utf8',
-        timeout: 45_000,
-        windowsHide: true,
-        maxBuffer: 16 * 1024 * 1024,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      });
-      const parsed = JSON.parse(out || '[]');
-      return Array.isArray(parsed) ? parsed : [parsed];
-    }
-    // -ww: the whole command line (ps cuts it to the screen width otherwise, and the --post may be in the cut part).
-    const out = execFileSync('ps', ['-ww', '-eo', 'pid=,ppid=,comm=,args='], { encoding: 'utf8', timeout: 45_000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
-    const list = [];
-    for (const l of out.split('\n')) {
-      const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(l);
-      if (m) list.push({ pid: Number(m[1]), ppid: Number(m[2]), name: m[3], cmd: m[4] });
-    }
-    return list;
-  } catch {
-    return null;
-  }
+  return HP.readProcesses();
 }
 
 /**
@@ -214,16 +184,10 @@ function postLineRefusal() {
   const optIn = CONFIG?.approvals?.postOutsideClaude === true;
   const list = processTree();
   if (!Array.isArray(list)) return optIn ? null : 'the process tree could not be read to see the command line Claude Code ran';
-  const byPid = new Map(list.filter((p) => p && Number.isFinite(Number(p.pid))).map((p) => [Number(p.pid), p]));
   const isClaude = (p) => CLAUDE_PROCESS.test(path.basename(String(p.name ?? '').replace(/\\/g, '/'))) || CLAUDE_CLI.test(String(p.cmd ?? ''));
   // The chain from the parent up to the root. The OUTERMOST Claude Code process counts: a line can start a copy of a
   // shell named claude below it, never above it.
-  const chain = [];
-  const seen = new Set();
-  for (let at = byPid.get(Number(process.ppid)); at && chain.length < 64 && !seen.has(Number(at.pid)); at = byPid.get(Number(at.ppid))) {
-    seen.add(Number(at.pid));
-    chain.push(at);
-  }
+  const chain = HP.chainAbove(list);
   let top = -1;
   chain.forEach((p, i) => {
     if (isClaude(p)) top = i;

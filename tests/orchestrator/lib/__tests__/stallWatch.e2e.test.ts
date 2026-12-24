@@ -4,7 +4,8 @@
 //   - `pulse-check --stale <min>` is read-only and exits 17 on a stale pulse, 0 on a fresh one (criterion 1);
 //   - `run --once` refuses with exit 18 while a bound orchestrator pulsed within --live-min (criterion 3);
 //   - `pulse-check --stale <min> --tick` on a drained queue sends nothing and starts no tick (criterion 4).
-//   - HN-1: `orchestrator pulse` records the host client in the same marker (--host, refusal, same-session carry-over).
+//   - HN-1: `orchestrator pulse` records the host client in the same marker (--host, refusal, same-session carry-over);
+//     HOST-ID-1: under a codex program it stops, and the other commands go on with the marker unchanged.
 // The rules themselves are unit tested in stallWatch.test.ts (and the host rules in clientContract.test.ts).
 // =============================================================
 import { execFile, execFileSync } from 'node:child_process';
@@ -78,7 +79,7 @@ function setup({ cursor, drained = false }: { cursor: object; drained?: boolean 
         .sort()
         .map((f) => [f, fs.statSync(path.join(folder, f)).isFile() ? fs.readFileSync(path.join(folder, f), 'utf8') : 'dir']),
     );
-  return { folder, alertFile, run, snapshot };
+  return { folder, alertFile, env, run, snapshot };
 }
 
 describe('stall watch through the CLI (STALL-1)', { concurrent: true, timeout: 120_000 }, () => {
@@ -172,12 +173,74 @@ describe('the orchestrator marker records the host (HN-1)', { concurrent: true, 
     expect(same.code, same.out).not.toBe(0);
     expect(same.out).toMatch(REFUSED);
     expect(marker(s.folder)).toBe(before);
-    // ... while a new session records the default host, and its next pulse without --host keeps it.
-    const fresh = await s.run(['orchestrator', 'pulse', '--session', 'orch 2'], NO_HOST);
+    // ... while a new session records the default host, and its next pulse without --host keeps it. (From a recorded codex
+    // that depends on the programs above the command, HOST-ID-1: clientContract.test.ts.)
+    const n = setup({ cursor: { session: 'orch', updated: minAgo(5), event: 'pulse' } });
+    const fresh = await n.run(['orchestrator', 'pulse', '--session', 'orch 2'], NO_HOST);
     expect(fresh.code, fresh.out).toBe(0);
-    expect(JSON.parse(marker(s.folder))).toMatchObject({ session: 'orch 2', host: 'claude' });
-    const again = await s.run(['orchestrator', 'pulse', '--session', 'orch 2'], NO_HOST);
+    expect(JSON.parse(marker(n.folder))).toMatchObject({ session: 'orch 2', host: 'claude' });
+    const again = await n.run(['orchestrator', 'pulse', '--session', 'orch 2'], NO_HOST);
     expect(again.code, again.out).toBe(0);
-    expect(JSON.parse(marker(s.folder))).toMatchObject({ session: 'orch 2', host: 'claude' });
+    expect(JSON.parse(marker(n.folder))).toMatchObject({ session: 'orch 2', host: 'claude' });
+  });
+
+  // HOST-ID-1 through the real entry and the real process list: a program named codex starts the command. The programs
+  // are small scripts behind node (codex.js, claude.js), which is how an npm install of either client runs.
+  const under = (s: ReturnType<typeof setup>, programs: string[], args: string[]) =>
+    new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+      const files = programs.map((name) => {
+        const file = path.join(s.folder, `${name}.js`);
+        fs.writeFileSync(
+          file,
+          "const r = require('node:child_process').spawnSync(process.execPath, process.argv.slice(2), { stdio: 'inherit', windowsHide: true });\nprocess.exit(r.status ?? 1);\n",
+        );
+        return file;
+      });
+      execFile(process.execPath, [...files, QUEUE_MJS, ...args], { cwd: path.join(s.folder, 'repo'), env: { ...s.env, ...NO_HOST }, timeout: 90_000, encoding: 'utf8' }, (error, stdout, stderr) => {
+        resolve({ code: error ? (typeof error.code === 'number' ? error.code : null) : 0, stdout, stderr });
+      });
+    });
+
+  it('orchestrator pulse stops when a codex program is above it, also with a claude program in between', async () => {
+    const s = setup({ cursor: { session: 'orch', updated: minAgo(5), event: 'pulse', host: 'claude' } });
+    const before = marker(s.folder);
+    for (const programs of [['codex'], ['codex', 'claude']]) {
+      const r = await under(s, programs, ['orchestrator', 'pulse', '--session', 'orch 2', '--host', 'claude']);
+      expect(r.code, r.stdout + r.stderr).toBe(1);
+      expect(r.stderr).toMatch(/This command runs under "codex", so it cannot make "claude" the orchestrator's host/);
+      expect(marker(s.folder)).toBe(before);
+    }
+  });
+
+  it('start, set, fill and pulse-check go on: the recorded host is unchanged, and one line says so', async () => {
+    const s = setup({ cursor: { session: 'orch', updated: minAgo(5), event: 'pulse', host: 'claude' } });
+    seedQueue(s.folder, { tasks: [{ id: 'EX-1', title: 'A small thing', mission: 'Change one line.', class: 'K', domain: 'docs', project: 'example', status: 'waiting' }] });
+    const before = marker(s.folder);
+    const status = () => JSON.parse(fs.readFileSync(path.join(s.folder, 'queue.json'), 'utf8')).tasks[0].status;
+    for (const [args, after] of [
+      [['start', 'EX-1'], 'running'],
+      [['set', 'EX-1', 'review'], 'review'],
+      [['fill', '--scratchpad', s.folder], 'review'],
+      [['pulse-check'], 'review'],
+    ] as const) {
+      const r = await under(s, ['codex'], [...args, '--session', 'orch 2']);
+      expect(r.code, r.stdout + r.stderr).toBe(0);
+      expect(r.stderr.match(/NOTE: the orchestrator marker is unchanged \(host claude\): This command runs under "codex"/g), r.stderr).toHaveLength(1);
+      expect(status()).toBe(after);
+      expect(marker(s.folder)).toBe(before);
+    }
+  });
+
+  // receive, resume and triage need a delivered track to get that far; they go through the same not-strict call.
+  it('only orchestrator pulse makes the strict call', () => {
+    const cli = path.join(path.dirname(QUEUE_MJS), 'cli');
+    const callers = (fs.readdirSync(cli, { recursive: true }) as string[])
+      .filter((f) => f.endsWith('.mjs') && path.basename(f) !== 'context.mjs')
+      .map((f) => ({ f: f.replace(/\\/g, '/'), calls: fs.readFileSync(path.join(cli, f), 'utf8').match(/^.*\bpulseCursor\(.*$/gm) ?? [] }))
+      .filter((x) => x.calls.length);
+    expect(callers.map((x) => x.f).sort()).toEqual([
+      'merge/receiveChecks.mjs', 'merge/receiveRecord.mjs', 'orchestrator.mjs', 'pulseCheck.mjs', 'run.mjs', 'taskEdit.mjs', 'triage.mjs',
+    ]);
+    expect(callers.filter((x) => x.calls.some((c) => c.includes('strict'))).map((x) => x.f)).toEqual(['orchestrator.mjs']);
   });
 });

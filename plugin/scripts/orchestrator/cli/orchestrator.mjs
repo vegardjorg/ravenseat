@@ -246,7 +246,8 @@ export function cmdOrchestrator() {
   const [under] = positional(1, ['--session', '--event', '--host']);
   if (under === 'pulse') {
     // HN-1: the pulse records the host client (--host, RAVENSEAT_HOST, the same session's, else the default); a client
-    // that cannot host is refused with host()'s message and the cursor is left as it was.
+    // that cannot host is refused with host()'s message and the cursor is left as it was. HOST-ID-1: so is a claim to be
+    // Claude Code from under another client (lib/clients/index.js cursorHost).
     let m = null;
     try {
       m = pulseCursor(val('--event') ?? 'pulse', { strict: true });

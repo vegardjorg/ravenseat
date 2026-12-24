@@ -1,0 +1,82 @@
+// =============================================================
+// hostProcess.test.ts: the programs above a command (lib/hostProcess.js, HOST-ID-1), on process lists passed in.
+//
+// The first block is the question the guard stands on: does the chain on Windows tell the owner's own terminal from an
+// agent's shell? The lists are written by hand in the shape readProcesses returns; no process is started here. The claim
+// rules on top are in clientContract.test.ts, and the real walk through the CLI in stallWatch.e2e.test.ts.
+// =============================================================
+import { describe, expect, it } from 'vitest';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const HP = require('../../../../plugin/scripts/orchestrator/lib/hostProcess.js');
+
+type Row = { name: string; cmd?: string; started?: number };
+/** A chain, nearest first: each row's parent is the next one, and the last one's parent (pid 1) has exited. */
+const chain = (...rows: Row[]) => rows.map((r, i) => ({ pid: 100 + i, ppid: i === rows.length - 1 ? 1 : 101 + i, cmd: r.name, ...r }));
+const above = (...rows: Row[]) => HP.programsAbove(chain(...rows), { pid: 100 });
+
+const PWSH = { name: 'powershell.exe' };
+const BASH = { name: 'bash.exe', cmd: '"C:\\Program Files\\Git\\bin\\bash.exe" -c "ravenseat orchestrator pulse"' };
+const WT = { name: 'WindowsTerminal.exe' };
+const DESKTOP = { name: 'explorer.exe', cmd: 'C:\\WINDOWS\\Explorer.EXE' };
+const CLAUDE = { name: 'claude.exe', cmd: 'claude --continue' };
+const CODEX = { name: 'codex.exe', cmd: 'codex.exe exec' };
+const CODEX_NODE = { name: 'node.exe', cmd: '"C:\\Program Files\\nodejs\\node.exe" "C:\\npm\\node_modules\\@openai\\codex\\bin\\codex.js" exec' };
+const AGY = { name: 'agy.exe', cmd: 'C:\\Users\\x\\AppData\\Local\\agy\\bin\\agy.exe -p' };
+
+describe('the owner\'s terminal and an agent\'s shell on Windows', () => {
+  it('the owner\'s own terminal: no client, and the chain reaches the terminal or the desktop', () => {
+    expect(above(PWSH, WT, DESKTOP)).toEqual({ clients: [], complete: true });
+    expect(above({ name: 'cmd.exe' }, DESKTOP)).toEqual({ clients: [], complete: true });
+  });
+
+  it('an agent\'s shell in the same terminal: the client is above it', () => {
+    expect(above(BASH, CLAUDE, PWSH, WT, DESKTOP)).toEqual({ clients: ['claude'], complete: true });
+    expect(above(PWSH, CODEX, CODEX_NODE, { name: 'cmd.exe' }, WT, DESKTOP)).toEqual({ clients: ['codex'], complete: true });
+    expect(above(PWSH, AGY, PWSH, WT, DESKTOP)).toEqual({ clients: ['antigravity'], complete: true });
+  });
+
+  it('a shell whose starter has exited is not the owner\'s terminal: the chain is not complete', () => {
+    expect(above(BASH)).toEqual({ clients: [], complete: false });
+    expect(above(BASH, { name: 'svchost.exe' }, { name: 'services.exe' }, { name: 'wininit.exe' })).toEqual({ clients: [], complete: false });
+  });
+
+  it('a new program with an exited parent\'s number is not the parent (it started after the child)', () => {
+    expect(above({ ...BASH, started: 2000 }, { ...DESKTOP, started: 5000 })).toEqual({ clients: [], complete: false });
+    expect(above({ ...BASH, started: 5000 }, { ...DESKTOP, started: 2000 })).toEqual({ clients: [], complete: true });
+  });
+
+  it('a list that cannot be read, or that lacks the parent, is unclear', () => {
+    for (const list of [null, undefined, [], chain(PWSH, DESKTOP)])
+      expect(HP.programsAbove(list, { pid: 7 })).toEqual({ clients: [], complete: false });
+  });
+});
+
+describe('which program is a client', () => {
+  it('codex is seen when a Claude Code process is nearer, and each client is named once', () => {
+    expect(above(BASH, CLAUDE, BASH, CODEX, CODEX_NODE, WT, DESKTOP).clients).toEqual(['claude', 'codex']);
+  });
+
+  it('a client behind node or bun is seen by its script, also after node\'s own flags', () => {
+    const id = (cmd: string, name = 'node') => HP.clientOfProcess({ name, cmd });
+    expect(HP.clientOfProcess(CODEX_NODE)).toBe('codex');
+    expect(id('node /usr/local/bin/codex exec')).toBe('codex');
+    expect(id('node --max-old-space-size=4096 --require /x/hook.js /usr/lib/node_modules/@openai/codex/bin/codex.js')).toBe('codex');
+    expect(id('/usr/bin/node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js', 'MainThread')).toBe('claude');
+    expect(id('bun /home/x/bin/agy', 'bun')).toBe('antigravity');
+  });
+
+  it('a client\'s name in the text of a command is not a client', () => {
+    expect(HP.clientOfProcess({ name: 'bash.exe', cmd: 'bash -c "cat node_modules/@openai/codex/README.md; codex --version"' })).toBeNull();
+    expect(HP.clientOfProcess({ name: 'node', cmd: 'node queue.mjs orchestrator pulse --host codex' })).toBeNull();
+    expect(HP.clientOfProcess({ name: 'node', cmd: 'node lib/clients/codex/index.js' })).toBeNull();
+    expect(HP.clientOfProcess({ name: undefined, cmd: undefined })).toBeNull();
+  });
+
+  it('macOS and Linux: the chain always ends at pid 1, so it must hold a terminal', () => {
+    const INIT = { name: 'systemd', cmd: '/sbin/init' };
+    expect(above({ name: 'bash' }, { name: 'gnome-terminal-' }, INIT)).toEqual({ clients: [], complete: true });
+    expect(above({ name: '-zsh' }, { name: 'login' }, { name: '/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal' })).toEqual({ clients: [], complete: true });
+    expect(above({ name: 'bash' }, INIT)).toEqual({ clients: [], complete: false });
+  });
+});

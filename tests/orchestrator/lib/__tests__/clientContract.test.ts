@@ -14,7 +14,9 @@ import path from 'node:path';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const MD = require('../../../../plugin/scripts/orchestrator/lib/logic/missionDescriptor.js');
+const HP = require('../../../../plugin/scripts/orchestrator/lib/hostProcess.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const MD =require('../../../../plugin/scripts/orchestrator/lib/logic/missionDescriptor.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AT = require('../../../../plugin/scripts/orchestrator/lib/logic/attempt.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -235,14 +237,16 @@ describe('currentHost and the takeover host (HN-1)', () => {
   });
 
   it('the takeover records the host: --host, else RAVENSEAT_HOST, else the same session\'s, else the default', () => {
-    expect(CL.cursorHost({ env: {} })).toBe(defaultId);
-    expect(CL.cursorHost({ flag: ' CLAUDE ', env: {} })).toBe('claude');
-    expect(CL.cursorHost({ env: { RAVENSEAT_HOST: 'claude' } })).toBe('claude');
+    // The programs above the command, as a real Claude Code session has them (HOST-ID-1; the refusals are below).
+    const above = () => ({ clients: ['claude'], complete: true });
+    expect(CL.cursorHost({ env: {}, above })).toBe(defaultId);
+    expect(CL.cursorHost({ flag: ' CLAUDE ', env: {}, above })).toBe('claude');
+    expect(CL.cursorHost({ env: { RAVENSEAT_HOST: 'claude' }, above })).toBe('claude');
     // The same session keeps the recorded host; a new session (or an expired cursor) is the default again.
-    expect(CL.cursorHost({ env: {}, previous: { host: 'claude' }, sameSession: true })).toBe('claude');
-    expect(CL.cursorHost({ env: {}, previous: { host: 'antigravity' }, sameSession: false })).toBe(defaultId);
+    expect(CL.cursorHost({ env: {}, previous: { host: 'claude' }, sameSession: true, above })).toBe('claude');
+    expect(CL.cursorHost({ env: {}, previous: { host: 'antigravity' }, sameSession: false, above })).toBe(defaultId);
     // What the takeover writes is what currentHost reads back.
-    writeCursor({ session: 's', host: CL.cursorHost({ flag: defaultId, env: {} }) });
+    writeCursor({ session: 's', host: CL.cursorHost({ flag: defaultId, env: {}, above }) });
     expect(CL.currentHost()).toBe(defaultId);
     expect(CL.host(CL.currentHost())).toBe(adapters[0]);
   });
@@ -279,6 +283,75 @@ describe('currentHost and the takeover host (HN-1)', () => {
     expect(CL.sameTurnLines([d], [helper])).toEqual(adapters[0].sameTurnBlock([adapters[0].dispatch(d), helper]));
     expect(CL.runsAsAgent(undefined)).toBe(true);
     expect(CL.runsAsAgent('codex')).toBe(false);
+  });
+});
+
+// HOST-ID-1 (owner decision om-901cafd0f9ea): the default client is a claim whichever way it comes, and the programs
+// above the command must fit it. The lists go through lib/hostProcess.js programsAbove (its own rules: hostProcess.test.ts).
+describe('a claim to be Claude Code (HOST-ID-1)', () => {
+  const up = (...names: string[]) => () =>
+    HP.programsAbove(names.map((name, i) => ({ pid: 10 + i, ppid: i === names.length - 1 ? 1 : 11 + i, name, cmd: name })), { pid: 10 });
+  const DESK = ['WindowsTerminal.exe', 'explorer.exe'];
+  const CLAUDE_CODE = up('bash.exe', 'claude.exe', ...DESK);
+  const OWN_TERMINAL = up('powershell.exe', ...DESK);
+  const ORPHAN = up('bash.exe');
+  const UNREADABLE = () => HP.programsAbove(null);
+  /** Every way to claim: the flag, the variable, and neither (a pulse under a new session name falls back to it). */
+  const CLAIMS = [
+    ['--host claude', { flag: 'claude', env: {} }],
+    ['RAVENSEAT_HOST=claude', { env: { RAVENSEAT_HOST: 'claude' } }],
+    ['a new session name', { env: {} }],
+  ] as const;
+  const RECORDS = [null, { session: 'old', host: 'claude' }, { session: 'old', host: 'codex' }, { session: 'old', host: 'antigravity' }];
+
+  it.each(CLAIMS)('%s is refused with codex or agy above, also with a Claude Code process in between', (_, claim) => {
+    for (const previous of RECORDS)
+      for (const [client, exe] of [['codex', 'codex.exe'], ['antigravity', 'agy.exe']])
+        for (const above of [up('powershell.exe', exe, ...DESK), up('bash.exe', 'claude.exe', 'bash.exe', exe, ...DESK), up('bash.exe', exe)])
+          expect(() => CL.cursorHost({ ...claim, previous, session: 'new', above })).toThrow(`runs under "${client}"`);
+  });
+
+  it.each(CLAIMS)('%s changes a recorded non-Claude host from Claude Code or the owner\'s terminal, not from an unclear chain', (_, claim) => {
+    for (const host of ['codex', 'antigravity']) {
+      const o = { ...claim, previous: { session: 'old', host }, session: 'new' };
+      expect(CL.cursorHost({ ...o, above: CLAUDE_CODE })).toBe('claude');
+      expect(CL.cursorHost({ ...o, above: OWN_TERMINAL })).toBe('claude');
+      for (const above of [ORPHAN, UNREADABLE, up('bash.exe', 'claude.exe')])
+        expect(() => CL.cursorHost({ ...o, above })).toThrow(`The recorded host is "${host}"`);
+    }
+  });
+
+  it('RAVENSEAT_HOST=claude does not override a recorded non-Claude host', () => {
+    const env = { RAVENSEAT_HOST: 'claude' };
+    expect(CL.currentHost({ env, cursor: { host: 'codex' } })).toBe('codex');
+    expect(CL.currentHost({ env, cursor: { host: 'antigravity' } })).toBe('antigravity');
+    expect(CL.currentHost({ env, cursor: null })).toBe('claude');
+    // The same session keeps codex, which cannot host, so nothing is recorded; not even from Claude Code itself.
+    expect(() => CL.cursorHost({ env, previous: { session: 's', host: 'codex' }, sameSession: true, session: 's', above: CLAUDE_CODE })).toThrow(
+      /Client "codex" cannot host/,
+    );
+  });
+
+  it('never: a changed result for a Claude Code session, also when its chain cannot be read', () => {
+    for (const [, claim] of CLAIMS)
+      for (const previous of [null, { session: 'old' }, { session: 'old', host: 'claude' }])
+        for (const above of [CLAUDE_CODE, OWN_TERMINAL, ORPHAN, UNREADABLE])
+          expect(CL.cursorHost({ ...claim, previous, session: 'new', above })).toBe('claude');
+  });
+
+  it('never: a process walk when the host and the session name are the same as in the record', () => {
+    let walks = 0;
+    const above = () => {
+      walks++;
+      return CLAUDE_CODE();
+    };
+    const previous = { session: 's', host: 'claude' };
+    for (const [, claim] of CLAIMS)
+      for (const sameSession of [true, false]) CL.cursorHost({ ...claim, previous, sameSession, session: 's', above });
+    expect(walks).toBe(0);
+    CL.cursorHost({ env: {}, previous, session: 'new', above });
+    CL.cursorHost({ env: {}, previous: { session: 's' }, sameSession: true, session: 's', above });
+    expect(walks).toBe(2);
   });
 });
 

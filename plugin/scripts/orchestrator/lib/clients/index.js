@@ -163,15 +163,33 @@ function recordedHost(folder) {
  * cli/context.mjs pulseCursor), else the default client. WHY a stored answer: the CLI, the board and the hooks run in
  * separate processes and must agree on one host. It returns only the id: host(currentHost()) still refuses a client
  * without `host: true` or an unknown one, so a hand-edited cursor or a wrong variable never makes a non-host the host.
+ * HOST-ID-1: the variable set to the default client never overrides another recorded host (the caller's own word).
  * @param {{ env?: object, cursor?: object|null, folder?: string }} [opts] env (default process.env); cursor: the
  *   parsed cursor (default: read from folder, default the data folder)
  * @returns {string}
  */
 function currentHost({ env = process.env, cursor, folder } = {}) {
   const fromEnv = hostIdOf(env?.[HOST_ENV]);
-  if (fromEnv) return fromEnv;
+  if (fromEnv && fromEnv !== ADAPTERS[0].id) return fromEnv;
   const recorded = cursor !== undefined ? hostIdOf(cursor?.host) : recordedHost(folder);
   return recorded || ADAPTERS[0].id;
+}
+
+/**
+ * Why a claim to be the default client is refused, or null (HOST-ID-1, owner decision om-901cafd0f9ea). Another client
+ * anywhere above the command refuses it, also with the default client's own program nearer. An unclear chain (cut, or
+ * not readable) refuses it only while another client is the recorded host; else it is accepted, as before the check.
+ * @param {{ clients: string[], complete: boolean }} above lib/hostProcess.js programsAbove
+ * @param {string} recorded the recorded host id ('' for none)
+ */
+function claimRefusal(above, recorded) {
+  const claim = ADAPTERS[0].id;
+  const from = `Run it from ${claim} or from your own terminal.`;
+  const other = above.clients.find((x) => x !== claim);
+  if (other) return `This command runs under "${other}", so it cannot make "${claim}" the orchestrator's host. ${from}`;
+  if (recorded && recorded !== claim && !above.complete)
+    return `The recorded host is "${recorded}", and the programs above this command do not show who started it, so the host does not change to "${claim}". ${from}`;
+  return null;
 }
 
 /**
@@ -179,12 +197,26 @@ function currentHost({ env = process.env, cursor, folder } = {}) {
  * cursor's host while the same session keeps the cursor, else the default client. A new session without a flag or
  * variable is the default again, so an old host never sticks to a later takeover. Throws host()'s error for a client
  * without `host: true` or an unknown one, so the cursor never names a client that cannot host.
- * @param {{ flag?: string|null, env?: object, previous?: object|null, sameSession?: boolean }} [opts]
+ *
+ * HOST-ID-1: the default client is a claim whichever way it comes (flag, variable or fallback), and a claim the programs
+ * above the command do not support throws (claimRefusal). They are looked up only when the host or the session name
+ * differs from the record. RAVENSEAT_HOST naming the default is ignored while another client is recorded.
+ * @param {{ flag?: string|null, env?: object, previous?: object|null, sameSession?: boolean, session?: string|null,
+ *   above?: () => { clients: string[], complete: boolean } }} [opts] session: the session name about to be recorded;
+ *   above: the lookup (default: this machine's process list; tests)
  * @returns {string}
  */
-function cursorHost({ flag = null, env = process.env, previous = null, sameSession = false } = {}) {
-  const id = hostIdOf(flag) || hostIdOf(env?.[HOST_ENV]) || (sameSession ? hostIdOf(previous?.host) : '') || ADAPTERS[0].id;
-  return host(id).id;
+function cursorHost({ flag = null, env = process.env, previous = null, sameSession = false, session = null, above = null } = {}) {
+  const claim = ADAPTERS[0].id;
+  const recorded = hostIdOf(previous?.host);
+  let fromEnv = hostIdOf(env?.[HOST_ENV]);
+  if (fromEnv === claim && recorded && recorded !== claim) fromEnv = '';
+  const id = host(hostIdOf(flag) || fromEnv || (sameSession ? recorded : '') || claim).id;
+  if (id !== claim || (recorded === claim && session != null && previous.session === session)) return id;
+  const HP = require('../hostProcess.js');
+  const why = claimRefusal(above ? above() : HP.programsAbove(HP.readProcesses()), recorded);
+  if (why) throw new Error(why);
+  return id;
 }
 
 /**
