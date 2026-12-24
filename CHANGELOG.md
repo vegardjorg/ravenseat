@@ -38,6 +38,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A security design or architecture finding you have answered with a ready-made choice or a short plain yes is not asked about again in the next fix round, as long as the finding is unchanged and the hard limit is not reached.
 - The notes of your merge checks show in the merge output, `migration-safety` also reads Knex, Rails, Alembic and Django, `bundle-size` measures the task's own build, `bootstrap-codegen` no longer makes Drizzle migrations, and `plugins enable` names a missing key or an older copy.
 - The Linear and Jira plugins keep every link when tasks are added at the same time and finish later what failed while the service was down, never with a second issue. The Slack, Discord and ntfy plugins try once more after a short outage, and Slack and Discord both tell you when the queue is idle and when it needs you
+- You are no longer asked about a plugin's push power when Claude writes a note that mentions `plugins update`, and a yes with a limit, or one stored by `ravenseat apply`, no longer counts for later fix rounds.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.

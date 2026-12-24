@@ -5,7 +5,8 @@
 // Locks: (1) a plugin with the star gets every logged row once, in order; (2) a plugin never gets an event it caused, also
 // through a second plugin; (3) no watching plugin: no reader; (4) the failure paths: five failed batches in a row pause only
 // that plugin, a killed reader's position is taken up, an archived or cut log gives no event twice, one reader per project,
-// a hung plugin is ended with what it started; (5) the log is never changed.
+// a hung plugin is ended with what it started; (5) the log is never changed; (6) a push a plugin asked for is part of its
+// run, and a reader that stops ends the wait for it.
 // Unit level: temp folders, the test's own clock and a stub for the plugin's run; no process. The same with real
 // processes (a queue command, the reader twice at once, a hung plugin with a child): __tests__/statusCli.test.ts.
 // =============================================================
@@ -54,6 +55,7 @@ function project(watch: Record<string, string[]>) {
       hooks: () => p.hooks,
       now: () => p.now,
       start: p.start,
+      direct: p.direct,
       runOne: async (w: Any, batch: Any, via: string) => {
         p.sent.push({ to: w.name, batch, via });
         return p.answer(w, batch);
@@ -411,6 +413,67 @@ describe('when the reader ends', () => {
     expect(await run).toMatchObject({ exit: null, timedOut: false });
     stop();
     expect(killed).toEqual([4243]);
+  });
+});
+
+// PLUGIN-ASK-1. The push itself: pluginPush.test.ts; with the real git: autoPushRun.test.ts.
+describe('a push a plugin asked for is part of its run', () => {
+  /** A plugin with push-override whose batch asks for a push, looked at until the batch is on its way. The git is a stub. */
+  const pushing = async (direct: Any = {}, before: (folder: string) => void = () => {}) => {
+    const p = project({ bot: ['*'] });
+    before(p.folder);
+    p.hooks['*'][0].may = ['push-override'];
+    fs.mkdirSync(path.join(p.root, '.git'));
+    fs.writeFileSync(path.join(p.root, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', remote: 'origin', dataFolder: 'q', hooks: p.hooks }));
+    p.answer = () => ({ ...OK, stdout: JSON.stringify({ 'push-override': { branch: 'main' } }) });
+    const ok = { ...OK, stdout: '', stderr: '' };
+    p.pushRuns = new Promise((begun: Any) => {
+      const run = ({ argv }: Any) => (argv[1] === 'push' ? new Promise((r) => ((p.endPush = () => r(ok)), begun())) : Promise.resolve(ok));
+      p.direct = { cwd: p.root, env: {}, run, ...direct };
+    });
+    p.results = () => fs.readFileSync(path.join(p.folder, 'hooks.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).result);
+    const pump = p.pump();
+    await p.look(pump);
+    p.add(p.row());
+    p.now += 10_000;
+    pump.tick();
+    return { p, pump };
+  };
+
+  it('settle() waits for it, and the reader does not end before it is done', async () => {
+    const { p, pump } = await pushing();
+    let settled = false;
+    const wait = pump.settle().then(() => (settled = true));
+    await p.pushRuns;
+    await new Promise((r) => setImmediate(r));
+    expect(settled).toBe(false);
+    p.now += PP.QUIET_MS;
+    expect(pump.tick()).toBeNull();
+    p.endPush();
+    await wait;
+    expect(p.results()).toEqual(['power']);
+    expect(pump.tick()).toBe('quiet');
+  });
+
+  it('the reader stops while it runs: settle() returns when the push has ended, and its row is written', async () => {
+    const { p, pump } = await pushing();
+    await p.pushRuns;
+    const stopped = pump.stop();
+    p.endPush();
+    await Promise.all([stopped, pump.settle()]);
+    expect(p.results()).toEqual(['power']);
+  });
+
+  it('the reader stops while it waits for another push: settle() returns, and nothing is pushed', async () => {
+    let waits: Any;
+    const waiting = new Promise((r) => (waits = r));
+    let goOn: Any;
+    const { p, pump } = await pushing({ sleep: () => new Promise((r) => ((goOn = r), waits())) }, (folder) => QL.acquire(path.join(folder, '.pushLock'), { waitMs: 0 }));
+    await waiting;
+    const stopped = pump.stop();
+    goOn();
+    await Promise.all([stopped, pump.settle()]);
+    expect(p.results()).toEqual(['power-failed']);
   });
 });
 

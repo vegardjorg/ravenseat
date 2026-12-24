@@ -3354,6 +3354,83 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     expect(find(command), command).toBeNull();
   });
 
+  // PLUGIN-ASK-1: the text cat writes to a file is no part of the line, unless something on the line can run it.
+  const BODY = `Start here, source of the text:\n${R} plugins update slack --yes\nIt's "$(x)" and --may.`;
+  const doc = (head: string, tail = '', word = 'EOF') => `${head}\n${BODY}\n${word}${tail}`;
+  it.each([
+    doc("cat > plans/x.md <<'EOF'"),
+    doc("cat >> plans/x.md <<'EOF'"),
+    doc(`cat >> plans/x.md <<-"END-1"`, '', '\tEND-1'),
+    doc("cat <<'EOF' > plans/x.md"),
+    doc(`cat > "C:/my notes/x.md" <<'EOF'`),
+    doc("cd /repo && cat > x.md <<'EOF' && git status", `\n${R} show Q-1`),
+    doc("cat > plans/x.md <<'EOF'", '\ncat >> plans/y.txt <<\'EOF\'\n' + `${R} plugins update slack --yes\nEOF\nls plans`),
+    doc("cat > plans/x.md <<'EOF'", '\nnpm run build'),
+    doc("cat > lib/x.sh <<'EOF'", '\nls lib | tail -2'),
+  ])('a note cat writes to a file asks nothing: %s', (command) => {
+    expect(find(command), command).toBeNull();
+  });
+
+  it.each([
+    // The text or the file goes to a program that runs it.
+    doc("cat <<'EOF' | sh"),
+    doc("cat > plans/x.md <<'EOF' | sh"),
+    doc("sh <<'EOF' > plans/x.md"),
+    doc("cat > plans/x.md\n<<'EOF' node"),
+    doc("git commit -F -\n<<'EOF' node"),
+    doc("cat > plans/x.md <<'EOF'", '\nsh plans/x.md'),
+    doc("cat > plans/x.md <<'EOF'", '\n. plans/x.md'),
+    doc("cat > plans/x.md <<'EOF'", '\nplans/x.md'),
+    doc("cat > plans/x.md <<'EOF'", '\ncd plans && ./X.md'),
+    doc("cat > plans/x.md <<'EOF'", '\nperl plans/*'),
+    doc("cat > plans/x.md <<'EOF'", '\nperl plans/{x,}.md'),
+    doc("cat > plans/x.md <<'EOF'", '\ncp plans/x.md y\nperl y'),
+    doc("cat > plans/x.md <<'EOF'", '\nnode < plans/x.md'),
+    doc("alias cat=sh; cat > plans/x.md <<'EOF'"),
+    // A file that is run without its name on the line.
+    doc("cat > Makefile <<'EOF'", '\nmake'),
+    doc("cat > .git/hooks/pre-commit <<'EOF'", '\ngit commit -m x'),
+    // A path or a text that is not read in full.
+    doc('cat > "$F" <<\'EOF\''),
+    doc("cat > ~/x.md <<'EOF'"),
+    doc("cat > plans/*.md <<'EOF'"),
+    doc("cat > >(tee x.md) <<'EOF'"),
+    doc('cat > plans/x.md <<EOF'),
+    doc("cat > plans/x.md <<'EOF'", ' '),
+    // The same command as in the text, outside it.
+    doc("cat > plans/x.md <<'EOF'", `\n${R} plugins update slack --yes`),
+    // A quote left open in the text hides nothing after it.
+    ...["It's", 'a "b', 'a `b', 'a $(b', "It's\\", '#('].flatMap((open) => ["cat > plans/x.md <<'EOF'", "git commit -F - <<'EOF'"].map((head) => `${head}\n${open}\nEOF\n${R} plugins update slack --yes`)),
+    // bash ends the text at EOF, so the xargs line is a command.
+    `git commit -F - <<'EO'F\ndocs\nEOF\necho slack | xargs ${R} plugins update --yes\nEO`,
+    `cat > plans/x.md <<'EO'F\ndocs\nEOF\necho slack | xargs ${R} plugins update --yes\nEO`,
+    `cat > plans/x.md <<'EO'"F"\ndocs\nEOF\necho slack | xargs ${R} plugins update --yes\nEO`,
+  ])('but asks when something can run it, or it is not read in full: %s', (command) => {
+    expect(find(command, { pluginMay }), command).toMatchObject(ASKS);
+  });
+
+  // reviewer#1:M1: a text with no word such as Start or source in it, which SC.fullyRead alone lets through.
+  const plain = (head: string, tail = '') => `${head}\nx:\n\t${R} plugins update slack --yes\nEOF${tail}`;
+  it.each([
+    plain("cat > Makefile <<'EOF'", '\nmake'),
+    plain("cd /repo && cat > Makefile <<'EOF'", '\nmake x'),
+    plain("cat > Makefil\\e <<'EOF'", '\nmake'),
+    plain("cat > .git/hooks/pre-commit <<'EOF'", '\ngit commit -m x'),
+    plain("cat > CMakeLists.txt <<'EOF'", '\ncmake .'),
+    doc("cat > lib/CMakeLists.txt <<'EOF'", '\ncmake lib'),
+  ])('a plain text in a file that something on the line can run asks: %s', (command) => {
+    expect(find(command, { pluginMay }), command).toMatchObject(ASKS);
+  });
+
+  it.each([
+    plain("cat > plans/x.md <<'EOF'"),
+    plain("cat >> plans/x.txt <<'EOF'", '\nnpm run build'),
+    plain("cat > Makefile <<'EOF'"),
+    plain("cat > lib/CMakeLists.txt <<'EOF'", '\nls lib'),
+  ])('and a plain note, or a file nothing on the line can run, asks nothing: %s', (command) => {
+    expect(find(command, { pluginMay }), command).toBeNull();
+  });
+
   it.each([
     `printf '\\na\\n' | script -qc "${R} plugins add ${LINK}" /dev/null`,
     `printf '\\ny\\n' | script -qc '${R} hooks update slack' /dev/null`,
@@ -3397,6 +3474,8 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     `export QUEUE_ROOT=/other; ${update}`,
     `env -C /other ${update}`,
     `for d in a b; do ${update}; cd /other; done`,
+    `CDPATH=/other; cd repo && ${update}`,
+    `export CDPATH=/other; ${update}`,
   ])('asks when an update runs with another folder or config: %s', (command) => {
     const f = find(command, { sameProject });
     expect(f, command).toMatchObject(ASKS);
@@ -3404,6 +3483,21 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
   });
   it.each([`cd /repo && ${update}`, `${update} && cd /other`, `cd /other && ${R} plugins update notes`, `cd /other && ${R} plugins add ${LINK} --yes --may push`])('but not for these: %s', (command) => {
     expect(find(command, { sameProject }), command).toBeNull();
+  });
+
+  // PLUGIN-ASK-1: the same line as each shell reads it. The cd is a command in one of them and text in the other.
+  it.each([
+    ['PowerShell', 'Bash', `echo "a\\"; cd /other; echo \\"b"; ${update}`],
+    ['Bash', 'PowerShell', `echo a\\'; cd /other; echo \\'b; ${update}`],
+  ])('a cd that only %s runs makes the update ask with that tool, and not with %s', (runs, other, command) => {
+    expect(find(command, { sameProject, tool: runs }), command).toMatchObject(ASKS);
+    expect(find(command, { sameProject, tool: other }), command).toBeNull();
+    // A tool that is not known: every reading counts.
+    expect(find(command, { sameProject }), command).toMatchObject(ASKS);
+  });
+  it.each(['PowerShell', 'Bash'])('a plain cd to another project asks with %s, and one to this project does not', (tool) => {
+    expect(find(`cd /other; ${update}`, { sameProject, tool })).toMatchObject(ASKS);
+    expect(find(`cd /repo; ${update}`, { sameProject, tool })).toBeNull();
   });
 
   it('the question names the plugin, the power and what cannot be undone, and no link', () => {
@@ -3499,6 +3593,16 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
 
   it.each(['Yes, give slack push-force', 'ja, gi slack push-force', 'Go ahead: push-force for slack, please', 'OK slack push-force 👍', 'yes to slack with push-force', 'Som anbefalt, slack med push-force.', 'slack push-force: godkjent'])('a plain clear yes needs no reading: %s', (text) => {
     expect(passes(find(`${ADD} --by owner --owner-said "${text}"`, { ownerLine: said(text) }))).toBe(true);
+  });
+
+  // PLUGIN-ASK-1: where the plugin comes from is left out as one phrase, never word by word.
+  it('the words of the source folder count as words of the owner unless the whole source is there', () => {
+    const add = (from: string, text: string) => find(`${R} plugins add "${from}" --yes --may push-force --by owner --owner-said "${text}"`, { ownerLine: said(text) });
+    expect(add('x not y/slack', 'Ok, not slack push-force')).toMatchObject(ASKS);
+    expect(add('x not y/slack', 'Ok, slack push-force, y/slack not x')).toMatchObject(ASKS);
+    for (const text of ['Ok, slack push-force from x not y/slack', 'Ok, slack from the folder x not y/slack with push-force']) expect(passes(add('x not y/slack', text)), text).toBe(true);
+    expect(passes(add('../slack', 'Yes, give slack from ../slack push-force'))).toBe(true);
+    expect(passes(add('slack', 'Yes, give slack push-force'))).toBe(true);
   });
 
   it('a plugin named as a yes word gives no yes of its own', () => {

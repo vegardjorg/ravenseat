@@ -1,9 +1,9 @@
 // =============================================================
 // pluginPush.test.ts: the powers push-override and push-force of a plugin (lib/pluginPush.js, PLUGIN-PUSH-1). A unit test:
 // the git here is a stub that keeps what it was asked. The same rules with the real git and a local bare remote are in
-// autoPushRun.test.ts (PLUGIN-PUSH-1 at its end): acceptance 1 (each check refuses the power push, push-override pushes), 2, 3 and 5.
+// autoPushRun.test.ts (PLUGIN-PUSH-1 at its end): acceptance 1 (one check there, each of them here), 2, 3 and 5.
 //
-// Locks: (1) all does not give push-force, and push-override does not either; (2) a forced push or a delete logs the old
+// Locks: (0) each check refuses the power push, and push-override pushes; (1) all does not give push-force, and push-override does not either; (2) a forced push or a delete logs the old
 // commit before it runs, and does not run when that cannot be logged; (3) Claude and a track agent are refused as before,
 // and a track's worktree gets no power, whatever its own config says; (4) the failure paths: no power, the remote says no
 // (one try), another push holds the lock; (5) the terminal dialogs do not give push-force on a plain Enter; (6) the config and
@@ -114,6 +114,23 @@ describe('what git is asked', () => {
   });
 });
 
+describe('acceptance 1: each check refuses the power push, and push-override pushes', () => {
+  it.each([
+    ['your word', { ownerPushQuestion: () => 'goes only on your word' }, /only on your word/],
+    ['the minimum of tasks, the red base and the full gate', { batchQuestion: () => 'the base is red' }, /the base is red/],
+    ['push-check', { pushVerdict: () => 'push-check says BLOCKED' }, /push-check says BLOCKED/],
+    ['the secret scan', { secretQuestion: () => 'Possible secret: a.js:1' }, /Possible secret/],
+    ['private files', { trackingDeny: () => 'a private path is tracked' }, /a private path/],
+    ['the missing controls', { controlsQuestion: () => 'this project has no CI' }, /has no CI/],
+  ])('%s', async (_name, context, why) => {
+    const p = project(['push', 'push-override']);
+    expect((await p.ask({ push: true }, { decide: guard(context) })).text).toMatch(why);
+    expect(p.ran).toEqual([]);
+    expect((await p.ask(override(), { decide: guard(context) })).changed).toBe(1);
+    expect(p.pushes()).toHaveLength(1);
+  });
+});
+
 describe('acceptance 2: all does not give push-force, and no other word does', () => {
   it.each([[['all']], [['push-override']], [['push', 'queue', 'all', 'push-override']]])('%j', async (may) => {
     const p = project(may);
@@ -172,6 +189,25 @@ describe('acceptance 4: Claude and a track agent are refused as before', () => {
     const main = project(['push-override']);
     expect((await main.ask(override(), { direct: { cwd: p.root } })).text).toMatch(/track worktree/);
     expect([...p.ran, ...main.ran]).toEqual([]);
+  });
+
+  it('a linked worktree in any folder gets no power: its .git is a file with a gitdir; a submodule has one too and is none', async () => {
+    const p = project(['push-override', 'push-force']);
+    const linked = (gitdir: string) => {
+      const at = path.join(p.root, '.git', gitdir);
+      fs.mkdirSync(at, { recursive: true });
+      fs.writeFileSync(path.join(at, 'commondir'), '../..\n');
+      const folder = tempDir();
+      fs.writeFileSync(path.join(folder, '.git'), `gitdir: ${at}\n`);
+      return folder;
+    };
+    const wt = linked('worktrees/one');
+    for (const ask of [override(), force()]) {
+      expect((await p.ask(ask, { root: wt })).text, 'for the worktree').toMatch(/track worktree/);
+      expect((await p.ask(ask, { direct: { cwd: wt } })).text, 'started in the worktree').toMatch(/track worktree/);
+    }
+    expect(p.ran).toEqual([]);
+    expect((await p.ask(override(), { direct: { cwd: linked('modules/one') } })).changed).toBe(1);
   });
 
   it('the power is read from the main folder\'s config, not from what the caller says', async () => {
