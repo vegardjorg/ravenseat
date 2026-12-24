@@ -577,8 +577,8 @@ started them. A new session adopts them without that notification:
   from one fixed table (`merge-conflict`, `merge-guard`, `merge-stopped`, `gate-red`, `context`, `quota`, `owner-question`, `track-question`, `dependency`, `no-agent`,
   `silent`, `other`). `ravenseat merge` opens `merge-conflict` (a real conflict), `merge-guard` (protected paths), `merge-stopped` (any other stop
   in the merge step, such as the identity guard) or `gate-red` (a stop in the gates) by itself and closes the open one
-  after the next successful merge; a green `ravenseat receive` closes `gate-red` too. A task in review with one of these open
-  shows in `ravenseat decide` and on the board's Decisions view, with the next step. A red base stands above that list. `ravenseat blockers [--days 7]` clusters them: count and
+  after the next successful merge; a green `ravenseat receive` closes `gate-red` too. A task in review with one of the merge stops open
+  shows in `ravenseat decide` and on the board's Decisions view, with the next step; `gate-red` does not, since the orchestrator starts its fix round. A red base stands above that list. `ravenseat blockers [--days 7]` clusters them: count and
   blocked time per code, top first (also in the board's Statistics).
 - **Predicted conflicts:** `ravenseat orchestrator pulse` checks each running, picked or review track tip against the base
   and against the other tips with `git merge-tree --write-tree` (writes no index, checkout or ref) and prints

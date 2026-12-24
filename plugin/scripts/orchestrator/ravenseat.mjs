@@ -69,9 +69,15 @@ if (first === '--version' || first === '-v') {
 }
 // `ravenseat decide --help` asks about decide; running the command instead would answer something else, or change something.
 // A script (ravenseat board, ravenseat setup) has its own --help, so it still goes there. `ravenseat queue decide --help`
-// is the same question about decide: `queue` is unwrapped first (B8-4).
-if (first === 'queue' && rest.length >= 2 && (rest[1] === '--help' || rest[1] === '-h')) [first, ...rest] = rest;
-if (first && first !== 'help' && !HELP.ALIASES[first] && !scripts().includes(first) && (rest[0] === '--help' || rest[0] === '-h')) {
+// is the same question about decide: `queue` is unwrapped first (B8-4). FRIC-CARDS-1: as the last word too (`ravenseat plan
+// cleanup --help`), but only for a queue command, and never where the words belong to something else: heavy's command,
+// relay's chat line, and anything after `--`.
+const PASSES_WORDS_ON = ['heavy', 'relay'];
+const isHelp = (word) => word === '--help' || word === '-h';
+const asksHelp = (command, words) =>
+  isHelp(words[0]) || (HELP.QUEUE_COMMANDS.includes(command) && !PASSES_WORDS_ON.includes(command) && !words.includes('--') && isHelp(words.at(-1)));
+if (first === 'queue' && rest.length >= 2 && asksHelp(rest[0], rest.slice(1))) [first, ...rest] = rest;
+if (first && first !== 'help' && !HELP.ALIASES[first] && !scripts().includes(first) && asksHelp(first, rest)) {
   [first, rest] = ['help', [first]];
 }
 

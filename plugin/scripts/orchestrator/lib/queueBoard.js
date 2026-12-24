@@ -245,7 +245,7 @@ function predecessors(id, map) {
 
 /**
  * Aging work: a card in In progress (running) or Review is older than p85 for the class. Running: the time
- * since start against p85 of the work time (start to delivered). Review: the time since start against p85 of the whole cycle (start
+ * since the newest round started (the last resume, else the start) against p85 of the work time (start to delivered). Review: the time since start against p85 of the whole cycle (start
  * to done). The bounds are queueStatistics.ageBounds; a class without a limit (too few finished) is not marked.
  * @returns {{ measure: 'work'|'cycle', limit: number, age: number } | null} minutes
  */
@@ -255,7 +255,9 @@ function aging(o, ageLimits, now = Date.now()) {
   // own warning, so "flag it for the orchestrator" would only be noise (test round 5, Q7).
   if (o.status === 'review' && L.roundOpen(o)) return null;
   const measure = o.status === 'running' ? 'work' : o.status === 'review' ? 'cycle' : null;
-  const start = Date.parse(o.started ?? o.picked_at ?? '');
+  const first = Date.parse(o.started ?? o.picked_at ?? '');
+  const round = measure === 'work' ? require('./logic/resume.js').resumedMs(o) : NaN;
+  const start = Number.isFinite(round) && !(first > round) ? round : first;
   const limit = ageLimits?.[o.class]?.[measure];
   if (!measure || !Number.isFinite(start) || !(limit > 0)) return null;
   const age = Math.round((now - start) / 60_000);
@@ -922,7 +924,7 @@ function inbox(
           code: b.code,
           note: b.note ?? null,
           file: b.file ?? null,
-          // V4 (review P1-8): when the stop came, so a new gate-red in a later round is a new card after "Seen".
+          // V4 (review P1-8): when the stop came, so the same stop in a later round is a new card after "Seen".
           from: b.from ?? null,
           // A track question: how many were left as free text, and the ones registered (receive, section 6.2).
           ...(b.unfilled != null ? { unfilled: b.unfilled } : {}),
@@ -948,7 +950,9 @@ function inbox(
   // A track agent that auto mode refused, or that fails the same tool again and again (lib/toolTrouble.js).
   const onTrouble = new Map((toolTrouble ?? []).map((x) => [x.id, { denied: x.denied ?? null, failing: x.failing ?? null }]));
   // A red base stops every merge, and the owner sees that line above the list: a task in review only waits for it.
-  const longInReview = (k) => k.aging && !(baseRed && k.status === 'review');
+  // FRIC-CARDS-1: one with red gates waits for the orchestrator's fix round, so its age is no owner card either.
+  const gatesRed = (k) => L.openBlockOf(map.perId.get(k.id))?.code === 'gate-red';
+  const longInReview = (k) => k.aging && !(k.status === 'review' && (baseRed || gatesRed(k)));
   const stuck = [...(columns.inProgress ?? []), ...(columns.review ?? [])]
     .filter(
       (k) =>

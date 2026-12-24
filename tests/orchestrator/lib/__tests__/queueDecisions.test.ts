@@ -87,6 +87,33 @@ describe('items from the inbox', () => {
   });
 });
 
+describe('FRIC-CARDS-1: a gate-red stop is the orchestrator\'s, not the owner\'s', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const B = require('../../../../plugin/scripts/orchestrator/lib/queueBoard') as any;
+  const now = Date.parse('2026-12-24T12:00:00Z');
+  const from = '2026-12-24T02:00:00Z';
+  const inboxOf = (code: string, question = {}) =>
+    B.board(
+      { tasks: [{ id: 'T-1', title: 'T', class: 'K', status: 'review', started: from, blocks: [{ code, from, note: 'n' }] }], question },
+      { now, ageLimits: { K: { work: 40, cycle: 60 } } },
+    ).inbox;
+
+  it('no card and no count, also when the review has lasted long; a track question and a merge stop still show', () => {
+    expect(inboxOf('gate-red').count).toBe(0);
+    expect(D.decisions(inboxOf('gate-red'))).toEqual([]);
+    for (const code of ['track-question', 'merge-stopped']) {
+      expect(inboxOf(code).count, code).toBe(1);
+      expect(D.decisions(inboxOf(code)).map((x: any) => x.key), code).toEqual(['unstick:T-1']);
+    }
+  });
+
+  it('a question the track registered still shows beside the gate-red stop', () => {
+    const box = inboxOf('gate-red', { 'Q-1': { type: 'question', text: 'Which vendor?', track: 'T-1' } });
+    expect(box.count).toBe(1);
+    expect(D.decisions(box).map((x: any) => x.key)).toEqual(['decide:Q-1']);
+  });
+});
+
 describe('sorting and grouping', () => {
   const item = (key: string, verb: string, impact: object) => ({
     key,

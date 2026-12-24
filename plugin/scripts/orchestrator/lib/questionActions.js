@@ -465,15 +465,15 @@ function ungrantedFiles(queue, id) {
 }
 
 /**
- * FR-63: the refusal resume --answer prints when ungrantedFiles is not empty (a round started before the files are owned
- * comes back PARTIAL): per question the grant line that puts the files in owned_files. null when nothing is pending.
+ * FR-63: the refusal resume --answer prints when ungrantedFiles holds an answered grant (a round started before the files
+ * are owned comes back PARTIAL): per question the grant line that puts the files in owned_files. null when there is none.
+ * FRIC-CARDS-1: an unanswered question never refuses. It can be about something else than this answer, it stays open for
+ * the owner, and its answer adds the files later.
  */
 function answerRefusal(id, pending, { cli = 'ravenseat' } = {}) {
-  if (!Array.isArray(pending) || !pending.length) return null;
-  const lines = pending.map((p) => {
-    if (p.answered) return `  ${p.question} (answered "${p.choice}"): ${cli} edit ${id} --add-files ${p.files.join(',')} --by owner`;
-    return `  ${p.question} (not answered yet; it adds ${p.files.join(', ')}): ${cli} resolve ${p.question} --choice ${p.option} --by owner (that option adds the files)`;
-  });
+  const granted = (Array.isArray(pending) ? pending : []).filter((p) => p.answered);
+  if (!granted.length) return null;
+  const lines = granted.map((p) => `  ${p.question} (answered "${p.choice}"): ${cli} edit ${id} --add-files ${p.files.join(',')} --by owner`);
   return [
     `${id}: resume --answer refused: a file grant for ${id} is not in its owned_files yet, and a round started now comes back PARTIAL. Grant first, then resume again:`,
     ...lines,
