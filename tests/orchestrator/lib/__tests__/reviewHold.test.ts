@@ -15,6 +15,7 @@ import { execFileSync } from 'child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
@@ -655,11 +656,8 @@ describe('FAULT-HOLD-1: a fix round taken over with --new-agent is a new agent\'
       const env: NodeJS.ProcessEnv = {};
       for (const [k, v] of Object.entries(process.env)) if (!/^(GIT_|QUEUE_|RAVENSEAT_)/.test(k)) env[k] = v;
       const git = (args: string[]) =>
-        execFileSync('git', ['-C', repo, '-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', ...args], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-      git(['init', '-q', '-b', 'main']);
-      writeFileSync(join(repo, 'README.md'), 'start\n');
-      git(['add', '--', 'README.md']);
-      git(['commit', '-q', '-m', 'start']);
+        execFileSync('git', ['-C', repo, ...args], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      copyRepo(repo);
       git(['branch', 'queue/T-1']);
       const configFile = join(folder, 'queue.config.json');
       writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', fixPlateau: true })); // off by default
