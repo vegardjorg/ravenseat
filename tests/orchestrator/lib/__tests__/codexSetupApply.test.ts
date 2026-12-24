@@ -232,6 +232,52 @@ describe("AC4: install and undo leave the user's other settings as they were, an
     expect(both.removed).toHaveLength(1);
   });
 
+  it('on Windows (double quotes, backslashes, a drive letter) the set of the earlier plugin folder goes too', () => {
+    const plan = (v: string) => {
+      const at = `C:\\Users\\me\\.claude\\plugins\\cache\\x\\ravenseat\\${v}\\scripts\\orchestrator\\lib\\clients\\codex`;
+      return buildHookPlan({ node: 'C:\\Program Files\\nodejs\\node.exe', bridge: `${at}\\bridge.cjs`, policy: `${at}\\policyCodex.js`, platform: 'win32' }).hooks;
+    };
+    const first = SA.mergeHooks(USER, plan('0.31.0')).merged;
+    const { merged, added, removed } = SA.mergeHooks(first, plan('0.32.0'));
+    expect(removed.map((r: { event: string }) => r.event).sort()).toEqual([...PLAN_EVENTS].sort());
+    expect(added).toHaveLength(PLAN_EVENTS.length);
+    expect(merged).toEqual(SA.mergeHooks(USER, plan('0.32.0')).merged);
+  });
+
+  it("a hook of the user's own that only ends in our command, or runs it with more, is kept", () => {
+    const at = (v: string) => `/p/${v}/lib/clients/codex`;
+    const plan = (v: string, node = '/n') => buildHookPlan({ node, bridge: `${at(v)}/bridge.cjs`, policy: `${at(v)}/policyCodex.js`, platform: 'linux' }).hooks;
+    const ours = plan('1').Stop[0].hooks[0].command;
+    const windows = 'node "C:\\p\\lib\\clients\\codex\\bridge.cjs" --policy "C:\\p\\lib\\clients\\codex\\policyCodex.js"';
+    for (const command of [`mylog && ${ours}`, `'mylog' ; ${ours}`, `${ours} --policy ${ours.split(' --policy ')[1]}`, `mylog && ${windows}`]) {
+      const own = { hooks: { Stop: [{ hooks: [{ type: 'command', command }] }] } };
+      const { merged, removed } = SA.mergeHooks(own, plan('2'));
+      expect(removed, command).toEqual([]);
+      expect(merged.hooks.Stop[0]).toBe(own.hooks.Stop[0]);
+    }
+    // A quote in a path of ours is written '\'' and is still ours.
+    expect(SA.mergeHooks({ hooks: plan('1', "/o'brien/node") }, plan('2')).removed).toHaveLength(PLAN_EVENTS.length);
+  });
+
+  it('an event of the user that is no list, and that the plan never touches, stays as it is; one the plan adds to is refused', () => {
+    writeHooks({ hooks: { ...USER.hooks, MyEvent: { odd: true } } });
+    const before = snapshot(home);
+    const r = setup(['--apply']);
+    expect(r.code, r.text).toBe(0);
+    const { hooks } = JSON.parse(fs.readFileSync(hookFile(), 'utf8'));
+    expect(hooks.MyEvent).toEqual({ odd: true });
+    expect(hooks.Stop).toHaveLength(1);
+    expect(setup(['--undo', ID, '--apply']).code).toBe(0);
+    expect(snapshot(home)).toEqual(before);
+
+    writeHooks({ hooks: { Stop: { odd: true } } });
+    const broken = snapshot(home);
+    const refused = setup(['--apply'], { now: NOW + 1000 });
+    expect(refused.code).toBe(1);
+    expect(refused.text).toMatch(/"hooks\.Stop" in the Codex hook file is not a list, so nothing was written/);
+    expect(snapshot(home)).toEqual(broken);
+  });
+
   it('an empty home: undo removes what the apply made, the rules folder too', () => {
     fs.mkdirSync(home);
     expect(setup(['--apply']).code).toBe(0);

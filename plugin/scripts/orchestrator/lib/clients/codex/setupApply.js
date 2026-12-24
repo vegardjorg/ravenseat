@@ -17,9 +17,9 @@
 //   cli          the setup entry; --apply refuses while the bridge cannot load ./policyCodex.js as a host (as for
 //                Antigravity, owner decision 18.12), since every Codex tool call would then be denied
 //
-// Fail closed, nothing written: a hook file that is not a JSON object with `hooks` an object of lists (comments, a
-// trailing comma), a link on the way, a file changed between the read and the write, an undo whose file changed since
-// the apply or whose backup does not match its record. The written file is the same JSON with two-space indent: the
+// Fail closed, nothing written: a hook file that is not a JSON object (comments, a trailing comma), `hooks` that is no object,
+// or one of the plan's events in it that is no list (another event is left as it is), a link on the way, a file changed
+// between the read and the write, an undo whose file changed since the apply or whose backup does not match its record. The written file is the same JSON with two-space indent: the
 // user's entries keep their values, not their spacing (the backup keeps the exact bytes).
 //
 // NOT VERIFIED (facts.js HOOKS.verified false): the folder, the files, their shape and how Codex reads the rules. A JSON key written twice in the
@@ -114,8 +114,11 @@ function checkFolders(home, backupRoot) {
   }
 }
 
-/** The hook file: its bytes and parsed config, or none. A link, a folder or a config that does not read throws. */
-function readHookFile(file) {
+/**
+ * The hook file: its bytes and parsed config, or none. A link, a folder or a config that does not read throws, and so does one
+ * of the plan's events that is no list; any other event is the user's, and stays as it is.
+ */
+function readHookFile(file, planHooks) {
   const st = lstatOrNull(file);
   if (!st) return { existed: false, bytes: null, config: {} };
   if (st.isSymbolicLink() || !st.isFile()) throw new Error(`The Codex hook file is a link or not a file, so nothing was written: ${file}`);
@@ -129,8 +132,8 @@ function readHookFile(file) {
   if (!isPlain(config)) throw new Error(`The Codex hook file is not a JSON object, so nothing was written: ${file}`);
   if (config.hooks !== undefined) {
     if (!isPlain(config.hooks)) throw new Error(`"hooks" in the Codex hook file is not an object, so nothing was written: ${file}`);
-    for (const [event, list] of Object.entries(config.hooks)) {
-      if (!Array.isArray(list)) throw new Error(`"hooks.${event}" in the Codex hook file is not a list, so nothing was written: ${file}`);
+    for (const event of Object.keys(planHooks)) {
+      if (Object.hasOwn(config.hooks, event) && !Array.isArray(config.hooks[event])) throw new Error(`"hooks.${event}" in the Codex hook file is not a list, so nothing was written: ${file}`);
     }
   }
   return { existed: true, bytes, config };
@@ -150,10 +153,16 @@ function commandsOf(list, matcher) {
   return out;
 }
 
-/** The command setup writes: codex/bridge.cjs of a plugin folder with that folder's policy (setupPlan.js quotes both). */
-const OUR_COMMAND = /[\\/]clients[\\/]codex[\\/]bridge\.cjs["'] --policy ["'][^\r\n]*[\\/]clients[\\/]codex[\\/]policyCodex\.js["']$/;
+/**
+ * The whole command setupPlan.js writes, and nothing beside it: node, codex/bridge.cjs of a plugin folder and that folder's
+ * policy, each quoted for the shell (Windows: "...", else '...' with '\'' for a quote in the path).
+ */
+const OUR_COMMANDS = [
+  /^"[^"\r\n]+" "([^"\r\n]*[\\/]clients[\\/]codex[\\/])bridge\.cjs" --policy "\1policyCodex\.js"$/,
+  /^'(?:[^'\r\n]|'\\'')+' '((?:[^'\r\n]|'\\'')*\/clients\/codex\/)bridge\.cjs' --policy '\1policyCodex\.js'$/,
+];
 /** Is this hook one an earlier apply wrote, from a plugin folder the plan (its commands) does not name? */
-const isEarlier = (hook, planned) => isPlain(hook) && typeof hook.command === 'string' && OUR_COMMAND.test(hook.command) && !planned.has(hook.command);
+const isEarlier = (hook, planned) => isPlain(hook) && typeof hook.command === 'string' && OUR_COMMANDS.some((re) => re.test(hook.command)) && !planned.has(hook.command);
 
 /** An event's groups without our earlier hooks; a group that is then empty goes too, and any other group is the same object. */
 function withoutEarlier(list, planned) {
@@ -178,7 +187,10 @@ function mergeHooks(config, planHooks) {
   const added = [];
   const removed = [];
   for (const [event, list] of Object.entries(own)) {
-    if (!Array.isArray(list)) throw new Error(`hooks.${event} is not a list`);
+    if (!Array.isArray(list)) {
+      if (Object.hasOwn(planHooks, event)) throw new Error(`hooks.${event} is not a list`);
+      continue; // the user's own, and nothing of ours can be in it
+    }
     const earlier = hooksIn(list).filter((h) => isEarlier(h, planned));
     if (!earlier.length) continue;
     for (const h of earlier) removed.push({ event, command: h.command });
@@ -210,6 +222,7 @@ function keepsUserEntries(config, merged, planned) {
     if (key !== 'hooks' && merged[key] !== config[key]) throw new Error(`The merge changed the user's "${key}": nothing was written`);
   }
   for (const [event, list] of Object.entries(config.hooks ?? {})) {
+    if (!Array.isArray(list) && merged.hooks[event] === list) continue;
     const now = merged.hooks[event] ?? [];
     const users = hooksIn(list).filter((h) => !isEarlier(h, planned));
     const untouched = list.filter((group) => !hooksIn([group]).some((h) => isEarlier(h, planned)));
@@ -322,7 +335,7 @@ function applyHooks({ plan, home, backupRoot, apply = false, now, extras = [] })
   if (!isPlain(plan?.hooks)) throw new Error('A hook plan from setupPlan.js is required');
   checkFolders(home, backupRoot);
   const file = path.join(home, HOOKS.file);
-  const current = readHookFile(file);
+  const current = readHookFile(file, plan.hooks);
   const { merged, added, removed } = mergeHooks(current.config, plan.hooks);
   const changesHooks = added.length + removed.length > 0;
   const id = stamp(now);

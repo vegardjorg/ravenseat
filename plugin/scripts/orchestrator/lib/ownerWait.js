@@ -505,8 +505,10 @@ function decideBuild(queue, now) {
 /**
  * HOST-REV-1: set to 1 by lib/reviewerStart.js on the client it starts as a reviewer or triage helper, and so on its hooks.
  * Such a run is a main session in the main checkout, and its prompt is Ravenseat's, not the owner's. The payload cannot say
- * so: it has an agent type and no agent id, as when the owner starts the orchestrator with --agent. A helper has no shell,
+ * so: it has an agent type and no agent id, as when the owner starts the orchestrator with --agent. That helper has no shell,
  * so it cannot start anything that inherits the mark.
+ * CDX-HOST-1: cli/advReview.mjs sets it too, on the outside agent it starts as a reviewer (codex or another program). That one
+ * has a shell, so what it starts inherits the mark; clients/codex/policyCodex.js (isMarked) reads it there.
  */
 const HELPER_RUN_ENV = 'RAVENSEAT_HELPER_RUN';
 const isHelperRun = (env = process.env) => env[HELPER_RUN_ENV] === '1';

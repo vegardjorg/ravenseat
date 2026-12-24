@@ -237,6 +237,54 @@ describe('review round 1: each of these got past the first version', () => {
   });
 });
 
+describe('review round 2: each of these got past the second version', () => {
+  const at = (file: string) => file.replace(/\\/g, '/');
+
+  it('a read of the MCP logins Codex keeps beside its own', async () => {
+    await lines(['cat ~/.codex/.credentials.json', 'cat $CODEX_HOME/.credentials.json', 'type ~\\.codex\\.credentials.json', 'cat ../codex-home/.credentials.json'], /login/);
+    await denied('mcp__fs__read_file', { path: path.join(codexHome(), '.credentials.json') }, /login/);
+  });
+
+  it.each([
+    ['PowerShell ends the text at \\"', 'git commit -m "x\\" > ~\\.codex\\hooks.json -m "y"'],
+    ['in bash \\" opens no text', 'git commit -m \\" -m "a -m " > ~/.codex/hooks.json -m "c d"'],
+    ['in PowerShell a curly quote ends a text', 'git commit -m "x” > ~\\.codex\\hooks.json -m “y z"'],
+  ])('a redirect that only one reading of the quotes takes for the text of a commit: %s', async (_, command) => {
+    await denied('Bash', { command }, /Hook guard/);
+  });
+
+  it('a file flag in such a line; the text of an ordinary commit still passes', async () => {
+    const add = 'ravenseat add \\" --title "a --title " --file ops/task.json --detail "c d"';
+    expect(refusal(await call('PreToolUse', TOP, 'Bash', { command: add }))).toMatch(/private/);
+    for (const command of ['git commit -m "docs: what .codex/hooks.json holds" -m "it\'s in ops/ too"', "git commit -m 'docs: what .codex/hooks.json and ops/ hold'"]) await passes('Bash', { command });
+  });
+
+  it('a line with more folder changes than are followed; a few of them pass', async () => {
+    const cds = (n: number) => Array.from({ length: n }, (_, i) => `cd d${i}`).join(' && ');
+    await lines([`${cds(6)} && cat x.txt`, `${cds(6)} && cd ../../../../../../ops && cat a.txt`], /changes folder too many times/);
+    await passes('Bash', { command: `${cds(4)} && cat x.txt` });
+  });
+
+  it('a queue command behind a package runner, from a marked run outside the project', async () => {
+    const host = () => hostWith({}, { env: { CODEX_HOME: codexHome(), RAVENSEAT_HELPER_RUN: '1' } });
+    const outside = { ...TOP, cwd: path.dirname(root) };
+    for (const command of ['ravenseat merge A-1', 'npx ravenseat merge A-1', 'npx -y ravenseat merge A-1', 'npm exec ravenseat merge A-1', `cd ${at(root)} && npx ravenseat merge A-1`])
+      for (const event of EVENTS) expect(refusal(await call(event, outside, 'Bash', { command }, host())), command).toMatch(/guard/i);
+    expect(await call('PreToolUse', outside, 'Bash', { command: 'npx vitest run a.test.ts' }, host())).toEqual({});
+  });
+
+  it('but a marked track in its own worktree still runs its own queue commands', async () => {
+    const cwd = path.join(root, '.claude', 'worktrees', 'queue-A-1');
+    fs.mkdirSync(cwd, { recursive: true });
+    const host = () => hostWith({}, { env: { CODEX_HOME: codexHome(), RAVENSEAT_TASK_ID: 'A-1' } });
+    for (const event of EVENTS) {
+      for (const command of ['ravenseat finding "The ops page is slow" --detail "seen in a test"', 'ravenseat show A-1', 'ravenseat gates --precheck'])
+        expect(await call(event, { ...TOP, cwd }, 'Bash', { command }, host()), `${event}: ${command}`).toEqual({});
+      expect(refusal(await call(event, { ...TOP, cwd }, 'Bash', { command: 'ravenseat merge A-1' }, host()))).toMatch(/guard/i);
+    }
+  });
+});
+
 describe('ordinary work passes', () => {
   it('for the orchestrator', async () => {
     for (const command of ['ls', 'npm test', 'cat data/queue.json', 'ravenseat status', 'ravenseat wait --pulse', 'git status', 'echo x > notes.txt', 'git commit -m "docs: say what ops/ holds"', 'ravenseat add --title "Tidy the ops folder"'])

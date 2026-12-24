@@ -17,13 +17,15 @@
 // On top of the shared rules, what only holds for Codex:
 //   - it reads files through the shell, so a shell line that names a path the owner closed (privatePaths, read: false) is
 //     refused (namedIn). A bare word that is the folder's name counts; the text of a commit or a ravenseat call does not
-//     (withoutTexts);
+//     (withoutTexts), unless bash and PowerShell end the quotes of the line in different places;
 //   - its hooks, rules and instructions (.codex, CODEX_HOME, AGENTS.override.md) and this folder are not written by an
 //     agent. A shell line that names one, judged by the path it leads to (setupIn), only reads, one named file at a time: the
 //     folder itself or a glob in it would print the login too;
 //   - setup --apply for a client is the owner's, since it can take these hooks away.
-// Limits, beside the shared ones: a path that is built when the line runs (a variable) is not seen; a glob of only dots and
-// stars, and a recursive read from a folder above a closed one (`grep -r x .`), are not seen as a read of what is in it; a
+// Limits, beside the shared ones: a path that is built when the line runs (a variable) is not seen, and neither is a file name
+// the shell puts together from parts (`~/.code{x,y}/auth.json`, `.co{d..d}ex`, `.co$'dex'`) or a write through a part that is only
+// a wildcard (`~/.?????/hooks.json`): the guard is there to stop mistakes, not somebody who tries to fool it; a commit's text that opens in a comment (`# -m "`) hides the lines up to its end; a glob of only
+// dots and stars, and a recursive read from a folder above a closed one (`grep -r x .`), are not seen as a read of what is in it; a
 // push or a command line in an unknown tool is found by its name (PUSH_TOOL, LINE_ARG), so not as `gitpush`, under another key, in
 // a list of git's words, or split over two calls; a tool whose argument is a program text of its own (JavaScript) is not
 // read; a tool Codex sends no hook for is never seen.
@@ -58,9 +60,13 @@ const SETUP_DENY = deny(
 const APPLY_DENY = deny('Hook guard: setup --apply changes the hooks that guard this session. The owner runs it from their own terminal; without --apply it only shows the plan.');
 const MARKED_DENY = deny('push-guard: the queue started this run itself, so it runs no ravenseat command and no push. It gives its answer as its last message.');
 
-/** Codex's own login, in its folder. */
-const LOGIN = /auth\.json/i;
-const LOGIN_DENY = deny("read-guard: this call names Codex's own login (auth.json), and its values would land in the transcript. No agent reads it.");
+/** Codex's own login and the ones it keeps for MCP servers, in its folder. */
+const LOGIN = /auth\.json|\.credentials\.json/i;
+const LOGIN_DENY = deny("read-guard: this call names a login Codex keeps (auth.json or .credentials.json), and its values would land in the transcript. No agent reads it.");
+
+/** More folders than this in one line are not followed (foldersOf). */
+const MAX_FOLDERS = 32;
+const FOLDERS_DENY = deny('read-guard: this line changes folder too many times for its paths to be checked, so it was not run. Split it into several calls.');
 
 /** The arguments that hold a command line, as a text or as a list of words. */
 const LINE_ARG = /^(?:command|cmd|script|chars)$/i;
@@ -91,8 +97,8 @@ const TEXT_CALLS = new Set(['add', 'edit', 'question', 'finding', 'block', 'resu
 const wordsOf = (command, escapes) => SC.segments(command, escapes).map((seg) => SC.stripRedirects(SC.tokens(seg.text, escapes)));
 /** A list of words as the line it runs. */
 const lineOf = (words) => words.map((w) => (/^[\w./:=@,+\\-]+$/.test(w) ? w : `'${String(w).replace(/'/g, "'\\''")}'`)).join(' ');
-/** Does the line run the queue's CLI, or push? */
-const runsQueue = (line) => SC.looksLikePush(line) || SC.commandList(line).commands.some((c) => SC.queueCall(c.t, c.i0));
+/** Does the line run the queue's CLI, also behind npx and the like, or push? */
+const runsQueue = (line) => SC.looksLikePush(line) || SC.commandList(line).commands.some((c) => CALLS.callAt(c.t, c.i0));
 /** The shared answer says Antigravity where it means the client it answers. */
 const inCodex = (reason) => reason.replace(/\b(an) Antigravity/gi, (_, an) => `${an[0]} Codex`).replace(/Antigravity/g, 'Codex');
 
@@ -136,11 +142,20 @@ function setupIn(home) {
   };
 }
 
+/** Where the quoted texts of the line start and end: as bash reads it (a backslash escapes a quote), or as PowerShell does. */
+const BASH_QUOTED = /\\[\s\S]|"(?:[^"\\]|\\[\s\S])*"|'[^']*'/g;
+const PS_QUOTED = /"[^"]*"|'[^']*'/g;
+const quotesAt = (line, re) => [...line.matchAll(re)].filter((m) => m[0][0] !== '\\').map((m) => `${m.index}+${m[0].length}`).join();
+/** Do the two end the quotes in the same places? A curly quote is one to PowerShell only. */
+const sameQuotes = (line) => !/[\u2018-\u201f]/.test(line) && quotesAt(line, BASH_QUOTED) === quotesAt(line, PS_QUOTED);
+
 /**
  * The line without the texts of a commit or of a ravenseat call that takes one, when it runs nothing else: the quoted value of
  * a text flag, and the title right after `ravenseat finding` or `add`. The value of any other flag can be a file.
+ * The whole line when its quotes are not the same to bash and PowerShell: what is a text to one is then live to the other.
  */
 function withoutTexts(command) {
+  if (!sameQuotes(command)) return command;
   const { commands } = SC.commandList(command);
   const isCommit = (c) => String(SC.gitInvocation(c.t, c.i0)?.sub) === 'commit';
   if (!commands.length || !commands.every((c) => isCommit(c) || TEXT_CALLS.has(CALLS.callAt(c.t, c.i0)?.name))) return command;
@@ -150,24 +165,31 @@ function withoutTexts(command) {
 /** A word with the home folder, or Codex's, in place of its short name. */
 const expand = (word, home) => word.replace(/^(?:~|\$HOME)(?=[\\/]|$)/, () => os.homedir()).replace(HOME_VAR, () => home);
 
-/** The folders the line runs in: `dirs`, and every folder it changes to on the way. */
+/**
+ * The folders the line, in one reading, runs in: `dirs`, and every folder it changes to on the way; null when it changes folder
+ * again after MAX_FOLDERS, since a later path could then not be followed.
+ */
 function foldersOf(lines, dirs, home) {
   const found = new Set(dirs);
   for (const t of lines)
     for (const [i, word] of t.entries())
-      if (t[i + 1] && CHANGE_DIR.has(word === '-C' ? word : word.toLowerCase()) && found.size < 32)
+      if (t[i + 1] && CHANGE_DIR.has(word === '-C' ? word : word.toLowerCase())) {
+        if (found.size >= MAX_FOLDERS) return null;
         for (const dir of [...found]) for (const to of PK.localPaths(expand(t[i + 1], home).replace(/\\/g, '/'), dir)) found.add(to);
+      }
   return found;
 }
 
 /**
  * What the paths in the line (its text, without the texts of a commit) lead to: { setup: the kinds of setupIn, closed: the
- * closed path (privatePaths, read: false) or null }; null when `late` says the time is up. Each word, and each piece of one
- * between quotes, operators and `=`, is a path from every folder of the line, with a backslash as bash and as PowerShell read it.
+ * closed path (privatePaths, read: false) or null }, or { refused: the deny } when the time is up (`late`) or the line
+ * changes folder too many times. Each word, and each piece of one between quotes, operators and `=`, is a path from every folder of the line, with a backslash as bash and as PowerShell read it.
  */
 function namedIn(text, { dirs, cfg, home, late }) {
-  const lines = [true, false].flatMap((escapes) => wordsOf(text, escapes));
-  const pieces = [...lines.flat(), ...text.split(/[\s"'`=(),;|&<>{}[\]@]+/), ...text.split(/[\s"'`=(),;|&<>{}[\]@:]+/)];
+  const readings = [true, false].map((escapes) => wordsOf(text, escapes));
+  const folders = readings.map((lines) => foldersOf(lines, dirs, home));
+  if (folders.includes(null)) return { refused: FOLDERS_DENY };
+  const pieces = [...readings.flat(2), ...text.split(/[\s"'`=(),;|&<>{}[\]@]+/), ...text.split(/[\s"'`=(),;|&<>{}[\]@:]+/)];
   const words = new Set(pieces.filter(Boolean).flatMap((p) => [p, p.replace(/[\^`]/g, ''), p.replace(/\\/g, '/')]).map((p) => expand(p, home)));
   const kindOf = setupIn(home);
   const seen = new Map();
@@ -181,9 +203,9 @@ function namedIn(text, { dirs, cfg, home, late }) {
   const closes = PP.entries(cfg).some((e) => !e.read);
   const setup = new Set();
   let closed = null;
-  for (const dir of foldersOf(lines, dirs, home))
+  for (const dir of new Set(folders.flatMap((found) => [...found])))
     for (const word of words) {
-      if (late()) return null;
+      if (late()) return { refused: LATE };
       if (word.includes('\0')) continue;
       for (const file of PK.localPaths(word, dir)) {
         setup.add(kindOf(isThere(word, dir) ? PK.keys(file) : [PK.abs(file)]));
@@ -248,7 +270,7 @@ function createHost(opts = {}) {
     const plain = text.replace(/[\\^`'"]/g, '');
     if (['setup', '--client', '--apply'].every((word) => plain.toLowerCase().includes(word))) return APPLY_DENY;
     const named = namedIn(text, { dirs, cfg: config(), home: home(), late });
-    if (!named) return LATE;
+    if (named.refused) return named.refused;
     const inText = SETUP_IN_SHELL.test(text);
     if (named.setup.has('login') || (inText && LOGIN.test(plain))) return LOGIN_DENY;
     if (named.setup.has('folder')) return SETUP_DENY;
