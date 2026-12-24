@@ -13,6 +13,7 @@
 import { describe, it, expect, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { execFileSync, spawnSync } from 'child_process';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync } from 'fs';
+import { createServer } from 'http';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
@@ -459,6 +460,8 @@ const IB: Any = require(`${LIB}/pluginInbox.js`);
 const PP: Any = require(`${LIB}/pluginPump.js`);
 const OW: Any = require(`${LIB}/ownerWait.js`);
 const QD: Any = require(`${LIB}/queueDiff.js`);
+const HC: Any = require(`${LIB}/hookCatalog.js`);
+const UH: Any = require(`${LIB}/userHooks.js`);
 
 it.each(['lite', 'full'])("%s mode: saves the answer as the owner's with service and message id, wakes ravenseat wait, and gives no protected file", (mode) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'rs-inbox-')));
@@ -546,4 +549,60 @@ it.each(['lite', 'full'])("%s mode: saves the answer as the owner's with service
   expect(IB.run(['resolve', 'Q-4', '--answer', ' x', '--by', 'hook:other'], { root, name: 'chat', messageId: '49', env }).status).toBe(0);
   expect(read().resolutions['Q-4']).toMatchObject({ answer: 'x', by: 'hook:other' });
   expect(read().resolutions['Q-4'].via).toBeUndefined();
+}, 120_000);
+
+// PLUGIN-TELEGRAM-1: the shipped plugin as its own process, against a stand-in for Telegram on this machine, up to the real queue
+// command. The rules are in telegramPlugin.test.ts.
+it('the telegram plugin: turned on, paired, a question sent, and a tap that answers it in queue.json', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'rs-telegram-')));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const folder = join(root, 'data');
+  const configFile = join(root, 'queue.config.json');
+  writeFileSync(configFile, JSON.stringify({ mode: 'lite' }));
+  const { file } = seedQueue(folder, { mode: 'lite' as Any, after: (q) => void Object.assign(q, { tasks: [], question: { 'Q-1': { text: 'Blue or red?', choices: ['Blue', 'Red'] } } }) });
+  const read = () => JSON.parse(readFileSync(file, 'utf8'));
+
+  const updates: Any[] = [];
+  const calls: Any[] = [];
+  const server = createServer((req, res) => {
+    let text = '';
+    req.on('data', (d) => (text += d));
+    req.on('end', () => {
+      const method = String(req.url).split('/').at(-1);
+      const body = JSON.parse(text);
+      if (method !== 'getUpdates') calls.push({ method, ...body });
+      const result = method === 'getUpdates' ? updates.filter((u) => u.update_id >= (body.offset ?? 0)) : { message_id: 70 + calls.length };
+      const known = String(req.url).startsWith('/bot1:fake-telegram-token/');
+      res.writeHead(known ? 200 : 401, { 'content-type': 'application/json' }).end(JSON.stringify(known ? { ok: true, result } : { ok: false }));
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  onTestFinished(() => void server.close());
+
+  expect(HC.enableSample('telegram', { root, configFile }).code).toBe(0);
+  const [watcher] = UH.readWatchers(JSON.parse(readFileSync(configFile, 'utf8'))).watchers;
+  const env: NodeJS.ProcessEnv = { ...PP.readerEnv(process.env), QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, TELEGRAM_BOT_TOKEN: '1:fake-telegram-token', RAVENSEAT_TELEGRAM_TEST_SERVER: `http://127.0.0.1:${(server.address() as Any).port}` };
+  for (const k of Object.keys(env)) if (/^(GIT_|RAVENSEAT_(?!TELEGRAM))/i.test(k) || k.toUpperCase() === 'HOME') delete env[k];
+  /** One run, as the reader gives it: the batch with its inbox, and its answer taken in. */
+  const run = async (events: Any[] = []) => {
+    const x = IB.forBatch(folder, 'telegram', events, read());
+    const r = await PP.runBatch(watcher, { schema: 'ravenseat.events.v1', plugin: 'telegram', dropped: 0, events: x.events, inbox: x.inbox }, '', { root, env });
+    expect(r).toMatchObject({ exit: 0, timedOut: false, refused: null, stderr: '' });
+    IB.repliesSent(folder, 'telegram', x.inbox.replies);
+    if (r.stdout) IB.apply({ name: 'telegram', plugin: 'telegram', may: ['owner-answer'] }, IB.readInbox(JSON.parse(r.stdout)), { root, folder, env });
+  };
+  const sender = { from: { id: 4711 }, chat: { id: 4711, type: 'private' }, date: Math.floor(Date.now() / 1000) };
+  updates.push({ update_id: 1, message: { message_id: 1, ...sender, text: `/start ${IB.pair(folder, 'telegram').code}` } });
+  await run();
+  await run(QD.diff({ mark: '', tasks: {}, archived: {}, open: [], resolved: [], plans: null }, QD.read(folder)).events);
+  // The next look sends what waits and finds the tap.
+  updates.push({ update_id: 2, callback_query: { id: 't', from: { id: 4711 }, message: { message_id: 72, ...sender }, data: '' } });
+  const tapped = updates[1].callback_query;
+  Object.defineProperty(tapped, 'data', { enumerable: true, get: () => calls.find((c) => c.reply_markup)?.reply_markup.inline_keyboard[1][0].callback_data ?? '' });
+  await run();
+  expect(read().resolutions['Q-1']).toMatchObject({ answer: 'Red', by: 'owner', via: { service: 'telegram', messageId: '2' } });
+  await run();
+  expect(calls.map((c) => c.method)).toEqual(['sendMessage', 'sendMessage', 'answerCallbackQuery', 'editMessageText']);
+  expect(calls[1]).toMatchObject({ chat_id: '4711', text: expect.stringContaining('Blue or red?') });
+  expect(calls[3]).toMatchObject({ message_id: 72, reply_markup: { inline_keyboard: [] }, text: expect.stringMatching(/Answered Q-1\.$/) });
 }, 120_000);
