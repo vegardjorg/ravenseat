@@ -22,6 +22,8 @@
 //   - A task whose launcher ran is held out of every automatic merge (launcherHold), also when the launch then failed.
 //   - A plugin the user picked for the point `launch` (pluginDecides, lib/pluginDecide.js) is the command instead of
 //     tracks.launch, with the same descriptor, limit and rollback, and its own variables next to these.
+//   - Ravenseat has one launcher of its own, client-runner.mjs (lib/clientRunner.js). lib/clientLaunch.js puts it in as the
+//     command for a client that has a builder, when the orchestrator host is another client; it follows this contract.
 //   - Liveness: not judged here. markLaunched (lib/logic/attempt.js) records pid and heartbeat_file on the attempt;
 //     launchedLiveness was removed (LIVE-WIRE, PL-FINDING-8) because nothing called it. A dead launched process as a
 //     GONE sign is judged in lib/trackActivity.js goneAttempts (launchedLife: pid_started, report_file, output_file)
@@ -129,6 +131,8 @@ function buildLaunchPayload(
     attempt_id: descriptor.attempt_id ?? null,
     client: descriptor.client ?? 'claude',
     class: descriptor.class ?? 'K',
+    // What the task hands in (code, report, code-and-report): lib/clientRunner.js needs a commit unless it is report.
+    delivery: descriptor.delivery ?? null,
     model: descriptor.model ?? null,
     effort: descriptor.effort ?? null,
     branch: descriptor.branch ?? null,

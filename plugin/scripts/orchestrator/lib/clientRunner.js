@@ -1,0 +1,544 @@
+// =============================================================
+// clientRunner.js: runs a client program as a BUILDER for one attempt, detached, and says how it ended (HOST-WORK-1).
+//
+// Why: a Claude Code orchestrator starts its tracks as its own agents and is told when one ends. Another orchestrator
+// host cannot, so for it Ravenseat starts the client's own command in the task's worktree and leaves a finish file that
+// `ravenseat wait` reads. Builders only (role track); reviewers are not started here.
+//
+// The way in: lib/clientLaunch.js puts client-runner.mjs in as the launcher when the host is not the client's own (or the
+// user names it in tracks.launch / clients.<id>.launch), and lib/trackLauncher.js launchTrack runs it with the start file
+// (RAVENSEAT_LAUNCH_FILE). launchRun checks that file, starts the runner detached, waits for its first beat and prints
+// { pid, heartbeat_file }. runBuilder is the detached half.
+//
+// The files, next to the report and never in the queue's data folder (one set per attempt, runFiles):
+//   run-start-<attempt>.json    the start file as it was; written once, so an attempt is never run twice
+//   run-events-<attempt>.jsonl  one event per line. prompt_sent (we gave the client its prompt) and work_done (the client
+//                               said it finished) are separate. Kinds, tool names and numbers only, never message text:
+//                               the client's own transcript has that
+//   run-beat-<attempt>.json     { pid, beatAt }, every 30 s while the runner lives
+//   run-stop-<attempt>.json     a request to stop (client-runner.mjs --stop <start file>), looked for every second
+//   run-finish-<attempt>.json   the result record (ravenseat.run.v1), written last. An unknown value is null
+//
+// Done is judged here and fails closed (verdict): a clean exit, a success event, a fresh report with RESULT status=DONE,
+// and at least one new commit unless the task hands in a report only. Everything else is "not done" with its outcome.
+// The finish file wakes the orchestrator; it is not evidence. The builder can write in its own scratch folder, so
+// receive, the gates and merge stay the boundary for its work.
+//
+// The transport (start, events, permission, stop, finish) is the seam for other ways to run a client. Only jsonLines is
+// built: a command that takes its prompt on stdin and prints JSON lines. stop ends the process tree the transport itself
+// started, by its pid, and never after that process has exited (its pid can be another program's by then).
+//
+// What a client needs: an adapter with `builder` ({ program, script, envPass, command(payload), readEvent(raw, payload) }).
+//
+// Used by client-runner.mjs, lib/clientLaunch.js (RUNNER) and cli/wait.mjs (builderRuns, builderItems).
+// Tested in lib/__tests__/clientRunner.test.ts and clientRunner.e2e.test.ts.
+// =============================================================
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const START_SCHEMA = 'ravenseat.launch.v1';
+const RUN_SCHEMA = 'ravenseat.run.v1';
+/** The launcher and the detached runner: one script. */
+const RUNNER = path.join(__dirname, '..', 'client-runner.mjs');
+/** The longest a builder runs. A class D+ track takes a few hours at most; a hanging one must end the same day. */
+const RUN_LIMIT_MS = 4 * 3_600_000;
+const BEAT_MS = 30_000;
+/** A dead pid counts only when the last beat is older than this (3 beats). */
+const BEAT_STALE_MS = 3 * BEAT_MS;
+const POLL_MS = 1000;
+/** How long the launcher waits for the runner's first beat; under tracks.launchTimeoutSec's default of 60 s. */
+const READY_MS = 15_000;
+/** How long the output may stay open after the program has exited, and a stopped program may take to end. */
+const CLOSE_GRACE_MS = 5000;
+const STOP_WAIT_MS = 20_000;
+/** A longer line is dropped; the events file stops growing at its cap (the last events are always written). */
+const MAX_LINE = 4 * 1024 * 1024;
+const MAX_EVENTS = 20_000;
+
+/** An id that may go into a file name. */
+const isPlainId = (v) => typeof v === 'string' && v.length <= 80 && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(v);
+const isAbsolute = (v) => typeof v === 'string' && path.isAbsolute(v);
+const str = (v) => (typeof v === 'string' && v ? v : null);
+const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/** The run's files next to `reportFile`, or null when the report path or the attempt id cannot be used. */
+function runFiles(reportFile, attemptId) {
+  if (!isAbsolute(reportFile) || !isPlainId(attemptId)) return null;
+  const at = (name, ext) => path.join(path.dirname(reportFile), `run-${name}-${attemptId}.${ext}`);
+  return { start: at('start', 'json'), events: at('events', 'jsonl'), beat: at('beat', 'json'), stop: at('stop', 'json'), finish: at('finish', 'json') };
+}
+
+/** Reads a JSON object; null when it is missing, broken or not an object. */
+function readObject(file) {
+  try {
+    const v = require('./stateFile.js').parseJson(fs.readFileSync(file, 'utf8'));
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+  } catch {
+    return null; // error-ignored: the callers treat a missing and a broken file as "not there"
+  }
+}
+
+const writeObject = (file, value) => require('./store/fileBackend.js').writeJson(file, value);
+
+// ---- git: the worktree and the commits ---------------------------------------------------------------------------------
+
+/** One read-only git call in `cwd`: its trimmed output, or null when it failed. */
+function git(cwd, args) {
+  const r = require('node:child_process').spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', windowsHide: true, timeout: 60_000 });
+  return r.status === 0 && !r.error ? String(r.stdout).trim() : null;
+}
+
+const topOf = (dir) => git(dir, ['rev-parse', '--show-toplevel']);
+const branchOf = (dir) => git(dir, ['symbolic-ref', '--short', 'HEAD']);
+const tipOf = (dir) => git(dir, ['rev-parse', '--verify', 'HEAD']);
+
+/** How many commits HEAD has that neither the start tip nor the base branch has; null when git cannot say. */
+function newCommits({ worktree, before, base }) {
+  if (!before || !str(base)) return null;
+  const out = git(worktree, ['rev-list', '--count', 'HEAD', `^${before}`, `^${base}`, '--']);
+  return out !== null && /^\d+$/.test(out) ? Number(out) : null;
+}
+
+/** The same folder, whatever the spelling (links, short names, case on Windows). */
+function sameDir(a, b) {
+  const real = (p) => {
+    let r = path.resolve(p);
+    try {
+      r = fs.realpathSync.native(r);
+    } catch {
+      /* error-ignored: a folder that is not there is compared as written */
+    }
+    return process.platform === 'win32' ? r.toLowerCase() : r;
+  };
+  return real(a) === real(b);
+}
+
+/**
+ * Why this start file cannot be run, or null. The client may change files, so it runs only in the task's own worktree, on
+ * the task's branch, and never in the main checkout.
+ * @param {object} p the start file (lib/trackLauncher.js buildLaunchPayload)
+ */
+function checkStart(p, deps = {}) {
+  const d = { topOf, branchOf, exists: fs.existsSync, ...deps };
+  if (p?.schema !== START_SCHEMA) return `the start file is not ${START_SCHEMA}`;
+  if (p.role !== 'track') return 'only builders (role track) are started here';
+  if (p.mode !== 'local') return 'only a local launch is run here';
+  if (!isPlainId(p.task_id) || !isPlainId(p.track_id)) return 'the start file names no usable task';
+  if (!runFiles(p.report_file, p.attempt_id)) return 'the start file needs an attempt id and an absolute report path';
+  if (!isAbsolute(p.prompt_file) || !d.exists(p.prompt_file)) return 'the prompt file is missing';
+  if (!isAbsolute(p.worktree) || !isAbsolute(p.root) || !str(p.branch)) return 'the start file needs a worktree, a root and a branch';
+  if (sameDir(p.worktree, p.root)) return 'the worktree is the main checkout';
+  const top = d.topOf(p.worktree);
+  if (!top || !sameDir(top, p.worktree)) return 'the worktree is not a git worktree of its own';
+  if (d.branchOf(p.worktree) !== p.branch) return `the worktree is not on ${p.branch}`;
+  return null;
+}
+
+// ---- The transport for a command that prints JSON lines ----------------------------------------------------------------
+
+/**
+ * @param {{ command: string, args: string[], cwd: string, env?: object, onEvent: (raw: object) => void, spawn?: Function,
+ *   killTree?: (pid: number) => void, platform?: string }} o
+ * @returns {{ start: (x: { input: string }) => Promise<number>, permission: Function, stop: () => void,
+ *   finish: () => Promise<{ code: number|null, signal: string|null }> }}
+ */
+function jsonLines({ command, args, cwd, env = process.env, onEvent, spawn = require('node:child_process').spawn, killTree = require('./treeRun.js').killTree, platform = process.platform }) {
+  let child = null;
+  let exited = false;
+  let resolveEnd;
+  const ended = new Promise((r) => (resolveEnd = r));
+
+  const decoder = new (require('node:string_decoder').StringDecoder)('utf8');
+  let rest = '';
+  let tooLong = false;
+  const line = (text) => {
+    let raw;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      return; // error-ignored: a line that is not JSON is no event; a run without a success event is not done
+    }
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) onEvent(raw);
+  };
+  const feed = (text) => {
+    const parts = (rest + text).split('\n');
+    rest = parts.pop();
+    for (const p of parts) {
+      if (!tooLong) line(p);
+      tooLong = false;
+    }
+    if (rest.length > MAX_LINE) {
+      rest = '';
+      tooLong = true;
+    }
+  };
+
+  return {
+    start({ input }) {
+      return new Promise((resolve, reject) => {
+        // Its own process group on POSIX, so stop reaches what it started; on Windows the tree is found by the pid.
+        child = spawn(command, args, { cwd, env, shell: false, windowsHide: true, detached: platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
+        child.on('error', (e) => {
+          reject(e); // no effect once it has started
+        });
+        child.on('exit', (code, signal) => {
+          exited = true;
+          const end = () => resolveEnd({ code, signal });
+          // A process it left behind can hold the output open: read on until it closes, but not for ever.
+          setTimeout(end, CLOSE_GRACE_MS).unref?.();
+          child.on('close', () => {
+            feed(decoder.end());
+            if (rest && !tooLong) line(rest);
+            rest = '';
+            end();
+          });
+        });
+        child.stdout.on('data', (chunk) => feed(decoder.write(chunk)));
+        child.stdout.on('error', () => {}); // error-ignored: the exit code and the missing success event say it
+        child.stderr.on('data', () => {}); // read, so the pipe never fills; not stored (it can hold anything)
+        child.stderr.on('error', () => {}); // error-ignored: as above
+        child.stdin.on('error', () => {}); // error-ignored: a program that ends before it reads; its exit code says it
+        child.on('spawn', () => {
+          child.stdin.end(input);
+          resolve(child.pid);
+        });
+      });
+    },
+    /** A command has nobody to ask while it runs, so the answer is always no. */
+    permission: () => ({ allow: false, why: 'a command run has nobody to ask' }),
+    stop() {
+      if (child?.pid > 0 && !exited) killTree(child.pid);
+    },
+    finish: () => ended,
+  };
+}
+
+// ---- One run -------------------------------------------------------------------------------------------------------------
+
+/** What each outcome means, in our own words: the only text of a finish file that is ever printed (builderItems). */
+const OUTCOMES = Object.freeze({
+  done: 'finished with a report and its commits',
+  stopped: 'it was stopped',
+  'timed-out': 'it ran out of time and was stopped',
+  'failed-start': 'the client program did not start',
+  'no-guards': "the client did not load Ravenseat's track agent, so its guards were off, and it was stopped",
+  crashed: 'the client program crashed',
+  'client-error': 'the client did not say that it succeeded',
+  'no-report': 'it left no report with a RESULT line',
+  partial: 'its report does not say DONE',
+  unchecked: 'its commits could not be counted',
+  'no-commit': 'it ended without a commit',
+  'runner-error': 'the runner itself failed',
+  'runner-gone': 'its runner died without a finish file, so look whether the client still runs',
+  unreadable: 'its finish file cannot be used',
+});
+
+/**
+ * How the run ended: the first thing that went wrong, else done.
+ * @param {{ ended: string|null, startError: boolean, code: number|null, success: boolean, reportStatus: string|null,
+ *   needsCommit: boolean, commits: number|null }} f `ended`: why the runner ended it (stopped, timed-out, no-guards ...)
+ * @returns {string} a key of OUTCOMES
+ */
+function verdict(f) {
+  if (f.startError) return 'failed-start';
+  if (f.ended) return f.ended;
+  if (f.code !== 0) return 'crashed';
+  if (!f.success) return 'client-error';
+  if (!f.reportStatus) return 'no-report';
+  if (f.reportStatus !== 'DONE') return 'partial';
+  if (f.needsCommit && f.commits === null) return 'unchecked';
+  if (f.needsCommit && f.commits === 0) return 'no-commit';
+  return 'done';
+}
+
+const stampOf = (file) => {
+  const s = fs.statSync(file, { throwIfNoEntry: false });
+  return s?.isFile() ? `${s.mtimeMs} ${s.size}` : null;
+};
+
+/** The status in the report's RESULT line, or null for no report, one from before this run, or one without the line. */
+function reportStatus(file, before) {
+  const now = stampOf(file);
+  if (!now || now === before) return null;
+  return require('./logic/results.js').parseResult(fs.readFileSync(file, 'utf8'))?.status ?? null;
+}
+
+/**
+ * Runs the builder of one start file to its end and writes the finish file. Never throws for what the client does.
+ * @param {object} p the start file, checked (checkStart)
+ * @param {{ adapter: object, program: { command: string, pre: string[] }|null, transport?: Function, limitMs?: number,
+ *   pollMs?: number, tipOf?: Function, newCommits?: Function, onStop?: (stop: () => void) => void }} o
+ * @returns {Promise<object>} the result record
+ */
+async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs = RUN_LIMIT_MS, pollMs = POLL_MS, onStop = () => {}, ...deps }) {
+  const d = { tipOf, newCommits, ...deps };
+  const files = runFiles(p.report_file, p.attempt_id);
+  fs.mkdirSync(path.dirname(p.report_file), { recursive: true });
+  const startedAt = new Date().toISOString();
+  let logged = 0;
+  const log = (type, more = {}, always = true) => {
+    logged += 1;
+    if (!always && logged > MAX_EVENTS) return;
+    try {
+      fs.appendFileSync(files.events, `${JSON.stringify({ at: new Date().toISOString(), type, ...more })}\n`);
+    } catch {
+      /* error-ignored: the events are for reading later; the finish file is what counts */
+    }
+  };
+  const beat = () => {
+    try {
+      writeObject(files.beat, { pid: process.pid, beatAt: new Date().toISOString() });
+    } catch {
+      /* error-ignored: the next beat tries again; the finish file does not depend on it */
+    }
+  };
+
+  const seen = { client: null, model: null, session: null, cost: null, usage: null, denials: null, success: false };
+  let ended = null;
+  let startError = false;
+  let runnerError = false;
+  let code = null;
+  let signal = null;
+  let line = null;
+  let before = null;
+  let reportBefore = null;
+  let giveUp = () => {};
+  const timers = [];
+  const end = (why) => {
+    if (ended) return;
+    ended = why;
+    log('stop_sent', { why });
+    line?.stop();
+    timers.push(setTimeout(() => giveUp({ code: null, signal: null }), STOP_WAIT_MS));
+  };
+  const onEvent = (raw) => {
+    let e;
+    try {
+      e = adapter.builder.readEvent(raw, p);
+    } catch {
+      end('runner-error'); // error-ignored: said as the outcome; a client that cannot be followed is stopped
+      return;
+    }
+    log('client_event', e.log, false);
+    for (const k of ['model', 'session', 'cost', 'usage', 'denials']) if (e[k] != null) seen[k] = e[k];
+    if (e.permission) log('permission', line.permission(e.permission));
+    if (e.guarded === false) end('no-guards');
+    if (e.finished) {
+      seen.success = e.success === true;
+      if (seen.success) log('work_done');
+    }
+  };
+
+  beat();
+  timers.push(setInterval(beat, BEAT_MS));
+  try {
+    before = d.tipOf(p.worktree);
+    reportBefore = stampOf(p.report_file);
+    log('run_started', { pid: process.pid });
+    if (!program) throw Object.assign(new Error('not installed'), { startError: true });
+    const c = adapter.builder.command(p);
+    line = transport({ command: program.command, args: [...program.pre, ...c.args], cwd: p.worktree, onEvent });
+    try {
+      const pid = await line.start({ input: c.input });
+      log('prompt_sent', { pid, prompt_file: p.prompt_file, bytes: Buffer.byteLength(c.input) });
+    } catch (e) {
+      throw Object.assign(new Error(String(e?.code ?? 'start')), { startError: true });
+    }
+    onStop(() => end('stopped'));
+    timers.push(setTimeout(() => end('timed-out'), limitMs));
+    timers.push(setInterval(() => fs.existsSync(files.stop) && end('stopped'), pollMs));
+    ({ code, signal } = await Promise.race([line.finish(), new Promise((r) => (giveUp = r))]));
+  } catch (e) {
+    if (e?.startError) startError = true;
+    else {
+      runnerError = true;
+      line?.stop(); // a runner that cannot follow its client leaves none behind
+    }
+    log('error', { what: e?.startError ? 'start' : 'runner', code: str(e?.code) });
+  } finally {
+    for (const t of timers) clearTimeout(t); // clears intervals too
+  }
+
+  let outcome = 'runner-error';
+  let status = null;
+  let commits = null;
+  try {
+    status = reportStatus(p.report_file, reportBefore);
+    commits = startError ? null : num(d.newCommits({ worktree: p.worktree, before, base: p.base_branch }));
+    const needsCommit = require('./taskFields.js').deliveryOf({ class: p.class, delivery: p.delivery }) !== 'report';
+    if (!runnerError) outcome = verdict({ ended, startError, code, success: seen.success, reportStatus: status, needsCommit, commits });
+  } catch {
+    outcome = 'runner-error'; // error-ignored: said as the outcome, and never done
+  }
+  const record = {
+    schema: RUN_SCHEMA,
+    task_id: p.task_id,
+    track_id: p.track_id,
+    attempt_id: p.attempt_id,
+    role: p.role,
+    done: outcome === 'done',
+    outcome,
+    detail: OUTCOMES[outcome],
+    exit_code: code,
+    signal,
+    started_at: startedAt,
+    finished_at: new Date().toISOString(),
+    pid: process.pid,
+    client: adapter.id,
+    provider: null, // which service answered is not in the output
+    model: seen.model,
+    cost_usd: seen.cost,
+    cost_includes_subagents: null, // not said by the client
+    usage: seen.usage,
+    denials: seen.denials,
+    session_id: seen.session,
+    branch: p.branch,
+    head: startError ? before : d.tipOf(p.worktree),
+    commits,
+    report_file: p.report_file,
+    report_status: status,
+    events_file: files.events,
+  };
+  log('run_finished', { done: record.done, outcome });
+  writeObject(files.finish, record);
+  return record;
+}
+
+// ---- The launcher and the stop request (client-runner.mjs) ----------------------------------------------------------------
+
+/** The client program and its adapter for a start file. `program` is null when it is not on PATH. */
+function programFor(p, env = process.env) {
+  const adapter = require('./clients/index.js').clientFor(p.client);
+  if (!adapter.builder) throw new Error(`${adapter.id} cannot be started as a builder here`);
+  return { adapter, program: require('./advReview.js').findProgram(adapter.builder.program, { script: adapter.builder.script, env }) };
+}
+
+/**
+ * The launcher: checks the start file, starts the runner detached and waits for its first beat.
+ * @param {string} launchFile RAVENSEAT_LAUNCH_FILE
+ * @returns {Promise<{ pid: number, heartbeat_file: string, note: string }>} what trackLauncher.js reads. Throws why not.
+ */
+async function launchRun(launchFile) {
+  const p = readObject(launchFile);
+  if (!p) throw new Error('no start file to read (RAVENSEAT_LAUNCH_FILE)');
+  const why = checkStart(p);
+  if (why) throw new Error(why);
+  const { adapter, program } = programFor(p);
+  if (!program) throw new Error(`${adapter.id} is not installed (no ${adapter.builder.program} to start on PATH)`);
+  const files = runFiles(p.report_file, p.attempt_id);
+  fs.mkdirSync(path.dirname(files.start), { recursive: true });
+  try {
+    fs.writeFileSync(files.start, `${JSON.stringify(p, null, 2)}\n`, { flag: 'wx' });
+  } catch (e) {
+    throw new Error(e?.code === 'EEXIST' ? `attempt ${p.attempt_id} was started before` : `the start file could not be copied (${e?.code})`);
+  }
+  // The root as its folder, not the worktree: a runner must not hold a folder the queue removes.
+  const child = require('node:child_process').spawn(
+    process.execPath,
+    [RUNNER, '--run', files.start],
+    require('./hideWindows.cjs').hiddenStart({ cwd: p.root, detached: true, stdio: 'ignore' }),
+  );
+  let gone = false;
+  child.on('error', () => (gone = true));
+  child.on('exit', () => (gone = true));
+  const ready = () => fs.existsSync(files.beat) || fs.existsSync(files.finish);
+  for (const until = Date.now() + READY_MS; !ready() && !gone && Date.now() < until; ) await new Promise((r) => setTimeout(r, 100));
+  if (!ready()) {
+    if (child.pid > 0 && !gone) require('./treeRun.js').killTree(child.pid);
+    throw new Error('the runner did not start');
+  }
+  child.unref();
+  return { pid: child.pid, heartbeat_file: files.beat, note: `builder ${adapter.id}` };
+}
+
+/** The detached half: runs the start file `launchRun` left and writes its finish file. */
+async function runStarted(startFile, o = {}) {
+  const p = readObject(startFile);
+  const files = p && runFiles(p.report_file, p.attempt_id);
+  if (!files || !sameDir(files.start, startFile)) throw new Error('not a run-start file of this runner');
+  const why = checkStart(p);
+  if (why) throw new Error(why);
+  return runBuilder(p, { ...programFor(p), ...o });
+}
+
+/** Asks the runner of a start file to stop. Only that runner reads the request, and it ends only its own client. */
+function requestStop(startFile) {
+  const p = readObject(startFile);
+  const files = p && runFiles(p.report_file, p.attempt_id);
+  if (!files || !sameDir(files.start, startFile)) throw new Error('not a run-start file of this runner');
+  writeObject(files.stop, { at: new Date().toISOString() });
+}
+
+// ---- What `ravenseat wait` reads ------------------------------------------------------------------------------------------
+
+/** The finish file of this attempt: { done, outcome, ... }. One that does not fit the attempt is never done. */
+function readFinish(file, taskId, attemptId) {
+  const r = readObject(file);
+  const fits =
+    r?.schema === RUN_SCHEMA && r.task_id === taskId && r.attempt_id === attemptId && Object.hasOwn(OUTCOMES, String(r.outcome)) && r.done === (r.outcome === 'done');
+  if (!fits) return { done: false, outcome: 'unreadable', code: null, commits: null, at: stampOf(file) };
+  return { done: r.done, outcome: r.outcome, code: Number.isInteger(r.exit_code) ? r.exit_code : null, commits: num(r.commits), at: str(r.finished_at) };
+}
+
+/**
+ * The open attempts this runner has, from the queue (read only). An attempt is one of ours when its heartbeat file is the
+ * runner's own name next to its report; a user's own launcher is left alone.
+ * @param {{ tasks?: object[] }} queue
+ * @returns {{ id: string, attempt: string, state: 'live'|'finished'|'dead', done: boolean, outcome: string|null }[]}
+ */
+function builderRuns(queue, { now = Date.now(), isAlive = require('./pidIdentity.js').holderAlive } = {}) {
+  const out = [];
+  for (const t of queue?.tasks ?? [])
+    for (const x of t?.attempts ?? []) {
+      const l = x?.state === 'running' ? x.launched : null;
+      const files = l?.heartbeat_file ? runFiles(l.report_file, x.id) : null;
+      if (!files || path.resolve(l.heartbeat_file) !== files.beat) continue;
+      const run = { id: t.id, attempt: x.id, file: files.finish };
+      if (fs.existsSync(files.finish)) {
+        out.push({ ...run, state: 'finished', ...readFinish(files.finish, t.id, x.id) });
+        continue;
+      }
+      const at = Date.parse(readObject(files.beat)?.beatAt ?? l.at ?? '');
+      const fresh = Number.isFinite(at) && now - at <= BEAT_STALE_MS;
+      if (fresh || isAlive({ pid: l.pid, started: l.pid_started ?? null })) out.push({ ...run, state: 'live', done: false, outcome: null });
+      else out.push({ ...run, state: 'dead', done: false, outcome: 'runner-gone', code: null, commits: null, at: str(l.at) });
+    }
+  return out;
+}
+
+/**
+ * The wake lines for the runs that have ended, each with its next command and the key that says it once.
+ * @returns {{ id: string, key: string, line: string }[]}
+ */
+function builderItems(runs, { cli, scratch = null }) {
+  return runs
+    .filter((r) => r.state !== 'live')
+    .map((r) => {
+      const more = [r.outcome === 'crashed' && r.code !== null ? `exit code ${r.code}` : null, r.commits > 0 ? `${r.commits} new commit${r.commits === 1 ? '' : 's'}` : null].filter(Boolean);
+      // A PARTIAL report goes through receive too: it reads what is left and prints the way on.
+      const next = r.done || r.outcome === 'partial' ? `receive ${r.id}${scratch ? ` --scratchpad ${scratch}` : ''}` : `resume ${r.id} --reason context`;
+      return {
+        id: r.id,
+        key: `builder ${r.id} ${r.attempt} ${r.outcome} ${r.at ?? ''}`,
+        line: `BUILDER ${r.done ? 'DONE' : 'NOT DONE'} ${r.id}: ${OUTCOMES[r.outcome]}${more.length ? ` (${more.join(', ')})` : ''}. Next: ${cli} ${next}`,
+      };
+    });
+}
+
+module.exports = {
+  RUNNER,
+  RUN_LIMIT_MS,
+  OUTCOMES,
+  runFiles,
+  checkStart,
+  jsonLines,
+  verdict,
+  runBuilder,
+  launchRun,
+  runStarted,
+  requestStop,
+  builderRuns,
+  builderItems,
+};

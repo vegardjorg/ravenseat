@@ -1,0 +1,38 @@
+#!/usr/bin/env node
+// =============================================================
+// client-runner.mjs: starts a client program as a builder for one attempt, detached (HOST-WORK-1). The code and the files
+// it writes are described in lib/clientRunner.js.
+//
+//   node client-runner.mjs                      the launcher, run by lib/trackLauncher.js with RAVENSEAT_LAUNCH_FILE set: prints
+//                                               one JSON line { pid, heartbeat_file, note } and exits 0, else says why on
+//                                               stderr and exits 1. Works as tracks.launch or clients.<id>.launch too.
+//   node client-runner.mjs --run <start file>   the detached runner (started by the launcher only)
+//   node client-runner.mjs --stop <start file>  asks that runner to stop its client; <start file> is run-start-<attempt>.json
+//                                               next to the report
+//
+// Tested in lib/__tests__/clientRunner.e2e.test.ts.
+// =============================================================
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+require('./lib/hideWindows.cjs').installHideDefault();
+const CR = require('./lib/clientRunner.js');
+
+const [mode, file] = process.argv.slice(2);
+try {
+  if (mode === '--run') {
+    const onStop = (stop) => {
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, stop);
+    };
+    await CR.runStarted(file, { onStop });
+  } else if (mode === '--stop') {
+    CR.requestStop(file);
+    console.log('Stop asked for; the finish file says when it has ended.');
+  } else if (mode === undefined) {
+    console.log(JSON.stringify(await CR.launchRun(process.env.RAVENSEAT_LAUNCH_FILE)));
+  } else throw new Error(`unknown argument ${mode} (use --run or --stop with a start file)`);
+  process.exit(0);
+} catch (e) {
+  console.error(e?.message ?? String(e));
+  process.exit(1);
+}
