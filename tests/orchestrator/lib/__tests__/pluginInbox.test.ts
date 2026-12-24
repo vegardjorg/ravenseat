@@ -3,7 +3,7 @@
 // commands are recorded, not run: queueAnswer.test.ts runs the real queue command.
 // =============================================================
 
-import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -474,15 +474,18 @@ describe('failures', () => {
 
   it('two readers bring the same message at once: one answer', () => {
     const p = setup();
-    const waits: number[] = [];
-    const acquire = QL.acquire;
-    onTestFinished(() => void (QL.acquire = acquire));
-    QL.acquire = (dir: string, o: Any) => (waits.push(o.waitMs), acquire(dir, o));
     const m = msg({ code: p.codes['Q-1'], choice: 1 });
     let inner: Any = null;
-    // The second reader comes while the command of the first one runs.
-    p.give([m], { runOne: (args: string[]) => (p.ran.push(args), (inner ??= p.give([m], { waitMs: 0, cursor: 'late' })), { status: 0 }) });
-    p.give([m]);
+    const waits: number[] = [];
+    const acquire = QL.acquire;
+    try {
+      QL.acquire = (dir: string, o: Any) => (waits.push(o.waitMs), acquire(dir, o));
+      // The second reader comes while the command of the first one runs.
+      p.give([m], { runOne: (args: string[]) => (p.ran.push(args), (inner ??= p.give([m], { waitMs: 0, cursor: 'late' })), { status: 0 }) });
+      p.give([m]);
+    } finally {
+      QL.acquire = acquire;
+    }
     expect(p.ran).toHaveLength(1);
     expect(inner.lines.join()).toMatch(/another process has the inbox/);
     expect(waits).toEqual([5_000, 0, 5_000]); // the second reader's own waitMs
