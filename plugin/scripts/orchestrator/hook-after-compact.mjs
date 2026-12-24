@@ -32,7 +32,7 @@
 // reply to the first message.
 //
 // PreCompact (same file, hook_event_name = PreCompact): writes one fixed, general focus for the summary
-// (contextGuard.COMPACT_FOCUS, about 175 tokens) to stdout for EVERY session, with no binding check: the user's own
+// (contextGuard.COMPACT_FOCUS, about 330 tokens) to stdout for EVERY session, with no binding check: the user's own
 // words, running work, done versus verified on which sha, and what is not committed, pushed or merged. Claude Code adds
 // stdout from a PreCompact hook to the compaction instruction, also on automatic compaction. Nothing when the user
 // typed /compact <focus> (custom_instructions not blank); the old compact.focus switch is retired. Static on purpose: live state
@@ -82,6 +82,11 @@
 // and context) and changes nothing. The push match is done here (`\bpush\b`, then isBasePush), so an env-prefixed or
 // path-qualified git works once the hooks.json filter lets the shell call through.
 //
+// BASE-CONTEXT-1 (lib/sessionLogSize.js): one line a day when the context started large after a compaction, or when the
+// session log is large. The SessionStart text carries only the session log line (the new period has no call to measure
+// yet). The pulse prints either one to the model, and PostToolUse after `orchestrator pulse` gives it to the owner as a
+// systemMessage, together with the clear window offer when the same call also pushed.
+//
 // Fails OPEN: any internal error gives no output and exit 0.
 // =============================================================
 import fs from 'node:fs';
@@ -96,7 +101,8 @@ const require = createRequire(import.meta.url);
 const RAW = await readIn().catch(() => ({}));
 // CLEAR-WINDOW-3: the push match lives here, not only in the hooks.json `if` filter, so `GIT_DIR=x git push` and
 // `/usr/bin/git push` reach the push parser (clearWindow.isBasePush) once the filter lets every shell call through.
-if (RAW?.hook_event_name === 'PostToolUse' && !/\bpush\b/.test(String(RAW?.tool_input?.command ?? ''))) process.exit(0);
+// BASE-CONTEXT-1: `orchestrator pulse` passes too, for the line the pulse printed to the model only.
+if (RAW?.hook_event_name === 'PostToolUse' && !/\bpush\b|\borchestrator\s+pulse\b/.test(String(RAW?.tool_input?.command ?? ''))) process.exit(0);
 // CLEAR-WINDOW-3: SessionEnd matters only for a /clear (the record of which session cleared); every other end returns.
 if (RAW?.hook_event_name === 'SessionEnd' && RAW?.reason !== 'clear') process.exit(0);
 // Not a queue project (no queue.config.json): do nothing. A plugin's hooks run in every project the user opens.
@@ -225,7 +231,15 @@ async function main() {
   const input = HK.read(RAW);
   const sessionId = input.session ?? null;
   // CLEAR-WINDOW-1: after a shell call, the clear window offer when it pushed the base branch. Nothing else runs here.
-  if (input.event === 'PostToolUse') return afterPush(input);
+  if (input.event === 'PostToolUse') {
+    const line = /\borchestrator\s+pulse\b/.test(String(input.tool?.input?.command ?? '')) && !input.agent?.id
+      ? require('./lib/sessionLogSize.js').ownerLine({ file: input.transcript, config: K, folder: QUEUE_FOLDER, session: sessionId })
+      : null;
+    const offer = afterPush(input);
+    const answer = line ? { ...offer, ...HK.message([line, offer?.systemMessage].filter(Boolean).join('\n')) } : offer;
+    if (answer) process.stdout.write(JSON.stringify(answer));
+    return;
+  }
   // CLEAR-WINDOW-3: SessionEnd(clear) names the OLD session id (the one that typed /clear); SessionStart(clear) checks it.
   if (input.event === 'SessionEnd') return afterClearEnd(input);
   KV = require('./lib/contextGuard.js');
@@ -413,14 +427,15 @@ async function main() {
     clear,
     idle: Boolean(resume?.idle),
   });
-  // SESSION-SIZE-WARN-1, M4 (review 18.12): the restart advice goes to the owner as a systemMessage too (as CLEAR-WINDOW-2
+  // BASE-CONTEXT-1: the session log line only; the start line is the pulse's (lib/sessionLogSize.js).
+  // SESSION-SIZE-WARN-1, M4 (review 18.12): the advice goes to the owner as a systemMessage too (as CLEAR-WINDOW-2
   // does), since the auto mode text tells the model to say nothing about the context size; the once-a-day record is then
   // spent on a line the owner really saw.
   const sizeWarning = (() => {
     try {
       const SLS = require('./lib/sessionLogSize.js');
       const file = SLS.transcriptFor({ transcript: input.transcript });
-      return file ? SLS.warnOnce({ file, config: K, folder: QUEUE_FOLDER }) : null;
+      return file ? SLS.warnOnce({ file, config: K, folder: QUEUE_FOLDER, session: sessionId, start: false }) : null;
     } catch {
       return null; // error-ignored: advice only
     }
@@ -454,13 +469,13 @@ function heldReports(queue) {
  * CLEAR-WINDOW-1 (lib/clearWindow.js), PostToolUse on the shell tools: after a push of the base branch by a main
  * session, record the push (the clear window's start) and, when the session log is over 150 MB and nothing is active or
  * in review, end the push output with the one line that offers /clear. Only an offer: the owner types /clear. A subagent
- * (a track never pushes) and every other shell call return at once. Fails open.
+ * (a track never pushes) and every other shell call return at once. Returns the hook answer or null. Fails open.
  */
 function afterPush(input) {
   try {
-    if (input.agent?.id) return;
+    if (input.agent?.id) return null;
     const command = input.tool?.input?.command;
-    if (typeof command !== 'string' || !/\bpush\b/.test(command)) return;
+    if (typeof command !== 'string' || !/\bpush\b/.test(command)) return null;
     let bytes = null;
     try {
       bytes = input.transcript ? fs.statSync(input.transcript).size : null;
@@ -469,7 +484,7 @@ function afterPush(input) {
     }
     // CLEAR-WINDOW-2: every push form (git -C <path> push too; the hooks.json filter is `git *`) is decided here, and
     // the offer goes to the owner as a systemMessage as well as to the model.
-    const answer = require('./lib/contextGuard.js').afterPushClearWindow({
+    return require('./lib/contextGuard.js').afterPushClearWindow({
       command,
       output: input.tool?.response,
       base: K.baseBranch,
@@ -480,9 +495,8 @@ function afterPush(input) {
       queue: readJson(QUEUE_FILE),
       folder: QUEUE_FOLDER,
     });
-    if (answer) process.stdout.write(JSON.stringify(answer));
   } catch {
-    // error-ignored: an offer only, the hook fails open
+    return null; // error-ignored: an offer only, the hook fails open
   }
 }
 

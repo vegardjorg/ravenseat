@@ -385,11 +385,13 @@ context size. The system keeps both small:
 - **Orchestrator compaction.** `hook-context.mjs` warns, then winds down, then stops the orchestrator chat as it
   grows; plain `/compact` is the normal path, and `hook-after-compact.mjs` re-injects the queue state after
   compaction, so the summary does not have to carry it. As a PreCompact hook the same file adds one fixed focus of
-  about 175 tokens to every compaction in every session (the user's own words and decisions, running work, done
-  versus verified on which sha, what is not committed, pushed or merged); a typed `/compact <focus>` is used instead,
+  about 330 tokens to every compaction in every session (a summary of at most about 25,000 characters, the user's own
+  words and decisions, running work, done versus verified on which sha, what is not committed, pushed or merged); a typed `/compact <focus>` is used instead,
   and there is no switch to turn it off. `autoCompactWindow` is set to 300000. Automatic compaction is
   the default (`ravenseat compact auto`) and uses Claude Code's own compaction (`autoCompactEnabled`, on by default). For
-  `ravenseat compact manual`, turn that off too, or Claude Code still compacts at 300k.
+  `ravenseat compact manual`, turn that off too, or Claude Code still compacts at 300k. When the first call after a
+  compaction starts over 110k tokens, one line, at most once a day, names the measured start and the largest parts
+  (a large skill, the summary, the kept messages); see [costs](costs.md#measured-what-fills-the-context-right-after-a-compaction).
 - **Handover: handover.json and queue.json.** `<dataFolder>/handover.json` holds the owner's rules to remember
   (`ravenseat handover rule "<text>"`) and short-lived notes the queue cannot show (`ravenseat handover note "<text>"
   --until <date>`), pruned in code; `ravenseat handover show` lists them and `drop <n>` removes one. The last round

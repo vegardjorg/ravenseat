@@ -344,13 +344,51 @@ describe('the session log size warning after a compaction reaches the owner (M4)
     fs.writeFileSync(path.join(dir, 'compact-count.json'), JSON.stringify({ [path.resolve(big)]: { pos: fs.statSync(big).size, n: 1, at: Date.now() } }));
     const compactBig = () =>
       JSON.parse(run('hook-after-compact.mjs', [], JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'sw', source: 'compact', transcript_path: big, cwd: dir }), dir));
-    const ADVICE = 'The session log is 201 MB: restart Claude Code with continue today to keep compactions cheap.';
+    const ADVICE =
+      'The session log is 201 MB. That costs disk space and reading time, not tokens: only the last summary, what was kept with it and what came after is in the context. ' +
+      'A new session (/clear when no task runs) clears those and the loaded skills; a restart with continue keeps them.';
     const first = compactBig();
     expect(first.systemMessage).toBe(ADVICE);
     expect(first.hookSpecificOutput.additionalContext).toContain(ADVICE);
     const second = compactBig();
     expect(second.systemMessage).toBeUndefined();
     expect(second.hookSpecificOutput.additionalContext).not.toContain(ADVICE);
+
+    // BASE-CONTEXT-1: a high start is not in the brief (it would be the start of the period that just ended), and the day
+    // stays free. After the pulse the hook gives the owner the line the pulse printed to the model, once.
+    const record = path.join(dir, 'session-log-warn.json');
+    fs.rmSync(record);
+    const high = path.join(folder, 'high-start.jsonl');
+    fs.writeFileSync(high, [
+      { type: 'system', subtype: 'compact_boundary', timestamp: new Date().toISOString() },
+      { type: 'user', isCompactSummary: true, message: { content: 'x'.repeat(51_000) } },
+      { type: 'assistant', message: { content: [], usage: { input_tokens: 136_000 } } },
+    ].map((r) => JSON.stringify(r) + '\n').join(''));
+    const hook = (payload: object) => run('hook-after-compact.mjs', [], JSON.stringify({ session_id: 'sw', transcript_path: high, cwd: dir, ...payload }), dir);
+    const brief = hook({ hook_event_name: 'SessionStart', source: 'compact' });
+    expect(brief).not.toContain('context started at');
+    expect(JSON.parse(brief).systemMessage).toBeUndefined();
+    expect(fs.existsSync(record)).toBe(false);
+    const now = new Date();
+    const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+    const printed = (kind: string) => fs.writeFileSync(record, JSON.stringify({ day, kind, session: 'sw', owner: false }));
+    printed('start');
+    const pulse = { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'ravenseat orchestrator pulse' }, tool_response: { stdout: '' } };
+    expect(hook({ ...pulse, agent_id: 'a1' })).toBe('');
+    expect(JSON.parse(hook(pulse)).systemMessage).toMatch(/context started at about 136k tokens \(over 110k\).* Largest parts: summary \(51k characters\)\./);
+    expect(hook(pulse)).toBe('');
+
+    // One call that both pushes the base branch and runs the pulse: both lines, and the push is recorded.
+    printed('log');
+    const both = JSON.parse(hook({
+      ...pulse,
+      transcript_path: big,
+      tool_input: { command: 'git push origin main; ravenseat orchestrator pulse' },
+      tool_response: { stdout: '', stderr: 'To example:o/r.git\n   1a2b3c4..5d6e7f8  main -> main\n' },
+    }));
+    expect(both.systemMessage.split('\n')).toEqual([ADVICE, expect.stringMatching(/^Clear window: the session log is 201 MB/)]);
+    expect(both.hookSpecificOutput.additionalContext).toMatch(/^Clear window/);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'clear-window.json'), 'utf8'))).toMatchObject({ session: 'sw', usedAt: null });
   }, 120_000);
 });
 
