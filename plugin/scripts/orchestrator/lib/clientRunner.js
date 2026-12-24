@@ -639,7 +639,7 @@ function builderRuns(queue, { now = Date.now(), isAlive = require('./pidIdentity
       const run = { id: t.id, attempt: x.id, file: files.finish };
       const alive = () => isAlive({ pid: l.pid, started: l.pid_started ?? l.at ?? null });
       const at = Date.parse(readObject(files.beat)?.beatAt ?? l.at ?? '');
-      const fresh = Math.abs(now - at) <= BEAT_STALE_MS; // a time that cannot be read, or lies ahead, is not fresh
+      const fresh = Number.isFinite(at) && Math.abs(now - at) <= BEAT_STALE_MS; // a beat that lies ahead is not fresh either
       if (fs.existsSync(files.finish)) {
         // The runner exits right after it wrote the file. Until then the run has not ended: the line for a run that is not
         // done says to close the attempt. The beat ends with the run, so a live pid with an old beat is another program's
