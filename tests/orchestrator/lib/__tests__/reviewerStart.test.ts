@@ -1,7 +1,7 @@
 // =============================================================
 // reviewerStart.test.ts: HOST-REV-1, the reviewers Ravenseat starts itself for an orchestrator that is not Claude Code
 // (lib/reviewerStart.js), through receive's own block (cli/merge/receiveRecord.mjs reviewerBlock). No process and no model
-// call: the runner's start and the client's transport are fakes. As real processes: __tests__/queueClient.test.ts.
+// call: the runner's start and the client's transport are fakes. As real processes: __tests__/clientRunner.e2e.test.ts.
 // =============================================================
 import fs from 'node:fs';
 import os from 'node:os';

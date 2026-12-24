@@ -1,0 +1,296 @@
+// =============================================================
+// clientRunner.e2e.test.ts: the runs Ravenseat starts itself, as real processes: a reviewer (lib/reviewerStart.js) and a
+// detached builder (client-runner.mjs), from the launch plan to what `ravenseat wait` says, and stopping one. The unit
+// tests are in lib/__tests__/clientRunner.test.ts and reviewerStart.test.ts.
+// Each case runs in its own temporary folder, queue and git repo. Never the real queue.
+// =============================================================
+import { afterAll, describe, expect, it } from 'vitest';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { cleanGitEnv, copyRepoWithWorktree } from './fixtures/gitTemplate';
+import { seedQueue } from './helpers/seedQueue';
+
+const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
+const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
+
+const temporary: string[] = [];
+afterAll(() => {
+  for (const m of temporary) fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+});
+
+// HOST-WORK-1: the builder runner as real processes, from the launch plan to `ravenseat wait`. The client is a fake
+// `claude` that is first on PATH, so the real program is never started and no model is called.
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+const LIB = '../../../plugin/scripts/orchestrator/lib';
+const CR = require(`${LIB}/clientRunner.js`) as any;
+const RVS = require(`${LIB}/reviewerStart.js`) as any;
+const CLN = require(`${LIB}/clientLaunch.js`) as any;
+const TL = require(`${LIB}/trackLauncher.js`) as any;
+const CL = require(`${LIB}/clients/index.js`) as any;
+const AT = require(`${LIB}/logic/attempt.js`) as any;
+const MD = require(`${LIB}/logic/missionDescriptor.js`) as any;
+const PI = require(`${LIB}/pidIdentity.js`) as any;
+/* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+const RAVENSEAT = path.join(ROOT, 'scripts', 'orchestrator', 'ravenseat.mjs');
+
+/** The fake client: notes how it was started, then hangs or does the work, as the mission file says. */
+const FAKE = `
+const fs = require('fs'), path = require('path'), cp = require('child_process');
+const report = process.env.RAVENSEAT_REPORT_FILE;
+const input = fs.readFileSync(0, 'utf8');
+const mission = fs.readFileSync(process.env.RAVENSEAT_PROMPT_FILE, 'utf8');
+fs.writeFileSync(path.join(path.dirname(report), 'started.json'), JSON.stringify({ pid: process.pid, cwd: process.cwd(), args: process.argv.slice(2), input }));
+const say = (o) => console.log(JSON.stringify(o));
+say({ type: 'system', subtype: 'init', session_id: 'fake-session', model: 'fake-model', agents: ['general-purpose', 'track', 'track-d', 'ravenseat:track', 'ravenseat:track-d'] });
+if (mission.startsWith('FAKE HANGS')) setTimeout(() => {}, 300_000);
+else {
+  const git = (...a) => cp.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { windowsHide: true, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } });
+  fs.appendFileSync('new.txt', process.pid + '\\n');
+  git('add', 'new.txt');
+  git('commit', '-q', '-m', 'work');
+  fs.writeFileSync(report, 'RESULT status=DONE branch=queue/T1 commits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-\\n');
+  say({ type: 'result', subtype: 'success', is_error: false, session_id: 'fake-session', total_cost_usd: 0 });
+}
+`;
+
+/** A queue with task T1 whose attempt a1 is launched through the plan of an orchestrator on another host. */
+function launched(mission: string) {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-builder-')));
+  temporary.push(dir);
+  const bin = path.join(dir, 'bin');
+  const script = path.join(bin, 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js');
+  fs.mkdirSync(path.dirname(script), { recursive: true });
+  fs.writeFileSync(script, FAKE);
+  fs.writeFileSync(path.join(bin, 'claude.cmd'), '');
+  fs.writeFileSync(path.join(bin, 'claude'), `#!${process.execPath}\n${FAKE}`, { mode: 0o755 });
+
+  const repo = path.join(dir, 'repo');
+  const worktree = TL.worktreePathFor(repo, 'T1'); // where the queue itself makes it
+  const scratch = path.join(dir, 'scratch');
+  fs.mkdirSync(scratch);
+  // The branch has a commit from before: only what this run adds counts as its work.
+  copyRepoWithWorktree(repo, worktree, { extraBranch: { name: 'queue/T1', files: { 'old.txt': 'old\n' }, message: 'before' } });
+  const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+  const fakeFirst = `${bin}${path.delimiter}${process.env[pathKey]}`;
+  const configFile = path.join(dir, 'queue.config.json');
+  // The first round goes through the plan of another host (below). The CLI can only run on a Claude Code host until HN-9,
+  // so for the rounds `resume` starts, the setting names the same runner.
+  const tracks = { launch: [process.execPath, CR.RUNNER] };
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', mode: 'lite', gates: { quick: [], full: [] }, tracks }));
+  const env = cleanGitEnv({
+    [pathKey]: fakeFirst, GIT_CONFIG_GLOBAL: '/dev/null',
+    QUEUE_FOLDER: dir, QUEUE_CONFIG: configFile, QUEUE_ROOT: repo, QUEUE_GIT: repo, QUEUE_TIME_LOG: path.join(dir, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(dir, 'transcripts'),
+  });
+
+  const promptFile = path.join(scratch, 'prompt-T1.md');
+  fs.writeFileSync(promptFile, mission);
+  const task = { id: 'T1', class: 'K', branch: 'queue/T1' };
+  const report = path.join(scratch, 'T1', 'a1', 'track-result.md');
+  const d = { ...MD.missionDescriptor(task, { client: 'claude', promptFile, baseSha: 'abc1234', attemptId: 'a1' }), report_file: report };
+  const otherHost = { ...CL, currentHost: () => 'codex', host: (id: string) => CL.clientFor(id), runsAsAgent: () => false };
+  const [entry] = CLN.plan([d], {}, { clients: otherHost }).launch;
+  const payload = TL.buildLaunchPayload(entry.d, { root: repo, scratchpad: scratch, worktree, baseBranch: 'main' });
+  const start = () => CL.launchThroughClient(payload, entry.cfg, { root: repo, launchDir: scratch, envFrom: env });
+  const res = start();
+  expect(res.ok, res.error ?? '').toBe(true);
+
+  const now = new Date().toISOString();
+  const attempts = AT.markLaunched([{ id: 'a1', state: 'reserved', round: 0, reserved: now, artifacts: { report, handover: null } }], {
+    attemptId: 'a1', now, pid: res.pid, heartbeatFile: res.heartbeatFile, ...CLN.launchFacts(payload, res),
+  });
+  seedQueue(dir, {
+    projects: {},
+    tasks: [{ id: 'T1', title: 'T1', domain: 'd', class: 'K', status: 'running', started: now, branch: 'queue/T1', mission: 'm', value: 5, content_min: 60, migr_tens: 0, depends_on: [], waiting_on: [], owned_files: ['new.txt', '.mcp.json'], added_by: 'owner', added_at: now }],
+    after: (queue) => {
+      queue.tasks[0].attempts = attempts;
+    },
+  });
+  const wait = (hours = '0.01', ...a: string[]) => spawnSync(process.execPath, [RAVENSEAT, 'wait', '--timeout', hours, '--check-min', '5', '--scratchpad', scratch, ...a], { env, cwd: repo, encoding: 'utf8', windowsHide: true });
+  /** A queue command, as the orchestrator runs it from the main checkout. */
+  const cli = (...a: string[]) => {
+    const r = spawnSync(process.execPath, [RAVENSEAT, ...a], { env, cwd: repo, encoding: 'utf8', windowsHide: true });
+    return { code: r.status, out: `${r.stdout}${r.stderr}` };
+  };
+  const git = (...a: string[]) => execFileSync('git', ['-C', worktree, ...a], { env, encoding: 'utf8', windowsHide: true }).trim();
+  const started = () => JSON.parse(fs.readFileSync(path.join(path.dirname(report), 'started.json'), 'utf8'));
+  return { env, dir, repo, scratch, worktree, report, res, start, wait, cli, git, started, files: CR.runFiles(report, 'a1') };
+}
+
+const until = async (what: () => boolean, ms = 30_000) => {
+  for (const end = Date.now() + ms; !what() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 100));
+  expect(what()).toBe(true);
+};
+
+/** Lets the test worker answer its parent between the blocking commands: after 60 s without that vitest reports an error. */
+const breathe = () => new Promise((r) => setTimeout(r, 20));
+
+describe('HOST-REV-1: the reviewers Ravenseat starts itself, as processes', () => {
+  it('a reviewer leaves its report file; one that is replaced is stopped with its client and leaves none', async () => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-reviewer-')));
+    temporary.push(dir);
+    // The fake client notes its start beside its prompt, then answers, or hangs as the security reviewer.
+    const fake = `
+const fs = require('fs'), path = require('path');
+const input = fs.readFileSync(0, 'utf8');
+const args = process.argv.slice(2), agent = args[args.indexOf('--agent') + 1];
+const hangs = agent.endsWith('reviewer-security');
+fs.writeFileSync(path.join(${JSON.stringify(dir)}, hangs ? 'hangs.json' : 'answers.json'), JSON.stringify({ pid: process.pid, cwd: process.cwd(), args, input, helper: process.env.RAVENSEAT_HELPER_RUN }));
+console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'fake-session', agents: [agent], tools: ['Read', 'Grep', 'Glob'] }));
+if (hangs) setTimeout(() => {}, 300_000);
+else console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'FINDINGS H=0 M=0 L=0' }));
+`;
+    const bin = path.join(dir, 'bin');
+    const script = path.join(bin, 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js');
+    fs.mkdirSync(path.dirname(script), { recursive: true });
+    fs.writeFileSync(script, fake);
+    fs.writeFileSync(path.join(bin, 'claude.cmd'), '');
+    fs.writeFileSync(path.join(bin, 'claude'), `#!${process.execPath}\n${fake}`, { mode: 0o755 });
+    const agents = ['reviewer', 'reviewer-security'].map((role) => {
+      const prompt = path.join(dir, `reviewer-${role}.md`);
+      fs.writeFileSync(prompt, `the task of ${role}\n`);
+      return { role, prompt };
+    });
+    const noted = (name: string) => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+    const state = () => noted('reviewer-reviewer-security.state.json');
+    const clients = { ...CL, currentHost: () => 'codex', host: (id: string) => CL.clientFor(id), runsAsAgent: () => false };
+    const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+    const before = process.env[pathKey];
+    process.env[pathKey] = `${bin}${path.delimiter}${before}`;
+    try {
+      const lines = RVS.reviewerLines(agents, { id: 'T1', root: dir }, { clients });
+      expect(lines.join('\n')).not.toContain('NOT STARTED');
+      const report = path.join(dir, 'review-reviewer-claude.md');
+      await until(() => fs.existsSync(report) && fs.existsSync(path.join(dir, 'hangs.json')));
+      expect(fs.readFileSync(report, 'utf8')).toBe('FINDINGS H=0 M=0 L=0\n');
+      const s = noted('answers.json');
+      expect(fs.realpathSync.native(s.cwd)).toBe(dir);
+      expect(s.input).toContain('the task of reviewer');
+      expect(s.args[s.args.indexOf('--tools') + 1]).toBe('Read,Grep,Glob');
+
+      expect(s.helper).toBe('1');
+
+      // The next receive replaces the prompt's run file: the old runner stops its own client and ends.
+      const { pid } = noted('hangs.json');
+      const runner = state().pid;
+      expect(PI.pidAlive(pid)).toBe(true);
+      fs.writeFileSync(path.join(dir, 'reviewer-reviewer-security.run.json'), JSON.stringify({ run: 'a newer one' }));
+      await until(() => !PI.pidAlive(pid) && !PI.pidAlive(runner));
+      expect(fs.existsSync(path.join(dir, 'review-reviewer-security-claude.md'))).toBe(false);
+    } finally {
+      if (before === undefined) delete process.env[pathKey];
+      else process.env[pathKey] = before;
+      // Whatever the test left ends itself: a runner without its run file stops its client.
+      for (const a of agents) fs.rmSync(a.prompt.replace(/\.md$/, '.run.json'), { force: true });
+    }
+  }, 120_000);
+});
+
+describe('HOST-WORK-1: the builder runner, as processes', () => {
+  it('a fake builder run writes events, report and finish file, and ravenseat wait reports it as done, once', async () => {
+    const t = launched('do the work');
+    await breathe();
+    const r = t.wait();
+    await breathe();
+    expect(r.stdout, r.stderr).toMatch(/^BUILDER DONE T1: .*1 new commit.* Next: .+ receive T1 --scratchpad /m);
+    expect(r.status).toBe(0);
+    for (const f of [t.files.events, t.files.finish, t.report]) expect(fs.existsSync(f)).toBe(true);
+    // Started in the task's own worktree, as the track agent, with the prompt on stdin.
+    const s = t.started();
+    expect(fs.realpathSync.native(s.cwd)).toBe(fs.realpathSync.native(t.worktree));
+    expect(s.args).toContain('--agent');
+    expect(s.input).toContain('prompt-T1.md');
+    // The same attempt is never run twice, and the same end wakes nobody twice.
+    expect(t.start()).toMatchObject({ ok: false, error: expect.stringContaining('was started before') });
+    expect(t.wait('0.001').stdout).not.toContain('BUILDER');
+    await breathe();
+
+    // The settings the client would load from the worktree, through the real launcher, git and queue. An allowed start gets
+    // as far as "was started before".
+    const start = () => t.start().error;
+    const put = (root: string, file: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), text);
+    };
+    put(t.worktree, '.claude/settings.json', '{"mine":1}\n');
+    expect(start()).toContain('.claude/settings.json is not the same');
+    // As on the base branch, also when the main checkout does not have it.
+    const main = (...a: string[]) => execFileSync('git', ['-C', t.repo, ...ID, ...a], { env: t.env, windowsHide: true, stdio: 'pipe' });
+    put(t.repo, '.claude/settings.json', '{"mine":1}\n');
+    main('add', '.claude/settings.json');
+    main('commit', '-q', '-m', 'settings');
+    fs.rmSync(path.join(t.repo, '.claude', 'settings.json'));
+    expect(start()).toContain('was started before');
+    await breathe();
+    // A file the task owns: refused while the launcher finds no queue, allowed once the main checkout says where it is.
+    put(t.worktree, '.mcp.json', '{}\n');
+    expect(start()).toContain('.mcp.json is not the same');
+    put(t.repo, 'queue.config.json', JSON.stringify({ baseBranch: 'main', dataFolder: '..' }));
+    expect(start()).toContain('was started before');
+    // One it does not own is still refused.
+    put(t.worktree, '.claude/settings.json', '{"mine":2}\n');
+    expect(start()).toContain('.claude/settings.json is not the same');
+    // A project Ravenseat is copied into.
+    put(t.repo, 'scripts/orchestrator/ravenseat.mjs', '');
+    expect(start()).toContain('Ravenseat is copied into this project');
+    await breathe();
+  }, 120_000);
+
+  it('a second round through resume runs in the worktree resume detached, on the branch again', async () => {
+    const t = launched('do the work');
+    expect(t.wait().stdout).toMatch(/^BUILDER DONE T1: /m);
+    await breathe();
+    const received = t.cli('receive', 'T1', '--scratchpad', t.scratch);
+    expect(received.code, received.out).toBe(0);
+    await breathe();
+    const findings = path.join(t.dir, 'findings.md');
+    fs.writeFileSync(findings, '- H1: say it better in new.txt\n');
+    const first = t.git('rev-parse', 'queue/T1');
+    // A hook in a folder the builder can write notes the branch it runs on: nothing when resume detaches, and the runner's
+    // own switch back must not run it.
+    const noted = path.join(t.dir, 'hook-ran');
+    fs.mkdirSync(path.join(t.worktree, '.husky'));
+    fs.writeFileSync(path.join(t.worktree, '.husky', 'post-checkout'), `#!/bin/sh\ngit symbolic-ref -q HEAD >> '${noted.replace(/\\/g, '/')}'\nexit 0\n`, { mode: 0o755 });
+    fs.appendFileSync(path.join(t.repo, '.git', 'info', 'exclude'), '\n.husky/\n');
+    t.git('config', 'core.hooksPath', '.husky');
+    const resumed = t.cli('resume', 'T1', '--reason', 'fix', '--new-agent', '--findings-file', findings, '--scratchpad', t.scratch);
+    expect(resumed.out).toContain('freed for the new agent (git switch --detach)');
+    expect(resumed.out).not.toContain('LAUNCH FAILED');
+    expect(resumed.code, resumed.out).toBe(0);
+    expect(fs.readFileSync(noted, 'utf8')).toBe('');
+    await breathe();
+    expect(t.wait().stdout).toMatch(/^BUILDER DONE T1: .*1 new commit/m);
+    expect(t.git('symbolic-ref', '--short', 'HEAD')).toBe('queue/T1');
+    expect(t.git('rev-parse', 'queue/T1^')).toBe(first);
+    await breathe();
+  }, 240_000);
+
+  it('stopping a run stops only the process the runner started, wait says it is not done, and its next commands start a new run', async () => {
+    const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true, env: cleanGitEnv() });
+    try {
+      const t = launched('FAKE HANGS');
+      await until(() => fs.existsSync(path.join(path.dirname(t.report), 'started.json')));
+      const { pid } = t.started();
+      expect(PI.pidAlive(pid)).toBe(true);
+      const stop = spawnSync(process.execPath, [path.resolve(RAVENSEAT, '..', 'client-runner.mjs'), '--stop', t.files.start], { env: t.env, encoding: 'utf8', windowsHide: true });
+      expect(stop.status, stop.stderr).toBe(0);
+      await until(() => fs.existsSync(t.files.finish));
+      expect(JSON.parse(fs.readFileSync(t.files.finish, 'utf8'))).toMatchObject({ done: false, outcome: 'stopped' });
+      await until(() => !PI.pidAlive(pid) && !PI.pidAlive(t.res.pid));
+      expect(PI.pidAlive(other.pid)).toBe(true);
+      const said = t.wait('0.01', '--pulse').stdout;
+      const next = /^BUILDER NOT DONE T1: it was stopped\. Next: .*?(attempt close T1 .+), then .*?(resume T1 --reason context .+)$/m.exec(said);
+      expect(next, said).not.toBeNull();
+      for (const command of next!.slice(1)) {
+        const r = t.cli(...command.trim().split(' '));
+        expect(r.code, r.out).toBe(0);
+        await breathe();
+      }
+      // The new prompt does not ask the fake to hang, so this round does the work.
+      expect(t.wait().stdout).toMatch(/^BUILDER DONE T1: .*1 new commit/m);
+    } finally {
+      other.kill();
+    }
+  }, 240_000);
+});

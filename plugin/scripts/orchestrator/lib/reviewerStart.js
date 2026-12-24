@@ -21,7 +21,7 @@
 // that can write in the orchestrator's scratchpad could write a report file there, as for every review that is a file.
 //
 // Used by cli/merge/receiveRecord.mjs and cli/triage.mjs. Tested in lib/__tests__/reviewerStart.test.ts (no process) and
-// __tests__/queueClient.test.ts (a fake client program).
+// __tests__/clientRunner.e2e.test.ts (a fake client program).
 // =============================================================
 'use strict';
 

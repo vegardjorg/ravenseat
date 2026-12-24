@@ -14,7 +14,7 @@
 // the main checkout or on the base branch (a task may change one it owns). A project's own hook and MCP scripts outside .claude are not
 // compared.
 //
-// Tested in __tests__/queueClient.test.ts.
+// Tested in __tests__/clientRunner.e2e.test.ts. For users: plugin/docs/headless.md, "The launcher that comes with Ravenseat".
 // =============================================================
 import { createRequire } from 'node:module';
 

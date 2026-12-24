@@ -37,7 +37,7 @@
 // readEvent(raw, payload) }). readEvent says `guarded` (the session has the track agent or not) and `work` (its own turn).
 //
 // Used by client-runner.mjs, lib/clientLaunch.js (RUNNER) and cli/wait.mjs (builderRuns, builderItems).
-// Tested in lib/__tests__/clientRunner.test.ts and __tests__/queueClient.test.ts.
+// Tested in lib/__tests__/clientRunner.test.ts and __tests__/clientRunner.e2e.test.ts.
 // =============================================================
 'use strict';
 
@@ -223,7 +223,8 @@ function ownedFiles(p) {
  * not have either (the main checkout's ignored settings.local.json) stops nothing, a deleted one does. A link never passes.
  * A file in the main checkout is read only when the worktree has it too, so a locked one that only lies there stops nothing.
  * Not compared: what the settings point to outside these places, such as a project's own hook and MCP scripts; settings in
- * node_modules or behind a folder link (nestedIn); and, when git cannot read the base branch, a nested settings folder that
+ * node_modules, behind a folder link (nestedIn) or in the worktree's own .claude/worktrees (NOT_SETTINGS: a client reads
+ * those only when it works in a folder there); and, when git cannot read the base branch, a nested settings folder that
  * is gone from the worktree.
  * @param {object} p the start file
  * @param {{ settings?: string[], nestedSettings?: string[] }} builder the adapter's: paths from the top folder, and names

@@ -87,10 +87,17 @@ a local model.
 | `tracks.launchRoles` | `["track"]` | Which roles go through the launcher: `track`, `reviewer`, `triage` |
 | `tracks.launchPrepareWorktree` | `true` | Ravenseat creates the track's worktree and branch before the launch; `false` leaves it to your launcher |
 
+**The launcher that comes with Ravenseat.** `scripts/orchestrator/client-runner.mjs` in the plugin folder starts Claude Code
+in the task's worktree, in the background. Ravenseat uses it by itself when Claude Code builds and another client is the
+orchestrator, and `ravenseat wait` then says when a builder has ended. To use it as `tracks.launch`, name `node` and the
+absolute path of the file. It refuses a project Ravenseat is copied into, and a worktree whose client settings are not as in
+the main checkout or on the base branch.
+
 **The launch file.** Before each launch Ravenseat writes `launch-<track id>.json` (schema `ravenseat.launch.v1`) in the
 scratchpad folder and passes its path in `RAVENSEAT_LAUNCH_FILE`. It holds `mode` (`local` or `cloud`), `role`,
 `reason`, `task_id`, `track_id`, `attempt_id`, `client`, `class`, `model`, `effort`, `branch`, `base_branch`,
-`base_sha`, `root`, `worktree`, `prompt_file`, `report_file`, `scratchpad` and `paused_accounts`. A Codex or
+`base_sha`, `root`, `worktree`, `prompt_file`, `report_file`, `scratchpad`, `paused_accounts` and `delivery` (`code`,
+`report` or `code-and-report`: a task that hands in a report only can be done without a commit). A Codex or
 Antigravity task also gets `output_file` (`client-output-<attempt>.jsonl` next to the report): the launcher writes the
 client's event stream there (`codex exec --json`, `agy --output-format stream-json`). At `receive` Ravenseat reads it:
 a tool refused while the run went on (a soft denial) or the run's own failure makes the delivery PARTIAL with a line,
