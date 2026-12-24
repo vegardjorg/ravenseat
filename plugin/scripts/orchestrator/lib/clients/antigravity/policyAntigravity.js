@@ -24,8 +24,8 @@
 // session with both open (projectsOf).
 // Ordinary lines of the orchestrator pass (owner decision 24.12): stopped are a push, an owner value or override, and a write of
 // the queue's own files, beside the closed reads above and what asks in Claude's main session (a deploy, a GitHub write).
-// A line that names one of the queue's state files passes only when each command that names it is a known reader (READERS) and
-// nothing is sent into the file (stateWrite); so python, node, tar or curl on one is a deny without a list of the ways to write.
+// A line that names one of the queue's state files passes only as a plain read (stateWrite): known readers (READERS), each a
+// command of its own, piped only to FILTERS, and nothing sent into the file. Every other form is a deny, also when it only reads.
 // The line `ravenseat heavy` runs is judged as a line of its own (heavyLines).
 // So the shell shape rule (lib/orchShellRule.js, Claude Code's dialogs) does not hold here, guards.unreadCommand is followed as set,
 // and its gate run may record evidence. A word of a ravenseat call that is only known when the line runs is a deny (hidesBy).
@@ -91,9 +91,10 @@ const STATE_DENY = Object.freeze({
   rule: 'state-file',
   guard: 'push',
   reason:
-    'push-guard: this line writes, or may write, a file the queue keeps its state in (queue.json, gate-evidence.json, the owner log and the like). ' +
-    'Only the ravenseat commands write them. Read one with a plain reader: cat, head, tail, wc, ls, grep, rg, jq, git diff, log or show, Get-Content, Select-String. ' +
-    'For a file of your own, name another path.',
+    'push-guard: this line names a file the queue keeps its state in (queue.json, gate-evidence.json, the owner log and the like), and only the ravenseat commands write them. ' +
+    'To read one, run the read as one plain command: cat, head, tail, wc, ls, grep, rg, jq, git diff, log or show, Get-Content or Select-String, piped only to a filter ' +
+    '(head, tail, wc, grep, sort, uniq, jq, Select-Object), with no variable, substitution, parenthesis, block, loop or comment on the line. ' +
+    'A text that names one goes in single quotes. For a file of your own, name another path.',
 });
 const PUSH_DENY = Object.freeze({
   kind: 'deny',
@@ -156,68 +157,120 @@ const READERS = new Set(
   'cat type head tail less wc ls dir stat grep egrep fgrep rg findstr jq get-content gc select-string sls get-item gi get-childitem gci test-path'.split(' '),
 );
 const GIT_READERS = new Set(['diff', 'log', 'show', 'status']);
-/** The flags that make one of them write a file or run a program, also cut short where the program takes that. */
-const NOT_READING = { git: /^--(?:ou|ext(?!en)|textc)/, rg: /^--(?:pre(?:=|$)|hostname-bin)/, less: /^-[^-]*o|^--log|^\+/i, jq: /^-i|^--in-?p/ };
-/** Readers whose output is the file itself in PowerShell, so a method call on it (`(Get-Item x).Delete()`) acts on the file. */
-const FILE_OBJECTS = new Set(['ls', 'dir', 'get-item', 'gi', 'get-childitem', 'gci']);
-const CHANGES_FOLDER = new Set(['cd', 'chdir', 'pushd', 'set-location', 'push-location', 'sl']);
+/** What the output of a command that names one may go through, with the short names. */
+const FILTERS = new Set(
+  'head tail wc grep egrep fgrep sort uniq jq select-object select select-string sls measure-object measure convertfrom-json format-list fl format-table ft'.split(' '),
+);
+/** The words that make one of them write a file or run a program, also cut short where the program takes that (uniq: a second file). */
+const NOT_READING = {
+  git: /^--(?:o(?!nel)|ext(?!en)|textc)/, rg: /^--(?:pre(?:=|$)|hostname-bin)/, less: /^-[^-]*o|^--log|^\+/i, jq: /^-i|^--in-?p/, sort: /^-[^-]*o|^--(?:o|co)/, uniq: /^(?!-|\d+$)/,
+};
+/** First words that start a loop or a branch, or can give a name on the line another meaning. */
+const NOT_PLAIN = new Set(
+  ('for foreach while until if then elif else do done fi case esac select function alias unalias export declare typeset local readonly set setx eval source . trap hash enable doskey ' +
+    'set-alias new-alias sal nal set-variable new-variable sv nv set-item si new-item ni').split(' '),
+);
+/**
+ * What no plain line has outside its quotes (a quoted text is written §): an open quote, a substitution, a variable, a block, a
+ * comment, a heredoc or here-string, a curly quote (one to PowerShell), a backslash that can be an escape, a redirect to a
+ * pattern, and PowerShell's --% and its drives of names.
+ */
+const NOT_PLAIN_TEXT = /\$(?!null\b)|["'`(){}#\u2018-\u201f]|<<|@§|--%|\\[^\w.\\/]|>\s*[^\s;&|]*[*?[]|\b(?:alias|function|env|variable):/i;
+const BASH_QUOTED = /\\[\s\S]|"(?:[^"\\]|\\[\s\S])*"|'[^']*'/g;
+const bashOutside = (text) => text.replace(BASH_QUOTED, (m) => (m[0] === '\\' ? m : '§'));
+const psOutside = (text) => text.replace(/"[^"]*"|'[^']*'/g, '§');
 
-/** Is this simple command a known reader, run directly: by its plain name, with no variable set before it? */
-function isReader({ t, i0, word }) {
-  if (/[\\/]/.test(t[i0] ?? '') || t.slice(0, i0).some((w) => /^\w+=/.test(w))) return false;
-  if (t.slice(i0 + 1).some((w) => NOT_READING[word]?.test(w))) return false;
-  if (word !== 'git') return READERS.has(word);
-  const g = SC.gitInvocation(t, i0);
-  return g !== null && GIT_READERS.has(String(g.sub).toLowerCase()) && !t.slice(i0 + 1, t.indexOf(g.sub, i0 + 1)).some((w) => /^(?:-c|--config-env|--exec-path)/.test(w));
+/** The git subcommand, or '' after any global option but a folder and no pager: `-c` and the like can make git run a program. */
+function plainGitSub(t) {
+  let i = 1;
+  while (['-C', '--no-pager', '-P'].includes(t[i])) i += t[i] === '-C' ? 2 : 1;
+  return t[0] === 'git' ? String(t[i] ?? '').toLowerCase() : '';
+}
+const onlyReads = (t, word) => !t.slice(1).some((w) => NOT_READING[word]?.test(w));
+/** Is this statement a known reader, by its plain name as the first word? */
+const isReader = (t, word) => (READERS.has(word) || GIT_READERS.has(plainGitSub(t))) && onlyReads(t, word);
+/**
+ * A commit, or a call of the queue's CLI: a state file in its words is text. Not after a variable or another program, and not in
+ * a --log it writes or a --cmd it runs (ravenseat bisect).
+ */
+function isOwnText(t) {
+  if (plainGitSub(t) === 'commit') return true;
+  if (!t.length || SC.firstWordIndex(t) !== 0 || !CALLS.callAt(t, 0)) return false;
+  const value = (flag) => CALLS.valuesOf(t.slice(1), flag);
+  return !['--log', '--out', '--output'].some((flag) => value(flag).some((v) => writesState(`echo > ${v}`))) && !value('--cmd').some((v) => namesState(v, true));
 }
 
+const SEARCHES = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls']);
 /**
- * One reading of the line's commands (escapes: a backslash as bash reads it): is a state file named by a command that is no
- * known reader (`refused`), and what is left for writesState (`rest`, null for the whole line): a reader is left out, but not
- * one whose output goes on in a pipe. Commit messages and the words of a ravenseat call name no file, but its --log does.
+ * Does the statement name a state file? tamperReason leaves a whole search out, its files too, so here only the pattern is left
+ * out: the first word after the program and the plain flags. t: its words, with the redirects.
  */
-function stateUse(text, escapes) {
-  const segs = SC.segments(text, escapes).map((seg) => {
-    const t = SC.stripRedirects(SC.tokens(seg.text, escapes));
-    const i0 = SC.firstWordIndex(t);
-    const s = { ...seg, t, i0, word: SC.commandWord(t[i0]) };
-    return { ...s, named: namesState(seg.text), reader: isReader(s) };
+function namesFile(text, t) {
+  let i = 0;
+  while (['do', 'then', 'else', 'if', 'while'].includes(t[i])) i++;
+  const sub = plainGitSub(t.slice(i));
+  if (sub === 'grep') i = t.indexOf('grep', i);
+  else if (!SEARCHES.has(String(t[i] ?? '').toLowerCase())) return namesState(text, GIT_READERS.has(sub));
+  do i++;
+  while (/^-[nilcwrRsvoEFPhH]+$/.test(t[i] ?? ''));
+  return namesState([...(/^[<>]/.test(t[i] ?? '') ? [t[i]] : []), ...t.slice(i + 1)].join(' '), true);
+}
+
+/** The line's statements in one reading (escapes: a backslash as bash reads it): its words, and whether it names a state file. */
+const statements = (text, escapes) =>
+  SC.segments(text, escapes).map((seg) => {
+    const words = SC.tokens(seg.text, escapes);
+    const t = SC.stripRedirects(words);
+    return { ...seg, t, word: String(t[0] ?? '').toLowerCase(), named: namesFile(seg.text, words) };
   });
-  const ownText = ({ t, i0, word }) =>
-    i0 < t.length && (CALLS.callAt(t, i0) || String(SC.gitInvocation(t, i0)?.sub).toLowerCase() === 'commit' || CHANGES_FOLDER.has(word) || t[i0].startsWith('#'));
-  const logged = ({ t, i0 }) =>
-    i0 < t.length && CALLS.callAt(t, i0) !== null && ['--log', '--out', '--output'].some((flag) => CALLS.valuesOf(t.slice(i0 + 1), flag).some((v) => writesState(`echo > ${v}`)));
-  const reads = segs.filter((s) => s.named && s.reader);
-  const refused =
-    segs.some((s) => (s.named && !s.reader && !ownText(s)) || logged(s)) ||
-    (reads.length > 0 && segs.some((s) => s.afterPipe && ['xargs', 'parallel'].includes(s.word))) ||
-    (reads.some((s) => FILE_OBJECTS.has(s.word)) && segs.some((s) => s.openParen && /\.\w+$/.test(s.text)));
-  const done = new Set(reads.filter((s) => !segs[segs.indexOf(s) + 1]?.afterPipe));
-  const left = (s) => (done.has(s) ? [...s.text.matchAll(REDIRECTS[0])].filter((m) => m[1]).map((m) => `echo > ${m[1]}`) : [s.text]);
-  return { refused, rest: done.size ? segs.flatMap(left).join(' ; ') : null };
+
+const textOf = (list) => list.map((s) => s.text).join(' ; ');
+
+/** Is each statement that names a state file a reader or own text, its output only to filters, and no other one a shell word? */
+function plainStatements(list) {
+  let filtered = false;
+  return list.every(({ t, word, named, afterPipe }) => {
+    if (NOT_PLAIN.has(word) || /^\w+\+?=/.test(word)) return false;
+    if (named && !isReader(t, word) && !isOwnText(t)) return false;
+    if (afterPipe && filtered) return FILTERS.has(word) && onlyReads(t, word);
+    filtered = named;
+    return true;
+  });
 }
 
 /** A quoted heredoc that is a commit message, with nothing after it on its line. */
 const COMMIT_HEREDOC = /(?:^|[;&\n])\s*git\s+commit\s[^;&|\n<]*<<-?\s*(['"])[\w-]+\1\s*(?=\n)/g;
 
 /**
- * Does the line write a queue state file from the shell, or name one in a command that is no known reader? A redirect into one
- * always counts. A command counts when every way to read the line's backslashes shows it (`grep a\|b` is one command in bash),
- * and in each way to read its comments. In a line of only the queue's own calls the words are the CLI's, which writes its files
- * itself; what is left of any other line, or a line with one inside another, is judged by writesState too.
+ * Does the line write a queue state file from the shell, or name one in any other way than a plain read? A redirect into one
+ * always counts. A line that names one passes only when it is plain (NOT_PLAIN_TEXT, plainStatements); what is not plain is
+ * refused and never read further, so add no parsing here. Bash and PowerShell must end its quotes in the same places, except
+ * when only a commit message or a ravenseat text names the file (escaped --json text). A name that is only in a search pattern
+ * is no use of the file. All other lines, and what is left beside a reader, are judged by writesState.
  */
 function stateWrite(command) {
   if (REDIRECTS.some((re) => [...command.matchAll(re)].some((m) => m[1] && writesState(`echo > ${m[1]}`)))) return true;
   const line = SC.commandList(command);
-  const whole = () => (!onlyQueue(line) || line.commands.some((c) => c.nested)) && writesState(command);
-  if (!namesState(command, true)) return whole(); // most lines: no command of it has to be looked at
+  // In a line of only the queue's own calls the words are the CLI's, which writes its files itself.
+  const rest = (text) => (!onlyQueue(line) || line.commands.some((c) => c.nested)) && writesState(text);
+  if (!namesState(command, true)) return rest(command); // most lines
   const heredocs = (command.match(/<<(?!<)/g) ?? []).length;
   const text = heredocs && heredocs === (command.match(COMMIT_HEREDOC) ?? []).length ? SC.withoutHeredocBodies(command) : command;
-  const texts = text.includes('#') ? [text, SC.withoutComments(text, 'posix'), SC.withoutComments(text, 'ps')] : [text];
-  const read = texts.map((x) => (/\\/.test(x) ? [false, true] : [false]).map((escapes) => stateUse(x, escapes)));
-  if (read.some((readings) => readings.every((r) => r.refused))) return true;
-  if (onlyQueue(line) || line.commands.some((c) => c.nested)) return whole();
-  return read.flat().some((r) => writesState(r.rest ?? command));
+  if (!namesState(text, true)) return rest(command);
+  const [bash, ps] = [true, false].map((escapes) => statements(text, escapes));
+  const outside = bashOutside(text);
+  const inQuotes = (re) => (text.match(BASH_QUOTED) ?? []).some((q) => q[0] === '"' && re.test(q));
+  if (inQuotes(/`|\$\(/)) return true;
+  const curly = /[\u2018-\u201f]/.test(text); // PowerShell reads one as a quote
+  if (![...bash, ...ps].some((s) => s.named) && !curly && !/["'#]|<</.test(outside)) {
+    const searches = bash.filter((s, i) => isReader(s.t, s.word) && !bash[i + 1]?.afterPipe);
+    return rest(searches.length ? textOf(bash.filter((s) => !searches.includes(s))) : command);
+  }
+  if (NOT_PLAIN_TEXT.test(outside) || inQuotes(/\$/)) return true;
+  const mentions = bash.filter((s) => namesState(s.text, true));
+  if (mentions.length && mentions.every((s) => isOwnText(s.t))) return !plainStatements(bash) || rest(command);
+  if (outside !== psOutside(text) || curly || !plainStatements(bash) || !plainStatements(ps)) return true;
+  return writesState(textOf(bash.filter((s) => !(s.named && isReader(s.t, s.word)))));
 }
 
 /**

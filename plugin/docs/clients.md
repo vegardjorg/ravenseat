@@ -101,8 +101,14 @@ registers a hook or writes a file.
     control file, and the reads named under "Private files" below;
   - any other command that names one of the queue's own files. Read them with `cat`, `type`, `head`, `tail`, `less`, `wc`,
     `ls`, `dir`, `stat`, `grep`, `rg`, `findstr`, `jq`, `Get-Content`, `Select-String`, `Get-Item`, `Test-Path`, or `git diff`,
-    `log`, `show` and `status`, run directly. `python`, `node`, `sed` and the rest are denied there, also when they only read.
-    A name in a commit message or in the text of a `ravenseat` call is no use of the file.
+    `log`, `show` and `status`, as one plain command: the reader is the first word, and its output goes only to `head`, `tail`,
+    `wc`, `grep`, `sort`, `uniq`, `jq`, `Select-Object`, `Select-String`, `Measure-Object`, `ConvertFrom-Json`, `Format-List`,
+    `Format-Table` or a file of your own. `python`, `node`, `sed` and the rest are denied there, also when they only read.
+    So is a read inside a substitution (`N=$(jq length data/queue.json)`), parentheses, a block or a loop, and any such line with
+    a variable, an assignment, an alias or a comment on it, or with a quote that bash and PowerShell end in different places.
+    A name in a commit message or in the text of a `ravenseat` call is no use of the file. That does not hold after `git -c` or a
+    variable set in front of the command, nor for what `ravenseat bisect --cmd` runs. Put such a text in single quotes: a
+    backtick or a `$` in double quotes is refused there.
 
   A line run through `ravenseat heavy` is judged by the command it runs. A subagent gets these denies too, on top of a queue
   agent's rules.
@@ -112,7 +118,9 @@ registers a hook or writes a file.
   board. `guards.unreadCommand` is followed as you set it. The owner's "push" in the Antigravity chat is not read: push
   from your own terminal. Accepted limit: this is a guard against mistakes, so a push written in an unusual way (built
   from variables, in a script file, through `xargs`) can pass, and so can a write of a queue file whose name is not in the
-  line (a glob, a script file).
+  line (a glob, a script file, a list of names saved in a file). Two lines that name one can pass too: a commit message or
+  `ravenseat` text with a backslash before a quote, which PowerShell ends earlier than bash, and a text in single quotes run
+  by `cmd`, which does not read them as quotes.
 - Read-only for now, for every task: the hooks have not been tried in a real Antigravity run, and whether they fire
   inside its subagents is open. So the printed line never gives write tools or a `share`/`branch` workspace,
   whatever the role, and `add` and `edit` warn when an Antigravity task has class K, D or D+, as for Codex. Class U fits.
@@ -121,8 +129,8 @@ registers a hook or writes a file.
   `lib/clients/antigravity/facts.js`).
 - Private files: with the hooks installed, `read_file` and `read_resource` are denied a `privatePaths` entry with
   `"read": false` and the stored board key, for the orchestrator and for queue agents, and secret files such as `.env`
-  when `guards.secretReads` is `block`. A shell command can still read a private path, and the hooks have not been tried in
-  a real run (above). `read_file` also reads outside the active workspace (the main tree, `.git`), so without the hooks
+  when `guards.secretReads` is `block`. A shell line that reads the board key or such a secret file is denied too; only a
+  `privatePaths` entry is still open to the shell. The hooks have not been tried in a real run (above). `read_file` also reads outside the active workspace (the main tree, `.git`), so without the hooks
   nothing is closed. Keep such files out of reach until then.
 - A fix round: `resume` prints a new hand run with the round's mission (the line above). Only when `resume` can name
   the agent that delivered does it print a `send_message` line to continue that agent instead (`continueLine`). That

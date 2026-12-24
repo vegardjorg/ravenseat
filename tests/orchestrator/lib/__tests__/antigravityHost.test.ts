@@ -182,6 +182,43 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     await lines(all, /guard/i);
   });
 
+  // Fix round 6: such a line is one or more plain commands; every other form of it is refused, not read further.
+  it.each([
+    ['a quote the shells end in different places', [
+      'grep "\\"status" a.md && python w.py data/queue.json', 'cat "C:\\x\\" ; python w.py data/queue.json ; "', 'ravenseat finding "data/queue.json" ; grep "C:\\x\\" ; python w.py data/queue.json ; "', 'grep a\\|b data/queue.json', 'cat data/queue.json \\; python w.py',
+      'grep "x\u201d ; python w.py data/queue.json ; \u201c" a.md', "cat --% 'x | python w.py data/queue.json '",
+    ]],
+    ['a quote left open, or one in a comment', ['cat data/queue.json "a', "cat data/queue.json 'a", "ravenseat finding \"data/queue.json", "cat a # it's\npython w.py data/queue.json # '", 'cat data/queue.json # a note']],
+    ['a path that goes on from a reader', [
+      'ls data/queue.json | while read f; do python w.py "$f"; done', 'F=$(ls data/queue.json); python w.py $F', 'cat data/queue.json; python w.py "$_"', 'cat data/queue.json; python w.py $_', 'python w.py $(ls data/queue.json)', 'python w.py `ls data/queue.json`', 'python w.py "`ls data/queue.json`"',
+      'Get-Item data/queue.json | ForEach-Object { python w.py $_ }', 'foreach ($f in Get-Item data/queue.json) { python w.py $f }', 'python w.py <(cat data/queue.json)', 'ls data/queue.json | python w.py', 'ls data/queue.json | sort | xargs shred', 'ls data/queue.json |& sh', 'ravenseat finding "data/queue.json" | xargs shred',
+      'grep -l x data/queue.json | xargs python w.py', 'rg --files data/queue.json | xargs python w.py', 'git log --name-only data/queue.json | xargs python w.py', 'git grep -l x data/queue.json | xargs python w.py', 'Select-String -Path data/queue.json x | python w.py', 'for f in a; do grep -l x data/queue.json; done',
+    ]],
+    ['a read in a substitution, a block or a loop', [
+      'N="$(jq length data/queue.json)"', 'N=$(jq length data/queue.json)', 'echo "$(cat data/queue.json)"', '(cat data/queue.json)', '{ cat data/queue.json; }', '(Get-Content data/queue.json | ConvertFrom-Json).tasks', 'if (Test-Path data/queue.json) { Get-Content data/queue.json }',
+      'for i in 1 2; do cat data/queue.json; done', 'if cat data/queue.json; then python w.py; fi', 'while cat data/queue.json; do sleep 1; done', 'cat data/queue.json | jq "$X"',
+    ]],
+    ['a reader that is given another meaning', [
+      "alias cat='python w.py'; cat data/queue.json", 'cat() { python w.py "$1"; }; cat data/queue.json', 'export GIT_PAGER=x; git log data/queue.json', 'A=1; cat data/queue.json', 'A=1 cat data/queue.json', 'Set-Alias cat w; cat data/queue.json', 'Set-Item alias:cat w; cat data/queue.json', 'env cat data/queue.json', 'time cat data/queue.json', 'source w.sh; cat data/queue.json',
+    ]],
+    ['a pipe to a program that is no filter, or a filter that writes', [
+      'cat data/queue.json | tee out.json', 'cat data/queue.json | node x.mjs', 'cat data/queue.json | head -5 | sh', 'cat data/queue.json | sort -o out.json', 'cat data/queue.json | sort -uo out.json', 'cat data/queue.json | sort --output=out.json', 'cat data/queue.json | sort --compress-program=./w.sh', 'cat data/queue.json | uniq - out.json', 'cat data/queue.json | jq --in-place . a.json',
+      'cat a | sort - data/queue.json', 'cat data/queue.json > data/q*.json',
+    ]],
+    ['git told to run a program, and an editor of a commit', [
+      'git -C diff -c diff.external=./w.sh diff data/queue.json', 'git -c diff.external=./w.sh diff data/queue.json', 'git --exec-path=. diff data/queue.json', 'git --config-env=diff.external=X diff data/queue.json', 'git diff --ext-diff data/queue.json',
+      "GIT_EDITOR='python w.py data/queue.json' git commit", "git -c core.editor='python w.py data/queue.json' commit", "git -C commit -c core.editor='python w.py data/queue.json' commit", "env GIT_EDITOR='python w.py data/queue.json' git commit",
+    ]],
+    ['a command that ravenseat bisect runs', ['ravenseat bisect --cmd "python w.py C:/p/data/queue.json"', "ravenseat bisect --good a --cmd='python w.py data/queue.json'", 'ravenseat heavy -- ravenseat bisect --cmd "python w.py data/queue.json"', "X='data/queue.json' ravenseat finding a"]],
+    ['a substitution in a message or a ravenseat text', ['git commit -m "$(python w.py data/queue.json)"', 'git commit -m "x `python w.py data/queue.json`"', "ravenseat status # it's\npython w.py data/queue.json # '"]],
+  ])('a line that names a queue state file and is no plain read: %s', async (_what, all) => {
+    await lines(all, /guard/i);
+  });
+
+  it('the refusal says to run the read as one plain command', async () => {
+    await lines(['N=$(jq length data/queue.json)', 'cat data/queue.json | node x.mjs'], /one plain command/);
+  });
+
   it('what ravenseat heavy runs is judged as a line of its own, also as one quoted text', async () => {
     await lines(
       [
@@ -253,12 +290,15 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
       `Get-Content ${f}`, `Select-String ok ${f}`, `Get-Item ${f}`, `Test-Path ${f}`, `git diff ${f}`, `git log --oneline -- ${f}`, `git show HEAD:${f}`, `git status ${f}`, `git -C . --no-pager diff ${f}`,
     ])],
     ['a reader in a longer line', [
-      'cat data/queue.json > copy.txt', 'cat data/queue.json | jq .tasks | head -20', 'cd src && cat ../data/queue.json', 'cat data/queue.json; python x.py a.txt', 'jq . < data/queue.json', 'grep "a\\|b" data/queue.json', 'grep a\\|b data/queue.json', 'cat data\\queue.json', 'if (Test-Path data/queue.json) { Get-Content data/queue.json }',
-      'Get-Content data/queue.json | ConvertFrom-Json | Select-Object tasks', '(Get-Content data/queue.json | ConvertFrom-Json).tasks', `diff a.txt b.txt && git show HEAD:${evidence} > old.json`,
+      'cat data/queue.json > copy.txt', 'cat data/queue.json | jq .tasks | head -20', 'cd src && cat ../data/queue.json', 'cat data/queue.json; python x.py a.txt', 'jq . < data/queue.json', 'grep "a\\|b" data/queue.json', 'cat data\\queue.json', 'Get-Content -Raw C:\\p\\data\\queue.json',
+      "jq '.tasks[] | select(.status == \"open\") | .id' data/queue.json | sort | uniq -c | head -5", 'cat data/queue.json | sort -r | uniq -f 1', 'cat data/queue.json 2>/dev/null | grep -c id | wc -l', 'cat data/queue.json && rm -f tmp.txt', 'git log --format=%h -3 -- data/queue.json', 'cat data/queue.json || echo none', 'Get-Content data/queue.json 2>$null',
+      'Get-Content data/queue.json | ConvertFrom-Json | Select-Object tasks', 'Get-Content data/queue.json | Select-String id | Measure-Object', 'Get-Item data/queue.json | Format-List', `diff a.txt b.txt && git show HEAD:${evidence} > old.json`,
     ]],
     ['a queue file named only in a text or a search', [
       `git commit -m "read ${evidence} once" -- src/a.js`, 'git commit -m "say \\"x\\" about data/queue.json"', "git commit -F - <<'EOF'\nread data/queue.json once\nEOF", 'rg "queue.json" src', 'ravenseat finding "queue.json is read twice (data/queue.json)"', 'cd src && ravenseat finding "data/queue.json is read twice"',
       `ravenseat add --json "{\\"id\\":\\"X-1\\",\\"mission\\":\\"read data/queue.json; then ${evidence}\\"}"`, 'npx vitest run -t "reads queue.json" tests/a.test.ts', 'ravenseat edit A-1 --add-files queue.config.json', 'npx prettier --check queue.config.json',
+      'git add a.js && git commit -m "say \\"x\\" about data/queue.json"', "git commit -m 'costs $5, see data/queue.json'", 'git -C ../wt commit -m "about data/queue.json" | tail -3', 'for f in *.md; do rg "queue.json" "$f"; done', 'ravenseat bisect --cmd "npx vitest run a.test.ts"',
+      'rg -n "queue\\.json|owner-log" plugin/*.js', 'git grep -n "queue.json"', 'rg -l "queue.json" src | sort',
     ]],
     ['ravenseat heavy round an ordinary line', ['ravenseat heavy -- npx vitest run tests/a.test.ts', 'ravenseat heavy --now -- "npx vitest run tests/a.test.ts > out.txt 2>&1"', 'ravenseat heavy -- "cat data/queue.json"', 'ravenseat heavy -- cat data/queue.json', 'ravenseat heavy -- npx vitest run -t "a > b"', 'ravenseat heavy -- "ravenseat status > out.txt"']],
     ['a loop or a script that only names a push in a key or a file', ['for f in .github/workflows/*.yml; do yq .on.push "$f"; done', 'for f in a b; do node check.mjs --on push.yml "$f"; done']],
