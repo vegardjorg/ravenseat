@@ -208,6 +208,7 @@ marked. Tap a choice, or reply to the message with your own words. A proposed ta
   questions and your answers.
 - The question texts go to Telegram, which can read what a bot sends. Your chat id and the shown texts are kept in
   `.ravenseat/telegram/`, which git ignores. The plugin never writes the token to a file, a log or an error.
+  `ravenseat plugins remove telegram` leaves that folder, so delete it yourself when you no longer want it.
 - Do not set `NODE_DEBUG` to `fetch` or `undici` where the queue runs: Node itself can then print the address with the token.
 
 ## The folder

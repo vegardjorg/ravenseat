@@ -310,6 +310,10 @@ describe('acceptance 3: a question answered on the board', () => {
     p.ask('Q-2');
     await p.look(3 * MIN);
     expect(p.tg.of('editMessageText')).toHaveLength(1);
+    await p.look(3 * MIN);
+    await p.look(3 * MIN);
+    expect(p.tg.of('editMessageText'), 'later looks do not try it again').toHaveLength(1);
+    expect(Object.values(p.state().items).filter((x: Any) => x.dirty)).toEqual([]);
     expect(p.tg.find('Question Q-2')).toHaveLength(1);
     expect(p.tg.find('could not be shown')).toEqual([]);
     expect(p.errs).toEqual([]);

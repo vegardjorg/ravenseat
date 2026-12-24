@@ -209,6 +209,15 @@ describe('ownerWait.js: what counts as an owner action', () => {
     expect(W.ownerActions(q, W.snapshot(q))).toEqual([]);
   });
 
+  it('an answer whose `by` only looks like the owner in chat, or is a plugin, is no owner answer', () => {
+    for (const by of ['owner in chat (bot)', 'hook:bot']) {
+      const q = baseQueue();
+      const base = W.snapshot(q);
+      q.tasks[0].resumed = [{ round: 1, reason: 'context', answer: SECRET, answered_at: T1, by }];
+      expect(W.ownerActions(q, base), by).toEqual([]);
+    }
+  });
+
   it('trackKeys and tracksLine: a new round is a new key, and only ids are printed', () => {
     const keys = W.trackKeys(
       [{ id: 'G1' }, { id: 'G7', prepared: true, round: 2 }],

@@ -492,6 +492,18 @@ describe('when Linear does not do what is asked', () => {
     expect(s.requests.filter((r) => r.query.includes('states('))).toHaveLength(5);
   });
 
+  it('each state gets its own 5 tries: the refusals of the one before it do not count', async () => {
+    const s = await imported();
+    s.issues.length = 0;
+    s.task('LIN-ENG-1').status = 'running';
+    await s.changed('LIN-ENG-1');
+    for (let i = 0; i < 3; i++) await s.look(); // 4 refusals of "in progress"
+    expect(s.links()[uuid(1)]).toMatchObject({ want: 'started', refused: 4 });
+    s.task('LIN-ENG-1').status = 'done';
+    await s.changed('LIN-ENG-1');
+    expect(s.links()[uuid(1)]).toMatchObject({ want: 'completed', refused: 1 });
+  });
+
   it('without the key nothing is read or sent, and a damaged link file is never taken for an empty one', async () => {
     const s = setup();
     s.issue(1);
