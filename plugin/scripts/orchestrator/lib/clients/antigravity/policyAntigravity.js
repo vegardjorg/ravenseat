@@ -72,6 +72,12 @@ const UNDECODED = Object.freeze({
   rule: 'file-url',
   reason: 'read-guard: a file: URL in this call cannot be decoded, so the file it names is not known. Give the file as a plain path.',
 });
+const CONFIG_UNREAD = Object.freeze({
+  kind: 'deny',
+  rule: 'private-path',
+  guard: 'read',
+  reason: 'read-guard: queue.config.json does not parse, so which files are private (privatePaths) is not known and this was not read. The config file itself can be read: tell the owner what to repair in it (`ravenseat doctor` names the place), then read again.',
+});
 /** Added to a held ask: the way on it names for Claude Code (--owner-said after a yes in chat) does not open the step here. */
 const OWNER_ONLY = 'In an Antigravity session a yes in chat does not open it: the owner does it from their own terminal or on the board.';
 /** The answer hook-push-guard.mjs gives an agent that reads the stored board key. */
@@ -200,20 +206,143 @@ function isOwnText(t) {
   return !['--log', '--out', '--output'].some((flag) => value(flag).some((v) => writesState(`echo > ${v}`))) && !value('--cmd').some((v) => namesState(v, true));
 }
 
+const isTestProgram = (word) => /^(?:vitest|jest)(?:\.mjs)?$/.test(SC.commandWord(word));
+/**
+ * The package runners: their flags with a value of its own (and yarn's `workspace <name>`), those that have one only in some
+ * versions or under some verbs (`npm exec -p` is --parseable), those that never have one, and the verbs that start a program.
+ */
+const NPM_PLAIN = ['--', '-y', '--yes', '--no', '-q', '--quiet', '-s', '--silent', '--if-present', '--ignore-scripts', '--offline', '--prefer-offline', '--workspaces', '-ws', '--include-workspace-root'];
+const NPX = { values: ['-p', '--package', '-w', '--workspace', '--prefix'], plain: [...NPM_PLAIN, '--no-install'], verbs: [] };
+const PACKAGE = ['-p', '--package'];
+const PNPM = { values: ['-F', '--filter', '-C', '--dir'], either: PACKAGE, plain: ['--', '-r', '--recursive', '-w', '--workspace-root', '-s', '--silent', '--parallel', '--stream', '--no-bail'], verbs: ['exec', 'run', 'dlx'] };
+/** Flags of any runner that pass as `--flag=value`. Another one can pick what runs (`--script-shell=./w.sh`, `--userconfig=x`). */
+const EQUALS_FLAGS = ['--loglevel', '--reporter', '--color', '--cache'];
+const RUNNERS = {
+  npx: NPX,
+  pnpx: { ...PNPM, verbs: [] }, // pnpm dlx, so its -w has no value
+  bunx: { ...NPX, plain: [...NPX.plain, '--bun'] },
+  npm: { values: ['-w', '--workspace', '-C', '--prefix', '--package'], either: ['-p'], plain: NPM_PLAIN, verbs: ['exec', 'x', 'run'] },
+  pnpm: PNPM,
+  yarn: { values: ['--cwd', 'workspace'], either: PACKAGE, plain: ['--', '-s', '--silent'], verbs: ['exec', 'run', 'dlx'] },
+  bun: { values: ['-F', '--filter', '--cwd'], either: PACKAGE, plain: ['--', '-b', '--bun', '--silent'], verbs: ['run', 'x'] },
+};
+/**
+ * Take the flags off the front of the words, each with its value when it is one of `values`. False at a flag that may leave its
+ * value as the program, or pick the program itself: one that is on no list here (with `=`: EQUALS_FLAGS too), or one of
+ * `either` before a word that is no test program.
+ */
+function dropFlags(t, { values, either = [], plain }) {
+  const equals = [...values, ...either, ...EQUALS_FLAGS];
+  for (;;) {
+    const flag = t[0] ?? '';
+    const valued = values.includes(flag) || either.includes(flag);
+    if (!valued && !flag.startsWith('-')) return true;
+    if (either.includes(flag) && !isTestProgram(t[1])) return false;
+    if (!valued && plain && !plain.includes(flag) && !equals.some((name) => flag.startsWith(`${name}=`))) return false;
+    t.splice(0, valued ? 2 : 1);
+  }
+}
+/**
+ * Is the program of these words vitest or jest itself, also started by node or a package runner, with cross-env? Not when it is
+ * only a later word: one verb at most, as written, so a script called x (`npm run x -- vitest`) is the program.
+ */
+function isTestRun(words) {
+  const t = [...words];
+  const first = SC.commandWord(t[0]);
+  let verb = '';
+  if (first === 'node' || Object.hasOwn(RUNNERS, first)) t.shift();
+  if (first === 'node') while (/^--max-/.test(t[0] ?? '')) t.shift();
+  if (Object.hasOwn(RUNNERS, first)) {
+    const runner = RUNNERS[first];
+    if (!dropFlags(t, runner)) return false;
+    if (runner.verbs.includes(t[0])) verb = t.shift();
+    if (!dropFlags(t, { ...runner, values: runner.values.filter((v) => v !== 'workspace') })) return false;
+  }
+  if (t[0] === 'cross-env' && first !== 'node' && verb !== 'run') t.splice(0, 1 + t.slice(1).findIndex((w) => !/^\w+=/.test(w)));
+  return isTestProgram(t[0]);
+}
+/**
+ * May namesState leave the text flags of this statement out (a git message, a ravenseat text, a test name)? It goes by any word
+ * of the statement, so the program itself is asked here, after a variable or `timeout`, whose own words are still read.
+ */
+function hasTextFlags(words) {
+  const t = SC.stripRedirects(words);
+  t.splice(0, SC.firstWordIndex(t));
+  if (t[0] === 'timeout') {
+    t.shift();
+    dropFlags(t, { values: ['-s', '--signal', '-k', '--kill-after'] }); // its other flags take no value
+    if (/^\d/.test(t[0] ?? '')) t.shift();
+  }
+  if (!t.length) return false;
+  return ['commit', 'tag', 'merge', 'stash'].includes(SC.gitInvocation(t, 0)?.sub.toLowerCase()) || isOwnText(t) || isTestRun(t);
+}
+
 const SEARCHES = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls']);
 /**
- * Does the statement name a state file? tamperReason leaves a whole search out, its files too, so here only the pattern is left
- * out: the first word after the program and the plain flags. t: its words, with the redirects.
+ * Per search program, the flags that take no value and leave the pattern the first other word. A short list on purpose: any
+ * other flag can give the pattern (-e, --file, /c:) or hold a file, so it makes every word count. One that takes a value goes in
+ * VALUE_FLAGS.
+ */
+const GREP_FLAGS = /^(?:-[nilcwrRsvoEFPhH]+|--files-with-matches)$/;
+const SLS_FLAGS = /^-(?:SimpleMatch|CaseSensitive|List)$/i;
+const PLAIN_FLAGS = { rg: /^(?:-[nilcwsvoFPH]+|--files-with-matches)$/, findstr: /^\/[silmnrvxbe]$/i, 'select-string': SLS_FLAGS, sls: SLS_FLAGS };
+/**
+ * The flags that always take a value and never the pattern or a file with patterns, with the value when it is in the same word:
+ * a number (all but Windows' own), and a text. git grep has no text one: it reads --exclude as --exclude-standard.
+ */
+const NUMBER_FLAG = /^-[mABC](\d+)?$/;
+const GREP_TEXT_FLAG = /^--(?:include|exclude)(?:=(.*))?$/s;
+const VALUE_FLAGS = { grep: GREP_TEXT_FLAG, egrep: GREP_TEXT_FLAG, fgrep: GREP_TEXT_FLAG, rg: /^(?:-[gt](?:=?(.+))?|--(?:glob|type)(?:=(.*))?)$/s };
+/**
+ * namesState for every word. It reads no name glued to a flag letter (`rg -gqueue.json`, `RG "-lgqueue.json"`), so a line with rg
+ * in it, however it is written, is asked again without quotes and with such a value apart.
+ */
+function mentionsState(text) {
+  if (namesState(text, true)) return true;
+  const bare = text.replace(/["']/g, '');
+  return /\brg\b/i.test(bare) && namesState(bare.replace(/(\s-[a-z]*?[gt])=?(?=[^\s=-])/gi, '$1 '), true);
+}
+/** Is the word a redirect, which the shell takes off the line? */
+const isRedirect = (w) => /^(?:\d*|&|\*)[<>]/.test(w);
+/** The words of a search that count,all but its pattern, or null when a flag is on no list or no pattern is found. */
+function wordsBesidePattern(args, word) {
+  const plain = PLAIN_FLAGS[word] ?? GREP_FLAGS;
+  const windows = plain === SLS_FLAGS || word === 'findstr';
+  const rest = [];
+  let pattern = false;
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i];
+    // Only grep, git grep and rg end their flags at a `--`; before the pattern it makes every word count too.
+    if (w === '--' && !windows && pattern) return [...rest, ...args.slice(i)];
+    const number = windows ? null : NUMBER_FLAG.exec(w);
+    const text = VALUE_FLAGS[word]?.exec(w);
+    if (number || text) {
+      const value = number?.[1] ?? text?.[1] ?? text?.[2] ?? args[++i] ?? '';
+      // A redirect or an empty word is no sure value: the real one could be the next word, and pass for the pattern.
+      if (number ? !/^\d+$/.test(value) : !value || isRedirect(value)) return null;
+      rest.push(value);
+    } else if (plain.test(w)) rest.push(w);
+    else if (/^-/.test(w) || (word === 'findstr' && w.startsWith('/'))) return null;
+    else if (pattern) rest.push(w);
+    else if (isRedirect(w)) return null;
+    else pattern = true;
+  }
+  return pattern ? rest : null;
+}
+/**
+ * Does the statement name a state file? tamperReason leaves a whole search out, its files too, so every word counts here but
+ * text (hasTextFlags) and the pattern of a search by its plain name with only known flags (PLAIN_FLAGS, VALUE_FLAGS): the first
+ * other word. t: its words, with the redirects.
  */
 function namesFile(text, t) {
+  if (hasTextFlags(t)) return namesState(text);
   let i = 0;
   while (['do', 'then', 'else', 'if', 'while'].includes(t[i])) i++;
-  const sub = plainGitSub(t.slice(i));
-  if (sub === 'grep') i = t.indexOf('grep', i);
-  else if (!SEARCHES.has(String(t[i] ?? '').toLowerCase())) return namesState(text, GIT_READERS.has(sub));
-  do i++;
-  while (/^-[nilcwrRsvoEFPhH]+$/.test(t[i] ?? ''));
-  return namesState([...(/^[<>]/.test(t[i] ?? '') ? [t[i]] : []), ...t.slice(i + 1)].join(' '), true);
+  const word = String(t[i] ?? '').toLowerCase();
+  if (plainGitSub(t.slice(i)) === 'grep') i = t.indexOf('grep', i);
+  else if (!SEARCHES.has(word)) return mentionsState(text);
+  const rest = wordsBesidePattern(t.slice(i + 1), word);
+  return rest ? namesState(rest.join(' '), true) : mentionsState(text);
 }
 
 /** The line's statements in one reading (escapes: a backslash as bash reads it): its words, and whether it names a state file. */
@@ -253,10 +382,10 @@ function stateWrite(command) {
   const line = SC.commandList(command);
   // In a line of only the queue's own calls the words are the CLI's, which writes its files itself.
   const rest = (text) => (!onlyQueue(line) || line.commands.some((c) => c.nested)) && writesState(text);
-  if (!namesState(command, true)) return rest(command); // most lines
+  if (!mentionsState(command)) return rest(command); // most lines
   const heredocs = (command.match(/<<(?!<)/g) ?? []).length;
   const text = heredocs && heredocs === (command.match(COMMIT_HEREDOC) ?? []).length ? SC.withoutHeredocBodies(command) : command;
-  if (!namesState(text, true)) return rest(command);
+  if (!mentionsState(text)) return rest(command);
   const [bash, ps] = [true, false].map((escapes) => statements(text, escapes));
   const outside = bashOutside(text);
   const inQuotes = (re) => (text.match(BASH_QUOTED) ?? []).some((q) => q[0] === '"' && re.test(q));
@@ -267,7 +396,7 @@ function stateWrite(command) {
     return rest(searches.length ? textOf(bash.filter((s) => !searches.includes(s))) : command);
   }
   if (NOT_PLAIN_TEXT.test(outside) || inQuotes(/\$/)) return true;
-  const mentions = bash.filter((s) => namesState(s.text, true));
+  const mentions = bash.filter((s) => mentionsState(s.text));
   if (mentions.length && mentions.every((s) => isOwnText(s.t))) return !plainStatements(bash) || rest(command);
   if (outside !== psOutside(text) || curly || !plainStatements(bash) || !plainStatements(ps)) return true;
   return writesState(textOf(bash.filter((s) => !(s.named && isReader(s.t, s.word)))));
@@ -620,10 +749,10 @@ function answerOf(r, guard) {
 }
 
 /**
- * The config with approvals.ask on: what asks there is the owner's to answer, and here a deny (see the header). The spread
- * loses the configError of a file that does not parse, which is not enumerable: ownerLine asks that rule first.
+ * The config with approvals.ask on, and push.unreadAsk too: what asks there is the owner's to answer, and here a deny (see the
+ * header). The spread loses the configError of a file that does not parse, which is not enumerable: ownerLine asks that rule first.
  */
-const asking = (cfg) => ({ ...cfg, approvals: { ...cfg.approvals, ask: true } });
+const asking = (cfg) => ({ ...cfg, approvals: { ...cfg.approvals, ask: true }, push: { ...cfg.push, unreadAsk: 'ask' } });
 
 /**
  * The main session's write of a control file, as hook-write-guard.mjs mainSessionAsk decides it (that one also answers),
@@ -729,6 +858,8 @@ function createHost({
     if (forms.includes(null)) return UNDECODED;
     const named = new Set(forms.flat().flatMap((p) => input.cwds.flatMap((cwd) => readings(p, cwd))));
     const cfg = reads.config();
+    // The defaults of a file that does not parse hold no privatePaths, so only that file itself is read, to repair it.
+    if (cfg.configError && ![...named].every((p) => PK.key(p) === PK.key(cfg.configError.file))) return CONFIG_UNREAD;
     const ctx = { config: () => cfg, dataFolder: reads.dataFolder };
     let tried = 0;
     let noted = null;

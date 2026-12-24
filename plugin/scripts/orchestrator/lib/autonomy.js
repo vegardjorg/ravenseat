@@ -808,8 +808,11 @@ function receiveFinish(entry, run, { text = null, read = false, task = null, cli
   const { reviewers, merge, ready, started } = liftReceiveLines(text, id);
   if (reviewers.length && String(task.review_sha ?? '').toLowerCase() !== full)
     return doubt(`but the recorded review is of ${String(task.review_sha ?? '').slice(0, 12) || 'no commit'}, not head ${short}`);
-  if (reviewers.length)
-    return end('completed', `AUTO RECEIVE ${id}: received at head ${short} (run ${runId}); ${started ? 'wait for the reviews:' : 'start the reviewers:'}`, { lift: reviewers, show: true });
+  if (reviewers.length) {
+    const none = started && reviewers[0].startsWith('REVIEWERS NOT STARTED');
+    const next = none ? `no reviewer started, so no review comes. Next: correct the reasons below, then run ${cli} receive ${id}:` : started ? 'wait for the reviews:' : 'start the reviewers:';
+    return end('completed', `AUTO RECEIVE ${id}: received at head ${short} (run ${runId}); ${next}`, { lift: reviewers, show: true });
+  }
   if (merge && ready) return end('completed', `READY TO MERGE ${id}: received at head ${short} (run ${runId}), no reviewer to start. ${merge}`, { show: true });
   return doubt("but its closing lines name neither reviewers nor a merge without review in receive's own form");
 }

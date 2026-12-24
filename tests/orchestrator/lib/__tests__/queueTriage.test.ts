@@ -663,14 +663,15 @@ function harness(tasks: Task[], config: Record<string, unknown> = {}, more: Reco
     QUEUE_LOAD_ADAPTIVE: 'off',
     ...more,
   };
-  const run = (...args: string[]) => {
-    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], { encoding: 'utf8', env });
+  const runWith = (extra: Record<string, string>, ...args: string[]) => {
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], { encoding: 'utf8', env: { ...env, ...extra } });
     return { code: r.status, out: r.stdout, error: r.stderr };
   };
+  const run = (...args: string[]) => runWith({}, ...args);
   const queue = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as Queue;
   const find = (id: string) => queue().tasks.find((x) => x.id === id)!;
   const fill = () => run('fill', '--scratchpad', scratch, '--over-load');
-  return { run, find, fill, scratch, g, folder };
+  return { run, runWith, find, fill, scratch, g, folder };
 }
 
 // Real time here (queue.mjs uses Date.now()).
@@ -703,6 +704,26 @@ describe('queue.mjs: fill, next, start, triage and resolve', () => {
     // start refuses without --force; fill --ids too.
     expect(h.run('start', 'OLD').error).toMatch(/needs an intake triage verdict/);
     expect(h.run('fill', '--scratchpad', h.scratch, '--ids', 'OLD', '--over-load').error).toMatch(/needs an intake triage verdict/);
+  }, 60_000);
+
+  it('triage --prompt on a host that cannot run the helper: Ravenseat starts it itself, and says why when it cannot', () => {
+    // No client but Claude can be the host yet, so a preload makes the CLI process see another host, and no claude program.
+    const lib = path.join(ROOT, 'scripts', 'orchestrator', 'lib');
+    const h = harness([task('OLD', { added_at: realAgo(10) })]);
+    const preload = path.join(h.folder, 'otherHost.cjs');
+    fs.writeFileSync(
+      preload,
+      `const C = require(${JSON.stringify(path.join(lib, 'clients', 'index.js'))});\n` +
+        "Object.assign(C, { currentHost: () => 'codex', host: (id) => C.clientFor(id), runsAsAgent: () => false });\n" +
+        `require(${JSON.stringify(path.join(lib, 'advReview.js'))}).findProgram = () => null;\n`,
+    );
+    const r = h.runWith({ NODE_OPTIONS: `--require "${preload.replace(/\\/g, '/')}"` }, 'triage', 'OLD', '--prompt', '--scratchpad', h.scratch);
+    expect(r.error).toBe('');
+    expect(r.out).toMatch(/^TRIAGE NOT STARTED by Ravenseat \(claude, read only\)\. /m);
+    expect(r.out).toMatch(/^ {2}OLD: NOT STARTED: claude is not installed/m);
+    expect(r.out).not.toMatch(/SAME turn|subagent_type=/);
+    // The same command with Claude Code as the host gives the line for its own agent.
+    expect(h.run('triage', 'OLD', '--prompt', '--scratchpad', h.scratch).out).toMatch(/subagent_type=(ravenseat:)?triage /);
   }, 60_000);
 
   it('adjust: the note reaches the track prompt, and the next fill starts the task', () => {

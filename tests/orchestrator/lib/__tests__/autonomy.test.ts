@@ -631,12 +631,18 @@ describe('AUTONOMY-FINISH-1 (b): an automatic receive ends in a clear state', ()
   });
   it('HOST-REV-1: reviewers Ravenseat started itself: their block is lifted, shown, and nobody is told to start them', () => {
     const merge = 'Merge (after an approved review, from Bash): ravenseat merge T-1';
-    // Written by the real function; no prompt file, so both say NOT STARTED, and the first is turned into a started one.
+    // Written by the real function; no prompt file, so both say NOT STARTED. The first is then turned into a started one.
     const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js');
     const { reviewerLines } = require('../../../../plugin/scripts/orchestrator/lib/reviewerStart.js');
     const clients = { ...CL, currentHost: () => 'codex', host: (id: string) => CL.clientFor(id), runsAsAgent: () => false };
     const agents = ['reviewer', 'reviewer-security'].map((role) => ({ role, prompt: `C:/none/reviewer-${role}.md` }));
     const block: string[] = reviewerLines(agents, { id: 'T-1', root: '/none' }, { clients, findProgram: () => null });
+    // With none started there is nothing to wait for, and the pulse says so.
+    const none = finish({ done: true, exit: 0 }, { text: ['Gate: green.', ...block, merge].join('\n') });
+    expect(none).toMatchObject({ kind: 'completed', show: true, lift: block });
+    expect(none.line).toMatch(/; no reviewer started, so no review comes\. Next: correct the reasons below, then run ravenseat receive T-1:$/);
+    expect(block[0]).toMatch(/^REVIEWERS NOT STARTED by Ravenseat \(claude, read only\)\. /);
+    block[0] = 'REVIEWERS STARTED by Ravenseat (claude, read only). Do not start them yourself:';
     block[1] = '  reviewer: its report comes in C:/s/rev-T-1/review-reviewer-claude.md';
     expect(block[2]).toMatch(/^ {2}reviewer-security: NOT STARTED: /);
     const f = finish({ done: true, exit: 0 }, { text: ['Gate: green.', ...block, merge].join('\n') });

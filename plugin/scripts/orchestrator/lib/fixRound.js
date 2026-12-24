@@ -134,25 +134,30 @@ function continuation(x) {
   };
 }
 
+/** Every name Vitest itself reads; deltaClass.js CONFIG_NAMES leaves out vite.config.cts and .cjs, so it is not used here. */
 const VITEST_CONFIG = /^vite(?:st)?\.config\.[cm]?[jt]s$/;
 
 /**
  * The `runFiles` value gateLines takes, for a new agent and a continued one alike: the project's tests.runFiles when it
- * is set, else null (the Vitest command) in a project with a vitest or vite config or the vitest dependency, else ''
- * (no command named). Pure: the caller reads the root's file names and the text of its package.json.
+ * is set, else null (the Vitest command) in a project with a vitest or vite config or the vitest dependency, else the Jest
+ * command with the jest dependency (also beside a plain vite config), else '' (no command named). The runners are those of
+ * contextPack.js detectRunner. Pure: the caller reads the root's file names and the text of its package.json.
  * @param {{ runFiles?: string|null, rootFiles?: string[], packageText?: string|null }} [o]
  * @returns {string|null}
  */
 function roundRunFiles({ runFiles = null, rootFiles = [], packageText = null } = {}) {
   if (typeof runFiles === 'string') return runFiles.trim();
-  if (rootFiles.some((f) => VITEST_CONFIG.test(f))) return null;
+  const configs = rootFiles.filter((f) => VITEST_CONFIG.test(f));
   let pkg = null;
   try {
     pkg = packageText ? require('./stateFile.js').parseJson(packageText) : null;
   } catch {
     // error-ignored: a package.json that cannot be read names no Vitest
   }
-  return pkg?.devDependencies?.vitest || pkg?.dependencies?.vitest ? null : '';
+  const has = (name) => Boolean(pkg?.devDependencies?.[name] || pkg?.dependencies?.[name]);
+  if (has('vitest') || configs.some((f) => f.startsWith('vitest.'))) return null;
+  if (has('jest')) return 'npx jest {files}';
+  return configs.length ? null : '';
 }
 
 /**
@@ -272,11 +277,12 @@ const INFER_RULES = Object.freeze([
 /**
  * FIXROUND-META-1: deterministic root-cause fallback when `--root-cause` is omitted on a fix round.
  * Reads structured open review items, findings text, single-sided mirror-file diffs, and red check tails.
- * Never invents `other` when nothing clearly matches. Pure, no I/O. isPluginSource false (another project, as in
- * lib/ownershipHints.js mirrorHints) leaves DEFAULT_MIRROR_PAIRS out; the project's own `mirrorPairs` always count.
+ * Never invents `other` when nothing clearly matches. Pure, no I/O. DEFAULT_MIRROR_PAIRS count only with isPluginSource
+ * true, so a caller that leaves it out never gives another project the plugin's pairs; the project's own `mirrorPairs`
+ * always count.
  * @returns {{ keys: string[], source: 'inferred', why: string[] }}
  */
-function inferRootCauses({ items = [], findingsText = '', changedFiles = [], mirrorPairs = null, isPluginSource = true, doneCheck = null, gateCheck = null, reason = 'fix' } = {}) {
+function inferRootCauses({ items = [], findingsText = '', changedFiles = [], mirrorPairs = null, isPluginSource = false, doneCheck = null, gateCheck = null, reason = 'fix' } = {}) {
   if (reason !== 'fix') return { keys: [], source: 'inferred', why: [] };
   const found = new Map();
   const hit = (key, note) => {
@@ -307,7 +313,7 @@ function inferRootCauses({ items = [], findingsText = '', changedFiles = [], mir
   }
   const normFile = (p) => String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
   const normChanged = new Set((Array.isArray(changedFiles) ? changedFiles : []).map(normFile));
-  const pairs = [...(isPluginSource !== false ? DEFAULT_MIRROR_PAIRS : []), ...(Array.isArray(mirrorPairs) ? mirrorPairs : [])];
+  const pairs = [...(isPluginSource === true ? DEFAULT_MIRROR_PAIRS : []), ...(Array.isArray(mirrorPairs) ? mirrorPairs : [])];
   for (const pair of pairs) {
     if (Array.isArray(pair) && pair.length >= 2) {
       const touched = pair.filter((p) => normChanged.has(normFile(p)));
