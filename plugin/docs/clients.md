@@ -98,13 +98,21 @@ registers a hook or writes a file.
   - an owner value (`--by owner`, `--set-by owner`) or an override (`--allow-guard`, `--i-understand`), and a `ravenseat`
     call with a word only known when it runs (a variable, a substitution). A text with a `$` goes in single quotes;
   - a write or a redirect into the queue's own files (`queue.json`, `gate-evidence.json`, the owner log and the like) or a
-    control file, and the reads named under "Private files" below.
+    control file, and the reads named under "Private files" below;
+  - any other command that names one of the queue's own files. Read them with `cat`, `type`, `head`, `tail`, `less`, `wc`,
+    `ls`, `dir`, `stat`, `grep`, `rg`, `findstr`, `jq`, `Get-Content`, `Select-String`, `Get-Item`, `Test-Path`, or `git diff`,
+    `log`, `show` and `status`, run directly. `python`, `node`, `sed` and the rest are denied there, also when they only read.
+    A name in a commit message or in the text of a `ravenseat` call is no use of the file.
+
+  A line run through `ravenseat heavy` is judged by the command it runs. A subagent gets these denies too, on top of a queue
+  agent's rules.
 
   What asks you in Claude's main session is a deny here, for example a deploy command, a GitHub write, or a shell line whose
   program or target file is a variable (`$f.Name` as a command, `> $file`): do that step from your own terminal or on the
   board. `guards.unreadCommand` is followed as you set it. The owner's "push" in the Antigravity chat is not read: push
   from your own terminal. Accepted limit: this is a guard against mistakes, so a push written in an unusual way (built
-  from variables, in a script file, through `xargs`) can pass.
+  from variables, in a script file, through `xargs`) can pass, and so can a write of a queue file whose name is not in the
+  line (a glob, a script file).
 - Read-only for now, for every task: the hooks have not been tried in a real Antigravity run, and whether they fire
   inside its subagents is open. So the printed line never gives write tools or a `share`/`branch` workspace,
   whatever the role, and `add` and `edit` warn when an Antigravity task has class K, D or D+, as for Codex. Class U fits.

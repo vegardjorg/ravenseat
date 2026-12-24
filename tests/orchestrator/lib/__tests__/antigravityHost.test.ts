@@ -162,6 +162,37 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     await lines([`cp a ${evidence}`, `rm ${evidence}`, `echo x > ${evidence}`, `rm -r ${evidence.replace('json', 'd')}`, 'rm data/owner-log.json', 'mv a data/catalog-accepted.json', 'rm data/git-surface.json', 'rm data/claim-cache.json', 'rm data/gate-budget-runs.jsonl', 'echo x > data/quarantine.json'], /guard/i);
   });
 
+  it('a flag that only begins as --in does: an in-place edit of a queue file beside a gate run', async () => {
+    await lines(['sed --in-place s/a/b/ data/queue.json', 'sed --in-place=.bak s/a/b/ data/queue.json', 'ravenseat gates --full --evidence && sed --in-place s/a/b/ data/queue.json'], /guard/i);
+  });
+
+  // Owner decision 24.12: a queue state file is named only by a known reader, whatever the other program is.
+  const evidence = ['data/gate', 'evidence.json'].join('-');
+  const onEach = (of: (file: string) => string[]) => ['data/queue.json', evidence, 'data/owner-log.json', 'data/git-surface.json'].flatMap(of);
+  it.each([
+    ['another program that is given one', onEach((f) => [`python w.py ${f}`, `node w.mjs ${f}`, `curl -o ${f} http://localhost/x`, `tar -xf a.tar ${f}`, `sort -o ${f} a`, `shred ${f}`, `rsync a ${f}`, `awk 1 ${f}`])],
+    ['inline code', onEach((f) => [`node -e "require('fs').cpSync('a','${f}')"`, `python -c "open('${f}','w')"`, `python - <<'EOF'\nopen('${f}','w')\nEOF`, `cat > w.py <<'EOF'\nopen('${f}','w')\nEOF\npython w.py`])],
+    ['a program beside a reader', ['cat data/queue.json | sponge data/queue.json', 'cat data/queue.json && python w.py data/queue.json', 'ls data/queue.json | xargs shred', 'grep -l x data/queue.json | xargs -n1 shred', 'Get-Item data/queue.json | Remove-Item', '(Get-Item data/queue.json).Delete()', 'echo data/queue.json | xargs shred']],
+    ['a name kept in a variable or a loop', ['F=data/queue.json; python w.py $F', 'F=data/queue.json python w.py', 'for f in data/queue.json; do shred $f; done']],
+    ['a reader told to write or to run something', [`git diff --output=${evidence}`, `git diff --outp=${evidence} HEAD`, 'git log --output data/queue.json', 'git diff --ext-diff data/queue.json', 'git -c core.pager=x show HEAD:data/queue.json', 'rg --pre ./w.sh x data/queue.json', 'less -o data/queue.json a', 'jq --in-place . data/queue.json', 'GIT_EXTERNAL_DIFF=x git diff data/queue.json', './cat data/queue.json']],
+    ['a reader that sends its output into one', ['cat a > data/queue.json', `cat data/queue.json > ${evidence}`, 'jq . a >| data/queue.json', `git show HEAD:a > ${evidence}`, 'Get-Content a > data\\queue.json', "cat > data/queue.json <<'EOF'\n{}\nEOF"]],
+    ['a wrapper round it, and other git commands', ['bash -c "python w.py data/queue.json"', 'timeout 5 python w.py data/queue.json', 'echo "$(python w.py data/queue.json)"', 'git checkout-index -f data/queue.json', 'git stash push data/queue.json', "ravenseat status # it's\npython w.py data/queue.json 'x'"]],
+    ['a log of a ravenseat call', [`ravenseat gates --quick --log ${evidence}`, 'ravenseat gates --quick --log=data/queue.json']],
+  ])('a line that names a queue state file in a command that is no known reader: %s', async (_what, all) => {
+    await lines(all, /guard/i);
+  });
+
+  it('what ravenseat heavy runs is judged as a line of its own, also as one quoted text', async () => {
+    await lines(
+      [
+        'ravenseat status > data/queue.json', `ravenseat status > ${evidence}`, 'ravenseat status 2>> data/queue.json', 'python w.py data/queue.json', 'cp a data/queue.json', `ravenseat gates --full --evidence > ${evidence}`,
+        push, 'git lfs push origin', `ravenseat approve A-1 ${byOwner}`, 'ravenseat merge A-1 --allow-guard',
+      ].flatMap((line) => [`ravenseat heavy -- "${line}"`, `ravenseat heavy --now -- '${line}'`, `cd src && ravenseat heavy -- "${line}"`, `ravenseat heavy -- ravenseat heavy -- "${line}"`]),
+      /guard|owner|push/i,
+    );
+    await lines(['ravenseat heavy -- cp a data/queue.json', 'ravenseat heavy -- python w.py data/queue.json', "ravenseat heavy -- 'ravenseat approve A-1 --by $WHO'"], /guard/i);
+  });
+
   it('a read of the stored board key, by read_file and in a shell line, with guards.secretReads at its default', async () => {
     settings.guards = {};
     await denied(['read_file', { Path: path.join(data, 'board.key') }], /the stored board key/);
@@ -217,6 +248,20 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
     ['PowerShell that reads a property', ['ForEach-Object { $_.Name }', 'Get-ChildItem src | ForEach-Object { $_.Name }', 'Get-Process | Where-Object { $_.CPU -gt 10 } | Select-Object Name', '$env:FOO = "x"; npm test']],
     ['a file of its own from the shell', ['echo x > notes.txt', 'cat a.txt >> b.txt', 'Set-Content notes.txt hello', 'npm test > log.txt 2>&1', 'git diff > out.patch', 'cp a.txt b.txt', 'git add $(git diff --name-only)']],
     ['a read of a queue file', [`cat ${evidence}`, `ls ${evidence.replace('json', 'd')}`, 'cat data/owner-log.json', 'cat data/queue.json | head -5', 'jq .tasks data/queue.json > out.json']],
+    ['every known reader of a queue file', ['data/queue.json', evidence, 'data/owner-log.json'].flatMap((f) => [
+      `cat ${f}`, `type ${f}`, `head -5 ${f}`, `tail -n 5 ${f}`, `less ${f}`, `wc -c ${f}`, `ls -l ${f}`, `dir ${f}`, `stat ${f}`, `grep -c ok ${f}`, `rg -n ok ${f}`, `findstr ok ${f}`, `jq . ${f}`,
+      `Get-Content ${f}`, `Select-String ok ${f}`, `Get-Item ${f}`, `Test-Path ${f}`, `git diff ${f}`, `git log --oneline -- ${f}`, `git show HEAD:${f}`, `git status ${f}`, `git -C . --no-pager diff ${f}`,
+    ])],
+    ['a reader in a longer line', [
+      'cat data/queue.json > copy.txt', 'cat data/queue.json | jq .tasks | head -20', 'cd src && cat ../data/queue.json', 'cat data/queue.json; python x.py a.txt', 'jq . < data/queue.json', 'grep "a\\|b" data/queue.json', 'grep a\\|b data/queue.json', 'cat data\\queue.json', 'if (Test-Path data/queue.json) { Get-Content data/queue.json }',
+      'Get-Content data/queue.json | ConvertFrom-Json | Select-Object tasks', '(Get-Content data/queue.json | ConvertFrom-Json).tasks', `diff a.txt b.txt && git show HEAD:${evidence} > old.json`,
+    ]],
+    ['a queue file named only in a text or a search', [
+      `git commit -m "read ${evidence} once" -- src/a.js`, 'git commit -m "say \\"x\\" about data/queue.json"', "git commit -F - <<'EOF'\nread data/queue.json once\nEOF", 'rg "queue.json" src', 'ravenseat finding "queue.json is read twice (data/queue.json)"', 'cd src && ravenseat finding "data/queue.json is read twice"',
+      `ravenseat add --json "{\\"id\\":\\"X-1\\",\\"mission\\":\\"read data/queue.json; then ${evidence}\\"}"`, 'npx vitest run -t "reads queue.json" tests/a.test.ts', 'ravenseat edit A-1 --add-files queue.config.json', 'npx prettier --check queue.config.json',
+    ]],
+    ['ravenseat heavy round an ordinary line', ['ravenseat heavy -- npx vitest run tests/a.test.ts', 'ravenseat heavy --now -- "npx vitest run tests/a.test.ts > out.txt 2>&1"', 'ravenseat heavy -- "cat data/queue.json"', 'ravenseat heavy -- cat data/queue.json', 'ravenseat heavy -- npx vitest run -t "a > b"', 'ravenseat heavy -- "ravenseat status > out.txt"']],
+    ['a loop or a script that only names a push in a key or a file', ['for f in .github/workflows/*.yml; do yq .on.push "$f"; done', 'for f in a b; do node check.mjs --on push.yml "$f"; done']],
     ['a caret in git and npm, and git lfs', ['git show HEAD^', 'git log main^..HEAD', 'git rev-parse HEAD^{commit}', 'npm install x@^1.2', 'git lfs pull', 'git lfs ls-files']],
   ])('ordinary lines pass: %s', async (_what, all) => {
     for (const line of all) expect(await shell({ conversationId: TOP }, line), line).toEqual({});

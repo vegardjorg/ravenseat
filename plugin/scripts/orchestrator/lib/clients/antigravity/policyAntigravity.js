@@ -24,6 +24,9 @@
 // session with both open (projectsOf).
 // Ordinary lines of the orchestrator pass (owner decision 24.12): stopped are a push, an owner value or override, and a write of
 // the queue's own files, beside the closed reads above and what asks in Claude's main session (a deploy, a GitHub write).
+// A line that names one of the queue's state files passes only when each command that names it is a known reader (READERS) and
+// nothing is sent into the file (stateWrite); so python, node, tar or curl on one is a deny without a list of the ways to write.
+// The line `ravenseat heavy` runs is judged as a line of its own (heavyLines).
 // So the shell shape rule (lib/orchShellRule.js, Claude Code's dialogs) does not hold here, guards.unreadCommand is followed as set,
 // and its gate run may record evidence. A word of a ravenseat call that is only known when the line runs is a deny (hidesBy).
 // Accepted limits, for every session here: a push written in an unusual way (built from variables, or in a line that hands
@@ -88,8 +91,9 @@ const STATE_DENY = Object.freeze({
   rule: 'state-file',
   guard: 'push',
   reason:
-    "push-guard: this line writes, or may write, a file the queue keeps its state in (queue.json, gate-evidence.json, the owner log and the like). " +
-    'Only the ravenseat commands write them; reading one is fine. For a file of your own, name another path.',
+    'push-guard: this line writes, or may write, a file the queue keeps its state in (queue.json, gate-evidence.json, the owner log and the like). ' +
+    'Only the ravenseat commands write them. Read one with a plain reader: cat, head, tail, wc, ls, grep, rg, jq, git diff, log or show, Get-Content, Select-String. ' +
+    'For a file of your own, name another path.',
 });
 const PUSH_DENY = Object.freeze({
   kind: 'deny',
@@ -120,14 +124,25 @@ function canPush(command) {
 
 /** The state files gateEvidence.js tamperReason refuses to an agent by name alone, also when they are only read. */
 const CLOSED_BY_NAME = /\b(?:(?:gate-evidence|prepush-evidence|owner-log|git-surface(?:-watched)?|catalog-accepted|catalog-index|claim-cache)\.json|gate-evidence\.d\b)/gi;
-/** The flags of a gate run that records evidence, which only an agent is refused. */
-const GATE_FLAGS = /(^|\s)["']?--(?:evidence|cwd|in)\b["']?/g;
+/** The flags of a gate run that records evidence, which only an agent is refused. A longer flag (`--in-place`) is another one. */
+const GATE_FLAGS = /(^|\s)["']?--(?:evidence|cwd|in)(?=["'=\s]|$)["']?/g;
 /**
- * Does the text write a queue state file, by the rule a queue agent has (tamperReason)? That one also refuses an agent a gate
- * run with evidence and any mention of the files above, so those are read as the queue file, which it lets be read.
+ * tamperReason's answer to the text. It also refuses an agent a gate run with evidence and any mention of the files above, so
+ * those are read as the queue file, which it lets be read.
  */
-const writesState = (text) =>
-  require('../../gateEvidence.js').tamperReason(text.replace(GATE_FLAGS, '$1').replace(CLOSED_BY_NAME, 'queue.json')) !== null;
+const agentAnswer = (text) => require('../../gateEvidence.js').tamperReason(text.replace(GATE_FLAGS, '$1').replace(CLOSED_BY_NAME, 'queue.json'));
+/** Does the text write a queue state file, by the rule a queue agent has? */
+const writesState = (text) => agentAnswer(text) !== null;
+/**
+ * Does the text name a queue state file or folder at all? The same rule, asked of the text beside a writing command, so the
+ * names are the register's, and a search pattern or a commit message is no name. The owner's config is no state file, and
+ * neither is a path in the data folder that only has a variable or a glob in it. `anywhere`: in a pattern or a message too
+ * (tamperReason leaves no text out of a line with a `$(`).
+ */
+function namesState(text, anywhere = false) {
+  const reason = agentAnswer(`${text.replace(/queue\.config\.json/gi, 'config')} ${anywhere ? '$(' : ''} ; tee`);
+  return reason !== null && !reason.includes('a path part the guard cannot read');
+}
 
 /**
  * A redirect outside quotes and its target. First how bash reads a quoted text, with escapes; then PowerShell and cmd, by
@@ -136,14 +151,92 @@ const writesState = (text) =>
 const REDIRECTS = [`\\\\[\\s\\S]|"(?:[^"\\\\]|\\\\[\\s\\S])*"|'[^']*'`, `"[^"\\n]*"|'[^'\\n]*'`].map(
   (quoted) => new RegExp(`${quoted}|>>?[|&]?\\s*((?:"[^"]*"|'[^']*'|\\\\[\\s\\S]|[^\\s;&|<>()"'\\\\])+)`, 'g'),
 );
+/** The commands that may name a queue state file, with PowerShell's short names for them; git: only GIT_READERS. */
+const READERS = new Set(
+  'cat type head tail less wc ls dir stat grep egrep fgrep rg findstr jq get-content gc select-string sls get-item gi get-childitem gci test-path'.split(' '),
+);
+const GIT_READERS = new Set(['diff', 'log', 'show', 'status']);
+/** The flags that make one of them write a file or run a program, also cut short where the program takes that. */
+const NOT_READING = { git: /^--(?:ou|ext(?!en)|textc)/, rg: /^--(?:pre(?:=|$)|hostname-bin)/, less: /^-[^-]*o|^--log|^\+/i, jq: /^-i|^--in-?p/ };
+/** Readers whose output is the file itself in PowerShell, so a method call on it (`(Get-Item x).Delete()`) acts on the file. */
+const FILE_OBJECTS = new Set(['ls', 'dir', 'get-item', 'gi', 'get-childitem', 'gci']);
+const CHANGES_FOLDER = new Set(['cd', 'chdir', 'pushd', 'set-location', 'push-location', 'sl']);
+
+/** Is this simple command a known reader, run directly: by its plain name, with no variable set before it? */
+function isReader({ t, i0, word }) {
+  if (/[\\/]/.test(t[i0] ?? '') || t.slice(0, i0).some((w) => /^\w+=/.test(w))) return false;
+  if (t.slice(i0 + 1).some((w) => NOT_READING[word]?.test(w))) return false;
+  if (word !== 'git') return READERS.has(word);
+  const g = SC.gitInvocation(t, i0);
+  return g !== null && GIT_READERS.has(String(g.sub).toLowerCase()) && !t.slice(i0 + 1, t.indexOf(g.sub, i0 + 1)).some((w) => /^(?:-c|--config-env|--exec-path)/.test(w));
+}
+
 /**
- * Does the line write a queue state file from the shell? In a line of only the queue's own calls the words are the CLI's,
- * which writes its files itself, so only where a redirect goes counts; any other line, or one inside another, counts whole.
+ * One reading of the line's commands (escapes: a backslash as bash reads it): is a state file named by a command that is no
+ * known reader (`refused`), and what is left for writesState (`rest`, null for the whole line): a reader is left out, but not
+ * one whose output goes on in a pipe. Commit messages and the words of a ravenseat call name no file, but its --log does.
+ */
+function stateUse(text, escapes) {
+  const segs = SC.segments(text, escapes).map((seg) => {
+    const t = SC.stripRedirects(SC.tokens(seg.text, escapes));
+    const i0 = SC.firstWordIndex(t);
+    const s = { ...seg, t, i0, word: SC.commandWord(t[i0]) };
+    return { ...s, named: namesState(seg.text), reader: isReader(s) };
+  });
+  const ownText = ({ t, i0, word }) =>
+    i0 < t.length && (CALLS.callAt(t, i0) || String(SC.gitInvocation(t, i0)?.sub).toLowerCase() === 'commit' || CHANGES_FOLDER.has(word) || t[i0].startsWith('#'));
+  const logged = ({ t, i0 }) =>
+    i0 < t.length && CALLS.callAt(t, i0) !== null && ['--log', '--out', '--output'].some((flag) => CALLS.valuesOf(t.slice(i0 + 1), flag).some((v) => writesState(`echo > ${v}`)));
+  const reads = segs.filter((s) => s.named && s.reader);
+  const refused =
+    segs.some((s) => (s.named && !s.reader && !ownText(s)) || logged(s)) ||
+    (reads.length > 0 && segs.some((s) => s.afterPipe && ['xargs', 'parallel'].includes(s.word))) ||
+    (reads.some((s) => FILE_OBJECTS.has(s.word)) && segs.some((s) => s.openParen && /\.\w+$/.test(s.text)));
+  const done = new Set(reads.filter((s) => !segs[segs.indexOf(s) + 1]?.afterPipe));
+  const left = (s) => (done.has(s) ? [...s.text.matchAll(REDIRECTS[0])].filter((m) => m[1]).map((m) => `echo > ${m[1]}`) : [s.text]);
+  return { refused, rest: done.size ? segs.flatMap(left).join(' ; ') : null };
+}
+
+/** A quoted heredoc that is a commit message, with nothing after it on its line. */
+const COMMIT_HEREDOC = /(?:^|[;&\n])\s*git\s+commit\s[^;&|\n<]*<<-?\s*(['"])[\w-]+\1\s*(?=\n)/g;
+
+/**
+ * Does the line write a queue state file from the shell, or name one in a command that is no known reader? A redirect into one
+ * always counts. A command counts when every way to read the line's backslashes shows it (`grep a\|b` is one command in bash),
+ * and in each way to read its comments. In a line of only the queue's own calls the words are the CLI's, which writes its files
+ * itself; what is left of any other line, or a line with one inside another, is judged by writesState too.
  */
 function stateWrite(command) {
+  if (REDIRECTS.some((re) => [...command.matchAll(re)].some((m) => m[1] && writesState(`echo > ${m[1]}`)))) return true;
   const line = SC.commandList(command);
-  if (!onlyQueue(line) || line.commands.some((c) => c.nested)) return writesState(command);
-  return REDIRECTS.some((re) => [...command.matchAll(re)].some((m) => m[1] && writesState(`echo > ${m[1]}`)));
+  const whole = () => (!onlyQueue(line) || line.commands.some((c) => c.nested)) && writesState(command);
+  if (!namesState(command, true)) return whole(); // most lines: no command of it has to be looked at
+  const heredocs = (command.match(/<<(?!<)/g) ?? []).length;
+  const text = heredocs && heredocs === (command.match(COMMIT_HEREDOC) ?? []).length ? SC.withoutHeredocBodies(command) : command;
+  const texts = text.includes('#') ? [text, SC.withoutComments(text, 'posix'), SC.withoutComments(text, 'ps')] : [text];
+  const read = texts.map((x) => (/\\/.test(x) ? [false, true] : [false]).map((escapes) => stateUse(x, escapes)));
+  if (read.some((readings) => readings.every((r) => r.refused))) return true;
+  if (onlyQueue(line) || line.commands.some((c) => c.nested)) return whole();
+  return read.flat().some((r) => writesState(r.rest ?? command));
+}
+
+/**
+ * The line and every line `ravenseat heavy -- <command>` in it runs: one word is a whole command line, several are the words of
+ * one (cli/heavy.mjs heavyLine), with the quotes back on a word that needs them.
+ */
+function heavyLines(command) {
+  const word = (w) => (/^[\w./:=@,+-]+$/.test(w) ? w : w.includes("'") ? `"${w.replace(/"/g, '')}"` : `'${w}'`);
+  const inner = (escapes) =>
+    SC.segments(command, escapes).flatMap((seg) => {
+      const t = SC.stripRedirects(SC.tokens(seg.text, escapes));
+      const i0 = SC.firstWordIndex(t);
+      const call = i0 < t.length ? CALLS.callAt(t, i0) : null;
+      const at = call?.name === 'heavy' ? call.args.indexOf('--') : -1;
+      const words = at < 0 ? [] : call.args.slice(at + 1);
+      return words.length ? [words.length === 1 ? words[0] : words.map(word).join(' ')] : [];
+    });
+  const found = new Set(/\\/.test(command) ? [...inner(false), ...inner(true)] : inner(false));
+  return [command, ...[...found].flatMap(heavyLines)];
 }
 
 /**
@@ -528,7 +621,11 @@ function createHost({
     // are asked again with the defaults (asUser has no configError).
     const broken = cfg.configError ? [Object.defineProperty({ ...asUser }, 'configError', { value: cfg.configError })] : [];
     for (const settings of [...broken, asUser]) {
-      const main = answerOf(ask(settings, AS_USER, []), 'push');
+      const r = ask(settings, AS_USER, []);
+      const main = answerOf(r, 'push');
+      // The push guard reads a line it cannot follow more narrowly in the main session (lib/pushGuard.js mainOnly): `.on.push` in
+      // a loop is no push there. AS_USER is not that session to it, so that session's own answer to this rule counts.
+      if (r?.rule === 'unread-push' && answerOf(ask(settings, null, []), 'push').kind === 'pass') continue;
       if (main.kind !== 'pass') return main;
     }
     if (canPush(command)) return PUSH_DENY;
@@ -540,10 +637,15 @@ function createHost({
     return FILE_RULES.has(r?.rule) ? answerOf(r, 'push') : PASS;
   };
 
-  /** One reading of a queue agent's shell line: the guard's answer, and a push that one does not know (git lfs push). */
+  /**
+   * One reading of a queue agent's shell line: the guard's answer, a push that one does not know (git lfs push), and the rule
+   * for the queue's state files, so a subagent never may more than the orchestrator.
+   */
   const agentLine = (decideShell, input, context, command, cwd) => {
     const answer = answerOf(decideShell(payloadOf(input, context, { name: 'Bash', input: { command } }, cwd), shellContext), 'push');
-    return answer.kind === 'pass' && canPush(command) ? PUSH_DENY : answer;
+    if (answer.kind !== 'pass') return answer;
+    if (canPush(command)) return PUSH_DENY;
+    return heavyLines(command).some(stateWrite) ? STATE_DENY : answer;
   };
 
   /** The line a model call of the orchestrator is due, or PASS. */
@@ -628,7 +730,8 @@ function createHost({
       let worst = PASS;
       let noted = null; // guards.secretReads "log" in the orchestrator's line: one row, when the line goes on
       // Asked once more without cmd's and PowerShell's escapes, which can stand in any word (`--set-b^y`).
-      const lines = new Set([command, command.replace(/[\^`]/g, '')]);
+      const own = context.agentType ? [command] : heavyLines(command);
+      const lines = new Set(own.flatMap((line) => [line, line.replace(/[\^`]/g, '')]));
       for (const cwd of new Set(shellDirs(input, readings))) {
         let answer = PASS;
         for (const line of lines) {
