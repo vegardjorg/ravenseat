@@ -1445,6 +1445,64 @@ describe('resume --reason fix with open review items and no findings file', () =
     expect(p.find().resumed).toHaveLength(2);
   });
 
+  // ASK-LESS-1: which reports count and which files are named are unit tests in lib/__tests__/doneCheck.test.ts.
+  // e2e-ok: the reviewer's newest report, the answer resolve records and the resume that reads both must fit together
+  it('ASK-LESS-1: an answered finding its own reviewer names on a FIXED line is not asked about again, and it stays open', () => {
+    const p = reviewed({}, 'FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round access-control @ lib/A.ts:1 | [security-design] Lets the guard allow a push.');
+    const file = path.join(p.folder, 'queue.json');
+    const asked = () => Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).question ?? {});
+    const ask = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(ask.code, ask.all).toBe(8);
+    // Words of the owner's own beside the choice: that answer allows its own round only.
+    const answered = p.run(['resolve', 'A.fixcap0', '--answer', 'Change the guard as the finding says, and log each refusal', '--by', 'owner']);
+    expect(answered.code, answered.all).toBe(0);
+    const round = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(round.code, round.all).toBe(0);
+    p.g(['switch', '-q', 'queue/A'], p.worktree);
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = 2;\n');
+    p.g(['commit', '-q', '-am', 'fix: the guard'], p.worktree);
+    p.report(`${RES}\n\n# Report A, fix round\n`);
+    const r2 = p.run(['receive', 'A']);
+    expect(r2.code, r2.all).toBe(0);
+
+    // Round 2 has another finding. Without a FIXED line the answered one is asked about again, as before.
+    const OTHER = 'FINDINGS H=0 M=1 L=0\nFINDING M1 M mechanical unchecked-error @ lib/A.ts:1 | the value is exported without a check';
+    const before = fs.readFileSync(file, 'utf8');
+    p.reviewer('rev2', 'reviewer', OTHER, after(p.find().review_at, 1));
+    const without = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(without.code, without.all).toBe(8);
+    expect(asked()).toEqual(['A.fixcap0', 'A.fixcap1']);
+
+    // The same reviewer's newest report names it as fixed: the round starts, nothing is asked, the finding stays open.
+    fs.writeFileSync(file, before);
+    p.reviewer('rev3', 'reviewer', `FIXED: reviewer#1:M1\n${OTHER}`, after(p.find().review_at, 2));
+    const next = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(next.code, next.all).toBe(0);
+    expect(next.all).toContain('names reviewer#1:M1 as fixed');
+    expect(asked()).toEqual(['A.fixcap0']);
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:M1')?.status).toBe('open');
+  });
+
+  // e2e-ok: the card resume writes and the files resolve adds from it must fit together
+  it('ASK-LESS-1: the guard question resume registers names the files, and only the change-the-guard choice adds them', () => {
+    const GUARD = 'plugin/scripts/orchestrator/lib/pushGuard.js';
+    const p = reviewed({ protectedPaths: ['plugin/'] }, `FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round access-control @ ${GUARD}:12 | [security-design] Lets the guard allow a push.`);
+    const file = path.join(p.folder, 'queue.json');
+    const ask = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(ask.code, ask.all).toBe(8);
+    const before = fs.readFileSync(file, 'utf8');
+    const card = JSON.parse(before).question['A.fixcap0'] as { text: string; choices: string[] };
+    expect(card.text).toContain(`also gives A the protected file the change needs: ${GUARD}.`);
+    const CHANGE = 'Change the guard as the finding says';
+    expect(card.choices).toContain(CHANGE);
+    for (const [i, choice] of card.choices.entries()) {
+      fs.writeFileSync(file, before);
+      const r = p.run(['resolve', 'A.fixcap0', '--choice', String(i + 1), '--by', 'owner']);
+      expect(r.code, r.all).toBe(0);
+      expect(p.find().owned_files, choice).toEqual(choice === CHANGE ? ['lib/A.ts', GUARD] : ['lib/A.ts']);
+    }
+  });
+
   // FIXCAP-ONCE-1 (reviewer-security#5:M1): the log rows and the picks are unit tests (lib/__tests__/loggedOwnerLine.test.ts).
   // e2e-ok: the row the push guard really logs, the resolve and decide that read it, and the queue they write must fit together
   it('an owner answer that quoted no chat line is stored with the line the guard logged, and a limit in it asks again next round', () => {

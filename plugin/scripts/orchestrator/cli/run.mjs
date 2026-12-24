@@ -32,7 +32,7 @@ import { autoPack } from './batch.mjs';
 import { askedLine, recordCodeVerdicts, triageReason, triageState, writeTriageSteps } from './triage.mjs';
 import { detectPushes, logEvent, logLoad, logQueueSession } from './events.mjs';
 import { roundHintLines } from './events.mjs';
-import { registerQuietly } from './reviewItem.mjs';
+import { fixedByOwnReviewer, registerQuietly } from './reviewItem.mjs';
 import { tryAutoCloudSend } from './cloudParts.mjs';
 
 // The accepted git baseline: recorded silently on first use, before anything starts (lib/gitSurfaceBaseline.js).
@@ -1871,8 +1871,9 @@ export function cmdResume() {
   const EROUTE = require('./lib/errorRoute.js');
   if (DC.systemClosedRounds(queue, o).length) { edit((q) => { DC.reopenRoundQuestions(q, q.tasks.find((y) => y.id === id)); }); DC.reopenRoundQuestions(queue, o); }
   const routeCauses = EROUTE.resumeCauses(fixTask, { from: fromList, cause: causeFlag });
+  const fixed = reason === 'fix' ? fixedByOwnReviewer(fixTask) : [];
   if (reason === 'fix' && !again) {
-    const cap = DC.fixCap(fixTask, queue, CONFIG, { causes: routeCauses });
+    const cap = DC.fixCap(fixTask, queue, CONFIG, { causes: routeCauses, fixed });
     if (!cap.allowed && (queue.resolved ?? []).includes(cap.questionId))
       die(`${id}: the owner answered ${cap.questionId} with "${queue.resolutions?.[cap.questionId]?.answer}"; no fix round is started. To lift it, the owner answers that question again: ravenseat resolve ${cap.questionId} --choice 1 --by owner, then ravenseat resume ${id} --reason fix.`);
     if (cap.byOwner) { const gone = DC.withdrawRoundQuestions(queue, o); if (gone.length) { edit((q) => { DC.withdrawRoundQuestions(q, q.tasks.find((y) => y.id === id)); }); console.log(DC.withdrawnRoundLine(gone)); } }
@@ -1882,7 +1883,7 @@ export function cmdResume() {
         : null;
       edit((q) => {
         const x = q.tasks.find((y) => y.id === id);
-        const s = L.setQuestion(q, DC.capQuestion(x, cap, { lastFailure: last }));
+        const s = DC.registerCapQuestion(q, x, cap, { lastFailure: last });
         if (s.error.length) die(`Could not register the owner question: ${s.error.join('; ')}`);
         if (!(x.waiting_on ?? []).includes(cap.questionId)) x.waiting_on = [...(x.waiting_on ?? []), cap.questionId];
         const ob = L.openBlock(x, 'owner-question', { note: `fix-round cap ${cap.used}/${cap.max} (${cap.questionId})` });
@@ -1922,7 +1923,7 @@ export function cmdResume() {
     const signature = FP.failureSignature({ doneCheck, gateCheck, findingsText });
     plateauFields = { ...(tip ? { tip } : {}), ...(signature ? { signature } : {}) };
     const known = AT.deriveRunning(o.attempts, resumeRows, { taskId: id }).attempts;
-    const p0 = FP.plateauOn(CONFIG) && !DC.fixCap(fixTask, queue, CONFIG, { causes: routeCauses }).byOwner ? FP.plateauOf(o, { tip, signature, attempts: known }) : null;
+    const p0 = FP.plateauOn(CONFIG) && !DC.fixCap(fixTask, queue, CONFIG, { causes: routeCauses, fixed }).byOwner ? FP.plateauOf(o, { tip, signature, attempts: known }) : null;
     // AUD-B1-3 (2): --new-agent after a continued round is the fallback for an agent the continue could not reach, so the
     // unchanged tip is no proof that round ran: no "committed nothing" plateau (a same-failure plateau still asks).
     const p = p0?.kind === 'tip' && AT.newAgentAfterContinue(o.resumed, a.includes('--new-agent')) ? null : p0;
