@@ -162,7 +162,10 @@ function cutOffItems(queue, { mergeOf, reportsOf, rows: rowsOf, tipOf, exists, s
       }
       if (cut?.merged || skip.has(o.id) || o.picked_by || openBlockOf(o) || RH.mergeHeld(o, now) || !awaitsReview(o)) continue;
       const rows = rowsOf();
-      const quiet = (t) => !(now - Date.parse(t ?? '') < QUIET_MIN * 60_000); // node-safety-ok: an unreadable time counts as quiet
+      const quiet = (t) => {
+        const ms = Date.parse(t ?? '');
+        return !Number.isFinite(ms) || now - ms >= QUIET_MIN * 60_000; // an unreadable time counts as quiet
+      };
       if (!quiet(RI.gateOf(o).since) || RH.reviewerRuns(o, rows, { now }).running.length) continue;
       const reports = reportsOf(o);
       if (!reports.every((r) => quiet(r.time))) continue;

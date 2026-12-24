@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanGitEnv, copyRepoWithWorktree } from './fixtures/gitTemplate';
+import { seedQueue } from './helpers/seedQueue';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 type Delivery = {
@@ -340,17 +341,17 @@ describe('a cut-off session is picked up by name (RESUME-NAMES-1)', () => {
     const pkg = path.join(folder, 'rev-B');
     fs.mkdirSync(pkg);
     for (const type of ['reviewer', 'reviewer-tests']) fs.writeFileSync(path.join(pkg, `reviewer-${type}.md`), 'review\n');
-    const common = { class: 'K', status: 'review', started: ago(120), depends_on: [], waiting_on: [], owned_files: [] };
-    fs.writeFileSync(
-      path.join(folder, 'queue.json'),
-      JSON.stringify({
-        created: ago(120), limits: {}, resolved: [],
+    const common = { class: 'K', domain: 'd', mission: 'Do it.', status: 'review', started: ago(120) };
+    const review = { review_package: pkg, review_reviewers: ['reviewer', 'reviewer-tests'], review_at: ago(60), review_sha: tipB, t_receive: ago(60) };
+    const seed = (more: object = {}) =>
+      seedQueue(folder, {
+        projects: {},
         tasks: [
           { ...common, id: 'A', title: 'A', branch: 'queue/A' },
-          { ...common, id: 'B', title: 'B', branch: 'queue/B', review_package: pkg, review_reviewers: ['reviewer', 'reviewer-tests'], review_at: ago(60), review_sha: tipB, t_receive: ago(60) },
+          { ...common, id: 'B', title: 'B', branch: 'queue/B', ...review, ...more },
         ],
-      }),
-    );
+      });
+    seed();
     // The state file a killed merge leaves (lib/mergeLock.js): no stop, no lock held.
     fs.writeFileSync(
       path.join(folder, 'merge-state-A.json'),
@@ -388,10 +389,7 @@ describe('a cut-off session is picked up by name (RESUME-NAMES-1)', () => {
     expect(p.status).toBe(13);
 
     // receive again on the same commit: the reviewer this project's receive chooses (no gates: the light one) has reported.
-    const queueFile = path.join(folder, 'queue.json');
-    const queue = JSON.parse(fs.readFileSync(queueFile, 'utf8')) as { tasks: Task[] };
-    Object.assign(queue.tasks.find((o) => o.id === 'B')!, { review_reviewers: ['reviewer-light'], scratchpad: folder });
-    fs.writeFileSync(queueFile, JSON.stringify(queue));
+    seed({ review_reviewers: ['reviewer-light'], scratchpad: folder });
     fs.mkdirSync(path.join(folder, 'B'));
     fs.writeFileSync(path.join(folder, 'B', 'track-result.md'), `${RES.replace('queue/A', 'queue/B')}\n`);
     reviewerEnded(folder, 'B', 'rev1', 'reviewer-light', ago(40), `Your review task is in ${path.join(pkg, 'reviewer-reviewer-light.md')}: read it first. ${binding}`);

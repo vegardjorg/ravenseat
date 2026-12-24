@@ -187,11 +187,9 @@ import { cloudPulseItems } from './cloudParts.mjs';
 import { logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
 import { a, BASE, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, pulseCursor, read, readCursor, REMOTE, require, TIME_LOG } from './context.mjs';
-import { evidenceReader } from './merge.mjs';
+import { containsCommit, evidenceReader, ML, stillFinishing } from './merge.mjs';
 import { pulseRetry } from './autoPush.mjs';
 import { pulseAutoSync } from './sync.mjs';
-import { stillFinishing } from './merge/afterMerge.mjs';
-import { containsCommit, ML } from './merge/lock.mjs';
 import { findDeliveries, findGone, findSilent, readTimeLog, reviewReportsFor } from './tracks.mjs';
 import {
   batchItems, beginPulseRound, busyIds, deliveryItems, endPulseRound, refreshPulseRound, endedItems, fixRouteItems, gateQueueLine, gateSnapshot, gateWaiting,

@@ -62,6 +62,9 @@ const ME = require('./lib/mergedExit.js');
 
 // Exported from here before the split; kept so the import path stays.
 export { controlFileLines, outsideCliLines } from './merge/receiveChecks.mjs';
+// What pulse-check needs to tell a cut-off merge from a live one (RESUME-NAMES-1). From here, so the read-only pulse does
+// not import the merge's own parts, which read the merge's flags (tests/guards/readOnlyHiddenWrite.test.mjs).
+export { containsCommit, ML, stillFinishing };
 
 /** `ravenseat receive` (the usage is at the top of queue.mjs). */
 export function cmdReceive() {
