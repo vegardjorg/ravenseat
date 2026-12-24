@@ -289,7 +289,8 @@ describe('ending what the run started', () => {
     expect(said('end\r\n')).toEqual([]);
     expect(said('71 7 150\r\n')).toBeNull();
     expect(said('end', 1)).toBeNull();
-  });});
+  });
+});
 
 describe('removing a worktree', () => {
   const refuses = () => {
@@ -390,6 +391,12 @@ describe('the parts of the run', () => {
       const { shots } = await shoot('goto', `page.goto: failed at ${address} now`);
       expect(shots[0].error).toBe(`page.goto: failed at ${bare} now`);
     }
+  });
+
+  it('several addresses that stand together: the user part of each one is cut', async () => {
+    const all = ['http://a', 'http://me:fake-1@b', 'https://me:fake-2@c/x'];
+    const { shots } = await shoot('goto', `page.goto: failed at ${all.map((x) => `'${x}'`).join(',')} now`);
+    expect(shots[0].error).toBe("page.goto: failed at 'http://a','http://b','https://c/x' now");
   });
 });
 

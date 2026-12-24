@@ -595,7 +595,8 @@ Both ways follow the same rules:
   `hooks.log` names the plugin.
 - No power lets a plugin add, update or turn on a plugin.
 - A task a plugin adds says `hook:<plugin>` in `added_by`, whatever its JSON says, and `edit` cannot change that.
-- A remark, a cancel reason or a `--bonus` text a plugin writes starts with `(from hook:<plugin>)`.
+- A remark, a cancel reason, a `--reason` or a `--bonus` text a plugin writes is one line that starts with
+  `(from hook:<plugin>)`.
 
 Some commands stay refused with any power, because what they write would say that you did it:
 

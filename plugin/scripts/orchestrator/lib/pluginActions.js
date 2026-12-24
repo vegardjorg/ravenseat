@@ -130,7 +130,13 @@ function byValues(args) {
   return own.flatMap((x, i) => (x === '--by' ? [String(own[i + 1] ?? '')] : x.startsWith('--by=') ? [x.slice(5)] : []));
 }
 
-const AUTHOR_KEY = /^(by|.+_by|.+By)$/;
+/**
+ * Free text a command writes into a task (a remark, a bonus, a reason). A plugin's (`by` is hook:<plugin>) says who wrote it,
+ * so it never reads as the owner's or the queue's, and is one line: a new line would stand there without that mark.
+ */
+const signedText = (by, text) => (by && text ? `(from ${by}) ${String(text).replace(/[\s\u0085]+/g, ' ').trim()}` : text);
+
+const AUTHOR_KEY =/^(by|.+_by|.+By)$/;
 const OWNER_NAME = /^\s*(owner|theBoard)\b/i;
 
 /** The author field in `value` that names the owner, or null. In a task's remarks "(by owner)" at a file grant is one too. */
@@ -417,7 +423,7 @@ async function runMain(file, seal, { secret, cwd = process.cwd(), root = require
   }
 }
 
-module.exports = { LIMIT, LIMIT_MS, WAIT_MAX_MS, pauseOf, clearPause, admit, atCli, start, runActions, runMain };
+module.exports = { LIMIT, LIMIT_MS, WAIT_MAX_MS, pauseOf, clearPause, admit, atCli, start, runActions, runMain, signedText };
 
 // After the exports: lib/pluginPump.js requires this file while the list runs, and must not get an empty module.
 if (require.main === module && process.argv[2] === 'run' && process.argv[3]) {

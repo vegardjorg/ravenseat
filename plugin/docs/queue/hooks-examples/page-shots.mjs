@@ -160,9 +160,10 @@ function worktreeOf(listing, branch) {
 
 /**
  * Addresses in a text without what can hold a secret: the user name and password, the query and the hash. An address ends at a
- * space or a ", never at a ', which can be a part of it.
+ * space or a ", never at a ', which can be a part of it. The user part goes first and from every address: several can stand
+ * together with only a ' and a comma between them.
  */
-const bareAddresses = (text) => text.replace(/\b(https?:\/\/)(?:[^\s/?#"]*@)?([^\s?#"]*)(?:[?#][^\s"]*)?/gi, '$1$2');
+const bareAddresses = (text) => text.replace(/(https?:\/\/)[^\s/?#"]*@/gi, '$1').replace(/(https?:\/\/[^\s?#"]*)[?#][^\s"]*/gi, '$1');
 
 /** One short line: no colour codes, control characters as spaces, addresses without their query. */
 const line = (text, max = 160) =>

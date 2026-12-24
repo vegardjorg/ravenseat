@@ -574,7 +574,7 @@ export function cmdAdd() {
       if (parkedDeps.has(n.id))
         stored.remarks = [
           ...(Array.isArray(stored.remarks) ? stored.remarks : []),
-          `${new Date().toISOString()} waits on a parked task on purpose (--reason): ${parkReason}`,
+          `${new Date().toISOString()} waits on a parked task on purpose (--reason): ${require('./lib/pluginActions.js').signedText(PLUGIN_BY, parkReason)}`,
         ];
       // A mission longer than queue.missionInlineMax goes to <dataFolder>/mission/<id>.md now that every check has
       // passed (cli/context.mjs moveLongMission), so queue.json stays small; the agent reads the file as before. Only

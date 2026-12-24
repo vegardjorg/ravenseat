@@ -389,6 +389,7 @@ describe('REPORT-JOIN-1 A: failure paths', () => {
     fs.rmSync(transcript('r1'));
     const text = contextOf(await send(handBack('r2', report('beta'))));
     expect(text).toMatch(/reviewer \(agent r1\)\nThe full text is missing: .* Start this reviewer again/);
+    expect(text).toContain('do not start them again, except one whose full text is missing below.');
     expect(text).not.toContain(transcript('r1'));
     expect(text).not.toContain('FINDINGS H=0 M=0 L=1');
   });

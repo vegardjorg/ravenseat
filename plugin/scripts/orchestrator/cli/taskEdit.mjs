@@ -46,8 +46,8 @@ const DESC = require('./lib/taskDescription.js');
 const TF = require('./lib/taskFields.js');
 // The --by values that mean the owner (the board calls the CLI with --by theBoard): only they stamp edited_at.
 const { OWNER_BY } = require('./lib/ownerLog.js');
-/** Free text for the task (a remark, a bonus). A plugin's says who wrote it, so it never reads as the owner's or the queue's. */
-const pluginText = (text) => (PLUGIN_BY && text ? `(from ${PLUGIN_BY}) ${text}` : text);
+/** Free text for the task (a remark, a bonus), with the plugin's name when a plugin writes it. */
+const pluginText = (text) => require('./lib/pluginActions.js').signedText(PLUGIN_BY, text);
 let trackBranchCache;
 /**
  * The track branch the cwd is on (`<branchPrefix><id>`), or null. A track agent runs ravenseat from its worktree, so this is
