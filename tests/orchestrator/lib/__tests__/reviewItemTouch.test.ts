@@ -155,6 +155,52 @@ describe('closePicks: several items in one call, all or none', () => {
     expect(r.errors[2]).toMatch(/reviewer#1:M1 is mechanical.*--note/);
     expect(R.closePicks(task(), ['L1', 'M1'], { kind: 'task', ref: 'T', note: 'it can wait' }).errors).toEqual([]);
   });
+
+  it('a rejection takes every open item, whatever its mark, and names each unknown, closed or note-less one', async () => {
+    const R = await load();
+    const way = { kind: 'rejected', ref: 'wont-fix', note: 'out of scope' };
+    const ok = R.closePicks(task(), ['L1', 'M1'], way);
+    expect(ok.errors).toEqual([]);
+    expect(ok.items.map((x: { code: string }) => x.code)).toEqual(['L1', 'M1']);
+    const bad = R.closePicks(task(), ['L1', 'L9', 'L3'], way).errors;
+    expect(bad).toHaveLength(2);
+    expect(bad[0]).toMatch(/no review item L9/);
+    expect(bad[1]).toMatch(/reviewer#1:L3 is already closed/);
+    expect(R.closePicks(task(), ['L1', 'L2'], { ...way, note: null }).errors).toHaveLength(2);
+  });
+
+  it('--batch refuses all when one of several is mechanical', async () => {
+    const R = await load();
+    const r = R.closePicks(task(), ['L1', 'M1', 'L2'], { kind: 'batch' });
+    expect(r.errors).toHaveLength(1);
+    expect(r.errors[0]).toMatch(/reviewer#1:M1 is mechanical/);
+  });
+});
+
+describe('namedHeld: what --defer-all-L prints', () => {
+  const low = (n: number) => ({ key: `reviewer#1:L${n}`, file: null, line: null, class: 'other' });
+  const holder = { id: 'T', status: 'waiting', mission: 'T.md' };
+  const run = async (tasks: object[], missionOf: (t: { id: string }) => object) => {
+    const lines: string[] = [];
+    const held = (await load()).namedHeld('A', [low(1), low(2)], { tasks, missionOf, say: (l: string) => lines.push(l) });
+    return { held: [...held], lines };
+  };
+
+  it('every free item held: all are left out, one line each with the holder', async () => {
+    const { held, lines } = await run([holder], () => ({ text: 'From A:\n- reviewer#1:L1 a\n- reviewer#1:L2 b' }));
+    expect(held).toEqual(['reviewer#1:L1', 'reviewer#1:L2']);
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toMatch(/^A: left out reviewer#1:L2: T already holds it.*review-item A reviewer#1:L2 --reject duplicate/);
+  });
+
+  it('a mission that gives an error or throws holds nothing and is named once in a WARNING', async () => {
+    const { held, lines } = await run([holder, { ...holder, id: 'U' }, { id: 'V', status: 'waiting' }], (t) => {
+      if (t.id === 'U') throw new Error('EACCES');
+      return { error: 'gone' };
+    });
+    expect(held).toEqual([]);
+    expect(lines).toEqual(['WARNING: the mission of T, U could not be read, so a finding it already holds may be placed twice.']);
+  });
 });
 
 describe('heldElsewhere: --defer-all-L leaves out what another task already holds', () => {

@@ -200,6 +200,16 @@ describe('batch pack owns what its parts own', () => {
     expect(r.new.owned_files).toEqual(['src/A.js', 'src/B.js']);
     expect(r.bonuses).toBe(1);
   });
+
+  it('the file cap counts owned files only: files a placed finding names do not keep two tasks apart', () => {
+    const { batchSuggestion } = require('../../../../plugin/scripts/orchestrator/lib/logic/batch.js');
+    const k = (id: string) => ({
+      id, title: id, status: 'waiting', class: 'K', domain: 'core', value: 2, source: 'test', mission: 'm.md', batched: true, content_min: 50, owned_files: [`${id}.js`],
+      bonus: [{ time: '2026-12-22T00:00:00.000Z', text: 'x', files: [`${id}-b1.js`, `${id}-b2.js`], findings: 1 }],
+    });
+    const q = { projects: { app: { title: 'App', prefixes: ['A-'] } }, tasks: [k('A-1'), k('A-2')] };
+    expect(batchSuggestion(q, { maxFiles: 2 })).toMatchObject([{ parts: ['A-1', 'A-2'], files: 2, out: false }]);
+  });
 });
 
 describe('failure path: a receive lock that appeared before the landing', () => {

@@ -1369,15 +1369,18 @@ export function heldElsewhere(x, source, tasks, { textOf = (t) => String(t.missi
   return tasks.find((t) => open(t) && (inText(textOf(t)) || (Array.isArray(t.bonus) ? t.bonus : []).some((b) => inText(b?.text))))?.id ?? null;
 }
 
-/** The keys of the `items` of a task that another task already holds, with one printed line for each. */
-function namedHeld(id, items) {
+/**
+ * The keys of the `items` of a task that another task already holds, with one printed line for each. The third argument is
+ * for the unit tests: the tasks, the mission reader and the printer.
+ */
+export function namedHeld(id, items, { tasks = read().tasks, missionOf = readMission, say = console.log } = {}) {
   const texts = new Map();
   const unread = [];
   const textOf = (t) => {
     if (!texts.has(t.id)) {
       let m;
       try {
-        m = t.mission == null ? { text: '' } : readMission(t);
+        m = t.mission == null ? { text: '' } : missionOf(t);
       } catch (e) {
         m = { error: e.message };
       }
@@ -1386,16 +1389,15 @@ function namedHeld(id, items) {
     }
     return texts.get(t.id);
   };
-  const tasks = read().tasks;
   const held = new Set();
   for (const x of items) {
     const holder = heldElsewhere(x, id, tasks, { textOf });
     if (!holder) continue;
     held.add(x.key);
-    console.log(`${id}: left out ${x.key}: ${holder} already holds it. If it is the same finding: ${CLI} review-item ${id} ${x.key} --reject duplicate --note "${holder} holds it"`);
+    say(`${id}: left out ${x.key}: ${holder} already holds it. If it is the same finding: ${CLI} review-item ${id} ${x.key} --reject duplicate --note "${holder} holds it"`);
   }
   if (unread.length)
-    console.log(`WARNING: the mission of ${unread.slice(0, 5).join(', ')}${unread.length > 5 ? ` and ${unread.length - 5} more` : ''} could not be read, so a finding it already holds may be placed twice.`);
+    say(`WARNING: the mission of ${unread.slice(0, 5).join(', ')}${unread.length > 5 ? ` and ${unread.length - 5} more` : ''} could not be read, so a finding it already holds may be placed twice.`);
   return held;
 }
 
