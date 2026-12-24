@@ -235,6 +235,7 @@ describe('acceptance 2: only the paired user in a private chat', () => {
     expect(p.ran).toEqual([]);
     expect(p.queue.resolved).toEqual([]);
     expect(p.tg.shown()).toEqual(shown);
+    expect(p.outs.at(-1).inbox).toEqual([]); // the plugin passes none of it on; the queue's own check is in the next test
     expect(p.tg.updates).toEqual([]); // they are read, and gone
   });
 
