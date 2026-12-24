@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "name": "linear",
+  "version": "1.0.0",
+  "title": "Linear issues as proposals",
+  "description": "turns a Linear issue with a label into a proposed task, and moves the issue to in progress, done or cancelled with the task (key from LINEAR_API_KEY)",
+  "category": "issues",
+  "run": ["node", "index.mjs"],
+  "events": ["task.status-changed"],
+  "needs": ["events.all", "poll"],
+  "poll": 300,
+  "timeoutSec": 120,
+  "env": [
+    { "name": "LINEAR_API_KEY", "required": true, "help": "a personal Linear API key" },
+    { "name": "LINEAR_LABEL", "required": false, "help": "the label that makes an issue a proposal (default ravenseat-import)" },
+    { "name": "LINEAR_TEAM_ID", "required": false, "help": "read issues of this team only" }
+  ]
+}

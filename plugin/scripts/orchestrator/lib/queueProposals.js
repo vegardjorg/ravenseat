@@ -153,6 +153,10 @@ function autoAcceptDecision(task, rules, ctx = {}) {
   // who can open an issue, so only the owner accepts it.
   if (/^issue import\b/i.test(String(task.added_by ?? '')))
     return no('an imported GitHub issue: its text comes from the issue tracker, so the owner accepts it');
+  // What a plugin adds (added_by "hook:<plugin>", lib/pluginActions.js) can come from outside the queue too: a Linear
+  // issue, a chat.
+  if (/^hook:/i.test(String(task.added_by ?? '')))
+    return no('a proposal from a plugin: its text can come from outside, so the owner accepts it');
   // ---- The owner's rules ----
   const r = rules ?? DEFAULT_RULES;
   if (!r.enabled) return no('auto-accept is off');

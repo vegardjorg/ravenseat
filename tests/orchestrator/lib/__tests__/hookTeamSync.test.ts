@@ -184,6 +184,37 @@ const added = (root: string, id: string) => payload(root, 'task.added', { task: 
 const merged = (root: string, id: string) => payload(root, 'after.merge', { task: { id, title: `Do ${id}`, mergeSha: SHA } });
 const readTasks = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8')).tasks;
 
+describe('linear-sync.mjs beside the linear plugin (PLUGIN-LINEAR-1)', () => {
+  const env = { LINEAR_API_KEY: 'fake-lin-api-key-123' };
+  const plugin = (root: string, text: string) => {
+    fs.mkdirSync(path.join(root, '.ravenseat', 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.ravenseat', 'hooks', 'linear.json'), text);
+  };
+  const links = JSON.stringify({ links: { 'uuid-9': { issue: 'ENG-9', task: 'LIN-ENG-9' } } });
+
+  it('makes no issue for a task the plugin imported, links no issue the plugin has, and does the rest as before', async () => {
+    const LS = await import(`${EX}/linear-sync.mjs`);
+    const root = emptyRoot();
+    plugin(root, links);
+    const s = fakeService();
+    const o = { env, send: s.linear, root };
+    expect(await LS.run(added(root, 'LIN-ENG-9'), o)).toBe('linear-sync: LIN-ENG-9 belongs to the linear plugin, nothing sent');
+    expect(await LS.run(payload(root, 'task.added', { task: { id: 'T-1', title: 'Do it [ENG-9]', class: 'K' } }), o)).toBe('linear-sync: ENG-9 belongs to the linear plugin, nothing sent');
+    expect(await LS.run(merged(root, 'LIN-ENG-9'), o)).toBe('linear-sync: no linked issue for LIN-ENG-9, nothing sent');
+    expect(s.ops).toEqual([]);
+    expect(await LS.run(added(root, 'T-2'), o)).toMatch(/created ENG-1 for T-2/);
+  });
+
+  it('with a damaged file of the plugin, a task with an id of the plugin is still left alone', async () => {
+    const LS = await import(`${EX}/linear-sync.mjs`);
+    const root = emptyRoot();
+    plugin(root, '{ half');
+    const s = fakeService();
+    expect(await LS.run(added(root, 'LIN-ENG-9'), { env, send: s.linear, root })).toMatch(/belongs to the linear plugin/);
+    expect(await LS.run(added(root, 'T-2'), { env, send: s.linear, root })).toMatch(/created ENG-1 for T-2/);
+  });
+});
+
 describe.each(SAMPLES)('$file writeLinks', ({ file }) => {
   const quiet = { mkdirSync: () => undefined, writeFileSync: () => undefined, rename: async () => undefined, rmSync: () => undefined };
 

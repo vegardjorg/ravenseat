@@ -192,7 +192,7 @@ const SAMPLES = Object.freeze(
     },
     {
       name: 'linear-sync',
-      version: '1.1.0',
+      version: '1.2.0',
       title: 'Linear issue per task',
       category: 'issues',
       event: 'task.added',
@@ -522,7 +522,7 @@ function installedPlugins({ root, hooks = {}, records = {}, env = process.env, s
     const added = source === 'folder' && isObject(records) && Object.hasOwn(records, p.name);
     const stored = !on.length && added ? powerWords(records[p.name]?.may) : [];
     const older = source === 'folder' ? olderFolder(p, added, sampleDir) : null;
-    return { ...p, source, on, missingEnv: missingEnv(p, env), paused: on.length ? pausedWhy(root, p.name) : null, may: powersOn(hooks, runs), stored, older };
+    return { ...p, source, on, clash: on.length ? clashOf(root, p.name, hooks) : null, missingEnv: missingEnv(p, env), paused: on.length ? pausedWhy(root, p.name) : null, may: powersOn(hooks, runs), stored, older };
   };
   const read = readPlugins(root);
   const sampleRow = (s) => {
@@ -535,6 +535,19 @@ function installedPlugins({ root, hooks = {}, records = {}, env = process.env, s
   );
   return { plugins: [...read.plugins.map((p) => row(p, 'folder', runsPlugin(root, p.name))), ...samples], problems: read.problems };
 }
+
+/** Two that write to the same service: only one of them should be on. */
+const CLASHES = Object.freeze({ linear: { other: 'linear-sync', service: 'Linear' }, 'linear-sync': { other: 'linear', service: 'Linear' } });
+
+/** The one that is on and clashes with this name: { other, service }, or null. */
+function clashOf(root, name, hooks) {
+  const c = Object.hasOwn(CLASHES, name) ? CLASHES[name] : null;
+  return c && eventsOn(hooks, (sampleFor(c.other) ? runsSample : runsPlugin)(root, c.other)).length ? c : null;
+}
+
+/** The line for a clash, as a list. */
+const clashLines = (name, clash) =>
+  clash ? [`Clashes with ${clash.other}, which is on too: both write to ${clash.service}. Keep one of them: ravenseat plugins disable ${clash.other}, or ravenseat plugins disable ${name}.`] : [];
 
 /** Why the reader or the limit on commands paused a plugin, or null. Never throws: the list is shown without it. */
 function pausedWhy(root, name) {
@@ -603,7 +616,7 @@ function noticeLines(p) {
   if (p.paused) lines.push(`Paused, ${watches ? 'gets no events' : 'its commands are refused'}: ${p.paused}. Start it again with: ravenseat plugins enable ${p.name}`);
   if (p.poll) lines.push(`On a timer: it is run every ${p.poll} seconds while it is on, also when the queue is quiet, so the background reader stays running.`);
   if (p.older) lines.push(p.older);
-  lines.push(...unsetLines(p.missingEnv));
+  lines.push(...clashLines(p.name, p.clash), ...unsetLines(p.missingEnv));
   if (has.length) lines.push(`Has these powers, from you: ${has.join(', ')}.`);
   if (stored.length) lines.push(`Gets these powers back when you turn it on, if its files are as they were added: ${stored.join(', ')}.`);
   if (asks.length) lines.push(`Asks for: ${asks.join(', ')}. The plugin cannot turn that on; only you can, with "may" on its entry in queue.config.json.`);
@@ -762,7 +775,7 @@ function enablePlugin(name, { root, configFile, block, write, after, env }) {
   const byHand = eventsOn(cfg.obj.hooks, (e) => runs(e) && !writtenByEnable(e, name));
   const kept = byHand.filter((ev) => !p.events.includes(ev) && !p.laterEvents.includes(ev));
   lines.push(...kept.map((ev) => `hooks.${ev} keeps the entry you wrote, so ${name} still runs there: the plugin's file does not name that event.`));
-  lines.push(...noticeLines({ ...p, on: byHand, missingEnv: missingEnv(p, env), may: powersNow(configFile, cfg.obj, runs) }));
+  lines.push(...noticeLines({ ...p, on: byHand, clash: clashOf(root, name, cfg.obj.hooks), missingEnv: missingEnv(p, env), may: powersNow(configFile, cfg.obj, runs) }));
   if (watches)
     lines.push(
       'It gets every new event it watches from now on, in batches. Nothing older is sent.',
@@ -824,7 +837,7 @@ function enableSample(name, { root, configFile, block = false, sampleDir = SAMPL
   const r = wire(cfg, { configFile, write, events: s.events, cmd, rel, runs: runsSample(root, name), timeoutSec: s.timeoutSec });
   lines.push(...r.lines);
   if (r.code !== 0) return { code: r.code, lines };
-  lines.push(`The file: ${dest} (read it before you run it).`, ...unsetLines(missingEnv(s, env)));
+  lines.push(`The file: ${dest} (read it before you run it).`, ...clashLines(name, clashOf(root, name, cfg.obj.hooks)), ...unsetLines(missingEnv(s, env)));
   lines.push(`Nothing ran. Try it with: ravenseat hooks test ${s.event}`);
   return { code: 0, lines };
 }
