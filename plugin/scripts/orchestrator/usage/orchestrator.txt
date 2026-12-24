@@ -7,3 +7,6 @@ node scripts/orchestrator/queue.mjs orchestrator pulse [--session "<name>"]   (o
                                                                the last pulse, see `deliveries`)
 node scripts/orchestrator/queue.mjs orchestrator stop            (the loop is stopped or handed over; also removes
                                                                the wind-down flag)
+node scripts/orchestrator/queue.mjs orchestrator programs        (read-only: the programs above this command, one
+                                                               "<process number> <name>" line each, nearest first; what
+                                                               the check of a claude host sees)

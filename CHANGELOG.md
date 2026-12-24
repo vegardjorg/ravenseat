@@ -97,6 +97,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - On an Antigravity host, more spellings of a line that names a queue state file are recognized, and the broken config can be read by its file address
 - On a Codex host, a push is recognised under more tool and argument names, and in a list of several lines
 - On an Antigravity host, a search glob that matches a queue state file without spelling its name counts as naming it
+- A Codex or Antigravity session that says it is Claude Code is refused as the orchestrator's host; Ravenseat looks at which program started the command. `ravenseat orchestrator programs` lists the programs it sees.
 
 ### Added
 - A hook can be a plugin in its own folder with a title, version, events and the environment names it needs; `ravenseat plugins` lists them and turns them on and off, and `ravenseat hooks --help` now answers.
