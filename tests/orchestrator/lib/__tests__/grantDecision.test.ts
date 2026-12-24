@@ -1101,6 +1101,8 @@ describe('ASK-LESS-1: a sentence that only describes something gives no question
     expect(decide(NAMES, HOOKS).decision).toBe('grant');
     expect(decide(OUTSIDE, `${O}/lib/hookSetup.js`).decision).toBe('grant');
     expect(GD.forbidsChange(agreed(OUTSIDE), `${O}/lib/hookSetup.js`)).toBe(false);
+    // Under a title without an end mark, also by the bare file name.
+    for (const text of [NAMES, 'hooks.txt:24, do not name the new refusal.']) expect(GD.forbidsChange(agreed(text, { title: 'Shorter refusals' }), HOOKS), text).toBe(false);
     for (const said of ['outside of the plugin directory', "outside the 'plugin' folder", 'outside plugin/'])
       expect(GD.forbidsChange(agreed(`Never write ${said}.`), `${O}/lib/hookSetup.js`), said).toBe(false);
   });
@@ -1109,7 +1111,7 @@ describe('ASK-LESS-1: a sentence that only describes something gives no question
     const p = `${O}/lib/hookSetup.js`;
     for (const text of [
       `Do not name or change ${p}.`, 'Do not name or change hookSetup.js.', 'Do not print hookSetup.js, and edit nothing in it.', 'Never write in the plugin folder.',
-      'Do not mention hookSetup.js\nor touch it.', 'Never write outside the docs folder or in the plugin folder.', 'Never edit inside the plugin folder.',
+      'Do not mention hookSetup.js\nor touch it.', 'Do not name hookSetup.js / zap it.', 'Keep hookSetup.js unchanged, do not name it.', 'Never write outside the docs folder or in the plugin folder.', 'Never edit inside the plugin folder.',
     ]) {
       expect(GD.forbidsChange(agreed(text), p), text).toBe(true);
       expect(decide(text, p).decision, text).toBe('ask');

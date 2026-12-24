@@ -547,12 +547,23 @@ function filesNeedingOwner(task, files, { config = {}, tasks = [], isHotspot } =
 const FORBIDS =
   /(^|[^\p{L}])(do not|don't|dont|does not|doesn't|never|must not|mustn't|should not|shouldn't|may not|cannot|can't|not allowed|not to|without (?:changing|editing|touching|modifying)|leave\b.*\b(?:alone|untouched|as is)|ikke)(?=[^\p{L}]|$)/iu;
 
+/** A path or file name, with its `:line`, for DESCRIBES. A folder ends in "/", so "refusal/zap" is no path. */
+const PATH_TOKEN = '[`\'"]?(?:[\\w@.-]+/)*(?:[\\w@-]*(?:\\.[\\w-]+)+|[\\w@.-]+/)[`\'"]?(?::\\d+(?:-\\d+)?)?';
+const PLAIN_WORD = "[\\p{L}\\p{N}][\\p{L}\\p{N}'_-]*";
+/** What a plain sentence is about: a path, or "the new refusal". */
+const THING = `(?:(?:(?:the|a|an|any|this|its) )?${PATH_TOKEN}|(?:the|a|an|any|this|its) (?:${PLAIN_WORD} )?${PLAIN_WORD})`;
 /**
- * ASK-LESS-1 (owner 24.12): "do not name|mention|show|print" is about what a text says, not about changing a file. Not
- * when a list goes on from the word ("do not name or change X").
+ * ASK-LESS-1 (owner 24.12): "do not name|mention|show|print" is about what a text says, not about changing a file. The whole
+ * sentence must have this form: such a word, the thing, at most two places ("in the log") and the end. Before it only a
+ * path, or one plain order to change something ("Fix the refusal text: X:24, do not name the new refusal."). Everything
+ * else keeps the ban, so no list of joining words (/, |, so, while) or of words that freeze a file ("keep X unchanged, do
+ * not name it") has to be complete. The end is one group, `tail`, where CHANGES is looked for too.
  */
-const DESCRIBES =
-  /(?<!\p{L})(?:do not|don't|dont)\s+(?:name|mention|show|print)(?!\p{L})(?!\s*(?:[,;/&|+]|(?:and|or|nor|og|eller)(?!\p{L})))/giu;
+const DESCRIBES = new RegExp(
+  `^(?:(?:[-*+]|\\d+[.)]) )?(?:(?:fix|change|edit|update) ${THING}(?: (?:in|on|of) ${THING}){0,2}(?:[:,;]|,? and)? )?(?:${PATH_TOKEN}[:,;]? )?` +
+    `(?:do not|don't|dont) (?:name|mention|show|print) (?<tail>(?:${THING}|${PLAIN_WORD})(?: (?:in|on|of) (?:${THING}|${PLAIN_WORD})){0,2}[.!?]?)$`,
+  'iu',
+);
 /**
  * The words for changing a file, by their start (own: owned, ownership). One of them after DESCRIBES in the same sentence
  * keeps it a ban. Wide on purpose: a word too many costs one question. "to" and "into" are for "do not print to X".
@@ -561,36 +572,36 @@ const CHANGES =
   /(?<!\p{L})(?:(?:re|over|un)-?)?(?:chang|edit|touch|modif|own|add|delet|remov|renam|mov|writ|wrot|replac|format|updat|alter|patch|fix|creat|refactor|revert|mutat|work|adjust|tweak|expand|extend|shorten|trim|cut|drop|insert|append|prepend|swap|stor|set|commit|merg|sav|stag|mak|put|clean|clear|correct|improv|convert|migrat|generat|cop[iy]|truncat|sort|tid[iy]|simplif|split|extract|bump|link|loosen|weaken|strip|eras|wip|empt|disabl|(?:in|on)?to(?!\p{L})|endr|rør|skriv|slett|flytt|fjern|legg|rediger|oppdater)\p{L}*/iu;
 
 /**
- * More text after a comma, a semicolon, a colon, a dash, a bracket or a joining word: another clause, which may forbid a
- * change in any words ("do not name X, and wipe it"). It keeps the ban whatever it says, so no list of verbs decides.
- */
-const MORE_CLAUSES = /[,;(–—]\s*[^\s.!?]|:\s+\S|\s-+\s+\S|[&+]|(?<!\p{L})(?:and|or|nor|but|then|og|eller|men)(?!\p{L})/iu;
-
-/** Does the sentence still forbid a change without its "do not name ..." parts? `next`: the lines it goes on over. */
-function forbids(line, next) {
-  const left = line.replace(DESCRIBES, (all, at) => {
-    const rest = `${line.slice(at + all.length)} ${next}`;
-    return MORE_CLAUSES.test(rest) || CHANGES.test(rest) ? all : ' ';
-  });
-  return FORBIDS.test(left);
-}
-
-/**
  * The sentences of a mission text, each with whether it forbids a change (FORBIDS). Split at a line break or at ". " /
  * "! " / "? " (a dot inside a path has no white space after it). A sentence wrapped over several lines is one per line,
- * as before, but the words for a change (CHANGES) are looked for in all of it: up to its end mark, an empty line or the
- * next list item. `strict`: every FORBIDS word is a ban, also "do not name X". `describes`: the sentence has such a word
- * and is no ban, so it is no plain sentence about the file either. Pure.
+ * as before, but DESCRIBES must fit all of it: from the end mark, empty line or list item before it to the next one, and
+ * no line that ends in ":" may stand above it.
+ * `strict`: every FORBIDS word is a ban, also "do not name X". `describes`: the sentence has such a word and is no ban, so
+ * it is no plain sentence about the file either. Pure.
  * @returns {{ line: string, ban: boolean, describes?: boolean }[]}
  */
 function banSentences(text, { strict = false } = {}) {
-  const lines = String(text ?? '').split(/\r?\n|(?<=[.!?])\s+/);
+  // The dot of a list number ("2. Change X") ends no sentence.
+  const lines = String(text ?? '').split(/\r?\n|(?<=[.!?])(?<!^[ \t]*\d+\.)\s+/m);
+  const isItem = (l) => /^\s*(?:[-*+]|\d+[.)])\s/.test(l);
+  // Does the sentence go on from line n to the next one?
+  const goesOn = (n) => !/[.!?]\s*$/.test(lines[n]) && !!lines[n].trim() && !!lines[n + 1]?.trim() && !isItem(lines[n + 1]);
+  // Does line n stand under one that ends in ":" ("Keep these unchanged:")? For a list item, the one above its list.
+  const introduced = (n) => {
+    for (let k = n - 1; k >= 0; k -= 1) {
+      if (/:\s*$/.test(lines[k])) return true;
+      if (isItem(lines[n]) ? !lines[k].trim() && k + 1 < n && lines[k + 1].trim() && !isItem(lines[k + 1]) : lines[k].trim()) return false;
+    }
+    return false;
+  };
   return lines.map((line, i) => {
     if (strict || !FORBIDS.test(line)) return { line, ban: FORBIDS.test(line) };
-    let end = i;
-    while (!/[.!?]\s*$/.test(lines[end]) && lines[end + 1]?.trim() && !/^\s*(?:[-*+]|\d+[.)])\s/.test(lines[end + 1])) end += 1;
-    const ban = forbids(line, lines.slice(i + 1, end + 1).join(' '));
-    return { line, ban, describes: !ban };
+    let [start, end] = [i, i];
+    while (start > 0 && goesOn(start - 1)) start -= 1;
+    while (goesOn(end)) end += 1;
+    const tail = DESCRIBES.exec(lines.slice(start, end + 1).join(' ').replace(/\s+/g, ' ').trim())?.groups.tail;
+    const describes = tail !== undefined && !CHANGES.test(tail) && !introduced(start);
+    return { line, ban: !describes, describes };
   });
 }
 
@@ -603,7 +614,8 @@ function banSentences(text, { strict = false } = {}) {
  */
 function forbiddenPaths(task, files, { strict = false } = {}) {
   const doneWhen = typeof task?.done_when === 'string' ? task.done_when : '';
-  const text = [task?.title ?? '', doneWhen, task?.mission ?? ''].join('\n').replace(/\\/g, '/');
+  // An empty line between them: a title without an end mark is no start of the mission's first sentence.
+  const text = [task?.title ?? '', doneWhen, task?.mission ?? ''].join('\n\n').replace(/\\/g, '/');
   const sentences = banSentences(text, { strict });
   const out = [];
   for (const f of files ?? []) {

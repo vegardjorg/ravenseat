@@ -499,8 +499,11 @@ describe('a stale task the queue made itself (ASK-LESS-1)', () => {
   const git = (args: string[]) => {
     if (args[0] === 'merge-base') return args[2] in times ? '' : null;
     if (args[1] === '-s') return args[3] in times ? String(Date.parse(times[args[3]]) / 1000) : null;
-    return args[1] === 'main:src/a.js' ? 'one\ntwo' : null;
+    // The file's own last commit on the base: src/a.js after the task was added, old.js long before.
+    if (args[0] === 'log') return args[3] === 'main' ? ({ ':(top)src/a.js': seconds(1), ':(top)old.js': seconds(20), ':(top)gone.js': '' } as Record<string, string>)[args[5]] ?? null : null;
+    return ['main:src/a.js', 'main:old.js', 'main:gone.js'].includes(args[1]) ? 'one\ntwo' : null;
   };
+  const seconds = (days: number) => String(Date.parse(ago(days)) / 1000);
   const evidence = T.evidenceCheckFor(git, 'main');
   const ci = (over: Task | object = {}) => task('CI-a665dda', { title: 'Make CI green again on main at a665dda', added_by: 'ci watch', added_at: ago(10), ...over });
   const record = (o: Task, over: object = {}, more: Task[] = [], q0: object = {}) => {
@@ -517,7 +520,8 @@ describe('a stale task the queue made itself (ASK-LESS-1)', () => {
   };
 
   it('acceptance 5: closes without a question when the evidence holds, and the round text line lists it', () => {
-    for (const o of [ci(), task('INSP-52', { added_by: 'inspection agent' }), task('X-1', { added_by: 'inspection agent', approved: at, approved_by: 'orchestrator' })]) {
+    const insp = { added_by: 'inspection agent', added_at: ago(10) };
+    for (const o of [ci(), task('INSP-52', insp), task('X-1', { ...insp, approved: at, approved_by: 'orchestrator' })]) {
       const { q, r } = record(o);
       expect(o.status).toBe('cancelled');
       expect(r).toMatchObject({ question: null, closed: ['src/a.js:2', SHA] });
@@ -570,8 +574,12 @@ describe('a stale task the queue made itself (ASK-LESS-1)', () => {
     asks(record(ci(), { evidence: T.evidenceCheckFor(git, 'main', { holdsRed: () => true }) }), 'a CI red is open');
   });
 
-  it('a reference must be new to the task: a later commit, or a file its own text does not name', () => {
+  it('a reference must be new to the task: a later commit, or a file changed later that its own text does not name', () => {
     const named = { mission: 'Fix src/a.js, line 1.' };
+    asks(record(ci(), { note: 'old.js:1 has it' }), 'an old file the mission does not name');
+    asks(record(ci(), { note: `old.js:1 has it since ${OLD}` }), 'an old file and an old commit');
+    asks(record(ci(), { note: 'gone.js:1 has it' }), 'git gives no time for the file');
+    asks(record(ci({ added_at: undefined }), { note: 'src/a.js:2 has it' }), 'a file, and no time to compare with');
     asks(record(ci(), { note: `overtaken by ${OLD}` }), 'a commit from before the task');
     asks(record(ci(named), { note: 'src/a.js:2 has it' }), 'a file the mission names');
     asks(record(ci({ bonus: [{ text: 'see a.js' }] }), { note: 'src/a.js:2 has it' }), 'a file an addition names');
@@ -729,7 +737,8 @@ describe('queue.mjs: fill, next, start, triage and resolve', () => {
     const h = harness([task('CI-1', { added_by: 'ci watch', added_at: realAgo(10) }), task('CI-2', { added_by: 'ci watch', added_at: realAgo(10) })]);
     const sha = h.g(['rev-parse', 'HEAD']).trim();
     const note = `green on ${sha}, README.md:1`;
-    const closed = h.run('triage', 'CI-1', '--verdict', 'stale', '--note', note);
+    // The file alone: its last commit is later than the task, read from the real git.
+    const closed = h.run('triage', 'CI-1', '--verdict', 'stale', '--note', 'README.md:1 has it');
     expect(closed.error).toBe('');
     expect(closed.out).toContain('CLOSED AS STALE: CI-1 ');
     expect(closed.out).toContain('List this closing in the round text');

@@ -1495,6 +1495,8 @@ describe('resume --reason fix with open review items and no findings file', () =
     expect(card.text).toContain(`also gives A the protected file the finding names: ${GUARD}.`);
     const CHANGE = 'Change the guard as the finding says';
     expect(card.choices).toContain(CHANGE);
+    // While it is open, an answer to something else is not refused as if a file grant were pending (reviewer#2:M1).
+    expect(p.run(['resume', 'A', '--reason', 'context', '--answer', 'Use the short name', '--by', 'owner']).all).not.toContain('resume --answer refused');
     for (const [i, choice] of card.choices.entries()) {
       fs.writeFileSync(file, before);
       const r = p.run(['resolve', 'A.fixcap0', '--choice', String(i + 1), '--by', 'owner']);

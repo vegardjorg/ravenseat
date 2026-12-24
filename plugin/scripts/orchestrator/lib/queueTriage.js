@@ -428,8 +428,9 @@ function evidenceRefs(o, note) {
 /**
  * ASK-LESS-1: the check of that evidence, on the project's git (`git`: cli/context.mjs git, null on any failure) and base
  * branch. Every reference must exist: the file is on the base branch and has that line, the commit is in it. And one of
- * them must be new to the task: a commit made after it was added, or a file its own text does not name (what the task
- * already pointed at says nothing about it now). Else the owner is asked, also when git or the mission cannot be read.
+ * them must be new to the task: a commit made after it was added, or a file whose last commit on the base branch is later
+ * than that and that its own text does not name (what the task already pointed at, or what was there before it, says
+ * nothing about it now). Else the owner is asked, also when git or the mission cannot be read.
  * It shows that the references exist, not what they mean: the orchestrator opens them (docs/orchestration.md).
  * @param {{ holdsRed?: (o: object) => boolean, missionOf?: (o: object) => string|null }} x holdsRed: is there an open CI
  *   red this task may be the fix of? Then it is not stale, whatever the note says. missionOf: the mission's text (it may
@@ -439,11 +440,14 @@ function evidenceRefs(o, note) {
 function evidenceCheckFor(git, base, { holdsRed = () => false, missionOf = (o) => o.mission ?? '' } = {}) {
   const isNew = (o, { files, commits }) => {
     const added = Date.parse(o.added_at ?? '');
-    if (Number.isFinite(added) && commits.some((c) => Number(git(['show', '-s', '--format=%ct', c])) * 1000 > added)) return true;
+    if (!Number.isFinite(added)) return false;
+    // No answer from git (null or empty) is time 0, so it is never later.
+    const later = (args) => Number(git(args)) * 1000 > added;
+    if (commits.some((c) => later(['show', '-s', '--format=%ct', c]))) return true;
     const mission = missionOf(o);
     if (typeof mission !== 'string') return false;
     const told = [o.title, mission, JSON.stringify(o.bonus ?? '')].join('\n').toLowerCase();
-    return files.some((f) => !told.includes(f.path.split('/').pop().toLowerCase()));
+    return files.some((f) => !told.includes(f.path.split('/').pop().toLowerCase()) && later(['log', '-1', '--format=%ct', base, '--', `:(top)${f.path}`]));
   };
   return (o, note) => {
     const { files, commits } = evidenceRefs(o, note);

@@ -576,6 +576,13 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
         expect(q.tasks[0].owned_files).toEqual(['src/a.js', GUARD, HOOK]);
       });
 
+      it('it is no pending file grant, so resume --answer is not refused while it is open; a grant question still is (reviewer#2:M1)', () => {
+        const { q, card } = register([onGuard]);
+        expect(QA.answerRefusal('A', QA.ungrantedFiles(q, 'A'))).toBeNull();
+        q.question['A-FILES'] = { ...card, source: 'track' } as Card;
+        expect(QA.answerRefusal('A', QA.ungrantedFiles(q, 'A'))).toContain('A-FILES (not answered yet');
+      });
+
       it('only the change-the-guard choice adds files, never the recommended one', () => {
         const { card } = register([onGuard]);
         expect(card.recommendation).toBe('Keep the guard as it is today');
@@ -811,6 +818,28 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
             const newer = answer(q, [design()], 'go on', 1);
             newer.resolutions['A.fixcap1'] = { time: 't', answer: 'go on', by: 'orchestrator' };
             expect(capF(o([design()], 2), newer, [KEY]).allowed).toBe(false);
+          });
+
+          // reviewer-security#2:L1: what the answer is stored with, and whether a FIXED line lets it count again.
+          it.each([
+            ['the board or a terminal', WORDS, {}, true],
+            ['a line with words', KEEP, { owner_said: 'yes, and log each refusal' }, true],
+            ['a line with words and its reading', KEEP, { owner_said: "yes, and log it [read as: A.fixcap0: 1 because 'yes, and log it']" }, true],
+            ['the part about this question has words', KEEP, { owner_said: "1 ja logg det, 2 nei [read as: A.fixcap0: 1 because '1 ja logg det']" }, true],
+            ['a line the guard did not find in the chat', WORDS, { owner_said: 'yes, and log each refusal', owner_said_unverified: true }, false],
+            ['no line known at apply', WORDS, { owner_said: '[owner line unknown, stored by apply]' }, false],
+            ['a damaged log', WORDS, { owner_said: '[the log of owner lines is damaged]' }, false],
+            ['an empty flag', WORDS, { owner_said: '[--owner-said was empty]' }, false],
+            ['the words are not in the line', WORDS, { owner_said: 'ja' }, false],
+            ['the reading names another choice', KEEP, { owner_said: "yes, and log it [read as: A.fixcap0: 2 because 'yes, and log it']" }, false],
+            ['a plain part of a batch line', KEEP, { owner_said: "1 ja, 2 nei [read as: A.fixcap0: 1 because '1 ja']" }, false],
+          ] as [string, string, object, boolean][])('%s: "%s" %j counts with a FIXED line: %s', (_why, text, over, counts) => {
+            const q = answer(none(), [design()], text, 0);
+            Object.assign(q.resolutions['A.fixcap0'], over);
+            expect(capF(o([design()]), q, [KEY]).allowed).toBe(counts);
+            // Its own round starts all the same, and without a FIXED line the next one asks.
+            expect(capF(o([design()], 0), q).allowed).toBe(true);
+            expect(capF(o([design()]), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
           });
 
           describe('ownFixedKeys (cli/reviewItem.mjs): whose FIXED line counts', () => {

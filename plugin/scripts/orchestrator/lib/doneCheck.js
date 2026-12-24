@@ -808,6 +808,28 @@ function answerLasts(o, queue, id) {
 }
 
 /**
+ * ASK-LESS-1: is the answer to question `id`, which does not last (answerLasts), the owner's verified answer with words of
+ * the owner's own in it? They are read in the owner's chat line when one is stored (an agent may have written the answer),
+ * else in the answer and the note behind its choice. Only such an answer may cover a finding its reviewer says is fixed. Never one whose chat line the guard did not find in the chat, one stored with a text
+ * in brackets for a line nobody knows (cli/decide.mjs LINE_UNKNOWN, the damaged log and the empty flag in cli/owner.mjs
+ * loggedOwnerLine), or one whose --reading says something else than the answer: those count for their own round only.
+ */
+function answerWorded(o, queue, id) {
+  const { owner_said: said, owner_said_unverified: unverified } = queue.resolutions[id];
+  if (unverified || /^\s*\[/.test(String(said ?? ''))) return false;
+  const { main, note, picks } = answerParts(o, queue, id);
+  const choice = picks(main);
+  if (choice === 'no') return false;
+  const about = said == null ? null : saidAbout(said, id);
+  const [, line, reading] = /^(.*) \[read as: (.*)\]$/s.exec(about ?? '') ?? [null, about, null];
+  if (reading !== null) {
+    const read = picks(reading.replace(/(?: to this call)? because '[^'"]*'$/, ''));
+    if (read === null || !['yes', choice].includes(read)) return false;
+  }
+  return (line === null ? [main, note] : [line]).some((x) => x !== null && /\p{L}/u.test(x) && picks(x) === null);
+}
+
+/**
  * FIXCAP-ONCE-1: what the owner answered in the rounds before this one, newest first. An answer that allows a round covers
  * each finding its question named, by key and stamp, in later rounds too. Only an answer recorded as the owner's (OWNER_BY,
  * as in ownerYesForRound) lasts that long; one by a hook, the orchestrator or nobody counts for its own round only. A round
@@ -819,7 +841,7 @@ function answerLasts(o, queue, id) {
  * cut id can be the same) or without a stamp on every finding covers nothing, so the owner is asked.
  * @returns {{ refused: string|null, asked: Map<string, string>, worded: Map<string, string> }} asked: `<key> <stamp>` to
  *   the id of the newest question. worded (ASK-LESS-1): the same for the owner's answers that do not last only for their
- *   added words; ownerCallYes counts one when the finding's own reviewer now says it is fixed
+ *   added words (answerWorded); ownerCallYes counts one when the finding's own reviewer now says it is fixed
  */
 function earlierAnswers(o, queue, used) {
   const asked = new Map();
@@ -847,7 +869,7 @@ function earlierAnswers(o, queue, used) {
     for (const id of [...ids].reverse()) {
       const list = askedList(queue.question[id]);
       const into = own.includes(id) ? worded : asked;
-      if (id !== plateau && byOwner.includes(id) && list.every((x) => x.stamp))
+      if (id !== plateau && byOwner.includes(id) && list.every((x) => x.stamp) && (into === asked || answerWorded(o, queue, id)))
         for (const x of list) if (!again.has(x.name) && !into.has(`${x.name} ${x.stamp}`)) into.set(`${x.name} ${x.stamp}`, id);
       if (into === worded) for (const x of list) again.add(x.name);
     }
