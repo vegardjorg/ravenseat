@@ -320,6 +320,7 @@ export async function cmdHeavy() {
         kind: 'heavy',
         track: trackHere(),
         command: shownCommand(command),
+        cwd: process.cwd(), // WT-BUSY-1: the cleanup after a merge keeps the folder this run works in (lib/tidy.js busyRun)
         ...GQ.beatFields(setup),
       },
       order: { cls: GQ.priorityClass({ mainTree, evidence: false }), agingMs: setup.agingMin * 60_000, prio: setup.priority },
