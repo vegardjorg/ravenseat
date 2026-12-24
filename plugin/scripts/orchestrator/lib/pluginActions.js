@@ -157,7 +157,8 @@ function ownerInJson(args, cwd) {
   for (const [i, x] of own.entries()) {
     const at = x.indexOf('=');
     let file = null;
-    if (own[i - 1] === '--file')
+    // At finding, --file is the place of the finding, not JSON the command reads.
+    if (own[i - 1] === '--file' && args[0] !== 'finding')
       try {
         file = fs.readFileSync(path.resolve(cwd, x), 'utf8');
       } catch {

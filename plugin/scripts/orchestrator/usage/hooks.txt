@@ -18,7 +18,7 @@ node scripts/orchestrator/queue.mjs plugins update <name> [--yes [--may <a,b>] [
 node scripts/orchestrator/queue.mjs plugins remove <name> [--discard-edits]
      (turns it off, takes its powers away and removes its folder. A copy you edited is kept unless you say so. <name>
       is the name in the list, letter for letter, here and in update, enable and disable.
-      add, update, remove, enable, disable, pair and unpair are refused from a track)
+      add, update, remove, enable, disable, pair, unpair and test <name> are refused from a track)
 node scripts/orchestrator/queue.mjs plugins pair <name> [--may owner-answer] [--by owner] | plugins unpair <name>
      (pair shows a code that lasts 10 minutes. Whoever sends it to the plugin's bot is the one whose messages count as
       yours: answers, approvals of proposed tasks, new proposals, pause, resume and status. The plugin needs the power

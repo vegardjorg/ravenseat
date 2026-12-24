@@ -46,6 +46,8 @@ const DESC = require('./lib/taskDescription.js');
 const TF = require('./lib/taskFields.js');
 // The --by values that mean the owner (the board calls the CLI with --by theBoard): only they stamp edited_at.
 const { OWNER_BY } = require('./lib/ownerLog.js');
+/** Free text for the task (a remark, a bonus). A plugin's says who wrote it, so it never reads as the owner's or the queue's. */
+const pluginText = (text) => (PLUGIN_BY && text ? `(from ${PLUGIN_BY}) ${text}` : text);
 let trackBranchCache;
 /**
  * The track branch the cwd is on (`<branchPrefix><id>`), or null. A track agent runs ravenseat from its worktree, so this is
@@ -272,7 +274,7 @@ export function cmdSet() {
       if (status !== 'done' && status !== 'cancelled') holdCleared = o.hold.reason ?? '';
       delete o.hold;
     }
-    if (val('--remark')) o.remarks = [...(o.remarks ?? []), `${now} ${val('--remark')}`];
+    if (val('--remark')) o.remarks = [...(o.remarks ?? []), `${now} ${pluginText(val('--remark'))}`];
     if (measurement) saveMeasurement(o, measurement);
     if (status === 'done' || status === 'cancelled') require('./lib/logic/foldParts.js').hostClosed(queue, o, { now });
     if (status === 'done' || status === 'cancelled') autoCleanFocus(queue, `set ${id} ${status}`);
@@ -296,7 +298,7 @@ export function cmdSet() {
     logTime(
       id,
       'done',
-      `${minutes(r.started, r.done)} min total${r.delivered ? `, ${minutes(r.delivered, r.done)} min review/merge` : ''}; ${val('--remark') ?? ''}`,
+      `${minutes(r.started, r.done)} min total${r.delivered ? `, ${minutes(r.delivered, r.done)} min review/merge` : ''}; ${pluginText(val('--remark') ?? '')}`,
     );
   }
   console.log(
@@ -390,7 +392,7 @@ export function cmdCancel() {
     const o = queue.tasks.find((x) => x.id === id);
     if (o?.status === 'proposed') proposal = { id: o.id, added_at: o.added_at ?? null };
     const now = new Date().toISOString();
-    const r = TE.cancelTask(o, { remark, now });
+    const r = TE.cancelTask(o, { remark: pluginText(remark), now });
     if (r.error) {
       if (!json) die(`Not cancelled: ${o ? r.error : `unknown task ${id}`}`);
       console.log(JSON.stringify({ ok: false, error: [o ? r.error : `unknown task ${id}`] }));
@@ -416,7 +418,7 @@ export function cmdCancel() {
     }
   }
   const kept = keep
-    ? keepAsNotBuilding({ title, why: remarkReason(remark), source: `${declined ? 'declined proposal' : 'cancelled task'} ${id}` })
+    ? keepAsNotBuilding({ title, why: pluginText(remarkReason(remark)), source: `${declined ? 'declined proposal' : 'cancelled task'} ${id}` })
     : null;
   if (json) console.log(JSON.stringify({ ok: true, id, log: lastEntry?.nr ?? null, ...(kept ? { keep: kept } : {}) }));
   else {
@@ -584,11 +586,15 @@ export function cmdEdit() {
     if ('fixes' in field && !FX.fixesShapeError(fresh).length)
       f.push(...FX.fixesError(fresh, queue.tasks.map((x) => x.id)));
     if (f.length) die(`Invalid change: ${f.join('; ')}`);
+    if (PLUGIN_BY && Array.isArray(field.remarks)) {
+      const had = new Set(o.remarks ?? []);
+      field.remarks = field.remarks.map((r) => (had.has(r) ? r : pluginText(r)));
+    }
     Object.assign(o, field);
     if (parkedDepsAllowed)
       o.remarks = [
         ...(Array.isArray(o.remarks) ? o.remarks : []),
-        `${new Date().toISOString()} waits on a parked task on purpose (--reason): ${parkReason}`,
+        `${new Date().toISOString()} waits on a parked task on purpose (--reason): ${pluginText(parkReason)}`,
       ];
     // Stored as a list; null or [] removes the link.
     if ('fixes' in field) {
@@ -618,7 +624,7 @@ export function cmdEdit() {
       Object.assign(o, TF.normalizeClient({ client: fresh.client, runner: fresh.runner }));
     }
     if (bonus != null) {
-      const t = L.addToBonus(o, bonus, new Date().toISOString());
+      const t = L.addToBonus(o, pluginText(bonus), new Date().toISOString());
       if (t) die(`Invalid bonus: ${t}`);
     }
     // A new mission longer than queue.missionInlineMax goes to <dataFolder>/mission/<id>.md (cli/context.mjs

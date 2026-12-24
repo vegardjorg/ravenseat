@@ -106,10 +106,11 @@ function ownerActions(queue, base) {
   // The auto-accept approves through the same path; its log (auto_accepted) tells those apart.
   const auto = new Set((queue?.auto_accepted ?? []).map((x) => `${x?.id} ${x?.at}`));
   const known = new Set(base.ids);
+  const byPlugin = (by) => String(by ?? '').startsWith('hook:'); // a plugin acts as hook:<plugin> (lib/pluginActions.js)
   for (const o of tasks(queue)) {
-    if (o.approved && o.approved !== (base.approved[o.id] ?? null) && !auto.has(`${o.id} ${o.approved}`))
+    if (o.approved && o.approved !== (base.approved[o.id] ?? null) && !auto.has(`${o.id} ${o.approved}`) && !byPlugin(o.approved_by))
       push('approve', o.id);
-    if (o.qa_ok && o.qa_ok !== (base.qaOk[o.id] ?? null) && o.qa_ok_by !== 'auto') push('qa ok', o.id);
+    if (o.qa_ok && o.qa_ok !== (base.qaOk[o.id] ?? null) && o.qa_ok_by !== 'auto' && !byPlugin(o.qa_ok_by)) push('qa ok', o.id);
     if (o.qa_status === 'deviation' && o.qa_note && o.qa_note !== (base.qaNote[o.id] ?? null)) push('qa fail', o.id);
     if (!known.has(o.id) && isOwner(o.added_by) && !o.qa_original) push('add', o.id);
     // The board answers a track with ravenseat resume: the round is ready, and only the orchestrator can start its agent.

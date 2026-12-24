@@ -27,6 +27,7 @@ function isAgentSource(addedBy, tasks = []) {
   if (ids.has(s)) return true;
   const withoutRound = s.replace(/-(?:r|round)\d+$/i, '');
   if (withoutRound !== s && ids.has(withoutRound)) return true;
+  if (/^hook:/.test(s)) return false; // a plugin (lib/pluginActions.js), also one with "agent" in its name
   return /^(?:rev|review|fold)\b/i.test(s) || /\bagent\b/i.test(s);
 }
 

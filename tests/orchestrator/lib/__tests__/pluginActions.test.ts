@@ -206,6 +206,8 @@ describe('acceptance 2: every action is recorded as hook:<plugin>, never as the 
     // Not an author: a priority with that name, a text about the owner, and added_by at add, which cli/tasks.mjs replaces.
     for (const args of [['plan', 'edit', 'p-1', '--field', 'priority=owner'], ['edit', 'A-1', '--json', '{"title":"Ask the owner","by_when":"owner"}'], ['add', '--json', '{"id":"A-2","added_by":"owner"}'], ['plan', 'new', '--file', 'none.json']])
       expect(p.cli(args).refuse, args.join(' ')).toBeNull();
+    // At finding, --file is the place of the finding: what is in that file is not the plugin's word.
+    expect(p.cli(['finding', 'A bug', '--file', 'task.json']).refuse).toBeNull();
   });
 
   it('every place in cli/ and lib/ that writes the owner as the author is known: refused for a plugin, or explained', () => {

@@ -13,7 +13,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { PAGE_CSP, pageAnswer, pageRows } from '../../../../plugin/scripts/orchestrator/queue-board/api/pluginPages.mjs';
-import { pluginsList } from '../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs';
+import { pluginLog, pluginsList } from '../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs';
 
 const PM = createRequire(import.meta.url)(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', 'pluginManifest.js'));
 
@@ -56,6 +56,20 @@ describe("the pages in a plugin's file", () => {
     expect(error({ ...WEEK, title: ' ' })).toMatch(/page week: it needs a title/);
     expect(error({ ...WEEK, name: '../x' })).toMatch(/name of a page/);
     expect(error(...Array.from({ length: 11 }, (_, i) => ({ ...WEEK, name: `p${i}` })))).toMatch(/at most 10 pages/);
+  });
+});
+
+describe('the log of an updated plugin (queue-board/api/hooks.mjs logMask)', () => {
+  it('a row from before its manifest was last written hides every env value, a later one only those it names', () => {
+    const p = project();
+    const written = fs.statSync(path.join(p.dir, 'ravenseat-plugin.json')).mtimeMs;
+    const value = 'fake-place-of-the-old-version';
+    // The manifest names no OLD_PLACE any more.
+    const row = (time: string | undefined) => JSON.stringify({ time, event: 'after.merge', hook: 'ping', result: 'ok', exit: 0, note: `to ${value}` });
+    const at = (ms: number) => new Date(written + ms).toISOString();
+    fs.writeFileSync(path.join(p.root, 'hooks.log'), `${[row(at(-60_000)), row(undefined), row(at(60_000))].join('\n')}\n`);
+    const { rows } = pluginLog({ root: p.root, configFile: p.configFile, folder: p.root, env: { OLD_PLACE: value } });
+    expect(rows.map((r: { note: string }) => r.note)).toEqual([`to ${value}`, 'to [the value of OLD_PLACE]', 'to [the value of OLD_PLACE]']);
   });
 });
 

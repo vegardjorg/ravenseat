@@ -306,10 +306,11 @@ export function cmdAdd() {
   // By place, since the lite defaults and the plan link below replace the task objects in the same order.
   const droppedAt = newOnes.map((n) => TF.dropQueueOwned(n));
   // PLUGIN-ACT-1: a task a plugin adds is from the plugin, whatever its JSON says. In a step of a command the plugin started
-  // the queue's own label stays, such as "kickstart agent", which makes the task a proposal.
+  // the queue's own label stays, such as "kickstart agent", which makes the task a proposal. Not "base gate" or "ci watch",
+  // which put a task before others: those tasks never come through add, and PLUGIN_STEP is a variable the plugin can set.
   if (PLUGIN_BY)
     for (const n of newOnes)
-      if (n && typeof n === 'object' && !(PLUGIN_STEP && n.added_by && !/^\s*(owner|theBoard)\b/i.test(String(n.added_by)))) n.added_by = PLUGIN_BY;
+      if (n && typeof n === 'object' && !(PLUGIN_STEP && n.added_by && !/^\s*(owner|theBoard|base gate|ci watch)\b/i.test(String(n.added_by)))) n.added_by = PLUGIN_BY;
   if (combined && !newOnes.length && !Object.keys(newQuestion ?? {}).length)
     refuse('Nothing to add (both tasks and question are empty).', read().projects);
   // --accept "<criterion>" (repeatable): the acceptance criteria of the ONE task added (lib/doneCheck.js; locked once
