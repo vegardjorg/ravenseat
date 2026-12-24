@@ -500,6 +500,18 @@ describe('open for later', () => {
     expect(check({ needs: 'events.all' }).error).toMatch(/needs/);
   });
 
+  it('poll is a number of seconds, 5 or more, needs an event to watch, and is a needs word (PLUGIN-POLL-1)', () => {
+    const watch = { events: ['question.opened'], needs: ['events.all', 'poll'] };
+    expect(check({ ...watch, poll: 5 })).toMatchObject({ error: null, plugin: { poll: 5 } });
+    expect(check(watch).plugin.poll).toBeNull();
+    for (const poll of [4, 0, -5, '5', true, null]) expect(check({ ...watch, poll }).error, String(poll)).toMatch(/poll must be a number of seconds, 5 or more/);
+    expect(check({ poll: 5 }).error).toMatch(/poll needs an event to watch/);
+    const p = project();
+    plugin(p.root, 'slack-merged', { ...base, ...watch, poll: 7 });
+    expect(PM.pollOf(p.root, 'slack-merged')).toBe(7);
+    expect(cli(p, ['enable', 'slack-merged']).text).toMatch(/every 7 seconds while it is on/);
+  });
+
   it('wants takes unknown words, as a text or as { power, why }', () => {
     const r = check({ wants: ['fly', 'queue', { power: 'push-force', why: 'to rebase' }] });
     expect(r.plugin.wants).toEqual([{ power: 'fly', why: '' }, { power: 'queue', why: '' }, { power: 'push-force', why: 'to rebase' }]);

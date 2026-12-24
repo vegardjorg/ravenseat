@@ -77,6 +77,17 @@ function lastRunText(last) {
   return `Last run${when}: ${what}${exit}${note}.`;
 }
 
+/**
+ * The timer of a plugin with `poll` in its file, as one sentence, or null. polling: { at, downSince } (queue-board/api/hooks.mjs).
+ * show: settings.js localTime.
+ */
+function pollText(polling, show = localTime) {
+  if (!polling) return null;
+  if (!polling.at) return 'Timer: it has not looked yet.';
+  const service = polling.downSince ? `The service has not answered since ${show(polling.downSince)}. It is tried again, at most 5 minutes apart.` : 'The service answers.';
+  return `Timer: last looked at ${show(polling.at)}. ${service}`;
+}
+
 /** The marks on a sample: On or Off, Blocks, Edited by you, Not shipped. */
 function sampleMarks(s) {
   return [
@@ -369,6 +380,7 @@ function trustDialog(l) {
         l.panels?.length ? pluginFact('Panels on the board', l.panels.map((x, i) => [i ? ', ' : null, x.title, ' ', el('code', { text: x.run })])) : null,
         l.pages?.length ? pluginFact('Pages on the board', l.pages.map((x) => x.title).join(', ')) : null,
         pluginFact('When', l.events.length + later.length ? eventList(l.events, later) : 'Never'),
+        l.poll ? pluginFact('On a timer', `Every ${l.poll} seconds while it is on`) : null,
         pluginFact('Reads from your environment', l.env.length ? l.env.map((e, i) => [i ? ', ' : null, el('code', { text: e.name }), `${e.help ? ` (${e.help})` : ''}${e.set ? ', set' : e.required ? ', not set' : ', optional'}`]) : 'Nothing'),
       ),
       timeLogWarning(l.events),
@@ -614,6 +626,7 @@ function installedRow(p) {
       ? el('p', { class: 'plugin-warning', text: `Missing: ${missing.map((e) => `${e.name}${e.help ? ` (${e.help})` : ''}`).join(', ')}. Set ${missing.length > 1 ? 'them' : 'it'} as an environment variable where you start the board, then start the board again.` })
       : null,
     el('p', { class: failed ? 'plugin-warning' : 'plugin-meta', text: lastRunText(p.last) }),
+    p.polling ? el('p', { class: p.polling.downSince ? 'plugin-warning' : 'plugin-meta', text: pollText(p.polling) }) : null,
     p.notices.filter((n) => !PLUGIN_SAID.test(n)).map((n) => el('p', { class: 'plugin-meta', text: n })),
     // Where its panels stand, and in which order (board/pluginPanels.js).
     typeof pluginPanelPicker === 'function' ? pluginPanelPicker(p, pluginsPage.data.installed) : null,
@@ -846,5 +859,5 @@ function pluginParts() {
 }
 
 // Node (tests): the pure part only. In the browser `module` does not exist and this is skipped.
-if (typeof module !== 'undefined' && module.exports) module.exports = { HOOK_RESULTS, PLUGIN_POINTS, PLUGIN_WATCH, PLUGIN_CATEGORIES, eventWords, lastRunText, sampleMarks, hooksView, catalogGroups };
+if (typeof module !== 'undefined' && module.exports) module.exports = { HOOK_RESULTS, PLUGIN_POINTS, PLUGIN_WATCH, PLUGIN_CATEGORIES, eventWords, lastRunText, pollText, sampleMarks, hooksView, catalogGroups };
 else document.getElementById('show-plugins')?.addEventListener('click', openPlugins);

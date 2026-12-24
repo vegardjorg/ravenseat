@@ -17,7 +17,8 @@ ravenseat plugins enable diff-hygiene
 ravenseat plugins test diff-hygiene
 ```
 
-`enable` copies the script to `.ravenseat/hooks/` and turns it on. `test` runs it once, so you see what it answers.
+`enable` copies the script, or the folder of a plugin with more files, to `.ravenseat/hooks/` and turns it on. A copy that is
+already there is never overwritten. `test` runs it once, so you see what it answers.
 `ravenseat plugins disable diff-hygiene` turns it off again.
 
 **Add one from a link.** You see what it is and what it asks for before its code is fetched. See [Add a plugin](#add-a-plugin):
@@ -39,6 +40,7 @@ ravenseat plugins new deploy-note --event after.merge --want "Post the task's ti
 |---|---|
 | run at one of seven points, such as after a merge | [the direct events](user-hooks.md#the-events) |
 | follow what happens in the queue | [watched events](#watched-events) |
+| ask a service for answers every few seconds, also when the queue is quiet | [on a timer](#on-a-timer) |
 | add a note, or stop a merge or the start of a track | [the contract](user-hooks.md#the-contract-ravenseathookv1) |
 | add its own `ravenseat` commands | [plugin commands](#plugin-commands) |
 | change the queue, when you give it the power | [powers](#powers) and [acting back](#acting-back) |
@@ -325,7 +327,8 @@ A plugin can also add commands of its own: see [Plugin commands](#plugin-command
 | `category` | no | `notify`, `issues`, `checks`, `setup` or `other` (the default). |
 | `env` | no | The environment variables it reads: `name`, `required` (default false) and `help`. Never put a value here. |
 | `canBlock` | no | `true` when the script reads `--block` and then answers `block`. It is a description, not a limit: a plugin on `before.merge` or `worktree.created` can stop that step with or without it, and the list and `enable` say so. |
-| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows `["events.all", "commands", "decide", "panels", "pages"]`: [watched events](#watched-events), [plugin commands](#plugin-commands), [deciding](#deciding-the-task-order-and-the-number-of-tracks), and panels and pages on the board (`board`). |
+| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows `["events.all", "commands", "decide", "panels", "pages", "poll"]`: [watched events](#watched-events), [plugin commands](#plugin-commands), [deciding](#deciding-the-task-order-and-the-number-of-tracks), [a timer](#on-a-timer), and panels and pages on the board (`board`). |
+| `poll` | no | Run the script on a timer too, this many seconds apart, 5 or more. It needs a watched event in `events`, and `"poll"` in `needs`. See [On a timer](#on-a-timer). |
 | `commands` | no | Its own commands: a list of `{ "name", "run", "help" }`. See [Plugin commands](#plugin-commands). |
 | `wants` | no | The powers it would like: `"approve"` or `{ "power": "approve", "why": "..." }`. See [Powers](#powers). |
 | `board` | no | Its parts on the board: `{ "panels": [{ "name", "title", "run" }], "pages": [{ "name", "title", "file" }] }`, at most 10 of each, with `"needs": ["panels"]` or `["pages"]`. See [A page of your own](../board.md#a-page-of-your-own). |
@@ -423,9 +426,32 @@ One batch on stdin is one JSON object on one line:
 
 One background process per project reads the log and the queue. A queue command or the board starts it when a plugin watches (also the
 receive that starts by itself when an agent stops), and no command waits for it. It ends after 15 quiet minutes, but not while a plugin
-listens to a [chat](#answers-from-a-chat). After 6 hours it ends in any case: the next queue command starts a new one, and
-while a plugin listens it starts the next one itself. With no plugin that watches it never starts. Write `"needs": ["events.all"]`
-in the file, so that an older Ravenseat says it cannot turn the plugin on.
+listens to a [chat](#answers-from-a-chat) or is on [a timer](#on-a-timer). After 6 hours it ends in any case: the next queue command
+starts a new one, and while a plugin listens or is on a timer it starts the next one itself. With no plugin that watches it never
+starts. Write `"needs": ["events.all"]` in the file, so that an older Ravenseat says it cannot turn the plugin on.
+
+### On a timer
+
+A plugin with `poll` is also run when nothing happens, so it can ask a service for answers:
+
+```json
+"events": ["question.opened"], "needs": ["events.all", "poll"], "poll": 30
+```
+
+- Such a run gets a batch with an empty `events`. It also gets `"poll": { "cursor": 7 }`, as every batch of the plugin does. Print
+  `{ "cursor": 8 }` to move on: the cursor is `null`, a whole number or a text of at most 512 characters, and it is saved before
+  anything else in the answer is used. So the plugin goes on from there after a restart, and an answer is not used twice.
+- **`null` means from now**: read where the service is, print that as the cursor, and use no older answer. It is `null` the first
+  time, and when the saved place is damaged. The last case gives one row in `hooks.log` (`place-lost`).
+- A plugin with the power `owner-answer` has its cursor in `inbox` instead, see [Answers from a chat](#answers-from-a-chat).
+- When a run fails or is stopped at `timeoutSec`, the wait doubles each time, to at most 5 minutes. `hooks.log` gets one row when
+  the service goes down and one when it answers again. The plugin is never paused for it, and other plugins go on. So exit with
+  another code than 0 when the service does not answer.
+- After the computer has slept, the plugin is run once, not once for each time that was missed.
+- The Plugins tab shows when it last looked and if the service answers. `ravenseat plugins disable <name>` stops the timer.
+- The background process looks every 2 seconds, so 5 seconds can be 6. After a restart of the computer, the next queue command or
+  board look starts it again.
+- Each look starts your script once. Choose the longest wait you can live with.
 
 ### Changes in the queue
 
@@ -701,7 +727,8 @@ code when its question or task was changed before it was sent: answer that one o
 was sent before you paired, or before another user pairs, has no code that works, and it is not sent again: that one is for the
 board too. While you are
 paired or a code is open, the plugin also gets a batch without events every 15 seconds, so it can look for messages. When such
-a run fails, the next ones come less often, at most 2 minutes apart, and the plugin is not paused for it.
+a run fails, the next ones come less often, at most 2 minutes apart, and the plugin is not paused for it. With `poll` in its file
+the plugin's own [timer](#on-a-timer) is used instead, also while nobody is paired.
 
 **What it prints:**
 

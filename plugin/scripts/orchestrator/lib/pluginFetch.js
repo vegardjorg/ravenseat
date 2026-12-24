@@ -1178,6 +1178,7 @@ function dialogLines(l, { env = process.env } = {}) {
   for (const x of p.panels) lines.push(`  Panel: ${x.title}: ${x.run.join(' ')}`);
   for (const x of p.pages) lines.push(`  Page: ${x.title}: ${x.file}`);
   lines.push(`  Events: ${eventText(p.events, p.laterEvents)}`, ...timeLogLines(p.events));
+  if (p.poll) lines.push(`  On a timer: every ${p.poll} seconds while it is on`);
   for (const e of p.env) lines.push(`  Environment: ${e.name}${e.required ? ' (required)' : ''}${env[e.name] ? '' : ', not set'}${e.help ? `: ${e.help}` : ''}`);
   if (l.powers.length) lines.push('Powers it asks for:', ...powerLines(l.powers));
   lines.push('The plugin runs with your rights on this machine.');
