@@ -1,0 +1,1 @@
+Hardened: While a client other than Claude Code is the recorded orchestrator, git refuses a push from the main folder unless it comes from your own terminal; with Claude Code nothing changes, and no hook change needs accepting.
