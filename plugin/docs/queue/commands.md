@@ -270,8 +270,8 @@ proposed as long as it has not been started; an undone task is never auto-accept
 The hard rules no setting overrides: never class D or D+, never a task with `waiting_on`, never one with a legal or
 owner label (`legal`, `lawyer`, `owner`, `owner-task`, `privacy`, `dpia`, or any label starting with `legal` or
 `owner`) or linked to a plan entry with open legal points, never one that owns a protected path (`protectedPaths`,
-the merge guard's list, also through a folder it owns as a whole), and never one whose auto-accept was undone. The
-board's gear has the switch, the rules and the log with an Undo button per row. The logic is `lib/queueProposals.js`.
+the merge guard's list, also through a folder it owns as a whole), never one a plugin added, a pack or host that
+holds one, or a GitHub import, and never one whose auto-accept was undone. The board's gear has the switch, the rules and the log with an Undo button per row. The logic is `lib/queueProposals.js`.
 
 ### Follow-up entries
 

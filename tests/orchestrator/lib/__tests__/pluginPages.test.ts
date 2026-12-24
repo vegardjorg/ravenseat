@@ -13,9 +13,11 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { PAGE_CSP, pageAnswer, pageRows } from '../../../../plugin/scripts/orchestrator/queue-board/api/pluginPages.mjs';
-import { pluginLog, pluginsList } from '../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs';
+import { pluginAction, pluginLog, pluginsList } from '../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs';
 
-const PM = createRequire(import.meta.url)(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', 'pluginManifest.js'));
+const lib = (file: string) => createRequire(import.meta.url)(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', file));
+const PM = lib('pluginManifest.js');
+const PUMP = lib('pluginPump.js');
 
 const WEEK = { name: 'week', title: 'My week', file: 'week.html' };
 const manifest = (over: object = {}) => ({ format: 1, name: 'ping', version: '1.0.0', title: 'Ping a room', run: ['node', 'index.mjs'], events: ['after.merge'], needs: ['pages'], board: { pages: [WEEK] }, ...over });
@@ -70,6 +72,50 @@ describe('the log of an updated plugin (queue-board/api/hooks.mjs logMask)', () 
     fs.writeFileSync(path.join(p.root, 'hooks.log'), `${[row(at(-60_000)), row(undefined), row(at(60_000))].join('\n')}\n`);
     const { rows } = pluginLog({ root: p.root, configFile: p.configFile, folder: p.root, env: { OLD_PLACE: value } });
     expect(rows.map((r: { note: string }) => r.note)).toEqual([`to ${value}`, 'to [the value of OLD_PLACE]', 'to [the value of OLD_PLACE]']);
+  });
+});
+
+describe('why a plugin is paused, after an update of it (pluginsList)', () => {
+  it('a reason from before its manifest was last written hides every env value, a later one only those it names', () => {
+    const p = project();
+    const written = fs.statSync(path.join(p.dir, 'ravenseat-plugin.json')).mtimeMs;
+    const value = 'fake-place-of-the-old-version';
+    const was = process.env.QUEUE_FOLDER;
+    process.env.QUEUE_FOLDER = p.root;
+    try {
+      const file = path.join(p.root, PUMP.STATE_DIR, 'ping.json');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const row = (at: unknown) => {
+        fs.writeFileSync(file, JSON.stringify({ from: 0, pos: { head: null, offset: 0, len: 0, at: 0 }, fails: 3, skipped: 0, paused: { at, reason: `exit 1, to ${value}` } }));
+        return (pluginsList({ ...p, folder: p.root, env: { OLD_PLACE: value } }) as { installed: { paused: string; notices: string[] }[] }).installed[0];
+      };
+      const hidden = 'exit 1, to [the value of OLD_PLACE]';
+      for (const at of [new Date(written - 60_000).toISOString(), 'x', undefined]) {
+        expect(row(at).paused, String(at)).toBe(hidden);
+        expect(JSON.stringify(row(at)), String(at)).not.toContain(value);
+      }
+      expect(row(new Date(written + 60_000).toISOString()).paused).toBe(`exit 1, to ${value}`);
+    } finally {
+      if (was === undefined) delete process.env.QUEUE_FOLDER;
+      else process.env.QUEUE_FOLDER = was;
+    }
+  });
+});
+
+describe("the Plugins tab's blocking choice on the server (pluginAction, pluginsList)", () => {
+  it('on with block turns it on with --block and the list says so; on without it, or off, takes it away', async () => {
+    const p = project({ on: false, plugin: manifest({ events: ['before.merge'], canBlock: true }) });
+    const o = { ...p, folder: p.root, env: {} };
+    const press = async (b: object) => {
+      const r = (await pluginAction({ name: 'ping', ...b }, o as never)) as { status: number };
+      const [x] = (pluginsList(o) as { installed: { on: string[]; blocking: boolean }[] }).installed;
+      return [r.status, x.on, x.blocking];
+    };
+    expect(await press({ do: 'on', block: true })).toEqual([200, ['before.merge'], true]);
+    expect(await press({ do: 'on', block: false })).toEqual([200, ['before.merge'], false]);
+    expect(await press({ do: 'on', block: 'yes' })).toEqual([400, ['before.merge'], false]);
+    expect(await press({ do: 'on', block: true })).toEqual([200, ['before.merge'], true]);
+    expect(await press({ do: 'off' })).toEqual([200, [], false]);
   });
 });
 

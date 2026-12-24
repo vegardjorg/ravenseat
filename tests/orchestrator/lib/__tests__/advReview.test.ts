@@ -418,6 +418,35 @@ describe('the package', () => {
     expect(packed(naming(withFile(open, hunkAt(4, ['+const c = 3;']))))).toContain('+const c = 3;');
   });
 
+  it('a short line of a key stops the start in a file whose name git escapes too, and it is read under its real name', () => {
+    const real = 'src/a"b\\c\td\u0001.ts';
+    const escaped = 'src/a\\"b\\\\c\\td\\001.ts'; // as it stands in the diff
+    const named = (diff: string) => diff.replace('a/src/a.ts b/src/a.ts', () => `"a/${escaped}" "b/${escaped}"`).replace('--- a/src/a.ts', () => `--- "a/${escaped}"`).replace('+++ b/src/a.ts', () => `+++ "b/${escaped}"`);
+    // git lists no such file; null: it cannot read it either.
+    for (const lines of [KEYED, null]) {
+      const w = naming(withFile(lines, named(hunkAt(23, [` ${KEYED[22]}`]))), '');
+      const r = AR.start(w.deps, { by: 'command', agents: ['codex'] });
+      expect(r).toMatchObject({ ok: false, reason: expect.stringMatching(/:23 \(private-key/) });
+      if (!lines) expect(r.reason).toMatch(/could not be read/);
+      expect(r.reason).not.toContain(KEYED[22]);
+      expect(w.shown).toEqual([`${C(3)}:${real}`]);
+      expect(w.launched).toEqual([]);
+    }
+    // A file with such a name and no key in it is sent.
+    expect(packed(naming(withFile(['const a = 1;'], named(hunkAt(1, ['+const a = 1;']))), ''))).toContain('+const a = 1;');
+  });
+
+  it('a name that is not UTF-8 is read like that too, so a key in it does not go out unseen', () => {
+    const w = naming(withFile(null, hunkAt(23, [` ${KEYED[22]}`]).replaceAll('src/a.ts', 'src/�.ts')), '');
+    expect(AR.start(w.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringMatching(/:23 \(private-key\).*could not be read/) });
+  });
+
+  it('a key of more than 120 short lines is a key to its end', () => {
+    const long = ['const note = 1;', BEGIN, ...Array.from({ length: 200 }, (_, i) => body64(i).slice(0, 16)), END, 'const after = 2;'];
+    const r = AR.start(naming(withFile(long, hunkAt(150, [` ${long[149]}`]))).deps, { by: 'command', agents: ['codex'] });
+    expect(r).toMatchObject({ ok: false, reason: expect.stringContaining('"src/a.ts":150 (private-key') });
+  });
+
   it('git cannot list the files that name a private key: nothing is sent', () => {
     const w = naming(due(), null);
     expect(AR.start(w.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringContaining('could not list the files') });

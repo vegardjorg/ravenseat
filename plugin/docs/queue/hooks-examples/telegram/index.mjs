@@ -15,8 +15,10 @@
 // If Telegram took a message but its answer was lost, that message is sent once more: twice is better than never.
 //
 // THE STATE is in .ravenseat/telegram/state.json: your chat id and the texts shown and not yet shown. The folder ignores itself in git.
-// It is not under .ravenseat/hooks: Ravenseat warns when a file there changes while a task runs. THE TOKEN comes from TELEGRAM_BOT_TOKEN. It is part of every address, so no error of a request is ever printed:
-// only the fixed texts in LINES are. It is sent to api.telegram.org only, and no redirect is followed.
+// It is not under .ravenseat/hooks: Ravenseat warns when a file there changes while a task runs.
+//
+// THE TOKEN comes from TELEGRAM_BOT_TOKEN. It is part of every address, so no error of a request is ever printed: only the fixed
+// texts in LINES are. It is sent to api.telegram.org only, and no redirect is followed.
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -229,6 +231,7 @@ function takeBatch(state, { events, inbox }) {
   if (inbox && !inbox.paired) Object.assign(state, { chat: null, items: {}, notes: state.notes.filter((n) => n.chat) });
   if (inbox) {
     const replies = Array.isArray(inbox.replies) ? inbox.replies : [];
+    // A batch that failed comes again with the same replies. The whole reply is the key, and its messageId makes it unique.
     for (const r of replies) if (!state.taken.includes(JSON.stringify(r))) takeReply(state, r);
     state.taken = replies.map((r) => JSON.stringify(r));
   }

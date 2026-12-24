@@ -262,6 +262,7 @@ async function follow(ctx) {
     try {
       const want = await wantedOf(id, link, ctx);
       delete link.check;
+      if (want !== link.want) delete link.refused; // the tries belong to the state that was refused
       if (want && want !== link.sent) link.want = want;
       else delete link.want;
     } catch (e) {

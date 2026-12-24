@@ -80,7 +80,8 @@ a default.
 | `telegram` | `question.opened`, `question.answered`, `task.created`, `task.status-changed` | sends each owner question and proposed task to your private Telegram chat, and takes a tap or a reply as your answer. Needs the power `owner-answer`, see [below](#telegram) | `TELEGRAM_BOT_TOKEN` | no |
 
 One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead. The note is one
-quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It never goes into a mission.
+quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It never goes into a mission. On the Plugins tab the same
+choice is the checkbox "Stop the step instead of only a note", before you turn the plugin on or while it is on.
 
 ### What the local checks read
 
@@ -207,6 +208,7 @@ marked. Tap a choice, or reply to the message with your own words. A proposed ta
   questions and your answers.
 - The question texts go to Telegram, which can read what a bot sends. Your chat id and the shown texts are kept in
   `.ravenseat/telegram/`, which git ignores. The plugin never writes the token to a file, a log or an error.
+  `ravenseat plugins remove telegram` leaves that folder, so delete it yourself when you no longer want it.
 - Do not set `NODE_DEBUG` to `fetch` or `undici` where the queue runs: Node itself can then print the address with the token.
 
 ## The folder
@@ -657,7 +659,9 @@ A plugin with the power `queue` or `all` can run `ravenseat` commands, in two wa
   runs at a time, and up to 10 wait. A list that has waited for more than 60 minutes is not run, and its file is deleted at
   the plugin's next list.
 - A command that fails gets a line in `hooks.log`, and the next one still runs.
-- `board` is refused in a list: it runs until it is stopped, so the plugin's next commands would wait for it.
+- `board`, `wait` and `push-check --watch-ci` are refused in a list, with a line in `hooks.log`: they run until they are stopped,
+  or only wait, so the plugin's next commands would wait with them. `board open` works. Any other command is stopped after 3 hours,
+  also what `heavy` runs.
 - A list has 1 to 60 commands, and the whole answer at most 64 KB. If one command has the wrong shape, none is run.
 
 **Start them yourself**, with the path in `RAVENSEAT_CLI`:
@@ -683,8 +687,8 @@ Both ways follow the same rules:
   `hooks.log` names the plugin.
 - No power lets a plugin add, update or turn on a plugin.
 - A task a plugin adds says `hook:<plugin>` in `added_by`, whatever its JSON says, and `edit` cannot change that.
-- A remark, a cancel reason, a `--bonus` text, a note of `triage` and the `--reason` of `add`, `edit`, `park` and `pause`
-  become one line that starts with `(from hook:<plugin>)` when a plugin writes them.
+- A remark, a cancel reason, a `--bonus` text, a note of `triage`, the `--reason` of `add`, `edit`, `park` and `pause`, and the
+  reason of `parked` in `edit-many` become one line that starts with `(from hook:<plugin>)` when a plugin writes them.
 
 Some commands stay refused with any power, because what they write would say that you did it:
 

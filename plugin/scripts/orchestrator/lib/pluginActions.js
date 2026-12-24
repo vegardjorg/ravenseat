@@ -363,11 +363,20 @@ function start({ name, event, actions, root, folder }, { env = process.env, spaw
   }
 }
 
-/** Why a returned command is not run: the board does not end by itself, so the plugin's other commands would wait for it. */
+/**
+ * Why a returned command is not run, or null: the board runs until it is stopped, and `wait` and the CI watch only wait for
+ * something else, so the plugin's other commands would wait with them. Their forms that end at once are run. What `heavy`
+ * runs cannot be known here: it is stopped after RUN_MS, as any command is.
+ */
 function endless(args, name) {
-  const command = args[0] === 'queue' ? args[1] : args[0];
-  if (command !== 'board' && command !== 'queue-board') return null;
-  return `${name} may not return "ravenseat ${command}": the board runs until it is stopped, and the plugin's next commands would wait for it. Nothing was started.`;
+  const [command, ...rest] = args[0] === 'queue' ? args.slice(1) : args;
+  const no = (what, why) => `${name} may not return "ravenseat ${what}": ${why}. Nothing was started.`;
+  const help = (a) => a === '--help' || a === '-h';
+  if (command === 'board' || command === 'queue-board')
+    return rest[0] === 'open' || rest.some(help) ? null : no(command, "the board runs until it is stopped, and the plugin's next commands would wait for it");
+  const watch = rest.indexOf('--watch-ci');
+  const waits = command === 'wait' ? !help(rest[0]) && !rest.includes('--pulse-step') : command === 'push-check' && watch >= 0 && !(rest[watch + 1] ?? '--').startsWith('--');
+  return waits ? no(command === 'wait' ? command : 'push-check --watch-ci', "it only waits, and the plugin's next commands would wait with it") : null;
 }
 
 /**
