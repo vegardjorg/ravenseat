@@ -217,6 +217,65 @@ describe('acceptance 2: at the set number of commits one review starts with the 
   });
 });
 
+describe('a review whose Claude agent was never told (started from the board, with no session to start it)', () => {
+  const mine = 'Read C:/q/adv-review/AR-1/assignment-claude.md and follow it. Adversarial review AR-1 of main, read-only.';
+  const start = (agents: string[]) => {
+    const w = world(null);
+    w.push(5);
+    expect(AR.start(w.deps, { by: 'command', agents, from: C(1) })).toMatchObject({ ok: true, id: 'AR-1' });
+    return w;
+  };
+  /** What xreview now does before it starts one: a tick that shows nothing. */
+  const settled = (w: any) => AR.tick({ ...w.deps, show: false });
+  const free = (w: any) => AR.gaveUp(w.state().running.agents.claude, { now: w.clock, alive: () => true });
+
+  it('waits for hours, then ends by itself, and a new one can start', () => {
+    const w = start(['claude']);
+    w.clock += 179 * MIN;
+    settled(w);
+    expect(free(w)).toBeNull();
+    expect(AR.start(w.deps, { by: 'command', agents: ['claude'], from: C(1) })).toMatchObject({ ok: false, reason: expect.stringMatching(/AR-1 is still running/) });
+    w.clock += 2 * MIN;
+    expect(free(w)).toMatch(/never started/); // the board counts with the same rule
+    expect(settled(w).lines.join('\n')).toMatch(/AR-1: no agent answered: claude \(.*never started.*within 3 hours\)/);
+    expect(w.state().running).toBeNull();
+    expect(AR.start(w.deps, { by: 'command', agents: ['claude'], from: C(1) })).toMatchObject({ ok: true, id: 'AR-2' });
+  });
+
+  it('one told late still has its whole answer time', () => {
+    const w = start(['claude']);
+    w.clock += 170 * MIN;
+    expect(w.pulse().items[0]).toMatch(/^XREVIEW START AR-1/);
+    w.clock += 20 * MIN;
+    w.pulse();
+    expect(w.state().running.agents.claude.state).toBe('waiting');
+    w.clock += 11 * MIN;
+    w.pulse();
+    expect(w.state().running).toBeNull();
+  });
+
+  it("the other agent's answer goes on, and an answer that comes after the end reaches the session", async () => {
+    const w = start(['claude', 'codex']);
+    await w.run('AR-1', 'codex', row());
+    w.clock += 181 * MIN;
+    expect(w.pulse().items[0]).toMatch(/^XREVIEW IN AR-1: 1 finding\(s\).* from codex .*Missing: claude \(.*never started/);
+    const before = JSON.stringify(w.state());
+    w.claude = { text: row({ file: 'src/late.ts' }) };
+    expect(w.pulse()).toMatchObject({ items: [], lines: [] });
+    expect(JSON.stringify(w.state())).toBe(before);
+    fs.writeFileSync(path.join(w.folder, 'wait-heartbeat.json'), JSON.stringify({ pid: 1, beatAt: new Date(w.clock).toISOString(), mode: 'pulse' }));
+    // Not held, also not while the pulse runs: no list will bring it.
+    expect(AR.holdHandBack({ folder: w.folder, mission: mine, typeOf: () => 'reviewer-challenger', now: w.clock })).toBeNull();
+  });
+
+  it('an answer that is there when it is given up is used', () => {
+    const w = start(['claude']);
+    w.clock += 181 * MIN;
+    w.claude = { text: row() };
+    expect(w.pulse().items[0]).toMatch(/^XREVIEW IN AR-1: 1 finding\(s\).* from claude /);
+  });
+});
+
 describe('the package', () => {
   it('leaves out private files, masks secrets and stops when the secret check finds one', () => {
     const w = due();
@@ -638,7 +697,13 @@ describe('acceptance 3: two answers give one wake-up with one list', () => {
     const ask = (mission: string, type: string | undefined = 'ravenseat:reviewer-challenger') => AR.holdHandBack({ folder: w.folder, mission, typeOf: () => type, now: w.clock });
     const mine = 'Read C:/q/adv-review/AR-1/assignment-claude.md and follow it. Adversarial review AR-1 of main, read-only.';
     expect(ask(mine)).toBeNull();
-    fs.writeFileSync(path.join(w.folder, 'wait-heartbeat.json'), JSON.stringify({ pid: 1, beatAt: new Date(w.clock).toISOString() }));
+    const beat = (o: object) => fs.writeFileSync(path.join(w.folder, 'wait-heartbeat.json'), JSON.stringify({ pid: 1, beatAt: new Date(w.clock).toISOString(), ...o }));
+    // Only wait --pulse brings the list: a plain wait, or a heartbeat from before the mode was in it, lets the answer through.
+    for (const o of [{ mode: 'plain' }, {}, { mode: 'pulse', beatAt: new Date(w.clock - 6 * MIN).toISOString() }]) {
+      beat(o);
+      expect(ask(mine), JSON.stringify(o)).toBeNull();
+    }
+    beat({ mode: 'pulse' });
     expect(ask(mine)).toMatch(/AR-1/);
     expect(ask('Adversarial review AR-9 of main')).toBeNull();
     expect(ask('You are track A-1.')).toBeNull();
@@ -680,7 +745,9 @@ describe('acceptance 3: two answers give one wake-up with one list', () => {
       transcript: main, folder: w.folder, queue: () => ({ tasks: [] }), rows: () => [{ agent_id: 'other', agent_type: 'track' }, { agent_id: 'r1' }, { agent_id: 'r1', agent_type: type }],
     });
     expect(send()).toEqual({ action: 'none' });
-    fs.writeFileSync(path.join(w.folder, 'wait-heartbeat.json'), J({ pid: 1, beatAt: new Date().toISOString() }));
+    fs.writeFileSync(path.join(w.folder, 'wait-heartbeat.json'), J({ pid: 1, beatAt: new Date().toISOString(), mode: 'plain' }));
+    expect(send()).toEqual({ action: 'none' });
+    fs.writeFileSync(path.join(w.folder, 'wait-heartbeat.json'), J({ pid: 1, beatAt: new Date().toISOString(), mode: 'pulse' }));
     expect(send()).toMatchObject({ action: 'hold', reason: expect.stringMatching(/AR-1/) });
     type = 'track';
     expect(send()).toEqual({ action: 'none' });

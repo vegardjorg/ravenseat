@@ -285,6 +285,29 @@ describe('TRIAGE-SKIP-1: a code verdict when no owned file changed on the base b
     expect(check(pack, { tasks: [parent(), part('A', 10), pack] }).skip).toBe(false);
   });
 
+  it('a pack also looks at the paths it owns itself, from the base of its parts', () => {
+    const part = (id: string, added: number, file: string) => task(id, { added_at: hoursAgo(added), owned_files: [file] });
+    const pack = (extra: Record<string, unknown> = {}) =>
+      task('S', { added_by: 'X-1', added_at: hoursAgo(0), owned_files: ['src/a.js', 'src/b.js', 'src/own.js'], merged_from: ['A', 'B'], ...extra });
+    const world = (o: Task): Queue => ({ tasks: [parent(), part('A', 10, 'src/a.js'), part('B', 20, 'src/b.js'), o] });
+    const o = pack();
+    const g = git();
+    expect(check(o, world(o), g).skip).toBe(true);
+    // Only what no checked part covers is asked for again.
+    expect(g.calls.map((c) => c.paths)).toEqual([['src/a.js'], ['src/b.js'], ['src/own.js']]);
+    expect(check(o, world(o), git({ changed: ['src/own.js'] }))).toEqual({ skip: false, why: "the pack's own files: an owned file changed since abc123456789" });
+    const reads = pack({ reads: ['docs/x.md'] });
+    expect(check(reads, world(reads), git({ changed: ['docs/x.md'] })).skip).toBe(false);
+    // Each base is asked, so the oldest one counts; git that cannot say keeps the agent.
+    const bases = (count: (sha: string) => number | null) => ({
+      ...git(), headAt: ((iso: string) => (iso === hoursAgo(20) ? 'old2000' : 'new1000')) as () => string,
+      commitsSince: (sha: string, paths: string[]) => (paths.includes('src/own.js') ? count(sha) : 0) as number,
+    });
+    expect(check(o, world(o), bases(() => 0)).skip).toBe(true);
+    expect(check(o, world(o), bases((sha) => (sha === 'old2000' ? 1 : 0)))).toMatchObject({ skip: false, why: expect.stringContaining('old2000') });
+    expect(check(o, world(o), bases(() => null))).toEqual({ skip: false, why: "the pack's own files: git could not count the commits" });
+  });
+
   it('the last verdict head is the base when there is one (a re-triage compares from there)', () => {
     const g = git();
     const o = proposal({ triage: { verdict: 'ready', at: hoursAgo(5), head: 'feed0000' } });

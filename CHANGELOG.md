@@ -45,6 +45,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - In Antigravity the add-to-queue skill now starts with the same note as the other skills: a yes in the chat is no approval.
 - The page-shots sample names every link to remove first when two worktrees are left, and cuts an address with a ' in it.
 - A plugin that returns the command `board` no longer holds up its own next commands.
+- A Claude review answer wakes a session that runs plain `ravenseat wait`, a review from the board that no session ever started ends after 3 hours, a queued message you took back no longer holds a later "push", and the code triage of a pack also checks the pack's own files.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
