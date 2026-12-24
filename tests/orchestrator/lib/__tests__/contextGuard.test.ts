@@ -415,11 +415,26 @@ describe('COMPACT: /compact with focus before wind-down', () => {
 
   it('COMPACT_FOCUS: one short general text for every session, without orchestrator words', () => {
     const t = KV.COMPACT_FOCUS;
-    expect(t.length).toBeLessThanOrEqual(1_000);
+    expect(t.length).toBeLessThanOrEqual(1_500);
     for (const w of ['own words', 'sha', 'not pushed', 'permission prompt']) expect(t, w).toContain(w);
     expect(t).not.toMatch(/orchestrator/i);
     expect(t).not.toContain('handover-ongoing');
     expect(t).not.toContain('—');
+  });
+
+  it('COMPACT_FOCUS: at most about 25,000 characters, old user messages one line each, decisions, questions and running work kept', () => {
+    const t = KV.COMPACT_FOCUS;
+    expect(t).toContain('at most about 25,000 characters');
+    expect(t).toMatch(/old user messages to one line each \(the newest stay verbatim\)/);
+    expect(t).toMatch(/finished tasks/);
+    expect(t).toMatch(/error lessons already in memory or a file/);
+    // What the length target may never cost, named as such and still in the numbered list.
+    expect(t).toContain('Never drop a decision in force, an open question or running work to meet the length.');
+    expect(t).toMatch(/^1\. .*decisions and rejections/m);
+    expect(t).toMatch(/^2\. Work still running or waiting/m);
+    expect(t).toMatch(/^5\. .*any open question/m);
+    // It fits a session that is not the orchestrator: the PreCompact hook cannot tell them apart.
+    expect(t).not.toMatch(/orchestrator|ravenseat|\btrack\b/i);
   });
 
   it('compactFocus: the text unless the user typed a focus or the setting is off', () => {

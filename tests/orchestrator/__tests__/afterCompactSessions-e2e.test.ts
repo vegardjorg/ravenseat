@@ -344,13 +344,34 @@ describe('the session log size warning after a compaction reaches the owner (M4)
     fs.writeFileSync(path.join(dir, 'compact-count.json'), JSON.stringify({ [path.resolve(big)]: { pos: fs.statSync(big).size, n: 1, at: Date.now() } }));
     const compactBig = () =>
       JSON.parse(run('hook-after-compact.mjs', [], JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'sw', source: 'compact', transcript_path: big, cwd: dir }), dir));
-    const ADVICE = 'The session log is 201 MB: restart Claude Code with continue today to keep compactions cheap.';
+    const ADVICE =
+      'The session log is 201 MB. That costs disk space and reading time, not tokens: only the last summary, what was kept with it and what came after is in the context. ' +
+      'A new session (/clear when no task runs) clears those and the loaded skills; a restart with continue keeps them.';
     const first = compactBig();
     expect(first.systemMessage).toBe(ADVICE);
     expect(first.hookSpecificOutput.additionalContext).toContain(ADVICE);
     const second = compactBig();
     expect(second.systemMessage).toBeUndefined();
     expect(second.hookSpecificOutput.additionalContext).not.toContain(ADVICE);
+
+    // BASE-CONTEXT-1: a high start after the compaction, in the brief; then a line the pulse printed, passed on once.
+    const record = path.join(dir, 'session-log-warn.json');
+    fs.rmSync(record);
+    const high = path.join(folder, 'high-start.jsonl');
+    fs.writeFileSync(high, [
+      { type: 'system', subtype: 'compact_boundary', timestamp: new Date().toISOString() },
+      { type: 'user', isCompactSummary: true, message: { content: 'x'.repeat(51_000) } },
+      { type: 'assistant', message: { content: [], usage: { input_tokens: 136_000 } } },
+    ].map((r) => JSON.stringify(r) + '\n').join(''));
+    const hook = (payload: object) => run('hook-after-compact.mjs', [], JSON.stringify({ session_id: 'sw', transcript_path: high, cwd: dir, ...payload }), dir);
+    const started = JSON.parse(hook({ hook_event_name: 'SessionStart', source: 'compact' }));
+    expect(started.systemMessage).toMatch(/context started at about 136k tokens \(over 110k\).* Largest parts: summary \(51k characters\)\./);
+    expect(started.hookSpecificOutput.additionalContext).toContain(started.systemMessage);
+    fs.writeFileSync(record, JSON.stringify({ ...JSON.parse(fs.readFileSync(record, 'utf8')), owner: false }));
+    const pulse = { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'ravenseat orchestrator pulse' }, tool_response: { stdout: '' } };
+    expect(hook({ ...pulse, agent_id: 'a1' })).toBe('');
+    expect(JSON.parse(hook(pulse))).toEqual({ systemMessage: started.systemMessage });
+    expect(hook(pulse)).toBe('');
   }, 120_000);
 });
 

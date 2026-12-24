@@ -52,7 +52,8 @@ const SINKS = Object.freeze([
   // Reads agent text, but what it writes is metadata.
   row('lib/approvalWait.js', 'metadata', null, 'agent id, tool name and time of a permission wait'),
   row('lib/trackGuard.js', 'metadata', null, 'the compaction count cache: transcript positions and counts'),
-  row('lib/usageLimit.js', 'metadata', null, 'the usage-limit pause: times only'),
+  row('lib/sessionLogSize.js', 'metadata', null, "the once-a-day record: day, sizes, session id and Ravenseat's own warning line; from the transcript only counts, the compaction's time and a skill's name (plain characters, at most 60)"),
+  row('lib/usageLimit.js','metadata', null, 'the usage-limit pause: times only'),
   row('lib/testRegression.js', 'metadata', null, "the base version of a changed test file (from git) into a temporary copy; reads the report only for its Test changes line"),
   // Names track-result.md only in the update task's mission text; it reads no agent text.
   // Names track-result.md only as the report path in the launch descriptor; it reads no agent text (SEAM-5).

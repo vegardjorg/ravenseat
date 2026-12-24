@@ -269,16 +269,20 @@ function modeText(mode) {
  * The PreCompact hook (hook-after-compact.mjs) writes it to stdout, and Claude Code adds it to the summary instruction,
  * also on automatic compaction. Fixed and worded for "the user", since the hook cannot tell a subagent from a main
  * session. It names only what the default summary tends to lose; CLAUDE.md, memory and the queue state come back
- * from disk after compaction (SessionStart compact), so they are only kept as a path. About 175 tokens.
+ * from disk after compaction (SessionStart compact), so they are only kept as a path. About 330 tokens.
+ * BASE-CONTEXT-1: a length target, since the summary had grown from 13k to 51k characters in a few days, with old user
+ * messages word for word as its largest section, and every turn after the compaction pays for it.
  */
 const COMPACT_FOCUS = [
-  'Compaction focus. Beyond the usual summary, keep:',
+  'Compaction focus. Write a summary of at most about 25,000 characters. Beyond the usual summary, keep:',
   '1. Instructions, decisions and rejections the user gave in this conversation, in their own words, unless already in CLAUDE.md or memory.',
   '2. Work still running or waiting: id, worktree, branch, last commit sha, and what it waits on (including a permission prompt).',
   '3. Done versus verified: which tests or checks ran on which sha, with the result; known flaky ones.',
   '4. Changes not committed, not pushed or not merged.',
   '5. Your last message to the user and any open question, with your recommendation.',
   '6. Session state (branch, failing tests, worktrees) stays in the project files, never in memory.',
+  'To meet the length, shorten first: old user messages to one line each (the newest stay verbatim), finished tasks to one line each, and error lessons already in memory or a file to a path.',
+  'Never drop a decision in force, an open question or running work to meet the length.',
   'Shorten to a path or one line: file contents, tool output, dead ends, and anything re-read from disk after compaction (CLAUDE.md, memory, handover.json, queue file).',
 ].join('\n');
 

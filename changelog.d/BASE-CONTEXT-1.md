@@ -1,0 +1,1 @@
+Changed: compaction asks for a shorter summary, and one line a day tells you when the context starts large after a compaction and what fills it; the session log line now says what its size really costs.
