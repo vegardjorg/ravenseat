@@ -67,6 +67,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - On Windows, an Antigravity working folder given without a drive names the same folder through the whole check
 - Your chat lines count more exactly: a line typed before a held push never answers it, and a short yes never answers an older question when a newer one was written in quotes or code.
 - The Playwright sample asks git for uncommitted changes with the same cleaned environment as the tests.
+- The push guard reads a command behind `cmd //c`, the form Git Bash on Windows needs, the same way as behind `cmd /c`.
 
 ### Added
 - A hook can be a plugin in its own folder with a title, version, events and the environment names it needs; `ravenseat plugins` lists them and turns them on and off, and `ravenseat hooks --help` now answers.
