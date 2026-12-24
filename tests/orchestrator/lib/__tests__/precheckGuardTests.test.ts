@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { changedCodeFiles } from '../../../../scripts/lib/guardChangedFiles.mjs';
 import { changedFiles, guardTestCheck, packageScripts, precheckMode, scriptsOf } from '../../../../plugin/scripts/orchestrator/cli/gates/precheck.mjs';
 
 const RAISE = ['plugin/scripts/orchestrator/hook-*.mjs', 'plugin/scripts/orchestrator/lib/*guard*.js'];
@@ -208,6 +209,88 @@ describe('autonomi-RV12 (sec L2):only the exact guard run counts as gates.preche
     'npm run lint && echo "a && npm run test:guards && b"',
   ])('does not count: %s', (command) => {
     expect(guardTestCheck({ files, gates: { raisePaths: RAISE }, scripts: SCRIPTS, checks: [{ command }] })?.command).toBe('npm run test:guards');
+  });
+});
+
+// GUARD-FILES-1: the list the repo guards of `npm run test:guards` scan, with a fake git (no process).
+describe('changedCodeFiles: every changed code file, or a line that says the list is unknown', () => {
+  type Answer = { status: number | null; stdout?: string; stderr?: string; error?: Error };
+  const NONE: Answer = { status: 1, stdout: '', stderr: '' };
+  const z = (...names: string[]): Answer => ({ status: 0, stdout: names.map((n) => `${n}\0`).join('') });
+  const kind = (a: string[]) => (a[0] === 'diff' ? (a.at(-1) === 'HEAD' ? 'open' : 'commits') : a[0] === 'ls-files' ? 'untracked' : `${a[0]} ${a.at(-1)}`);
+  const ORIGIN = 'refs/remotes/origin/main';
+  const MAIN = 'refs/heads/main';
+  /** The answers for a ref that is not there. */
+  const absent = (ref: string): Record<string, Answer> => ({ [`rev-parse ${ref}^{commit}`]: NONE, [`show-ref ${ref}`]: NONE });
+  /** git with these answers; what is not named is an empty list, and origin/main exists. */
+  const list = (answers: Record<string, Answer> = {}) => {
+    const calls: string[][] = [];
+    const r = changedCodeFiles('/repo', {
+      git: (a: string[]) => {
+        calls.push(a);
+        return answers[kind(a)] ?? z();
+      },
+    });
+    return { ...r, calls };
+  };
+
+  it('a list well over 24,000 characters comes whole, the last file too', () => {
+    const names = Array.from({ length: 600 }, (_, i) => `tests/orchestrator/lib/__tests__/${'n'.repeat(40)}${i}.test.ts`);
+    expect(names.join(' ').length).toBeGreaterThan(40_000);
+    const r = list({ commits: z(...names), open: z('vitest.config.mjs') });
+    expect(r.files).toEqual([...names, 'vitest.config.mjs']);
+    expect(r.problems).toEqual([]);
+  });
+
+  it('a short list: commits, open changes and untracked files, each once, code files only, a space kept', () => {
+    const r = list({ commits: z('a.js', 'README.md'), open: z('a.js', 'my dir/b c.ts'), untracked: z('new file.mjs', 'notes.txt', 'nested/') });
+    expect(r.files).toEqual(['a.js', 'my dir/b c.ts', 'new file.mjs']);
+    expect(r.problems).toEqual([]);
+    expect(r.calls.find((a) => kind(a) === 'commits')).toContain(`${ORIGIN}...HEAD`);
+    for (const a of r.calls.filter((c) => c[0] !== 'rev-parse')) expect(a).toContain('-z');
+  });
+
+  it('an empty list is empty and no problem', () => {
+    expect(list()).toMatchObject({ files: [], problems: [], base: ORIGIN });
+  });
+
+  it('without origin/main it compares with main; without both it says there is no base, and the rest is listed', () => {
+    const own = list(absent(ORIGIN));
+    expect(own.base).toBe(MAIN);
+    expect(own.calls.find((a) => kind(a) === 'commits')).toContain(`${MAIN}...HEAD`);
+    const none = list({ ...absent(ORIGIN), ...absent(MAIN), open: z('a.js') });
+    expect(none).toMatchObject({ files: ['a.js'], problems: [], base: null });
+    expect(none.calls.some((a) => kind(a) === 'commits')).toBe(false);
+  });
+
+  it.each([
+    [`rev-parse ${ORIGIN}^{commit}`, { status: 128, stderr: 'fatal: not a git repository\nmore' }, 'fatal: not a git repository'],
+    ['commits', { status: 128, stderr: 'fatal: origin/main...HEAD: no merge base' }, 'no merge base'],
+    ['open', { status: null, error: new Error('spawnSync git ETIMEDOUT') }, 'ETIMEDOUT'],
+    ['untracked', { status: null }, 'no exit code'],
+    // An error counts also beside exit 0 or 1, in both loops.
+    [`rev-parse ${ORIGIN}^{commit}`, { status: 1, error: new Error('spawnSync git ENOBUFS') }, 'ENOBUFS'],
+    ['commits', { status: 0, stdout: 'cut.js\0', error: new Error('spawnSync git ENOBUFS') }, 'ENOBUFS'],
+  ] as [string, Answer, string][])('a failed git call (%s) is a problem line, and the files of the other calls stay', (which, answer, why) => {
+    const r = list({ open: z('a.js'), untracked: z('b.js'), [which]: answer });
+    expect(r.problems).toHaveLength(1);
+    expect(r.problems[0]).toMatch(/^changed files: the list is unknown: git /);
+    expect(r.problems[0]).toContain(why);
+    expect(r.files).toEqual(['a.js', 'b.js'].filter((f) => f !== { open: 'a.js', untracked: 'b.js' }[which]));
+  });
+
+  // rev-parse gives exit 1 for these too; only a ref show-ref does not know, without a warning, is no base.
+  it.each([
+    ['its commit is missing', { status: 1, stderr: '' }, { status: 128, stderr: 'fatal: git show-ref: bad ref' }, 'bad ref'],
+    ['it exists but gives no commit', { status: 1, stderr: '' }, { status: 0 }, 'the ref exists but gives no commit'],
+    ['its file is broken', { status: 1, stderr: 'warning: ignoring broken ref' }, NONE, 'ignoring broken ref'],
+    ['show-ref does not start', { status: 1, stderr: '' }, { status: 1, error: new Error('spawnSync git ENOENT') }, 'ENOENT'],
+  ] as [string, Answer, Answer, string][])('a base ref that is there but cannot be read is a problem, never "no base" and never main instead: %s', (_what, parse, show, why) => {
+    const r = list({ [`rev-parse ${ORIGIN}^{commit}`]: parse, [`show-ref ${ORIGIN}`]: show });
+    expect(r.problems).toHaveLength(1);
+    expect(r.problems[0]).toContain(why);
+    expect(r.base).toBeNull();
+    expect(r.calls.some((a) => a.at(-1)!.startsWith(MAIN))).toBe(false);
   });
 });
 

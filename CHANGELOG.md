@@ -61,6 +61,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The review package lists the briefs a track had at its start, and names apart those that only fit since its files grew.
 - A task in a new fix round is called long-running by that round's time, not from its first start
 - `--help` as the last word of a queue command, such as `ravenseat plan cleanup --help`, prints the help instead of running the command
+- The quick check of this repo now looks at every changed code file, new ones included, and says so when git cannot give the list.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.

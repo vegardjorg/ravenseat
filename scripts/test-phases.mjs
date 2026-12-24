@@ -544,7 +544,7 @@ async function main(argv) {
   if (argv.length === 1 && argv[0] === '--guards') {
     const g = await runGuards();
     if (g !== 0) return g;
-    return runSteps(guardExtraSteps({ changed: guardCodeFilesChanged() }), { run: runStep });
+    return runSteps(guardExtraSteps(), { run: runStep });
   }
   if (argv.length) return plainVitest(argv);
   const live = startLiveLog();
@@ -807,12 +807,12 @@ export function guardsSpawnOptions(env = process.env, platform = process.platfor
 
 /**
  * The step of `npm run test:guards` after the guard tests: scripts/precheck-guards.mjs with the store register check and
- * every case of the register tests (on any change), and on `changed` (hermeticEnv, renameGuard, noRawQueueSeed and the
- * e2eFiles ratchet, a text scan well under a second). The register test files run there as plain Node: starting vitest for
- * them took longer than their cases. Each step is { name, args, env? } for `node <args>`. Pure.
+ * every case of the register tests (on any change), and on every changed code file (hermeticEnv, renameGuard,
+ * noRawQueueSeed and the e2eFiles ratchet, a text scan), which it lists itself: no command line limit (GUARD-FILES-1).
+ * The register test files run there as plain Node: starting vitest for them took longer than their cases. Each step is { name, args, env? } for `node <args>`. Pure.
  */
-export function guardExtraSteps({ root = ROOT, changed = [] } = {}) {
-  return [{ name: 'the repo guards (scripts/precheck-guards.mjs)', args: [path.join(root, 'scripts', 'precheck-guards.mjs'), '--store-register', '--register-cases', ...changed] }];
+export function guardExtraSteps({ root = ROOT } = {}) {
+  return [{ name: 'the repo guards (scripts/precheck-guards.mjs)', args: [path.join(root, 'scripts', 'precheck-guards.mjs'), '--store-register', '--register-cases', '--changed'] }];
 }
 
 /**
@@ -848,31 +848,6 @@ export async function runSteps(steps, { run, now = Date.now, say = console.log }
     if (code !== 0) return code === STALLED_EXIT ? 1 : code;
   }
   return 0;
-}
-
-/**
- * The files this checkout changed for the repo guards: the commits since the base (origin/main, else main) and what is
- * not committed yet, repo-relative. Fail open: [] (precheck-guards then runs only its repo-wide e2eFiles ratchet).
- * Its own name (cicd-RV59): the other changed-file helpers (cli/planCheck.mjs, gates.mjs, lib/conflictPredict.js,
- * test-changed.mjs) differ in base, filter and error shape (a log since a date, the configured base with a fork point and
- * an error object, rename status), and this one is code files only under a command line cap, so it is not shared.
- */
-const CODE_FILE = /\.(ts|mts|cts|js|mjs|cjs)$/;
-function guardCodeFilesChanged() {
-  // cicd-RV115 (PRECHECK-CANON-2 security L2): core.quotepath=off, so a non-ASCII path is listed as it is, not C-quoted.
-  const git = (args) => spawnSync('git', ['-c', 'core.quotepath=off', ...args], { cwd: ROOT, encoding: 'utf8', timeout: 10000, windowsHide: true });
-  const base = ['origin/main', 'main'].find((b) => git(['rev-parse', '-q', '--verify', `${b}^{commit}`]).status === 0);
-  const out = new Set();
-  for (const args of [base ? ['diff', '--name-only', `${base}...HEAD`] : null, ['diff', '--name-only', 'HEAD']]) {
-    if (!args) continue;
-    const r = git(args);
-    if (r.status === 0) for (const f of (r.stdout ?? '').split(/\r?\n/)) if (CODE_FILE.test(f.trim())) out.add(f.trim());
-  }
-  // Only code files are scanned; the list stays under the Windows command line limit (a long-lived branch).
-  const keep = [];
-  let chars = 0;
-  for (const f of out) if ((chars += f.length + 1) < 24_000) keep.push(f);
-  return keep;
 }
 
 /** A phase's row in the test run log (none in CI, as the counting reporter). */

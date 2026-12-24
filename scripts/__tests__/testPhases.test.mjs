@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { ORCH, readScripts, storeRegisterOnce } from '../lib/storeRegisterScan.mjs';
-import { checkStoreRegister, REGISTER_CASES_FLAG, REGISTER_TESTS, STORE_REGISTER_FLAG } from '../precheck-guards.mjs';
+import { CHANGED_FLAG, checkStoreRegister, REGISTER_CASES_FLAG, REGISTER_TESTS, STORE_REGISTER_FLAG } from '../precheck-guards.mjs';
 import { CONSISTENCY_TESTS } from '../test-changed.mjs';
 import guardFileLines, { CONSISTENCY_LABEL, consistencyFiles, endTree, guardExtraSteps, guardTestsStep, longestFirst, measuredTime, phaseCounts, phaseOutput, redCauseText, redteamScriptFiles, runPhases, runStep, runSteps, SILENCE_MS, slowTimes, STALLED_EXIT, verdictLine } from '../test-phases.mjs';
 import { LIB_TESTS, RULE_TESTS, SIGN_DIRS } from '../test-pools.mjs';
@@ -102,11 +102,11 @@ describe('the consistency phase uses the one list of CONSIST-QUICK', () => {
 });
 
 describe('npm run test:guards also runs the register tests and the repo guards (TEST-P0-1)', () => {
-  const steps = guardExtraSteps({ root: ROOT, changed: ['scripts/x.mjs'] });
+  const steps = guardExtraSteps({ root: ROOT });
 
   it('one step: precheck-guards on the changed files, with the store register and the cases of the four register tests, and no vitest start', () => {
     expect(steps).toEqual([
-      { name: 'the repo guards (scripts/precheck-guards.mjs)', args: [path.join(ROOT, 'scripts', 'precheck-guards.mjs'), STORE_REGISTER_FLAG, REGISTER_CASES_FLAG, 'scripts/x.mjs'] },
+      { name: 'the repo guards (scripts/precheck-guards.mjs)', args: [path.join(ROOT, 'scripts', 'precheck-guards.mjs'), STORE_REGISTER_FLAG, REGISTER_CASES_FLAG, CHANGED_FLAG] },
     ]);
     // TESTRAM-2: a SKILL.md over budget broke main after a green precheck (82bf52722), so skillSize runs here too.
     expect(REGISTER_TESTS.map((f) => path.basename(f))).toEqual(['sinkRegister.test.ts', 'settingsRegistry.test.ts', 'ownInstructionBudget.test.ts', 'skillSize.test.ts']);
@@ -140,7 +140,7 @@ describe('npm run test:guards also runs the register tests and the repo guards (
   it('--guards runs it after the node --test guard tests; the full run keeps runGuards alone (no double run)', () => {
     expect(SRC).toMatch(/argv\[0\] === '--guards'\) \{\s*const g = await runGuards\(\);\s*if \(g !== 0\) return g;\s*return runSteps\(guardExtraSteps\(/);
     // Both go through the silence limit (GUARDS-STALL-1): every step is started by runStep.
-    expect(SRC).toMatch(/return runSteps\(guardExtraSteps\(\{ changed: guardCodeFilesChanged\(\) \}\), \{ run: runStep \}\)/);
+    expect(SRC).toMatch(/return runSteps\(guardExtraSteps\(\), \{ run: runStep \}\)/);
     expect(SRC).toMatch(/return runSteps\(\[guardTestsStep\(files, \{ width: joinTestRun\(\) \}\)\], \{ run: runStep \}\)/);
     expect(SRC).toMatch(/return runPhases\(\{ runPhase: spawnPhase, runGuards, log: logRow \}\)/);
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
