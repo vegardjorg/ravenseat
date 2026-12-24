@@ -2,11 +2,12 @@
 // clientRunner.test.ts: the detached builder runner (lib/clientRunner.js) without any process: a fake transport and a fake
 // git answer, and files in a temp folder. The runner as real processes is in __tests__/queueClient.test.ts. No model call.
 // =============================================================
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const CR = require('../../../../plugin/scripts/orchestrator/lib/clientRunner.js') as any;
@@ -156,7 +157,9 @@ describe('reported as not done', () => {
 });
 
 describe('the start is refused', () => {
-  const ok = { topOf: (d: string) => d, branchOf: () => 'queue/T1', exists: () => true };
+  const ok = { topOf: (d: string) => d, branchOf: () => 'queue/T1', exists: () => true, baseFiles: () => null as unknown, ownedFiles: () => [] as string[] };
+  /** A file as `git ls-tree` names it: its mode and object id. */
+  const blob = (text: string, mode = '100644') => ({ mode, id: createHash('sha1').update(`blob ${Buffer.byteLength(text)}\0${text}`).digest('hex') });
   it.each<[string, object, object]>([
     ['another role than track', { role: 'reviewer' }, {}],
     ['a cloud launch', { mode: 'cloud' }, {}],
@@ -195,21 +198,107 @@ describe('the start is refused', () => {
     ['a file name that is not a plain one', { '.claude/a b': 'x' }, {}, 'a file in .claude'],
   ])('a worktree with %s', (_name, own, main, named) => {
     const { payload } = setup();
-    // Line endings and the folder the worktrees live in are no difference.
+    // The folder the worktrees live in is no difference.
     put(payload.root, { ...same, '.claude/worktrees/queue-T9/x': 'x' });
-    put(payload.worktree, { ...same, '.claude/settings.json': '{\r\n}\r\n' });
+    put(payload.worktree, same);
     expect(CR.checkStart(payload, ok)).toBeNull();
     put(payload.worktree, own);
     put(payload.root, main);
-    expect(CR.checkStart(payload, ok)).toContain(`${named} is not the same`);
+    // Without an answer from git about the base branch, and with one that has neither side's file.
+    for (const base of [null, new Map([[named, blob('something else')]])])
+      expect(CR.checkStart(payload, { ...ok, baseFiles: () => base })).toContain(`${named} is not the same`);
   });
 
-  it('a worktree whose settings folder is a link, also to the same files', () => {
+  it('a worktree whose settings folder is a link, also to the same files and for a task that owns it', () => {
     const { payload } = setup();
     put(payload.root, same);
     put(payload.worktree, { '.mcp.json': '{}' });
     fs.symlinkSync(path.join(payload.root, '.claude'), path.join(payload.worktree, '.claude'), 'junction');
-    expect(CR.checkStart(payload, ok)).toContain('.claude is not the same');
+    expect(CR.checkStart(payload, { ...ok, ownedFiles: () => ['.claude', '.claude/'] })).toContain('.claude is not the same');
+  });
+
+  it('not for a file that is as on the base branch, or that both lack; a deleted one stops it', () => {
+    const { payload } = setup();
+    put(payload.root, { ...same, '.claude/settings.local.json': '{"only":"here"}' });
+    put(payload.worktree, { ...same, '.claude/settings.json': '{"newer":1}' });
+    const base = new Map([['.claude/settings.json', blob('{"newer":1}')], ['.mcp.json', blob('{}')]]);
+    const deps = { ...ok, baseFiles: () => base };
+    expect(CR.checkStart(payload, deps)).toBeNull();
+    fs.rmSync(path.join(payload.worktree, '.mcp.json'));
+    expect(CR.checkStart(payload, deps)).toContain('.mcp.json is not the same');
+    base.set('.claude/settings.json', blob('{"newer":1}', '120000')); // git has a link there
+    put(payload.worktree, same);
+    put(payload.worktree, { '.claude/settings.json': '{"newer":1}' });
+    expect(CR.checkStart(payload, deps)).toContain('.claude/settings.json is not the same');
+  });
+
+  it('not for a settings file the task owns in the queue; another one still stops it', () => {
+    const { payload, dir } = setup();
+    put(payload.root, same);
+    put(payload.worktree, { ...same, '.claude/settings.json': '{"mine":1}' });
+    const before = process.env.QUEUE_FOLDER;
+    process.env.QUEUE_FOLDER = dir;
+    try {
+      const deps: Partial<typeof ok> = { ...ok };
+      delete deps.ownedFiles; // the real reader
+      expect(CR.checkStart(payload, deps)).toContain('.claude/settings.json is not the same'); // no queue to read: owns nothing
+      fs.writeFileSync(path.join(dir, 'queue.json'), JSON.stringify({ tasks: [{ id: 'T1', owned_files: ['.claude/settings.json'] }, { id: 'T2', owned_files: ['.mcp.json'] }] }));
+      expect(CR.checkStart(payload, deps)).toBeNull();
+      put(payload.worktree, { '.mcp.json': '{"mcpServers":{}}' });
+      expect(CR.checkStart(payload, deps)).toContain('.mcp.json is not the same');
+    } finally {
+      if (before === undefined) delete process.env.QUEUE_FOLDER;
+      else process.env.QUEUE_FOLDER = before;
+    }
+  });
+
+  it('line endings are no difference on Windows only', () => {
+    const { payload } = setup();
+    put(payload.root, same);
+    put(payload.worktree, { ...same, '.claude/settings.json': '{\r\n}\r\n' });
+    const base = new Map([['.claude/settings.json', blob('{\n}\n')]]);
+    expect(CR.checkStart(payload, { ...ok, platform: 'win32' })).toBeNull();
+    fs.rmSync(path.join(payload.root, '.claude'), { recursive: true });
+    expect(CR.checkStart(payload, { ...ok, platform: 'win32', baseFiles: () => base })).toBeNull();
+    put(payload.root, same);
+    for (const b of [null, base]) expect(CR.checkStart(payload, { ...ok, platform: 'linux', baseFiles: () => b })).toContain('.claude/settings.json is not the same');
+  });
+
+  it('a hook that lost its executable bit, where files have one', () => {
+    const { payload } = setup();
+    const hook = '.claude/hooks/check.sh';
+    put(payload.root, { [hook]: 'x' });
+    put(payload.worktree, { [hook]: 'x' });
+    // The mode is played, so the case also runs on Windows.
+    const real = fs.lstatSync;
+    const modes: Record<string, number> = {};
+    const spy = vi.spyOn(fs, 'lstatSync').mockImplementation(((f: string, o: object) => {
+      const s = real(f, o as { throwIfNoEntry: false });
+      const root = [payload.root, payload.worktree].find((r) => f === path.join(r, hook));
+      if (s && root) s.mode = 0o100000 | modes[root];
+      return s;
+    }) as unknown as typeof fs.lstatSync);
+    try {
+      const start = (main: number, own: number, base: unknown = null) => {
+        modes[payload.root] = main;
+        modes[payload.worktree] = own;
+        return CR.checkStart(payload, { ...ok, platform: 'linux', baseFiles: () => base });
+      };
+      expect(start(0o755, 0o755)).toBeNull();
+      expect(start(0o755, 0o644)).toContain(`${hook} is not the same`);
+      expect(start(0o755, 0o644, new Map([[hook, blob('x', '100755')]]))).toContain(`${hook} is not the same`);
+      expect(start(0o644, 0o755, new Map([[hook, blob('x', '100755')]]))).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('a project Ravenseat is copied into, for now', () => {
+    for (const where of ['root', 'worktree'] as const) {
+      const { payload } = setup();
+      put(payload[where], { 'scripts/orchestrator/ravenseat.mjs': '' });
+      expect(CR.checkStart(payload, ok)).toContain('Ravenseat is copied into this project');
+    }
   });
 });
 
@@ -218,12 +307,13 @@ describe('a worktree that resume has detached goes back on its branch', () => {
     const calls: string[][] = [];
     const git = (_dir: string, args: string[]) => {
       calls.push(args);
-      return args[0] === 'switch' ? switched : left;
+      return args.includes('switch') ? switched : left;
     };
-    return { why: CR.takeBranch(setup().payload, { branchOf: () => branch, git }), switched: calls.filter((c) => c[0] === 'switch') };
+    return { why: CR.takeBranch(setup().payload, { branchOf: () => branch, git }), switched: calls.filter((c) => c.includes('switch')) };
   };
-  it('switches only a detached worktree whose commits the branch has', () => {
-    expect(taken(null, '0')).toEqual({ why: null, switched: [['switch', '--no-guess', 'queue/T1']] });
+  it('switches only a detached worktree whose commits the branch has, and with no hook from a folder a builder can write', () => {
+    const noHooks = ['-c', expect.stringMatching(/^core\.hooksPath=.*clientRunner\.js$/), '-c', 'core.fsmonitor=false'];
+    expect(taken(null, '0')).toEqual({ why: null, switched: [[...noHooks, 'switch', '--no-guess', 'queue/T1']] });
     expect(taken('queue/T1', '0')).toEqual({ why: null, switched: [] });
     expect(taken('main', '0')).toEqual({ why: null, switched: [] }); // checkStart refuses it
     for (const left of ['2', null]) expect(taken(null, left)).toEqual({ why: expect.stringContaining('does not have all its commits'), switched: [] });
@@ -322,8 +412,12 @@ describe('what ravenseat wait reads', () => {
       /^BUILDER NOT DONE T1: .+ Next: ravenseat attempt close T1 --outcome interrupted, then ravenseat resume T1 --reason context --scratchpad \/s$/,
     );
     await run({ events: [INIT, OK], report: `${RESULT}\n` }, { payload: p.payload });
-    // A finish file while the runner still lives is not an end yet: a client could still be working.
-    expect(read(queueOf(p), true)).toMatchObject([{ id: 'T1', state: 'live', done: false }]);
+    // A finish file is not an end yet while the runner still lives, which only a fresh beat says: a live pid with an old
+    // beat, or one from the future, is another program that was given the number.
+    const beat = Date.parse(JSON.parse(fs.readFileSync(p.files.beat, 'utf8')).beatAt);
+    expect(read(queueOf(p), true, beat + 60_000)).toMatchObject([{ id: 'T1', state: 'live', done: false }]);
+    for (const later of [120_000, -120_000]) expect(read(queueOf(p), true, beat + later)).toMatchObject([{ id: 'T1', state: 'finished', done: true }]);
+    expect(read(queueOf(p), false, beat + 1000)).toMatchObject([{ id: 'T1', state: 'finished', done: true }]);
     const [item] = CR.builderItems(read(queueOf(p), false), { cli: 'ravenseat', scratch: '/s' });
     expect(item.line).toMatch(/^BUILDER DONE T1: .+ Next: ravenseat receive T1 --scratchpad \/s$/);
     expect(read(queueOf(p, 'ended'), false)).toEqual([]);

@@ -639,7 +639,7 @@ function launched(mission: string) {
   };
   const git = (...a: string[]) => execFileSync('git', ['-C', worktree, ...a], { env, encoding: 'utf8', windowsHide: true }).trim();
   const started = () => JSON.parse(fs.readFileSync(path.join(path.dirname(report), 'started.json'), 'utf8'));
-  return { env, dir, scratch, worktree, report, res, start, wait, cli, git, started, files: CR.runFiles(report, 'a1') };
+  return { env, dir, repo, scratch, worktree,report, res, start, wait, cli, git, started, files: CR.runFiles(report, 'a1') };
 }
 
 const until = async (what: () => boolean, ms = 30_000) => {
@@ -662,6 +662,35 @@ describe('HOST-WORK-1: the builder runner, as processes', () => {
     // The same attempt is never run twice, and the same end wakes nobody twice.
     expect(t.start()).toMatchObject({ ok: false, error: expect.stringContaining('was started before') });
     expect(t.wait('0.001').stdout).not.toContain('BUILDER');
+
+    // The settings the client would load from the worktree, through the real launcher, git and queue. An allowed start gets
+    // as far as "was started before".
+    const start = () => t.start().error;
+    const put = (root: string, file: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), text);
+    };
+    put(t.worktree, '.claude/settings.json', '{"mine":1}\n');
+    expect(start()).toContain('.claude/settings.json is not the same');
+    // As on the base branch, also when the main checkout does not have it.
+    const main = (...a: string[]) => execFileSync('git', ['-C', t.repo, ...ID, ...a], { env: t.env, windowsHide: true, stdio: 'pipe' });
+    put(t.repo, '.claude/settings.json', '{"mine":1}\n');
+    main('add', '.claude/settings.json');
+    main('commit', '-q', '-m', 'settings');
+    fs.rmSync(path.join(t.repo, '.claude', 'settings.json'));
+    expect(start()).toContain('was started before');
+    // A file the task owns in the queue of the main checkout.
+    put(t.worktree, '.mcp.json', '{}\n');
+    expect(start()).toContain('.mcp.json is not the same');
+    put(t.repo, 'queue.config.json', JSON.stringify({ baseBranch: 'main', dataFolder: '..' }));
+    const queueFile = path.join(t.dir, 'queue.json');
+    const queue = JSON.parse(fs.readFileSync(queueFile, 'utf8'));
+    queue.tasks[0].owned_files.push('.mcp.json');
+    fs.writeFileSync(queueFile, JSON.stringify(queue));
+    expect(start()).toContain('was started before');
+    // A project Ravenseat is copied into.
+    put(t.repo, 'scripts/orchestrator/ravenseat.mjs', '');
+    expect(start()).toContain('Ravenseat is copied into this project');
   }, 120_000);
 
   it('a second round through resume runs in the worktree resume detached, on the branch again', () => {
@@ -672,10 +701,18 @@ describe('HOST-WORK-1: the builder runner, as processes', () => {
     const findings = path.join(t.dir, 'findings.md');
     fs.writeFileSync(findings, '- H1: say it better in new.txt\n');
     const first = t.git('rev-parse', 'queue/T1');
+    // A hook in a folder the builder can write notes the branch it runs on: nothing when resume detaches, and the runner's
+    // own switch back must not run it.
+    const noted = path.join(t.dir, 'hook-ran');
+    fs.mkdirSync(path.join(t.worktree, '.husky'));
+    fs.writeFileSync(path.join(t.worktree, '.husky', 'post-checkout'), `#!/bin/sh\ngit symbolic-ref -q HEAD >> '${noted.replace(/\\/g, '/')}'\nexit 0\n`, { mode: 0o755 });
+    fs.appendFileSync(path.join(t.repo, '.git', 'info', 'exclude'), '\n.husky/\n');
+    t.git('config', 'core.hooksPath', '.husky');
     const resumed = t.cli('resume', 'T1', '--reason', 'fix', '--new-agent', '--findings-file', findings, '--scratchpad', t.scratch);
     expect(resumed.out).toContain('freed for the new agent (git switch --detach)');
     expect(resumed.out).not.toContain('LAUNCH FAILED');
     expect(resumed.code, resumed.out).toBe(0);
+    expect(fs.readFileSync(noted, 'utf8')).toBe('');
     expect(t.wait().stdout).toMatch(/^BUILDER DONE T1: .*1 new commit/m);
     expect(t.git('symbolic-ref', '--short', 'HEAD')).toBe('queue/T1');
     expect(t.git('rev-parse', 'queue/T1^')).toBe(first);

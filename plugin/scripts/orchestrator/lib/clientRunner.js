@@ -28,6 +28,10 @@
 // built: a command that takes its prompt on stdin and prints JSON lines. stop ends the process tree the transport itself
 // started, by its pid, and never after that process has exited (its pid can be another program's by then).
 //
+// Where it starts nothing (checkStart): outside the task's own worktree and branch; in a project Ravenseat is copied into
+// (scripts/orchestrator); and with settings the builder may have changed (settingsWhy). That last check reads .claude/ and
+// .mcp.json only: a project's own hook and MCP scripts outside .claude are NOT compared, also when the settings run them.
+//
 // What a client needs: an adapter with `builder` ({ program, script, envPass, settings, command(payload),
 // readEvent(raw, payload) }). readEvent says `guarded` (the session has the track agent or not) and `work` (its own turn).
 //
@@ -118,42 +122,101 @@ function sameDir(a, b) {
 }
 
 /** The folder under .claude that holds the worktrees themselves: no settings are read from it. */
-const NOT_SETTINGS = path.join('.claude', 'worktrees');
+const NOT_SETTINGS = '.claude/worktrees';
 
-/** Every file at or under `rel` in `root`, as relative path -> text, or null for a link or anything else that is no file. */
-function filesUnder(root, rel, out = new Map()) {
+/**
+ * Every file at or under `rel` in `root`: relative path (forward slashes) -> { bytes, text, exec }, or null for a link or
+ * anything else that is no file. On Windows `text` has the line endings git would store, and there is no mode to compare;
+ * elsewhere a changed line ending or a lost executable bit can stop a hook from running, so both count.
+ */
+function filesUnder(root, rel, platform, out = new Map()) {
   const full = path.join(root, rel);
   const s = fs.lstatSync(full, { throwIfNoEntry: false });
   if (!s || rel === NOT_SETTINGS) return out;
-  if (s.isDirectory()) for (const name of fs.readdirSync(full)) filesUnder(root, path.join(rel, name), out);
-  else out.set(rel, s.isFile() ? fs.readFileSync(full, 'latin1').replace(/\r\n/g, '\n') : null);
+  if (s.isDirectory()) for (const name of fs.readdirSync(full)) filesUnder(root, `${rel}/${name}`, platform, out);
+  else if (!s.isFile()) out.set(rel, null);
+  else {
+    const win = platform === 'win32';
+    const bytes = fs.readFileSync(full);
+    const text = win ? Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1') : bytes;
+    out.set(rel, { bytes, text, exec: win ? null : (s.mode & 0o100) !== 0 });
+  }
   return out;
 }
 
 /**
+ * The settings files the base branch has: relative path -> { mode, id }; null when git cannot say. The full ref name and no
+ * replaced objects: a tag named as the base branch, or a git replace, is something a builder could make.
+ */
+function baseFiles(p, settings) {
+  if (!str(p.base_branch)) return null;
+  const tip = tipOf(p.root, p.base_branch) ?? git(p.root, ['rev-parse', '--verify', `refs/remotes/${p.base_branch}`]);
+  const out = tip && git(p.root, ['--no-replace-objects', 'ls-tree', '-r', '-z', '--full-tree', tip, ...settings]);
+  if (typeof out !== 'string') return null;
+  const files = new Map();
+  for (const row of out.split('\0').filter(Boolean)) {
+    const m = /^(\d+) \w+ ([0-9a-f]+)\t([^]+)$/.exec(row);
+    if (!m) return null;
+    files.set(m[3], { mode: m[1], id: m[2] });
+  }
+  return files;
+}
+
+/** Is the file on disk the one git has as `blob`? By the object id, so git need not be asked once per file. */
+function isBlob(file, blob) {
+  if (!blob || !/^100(?:644|755)$/.test(blob.mode)) return false;
+  if (file.exec !== null && file.exec !== (blob.mode === '100755')) return false;
+  const idOf = (b) => require('node:crypto').createHash(blob.id.length === 64 ? 'sha256' : 'sha1').update(`blob ${b.length}\0`).update(b).digest('hex');
+  return idOf(file.bytes) === blob.id || idOf(file.text) === blob.id;
+}
+
+/**
+ * The task's own files, from the queue in the main checkout: never from the start file, which lies where a builder can
+ * write. None when the queue cannot be read. A settings file gets in there only as the merge guard's protected paths do.
+ */
+function ownedFiles(p) {
+  try {
+    const Q = require('./hookQueueRead.js');
+    return Q.taskOf(Q.queueOf(require('./queueConfig.js').dataFolder()), p.task_id)?.owned_files ?? [];
+  } catch {
+    return []; // error-ignored: with no owned files the stricter rule holds
+  }
+}
+
+/**
  * Why the client's project settings in the worktree cannot be trusted, or null. The client loads them from the folder it
- * starts in, and an earlier builder could write there (its own hooks, permission rules or MCP servers), so they must be
- * the same files as in the main checkout: every file on disk counts, also untracked and ignored ones, and a file that
- * only one side has is a difference. A link is never the same. Line endings do not count.
- * @param {{ worktree: string, root: string }} p
+ * starts in, and an earlier builder could write there (its own hooks, permission rules or MCP servers). The owner's rule
+ * (2026-12-24): each file on disk, also an untracked or ignored one, is the same as in the main checkout or as on the base
+ * branch, unless the task owns it. A file that is missing in the worktree follows the same rule: one the base branch does
+ * not have either (the main checkout's ignored settings.local.json) stops nothing, a deleted one does. A link never passes.
+ * Not compared: what the settings point to outside `settings`, such as a project's own hook and MCP scripts.
+ * @param {object} p the start file
  * @param {string[]} settings the adapter's builder.settings
  */
-function settingsWhy(p, settings) {
+function settingsWhy(p, settings, deps = {}) {
+  const d = { baseFiles, ownedFiles, platform: process.platform, ...deps };
+  let base; // asked for only when a file differs from the main checkout
   for (const rel of settings) {
     let own;
     let main;
     try {
-      own = filesUnder(p.worktree, rel);
-      main = filesUnder(p.root, rel);
+      own = filesUnder(p.worktree, rel, d.platform);
+      main = filesUnder(p.root, rel, d.platform);
     } catch {
       return `${rel} in the worktree could not be compared with the main checkout`; // error-ignored: said as the reason
     }
     for (const file of new Set([...own.keys(), ...main.keys()])) {
-      if (own.has(file) && own.get(file) !== null && own.get(file) === main.get(file)) continue;
+      const mine = own.get(file);
+      const theirs = main.get(file);
+      if (mine !== null) {
+        if (mine && theirs && mine.exec === theirs.exec && mine.text.equals(theirs.text)) continue;
+        if (base === undefined) base = d.baseFiles(p, settings);
+        if (base && (mine ? isBlob(mine, base.get(file)) : !base.has(file))) continue;
+        if (require('./ownedFilesAdd.js').covered(file, d.ownedFiles(p))) continue;
+      }
       // A builder can choose a file name, so only a plain one is printed.
-      const name = file.replace(/\\/g, '/');
-      const shown = /^[\w./-]{1,120}$/.test(name) ? name : `a file in ${rel}`;
-      return `${shown} is not the same in the worktree as in the main checkout, and the client would load its settings from the worktree. Look at the difference, then make them the same`;
+      const shown = /^[\w./-]{1,120}$/.test(file) ? file : `a file in ${rel}`;
+      return `${shown} is not the same in the worktree as in the main checkout or on the base branch, and the client would load its settings from the worktree. Look at the difference, then make them the same (a task may change a settings file it owns, but not make it a link)`;
     }
   }
   return null;
@@ -172,8 +235,17 @@ function checkPlace(p, deps = {}) {
   if (sameDir(p.worktree, p.root)) return 'the worktree is the main checkout';
   const top = d.topOf(p.worktree);
   if (!top || !sameDir(top, p.worktree)) return 'the worktree is not a git worktree of its own';
+  // There the guards are scripts in the project, which the worktree has its own copy of. Refused for now (the owner, 2026-12-24).
+  if ([p.root, p.worktree].some((dir) => fs.existsSync(path.join(dir, 'scripts', 'orchestrator', 'ravenseat.mjs'))))
+    return 'Ravenseat is copied into this project (scripts/orchestrator), and a builder is not started there yet: its guards would run from the worktree, where a builder can change them. Use the Ravenseat plugin instead';
   return null;
 }
+
+/**
+ * For the one git call here that changes a worktree: no hook and no file monitor may run, since a relative core.hooksPath
+ * (husky) is a folder the builder can write. The hooks folder is this file: nothing can lie under a file.
+ */
+const NO_HOOKS = ['-c', `core.hooksPath=${__filename}`, '-c', 'core.fsmonitor=false'];
 
 /**
  * Puts a detached worktree back on the task's branch, after checkPlace. `ravenseat resume` detaches the old worktree
@@ -186,19 +258,19 @@ function takeBranch(p, deps = {}) {
   const d = { branchOf, git, ...deps };
   if (d.branchOf(p.worktree) !== null) return null;
   if (d.git(p.worktree, ['rev-list', '--count', 'HEAD', `^${refOf(p.branch)}`, '--']) !== '0') return `the worktree is detached, and ${p.branch} does not have all its commits`;
-  return d.git(p.worktree, ['switch', '--no-guess', p.branch]) === null ? `the detached worktree could not be switched to ${p.branch}` : null;
+  return d.git(p.worktree, [...NO_HOOKS, 'switch', '--no-guess', p.branch]) === null ? `the detached worktree could not be switched to ${p.branch}` : null;
 }
 
 /**
  * Why this start file cannot be run, or null. The client may change files, so it runs only in the task's own worktree, on
- * the task's branch, with the main checkout's settings, and never in the main checkout.
+ * the task's branch, with settings it may trust (settingsWhy), and never in the main checkout.
  * @param {object} p the start file (lib/trackLauncher.js buildLaunchPayload)
  */
 function checkStart(p, deps = {}) {
   const why = checkPlace(p, deps);
   if (why) return why;
   if ((deps.branchOf ?? branchOf)(p.worktree) !== p.branch) return `the worktree is not on ${p.branch}`;
-  return settingsWhy(p, require('./clients/index.js').clientFor(p.client).builder?.settings ?? []);
+  return settingsWhy(p, require('./clients/index.js').clientFor(p.client).builder?.settings ?? [], deps);
 }
 
 // ---- The transport for a command that prints JSON lines ----------------------------------------------------------------
@@ -566,15 +638,16 @@ function builderRuns(queue, { now = Date.now(), isAlive = require('./pidIdentity
       if (!files || path.resolve(l.heartbeat_file) !== files.beat) continue;
       const run = { id: t.id, attempt: x.id, file: files.finish };
       const alive = () => isAlive({ pid: l.pid, started: l.pid_started ?? l.at ?? null });
+      const at = Date.parse(readObject(files.beat)?.beatAt ?? l.at ?? '');
+      const fresh = Math.abs(now - at) <= BEAT_STALE_MS; // a time that cannot be read, or lies ahead, is not fresh
       if (fs.existsSync(files.finish)) {
-        // The runner exits right after it wrote the file. While it lives the run has not ended: the line for a run that is
-        // not done says to close the attempt, and that must never be said while a client can still be working.
-        if (alive()) out.push({ ...run, state: 'live', done: false, outcome: null });
+        // The runner exits right after it wrote the file. Until then the run has not ended: the line for a run that is not
+        // done says to close the attempt. The beat ends with the run, so a live pid with an old beat is another program's
+        // (Windows and macOS cannot tell, pidIdentity.js), and the finish file counts.
+        if (fresh && alive()) out.push({ ...run, state: 'live', done: false, outcome: null });
         else out.push({ ...run, state: 'finished', ...readFinish(files.finish, t.id, x.id) });
         continue;
       }
-      const at = Date.parse(readObject(files.beat)?.beatAt ?? l.at ?? '');
-      const fresh = Number.isFinite(at) && now - at <= BEAT_STALE_MS;
       if (fresh || alive()) out.push({ ...run, state: 'live', done: false, outcome: null });
       else out.push({ ...run, state: 'dead', done: false, outcome: 'runner-gone', code: null, commits: null, at: str(l.at) });
     }

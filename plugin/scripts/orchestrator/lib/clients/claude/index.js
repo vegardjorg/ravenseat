@@ -142,10 +142,10 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
  * session the track agent, which the push guard and the write guard always hold (lib/agentGuard.js). It is a main session,
  * not a subagent, so what needs an agent id or SubagentStop does not run for it: hook-track-end.mjs (no stop without a
  * report) and hook-track-context.mjs. The runner's verdict stands in for the first: no report, not done.
- * `settings` is what it loads from the folder it starts in: lib/clientRunner.js settingsWhy refuses the start when those
- * files are not the main checkout's. acceptEdits lets it
- * change files in its worktree and the scratchpad; what the project's own permission rules do not allow is refused, since
- * nobody can be asked, and counted in `denials`. The prompt goes on stdin: --add-dir takes every argument after it.
+ * `settings` is what it loads from the folder it starts in: lib/clientRunner.js settingsWhy refuses the start when one of
+ * those files is not as in the main checkout or on the base branch and the task does not own it. A project's own hook and
+ * MCP scripts outside .claude are not compared. acceptEdits lets it change files in its worktree and the scratchpad; what
+ * the project's own permission rules do not allow is refused, since nobody can be asked, and counted in `denials`. The prompt goes on stdin: --add-dir takes every argument after it.
  */
 const builder = Object.freeze({
   program: 'claude',
