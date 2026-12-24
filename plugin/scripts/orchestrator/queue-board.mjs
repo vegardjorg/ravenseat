@@ -619,6 +619,7 @@ const BOARD_SCRIPTS = [
   'search.js',
   'addtask.js',
   'demo.js',
+  'learn.js',
   'start.js',
 ];
 const STATIC = {

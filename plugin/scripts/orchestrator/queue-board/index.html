@@ -83,6 +83,7 @@
     <script src="/board/search.js" defer></script>
     <script src="/board/addtask.js" defer></script>
     <script src="/board/demo.js" defer></script>
+    <script src="/board/learn.js" defer></script>
     <script src="/board/start.js" defer></script>
     <!-- The Plans room. The rules (queuePlanView.js) are the same file the tests use; plans.js draws. After
          the board (board/), so the key from the link is saved before Plans fetches the register. -->
@@ -457,6 +458,10 @@
     <div id="tl-drop-background" class="guard-background" hidden>
       <div id="tl-drop" class="guard bulk" role="dialog" aria-modal="true" aria-labelledby="tl-drop-title"></div>
     </div>
+    <!-- The Learn coach (board/learn.js, #view=learn): a card beside the board, not modal. It stands before the toaster,
+         which makes room for it (board.css). #learn-live reads each step, since focus stays on the button. -->
+    <section id="learn" class="learn" role="dialog" aria-labelledby="learn-title" tabindex="-1" hidden></section>
+    <p id="learn-live" class="hidden-for-eye" role="status" aria-live="polite"></p>
     <!-- One stack for the message and "Undo" (the order is controlled by the toast queue in a11y.js). -->
     <div id="toaster" class="toaster">
       <div id="undo-message" class="undo-message" role="status" hidden></div>

@@ -148,6 +148,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Hold one delivered task back from automatic merge while a question about it is open: `ravenseat pause --merges --task <id> --reason "<why>"`; the other tasks merge as before
 - A category brief can be chosen by the files a task names, with a `paths` list of globs in its frontmatter beside `applies`.
 - `ravenseat doctor` warns when a path in a category brief matches no tracked file; and with two queues in one repo, git's push stop now stays on until neither has another client as its orchestrator.
+- `#view=learn` on the board opens a coach card that walks through a lesson step by step, marks what it talks about, and keeps your place, also into the demo board. Two example lessons for now.
 
 ## 0.34.0 (2026-12-22)
 
