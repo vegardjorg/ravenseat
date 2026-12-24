@@ -1486,18 +1486,23 @@ function looksLikePush(command) {
       while (j < w.length && w[j].startsWith('-')) j += GIT_VALUE_OPTIONS.has(w[j]) ? 2 : 1;
       if (j >= w.length) continue;
       if (isVerb(w[j])) return true;
-      if (clean(w[j]) === 'subtree' && isVerb(w.slice(j + 1).find((x) => !x.startsWith('-')) ?? '')) return true;
+      if (clean(w[j]) === 'subtree' && isVerb(subtreeVerb(w.slice(j + 1)) ?? '')) return true;
     }
   }
   return false;
 }
+
+/** The options of git subtree whose value is the next word, also shortened as git allows (`--pre`) or in one word (`-qP`). */
+const SUBTREE_VALUE = /^(?:-[hqd]*[Pmb]|--[pmabo][a-z]*)$/;
+/** The subcommand of git subtree: the first word that is no option and no option's value (`-P dir push`). */
+const subtreeVerb = (args) => args.find((x, i) => !x.startsWith('-') && !SUBTREE_VALUE.test(args[i - 1] ?? ''));
 
 /** Is this git call a push in some form (push, send-pack, `subtree push`)? */
 function isGitPush(g) {
   if (!g) return false;
   const sub = String(g.sub).toLowerCase();
   if (sub === 'push' || sub === 'send-pack') return true;
-  if (sub === 'subtree') return g.args.find((x) => !x.startsWith('-')) === 'push';
+  if (sub === 'subtree') return subtreeVerb(g.args) === 'push';
   return false;
 }
 

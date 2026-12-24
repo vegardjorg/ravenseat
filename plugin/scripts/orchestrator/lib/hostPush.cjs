@@ -5,11 +5,12 @@
 // so git itself stops the push, and only the owner's own terminal lets it through.
 //
 // Run by the pre-push block (lib/agentPushBlock.js BLOCK) as `node hostPush.cjs <marker file>`, only while the marker is
-// there. The marker (lib/agentPushBlock.js syncHost) has two lines: this file's path and the orchestrator cursor's path.
+// there. The marker (lib/agentPushBlock.js syncHost) has this file's path on its first line, then the path of the
+// orchestrator cursor of each queue of the repo that recorded another client, one per line.
 // Lets through: prints ALLOWED on stdout. Refuses: the reason on stderr, exit 1. The block asks for the exact ALLOWED
 // line, so a crash, a missing file or an empty marker (node with an empty name exits 0) refuses.
 //
-// The cursor is read because Claude Code can be recorded again before the marker is taken away. Its path comes from the
+// The cursors are read because Claude Code can be recorded again before the marker is taken away. Their paths come from the
 // marker, never from QUEUE_FOLDER, which the caller of the push can set. That record alone lets nothing through: after
 // "orchestrator stop" a program nobody can place may be recorded as Claude Code (lib/clients/index.js claimRefusal), so
 // Claude Code itself, or the owner's own terminal, must be above the push.
@@ -46,15 +47,24 @@ function refusal(host, above) {
   return null;
 }
 
-/** The recorded host named by the marker's second line, or ''. */
+/** The recorded host: another client one of the marker's cursors names, else '' when one cannot be read, else Claude Code. */
 function hostIn(marker) {
+  const claude = require('./clients/index.js').clientIds()[0];
+  const hostOf = (cursor) => {
+    try {
+      const host = require('./stateFile.js').parseJson(fs.readFileSync(cursor, 'utf8'))?.host;
+      return typeof host === 'string' ? host : '';
+    } catch {
+      return ''; // error-ignored: '' is the answer "not known", and refusal() then asks for the owner's own terminal
+    }
+  };
+  let hosts = [];
   try {
-    const cursor = fs.readFileSync(marker, 'utf8').split(/\r?\n/)[1];
-    const host = require('./stateFile.js').parseJson(fs.readFileSync(cursor, 'utf8'))?.host;
-    return typeof host === 'string' ? host : '';
+    hosts = fs.readFileSync(marker, 'utf8').split(/\r?\n/).slice(1).filter(Boolean).map(hostOf);
   } catch {
-    return ''; // error-ignored: '' is the answer "not known", and refusal() then asks for the owner's own terminal
+    // error-ignored: no host is known, so '' below
   }
+  return hosts.find((host) => host && host !== claude) ?? (hosts.length && hosts.every(Boolean) ? claude : '');
 }
 
 if (require.main === module) {
@@ -66,4 +76,4 @@ if (require.main === module) {
   } else console.log(ALLOWED);
 }
 
-module.exports = { ALLOWED, refusal };
+module.exports = { ALLOWED, refusal, hostIn };

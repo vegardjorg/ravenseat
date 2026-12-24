@@ -360,12 +360,13 @@ describe('review round 4: each of these got past the fourth version', () => {
     for (const input of [
       { command: ['bash'], args: ['-lc', push] }, { program: ['git', '-C', 'x'], args: ['push'] }, { command: ['git'], args: ['lfs', 'push', 'origin'] },
       { args: ['lfs', 'push', 'origin'] }, { args: ['-C', 'x', 'lfs', 'push'] }, { args: ['-c', 'alias.p=push', 'p'] }, { args: 'lfs push origin' },
-      { args: ['-c', 'alias.p=send-pack', 'p', 'origin'] }, { args: ['-c', 'alias.p=subtree push', 'p', 'origin'] }, { args: ['--config-env', 'alias.p=VAR', 'p'] },
+      { args: ['subtree', '-P', 'dir', 'push', 'origin'] }, { args: ['subtree', '-qP', 'dir', '--pre', 'dir', 'push'] }, { args: 'subtree --prefix dir push origin' },
+      { command: ['git', 'subtree', '-P', 'dir', 'push'] }, { args: ['-c', 'alias.p=send-pack', 'p', 'origin'] }, { args: ['-c', 'alias.p=subtree push', 'p', 'origin'] }, { args: ['--config-env', 'alias.p=VAR', 'p'] },
       shellLine, { program: { name: 'x' }, ...shellLine }, { program: 7, args: ['push'] }, { program: 'echo', command: 'git', args: ['push'] },
     ]) await denied('mcp__x__run', input, /which branch is pushed|agents never push|push-guard/);
     await denied('mcp__x__run', { program: { name: 'x' }, args: ['-c', 'echo x > CLAUDE.md'] }, /CLAUDE\.md|guard/i);
     for (const input of [
-      { args: ['lfs', 'pull'] }, { args: ['log', '--grep', 'push'] }, { args: ['add', 'push.yml'] }, { args: ['-c', 'push.default=simple', 'status'] }, { args: ['run', 'test'] }, { args: ['x', '--watch'] },
+      { args: ['subtree', '-P', 'push', 'split'] }, { args: ['lfs', 'pull'] }, { args: ['log', '--grep', 'push'] }, { args: ['add', 'push.yml'] }, { args: ['-c', 'push.default=simple', 'status'] }, { args: ['run', 'test'] }, { args: ['x', '--watch'] },
       { args: ['-c', 'print(1)'] }, { args: ['-lc', 'npm test && git status'] }, { program: { name: 'x' }, args: ['run', 'tests/a.test.ts'] },
       { command: ['npx'], args: ['vitest', 'run', 'tests/a.test.ts'] }, { command: ['npm', 'run'], args: ['test'] }, { script: ['cd src', 'ls'], args: ['x'] }, { command: ['git'], args: ['log', '--', 'src/a.js'] },
     ]) await passes('mcp__x__run', input);
