@@ -134,7 +134,7 @@ export const ELSEWHERE = {
   'settings.queue.json': 'the plugin', 'queue.config.example.json': 'the plugin', 'pin-local.json': ['the plugin install folder', ['cli/pinLocal.mjs', 'lib/pluginInstall.js']],
   'installed_plugins.json': 'the Claude Code user folder', 'known_marketplaces.json': 'the Claude Code user folder', 'keybindings.json': 'the Claude Code user folder',
   'settings.json': 'Claude Code settings', 'settings.local.json': 'Claude Code settings', 'managed-settings.json': 'Claude Code managed settings', 'mcp_config.json': ['a client config (antigravity)', ['lib/clients/antigravity/facts.js']],
-  'run.json': ['inside an audit run folder (family audit)', ['cli/audit.mjs', 'queue-board/data/securityAudit.mjs']], 'units.json': ['inside an audit run folder (family audit)', ['cli/audit.mjs', 'queue-board/data/securityAudit.mjs']],
+  'run.json': ['inside an audit run folder (family audit), or <prompt>.run.json in a review package folder (lib/reviewerStart.js)', ['cli/audit.mjs', 'queue-board/data/securityAudit.mjs', 'lib/reviewerStart.js']], 'units.json': ['inside an audit run folder (family audit)', ['cli/audit.mjs', 'queue-board/data/securityAudit.mjs']],
   'findings.json': ['inside an audit run folder (family audit)', ['cli/audit.mjs', 'queue-board/data/securityAudit.mjs']], 'log.jsonl': ['inside an audit run folder (family audit)', ['cli/audit.mjs']],
   'report.md': ['inside an audit run folder (cli/audit.mjs) or a track scratchpad (lib/logic/resume.js)', ['cli/audit.mjs', 'lib/logic/resume.js']],
   'sealed.json': ['inside gate-evidence.d (family gate-evidence-runs)', ['lib/gateEvidence.js']], 'notes.json': ['inside gate-evidence.d (family gate-evidence-runs)', ['lib/gateEvidence.js']],
@@ -180,6 +180,8 @@ export const ELSEWHERE = {
   'agy-settings.json': ['inside <worktree>/.ravenseat-scratch (Antigravity writing worker)', ['lib/clients/antigravity/setupPlan.js']],
   // RECEIVE-REGRESS-FAST-1: read only, from the project's scripts/ folder.
   'slow-e2e.json': ["the project's list of slow test files, scripts/slow-e2e.json (lib/testRegression.js)", ['lib/testRegression.js']],
+  // HOST-REV-1: the ends of <prompt>.state.json and <prompt>.answer.md, beside a helper's prompt in the scratchpad.
+  'state.json': ['a review package folder or the scratchpad', ['lib/reviewerStart.js']], 'answer.md': ['the scratchpad (the triage answer)', ['lib/reviewerStart.js']],
 };
 /** Folder name constants that are not a folder at the top of the data folder, and the scripts that hold them. */
 export const ELSEWHERE_DIRS = {
