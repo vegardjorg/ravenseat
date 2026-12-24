@@ -11,7 +11,7 @@
 // title and class of a task whose issue is not created yet. One run at a time uses the file (linear-sync.json.lock).
 //
 // Use this or the plugin `linear` (issues become tasks), not both. A task the plugin imported gets no issue from here, and
-// an issue it has is not linked (.ravenseat/hooks/linear.json, only read).
+// an issue it has is not linked (.ravenseat/linear/linear.json, only read).
 //
 // When Linear is down: what could not be done is kept in that file and done at the next event for the queue. A create
 // that may have worked is looked up before it is sent again, so there is never a second issue. A 429 or 5xx is tried once
@@ -77,7 +77,7 @@ export function linkedKey(title) {
 function takenByPlugin(root, job) {
   let links;
   try {
-    links = Object.values(JSON.parse(fs.readFileSync(path.join(root, '.ravenseat', 'hooks', 'linear.json'), 'utf8')).links);
+    links = Object.values(JSON.parse(fs.readFileSync(path.join(root, '.ravenseat', 'linear', 'linear.json'), 'utf8')).links);
   } catch (e) {
     // The plugin is not used, or its file cannot be read: then the ids it gives its tasks are what is known.
     return e?.code !== 'ENOENT' && job.id.startsWith('LIN-') ? job.id : null;

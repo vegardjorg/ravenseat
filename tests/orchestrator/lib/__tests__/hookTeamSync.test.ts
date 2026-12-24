@@ -187,8 +187,8 @@ const readTasks = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8')).ta
 describe('linear-sync.mjs beside the linear plugin (PLUGIN-LINEAR-1)', () => {
   const env = { LINEAR_API_KEY: 'fake-lin-api-key-123' };
   const plugin = (root: string, text: string) => {
-    fs.mkdirSync(path.join(root, '.ravenseat', 'hooks'), { recursive: true });
-    fs.writeFileSync(path.join(root, '.ravenseat', 'hooks', 'linear.json'), text);
+    fs.mkdirSync(path.join(root, '.ravenseat', 'linear'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.ravenseat', 'linear', 'linear.json'), text);
   };
   const links = JSON.stringify({ links: { 'uuid-9': { issue: 'ENG-9', task: 'LIN-ENG-9' } } });
 

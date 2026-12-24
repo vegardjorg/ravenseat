@@ -35,11 +35,13 @@ const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0
 
 /** A project with a fake Linear, a fake queue and a clock. */
 function setup() {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-linear-')));
-  temps.push(dir);
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-linear-')));
+  temps.push(root);
+  const dir = path.join(root, 'hooks');
+  fs.mkdirSync(dir);
   const s = {
     dir,
-    file: path.join(dir, 'linear.json'),
+    file: path.join(root, 'linear', 'linear.json'),
     t: START,
     issues: [] as Issue[],
     tasks: [] as Task[],
@@ -299,9 +301,39 @@ describe('the issue follows the task', () => {
     }
     expect(s.moves).toEqual([[uuid(1), 'doing'], [uuid(1), 'done']]);
     const c = await imported();
-    c.task('LIN-ENG-1').status = 'cancelled';
+    Object.assign(c.task('LIN-ENG-1'), { status: 'cancelled', approved: '2026-12-24T09:06:00.000Z' });
     await c.changed('LIN-ENG-1');
     expect(c.moves).toEqual([[uuid(1), 'dropped']]);
+  });
+
+  it('a proposal that is turned down leaves its issue as it is, and is not asked about again', async () => {
+    const s = await imported();
+    s.task('LIN-ENG-1').status = 'cancelled';
+    expect((await s.changed('LIN-ENG-1')).code).toBe(0);
+    expect(s.requests).toEqual([]);
+    s.commands.length = 0;
+    await s.look(60);
+    expect(s.commands).toEqual([]);
+    expect(s.moves).toEqual([]);
+    expect(s.tasks).toHaveLength(1);
+  });
+
+  it('an approved task in a batch that is cancelled cancels its issue, and an unapproved one in a declined batch does not', async () => {
+    for (const [approved, moves] of [['2026-12-24T09:06:00.000Z', [[uuid(1), 'dropped']]], [undefined, []]] as const) {
+      const s = await imported();
+      Object.assign(s.task('LIN-ENG-1'), { status: 'cancelled', approved, remarks: ['2026-12-24T09:10:00.000Z merged into BATCH-1'] });
+      s.tasks.push({ id: 'BATCH-1', status: 'cancelled', merged_from: ['LIN-ENG-1', 'X-1'] }); // a batch gets no approval time of its own
+      await s.changed('LIN-ENG-1');
+      expect(s.moves).toEqual(moves);
+    }
+  });
+
+  it('a task that was started and then cancelled cancels its issue, also without an approval time', async () => {
+    const s = await imported();
+    Object.assign(s.task('LIN-ENG-1'), { status: 'cancelled', folded_into: 'HOST-1' });
+    s.tasks.push({ id: 'HOST-1', status: 'cancelled', started: '2026-12-24T09:06:00.000Z' }); // the owner's own task
+    await s.changed('LIN-ENG-1');
+    expect(s.moves).toEqual([[uuid(1), 'dropped']]);
   });
 
   it('a task packed into a batch does not cancel its issue: it follows the batch', async () => {
@@ -324,7 +356,7 @@ describe('the issue follows the task', () => {
     await s.changed('LIN-ENG-1');
     expect(s.moves).toEqual([[uuid(1), 'doing']]);
     const r = await imported();
-    Object.assign(r.task('LIN-ENG-1'), { status: 'cancelled', remarks: ['x merged into OTHER-1'] });
+    Object.assign(r.task('LIN-ENG-1'), { status: 'cancelled', approved: '2026-12-24T09:06:00.000Z', remarks: ['x merged into OTHER-1'] });
     r.tasks.push({ id: 'OTHER-1', status: 'running' });
     await r.changed('LIN-ENG-1');
     expect(r.moves).toEqual([[uuid(1), 'dropped']]);
@@ -397,7 +429,7 @@ describe('when Linear does not do what is asked', () => {
   it('the team has no state of the needed type: one clear line, nothing is guessed', async () => {
     const s = await imported();
     s.states = s.states.filter((x) => x.type !== 'canceled');
-    s.task('LIN-ENG-1').status = 'cancelled';
+    Object.assign(s.task('LIN-ENG-1'), { status: 'cancelled', approved: '2026-12-24T09:06:00.000Z' });
     expect((await s.changed('LIN-ENG-1')).code).toBe(0);
     const looks = [await s.look(), await s.look(), await s.look(60)];
     expect(looks.map((l) => l.code)).toEqual([1, 0, 0]);
@@ -424,6 +456,7 @@ describe('when Linear does not do what is asked', () => {
     expect((await s.changed('X')).code).toBe(0);
     expect(fs.existsSync(s.file)).toBe(false);
     s.env = { LINEAR_API_KEY: KEY };
+    fs.mkdirSync(path.dirname(s.file), { recursive: true });
     fs.writeFileSync(s.file, '{ half');
     const damaged = await s.look();
     expect(damaged.code).toBe(1);

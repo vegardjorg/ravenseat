@@ -126,9 +126,10 @@ label, and `LINEAR_TEAM_ID` reads one team only. Two projects that use the same 
   for what any plugin adds.
 - The task gets the issue's title, marked as reporter text: anyone who can write in Linear can write it. The description is
   not copied. Comments are never read, so a comment never answers a question to you.
-- The issue moves to the first state of its team that means in progress, done or cancelled, when the task does. A proposal you
-  turn down is a cancelled task, so its issue is cancelled too. When the task is packed into a batch or folded into another
-  task, the issue follows that one. A team without such a state gives one line in `hooks.log`, and the issue stays.
+- The issue moves to the first state of its team that means in progress, done or cancelled, when the task does. When the
+  task is packed into a batch or folded into another task, the issue follows that one. A team without such a state gives one
+  line in `hooks.log`, and the issue stays.
+- **A proposal you turn down leaves its issue as it is.** The issue is cancelled only when you had approved the task.
 - Issues that had the label before you turned the plugin on are taken too, at most 10 at each look.
 - An issue is imported once. Taking the label off keeps the task, and setting it again gives no second one. An issue that is
   already done or cancelled is not imported.
@@ -139,7 +140,7 @@ label, and `LINEAR_TEAM_ID` reads one team only. Two projects that use the same 
 - **Use `linear` or `linear-sync`, not both.** `linear` makes tasks from issues, `linear-sync` makes issues from tasks. With both
   on, `ravenseat plugins` and the board warn you. `linear` leaves an issue that `linear-sync` made or linked alone, and from
   version 1.2.0 `linear-sync` makes no issue for an imported task.
-- What is imported is in `.ravenseat/hooks/linear.json`. It is kept when you turn the plugin off.
+- What is imported is in `.ravenseat/linear/linear.json`, which git ignores. It is kept when you turn the plugin off.
 
 ### Before and after pictures
 

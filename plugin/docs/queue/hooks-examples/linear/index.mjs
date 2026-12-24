@@ -5,9 +5,10 @@
 // promise that a new label changes updatedAt, so once an hour it asks for all of them. An issue it does not know gives
 // `ravenseat add --proposed`: only you can accept the task. AN EVENT (a task got another status) moves the task's issue.
 //
-// The link file .ravenseat/hooks/linear.json holds, per issue id: the task, and a state that is not sent yet. It is written
+// The link file .ravenseat/linear/linear.json holds, per issue id: the task, and a state that is not sent yet. It is written
 // before the task is added, so an issue never gives two, also after a crash or when the label is taken off and set again.
-// The reader runs one of these at a time, so the file has no lock.
+// The reader runs one of these at a time, so the file has no lock. It is not under .ravenseat/hooks/: Ravenseat watches every
+// file there for changes while tasks run. Its folder ignores itself in git.
 //
 // WHAT AN ISSUE SAYS IS NOT YOUR WORD. Anyone who can write in Linear can write it. The task gets the title only, marked as
 // reporter text. Comments are never read: with your own key they carry your name, so they could not be told from yours.
@@ -76,10 +77,16 @@ function readJson(file, none, good) {
   }
 }
 
-/** Writes the link file through a temp file. On Windows a rename fails while a reader holds the target: a few tries. */
+/**
+ * Writes the link file through a temp file, in a folder git ignores. On Windows a rename fails while a reader holds the
+ * target: a few tries.
+ */
 async function writeJson(file, o) {
   const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   try {
+    const ignore = path.join(path.dirname(file), '.gitignore');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (!fs.existsSync(ignore)) fs.writeFileSync(ignore, '*\n');
     fs.writeFileSync(tmp, `${JSON.stringify(o, null, 2)}\n`);
     for (let i = 1; ; i++) {
       try {
@@ -207,7 +214,10 @@ async function taskOf(id, ctx) {
 
 const isOurs = (task, id) => task?.added_by === `hook:${NAME}` && String(task.source ?? '').includes(id);
 
-/** Which type of state the issue of a link must have, or null for no change. A task inside another one follows that one. */
+/**
+ * Which type of state the issue of a link must have, or null for no change. A task inside another one follows that one. A
+ * proposal that was turned down changes nothing: no work was agreed on, and the issue may be someone else's.
+ */
 async function wantedOf(id, link, ctx) {
   let task = await taskOf(link.task, ctx);
   if (link.pending) {
@@ -215,6 +225,10 @@ async function wantedOf(id, link, ctx) {
     delete link.pending;
   }
   delete link.follows;
+  delete link.declined;
+  // A batch has no approval time of its own, so one on any task on the way counts. What was started was agreed on too.
+  const agreed = (t) => Boolean(t?.approved || t?.started);
+  let accepted = agreed(task);
   for (let i = 0; task && task.status === 'cancelled' && i < 5; i++) {
     const packed = (Array.isArray(task.remarks) ? task.remarks : []).map((r) => / merged into (\S+)$/.exec(String(r))?.[1]).findLast(Boolean);
     const into = task.folded_into ?? packed;
@@ -223,6 +237,11 @@ async function wantedOf(id, link, ctx) {
     if (next && !task.folded_into && !next.merged_from?.includes(task.id)) break;
     link.follows = into;
     task = next;
+    accepted ||= agreed(task);
+  }
+  if (task?.status === 'cancelled' && !accepted) {
+    link.declined = true;
+    return null;
   }
   return TYPES[task?.status] ?? null;
 }
@@ -367,7 +386,7 @@ function placeOf(cursor, now) {
  * Handles one batch. An event run ends with 0 also when Linear is down: the change is in the link file, and batches that fail
  * would pause the plugin. A look that did not work, or has a line for the user, ends with 1, which puts it in hooks.log.
  * @param {{ input: string, env?: object, send?: typeof fetch, ask?: Function, dir?: string, now?: () => number,
- *   out?: (line: string) => void, err?: (line: string) => void }} o dir: the folder of the link file
+ *   out?: (line: string) => void, err?: (line: string) => void }} o dir: .ravenseat/hooks
  * @returns {Promise<number>} the exit code
  */
 export async function main({
@@ -398,7 +417,7 @@ export async function main({
     return isLook ? 1 : 0;
   }
 
-  const file = path.join(dir, `${NAME}.json`);
+  const file = path.join(path.dirname(dir), NAME, `${NAME}.json`);
   const end = now() + BUDGET_MS;
   const problems = [];
   const ctx = {
@@ -438,7 +457,7 @@ export async function main({
     const links = Object.values(ctx.data.links);
     const place = isLook ? placeOf(batch.poll?.cursor, now()) : null;
     // Once an hour, also for what changed while the plugin was off.
-    if (isLook && place.all) for (const l of links) if (l.want || !ENDED.includes(l.sent)) l.check = true;
+    if (isLook && place.all) for (const l of links) if (l.want || !(l.declined || ENDED.includes(l.sent))) l.check = true;
     if (!isLook) {
       const changed = new Set(batch.events.filter((e) => e?.name === 'task.status-changed').map((e) => e.task));
       const mine = links.filter((l) => changed.has(l.task) || changed.has(l.follows));

@@ -32,6 +32,7 @@ const PR = require('../../../../plugin/scripts/orchestrator/lib/queueProposals.j
   boardArgs: (b: unknown) => { args?: string[]; error?: string };
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const CF = require('../../../../plugin/scripts/orchestrator/lib/controlFiles.js');
 const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
 
 const ON: Rules = { enabled: true, classes: ['K', 'U'], maxEstimateMin: 120, maxValue: null };
@@ -336,10 +337,18 @@ describe('queue.mjs proposals, add and orchestrator pulse (against a temporary r
     const tasks = () => JSON.parse(fs.readFileSync(queueFile, 'utf8')).tasks as Task[];
 
     setWorld({ issues: [issue] });
+    const before = CF.fingerprint({ mainTree: repo });
     for (let i = 0; i < 2; i++) {
       const r = plugin([]);
       expect(r.code, r.error).toBe(0);
     }
+    // What it writes gives no other track a control file warning, and git ignores it.
+    expect(fs.existsSync(path.join(repo, '.ravenseat', 'linear', 'linear.json'))).toBe(true);
+    expect(Object.keys(before.files)).toContain('.ravenseat/hooks/linear/index.mjs');
+    expect(CF.fingerprint({ mainTree: repo }).files).toEqual(before.files);
+    const seen = execFileSync('git', ['-C', repo, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8', env: childEnv });
+    expect(seen).toContain('.ravenseat/hooks/linear/index.mjs');
+    expect(seen).not.toContain('.ravenseat/linear/');
     expect(tasks().map((t) => [t.id, t.status, t.added_by, t.class])).toEqual([['LIN-ENG-12', 'proposed', 'hook:linear', 'K']]);
 
     const [task] = tasks();
