@@ -171,6 +171,26 @@ describe('the checks before a task starts, at add and start', () => {
     const work = /--scratchpad "([^"]+)"/.exec(text)?.[1] ?? '';
     expect(path.dirname(path.resolve(work))).toBe(path.join(p.tmp, 'queue-track'));
 
+    // The track reports from its work folder; a reboot then clears the temp folder, and the result is still found.
+    p.g(['branch', 'queue/D1']);
+    const own = path.join(work, 'D1');
+    fs.mkdirSync(own, { recursive: true });
+    fs.writeFileSync(path.join(own, 'handover.md'), 'what is left\n');
+    fs.writeFileSync(path.join(own, 'judgement.json'), JSON.stringify({ status: 'PARTIAL', summary: 'half of it' }));
+    const d = p.run('draft-result', 'D1', '--scratchpad', work, '--judgement', path.join(own, 'judgement.json'));
+    expect(d.code, d.error).toBe(0);
+    expect(fs.existsSync(path.join(own, 'track-result.md'))).toBe(true);
+    fs.rmSync(path.join(p.tmp, 'queue-track'), { recursive: true, force: true });
+    expect(fs.readFileSync(path.join(root, 'D1', 'handover.md'), 'utf8')).toBe('what is left\n');
+    const found = p.run('deliveries');
+    expect(found.out, found.error).toContain('D1');
+    // The next agent's mission goes in the data folder too, and names a work folder in temp again.
+    const next = p.run('resume', 'D1', '--reason', 'context', '--new-agent');
+    expect(next.code, next.error).toBe(0);
+    const again = fs.readdirSync(root).find((f) => /^prompt-D1-r\d+\.md$/.test(f)) ?? '';
+    expect(fs.readFileSync(path.join(root, again), 'utf8')).toContain(`--scratchpad "${work}"`);
+    expect(p.g(['status', '--porcelain', '--untracked-files=all'])).toBe('');
+
     // A named scratchpad is used as before, for the prompt and for the work folder.
     const named = path.join(p.tmp, 'named');
     expect(p.run('add', '--json', JSON.stringify(dTask({ id: 'D2', domain: 'other' }))).code).toBe(0);
