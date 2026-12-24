@@ -304,6 +304,59 @@ describe('ASK-LESS-1: a sentence that only describes something is no ban', () =>
     }
   });
 
+  it('SMALL8-REST-1: a rule line between a freeze heading and the file does not end the reach of the heading', () => {
+    for (const rule of ['---', '===', '***', '___', '- - -', '----------'])
+      for (const lead of ['## Frozen files', 'Hands off:', '**Hands off**'])
+        for (const text of [`${lead}\n\n${rule}\n\n${X}, do not name it.`, `${lead}\n\n${rule}\n\n- lib/a.js\n- ${X}, do not name it.`, `${lead}\n\n${rule}\n- ${X}, do not name it.`])
+          expect(banned(text), text).toBe(true);
+    // Plain text above the rule gives no ban, and text between a heading and the rule ends its reach as before.
+    for (const rule of ['---', '===', '***', '___'])
+      for (const text of [`Make it shorter.\n\n${rule}\n\n${X}, do not name it.`, `Make it shorter.\n\n${rule}\n\n- ${X}, do not name it.`, `## The text\n\nMake it shorter.\n\n${rule}\n\n${X}, do not name it.`])
+        expect(banned(text), text).toBe(false);
+  });
+
+  it('SMALL8-REST-1: a sentence without a colon that freezes the list under it keeps the ban', () => {
+    for (const lead of [
+      'Do not touch these files', 'Do not touch these files.', 'Never edit the following.', 'Do not change', 'Leave these alone.', 'These files stay unchanged.', 'Frozen files', 'Hands off', 'The files below are read-only.',
+      'Do not edit these files. They are shared.', 'The two files below are used elsewhere,\nso do not change them.',
+    ])
+      for (const text of [`${lead}\n- ${X}: do not name it.`, `${lead}\n\n- lib/a.js\n- ${X}, do not name it.`, `${lead}\n\n---\n\n1. ${X}, do not name it.`]) expect(banned(text), text).toBe(true);
+  });
+
+  it('SMALL8-REST-1: a sentence that only describes the list or something else gives no ban on the files under it', () => {
+    for (const lead of [
+      'Do not name these files in the log.', 'Do not show the refusal in these files.', 'These files print the refusal.', 'The refusal must not show the key.', 'The report says what the unchanged text of the refusal means here.', 'It ends here.', 'Fix the text of these files.', 'The text is unchanged.', 'Read-only mode works.',
+      '- lib/a.js: leave these files alone.', '- lib/a.js: shorten it.\n  Do not touch these files',
+    ])
+      for (const text of [`${lead}\n- ${X}: do not name it.`, `${lead}\n\n- ${X}, do not name it.`]) expect(banned(text), text).toBe(false);
+    // Such a sentence reaches a list, not a paragraph of its own.
+    expect(banned(`Do not touch these files.\n\n${X}, do not name it.`)).toBe(false);
+  });
+
+  it('SMALL-2412-10: a sentence on what a command does not do to files gives no ban; an order, or a word for the list, does', () => {
+    const texts = (lead: string) => [`${lead}\n- ${X}: do not name it.`, `${lead}\n\n- lib/a.js\n- ${X}, do not name it.`];
+    for (const lead of [
+      'The command does not write files.', "The command doesn't change the files.", 'The command cannot change files.', 'The command never writes files.', 'The command runs without changing files.',
+      'The commands\ndo not write files.', 'The check reads the folder and does not edit them.', 'These commands do not write files.', 'The command does not write files below the root.',
+      'The command leaves files unchanged.', 'The report lists unchanged files.', 'Kommandoen skriver ikke filer.',
+    ])
+      for (const text of texts(lead)) expect(banned(text), text).toBe(false);
+    for (const lead of [
+      'Do not write files.', 'Please do not touch the files.', 'You must not change the files', 'The files must not be changed.', 'Take care not to change the files.', 'The command does not write these files.', 'The command must not change the following',
+      'Keep the files unchanged.', 'The two files stay unchanged.', 'These files do not change.', 'Do not touch anything here', 'Ikke rør disse filene', 'Ikke rør filene.', 'Ikke endre', 'Du må ikke endre følgende filer.', 'Vennligst ikke slett dem.',
+    ])
+      for (const text of texts(lead)) expect(banned(text), text).toBe(true);
+  });
+
+  it('SMALL-2412-10: only an empty line with text after it ends the reach of a freeze heading, not a rule line', () => {
+    for (const rule of ['***', '___', '- - -', '---'])
+      for (const lead of ['## Frozen files', 'Hands off:', '**Hands off**']) {
+        expect(banned(`${lead}\n${rule}\nThey are shared.\n- ${X}, do not name it.`), `${lead} ${rule}`).toBe(true);
+        for (const text of [`${lead}\n\n${rule}\nThey are shared.\n- ${X}, do not name it.`, `${lead}\n${rule}\n\nThey are shared.\n- ${X}, do not name it.`])
+          expect(banned(text), text).toBe(false);
+      }
+  });
+
   it('a plain sentence is still no ban: a path or one order to change something before it, and a place after it', () => {
     for (const text of [
       `Do not name the new refusal in \`${X}\`.`, `Do not show ${X}:24 in the log.`, `- Do not print secrets in ${X}`, `Fix ${X} and do not name the refusal.`, `Fix the refusal text in\n${X}:24, do not name the new refusal.`,

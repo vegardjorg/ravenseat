@@ -46,8 +46,9 @@
 //               retired settings it still sets, which are ignored (SETTINGS-CUT-A, retiredLine). One INFO line names the
 //               always-on guards it still sets off, which are ignored and never counted as weakened (SAFETY-ALWAYS-ON-1,
 //               lib/alwaysOn.js infoLine)
-//   merge, hooks-off, permission-hook, in-base (cli/doctorRepo.mjs): a lingering MERGE_HEAD in the main checkout,
-//               disableAllHooks in a Claude Code settings file, done tasks whose merge commit or branch is not in
+//   merge, hooks-off, managed, permission-hook, in-base (cli/doctorRepo.mjs): a lingering MERGE_HEAD in the main checkout,
+//               disableAllHooks in a Claude Code settings file, company settings that switch off the hooks or the
+//               permission rules (no row when there are none), done tasks whose merge commit or branch is not in
 //               baseBranch (all WARN); a PermissionRequest hook in the project settings that can answer the guards'
 //               approval questions (INFO, never changed)
 //   taxonomy    only when something is wrong: one WARN naming what a project's docs/queue/failure-classes.json or
@@ -1478,7 +1479,7 @@ export async function cmdDoctor() {
     prod: 'checkProductionBranch', largefile: 'checkLargeFiles', instructions: 'checkInstructions',
     'instructions-cut': 'checkInstructions', 'agents-md': 'checkAgentsMd',
     merge: 'checkMergeHead', 'hooks-off': 'checkDisableAllHooks', 'permission-hook': 'checkPermissionHooks', 'in-base': 'checkDoneInBase',
-    'away-mode': 'checkAwayMode',
+    'away-mode': 'checkAwayMode', managed: 'checkManagedSettings',
   };
   const onlyRaw = process.env.QUEUE_DOCTOR_CHECKS;
   const onlySet = onlyRaw

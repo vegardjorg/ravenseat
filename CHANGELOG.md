@@ -50,6 +50,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A merged track's folder stays while a test run in the gate queue still uses it, and the next cleanup after the run removes it; the merge never waits for it.
 - When the orchestrator is not Claude Code, `ravenseat wait` now says when each reviewer and triage helper Ravenseat started has ended, done or not, once.
 - When the orchestrator is not Claude Code, `ravenseat fill` starts its triage helpers itself, as `ravenseat triage <id> --prompt` does.
+- Foundry, an auth token and a company gateway now count as a 5 minute prompt cache, so long waits are cut to fit
+- The cleanup after a merge keeps a worktree that a running `ravenseat heavy --now` still uses
+- A file under a freeze heading stays frozen when a rule line stands between them, and under a freeze sentence without a colon
+- A fix round in a Jest project names a test command that a track may run
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
@@ -89,6 +93,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - An Antigravity session that runs the queue can no longer push, approve as the owner, write the queue's own files or read closed files, and it is reminded once to run `ravenseat takeover`.
 - In an Antigravity session, a search that names a queue file and hands it to another program is refused in more spellings, and a read of a queue file passes only by the program's plain name (`grep`, not `grep.exe`, `/usr/bin/grep` or `Git log`).
 - A file named under a heading such as "Do not touch" or "Frozen files" stays off limits also when its line only says not to name it.
+- On an Antigravity host, more spellings of a line that names a queue state file are recognized, and the broken config can be read by its file address
 
 ### Added
 - A hook can be a plugin in its own folder with a title, version, events and the environment names it needs; `ravenseat plugins` lists them and turns them on and off, and `ravenseat hooks --help` now answers.
@@ -122,6 +127,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A queue, archive or plan file that a newer Ravenseat wrote is no longer written over by an older one: the command says to update the plugin.
 - When another client than Claude Code is the orchestrator, Ravenseat starts the Claude Code reviewers itself, read only, and a reviewer that fails or answers nothing counts as a missing review.
 - `ravenseat setup --client codex --apply` now installs the queue's guards, the orchestrator instructions and command rules in your Codex folder, and `--undo` puts your own files back; not tried in a real Codex session yet.
+- `ravenseat doctor` warns when your company's managed settings switch off Ravenseat's hooks or its permission rules
+- A docs page about work accounts (Team, Enterprise, API key, cloud providers), with what is not tried yet
 
 ## 0.34.0 (2026-12-22)
 

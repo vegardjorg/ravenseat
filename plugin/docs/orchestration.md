@@ -751,7 +751,7 @@ notification turn instead of a restart every 280 s. A `STALLED:` line keeps exit
 never green: run the same command again to resume the run. A `ravenseat merge` that landed but stopped at open wiring or
 review items prints `MERGED <id>: ...` first and exits 19 (action needed, not a failed merge): close the items, then
 `merge <id> --resume`. When the line has no `In the background:` part (a 5 min
-prompt cache: API key, Bedrock, Vertex, or `wait.cacheTtlSec: 300`), the 280 s foreground cadence is the cheaper one and
+prompt cache: API key, gateway, Bedrock, Vertex, Foundry, or `wait.cacheTtlSec: 300`), the 280 s foreground cadence is the cheaper one and
 stays. The same command on the same commit is never started twice while one runs. Details, the hard cap and how
 to turn it off: [queue.md, "Long calls: the wait mode"](queue.md#long-calls-the-wait-mode).
 

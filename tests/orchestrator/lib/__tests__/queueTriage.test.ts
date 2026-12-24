@@ -706,6 +706,8 @@ describe('queue.mjs: fill, next, start, triage and resolve', () => {
     expect(h.run('fill', '--scratchpad', h.scratch, '--ids', 'OLD', '--over-load').error).toMatch(/needs an intake triage verdict/);
   }, 60_000);
 
+  // e2e-ok: only the real command shows which of the two triage --prompt does on a host; the lines Ravenseat prints when it
+  // starts the helper itself are unit tests in reviewerStart.test.ts.
   it('triage --prompt on a host that cannot run the helper: Ravenseat starts it itself, and says why when it cannot', () => {
     // No client but Claude can be the host yet, so a preload makes the CLI process see another host, and no claude program.
     const lib = path.join(ROOT, 'scripts', 'orchestrator', 'lib');

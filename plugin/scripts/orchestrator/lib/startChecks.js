@@ -571,11 +571,47 @@ const DESCRIBES = new RegExp(
 const CHANGES =
   /(?<!\p{L})(?:(?:re|over|un)-?)?(?:chang|edit|touch|modif|own|add|delet|remov|renam|mov|writ|wrot|replac|format|updat|alter|patch|fix|creat|refactor|revert|mutat|work|adjust|tweak|expand|extend|shorten|trim|cut|drop|insert|append|prepend|swap|stor|set|commit|merg|sav|stag|mak|put|clean|clear|correct|improv|convert|migrat|generat|cop[iy]|truncat|sort|tid[iy]|simplif|split|extract|bump|link|loosen|weaken|strip|eras|wip|empt|disabl|(?:in|on)?to(?!\p{L})|endr|rør|skriv|slett|flytt|fjern|legg|rediger|oppdater)\p{L}*/iu;
 
+/** Words that say a file stays as it is, without a "not". */
+const FROZEN = /(?<!\p{L})(?:frozen|freeze|hands off|off[- ]limits|unchanged|untouched|read[- ]only|as (?:it is|they are|is))(?!\p{L})/iu;
+/**
+ * What such a sentence says about the list under it: "these files", "the following", or nothing more ("Do not touch").
+ * "below the root" is a place, and in "These commands do not write files" the word goes with something else.
+ */
+const POINTS_DOWN =
+  /(?<!\p{L})(?:these|those|following|below(?! (?:the|a|an|its|this|that)(?!\p{L}))|disse|følgende|nedenfor)(?!\p{L})|^(?:hands off|(?:do not|don't|dont|never|ikke) \p{L}+)[.!]?$/iu;
+const OTHER_SUBJECT = /^(?:these|those) (?!(?:files?|paths?|folders?) )\p{L}+ (?:do not|don't|dont|never|cannot|can't) (?!be )\p{L}+ \p{L}/iu;
+/**
+ * A bare word for files does not point at the list ("The command does not write files"), unless the sentence starts as an
+ * order ("Do not touch the files") or is about them ("Frozen files", "The files must not be changed").
+ */
+const FILE_WORDS = /(?<!\p{L})(?:them|files?|paths?|folders?|anything (?:here|below)|dem|fil(?:en|er|ene)?|mapp(?:e|en|er|ene)|sti(?:en|er|ene)?)(?!\p{L})/iu;
+const ORDERS =
+  /^(?:(?:so|and|but|also|then|please|vennligst),? )*(?:do not|don't|dont|never|ikke|leave|hands off|you (?:must not|mustn't|should not|shouldn't|may not|cannot|can't)|(?:take care|be careful|be sure|make sure|remember) not to|(?:make sure|be sure) (?:that )?you (?:do not|don't)|du (?:må|skal|kan) ikke)(?!\p{L})/iu;
+const KEEPS = /^(?:please )?(?:keep|freeze)(?!\p{L})/iu;
+const ABOUT_FILES = /^(?:(?:the|all|any|our) )?(?:[\p{L}\p{N}-]+ )?(?:files?|paths?|folders?)(?!\p{L})/iu;
+/**
+ * Does a sentence without a colon freeze the files listed under it ("Do not touch these files", "Leave these alone",
+ * "Frozen files")? Not one that only describes ("Do not name these in the log"): a ban word must go with a word for
+ * changing a file, and the sentence must point at the list. `sentence` is the whole one, with single spaces. Pure.
+ */
+function freezesList(sentence) {
+  const points = POINTS_DOWN.test(sentence);
+  const files = FILE_WORDS.test(sentence);
+  const order = ORDERS.test(sentence);
+  const about = ABOUT_FILES.test(sentence);
+  if (FROZEN.test(sentence) || /(?<!\p{L})leave\b.*\balone(?!\p{L})/iu.test(sentence)) {
+    if (points || (files && (order || about || KEEPS.test(sentence)))) return true;
+  }
+  if (!FORBIDS.test(sentence) || !CHANGES.test(sentence) || DESCRIBES.test(sentence)) return false;
+  if (points) return !OTHER_SUBJECT.test(sentence);
+  return files && (order || (about && /(?<!\p{L})(?:(?:must|should|may) not|mustn't|shouldn't|not allowed)(?!\p{L})/iu.test(sentence)));
+}
+
 /**
  * The sentences of a mission text, each with whether it forbids a change (FORBIDS). Split at a line break or at ". " /
  * "! " / "? " (a dot inside a path has no white space after it). A sentence wrapped over several lines is one per line,
  * as before, but DESCRIBES must fit all of it: from the end mark, empty line or list item before it to the next one, and
- * no line that ends in ":", heading or bold line may stand above it.
+ * no line that ends in ":", heading or bold line may stand above it, nor, above its list, a sentence that freezes the list.
  * `strict`: every FORBIDS word is a ban, also "do not name X". `describes`: the sentence has such a word and is no ban, so
  * it is no plain sentence about the file either. Pure.
  * @returns {{ line: string, ban: boolean, describes?: boolean }[]}
@@ -591,11 +627,40 @@ function banSentences(text, { strict = false } = {}) {
   // A line of = or - underlines a heading only with text right above it; else it is a rule between two parts.
   const isUnderline = (n) => /^\s*(?:=+|-{2,})\s*$/.test(lines[n]) && !!lines[n - 1]?.trim();
   const isLead = (n) => /:\s*$/.test(lines[n]) || MD_HEADING.test(lines[n]) || isUnderline(n) || /^\s*(\*\*|__)\S.*\1[.!?]?\s*$/.test(lines[n]);
-  // Does line n stand under such a line? For a list item, the one above its list.
+  // A rule between two parts (---, ===, ***, ___) is no text: what stands above it still reaches what stands below it.
+  const isRule = (l) => /^\s*([-=*_])(?:\s*\1){2,}\s*$/.test(l);
+  // Is line n in a list, as an item or as the text that goes on under one?
+  const inList = (n) => {
+    for (let k = n; k >= 0 && lines[k].trim() && !isRule(lines[k]); k -= 1) if (isItem(lines[k])) return true;
+    return false;
+  };
+  // Does line n stand under such a line? For a list item, the one above its list, and there a plain sentence that freezes
+  // the files under it counts too ("Do not touch these files"), read whole when it stands on several lines.
+  const isText = (k) => lines[k].trim() !== '' && !isRule(lines[k]);
+  const joins = (k) => goesOn(k) && isText(k) && isText(k + 1) && !isLead(k);
+  const freezes = new Map();
+  const freezesAt = (k) => {
+    if (freezes.has(k)) return freezes.get(k);
+    let [start, end] = [k, k];
+    while (start > 0 && joins(start - 1)) start -= 1;
+    while (joins(end)) end += 1;
+    const answer = freezesList(lines.slice(start, end + 1).join(' ').replace(/\s+/g, ' ').trim());
+    for (let i = start; i <= end; i += 1) freezes.set(i, answer);
+    return answer;
+  };
+  // For a list item, an empty line with other text after it, also after a rule, ends the reach of what stands above. A rule
+  // alone does not: "## Frozen files", a rule and a line of text right above the list still freeze it.
+  const endsReach = (k, n) => {
+    if (lines[k].trim()) return false;
+    let next = k + 1;
+    while (next < n && isRule(lines[next])) next += 1;
+    return next < n && isText(next) && !isItem(lines[next]);
+  };
   const introduced = (n) => {
+    const item = isItem(lines[n]);
     for (let k = n - 1; k >= 0; k -= 1) {
-      if (isLead(k)) return true;
-      if (isItem(lines[n]) ? !lines[k].trim() && k + 1 < n && lines[k + 1].trim() && !isItem(lines[k + 1]) : lines[k].trim()) return false;
+      if (isLead(k) || (item && isText(k) && freezesAt(k) && !inList(k))) return true;
+      if (item ? endsReach(k, n) : isText(k)) return false;
     }
     return false;
   };

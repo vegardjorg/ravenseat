@@ -139,24 +139,22 @@ const VITEST_CONFIG = /^vite(?:st)?\.config\.[cm]?[jt]s$/;
 
 /**
  * The `runFiles` value gateLines takes, for a new agent and a continued one alike: the project's tests.runFiles when it
- * is set, else null (the Vitest command) in a project with a vitest or vite config or the vitest dependency, else the Jest
- * command with the jest dependency (also beside a plain vite config), else '' (no command named). The runners are those of
- * contextPack.js detectRunner. Pure: the caller reads the root's file names and the text of its package.json.
+ * is set, else null (the Vitest command) in a project with a vitest or vite config or Vitest in package.json, else the Jest
+ * command with Jest in package.json (also beside a plain vite config), else '' (no command named). lib/fixTests.js
+ * suggestCommand reads package.json. Jest goes through `heavy --now`: the heavy guard (lib/heavyCommand.js) takes any bare
+ * Jest run for a heavy one, also of one file, and `--now` takes Jest only with --runTestsByPath. Pure: the caller reads the root's file names and the text of its package.json.
  * @param {{ runFiles?: string|null, rootFiles?: string[], packageText?: string|null }} [o]
  * @returns {string|null}
  */
 function roundRunFiles({ runFiles = null, rootFiles = [], packageText = null } = {}) {
   if (typeof runFiles === 'string') return runFiles.trim();
   const configs = rootFiles.filter((f) => VITEST_CONFIG.test(f));
-  let pkg = null;
-  try {
-    pkg = packageText ? require('./stateFile.js').parseJson(packageText) : null;
-  } catch {
-    // error-ignored: a package.json that cannot be read names no Vitest
-  }
-  const has = (name) => Boolean(pkg?.devDependencies?.[name] || pkg?.dependencies?.[name]);
-  if (has('vitest') || configs.some((f) => f.startsWith('vitest.'))) return null;
-  if (has('jest')) return 'npx jest {files}';
+  // Only package.json is shown to it, so the answer is a Node runner or null; without a byte order mark, which it cannot read.
+  const raw = String(packageText ?? '');
+  const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+  const runner = require('./fixTests.js').suggestCommand({ exists: (f) => f === 'package.json', read: (f) => (f === 'package.json' ? text : null) });
+  if (runner?.startsWith('npx vitest ') || configs.some((f) => f.startsWith('vitest.'))) return null;
+  if (runner?.startsWith('npx jest ')) return 'ravenseat heavy --now -- npx jest --runTestsByPath {files}';
   return configs.length ? null : '';
 }
 
@@ -167,11 +165,13 @@ function roundRunFiles({ runFiles = null, rootFiles = [], packageText = null } =
  * only says whether receive has a quick gate to run. missionText.js GATE_NOISE_LINE matches this line and the old one.
  */
 function gateLines({ quick = [], done = null, runFiles = null } = {}) {
+  // `heavy --now` refuses a longer list with exit 2.
+  const limit = /\bheavy --now\b/.test(runFiles ?? '') ? `, at most ${require('./heavyCommand.js').TARGETED_MAX} files per call` : '';
   const testHint =
     runFiles === ''
       ? ''
       : runFiles
-        ? ` (\`${String(runFiles).replace('{files}', '<files>')}\`)`
+        ? ` (\`${String(runFiles).replace('{files}', '<files>')}\`${limit})`
         : ' (`npx vitest run <files>`)';
   const parts = [`the test files that failed or that your fix touches${testHint}`, 'the precheck (`ravenseat gates --precheck`)'];
   if (done) parts.push(`the done command \`${done}\``);

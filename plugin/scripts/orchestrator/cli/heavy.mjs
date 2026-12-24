@@ -41,6 +41,9 @@
 // of lib/gateQueue.js isTargetedRun) takes no slot and no place in line (no fast lane, no lane cap) and starts at once,
 // with the same temp folder, tree guard, short output (lib/outputTrim.js) and exit code as any heavy run. --now on any
 // other line is refused with exit 2 before anything starts (lib/heavyCommand.js nowPlan).
+// SMALL8-REST-1: it leaves a row in <root>/now while it runs, a folder no lane reads, so it takes no place in anyone's line
+// and only the cleanup of worktrees sees it (lib/tidy.js liveRuns). A row that cannot be written stops nothing. The row of
+// a killed run goes when the next --now run starts.
 // Used by: queue.mjs (dispatch). Tested in: __tests__/heavyFlow.test.ts and lib/__tests__/heavyCommand.test.ts.
 // =============================================================
 
@@ -283,6 +286,7 @@ export async function cmdHeavy() {
   const lane = GQ.heavyLane(words, setup);
   let slot = null;
   let beat = null;
+  let nowRow = null;
   let child = null;
   let tempDir = null;
   // FR-22: this run's temp folder goes with the slot (on exit and on a signal too). A link inside keeps it (gateTemp).
@@ -297,6 +301,8 @@ export async function cmdHeavy() {
     beat = null;
     if (slot) GQ.release(slot);
     slot = null;
+    GQ.leaveLine(nowRow);
+    nowRow = null;
     dropTemp();
   };
   process.on('exit', release);
@@ -316,23 +322,31 @@ export async function cmdHeavy() {
     }
   }
 
-  if (now.now) console.error(now.line);
-  else if (setup.enabled) {
+  const who = () => ({
+    project: CONFIG.projectName ?? path.basename(CONFIG.root ?? ROOT),
+    kind: now.now ? 'heavy --now' : 'heavy',
+    track: trackHere(),
+    command: shownCommand(command),
+    // WT-BUSY-1: the cleanup after a merge keeps a folder this run works in or names (lib/tidy.js busyRun).
+    cwd: process.cwd(),
+    worktrees: worktreePaths(command),
+  });
+  if (now.now) {
+    console.error(now.line);
+    if (setup.enabled) {
+      const root = require('./lib/tidy.js').nowRoot(setup);
+      GQ.readLine(root); // takes away the rows of killed runs (their process is gone); no other reader does
+      nowRow = GQ.joinLine(root, { ...who(), pid: process.pid, arrived: new Date().toISOString() });
+      // A row without a beat stops counting, as a waiter's does; the timer never keeps this process alive.
+      if (nowRow) setInterval(() => nowRow && GQ.heartbeat(nowRow), GQ.HOLD_BEAT_MS).unref();
+    }
+  } else if (setup.enabled) {
     if (lane.fast) console.error(lane.line);
     const mainTree = path.resolve(ROOT) === path.resolve(MAIN_TREE);
     const got = await GQ.acquireWait({
       root: lane.root,
       slots: lane.fast ? lane.slots : GQ.slotsReader(require('./lib/queueConfig.js').configFile(), lane.slots),
-      who: {
-        project: CONFIG.projectName ?? path.basename(CONFIG.root ?? ROOT),
-        kind: 'heavy',
-        track: trackHere(),
-        command: shownCommand(command),
-        // WT-BUSY-1: the cleanup after a merge keeps a folder this run works in or names (lib/tidy.js busyRun).
-        cwd: process.cwd(),
-        worktrees: worktreePaths(command),
-        ...GQ.beatFields(setup),
-      },
+      who: { ...who(), ...GQ.beatFields(setup) },
       order: { cls: GQ.priorityClass({ mainTree, evidence: false }), agingMs: setup.agingMin * 60_000, prio: setup.priority },
       onWait: (holders, info) => console.error(GQ.waitLine(holders, { slots: setup.slots, ...info, prio: setup.priority }).replace(/ The time budget starts when this check starts\.$/, '')),
     });

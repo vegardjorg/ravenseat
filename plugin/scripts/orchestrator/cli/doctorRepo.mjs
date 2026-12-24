@@ -9,6 +9,9 @@
 //             settings.local.json, user ~/.claude/settings.json, the managed settings file): every queue guard (push,
 //             read, context, end gate) is off without a word. A file that does not parse is skipped (not this check's
 //             business; Claude Code reports it).
+//   managed   WARN when the company's managed settings file has allowManagedHooksOnly (the guards are off, unless the same
+//             file enables the plugin) or allowManagedPermissionRulesOnly (Ravenseat's permission rules do not count).
+//             Nothing to say gives no row. Settings from a server or MDM are not in the file (docs/work-accounts.md).
 //   in-base   done tasks whose work is not contained in the base branch (e.g. after `git reset --hard` on base). Uses
 //             what the task stores: the merge commit (merge_commit, set by `ravenseat merge`; merge_sha as an older name) when it resolves, otherwise the branch
 //             (o.branch, or the branch prefix + id) when it exists. A task with neither is counted as "not checked".
@@ -149,6 +152,40 @@ export function checkDisableAllHooks() {
       'remove "disableAllHooks" from that file (or set it to false), then restart Claude Code',
     ),
   ];
+}
+
+/**
+ * managed: company settings that switch off what Ravenseat relies on. Hooks of a plugin the managed enabledPlugins turns on
+ * still run, so the hooks row is left out then. The rows name the keys and the file, never a value from it.
+ */
+export function checkManagedSettings({ file = managedSettingsFile() } = {}) {
+  let s;
+  try {
+    s = parseJson(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return []; // missing or unparsable: nothing to say here
+  }
+  const rows = [];
+  const enabled = Object.entries(s?.enabledPlugins ?? {}).some(([key, on]) => key.startsWith('ravenseat@') && on === true);
+  if (s?.allowManagedHooksOnly === true && !enabled) {
+    rows.push(
+      warn(
+        'managed',
+        `allowManagedHooksOnly is true in ${file}: the hooks of this plugin do not run, so every queue guard (push, read, context, end gate) is off`,
+        "ask your company's IT to enable the plugin centrally (ravenseat in enabledPlugins in the managed settings); see docs/work-accounts.md",
+      ),
+    );
+  }
+  if (s?.allowManagedPermissionRulesOnly === true) {
+    rows.push(
+      warn(
+        'managed',
+        `allowManagedPermissionRulesOnly is true in ${file}: only the company's own permission rules count, so the rules Ravenseat writes in .claude/settings.local.json have no effect`,
+        "ask your company's IT, who can enable the plugin centrally, to add the permission rules you need to the managed settings; see docs/work-accounts.md",
+      ),
+    );
+  }
+  return rows;
 }
 
 /**
@@ -498,4 +535,4 @@ export function checkCommitSigning({ cfg = CONFIG, setup = null } = {}) {
 }
 
 /** The checks in the order cmdDoctor prints them. */
-export const REPO_CHECKS = [checkMergeHead, checkDisableAllHooks, checkPermissionHooks, checkPermissionRules, checkDoneInBase, checkAwayMode, checkMainNodeModules, checkCommitSigning];
+export const REPO_CHECKS = [checkMergeHead, checkDisableAllHooks, checkManagedSettings, checkPermissionHooks, checkPermissionRules, checkDoneInBase, checkAwayMode, checkMainNodeModules, checkCommitSigning];
