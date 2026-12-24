@@ -239,6 +239,27 @@ describe('one labelled issue gives exactly one proposal', () => {
     expect(s.adds().filter((c) => c[2].includes('LIN-ENG-1'))).toHaveLength(5);
   });
 
+  it('a given-up issue is tried again at the hourly look, without a second line, and is imported when the cause is gone', async () => {
+    const s = setup();
+    for (let n = 1; n <= 12; n++) s.issue(n);
+    s.addFails = () => ({ code: 1, err: 'the queue is busy' });
+    const said: string[] = [];
+    for (let i = 0; i < 16; i++) said.push((await s.look()).err);
+    expect(said.join('\n').match(/is given up/g)).toHaveLength(12);
+    const before = s.adds().length;
+    const quiet = await s.look(60);
+    expect([quiet.code, quiet.err]).toEqual([0, '']);
+    expect(s.adds().length - before, 'at most 10 a look, as for new ones').toBe(10);
+    s.addFails = null;
+    await s.look(60);
+    s.issue(13); // a new one comes before the ones that were given up
+    await s.look();
+    expect(s.tasks.map((t) => t.id)).toContain('LIN-ENG-13');
+    await s.look(60);
+    expect(s.tasks).toHaveLength(13);
+    expect(s.links()[uuid(1)]).not.toHaveProperty('gaveUp');
+  });
+
   it('a task with the same id that is not from the issue is never taken for it', async () => {
     const s = setup();
     s.issue(1);
@@ -387,6 +408,25 @@ describe('the issue follows the task', () => {
     expect(s.moves).toEqual([]);
   });
 
+  it('an issue someone else ended is left alone, and one the plugin ended follows a task that is opened again', async () => {
+    for (const type of ['completed', 'canceled', 'duplicate']) {
+      const s = await imported();
+      s.issues[0].state = { type };
+      for (const status of ['running', 'done', 'running']) {
+        s.task('LIN-ENG-1').status = status;
+        await s.changed('LIN-ENG-1');
+      }
+      expect(s.moves, type).toEqual([]);
+      expect(s.issues[0].state.type).toBe(type);
+    }
+    const s = await imported();
+    for (const status of ['done', 'running']) {
+      s.task('LIN-ENG-1').status = status;
+      await s.changed('LIN-ENG-1');
+    }
+    expect(s.moves).toEqual([[uuid(1), 'done'], [uuid(1), 'doing']]);
+  });
+
   it('never runs 60 commands in a minute: the rest waits for the next look, and many open tasks do not stop the import', async () => {
     const s = setup();
     for (let n = 1; n <= 50; n++) s.issue(n);
@@ -410,6 +450,11 @@ describe('when Linear does not do what is asked', () => {
     ['HTTP 503', { status: 503, body: {} }, /HTTP 503/],
     ['the rate limit as HTTP 429', { status: 429, body: LIMITED }, /rate limit/],
     ['the rate limit as HTTP 400', { status: 400, body: LIMITED }, /rate limit/],
+    ['the rate limit as a type, on HTTP 200', { status: 200, body: { errors: [{ extensions: { type: 'Ratelimited' } }] } }, /rate limit/],
+    ['the rate limit in other words', { status: 400, body: { errors: [{ extensions: { code: 'Rate_Limited' } }] } }, /rate limit/],
+    ['a refused key as a type', { status: 400, body: { errors: [{ extensions: { type: 'AuthenticationError' } }] } }, /refused the key/],
+    ['a refused key as a code', { status: 200, body: { errors: [{ extensions: { code: 'AUTHENTICATION_ERROR' } }] } }, /refused the key/],
+    ['a key that may not do it', { status: 200, body: { errors: [{ extensions: { type: 'Forbidden' } }] } }, /refused the key/],
   ])('Linear is down when a task changes state (%s): the change is kept and sent later, newest state only', async (_name, down, why) => {
     const s = await imported();
     s.down = down;

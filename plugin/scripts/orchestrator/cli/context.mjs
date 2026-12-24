@@ -809,8 +809,8 @@ export const readQueueForPlan = () => (fs.existsSync(FILE) ? QA.withArchive(read
 // ---- Auto-accept of proposals (the rules in lib/queueProposals.js) -------------------------------------------
 /** The rules in force (the config's default with the queue's own on top). */
 export const autoAcceptRules = (queue) => PR.rulesFor(CONFIG.proposals?.autoAccept, queue);
-/** What the hard rules need: the protected paths (with the custom helpers' files, like the merge guard) and the plan
- * entries with open legal points (an unreadable plan register only means that check has nothing to stop). */
+/** What the hard rules need: the protected paths (with the custom helpers' files, like the merge guard), the tasks (for what
+ * a pack holds) and the plan entries with open legal points (an unreadable plan register only means that check has nothing to stop). */
 export function autoAcceptContext(queue) {
   let reg = null;
   try {
@@ -822,6 +822,7 @@ export function autoAcceptContext(queue) {
   return {
     protectedPaths: MG.withPaths(base, HELP.customPaths(HELP.helperSetup(CONFIG, queue))),
     openLegalPlans: PR.openLegalPlans(reg),
+    tasks: queue?.tasks ?? [],
   };
 }
 /** Applies the rules inside an edit (the caller holds the lock); `ids` = only these. Returns the accepted ones. */

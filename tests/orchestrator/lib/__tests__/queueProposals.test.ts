@@ -82,6 +82,32 @@ describe('autoAcceptDecision: the hard rules (no setting overrides them)', () =>
     expect(d).toEqual({ accept: false, reason: 'the owner undid an earlier auto-accept' });
   });
 
+  it('never a pack or a host that holds a proposal from a plugin or a GitHub issue, at any depth', () => {
+    const pack = (id: string, merged_from: string[], status = 'proposed') => proposal(id, { status, merged_from, added_by: 'ravenseat batch pack' });
+    const gone = (id: string, extra: Partial<Task> = {}) => proposal(id, { status: 'cancelled', ...extra });
+    const tasks = [
+      gone('H-1', { added_by: 'hook:linear' }),
+      gone('G-1', { added_by: 'issue import agent', folded_into: 'HOST' }),
+      gone('A-1'),
+      gone('A-2'),
+      pack('INNER', ['A-1', 'H-1'], 'cancelled'),
+      pack('OUTER', ['A-2', 'INNER']),
+      proposal('HOST', { merged_from: ['G-1'] }),
+      pack('FINE', ['A-1', 'A-2']),
+      pack('LOST', ['A-1', 'NOT-THERE']),
+      pack('RING', ['RING-2']),
+      pack('RING-2', ['RING'], 'cancelled'),
+    ];
+    const decide = (id: string, ctx: object = { ...CTX, tasks }) => PR.autoAcceptDecision(tasks.find((t) => t.id === id)!, { ...ON, maxEstimateMin: null }, ctx as Record<string, unknown>);
+    expect(decide('OUTER')).toEqual({ accept: false, reason: 'holds H-1, a proposal from a plugin: its text can come from outside, so the owner accepts it' });
+    expect(decide('HOST').reason).toMatch(/^holds G-1, an imported GitHub issue/);
+    expect(decide('LOST').reason).toBe('holds NOT-THERE, which is not in the queue any more, so the owner accepts it');
+    expect(decide('FINE', CTX).accept, 'without the tasks, a part cannot be checked').toBe(false);
+    expect([decide('FINE').accept, decide('RING').accept]).toEqual([true, true]);
+    const queue: Queue = { tasks };
+    expect(PR.applyAutoAccept(queue, ON, CTX).map((x) => x.id)).toEqual(['FINE', 'RING']);
+  });
+
   it('only proposals', () => {
     expect(PR.autoAcceptDecision(proposal('A', { status: 'waiting' }), ON, CTX).accept).toBe(false);
   });
@@ -278,6 +304,19 @@ describe('queue.mjs proposals, add and orchestrator pulse (against a temporary r
     expect(status('A-1')).toBe('proposed');
     expect(run('proposals', 'undo', 'A-1').code).toBe(1);
     expect(run('proposals', 'log', '--json').out).toContain('"undone"');
+
+    // PLUGIN-LINEAR-1: packing a plugin's proposal does not make it one the rules may take. A pack of two agents' is one.
+    for (const [id, by] of [['H-1', 'hook:linear'], ['A-5', 'rev-x'], ['A-6', 'rev-x'], ['A-7', 'rev-x']]) {
+      const q = queue();
+      q.tasks.push({ ...base, id, title: id, class: 'K', status: 'proposed', owned_files: [`src/${id}.ts`], added_by: by, own_track: 'test' });
+      seedQueue(folder, { extra: q });
+    }
+    expect(run('batch', 'pack', 'H-1', 'A-5', '--id', 'PACK-H').error).toBe('');
+    expect(run('batch', 'pack', 'A-6', 'A-7', '--id', 'PACK-A').error).toBe('');
+    expect([status('PACK-H'), status('PACK-A')]).toEqual(['proposed', 'proposed']);
+    expect(run('proposals').out).toMatch(/1 proposal\(s\) fit the rules now: PACK-A /);
+    run('orchestrator', 'pulse', '--session', 'test');
+    expect([status('PACK-H'), status('PACK-A')]).toEqual(['proposed', 'waiting']);
   });
 
   // PLUGIN-LINEAR-1: the real script and the real command line, with a fake Linear loaded in front of the script only.

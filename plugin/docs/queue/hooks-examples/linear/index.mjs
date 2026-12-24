@@ -139,9 +139,11 @@ async function gql(ctx, query, variables) {
     throw new Quiet(`no answer from Linear (${e?.name ?? 'error'})`, { stop: true });
   }
   const errors = Array.isArray(body?.errors) ? body.errors : [];
-  const codes = errors.map((x) => x?.extensions?.code);
-  if (res.status === 429 || codes.includes('RATELIMITED')) throw new Quiet("Linear's rate limit is reached", { stop: true });
-  if (res.status === 401 || res.status === 403 || codes.includes('AUTHENTICATION_ERROR')) throw new Quiet(`Linear refused the key: ${ENV_KEY} is wrong, has expired or may not do this`, { stop: true });
+  // Linear's page names extensions.code ("RATELIMITED"), its own client reads extensions.type ("Ratelimited").
+  const said = errors.flatMap((x) => [x?.extensions?.code, x?.extensions?.type]).map((v) => String(v ?? '').replace(/[\s_]/g, '').toLowerCase());
+  const is = (...names) => names.some((n) => said.includes(n));
+  if (res.status === 429 || is('ratelimited')) throw new Quiet("Linear's rate limit is reached", { stop: true });
+  if (res.status === 401 || res.status === 403 || is('authenticationerror', 'forbidden')) throw new Quiet(`Linear refused the key: ${ENV_KEY} is wrong, has expired or may not do this`, { stop: true });
   if (!res.ok) throw new Quiet(`Linear answered HTTP ${res.status}`, { stop: res.status >= 500 });
   if (errors.length) throw new Quiet('Linear answered with an error');
   if (!isMap(body?.data)) throw new Quiet('Linear answered something other than JSON data', { stop: true });
@@ -168,14 +170,21 @@ async function readIssues(ctx, since) {
   }
 }
 
-/** Moves an issue to the team's first state of the type. A team that has none gives one line, and nothing is guessed. */
+/**
+ * Moves an issue to the team's first state of the type. A team that has none gives one line, and nothing is guessed. An
+ * issue that someone else completed, cancelled or marked as a duplicate is left alone.
+ */
 async function move(id, link, ctx) {
   const issue = (await gql(ctx, Q_STATES(link.want), { id })).issue;
   if (!issue?.id) throw new Quiet('Linear does not have the issue');
-  if (issue.state?.type !== link.want) {
+  const type = issue.state?.type;
+  const endedByOther = ENDED.includes(type) && type !== link.ended;
+  if (type !== link.want && !endedByOther) {
     const states = (issue.team?.states?.nodes ?? []).filter((s) => s?.id).sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
     if (!states.length) ctx.tell(`${link.issue} was not moved: its team has no state of the type "${link.want}"`);
     else if (!(await gql(ctx, M_MOVE, { id, input: { stateId: states[0].id } })).issueUpdate?.success) throw new Quiet('Linear did not move the issue');
+    else if (ENDED.includes(link.want)) link.ended = link.want;
+    else delete link.ended;
   }
   settle(link);
 }
@@ -324,6 +333,7 @@ async function importOne(issue, ctx) {
   }
   delete link.pending;
   delete link.tries;
+  delete link.gaveUp;
   await ctx.save();
 }
 
@@ -332,14 +342,18 @@ async function importNew(ctx, place) {
   const issues = await readIssues(ctx, place.all ? null : place.since);
   const { links } = ctx.data;
   const isNew = (n) =>
-    (!links[n.id] || (links[n.id].pending && !links[n.id].gaveUp)) &&
+    (!links[n.id] || links[n.id].pending) &&
     !ENDED.includes(n.state?.type) &&
     !ctx.synced.has(n.id) &&
     !ctx.synced.has(n.identifier) &&
     !/^Ravenseat task \S+ \(class /.test(String(n.description ?? '')); // what linear-sync writes in an issue it makes
-  const fresh = issues.filter(isNew).reverse(); // the one that waited longest first
+  const open = issues.filter(isNew).reverse(); // the one that waited longest first
+  const gaveUp = (n) => links[n.id]?.gaveUp;
+  const fresh = open.filter((n) => !gaveUp(n));
+  // The cause can be gone, so the hourly look tries those that were given up again: in the room that is left, in turn.
+  const again = place.all ? open.filter(gaveUp).sort((a, b) => gaveUp(a) - gaveUp(b)) : [];
   let left = fresh.length > IMPORT_MAX;
-  for (const n of fresh.slice(0, IMPORT_MAX)) {
+  for (const n of [...fresh, ...again].slice(0, IMPORT_MAX)) {
     try {
       await importOne(n, ctx);
     } catch (e) {
@@ -354,8 +368,8 @@ async function importNew(ctx, place) {
         ctx.problem(`${n.identifier} was not imported: ${reason(e)}`);
         left = true;
       } else {
-        link.gaveUp = true;
-        ctx.tell(`${n.identifier} is given up after ${TRIES} tries to import it: ${reason(e)}`);
+        if (!link.gaveUp) ctx.tell(`${n.identifier} is given up after ${TRIES} tries to import it, and tried again once an hour: ${reason(e)}`);
+        link.gaveUp = ctx.now();
       }
     }
   }

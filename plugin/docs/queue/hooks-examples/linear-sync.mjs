@@ -606,7 +606,7 @@ export async function run(e, { env = process.env, send = fetch, root, now = Date
   const taken = job.event === 'task.added' ? takenByPlugin(project, job) : null;
   if (taken) return `${NAME}: ${taken} belongs to the linear plugin, nothing sent`;
   try {
-    return `${NAME}: ${await withLinks(linkFile(project), job,contextFor(cfg, { send, now, sleep }))}`;
+    return `${NAME}: ${await withLinks(linkFile(project), job, contextFor(cfg, { send, now, sleep }))}`;
   } catch (err) {
     return `${NAME}: ${reason(err)}`;
   }
