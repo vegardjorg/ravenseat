@@ -165,7 +165,12 @@ ravenseat triage <id> --verdict ready|done|stale|adjust [--note "<the agent's no
 - **ready:** the task can start (the next `fill`).
 - **adjust:** the note is added to the mission (`TRIAGE adjust (<date>): ...` in the track block's additions), then
   the task can start.
-- **done / stale** (the note is required): never closed by itself. An owner question `triage-<id>` is registered
+- **stale, on a task the queue made itself** (`added_by` is `ci watch` or `inspection agent`): it closes without a question
+  when the note has evidence that holds. Every `<path>:<line>` must be on the base branch and every commit must be in it.
+  The command prints `CLOSED AS STALE`: list that closing in the round text to the owner
+  (`ravenseat set <id> waiting` puts the task back). It is asked about as below when the owner approved or was asked about it,
+  when it is held or waits on something, when another task depends on it, or while a CI red is open for a CI task.
+- **done / every other stale** (the note is required): never closed by itself. An owner question `triage-<id>` is registered
   with the choices "Close as done" (or stale), "Keep and start anyway" and "Rewrite"; the task waits on it.
   `ravenseat resolve triage-<id> --choice 1` cancels the task (`ravenseat set <id> waiting` puts it back), 2 makes it startable, 3
   parks it so the owner can `ravenseat edit` the mission and `ravenseat continue` it.

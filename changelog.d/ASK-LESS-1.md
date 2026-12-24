@@ -1,0 +1,1 @@
+Changed: You get fewer needless questions: a finding you answered is not asked about again once its own reviewer names it as fixed, "do not name X" is no longer read as a ban on changing X, a question about a guard change names the protected files your one answer adds, and a stale task the queue made itself closes when its evidence holds and is listed for you.

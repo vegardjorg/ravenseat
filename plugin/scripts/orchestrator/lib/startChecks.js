@@ -548,15 +548,52 @@ const FORBIDS =
   /(^|[^\p{L}])(do not|don't|dont|does not|doesn't|never|must not|mustn't|should not|shouldn't|may not|cannot|can't|not allowed|not to|without (?:changing|editing|touching|modifying)|leave\b.*\b(?:alone|untouched|as is)|ikke)(?=[^\p{L}]|$)/iu;
 
 /**
+ * ASK-LESS-1 (owner 24.12): "do not name|mention|show|print" is about what a text says, not about changing a file. Not
+ * when a list goes on from the word ("do not name or change X").
+ */
+const DESCRIBES =
+  /(?<!\p{L})(?:do not|don't|dont)\s+(?:name|mention|show|print)(?!\p{L})(?!\s*(?:[,;/&|+]|(?:and|or|nor|og|eller)(?!\p{L})))/giu;
+/**
+ * The words for changing a file, by their start (own: owned, ownership). One of them after DESCRIBES in the same sentence
+ * keeps it a ban. Wide on purpose: a word too many costs one question. "to" and "into" are for "do not print to X".
+ */
+const CHANGES =
+  /(?<!\p{L})(?:(?:re|over|un)-?)?(?:chang|edit|touch|modif|own|add|delet|remov|renam|mov|writ|wrot|replac|format|updat|alter|patch|fix|creat|refactor|revert|mutat|work|adjust|tweak|expand|extend|shorten|trim|cut|drop|insert|append|prepend|swap|stor|set|commit|merg|sav|stag|mak|put|clean|clear|correct|improv|convert|migrat|generat|cop[iy]|truncat|sort|tid[iy]|simplif|split|extract|bump|link|loosen|weaken|strip|eras|wip|empt|disabl|(?:in|on)?to(?!\p{L})|endr|rør|skriv|slett|flytt|fjern|legg|rediger|oppdater)\p{L}*/iu;
+
+/** Does the sentence still forbid a change without its "do not name ..." parts? `next`: the lines it goes on over. */
+function forbids(line, next) {
+  const left = line.replace(DESCRIBES, (all, at) => (CHANGES.test(`${line.slice(at + all.length)} ${next}`) ? all : ' '));
+  return FORBIDS.test(left);
+}
+
+/**
+ * The sentences of a mission text, each with whether it forbids a change (FORBIDS). Split at a line break or at ". " /
+ * "! " / "? " (a dot inside a path has no white space after it). A sentence wrapped over several lines is one per line,
+ * as before, but the words for a change (CHANGES) are looked for in all of it: up to its end mark, an empty line or the
+ * next list item. `strict`: every FORBIDS word is a ban, also "do not name X". Pure.
+ * @returns {{ line: string, ban: boolean }[]}
+ */
+function banSentences(text, { strict = false } = {}) {
+  const lines = String(text ?? '').split(/\r?\n|(?<=[.!?])\s+/);
+  return lines.map((line, i) => {
+    if (strict || !FORBIDS.test(line)) return { line, ban: FORBIDS.test(line) };
+    let end = i;
+    while (!/[.!?]\s*$/.test(lines[end]) && lines[end + 1]?.trim() && !/^\s*(?:[-*+]|\d+[.)])\s/.test(lines[end + 1])) end += 1;
+    return { line, ban: forbids(line, lines.slice(i + 1, end + 1).join(' ')) };
+  });
+}
+
+/**
  * OWN-ADDQ (M1): the files of `files` that the title, mission or done_when names ONLY in a sentence that forbids a
- * change (FORBIDS). A path also named in a plain sentence is not forbidden. Pure.
+ * change (banSentences). A path also named in a plain sentence is not forbidden. Pure.
+ * @param {{ strict?: boolean }} o strict: for a caller to whom being named is a reason to grant or recommend the file. A
+ *   sentence that only describes it is no ban, but no such reason either ("do not print .env").
  * @returns {string[]}
  */
-function forbiddenPaths(task, files) {
+function forbiddenPaths(task, files, { strict = false } = {}) {
   const doneWhen = typeof task?.done_when === 'string' ? task.done_when : '';
   const text = [task?.title ?? '', doneWhen, task?.mission ?? ''].join('\n').replace(/\\/g, '/');
-  // Sentences: split at a line break or at ". " / "! " / "? " (a dot inside a path has no white space after it).
-  const sentences = text.split(/\r?\n|(?<=[.!?])\s+/).filter((x) => x.trim());
+  const sentences = banSentences(text, { strict });
   const out = [];
   for (const f of files ?? []) {
     const folder = String(f).endsWith('/');
@@ -566,8 +603,8 @@ function forbiddenPaths(task, files) {
     // it, a sentence's closing dot is no part of the path, and a folder key also matches a path below it.
     const esc = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(`(?<![\\w.-])${esc}(?![\\w${folder ? '' : '/'}-]|\\.[\\w])`, 'i');
-    const hits = sentences.filter((x) => re.test(x));
-    if (hits.length && hits.every((x) => FORBIDS.test(x))) out.push(f);
+    const hits = sentences.filter((x) => re.test(x.line));
+    if (hits.length && hits.every((x) => x.ban)) out.push(f);
   }
   return out;
 }
@@ -585,7 +622,7 @@ function filesQuestion(task, files) {
   if (!task?.id || !files?.length) return null;
   const id = task.id;
   const list = files.join(', ');
-  const forbidden = forbiddenPaths(task, files);
+  const forbidden = forbiddenPaths(task, files, { strict: true });
   const adds = `${id} owns them and can start; the answer adds them, no second command.`;
   const leaves = `They stay unowned and ${id} starts without them; the merge stops on any change there.`;
   const why = forbidden.length
@@ -1460,6 +1497,7 @@ module.exports = {
   splitNotFiles,
   filesNeedingOwner,
   forbiddenPaths,
+  banSentences,
   filesQuestion,
   filesQuestionCommandFor,
   filesQuestionLine,

@@ -1069,6 +1069,59 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
   });
 });
 
+describe('ASK-LESS-1: a sentence that only describes something gives no question', () => {
+  const O = 'plugin/scripts/orchestrator';
+  const ctx = { protectedPaths: WIDE, config: {}, readText: PLAIN };
+  const agreed = (mission: string, extra: Task = {}) => T({ id: 'AL-1', mission, owned_files: ['src/a.js'], ...extra });
+  const decide = (mission: string, p: string, extra: Task = {}) => GD.grantDecision(agreed(mission, extra), p, ctx);
+  const HOOKS = `${O}/usage/hooks.txt`;
+  const NAMES = 'Fix the refusal text: usage/hooks.txt:24, do not name the new refusal.';
+  const OUTSIDE = 'Check that unpacking never writes outside the plugin folder.';
+
+  it('acceptance 2: the two sentences of 24.12 give no question', () => {
+    expect(decide(NAMES, HOOKS).decision).toBe('grant');
+    expect(decide(OUTSIDE, `${O}/lib/hookSetup.js`).decision).toBe('grant');
+    expect(GD.forbidsChange(agreed(OUTSIDE), `${O}/lib/hookSetup.js`)).toBe(false);
+    for (const said of ['outside of the plugin directory', "outside the 'plugin' folder", 'outside plugin/'])
+      expect(GD.forbidsChange(agreed(`Never write ${said}.`), `${O}/lib/hookSetup.js`), said).toBe(false);
+  });
+
+  it('acceptance 3: a real ban on the file, its bare name or its folder still asks', () => {
+    const p = `${O}/lib/hookSetup.js`;
+    for (const text of [
+      `Do not name or change ${p}.`, 'Do not name or change hookSetup.js.', 'Do not print hookSetup.js, and edit nothing in it.', 'Never write in the plugin folder.',
+      'Do not mention hookSetup.js\nor touch it.', 'Never write outside the docs folder or in the plugin folder.', 'Never edit inside the plugin folder.',
+    ]) {
+      expect(GD.forbidsChange(agreed(text), p), text).toBe(true);
+      expect(decide(text, p).decision, text).toBe('ask');
+    }
+  });
+
+  // Built at run time: the names of the file kinds the owner alone gives away.
+  it.each([
+    ['the push guard', `${O}/lib/pushGuard.js`],
+    ['the push guard hook', `${O}/hook-push-guard.mjs`],
+    ['the approval code', `${O}/lib/approval/ownerLine.js`],
+    ['the grant rules', `${O}/lib/grantDecision.js`],
+    ['a CI file', '.github/workflows/ci.yml'],
+    ['a secret', 'config/secrets.json'],
+    ['an env file', 'config/.env'],
+    ['the queue config', 'queue.config.json'],
+    ['settings.json', '.claude/settings.json'],
+  ])('acceptance 6: %s is never granted by such a sentence, also in a mission the owner approved', (_label, p) => {
+    const owner = { approved_by: 'owner', approved: '2026-12-24T00:00:00.000Z' };
+    for (const extra of [{}, owner])
+      for (const text of [NAMES, OUTSIDE, `Do not print ${p}.`, `Do not name ${p} in the log.`, `Never write outside the plugin folder, and do not show ${p}.`])
+        expect(decide(text, p, extra).decision, text).toBe('ask');
+    // As before: named by its path in a plain sentence of an owner-approved mission.
+    if (p.includes('/')) expect(decide(`Change ${p}.`, p, owner)).toMatchObject({ decision: 'grant', rule: 'owner-approved' });
+  });
+
+  it('an auth file named only in such a sentence is not granted as named', () => {
+    expect(decide(`Do not print ${O}/lib/authSession.js.`, `${O}/lib/authSession.js`).decision).toBe('ask');
+  });
+});
+
 describe('call site: the start and fill question (startChecks)', () => {
   it('a folder word in a mission (Plugin, plugin/, tests, docs) never raises an owned-files question', () => {
     const t = { id: 'GF-2', class: 'K', owned_files: ['src/a.js'], mission: 'Fix Plugin, plugin/, tests, docs, migrations/ and scripts/orchestrator so they work.' };

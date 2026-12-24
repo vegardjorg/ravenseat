@@ -585,9 +585,12 @@ function capQuestionId(id, used, part = 1) {
  *   route?: string, classes?: string[], auto?: boolean, note?: string|null, reason?: string, hardCap?: number,
  *   covered?: string[], openText?: string|null }} covered: the owner-call findings an answered question named, for this
  *   round or an earlier one (capQuestion leaves them out); openText: the text of the question already open under questionId,
- *   which capQuestion keeps; `carried: true`: allowed by the owner's answers to earlier rounds only (byOwner is then false)
+ *   which capQuestion keeps; `carried: true`: allowed by the owner's answers to earlier rounds only (byOwner is then false);
+ *   guardFiles: per security-design finding, the protected files a guard change needs (guardFilesOf)
+ * `fixed` (ASK-LESS-1): the open findings their own reviewer's newest report names as fixed (ownerCallYes). Without it the
+ * owner is asked as before.
  */
-function fixCap(o, queue, cfg = {}, { route = false, causes = null } = {}) {
+function fixCap(o, queue, cfg = {}, { route = false, causes = null, fixed = [] } = {}) {
   const used = fixRoundsUsed(o);
   const max = maxFixRoundsFor(o, cfg);
   const questionId = capQuestionId(o?.id, used);
@@ -599,7 +602,7 @@ function fixCap(o, queue, cfg = {}, { route = false, causes = null } = {}) {
   const ER = require('./errorRoute.js');
   const d = ER.decide(Array.isArray(causes) ? causes : ER.causesOf(o), { used, max, cfg });
   const ask = d.route === 'owner';
-  const call = d.reason === 'owner-call' ? ownerCallYes(o, queue, cfg, used, causes) : null;
+  const call = d.reason === 'owner-call' ? ownerCallYes(o, queue, cfg, used, causes, fixed) : null;
   const yes = call ? call.yes : ask ? ownerYes(o, queue, cfg, questionId, used, { causes, unknownAsks: ER.setup(cfg).mode === 'ask' }) : null;
   // FIXCAP-ONCE-1: only answers from earlier rounds cover it. That is no new owner word for this round, so byOwner stays
   // false (the plateau still looks at a stalled agent), unless a question of this round is open, which resume then withdraws.
@@ -611,6 +614,7 @@ function fixCap(o, queue, cfg = {}, { route = false, causes = null } = {}) {
     reached,
     covered: call?.covered ?? [],
     openText: ask && !yes ? openQuestionText(o, queue, call?.questionId ?? questionId, !!call) : null,
+    guardFiles: call && !yes ? guardFilesOf(o, queue, cfg) : {},
     questionId: yes ?? call?.questionId ?? questionId,
     allowed: !ask || !!yes,
     byOwner: !!yes && !kept,
@@ -621,7 +625,8 @@ function fixCap(o, queue, cfg = {}, { route = false, causes = null } = {}) {
     hardCap: d.hardCap,
     auto,
     note: kept
-      ? `Fix round ${used + 1} without a new owner question: the owner answered ${yes} about the findings that need the owner, and they have not changed.`
+      ? `Fix round ${used + 1} without a new owner question: the owner answered ${yes} about the findings that need the owner, and they have not changed.${
+          call.fixed.length ? ` Their own reviewer names ${call.fixed.join(', ')} as fixed; the merge gate still counts what is open.` : ''}`
       : auto ? d.note : null,
   };
 }
@@ -812,10 +817,13 @@ function answerLasts(o, queue, id) {
  * findings stay, unless it is a refusal or a limit (endsOlder), which ends them all. The plateau question of a round (lib/fixPlateau.js), this one's too, counts as a refusal the
  * same way; a yes to it covers no finding. A question that is missing, unanswered, closed by the system, another task's (a
  * cut id can be the same) or without a stamp on every finding covers nothing, so the owner is asked.
- * @returns {{ refused: string|null, asked: Map<string, string> }} asked: `<key> <stamp>` to the id of the newest question
+ * @returns {{ refused: string|null, asked: Map<string, string>, worded: Map<string, string> }} asked: `<key> <stamp>` to
+ *   the id of the newest question. worded (ASK-LESS-1): the same for the owner's answers that do not last only for their
+ *   added words; ownerCallYes counts one when the finding's own reviewer now says it is fixed
  */
 function earlierAnswers(o, queue, used) {
   const asked = new Map();
+  const worded = new Map();
   const again = new Set();
   const resolved = new Set(queue?.resolved ?? []);
   const answered = (id) => {
@@ -832,19 +840,20 @@ function earlierAnswers(o, queue, used) {
     if (answered(plateau)) ids.push(plateau);
     const byOwner = ids.filter((id) => OWNER_BY.has(queue.resolutions[id].by));
     const no = byOwner.find((id) => !answerAllowsRound(queue, id));
-    if (no) return { refused: newest ? no : null, asked };
+    if (no) return { refused: newest ? no : null, asked, worded };
     const own = ids.filter((id) => !answerLasts(o, queue, id));
-    if (own.some((id) => endsOlder(o, queue, id))) return { refused: null, asked };
+    if (own.some((id) => endsOlder(o, queue, id))) return { refused: null, asked, worded };
     // The newest part of the round first.
     for (const id of [...ids].reverse()) {
       const list = askedList(queue.question[id]);
-      if (own.includes(id)) for (const x of list) again.add(x.name);
-      else if (id !== plateau && byOwner.includes(id) && list.every((x) => x.stamp))
-        for (const x of list) if (!again.has(x.name) && !asked.has(`${x.name} ${x.stamp}`)) asked.set(`${x.name} ${x.stamp}`, id);
+      const into = own.includes(id) ? worded : asked;
+      if (id !== plateau && byOwner.includes(id) && list.every((x) => x.stamp))
+        for (const x of list) if (!again.has(x.name) && !into.has(`${x.name} ${x.stamp}`)) into.set(`${x.name} ${x.stamp}`, id);
+      if (into === worded) for (const x of list) again.add(x.name);
     }
     if (byOwner.length) newest = false;
   }
-  return { refused: null, asked };
+  return { refused: null, asked, worded };
 }
 
 /**
@@ -852,11 +861,16 @@ function earlierAnswers(o, queue, used) {
  * below errorRoute.hardCap those of earlier rounds (earlierAnswers), must together name every such open finding. The ones
  * left get one question, under the next free id. A refusing answer ("Take it over", "Cancel the task") in the newest
  * answered round stops the round. A cause that is no open finding has no name: only an answer for this round covers it.
- * @returns {{ yes: string|null, questionId: string, covered: string[], earlier?: boolean }} earlier: the yes is made of
- *   answers from earlier rounds only
+ * ASK-LESS-1 (owner 24.12): an earlier answer with added words, which lasts for its own round only, still covers a finding
+ * in `fixed`: its own reviewer's newest report names it on a FIXED line (cli/reviewItem.mjs ownFixedKeys). The owner has
+ * nothing new to decide there. It closes nothing: the finding is open until the merge gate's own rules close it.
+ * @returns {{ yes: string|null, questionId: string, covered: string[], earlier?: boolean, fixed?: string[] }} earlier: the
+ *   yes is made of answers from earlier rounds only; fixed: the findings covered only because their reviewer says so
  */
-function ownerCallYes(o, queue, cfg, used, causes) {
+function ownerCallYes(o, queue, cfg, used, causes, fixed = []) {
   const ER = require('./errorRoute.js');
+  const saidFixed = new Set((Array.isArray(fixed) ? fixed : []).map((k) => String(k).toLowerCase()));
+  const byReview = [];
   const covered = new Set();
   const said = [];
   let questionId = capQuestionId(o?.id, used);
@@ -868,19 +882,22 @@ function ownerCallYes(o, queue, cfg, used, causes) {
   }
   // A refusal or a limit given to this round's own question ends the older answers at once, as one in an earlier round does:
   // never an answer that lasts. endsOlder first: it takes a question with no stored answer, answerLasts does not.
-  const before = said.some((id) => endsOlder(o, queue, id) && !answerLasts(o, queue, id)) ? { refused: null, asked: new Map() } : earlierAnswers(o, queue, used);
+  const before = said.some((id) => endsOlder(o, queue, id) && !answerLasts(o, queue, id)) ? { refused: null, asked: new Map(), worded: new Map() } : earlierAnswers(o, queue, used);
   if (!said.length && before.refused) return { yes: null, questionId: before.refused, covered: [] };
   const belowHardCap = used < ER.setup(cfg).hardCap;
   const calls = ER.ownerCalls(o);
   const old = new Set();
   for (const x of belowHardCap ? calls : []) {
     // Every open finding under the key must be one that was asked about: capQuestion leaves covered findings out by key.
-    const ids = calls.filter((y) => y.key === x.key).map((y) => before.asked.get(`${y.key} ${findingStamp(y)}`));
+    const same = calls.filter((y) => y.key === x.key).map((y) => `${y.key} ${findingStamp(y)}`);
+    const worded = saidFixed.has(String(x.key).toLowerCase()) ? before.worded : new Map();
+    const ids = same.map((k) => before.asked.get(k) ?? worded.get(k));
     if (!x.key || covered.has(x.key) || ids.includes(undefined)) continue;
     covered.add(x.key);
+    if (same.some((k) => !before.asked.has(k))) byReview.push(x.key);
     for (const id of ids) old.add(id);
   }
-  const out = (yes, earlier = false) => ({ yes, questionId, covered: [...covered], earlier });
+  const out = (yes, earlier = false) => ({ yes, questionId, covered: [...covered], earlier, fixed: byReview });
   const isOpen = (c) => c?.source === 'finding' && calls.some((x) => x.class === c.class && x.text === c.text);
   const nameless = (Array.isArray(causes) ? causes : ER.causesOf(o)).some((c) => ER.route(ER.classify(c)) === 'owner' && !isOpen(c));
   if ((said.length || (old.size && !nameless)) && calls.every((x) => covered.has(findingName(x))))
@@ -995,6 +1012,40 @@ function findingWords(x) {
   if (!t) return `Finding ${key} (no text, read it in the review).`;
   const cut = t.length > DESIGN_TEXT_MAX ? `${t.slice(0, DESIGN_TEXT_MAX - 3)}...` : t;
   return `Finding ${key}: ${cut}${/[.!?]$/.test(cut) ? '' : '.'}`;
+}
+
+/** At most this many protected files in one guard change question; the rest are asked about as before. */
+const GUARD_FILES_MAX = 10;
+/** What the text of a question may hold (logic/questions.js QUESTION_MAX_TEXT). */
+const CARD_TEXT_MAX = 4000;
+/**
+ * ASK-LESS-1 (owner 24.12): the protected files a guard change needs, so the question about it can name them and the one
+ * answer covers both. Per open security-design finding: the file it is on, and the paths with a folder in its text, that
+ * are protected and that the task does not own. Left out are a file no answer can give (no valid path, a hotspot, another
+ * active task's: resolve refuses the whole answer then) and an env, key or credentials file, which no guard change needs.
+ * The files are the reviewer's words, so the owner reads each name before one is added. Pure.
+ * @returns {Record<string, string[]>} finding name to files
+ */
+function guardFilesOf(o, queue, cfg = {}) {
+  const OFA = require('./ownedFilesAdd.js');
+  const GD = require('./grantDecision.js');
+  const H = require('./hotspots.js');
+  const list = OFA.protectedList(cfg?.protectedPaths);
+  const hotspots = H.hotspotsOf(cfg ?? {});
+  // Only the refusals are read here: the owner decides the rest, so nothing is looked up in git.
+  const facts = { tasks: queue?.tasks ?? [], protectedPaths: list, isHotspot: (p) => H.isHotspot(p, hotspots), readText: () => null, realPath: (p) => p };
+  const needs = (p) =>
+    p && !p.endsWith('/') && /^[\w.@+/-]+$/.test(p) && OFA.isProtected(p, list) && !GD.isSecretFile(p) &&
+    GD.grantDecision(o, p, { ...facts, config: { merge: { autoAgreed: false } } }).decision === GD.ASK;
+  const out = {};
+  for (const x of require('./errorRoute.js').ownerCalls(o)) {
+    if (x.cls !== 'security-design') continue;
+    const inText = String(x.text ?? '').split(/[\s,;()[\]{}<>`'"|]+/).filter((w) => /[^/]\/[^/]/.test(w) && /\.[A-Za-z][A-Za-z0-9]{0,7}(?:[:.!?]|$)/.test(w));
+    const files = [x.file, ...inText].map((w) => OFA.norm(String(w ?? '').replace(/(?::\d+(?:-\d+)?)+(?=\D*$)/, '').replace(/[.:!?]+$/, '')));
+    const name = findingName(x);
+    out[name] = [...new Set([...(out[name] ?? []), ...files.filter(needs)])];
+  }
+  return out;
 }
 
 /**
@@ -1136,8 +1187,40 @@ function stuckLines(id, questionId, finding = false) {
   };
 }
 
-/** The owner question (the input for queueLogic.setQuestion) when the cap is reached or a cause needs the owner. */
-function capQuestion(o, cap, { lastFailure = null } = {}) {
+/**
+ * ASK-LESS-1: the guard change question with the protected files the change needs named in it (cap.guardFiles, for the
+ * findings the question quotes), and the action that adds exactly those files under the change-the-guard choice alone
+ * (lib/questionActions.js; resolve applies it only for the owner's own answer). Only as many as the text has room for.
+ * @param {string} text the question before its last sentence `about`
+ * @returns {{ text: string, actions: object|null }}
+ */
+function withGuardFiles(o, cap, calls, text, about) {
+  const all = [...new Set(calls.flatMap((x) => cap.guardFiles?.[findingName(x)] ?? []))].slice(0, GUARD_FILES_MAX);
+  const says = (files) =>
+    ` "${DESIGN_CHOICES[1]}" also gives ${o.id} the protected file${files.length === 1 ? '' : 's'} the change needs: ${files.join(', ')}. No other choice adds a file.`;
+  while (all.length && `${text}${says(all)}${about}`.length > CARD_TEXT_MAX) all.pop();
+  if (!all.length) return { text: `${text}${about}`, actions: null };
+  return { text: `${text}${says(all)}${about}`, actions: { [DESIGN_CHOICES[1]]: { task: o.id, addFiles: all } } };
+}
+
+/**
+ * ASK-LESS-1: writes the cap question to the queue (queueLogic.setQuestion) with the files of a guard change named, and
+ * the action beside it, which setQuestion does not take. A question that is still open keeps its text and its action.
+ * @returns {{ set: string[], error: string[] }} setQuestion's answer
+ */
+function registerCapQuestion(queue, o, cap, { lastFailure = null } = {}) {
+  const { actions, ...card } = capQuestion(o, cap, { lastFailure, files: true })[cap.questionId];
+  const keep = cap.openText ? queue.question?.[cap.questionId]?.actions : actions;
+  const s = require('./logic/questions.js').setQuestion(queue, { [cap.questionId]: card });
+  if (!s.error.length && keep) queue.question[cap.questionId].actions = keep;
+  return s;
+}
+
+/**
+ * The owner question (the input for queueLogic.setQuestion) when the cap is reached or a cause needs the owner. `files`:
+ * for registerCapQuestion alone, which writes the `actions` the text then speaks of.
+ */
+function capQuestion(o, cap, { lastFailure = null, files = false } = {}) {
   // Already asked and still open: the same text again, so setQuestion keeps every field of it.
   if (cap?.openText) return { [cap.questionId]: { type: 'question', text: cap.openText } };
   // The owner-call findings no answer for this round covers yet, as many as the question quotes; it ends with their keys
@@ -1152,7 +1235,10 @@ function capQuestion(o, cap, { lastFailure = null } = {}) {
     : '';
   const design = designQuestion(o, cap, calls, { lastFailure });
   // The source stays the cap's: roundQuestionIds finds the task's own round questions by it.
-  if (design) return { [cap.questionId]: { type: 'question', source: `fix-round cap (${o.id})`, ...design, text: `${design.text}${about}` } };
+  if (design) {
+    const { text, actions } = files ? withGuardFiles(o, cap, calls, design.text, about) : { text: `${design.text}${about}`, actions: null };
+    return { [cap.questionId]: { type: 'question', source: `fix-round cap (${o.id})`, ...design, text, ...(actions ? { actions } : {}) } };
+  }
   const classes = calls.length ? [...new Set(calls.map((x) => x.cls))] : cap.classes;
   const why = `${lastFailure ? ` The last check: ${lastFailure}.` : ''}${routeWhy({ ...cap, classes })}`;
   return {
@@ -1247,6 +1333,7 @@ module.exports = {
   closedRoundLine,
   withdrawnRoundLine,
   capQuestion,
+  registerCapQuestion,
   askedAbout,
   STUCK_CHOICES,
   stuckLines,

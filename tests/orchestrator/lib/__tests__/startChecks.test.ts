@@ -235,6 +235,47 @@ describe('OWN-1 P3: PS-1 on the six real missions', () => {
   });
 });
 
+describe('ASK-LESS-1: a sentence that only describes something is no ban', () => {
+  const X = 'plugin/usage/hooks.txt';
+  const banned = (mission: string, o?: object) => SC.forbiddenPaths({ mission }, [X], o).length === 1;
+
+  it('acceptance 2: "do not name|mention|show|print" is no ban', () => {
+    expect(banned(`${X}:24, do not name the new refusal.`)).toBe(false);
+    for (const v of ['name', 'mention', 'show', 'print']) for (const no of ['do not', "don't", 'Do not']) expect(banned(`${X}: ${no} ${v} the refusal.`), `${no} ${v}`).toBe(false);
+  });
+
+  it.each([
+    'change', 'edit', 'touch', 'modify', 'own', 'add', 'delete', 'remove', 'rename', 'move', 'write', 'replace', 'rewrite', 'reformat', 'overwrite',
+    'update', 'alter', 'patch', 'fix', 'create', 'refactor', 'revert', 'copy', 'tidy', 'loosen', 'commit', 'clean', 'extend',
+  ])('acceptance 3: "%s" stays a ban, alone, in a list and later in the sentence', (v) => {
+    for (const text of [
+      `Do not ${v} ${X}.`, `Never ${v} ${X}.`, `Do not name or ${v} ${X}.`, `Do not name, show or ${v} ${X}.`, `Do not ${v} or name ${X}.`,
+      `Do not print ${X} and ${v} nothing in it.`, `Do not mention ${X},\nor ${v} it.`,
+    ])
+      expect(banned(text), text).toBe(true);
+  });
+
+  it('a list after the word, "print to", another ban word, and a word that is not on the short list stay a ban', () => {
+    for (const text of [
+      `Do not name/touch ${X}.`, `Do not show, or in any way use, ${X}.`, `Do not print to ${X}.`, `Do not print anything into ${X}.`,
+      `Do not name ${X}, and never go near it.`, `Do not name ${X}; leave ${X} alone.`, `Never name ${X}.`, `${X} must not show the key.`, `Do not run ${X}.`,
+      `Do not names ${X}.`,
+    ])
+      expect(banned(text), text).toBe(true);
+  });
+
+  it('the next sentence, an empty line or a list item ends the search for a changing word', () => {
+    for (const next of [' Change lib/a.js.', '\n\nChange lib/a.js.', '\n- Change lib/a.js.', '\n2. Change lib/a.js.'])
+      expect(banned(`Do not name the refusal in ${X}${next.startsWith(' ') ? '.' : ''}${next}`), JSON.stringify(next)).toBe(false);
+  });
+
+  it('strict reads every "do not" as before, and the files question still recommends to leave such a file out', () => {
+    expect(banned(`Do not print ${X}.`, { strict: true })).toBe(true);
+    const q = SC.filesQuestion({ id: 'T1', mission: 'Do not print config/secrets.json.' }, ['config/secrets.json']);
+    expect(q.question.recommendation).toBe(q.question.choices[1]);
+  });
+});
+
 describe('PS-2: empty owned_files', () => {
   it('warns for K, D and D+, not for U', () => {
     for (const c of ['K', 'D', 'D+']) expect(SC.emptyOwnershipLine(task({ class: c }), {})).toMatch(/^WARNING: T1: /);

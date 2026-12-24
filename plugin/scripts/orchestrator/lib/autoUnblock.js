@@ -170,9 +170,12 @@ function waitKindOf(o, parts = {}) {
 /**
  * AUTO-PARK-2 (owner 16.12 on a file grant): is the card a FILE GRANT for the task (an `actions` entry, lib/questionActions.js,
  * that adds files to it)? Such an owner wait parks at once, with no OWNER_WAIT_MIN.
+ * ASK-LESS-1: never a fix-round question (lib/doneCheck.js registerCapQuestion): it asks what a guard should do, and the
+ * files only follow one choice. "Keep the guard" is no declined grant, so the task goes on after it as before.
  */
 function grantCard(card, id) {
   const acts = card?.actions;
+  if (/^fix-round cap \(/.test(String(card?.source ?? ''))) return false;
   if (!acts || typeof acts !== 'object') return false;
   return Object.values(acts).some((a) => a?.task === id && Array.isArray(a.addFiles) && a.addFiles.length > 0);
 }
