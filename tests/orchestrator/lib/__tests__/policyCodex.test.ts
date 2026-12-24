@@ -285,6 +285,53 @@ describe('review round 2: each of these got past the second version', () => {
   });
 });
 
+describe('review round 3: each of these got past the third version', () => {
+  describe('a folder change inside a nested shell string, or with an option after cd', () => {
+    const LINES: [string, (file: string) => string][] = [
+      ['bash -lc', (file) => `bash -lc "cd docs && cat ${file}"`],
+      ['pwsh -Command', (file) => `pwsh -Command "cd docs; Get-Content ${file}"`],
+      ['Set-Location -Path', (file) => `Set-Location -Path docs; Get-Content ${file}`],
+      ['Set-Location -Path:', (file) => `Set-Location -Path:docs; Get-Content ${file}`],
+      ['cd -P', (file) => `cd -P docs && cat ${file}`],
+    ];
+    beforeEach(() => {
+      settings.privatePaths = [{ path: 'docs/notes/', read: false }];
+    });
+
+    it.each(LINES)('%s: a private file is refused, another one passes', async (_, line) => {
+      await denied('Bash', { command: line('notes/a.txt') }, /private/);
+      await passes('Bash', { command: line('guide/a.txt') });
+    });
+
+    it('the same line as a list of words', async () => {
+      const words = (file: string) => ['bash', '-lc', `cd docs && cat ${file}`];
+      for (const tool of ['shell', 'Bash']) {
+        await denied(tool, { command: words('notes/a.txt') }, /private/);
+        await passes(tool, { command: words('guide/a.txt') });
+      }
+    });
+  });
+
+  it.each([
+    ["bash ends $'..' after an escaped quote", "git commit -m $'a\\' -m ' > ~/.codex/hooks.json -m 'c d'"],
+    ['PowerShell escapes a quote with a backtick', 'git commit -m "a `" -m " > ~/.codex/hooks.json -m "c d"'],
+    ['a body after <<', "git commit -F - <<X -m 'a b\nX\necho x > ~/.codex/hooks.json ; echo 'c d'"],
+  ])('a line whose quotes neither reading is sure of is judged whole: %s', async (_, command) => {
+    await denied('Bash', { command }, /Hook guard/);
+  });
+
+  it('an ordinary commit text with a backtick or << that names nothing closed still passes', async () => {
+    for (const command of ["git commit -m 'fix: `ravenseat show` prints the id'", 'git commit -m "docs: what 1 << 3 is"']) await passes('Bash', { command });
+  });
+
+  it('a command line in a tool of another name is judged as a line, not as a path to write', async () => {
+    for (const cmd of ['git log -- docs/AGENTS.md', 'cat .codex/config.toml']) await passes('exec_command', { cmd });
+    await passes('mcp__run__start', { options: { script: 'git log -- docs/AGENTS.md' } });
+    // What stands beside the line is still tried as a path.
+    await denied('exec_command', { cmd: 'ls', output: 'CLAUDE.md' }, /guard/i);
+  });
+});
+
 describe('ordinary work passes', () => {
   it('for the orchestrator', async () => {
     for (const command of ['ls', 'npm test', 'cat data/queue.json', 'ravenseat status', 'ravenseat wait --pulse', 'git status', 'echo x > notes.txt', 'git commit -m "docs: say what ops/ holds"', 'ravenseat add --title "Tidy the ops folder"'])

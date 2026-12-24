@@ -17,11 +17,12 @@
 // Every adapter exports the contract in lib/clients/index.js; lib/__tests__/clientContract.test.ts checks this one too.
 // Tested in lib/__tests__/clientCodex.test.ts.
 //
-// CX-INT-1 added, inert (nothing in the core calls them; the registry and the flow above are unchanged):
-// createConnection, an overlay that names the host, the worker and the source client of old data over the registry
-// (build plan B1), and readiness, what is still unverified. The hook codec (./hooks.js, ./policy.js, ./patchPaths.js,
-// ./bridge.cjs, ./setupPlan.js) and the exec event reader (./events.js) sit next to this file, not in its exports, so
-// capabilities.hooks stays false and the registry never loads them. Tested in lib/__tests__/clientCodexConnection.test.ts.
+// CX-INT-1 added (the registry and the flow above are unchanged): createConnection, an overlay that names the host, the
+// worker and the source client of old data over the registry (build plan B1), and readiness, what is still unverified.
+// The hook codec (./hooks.js, ./policy.js, ./policyCodex.js, ./patchPaths.js, ./bridge.cjs, ./setupPlan.js) and the exec
+// event reader (./events.js) sit next to this file, not in its exports, so capabilities.hooks stays false and the registry
+// never loads them. The hooks run in a Codex session once the owner has run `ravenseat setup --client codex --apply`
+// (./setupApply.js, CDX-HOST-1); not tried in a real one yet. Tested in lib/__tests__/clientCodexConnection.test.ts.
 // CLIENT-EVENTS-1: readOutput reads a launched run's output file through ./events.js (loaded on first use); receive
 // calls it through lib/trackActivity.js outputResult. Tested in lib/__tests__/clientEvents.test.ts.
 // =============================================================
@@ -35,7 +36,7 @@ const M = require('./mission.js');
  *   sandbox           true: the OS sandbox (read-only here) holds the agent, not the queue's hooks
  *   resume            false: a fix round is a new run; `codex exec resume` is not used until it is checked
  *   usage             false: token use is not read (no price source chosen); cost shows as not measured
- *   hooks             false: the plugin's hooks do not run inside Codex
+ *   hooks             false: the queue does not count on its hooks in a Codex run (the owner installs them, ./setupApply.js)
  *   cloud             false: ravenseat cloud starts Claude Code sessions only
  *   structuredOutput  false: the report is the final message as text, with a RESULT line
  */

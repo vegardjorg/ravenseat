@@ -17,7 +17,7 @@
 // On top of the shared rules, what only holds for Codex:
 //   - it reads files through the shell, so a shell line that names a path the owner closed (privatePaths, read: false) is
 //     refused (namedIn). A bare word that is the folder's name counts; the text of a commit or a ravenseat call does not
-//     (withoutTexts), unless bash and PowerShell end the quotes of the line in different places;
+//     (withoutTexts), unless bash and PowerShell end the quotes of the line in different places, or can (sameQuotes);
 //   - its hooks, rules and instructions (.codex, CODEX_HOME, AGENTS.override.md) and this folder are not written by an
 //     agent. A shell line that names one, judged by the path it leads to (setupIn), only reads, one named file at a time: the
 //     folder itself or a glob in it would print the login too;
@@ -25,7 +25,8 @@
 // Limits, beside the shared ones: a path that is built when the line runs (a variable) is not seen, and neither is a file name
 // the shell puts together from parts (`~/.code{x,y}/auth.json`, `.co{d..d}ex`, `.co$'dex'`) or a write through a part that is only
 // a wildcard (`~/.?????/hooks.json`): the guard is there to stop mistakes, not somebody who tries to fool it; the text of a
-// commit that opens in a comment (`# -m "`) hides the lines up to its end; a glob of only
+// commit that opens in a comment (`# -m "`) hides the lines up to its end; a folder a program changes to by a flag of its own
+// (`env --chdir=docs`, `tar --directory docs`) is not followed, only cd and its like and `-C`; a glob of only
 // dots and stars, and a recursive read from a folder above a closed one (`grep -r x .`), are not seen as a read of what is in it; a
 // push or a command line in an unknown tool is found by its name (PUSH_TOOL, LINE_ARG), so not as `gitpush`, under another key, in
 // a list of git's words, or split over two calls; a tool whose argument is a program text of its own (JavaScript) is not
@@ -112,6 +113,13 @@ function linesIn(args) {
   });
 }
 
+/** The arguments without those command lines: what is left can be a path. */
+function withoutLines(args) {
+  if (Array.isArray(args)) return args.map((value) => (value && typeof value === 'object' ? withoutLines(value) : value));
+  const isLine = ([key, value]) => LINE_ARG.test(key) && (typeof value === 'string' || Array.isArray(value));
+  return Object.fromEntries(Object.entries(args).filter((entry) => !isLine(entry)).map(([key, value]) => [key, value && typeof value === 'object' ? withoutLines(value) : value]));
+}
+
 /** The parts of a path in key form (pathKey.js), as Windows reads each name. */
 const partsOf = (key) => key.toLowerCase().split('/').map((part) => part.replace(/:.*$/, '').replace(/(?<![. ])[. ]+$/, ''));
 const GLOB = /[*?[]/;
@@ -147,8 +155,11 @@ function setupIn(home) {
 const BASH_QUOTED = /\\[\s\S]|"(?:[^"\\]|\\[\s\S])*"|'[^']*'/g;
 const PS_QUOTED = /"[^"]*"|'[^']*'/g;
 const quotesAt = (line, re) => [...line.matchAll(re)].filter((m) => m[0][0] !== '\\').map((m) => `${m.index}+${m[0].length}`).join();
-/** Do the two end the quotes in the same places? A curly quote is one to PowerShell only. */
-const sameQuotes = (line) => !/[\u2018-\u201f]/.test(line) && quotesAt(line, BASH_QUOTED) === quotesAt(line, PS_QUOTED);
+/**
+ * Do the two end the quotes in the same places? Not known, so no: with a curly quote (one to PowerShell only), $'..' (bash
+ * lets a backslash escape a quote in it), a backtick (PowerShell's escape) or << (a body follows, where a quote is text).
+ */
+const sameQuotes = (line) => !/[\u2018-\u201f`]|\$'|<</.test(line) && quotesAt(line, BASH_QUOTED) === quotesAt(line, PS_QUOTED);
 
 /**
  * The line without the texts of a commit or of a ravenseat call that takes one, when it runs nothing else: the quoted value of
@@ -160,7 +171,7 @@ function withoutTexts(command) {
   const { commands } = SC.commandList(command);
   const isCommit = (c) => String(SC.gitInvocation(c.t, c.i0)?.sub) === 'commit';
   if (!commands.length || !commands.every((c) => isCommit(c) || TEXT_CALLS.has(CALLS.callAt(c.t, c.i0)?.name))) return command;
-  return command.replace(/(?:(?<=^|\s)(-[\w-]+|ravenseat\s+(?:finding|add))(?:\s+|=)?)?("(?:[^"\\]|\\[\s\S])*"|'[^']*')/g, (all, flag, text) => (TEXT_FLAG.test(flag ?? '') && /\s/.test(text) && !/\$\(|`/.test(text) ? ' ' : all));
+  return command.replace(/(?:(?<=^|\s)(-[\w-]+|ravenseat\s+(?:finding|add))(?:\s+|=)?)?("(?:[^"\\]|\\[\s\S])*"|'[^']*')/g, (all, flag, text) => (TEXT_FLAG.test(flag ?? '') && /\s/.test(text) && !text.includes('$(') ? ' ' : all));
 }
 
 /** A word with the home folder, or Codex's, in place of its short name. */
@@ -173,11 +184,15 @@ const expand = (word, home) => word.replace(/^(?:~|\$HOME)(?=[\\/]|$)/, () => os
 function foldersOf(lines, dirs, home) {
   const found = new Set(dirs);
   for (const t of lines)
-    for (const [i, word] of t.entries())
-      if (t[i + 1] && CHANGE_DIR.has(word === '-C' ? word : word.toLowerCase())) {
-        if (found.size >= MAX_FOLDERS) return null;
-        for (const dir of [...found]) for (const to of PK.localPaths(expand(t[i + 1], home).replace(/\\/g, '/'), dir)) found.add(to);
-      }
+    for (const [i, word] of t.entries()) {
+      if (!CHANGE_DIR.has(word === '-C' ? word : word.toLowerCase())) continue;
+      // After -C the next word is the folder; after cd any later one can be (`cd -P docs`, `Set-Location -Path:docs`).
+      const next = word === '-C' ? t.slice(i + 1, i + 2) : t.slice(i + 1).map((w) => w.replace(/^-[\w-]*[:=]?/, ''));
+      const targets = next.filter(Boolean);
+      if (!targets.length) continue;
+      if (found.size >= MAX_FOLDERS) return null;
+      for (const dir of [...found]) for (const target of targets) for (const to of PK.localPaths(expand(target, home).replace(/\\/g, '/'), dir)) found.add(to);
+    }
   return found;
 }
 
@@ -188,7 +203,9 @@ function foldersOf(lines, dirs, home) {
  */
 function namedIn(text, { dirs, cfg, home, late }) {
   const readings = [true, false].map((escapes) => wordsOf(text, escapes));
-  const folders = readings.map((lines) => foldersOf(lines, dirs, home));
+  // commandList also reads the lines inside a shell call (`bash -lc "cd docs && ..."`), each of its readings on its own.
+  const inner = SC.commandList(text).readings.map((commands) => commands.map((c) => c.t));
+  const folders = [...readings, ...inner].map((lines) => foldersOf(lines, dirs, home));
   if (folders.includes(null)) return { refused: FOLDERS_DENY };
   const pieces = [...readings.flat(2), ...text.split(/[\s"'`=(),;|&<>{}[\]@]+/), ...text.split(/[\s"'`=(),;|&<>{}[\]@:]+/)];
   const words = new Set(pieces.filter(Boolean).flatMap((p) => [p, p.replace(/[\^`]/g, ''), p.replace(/\\/g, '/')]).map((p) => expand(p, home)));
@@ -340,7 +357,8 @@ function createHost(opts = {}) {
           const answer = await policy.decide({ ...input, tool: { ...input.tool, name: 'Bash', input: { ...args, command } } }, context);
           if (answer.kind !== 'pass') return answer;
         }
-        return input.tool.name === 'Bash' && linesIn(input.tool.input).length ? PASS : await policy.decide(input, context);
+        if (input.tool.name === 'Bash' && linesIn(input.tool.input).length) return PASS;
+        return await policy.decide({ ...input, tool: { ...input.tool, input: withoutLines(input.tool.input) } }, context);
       } catch {
         return deny(FAILED); // error-ignored: the error text can hold a secret; the call is not run
       }

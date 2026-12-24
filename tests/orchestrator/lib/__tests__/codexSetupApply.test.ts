@@ -348,6 +348,31 @@ describe("AC4: install and undo leave the user's other settings as they were, an
     expect(snapshot(tmp)).toEqual(snap);
   });
 
+  it.each(['hooks.json', 'AGENTS.md'])('an undo that stopped after %s is run again: every file goes back', (done) => {
+    writeHooks(USER);
+    put(inHome('AGENTS.md'), 'mine\n');
+    const before = snapshot(home);
+    const old = fs.readFileSync(inHome(done));
+    expect(setup(['--apply']).code).toBe(0);
+    expect(fs.readFileSync(inHome(done)).equals(old)).toBe(false);
+    fs.writeFileSync(inHome(done), old);
+    const r = setup(['--undo', ID, '--apply']);
+    expect(r.code, r.text).toBe(0);
+    expect(r.text).not.toMatch(/changed since the apply/);
+    expect(snapshot(home)).toEqual(before);
+  });
+
+  it('an undo that already removed the rule file the apply made is run again: the rest goes back', () => {
+    put(inHome('AGENTS.md'), 'mine\n');
+    const before = snapshot(home);
+    expect(setup(['--apply']).code).toBe(0);
+    fs.rmSync(inHome('rules'), { recursive: true });
+    const r = setup(['--undo', ID, '--apply']);
+    expect(r.code, r.text).toBe(0);
+    expect(snapshot(home)).toEqual(before);
+    expect(setup(['--undo', ID, '--apply']).text).toMatch(/undone already/);
+  });
+
   it('an apply that stops halfway puts every file back', () => {
     put(inHome('AGENTS.md'), 'mine\n');
     const before = snapshot(home);

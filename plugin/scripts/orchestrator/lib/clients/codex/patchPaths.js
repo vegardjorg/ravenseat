@@ -27,8 +27,8 @@
 // variable, command output, a script written earlier) and names a shell expands (brace expansion apply_pa{t,}ch, a
 // glob apply_pat?h) are not text and are not seen: this is a text rule, not a sandbox.
 //
-// INERT: nothing calls this outside ./hooks.js, ./policy.js and the tests; no hook is registered (plans/codex-orchestrator-build-
-// plan-2026-12-07.md B6). Pure, no I/O. Tested in lib/__tests__/clientCodexHooks.test.ts and clientCodexSec.test.ts.
+// Called by ./hooks.js and ./policy.js, in the hooks `ravenseat setup --client codex --apply` registers (./setupApply.js).
+// Pure, no I/O. Tested in lib/__tests__/clientCodexHooks.test.ts and clientCodexSec.test.ts.
 // =============================================================
 'use strict';
 
