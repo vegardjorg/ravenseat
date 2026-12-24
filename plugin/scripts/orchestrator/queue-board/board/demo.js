@@ -77,13 +77,6 @@ function demoOfferCard() {
         text: T.show,
         onclick: (e) => demoDo('enter', e.currentTarget),
       }),
-      // The lessons use the demo board too, and offer it themselves (board/learn.js).
-      el('button', {
-        type: 'button',
-        class: 'button button-outline',
-        text: LEARN_LINK,
-        onclick: () => window.QueueLearn?.open(),
-      }),
       el('button', {
         type: 'button',
         class: 'button button-outline',
@@ -93,6 +86,13 @@ function demoOfferCard() {
           draw();
           $('onboarding-title')?.closest('section')?.querySelector('button')?.focus();
         },
+      }),
+      // A link, so the choice is between the two buttons. The lessons offer the demo board themselves (board/learn.js).
+      el('button', {
+        type: 'button',
+        class: 'link-button',
+        text: LEARN_LINK,
+        onclick: () => window.QueueLearn?.open(),
       }),
       el('button', {
         type: 'button',

@@ -2931,6 +2931,10 @@ describe('The Learn coach', () => {
     expect([...p.children].map((e) => e.tagName)).toEqual(['CODE', 'STRONG', 'SPAN']);
     expect(p.querySelector('.learn-term')!.getAttribute('data-tip-id')).toBe('stat.window');
     expect(card().querySelector('.learn-doc')!.getAttribute('href')).toBe('https://example.com/guide');
+    // Both links that leave the board say so: the step's and the one under the list.
+    expect(text(card().querySelector('.learn-doc'))).toBe('Read more (opens in a new tab)');
+    by('list').click();
+    expect(text(card().querySelector('.learn-doc'))).toBe('Install, common problems and bug reports (opens in a new tab)');
   });
 
   it('lesson and step survive the reload into the demo board, and the way back ends the lesson', async () => {
@@ -3012,6 +3016,8 @@ describe('The Learn coach', () => {
       expect(new Set(options).size, l.id).toBe(options.length);
       expect(options[answer], l.id).toBeTruthy();
       expect(why, l.id).toBeTruthy();
+      // A number would only be true on one board, and only until the learner answers something there.
+      expect([l.steps.at(-1)!.text, ...options, why].join(' '), l.id).not.toMatch(/\d|\b(two|three|four|five)\b/i);
       for (const s of l.steps) {
         expect(s.text, l.id).toBeTruthy();
         if (s.view) expect($(`show-${s.view}`), `${l.id}: ${s.view}`).not.toBeNull();
@@ -3057,6 +3063,24 @@ describe('The Learn coach', () => {
     await board('#view=learn&lesson=questions', at(4));
     by('next').click();
     expect(text(by('lesson:questions'))).toContain('Done');
+  });
+
+  it('the question about Decisions asks what the red count means', async () => {
+    realLessons = true;
+    await board('#view=learn&lesson=board-decisions', { [AT]: '{"lesson":"board-decisions","step":4}' });
+    expect(text(card().querySelector('.learn-text'))).toBe('What does a red count on Decisions mean?');
+    by('option:0').click();
+    expect(text(by('answer'))).toBe('Right. The count is what waits for your answer, and it goes down as you answer. Work in progress is in the Queue room.');
+  });
+
+  it('only Show me and Not now look like buttons in the demo offer', async () => {
+    queue = { ...EXAMPLE, tasks: [] };
+    offer = true;
+    await board();
+    const T = (window as any).QueueDemo.TEXTS;
+    const row = [...$('board').querySelectorAll('.demo-offer-buttons button')];
+    expect(row.filter((b) => b.classList.contains('button')).map(text)).toEqual([T.show, T.notNow]);
+    expect(row.filter((b) => b.classList.contains('link-button')).map(text)).toEqual([LINK, T.never]);
   });
 
   it('the help, the card on an empty queue and the demo offer all open the lesson list', async () => {

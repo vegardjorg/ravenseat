@@ -97,11 +97,11 @@ const LEARN = {
           target: '.column[data-col="review"] .summary',
         },
         {
-          text: 'Decisions shows a red 3. What does it mean?',
+          text: 'What does a red count on Decisions mean?',
           check: {
-            options: ['Three things wait on you', 'Three tasks failed', 'Three agents are working'],
+            options: ['How many things wait on you', 'How many tasks failed', 'How many agents are working'],
             answer: 0,
-            why: 'The count is what waits for your answer. Work in progress is in the Queue room.',
+            why: 'The count is what waits for your answer, and it goes down as you answer. Work in progress is in the Queue room.',
           },
         },
       ],
@@ -317,6 +317,9 @@ function learnText(text) {
 }
 const learnButton = (name, text, onclick, level = 'button-outline', more = {}) =>
   el('button', { type: 'button', class: `button ${level}`, 'data-learn': name, text, onclick, ...more });
+/** A link that leaves the board, and says so. */
+const learnDoc = (href, words) =>
+  el('a', { class: 'learn-doc', href, target: '_blank', rel: 'noopener noreferrer', text: `${words} (opens in a new tab)` });
 
 function learnHead(title) {
   return el(
@@ -358,7 +361,7 @@ function learnListNodes() {
         ),
       ),
     ),
-    el('a', { class: 'learn-doc', href: LEARN.start, target: '_blank', rel: 'noopener noreferrer', text: 'Install, common problems and bug reports' }),
+    learnDoc(LEARN.start, 'Install, common problems and bug reports'),
   ];
 }
 
@@ -390,7 +393,7 @@ function learnStepNodes() {
     el('p', { class: 'learn-text' }, learnText(step.text)),
     el('p', { id: 'learn-hint', class: 'learn-hint', hidden: true }),
     step.check ? learnCheck(step.check) : null,
-    step.doc ? el('a', { class: 'learn-doc', href: step.doc, target: '_blank', rel: 'noopener noreferrer', text: 'Read more' }) : null,
+    step.doc ? learnDoc(step.doc, 'Read more') : null,
     demo ? el('div', { class: 'learn-demo' }, demo) : null,
     el(
       'div',
