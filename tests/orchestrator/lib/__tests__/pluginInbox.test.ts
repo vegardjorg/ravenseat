@@ -20,6 +20,7 @@ const PA: Any = require(`${LIB}/pluginActions.js`);
 const QL: Any = require(`${LIB}/queueLock.js`);
 const AA: Any = require(`${LIB}/approvalAsk.js`);
 const UH: Any = require(`${LIB}/userHooks.js`);
+const QD: Any = require(`${LIB}/queueDiff.js`);
 
 const dirs: string[] = [];
 const temp = () => {
@@ -42,8 +43,10 @@ const QUEUE = () => ({
   resolved: [] as string[],
   resolutions: {} as Any,
 });
-const opened = (id: string) => ({ id: `e-${id}`, name: 'question.opened', task: null, source: 'queue', via: [], data: { question: id, text: 'x' } });
-const proposed = (id: string) => ({ id: `e-${id}`, name: 'task.created', task: id, source: 'queue', via: [], data: { title: 'x', status: 'proposed' } });
+/** The events of all that is in a queue, as the reader finds them (lib/queueDiff.js), and the one of a question or a task. */
+const eventsOf = (queue: Any): Any[] =>
+  QD.diff({ mark: '', tasks: {}, archived: {}, open: [], resolved: [], plans: null }, { queue, plans: null, mark: 'now' }).events.filter((e: Any) => ['question.opened', 'task.created'].includes(e.name));
+const eventOf = (queue: Any, id: string) => eventsOf(queue).find((e) => (e.data.question ?? e.task) === id);
 
 /** A data folder with a queue, a paired user and codes for what is open. */
 function setup({ paired = true } = {}) {
@@ -58,7 +61,7 @@ function setup({ paired = true } = {}) {
   if (paired) {
     const { code } = IB.pair(folder, 'chat');
     give([{ messageId: 'pair-1', from: OWNER, text: code }]);
-    for (const e of IB.forBatch(folder, 'chat', [opened('Q-1'), opened('Q-2'), proposed('P-1')], queue).events) codes[e.data.question ?? e.task] = e.data.code;
+    for (const e of IB.forBatch(folder, 'chat', eventsOf(queue), queue).events) codes[e.data.question ?? e.task] = e.data.code;
     rows.length = 0;
   }
   return { folder, queue, ran, rows, give, state, codes, o };
@@ -90,7 +93,7 @@ describe('what the paired user can do', () => {
     ]);
     expect(p.ran.slice(0, 3)).toEqual([['approve', 'P-1', '--by', 'owner'], ['pause', '--drain', '--reason', 'Paused in chat (chat)', '--by', 'owner'], ['resume']]);
     expect(p.ran[3].slice(0, 3)).toEqual(['add', '--proposed', '--json']);
-    expect(JSON.parse(p.ran[3][3])).toEqual({ id: expect.stringMatching(/^CHAT-/), title: 'Fix the login', mission: 'It fails on Safari', added_by: 'owner in chat (chat, message 5)' });
+    expect(JSON.parse(p.ran[3][3])).toEqual({ id: expect.stringMatching(/^CHAT-/), title: 'Fix the login', mission: 'It fails on Safari', domain: 'chat', class: 'K', content_min: null, feature: 'Chat', added_by: 'owner in chat (chat, message 5)' });
     expect(p.state().replies.find((r: Any) => r.messageId === '4').text).toBe('Running 0, waiting 1, proposed 1, open questions 2.');
   });
 
@@ -102,6 +105,16 @@ describe('what the paired user can do', () => {
     p.give([msg({ messageId: 'd-9', text: 'add --approved' })]);
     expect(p.ran[0].filter((x) => x.startsWith('-'))).toEqual(['--proposed', '--json']);
     expect(JSON.parse(p.ran[0][3]).title).toBe('--approved');
+  });
+
+  it('an id as long as the queue takes, or with æøå, can be answered', () => {
+    const p = setup();
+    const [q, t] = [`Spørsmål-${'x'.repeat(31)}`, `T-${'x'.repeat(39)}`];
+    Object.assign(p.queue.question, { [q]: { text: 'Now?' } });
+    p.queue.tasks.push({ id: t, status: 'proposed', title: 'Long' } as Any);
+    const code = (id: string) => IB.forBatch(p.folder, 'chat', [eventOf(p.queue, id)], p.queue).events[0].data.code;
+    p.give([msg({ messageId: 'l-1', code: code(q), text: 'yes' }), msg({ messageId: 'l-2', code: code(t), text: 'yes' })]);
+    expect(p.ran.map((x) => x.slice(0, 2))).toEqual([['resolve', q], ['approve', t]]);
   });
 });
 
@@ -225,6 +238,20 @@ describe('never a push, a merge flag, a setting, a protected file or a plugin', 
   });
 
   it.each([
+    ['its text alone gives a protected file', { text: 'Grant hooks/a.js to A-1?', choices: ['Grant the file', 'Leave it'] }, true],
+    ['its text alone gives a whole folder', { text: 'Grant src/ to A-1?', choices: ['Grant the file', 'Leave it'] }, true],
+    ['its text alone gives an ordinary file', { text: 'Grant src/a.js to A-1?', choices: ['Grant the file', 'Leave it'] }, false],
+    ['its text gives a path that cannot be read', { text: 'Grant ../a.js to A-1?', choices: ['Grant the file', 'Leave it'] }, true],
+    ['if_yes of the recommended choice gives a protected file', { text: 'Which?', choices: ['Add it', 'No'], recommendation: 'Add it', if_yes: 'ravenseat edit A-1 --add-files hooks/a.js --by owner' }, true],
+    ['if_yes of the recommended choice gives an ordinary file', { text: 'Which?', choices: ['Add it', 'No'], recommendation: 'Add it', if_yes: 'ravenseat edit A-1 --add-files src/a.js --by owner' }, false],
+  ])('a question with no action where %s: for the board is %#', (_what, q, board) => {
+    const queue: Any = { question: { Q: q }, resolved: [], resolutions: {} };
+    const no = (o: Any) => IB.chatRefusal(queue, ['Q'], { protectedPaths: ['hooks/'], ...o })?.code ?? null;
+    for (const o of [{ choice: '1' }, { choice: q.choices[0] }, { answer: ` ${q.choices[0]} (note)` }]) expect(no(o), JSON.stringify(o)).toBe(board ? IB.EXIT_REFUSED : null);
+    expect(no({ choice: '2' })).toBeNull();
+  });
+
+  it.each([
     ['a protected file', { owned_files: ['.claude/settings.json'] }, true],
     ['a file the project protects', { owned_files: ['src/a.js', 'hooks/a.js'] }, true],
     ['a protected file as a shared one', { shared_patch: ['CLAUDE.md'] }, true],
@@ -272,6 +299,59 @@ describe('pairing', () => {
     expect(IB.unpair(p.folder, 'chat')).toEqual({ ok: true, was: true });
     expect(p.state()).toMatchObject({ paired: null, codes: {} });
     expect(IB.listens(p.folder, 'chat')).toBe(false);
+  });
+
+  it('another user who pairs starts with nothing of the one before; the same user keeps it', () => {
+    const p = setup();
+    p.give([msg({ messageId: 'm-1', text: 'status' })], { cursor: 5 });
+    p.give([msg({ messageId: 'm-2', text: 'pause' })], { runOne: () => ({ status: 1 }) });
+    const before = p.state();
+    expect(before).toMatchObject({ used: ['pair-1', 'm-1'], tries: { 'm-2': 1 } });
+    p.give([msg({ messageId: 'm-3', text: IB.pair(p.folder, 'chat').code })]);
+    expect(p.state()).toMatchObject({ paired: OWNER, used: ['pair-1', 'm-1', 'm-3'], tries: { 'm-2': 1 }, codes: before.codes });
+    p.give([msg({ messageId: 'm-4', from: '9', text: IB.pair(p.folder, 'chat').code })]);
+    expect(p.state()).toMatchObject({ paired: '9', used: ['m-4'], codes: {}, replies: [{ messageId: 'm-4', result: 'paired' }] });
+    expect(p.state().tries).toEqual({});
+    // The old user, and an old code from the new one.
+    p.give([msg({ messageId: 'm-5', text: 'pause' }), msg({ messageId: 'm-6', from: '9', code: p.codes['Q-1'], choice: 1 })]);
+    expect(p.ran).toEqual([]);
+  });
+
+  it('the pair code is not in the file, and the plugin still pairs with it', () => {
+    const p = setup({ paired: false });
+    const { code } = IB.pair(p.folder, 'chat');
+    expect(fs.readFileSync(path.join(p.folder, IB.FILE), 'utf8')).not.toContain(code);
+    expect(IB.listens(p.folder, 'chat')).toBe(true);
+    p.give([msg({ messageId: 'n-1', from: '9', text: 'ZZZZZZZZ' })]);
+    expect(p.state().paired).toBeNull();
+    p.give([msg({ messageId: 'n-2', text: ` ${code.slice(0, 4).toLowerCase()}-${code.slice(4)}` })]);
+    expect(p.state()).toMatchObject({ paired: OWNER, pair: null });
+  });
+
+  it('pair and unpair say try again and change nothing while another process has the inbox', async () => {
+    const { pairMain } = await import('../../../../plugin/scripts/orchestrator/cli/pluginCommand.mjs');
+    const p = setup();
+    const dir = path.join(p.folder, '.ravenseat', 'hooks', 'chat');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'run.js'), '// plugin\n');
+    const hooks = { 'question.opened': [{ plugin: 'chat', cmd: ['node', '.ravenseat/hooks/chat/run.js'], timeoutSec: 5, required: false, may: ['owner-answer'] }] };
+    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'chat', version: '1.0.0', title: 'Chat', run: ['node', 'run.js'], events: ['question.opened'] }));
+    const before = p.state();
+    const lock = path.join(p.folder, 'plugin-inbox.lock');
+    const got = QL.acquire(lock, { waitMs: 0, meta: { command: 'test' } });
+    const acquire = QL.acquire;
+    try {
+      QL.acquire = (d: string, o: Any) => acquire(d, { ...o, waitMs: 0 });
+      for (const mode of ['pair', 'unpair'] as const) {
+        const lines: string[] = [];
+        expect(pairMain({ mode, name: 'chat' }, { root: p.folder, folder: p.folder, cfg: { hooks }, out: (l) => lines.push(l) }), mode).toBe(1);
+        expect(lines, mode).toEqual([expect.stringMatching(/Nothing was changed: try again/)]);
+      }
+    } finally {
+      QL.acquire = acquire;
+      QL.release(lock, got.me);
+    }
+    expect(p.state()).toEqual(before);
   });
 
   it('a plugin is refused calling plugins pair; unpair is not its to refuse', () => {
@@ -420,6 +500,9 @@ describe('Claude gives owner-answer, and pairs, only on the yes of the owner in 
       decideShell(HK.read({ tool_name: 'Bash', tool_input: { command }, cwd: root }), { k, git: () => null, dataFolder: () => root, configFile: () => path.join(root, 'queue.config.json'), env: {}, logSecretRead: () => undefined } as Any);
     for (const c of ['plugins add ./x --yes --may owner-answer', 'plugins update chat --yes', 'plugins pair chat --may owner-answer', 'plugins pair chat --may owner-answer --by owner'])
       expect(await decide(`${R} ${c}`), c).toMatchObject({ decision: 'ask', rule: 'plugin-power' });
+    // A bare pair, also when a program gives it the terminal its own check looks for.
+    for (const c of [`${R} plugins pair chat`, `winpty ${R} plugins pair chat`, `cmd /c start ${R} plugins pair chat`, `cmd.exe /c "start ${R} plugins pair chat"`, `cmd /c start "" /wait ${R} plugins pair chat`])
+      expect((await decide(c)).decision, c).toBe('ask');
     expect((await decide(`${R} plugins unpair chat`)).decision).toBeNull();
   });
 });
@@ -472,6 +555,41 @@ describe('failures', () => {
     expect(JSON.parse(p.ran[0][3]).id).not.toBe(saved[0].id);
   });
 
+  it.each([
+    ['an answer', 'Q-1', (q: Any, messageId: string) => (q.resolved.push('Q-1'), (q.resolutions['Q-1'] = { answer: 'Blue', via: { service: 'chat', messageId } })), 'Answered Q-1.'],
+    ['an approval', 'P-1', (q: Any, messageId: string) => Object.assign(q.tasks[1], { status: 'waiting', approved_by: `owner in chat (chat, message ${messageId})` }), 'Approved P-1.'],
+  ])('%s that was saved before its command was stopped is done, and one of another message is not', (_what, id, saves, reply) => {
+    const m = (p: ReturnType<typeof setup>) => [msg({ code: p.codes[id], choice: id === 'P-1' ? 'yes' : 1 })];
+    // The command itself was stopped after it saved, or it stopped the next try because the first one had saved.
+    for (const status of [null, IB.EXIT_ANSWERED]) {
+      const p = setup();
+      p.give(m(p), { runOne: () => (saves(p.queue, 'm-1'), { status }) });
+      expect(p.rows.map((r) => r.result), String(status)).toEqual(['power']);
+      expect(p.state().replies.at(-1)).toEqual({ messageId: 'm-1', result: 'done', text: reply });
+    }
+    // The reader was ended before it noted the message.
+    const late = setup();
+    saves(late.queue, 'm-1');
+    late.give(m(late));
+    expect(late.ran).toEqual([]);
+    expect(late.state().replies.at(-1)).toEqual({ messageId: 'm-1', result: 'done', text: reply });
+    const other = setup();
+    other.give(m(other), { runOne: () => (saves(other.queue, 'm-0'), { status: IB.EXIT_ANSWERED }) });
+    expect(other.state().replies.at(-1)).toMatchObject({ messageId: 'm-1', result: 'answered' });
+  });
+
+  it('a cursor that is too long is refused with the whole answer, and one of the longest length is kept', () => {
+    const p = setup();
+    const take = (cursor: string) => UHP.applySync('events', [{ entry: ENTRY, stdout: JSON.stringify({ inbox: [msg({ messageId: `c-${cursor.length}`, text: 'pause' })], cursor }) }], p.o);
+    take('x'.repeat(513));
+    expect(p.ran).toEqual([]);
+    expect(p.rows.map((r) => r.detail)).toEqual([expect.stringMatching(/cursor of at most 512 characters/)]);
+    expect(p.state().cursor).toBeNull();
+    take('x'.repeat(512));
+    expect(p.ran).toHaveLength(1);
+    expect(p.state().cursor).toHaveLength(512);
+  });
+
   it('two readers bring the same message at once: one answer', () => {
     const p = setup();
     const m = msg({ code: p.codes['Q-1'], choice: 1 });
@@ -520,7 +638,7 @@ describe('failures', () => {
     for (let k = 0; k < 14; k += 1) p.give(Array.from({ length: 40 }, (_x, i) => msg({ messageId: `${k}-${i}`, text: 'status' })));
     expect(p.state().used).toHaveLength(IB.USED_MAX);
     const many: Any = { tasks: [], question: Object.fromEntries(Array.from({ length: IB.CODES_MAX + 20 }, (_x, i) => [`B-${i}`, { text: `t ${i}` }])) };
-    IB.forBatch(p.folder, 'chat', Object.keys(many.question).map(opened), many);
+    IB.forBatch(p.folder, 'chat', eventsOf(many), many);
     expect(Object.keys(p.state().codes)).toHaveLength(IB.CODES_MAX);
   });
 });
@@ -528,7 +646,7 @@ describe('failures', () => {
 describe('the batch a plugin gets', () => {
   it('has a code per open question, the same one when it is sent again, and the replies until they are given', () => {
     const p = setup();
-    const again = IB.forBatch(p.folder, 'chat', [opened('Q-1'), { id: 'x', name: 'gate.finished', data: {} }], p.queue);
+    const again = IB.forBatch(p.folder, 'chat', [eventOf(p.queue, 'Q-1'), { id: 'x', name: 'gate.finished', data: {} }], p.queue);
     expect(again.events[0].data.code).toBe(p.codes['Q-1']);
     expect(again.events[1].data).toEqual({});
     expect(again.inbox).toEqual({ paired: true, cursor: null, replies: [{ messageId: 'pair-1', result: 'paired', text: 'You are paired. Your answers here count as yours.' }] });
@@ -610,6 +728,187 @@ describe('a listening plugin whose service is down', () => {
       await s.look(60_000);
     }
     expect(PP.readState(s.folder, 'chat').paused?.reason).toMatch(/5 batches in a row failed/);
+  });
+});
+
+describe('a code stands only for the text that is sent with it', () => {
+  it.each([
+    ['the text', 'Q-1', (q: Any) => (q.question['Q-1'].text = 'Delete it all?')],
+    ['the choices', 'Q-1', (q: Any) => (q.question['Q-1'].choices = ['Red', 'Blue'])],
+    ['the recommendation', 'Q-1', (q: Any) => (q.question['Q-1'].recommendation = 'Red')],
+    ['the context', 'Q-1', (q: Any) => (q.question['Q-1'].context = 'Only for the test')],
+    ['the title of a task', 'P-1', (q: Any) => (q.tasks[1].title = 'Another proposal')],
+    ['who proposed a task', 'P-1', (q: Any) => (q.tasks[1].added_by = 'B-2')],
+  ])('no code when this changed after the event was read: %s', (_what, id, change) => {
+    const p = setup();
+    const event = eventOf(p.queue, id);
+    const send = () => IB.forBatch(p.folder, 'chat', [event], p.queue).events[0];
+    expect(send().data.code).toBe(p.codes[id]);
+    change(p.queue);
+    expect(send()).toEqual(event);
+  });
+
+  /** A paired plugin and the reader with a queue file; send(ms) looks once, ms later. */
+  const reading = () => {
+    const p = setup();
+    const file = path.join(p.folder, 'queue.json');
+    const put = () => fs.writeFileSync(file, JSON.stringify(p.queue));
+    put();
+    const log = path.join(p.folder, 'time-log.jsonl');
+    fs.writeFileSync(log, '');
+    const s: Any = { ...p, put, clock: Date.now(), sent: [] as Any[], exit: 0 };
+    const pump = PP.makePump({
+      root: p.folder, folder: p.folder, log, now: () => s.clock,
+      hooks: () => ({ 'question.opened': [{ plugin: 'chat', cmd: ['node', '.ravenseat/hooks/chat/run.js'], timeoutSec: 5, required: false, may: ['owner-answer'] }] }),
+      runOne: async (_w: Any, batch: Any) => (s.sent.push(...batch.events), { exit: s.exit, timedOut: false, durationSec: 0, tail: [], refused: null, stdout: '' }),
+    });
+    s.look = async (ms: number) => {
+      s.clock += ms;
+      pump.tick();
+      await pump.settle();
+    };
+    return s;
+  };
+
+  it('changed while it waits: it is sent without a code', async () => {
+    const s = reading();
+    await s.look(0);
+    s.queue.question['Q-9'] = { text: 'Ship it?', choices: ['Yes', 'No'] };
+    s.put();
+    await s.look(2_000);
+    expect(s.sent).toEqual([]);
+    s.queue.question['Q-9'].text = 'Delete everything?';
+    s.put();
+    await s.look(4_000);
+    expect(s.sent.map((e: Any) => [e.data.text, e.data.code])).toEqual([['Ship it?', undefined]]);
+  });
+
+  it('sent again: the same code when nothing changed, none when it did, and the first one is dead', async () => {
+    const s = reading();
+    await s.look(0);
+    s.queue.question['Q-9'] = { text: 'Ship it?', choices: ['Yes', 'No'] };
+    s.put();
+    s.exit = 1;
+    await s.look(6_000);
+    await s.look(6_000);
+    const [first, second] = s.sent.map((e: Any) => e.data.code);
+    expect(first).toMatch(/^[2-9A-Z]{8}$/);
+    expect(second).toBe(first);
+    s.queue.question['Q-9'].text = 'Delete everything?';
+    s.put();
+    s.exit = 0;
+    await s.look(12_000);
+    expect(s.sent).toHaveLength(3);
+    expect(s.sent[2].data).toMatchObject({ question: 'Q-9', text: 'Ship it?' });
+    expect(s.sent[2].data.code).toBeUndefined();
+    s.give([msg({ code: first, choice: 1 })]);
+    expect(s.ran).toEqual([]);
+  });
+});
+
+describe('a reader that gets old while a plugin listens', () => {
+  const OK = { exit: 0, timedOut: false, durationSec: 0, tail: [], refused: null, stdout: '' };
+  const project = (paired: boolean) => {
+    const p = setup({ paired });
+    const log = path.join(p.folder, 'time-log.jsonl');
+    fs.writeFileSync(log, '');
+    const configFile = path.join(p.folder, 'queue.config.json');
+    const hooks = { '*': [{ plugin: 'chat', cmd: ['node', '.ravenseat/hooks/chat/run.js'], timeoutSec: 5, required: false, may: ['owner-answer'] }] };
+    fs.writeFileSync(configFile, JSON.stringify({ hooks }));
+    const started: Any[] = [];
+    /** One reader that is old at its first look. */
+    const reader = () => {
+      const began = Date.now();
+      let asked = 0;
+      const spawn = (cmd: string, args: string[], o: Any) => (started.push({ cmd, args, o, free: !PP.readerRuns(p.folder) }), { on() {}, unref() {} });
+      return PP.readerMain({ root: p.folder, folder: p.folder, log, configFile }, { runOne: async () => OK, lookMs: 5, now: () => (asked++ ? began + PP.LIFE_MS : began), spawn });
+    };
+    return { ...p, log, configFile, hooks, started, reader };
+  };
+
+  it('starts one reader after it, once its own lock is free', async () => {
+    const p = project(true);
+    expect(await p.reader()).toBe('old');
+    expect(p.started).toHaveLength(1);
+    expect(p.started[0]).toMatchObject({ cmd: process.execPath, free: true, o: { detached: true, stdio: 'ignore' } });
+    expect(JSON.parse(p.started[0].args[2])).toEqual({ root: p.folder, folder: p.folder, log: p.log, configFile: p.configFile });
+  });
+
+  it('starts none when nobody listens', async () => {
+    const p = project(false);
+    expect(await p.reader()).toBe('quiet');
+    // With news all the time it is never quiet, so it ends by its age.
+    let clock = Date.now();
+    const put = () => fs.writeFileSync(path.join(p.folder, 'queue.json'), JSON.stringify(p.queue));
+    put();
+    const pump = PP.makePump({ root: p.folder, folder: p.folder, log: p.log, now: () => clock, hooks: () => p.hooks, runOne: async () => OK });
+    expect(pump.tick()).toBeNull();
+    clock += PP.LIFE_MS;
+    p.queue.question['Q-9'] = { text: 'Ship it?' };
+    put();
+    let why = pump.tick();
+    for (let i = 0; i < 5 && why === null; i++) (await pump.settle(), (clock += PP.BATCH_MS), (why = pump.tick()));
+    expect([why, pump.heard()]).toEqual(['old', false]);
+    expect(p.started).toEqual([]);
+  });
+
+  it('several readers at once: one works, and only that one starts another', async () => {
+    const p = project(true);
+    const why = await Promise.all([p.reader(), p.reader(), p.reader()]);
+    expect(why.sort()).toEqual(['another reader runs', 'another reader runs', 'old']);
+    expect(p.started).toHaveLength(1);
+  });
+
+  it('a plugin whose run is always going does not keep the old reader: no new look for messages is started', async () => {
+    const p = project(true);
+    let clock = Date.now();
+    let runs = 0;
+    const pump = PP.makePump({ root: p.folder, folder: p.folder, log: p.log, now: () => clock, hooks: () => p.hooks, runOne: async () => (runs++, (clock += PP.POLL_MS), OK) });
+    expect(pump.tick()).toBeNull();
+    await pump.settle();
+    expect(pump.tick()).toBeNull();
+    await pump.settle();
+    clock += PP.LIFE_MS;
+    expect(pump.tick()).toBe('old');
+    expect(runs).toBe(2);
+  });
+
+  it('a config that cannot be read for a moment does not end a reader that listens; one that nobody needs ends', async () => {
+    for (const paired of [true, false]) {
+      const p = project(paired);
+      let clock = Date.now();
+      let hooks: Any = p.hooks;
+      const pump = PP.makePump({ root: p.folder, folder: p.folder, log: p.log, now: () => clock, hooks: () => hooks, runOne: async () => OK });
+      expect(pump.tick()).toBeNull();
+      await pump.settle();
+      hooks = null;
+      expect(pump.tick()).toBe(paired ? null : 'the config cannot be read');
+      clock += PP.LIFE_MS;
+      expect(pump.tick()).toBe('the config cannot be read');
+    }
+  });
+
+  it('the next reader runs the installed version when this code is an older one of it', () => {
+    const claude = temp();
+    const at = (version: string) => path.join(claude, 'plugins', 'cache', 'm', 'ravenseat', version);
+    const own = path.join('scripts', 'orchestrator', 'lib', 'pluginPump.js');
+    for (const v of ['1.0.0', '1.1.0']) {
+      fs.mkdirSync(path.join(at(v), '.claude-plugin'), { recursive: true });
+      fs.mkdirSync(path.dirname(path.join(at(v), own)), { recursive: true });
+      fs.writeFileSync(path.join(at(v), '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'ravenseat', version: v }));
+      fs.writeFileSync(path.join(at(v), own), '');
+    }
+    fs.writeFileSync(path.join(claude, 'settings.json'), JSON.stringify({ enabledPlugins: { 'ravenseat@m': true } }));
+    const installed = (version: string) => fs.writeFileSync(path.join(claude, 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: { 'ravenseat@m': [{ scope: 'user', version, installPath: at(version) }] } }));
+    const next = (codeRoot: string) => PP.nextFile({ root: claude, env: { CLAUDE_CONFIG_DIR: claude, CLAUDE_PLUGIN_ROOT: at('1.0.0') }, codeRoot });
+    installed('1.1.0');
+    expect(next(at('1.0.0'))).toBe(path.join(at('1.1.0'), own));
+    expect(next(at('1.1.0'))).toBe(path.join(at('1.1.0'), own));
+    installed('1.0.0');
+    expect(next(at('1.1.0'))).toBe(path.join(at('1.1.0'), own));
+    installed('1.1.0');
+    fs.rmSync(path.join(at('1.1.0'), own));
+    expect(next(at('1.0.0'))).toBe(path.join(at('1.0.0'), own));
   });
 });
 

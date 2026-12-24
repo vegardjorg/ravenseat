@@ -19,13 +19,13 @@
 // the power nothing is accepted.
 // CODES: the pump gives each question.opened and each proposed task it sends to such a plugin a random code (withCodes). It
 // holds for that question or task as it was, with everything a yes to it gives (subject): answered, gone or changed, and the
-// code is dead.
+// code is dead. An event that says something else than the queue does when it is sent gets none (stillTrue).
 //
-// STATE: <data folder>/plugin-inbox.json, per plugin: the pair code, the paired id, the cursor, the codes, the used message
+// STATE: <data folder>/plugin-inbox.json, per plugin: a hash of the pair code, the paired id, the cursor, the codes, the used message
 // ids, the tries and the replies the plugin has not got. Read and written under plugin-inbox.lock, also while the commands
 // run, so two readers with the same message give one answer. A file that cannot be read accepts nothing until the next pair.
 // A MESSAGE ID is used once: it is marked when the message is settled. When the command fails it is not marked and the cursor
-// stays, so the plugin gives it again, TRIES_MAX times at most.
+// stays, so the plugin gives it again, TRIES_MAX times at most. A command that saved before it was stopped is done (savedBy).
 // REPLIES go to the plugin with its next batch. Their text is written here: no path, no link, no key, no command output.
 //
 // Used by: lib/userHookPowers.js (applySync), lib/pluginPump.js, lib/pluginFetch.js, cli/owner.mjs, cli/pluginCommand.mjs. Tested in
@@ -41,7 +41,7 @@ const { parseJson, renameWithRetry } = require('./stateFile.js');
 const FILE = 'plugin-inbox.json';
 const LOCK_NAME = 'plugin-inbox.lock';
 const WORD = 'owner-answer';
-/** Set by run() on the one command it starts: "<plugin>:<message id>". It only takes rights away (chatRefusal). */
+/** Set by run() on the one command it starts: "<plugin>:<message id>". It only takes rights away (chatRefusal); without --by owner it names nobody. */
 const CHAT_ENV = 'RAVENSEAT_CHAT';
 /** The exit codes of a command that chatRefusal stopped: a new try would give the same. */
 const EXIT_REFUSED = 20;
@@ -153,10 +153,15 @@ function change(folder, name, fn, { fresh = false } = {}) {
 
 // ---- Pairing ---------------------------------------------------------------------------------------------------------------
 
-/** Makes the code the owner sends to the bot. The user paired now stays until the new one has sent it. */
+/** The hash of a pair code. Slow on purpose: a code is short, and a fast hash of it could be tried through while it lasts. */
+const pairHash = (code, salt) => crypto.scryptSync(code, salt, 32).toString('hex');
+
+/** Makes the code the owner sends to the bot. The file has only its hash. The user paired now stays until the new one has sent it. */
 function pair(folder, name, { now = Date.now() } = {}) {
   const code = newCode();
-  const r = change(folder, name, (p) => (p.pair = { code, until: new Date(now + PAIR_MS).toISOString() }), { fresh: true });
+  const salt = crypto.randomBytes(16).toString('hex');
+  const made = { salt, hash: pairHash(code, salt), until: new Date(now + PAIR_MS).toISOString() };
+  const r = change(folder, name, (p) => (p.pair = made), { fresh: true });
   return r.ok ? { ok: true, code } : { ok: false };
 }
 
@@ -187,8 +192,12 @@ function forget(folder, name) {
 
 const pairOpen = (p, now) => {
   const until = Date.parse(p.pair?.until ?? '');
-  return Number.isFinite(until) && now < until && typeof p.pair.code === 'string' && p.pair.code.length === CODE_LENGTH;
+  return Number.isFinite(until) && now < until && typeof p.pair.hash === 'string' && typeof p.pair.salt === 'string';
 };
+
+/** Does the message hold the open pair code? Only a word shaped as a code is hashed. */
+const holdsPairCode = (p, m) =>
+  [...new Set([m.code, m.text?.replace(/^\/start\s+/i, '')].map(asCode))].some((x) => x.length === CODE_LENGTH && [...x].every((c) => ALPHABET.includes(c)) && pairHash(x, p.pair.salt) === p.pair.hash);
 
 /** Is there someone to listen to: a paired user or an open pair code? The pump then asks the plugin for messages. */
 function listens(folder, name, now = Date.now()) {
@@ -231,17 +240,47 @@ function trimCodes(codes, queue, max = CODES_MAX) {
   return Object.fromEntries(all.filter(([k]) => !drop.has(k)));
 }
 
+/** Can this id stand in a command: the queue has it, so only one that would be read as an option cannot. */
+const canName = (id) => typeof id === 'string' && id !== '' && !id.startsWith('-');
+
+/** What an event asks for that a message can answer: { kind, id }, or null. */
+function asks(e) {
+  const kind = e.name === 'question.opened' ? 'question' : e.name === 'task.created' && e.data?.status === 'proposed' ? 'task' : null;
+  const id = kind === 'question' ? e.data?.question : e.task;
+  return kind && canName(id) ? { kind, id } : null;
+}
+
+/**
+ * Which of these events still say what the queue says now, as a function of the event. An event was read earlier than it is
+ * sent (it waited, or it is sent again), and a code on a text the owner should not see any more would answer another question.
+ * The reader's own comparison builds the data again (lib/queueDiff.js), so both are cut and redacted in the same way.
+ */
+function stillTrue(events, queue) {
+  const wanted = events.map(asks).filter(Boolean);
+  if (!wanted.length || !Array.isArray(queue?.tasks)) return () => false;
+  const { diff } = require('./queueDiff.js');
+  const seen = { queue, plans: null, mark: 'now' };
+  const { copy } = diff(null, seen);
+  const ids = (kind) => new Set(wanted.filter((x) => x.kind === kind).map((x) => x.id));
+  const [tasks, questions] = [ids('task'), ids('question')];
+  const before = { ...copy, mark: '', tasks: Object.fromEntries(Object.entries(copy.tasks).filter(([id]) => !tasks.has(id))), open: copy.open.filter((id) => !questions.has(id)) };
+  const key = (e) => JSON.stringify([asks(e), e.data]);
+  const now = new Set(diff(before, seen).events.filter(asks).map(key));
+  return (e) => now.has(key(e));
+}
+
 /**
  * The events with a code on each open question and proposed task, and the `inbox` of the batch: { paired, cursor, replies }.
- * A batch that is sent again has the same codes. null when the state could not be read or saved: the batch goes without.
+ * A batch that is sent again has the same codes. No code when the queue says something else now than the event does (stillTrue).
+ * null when the state could not be read or saved: the batch goes without.
  */
 function forBatch(folder, name, events, queue) {
   try {
     const r = change(folder, name, (p) => {
+      const same = p.paired ? stillTrue(events, queue) : () => false;
       const coded = events.map((e) => {
-        const kind = e.name === 'question.opened' ? 'question' : e.name === 'task.created' && e.data?.status === 'proposed' ? 'task' : null;
-        const id = kind === 'question' ? e.data?.question : e.task;
-        if (!kind || typeof id !== 'string' || !p.paired) return e;
+        if (!same(e)) return e;
+        const { kind, id } = asks(e);
         const s = subject(queue, kind, id);
         if (s.state !== 'open') return e;
         let code = Object.keys(p.codes).find((k) => p.codes[k].kind === kind && p.codes[k].id === id && p.codes[k].mark === s.mark);
@@ -306,6 +345,13 @@ function statusText(queue) {
   return `Running ${n('running', 'review', 'picked')}, waiting ${n('waiting')}, proposed ${n('proposed')}, open questions ${open}.${isObject(queue?.drain) ? ' New starts are paused.' : ''}`;
 }
 
+/** Is the answer or the approval that stands in the queue the one of this message? c: { kind, id }. */
+function savedBy(queue, c, from) {
+  if (c.kind === 'task') return (queue?.tasks ?? []).some((o) => o?.id === c.id && o.status !== 'proposed' && o.approved_by === whoText(from));
+  const via = own(queue?.resolutions, c.id)?.via;
+  return isObject(via) && via.service === from.service && via.messageId === from.messageId;
+}
+
 const APPROVES = new Set(['approve', 'approved', 'yes', 'y', 'ja', 'ok', '1']);
 
 /**
@@ -318,7 +364,10 @@ function planOf(m, { codes, queue, name }) {
   if (m.code) {
     const c = own(codes, asCode(m.code));
     const old = () => no('the code is unknown or old', 'unknown-code', 'That code is unknown or old. Nothing was changed.');
-    if (!isObject(c) || !UHP().QUESTION_ID.test(String(c.id ?? ''))) return old();
+    if (!isObject(c) || !canName(c.id)) return old();
+    const reply = c.kind === 'task' ? `Approved ${c.id}.` : `Answered ${c.id}.`;
+    // Its own command saved and was stopped after that, or the reader was ended before it noted the message.
+    if (savedBy(queue, c, { service: name, messageId: m.id })) return { what: `${c.kind === 'task' ? 'approve' : 'resolve'} ${c.id}`, reply };
     const s = subject(queue, c.kind, c.id);
     if (s.state === 'answered') return no(`${c.id} has its answer already`, 'answered', 'That was answered already. Nothing was changed.');
     if (s.state !== 'open' || s.mark !== c.mark) return old();
@@ -326,18 +375,18 @@ function planOf(m, { codes, queue, name }) {
     if (!said) return no('the message has no choice and no text', 'empty', 'The answer is empty. Nothing was changed.');
     if (c.kind === 'task')
       return APPROVES.has(said.toLowerCase())
-        ? { args: ['approve', c.id, '--by', 'owner'], reply: `Approved ${c.id}.` }
+        ? { args: ['approve', c.id, '--by', 'owner'], reply }
         : no(`only an approval can be sent for ${c.id}`, 'refused', 'A proposed task can only be approved here. Nothing was changed.');
     const q = queue.question[c.id];
     const pick = require('./logic/questions.js').pickChoice(q, said);
     if (!pick.error) {
       const at = Array.isArray(q.choices) ? q.choices.indexOf(pick.choice) : -1;
-      return { args: ['resolve', c.id, '--choice', String(Math.max(at, 0) + 1), '--by', 'owner'], reply: `Answered ${c.id}.` };
+      return { args: ['resolve', c.id, '--choice', String(Math.max(at, 0) + 1), '--by', 'owner'], reply };
     }
     if (m.choice) return no(`${c.id} has no such choice`, 'refused', 'That is not one of the choices. Nothing was changed.');
     const text = clean(said);
     // The space in front: the CLI looks for its options among all words, so a text that is one must not be equal to it.
-    return text ? { args: ['resolve', c.id, '--answer', ` ${text}`, '--by', 'owner'], reply: `Answered ${c.id}.` } : no('the text is empty', 'empty', 'The answer is empty. Nothing was changed.');
+    return text ? { args: ['resolve', c.id, '--answer', ` ${text}`, '--by', 'owner'], reply } : no('the text is empty', 'empty', 'The answer is empty. Nothing was changed.');
   }
   const text = m.text ?? '';
   const word = /^\/?(pause|resume|status)$/i.exec(text)?.[1].toLowerCase();
@@ -354,7 +403,9 @@ function planOf(m, { codes, queue, name }) {
       // under the same name may count its messages from the start again.
       const id = `CHAT-${[...crypto.createHash('sha256').update(JSON.stringify([name, m.id, title, mission])).digest().subarray(0, CODE_LENGTH)].map((b) => ALPHABET[b % ALPHABET.length]).join('')}`;
       if ((queue?.tasks ?? []).some((o) => o?.id === id)) return { what: 'add', reply: `Added ${id} as a proposal.` };
-      const task = { id, title, mission, added_by: whoText({ service: name, messageId: m.id }) };
+      // domain and class: `add` needs them outside lite mode. content_min null: a message says nothing about the size, and a made-up
+      // one could stop the add (as lib/githubIssues.js taskFor).
+      const task = { id, title, mission, domain: 'chat', class: 'K', content_min: null, feature: 'Chat', added_by: whoText({ service: name, messageId: m.id }) };
       return { args: ['add', '--proposed', '--json', JSON.stringify(task)], reply: `Added ${id} as a proposal.` };
     }
   }
@@ -424,7 +475,7 @@ function apply(entry, { list, cursor }, o) {
     const refused = (why) => say('power-refused', `a message from ${name} was dropped: ${why}. Nothing was changed`);
     if (!m) return refused('it is damaged or too long'), true;
     if (!m.from) return refused('it has no sender'), true;
-    if (pairOpen(p, now()) && [m.code, m.text?.replace(/^\/start\s+/i, '')].some((x) => asCode(x) === p.pair.code)) {
+    if (pairOpen(p, now()) && holdsPairCode(p, m)) {
       // A new user starts with nothing of the one before: the old codes and message ids were that user's.
       if (p.paired !== m.from) Object.assign(p, { codes: {}, used: [], tries: {}, replies: [] });
       p.paired = m.from;
@@ -437,8 +488,11 @@ function apply(entry, { list, cursor }, o) {
     if (!p.paired) return refused('no user is paired'), true;
     if (m.from !== p.paired) return refused('the sender is not the paired user'), true;
     if (p.used.includes(m.id)) return refused('its message id is used'), true;
-    const queue = (o.queueOf ?? (() => readQueue(folder)))();
-    const plan = queue ? planOf(m, { codes: p.codes, queue, name }) : { args: null, unread: true };
+    const planNow = () => {
+      const queue = (o.queueOf ?? (() => readQueue(folder)))();
+      return queue ? planOf(m, { codes: p.codes, queue, name }) : { args: null, unread: true };
+    };
+    const plan = planNow();
     if (plan.refuse) {
       settle(p, m.id, plan.result, plan.reply);
       save();
@@ -446,7 +500,8 @@ function apply(entry, { list, cursor }, o) {
     }
     const r = plan.unread ? { status: null } : plan.args ? runOne(plan.args, { name, messageId: m.id }) : { status: 0 };
     const what = plan.args ? plan.args.slice(0, plan.args[0] === 'add' || plan.args[0] === 'resume' ? 1 : 2).join(' ') : (plan.what ?? 'status');
-    if (r?.status === 0) {
+    // A command that was stopped at its time limit may have saved first: then the queue has this message's own change.
+    if (r?.status === 0 || (plan.args && planNow().what)) {
       settle(p, m.id, 'done', plan.reply);
       save();
       changed += plan.args ? 1 : 0;

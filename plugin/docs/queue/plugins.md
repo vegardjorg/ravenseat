@@ -422,7 +422,9 @@ One batch on stdin is one JSON object on one line:
 - A plugin can tell a batch from a direct event by `schema`; `RAVENSEAT_HOOK_EVENT` is `events`.
 
 One background process per project reads the log and the queue. A queue command or the board starts it when a plugin watches (also the
-receive that starts by itself when an agent stops), and no command waits for it. It ends after 15 quiet minutes, and with no plugin that watches it never starts. Write `"needs": ["events.all"]`
+receive that starts by itself when an agent stops), and no command waits for it. It ends after 15 quiet minutes, but not while a plugin
+listens to a [chat](#answers-from-a-chat). After 6 hours it ends in any case: the next queue command starts a new one, and
+while a plugin listens it starts the next one itself. With no plugin that watches it never starts. Write `"needs": ["events.all"]`
 in the file, so that an older Ravenseat says it cannot turn the plugin on.
 
 ### Changes in the queue
@@ -670,7 +672,7 @@ the plugin has the power `owner-answer` and you have paired your own chat user w
 **Pair.** Run `ravenseat plugins pair <name>` in your own terminal and send the code it shows to the bot, from your own
 account in a private chat, within 10 minutes. The user who sends it is the paired one, one per plugin; a new `pair` replaces
 it. `ravenseat plugins unpair <name>` ends it, and so does removing the plugin. The id is kept in `plugin-inbox.json` in the data
-folder on this machine, never in `queue.config.json`. A plugin cannot run `pair`, and a track can run neither. Without a
+folder on this machine, with only a hash of the pair code, and never in `queue.config.json`. A plugin cannot run `pair`, and a track can run neither. Without a
 terminal the command needs `--may owner-answer`, so when Claude runs it for you, you are asked first.
 
 **What a message can do**, and nothing else:
@@ -690,7 +692,8 @@ A task you approve in the chat does not get the protected files its text names w
 board can.
 
 **What the plugin gets.** With the power, a batch also has `inbox`: `{ "paired": true, "cursor": 7, "replies": [...] }`. The
-events `question.opened` and `task.created` (a proposed task) have a short `code` in `data` while a user is paired. While you are
+events `question.opened` and `task.created` (a proposed task) have a short `code` in `data` while a user is paired. An event gets no
+code when its question or task was changed before it was sent: answer that one on the board. While you are
 paired or a code is open, the plugin also gets a batch without events every 15 seconds, so it can look for messages. When such
 a run fails, the next ones come less often, at most 2 minutes apart, and the plugin is not paused for it.
 

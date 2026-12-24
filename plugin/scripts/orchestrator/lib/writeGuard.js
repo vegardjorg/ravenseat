@@ -113,7 +113,7 @@ const PROTECTED = Object.freeze([
     re: /^board\.key(?:\..*\.tmp)?$/i, anywhere: false, what: "the board's key (board.key persistent)", how: 'only the board writes it (lib/boardKey.js)',
     next: 'nothing to write: put what you need from the owner in track-result.md, or ask with ravenseat question',
   },
-  // The chat user who counts as the owner, per plugin (lib/pluginInbox.js, PLUGIN-INBOX-1).
+  // The chat user who counts as the owner, per plugin (lib/pluginInbox.js, PLUGIN-INBOX-1). Reading it is not stopped, so it has only a hash of the pair code.
   {
     re: /^plugin-inbox\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the paired chat users (plugin-inbox.json)', how: 'only ravenseat plugins pair and the plugin reader write it (lib/pluginInbox.js)',
     next: 'nothing to write: ask the owner with ravenseat question',

@@ -385,15 +385,16 @@ type Any = any;
 const IB: Any = require(`${LIB}/pluginInbox.js`);
 const PP: Any = require(`${LIB}/pluginPump.js`);
 const OW: Any = require(`${LIB}/ownerWait.js`);
+const QD: Any = require(`${LIB}/queueDiff.js`);
 
-it("saves the answer as the owner's with service and message id, wakes ravenseat wait, and gives no protected file", () => {
+it.each(['lite', 'full'])("%s mode: saves the answer as the owner's with service and message id, wakes ravenseat wait, and gives no protected file", (mode) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'rs-inbox-')));
   onTestFinished(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const folder = join(root, 'data');
   const configFile = join(root, 'queue.config.json');
-  writeFileSync(configFile, JSON.stringify({ mode: 'lite', protectedPaths: ['hooks/'] }));
+  writeFileSync(configFile, JSON.stringify({ mode, protectedPaths: ['hooks/'] }));
   const { file } = seedQueue(folder, {
-    mode: 'lite',
+    mode: mode as Any,
     after: (q) =>
       void Object.assign(q, {
         tasks: [
@@ -401,8 +402,10 @@ it("saves the answer as the owner's with service and message id, wakes ravenseat
           { id: 'P-1', status: 'proposed', title: 'A proposal', mission: 'Do it', added_by: 'A-1', owned_files: ['src/a.js'] },
           { id: 'P-2', status: 'proposed', title: 'With a hook', mission: 'Do it', added_by: 'A-1', owned_files: ['hooks/a.js'] },
           { id: 'P-3', status: 'proposed', title: 'With a command', mission: 'Do it', added_by: 'A-1', done_when: 'node x.mjs' },
+          { id: 'P-4', status: 'proposed', title: 'Four', mission: 'Do it', added_by: 'A-1' },
+          { id: 'P-5', status: 'proposed', title: 'Five', mission: 'Do it', added_by: 'A-1' },
         ],
-        question: { 'Q-2': { text: 'What name?' }, 'Q-3': { text: 'Add it?', choices: ['Yes, add', 'No'], actions: { 'Yes, add': { task: 'A-1', addFiles: ['hooks/a.js'] } } } },
+        question: { 'Q-4': { text: 'Which day?' }, 'Q-2': { text: 'What name?' }, 'Q-3': { text: 'Add it?', choices: ['Yes, add', 'No'], actions: { 'Yes, add': { task: 'A-1', addFiles: ['hooks/a.js'] } } } },
       }),
   });
   const read = () => JSON.parse(readFileSync(file, 'utf8'));
@@ -410,10 +413,7 @@ it("saves the answer as the owner's with service and message id, wakes ravenseat
   const rows: Any[] = [];
   const give = (...list: Any[]) => IB.apply({ name: 'chat', plugin: 'chat', may: ['owner-answer'] }, { list: list.map((m) => ({ from: 4711, ...m })) }, { root, folder, env, log: (r: Any) => rows.push(r) });
   give({ messageId: 'p', text: IB.pair(folder, 'chat').code });
-  const events = [
-    ...['Q-2', 'Q-3'].map((question) => ({ name: 'question.opened', task: null, data: { question } })),
-    { name: 'task.created', task: 'P-1', data: { status: 'proposed' } },
-  ];
+  const { events } = QD.diff({ mark: '', tasks: {}, archived: {}, open: [], resolved: [], plans: null }, QD.read(folder));
   const code = Object.fromEntries(IB.forBatch(folder, 'chat', events, read()).events.map((e: Any) => [e.data.question ?? e.task, e.data.code]));
   const base = OW.snapshot(read());
   rows.length = 0;
@@ -439,4 +439,14 @@ it("saves the answer as the owner's with service and message id, wakes ravenseat
     expect([no.status, String(no.stderr)], id).toEqual([IB.EXIT_REFUSED, expect.stringMatching(why)]);
     expect(read().tasks.find((t: Any) => t.id === id).status, id).toBe('proposed');
   }
+
+  // Without --by owner the name of the chat is not used: the row says what the caller said.
+  for (const [args, by] of [[['approve', 'P-4'], undefined], [['approve', 'P-5', '--by', 'hook:other'], 'hook:other']] as [string[], string | undefined][]) {
+    const r = IB.run(args, { root, name: 'chat', messageId: '48', env });
+    expect([r.status, r.stderr], args[1]).toEqual([0, expect.anything()]);
+    expect(read().tasks.find((t: Any) => t.id === args[1]).approved_by, args[1]).toBe(by);
+  }
+  expect(IB.run(['resolve', 'Q-4', '--answer', ' x', '--by', 'hook:other'], { root, name: 'chat', messageId: '49', env }).status).toBe(0);
+  expect(read().resolutions['Q-4']).toMatchObject({ answer: 'x', by: 'hook:other' });
+  expect(read().resolutions['Q-4'].via).toBeUndefined();
 }, 120_000);

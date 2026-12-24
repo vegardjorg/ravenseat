@@ -217,7 +217,7 @@ export function cmdResolve() {
     const byOwner = AU.isOwnerAnswerBy(val('--by') ?? '');
     for (const id of s.resolved) {
       if (queue.resolutions?.[id]?.time !== now) continue;
-      if (chat) {
+      if (chat && byOwner) {
         queue.resolutions[id] = { ...queue.resolutions[id], via: chat };
         continue;
       }
@@ -696,7 +696,8 @@ export function cmdApprove() {
   if (!ids.length) die('approve <id> [...] [--by "<who>"]');
   // PLUGIN-INBOX-1: an approval sent from the owner's chat names the message, and is no approval of protected files.
   const chat = CHAT().chatOf();
-  const by = chat ? CHAT().whoText(chat) : (val('--by') ?? null);
+  // The name of the chat only stands for an owner approval, so the variable alone never makes one.
+  const by = chat && require('./lib/autoUnblock.js').isOwnerAnswerBy(val('--by') ?? '') ? CHAT().whoText(chat) : (val('--by') ?? null);
   const r = edit((queue) => {
     const chatNo = chat && CHAT().approveRefusal(queue, ids, { protectedPaths: autoAcceptContext(queue).protectedPaths });
     if (chatNo) die(chatNo.line, chatNo.code);

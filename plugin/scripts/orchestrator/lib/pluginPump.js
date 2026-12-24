@@ -10,7 +10,9 @@
 // ONE READER PER PROJECT: the reader holds <data folder>/plugin-events.lock (lib/queueLock.js, taken over when its holder is
 // dead); one that does not get it ends at once.
 // WHEN IT ENDS: no watching plugin is left, the log and the queue were quiet for QUIET_MS, it lost the lock, or it is
-// LIFE_MS old (so an updated Ravenseat takes over). The next queue command starts a new one. On an error the runs that are
+// LIFE_MS old (so an updated Ravenseat takes over). The next queue command starts a new one. A reader that ends by its age while a
+// plugin listens to a chat starts the next one itself, once its lock is free: `ravenseat wait` alone starts none, and the
+// answer would not come. Only the reader that had the lock does so, and of two that start only one gets it. On an error the runs that are
 // going are ended before the lock is given back, so no plugin runs without its time limit or beside the next reader's run.
 // A lost lock is only seen at the next look: another reader may hold it already and send the same batch, with the same ids,
 // until this one has ended its runs.
@@ -42,7 +44,7 @@
 // are read, after exit 0 (lib/userHookPowers.js, lib/pluginActions.js, lib/pluginPush.js, lib/pluginInbox.js).
 // MESSAGES FROM A CHAT (PLUGIN-INBOX-1): a plugin with owner-answer gets `inbox` in its batch. While it has a paired user or an
 // open pair code it also gets a batch without events every POLL_MS, so it can look for messages, and the reader does not end
-// because it is quiet. When such a run fails, nothing was lost: it is not tried again at once and never pauses the plugin, the next
+// because it is quiet or the config cannot be read for a moment. When such a run fails, nothing was lost: it is not tried again at once and never pauses the plugin, the next
 // ones only come less often (POLL_SLOW_MS), and the first failure in a row is logged.
 // A plugin the limit on commands paused gets no events either.
 //
@@ -644,6 +646,9 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
 
   /** Does this plugin listen to a chat now (lib/pluginInbox.js)? */
   const listens = (p) => hasPower(p.watcher.may, IB.WORD) && IB.listens(folder, p.watcher.name, now());
+  const isOld = () => now() - began >= LIFE_MS;
+  /** Did a plugin listen at the last whole look? */
+  let heard = false;
 
   /** The batch with what a plugin that takes messages needs: the codes on its events, and the inbox. */
   const withInbox = (p, body) => {
@@ -656,7 +661,8 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
 
   const offer = (p) => {
     if (p.running || now() < p.retryAt) return;
-    if (!p.batch && !p.waiting.length && now() - p.sentAt >= Math.min(POLL_MS * 2 ** p.polls, POLL_SLOW_MS) && listens(p)) p.batch = { items: [], via: '', look: null, skipped: 0, over: 0 };
+    // An old reader only ends when no run is going, so it starts no more of these.
+    if (!p.batch && !p.waiting.length && !isOld() && now() - p.sentAt >= Math.min(POLL_MS * 2 ** p.polls, POLL_SLOW_MS) && listens(p)) p.batch = { items: [], via: '', look: null, skipped: 0, over: 0 };
     if (!p.batch) {
       if (!p.waiting.length || (!p.cut && p.waiting.length < BATCH_MAX && now() - p.sentAt < BATCH_MS)) return;
       p.batch = take(p);
@@ -678,7 +684,8 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
     /** One look. Returns why the reader should end, or null. */
     tick() {
       const config = hooks();
-      if (config === null) return runs.size ? null : 'the config cannot be read'; // says nothing about who is off
+      // It says nothing about who is off. A reader that listens looks again: nobody may start another one before the answer comes.
+      if (config === null) return runs.size || (heard && !isOld()) ? null : 'the config cannot be read';
       const { watchers } = UH.readWatchers({ hooks: config });
       // One that was turned off during a run stays in `plugins` until the run ends, and gets no more.
       for (const [name, p] of [...plugins]) {
@@ -705,10 +712,13 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
       for (const p of live) offer(p);
       for (const p of live) if (p.unsaved && !p.batch && now() - p.savedAt >= SAVE_MS) save(p);
       const busy = runs.size > 0 || live.some((p) => p.batch || p.waiting.length);
-      if (!busy && now() - newsAt >= QUIET_MS && !live.some(listens)) return 'quiet';
-      if (!runs.size && now() - began >= LIFE_MS) return 'old';
+      heard = live.some(listens);
+      if (!busy && now() - newsAt >= QUIET_MS && !heard) return 'quiet';
+      if (!runs.size && isOld()) return 'old';
       return null;
     },
+    /** Did a plugin listen to a chat at the last look? */
+    heard: () => heard,
     /** Saves the positions that moved since the last save (before the reader ends). */
     close() {
       for (const p of plugins.values()) if (p.unsaved && !p.batch && !p.gone) save(p);
@@ -733,14 +743,35 @@ function hooksIn(configFile) {
   }
 }
 
-/** The reader process: `node pluginPump.js run <json>`. Resolves with why it ended. Tests pass runOne and lookMs. */
-function readerMain({ root, folder, log, configFile }, { runOne = null, lookMs = LOOK_MS } = {}) {
+/**
+ * This file in the version the next reader runs: the installed one when this code is an older version of it, since an update
+ * may be in another folder and no queue command starts a reader while one runs. Else, and when that cannot be told, this one.
+ */
+function nextFile({ root, env = process.env, codeRoot = path.resolve(__dirname, '..', '..', '..') }) {
+  const at = (dir) => path.join(dir, 'scripts', 'orchestrator', 'lib', path.basename(__filename));
+  try {
+    const PI = require('./pluginInstall.js');
+    const facts = PI.readFacts({ env, projectDir: root, codeRoot });
+    const to = facts.running.installed?.installPath;
+    if (to && PI.versionDrift(facts).some((d) => d.kind === 'restart') && fs.existsSync(at(to))) return at(to);
+  } catch {
+    // error-ignored: this version goes on
+  }
+  return at(codeRoot);
+}
+
+/**
+ * The reader process: `node pluginPump.js run <json>`. Resolves with why it ended. Tests pass runOne, lookMs, now and spawn (of
+ * the reader after this one).
+ */
+function readerMain({ root, folder, log, configFile }, { runOne = null, lookMs = LOOK_MS, now = Date.now, spawn = null } = {}) {
   const QL = require('./queueLock.js');
   const lock = path.join(folder, LOCK_NAME);
   fs.mkdirSync(folder, { recursive: true });
   const got = QL.acquire(lock, { waitMs: 0, meta: { command: 'plugin events' } });
   if (!got.ok) return Promise.resolve('another reader runs');
-  const pump = makePump({ root, folder, log, hooks: () => hooksIn(configFile), runOne });
+  let hooks = null;
+  const pump = makePump({ root, folder, log, hooks: () => (hooks = hooksIn(configFile)), runOne, now });
   return new Promise((resolve) => {
     const look = () => {
       let why;
@@ -759,6 +790,7 @@ function readerMain({ root, folder, log, configFile }, { runOne = null, lookMs =
       pump.stop().then(() => {
         if (why !== 'lost the lock') pump.close();
         QL.release(lock, got.me);
+        if (why === 'old' && pump.heard()) ensureReader({ root, folder, log, configFile, hooks, file: nextFile({ root }), spawn });
         resolve(why);
       });
     };
@@ -775,10 +807,11 @@ function readerRuns(folder) {
 
 /**
  * Starts the project's reader when a plugin watches and none runs. Never waits and never throws.
- * @param {{ root: string, folder: string, log: string|null, configFile: string, hooks: object, env?: object, spawn?: Function }} o
+ * @param {{ root: string, folder: string, log: string|null, configFile: string, hooks: object, env?: object, spawn?: Function, file?: string }} o
+ *   file: the reader's code (nextFile), this file when it is not given
  * @returns {'none'|'hook'|'running'|'started'|'failed'} none: no plugin that watches (or only paused ones)
  */
-function ensureReader({ root, folder, log, configFile, hooks, env = process.env, spawn = null }) {
+function ensureReader({ root, folder, log, configFile, hooks, env = process.env, spawn = null, file = __filename }) {
   try {
     forgetOff({ folder, hooks, configFile });
     if (!log || !hooks || !Object.keys(hooks).some(PE.isWatch)) return 'none';
@@ -788,7 +821,7 @@ function ensureReader({ root, folder, log, configFile, hooks, env = process.env,
     const start = spawn ?? require('node:child_process').spawn;
     const child = start(
       process.execPath,
-      [__filename, 'run', JSON.stringify({ root, folder, log, configFile })],
+      [file, 'run', JSON.stringify({ root, folder, log, configFile })],
       require('./hideWindows.cjs').hiddenStart({ cwd: root, detached: true, stdio: 'ignore', env: readerEnv(env) }),
     );
     child?.on?.('error', () => {
@@ -833,5 +866,6 @@ module.exports = {
   makePump,
   readerMain,
   readerRuns,
+  nextFile,
   ensureReader,
 };
