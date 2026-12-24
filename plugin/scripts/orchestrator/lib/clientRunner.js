@@ -31,7 +31,7 @@
 // What a client needs: an adapter with `builder` ({ program, script, envPass, command(payload), readEvent(raw, payload) }).
 //
 // Used by client-runner.mjs, lib/clientLaunch.js (RUNNER) and cli/wait.mjs (builderRuns, builderItems).
-// Tested in lib/__tests__/clientRunner.test.ts and clientRunner.e2e.test.ts.
+// Tested in lib/__tests__/clientRunner.test.ts and __tests__/queueClient.test.ts.
 // =============================================================
 'use strict';
 

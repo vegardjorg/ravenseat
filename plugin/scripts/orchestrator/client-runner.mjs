@@ -10,7 +10,7 @@
 //   node client-runner.mjs --stop <start file>  asks that runner to stop its client; <start file> is run-start-<attempt>.json
 //                                               next to the report
 //
-// Tested in lib/__tests__/clientRunner.e2e.test.ts.
+// Tested in __tests__/queueClient.test.ts.
 // =============================================================
 import { createRequire } from 'node:module';
 
