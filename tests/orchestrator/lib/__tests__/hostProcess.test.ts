@@ -33,13 +33,17 @@ const AGY = { name: 'agy.exe', cmd: 'C:\\Users\\x\\AppData\\Local\\agy\\bin\\agy
 const REAL_LISTS = [
   {
     where: 'a Claude Code shell',
-    from: 'written by hand', // the orchestrator records it
+    from: 'recorded in the orchestrator\'s Claude Code session on Windows 11, 2026-12-24',
     lines: `
-      4120 bash.exe
-      3988 claude.exe
-      3304 powershell.exe
-      2816 WindowsTerminal.exe
-      1200 explorer.exe`,
+      29616 bash.exe
+      50684 bash.exe
+      58156 bash.exe
+      43672 claude.exe
+      49164 cmd.exe
+      26716 WindowsTerminal.exe
+      1608 svchost.exe
+      1336 services.exe
+      1216 wininit.exe`,
     expected: { clients: ['claude'], complete: true },
   },
   {
