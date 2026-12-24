@@ -26,11 +26,15 @@
 // the shell puts together from parts (`~/.code{x,y}/auth.json`, `.co{d..d}ex`, `.co$'dex'`) or a write through a part that is only
 // a wildcard (`~/.?????/hooks.json`): the guard is there to stop mistakes, not somebody who tries to fool it; the text of a
 // commit that opens in a comment (`# -m "`) hides the lines up to its end; a folder a program changes to by a flag of its own
-// (`env --chdir=docs`, `tar --directory docs`) is not followed, only cd and its like and `-C`; a glob of only
-// dots and stars, and a recursive read from a folder above a closed one (`grep -r x .`), are not seen as a read of what is in it; a
+// (`env --chdir=docs`, `tar --directory docs`), or glued to the command or the flag (`tar -Cdocs`, `cd/d docs`, `cd\docs`), is not
+// followed, only cd and its like and `-C` as words of their own; a line in an unknown tool that is one path with a space in it
+// is judged as a line, not as a path to write; a glob of only dots and stars, and a recursive read from a folder above a closed
+// one (`grep -r x .`), are not seen as a read of what is in it; a
 // push or a command line in an unknown tool is found by its name (PUSH_TOOL, LINE_ARG), so not as `gitpush`, under another key, in
 // a list of git's words, or split over two calls; a tool whose argument is a program text of its own (JavaScript) is not
 // read; a tool Codex sends no hook for is never seen.
+// Refused though harmless: a commit message in a heredoc or a here-string that names a closed folder or Codex's setup (write
+// it to a file and use `git commit -F`), and a heredoc with several lines of prose after the word cd, each a folder change.
 // A failure is a deny in the answer. What hangs is ended by the bridge (exit 2). Loading this file has no side effect.
 // NOT VERIFIED in a real Codex run: the payloads and the tool names (./hooks.js). Tested in policyCodex.test.ts.
 // =============================================================
@@ -104,20 +108,28 @@ const runsQueue = (line) => SC.looksLikePush(line) || SC.commandList(line).comma
 /** The shared answer says Antigravity where it means the client it answers. */
 const inCodex = (reason) => reason.replace(/\b(an) Antigravity/gi, (_, an) => `${an[0]} Codex`).replace(/Antigravity/g, 'Codex');
 
+/** The command line an argument holds, a text or a list of words, or null. A list with an object in it is none: its items are looked into. */
+function lineIn(key, value) {
+  if (!LINE_ARG.test(key)) return null;
+  if (typeof value === 'string') return value;
+  return Array.isArray(value) && value.every((word) => typeof word !== 'object') ? lineOf(value.map(String)) : null;
+}
+
 /** The command lines in a tool call's arguments, at any depth. */
 function linesIn(args) {
   return Object.entries(args).flatMap(([key, value]) => {
-    if (LINE_ARG.test(key) && typeof value === 'string') return [value];
-    if (LINE_ARG.test(key) && Array.isArray(value)) return [lineOf(value.map(String))];
+    const line = lineIn(key, value);
+    if (line !== null) return [line];
     return value && typeof value === 'object' ? linesIn(value) : [];
   });
 }
 
-/** The arguments without those command lines: what is left can be a path. */
+/** The arguments without those command lines: what is left can be a path. A line of one word stays, since it can be one too. */
 function withoutLines(args) {
-  if (Array.isArray(args)) return args.map((value) => (value && typeof value === 'object' ? withoutLines(value) : value));
-  const isLine = ([key, value]) => LINE_ARG.test(key) && (typeof value === 'string' || Array.isArray(value));
-  return Object.fromEntries(Object.entries(args).filter((entry) => !isLine(entry)).map(([key, value]) => [key, value && typeof value === 'object' ? withoutLines(value) : value]));
+  const inner = (value) => (value && typeof value === 'object' ? withoutLines(value) : value);
+  if (Array.isArray(args)) return args.map(inner);
+  const isKept = ([key, value]) => !/\s/.test((lineIn(key, value) ?? '').trim());
+  return Object.fromEntries(Object.entries(args).filter(isKept).map(([key, value]) => [key, inner(value)]));
 }
 
 /** The parts of a path in key form (pathKey.js), as Windows reads each name. */
@@ -157,9 +169,10 @@ const PS_QUOTED = /"[^"]*"|'[^']*'/g;
 const quotesAt = (line, re) => [...line.matchAll(re)].filter((m) => m[0][0] !== '\\').map((m) => `${m.index}+${m[0].length}`).join();
 /**
  * Do the two end the quotes in the same places? Not known, so no: with a curly quote (one to PowerShell only), $'..' (bash
- * lets a backslash escape a quote in it), a backtick (PowerShell's escape) or << (a body follows, where a quote is text).
+ * lets a backslash escape a quote in it), a backtick (PowerShell's escape), << or a PowerShell here-string (@' or @" at the end
+ * of a line): a body follows, where a quote is text.
  */
-const sameQuotes = (line) => !/[\u2018-\u201f`]|\$'|<</.test(line) && quotesAt(line, BASH_QUOTED) === quotesAt(line, PS_QUOTED);
+const sameQuotes = (line) => !/[\u2018-\u201f`]|\$'|<<|@['"]\s*[\r\n]/.test(line) && quotesAt(line, BASH_QUOTED) === quotesAt(line, PS_QUOTED);
 
 /**
  * The line without the texts of a commit or of a ravenseat call that takes one, when it runs nothing else: the quoted value of

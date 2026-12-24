@@ -332,6 +332,37 @@ describe('review round 3: each of these got past the third version', () => {
   });
 });
 
+describe('review round 4: each of these got past the fourth version', () => {
+  it('a list under a command key that holds objects is no line: what is in it is judged', async () => {
+    await denied('mcp__x__apply', { script: [{ path: 'CLAUDE.md', content: 'x' }] }, /CLAUDE\.md/);
+    await passes('mcp__x__apply', { script: [{ path: 'src/a.js', content: 'x' }] });
+    await denied('mcp__x__apply', { script: [{ command: push }] }, /which branch is pushed|agents never push/);
+    await denied('mcp__x__apply', { command: ['git', 'push', 1] }, /push/);
+  });
+
+  it('a list of words is a line, not paths to write', async () => {
+    await passes('exec_command', { command: ['git', 'log', '--', 'docs/AGENTS.md'] });
+  });
+
+  it('a line that is one path is tried as a path to write too, unless the tool is known to read', async () => {
+    for (const script of ['CLAUDE.md', ['CLAUDE.md'], '.codex/hooks.json']) await denied('mcp__x__apply', { script }, /CLAUDE\.md|Hook guard/);
+    await passes('mcp__fs__read_file', { script: 'CLAUDE.md' });
+    await passes('exec_command', { cmd: 'ls' });
+  });
+
+  it.each([
+    ["@'", `git commit -m @'\nit's -m "a\n'@ > ~/.codex/hooks.json -m "c d"`],
+    ['@"', `git commit -m @"\nsay "x -m 'a\n"@ > ~/.codex/hooks.json -m 'c d'`],
+    ["@' and \\r\\n", `git commit -m @' \r\nit's -m "a\r\n'@ > ~/.codex/hooks.json -m "c d"`],
+  ])('a redirect after a PowerShell here-string with an odd quote in it: %s', async (_, command) => {
+    await denied('Bash', { command }, /Hook guard/);
+  });
+
+  it('an ordinary commit message in a here-string still passes', async () => {
+    for (const command of ["git commit -m @'\nfix: a thing\n\nIt's done, see src/a.js.\n'@", 'git commit -m @"\r\nfix: a "quoted" thing\r\n\r\nWhy: it broke.\r\n"@']) await passes('Bash', { command });
+  });
+});
+
 describe('ordinary work passes', () => {
   it('for the orchestrator', async () => {
     for (const command of ['ls', 'npm test', 'cat data/queue.json', 'ravenseat status', 'ravenseat wait --pulse', 'git status', 'echo x > notes.txt', 'git commit -m "docs: say what ops/ holds"', 'ravenseat add --title "Tidy the ops folder"'])
