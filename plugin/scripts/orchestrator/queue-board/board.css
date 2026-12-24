@@ -9572,7 +9572,7 @@ html[data-motion='off'] :is(.board-tip, .toggletip) {
   z-index: 9;
   right: var(--distance-lg);
   bottom: var(--distance-lg);
-  width: var(--learn-width);
+  width: min(var(--learn-width), calc(100vw - 2 * var(--distance-lg)));
   max-height: calc(100vh - var(--top-height) - 2 * var(--distance-lg));
   overflow-y: auto;
   padding: var(--distance-md);
@@ -9594,11 +9594,11 @@ body.with-option-line .learn {
 }
 .learn:not([hidden]) ~ .toaster {
   left: calc((100vw - var(--learn-space)) / 2);
-  max-width: min(640px, calc(100vw - var(--learn-space) - 32px));
+  max-width: clamp(240px, calc(100vw - var(--learn-space) - 32px), 640px);
 }
 body.panel-float .learn:not([hidden]) ~ .toaster {
   left: calc((100vw - var(--panel-side) - var(--learn-space)) / 2);
-  max-width: calc(100vw - var(--panel-side) - var(--learn-space) - 32px);
+  max-width: max(240px, calc(100vw - var(--panel-side) - var(--learn-space) - 32px));
 }
 .learn-head {
   display: flex;
@@ -9706,11 +9706,20 @@ body.panel-float .learn:not([hidden]) ~ .toaster {
   outline-offset: -3px;
   box-shadow: 0 0 0 6px color-mix(in srgb, var(--color-primary) 25%, transparent);
 }
+/* On a tab the ring is an inner shadow: it is drawn under the tab's content, so the red count stays whole on top of it.
+   The outline is transparent and not gone: forced colors drop the shadow and show the outline. */
+.toggles[role='tablist'] .toggles-button.learn-target {
+  outline-color: transparent;
+  box-shadow:
+    inset 0 0 0 3px var(--color-primary),
+    0 0 0 6px color-mix(in srgb, var(--color-primary) 25%, transparent);
+}
 @media (forced-colors: active) {
   .learn {
     border-color: CanvasText;
   }
-  .learn-target {
+  .learn-target,
+  .toggles[role='tablist'] .toggles-button.learn-target {
     outline-color: Highlight;
   }
 }

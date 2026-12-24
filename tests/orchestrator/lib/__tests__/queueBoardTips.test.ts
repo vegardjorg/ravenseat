@@ -2811,6 +2811,33 @@ describe('The Learn coach', () => {
     expect(location.hash).toBe('#view=learn&lesson=example-board');
   });
 
+  it('an element behind the card is scrolled to above it; one that is in sight stays', async () => {
+    await board();
+    // jsdom has no layout: the card and the element get their places here.
+    const place = (e: Element, left: number, top: number, width: number, height: number) => {
+      e.getBoundingClientRect = () => new DOMRect(left, top, width, height);
+    };
+    place(card(), 576, 604, 360, 172);
+    const box = document.body.appendChild(document.createElement('div'));
+    box.id = 'spot';
+    let margins: string[] = [];
+    box.scrollIntoView = () => void margins.push(box.style.scrollMarginBottom);
+    addLesson([{ text: 'Here.', target: '#spot' }]);
+    const scrolls = (...at: [number, number, number, number]) => {
+      margins = [];
+      place(box, ...at);
+      (window as any).QueueLearn.close();
+      (window as any).QueueLearn.open('mine');
+      return margins;
+    };
+    const above = `${window.innerHeight - 604 + 16}px`;
+    expect(scrolls(700, 650, 200, 100), 'low on the right').toEqual(['', above]);
+    expect(box.style.scrollMarginBottom).toBe('');
+    expect(scrolls(736, 293, 212, 490), 'a tall column that ends behind the card').toEqual(['']);
+    expect(scrolls(20, 650, 200, 100), 'low on the left').toEqual(['']);
+    box.remove();
+  });
+
   it('a step whose element is missing shows its text and where to look, and throws nothing', async () => {
     await board();
     const errors: unknown[] = [];

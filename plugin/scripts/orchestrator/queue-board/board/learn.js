@@ -137,13 +137,30 @@ function learnMark() {
   if (target) {
     learn.target = target;
     target.classList.add('learn-target');
-    if (!learn.scrolled) target.scrollIntoView?.({ block: 'nearest' });
-    learn.scrolled = true;
   }
   // Written only when it changes: the observer sees this too.
   const text = target ? '' : learnMissing(step);
   if (hint.textContent !== text) hint.textContent = text;
   hint.hidden = !text;
+  if (target && !learn.scrolled) {
+    learn.scrolled = true;
+    learnScrollTo(target);
+  }
+}
+/**
+ * Scrolls the target into sight. When the card then hides more than half of its height, it is scrolled on to above the
+ * card; a tall column that only ends behind the card stays where it is.
+ */
+function learnScrollTo(target) {
+  const to = { block: 'nearest', behavior: 'instant' };
+  target.scrollIntoView?.(to);
+  const a = target.getBoundingClientRect();
+  const c = learnCard.getBoundingClientRect();
+  const hidden = Math.min(a.bottom, c.bottom) - Math.max(a.top, c.top);
+  if (a.right <= c.left || a.left >= c.right || hidden <= a.height / 2) return;
+  target.style.scrollMarginBottom = `${Math.ceil(window.innerHeight - c.top) + 16}px`;
+  target.scrollIntoView?.(to);
+  target.style.scrollMarginBottom = '';
 }
 function learnWatch(on) {
   learn.observer?.disconnect();
