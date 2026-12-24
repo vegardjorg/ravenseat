@@ -112,7 +112,7 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
 
   it('a queue call with its owner mark or any other word built at run time, so --by can not hide in it', async () => {
     await lines(
-      ['ravenseat approve A-1 $BY owner', 'ravenseat approve A-1 --by "$WHO"', 'ravenseat settings set x y --set-by $WHO', 'ravenseat approve A-1 $(cat args)', 'npx ravenseat approve A-1 --by $WHO', 'npx ravenseat approve A-1 $BY', 'ravenseat status; ravenseat approve A-1 --set-by=$WHO', 'bash -c "ravenseat approve A-1 \'$BY\' owner"', "eval ravenseat approve A-1 '$BY' owner", 'ravenseat approve A-1 {--by,owner}', "ravenseat approve A-1 ('--b'+'y') owner", 'ravenseat approve A-1 --b`y owner', 'ravenseat approve A-1 --b^y owner'],
+      ['ravenseat approve A-1 $BY owner', 'ravenseat approve A-1 --by "$WHO"', 'ravenseat settings set x y --set-by $WHO', 'ravenseat approve A-1 $(cat args)', 'npx ravenseat approve A-1 --by $WHO', 'npx ravenseat approve A-1 $BY', 'ravenseat status; ravenseat approve A-1 --set-by=$WHO', 'bash -c "ravenseat approve A-1 \'$BY\' owner"', "eval ravenseat approve A-1 '$BY' owner", 'ravenseat approve A-1 {--by,owner}', "ravenseat approve A-1 ('--b'+'y') owner", 'ravenseat approve A-1 --b`y owner', 'ravenseat approve A-1 `--by owner', 'ravenseat approve A-1 --by o`wner', 'ravenseat approve A-1 --b^y owner'],
       /plain word|word for word|allowed for queue agents|owner/,
     );
   });
@@ -177,6 +177,7 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
       'ravenseat takeover', 'ravenseat fill --scratchpad x', 'ravenseat receive A-1', 'ravenseat merge A-1', 'ravenseat wait --pulse', 'ravenseat pulse-check',
       'ravenseat resume A-1 --reason fix --from orchestrator', 'ravenseat approve A-1 --by orchestrator', `ravenseat question A-1 --text "should the owner ${push} now?"`,
       'ravenseat status > out.txt', 'ravenseat gates --full --evidence 2>&1', 'ravenseat question A-1 --text "is a > b?"', 'for f in a b; do wc -l "$f"; done', 'npx vitest run "$FILE"',
+      `ravenseat add --json "{\\"id\\":\\"X-1\\",\\"mission\\":\\"use ${byOwner} with the line\\"}"`,
       'git status', 'git --version', 'git log --grep push', 'git commit -m "stop the push" -- src/a.js', 'git worktree list', 'npm run lint', 'ravenseat gates --full --evidence', 'cat data/queue.json', 'cat src/a.js',
     ];
     for (const line of work) expect(await shell({ conversationId: TOP }, line), line).toEqual({});

@@ -106,16 +106,16 @@ const redirects = (command) => />(?!&\d(?:$|[\s;|&)]))/.test(command);
 
 /**
  * Can a call of the queue's CLI in the line name the owner without the main session's rules seeing it? Then a word of it is
- * built when it runs (any word: it can be the flag itself; also a flag with a cmd caret in it), the value of --by or
- * --set-by is no plain word, or only PowerShell's reading of the line has the owner's flag. A word in single quotes counts
- * too: they can stand in a string. Brackets and brace lists: SHELL_BUILT.
+ * built when it runs (any word: it can be the flag itself), a flag has PowerShell's or cmd's escape in it, or the value of
+ * --by or --set-by is no plain word. A word in single quotes counts too: they can stand in a string. Brackets and brace
+ * lists: SHELL_BUILT. No owner's name is looked for here: the main session's rules do that.
  */
 const hidesBy = (command) =>
   SC.commandList(command).commands.some((c) => {
     if (!CALLS.callAt(c.t, c.i0)) return false;
     const words = c.t.slice(c.i0 + 1);
     const values = ['--by', '--set-by'].flatMap((flag) => CALLS.valuesOf(words, flag));
-    return words.some((w) => SC.isBuiltWord(w) || /^--?\w*\^/.test(w)) || values.some((v) => !/^[\w.:@-]+$/.test(v)) || CALLS.ownerFlagOf(words) !== null;
+    return words.some((w) => SC.isBuiltWord(w) || /^(?:--?\w*)?[\^`]/.test(w)) || values.some((v) => !/^[\w.:@-]+$/.test(v));
   });
 
 /** The push guard's answer to an agent whose queue call has a `$`, a bracket or a brace outside single quotes (queueCallUnread). */
