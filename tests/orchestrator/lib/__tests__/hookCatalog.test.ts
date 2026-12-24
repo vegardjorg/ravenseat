@@ -15,6 +15,7 @@ import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { hooksList, hooksToggle } from '../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
@@ -70,9 +71,10 @@ describe('the samples and the command as plugins (PLUGIN-FORMAT-1)', () => {
     const doc = fs.readFileSync(path.join(__dirname, '../../../../plugin/docs/queue/plugins.md'), 'utf8');
     const part = doc.split(/^## /m).find((p) => p.startsWith('The catalog\n') || p.startsWith('The catalog\r\n')) ?? '';
     const rows = [...part.matchAll(/^\| `([a-z0-9-]+)` \|(.*)$/gm)].map((m) => ({ name: m[1], text: m[2] }));
-    expect(rows.map((r) => r.name).sort()).toEqual(HC.SAMPLES.map((s: { name: string }) => s.name).sort());
+    const shipped = [...HC.SAMPLES, ...HC.folderSamples()]; // one file, or a folder
+    expect(rows.map((r) => r.name).sort()).toEqual(shipped.map((s: { name: string }) => s.name).sort());
     for (const { name, text } of rows) {
-      const s = HC.sampleFor(name);
+      const s = HC.sampleFor(name) ?? { ...HC.folderSample(name), blockable: HC.folderSample(name).canBlock };
       const [events, , env, block] = text.split('|').map((c) => c.trim());
       const words = (cell: string) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
       expect(words(events), name).toEqual([...s.events]);
@@ -327,6 +329,108 @@ describe('enable and disable', () => {
       expect(HC.disableSample(name, { root, configFile }).code).toBe(0);
       expect(readConfig(configFile).hooks['before.merge'], name).toEqual(ignoresCase ? [own] : [own, entries[2]]);
     }
+  });
+});
+
+describe('a plugin that ships as a folder (PLUGIN-POLL-1)', () => {
+  const manifest = { format: 1, name: 'chat-demo', version: '1.2.0', title: 'Chat demo', description: 'Asks a chat.', run: ['node', 'src/index.mjs'], events: ['question.opened'], needs: ['events.all', 'poll'], poll: 5 };
+  /** A folder with shipped samples: chat-demo is one, the others are not. */
+  function shipped(more: object = {}) {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-hookcat-ship-')));
+    temps.push(dir);
+    const put = (rel: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), text);
+    };
+    put('chat-demo/ravenseat-plugin.json', JSON.stringify({ ...manifest, ...more }));
+    put('chat-demo/src/index.mjs', '// the script\n');
+    put('other-name/ravenseat-plugin.json', JSON.stringify(manifest));
+    put('no-plugin/readme.md', 'text\n');
+    put('diff-hygiene/ravenseat-plugin.json', JSON.stringify({ ...manifest, name: 'diff-hygiene' }));
+    return dir;
+  }
+  const copyOf = (root: string) => path.join(root, '.ravenseat', 'hooks', 'chat-demo');
+
+  it('is in the catalog, and only a folder with a valid plugin of its own name is', () => {
+    const sampleDir = shipped();
+    expect(HC.folderSamples(sampleDir).map((p: { name: string }) => p.name)).toEqual(['chat-demo']);
+    expect(HC.catalogLines(sampleDir)).toContain('  chat-demo (question.opened): Asks a chat.');
+    expect(HC.folderSamples(path.join(sampleDir, 'nope'))).toEqual([]);
+    expect(HC.folderSample('../chat-demo', path.join(sampleDir, 'no-plugin'))).toBeNull();
+  });
+
+  it('enable copies the whole folder and turns it on, a second run changes nothing, and disable keeps the folder', () => {
+    const sampleDir = shipped();
+    const { root, configFile } = project();
+    const on = HC.enableSample('chat-demo', { root, configFile, sampleDir });
+    expect(on.code, on.lines.join('\n')).toBe(0);
+    expect(on.lines.join('\n')).toMatch(/Copied the plugin to \.ravenseat\/hooks\/chat-demo\/\./);
+    expect(on.lines.join('\n')).toMatch(/every 5 seconds while it is on/);
+    expect(fs.readFileSync(path.join(copyOf(root), 'src', 'index.mjs'), 'utf8')).toBe('// the script\n');
+    expect(fs.readdirSync(path.join(root, '.ravenseat', 'hooks')), 'no half copy is left').toEqual(['chat-demo']);
+    expect(readConfig(configFile).hooks['question.opened']).toHaveLength(1);
+    const text = fs.readFileSync(configFile, 'utf8');
+    expect(HC.enableSample('chat-demo', { root, configFile, sampleDir }).lines.join('\n')).toMatch(/already there \(the same/);
+    expect(fs.readFileSync(configFile, 'utf8')).toBe(text);
+    expect(HC.disableSample('chat-demo', { root, configFile }).code).toBe(0);
+    expect(readConfig(configFile).hooks).toBeUndefined();
+    expect(HC.folderCopy(root, 'chat-demo', sampleDir)).toBe('same');
+  });
+
+  it('a copy the user changed is never overwritten, and one that is older is named in one line', () => {
+    const sampleDir = shipped();
+    const { root, configFile } = project();
+    HC.enableSample('chat-demo', { root, configFile, sampleDir });
+    const script = path.join(copyOf(root), 'src', 'index.mjs');
+    fs.writeFileSync(script, '// mine\n');
+    expect(HC.enableSample('chat-demo', { root, configFile, sampleDir }).lines.join('\n')).toMatch(/your copy is kept/);
+    expect(fs.readFileSync(script, 'utf8')).toBe('// mine\n');
+    const older = (records: object, dir: string) => HC.installedPlugins({ root, hooks: readConfig(configFile).hooks, records, env: {}, sampleDir: dir }).plugins[0].older;
+    expect(older({}, sampleDir)).toBeNull();
+    const newer = shipped({ version: '1.10.0' });
+    expect(older({}, newer)).toMatch(/older than the one that ships \(1\.2\.0, now 1\.10\.0\) and is kept/);
+    expect(older({ 'chat-demo': { source: 'https://example.com/x' } }, newer), 'one from a link is updated from its link').toBeNull();
+  });
+
+  it('a refusal leaves no copy: --block on one that never blocks, and a config that cannot be read', () => {
+    const sampleDir = shipped();
+    const { root, configFile } = project();
+    expect(HC.enableSample('chat-demo', { root, configFile, sampleDir, block: true }).code).toBe(2);
+    fs.writeFileSync(configFile, '{ broken');
+    expect(HC.enableSample('chat-demo', { root, configFile, sampleDir }).code).toBe(1);
+    expect(fs.existsSync(path.join(root, '.ravenseat'))).toBe(false);
+  });
+
+  it('the board turns it on and off as a file sample, and lists it once', () => {
+    const sampleDir = shipped();
+    const { root, configFile } = project();
+    const row = () => hooksList({ root, configFile, folder: root, env: {}, sampleDir }).samples.find((s: { name: string }) => s.name === 'chat-demo');
+    expect(row()).toMatchObject({ on: false, copy: 'none', shipped: true, script: '.ravenseat/hooks/chat-demo/' });
+    expect(hooksToggle({ name: 'chat-demo', on: true }, { root, configFile, sampleDir })).toMatchObject({ status: 200 });
+    expect(row()).toMatchObject({ on: true, copy: 'same', onEvents: ['question.opened'] });
+    expect(hooksList({ root, configFile, folder: root, env: {}, sampleDir }).own).toEqual([]);
+    expect(hooksToggle({ name: 'chat-demo', on: false }, { root, configFile, sampleDir })).toMatchObject({ status: 200 });
+    expect(row()).toMatchObject({ on: false, copy: 'same' });
+  });
+});
+
+describe('the linear plugin and the sample linear-sync (PLUGIN-LINEAR-1)', () => {
+  const LINE = 'Clashes with linear-sync, which is on too: both write to Linear. Keep one of them: ravenseat plugins disable linear-sync, or ravenseat plugins disable linear.';
+
+  it.each([['linear', 'linear-sync'], ['linear-sync', 'linear']])('a warning shows when both are on: %s first, then %s', (first, second) => {
+    const { root, configFile } = project();
+    const env = { LINEAR_API_KEY: 'fake-lin-key-1' };
+    const notices = () => HC.installedPlugins({ root, hooks: readConfig(configFile).hooks, env }).plugins.map((p: { name: string }) => [p.name, HC.noticeLines(p).filter((l: string) => l.startsWith('Clashes'))]);
+    const one = HC.enableSample(first, { root, configFile, env });
+    expect(one.code, one.lines.join('\n')).toBe(0);
+    expect(one.lines.join('\n')).not.toMatch(/Clashes/);
+    const both = HC.enableSample(second, { root, configFile, env });
+    expect(both.code).toBe(0);
+    const clash = second === 'linear' ? LINE : LINE.replace('Clashes with linear-sync', 'Clashes with linear').replace('disable linear-sync, or ravenseat plugins disable linear.', 'disable linear, or ravenseat plugins disable linear-sync.');
+    expect(both.lines.filter((l: string) => l.startsWith('Clashes'))).toEqual([clash]);
+    expect(Object.fromEntries(notices())).toMatchObject({ linear: [LINE], 'linear-sync': [expect.stringMatching(/^Clashes with linear, which is on too/)] });
+    HC.disableSample(first, { root, configFile });
+    expect(notices().flatMap(([, lines]: [string, string[]]) => lines)).toEqual([]);
   });
 });
 

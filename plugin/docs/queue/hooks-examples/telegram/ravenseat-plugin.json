@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "name": "telegram",
+  "version": "1.0.0",
+  "title": "Answer the queue from Telegram",
+  "description": "sends each owner question and proposed task to your private Telegram chat, takes a tap or a reply as your answer, and reads /status, /pause, /resume and /add (token from TELEGRAM_BOT_TOKEN)",
+  "category": "notify",
+  "run": ["node", "index.mjs"],
+  "events": ["question.opened", "question.answered", "task.created", "task.status-changed"],
+  "needs": ["events.all", "poll"],
+  "poll": 5,
+  "timeoutSec": 45,
+  "env": [{ "name": "TELEGRAM_BOT_TOKEN", "required": true, "help": "the token BotFather gave your bot; use a bot of its own for each project" }],
+  "wants": [{ "power": "owner-answer", "why": "your tap or reply in the paired chat counts as your answer" }]
+}

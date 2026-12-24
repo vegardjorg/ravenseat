@@ -254,11 +254,46 @@ function stamp(queue, now = Date.now()) {
   return changed;
 }
 
-/** The archive: { state: 'missing' | 'ok' | 'broken', tasks, questions, error? }. */
-function load(folder) {
+/** The last parsed archive per file (the board reads it at every state rebuild): { mtimeMs, size, value }. */
+const kept = new Map();
+const sameFile = (a, b) => !!a && !!b && a.mtimeMs === b.mtimeMs && a.size === b.size;
+
+/** Freezes parsed JSON all the way down, so no reader can change the kept copy (a write to it throws). */
+function freezeAll(x) {
+  for (const k in x) if (x[k] !== null && typeof x[k] === 'object') freezeAll(x[k]);
+  return Object.freeze(x);
+}
+
+/**
+ * The archive: { state: 'missing' | 'ok' | 'broken', tasks, questions, error? }. Read again only when the file's time or
+ * size changed. The tasks and questions in it are frozen (a change to one throws): what goes back into the queue is read
+ * with readFresh.
+ */
+function load(folder, { fsImpl = fs } = {}) {
+  const file = archiveFile(folder);
+  const stat = () => {
+    try {
+      return fsImpl.statSync(file);
+    } catch {
+      return null; // error-ignored: the read says what is wrong with the file, and nothing is kept
+    }
+  };
+  const before = stat();
+  const had = kept.get(file);
+  if (had && sameFile(before, had)) return { ...had.value };
+  kept.delete(file);
+  const value = readFresh(folder, { fsImpl });
+  // Replaced while it was read: which file the text came from is not known, so it is not kept.
+  if (value.state !== 'ok' || !sameFile(before, stat())) return value;
+  kept.set(file, { mtimeMs: before.mtimeMs, size: before.size, value: freezeAll(value) });
+  return { ...value };
+}
+
+/** The archive read from the file now, as objects of the caller's own. */
+function readFresh(folder, { fsImpl = fs } = {}) {
   let text;
   try {
-    text = fs.readFileSync(archiveFile(folder), 'utf8');
+    text = fsImpl.readFileSync(archiveFile(folder), 'utf8');
   } catch (e) {
     if (e?.code === 'ENOENT') return { state: 'missing', tasks: [], questions: {} };
     return { state: 'broken', tasks: [], questions: {}, error: `${archiveFile(folder)} cannot be read (${e?.code ?? e?.message ?? e})` };
@@ -336,7 +371,7 @@ function archiveDone(queue, { folder, days, now = Date.now(), save: saveTo = nul
     const back = archivedQuestionIds(queue).filter((id) => named.has(id));
     const qids = questionCandidates(queue, { days, now });
     if ((!list.length && !qids.length && !back.length) || !folder) return { moved: [], questions: [] };
-    const cur = load(folder);
+    const cur = readFresh(folder);
     if (cur.state === 'broken') return { moved: [], questions: [], error: cur.error };
     // An archived question an open task names again comes back first (the archive keeps its copy).
     const restoredQuestions = back.length ? restoreQuestions(queue, cur.questions, back) : [];
@@ -448,7 +483,7 @@ function withArchivedQuestions(queue, folder) {
 function restore(queue, folder, ids) {
   const want = [...new Set(listOf(ids))];
   const have = new Set((queue.tasks ?? []).map((o) => String(o?.id)));
-  const arch = load(folder).tasks;
+  const arch = readFresh(folder).tasks;
   const restored = [];
   const missing = [];
   for (const id of want) {

@@ -41,6 +41,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - You are no longer asked about a plugin's push power when Claude writes a note that mentions `plugins update`, and a yes with a limit, or one stored by `ravenseat apply`, no longer counts for later fix rounds.
 - The pulse names the tasks a launcher started when no new batch runs, a plugin update in the terminal names its new events, and a panel script stops when the board is killed.
 - Small guard corrections: no plugin question for a file written after `mkdir`, a large skill passes when the transcript cannot be read, `cmd //c` counts as `cmd /c` in the secret read check, and a chat line that answers one question twice is asked about again.
+- Board: your own plugins get the choice to stop the step, and any plugin keeps it when turned off and on; new prices show without a restart; the board is lighter with a large archive.
+- In Antigravity the add-to-queue skill now starts with the same note as the other skills: a yes in the chat is no approval.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
@@ -63,6 +65,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The update dialog of a plugin names the new events it asks for, and warns when it would get rows of the time log.
 - Compaction asks for a shorter summary, and one line a day tells you when the context starts large after a compaction and what fills it; the session log line now says what its size really costs.
 - Tracks are told to start at most one slow command per turn, as the last call, so the prompt cache expires less often while they wait.
+- The Antigravity package and the Codex instructions now describe the whole queue loop in that client's own tool names, and say that approvals are given on the board or in your own terminal
+- A proposal from a plugin is never accepted automatically, also when your rules for automatic acceptance fit it. The same holds for a task it is packed or folded into, and for imported GitHub issues there.
+- `linear-sync` 1.2.0 makes no issue for a task the plugin `linear` imported, and a warning shows when both are on.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive
@@ -95,6 +100,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Two powers you can give a plugin: `push-override` pushes any branch or tag with no checks, and `push-force` force pushes or deletes a remote branch, with the old commit logged first. `push-force` is never ticked in advance, and Claude can give either one, or `all`, only after your yes in the chat.
 - The orchestrator chat no longer loads a large outside skill such as `claude-api`; it asks a helper agent instead, so the skill does not come back after every compaction.
 - A chat plugin can bring your answers back. Pair your own chat user with `ravenseat plugins pair <name>`, and answer questions, approve proposed tasks, add proposals, pause and resume from your phone.
+- A plugin can look for answers on a timer, also when the queue is quiet, and the board shows when it last looked and if its service answers.
+- After a cut-off session, the takeover picture and `pulse-check` name the merge that was cut off with the command that goes on, and the reviewer that has not reported; `receive` on an unchanged commit says who has reported already.
+- Answer the queue from Telegram: the plugin `telegram` sends each owner question and proposed task to your private chat, and a tap or a reply is your answer.
+- The plugin `linear` turns a Linear issue with a label into a proposed task that you accept, and moves the issue to in progress, done or cancelled with the task. A proposal you turn down leaves its issue as it is.
 
 ## 0.34.0 (2026-12-22)
 

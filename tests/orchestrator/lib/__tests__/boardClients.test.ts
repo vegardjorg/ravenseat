@@ -66,6 +66,33 @@ describe('the list the board keeps', () => {
     expect(k.known()).toEqual([]);
   });
 
+  it('a saved client setting: the next form asks again, and an older answer on its way is dropped', async () => {
+    const src = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/queue-board/board/clients.js'), 'utf8');
+    const waiting: ((list: object[]) => void)[] = [];
+    const page = {
+      api: () => new Promise((r) => waiting.push((list) => r({ clients: { list } }))),
+      registryRow: () => ({ key: 'clients.codex.autoLaunch', title: 'Start by itself' }),
+      registryControl: () => ({}),
+      demoOn: () => false,
+      el: () => ({}),
+      // settings.js: `saved` runs when the server has taken the value.
+      settingSender: (_r: unknown, _id: string, _error: unknown, saved?: () => void) => ((k.saved = saved ?? (() => undefined)), async () => undefined),
+    };
+    const k: { saved: () => void } = { saved: () => undefined };
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    const c = new Function(...Object.keys(page), `${src}\n;return { readClients, clientSwitch, known: () => clientsKnown };`)(...Object.values(page));
+    c.clientSwitch({ id: 'codex' }, {});
+    const before = c.readClients(1000);
+    k.saved();
+    const after = c.readClients(1001);
+    expect(waiting).toHaveLength(2);
+    const now = [{ id: 'codex', state: 'installed', refuses: {} }];
+    waiting[1](now);
+    waiting[0](LIST);
+    await Promise.all([before, after]);
+    expect(c.known()).toEqual(now);
+  });
+
   it('an empty list with an error keeps the rows of Settings, with the error', () => {
     const d = { clients: { pending: true, list: LIST } };
     keeper(async () => ({})).clientsLanded(d, FAILED);

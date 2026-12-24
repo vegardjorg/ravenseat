@@ -5,7 +5,9 @@
 //
 //   portMarkdown   pure: one skill or agent file in Antigravity's form. Front matter keeps name and description, maps
 //                  model (opus pro, sonnet flash, haiku flash_lite) and the tools list (TOOL_MAP, names from facts.js);
-//                  every tool, key or placeholder it cannot map is a PORT-NOTES line, never dropped without one
+//                  every tool, key or placeholder it cannot map is a PORT-NOTES line, never dropped without one. In the
+//                  text Claude's tool words become Antigravity's, and a skill built on them says so first
+//                  (../hostInstructions.js, HOST-START-1)
 //   planPackage    pure apart from reading the plugin: the files of the package as { rel: text } and the notes
 //   buildPackage   writes the package to a build folder (only an empty one or an earlier build is replaced)
 //   installPackage without apply: the list of files an install would write, nothing written. With apply: the target
@@ -31,6 +33,7 @@ const { PLUGIN_LAYOUT } = require('./facts.js');
 const { buildHookPlan, buildPluginPlan } = require('./setupPlan.js');
 const PK = require('../../pathKey.js');
 const { parseJson, renameWithRetry } =require('../../stateFile.js');
+const { HOST_NOTE, HOST_WORDS, checkSize, needsHostNote, replaceWords } = require('../hostInstructions.js');
 
 const NOTES_FILE = 'PORT-NOTES.md';
 const UNVERIFIED =
@@ -57,6 +60,8 @@ const BODY_NAMES = Object.freeze([
   'SubagentHandback', 'ToolSearch', 'WebFetch', 'WebSearch', 'NotebookEdit', 'ExitPlanMode', 'BashOutput', 'KillShell',
   'SlashCommand', 'MultiEdit', 'SendMessage', 'AskUserQuestion', 'TodoWrite',
 ]);
+/** What a text swaps: the tool parameters (hostInstructions.js), then the names above that TOOL_MAP has. */
+const BODY_WORDS = Object.freeze([...HOST_WORDS.antigravity, ...BODY_NAMES.filter((n) => TOOL_MAP[n]).map((n) => [n, TOOL_MAP[n]])]);
 const MODEL_MAP = Object.freeze({ opus: 'pro', sonnet: 'flash', haiku: 'flash_lite', inherit: 'inherit' });
 const KEPT_KEYS = new Set(['name', 'description']);
 const TOOL_KEYS = new Set(['tools', 'allowed-tools']);
@@ -102,7 +107,7 @@ function portMarkdown(text, { kind, name, pluginRoot }) {
       if (key === null) {
         if (value.trim()) notes.push(note(kind, name, `front matter line kept as is (not key: value): ${value.trim().slice(0, 60)}`));
         if (value.trim()) out.push(value);
-      } else if (KEPT_KEYS.has(key)) out.push(`${key}: ${value}`);
+      } else if (KEPT_KEYS.has(key)) out.push(`${key}: ${key === 'description' ? replaceWords(value, BODY_WORDS).text : value}`);
       else if (key === 'model') {
         const to = MODEL_MAP[value.trim()];
         if (to) out.push(`model: ${to}`);
@@ -123,11 +128,14 @@ function portMarkdown(text, { kind, name, pluginRoot }) {
     } else notes.push(note(kind, name, '${CLAUDE_PLUGIN_ROOT} left as is (no plugin folder given)'));
   }
   if (ported.includes('$ARGUMENTS')) notes.push(note(kind, name, '$ARGUMENTS is Claude Code\'s argument placeholder: left as is, Antigravity\'s form unverified'));
+  // HOST-START-1: a mapped name is replaced, so the text never tells the agent to call a tool it does not have.
+  const swap = replaceWords(ported, BODY_WORDS);
+  ported = swap.text;
+  for (const { from, to } of swap.replaced) notes.push(note(kind, name, `the text names Claude's ${from} (Antigravity: ${to}); replaced`));
   for (const tool of BODY_NAMES) {
-    if (!new RegExp(`\\b${tool}\\b`).test(ported)) continue;
-    const to = TOOL_MAP[tool];
-    notes.push(note(kind, name, to ? `the text names Claude's ${tool} (Antigravity: ${to}); left as text` : `the text names Claude-only ${tool}; no Antigravity counterpart, left as text`));
+    if (!TOOL_MAP[tool] && new RegExp(`\\b${tool}\\b`).test(ported)) notes.push(note(kind, name, `the text names Claude-only ${tool}; no Antigravity counterpart, left as text`));
   }
+  if (kind === 'skill' && needsHostNote(ported, swap.replaced)) ported = `${pairs ? '\n' : ''}${HOST_NOTE.antigravity}\n\n${ported.replace(/^(?:\r?\n)+/, '')}`;
   const textOut = pairs ? `---\n${out.join('\n')}\n---\n${ported}` : ported;
   return { text: textOut, notes };
 }
@@ -219,8 +227,7 @@ function planPackage({ plan, pluginRoot, rulesSource }) {
   const rules = plan.files[PLUGIN_LAYOUT.rules];
   const source = rulesSource ?? path.join(pluginRoot, 'scripts', 'orchestrator', 'lib', 'clients', 'antigravity', rules.source);
   const rulesText = `${fs.readFileSync(source, 'utf8').trimEnd()}\n\nRavenseat CLI: \`node "${String(rules.cliPath).replace(/\\/g, '/')}"\`\n`;
-  if (Buffer.byteLength(rulesText) > rules.maxBytes) throw new Error(`The rule file is over Antigravity's ${rules.maxBytes} byte cap`);
-  files[PLUGIN_LAYOUT.rules] = rulesText;
+  files[PLUGIN_LAYOUT.rules] = checkSize({ file: PLUGIN_LAYOUT.rules, text: rulesText, maxBytes: rules.maxBytes, client: 'Antigravity' });
   notes.push(note('hooks', PLUGIN_LAYOUT.hooks, 'the hook commands run bridge.cjs from the Ravenseat plugin; its policy host is policyAntigravity.js there (Claude\'s write and push rules); a hook that cannot load it denies the call'));
 
   const lines = notes.map((n) => `- ${n.kind} ${n.name}: ${n.note}`);
