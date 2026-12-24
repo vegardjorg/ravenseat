@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  a, autoAcceptContext, autoAcceptRules, autoCleanFocus, CLI, CONFIG, cut, die, edit, FOLDER, focusCleanOut, GIT_ROOT, HERE, L, positional,
+  a, autoAcceptContext, autoAcceptRules, autoCleanFocus, CLI, CONFIG, cut, die, edit, FOLDER, focusCleanOut, git, GIT_ROOT, HERE, L, positional,
   PR, PREFIX, queueBranchId, read, require, val, WIDTH,
 } from './context.mjs';
 import { guardWeakening, logWeakened } from './settings.mjs';
@@ -155,6 +155,8 @@ export function loggedOwnerLine(match, { since = null, typed = process.argv.slic
 
 /** Messages from the owner's paired chat user (PLUGIN-INBOX-1). */
 const CHAT = () => require('./lib/pluginInbox.js');
+/** The files git has in the repo, or null when it cannot say (the answer of a message that names a file is then refused). */
+const repoFiles = () => git(['ls-files', '-z'])?.split('\0').filter(Boolean) ?? null;
 
 /**
  * FIXCAP-APPLY-1: the owner line typed on this call (--owner-said, with its --reading), or null. RAVENSEAT_OWNER_SAID alone
@@ -199,7 +201,7 @@ export function cmdResolve() {
     const bare = noAnswerError(a, queue, sp); if (bare) die(bare);
     // PLUGIN-INBOX-1: a message from the owner's chat never answers twice, runs a held line or gives a protected file.
     const chat = CHAT().chatOf();
-    const chatNo = chat && CHAT().chatRefusal(queue, sp, { answer, choice, protectedPaths: autoAcceptContext(queue).protectedPaths });
+    const chatNo = chat && CHAT().chatRefusal(queue, sp, { answer, choice, protectedPaths: autoAcceptContext(queue).protectedPaths, repoFiles });
     if (chatNo) die(chatNo.line, chatNo.code);
     // RESOLVE-GRANT-APPLY-1 (FR-146): a FILE GRANT registered without --action gets the action its text names, written
     // on the question under this lock, so the grant is applied below and the park rules (autoUnblock) read it too.

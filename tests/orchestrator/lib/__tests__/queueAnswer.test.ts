@@ -11,8 +11,8 @@
 // Red first: without these rules waitingOnError/resolveWaits/ownerAnswerBonus do not exist, and add with free text exits 0.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach, onTestFinished } from 'vitest';
-import { execFileSync } from 'child_process';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync } from 'fs';
+import { execFileSync, spawnSync } from 'child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
@@ -405,7 +405,7 @@ it.each(['lite', 'full'])("%s mode: saves the answer as the owner's with service
           { id: 'P-4', status: 'proposed', title: 'Four', mission: 'Do it', added_by: 'A-1' },
           { id: 'P-5', status: 'proposed', title: 'Five', mission: 'Do it', added_by: 'A-1' },
         ],
-        question: { 'Q-4': { text: 'Which day?' }, 'Q-2': { text: 'What name?' }, 'Q-3': { text: 'Add it?', choices: ['Yes, add', 'No'], actions: { 'Yes, add': { task: 'A-1', addFiles: ['hooks/a.js'] } } } },
+        question: { 'Q-4': { text: 'Which day?' }, 'Q-5': { text: 'How?' }, 'Q-2': { text: 'What name?' }, 'Q-3': { text: 'Add it?', choices: ['Yes, add', 'No'], actions: { 'Yes, add': { task: 'A-1', addFiles: ['hooks/a.js'] } } } },
       }),
   });
   const read = () => JSON.parse(readFileSync(file, 'utf8'));
@@ -438,6 +438,16 @@ it.each(['lite', 'full'])("%s mode: saves the answer as the owner's with service
     const no = IB.run(['approve', id], { root, name: 'chat', messageId: '47', env });
     expect([no.status, String(no.stderr)], id).toEqual([IB.EXIT_REFUSED, expect.stringMatching(why)]);
     expect(read().tasks.find((t: Any) => t.id === id).status, id).toBe('proposed');
+  }
+
+  // An answer that names a protected file, also by the end of its path, is for the board; an ordinary file is not.
+  mkdirSync(join(root, 'hooks', 'deep'), { recursive: true });
+  writeFileSync(join(root, 'hooks', 'deep', 'x.js'), '');
+  for (const args of [['init', '-q'], ['add', 'hooks']]) expect(spawnSync('git', args, { cwd: root, env }).status, args[0]).toBe(0);
+  for (const [text, status] of [['hooks/a.js', IB.EXIT_REFUSED], ['deep/x.js', IB.EXIT_REFUSED], ['src/a.js', 0]] as [string, number][]) {
+    const r = IB.run(['resolve', 'Q-5', '--answer', ` Change ${text}`, '--by', 'owner'], { root, name: 'chat', messageId: '50', env });
+    expect([r.status, String(r.stderr)], text).toEqual([status, status ? expect.stringMatching(/names a protected file or a folder. Answer it on the board/) : expect.anything()]);
+    expect(read().resolutions['Q-5']?.answer, text).toBe(status ? undefined : 'Change src/a.js');
   }
 
   // Without --by owner the name of the chat is not used: the row says what the caller said.

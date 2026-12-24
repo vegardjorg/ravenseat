@@ -682,18 +682,24 @@ terminal the command needs `--may owner-answer`, so when Claude runs it for you,
 - add a task as a proposal: `add <title>`, with the mission on the lines after it
 - `pause` (no new starts, as `ravenseat pause --drain`), `resume` and `status`
 
-It never pushes, merges, changes a setting, turns on a plugin or gives a protected file. These are for the
-board, because the message in the chat does not show them:
+It never pushes, merges, changes a setting, turns on a plugin or gives a protected file. These are for the board:
 
 - a question whose answer would run a held command line, or give a protected file or a whole folder
+- an answer that names a protected file or a folder, in the choice or in your own words, since the task that waits could be
+  given that file later without a question. The end of the path is enough (`lib/x.js`). An answer that names only ordinary files
+  goes through
 - a proposed task with a done command, a protected file or a whole folder
 
-A task you approve in the chat does not get the protected files its text names without a question, as one you approve on the
-board can.
+A task you approve in the chat is agreed work, as one you approve on the board. When it needs a guard file later, or a protected
+file its mission names, it can be given it without a question, and the review checks the change. Only the files that are always
+asked about, such as CI, settings, the push guard and secrets, wait for your yes. The chat shows the title of the task, not
+its mission: read the mission on the board first if the title does not say enough.
 
 **What the plugin gets.** With the power, a batch also has `inbox`: `{ "paired": true, "cursor": 7, "replies": [...] }`. The
 events `question.opened` and `task.created` (a proposed task) have a short `code` in `data` while a user is paired. An event gets no
-code when its question or task was changed before it was sent: answer that one on the board. While you are
+code when its question or task was changed before it was sent: answer that one on the board. A question or a proposed task that
+was sent before you paired, or before another user pairs, has no code that works, and it is not sent again: that one is for the
+board too. While you are
 paired or a code is open, the plugin also gets a batch without events every 15 seconds, so it can look for messages. When such
 a run fails, the next ones come less often, at most 2 minutes apart, and the plugin is not paused for it.
 
@@ -703,12 +709,14 @@ a run fails, the next ones come less often, at most 2 minutes apart, and the plu
 { "inbox": [{ "messageId": 12, "from": 4711, "code": "7KQ2MPXA", "choice": 1 }], "cursor": 13 }
 ```
 
-- At most 50 messages. `from` is the id of the user who sent it, as the service gives it, not a name that can be changed. A
+- At most 50 messages, and at most 64 KB for the whole answer. A larger answer is dropped and the cursor stays, so the same batch
+  would be dropped each time: send fewer messages at a time. `from` is the id of the user who sent it, as the service gives it, not a name that can be changed. A
   message has a `code` with `choice` (its number or text) or `text`, or only `text` for the words above and the pair code.
 - `cursor` is yours: it comes back in the next batch. It stays where it was while a message must be given again.
 - A message id is used once. A code dies when its question or task is answered or changed, also in what a yes to it gives,
   such as files or a command.
-- When the queue command fails, give the message again: it is tried 3 times at most.
+- When the queue command fails, give the message again: it is tried 3 times at most. The messages after it in the batch are not
+  done before it, so give them again too, in the same order.
 - `replies` says how each message of the paired user went: `{ "messageId", "result", "text" }` with the result `paired`,
   `done`, `answered` (someone answered first), `unknown-code`, `empty`, `refused` or `failed`. The `text` can be sent to you as it is.
 - A message that is refused changes nothing and gives one line in `hooks.log`, without the sender and the text.

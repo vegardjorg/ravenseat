@@ -258,6 +258,45 @@ describe('never a push, a merge flag, a setting, a protected file or a plugin', 
     expect(no({ choice: '2' })).toBeNull();
   });
 
+  // The answer is written into the mission of the task that waits, and a file the mission names can be given to it later.
+  it.each([
+    ['a protected file', 'Change hooks/a.js', true],
+    ['a protected file in other letters, with a line number', 'Change `Hooks\\A.js:12`.', true],
+    ['a protected bare name', 'Put it in CLAUDE.md', true],
+    ['a file with secrets', 'Read it from .env', true],
+    ['a migration', 'Add supabase/migrations/20260101000000_x.sql', true],
+    ['a protected file with no extension', 'Change hooks/pre-commit', true],
+    ['a protected file last of several', 'Change src/a.js, docs/b.md and (hooks/a.js)', true],
+    ['the end of the path of a protected file', 'Change deep/x.js', true],
+    ['a protected folder', 'All of hooks/', true],
+    ['a protected folder below another, with no slash at the end', 'All of tools/guard', true],
+    ['an ordinary folder', 'All of src/', true],
+    ['an ordinary file', 'Change src/a.js', false],
+    ['several ordinary files', 'Change src/a.js, docs/b.md and app/new.ts', false],
+    ['the bare name of a protected file, which gives nothing', 'Change x.js', false],
+    ['no file', 'Yes / no, w/ and/or 24/7: see https://example.com/hooks/', false],
+  ])('an answer that names %s, as a choice, a recommendation or own words: for the board is %#', (_what, text, board) => {
+    const queue: Any = {
+      question: { C: { text: 'Which?', choices: [text, 'Leave it'] }, R: { text: 'How?', recommendation: text }, W: { text: 'How?' }, N: { text: 'Which?', choices: ['Blue', 'Red'] } },
+      resolved: [],
+      resolutions: {},
+    };
+    const no = (id: string, o: Any) => IB.chatRefusal(queue, [id], { protectedPaths: ['hooks/', 'tools/guard/', 'CLAUDE.md'], repoFiles: () => ['src/a.js', 'docs/b.md', 'hooks/deep/x.js'], ...o })?.code ?? null;
+    const asked: [string, Any][] = [['C', { choice: '1' }], ['C', { choice: text }], ['R', { choice: '1' }], ['R', { choice: 'yes' }], ['W', { answer: ` ${text}` }], ['C', { answer: text }], ['N', { choice: '1', answer: text }]];
+    for (const [id, o] of asked) expect(no(id, o), `${id} ${JSON.stringify(o)}`).toBe(board ? IB.EXIT_REFUSED : null);
+    expect(no('C', { choice: '2' })).toBeNull();
+  });
+
+  it('an answer that names a file is for the board when the files of the repo cannot be listed; another answer does not ask for them', () => {
+    const queue: Any = { question: { W: { text: 'How?' } }, resolved: [], resolutions: {} };
+    let asked = 0;
+    const no = (answer: string) => IB.chatRefusal(queue, ['W'], { answer, protectedPaths: ['hooks/'], repoFiles: () => ((asked += 1), null) })?.code ?? null;
+    expect(no('Blue, as in theme.css')).toBeNull();
+    expect(asked).toBe(0);
+    expect(no('Change src/a.js')).toBe(IB.EXIT_REFUSED);
+    expect(asked).toBe(1);
+  });
+
   it.each([
     ['a protected file', { owned_files: ['.claude/settings.json'] }, true],
     ['a file the project protects', { owned_files: ['src/a.js', 'hooks/a.js'] }, true],
@@ -541,6 +580,23 @@ describe('failures', () => {
     expect(p.state().used).toContain('m-1');
     expect(p.state().replies.at(-1).result).toBe('failed');
     expect(p.rows.map((r) => r.result)).toEqual(['power-failed', 'power-failed', 'power-failed']);
+  });
+
+  it('the messages after one that is given again wait for it, so they are done in the order they were sent', () => {
+    const p = setup();
+    const batch = [msg({ messageId: 'o-1', text: 'status' }), msg({ messageId: 'o-2', text: 'pause' }), msg({ messageId: 'o-3', text: 'resume' })];
+    const run = (status: number) => ({ cursor: 'c-3', runOne: (args: string[]) => (p.ran.push(args), { status }) });
+    p.give(batch, run(1));
+    expect(p.ran.map((x) => x[0])).toEqual(['pause']);
+    expect(p.state()).toMatchObject({ cursor: null, used: ['pair-1', 'o-1'], tries: { 'o-2': 1 } });
+    p.give(batch, run(0));
+    expect(p.ran.map((x) => x[0])).toEqual(['pause', 'pause', 'resume']);
+    expect(p.state()).toMatchObject({ cursor: 'c-3', used: ['pair-1', 'o-1', 'o-2', 'o-3'] });
+    // One that is given up does not hold the next ones.
+    const q = setup();
+    for (let i = 0; i < IB.TRIES_MAX; i += 1) q.give(batch.slice(1), { cursor: 'c-3', runOne: (args: string[]) => (q.ran.push(args), { status: args[0] === 'pause' ? 1 : 0 }) });
+    expect(q.ran.map((x) => x[0])).toEqual(['pause', 'pause', 'pause', 'resume']);
+    expect(q.state().cursor).toBe('c-3');
   });
 
   it('an add that was saved but failed after it is not added again', () => {
