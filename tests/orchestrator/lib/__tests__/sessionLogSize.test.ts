@@ -272,6 +272,24 @@ describe('the start line and the log line share one line a day (BASE-CONTEXT-1)'
     expect(once(fakeFs({ [FILE]: 300 * MB }), DAY1, { start: false })).toBe(S.warningLine(300 * MB));
   });
 
+  it('the brief first two days in a row with a large log: the second day is left to the pulse', () => {
+    const DAY3 = DAY2 + 24 * 3_600_000;
+    const log = S.warningLine(300 * MB);
+    const fs = fakeFs({ [FILE]: 300 * MB });
+    expect(once(fs, DAY1, { start: false })).toBe(log);
+    expect(once(fs, DAY1_LATER)).toBeNull();
+    expect(once(fs, DAY2, { start: false })).toBeNull();
+    expect(once(fs, DAY2)).toBe(LINE.replace('at 08:05', 'on 2026-12-18 at 08:05'));
+    // The log line had to wait for that start line, so the next brief gives it again.
+    expect(once(fs, DAY3, { start: false })).toBe(log);
+    // No start line due: the pulse gives the log line on the second day.
+    const low = fakeFs({ [FILE]: 300 * MB });
+    const tail = () => '';
+    expect(once(low, DAY1, { start: false, tail })).toBe(log);
+    expect(once(low, DAY2, { start: false, tail })).toBeNull();
+    expect(once(low, DAY2, { tail })).toBe(log);
+  });
+
   it('a huge transcript: only its tail is read', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'start-tail-'));
     try {
