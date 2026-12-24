@@ -33,7 +33,6 @@ const HO = require('../../../../plugin/scripts/orchestrator/lib/queueHandover.js
     o?: { wholeText?: boolean },
   ) => { time?: Date; timeOnly?: { hour: number; minute: number } } | null;
   activeTrial: (heading: string, now: Date) => boolean;
-  nowPart: (t: string, max?: number) => string | null;
   archive: (t: string, now?: Date) => Result;
 };
 const RL = require('../../../../plugin/scripts/orchestrator/lib/rateLimits.js') as {
@@ -171,12 +170,6 @@ describe('queueHandover: archive', () => {
     expect(HO.activeTrial('## Compact trial (25.10 to 30.10)', NOW)).toBe(true);
     expect(HO.activeTrial('## Follow up: something', NOW)).toBe(true);
     expect(HO.activeTrial('## Log 25.10 to 30.10', NOW)).toBe(false);
-  });
-
-  it('nowPart gives only the "Now" section, cut at max', () => {
-    expect(HO.nowPart(NOTE)).toBe('## Now (30.10 morning)\nActive: A, B.\nPush: last abc.');
-    expect(HO.nowPart(NOTE, 1)).toBe('## Now (30.10 morning)\nActive: A, B.\n(… 1 more lines in the note)');
-    expect(HO.nowPart('## Log\n- x')).toBeNull();
   });
 });
 

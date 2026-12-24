@@ -250,9 +250,10 @@ The Queue workspace has these tabs:
   `ravenseat forecast`; the saved focus counts). In Decisions, the answer **Set a new focus** to the "focus ended"
   question opens the Focus tab.
 - **Dependencies:** a graph of which tasks wait on which.
-- **Checks:** what the project has for checking its code, and prioritized suggestions for what to add, as cards in
-  one group per category, under a "How it works" box you can close. A suggestion's button adds its investigation and
-  planning to the queue; building needs your approval afterwards. The stack
+- **Checks:** what the project has for checking its code, and suggestions for what to add, in the tabs
+  **Suggestions**, **In place**, **Guards and failures** and **Secret reads**. Suggestions is one table, the highest
+  level first, with the category as a column; how a suggestion becomes work stands behind the "?" on Action. A
+  suggestion's button adds its investigation to the queue; building needs your approval afterwards. The stack
   pack suggestion needs no agent and writes `review.packs` on your click. A red dot on the tab while an important
   suggestion is open (`checksPanel.marker`). The row for the security audit shows how far the last run came and what it
   cost, or that the cost was not measured; its findings and what changed since the run before are under In place. Read from files, nothing is run. Off with the link on the tab, in Settings or with `ravenseat checks off`
@@ -286,18 +287,19 @@ The Queue workspace has these tabs:
     5 %, the same numbers as `ravenseat cost`).
   - **Flow and speed:** done per day (day and night; night is a muted blue, purple is only for D+), added versus finished, time
     per class against the estimate, the table **Blockers** over the page window (the same numbers as `ravenseat blockers`)
-    and **How much runs without you?** (owner interventions per 10 merged, verified tasks per intervention, the longest
-    stretch without the owner, failures corrected without the owner, pushes per week).
+    and **Guard decisions** (what the guards denied or asked about, per rule, with the tasks in a closed fold).
   - **Quality and autonomy:** one card per question. **Does the work land right?** (fix rounds, defects after merge, main
     red after merge, CI after a push, per class; see [Flow and quality](queue.md#cost-estimates-and-calibration)).
     **Is review catching real faults?** (high and medium findings per stage, and each reviewer's runs split in led to a
     fix, dismissed and nothing found; the exact numbers, low findings too, are in closed folds). When under a quarter of
-    the fix rounds name a reviewer, one line says so in place of the reviewer chart. **Are the checks worth their time?**
+    the fix rounds name a reviewer, one line says so in place of the reviewer chart. **How much runs without you?**
+    (the longest run without you, what got fixed without you, your edits per 10 merged tasks and the verified tasks per
+    edit, and the automatic steps). **Are the checks worth their time?**
     (per command: runs, red, flaky, typical and slow time, time per catch, and a verdict: flaky, or silent after 50 or
     more runs with no red one). A silent check may guard a rare fault: verify it with a red-case test.
   - **Machine and health:** free memory and limited or stopped starts per day from the load rows, the gate queue wait per day
-    (p50 and p95), the gate time against how many tracks ran at once, the check load per command (a slower check or a
-    busy machine), and at the bottom the guard decisions. With
+    (p50 and p95), the gate time against how many tracks ran at once, and the check load per command (a slower check
+    or a busy machine). With
     `metrics.machineSampleMin` above 0 (default `0`, off) the board also writes a machine sample (free memory, CPU,
     running tracks) every that many minutes while it runs, and the lowest free memory per day counts those too.
   Every chart has a caption that is a question and a line **Does this look bad?** with a button per setting that
@@ -415,7 +417,7 @@ An owner question with `choices` shows one button per choice; the one equal to t
 answers it through the same `POST /api/action { type: 'resolve' }` with `{ choice: <n> }`. With the text field open,
 **Choose with this note** under it sends a choice with the text as its note. The choices stay in the order they were
 written, so the number on a button is the `--choice` number. A question whose recommendation is not one of its choices gets an **As recommended**
-button that answers with the recommendation's text. **Other decision** opens the free text answer. With
+button that answers with the recommendation's text. **Other / Comment** opens the free text answer. With
 `catalog.captureAnswers` on (`explicit`, the default), a plain question also has a **Keep as design choice** toggle
 under its answers: pressed, the answer is sent with `keep: true` (`resolve --keep`) and also written as a proposed
 design choice, which you accept yourself later (see [From an owner answer to a design
@@ -922,8 +924,8 @@ hides what is off:
 | `cloud` | off | The Cloud tab, the "Suitable for cloud" filter and the Cloud row in the task detail |
 | `follow` | off | The `/follow` page and its link in the terminal |
 
-Each module has a row with its switch in the gear's categories (Plans and focus and Board and advice, both in the Chat
-and board tab; `/api/setting`, the same as `ravenseat settings set features.<name> on|off`). The board reads
+Each module has a row with its switch in the gear's categories (Plans and focus and Board and advice, both in the Board
+& Interface tab; `/api/setting`, the same as `ravenseat settings set features.<name> on|off`). The board reads
 queue.config.json when it starts, so restart it after a change. A module without such a row (from an older server) is
 listed in the read-only **Modules** section of the **Diagnostics & config file** fold instead, never in both.
 

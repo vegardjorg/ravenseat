@@ -79,6 +79,7 @@ Part of the [work queue reference](../queue.md). Limits, the heavy-gate queue, t
   not finished, or a block named on a "migration block" line in an active prompt file (a move by hand).
   `next-migr` refuses a number inside a taken block.
 - In soft lock mode (`locks.mode: "soft"`) a protected path is a hard lock only when it is an instruction, hook or config file: program source in a protected code folder (such as `scripts/orchestrator/`) is a SOFT LOCK, since protection decides who approves the merge, not who may work at once; `locks.hard` makes such a file hard again.
+- Two tasks that own the same lock file never run at once, in any folder: the JavaScript ones, `uv.lock`, `poetry.lock`, `pdm.lock`, `Pipfile.lock`, `Cargo.lock`, `go.sum`, `Gemfile.lock` and `composer.lock` are hard locks by default. Your own `locks.hard` list replaces the whole default list.
 - Times are the machine's local time: the night window, the day the daily budget counts, the weekly quota reset
   and the statistics per day. To use another time zone, set the `TZ` environment variable (for example
   `TZ=America/New_York`) for Claude Code.

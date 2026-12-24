@@ -1097,7 +1097,7 @@ function grantDecision(task, path, ctx = {}) {
   const holder = (tasks ?? []).find(
     (x) => x && x.id !== task?.id && G.ACTIVE_OWNER_STATUSES.includes(x.status) && heldBy(x).some((e) => OFA.overlap(e, s)),
   );
-  if (holder) return { decision: REFUSE, reason: `owned by the active task ${holder.id}: only the owner changes another task's ownership`, rule: 'other-task' };
+  if (holder) return { decision: REFUSE, reason: `owned by the active task ${holder.id}: write a WIRE line in the report, or wait until ${holder.id} is merged`, rule: 'other-task' };
   readText ??= repoReader(task); // one reader for the whole decision: each file is read once
   if (s.endsWith('/')) return { decision: ASK, reason: 'a folder: a track adds files only, a folder needs the owner\'s yes', rule: 'folder' };
   // GRANT-AUTO-3: a link is judged by the file it really is, and one that leads outside the repo asks.

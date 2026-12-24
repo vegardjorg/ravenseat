@@ -285,6 +285,16 @@ describe('queue.mjs wait', () => {
     return JSON.parse(fs.readFileSync(path.join(lockFile(), names[0]), 'utf8'));
   };
   const beatFile = () => path.join(folder, W.HEARTBEAT_FILE);
+  /** Asks whether the answer of review AR-1's Claude agent is held, with the beat the running waiter has written. */
+  const holdHandBack = (): string | null => {
+    const at = new Date().toISOString();
+    const claude = { state: 'waiting', at, told: at, session: true };
+    fs.writeFileSync(path.join(folder, 'adv-review.json'), JSON.stringify({ seq: 1, running: { id: 'AR-1', at, status: 'running', agents: { claude } } }));
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const AR = require('../../../../plugin/scripts/orchestrator/lib/advReview.js');
+    const mission = 'Read C:/q/assignment-claude.md and follow it. Adversarial review AR-1 of main, read-only.';
+    return AR.holdHandBack({ folder, mission, typeOf: () => 'reviewer-challenger' });
+  };
 
   /** Starts queue.mjs with the arguments; `done` resolves with the exit code and the output. */
   function start(...args: string[]) {
@@ -320,6 +330,9 @@ describe('queue.mjs wait', () => {
     expect(fs.existsSync(lockFile())).toBe(true);
     const beat = JSON.parse(fs.readFileSync(beatFile(), 'utf8'));
     expect(beat.pid).toBe(w.p.pid);
+    expect(beat.mode).toBe('plain');
+    // The real plain waiter's beat never holds the answer of the review's Claude agent.
+    expect(holdHandBack()).toBeNull();
     expect(Number.isFinite(Date.parse(beat.startedAt))).toBe(true);
     expect(Number.isFinite(Date.parse(beat.beatAt))).toBe(true);
     expect(W.heartbeatState(folder).listening).toBe(true);
@@ -437,6 +450,10 @@ describe('queue.mjs wait', () => {
     const first = await w.done;
     expect(first.code, first.out).toBe(0);
     expect(first.out).toMatch(/^HANDED OVER: ravenseat wait --pulse \(pid \d+\) waits now/m);
+    // Its own beat says pulse, so it holds the review answer the plain waiter let through.
+    await started(p);
+    expect(JSON.parse(fs.readFileSync(beatFile(), 'utf8'))).toMatchObject({ pid: p.p.pid, mode: 'pulse' });
+    expect(holdHandBack()).toMatch(/AR-1/);
     const second = await p.done;
     expect(second.out).not.toContain('ALREADY WAITING');
     expect(second.out).toContain('Waiting for the owner');

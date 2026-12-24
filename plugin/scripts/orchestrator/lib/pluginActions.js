@@ -140,6 +140,19 @@ function signedText(by, text) {
   return line && /^hook:/.test(by ?? '') ? `(from ${by}) ${line}` : text;
 }
 
+/**
+ * The `parked` field of `edit --json`: a plugin's (`by` is hook:<plugin>) is built as park and edit-many build it, so its author
+ * and time are never what the JSON says. Anyone else's, and one the task has already (`had`), comes back as it was.
+ * @returns {{ val?: object|null, error?: string }}
+ */
+function pluginParked(by, parked, { had = null, now }) {
+  const { parkedValue, equalValue } = require('./logic/edit.js');
+  if (!/^hook:/.test(by ?? '') || equalValue(parked, had)) return { val: parked };
+  if (!parked || typeof parked !== 'object' || Array.isArray(parked)) return parkedValue(parked, { by, now });
+  const { by: _by, at: _at, ...own } = parked;
+  return parkedValue(own, { by, now });
+}
+
 const AUTHOR_KEY = /^(by|.+_by|.+By)$/;
 const OWNER_NAME = /^\s*(owner|theBoard)\b/i;
 
@@ -364,9 +377,10 @@ function start({ name, event, actions, root, folder }, { env = process.env, spaw
 }
 
 /**
- * Why a returned command is not run, or null: the board runs until it is stopped, and `wait` and the CI watch only wait for
- * something else, so the plugin's other commands would wait with them. Their forms that end at once are run. What `heavy`
- * runs cannot be known here: it is stopped after RUN_MS, as any command is.
+ * Why a returned command is not run, or null: the board runs until it is stopped, and `wait`, the CI watch and `--wait <run>`
+ * of gates, receive, merge and heavy (lib/waitMode.js) only wait for something else, so the plugin's other commands would
+ * wait with them. Their other forms are run: they end at once, or do work of their own. What `heavy` runs, after its `--`,
+ * cannot be known here: it is stopped after RUN_MS, as any command is.
  */
 function endless(args, name) {
   const [command, ...rest] = args[0] === 'queue' ? args.slice(1) : args;
@@ -375,8 +389,11 @@ function endless(args, name) {
   if (command === 'board' || command === 'queue-board')
     return rest[0] === 'open' || rest.some(help) ? null : no(command, "the board runs until it is stopped, and the plugin's next commands would wait for it");
   const watch = rest.indexOf('--watch-ci');
-  const waits = command === 'wait' ? !help(rest[0]) && !rest.includes('--pulse-step') : command === 'push-check' && watch >= 0 && !(rest[watch + 1] ?? '--').startsWith('--');
-  return waits ? no(command === 'wait' ? command : 'push-check --watch-ci', "it only waits, and the plugin's next commands would wait with it") : null;
+  let waits = null;
+  if (command === 'wait') waits = !help(rest[0]) && !rest.includes('--pulse-step') ? command : null;
+  else if (command === 'push-check') waits = watch >= 0 && !(rest[watch + 1] ?? '--').startsWith('--') ? 'push-check --watch-ci' : null;
+  else if (require('./waitMode.js').COMMANDS.includes(command) && ownWords([command, ...rest]).includes('--wait')) waits = `${command} --wait`;
+  return waits ? no(waits, "it only waits, and the plugin's next commands would wait with it") : null;
 }
 
 /**
@@ -444,7 +461,7 @@ async function runMain(file, seal, { secret, cwd = process.cwd(), root = require
   }
 }
 
-module.exports = { LIMIT, LIMIT_MS, WAIT_MAX_MS, pauseOf, clearPause, admit, atCli, start, runActions, runMain, signedText };
+module.exports = { LIMIT, LIMIT_MS, WAIT_MAX_MS, pauseOf, clearPause, admit, atCli, start, runActions, runMain, signedText, pluginParked };
 
 // After the exports: lib/pluginPump.js requires this file while the list runs, and must not get an empty module.
 if (require.main === module && process.argv[2] === 'run' && process.argv[3]) {

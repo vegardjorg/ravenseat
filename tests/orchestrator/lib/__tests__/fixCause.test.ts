@@ -150,6 +150,15 @@ describe('FIXROUND-META-1 inferRootCauses & L6 missionOverrides', () => {
     expect(FR.inferRootCauses({ reason: 'context', items: [{ class: 'security', text: 'bypass' }] }).keys).toEqual([]);
   });
 
+  it('LANG-LOCKS-1: the plugin\'s own mirror pair counts in the plugin source tree, not in another project', () => {
+    const changedFiles = ['plugin/hooks/hooks.json'];
+    expect(FR.inferRootCauses({ changedFiles, isPluginSource: true }).keys).toEqual(['mirror-file']);
+    expect(FR.inferRootCauses({ changedFiles, isPluginSource: false }).keys).toEqual([]);
+    // A project's own pairs count in both.
+    const own = { changedFiles: ['src/client.ts'], mirrorPairs: [['src/client.ts', 'src/server.ts']], isPluginSource: false };
+    expect(FR.inferRootCauses(own).keys).toEqual(['mirror-file']);
+  });
+
   it('takes owner overrides only from answers the queue stored as the owner\'s, into 00-package.md (WEEKEND-REVIEW-1 S4)', () => {
     /* eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
     const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js') as any;
