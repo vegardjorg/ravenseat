@@ -62,6 +62,7 @@ describe('H1: a queue agent never pushes', () => {
     ['a URL as remote', 'git push https://example.invalid/r.git HEAD:staging'],
     ['send-pack', 'git send-pack origin staging'],
     ['subtree push', 'git subtree push --prefix=lib origin staging'],
+    ['subtree push after an option', 'git subtree -P lib push origin staging'],
     ['git-push program', 'git-push origin staging'],
     ['inline alias', 'git -c alias.p=push p origin staging'],
   ];
@@ -120,6 +121,7 @@ describe('H1: a queue agent never pushes', () => {
   it('the main session confirms send-pack and subtree push (forms the rules do not assess)', () => {
     expect(decision('git send-pack origin staging', MAIN)).toBe('ask');
     expect(decision('git subtree push --prefix=lib origin staging', MAIN)).toBe('ask');
+    expect(decision('git subtree -P lib push origin staging', MAIN)).toBe('ask');
   });
 });
 
