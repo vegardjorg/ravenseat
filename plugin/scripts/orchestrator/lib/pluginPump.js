@@ -42,8 +42,9 @@
 // are read, after exit 0 (lib/userHookPowers.js, lib/pluginActions.js, lib/pluginPush.js, lib/pluginInbox.js).
 // MESSAGES FROM A CHAT (PLUGIN-INBOX-1): a plugin with owner-answer gets `inbox` in its batch. While it has a paired user or an
 // open pair code it also gets a batch without events every POLL_MS, so it can look for messages, and the reader does not end
-// because it is quiet. A plugin the limit on commands
-// paused gets no events either.
+// because it is quiet. When such a run fails, nothing was lost: it is not tried again at once and never pauses the plugin, the next
+// ones only come less often (POLL_SLOW_MS), and the first failure in a row is logged.
+// A plugin the limit on commands paused gets no events either.
 //
 // Used by: queue.mjs, queue-board.mjs, lib/hookCatalog.js. Tested in tests/orchestrator/lib/__tests__/pluginPump.test.ts,
 // queueDiff.test.ts (the queue) and tests/orchestrator/__tests__/statusCli.test.ts.
@@ -71,6 +72,8 @@ const BATCH_MAX = 200;
 const BATCH_MS = 5_000;
 /** How often a plugin that listens to a chat is asked when there is no event for it. */
 const POLL_MS = 15_000;
+/** The longest wait after such a run failed. Well inside the time a pair code lasts. */
+const POLL_SLOW_MS = 2 * 60_000;
 const WAIT_MAX = 5_000;
 const TRIES = 3;
 const PAUSE_AFTER = 5;
@@ -418,7 +421,7 @@ function readerEnv(env = process.env) {
   const { isAlwaysStripped } = require('./outsideEnv.js');
   // These say which project the reader was started for, so a plugin's own `ravenseat` calls reach the same queue.
   const keep = new Set(['QUEUE_ROOT', 'QUEUE_CONFIG', 'QUEUE_FOLDER', 'QUEUE_TIME_LOG', 'QUEUE_GIT']);
-  const plugin = new Set([PE.CHAIN_ENV, UH.DIR_ENV, UH.CLI_ENV, UH.ACTOR_ENV, UH.COUNTED_ENV]);
+  const plugin = new Set([PE.CHAIN_ENV, UH.DIR_ENV, UH.CLI_ENV, UH.ACTOR_ENV, UH.COUNTED_ENV, IB.CHAT_ENV]);
   return Object.fromEntries(Object.entries(env).filter(([k]) => !plugin.has(k.toUpperCase()) && (keep.has(k.toUpperCase()) || !isAlwaysStripped(k))));
 }
 
@@ -475,7 +478,7 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
     const copy = readCopy(folder, watcher.name, s.from);
     // pos and copy: what the plugin has got; read and copyRead: what is in its waiting list.
     // gone: turned off, or given a new start by enable; it is loaded again when its run has ended.
-    const p = { watcher, ...s, copy, savedCopy: copy, read: s.pos, copyRead: copy, waiting: [], over: 0, cut: false, batch: null, tries: 0, sentAt: -Infinity, retryAt: 0, running: false, stop: null, gone: false, fresh: true, unsaved: false, savedAt: now() };
+    const p = { watcher, ...s, copy, savedCopy: copy, read: s.pos, copyRead: copy, waiting: [], over: 0, cut: false, batch: null, tries: 0, sentAt: -Infinity, retryAt: 0, polls: 0, running: false, stop: null, gone: false, fresh: true, unsaved: false, savedAt: now() };
     save(p);
     return p;
   };
@@ -586,6 +589,17 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
     if (stopped || p.gone) return; // ended by the reader, or turned off: neither given nor failed
     const { batch } = p;
     const good = r.exit === 0 && !r.timedOut && !r.refused;
+    if (good) p.polls = 0;
+    if (!batch.items.length) {
+      p.batch = null;
+      if (good) {
+        IB.repliesSent(folder, p.watcher.name, batch.inbox?.replies);
+        return act(p, r.stdout, batch.via);
+      }
+      p.polls += 1;
+      if (p.polls === 1) UH.appendLog(folder, UH.logRow({ event: 'events', hook: p.watcher.name, exit: r.exit, timedOut: r.timedOut, durationSec: r.durationSec, refused: r.refused, tail: r.tail }, now()));
+      return;
+    }
     if (!good) {
       p.tries += 1;
       if (p.tries < TRIES) {
@@ -603,15 +617,9 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
       }
     } else {
       p.fails = 0;
-      require('./pluginInbox.js').repliesSent(folder, p.watcher.name, batch.inbox?.replies);
+      IB.repliesSent(folder, p.watcher.name, batch.inbox?.replies);
       p.skipped -= batch.skipped;
       p.over -= batch.over;
-    }
-    if (!batch.items.length) {
-      p.batch = null;
-      p.tries = 0;
-      if (p.unsaved || p.paused) save(p);
-      return good ? act(p, r.stdout, batch.via) : undefined;
     }
     const got = p.waiting.length || p.paused ? batch.items.at(-1) : { pos: p.read, copy: p.copyRead };
     p.pos = got.pos;
@@ -648,7 +656,7 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
 
   const offer = (p) => {
     if (p.running || now() < p.retryAt) return;
-    if (!p.batch && !p.waiting.length && now() - p.sentAt >= POLL_MS && listens(p)) p.batch = { items: [], via: '', look: null, skipped: 0, over: 0 };
+    if (!p.batch && !p.waiting.length && now() - p.sentAt >= Math.min(POLL_MS * 2 ** p.polls, POLL_SLOW_MS) && listens(p)) p.batch = { items: [], via: '', look: null, skipped: 0, over: 0 };
     if (!p.batch) {
       if (!p.waiting.length || (!p.cut && p.waiting.length < BATCH_MAX && now() - p.sentAt < BATCH_MS)) return;
       p.batch = take(p);
@@ -808,6 +816,7 @@ module.exports = {
   BATCH_MAX,
   BATCH_MS,
   POLL_MS,
+  POLL_SLOW_MS,
   WAIT_MAX,
   TRIES,
   PAUSE_AFTER,

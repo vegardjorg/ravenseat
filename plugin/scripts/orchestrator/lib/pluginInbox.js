@@ -7,15 +7,19 @@
 // id and runs the command, as an argument list. The core trusts the plugin to report the sender correctly.
 //
 // WHAT A MESSAGE CAN DO, and nothing else (planOf): answer an open question, approve a proposed task, add a task as a
-// proposal, pause new starts, resume, ask for the status. NEVER a push, a setting or a protected file: no command here can,
-// and chatRefusal, which `resolve` asks under the queue lock, stops the two answers that would lead there (a held command
-// line of away mode, a file grant with a protected file). An approval is recorded as "owner in chat (...)", so the grant rules, which
-// read exactly "owner", give no protected file for it (lib/grantDecision.js ownerApproved).
+// proposal, pause new starts, resume, ask for the status. NEVER a push, a setting or a protected file: no command here can.
+// Nor does what an answer or an approval carries with it, which the message in the chat does not show: under the queue lock
+// `resolve` asks chatRefusal (a held command line of away mode, a file grant) and `approve` asks approveRefusal (the task's
+// files and its done command), and both leave a protected file, a whole folder and a command to the board (forBoard). An
+// approval is recorded as "owner in chat (...)", so the grant rules, which read exactly "owner", give no protected file for it
+// later (lib/grantDecision.js ownerApproved).
 //
 // WHO: `ravenseat plugins pair <name>` makes a code that lasts PAIR_MS; the sender of the message that holds it is the paired
-// user. The next pair replaces that user, unpair and removing the plugin end it, and without the power nothing is accepted.
+// user. The next pair replaces that user, unpair and removing the plugin (lib/pluginFetch.js removePlugin) end it, and without
+// the power nothing is accepted.
 // CODES: the pump gives each question.opened and each proposed task it sends to such a plugin a random code (withCodes). It
-// holds for that question as it was asked: answered, gone or changed, and the code is dead.
+// holds for that question or task as it was, with everything a yes to it gives (subject): answered, gone or changed, and the
+// code is dead.
 //
 // STATE: <data folder>/plugin-inbox.json, per plugin: the pair code, the paired id, the cursor, the codes, the used message
 // ids, the tries and the replies the plugin has not got. Read and written under plugin-inbox.lock, also while the commands
@@ -24,7 +28,7 @@
 // stays, so the plugin gives it again, TRIES_MAX times at most.
 // REPLIES go to the plugin with its next batch. Their text is written here: no path, no link, no key, no command output.
 //
-// Used by: lib/userHookPowers.js (applySync), lib/pluginPump.js, cli/owner.mjs, cli/pluginCommand.mjs. Tested in
+// Used by: lib/userHookPowers.js (applySync), lib/pluginPump.js, lib/pluginFetch.js, cli/owner.mjs, cli/pluginCommand.mjs. Tested in
 // tests/orchestrator/lib/__tests__/pluginInbox.test.ts.
 // =============================================================
 'use strict';
@@ -171,6 +175,16 @@ function unpair(folder, name) {
   return r.ok ? { ok: true, was: r.value } : { ok: false };
 }
 
+/** unpair for a plugin that is removed: true when nothing of it is left. Writes nothing when there was nothing. */
+function forget(folder, name) {
+  try {
+    if (own(readAll(folder).plugins, name) === undefined) return true;
+  } catch {
+    // error-ignored: unpair reads it again under the lock
+  }
+  return unpair(folder, name).ok;
+}
+
 const pairOpen = (p, now) => {
   const until = Date.parse(p.pair?.until ?? '');
   return Number.isFinite(until) && now < until && typeof p.pair.code === 'string' && p.pair.code.length === CODE_LENGTH;
@@ -188,17 +202,25 @@ function listens(folder, name, now = Date.now()) {
 
 // ---- What a plugin gets ------------------------------------------------------------------------------------------------------
 
+/**
+ * What a yes to a question or a task gives besides its text, so its mark holds these too: the grant of an answer (its actions, or
+ * the command in if_yes for the recommended choice: questionActions.js effectiveActions), and the task's files, done command and terms.
+ */
+const QUESTION_MARK = ['text', 'choices', 'actions', 'if_yes', 'recommendation'];
+const FILE_FIELDS = ['owned_files', 'shared_patch', 'hotspot_patch'];
+const TASK_MARK = ['title', 'mission', 'bonus', 'acceptance', 'done_when', 'added_at', ...FILE_FIELDS];
+
 /** What a code stands for, as it is now: { state, mark }. state: open, answered or gone. mark: a hash of what was asked. */
 function subject(queue, kind, id) {
-  const hash = (v) => crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
+  const hash = (o, fields) => crypto.createHash('sha256').update(JSON.stringify(fields.map((f) => o[f] ?? null))).digest('hex');
   if (kind === 'question') {
     const q = own(queue?.question, id);
     if ((queue?.resolved ?? []).includes(id) || own(queue?.resolutions, id)?.answer != null) return { state: 'answered', mark: null };
-    return isObject(q) ? { state: 'open', mark: hash([q.text ?? null, q.choices ?? null]) } : { state: 'gone', mark: null };
+    return isObject(q) ? { state: 'open', mark: hash(q, QUESTION_MARK) } : { state: 'gone', mark: null };
   }
   const o = (queue?.tasks ?? []).find((x) => x?.id === id);
   if (!o) return { state: 'gone', mark: null };
-  return o.status === 'proposed' ? { state: 'open', mark: hash([o.title ?? null, o.mission ?? null, o.owned_files ?? null, o.added_at ?? null]) } : { state: 'answered', mark: null };
+  return o.status === 'proposed' ? { state: 'open', mark: hash(o, TASK_MARK) } : { state: 'answered', mark: null };
 }
 
 /** Keeps at most `max` codes: the dead ones go first, then the oldest. */
@@ -327,8 +349,12 @@ function planOf(m, { codes, queue, name }) {
     const [first, ...rest] = add.split(/\r?\n/);
     const title = UHP().cleanText(first, 200);
     if (title) {
-      const id = `CHAT-${newCode()}`;
-      const task = { id, title, mission: rest.map(clean).filter(Boolean).join('\n') || title, added_by: whoText({ service: name, messageId: m.id }) };
+      const mission = rest.map(clean).filter(Boolean).join('\n') || title;
+      // From the message, so a second try after a command that saved and then failed finds the task. With the text: another bot
+      // under the same name may count its messages from the start again.
+      const id = `CHAT-${[...crypto.createHash('sha256').update(JSON.stringify([name, m.id, title, mission])).digest().subarray(0, CODE_LENGTH)].map((b) => ALPHABET[b % ALPHABET.length]).join('')}`;
+      if ((queue?.tasks ?? []).some((o) => o?.id === id)) return { what: 'add', reply: `Added ${id} as a proposal.` };
+      const task = { id, title, mission, added_by: whoText({ service: name, messageId: m.id }) };
       return { args: ['add', '--proposed', '--json', JSON.stringify(task)], reply: `Added ${id} as a proposal.` };
     }
   }
@@ -374,7 +400,8 @@ function readQueue(folder) {
  * or the text. Never throws.
  * @param {{ name: string, plugin?: string, may?: string[]|null }} entry
  * @param {{ list: unknown[], cursor?: string|number|null }} inbox readInbox's
- * @param {{ root: string, folder: string, log?: (row: object) => void, runOne?: Function, queueOf?: () => object|null, now?: () => number, env?: object }} o
+ * @param {{ root: string, folder: string, log?: (row: object) => void, runOne?: Function, queueOf?: () => object|null, now?: () => number, env?: object, waitMs?: number }} o
+ *   waitMs: how long it waits for the inbox (LOCK_WAIT_MS)
  * @returns {{ lines: string[], changed: number }}
  */
 function apply(entry, { list, cursor }, o) {
@@ -418,7 +445,7 @@ function apply(entry, { list, cursor }, o) {
       return refused(plan.refuse), true;
     }
     const r = plan.unread ? { status: null } : plan.args ? runOne(plan.args, { name, messageId: m.id }) : { status: 0 };
-    const what = plan.args ? plan.args.slice(0, plan.args[0] === 'add' || plan.args[0] === 'resume' ? 1 : 2).join(' ') : 'status';
+    const what = plan.args ? plan.args.slice(0, plan.args[0] === 'add' || plan.args[0] === 'resume' ? 1 : 2).join(' ') : (plan.what ?? 'status');
     if (r?.status === 0) {
       settle(p, m.id, 'done', plan.reply);
       save();
@@ -453,7 +480,7 @@ function apply(entry, { list, cursor }, o) {
         p.cursor = cursor;
         save();
       }
-    });
+    }, { waitMs: o.waitMs });
     if (!r.ok) say('power-failed', `the messages of ${name} wait: another process has the inbox`);
   } catch (e) {
     say('power-failed', `the messages of ${name} were dropped: ${FILE} could not be read or saved (${e?.code ?? 'damaged'}). Pair again: ravenseat plugins pair ${name}`);
@@ -480,6 +507,39 @@ function chatOf(env = process.env) {
 const whoText = ({ service, messageId }) => `owner in chat (${service}, message ${messageId})`;
 
 /**
+ * The first of these files that only a yes on the board gives, or null: a protected one (also a migration or a secret), a whole
+ * folder, since an owned folder passes the merge guard before what it covers is looked at (ownedFilesAdd.js mustConfirm), and a
+ * path that cannot be read. An ordinary file is none.
+ */
+function forBoard(files, protectedPaths) {
+  const { hardReason } = require('./grantDecision.js');
+  const { isProtected, norm } = require('./ownedFilesAdd.js');
+  const no = (f) => {
+    const s = typeof f === 'string' ? norm(f) : '';
+    return !s || s.endsWith('/') || isProtected(s, protectedPaths) || Boolean(hardReason(s, protectedPaths));
+  };
+  return files.find(no) ?? null;
+}
+
+/**
+ * Why a message may not approve these tasks, asked under the queue lock: { line, code } or null. Pure. The task's event in the
+ * chat shows neither its files nor its done command, so a yes there gives none that needs the owner to have seen it.
+ * @param {object} queue @param {string[]} ids @param {{ protectedPaths?: string[] }} [o]
+ */
+function approveRefusal(queue, ids, { protectedPaths } = {}) {
+  const no = (line, code = EXIT_REFUSED) => ({ line: `Nothing approved: ${line}`, code });
+  const [id] = ids;
+  const { state } = subject(queue, 'task', id);
+  if (ids.length !== 1 || state === 'gone') return no('a message approves one proposed task');
+  if (state === 'answered') return no(`${id} is not proposed any more.`, EXIT_ANSWERED);
+  const task = queue.tasks.find((o) => o?.id === id);
+  if (task.done_when != null) return no(`${id} has a done command. Approve it on the board.`);
+  const lists = FILE_FIELDS.map((f) => task[f] ?? []);
+  if (!lists.every(Array.isArray) || forBoard(lists.flat(), protectedPaths) !== null) return no(`${id} gets a protected file or a whole folder. Approve it on the board.`);
+  return null;
+}
+
+/**
  * Why a message may not give this answer, asked under the queue lock: { line, code } or null. Pure.
  * @param {object} queue @param {string[]} ids
  * @param {{ answer?: string|null, choice?: string|null, protectedPaths?: string[] }} o as `resolve` was given them
@@ -494,12 +554,10 @@ function chatRefusal(queue, ids, { answer = null, choice = null, protectedPaths 
   const stored = String((choice != null ? require('./logic/questions.js').pickChoice(q, choice).choice : answer) ?? '').trim().toLowerCase();
   if (/^ask-\d+$/.test(id) && stored.startsWith(require('./awayMode.js').RUN.toLowerCase())) return no(`${id} runs a held command line. Answer it on the board.`);
   const QACT = require('./questionActions.js');
-  const { hardReason } = require('./grantDecision.js');
-  const { isProtected } = require('./ownedFilesAdd.js');
   for (const c of Array.isArray(q.choices) ? q.choices : []) {
     if (typeof c !== 'string' || !stored.startsWith(c.trim().toLowerCase())) continue;
     const files = QACT.actionFor(q, c)?.addFiles ?? [];
-    if (files.some((f) => isProtected(f, protectedPaths) || hardReason(f, protectedPaths)) || QACT.grantWithoutAction(q, c)) return no(`${id} gives a protected file. Answer it on the board.`);
+    if (forBoard(files, protectedPaths) !== null || QACT.grantWithoutAction(q, c)) return no(`${id} gives a protected file or a whole folder. Answer it on the board.`);
   }
   return null;
 }
@@ -518,6 +576,7 @@ module.exports = {
   TEXT_MAX,
   pair,
   unpair,
+  forget,
   listens,
   forBatch,
   repliesSent,
@@ -527,4 +586,5 @@ module.exports = {
   chatOf,
   whoText,
   chatRefusal,
+  approveRefusal,
 };

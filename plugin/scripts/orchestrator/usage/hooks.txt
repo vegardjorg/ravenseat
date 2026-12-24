@@ -9,8 +9,9 @@ node scripts/orchestrator/queue.mjs plugins add <link or folder> [--yes [--off] 
       and asks once if you trust it. --yes: no question, for use without a terminal; then only the powers named with
       --may are given. --off: add it and leave it off. In the terminal push-force and owner-answer are not
       ticked: +<number> ticks one.
-      Claude needs the owner's yes for push-override, push-force or all, here and in update: --by owner --owner-said
-      "<their line>", and --reading "<plugin> <power>: yes because '<their line>'" when the line is no clear yes)
+      Claude needs the owner's yes for push-override, push-force, owner-answer or all, here and in update, and for pair:
+      --by owner --owner-said "<their line>", and --reading "<plugin> <power>: yes because '<their line>'" when the line
+      is no clear yes)
 node scripts/orchestrator/queue.mjs plugins update <name> [--yes [--may <a,b>] [--discard-edits]] [--by owner]
      (shows the changed files and the diff, then asks. Keeps the powers you gave and asks only about
       the ones you have not answered. Says when --may or --discard-edits was not used, and why)
@@ -18,10 +19,10 @@ node scripts/orchestrator/queue.mjs plugins remove <name> [--discard-edits]
      (turns it off, takes its powers away and removes its folder. A copy you edited is kept unless you say so. <name>
       is the name in the list, letter for letter, here and in update, enable and disable.
       add, update, remove, enable, disable, pair and unpair are refused from a track)
-node scripts/orchestrator/queue.mjs plugins pair <name> [--by owner] | plugins unpair <name>
+node scripts/orchestrator/queue.mjs plugins pair <name> [--may owner-answer] [--by owner] | plugins unpair <name>
      (pair shows a code that lasts 10 minutes. Whoever sends it to the plugin's bot is the one whose messages count as
       yours: answers, approvals of proposed tasks, new proposals, pause, resume and status. The plugin needs the power
-      owner-answer. A plugin cannot run pair. unpair forgets that user)
+      owner-answer. Without a terminal --may owner-answer is needed. A plugin cannot run pair. unpair forgets that user)
 node scripts/orchestrator/queue.mjs plugins enable <name> [--block]
      (turns on a plugin folder in .ravenseat/hooks/, or copies a sample there and turns it on. Nothing runs. --block:
       it may stop a merge, for one that can. A plugin you added gets the powers you gave it back, never a new one,

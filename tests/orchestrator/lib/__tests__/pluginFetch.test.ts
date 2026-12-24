@@ -349,9 +349,20 @@ describe('add: powers come only from the yes (acceptance 2 and 3)', () => {
     expect(readConfig(p).hooks['after.merge'][0].may).toEqual([word]);
   });
 
-  it('isTicked: every known power is ticked in advance except push-force', () => {
+  it('owner-answer is in the dialog, is not ticked, and comes only from its own + (all does not give it)', async () => {
+    const m = { ...base, wants: ['approve', { power: 'owner-answer', why: 'to bring your answers' }, 'all'] };
+    for (const [ticks, given] of [['', ['approve', 'all']], ['+2', ['approve', 'owner-answer', 'all']], ['1,2,3', []]] as [string, string[]][]) {
+      const p = project();
+      const r = await cli(p, ['add', LINK], oneCommit(m), [ticks, 'a']);
+      expect(r.code, r.text).toBe(0);
+      expect(r.text).toMatch(/\[ \] 2\. owner-answer: .*as yours/);
+      expect(readConfig(p).plugins[NAME].may, ticks).toEqual(given);
+    }
+  });
+
+  it('isTicked: every known power is ticked in advance except push-force and owner-answer', () => {
     const { isTicked } = require('../../../../plugin/scripts/orchestrator/lib/pluginFetch.js');
-    const ticked = ['approve', 'push', 'push-override', 'all', 'push-force'].filter((power) => isTicked({ power, known: true }));
+    const ticked = ['approve', 'push', 'push-override', 'all', 'push-force', 'owner-answer'].filter((power) => isTicked({ power, known: true }));
     expect(ticked).toEqual(['approve', 'push', 'push-override', 'all']);
     expect(isTicked({ power: 'fly', known: false })).toBe(false);
   });

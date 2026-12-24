@@ -44,6 +44,7 @@ const FETCH = ['add', 'update', 'remove'];
 const FOLDER = [...FETCH, 'new'];
 /** The ones that say which chat user counts as the owner (lib/pluginInbox.js). */
 const PAIR = ['pair', 'unpair'];
+const PAIR_POWER = require('../lib/pluginInbox.js').WORD;
 /** The options of each fetch subcommand. --off, --may and --discard-edits on an update say more about a --yes. */
 // --by owner changes nothing here: the push guard reads it on a command Claude runs (lib/approval/findings.js powerYes).
 const FETCH_OPTIONS = { add: ['--yes', '--off', '--may', '--by'], update: ['--yes', '--may', '--discard-edits', '--by'], remove: ['--discard-edits'] };
@@ -107,11 +108,14 @@ function parseSampleArgs(args) {
   return { mode, name, block };
 }
 
-/** pair|unpair <name> [--by owner]: { mode, name } | { error }. --by owner is for the push guard, as in FETCH_OPTIONS. */
+/** pair|unpair <name> [--may owner-answer] [--by owner]: { mode, name, may } | { error }. --by owner is for the push guard, as in FETCH_OPTIONS. */
 function parsePairArgs([mode, name, ...rest]) {
   if (!name || name.startsWith('-')) return { error: `plugins ${mode} needs the name of a plugin` };
-  if (rest.length && (rest.length !== 2 || rest[0] !== '--by' || rest[1] !== 'owner')) return { error: `unexpected argument "${rest[0]}"` };
-  return { mode, name };
+  const v = parseValues(rest, { '--by': 'by', ...(mode === 'pair' ? { '--may': 'may' } : {}) });
+  if (v.error) return v;
+  if (v.by !== null && v.by !== 'owner') return { error: '--by takes only owner here' };
+  if (v.may != null && v.may !== PAIR_POWER) return { error: `--may takes only ${PAIR_POWER} here` };
+  return { mode, name, may: v.may != null };
 }
 
 /** One installed plugin as lines: what it is, then what the user has to know. Never an env value. */
@@ -332,15 +336,14 @@ export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.
       out(`ravenseat ${SWITCH.includes(p.mode) ? 'hooks' : 'plugins'} ${p.mode} cannot be run from inside a track worktree (branch ${trackHere}); ask the owner (ravenseat question). Nothing was changed.`);
       return 1;
     }
+    // As add: with no terminal the power is named on the line, and the push guard asks the owner about a line that names it.
+    if (p.mode === 'pair' && !interactive && !p.may) {
+      out(`Without a terminal, plugins pair needs --may ${PAIR_POWER}: whoever sends the code can answer as the owner, so Claude asks the owner first. Nothing was changed.`);
+      return 2;
+    }
     if (PAIR.includes(p.mode)) return import('./pluginCommand.mjs').then((m) => m.pairMain(p, { root, folder: folder ?? require('../lib/queueConfig.js').dataFolder(), cfg, out }));
     const file = configFile ?? path.join(root, 'queue.config.json');
-    if (p.mode === 'remove' && folder)
-      return removeMain(p, { root, configFile: file, out, ask, interactive, cwd, io, env }).then((code) => {
-        // Another plugin with the same name must not start with this one's paired user.
-        if (code === 0 && require('../lib/pluginInbox.js').listens(folder, p.target)) require('../lib/pluginInbox.js').unpair(folder, p.target);
-        return code;
-      });
-    if (FOLDER.includes(p.mode)) return { add: addMain, update: updateMain, remove: removeMain, new: newMain }[p.mode](p, { root, configFile: file, out, ask, interactive, cwd, io, env });
+    if (FOLDER.includes(p.mode)) return { add: addMain, update: updateMain, remove: removeMain, new: newMain }[p.mode](p, { root, configFile: file, folder, out, ask, interactive, cwd, io, env });
     const { write, notes } = PF.switchWriter(p.name, p.mode === 'enable', { root, configFile: file });
     const r = p.mode === 'enable' ? HC.enableSample(p.name, { root, configFile: file, block: p.block, write }) : HC.disableSample(p.name, { root, configFile: file, write });
     for (const l of [...r.lines, ...(r.code === 0 ? notes : [])]) out(l);

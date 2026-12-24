@@ -690,6 +690,8 @@ export function cmdApprove() {
   const chat = CHAT().chatOf();
   const by = chat ? CHAT().whoText(chat) : (val('--by') ?? null);
   const r = edit((queue) => {
+    const chatNo = chat && CHAT().approveRefusal(queue, ids, { protectedPaths: autoAcceptContext(queue).protectedPaths });
+    if (chatNo) die(chatNo.line, chatNo.code);
     const answer = L.approve(queue, ids);
     // All or nothing: a write error in one id must not approve half the list.
     if (answer.error.length) die(`Nothing approved:\n  ${answer.error.join('\n  ')}`);

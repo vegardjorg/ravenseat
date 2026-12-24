@@ -249,10 +249,11 @@ ravenseat plugins add ../my-plugin
 Without a terminal nothing is asked, and nothing is added without `--yes`. Then only the powers you name are given:
 `ravenseat plugins add <link> --yes --may approve,push`. `--yes --off` is add only.
 
-**When Claude runs the command.** `push-override`, `push-force` and `all` need your yes in the chat first: when `--may` names
-one, and when `update --yes` gives new code to a plugin that already has one. Claude then runs the command with
-`--by owner --owner-said "<your line>"`. The step follows `approvals.dialog` as the other owner steps do. Your own terminal
-and the board ask nothing extra, and an add with other powers asks nothing new.
+**When Claude runs the command.** `push-override`, `push-force`, `owner-answer` and `all` need your yes in the chat first: when
+`--may` names one, and when `update --yes` gives new code to a plugin that already has one. So does `plugins pair`, which
+gives a chat user `owner-answer`. Claude then runs the command with `--by owner --owner-said "<your line>"`. The step follows
+`approvals.dialog` as the other owner steps do. Your own terminal and the board ask nothing extra, and an add with other
+powers asks nothing new.
 
 - A clear yes has a yes word, names the plugin and each power, and says nothing else: "Yes, give slack-merged push-force" or
   "Ja, gi slack-merged push-force". For every other line, such as a plain "yes", one with other words in it or one with the word
@@ -652,8 +653,8 @@ the rules. A plugin prints one of these and ends with exit 0:
 
 - **An unusual way to write the command.** `npm x ravenseat plugins …`, `pnpm dlx`, `bun x`, `tsx` on the script, or a variable in
   the command's name are not recognised, so no question comes up. It catches a slip, not someone who wants to get around it.
-- **The config file.** Claude's main session can write `push-override`, `push-force` or `all` straight into
-  `queue.config.json`, and no question about the power comes up. Look at the `may` lists when that file changes.
+- **The config file.** Claude's main session can write `push-override`, `push-force`, `owner-answer` or `all`
+  straight into `queue.config.json`, and no question about the power comes up. Look at the `may` lists when that file changes.
 - **The plugin's files.** The files of a plugin that is on can be edited in place. It keeps its powers, `push-force` too, with no
   question and no check when it runs: only `ravenseat plugins enable` compares the files with the ones that were added.
 
@@ -669,7 +670,8 @@ the plugin has the power `owner-answer` and you have paired your own chat user w
 **Pair.** Run `ravenseat plugins pair <name>` in your own terminal and send the code it shows to the bot, from your own
 account in a private chat, within 10 minutes. The user who sends it is the paired one, one per plugin; a new `pair` replaces
 it. `ravenseat plugins unpair <name>` ends it, and so does removing the plugin. The id is kept in `plugin-inbox.json` in the data
-folder on this machine, never in `queue.config.json`. A plugin cannot run `pair`, and a track can run neither.
+folder on this machine, never in `queue.config.json`. A plugin cannot run `pair`, and a track can run neither. Without a
+terminal the command needs `--may owner-answer`, so when Claude runs it for you, you are asked first.
 
 **What a message can do**, and nothing else:
 
@@ -678,13 +680,19 @@ folder on this machine, never in `queue.config.json`. A plugin cannot run `pair`
 - add a task as a proposal: `add <title>`, with the mission on the lines after it
 - `pause` (no new starts, as `ravenseat pause --drain`), `resume` and `status`
 
-It never pushes, merges, changes a setting, turns on a plugin or gives a protected file. A question whose answer would run a
-held command line or give a protected file must be answered on the board. A task you approve in the chat does not get the
-protected files its text names without a question, as one you approve on the board can.
+It never pushes, merges, changes a setting, turns on a plugin or gives a protected file. These are for the
+board, because the message in the chat does not show them:
+
+- a question whose answer would run a held command line, or give a protected file or a whole folder
+- a proposed task with a done command, a protected file or a whole folder
+
+A task you approve in the chat does not get the protected files its text names without a question, as one you approve on the
+board can.
 
 **What the plugin gets.** With the power, a batch also has `inbox`: `{ "paired": true, "cursor": 7, "replies": [...] }`. The
 events `question.opened` and `task.created` (a proposed task) have a short `code` in `data` while a user is paired. While you are
-paired or a code is open, the plugin also gets a batch without events every 15 seconds, so it can look for messages.
+paired or a code is open, the plugin also gets a batch without events every 15 seconds, so it can look for messages. When such
+a run fails, the next ones come less often, at most 2 minutes apart, and the plugin is not paused for it.
 
 **What it prints:**
 
@@ -695,7 +703,8 @@ paired or a code is open, the plugin also gets a batch without events every 15 s
 - At most 50 messages. `from` is the id of the user who sent it, as the service gives it, not a name that can be changed. A
   message has a `code` with `choice` (its number or text) or `text`, or only `text` for the words above and the pair code.
 - `cursor` is yours: it comes back in the next batch. It stays where it was while a message must be given again.
-- A message id is used once. A code dies when its question is answered or changed.
+- A message id is used once. A code dies when its question or task is answered or changed, also in what a yes to it gives,
+  such as files or a command.
 - When the queue command fails, give the message again: it is tried 3 times at most.
 - `replies` says how each message of the paired user went: `{ "messageId", "result", "text" }` with the result `paired`,
   `done`, `answered` (someone answered first), `unknown-code`, `empty`, `refused` or `failed`. The `text` can be sent to you as it is.

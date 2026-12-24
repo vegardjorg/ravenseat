@@ -398,7 +398,9 @@ it("saves the answer as the owner's with service and message id, wakes ravenseat
       void Object.assign(q, {
         tasks: [
           { id: 'A-1', status: 'waiting', title: 'One' },
-          { id: 'P-1', status: 'proposed', title: 'A proposal', mission: 'Do it', added_by: 'A-1' },
+          { id: 'P-1', status: 'proposed', title: 'A proposal', mission: 'Do it', added_by: 'A-1', owned_files: ['src/a.js'] },
+          { id: 'P-2', status: 'proposed', title: 'With a hook', mission: 'Do it', added_by: 'A-1', owned_files: ['hooks/a.js'] },
+          { id: 'P-3', status: 'proposed', title: 'With a command', mission: 'Do it', added_by: 'A-1', done_when: 'node x.mjs' },
         ],
         question: { 'Q-2': { text: 'What name?' }, 'Q-3': { text: 'Add it?', choices: ['Yes, add', 'No'], actions: { 'Yes, add': { task: 'A-1', addFiles: ['hooks/a.js'] } } } },
       }),
@@ -432,4 +434,9 @@ it("saves the answer as the owner's with service and message id, wakes ravenseat
   const late = IB.run(['resolve', 'Q-2', '--answer', ' other', '--by', 'owner'], { root, name: 'chat', messageId: '46', env });
   expect(late.status).toBe(IB.EXIT_ANSWERED);
   expect(read().resolutions['Q-2'].answer).toBe('--keep');
+  for (const [id, why] of [['P-2', /gets a protected file or a whole folder. Approve it on the board/], ['P-3', /has a done command. Approve it on the board/]] as [string, RegExp][]) {
+    const no = IB.run(['approve', id], { root, name: 'chat', messageId: '47', env });
+    expect([no.status, String(no.stderr)], id).toEqual([IB.EXIT_REFUSED, expect.stringMatching(why)]);
+    expect(read().tasks.find((t: Any) => t.id === id).status, id).toBe('proposed');
+  }
 }, 120_000);

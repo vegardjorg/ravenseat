@@ -997,14 +997,17 @@ const removeState = step(async (name, { root, configFile }) => {
 
 /**
  * Turns a plugin off, takes its powers and its record away, and removes its folder. An edited copy is kept unless
- * discardEdits. The config goes first, so a stop halfway leaves no powers.
+ * discardEdits. The config goes first, so a stop halfway leaves no powers. folder (the data folder): its paired chat user is
+ * forgotten too, so another plugin with the same name does not start with that user.
  * @returns {Promise<object>} name, kept (the folder is still there because it was edited), stuck (it could not be removed)
  */
 const removePlugin = step(async (name, { discardEdits = false }, o) => {
-  const { root, configFile, io = {} } = o;
+  const { root, configFile, folder = null, io = {} } = o;
   const state = await removeState(name, o);
   if (!state.ok) refuse(state.line.replace(/ Nothing was changed\.$/, ''));
   saveConfig(name, { root, configFile, io }, { on: false, record: null });
+  if (folder && !require('./pluginInbox.js').forget(folder, name))
+    refuse(`${name} is off and has no powers, but its paired chat user could not be forgotten now, and its folder is still there. Try again: ravenseat plugins unpair ${name}, then remove it again`, { changed: true });
   const kept = state.exists && state.edited && !discardEdits;
   let stuck = false;
   if (state.exists && !kept) {

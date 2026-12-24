@@ -18,6 +18,8 @@ const UHP: Any = require(`${LIB}/userHookPowers.js`);
 const PP: Any = require(`${LIB}/pluginPump.js`);
 const PA: Any = require(`${LIB}/pluginActions.js`);
 const QL: Any = require(`${LIB}/queueLock.js`);
+const AA: Any = require(`${LIB}/approvalAsk.js`);
+const UH: Any = require(`${LIB}/userHooks.js`);
 
 const dirs: string[] = [];
 const temp = () => {
@@ -163,6 +165,22 @@ describe('what is refused, with one log line and no change', () => {
     expect(p.rows[0].detail).toMatch(/unknown or old/);
   });
 
+  it.each([
+    ['the files an answer gives', 'Q-1', (q: Any) => (q.question['Q-1'].actions = { Blue: { task: 'A-1', addFiles: ['src/a.js'] } })],
+    ['the command in if_yes', 'Q-1', (q: Any) => (q.question['Q-1'].if_yes = 'edit A-1 --add-files src/a.js --by owner')],
+    ['the recommended choice', 'Q-1', (q: Any) => (q.question['Q-1'].recommendation = 'Red')],
+    ['the owned files', 'P-1', (q: Any) => (q.tasks[1].owned_files = ['src/a.js'])],
+    ['the shared files', 'P-1', (q: Any) => (q.tasks[1].shared_patch = ['src/a.js'])],
+    ['the done command', 'P-1', (q: Any) => (q.tasks[1].done_when = 'node x.mjs')],
+    ['a line added to the mission', 'P-1', (q: Any) => (q.tasks[1].bonus = [{ text: 'And this' }])],
+  ])('a code is old when this was changed after it was sent: %s', (_what, id, change) => {
+    const p = setup();
+    change(p.queue);
+    p.give([msg({ code: p.codes[id], choice: id === 'P-1' ? 'yes' : 1 })]);
+    expect(p.ran).toEqual([]);
+    expect(p.rows.map((r) => r.detail)).toEqual([expect.stringMatching(/unknown or old/)]);
+  });
+
   it('a log line and a reply never hold the sender, the text, a path or a link', () => {
     const p = setup();
     p.give([msg({ from: '555-private', text: 'fake-secret-text' }), msg({ code: p.codes['Q-2'], text: 'fake-secret-text' })], { runOne: () => ({ status: 1, stderr: `${p.folder} http://127.0.0.1:1?k=fake-key` }) });
@@ -198,6 +216,37 @@ describe('never a push, a merge flag, a setting, a protected file or a plugin', 
     expect(no('Q-F', { choice: '1' })).toBeNull();
     queue.resolved.push('Q-F');
     expect(no('Q-F', { choice: '1' })).toBe(IB.EXIT_ANSWERED);
+  });
+
+  it('an answer that gives a whole folder is for the board, protected or not', () => {
+    const queue = (f: string): Any => ({ question: { Q: { text: 'Which?', choices: ['Yes, add', 'No'], actions: { 'Yes, add': { task: 'A-1', addFiles: ['src/a.js', f] } } } }, resolved: [], resolutions: {} });
+    for (const f of ['src/', 'src\\', './', '']) expect(IB.chatRefusal(queue(f), ['Q'], { choice: '1', protectedPaths: [] })?.code, f).toBe(IB.EXIT_REFUSED);
+    expect(IB.chatRefusal(queue('src/[id]/b.js'), ['Q'], { choice: '1', protectedPaths: [] })).toBeNull();
+  });
+
+  it.each([
+    ['a protected file', { owned_files: ['.claude/settings.json'] }, true],
+    ['a file the project protects', { owned_files: ['src/a.js', 'hooks/a.js'] }, true],
+    ['a protected file as a shared one', { shared_patch: ['CLAUDE.md'] }, true],
+    ['a protected file as a hotspot', { hotspot_patch: ['package.json'] }, true],
+    ['a migration', { owned_files: ['supabase/migrations/20260101000000_x.sql'] }, true],
+    ['a file with secrets', { owned_files: ['.env'] }, true],
+    ['a whole folder', { owned_files: ['src/'] }, true],
+    ['a shared folder', { shared_patch: ['src/'] }, true],
+    ['a done command', { done_when: 'node x.mjs' }, true],
+    ['files that are no list', { owned_files: 'src/a.js' }, true],
+    ['ordinary files', { owned_files: ['src/a.js', 'app/[id]/page.tsx'], shared_patch: ['docs/b.md'] }, false],
+    ['no files', {}, false],
+  ])('an approval of a task with %s: for the board is %#', (_what, more, board) => {
+    const queue: Any = { tasks: [{ id: 'P-1', status: 'proposed', title: 'x', ...more }] };
+    expect(IB.approveRefusal(queue, ['P-1'], { protectedPaths: ['hooks/', '.claude/', 'CLAUDE.md', 'package.json'] })?.code ?? null).toBe(board ? IB.EXIT_REFUSED : null);
+  });
+
+  it('an approval of a task that is gone, or approved already, or of two at once, changes nothing', () => {
+    const queue: Any = { tasks: [{ id: 'P-1', status: 'proposed' }, { id: 'P-2', status: 'proposed' }, { id: 'A-1', status: 'waiting' }] };
+    expect(IB.approveRefusal(queue, ['A-1']).code).toBe(IB.EXIT_ANSWERED);
+    expect(IB.approveRefusal(queue, ['gone']).code).toBe(IB.EXIT_REFUSED);
+    expect(IB.approveRefusal(queue, ['P-1', 'P-2']).code).toBe(IB.EXIT_REFUSED);
   });
 
   it('an approval in chat is no owner approval for the grant rules', () => {
@@ -242,7 +291,7 @@ describe('pairing', () => {
     fs.writeFileSync(path.join(dir, 'run.js'), '// plugin\n');
     fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'chat', version: '1.0.0', title: 'Chat', run: ['node', 'run.js'], events: ['question.opened'] }));
     const hooks = (may: string[]) => ({ 'question.opened': [{ plugin: 'chat', cmd: ['node', '.ravenseat/hooks/chat/run.js'], timeoutSec: 5, required: false, may }] });
-    const at = { cfg: { hooks: hooks(['owner-answer']) }, root, folder: root, out: (l: string) => lines.push(l) } as Any;
+    const at = { cfg: { hooks: hooks(['owner-answer']) }, root, folder: root, interactive: true, out: (l: string) => lines.push(l) } as Any;
     for (const sub of ['pair', 'unpair']) expect(await hooksMain([sub, 'chat'], { ...at, trackHere: 'queue/A-1' })).toBe(1);
     expect(lines.every((l) => /track worktree/.test(l))).toBe(true);
     expect(fs.existsSync(path.join(root, IB.FILE))).toBe(false);
@@ -257,6 +306,134 @@ describe('pairing', () => {
     expect(lines[0]).toMatch(/ [2-9A-Z]{8}$/);
     expect(await hooksMain(['unpair', 'chat'], at)).toBe(0);
     expect(IB.listens(root, 'chat')).toBe(false);
+    // Without a terminal the power stands on the line, so the push guard reads the line and asks the owner.
+    lines.length = 0;
+    const piped = { ...at, interactive: false };
+    for (const more of [[], ['--by', 'owner']]) expect(await hooksMain(['pair', 'chat', ...more], piped)).toBe(2);
+    expect(lines.join()).toMatch(/needs --may owner-answer/);
+    expect(await hooksMain(['pair', 'chat', '--may', 'all'], piped)).toBe(2);
+    expect(await hooksMain(['pair', 'chat', '--by', 'claude'], piped)).toBe(2);
+    expect(IB.listens(root, 'chat')).toBe(false);
+    expect(await hooksMain(['pair', 'chat', '--may', 'owner-answer', '--by', 'owner'], piped)).toBe(0);
+    expect(IB.listens(root, 'chat')).toBe(true);
+  });
+
+  describe('a removed plugin leaves no paired user for the next one with its name', () => {
+    const installed = () => {
+      const p = setup();
+      const dir = path.join(p.folder, '.ravenseat', 'hooks', 'chat');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'run.js'), '// plugin\n');
+      fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'chat', version: '1.0.0', title: 'Chat', run: ['node', 'run.js'], events: ['question.opened'] }));
+      const configFile = path.join(p.folder, 'queue.config.json');
+      fs.writeFileSync(configFile, JSON.stringify({ hooks: { 'question.opened': [{ plugin: 'chat', cmd: ['node', '.ravenseat/hooks/chat/run.js'], may: ['owner-answer'] }] } }));
+      expect(IB.listens(p.folder, 'chat')).toBe(true);
+      return { ...p, configFile, lines: [] as string[] };
+    };
+
+    it('removed on the board', async () => {
+      const { pluginAction } = await import('../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs');
+      const p = installed();
+      const r = await pluginAction({ do: 'remove', name: 'chat', discardEdits: true }, { root: p.folder, configFile: p.configFile, folder: p.folder } as Any);
+      expect(r.answer).toMatchObject({ ok: true });
+      expect(IB.listens(p.folder, 'chat')).toBe(false);
+      expect(p.state()).toMatchObject({ paired: null, codes: {}, used: [] });
+    });
+
+    it('removed with the command', async () => {
+      const { hooksMain } = await import('../../../../plugin/scripts/orchestrator/cli/hooks.mjs');
+      const p = installed();
+      expect(await hooksMain(['remove', 'chat', '--discard-edits'], { cfg: {}, root: p.folder, folder: p.folder, configFile: p.configFile, interactive: false, out: (l: string) => p.lines.push(l) } as Any), p.lines.join()).toBe(0);
+      expect(IB.listens(p.folder, 'chat')).toBe(false);
+    });
+
+    it('a user that cannot be forgotten now is said, and a second try works', async () => {
+      const PF: Any = require(`${LIB}/pluginFetch.js`);
+      const p = installed();
+      const o = { root: p.folder, configFile: p.configFile, folder: p.folder };
+      const lock = path.join(p.folder, 'plugin-inbox.lock');
+      const got = QL.acquire(lock, { waitMs: 0, meta: { command: 'test' } });
+      const r = await PF.removePlugin('chat', { discardEdits: true }, o);
+      QL.release(lock, got.me);
+      expect(r).toMatchObject({ ok: false, line: expect.stringMatching(/is off .*could not be forgotten.*plugins unpair chat/) });
+      expect(r.line).not.toMatch(/Nothing was changed/);
+      expect((await PF.removePlugin('chat', { discardEdits: true }, o)).ok).toBe(true);
+      expect(IB.listens(p.folder, 'chat')).toBe(false);
+    }, 20_000);
+
+    it('a plugin that never had one gets no state file', () => {
+      const folder = temp();
+      expect(IB.forget(folder, 'chat')).toBe(true);
+      expect(fs.readdirSync(folder)).toEqual([]);
+    });
+  });
+});
+
+describe('Claude gives owner-answer, and pairs, only on the yes of the owner in chat', () => {
+  const R = 'raven' + 'seat';
+  const LINK = 'https://github.com/acme/chat';
+  const held: Record<string, string[]> = { chat: ['owner-answer'], notes: ['queue'] };
+  const pluginMay = (name: string | null) => (name === null ? Object.values(held).flat() : (held[name] ?? []));
+  const now = Date.parse('2026-12-24T09:00:00Z');
+  const find = (command: string, o: object = {}) => AA.overrideFinding(command, { ask: false, boardPort: 2000, pluginMay, now, ...o });
+
+  it.each([
+    `${R} plugins add ./x --yes --may owner-answer`,
+    `${R} hooks add ${LINK} --yes --may "approve, owner-answer"`,
+    `${R} plugins update notes --yes --may owner-answer`,
+    `${R} plugins update chat --yes`,
+    `${R} plugins pair chat`,
+    `${R} hooks pair chat --by owner`,
+    `${R} plugins pair chat --may owner-answer`,
+    `node plugin/scripts/orchestrator/queue.mjs plugins pair chat`,
+    `${R} heavy -- ${R} plugins pair chat`,
+    `N=chat; ${R} plugins pair $N`,
+    `X="pair chat"; ${R} plugins $X`,
+    `S=pa; ${R} plugins ${'$'}{S}ir chat`,
+  ])('asks: %s', (command) => {
+    expect(find(command), command).toMatchObject({ decision: 'ask', rule: 'plugin-power', approval: true });
+  });
+
+  it.each([`echo chat | xargs ${R} plugins pair`, `eval "${R} plugins pair chat"`, `echo "${R} plugins pair chat" | sh`])('asks about a line it cannot read in full: %s', (command) => {
+    expect(find(command)?.decision, command).toBe('ask');
+  });
+
+  it.each([`${R} plugins unpair chat`, `${R} plugins pair --help`, `${R} plugins remove chat`, `${R} plugins add ./pair --yes --may approve`, `${R} plugins test chat`, `git commit -m "docs: ${R} plugins pair chat"`])('asks nothing: %s', (command) => {
+    expect(find(command), command).toBeNull();
+  });
+
+  it('goes through on a clear yes of the owner, and not on one to another plugin', () => {
+    const at = (text: string) => ({ ownerLine: { text, key: 'u-1', at: now - 60_000 } });
+    const pair = (text: string) => find(`${R} plugins pair chat --may owner-answer --by owner --owner-said "${text}"`, at(text));
+    expect(pair('Yes, give chat owner-answer')?.decision).not.toBe('ask');
+    expect(pair('Yes, give notes owner-answer')?.decision).toBe('ask');
+    expect(pair('Why does chat need owner-answer?')?.decision).toBe('ask');
+  });
+
+  it('the push guard itself asks about each command that gives the right or pairs with no terminal', async () => {
+    (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
+    const { decideShell } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    const root = temp();
+    const HK = require(`${LIB}/clients/index.js`).clientFor().hooks;
+    const k = { baseBranch: 'main', branchPrefix: 'queue/', root, guards: {}, hooks: {}, plugins: { chat: { on: true, may: ['owner-answer'] } } };
+    const decide = (command: string) =>
+      decideShell(HK.read({ tool_name: 'Bash', tool_input: { command }, cwd: root }), { k, git: () => null, dataFolder: () => root, configFile: () => path.join(root, 'queue.config.json'), env: {}, logSecretRead: () => undefined } as Any);
+    for (const c of ['plugins add ./x --yes --may owner-answer', 'plugins update chat --yes', 'plugins pair chat --may owner-answer', 'plugins pair chat --may owner-answer --by owner'])
+      expect(await decide(`${R} ${c}`), c).toMatchObject({ decision: 'ask', rule: 'plugin-power' });
+    expect((await decide(`${R} plugins unpair chat`)).decision).toBeNull();
+  });
+});
+
+describe('RAVENSEAT_CHAT is only the core\'s', () => {
+  it('a plugin that sets or inherits it is recorded as the plugin', () => {
+    const root = temp();
+    fs.mkdirSync(path.join(root, '.git'));
+    const env: Any = { [IB.CHAT_ENV]: 'chat:12', [UH.ACTOR_ENV]: 'chat' };
+    const hooks = { 'after.merge': [{ plugin: 'chat', cmd: ['node', '.ravenseat/hooks/chat/run.js'], may: ['queue'] }] };
+    expect(IB.chatOf(env)).toEqual({ service: 'chat', messageId: '12' });
+    expect(PA.atCli({ args: ['approve', 'P-1'], cwd: root, root, main: root, folder: root, hooks, env }).by).toBe('hook:chat');
+    expect(IB.chatOf(env)).toBeNull();
+    expect(PP.readerEnv({ PATH: 'p', [IB.CHAT_ENV]: 'chat:12' })).toEqual({ PATH: 'p' });
   });
 });
 
@@ -276,7 +453,27 @@ describe('failures', () => {
     expect(p.rows.map((r) => r.result)).toEqual(['power-failed', 'power-failed', 'power-failed']);
   });
 
+  it('an add that was saved but failed after it is not added again', () => {
+    const p = setup();
+    const m = msg({ text: 'add Fix the login\nIt fails' });
+    const saved: Any[] = [];
+    p.give([m], { runOne: (args: string[]) => (saved.push(JSON.parse(args[3])), { status: null }) });
+    p.give([m], { runOne: (args: string[]) => (saved.push(JSON.parse(args[3])), { status: null }) });
+    expect(saved[0].id).toMatch(/^CHAT-[2-9A-Z]{8}$/);
+    expect(saved[1].id).toBe(saved[0].id);
+    p.queue.tasks.push({ ...saved[0], status: 'proposed' });
+    p.rows.length = 0;
+    p.give([m]);
+    expect(p.ran).toEqual([]);
+    expect(p.rows.map((r) => r.detail)).toEqual([expect.stringMatching(/^add: done/)]);
+    expect(p.state().replies.at(-1)).toMatchObject({ result: 'done', text: `Added ${saved[0].id} as a proposal.` });
+    // The same message id with another text is another task: a new bot may count from the start again.
+    p.give([msg({ messageId: 'm-2', text: 'add Fix the login\nIt fails' })]);
+    expect(JSON.parse(p.ran[0][3]).id).not.toBe(saved[0].id);
+  });
+
   it('two readers bring the same message at once: one answer', () => {
+    const began = Date.now();
     const p = setup();
     const m = msg({ code: p.codes['Q-1'], choice: 1 });
     let inner: Any = null;
@@ -285,6 +482,7 @@ describe('failures', () => {
     p.give([m]);
     expect(p.ran).toHaveLength(1);
     expect(inner.lines.join()).toMatch(/another process has the inbox/);
+    expect(Date.now() - began).toBeLessThan(4_000); // waitMs is passed on: the default wait is 5 s
     expect(p.state().cursor).toBeNull();
   });
 
@@ -356,6 +554,56 @@ describe('the batch a plugin gets', () => {
     clock += PP.QUIET_MS;
     expect(pump.tick()).toBeNull(); // it goes on listening
     await pump.settle();
+  });
+});
+
+describe('a listening plugin whose service is down', () => {
+  const down = { exit: 1, timedOut: false, durationSec: 0, tail: ['Error: no answer from the server'], refused: null };
+  const up = { ...down, exit: 0, tail: [], stdout: '{"inbox":[]}' };
+  const listening = () => {
+    const p = setup();
+    const log = path.join(p.folder, 'time-log.jsonl');
+    fs.writeFileSync(log, '');
+    const s: Any = { ...p, log, clock: Date.now(), sent: [] as Any[], answer: down };
+    s.pump = PP.makePump({
+      root: p.folder, folder: p.folder, log, now: () => s.clock,
+      hooks: () => ({ '*': [{ plugin: 'chat', cmd: ['node', '.ravenseat/hooks/chat/run.js'], timeoutSec: 5, required: false, may: ['owner-answer'] }] }),
+      runOne: async (_w: Any, batch: Any) => (s.sent.push({ at: s.clock, n: batch.events.length }), s.answer),
+    });
+    s.look = async (ms: number) => {
+      for (const end = s.clock + ms; s.clock < end; s.clock += 5_000) {
+        s.pump.tick();
+        await s.pump.settle();
+      }
+    };
+    s.hooksLog = () => fs.readFileSync(path.join(p.folder, UH.LOG_FILE), 'utf8').split('\n').filter(Boolean).map((l: string) => JSON.parse(l)).filter((r: Any) => r.event === 'events');
+    return s;
+  };
+
+  it('is not paused, is asked less often, and gets its events when the service is back', async () => {
+    const s = listening();
+    await s.look(15 * 60_000);
+    expect(PP.readState(s.folder, 'chat')).toMatchObject({ paused: null, fails: 0 });
+    const gaps = s.sent.slice(1).map((x: Any, i: number) => x.at - s.sent[i].at);
+    expect(gaps.slice(0, 4)).toEqual([30_000, 60_000, 120_000, 120_000]);
+    expect(Math.max(...gaps)).toBe(PP.POLL_SLOW_MS);
+    expect(s.hooksLog()).toHaveLength(1);
+    s.answer = up;
+    s.sent.length = 0;
+    fs.appendFileSync(s.log, `${JSON.stringify({ time: new Date(s.clock).toISOString(), event: 'gate' })}\n`);
+    await s.look(60_000);
+    expect(s.sent[0].n).toBe(1);
+    expect(s.sent[2].at - s.sent[1].at).toBe(PP.POLL_MS);
+  });
+
+  it('is still paused when batches with events fail', async () => {
+    const s = listening();
+    await s.look(5_000); // the first look starts at the end of the log
+    for (let i = 0; i < PP.PAUSE_AFTER; i += 1) {
+      fs.appendFileSync(s.log, `${JSON.stringify({ time: new Date(s.clock).toISOString(), event: 'gate', i })}\n`);
+      await s.look(60_000);
+    }
+    expect(PP.readState(s.folder, 'chat').paused?.reason).toMatch(/5 batches in a row failed/);
   });
 });
 
