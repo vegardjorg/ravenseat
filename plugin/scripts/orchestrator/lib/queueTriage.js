@@ -439,8 +439,7 @@ function evidenceRefs(o, note) {
 function evidenceCheckFor(git, base, { holdsRed = () => false, missionOf = (o) => o.mission ?? '' } = {}) {
   const isNew = (o, { files, commits }) => {
     const added = Date.parse(o.added_at ?? '');
-    const after = (c) => Number(git(['show', '-s', '--format=%ct', c])) * 1000 > added;
-    if (Number.isFinite(added) && commits.some(after)) return true;
+    if (Number.isFinite(added) && commits.some((c) => Number(git(['show', '-s', '--format=%ct', c])) * 1000 > added)) return true;
     const mission = missionOf(o);
     if (typeof mission !== 'string') return false;
     const told = [o.title, mission, JSON.stringify(o.bonus ?? '')].join('\n').toLowerCase();

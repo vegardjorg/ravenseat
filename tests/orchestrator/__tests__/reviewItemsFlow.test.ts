@@ -1492,7 +1492,7 @@ describe('resume --reason fix with open review items and no findings file', () =
     expect(ask.code, ask.all).toBe(8);
     const before = fs.readFileSync(file, 'utf8');
     const card = JSON.parse(before).question['A.fixcap0'] as { text: string; choices: string[] };
-    expect(card.text).toContain(`also gives A the protected file the finding names:${GUARD}.`);
+    expect(card.text).toContain(`also gives A the protected file the finding names: ${GUARD}.`);
     const CHANGE = 'Change the guard as the finding says';
     expect(card.choices).toContain(CHANGE);
     for (const [i, choice] of card.choices.entries()) {
