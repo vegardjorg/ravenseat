@@ -221,6 +221,8 @@ Earlier compaction accounted for much of the drop in the main conversation. You 
 
 An optional daily budget stops new starts. Running work can still incur costs.
 
+![The Statistics view showing cost per day, cost per merged task and where the money goes](assets/screenshots/light-38-statistics.jpg)
+
 ## Build your own plugins
 
 Hook your own scripts into the queue. Plugins can react to failed checks, watch review findings, add CLI commands and put their own panels or pages on the board. You can also choose a plugin to control scheduling, concurrency, model selection or reviewer assignments.
@@ -230,6 +232,8 @@ Hook your own scripts into the queue. Plugins can react to failed checks, watch 
 Want to see the trial banner before and after a UI change? Configure [`page-shots`](plugin/docs/queue/plugins.md#before-and-after-pictures) with the pages to capture and the command that starts your app. For a daily changelog, try `standup-note`. Both run without an extra model call.
 
 Ask Claude to **“Enable the standup-note plugin for this project.”** Claude can run `ravenseat plugins enable standup-note` for you. Each subsequent local merge adds a line to a daily Markdown file in `.ravenseat/standup/`.
+
+![The Plugins tab showing installed plugins, adding one from a link and creating your own](assets/screenshots/light-36-plugins.jpg)
 
 <details>
 <summary>All bundled plugins · off until you enable them</summary>
