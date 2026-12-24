@@ -1,6 +1,6 @@
 {
   "about": "E2E-RATCHET-1: at most this many E2E test files (the vitest e2e include list minus the unit pool, scripts/lib/e2eFiles.mjs). A new E2E file replaces one, or raises max with a { file, reason } entry in the same change; a deletion lowers max. Read by scripts/precheck-guards.mjs.",
-  "max": 362,
+  "max": 363,
   "reasons": [
     {
       "file": "tests/orchestrator/lib/__tests__/pulseSpawnCount.test.ts",
@@ -53,6 +53,10 @@
     {
       "file": "tests/orchestrator/__tests__/clientRunner.e2e.test.ts",
       "reason": "general-RV35 (361 to 362; the HOST-WORK-1 mission names this file): its process tests moved here from queueClient.test.ts, which took 158 s against the 60 s limit for one file; no test process was added by the move"
+    },
+    {
+      "file": "tests/orchestrator/lib/__tests__/hostOwner.e2e.test.ts",
+      "reason": "HOST-OWNER-1 (362 to 363; the mission names this file): that queue.mjs, setup.mjs, merge-track.mjs and the board ask the owner check, and that a real board click passes it, shows only in the real processes; the rules are unit tested in lib/__tests__/hostOwner.test.ts"
     }
   ]
 }

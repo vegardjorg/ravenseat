@@ -12,7 +12,8 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
-import { boardOpen, boardOrigin, keyFileArgs } from './boardKey';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
+import { boardOpen,boardOrigin, keyFileArgs } from './boardKey';
 
 const SCRIPTS = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 const UNDER_CODEX = 'bash.exe,codex.exe,WindowsTerminal.exe';
@@ -29,7 +30,7 @@ beforeEach(() => {
   config = path.join(root, 'queue.config.json');
   fs.mkdirSync(folder);
   fs.writeFileSync(config, '{}\n');
-  fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [TASK] }));
+  seedQueue(folder, { tasks: [TASK] });
 });
 afterEach(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
 
