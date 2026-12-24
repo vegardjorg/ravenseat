@@ -482,7 +482,9 @@ it.each(['lite', 'full'])("%s mode: saves the answer as the owner's with service
       }),
   });
   const read = () => JSON.parse(readFileSync(file, 'utf8'));
-  const env = { ...PP.readerEnv(process.env), QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile };
+  const env: NodeJS.ProcessEnv = { ...PP.readerEnv(process.env), QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile };
+  // Hermetic (HE-1): the real commands never see the parent's git, home or track.
+  for (const k of Object.keys(env)) if (/^(GIT_|RAVENSEAT_)/i.test(k) || k.toUpperCase() === 'HOME') delete env[k];
   const rows: Any[] = [];
   const give = (...list: Any[]) => IB.apply({ name: 'chat', plugin: 'chat', may: ['owner-answer'] }, { list: list.map((m) => ({ from: 4711, ...m })) }, { root, folder, env, log: (r: Any) => rows.push(r) });
   give({ messageId: 'p', text: IB.pair(folder, 'chat').code });
