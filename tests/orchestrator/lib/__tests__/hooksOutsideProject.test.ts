@@ -2,7 +2,7 @@
 // module of ours but lib/outsideProject.js loads. hooks.json keeps `"onFailure": "block"` for the push and write
 // guards, so a broken install must not be able to block calls in projects that never used Ravenseat.
 //
-// The proof: the five hooks are copied into a "broken install" whose lib/ holds only outsideProject.js, so any other
+// The proof: the hooks are copied into a "broken install" whose lib/ holds only outsideProject.js, so any other
 // require throws. Outside a project each must still answer nothing with status 0. Inside a project (a queue.config.json)
 // the same broken copy does fail, which shows the test reaches the hooks' real start-up.
 import { spawnSync } from 'node:child_process';
@@ -45,6 +45,7 @@ const HOOKS: Array<[string, object]> = [
   ['hook-owner-first.mjs', { tool_name: 'Bash', tool_input: { command: 'ravenseat fill' } }],
   ['hook-read-guard.mjs', { agent_type: 'track', tool_name: 'Read', tool_input: { file_path: 'CLAUDE.md' } }],
   ['hook-write-guard.mjs', { agent_type: 'track', tool_name: 'Write', tool_input: { file_path: 'queue.config.json', content: '{}' } }],
+  ['hook-skill-guard.mjs', { tool_name: 'Skill', tool_input: { skill: 'claude-api' } }],
 ];
 for (const [file] of HOOKS) fs.copyFileSync(path.join(SRC, file), path.join(broken, file));
 
@@ -88,6 +89,24 @@ describe('Q-U3: PreToolUse hooks outside a Ravenseat project', () => {
     // an older install's settings still start it, and the push guard's copy imports it.
     expect(new Set(files)).toEqual(new Set(HOOKS.map(([f]) => f).filter((f) => f !== 'hook-prompt-shape.mjs')));
   });
+});
+
+// SKILL-MAIN-1: the one smoke test of the real hook (the rules: skillGuard.test.ts). Here because this file already
+// starts every PreToolUse hook.
+it('hook-skill-guard in a project: refused in the bound session, silent for a subagent and for half a payload', () => {
+  const data = path.join(base, 'skill-data');
+  fs.mkdirSync(data, { recursive: true });
+  fs.writeFileSync(path.join(data, 'orchestrator.json'), JSON.stringify({ session_id: 'orch' }));
+  const ask = (input: string) => {
+    const env = { ...cleanEnv(), QUEUE_ROOT: project, QUEUE_CONFIG: path.join(project, 'queue.config.json'), QUEUE_FOLDER: data };
+    const r = spawnSync(process.execPath, [path.join(SRC, 'hook-skill-guard.mjs')], { cwd: project, input, encoding: 'utf8', env, timeout: 20_000, windowsHide: true });
+    expect([r.status, r.stderr]).toEqual([0, '']);
+    return r.stdout;
+  };
+  const call = { hook_event_name: 'PreToolUse', session_id: 'orch', transcript_path: path.join(data, 'missing.jsonl'), tool_name: 'Skill', tool_input: { skill: 'claude-api' } };
+  expect(JSON.parse(ask(JSON.stringify(call))).hookSpecificOutput).toMatchObject({ hookEventName: 'PreToolUse', permissionDecision: 'deny' });
+  expect(ask(JSON.stringify({ ...call, agent_id: 'a1' }))).toBe('');
+  expect(ask('{"tool_name":')).toBe('');
 });
 
 describe('outsideProject.outside', () => {
