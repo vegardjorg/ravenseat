@@ -63,6 +63,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The update dialog of a plugin names the new events it asks for, and warns when it would get rows of the time log.
 - Compaction asks for a shorter summary, and one line a day tells you when the context starts large after a compaction and what fills it; the session log line now says what its size really costs.
 - Tracks are told to start at most one slow command per turn, as the last call, so the prompt cache expires less often while they wait.
+- The Antigravity package and the Codex instructions now describe the whole queue loop in that client's own tool names, and say that approvals are given on the board or in your own terminal
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive
