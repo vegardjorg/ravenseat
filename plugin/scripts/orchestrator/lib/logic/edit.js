@@ -68,7 +68,8 @@ function parkedValue(raw, { by, now }) {
       return { error: `parked: the date ${raw.to} has passed` };
   }
   return {
-    val: { by: who, at: now, ...(g ? { reason: g } : {}), ...(to ? { to } : {}) },
+    // A plugin's reason says who wrote it, as `park` does it.
+    val: { by: who, at: now, ...(g ? { reason: require('../pluginActions.js').signedText(who, g) } : {}), ...(to ? { to } : {}) },
   };
 }
 /**

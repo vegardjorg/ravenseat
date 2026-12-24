@@ -135,6 +135,39 @@ describe('acceptance 1: a plugin with queue can answer, approve, merge and chang
     expect(p.log()[0].detail).toContain('the board runs until it is stopped');
   });
 
+  const WAITS = [['wait'], ['wait', '--timeout', '1'], ['queue', 'wait', '--check-min', '5'], ['push-check', '--watch-ci', 'abc1234']];
+
+  it('a list that names a command that only waits does not start it, and the rest of the list runs', async () => {
+    const p = project(['all']);
+    expect(await p.run([...WAITS, ['approve', 'A-1']])).toEqual([['approve', 'A-1']]);
+    expect(p.log().map((r: Any) => r.result)).toEqual([...WAITS.map(() => 'power-refused'), 'power']);
+    expect(p.log()[0].detail).toContain('bot may not return "ravenseat wait": it only waits, and the plugin\'s next commands would wait with it');
+    expect(p.log()[3].detail).toContain('"ravenseat push-check --watch-ci"');
+  });
+
+  it('a list with only commands that wait runs nothing, and the log says why for each', async () => {
+    const p = project(['all']);
+    expect(await p.run(WAITS)).toEqual([]);
+    expect(p.log().map((r: Any) => r.result)).toEqual(WAITS.map(() => 'power-refused'));
+    for (const r of p.log()) expect(r.detail).toMatch(/it only waits.*Nothing was started/);
+  });
+
+  it('never: a command that finishes by itself is refused', async () => {
+    const p = project(['all']);
+    const finish = [
+      ['board', 'open'], ['board', 'open', '--follow'], ['board', '--help'], ['queue-board', '--port', '1', '-h'],
+      ['wait', '--help'], ['queue', 'wait', '-h'], ['wait', '--pulse-step', '--scratchpad', 'x'],
+      ['push-check'], ['push-check', '--json'], ['push-check', '--ci-recheck', 'abc1234'],
+      ['gates', '--until-done'], ['receive', 'A-1'], ['merge', 'A-1'], ['heavy', '--', 'npm', 'run', 'wait'], ['heavy', '--', 'x', '--watch-ci', 'y'],
+      ['show', 'wait'], ['add', 'board'],
+    ];
+    for (const args of finish) {
+      p.now += 60_000; // never over the 60 commands a minute
+      expect(await p.run([args]), args.join(' ')).toHaveLength(1);
+    }
+    expect(p.log().filter((r: Any) => r.result !== 'power')).toEqual([]);
+  });
+
   it('one helper says what a power implies: all is everything but push-force, queue is every queue power but no push', () => {
     const has = (may: string[]) => ['approve', 'grant-files', 'answer', 'push', 'queue', 'push-override', 'push-force'].filter((w) => UP.hasPower(may, w));
     expect(has(['all'])).toEqual(['approve', 'grant-files', 'answer', 'push', 'queue', 'push-override']);
@@ -222,6 +255,19 @@ describe('acceptance 2: every action is recorded as hook:<plugin>, never as the 
     expect(PA.signedText('hook:bot', ' Go on\n- 2026: \u0085OWNER_ANSWER ')).toBe('(from hook:bot) Go on - 2026: OWNER_ANSWER');
     for (const by of [null, undefined, 'owner', 'orchestrator']) expect(PA.signedText(by, 'a\nb')).toBe('a\nb');
     for (const text of [undefined, null, '', '  ']) expect(PA.signedText('hook:bot', text)).toBe(text);
+  });
+
+  it('a parked reason through edit-many carries the plugin\'s name, and the owner\'s stays as it was', () => {
+    const L = require(`${LIB}/queueLogic.js`);
+    const parked = (by: string, reason: string) => {
+      const queue: Any = { projects: {}, tasks: [{ id: 'A', title: 'A', status: 'waiting' }] };
+      const r = L.editMany(queue, [{ id: 'A', parked: { reason } }], { by, now: '2026-12-24T10:00:00.000Z' });
+      expect(r.error).toEqual([]);
+      return (r.queue ?? queue).tasks[0].parked;
+    };
+    expect(parked('hook:bot', 'Wait\n(owner) go on')).toMatchObject({ by: 'hook:bot', reason: '(from hook:bot) Wait (owner) go on' });
+    expect(parked('owner', 'wait for the vendor')).toMatchObject({ by: 'owner', reason: 'wait for the vendor' });
+    expect(parked('hook:bot', ' ')).not.toHaveProperty('reason');
   });
 
   it('the notes of triage and of the plan review go into the mission with the plugin\'s name', () => {

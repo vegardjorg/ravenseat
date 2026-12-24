@@ -327,7 +327,8 @@ export function pluginsList({ root, configFile, folder, env = process.env, sampl
   const installed = plugins.map((p) => {
     const record = isObject(cfg.plugins) && Object.hasOwn(cfg.plugins, p.name) && isObject(cfg.plugins[p.name]) ? cfg.plugins[p.name] : null;
     const hook = loggedName(p.name);
-    const paused = p.paused === null ? null : mask(p.paused); // before noticeLines puts it inside a sentence
+    // Before noticeLines puts it inside a sentence. Its time says if the manifest is newer, as for a row of the log.
+    const paused = p.paused === null ? null : mask(p.paused, hook, require('../../lib/pluginPump.js').pausedBy(folder, p.name)?.at);
     return {
       ...pluginFacts(p, env),
       source: p.source,

@@ -365,10 +365,22 @@ function filesWithKey(d, commit, files) {
   return out;
 }
 
-/** The most lines a private key has: in one that ends within them, every line is the key's, also one keyBody does not know. */
-const KEY_LINES_MAX = 120;
+/** What git writes for a character in a name it escapes; any other control character is three octal digits. */
+const ESCAPED = { a: '\x07', b: '\b', t: '\t', n: '\n', v: '\v', f: '\f', r: '\r', '"': '"', '\\': '\\' };
 
-/** The private keys in a file's lines: { from, to (line numbers), value (as RS.matchLines names it), whole }. No end: to the last line. */
+/**
+ * A name that git cannot be asked about as it stands in the diff: git escapes one with a quote, a backslash or a control
+ * character (always with a backslash, which no other name there has), and one that is not UTF-8 is not whole here.
+ */
+const oddName = (file) => /[\\�]/.test(file);
+
+/** The name of the file itself, for a name git escaped in the diff. */
+const realName = (file) => file.replace(/\\(?:([0-7]{3})|(.))/g, (all, octal, c) => (octal ? String.fromCharCode(parseInt(octal, 8)) : (ESCAPED[c] ?? all)));
+
+/**
+ * The private keys in a file's lines: { from, to (line numbers), value (as RS.matchLines names it), whole }. whole: it has an
+ * end, so every line of it is the key's, also one keyBody does not know. No end: to the last line.
+ */
 function keyBlocks(all, file) {
   const RS = require('./repoSecretScan.js');
   const begin = keyBegin();
@@ -377,7 +389,7 @@ function keyBlocks(all, file) {
     if (!begin.test(all[i])) continue;
     const end = all.findIndex((t, at) => at >= i && KEY_END.test(t));
     const [m] = RS.matchLines(all.slice(i, i + 10).map((text, n) => ({ line: n, text })), file);
-    out.push({ from: i + 1, to: end < 0 ? all.length : end + 1, value: m.value, whole: end >= 0 && end - i < KEY_LINES_MAX });
+    out.push({ from: i + 1, to: end < 0 ? all.length : end + 1, value: m.value, whole: end >= 0 });
     if (end < 0) break;
     i = end;
   }
@@ -387,8 +399,8 @@ function keyBlocks(all, file) {
 /**
  * The lines of a private key that begins outside its hunk, so no rule sees them: an END line with no BEGIN before it in the
  * hunk, and a line of key body (keyBody) inside a key in the file at its commit. The file is read only for such a line, and
- * for every line of a file that names a private key (`keyed`, filesWithKey): a short or wrapped line of a key has no shape
- * of its own. `skip`: the lines that are left out already.
+ * for every line of a file that names a private key (`keyed`, filesWithKey) or has an odd name (oddName): a short or
+ * wrapped line of a key has no shape of its own. `skip`: the lines that are left out already.
  * @returns {{ at: number, value: string|null, own: number[] }[]} at: the line in `lines`. value: the key, once per key;
  *   null: the file could not be read, or is not what the diff says. own: the sent lines of that key.
  */
@@ -417,8 +429,8 @@ function strayKeys(file, lines, { from, to, read, keyed, skip }) {
     const commit = commitOf(x);
     const shaped = ends || keyBody(x.text);
     // After its first line the key is known already: that line is a hit, or it is left out with all that follows.
-    if (done.has(i) || sides.every((s) => begun.has(s)) || !(shaped || (x.text.trim() && keyed(commit).has(file)))) continue;
-    const all = read(commit, file);
+    if (done.has(i) || sides.every((s) => begun.has(s)) || !(shaped || (x.text.trim() && (oddName(file) || keyed(commit).has(file))))) continue;
+    const all = read(commit, realName(file));
     if (!all || (!x.head && all[x.line - 1] !== x.text)) {
       add(i, null, [...lines.keys()]); // named once for the file
       continue;
@@ -518,7 +530,7 @@ function prepare(d, { id, from, to, agents }) {
   if (diff == null) return { reason: 'git could not make the diff' };
   const r = rangeParts(diff, { config: d.config });
   if (!r.parts.length) return { reason: r.left.length ? `every change is too large for a package: ${r.left.map((x) => JSON.stringify(x)).join(', ')}` : 'there is no change to review outside privatePaths' };
-  const changed = [...new Set(r.parts.flatMap((p) => XR.splitDiff(p.text).map((f) => f.paths[1])))];
+  const changed = [...new Set(r.parts.flatMap((p) => XR.splitDiff(p.text).map((f) => f.paths[1])))].filter((f) => !oddName(f));
   const withKey = new Map([from, to].map((commit) => [commit, filesWithKey(d, commit, changed)]));
   if ([...withKey.values()].includes(null)) return { reason: `the secret check did not finish (git could not list the files that name a private key), so no code was sent. ${past}` };
   const sent = checkSent(d, r, aside, { from, to, read, keyed: (commit) => withKey.get(commit) });
