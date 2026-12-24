@@ -633,5 +633,5 @@ describe('queue.mjs: pulse, deliveries, receive and resume against a temporary q
       ref: ['src/a.test.ts'],
     });
     expect(deliveries()).toEqual([]);
-  });
+  }, 120_000); // 15 CLI starts: about 50 s on a busy machine, too near the default 60 s
 });
