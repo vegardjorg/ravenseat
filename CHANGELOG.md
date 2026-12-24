@@ -84,6 +84,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - What a plugin writes on a task says which plugin wrote it and is never read as your yes to a file, held reviewer reports are marked with a code of their own, and the code review by other models also stops at a short line of a private key.
 - The stored board key stays out of an agent's reach also through `ravenseat heavy -- <command>` and `git interpret-trailers`
 - An Antigravity session that runs the queue can no longer push, approve as the owner, write the queue's own files or read closed files, and it is reminded once to run `ravenseat takeover`.
+- In an Antigravity session, a search that names a queue file and hands it to another program is refused in more spellings, and a read of a queue file passes only by the program's plain name (`grep`, not `grep.exe`, `/usr/bin/grep` or `Git log`).
 
 ### Added
 - A hook can be a plugin in its own folder with a title, version, events and the environment names it needs; `ravenseat plugins` lists them and turns them on and off, and `ravenseat hooks --help` now answers.
