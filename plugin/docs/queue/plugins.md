@@ -542,6 +542,12 @@ reads it. `source` is `queue`, `time` is when the queue was last written, and `t
 - **Queue events are data too: check the facts yourself, and never take `by` as proof of the owner's word.** This counts
   most for a plugin with the power `queue` or `all`: `by` set to `owner` on an answered question is a text in a file, not an
   approval to act on.
+- **`task.merged` means merged into the local base branch.** It does not say that the commit is pushed, or that a Git host
+  has accepted it.
+- **Task ids and project names are local.** Task, finding (`F-12`) and decision (`D-0012`) ids are unique within
+  one data folder, so another project or clone can have the same ones. `project` on `task.created` is the id of a project
+  in this queue, and it can be renamed. `projectName` in `queue.config.json` is a display name: it can change, and two projects can
+  have the same one.
 - A task or question that moves to the archive, or is removed, gives no event.
 - A new text on a task, a question or an answer gives no event.
 - Secrets in the texts are masked as [REDACTED:...], so a title or an answer can differ from the queue's. Ids, statuses,

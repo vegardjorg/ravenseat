@@ -251,7 +251,8 @@ function normalize(reg) {
   const r = isObject(reg) ? reg : {};
   return {
     ...r,
-    version: r.version ?? 1,
+    // Kept as the file has it, also a null: writePlans stops on one it does not know (lib/formatVersion.js).
+    version: r.version === undefined ? 1 : r.version,
     entries: Array.isArray(r.entries) ? r.entries : [],
     archive: isObject(r.archive) ? r.archive : {},
     changelog: Array.isArray(r.changelog) ? r.changelog : [],

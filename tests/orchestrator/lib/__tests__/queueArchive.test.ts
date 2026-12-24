@@ -11,7 +11,8 @@
 // resolutions) that a task moved to the archive still counts or shows (the end of this file).
 // =============================================================
 import { execFileSync, spawn } from 'node:child_process';
-import { cleanEnv } from '../../__tests__/helpers/runNode';
+import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -241,6 +242,36 @@ describe('archiveDone', () => {
     expect(r.error).toMatch(/does not parse/);
     expect(ids(q)).toEqual(['OLD']);
     expect(fs.readFileSync(path.join(folder, 'queue-archive.json'), 'utf8')).toBe('{ broken');
+  });
+
+  it('an archive with a newer version, or one that is no number, is never written over; it can still be read', () => {
+    const file = path.join(folder, 'queue-archive.json');
+    for (const version of [2, 'two', null]) {
+      const text = JSON.stringify({ version, tasks: [task('KEPT')] });
+      fs.writeFileSync(file, text);
+      const q = queueOf([task('OLD')]);
+      let staged = 0;
+      for (const save of [null, () => staged++]) {
+        const r = QA.archiveDone(q, { folder, days: 30, now: NOW, save });
+        expect(r.moved).toEqual([]);
+        expect(r.error).toMatch(/^queue-archive\.json has .*newer Ravenseat.*: update the plugin\. The file was not changed\.$/);
+      }
+      expect(staged).toBe(0);
+      expect(ids(q)).toEqual(['OLD']);
+      expect(fs.readFileSync(file, 'utf8')).toBe(text);
+      expect(QA.lookup(folder, 'KEPT')).toMatchObject({ id: 'KEPT' });
+    }
+    // A shape this version does not know: the text says update, not that the file is broken.
+    fs.writeFileSync(file, '{"version":2,"months":{}}');
+    expect(QA.archiveDone(queueOf([task('OLD')]), { folder, days: 30, now: NOW }).error).toContain('has version 2, written by a newer Ravenseat');
+  });
+
+  it('an archive without a version is written as before', () => {
+    fs.writeFileSync(path.join(folder, 'queue-archive.json'), JSON.stringify({ tasks: [task('KEPT')] }));
+    const r = QA.archiveDone(queueOf([task('OLD')]), { folder, days: 30, now: NOW });
+    expect(r).toMatchObject({ moved: ['OLD'] });
+    expect(r.error).toBeUndefined();
+    expect(QA.load(folder).tasks.map((t: any) => t.id)).toEqual(['KEPT', 'OLD']);
   });
 
   it('days null (never): nothing moves', () => {
@@ -773,4 +804,78 @@ describe('every reader family still sees an archived task (QUEUE-ARCHIVE-3)', ()
       expect(after.out).toBe(before.out);
     }, 60_000);
   });
+});
+
+// The version check of lib/formatVersion.js on all three files (queue.json, queue-archive.json, plans.json) through the
+// real command line. The pure rules are in formatVersion.test.ts.
+describe('files written by a newer Ravenseat, through the command line (FORMAT-NEWER-1)', () => {
+  const OLD = '2026-01-01T10:00:00.000Z';
+  const NEWER = 'has version 2, written by a newer Ravenseat: update the plugin. The file was not changed.';
+  const at = (name: string) => path.join(folder, 'q', name);
+  const text = (name: string) => fs.readFileSync(at(name), 'utf8');
+  const json = (name: string) => JSON.parse(text(name));
+  const ravenseat = (...args: string[]) =>
+    runNode(path.join(ORCH, 'queue.mjs'), args, {
+      cwd: folder,
+      env: cleanEnv({
+        QUEUE_ROOT: folder,
+        QUEUE_FOLDER: path.join(folder, 'q'),
+        QUEUE_CONFIG: path.join(folder, 'queue.config.json'),
+        QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+        QUEUE_GIT: folder,
+        DISABLE_UPDATES: '1',
+      }),
+    });
+  /** `plan new` with one valid entry. */
+  const planNew = (id: string) => {
+    const file = path.join(folder, `${id}.json`);
+    fs.writeFileSync(file, JSON.stringify({ id, title: `Plan ${id}`, project: 'example', priority: 'later', priority_reason: 'No deadline.', maturity: 'idea' }));
+    return ravenseat('plan', 'new', '--file', file);
+  };
+  beforeEach(() => fs.writeFileSync(path.join(folder, 'queue.config.json'), '{}\n'));
+
+  it('queue.json and plans.json with version 2: the write stops with one line, nothing changes, and reading goes on', () => {
+    seedQueue(path.join(folder, 'q'), { extra: { version: 2 } });
+    const queue = text('queue.json');
+    const limit = ravenseat('limit', 'maxConcurrent', '2');
+    expect(limit.code, limit.out).toBe(1);
+    expect(limit.stderr.trim()).toBe(`queue.json ${NEWER}`);
+    expect(text('queue.json')).toBe(queue);
+    expect(ravenseat('show').code).toBe(0);
+
+    seedQueue(path.join(folder, 'q'));
+    const first = planNew('PL-EX-1');
+    expect(first.code, first.out).toBe(0);
+    fs.writeFileSync(at('plans.json'), JSON.stringify({ ...json('plans.json'), version: 2 }));
+    const plans = text('plans.json');
+    const second = planNew('PL-EX-2');
+    expect(second.code, second.out).toBe(1);
+    expect(second.stderr).toContain(`plans.json ${NEWER}`);
+    expect(text('plans.json')).toBe(plans);
+    expect(ravenseat('plan', 'show').out).toContain('PL-EX-1');
+  }, 120_000);
+
+  it('queue-archive.json with version 2 stays as it is, with a warning; files with version 1 or none are written as before', () => {
+    const done = { id: 'EX-1', title: 'Old', class: 'K', domain: 'general', mission: 'm', project: 'example', feature: 'f', status: 'done', added_at: OLD, done: OLD };
+    const seed = () => seedQueue(path.join(folder, 'q'), { tasks: [done], extra: { terminal_since: { 'EX-1': OLD } } });
+    seed();
+    fs.writeFileSync(at('queue-archive.json'), '{"version":2,"tasks":[]}\n');
+    const r = ravenseat('limit', 'maxConcurrent', '2');
+    expect(r.code, r.out).toBe(0);
+    expect(r.stderr).toContain(`queue-archive.json ${NEWER}`);
+    expect(text('queue-archive.json')).toBe('{"version":2,"tasks":[]}\n');
+    expect(ids(json('queue.json'))).toEqual(['EX-1']);
+    expect(json('queue.json').limits.maxConcurrent).toBe(2);
+
+    for (const archive of ['{"version":1,"tasks":[]}\n', '{"tasks":[]}\n']) {
+      seed();
+      fs.writeFileSync(at('queue-archive.json'), archive);
+      const ok = ravenseat('limit', 'maxConcurrent', '2');
+      expect(ok.code, ok.out).toBe(0);
+      expect(ok.stderr).not.toContain('newer Ravenseat');
+      expect(json('queue.json')).not.toHaveProperty('version');
+      expect(json('queue.json').tasks).toEqual([]);
+      expect(json('queue-archive.json')).toMatchObject({ version: 1, tasks: [{ id: 'EX-1' }] });
+    }
+  }, 120_000);
 });
