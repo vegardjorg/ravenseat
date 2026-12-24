@@ -67,6 +67,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A review task is no longer parked for a waiting task that could not start anyway, a failing automatic park says so once, and a released test slot is never taken from its new holder
 - `run --once --auto-merge` never merges a review task you hold, and prints one HELD line with the reason for each held or parked task
 - A fix round taken over with `resume --new-agent` frees its files and its slot when the new agent is gone
+- Cut scope and Stop no longer raise a plan's size, continuing after a context limit no longer counts as a fix round, a parked or held rest task takes no new findings, and after a compaction your long messages keep their end and text sent with an image is included.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.

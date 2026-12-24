@@ -14,18 +14,19 @@
 // called by `ravenseat resolve`): Continue lets the held tasks start, Cut scope parks them for a rewrite, Stop parks them.
 //
 // Raising the size: the question's first choice names the size Continue raises to ("Continue (raise to XL)"), the
-// smallest size (or, past XL, the number of tracks) whose tolerance the plan's use is under. Once the question is
-// answered, the plan is measured against that size, so it never fires again for the same overrun; a later overrun past
-// the raised size asks again as TOL-<plan>.2, .3 and so on. Every answer moves the line, so Cut scope or Stop is not
-// asked again for the same overrun either. Nothing is written to the plan register: the raised size lives in the
-// answered question, and a stored plan size is never changed behind the owner's back.
+// smallest size (or, past XL, the number of tracks) whose tolerance the plan's use is under. Once the owner answers
+// Continue, the plan is measured against that size; a later overrun past it asks again as TOL-<plan>.2, .3 and so on.
+// Any other answer (Cut scope, Stop, an unclear or missing one) is no consent: the size stays as it was. The same overrun
+// is still not asked about again: the plan first has to grow by one more tolerance margin ((factor - 1) x its size) past
+// the use the question named (askedLimits). Nothing is written to the plan register: the raised size lives in the answered
+// question, and a stored plan size is never changed behind the owner's back.
 //
 // The factor is fixed at 1.5 since SETTINGS-CUT-B2 (plans.tolerance retired).
 //
 // The parts:
 //   toleranceSetup()               { factor: 1.5 }.
 //   questionIds(queue, plan)       the TOL ids registered for a plan, in order.
-//   baseline(entry, queue)         the size in tracks the plan is measured against now (raised by answered questions).
+//   baseline(entry, queue)         the size in tracks the plan is measured against now (raised by each Continue).
 //   check(entry, queue, o)         the overrun, or null: { id, used, tracks, cost, costLimit, why, question }.
 //   apply(queue, entry, o)         registers the question when check fires and holds the plan's unstarted tasks on an
 //                                  open TOL question. Mutates the queue (the caller holds the lock).
@@ -97,29 +98,64 @@ function raiseTo(used, factor) {
 }
 
 /**
- * The size in tracks the plan is measured against now: its size (SIZE_TRACK), raised by the last answered tolerance
- * question to the size its Continue choice named. null for a plan without a size.
+ * Did the owner answer this question with Continue? Read with the rule that acts on the answer (checkpoint.ownerChoice);
+ * the queue it gets has no tasks, so nothing is parked.
+ */
+function continued(queue, id) {
+  return CP.ownerChoice({ question: queue.question }, id, queue?.resolutions?.[id]?.answer)?.action === 'continue';
+}
+
+/** The size in tracks a question's Continue choice names; a choice that was edited away: one step up from `tracks`. */
+function offeredTracks(q, tracks) {
+  const m = String(q?.choices?.[0] ?? '').match(/\(raise to ([^)]+)\)/);
+  const t = m ? labelTracks(m[1]) : null;
+  return t ?? (P.SIZES.map((s) => P.SIZE_TRACK[s]).find((x) => x > tracks) ?? tracks * 2);
+}
+
+/**
+ * The size in tracks the plan is measured against now: its size (SIZE_TRACK), raised to the size the Continue choice
+ * named by each question the owner answered with Continue. null for a plan without a size.
  */
 function baseline(entry, queue) {
   const base = P.SIZE_TRACK[entry?.size];
   if (!base) return null;
   let tracks = base;
   for (const id of questionIds(queue, entry.id)) {
-    if (!answered(queue, id)) continue;
-    const first = queue.question[id]?.choices?.[0];
-    const m = String(first ?? '').match(/\(raise to ([^)]+)\)/);
-    const t = m ? labelTracks(m[1]) : null;
-    // A choice that was edited away: one step up, so the same overrun is not asked about again.
-    const raised = t ?? (P.SIZES.map((s) => P.SIZE_TRACK[s]).find((x) => x > tracks) ?? tracks * 2);
-    tracks = Math.max(tracks, raised);
+    if (!answered(queue, id) || !continued(queue, id)) continue;
+    tracks = Math.max(tracks, offeredTracks(queue.question[id], tracks));
   }
   return tracks;
 }
 
+/**
+ * Where the overruns the owner answered without Continue end: { tracks, cost }, 0 when there is none. Under it the overrun
+ * is the one already asked about (running tasks still finish and cost); at it the plan has grown by one more tolerance
+ * margin, which is a new overrun. The question's context says whether it asked about the tracks, the cost or both, and only
+ * those limits move; a context that was edited away moves both. The use and cost are read from the text and the context;
+ * one that was edited away: the tolerance of the size Continue offered.
+ * @param {{ tracks: number, factor: number, costFor: (tracks: number) => number }} o tracks: the baseline; costFor: the
+ *   median cost in USD for a size in tracks (0 without a cost test)
+ */
+function askedLimits(queue, plan, { tracks, factor, costFor }) {
+  const out = { tracks: 0, cost: 0 };
+  for (const id of questionIds(queue, plan)) {
+    if (!answered(queue, id) || continued(queue, id)) continue;
+    const q = queue.question[id];
+    const used = String(q?.text ?? '').match(/ has used (\d+) of \d+ tracks/);
+    const usd = String(q?.context ?? '').match(/the cost USD (\d+(?:\.\d+)?) reaches/);
+    const aboutTracks = / tracks \(tasks plus fix rounds\) reach /.test(String(q?.context ?? ''));
+    const offered = offeredTracks(q, tracks);
+    if (aboutTracks || !usd) out.tracks = Math.max(out.tracks, used ? Number(used[1]) + (factor - 1) * tracks : factor * offered);
+    if (usd) out.cost = Math.max(out.cost, Number(usd[1]) + (factor - 1) * costFor(tracks));
+    else if (!aboutTracks) out.cost = Math.max(out.cost, factor * costFor(offered));
+  }
+  return out;
+}
+
 /** The tasks plus fix rounds of a plan's queue tasks (as planPostCheck.planRow counts them). */
 function usedTracks(list) {
-  const fix = list.reduce((s, o) => s + (Number(o?.cost?.phases?.fix_rounds ?? (o.resumed ?? []).length) || 0), 0);
-  return list.length + fix;
+  const { fixRounds } = require('./planPostCheck.js');
+  return list.reduce((s, o) => s + 1 + fixRounds(o), 0);
 }
 
 /** The plan's cost in USD from a per-task map (planPostCheck.usdPerTask), or null without one. */
@@ -155,8 +191,8 @@ function openQuestion(queue, plan) {
 }
 
 /**
- * The overrun of a plan in flight, or null (off, no size, no open task, a question already open, under tolerance, or an
- * id that would be too long).
+ * The overrun of a plan in flight, or null (off, no size, no open task, a question already open, under tolerance, the
+ * overrun the owner already answered, or an id that would be too long).
  * @param {object} entry the plan entry
  * @param {object} queue the queue
  * @param {{ factor?: number, usd?: Map<string, number>|null, entries?: object[] }} [o] factor: 1.5 (toleranceSetup); usd: the
@@ -172,11 +208,12 @@ function check(entry, queue, { factor = STANDARD.factor, usd = null, entries = [
   if (openQuestion(queue, entry.id)) return null;
   const tracks = baseline(entry, queue);
   const used = usedTracks(list);
-  const overTracks = used >= factor * tracks;
   const cost = planCost(list, usd);
   const med = peerMedian(entries, entry.size, queue, usd);
   const costLimit = med == null ? null : round(factor * med * (tracks / base), 2);
-  const overCost = costLimit != null && cost != null && cost >= costLimit;
+  const asked = askedLimits(queue, entry.id, { tracks, factor, costFor: (n) => (med ?? 0) * (n / base) });
+  const overTracks = used >= Math.max(factor * tracks, asked.tracks);
+  const overCost = costLimit != null && cost != null && cost >= Math.max(costLimit, asked.cost);
   if (!overTracks && !overCost) return null;
   const id = questionId(entry.id, questionIds(queue, entry.id).length + 1);
   if (!id) return null;

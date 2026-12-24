@@ -1566,6 +1566,44 @@ describe('RV-RECURSION-STOP-1: isRestTask and openRestTask item cap', () => {
     expect(R.openRestTask([fileFull, bonusFull], { id: 'T1', project: 'p', domain: 'd' })).toBeNull();
   });
 
+  // AUDIT-ANSWER-1 (R6): the pick and the edit under the lock (cli/reviewItem.mjs toBatch) ask the same question.
+  const restOf = (n: number, own: object = {}) => ({
+    id: 'p-RV1', status: 'waiting', project: 'p', domain: 'd', labels: [R.REST_LABEL], source: 'review S', title: 'mine',
+    mission: Array.from({ length: n }, (_, i) => `- reviewer#1:L${i + 1} x.ts:1 item`).join('\n'),
+    ...own,
+  });
+  const PARKED = { from: NOW, reason: 'later' };
+  const HOLD = { from: NOW, reason: 'leave it' };
+
+  it('a parked or held rest task is never picked; one whose parking has ended is', () => {
+    const src = { id: 'T1', project: 'p', domain: 'd' };
+    expect(R.openRestTask([restOf(1, { parked: PARKED })], src, 1)).toBeNull();
+    expect(R.openRestTask([restOf(1, { status: 'proposed', hold: HOLD })], src, 1)).toBeNull();
+    expect(R.openRestTask([restOf(1, { parked: { ...PARKED, to: '2999-01-01T00:00:00.000Z' } })], src, 1)).toBeNull();
+    expect(R.openRestTask([restOf(1, { parked: { ...PARKED, to: '2020-01-01T00:00:00.000Z' } })], src, 1)?.id).toBe('p-RV1');
+    expect(R.openRestTask([restOf(1, { parked: PARKED }), restOf(2, { id: 'p-RV2' })], src, 1)?.id).toBe('p-RV2');
+    expect(R.restSpot([restOf(1, { parked: PARKED })], src, 2)).toEqual({ task: null, take: 2 });
+  });
+
+  it('a rest task parked, held or filled since it was picked is refused in the edit, and nothing is written to it', () => {
+    const two = [{ key: 'reviewer#2:L1', text: 'a' }, { key: 'reviewer#2:L2', text: 'b' }];
+    const picked = restOf(R.MAX_REST_ITEMS - 2);
+    expect(R.openRestTask([picked], { id: 'T1', project: 'p', domain: 'd' }, 2)?.id).toBe('p-RV1');
+    const file = { mission: 'mission/p-RV1.md', title: `Review rest from S: ${R.MAX_REST_ITEMS - 1} deferred finding(s)` };
+    for (const [now, why] of [
+      [restOf(R.MAX_REST_ITEMS - 1), /it holds 14 of at most 15 findings/],
+      [restOf(1, file), /it holds 14 of at most 15 findings/],
+      [restOf(1, { parked: PARKED }), /it is parked/],
+      [restOf(1, { hold: HOLD }), /it is held \(leave it\)/],
+    ] as const) {
+      const before = JSON.stringify(now);
+      expect(() => R.addRestSource(now, 'T1', two)).toThrow(why);
+      expect(() => R.addRestSource(now, 'T1', two)).toThrow(/^Not closed: .*stay open on T1/);
+      expect(JSON.stringify(now)).toBe(before);
+    }
+    expect(R.addRestSource(picked, 'T1', two)).toEqual({ inMission: true });
+  });
+
   it('restSpot: a rest task\'s LOWs go to one open rest task or one new one, at most 15, and never a chain (WEEKEND-REVIEW-1 D5)', () => {
     const src = { id: 'p-RV1', status: 'review', project: 'p', domain: 'd', labels: [R.REST_LABEL] };
     const rest = (id: string, n: number) => ({
