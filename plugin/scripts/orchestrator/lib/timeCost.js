@@ -84,12 +84,15 @@ const DEFAULT_MODEL = 'claude-opus-5-5';
 const PRICES = { [DEFAULT_MODEL]: fullPrice(PRICE_TABLE.find((p) => p.family === 'opus-5-5')) };
 
 // The `prices` override from queue.config.json: { "<model id or part of it>": { input, output, cache_read, cache_5m?,
-// cache_1h? } }. Read once, lazily, and fail open (no config = the table). setPriceOverrides replaces it (tests).
+// cache_1h? } }. Read lazily, and again after setPriceOverrides(undefined), which the board calls when the config file has
+// changed (queue-board/data/statistics.mjs usage). Fail open (no config = the table).
 let priceOverrides;
 function overrides() {
   if (priceOverrides === undefined) {
     try {
-      const p = require('./queueConfig.js').config().prices;
+      const C = require('./queueConfig.js');
+      // With a root the file is read now: without one, config() gives what this process read first.
+      const p = C.config({ root: C.config().root }).prices;
       priceOverrides = p && typeof p === 'object' ? p : null;
     } catch {
       priceOverrides = null; // error-ignored: prices fall back to the table

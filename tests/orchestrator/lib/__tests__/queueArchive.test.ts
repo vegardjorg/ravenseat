@@ -125,6 +125,80 @@ describe('terminal_since: a cancel leaves no time on the task, so the archive co
   });
 });
 
+describe('the kept copy (the board reads the archive at every state rebuild)', () => {
+  const put = (...names: string[]) => fs.writeFileSync(QA.archiveFile(folder), QA.archiveText(names.map((n) => task(n, { files: ['a.js'] }))));
+  /** The real file system, with the reads counted; during: runs after a read, before the reader looks at the file again. */
+  const counting = (during = () => undefined as unknown) => {
+    const io = {
+      reads: 0,
+      statSync: (f: string) => fs.statSync(f),
+      readFileSync: (f: string, enc: BufferEncoding) => {
+        io.reads += 1;
+        const text = fs.readFileSync(f, enc);
+        during();
+        return text;
+      },
+    };
+    return io;
+  };
+  const read = (fsImpl: object) => QA.load(folder, { fsImpl }).tasks.map((t: any) => t.id);
+
+  it('the file is read once, and again only when its time or its size changed', () => {
+    put('A');
+    const io = counting();
+    expect([read(io), read(io), read(io)]).toEqual([['A'], ['A'], ['A']]);
+    expect(io.reads).toBe(1);
+    const { atime, mtime } = fs.statSync(QA.archiveFile(folder));
+    put('A', 'B');
+    fs.utimesSync(QA.archiveFile(folder), atime, mtime); // the size alone
+    expect(read(io)).toEqual(['A', 'B']);
+    put('A', 'C');
+    fs.utimesSync(QA.archiveFile(folder), atime, new Date(mtime.getTime() + 5000)); // the time alone
+    expect(read(io)).toEqual(['A', 'C']);
+    expect(io.reads).toBe(3);
+  });
+
+  it('no reader can change it: not a task from load, nor what lies inside one from withArchive or lookup', () => {
+    put('A');
+    QA.load(folder);
+    expect(() => (QA.load(folder).tasks[0].title = 'x')).toThrow(TypeError);
+    expect(() => QA.load(folder).tasks.push({})).toThrow(TypeError);
+    const joined = QA.withArchive({ tasks: [] }, folder).tasks[0];
+    joined.title = 'x'; // the reader's own copy of the task
+    expect(() => joined.files.push('b.js')).toThrow(TypeError);
+    expect(() => QA.lookup(folder, 'A').files.push('b.js')).toThrow(TypeError);
+    expect(QA.load(folder).tasks[0]).toMatchObject({ title: 'A', files: ['a.js'] });
+  });
+
+  it('a task that comes back to the queue can be changed there, and the kept copy is as it was', () => {
+    put('A');
+    QA.load(folder);
+    const q: any = { tasks: [], archived: { A: 'done' } };
+    expect(QA.restore(q, folder, ['A']).restored).toEqual(['A']);
+    q.tasks[0].files.push('b.js');
+    expect(QA.load(folder).tasks[0].files).toEqual(['a.js']);
+  });
+
+  it('replaced while it was read: the answer is what was read, and it is not kept', () => {
+    put('A');
+    const io = counting(() => io.reads === 1 && put('A', 'B'));
+    expect(read(io)).toEqual(['A']);
+    expect(read(io)).toEqual(['A', 'B']);
+    expect(io.reads).toBe(2);
+  });
+
+  it('broken after a good read, then gone, then good: each time the answer of the file as it is', () => {
+    put('A');
+    QA.load(folder);
+    fs.writeFileSync(QA.archiveFile(folder), '{ broken');
+    expect(QA.load(folder)).toMatchObject({ state: 'broken', tasks: [], error: expect.stringContaining('does not parse') });
+    fs.rmSync(QA.archiveFile(folder));
+    expect(QA.load(folder)).toEqual({ state: 'missing', tasks: [], questions: {} });
+    put('B');
+    expect(QA.load(folder)).toMatchObject({ state: 'ok', tasks: [{ id: 'B' }] });
+  });
+});
+
 describe('archiveDone', () => {
   it('moves the tasks to queue-archive.json, keeps their ids and status in queue.archived, and says which moved', () => {
     const q = queueOf([task('OLD'), task('GONE', { status: 'cancelled' }), task('OPEN', { status: 'waiting', done: undefined })]);

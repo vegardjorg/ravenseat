@@ -104,7 +104,9 @@ async function pluginPanelsAsk(view, { now = false } = {}) {
 /** Asks again later, as long as the view is on the page. A page in the background waits. */
 function pluginPanelsLater(view) {
   clearTimeout(pluginPanels.timer);
-  const soon = [...pluginPanels.rows.values()].some((r) => r.running);
+  // Only the rows this view asks for: one that stands elsewhere, or is not shown, is not updated by it and would stay at work.
+  const what = pluginPanelQuery(view);
+  const soon = [...pluginPanels.rows].some(([id, r]) => r.running && what?.covers(id));
   pluginPanels.timer = setTimeout(() => {
     if (!(view === 'plugins' ? pluginsOnScreen() : pluginPanelBoxes(view).length)) return;
     if (document.hidden) pluginPanelsLater(view);
