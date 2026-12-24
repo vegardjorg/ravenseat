@@ -203,13 +203,34 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
     // An error here is a failed launch too: a throw would leave the task running with no agent.
     let payload;
     let res;
+    // Marked before the launcher runs: a queue process that is killed before it stores the result leaves a task the
+    // automatic merges hold (TL.launcherHold). Taken back when the launcher never ran, or its attempt says `launched`.
+    let marked = null;
+    const unmark = (t) => {
+      if (!marked) return;
+      if (marked.was) t.launcher_started = marked.was;
+      else delete t.launcher_started;
+    };
     try {
       payload = CLN.withOutputFile(TL.buildLaunchPayload(d, { root: GIT_ROOT, baseBranch: BASE, scratchpad: scratch, worktree: prep.worktree, mode: 'local', role: d.role ?? 'track', reason, pausedAccounts }));
+      edit((queue) => {
+        const t = queue.tasks.find((x) => x.id === d.task_id);
+        if (!t) return null;
+        marked = { was: t.launcher_started };
+        return TL.markStarted(t, { now: new Date().toISOString(), mode: 'local' });
+      });
       res = CL.launchThroughClient(payload, launchCfg, { root: GIT_ROOT, launchDir: scratch });
     } catch (e) {
       res = { ok: false, error: `the launch stopped: ${e?.message ?? e}` };
     }
     if (!res.ok) {
+      if (res.ran !== true && marked)
+        edit((queue) => {
+          const t = queue.tasks.find((x) => x.id === d.task_id);
+          if (!t) return null;
+          unmark(t);
+          return t;
+        });
       failTask(res.error ?? 'launch failed', res.ran === true);
       continue;
     }
@@ -220,6 +241,7 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
       const t = queue.tasks.find((x) => x.id === d.task_id);
       if (!t) return null;
       t.attempts = AT.markLaunched(t.attempts, { attemptId: d.attempt_id ?? null, now, sessionId: res.externalId, pid: res.pid, mode: payload.mode, role: payload.role, heartbeatFile: res.heartbeatFile, account: res.account, ...facts });
+      if (t.attempts.some((x) => x?.launched)) unmark(t); // no attempt to show it: the mark stays
       return t;
     });
     logEvent(TL.launchedRow({ time: now, track: d.track_id, mode: payload.mode, role: payload.role, pid: res.pid, externalId: res.externalId, note: res.note }));

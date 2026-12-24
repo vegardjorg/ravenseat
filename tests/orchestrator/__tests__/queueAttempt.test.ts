@@ -59,6 +59,7 @@ describe('fill with a plugin that decides and capacity.providerCommand', () => {
     return { ...p, configure, running, script: path.join(dir, 'index.cjs'), seen: () => fs.readFileSync(seen, 'utf8').trim().split('\n').sort() };
   }
 
+  // e2e-ok: whether a command runs inside the queue lock shows only in the real fill
   it('no outside command runs while the queue lock is held, and fill starts the tasks and the number of tracks the plugin gave', () => {
     const p = setUp();
     const first = p.run(['fill', '--max', '1']);
@@ -90,6 +91,7 @@ describe('fill with a plugin that decides and capacity.providerCommand', () => {
     expect(machine.message).toMatch(/maxConcurrent (is )?5\b/);
   }, 120_000);
 
+  // e2e-ok: the role comes from the environment of a real child process
   it('a fill the capacity provider runs itself does not ask the provider again', () => {
     const p = setUp();
     const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), 'fill', '--max', '1'], { cwd: p.folder, env: { ...p.env, RAVENSEAT_ROLE: 'capacity' }, encoding: 'utf8', windowsHide: true });
@@ -98,6 +100,7 @@ describe('fill with a plugin that decides and capacity.providerCommand', () => {
     expect(p.running()).toEqual(['D']);
   }, 120_000);
 
+  // e2e-ok: a real script that crashes, and what the real fill starts after it
   it('without a pick, or with a plugin that crashes, fill starts the same tasks as before', () => {
     const p = setUp({ picked: false });
     const r = p.run(['fill', '--max', '1']);
@@ -313,12 +316,28 @@ describe('tracks.launch without a plugin', () => {
     expect(p.find('A').status).toBe('running');
   }, 120_000);
 
+  // e2e-ok: only the real command shows what is in the queue file while its launcher runs
+  it('the task has the launcher mark while the launcher runs, so a queue process that is killed then leaves it held', () => {
+    const p = project([task('A')]);
+    const seen = path.join(p.folder, 'seen.json');
+    const code = `const fs = require('fs'); fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(JSON.parse(fs.readFileSync(${JSON.stringify(path.join(p.folder, 'queue.json'))}, 'utf8')).tasks[0]))`;
+    const file = path.join(p.folder, 'queue.config.json');
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), tracks: { launch: [process.execPath, '-e', code] } }));
+    const r = p.run(['fill']);
+    expect(r.code, r.error).toBe(0);
+    expect(JSON.parse(fs.readFileSync(seen, 'utf8'))).toMatchObject({ id: 'A', launcher_started: { mode: 'local' } });
+    // Its attempt says it now.
+    expect(p.find('A')).toMatchObject({ status: 'running', attempts: [{ launched: { mode: 'local' } }] });
+    expect(p.find('A')).not.toHaveProperty('launcher_started');
+  }, 120_000);
+
   it('a command line the system refuses is a failed launch too', () => {
     // Node throws on a NUL in an argument, before any program starts.
     const p = project([task('A')], { tracks: { launch: [process.execPath, '-e', '0', `a${String.fromCharCode(0)}b`] } });
     const failed = p.run(['fill']);
     expect(failed.error).toContain('LAUNCH FAILED A: the launch stopped: ');
     expect(p.find('A')).toMatchObject({ status: 'waiting', attempts: [{ outcome: 'launch-failed' }] });
+    expect(p.find('A')).not.toHaveProperty('launcher_started'); // it never ran
   }, 120_000);
 });
 

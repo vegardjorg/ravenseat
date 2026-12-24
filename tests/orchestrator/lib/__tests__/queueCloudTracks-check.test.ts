@@ -269,8 +269,12 @@ describe('cloud send (the routine way)', () => {
     expect(p.run('cloud', 'cancel', 'A').code).toBe(0);
     expect(p.task('A')).toMatchObject({ status: 'waiting', launcher_started: { mode: 'cloud' } });
 
-    const q = project([o('A')], { tracks: { launch: node('console.log(JSON.stringify({ sessionId: "s1" }))') } });
+    // The mark is in the queue file while the launcher runs: a queue process that is killed then leaves the task held.
+    const q = project([o('A')]);
+    const copy = ['queue.json', 'seen.json'].map((f) => JSON.stringify(path.join(q.folder, f))).join(', ');
+    fs.writeFileSync(q.configFile, JSON.stringify({ features: { cloud: true }, tracks: { launch: node(`require("fs").copyFileSync(${copy}); console.log(JSON.stringify({ sessionId: "s1" }))`) } }));
     expect((await q.runAsync(['cloud', 'send', 'A'])).code).toBe(0);
+    expect(JSON.parse(fs.readFileSync(path.join(q.folder, 'seen.json'), 'utf8')).tasks[0]).toMatchObject({ id: 'A', launcher_started: { mode: 'cloud' } });
     expect(q.task('A')).toMatchObject({ status: 'picked', cloud: { execution: 's1' }, launcher_started: { mode: 'cloud' } });
   }, 60_000);
 });

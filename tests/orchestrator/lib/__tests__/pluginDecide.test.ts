@@ -123,6 +123,25 @@ describe('the order a plugin gave', () => {
   });
 });
 
+describe('sharedFileHolds', () => {
+  const same = { owned_files: ['src/same.ts'] };
+  const holds = (over: Any = {}, plugin = true) => {
+    const q = queue({ tasks: [task('B', { status: 'running', ...same }), task('C', { ...same, ...over })] });
+    return PD.sharedFileHolds(plugin ? decided(q, answer('order', ['C'])) : q, q.tasks[1]);
+  };
+
+  it('names the running task and the file while a plugin decides', () => {
+    expect(holds()).toEqual(['waits for B, which changes src/same.ts too: while a plugin decides, they never run at the same time']);
+    expect(holds({ owned_files: ['src/other.ts'] })).toEqual([]);
+  });
+
+  it('holds nothing without a plugin\'s answer, and never a task that unblocks others or a fix task', () => {
+    expect(holds({}, false)).toEqual([]);
+    expect(holds({ labels: ['unblock'] })).toEqual([]);
+    expect(holds({ fixes: ['B'] })).toEqual([]);
+  });
+});
+
 describe('ravenseat explain', () => {
   it('names the running task and the file that hold a task while a plugin decides', () => {
     const q = queue({ tasks: [task('B', { status: 'running', owned_files: ['src/same.ts'] }), task('C', { owned_files: ['src/same.ts'] })] });

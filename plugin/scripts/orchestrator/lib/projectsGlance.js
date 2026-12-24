@@ -103,19 +103,36 @@ function readSummary(file, fs) {
 }
 
 /**
+ * Is <machine folder>/projects this user's own? On POSIX the machine folder has a fixed name under the shared temp folder, so
+ * another user can have made it, or a link, first: both folders pass gateQueue.js runDirSafe, or nothing is read or written.
+ * make: they are made first, for this user only. Windows, where the temp folder is the user's own: always true.
+ */
+function ownFolder(dir, { fs, uid, make = false }) {
+  if (uid == null) return true;
+  const { runDirSafe } = require('./gateQueue.js');
+  const inner = path.join(dir, FOLDER_NAME);
+  if (make) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (runDirSafe(dir, { fs, uid })) return false;
+  if (make) fs.mkdirSync(inner, { recursive: true, mode: 0o700 });
+  return !runDirSafe(inner, { fs, uid });
+}
+const myUid = () => (typeof process.getuid === 'function' ? process.getuid() : null);
+
+/**
  * Writes this project's own summary when something in it changed or it is REWRITE_MS old. Never throws and says nothing:
  * the pulse goes on when the machine folder cannot be written.
- * @param {{ dir: string|null, folder: string, queue: object, config?: object, port?: number|null, now?: number, fsImpl?: object }} o
+ * @param {{ dir: string|null, folder: string, queue: object, config?: object, port?: number|null, now?: number, fsImpl?: object, uid?: number|null }} o
  * @returns {'off'|'same'|'written'|'failed'}
  */
-function writeOwn({ dir, folder, queue, config = {}, port = null, now = Date.now(), fsImpl = nodeFs }) {
+function writeOwn({ dir, folder, queue, config = {}, port = null, now = Date.now(), fsImpl = nodeFs, uid = myUid() }) {
   if (!dir) return 'off';
   try {
     const file = fileFor(dir, folder);
     if (!isOn(config)) {
-      fsImpl.rmSync(file, { force: true });
+      if (ownFolder(dir, { fs: fsImpl, uid })) fsImpl.rmSync(file, { force: true });
       return 'off';
     }
+    if (!ownFolder(dir, { fs: fsImpl, uid, make: true })) return 'failed';
     const next = summaryOf(queue, { config, folder, port });
     const last = readSummary(file, fsImpl);
     if (last) {
@@ -131,9 +148,17 @@ function writeOwn({ dir, folder, queue, config = {}, port = null, now = Date.now
   }
 }
 
-/** Is the project folder there? A network path is not looked at: one that does not answer would hold up the board. */
-function folderThere(folder, fs) {
-  return /^[\\/]{2}/.test(folder) || fs.existsSync(folder);
+const driveOf = (p) => /^[a-z]:/i.exec(p)?.[0].toLowerCase() ?? null;
+
+/**
+ * Is the project folder there? One that does not answer would hold up the board, so a network path is not looked at, and on
+ * Windows neither is a drive (it can be a mapped network drive) other than the ones in `near`, which are read anyway. Not
+ * looked at: taken to be there, and after ACTIVE_MS without a word it is not active.
+ */
+function folderThere(folder, fs, near) {
+  if (/^[\\/]{2}/.test(folder)) return true;
+  const drive = driveOf(folder);
+  return (drive !== null && !near.includes(drive)) || fs.existsSync(folder);
 }
 
 /** The longest waiting first, then those with no known time, then those where nothing waits, by name. */
@@ -144,14 +169,16 @@ function byOldest(a, b) {
 
 /**
  * The other projects on this machine, read only. [] when the setting is off, there is no machine folder or no other file.
- * @param {{ dir: string|null, folder: string, config?: object, now?: number, fsImpl?: object }} o  folder: this project's
+ * @param {{ dir: string|null, folder: string, config?: object, now?: number, fsImpl?: object, uid?: number|null }} o  folder: this project's
  * @returns {{ name: string, folder: string, waiting: number, since: string|null, running: number, stopped: boolean,
  *   port: number|null, written: string, active: boolean, gone: boolean, command: string }[]}
  */
-function readOthers({ dir, folder, config = {}, now = Date.now(), fsImpl = nodeFs }) {
+function readOthers({ dir, folder, config = {}, now = Date.now(), fsImpl = nodeFs, uid = myUid() }) {
   if (!dir || !isOn(config)) return [];
+  const near = [dir, folder].map((p) => driveOf(path.resolve(p)));
   let names;
   try {
+    if (!ownFolder(dir, { fs: fsImpl, uid })) return [];
     names = fsImpl.readdirSync(path.join(dir, FOLDER_NAME)).filter((n) => n.endsWith('.json'));
   } catch {
     return []; // error-ignored: no project has written yet
@@ -163,7 +190,7 @@ function readOthers({ dir, folder, config = {}, now = Date.now(), fsImpl = nodeF
     const s = readSummary(path.join(dir, FOLDER_NAME, n), fsImpl);
     const age = s ? now - Date.parse(s.written) : NaN;
     if (!Number.isFinite(age) || age > SHOW_MS) continue;
-    const gone = !folderThere(s.folder, fsImpl);
+    const gone = !folderThere(s.folder, fsImpl, near);
     const active = !gone && age <= ACTIVE_MS;
     // The port only helps while a board answers on it, so it is left out for a project that is not active.
     rows.push({ ...s, gone, active, command: `ravenseat board open${active && s.port ? ` --port ${s.port}` : ''}` });

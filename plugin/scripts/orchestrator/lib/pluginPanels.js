@@ -16,7 +16,8 @@
 // NEVER WAITED FOR: look() gives what is kept and returns at once; a run that is due starts after it, with a time limit. The
 // last good answer is kept with its age while a later run fails. In memory only: a board that is started again asks again.
 // A plugin that is off, gone or changed loses what was kept, and its run is stopped; so is every run when the board ends
-// (stopAtExit), as the time limit lives in the board's process.
+// (stopAtExit), as the time limit lives in the board's process. A board that is killed, or whose terminal closes, can stop
+// nothing, so each script runs under this file (watched): it ends the script when the board is gone.
 //
 // ONLY WITH THE WORD: a plugin's panels run when its `needs` has "panels" and nothing this version does not know (mayRun, the
 // rule pluginDecide.js has for "decide"), so a plugin from before panels were run does not start them after an update.
@@ -111,6 +112,34 @@ function readAnswer(stdout, mask = String) {
   }
 }
 
+/**
+ * The options of pluginPump.js runProgram that run `argv` under runWatched below, for this process. Started detached on
+ * Windows too, as the guard in treeRun.js is: else the watch ends with the board, before it can end what the script started.
+ */
+const watched = (argv) => ({
+  argv: [process.execPath, __filename, String(process.pid), ...argv],
+  spawn: (file, args, o) => require('node:child_process').spawn(file, args, require('./hideWindows.cjs').hiddenStart({ ...o, detached: true })),
+});
+
+/**
+ * Runs `argv` with this process's own stdin, stdout and stderr, and ends with its exit code. When `parentPid` (the board) is
+ * gone it ends the script and what that started: on POSIX this process leads their group (pluginPump.js runProgram).
+ */
+function runWatched(parentPid, argv) {
+  const T = require('./treeRun.js');
+  const child = require('node:child_process').spawn(argv[0], argv.slice(1), { stdio: 'inherit', windowsHide: true });
+  child.on('error', (e) => {
+    process.stderr.write(`could not run: ${e.message}\n`);
+    process.exitCode = 127;
+  });
+  child.on('exit', (code) => process.exit(code ?? 1));
+  setInterval(() => {
+    if (T.parentAlive(parentPid)) return;
+    T.killTree(process.platform === 'win32' ? child.pid : process.pid);
+    process.exit(1);
+  }, T.PARENT_POLL_MS).unref();
+}
+
 /** One run of one panel: readAnswer's answer. */
 async function runPanel(plugin, panel, { root, env, run, onStop }) {
   const problem = PM.scriptProblem(root, plugin.name, panel.script);
@@ -120,7 +149,7 @@ async function runPanel(plugin, panel, { root, env, run, onStop }) {
   const mask = maskOf(plugin, env);
   const PUMP = require('./pluginPump.js');
   const r = await (run ?? PUMP.runProgram)({
-    argv: [panel.run[0], rel, ...panel.run.slice(2)],
+    ...watched([panel.run[0], rel, ...panel.run.slice(2)]),
     input: `${JSON.stringify({ v: 1, panel: panel.name, projectRoot: root })}\n`,
     cwd: root,
     env: { ...UH.chainEnv({ plugin: plugin.name }, PUMP.readerEnv(env), root), RAVENSEAT_PLUGIN_PANEL: panel.name },
@@ -200,7 +229,7 @@ function makePanels({ run = null, now = Date.now, env = process.env } = {}) {
 /**
  * Stops the running panels when the board ends: at its own exit, Ctrl+C or a plain kill. On POSIX a panel's script is in a
  * process group of its own, so Ctrl+C does not reach it. SIGHUP is left as it is: a handler would end a board started with
- * nohup when its terminal closes.
+ * nohup when its terminal closes; runWatched stops the scripts of a board that ends that way.
  * @param {() => void} stopAll makePanels' @param {NodeJS.Process} [proc] tests swap it
  */
 function stopAtExit(stopAll, proc = process) {
@@ -209,4 +238,6 @@ function stopAtExit(stopAll, proc = process) {
   proc.once('SIGTERM', () => proc.exit(143));
 }
 
-module.exports = { KINDS, MAX_BYTES, TIMEOUT_MS, FRESH_MS, RUNS_MAX, mayRun, readAnswer, makePanels, stopAtExit };
+module.exports = { KINDS, MAX_BYTES, TIMEOUT_MS, FRESH_MS, RUNS_MAX, mayRun, readAnswer, makePanels, stopAtExit, watched };
+
+if (require.main === module) runWatched(Number(process.argv[2]), process.argv.slice(3));

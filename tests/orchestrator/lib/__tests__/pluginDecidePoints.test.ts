@@ -211,6 +211,23 @@ describe('the reviewers', () => {
     expect(infoView(task('A', { review_choice: r.choice })).join('\n')).toContain('reviewers: changed by the plugin mine (added reviewer-docs; removed reviewer)');
   });
 
+  it('a name in both lists stays, and removing one that is not on the list changes nothing', () => {
+    const p = project({ config: { helpers } });
+    const both = review(p, { add: ['reviewer'], remove: ['reviewer', 'reviewer-security'] });
+    expect(types(both)).toEqual(['reviewer']);
+    expect(both.choice).toMatchObject({ added: [], removed: ['reviewer-security'] });
+    const absent = review(p, { remove: ['reviewer-docs'] });
+    expect(types(absent)).toEqual(['reviewer', 'reviewer-security']);
+    expect(absent.choice).toBeNull();
+  });
+
+  it('a helper that works before the delivery is no reviewer, and the whole answer is dropped', () => {
+    const r = review(project({ config: { helpers: { triage: { enabled: true, phase: 'intake' } } } }), { add: ['triage'], remove: ['reviewer'] });
+    expect(types(r)).toEqual(['reviewer', 'reviewer-security']);
+    expect(r.choice).toBeNull();
+    expect(r.lines[0]).toContain('"triage" does not review deliveries');
+  });
+
   it('that is unknown gives the whole standard list and a line, so a wrong name never means less review', () => {
     const p = project({ config: { helpers } });
     for (const answer of [{ add: ['nobody'], remove: ['reviewer'] }, { remove: ['reviewer', 'nobody'] }]) {
