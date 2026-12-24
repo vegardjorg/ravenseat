@@ -12,7 +12,6 @@
 //   managed   WARN when the company's managed settings file has allowManagedHooksOnly (the guards are off, unless the same
 //             file enables the plugin) or allowManagedPermissionRulesOnly (Ravenseat's permission rules do not count).
 //             Nothing to say gives no row. Settings from a server or MDM are not in the file (docs/work-accounts.md).
-//             Tested in __tests__/doctorManaged.test.ts.
 //   in-base   done tasks whose work is not contained in the base branch (e.g. after `git reset --hard` on base). Uses
 //             what the task stores: the merge commit (merge_commit, set by `ravenseat merge`; merge_sha as an older name) when it resolves, otherwise the branch
 //             (o.branch, or the branch prefix + id) when it exists. A task with neither is counted as "not checked".
