@@ -724,11 +724,12 @@ function blockReason(rule) {
 // <dataFolder>/board.key (lib/boardKey.js) gives every owner action on the board and stays valid across restarts, so a
 // guarded agent never reads it, whatever guards.secretReads says (owner 22.12). Only that one file: any other *.key keeps
 // the answer above. Known limits: a path built at run time, a script file that reads it, a recursive read of a folder
-// above it (grep -r x ., cp -r), a pipe of names (xargs), a hard link under another name in a shell line, and a Grep with no glob from above the data folder, which
+// above it (grep -r x ., cp -r), a pipe of names (xargs), a hard link under another name in a shell line,
+// a git command that takes the file in another way (commit -F, stripspace <, blame --contents), and a Grep with no glob from above the data folder, which
 // .gitignore keeps out of it.
 
 const BOARD_KEY_NAME = 'board.key';
-/** Programs that take a path without showing what is in the file (git only without --no-index). */
+/** Programs that take a path without showing what is in the file (git: see gitPrintsFile; ravenseat: see heavyInner). */
 const NO_CONTENT = new Set([...PRINTERS, ...LISTERS, 'test', '[', 'test-path', 'stat', 'rm', 'del', 'remove-item', 'touch', 'git', 'ravenseat']);
 const INTERPRETERS = new Set(['node', 'deno', 'bun', 'python', 'python3', 'py', 'ruby', 'perl', 'php']);
 const CHANGE_DIR = new Set(['cd', 'pushd', 'chdir', 'set-location', 'push-location', 'sl']);
@@ -813,6 +814,22 @@ function grepReadsBoardKey({ path: where, glob = null, type = null, cwd = where,
   return below === '' && !left.some(selects);
 }
 
+/** Does this git call print a file it gets as an argument: any with --no-index, and interpret-trailers? */
+const gitPrintsFile = (words, start) =>
+  words.includes('--no-index') || require('./shellCommands.js').gitInvocation(words, start)?.sub === 'interpret-trailers';
+
+/**
+ * The line `ravenseat heavy -- <command>` runs, as [line, shell] readings; none for another ravenseat command. One word is
+ * a whole line and heavy's shell depends on the machine, so it is read both ways; several are quoted back as typed.
+ */
+function heavyInner(words, start) {
+  const call = require('./shellCommands.js').queueCall(words, start);
+  const dash = call?.name === 'heavy' ? call.args.indexOf('--') : -1;
+  const run = dash < 0 ? [] : call.args.slice(dash + 1);
+  if (run.length === 1) return [[run[0], 'bash'], [run[0], 'powershell']];
+  return run.length ? [[run.map((w) => `'${w.replace(/'/g, "'\\''")}'`).join(' '), 'bash']] : [];
+}
+
 /**
  * Does a shell line read the stored board key? Every word that names the file counts, whatever the program (cat, cp,
  * base64, node), except the ones that show no content and the pattern of a search. Follows cd, a nested shell, a
@@ -848,7 +865,9 @@ function shellReadsBoardKey(command, { folder, cwd = process.cwd(), shell = 'bas
       if (to) at = isUnread(to) || (at == null && !path.isAbsolute(to)) ? null : placesAt(at ?? ['/'], to).map((p) => PK().abs(p));
       continue;
     }
-    if (NO_CONTENT.has(program) && !(program === 'git' && args.includes('--no-index'))) continue;
+    const heavy = program === 'ravenseat' ? heavyInner(words, start) : [];
+    if (heavy.some(([line, sh]) => shellReadsBoardKey(line, { folder, cwd: at, shell: sh }, depth + 1))) return true;
+    if (NO_CONTENT.has(program) && !(program === 'git' && gitPrintsFile(words, start))) continue;
     if (SHELLS.has(program) || program === 'eval') {
       const inner = /^(?:powershell|pwsh|cmd)$/.test(program) ? 'powershell' : 'bash';
       if (args.some((a) => /\s/.test(a) && shellReadsBoardKey(a, { folder, cwd: at, shell: inner }, depth + 1))) return true;
