@@ -128,7 +128,7 @@ describe('which program is a client', () => {
     for (const script of ['scripts/codex-review.mjs', 'codex-launch.mjs', '/usr/local/bin/codex-review', 'tools/codex.js', 'claude-stats.js'])
       expect(id('node.exe', `node ${script} --all`), script).toBeNull();
     for (const name of ['codex-review', 'codex-stats.exe', 'codexbar', 'claude-monitor.exe']) expect(id(name), name).toBeNull();
-    for (const name of ['codex', 'Codex.exe', 'codex-command-runner.exe', 'codex-linux-sandbox', 'codex-linux-san', 'codex-x86_64-pc-windows-msvc.exe', 'codex-aarch64-ap', 'codex-exec', 'codex-exec.exe', 'codex-app-server', 'codex-app-serve', 'codex-acp'])
+    for (const name of ['codex', 'Codex.exe', 'codex-command-runner.exe', 'codex-linux-sandbox', 'codex-linux-san', 'codex-x86_64-pc-windows-msvc.exe', 'codex-aarch64-ap', 'codex-exec', 'codex-exec.exe', 'codex-app-server', 'codex-app-serve', 'codex-mcp-server', 'codex-mcp-serve', 'codex-acp'])
       expect(id(name), name).toBe('codex');
   });
 

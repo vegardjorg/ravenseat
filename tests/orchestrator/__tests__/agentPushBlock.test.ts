@@ -319,9 +319,27 @@ describe('the earlier block text (HOST-PUSH-1)', () => {
 describe('a push from the main folder while another client is the recorded orchestrator (HOST-PUSH-1)', () => {
   const marker = (p: ReturnType<typeof project>) => path.join(p.repo, '.git', APB().HOST_MARKER);
   const cursor = (p: ReturnType<typeof project>) => path.join(p.folder, 'orchestrator.json');
-  const record = (p: ReturnType<typeof project>, host: string) => {
-    fs.writeFileSync(cursor(p), JSON.stringify({ session: 's', host }));
-    return APB().syncHost(p.repo, host, cursor(p));
+  type Above = { clients: string[]; complete: boolean };
+  const CLAUDE: Above = { clients: ['claude'], complete: true };
+  const record = (p: ReturnType<typeof project>, host: string, by = CLAUDE, file = cursor(p)) => {
+    fs.writeFileSync(file, JSON.stringify({ session: 's', host }));
+    return APB().syncHost(p.repo, host, file, { above: () => by });
+  };
+  /** Options for node that load a copy of lib/clients/index.js where Antigravity can host: no client but Claude Code can yet. */
+  const agyCanHost = (p: ReturnType<typeof project>) => {
+    const can = path.join(p.folder, 'antigravity-hosts.cjs');
+    fs.writeFileSync(
+      can,
+      [
+        "const M = require('node:module'); const fs = require('node:fs'); const load = M._extensions['.js'];",
+        "M._extensions['.js'] = function (m, f) {",
+        '  if (!/[\\\\/]lib[\\\\/]clients[\\\\/]index\\.js$/.test(f)) return load.call(this, m, f);',
+        "  m._compile(fs.readFileSync(f, 'utf8').replace(/(antigravity\\/index\\.js'\\)\\), \\{ host: )false/, '$1true'), f);",
+        '};',
+        '',
+      ].join('\n'),
+    );
+    return `${above(p).NODE_OPTIONS} --require "${can.split(path.sep).join('/')}"`;
   };
   /** The variables that give the hook's own check a made list of programs, nearest first. */
   const above = (p: ReturnType<typeof project>, names?: string) => {
@@ -347,7 +365,12 @@ describe('a push from the main folder while another client is the recorded orche
     expect(refusal('codex', { clients: ['claude'], complete: true })).toContain('runs under "claude"');
     expect(refusal('codex', { clients: [], complete: false })).toContain('do not show');
     expect(refusal('', { clients: [], complete: false })).toContain('do not show');
-    expect(refusal('claude', { clients: ['claude'], complete: true })).toBeNull();
+    for (const complete of [true, false]) expect(refusal('claude', { clients: ['claude'], complete })).toBeNull();
+    // The record alone is not enough: any caller nobody can place can get it after "orchestrator stop".
+    expect(refusal('claude', { clients: [], complete: false })).toContain('do not show');
+    expect(refusal('claude', { clients: ['claude', 'codex'], complete: true })).toContain('runs under "codex"');
+    // No record (stopped): said as it is, with the way on.
+    expect(refusal('', { clients: ['claude'], complete: true })).toMatch(/no orchestrator is recorded now.*Run "ravenseat orchestrator pulse"/);
   });
 
   it('refused from that session and from an unclear chain, let through from the owner\'s own terminal; the user\'s hook gets its input', () => {
@@ -441,25 +464,9 @@ describe('a push from the main folder while another client is the recorded orche
 
   it('ravenseat orchestrator pulse writes the marker for another host and removes it when Claude Code takes over', () => {
     const p = project();
-    // No client but Claude Code can host yet (lib/clients/index.js): the command gets a copy where Antigravity can.
-    const can = path.join(p.folder, 'antigravity-hosts.cjs');
-    fs.writeFileSync(
-      can,
-      [
-        "const M = require('node:module'); const fs = require('node:fs'); const load = M._extensions['.js'];",
-        "M._extensions['.js'] = function (m, f) {",
-        '  if (!/[\\\\/]lib[\\\\/]clients[\\\\/]index\\.js$/.test(f)) return load.call(this, m, f);',
-        "  m._compile(fs.readFileSync(f, 'utf8').replace(/(antigravity\\/index\\.js'\\)\\), \\{ host: )false/, '$1true'), f);",
-        '};',
-        '',
-      ].join('\n'),
-    );
-    const base = above(p);
+    const NODE_OPTIONS = agyCanHost(p);
     const pulse = (session: string, host: string, names?: string) =>
-      p.run(['orchestrator', 'pulse', '--session', session, '--host', host], p.folder, {
-        NODE_OPTIONS: `${base.NODE_OPTIONS} --require "${can.split(path.sep).join('/')}"`,
-        TEST_PROGRAMS_ABOVE: names,
-      });
+      p.run(['orchestrator', 'pulse', '--session', session, '--host', host], p.folder, { NODE_OPTIONS, TEST_PROGRAMS_ABOVE: names });
     const agy = pulse('one', 'antigravity', 'agy.exe,WindowsTerminal.exe');
     expect(agy.all).toContain('host antigravity');
     expect(fs.existsSync(marker(p)), agy.all).toBe(true);
@@ -468,6 +475,54 @@ describe('a push from the main folder while another client is the recorded orche
     expect(stopped.all).toContain('runs under "antigravity"');
     const claude = pulse('two', 'claude', 'claude.exe,WindowsTerminal.exe');
     expect(claude.all).toContain('host claude');
+    expect(fs.existsSync(marker(p))).toBe(false);
+  });
+
+  it('ravenseat fill that records another host writes the marker too, before any pulse, and takes it away again (PL-FINDING-408)', () => {
+    const p = project();
+    const NODE_OPTIONS = agyCanHost(p);
+    const live = (host: string) => fs.writeFileSync(cursor(p), JSON.stringify({ session: 's', host, updated: new Date().toISOString() }));
+    const fill = (session: string, host: string, names: string) =>
+      p.run(['fill', '--scratchpad', p.scratch], p.folder, { NODE_OPTIONS, TEST_PROGRAMS_ABOVE: names, QUEUE_SESSION: session, RAVENSEAT_HOST: host });
+    live('claude');
+    const agy = fill('one', 'antigravity', 'agy.exe,WindowsTerminal.exe');
+    expect(JSON.parse(fs.readFileSync(cursor(p), 'utf8')).host, agy.all).toBe('antigravity');
+    expect(fs.existsSync(marker(p)), agy.all).toBe(true);
+    const claude = fill('two', '', 'claude.exe,WindowsTerminal.exe');
+    expect(JSON.parse(fs.readFileSync(cursor(p), 'utf8')).host, claude.all).toBe('claude');
+    expect(fs.existsSync(marker(p)), claude.all).toBe(false);
+  });
+
+  it('another queue of the same repo: neither its Claude Code pulse nor its own other host moves the marker while the first queue records another client', () => {
+    const p = project();
+    const temp = path.join(p.folder, 'temp-orchestrator.json');
+    record(p, 'codex');
+    const text = fs.readFileSync(marker(p), 'utf8');
+    expect(record(p, 'claude', CLAUDE, temp)).toMatch(/^WARNING: .*another queue.*orchestrator\.json.*codex/);
+    expect(record(p, 'antigravity', CLAUDE, temp)).toBeNull();
+    expect(fs.readFileSync(marker(p), 'utf8')).toBe(text);
+    // A record that cannot be read may be another client's; one that is gone, or names Claude Code, holds nothing.
+    fs.writeFileSync(cursor(p), '{');
+    expect(record(p, 'claude', CLAUDE, temp)).toMatch(/^WARNING: /);
+    expect(fs.existsSync(marker(p))).toBe(true);
+    fs.rmSync(cursor(p));
+    expect(record(p, 'claude', CLAUDE, temp)).toBeNull();
+    expect(fs.existsSync(marker(p))).toBe(false);
+  });
+
+  it('after "orchestrator stop" a caller nobody can place is recorded as Claude Code, and the stop stays until Claude Code or the owner\'s terminal pulses', () => {
+    const p = project();
+    record(p, 'codex');
+    fs.rmSync(cursor(p));
+    for (const by of [{ clients: [], complete: false }, { clients: ['codex', 'claude'], complete: true }]) {
+      expect(record(p, 'claude', by)).toMatch(/^WARNING: .*still checked.*orchestrator pulse/);
+      expect(fs.existsSync(marker(p))).toBe(true);
+    }
+    const unclear = p.push(p.repo, 'unclear', above(p, UNCLEAR));
+    expect(unclear.code).not.toBe(0);
+    expect(unclear.all).toContain('do not show');
+    expect(p.push(p.repo, 'owner', above(p)).code).toBe(0);
+    expect(record(p, 'claude', { clients: [], complete: true })).toBeNull();
     expect(fs.existsSync(marker(p))).toBe(false);
   });
 });

@@ -63,6 +63,7 @@ const L = require('../../../plugin/scripts/orchestrator/lib/queueLogic') as {
     x: { trackId: string; branch: string; base?: string },
   ) => { text: string; swapped: number };
 };
+const AUT = require('../../../plugin/scripts/orchestrator/lib/autonomy.js') as { writeState: (folder: string, entries: object[]) => void };
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
@@ -395,6 +396,92 @@ describe('a cut-off session is picked up by name (RESUME-NAMES-1)', () => {
     reviewerEnded(folder, 'B', 'rev1', 'reviewer-light', ago(40), `Your review task is in ${path.join(pkg, 'reviewer-reviewer-light.md')}: read it first. ${binding}`);
     const r = run('queue.mjs', 'receive', 'B');
     expect(r.stdout).toMatch(/^ALREADY REPORTED B: reviewer-light \(this commit and round; do not start again\)\. Every reviewer has reported\.$/m);
+  }, 120_000);
+
+  // general-RV41: the wiring of the hold into the takeover, pulse-check and the event pulse (wait --pulse-step).
+  it('tasks held back from merge: no action and no merge command, one display line each; a merge already in the base is finished', () => {
+    const folder = tmp();
+    const repo = path.join(folder, 'repo');
+    copyRepoWithWorktree(repo, path.join(folder, 'tree'), { extraBranch: { name: 'queue/B', files: { 'b.txt': 'b\n' }, message: 'feat: B' } });
+    const g = (...args: string[]) =>
+      execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanGitEnv() }).trim();
+    const tipB = g('rev-parse', 'queue/B');
+    const inBase = g('rev-parse', 'main');
+    for (const id of ['A', 'C', 'D']) g('branch', `queue/${id}`, 'main');
+
+    const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    const common = { class: 'K', domain: 'd', mission: 'Do it.', status: 'review', started: ago(120) };
+    const received = (sha: string) => ({ review_reviewers: ['reviewer'], review_at: ago(60), review_sha: sha, t_receive: ago(60) });
+    const held = { since: ago(30), reason: 'asked in chat', by: 'orch' };
+    seedQueue(folder, {
+      projects: {},
+      extra: { merge_hold: { tasks: { A: held, B: held, C: held, D: held } } },
+      tasks: [
+        { ...common, id: 'A', title: 'A', branch: 'queue/A' },
+        { ...common, id: 'B', title: 'B', branch: 'queue/B' },
+        { ...common, id: 'C', title: 'C', branch: 'queue/C', ...received(inBase) },
+        { ...common, id: 'D', title: 'D', branch: 'queue/D', review_sha: inBase, t_receive: ago(60), result: { status: 'DONE', head: inBase } },
+      ],
+    });
+    const json = (name: string, value: unknown) => fs.writeFileSync(path.join(folder, name), JSON.stringify(value));
+    // A and B: merges that were killed, A's after its commit was in the base.
+    for (const [id, tip] of [['A', inBase], ['B', tipB]])
+      json(`merge-state-${id}.json`, { task: id, branch: `queue/${id}`, base: 'main', track_tip: tip, plan: ['merge', 'done'], steps_done: [], current: 'merge', started: ago(60), pid: 1 });
+    // C: every report is in, with no finding.
+    json('report-join.json', {
+      records: {
+        x: {
+          task: 'C', round: 1, sha: inBase, chosen: ['reviewer'], arrived: [{ agent: 'r1', type: 'reviewer', at: ago(20) }], held: [],
+          given: [{ agent: 'r1', type: 'reviewer', at: ago(20), path: 'r1.jsonl', lines: [], counts: { H: 0, M: 0, L: 0 } }], updated: ago(20),
+        },
+      },
+    });
+    // D: an automatic receive that ended with no reviewer to start.
+    const runs = path.join(folder, 'runs');
+    fs.mkdirSync(runs);
+    const receiveEnded = () => {
+      AUT.writeState(folder, [{ kind: 'auto-receive', status: 'started', task_id: 'D', head_sha: inBase, run: 'receive-d1', at: ago(10) }]);
+      fs.rmSync(path.join(runs, 'receive-d1.shown.json'), { force: true });
+    };
+    json('runs/receive-d1.json', { what: 'receive D', command: 'receive', args: ['D'], startedAt: ago(10), hardSec: 600 });
+    json('runs/receive-d1.done.json', { exit: 0 });
+    fs.writeFileSync(path.join(runs, 'receive-d1.out'), 'Class A: no review (docs only)\nMerge (from Bash): ravenseat merge D\n');
+
+    json('queue.config.json', { baseBranch: 'main', autonomy: { transitions: 'safe' } });
+    const env: NodeJS.ProcessEnv = {
+      ...process.env, QUEUE_FOLDER: folder, QUEUE_CONFIG: path.join(folder, 'queue.config.json'), QUEUE_ROOT: repo, QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+    };
+    delete env.QUEUE_SCRATCHPAD;
+    delete env.QUEUE_SESSION;
+    const run = (script: string, ...args: string[]) => {
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', script), ...args], { encoding: 'utf8', env, cwd: repo });
+      const lines = r.stdout.split('\n');
+      const n = Number(/^(?:PULSE )?ACTION: (\d+)$/.exec(lines[0])?.[1] ?? 0);
+      return { all: `${r.stdout}${r.stderr}`, items: lines.slice(1, n + 1), shown: n ? lines.slice(n + 1) : lines };
+    };
+    const HELD_BACK = /It is held back from automatic merge since .*asked in chat/;
+    const lineOf = (lines: string[], start: string) => lines.filter((l) => l.trimStart().startsWith(start));
+
+    const t = run('queue-takeover.mjs');
+    expect(lineOf(t.all.split('\n'), 'MERGE CUT OFF B: '), t.all).toEqual([expect.stringMatching(HELD_BACK)]);
+    expect(lineOf(t.all.split('\n'), 'MERGE CUT OFF A: ')).toEqual([expect.stringMatching(/ merge A --resume$/)]);
+
+    receiveEnded();
+    const p = run('queue.mjs', 'pulse-check');
+    expect(lineOf(p.items, 'MERGE CUT OFF A: '), p.all).toEqual([expect.stringMatching(/ merge A --resume$/)]);
+    for (const start of ['MERGE CUT OFF B: ', 'REVIEW IN C: ', 'AUTO RECEIVE D: ']) {
+      expect(lineOf(p.shown, start), p.all).toEqual([expect.stringMatching(HELD_BACK)]);
+      expect(lineOf(p.items, start)).toEqual([]);
+    }
+    expect(p.all).not.toMatch(/ merge [BCD]\b/);
+    expect(p.all).not.toMatch(/^IDLE [BC]\b/m);
+
+    receiveEnded();
+    const w = run('queue.mjs', 'wait', '--pulse-step');
+    expect(lineOf(w.shown, 'AUTO RECEIVE D: '), w.all).toEqual([expect.stringMatching(HELD_BACK)]);
+    expect(w.all).not.toContain('REVIEW IN C');
+    expect(w.all).not.toMatch(/ merge [BCD]\b/);
   }, 120_000);
 });
 

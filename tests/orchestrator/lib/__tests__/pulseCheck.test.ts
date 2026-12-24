@@ -420,7 +420,7 @@ describe('PULSE-WIRING-TEST-1: autoReentryStep (cli/pulseCheck.mjs) around lib/r
 describe('PULSE-WIRING-TEST-1: autoUnblockStep (cli/pulseCheck.mjs) hands the pulse\'s facts to lib/autoUnblock.js dryStep', () => {
   const fakeLib = (dry: Record<string, unknown>) => ({ dryStep: vi.fn(() => dry), step: vi.fn() });
 
-  it('the dry run gets the held ids, GONE facts, gate waiters, review rows and run readers; nothing changed, no edit', () => {
+  it('the dry run gets the held ids, GONE facts, gate waiters, review rows and run readers; nothing changed, no edit', async () => {
     const lib = fakeLib({ changed: false, lines: ['GONE MARK CLEARED X: ...'], items: [], rows: [] });
     const queue = { tasks: [task('A', { status: 'review' })] };
     const heldIds = new Set(['H']);
@@ -438,6 +438,8 @@ describe('PULSE-WIRING-TEST-1: autoUnblockStep (cli/pulseCheck.mjs) hands the pu
     const [q, f, o] = lib.dryStep.mock.calls[0] as any[];
     expect(q).toBe(queue);
     expect(f).toMatchObject({ heldIds, gone, gateWaiting: ['W'], unknown: heldIds, reviewRows: rows, busy: new Set(['B']), merging: new Set(['M']) });
+    const { taskMergeHold } = (await import('../../../../plugin/scripts/orchestrator/cli/projects.mjs')) as any;
+    expect(f.mergeHoldOf).toBe(taskMergeHold); // without it step() has no hold and names the merge of a held task
     expect(typeof f.cli).toBe('string');
     expect(typeof f.now).toBe('number');
     expect(typeof o.clone).toBe('function');

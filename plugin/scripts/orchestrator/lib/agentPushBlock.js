@@ -25,7 +25,7 @@
 // core.hooksPath, as husky sets, points every worktree at its own folder).
 //
 // The main folder (HOST-PUSH-1): while a client other than Claude Code is the recorded orchestrator, a second marker
-// (HOST_MARKER, in the common git dir, written and removed by syncHost at the takeover, cli/orchestrator.mjs) makes the
+// (HOST_MARKER, in the common git dir, written and removed by syncHost when the cursor is written) makes the
 // block run lib/hostPush.cjs, which lets a push through only from the owner's own terminal. Without that marker the block
 // starts nothing new: the one git call is the one it always made.
 //
@@ -244,21 +244,56 @@ function ensure(cwd) {
 }
 
 /**
- * At the takeover (cli/orchestrator.mjs, the pulse): for a host other than Claude Code, writes HOST_MARKER and installs
- * the block, so git refuses a push that does not come from the owner's own terminal; for Claude Code, takes the marker
- * away. The marker is in the common git dir, not next to the hook: core.hooksPath can name one folder per worktree, and
- * the git surface hashes the hooks folder. Never throws.
+ * The host another queue of this repo still records, when the marker names that queue's cursor and not `cursorFile`; else
+ * null. A cursor that is gone (its queue stopped, or a temp queue was deleted) holds nothing; one that cannot be read does.
+ */
+function hostOfOtherQueue(marker, cursorFile, claude) {
+  let other;
+  try {
+    other = fs.readFileSync(marker, 'utf8').split(/\r?\n/)[1];
+  } catch (e) {
+    return e?.code === 'ENOENT' ? null : { cursor: marker, host: 'a client that cannot be read' };
+  }
+  if (!other || path.relative(path.resolve(cursorFile), path.resolve(other)) === '') return null;
+  try {
+    const host = require('./stateFile.js').parseJson(fs.readFileSync(other, 'utf8'))?.host;
+    return host === claude ? null : { cursor: other, host: typeof host === 'string' && host ? host : 'a client that cannot be read' };
+  } catch (e) {
+    return e?.code === 'ENOENT' ? null : { cursor: other, host: 'a client that cannot be read' };
+  }
+}
+
+/**
+ * When the cursor is written (cli/orchestrator.mjs, the pulse; cli/context.mjs pulseCursor, fill, start and the like): for
+ * a host other than Claude Code, writes HOST_MARKER and installs the block, so git refuses a push that does not come from
+ * the owner's own terminal; for Claude Code, takes the marker away. The marker is in the common git dir, not next to the
+ * hook: core.hooksPath can name one folder per worktree, and the git surface hashes the hooks folder. Never throws.
+ *
+ * One marker serves every queue of the repo (a temp queue has its own QUEUE_FOLDER). While it names another queue whose
+ * cursor still records another client, it is left as it is. It is taken away only when Claude Code or the owner's own
+ * terminal is above the command: after "orchestrator stop" the cursor records Claude Code for a caller nobody can place too.
  * @param {string} cwd the main checkout
  * @param {string} host the host the takeover recorded
  * @param {string} cursorFile the orchestrator cursor (hostPush.cjs reads the host there)
- * @returns {string|null} a WARNING line when the stop is not in place, or could not be taken away; else null
+ * @param {{ above?: () => { clients: string[], complete: boolean } }} [o] above: the programs above this command (default:
+ *   the machine's process list, read only when there is a marker to take away; tests)
+ * @returns {string|null} a WARNING line when the stop is not in place, or stays while Claude Code is the host; else null
  */
-function syncHost(cwd, host, cursorFile) {
+function syncHost(cwd, host, cursorFile, { above = null } = {}) {
   const common = gitOut(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   const marker = common && path.join(common, HOST_MARKER);
-  if (host === require('./clients/index.js').clientIds()[0]) {
+  const claude = require('./clients/index.js').clientIds()[0];
+  const other = marker && hostOfOtherQueue(marker, cursorFile, claude);
+  if (host === claude) {
+    if (!marker || !fs.existsSync(marker)) return null;
+    if (other)
+      return `WARNING: pushes from this repo are still checked: another queue of it (${other.cursor}) records ${other.host} as its orchestrator. A Claude Code pulse in that queue ends the check.`;
+    const HP = require('./hostProcess.js');
+    const by = above ? above() : HP.programsAbove(HP.readProcesses());
+    if (by.clients.some((x) => x !== claude) || !(by.clients.length || by.complete))
+      return `WARNING: pushes from this repo are still checked: the programs above this command do not show Claude Code or your own terminal. Run "ravenseat orchestrator pulse" from Claude Code or an ordinary terminal window, or delete ${marker}.`;
     try {
-      if (marker) fs.rmSync(marker, { force: true });
+      fs.rmSync(marker, { force: true });
       return null;
     } catch (e) {
       return `WARNING: could not remove ${marker} (${e.message}), so every push is still checked; delete the file.`;
@@ -267,7 +302,7 @@ function syncHost(cwd, host, cursorFile) {
   const no = (why) => `WARNING: git does not stop a push from this folder while "${host}" is the orchestrator: ${why}.`;
   if (!marker) return no('git cannot say where its folder is');
   try {
-    fs.writeFileSync(marker, `${path.join(__dirname, 'hostPush.cjs').replace(/\\/g, '/')}\n${path.resolve(cursorFile)}\n`);
+    if (!other) fs.writeFileSync(marker, `${path.join(__dirname, 'hostPush.cjs').replace(/\\/g, '/')}\n${path.resolve(cursorFile)}\n`);
   } catch (e) {
     return no(`could not write ${marker} (${e.message})`);
   }
