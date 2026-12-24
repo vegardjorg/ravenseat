@@ -112,6 +112,12 @@ describe('the row for a built plan', () => {
     expect(PC.planRow(plan('PL-G'), q)).toMatchObject({ tasks: 2, fix_rounds: 1, actual: 3 });
   });
 
+  it('a prepared fix round that never ran does not count; one that started does', () => {
+    const resumed = [{ reason: 'fix', round: 2 }, { reason: 'fix', round: 3 }];
+    const attempts = [{ round: 2, started: at(1) }, { round: 3, state: 'prepared' }];
+    expect(PC.planRow(plan('PL-H'), { tasks: [task('H-1', 'PL-H', { resumed, attempts })] })).toMatchObject({ fix_rounds: 1, actual: 2 });
+  });
+
   it('a plan with an open task has no row; an unsized plan shows no estimate', () => {
     expect(PC.planRow(plan('PL-B'), queue)).toBeNull();
     const r = PC.planRow(plan('PL-C', { size: undefined }), queue, { estimate: L.estimate });

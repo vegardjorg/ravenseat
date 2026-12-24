@@ -130,19 +130,24 @@ function baseline(entry, queue) {
 /**
  * Where the overruns the owner answered without Continue end: { tracks, cost }, 0 when there is none. Under it the overrun
  * is the one already asked about (running tasks still finish and cost); at it the plan has grown by one more tolerance
- * margin, which is a new overrun. The use and cost asked about are read from the question's own text and context; a text
- * that was edited away: the tolerance of the size Continue offered.
- * @param {{ tracks: number, factor: number, costMargin: number }} o tracks: the baseline; costMargin: the margin in USD
+ * margin, which is a new overrun. The question's context says whether it asked about the tracks, the cost or both, and only
+ * those limits move; a context that was edited away moves both. The use and cost are read from the text and the context;
+ * one that was edited away: the tolerance of the size Continue offered.
+ * @param {{ tracks: number, factor: number, costFor: (tracks: number) => number }} o tracks: the baseline; costFor: the
+ *   median cost in USD for a size in tracks (0 without a cost test)
  */
-function askedLimits(queue, plan, { tracks, factor, costMargin }) {
+function askedLimits(queue, plan, { tracks, factor, costFor }) {
   const out = { tracks: 0, cost: 0 };
   for (const id of questionIds(queue, plan)) {
     if (!answered(queue, id) || continued(queue, id)) continue;
     const q = queue.question[id];
     const used = String(q?.text ?? '').match(/ has used (\d+) of \d+ tracks/);
     const usd = String(q?.context ?? '').match(/the cost USD (\d+(?:\.\d+)?) reaches/);
-    out.tracks = Math.max(out.tracks, used ? Number(used[1]) + (factor - 1) * tracks : factor * offeredTracks(q, tracks));
-    if (usd) out.cost = Math.max(out.cost, Number(usd[1]) + costMargin);
+    const aboutTracks = / tracks \(tasks plus fix rounds\) reach /.test(String(q?.context ?? ''));
+    const offered = offeredTracks(q, tracks);
+    if (aboutTracks || !usd) out.tracks = Math.max(out.tracks, used ? Number(used[1]) + (factor - 1) * tracks : factor * offered);
+    if (usd) out.cost = Math.max(out.cost, Number(usd[1]) + (factor - 1) * costFor(tracks));
+    else if (!aboutTracks) out.cost = Math.max(out.cost, factor * costFor(offered));
   }
   return out;
 }
@@ -206,7 +211,7 @@ function check(entry, queue, { factor = STANDARD.factor, usd = null, entries = [
   const cost = planCost(list, usd);
   const med = peerMedian(entries, entry.size, queue, usd);
   const costLimit = med == null ? null : round(factor * med * (tracks / base), 2);
-  const asked = askedLimits(queue, entry.id, { tracks, factor, costMargin: med == null ? 0 : (factor - 1) * med * (tracks / base) });
+  const asked = askedLimits(queue, entry.id, { tracks, factor, costFor: (n) => (med ?? 0) * (n / base) });
   const overTracks = used >= Math.max(factor * tracks, asked.tracks);
   const overCost = costLimit != null && cost != null && cost >= Math.max(costLimit, asked.cost);
   if (!overTracks && !overCost) return null;

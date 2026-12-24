@@ -83,6 +83,12 @@ describe('the track test', () => {
     expect(T.check(entry('PX'), { tasks })).toBe(null);
   });
 
+  it('a prepared fix round that never ran asks no question', () => {
+    const tasks = planTasks('PX', 10, 3);
+    Object.assign(tasks[0], { resumed: [{ reason: 'fix', round: 2 }], attempts: [{ round: 2, state: 'prepared' }] });
+    expect(T.check(entry('PX'), { tasks })).toBe(null);
+  });
+
   it('an M plan at exactly 1.5x (3 of 2) fires once, holds the unstarted tasks, never the running one', () => {
     const queue: any = { tasks: planTasks('PM', 3, 1) };
     const r = T.apply(queue, entry('PM', 'M'), { now: NOW });
@@ -245,13 +251,47 @@ describe('the answer, through the checkpoint path', () => {
     expect(T.baseline(entry('PX'), edited('Continue'))).toBe(15);
   });
 
-  it('a cost overrun answered with Cut scope is not asked again while running tasks finish, but one more margin asks', () => {
-    const tasks = [...planTasks('D1', 1, 1), ...planTasks('D2', 1, 1), ...planTasks('D3', 1, 1), ...planTasks('PX', 4, 1)];
+  it('Continue and then Cut scope: the raised size stays, and the margin is counted from it', () => {
+    const queue = fired();
+    answer(queue, '1');
+    grow(queue, 12, 23);
+    expect(T.apply(queue, entry('PX'), { now: NOW })).toMatchObject({ id: 'TOL-PX.2', fired: true });
+    expect(L.resolve(queue, ['TOL-PX.2'], { choice: 'Cut scope', now: NOW }).error).toEqual([]);
+    expect(T.baseline(entry('PX'), queue)).toBe(15);
+    grow(queue, 24, 30);
+    expect(T.check(entry('PX'), queue)).toBe(null);
+    grow(queue, 31, 31);
+    expect(T.check(entry('PX'), queue)).toMatchObject({ id: 'TOL-PX.3', used: 31, tracks: 15 });
+  });
+
+  /** Plan PX (L) with `n` tasks, over its cost (30.5 of 30) and answered with Cut scope; o(cost) = the options of a check. */
+  const costCut = (n: number) => {
+    const tasks = [...planTasks('D1', 1, 1), ...planTasks('D2', 1, 1), ...planTasks('D3', 1, 1), ...planTasks('PX', n, 1)];
     const entries = [entry('D1'), entry('D2'), entry('D3'), entry('PX')];
     const o = (cost: number) => ({ entries, now: NOW, usd: new Map([['D1-1', 20], ['D2-1', 20], ['D3-1', 20], ['PX-1', cost]]) });
     const queue: any = { tasks };
     expect(T.apply(queue, entry('PX'), o(30.5)).fired).toBe(true);
     answer(queue, 'Cut scope');
+    return { queue, o };
+  };
+
+  it('a question about the cost alone does not move the track limit', () => {
+    const { queue, o } = costCut(9);
+    expect(T.check(entry('PX'), queue, o(31))).toBe(null);
+    grow(queue, 10, 11);
+    expect(T.check(entry('PX'), queue, o(31))).toMatchObject({ id: 'TOL-PX.2', used: 11, tracks: 7 });
+  });
+
+  it('a cost question whose context was edited away is not asked again for the same cost', () => {
+    const { queue, o } = costCut(4);
+    queue.question['TOL-PX'].context = 'Rewritten by hand.';
+    expect(T.check(entry('PX'), queue, o(30.5))).toBe(null);
+    // Quiet up to the cost tolerance of the size Continue offered (XL: 1.5 x 20 x 15/7 = 64.29).
+    expect(T.check(entry('PX'), queue, o(65))).toMatchObject({ id: 'TOL-PX.2' });
+  });
+
+  it('a cost overrun answered with Cut scope is not asked again while running tasks finish, but one more margin asks', () => {
+    const { queue, o } = costCut(4);
     expect(T.check(entry('PX'), queue, o(40))).toBe(null);
     expect(T.check(entry('PX'), queue, o(40.5))).toMatchObject({ id: 'TOL-PX.2', tracks: 7, costLimit: 30 });
   });

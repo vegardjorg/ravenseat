@@ -129,11 +129,11 @@ function answerOf(queue, id) {
 }
 
 /**
- * A task's fix rounds: the `resumed` entries with reason fix (a continuation after a context limit is none). A task with
- * no `resumed` entry at all has only the measured number (costMeasures.costPhases), which may count a warm continuation.
+ * A task's fix rounds: the `resumed` entries with reason fix whose round really ran (eventStatistics.fixRounds; neither a
+ * continuation after a context limit nor a prepared round that never started counts). A task with no entry at all has only the measured number (costMeasures.costPhases), which may count a warm continuation.
  */
 function fixRounds(o) {
-  if (Array.isArray(o?.resumed) && o.resumed.length) return require('./doneCheck.js').fixRoundsUsed(o);
+  if (Array.isArray(o?.resumed) && o.resumed.length) return require('./eventStatistics.js').fixRounds(o);
   return Number(o?.cost?.phases?.fix_rounds) || 0;
 }
 

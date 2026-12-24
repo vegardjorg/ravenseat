@@ -78,10 +78,11 @@ describe('ownerMessages', () => {
       user([{ type: 'tool_result', tool_use_id: 't1', content: [image, text('TOOL TEXT')] }]),
       user([{ type: 'tool_result', tool_use_id: 't2', content: 'x' }, image, text('BESIDE A RESULT')]),
       user([image, text('<system-reminder>hook text</system-reminder>')]),
+      user([text('a third'), image, text('<system-reminder>LATE HOOK</system-reminder>')]),
       user([image, text('META')], { isMeta: true }),
       user([{ type: 'unknown_block' }, text('OTHER')]),
     ].join('\n');
-    expect(CR.ownerMessages(rows, { fromStart: true, max: 20 })).toEqual(['this button is wrong', 'and this one']);
+    expect(CR.ownerMessages(rows, { fromStart: true, max: 20 })).toEqual(['this button is wrong', 'and this one', 'a third']);
   });
 
   it('keeps the total under the cap (newest kept first) and the block about 250 tokens at most', () => {
