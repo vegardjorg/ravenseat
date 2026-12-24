@@ -415,17 +415,17 @@ export function cmdWakeStep(args = {}) {
 
 /**
  * REPORT-JOIN-1: the reviews with a held report nobody has acted on, or with every report in and nobody acting, as
- * { id, held, line, once } (lib/reportJoin.js pulseItems). `once` is the pulseSaid entry: said again when it changes or
- * after an hour. `held`: a clean round of a task held back from merge (pause --merges --task), a display line and no item.
+ * { items, held }, each { id, line, once } (lib/reportJoin.js pulseItems). `once` is the pulseSaid entry: said again when it changes
+ * or after an hour. `held`: the clean rounds of tasks held back from merge (pause --merges --task), display lines and no items.
  */
 export function reviewJoinItems(queue, { heldIds = new Set(), folder = FOLDER, now = Date.now() } = {}) {
   try {
     const RJ = require('./lib/reportJoin.js');
-    return RJ.pulseItems(RJ.liveOf(folder, queue), { now, cli: CLI, holdOf: (o) => taskMergeHold(queue, o) })
-      .filter((x) => !heldIds.has(x.id))
-      .map((x) => ({ id: x.id, held: x.held, line: x.line, once: { key: `review-join ${x.id}`, sig: x.sig, kind: 'stuck' } }));
+    const all = RJ.pulseItems(RJ.liveOf(folder, queue), { now, cli: CLI, holdOf: (o) => taskMergeHold(queue, o) }).filter((x) => !heldIds.has(x.id));
+    const pick = (held) => all.filter((x) => x.held === held).map((x) => ({ id: x.id, line: x.line, once: { key: `review-join ${x.id}`, sig: x.sig, kind: 'stuck' } }));
+    return { items: pick(false), held: pick(true) };
   } catch {
-    return []; // error-ignored: the rest of the pulse
+    return { items: [], held: [] }; // error-ignored: the rest of the pulse
   }
 }
 
@@ -434,6 +434,15 @@ export function idleFor(queue, display) {
   return require('./lib/reviewIdle.js').reviewIdleItems(queue, {
     idleMin: CONFIG.stuck?.reviewIdleMin ?? 60, cli: CLI, mergeHeld: !!L.mergeHoldOf(queue), holdOf: (o) => taskMergeHold(queue, o), display,
   });
+}
+
+/**
+ * SMALL11-REST-1: a cut-off merge (lib/cutOff.js cutOffMerge, or null) of a task held back from merge gives the hold's reason in
+ * place of the merge command. Not once its commit is in the base: that merge is only finished.
+ */
+export function heldCutOff(queue, task, cut) {
+  const hold = cut && !cut.merged ? taskMergeHold(queue, task) : null;
+  return hold ? { ...cut, line: cut.line.replace(/Next: .*$/s, () => require('./lib/reviewIdle.js').holdSentence(hold)) } : cut;
 }
 
 /**
@@ -450,7 +459,7 @@ export function cutOffItems(queue, { skip = new Set(), folder = FOLDER, rows = (
     };
     const mergeOf = (o) => {
       const state = ML.readState(folder, o.id);
-      return state && CO.cutOffMerge(o, { state, running: running(o, state), branchTip: taskTip(o), inBase: (sha) => containsCommit(sha, BASE), cli: CLI });
+      return state && heldCutOff(queue, o, CO.cutOffMerge(o, { state, running: running(o, state), branchTip: taskTip(o), inBase: (sha) => containsCommit(sha, BASE), cli: CLI }));
     };
     return CO.cutOffItems(queue, { mergeOf, reportsOf, rows, tipOf: taskTip, exists: fs.existsSync, skip, now, cli: CLI });
   } catch {
@@ -464,7 +473,7 @@ function wakeRound(args) {
   const PW = require('./lib/pulseWake.js');
   const repeated = [...s.hungLines, ...(s.auto.items ?? [])];
   const once = new Map(repeated.map((l) => [l, PW.wakeKey(l)]));
-  for (const x of reviewJoinItems(s.live, { heldIds: s.heldIds }).filter((y) => !y.held)) {
+  for (const x of reviewJoinItems(s.live, { heldIds: s.heldIds }).items) {
     repeated.push(x.line);
     once.set(x.line, { key: `wake ${x.once.key}`, sig: x.once.sig, kind: 'wake' });
   }
@@ -482,7 +491,7 @@ function wakeRound(args) {
     ...s.autoRecv.lines, ...s.autoDefer.lines, ...s.sweep.lines, ...s.auto.lines, ...s.hold.lines, ...s.unblock.lines, ...s.reentryAuto.lines,
     ...autonomyLogLines({ session: 'wait-pulse' }),
   ]);
-  const lines = [...(items.length ? [`PULSE ACTION: ${items.length}`, ...items] : []), ...did, ...s.pack.lines, ...s.advReview.lines];
+  const lines = [...(items.length ? [`PULSE ACTION: ${items.length}`, ...items] : []), ...s.recvEnd.held, ...did, ...s.pack.lines, ...s.advReview.lines];
   if (lines.length) console.log(lines.join('\n'));
   for (const mark of s.recvEnd.show) mark(); // printed: only now is the receive's output marked read
   for (const mark of s.advReview.marks) mark();
@@ -512,8 +521,7 @@ function pulseRound(args, ciRecheckLine) {
     found.filter((d) => !endedIds.has(d.id) && !autoRecv.hide.has(d.id)),
     PR.runFacts(FOLDER, Date.now()),
   );
-  const allJoined = reviewJoinItems(live, { heldIds });
-  const joined = allJoined.filter((x) => !x.held);
+  const { items: joined, held: joinedClean } = reviewJoinItems(live, { heldIds });
   const head = [
     ...deliveryItems(seen, scratch, inflight.keep),
     ...joined.map((x) => x.line),
@@ -549,7 +557,7 @@ function pulseRound(args, ciRecheckLine) {
   // the tick parked or continued got an IDLE line for its old state before.
   const idleItems = idleFor(live, idleShown).filter(notNamed);
   // MERGE-HOLD-TASK-1: one display line per task held back from merge: JAMMED, else REVIEW IN, else IDLE.
-  const joinedHeld = allJoined.filter((x) => x.held && !named(x.id) && !jammed.ids.has(x.id));
+  const joinedHeld = joinedClean.filter((x) => !named(x.id) && !jammed.ids.has(x.id));
   const joinedIds = new Set(joinedHeld.map((x) => x.id));
   // HF-FLOW-A: a held task that blocks waiting tasks, said once per state as a display line (lib/pulseSaid.js).
   let heldBlocks = [];
@@ -625,7 +633,7 @@ function pulseRound(args, ciRecheckLine) {
   const autoSyncLine = pulseAutoSync(); if (autoSyncLine) lines.push(autoSyncLine);
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
-  lines.push(...inflight.receiving.map((x) => x.line), ...recvEnd.lines, ...autoRecv.lines, ...autoDefer.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
+  lines.push(...inflight.receiving.map((x) => x.line), ...recvEnd.lines, ...recvEnd.held, ...autoRecv.lines, ...autoDefer.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
   // AUTO-UNBLOCK-1: what the queue parked or continued by itself on this tick (display, never the exit code).
   lines.push(...hold.lines, ...unblock.lines, ...reentryAuto.lines, ...pack.lines, ...advReview.lines);
   // HF2-GATE: the state of a cut-off or running batch run (lib/tidy.js batchStateLine; display, never the exit code).

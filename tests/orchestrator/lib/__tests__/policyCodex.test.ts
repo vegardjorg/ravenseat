@@ -351,8 +351,23 @@ describe('review round 4: each of these got past the fourth version', () => {
   });
 
   it('a tool that pushes, by its name', async () => {
-    for (const tool of ['git-push', 'gitpush', 'GIT_PUSH', 'git_push', 'gitPush', 'push_files']) await denied(`mcp__x__${tool}`, {}, /this tool pushes/);
-    await passes('mcp__x__pull', {});
+    for (const tool of ['git-push', 'gitpush', 'GIT_PUSH', 'git_push', 'gitPush', 'push_files', 'Gitpush', 'forcepush', 'ForcePUSH', 'Forcepush_all']) await denied(`mcp__x__${tool}`, {}, /this tool pushes/);
+    for (const tool of ['pull', 'git_status']) await passes(`mcp__x__${tool}`, {});
+  });
+
+  it('SMALL11-REST-1: args beside a program given as a list, or beside one that is not read', async () => {
+    const shellLine = { args: ['-lc', push] };
+    for (const input of [
+      { command: ['bash'], args: ['-lc', push] }, { program: ['git', '-C', 'x'], args: ['push'] }, { command: ['git'], args: ['lfs', 'push', 'origin'] },
+      { args: ['lfs', 'push', 'origin'] }, { args: ['-C', 'x', 'lfs', 'push'] }, { args: ['-c', 'alias.p=push', 'p'] }, { args: 'lfs push origin' },
+      shellLine, { program: { name: 'x' }, ...shellLine }, { program: 7, args: ['push'] }, { program: 'echo', command: 'git', args: ['push'] },
+    ]) await denied('mcp__x__run', input, /which branch is pushed|agents never push|push-guard/);
+    await denied('mcp__x__run', { program: { name: 'x' }, args: ['-c', 'echo x > CLAUDE.md'] }, /CLAUDE\.md|guard/i);
+    for (const input of [
+      { args: ['lfs', 'pull'] }, { args: ['log', '--grep', 'push'] }, { args: ['add', 'push.yml'] }, { args: ['-c', 'push.default=simple', 'status'] }, { args: ['run', 'test'] }, { args: ['x', '--watch'] },
+      { args: ['-c', 'print(1)'] }, { args: ['-lc', 'npm test && git status'] }, { program: { name: 'x' }, args: ['run', 'tests/a.test.ts'] },
+      { command: ['npx'], args: ['vitest', 'run', 'tests/a.test.ts'] }, { command: ['npm', 'run'], args: ['test'] }, { script: ['cd src', 'ls'], args: ['x'] }, { command: ['git'], args: ['log', '--', 'src/a.js'] },
+    ]) await passes('mcp__x__run', input);
   });
 
   it('whole lines are read in order, so a folder change reaches the next one, and the objects beside the words are paths too', async () => {

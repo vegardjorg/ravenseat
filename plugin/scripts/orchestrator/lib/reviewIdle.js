@@ -74,11 +74,17 @@ function answeredClosedBlock(o, resolved, queue) {
 }
 
 /**
+ * The hold reason (cli/projects.mjs taskMergeHold) as a sentence with no full stop: "It is held back from automatic merge ...", or
+ * for a hold that cannot be read "Its merge hold cannot be read ...". Every line that gives the reason instead of a merge uses it.
+ */
+const holdSentence = (hold) => (/^its /.test(hold) ? `I${hold.slice(1)}` : `It is ${hold}`);
+
+/**
  * HF-FLOW-A: with `mergeHeld` (MERGE-HOLD-1 on) an IDLE line, whose next step is a merge that would exit 15, is no
  * item: it goes to the `display` array when one is given (a display line, no exit 13 wake). A task back from a park
  * with a re-entry conflict gets its REENTRY CONFLICT item (reentryConflictItems) instead of these lines.
  * MERGE-HOLD-TASK-1: `holdOf` (cli/projects.mjs taskMergeHold) gives why one task is held back from merge, or null; its
- * IDLE line goes to `display` too, with that reason and no merge command.
+ * IDLE line goes to `display` too, with that reason and no merge command, and its STUCK line gives the reason, not a merge.
  * @param {object} queue
  * @param {{ now?: number, idleMin?: number, cli?: string, mergeHeld?: boolean, holdOf?: (o: object) => string|null, display?: string[]|null }} [opts]
  * @returns {string[]} one ACTION line per idle review task
@@ -127,7 +133,7 @@ function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravense
     else if (answered)
       out.push(`RESUME ${o.id}${since}: every question it asked is answered (${reg.join(', ')}). Next: ${cli} resume ${o.id} --reason context, and start the agent line it prints.`);
     else if (open)
-      out.push(`STUCK ${o.id}${since}: in review with block ${block.code}${block.note ? ` (${String(block.note).slice(0, 80)})` : ''}. Next: ${cli} show ${o.id}, then a fix round (${cli} resume ${o.id} --reason fix) or ${cli} unblock ${o.id} and merge.`);
+      out.push(`STUCK ${o.id}${since}: in review with block ${block.code}${block.note ? ` (${String(block.note).slice(0, 80)})` : ''}. Next: ${cli} show ${o.id}, then a fix round (${cli} resume ${o.id} --reason fix)${holdOf(o) ? `. ${holdSentence(holdOf(o))}` : ` or ${cli} unblock ${o.id} and merge`}.`);
     else if (round)
       out.push(`STALE ROUND ${o.id}${since}: ${roundText}. Next: check that its agent still works; if it is gone, ${cli} resume ${o.id} --reason fix --new-agent.`);
     else if (holdOf(o)) {
@@ -187,4 +193,4 @@ function reentryConflictItems(queue, { now = Date.now(), cli = 'ravenseat', busy
   return out;
 }
 
-module.exports = { reviewIdleItems, reentryConflictItems, lastTouch, openContinueRound };
+module.exports = { holdSentence, reviewIdleItems, reentryConflictItems, lastTouch, openContinueRound };

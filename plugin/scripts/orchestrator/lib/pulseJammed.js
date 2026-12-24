@@ -24,6 +24,7 @@ const L = require('./queueLogic.js');
 const AT = require('./logic/attempt.js');
 const B = require('./logic/base.js');
 const RH = require('./logic/reviewHold.js');
+const { holdSentence } = require('./reviewIdle.js');
 
 const OWNER_CODES = new Set(['track-question', 'owner-question']);
 const MAX_NAMED = 5;
@@ -149,7 +150,7 @@ function holderItems(tasks, waiting, opts, partial = null) {
       hold,
       line:
         `JAMMED ${id}: ${where} with no agent, holds ${h.files.size} file(s)${what} that block ${h.blocked.length} waiting task(s) (${named}).${slots} ` +
-        (hold ? `It is ${hold}` : `Next: ${next.text}`),
+        (hold ? holdSentence(hold) : `Next: ${next.text}`),
     });
   }
   return { items: out, counted };

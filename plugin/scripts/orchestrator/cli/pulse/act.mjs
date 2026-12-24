@@ -106,7 +106,7 @@ export function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [],
       reviewRows = null; // error-ignored: no reviewer known to run; a live attempt or round still keeps the task
     }
     // AUTO-PARK-3 (AUTO-PARK-2 review L2): only a merge run keeps an idle task from the park; a receive run does not.
-    const facts = { now: Date.now(), heldIds, busy: busy(), merging: merging(), cli: CLI, gone, gateWaiting, unknown: heldIds, unmerged: unmergedFiles, reviewRows };
+    const facts = { now: Date.now(), heldIds, busy: busy(), merging: merging(), cli: CLI, gone, gateWaiting, unknown: heldIds, unmerged: unmergedFiles, reviewRows, mergeHoldOf: taskMergeHold };
     // A dry run on a copy first: most pulses change nothing, and then the queue is neither locked nor written.
     // PERF-SMALL-1: with nothing in review or parked (AU.idle) there is no copy at all (1.65 MB a pulse).
     const dry = AU.dryStep(queue, facts, { clone: L.cloneJson });
@@ -745,14 +745,19 @@ export function autonomyLogLines({ folder = FOLDER, now = Date.now(), session = 
  * READY TO MERGE line, are pulse items; `show` holds the calls that mark that output read (<id>.shown.json), which the
  * caller runs only after the pulse is printed. Every other end (failed, lost, any doubt) is one item in place of the
  * RUN line that names `receive --wait` (the output stays unread). `runIds` is the runs whose RUN line an item here replaces. `deps` ({ state(run),
- * output(run), mark(run, sizes) }) is for a test double. With the switch off it reads and writes nothing. Never throws.
+ * output(run), mark(run, sizes), mode, folder, ... }) is for a test double. With the switch off it reads and writes nothing.
+ * SMALL11-REST-1: a task held back from merge (`pause --merges --task`) gets no READY TO MERGE item: its line, with the hold in
+ * place of the merge command, is in `held`, which the caller only shows. Never throws.
  */
 export function autoReceiveEndStep(queue, { heldIds = new Set(), now = Date.now(), deps = null } = {}) {
-  const none = { items: [], lines: [], show: [], runIds: new Set() };
-  if (AU.modeOf(CONFIG) === 'off') return none;
-  if (fromTrackWorktree()) return none; // cicd-RV38: a track worktree writes no state
+  const none = { items: [], held: [], lines: [], show: [], runIds: new Set() };
+  const folder = deps?.folder ?? FOLDER;
+  if ((deps?.mode ?? AU.modeOf(CONFIG)) === 'off') return none;
+  if ((deps?.fromTrack ?? fromTrackWorktree)()) return none; // cicd-RV38: a track worktree writes no state
   const W = require('./lib/waitMode.js');
   const d = {
+    note,
+    logEvent,
     state: (run) => W.runState(W.runsFolder(FOLDER), run, { now }),
     queue: () => read(),
     output: (run) => PR.runOutput(FOLDER, run),
@@ -762,11 +767,11 @@ export function autoReceiveEndStep(queue, { heldIds = new Set(), now = Date.now(
   const open = (list) => (list ?? []).filter((e) => e?.kind === 'auto-receive' && e.status === 'started');
   try {
     // A cheap look first: no started entry, no lock taken (the usual pulse).
-    if (!open(AU.readState(FOLDER)).length) return none;
-    if (!AU.takeLock(FOLDER, { now })) return none; // another pulse holds it: the next pulse ends the run
+    if (!open(AU.readState(folder)).length) return none;
+    if (!AU.takeLock(folder, { now })) return none; // another pulse holds it: the next pulse ends the run
     const ended = [];
     try {
-      let state = AU.readState(FOLDER);
+      let state = AU.readState(folder);
       if (state == null) return none; // does not parse: autoReceiveStep says so, nothing is ended here (fail closed)
       // HF2-PULSE (B2e): the task as queue.json has it now, read once under the lock and after the run has ended. The
       // pulse's own read is from before: a receive that ended after it had the task still running there, so a clean
@@ -782,25 +787,27 @@ export function autoReceiveEndStep(queue, { heldIds = new Set(), now = Date.now(
         const fin = AU.receiveFinish(e, run, { text: out?.text ?? null, read: Boolean(out?.read), task, cli: CLI, now });
         if (!fin) continue;
         state = AU.withEntry(state, { ...e, ...fin.patch });
-        ended.push({ e, fin, out });
+        const hold = fin.line.startsWith('READY TO MERGE ') ? taskMergeHold(live, task) : null;
+        if (hold) fin.line = fin.line.replace(/^READY TO MERGE (.*? no reviewer to start\.).*$/s, (_, told) => `AUTO RECEIVE ${told} ${require('./lib/reviewIdle.js').holdSentence(hold)}`);
+        ended.push({ e, fin, out, hold });
       }
       if (!ended.length) return none;
-      AU.writeState(FOLDER, state); // the final states first: a throw here prints nothing and marks nothing
+      AU.writeState(folder, state); // the final states first: a throw here prints nothing and marks nothing
     } finally {
-      AU.releaseLock(FOLDER);
+      AU.releaseLock(folder);
     }
     const res = { ...none, runIds: new Set() };
-    for (const { e, fin, out } of ended) {
+    for (const { e, fin, out, hold } of ended) {
       // One item: the reviewer lines belong to their task's line. Output read already: nothing to say (WAKE-ONCE-1).
-      if (!fin.display) res.items.push([fin.line, ...fin.lift].join('\n'));
+      if (!fin.display) (hold ? res.held : res.items).push([fin.line, ...fin.lift].join('\n'));
       if (e.run) res.runIds.add(e.run);
       if (fin.show && e.run && out) res.show.push(() => d.mark(e.run, { out: out.out, err: out.err }));
-      note('receive', { task: e.task_id, head: e.head_sha, kind: fin.kind, run: e.run ?? null, outcome: fin.line });
-      logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-transition', action: fin.kind, kind: 'auto-receive', task: e.task_id, head: e.head_sha, run: e.run ?? null }]);
+      d.note('receive', { task: e.task_id, head: e.head_sha, kind: fin.kind, run: e.run ?? null, outcome: fin.line });
+      d.logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-transition', action: fin.kind, kind: 'auto-receive', task: e.task_id, head: e.head_sha, run: e.run ?? null }]);
     }
     return res;
   } catch (e) {
-    return { ...none, lines: [`(auto receive end: ${String(e?.message ?? e).split('\n')[0]}; the RUN lines stay)`] };
+    return { ...none, held: [], lines: [`(auto receive end: ${String(e?.message ?? e).split('\n')[0]}; the RUN lines stay)`] };
   }
 }
 

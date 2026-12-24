@@ -359,20 +359,23 @@ describe('MERGE-HOLD-TASK-1: REVIEW IN for a task held with --task', () => {
     agent('r2', 'reviewer-tests', last);
     await send(handBack('r1', clean));
     await send(handBack('r2', last));
-    const one = (q: object) => reviewJoinItems(q, { folder: dir, now: Date.now() + 6 * MIN })[0];
+    // The caller gets the two apart: `items` are the actions and wake, `held` is only shown.
+    const both = (q: object) => reviewJoinItems(q, { folder: dir, now: Date.now() + 6 * MIN });
+    const one = (q: object) => [...both(q).items, ...both(q).held][0];
     const held = one({ ...queue(), ...hold('A-4') });
+    expect(both({ ...queue(), ...hold('A-4') })).toEqual(kind === 'clean' ? { items: [], held: [held] } : { items: [held], held: [] });
     if (kind === 'clean') {
       // A display line (cli/pulseCheck.mjs shows it, and the event pulse leaves it out), with the reason and no merge.
       expect(held.line).toMatch(/^REVIEW IN A-4: .* It is held back from automatic merge .*asked in chat/);
       expect(held.line).not.toContain('merge A-4');
-      expect(held).toMatchObject({ id: 'A-4', held: true });
+      expect(held.id).toBe('A-4');
+      const unread = one({ ...queue(), merge_hold: { tasks: { 'A-4': { since: 'x' } } } });
+      expect(unread.line).toMatch(/\. Its merge hold cannot be read \(\S+ pause --merges --off --task A-4 lifts it\)$/);
     } else {
-      expect(held.held).toBe(false);
       expect(held.line).toMatch(/Next: \S+ review-item A-4$/);
     }
     // A hold on another task changes nothing.
     const free = one({ ...queue(), ...hold('B-1') });
-    expect(free.held).toBe(false);
     expect(free.line).toMatch(kind === 'clean' ? /Next: \S+ merge A-4$/ : /Next: \S+ review-item A-4$/);
   });
 });
@@ -494,7 +497,7 @@ describe('REPORT-JOIN-1 A: a held report is not a dead reviewer', () => {
     await send(handBack('r1', report('alpha')));
     await send(handBack('r2', report('beta')));
     const { reviewJoinItems } = (await import('../../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs')) as any;
-    const items = (min: number, q = queue(), heldIds = new Set()) => reviewJoinItems(q, { folder: dir, now: Date.now() + min * MIN, heldIds });
+    const items = (min: number, q = queue(), heldIds = new Set()) => reviewJoinItems(q, { folder: dir, now: Date.now() + min * MIN, heldIds }).items;
     expect(items(1)).toEqual([]);
     const [item] = items(6);
     expect(item.line).toMatch(/^REVIEW IN A-4: all 2 reports in for 6 min, and nobody has acted\./);

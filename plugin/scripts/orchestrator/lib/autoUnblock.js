@@ -59,6 +59,7 @@ const C = require('./logic/conflicts.js');
 const B = require('./logic/base.js');
 const AS = require('./awayStops.js');
 const AH = require('./autonomyHold.js');
+const { holdSentence } = require('./reviewIdle.js');
 
 /** The `parked.by` of a park this module made (only these are continued here). */
 const AUTO_BY = C.AUTO_PARK_BY;
@@ -762,12 +763,12 @@ function grantStartLines(queue, { cli = 'ravenseat', scratch = null } = {}) {
   return out;
 }
 
-/** The pulse lines for a park and a continue (display; the park needs no action). */
-function parkLine(p, { cli = 'ravenseat' } = {}) {
+/** The pulse lines for a park and a continue (display; the park needs no action). `hold`: why the task is held back from merge, or null. */
+function parkLine(p, { cli = 'ravenseat', hold = null } = {}) {
   if ((p.kind ?? OWNER_KIND) !== OWNER_KIND)
     return (
-      `AUTO-PARK ${p.id}: ${p.reason}. Its ${p.files.length} file(s) are released; ${cli} merge ${p.id} or ${cli} resume ${p.id} ` +
-      'takes it back with no continue.'
+      `AUTO-PARK ${p.id}: ${p.reason}. Its ${p.files.length} file(s) are released` +
+      `${hold ? `. ${holdSentence(hold)}. ` : `; ${cli} merge ${p.id} or `}${cli} resume ${p.id} takes it back with no continue.`
     );
   return (
     `AUTO-PARK ${p.id}: ${p.reason}. Its ${p.files.length} file(s) are released until the owner answers; ` +
@@ -909,13 +910,15 @@ function keptLine(k) {
 }
 
 /** Round 3: the pulse line for a parked task whose agent came back (display). */
-function clearedLine(c, { cli = 'ravenseat' } = {}) {
+function clearedLine(c, { cli = 'ravenseat', hold = null } = {}) {
   const auto = C.isAutoPark({ parked: c.parked });
   const until = !auto
     ? `${cli} continue ${c.id}`
     : CONTINUE_KINDS.has(c.parked.wait_kind ?? OWNER_KIND)
       ? "the owner's answer"
-      : `${cli} merge ${c.id} or ${cli} resume ${c.id}`;
+      : hold
+        ? `${cli} resume ${c.id}. ${holdSentence(hold)}`
+        : `${cli} merge ${c.id} or ${cli} resume ${c.id}`;
   return `GONE MARK CLEARED ${c.id}: its agent is alive again; it stays parked (its files released) until ${until}.`;
 }
 
@@ -984,6 +987,7 @@ function unreadLine(ids) {
  *   unknown?: Iterable<string>, unmerged?: ((o: object) => string[]|null)|null }} [facts] `gone` null: the GONE facts
  *   could not be read (no mark changes); `unknown`: the tasks the facts left out (the owner holds them), whose marks
  *   stay; `unmerged`: the branch diff reader of parkGuard (missing: nothing is parked, an AUTO-PARK HELD line says why).
+ *   `mergeHoldOf(queue, task)` (cli/projects.mjs taskMergeHold): why a task is held back from merge, given in place of the merge command.
  */
 function step(
   queue,
@@ -998,9 +1002,11 @@ function step(
     unmerged = null,
     reviewRows = null,
     merging = null,
+    mergeHoldOf = () => null,
   } = {},
 ) {
   const iso = new Date(now).toISOString();
+  const holdFor = ({ id }) => mergeHoldOf(queue, queue.tasks.find((o) => o.id === id));
   if (typeof busy === 'function') busy = busy();
   if (typeof merging === 'function') merging = merging();
   const gm = markGone(queue, gone, { now: iso, gateWaiting, unknown, detail: true });
@@ -1030,11 +1036,11 @@ function step(
     lines: [
       ...(gm.unread.length ? [unreadLine(gm.unread)] : []),
       ...gm.kept.map(keptLine),
-      ...gm.cleared.map((c) => clearedLine(c, { cli })),
+      ...gm.cleared.map((c) => clearedLine(c, { cli, hold: holdFor(c) })),
       ...ended.map((e) => endWaitLine(e, { cli })),
       ...reclaimed.map((id) => reclaimLine(id, { cli })),
       ...continueLines(cont, { cli, lateWaits: false }),
-      ...parked.map((p) => parkLine(p, { cli })),
+      ...parked.map((p) => parkLine(p, { cli, hold: holdFor(p) })),
       ...plan.held.map(heldLine),
       ...plan.skipped.map((s) => skippedLine(s, { cli })),
     ],

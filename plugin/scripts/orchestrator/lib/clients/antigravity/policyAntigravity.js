@@ -174,8 +174,8 @@ function alternatives(glob) {
   return list;
 }
 /**
- * Does a glob of a search match a state file without spelling its name (`-g '[q]ueue.json'`, `-g '{queue,x}.json'`)? One with no
- * letter before the extension (`*.json`) is any file and does not count.
+ * Does a glob of a search match a state file without spelling its name (`-g '[q]ueue.json'`, `-g '{queue,x}.json'`, `-g '?????.json'`)?
+ * One with only stars before the extension (`*.json`, `data/**`) is any file and does not count.
  */
 function globsState(text) {
   if (!/\b(?:rg|grep)\b/i.test(text)) return false;
@@ -184,7 +184,7 @@ function globsState(text) {
     const all = alternatives(glob);
     if (!all) return true;
     return all.map((g) => g.split('/').at(-1)).some((g) => {
-      const isBroad = !/[a-z]/i.test(g.replace(/\[[^\]]*\]/g, '').replace(/\.[^.]*$/, ''));
+      const isBroad = /^[*.]*$/.test(g.replace(/\.[^.]*$/, ''));
       return !isBroad && stateFileNames().some((name) => SR.globBaseToRegex(g).test(name));
     });
   });

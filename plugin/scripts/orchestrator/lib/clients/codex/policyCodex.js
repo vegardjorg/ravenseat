@@ -80,7 +80,8 @@ const LINE_ARG = /^(?:commands?|cmds?|script|chars|(?:command|cmd)[_-]?lines?)$/
 const ARGS_ARG = /^(?:args|argv|arguments)$/i;
 const PROGRAM_ARG = /^(?:program|executable|exe|binary)$/i;
 const SPAWN = /(?:^|[._])spawn_agents?(?:_|$)/i;
-const PUSH_TOOL = /(?:^|[_-]|git)push|(?:^|[_-]|GIT)PUSH|Push/;
+/** "push" at the start of a word of the name, or in any case at the end of one (Gitpush, forcepush). */
+const PUSH_TOOL = /(?:^|[_-]|git)push|(?:^|[_-]|GIT)PUSH|Push|[pP][uU][sS][hH](?![a-zA-Z0-9])/;
 /**
  * The known tools that only read, by the last part of the name (mcp__server__tool): exact names, so a tool that is not here
  * (search_and_replace) is judged as one that writes.
@@ -127,23 +128,36 @@ function linesOf(key, value) {
   return [...(words.length ? [lineOf(words)] : []), ...(areLines ? [words.join('\n')] : []), ...value.filter(isObject).flatMap((item) => linesOf(key, item))];
 }
 
+/** A shell's flag with a line after it. */
+const SHELL_FLAG = /^(?:-[a-z]*c|\/c|-command)$/i;
+/** Would git push with this line? By its verb, `lfs push` or an alias on the line. */
+function gitPushes(line) {
+  const git = SC.commandList(line).commands.map((c) => SC.gitInvocation(c.t, c.i0)).filter(Boolean);
+  return SC.looksLikePush(line) || git.some((g) => g.sub === 'push' || (g.sub === 'lfs' && g.args.find((w) => !w.startsWith('-')) === 'push'));
+}
 /**
- * The line of a program whose arguments stand under a key of their own (`command: "bash", args: ["-lc", "..."]`). With no program
- * named they can be git's words, so they count when git would push with them.
+ * The lines of a program whose arguments stand under a key of their own (`command: "bash", args: ["-lc", "..."]`, or the program as
+ * a list). With no program that can be read, the words can be git's or a shell's: they count when git would push with them, or when
+ * they hold a shell's flag for a line, so that the line is judged. Any other words are left to the check of the paths in them.
  */
-function programLine(args) {
+function programLines(args) {
   const [, value] = Object.entries(args).find(([key]) => ARGS_ARG.test(key)) ?? [];
   const words = Array.isArray(value) ? lineOf(plainIn(value)) : typeof value === 'string' ? value : '';
   if (!words) return [];
-  const program = Object.entries(args).find(([key, text]) => (PROGRAM_ARG.test(key) || LINE_ARG.test(key)) && typeof text === 'string' && text.trim());
-  if (program) return [`${program[1]} ${words}`];
-  return SC.looksLikePush(`git ${words}`) ? [`git ${words}`] : [];
+  const programs = Object.entries(args)
+    .filter(([key]) => PROGRAM_ARG.test(key) || LINE_ARG.test(key))
+    .map(([, named]) => (Array.isArray(named) ? plainIn(named) : typeof named === 'string' ? [named] : []))
+    .map((parts) => (parts.length === 1 ? parts[0].trim() : /\s/.test(parts[0] ?? '') ? '' : lineOf(parts))) // whole lines are no program
+    .filter(Boolean);
+  if (programs.length) return programs.map((program) => `${program} ${words}`);
+  const inShell = Array.isArray(value) ? plainIn(value).filter((w, i, all) => SHELL_FLAG.test(all[i - 1] ?? '') && /\s/.test(w)) : [];
+  return [...(gitPushes(`git ${words}`) ? [`git ${words}`] : []), ...inShell];
 }
 
 /** The command lines in a tool call's arguments, at any depth. */
 function linesIn(args) {
   const inside = Object.entries(args).flatMap(([key, value]) => (LINE_ARG.test(key) ? linesOf(key, value) : isObject(value) ? linesIn(value) : []));
-  return Array.isArray(args) ? inside : [...inside, ...programLine(args)];
+  return Array.isArray(args) ? inside : [...inside, ...programLines(args)];
 }
 
 /** The arguments without those command lines: what is left can be a path. A line of one word stays, since it can be one too. */
