@@ -55,13 +55,13 @@ action is not in it until `ravenseat unblock`. While you search, Next up shows o
 search keeps and says how many it hides ("1 hidden by the search"). Click a card for its mission, owned
 files, cost and the actions for its status (see [task detail](guide.md#task-detail)).
 
-<p align="center"><img src="../../assets/screenshots/light-06-waiting-on-you.jpg" alt="Owner questions with recommendations and an Answer button" width="800"></p>
+<p align="center"><img src="../../assets/screenshots/light-06-waiting-on-you.jpg" alt="One question in Decisions: the recommendation, what each choice leads to and the answer buttons" width="800"></p>
 
 **Waiting on you.** The button at the top opens **Decisions**, where everything only you can decide is answered:
 questions from agents (with their recommendation), owner tasks and conditions. It carries the board's only count of
 what waits. Each question reads like a question in a chat: the question first, the recommendation in its own
 highlighted block right under it, then why it is asked and one muted line with what the answer unlocks, the waiting
-tasks and the source, and last the answers: **As recommended** (one click) or **Other decision** (a text field). An
+tasks and the source, and last the answers: **As recommended** (one click) or **Other / Comment** (a text field). An
 owner task is done, not answered: **Mark done**, with an optional note. Answer on the board, and the orchestrator picks
 up the answer and unblocks the tasks.
 
@@ -104,23 +104,29 @@ choices sit in Focus settings, a fold below the lists.
 starts, what is left) with buttons that settle it. The forecast under the In focus list says when the remaining tasks
 are done.
 
-<p align="center"><img src="../../assets/screenshots/light-13-checks.jpg" alt="The Checks tab: what the project has for checking its code, and suggestions for what to add" width="800"></p>
+<p align="center"><img src="../../assets/screenshots/light-13-checks.jpg" alt="The Checks tab, In place: what the project already has for checking its code" width="800"></p>
 
-**Checks.** Cards for what your project already has for checking its code, and suggestions for what to add, grouped
-by category with the most important first in each group. It is read from your files, so it shows what is set up, not
-that it works. "How it works" at the top shows the four steps: a suggestion's button adds an investigation to the queue
-(the click is your yes), the investigation ends in a plan and changes no files, you choose which steps become tasks,
-and nothing is built before you approve it; some need no agent and turn a check on with one click. A tally under the
-header counts the open suggestions per level (High, Medium, Low; a zero count is muted), and each card's level is a
-pill in the same color: red for high, orange for medium, yellow for low. The Important box leads to its cards, and placeholders hold the cards' place while the tab reads the project. A small red dot on the tab shows while an important suggestion is open, and "Set aside" keeps a card away
-until you bring it back. The guard registry and the failures that repeat are on the same tab. Every card and rule:
-[The Checks tab](checks.md).
+**Checks.** What your project already has for checking its code, and suggestions for what to add, in four tabs:
+**Suggestions** (a table, the highest level first), **In place**, **Guards and failures** and **Secret reads**. It is read from your files, so it shows what is set up, not
+that it works. A suggestion's button adds an investigation to the queue (the click is your yes), the investigation ends
+in a plan and changes no files, you choose which steps become tasks, and nothing is built before you approve it; some
+need no agent and turn a check on with one click. A line above the table counts the open suggestions per level, and
+each row's level is a pill: red for high, orange for medium, yellow for low. The guard registry and the failures that
+repeat are under **Guards and failures**. Every part and rule: [The Checks tab](checks.md).
 
-<p align="center"><img src="../../assets/screenshots/light-04-statistics.jpg" alt="Statistics: throughput, cycle time, estimate accuracy and cost" width="800"></p>
+<p align="center"><img src="../../assets/screenshots/light-36-plugins.jpg" alt="The Plugins tab: the installed plugins, adding one from a link and creating your own" width="800"></p>
+
+**Plugins.** The plugins this project has installed, a field for adding one from a link, and a way to create your own.
+What a plugin can do, and what it can reach: [Plugins](queue/plugins.md).
+
+<p align="center"><img src="../../assets/screenshots/light-04-statistics.jpg" alt="Statistics: the key numbers on top, panels from a plugin and the first cost charts" width="800"></p>
 
 **Statistics and cost.** Five numbers on top (cost per merged change, finished against new, right first time, waiting
-on you, weekly quota), then four folds: Cost and tokens, Flow, Quality and Machine. Each chart asks one question and
-has a "Does this look bad?" line that opens the matching setting. This is where you see whether the queue earns its keep.
+on you, weekly quota), then four tabs: Cost and tokens, Flow and speed, Quality and autonomy, and Machine and health.
+Each chart asks one question and has a "Does this look bad?" line that opens the matching setting. This is where you
+see whether the queue earns its keep.
+
+<p align="center"><img src="../../assets/screenshots/light-38-statistics.jpg" alt="Statistics, Cost and tokens: cost per day and per merged task, and where the money goes" width="800"></p>
 
 The plan register, the priority map, dark mode and the settings panel are shown in
 [the board in detail](guide.md#the-board-in-detail).
@@ -268,8 +274,7 @@ The Queue workspace has these tabs:
   more came in than was finished two weeks running), **Right first time**, **Waiting on you** (the median answer time
   of owner questions and the oldest open one; with too few answers it says so) and **Weekly quota** (the
   share of the 7-day limit used against the share of the week gone, from the status line's reading). Then the forecast
-  line and four folds, each with a heading (open on a wide screen; on a narrow one only Cost and tokens is open, and
-  the board remembers what you open or close). **Print report**, next to the 7d, 14d and 28d buttons, opens the
+  line and four tabs. **Print report**, next to the 7d, 14d and 28d buttons, opens the
   browser's print dialog with every section for that window (choose Save as PDF there for a file):
   - **Cost and tokens:** cost per day, the token mix per day in USD (input, output, cache read, cache write, priced
     per model and per cache write type, so it adds up to the measured cost), the cost per phase and class with the fix
@@ -279,7 +284,7 @@ The Queue workspace has these tabs:
     track against the compaction cap (it follows `autoCompactWindow` in the Claude Code settings, 300k when unset), the
     usage today and the section **Agents last 14 days: models, tools and errors** (only tools with an error rate over
     5 %, the same numbers as `ravenseat cost`).
-  - **Flow:** done per day (day and night; night is a muted blue, purple is only for D+), added versus finished, time
+  - **Flow and speed:** done per day (day and night; night is a muted blue, purple is only for D+), added versus finished, time
     per class against the estimate, the table **Blockers** over the page window (the same numbers as `ravenseat blockers`)
     and **How much runs without you?** (owner interventions per 10 merged, verified tasks per intervention, the longest
     stretch without the owner, failures corrected without the owner, pushes per week).
@@ -290,7 +295,7 @@ The Queue workspace has these tabs:
     the fix rounds name a reviewer, one line says so in place of the reviewer chart. **Are the checks worth their time?**
     (per command: runs, red, flaky, typical and slow time, time per catch, and a verdict: flaky, or silent after 50 or
     more runs with no red one). A silent check may guard a rare fault: verify it with a red-case test.
-  - **Machine:** free memory and limited or stopped starts per day from the load rows, the gate queue wait per day
+  - **Machine and health:** free memory and limited or stopped starts per day from the load rows, the gate queue wait per day
     (p50 and p95), the gate time against how many tracks ran at once, the check load per command (a slower check or a
     busy machine), and at the bottom the guard decisions. With
     `metrics.machineSampleMin` above 0 (default `0`, off) the board also writes a machine sample (free memory, CPU,
@@ -307,11 +312,11 @@ The Queue workspace has these tabs:
 - A built card gets the badge **Merged, not verified** when no gates, done command or agent review ran, and **Audited**
   when only an agent review ran ([When a project has no checks](queue.md#when-a-project-has-no-checks)).
 
-<p align="center"><img src="../../assets/screenshots/light-16-statistics-flow.jpg" alt="Statistics, Flow: done per day, added against finished, time per class and the blockers table" width="800"></p>
+<p align="center"><img src="../../assets/screenshots/light-16-statistics-flow.jpg" alt="Statistics, the Flow and speed tab" width="800"></p>
 
 <p align="center">
-  <img src="../../assets/screenshots/light-17-statistics-quality.jpg" alt="Statistics, Quality: right the first time, gate health and the findings log" width="400">
-  <img src="../../assets/screenshots/light-18-statistics-machine.jpg" alt="Statistics, Machine: free memory, gate queue wait and the guard decisions" width="400">
+  <img src="../../assets/screenshots/light-17-statistics-quality.jpg" alt="Statistics, the Quality and autonomy tab" width="400">
+  <img src="../../assets/screenshots/light-18-statistics-machine.jpg" alt="Statistics, Machine and health: starts held back by memory, the wait for a check slot and check time by parallel tracks" width="400">
 </p>
 
 **The task panel.** A click on a card (or Enter on its title) opens its panel. It reads top down: the title, a short
@@ -495,43 +500,42 @@ tasks and gives the `/add-to-queue` line to copy, with the checks before packing
 that is not shaped yet says so under Tasks. When a task of the plan sits in a focus step, the tasks say **In focus
 through step Tn**.
 
-**More views**, at the end of the tab row, holds the **Overview** and the maps. **Overview** has one card per area,
+**Tools**, at the end of the tab row, holds the **Overview** and the maps. **Overview** has one card per area,
 what is being worked on now and what waits on you. An area card shows its entry count, a priority bar and a maturity bar, how much is built and the
 warning counts that are over 0. Each bar segment carries a symbol and its count (the word is in the tooltip), and one
 shared legend above the cards explains the symbols and colors: priority is primary for Now, the warn tone for Owner
 and neutral for Later (never red, which means an error), the same colors as in the list, the tree map and the
 dependencies of Plan entries. **Details** under each card lists every group with its word
 and count; a click on the card opens Plan entries filtered on the area. **Plan entries** shows the entries as a list (the Priority map, Tree map and Dependencies
-are under More views), with the toolbar's search, Filter, Sort and **Clean up plans** ([below](#clean-up-plans-and-add-to-queue); no left filter column) and the details of the selected entry, and **Open the plan page** for the reading
-view of the same entry. **Documents and agreements**, **Legal**, **Decisions** and **Launch**
-show the documents, the legal points, the owner decisions and what stands between the plan and launch.
+are under Tools), with the toolbar's search, Filter, Sort and **Clean up plans** ([below](#clean-up-plans-and-add-to-queue); no left filter column) and the details of the selected entry, and **Open the plan page** for the reading
+view of the same entry. **Documents and agreements**, **Legal** and **Launch**
+show the documents, the legal points and what stands between the plan and launch. Owner questions are in the Decisions room.
 
 <p align="center"><img src="../../assets/screenshots/light-32-plan-entries.jpg" alt="Plan entries with the details of the selected entry: priority, maturity and the start line" width="800"></p>
 
 <p align="center">
-  <img src="../../assets/screenshots/light-07-plans-overview.jpg" alt="More views, Overview: one card per area with priority and maturity bars" width="400">
-  <img src="../../assets/screenshots/light-09-priority-map.jpg" alt="More views, Priority map: plan entries per area and priority column" width="400">
+  <img src="../../assets/screenshots/light-07-plans-overview.jpg" alt="Tools, Overview: one card per area with priority and maturity bars" width="400">
+  <img src="../../assets/screenshots/light-09-priority-map.jpg" alt="Tools, Priority map: plan entries per area and priority column" width="400">
 </p>
 
 <p align="center">
-  <img src="../../assets/screenshots/light-10-plan-tree-map.jpg" alt="More views, Tree map: areas sized by the estimate and filled by how much is built" width="400">
-  <img src="../../assets/screenshots/light-33-plan-dependencies.jpg" alt="More views, Dependencies: the selected entry with its neighbors" width="400">
+  <img src="../../assets/screenshots/light-10-plan-tree-map.jpg" alt="Tools, Tree map: areas sized by the estimate and filled by how much is built" width="400">
+  <img src="../../assets/screenshots/light-33-plan-dependencies.jpg" alt="Tools, Dependencies: the selected entry with its neighbors" width="400">
 </p>
-
-<p align="center"><img src="../../assets/screenshots/light-34-plans-decisions.jpg" alt="Plans, Decisions: the owner questions with filters, and the selected one with its recommendation and answers" width="800"></p>
 
 The gear holds the settings and the help. A second click on the gear while Settings is open closes the panel, as
 Close does. **How to use the board**, the mode line, the banner for weakened guards and **Find a setting** sit at the
-top, seen from every tab; under them the settings are in six tabs named after what you want to do:
+top, seen from every tab; under them the settings are in four tabs named after what you want to do, with links to the **Safety options** and **Plugins** pages:
 
 | Tab | What is in it |
 |---|---|
-| **Cost and speed** | Limits and cost (concurrent tracks, daily quota, night run, the agents' context), Machine load, **Auto-accept proposals** |
-| **Checks** | Gates (the gate time limits among them), Tests and evidence, the **Show the Checks tab** switch, Checks tab and learning |
-| **Safety** | File and read guards, Command and secret guards, Private and sharing, History and storage, **Undo last** |
-| **Agents and review** | **Helper agents**, Review and agents, **Add a custom helper**, Scope and catalog |
-| **Git and push** | Project and git, Merge and push (who pushes, pull requests, migrations), **Tidy**, **Setup** and **Rules from the skill** |
-| **Chat and board** | **Guidance**, Board and advice (owner questions, writing style), Theme, **Columns**, Plans and focus, the read-only **Modules**, **Cloud**, and **Logo and mascot** last, at the very bottom of Settings |
+| **Run & Cost** | **Models**, Limits and cost (concurrent tracks, daily quota, night run, the agents' context), Machine load, **Other clients**, **Auto-accept proposals**, **Helper agents**, **Adversarial review**, Review and agents, Scope and catalog |
+| **Quality & Safety** | Gates (the gate time limits among them), Tests and evidence, the **Show the Checks tab** switch, Checks tab and learning, File and read guards, Command and secret guards, Permission prompts |
+| **Git & Push** | Project and git, Merge and push (who pushes, pull requests, migrations), **Tidy**, Private and sharing, History and storage, **Undo last** |
+| **Board & Interface** | **Guidance**, Board and advice (owner questions, writing style), Theme, Plans and focus, **Keyboard shortcuts**, **Cloud**, and **Logo and mascot** last |
+
+Under the tabs, one closed fold, **Diagnostics & config file**, holds **Add a custom helper**, the helper runs,
+**Modules**, **Setup**, **Rules from the skill** and the rows that are read only or changed in the file.
 
 **Find a setting** searches every tab at once: the title, the key, the group, the explanation and the plain words a
 new user types for each row (`lib/settings/keywords.json`: "money" finds the daily quota, "timeout" the gate time
@@ -556,26 +560,25 @@ the command that writes it where there is one (`ravenseat kickstart gates --appl
 packs --apply` for the review packs), else the file and the key. Choices say what they do ("Stop until you decide",
 "Warn only", "Ask me first"); the stored values are the same as before.
 
-<p align="center"><img src="../../assets/screenshots/light-11-settings.jpg" alt="Settings on the Cost and speed tab: limits and cost, with Save per row" width="800"></p>
+<p align="center"><img src="../../assets/screenshots/light-11-settings.jpg" alt="Settings on the Run & Cost tab: models and limits" width="800"></p>
 
 <p align="center">
-  <img src="../../assets/screenshots/light-23-settings-checks.jpg" alt="Settings, Checks tab: gates, tests and evidence" width="400">
-  <img src="../../assets/screenshots/light-24-settings-guards.jpg" alt="Settings, Safety tab: file, read, command and secret guards" width="400">
+  <img src="../../assets/screenshots/light-23-settings-checks.jpg" alt="Settings, the Quality & Safety tab" width="400">
+  <img src="../../assets/screenshots/light-24-settings-guards.jpg" alt="Settings, the Safety options page" width="400">
 </p>
 
 <p align="center">
-  <img src="../../assets/screenshots/light-25-settings-agents.jpg" alt="Settings, Agents and review tab: the helper agents and review" width="400">
-  <img src="../../assets/screenshots/light-26-settings-project.jpg" alt="Settings, Git and push tab: project and git, merge and push" width="400">
+  <img src="../../assets/screenshots/light-25-settings-agents.jpg" alt="Settings, Run & Cost tab: the helper agents" width="400">
+  <img src="../../assets/screenshots/light-26-settings-project.jpg" alt="Settings, Git & Push tab: project and git, merge and push" width="400">
 </p>
 
 <p align="center">
-  <img src="../../assets/screenshots/light-27-settings-tidy.jpg" alt="Settings, Git and push tab: the Tidy rows for merged worktrees and branches" width="400">
-  <img src="../../assets/screenshots/light-28-settings-board.jpg" alt="Settings, Chat and board tab: theme, guidance and columns" width="400">
+  <img src="../../assets/screenshots/light-27-settings-tidy.jpg" alt="Settings, Git & Push tab: Tidy with nothing to tidy, and Undo last" width="400">
+  <img src="../../assets/screenshots/light-28-settings-board.jpg" alt="Settings, Board & Interface tab: guidance and owner questions" width="400">
 </p>
 
 The tabs are a real tab list: one tab stop, the arrow keys, Home and End move between them, and the board remembers
-the last one per browser (an old saved General opens Cost and speed, an old Helper agents opens Agents and review; without
-browser storage it opens on the first tab). **Auto-accept proposals** has the switch, the classes K and U, max
+the last one per browser (an old saved tab that no longer exists, or no browser storage, opens the first tab). **Auto-accept proposals** has the switch, the classes K and U, max
 estimate and max value, saved together through `ravenseat proposals auto` via `/api/proposals`, and the log of what
 was auto-accepted with an Undo button per row, `/api/proposals-undo` = `ravenseat proposals undo <id>`; see
 [queue.md](queue.md#auto-accept-of-proposals).**Helper agents**: one row per [helper agent](orchestration.md#helper-agents) with what it does, when it runs
@@ -765,6 +768,8 @@ to see the cards it counts.
 
 ## Timeline
 
+<p align="center"><img src="../../assets/screenshots/light-37-timeline.jpg" alt="The Timeline: what finished in the last day and the focus steps ahead" width="800"></p>
+
 A tab with the plan from `ravenseat schedule` (`GET /api/schedule`, cached a minute). What finished in the last 6 hours
 (**Show the whole last day** shows the rest, and this browser remembers it) and what runs come first, then one row per focus step (or per project). Bars give a rough band, never a promised time;
 a wait on you is hatched, a review is the thin end of a bar, and tasks that cannot start are listed by reason, the
@@ -920,9 +925,9 @@ hides what is off:
 Each module has a row with its switch in the gear's categories (Plans and focus and Board and advice, both in the Chat
 and board tab; `/api/setting`, the same as `ravenseat settings set features.<name> on|off`). The board reads
 queue.config.json when it starts, so restart it after a change. A module without such a row (from an older server) is
-listed in the read-only **Modules** section of the Chat and board tab instead, never in both.
+listed in the read-only **Modules** section of the **Diagnostics & config file** fold instead, never in both.
 
-The cloud is the exception, because the board has its own section for it. The gear's **Cloud** section (Chat and board tab) has one switch for all
+The cloud is the exception, because the board has its own section for it. The gear's **Cloud** section (Board & Interface tab) has one switch for all
 of it (the same as `ravenseat cloud on|off`) and needs no restart. Off, nothing about the cloud shows. On, the section also
 has the Cloud tab and the settings from `ravenseat cloud settings`.
 
@@ -989,7 +994,7 @@ in the gear is locked.
 
 **Logo or mascot.** The Ravenseat logo is the default picture: as tall as row 1 of the top, quiet, and row 2 runs
 from the left edge under it. **Show the mascot instead of the logo** under Logo and mascot (the last section of the
-gear's Chat and board tab) switches to the mascot (`/logo`), per browser: it spans both rows (row 2 then starts after it, and
+gear's Board & Interface tab) switches to the mascot (`/logo`), per browser: it spans both rows (row 2 then starts after it, and
 the top keeps its height) and it is the only figure that talks. The modes above decide how much it talks.
 
 **Hiding the picture.** Off keeps the picture. To remove it completely in one browser, click **Hide the picture
