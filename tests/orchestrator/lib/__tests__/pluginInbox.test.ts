@@ -8,7 +8,6 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
@@ -47,8 +46,13 @@ const QUEUE = () => ({
 /** The events of all that is in a queue, as the reader finds them (lib/queueDiff.js), and the one of a question or a task. */
 const eventsOf = (queue: Any): Any[] =>
   QD.diff({ mark: '', tasks: {}, archived: {}, open: [], resolved: [], plans: null }, { queue, plans: null, mark: 'now' }).events.filter((e: Any) => ['question.opened', 'task.created'].includes(e.name));
-/** Writes the questions of p.queue to its queue file, which the reader looks at. */
-const putQuestions = ({ folder, queue: { question, resolved, resolutions } }: Any) => void seedQueue(folder, { mode: 'lite', extra: { question, resolved, resolutions } });
+/** The queue a reader looks at, in memory: p.queue as it was at the last put(). */
+const readerQueue = (p: Any) => {
+  let n = 0;
+  const look = () => ({ queue: structuredClone(p.queue), plans: null, mark: `write ${++n}` });
+  let seen = look();
+  return { readQueue: () => seen, put: () => void (seen = look()) };
+};
 const eventOf = (queue: Any, id: string) => eventsOf(queue).find((e) => (e.data.question ?? e.task) === id);
 
 /** A data folder with a queue, a paired user and codes for what is open. */
@@ -751,16 +755,15 @@ describe('a code stands only for the text that is sent with it', () => {
     expect(send()).toEqual(event);
   });
 
-  /** A paired plugin and the reader with a queue file; send(ms) looks once, ms later. */
+  /** A paired plugin and a reader; look(ms) looks once, ms later. */
   const reading = () => {
     const p = setup();
-    const put = () => putQuestions(p);
-    put();
+    const { readQueue, put } = readerQueue(p);
     const log = path.join(p.folder, 'time-log.jsonl');
     fs.writeFileSync(log, '');
     const s: Any = { ...p, put, clock: Date.now(), sent: [] as Any[], exit: 0 };
     const pump = PP.makePump({
-      root: p.folder, folder: p.folder, log, now: () => s.clock,
+      root: p.folder, folder: p.folder, log, now: () => s.clock, readQueue,
       hooks: () => ({ 'question.opened': [{ plugin: 'chat', cmd: ['node', '.ravenseat/hooks/chat/run.js'], timeoutSec: 5, required: false, may: ['owner-answer'] }] }),
       runOne: async (_w: Any, batch: Any) => (s.sent.push(...batch.events), { exit: s.exit, timedOut: false, durationSec: 0, tail: [], refused: null, stdout: '' }),
     });
@@ -841,9 +844,8 @@ describe('a reader that gets old while a plugin listens', () => {
     expect(await p.reader()).toBe('quiet');
     // With news all the time it is never quiet, so it ends by its age.
     let clock = Date.now();
-    const put = () => putQuestions(p);
-    put();
-    const pump = PP.makePump({ root: p.folder, folder: p.folder, log: p.log, now: () => clock, hooks: () => p.hooks, runOne: async () => OK });
+    const { readQueue, put } = readerQueue(p);
+    const pump = PP.makePump({ root: p.folder, folder: p.folder, log: p.log, readQueue, now: () => clock, hooks: () => p.hooks, runOne: async () => OK });
     expect(pump.tick()).toBeNull();
     clock += PP.LIFE_MS;
     p.queue.question['Q-9'] = { text: 'Ship it?' };

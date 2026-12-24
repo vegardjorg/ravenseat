@@ -446,12 +446,12 @@ function runBatch(watcher, batch, via, { root, env = process.env, run = runProgr
 
 /**
  * The reader's work, without its process: tick() looks once. Tests drive it with their own clock and run.
- * @param {{ root: string, folder: string, log: string, hooks: () => object, runOne?: Function, start?: Function, direct?: object, now?: () => number }} o
+ * @param {{ root: string, folder: string, log: string, hooks: () => object, runOne?: Function, start?: Function, direct?: object, now?: () => number, readQueue?: Function }} o
  *   hooks: the config's hooks object, read on every tick, null when it cannot be read; runOne(watcher, batch, via, onStop):
  *   runBatch, onStop takes the function that ends the run at once; start: pluginActions.start; direct:
- *   more options of pluginPush.js pushFor (tests)
+ *   more options of pluginPush.js pushFor (tests); readQueue: queueDiff.js read
  */
-function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, direct = {}, now = Date.now }) {
+function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, direct = {}, now = Date.now, readQueue = QD.read }) {
   const began = now();
   const plugins = new Map();
   const runs = new Set();
@@ -522,7 +522,7 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
     const sig = QD.signature(folder);
     if (sig === queueSeen && watching.every((p) => p.copyRead?.mark === queueMark)) return;
     queueSeen = null;
-    const queue = QD.read(folder);
+    const queue = readQueue(folder);
     if (!queue) return; // half written or locked: nothing is known, so it is read again at the next look
     if (queueMark !== null && queue.mark !== queueMark) newsAt = now();
     queueMark = queue.mark;
@@ -654,7 +654,7 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
   const withInbox = (p, body) => {
     p.batch.inbox = null;
     if (!hasPower(p.watcher.may, IB.WORD)) return body;
-    const x = IB.forBatch(folder, p.watcher.name, body.events, QD.read(folder)?.queue ?? null);
+    const x = IB.forBatch(folder, p.watcher.name, body.events, readQueue(folder)?.queue ?? null);
     p.batch.inbox = x?.inbox ?? null;
     return x ? { ...body, events: x.events, inbox: x.inbox } : body;
   };
