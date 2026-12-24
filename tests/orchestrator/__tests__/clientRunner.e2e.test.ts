@@ -171,6 +171,25 @@ else console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: 
 
       expect(s.helper).toBe('1');
 
+      // HOST-REV-2: ravenseat wait says the one that ended, once, and nothing about the one that still runs.
+      const folder = path.join(dir, 'queue');
+      const config = path.join(folder, 'queue.config.json');
+      fs.mkdirSync(folder);
+      fs.writeFileSync(config, JSON.stringify({ baseBranch: 'main', mode: 'lite', gates: { quick: [], full: [] } }));
+      const at = new Date().toISOString();
+      seedQueue(folder, {
+        projects: {},
+        tasks: [{ id: 'T1', title: 'T1', domain: 'd', class: 'K', status: 'review', started: at, review_at: at, review_package: dir, branch: 'queue/T1', mission: 'm', value: 5, content_min: 60, migr_tens: 0, depends_on: [], waiting_on: [], owned_files: ['new.txt'], added_by: 'owner', added_at: at }],
+      });
+      const env = cleanGitEnv({ QUEUE_FOLDER: folder, QUEUE_CONFIG: config, QUEUE_ROOT: dir, QUEUE_GIT: dir, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts') });
+      const wait = (hours: string) => spawnSync(process.execPath, [RAVENSEAT, 'wait', '--timeout', hours], { env, cwd: dir, encoding: 'utf8', windowsHide: true });
+      const said = wait('0.01');
+      expect(said.stdout, said.stderr).toContain(`REVIEWER DONE T1 reviewer: it answered. Next: read ${report} (1 other reviewer of T1 still running)`);
+      expect(said.status).toBe(0);
+      await breathe();
+      expect(wait('0.001').stdout).not.toContain('REVIEWER');
+      await breathe();
+
       // The next receive replaces the prompt's run file: the old runner stops its own client and ends.
       const { pid } = noted('hangs.json');
       const runner = state().pid;
