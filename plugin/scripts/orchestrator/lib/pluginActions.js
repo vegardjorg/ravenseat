@@ -167,12 +167,18 @@ function ownerField(key, value) {
   return null;
 }
 
-/** The same for the JSON a command is given: in an argument, in `--field name=value`, or in the file after `--file`. */
-function ownerInJson(args, cwd) {
+/**
+ * The same for the JSON a command is given: in an argument, in `--field name=value`, or in the file after `--file`.
+ *
+ * strict: for a caller that is no plugin (approval/hostOwner.js). added_by at add counts too, since add keeps the one in the
+ * JSON there. A byte order mark is read past, as edit-many does. A --file that is there and cannot be read here, or is no
+ * plain file, gives '--file': a pipe is never read, since the command would then find it empty.
+ */
+function ownerInJson(args, cwd, { strict = false } = {}) {
   const own = ownWords(args);
   const parsed = (text) => {
     try {
-      return JSON.parse(text);
+      return strict ? require('./stateFile.js').parseJson(text) : JSON.parse(text);
     } catch {
       return text; // error-ignored: plain text, or something the command itself refuses
     }
@@ -183,12 +189,15 @@ function ownerInJson(args, cwd) {
     // At finding, --file is the place of the finding, not JSON the command reads.
     if (own[i - 1] === '--file' && args[0] !== 'finding')
       try {
-        file = fs.readFileSync(path.resolve(cwd, x), 'utf8');
-      } catch {
+        const given = path.resolve(cwd, x);
+        if (strict && !fs.statSync(given).isFile()) return '--file';
+        file = fs.readFileSync(given, 'utf8');
+      } catch (e) {
         // error-ignored: the command reads the same file, and says what is wrong
+        if (strict && e?.code !== 'ENOENT') return '--file';
       }
-    // add writes added_by itself (cli/tasks.mjs).
-    const drop = (v) => (args[0] === 'add' ? JSON.parse(JSON.stringify(v), (k, w) => (k === 'added_by' ? undefined : w)) : v);
+    // add writes a plugin's added_by itself (cli/tasks.mjs).
+    const drop = (v) => (args[0] === 'add' && !strict ? JSON.parse(JSON.stringify(v), (k, w) => (k === 'added_by' ? undefined : w)) : v);
     const hit = ownerField('', drop(parsed(x))) ?? (at > 0 ? ownerField(x.slice(0, at).trim(), parsed(x.slice(at + 1))) : null) ?? (file === null ? null : ownerField('', drop(parsed(file))));
     if (hit) return hit;
   }
@@ -228,7 +237,8 @@ const OWNER_ONLY = Object.freeze({
 /**
  * The ones of OWNER_ONLY that publish something (share on), take a protection away (private remove) or rewrite the owner's
  * files (secrets clean removes permission rules): approval/hostOwner.js refuses them under another client. The rest is
- * routine work there. A new entry in OWNER_ONLY fails hostOwner.test.ts until it is here or named as routine in that test.
+ * routine work there, but for one form of private add and of checks turn-on (hostOwner.js ownerCallOf). A new entry in
+ * OWNER_ONLY fails hostOwner.test.ts until it is here or named as routine in that test.
  */
 const OWNER_HARM = Object.freeze({ share: ['on'], private: ['remove'], secrets: ['clean'] });
 
@@ -468,7 +478,7 @@ async function runMain(file, seal, { secret, cwd = process.cwd(), root = require
   }
 }
 
-module.exports = { LIMIT, LIMIT_MS, WAIT_MAX_MS, OWNER_ONLY, OWNER_HARM, pauseOf, clearPause, admit, atCli, start, runActions, runMain, signedText, pluginParked };
+module.exports = { LIMIT, LIMIT_MS, WAIT_MAX_MS, OWNER_ONLY, OWNER_HARM, ownerInJson, pauseOf, clearPause, admit, atCli, start, runActions, runMain, signedText, pluginParked };
 
 // After the exports: lib/pluginPump.js requires this file while the list runs, and must not get an empty module.
 if (require.main === module && process.argv[2] === 'run' && process.argv[3]) {

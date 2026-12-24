@@ -1,0 +1,1 @@
+Hardened: a Codex or Antigravity session can no longer share the queue files through a check, let agents read a no-read path again, set a key finding aside or write your name in a command's JSON, and after `orchestrator stop` a program nobody can place does not become the Claude Code host.

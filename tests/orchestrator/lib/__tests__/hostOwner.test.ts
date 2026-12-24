@@ -4,7 +4,7 @@
 // On process lists, a recorded host and a board note passed in: no process is started and no process list is read. The real
 // entries (queue.mjs, setup.mjs, merge-track.mjs, the board) are in hostOwner.e2e.test.ts.
 // =============================================================
-import { describe, it, expect } from 'vitest';
+import { afterAll, describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -98,7 +98,49 @@ const HARM_CALLS = [
   'private remove notes/',
   'secrets clean',
   'secrets clean --yes',
+  'secrets ignore 0123456789abcdef --note x',
 ].map(line);
+
+/** The config with one path agents may not read, and one they may. */
+const NO_READ = { privatePaths: [{ path: 'notes/', read: false }, 'open/'] };
+const json = (name: string, ...args: string[]): Call => ({ name, args });
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'host-owner-json-'));
+afterAll(() => fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+const file = (name: string, text: string) => {
+  fs.writeFileSync(path.join(TMP, name), text);
+  return path.join(TMP, name);
+};
+/** One form each of a command that is routine otherwise (HOST-OWNER-2), and the forms next to it that pass. */
+const ONE_FORM: Call[] = [
+  line('checks turn-on share-backup'),
+  ...['private add notes/', 'private add notes', 'private add .\\notes\\', 'private add --json notes/'].map((t) => ({ ...line(t), config: NO_READ })),
+  // A list that cannot be read may have the path.
+  { ...line('private add x/'), config: { privatePaths: { path: 'x/', read: false } } },
+  { ...line('private add x/'), config: { configError: { message: 'broken' } } },
+];
+const JSON_CALLS: Call[] = [
+  json('add', '--json', '{"id":"A-2","added_by":"owner"}'),
+  json('edit', 'A-1', '--json', '{"answered_by":"theBoard"}'),
+  json('edit', 'A-1', '--json', '{"remarks":["Files added: a.ts (by owner)"]}'),
+  json('plan', 'edit', 'p-1', '--field', 'priority_set_by=owner'),
+  json('plan', 'new', '--file', file('plan.json', '[{"id":"p-1","decision_skip":{"by":"Owner"}}]')),
+  json('add', '--file', file('task.json', '{"tasks":[{"id":"A-2","added_by":"owner (chat line)"}]}')),
+  json('edit-many', '--file', file('bom.json', '﻿[{"id":"A-1","approved_by":"owner"}]')),
+  json('add', '--file', TMP), // no plain file, as a pipe is: it is not read here
+];
+const NEAR: Call[] = [
+  line('checks turn-on allowlist-scan'),
+  line('checks turn-on no-such-card'),
+  line('checks show share-backup'),
+  line('checks dismiss share-backup'),
+  ...['private add notes/ --no-read', 'private add open/', 'private add notes/sub/', 'private add new/', 'private list'].map((t) => ({ ...line(t), config: NO_READ })),
+  line('secrets unignore 0123456789abcdef'),
+  json('add', '--json', '{"id":"A-2","added_by":"codex"}', '--approved'),
+  json('add', '--file', file('plain.json', '{"id":"A-2","title":"Ask the owner"}')),
+  json('add', '--file', path.join(TMP, 'none.json')),
+  json('finding', 'A bug', '--file', path.join(TMP, 'plan.json')),
+  json('resume', 'A-1', '--answer', 'the owner said yes'),
+];
 /** The rest of pluginActions.js OWNER_ONLY: routine work an orchestrator of any client does. */
 const ROUTINE: Record<string, string[]> = {
   share: ['off'],
@@ -123,7 +165,7 @@ const ROUTINE_CALLS = [
   'issues import 4',
   'resume A-1 --answer text',
 ].map(line);
-const ALL = [...OWNER_CALLS, ...POWER_CALLS, ...HARM_CALLS, ...WEAKER];
+const ALL = [...OWNER_CALLS, ...POWER_CALLS, ...HARM_CALLS, ...WEAKER, ...ONE_FORM, ...JSON_CALLS];
 const words = (c: Call) => [c.name, ...c.args].join(' ');
 
 describe('under Codex or Antigravity', () => {
@@ -140,7 +182,12 @@ describe('under Codex or Antigravity', () => {
       for (const c of POWER_CALLS) expect(ask(c, list), words(c)).toContain(`runs under "${client}"`);
     });
 
-    it(`${client}: share on, private remove and secrets clean are refused without any --by; the routine commands are not`, () => {
+    it(`${client}: the sharing card, a no-read path made readable and JSON that names the owner are refused; the forms next to them are not`, () => {
+      for (const c of [...ONE_FORM, ...JSON_CALLS]) expect(ask(c, list), words(c)).toContain(`runs under "${client}"`);
+      for (const c of NEAR) expect(ask(c, list), words(c)).toBeNull();
+    });
+
+    it(`${client}: share on, private remove, secrets clean and secrets ignore are refused without any --by; the routine commands are not`, () => {
       for (const c of HARM_CALLS) expect(ask(c, list), words(c)).toContain(`runs under "${client}"`);
       for (const c of ROUTINE_CALLS) expect(ask(c, list), words(c)).toBeNull();
     });
@@ -170,6 +217,19 @@ describe('under Codex or Antigravity', () => {
     expect(ask(update, CODEX)).toContain('push-force');
     expect(ask({ ...line('plugins add ./phone'), interactive: true }, CODEX)).toContain("asks for the plugin's powers");
     expect(ask({ ...line('plugins add ./phone'), interactive: false }, CODEX)).toBeNull(); // it only shows, and adds nothing
+  });
+
+  it('a project\'s own card that shares the queue files is refused too, and a catalog that cannot be read counts as one', () => {
+    const cards = path.join(TMP, 'docs', 'queue', 'checks', 'suggestions');
+    fs.mkdirSync(cards, { recursive: true });
+    const card = (setting: string) => `---\ntitle: T\ncategory: security\npriority: low\nwhy: W\naction: setting\nsetting: ${setting}\n---\n`;
+    fs.writeFileSync(path.join(cards, 'mine.md'), card('share.queueData'));
+    fs.writeFileSync(path.join(cards, 'other.md'), card('gitignoreCheck.enabled'));
+    const turnOn = (key: string) => ask({ ...line(`checks turn-on ${key}`), config: { root: TMP } }, CODEX);
+    expect(turnOn('mine')).toContain('the card that shares the queue files');
+    expect(turnOn('other')).toBeNull();
+    fs.mkdirSync(path.join(cards, 'broken.md'));
+    expect(turnOn('other')).toContain('the card that shares the queue files');
   });
 
   it('a queue.json that cannot be read leaves a weakening the owner\'s', () => {
@@ -236,7 +296,7 @@ describe('another client is the recorded host', () => {
     };
     for (const text of ['show', 'add --json {}', 'merge A-1', 'approve A-1 --by orchestrator', 'plugins list', 'plugins add ./x --yes', 'setup --dry', 'settings gates'])
       expect(HO.check(line(text), { list, host: 'codex' }), text).toBeNull();
-    for (const c of [...STRONGER, ...ROUTINE_CALLS]) expect(HO.check(c, { list, host: 'codex' }), words(c)).toBeNull();
+    for (const c of [...STRONGER, ...ROUTINE_CALLS, ...NEAR]) expect(HO.check(c, { list, host: 'codex' }), words(c)).toBeNull();
   });
 });
 

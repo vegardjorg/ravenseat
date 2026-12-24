@@ -10,6 +10,8 @@ import { describe, expect, it } from 'vitest';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const HP = require('../../../../plugin/scripts/orchestrator/lib/hostProcess.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js');
 
 type Row = { name: string; cmd?: string; started?: number };
 /** A chain, nearest first: each row's parent is the next one, and the last one's parent (pid 1) has exited. */
@@ -166,6 +168,28 @@ describe('which program is a client', () => {
     // client is the recorded host, and the refusal then names 'ravenseat orchestrator stop'.
     expect(above({ name: 'bash', cmd: '-bash' }, { name: 'tmux: server', cmd: 'tmux' }, INIT)).toEqual({ clients: [], complete: false });
     expect(above({ name: 'bash' }, { name: 'codex' }, { name: 'tmux: server', cmd: 'tmux' }, INIT)).toEqual({ clients: ['codex'], complete: false });
+  });
+});
+
+// HOST-OWNER-2: the claim rules are in clientContract.test.ts; here the one after "orchestrator stop", when no host is recorded
+// and only the marker in the git folder (agentPushBlock.js syncHost) tells who the last one was.
+describe('a claim to be Claude Code after "orchestrator stop"', () => {
+  const UNCLEAR = [above(BASH), above(BASH, CLAUDE), HP.programsAbove(null)];
+  const claim = (by: object, marker: () => string | null) => CL.cursorHost({ env: {}, previous: null, above: () => by, marker });
+
+  it('Claude Code was the last host, so no marker is there: every chain but another client\'s takes over', () => {
+    for (const by of [...UNCLEAR, above(BASH, CLAUDE, WT), above(PWSH, WT)]) expect(claim(by, () => null)).toBe('claude');
+    expect(() => claim(above(BASH, CODEX, WT), () => null)).toThrow('runs under "codex"');
+  });
+
+  it('another client was: an unclear chain is refused with the file to delete, Claude Code and the own terminal take over unasked', () => {
+    for (const by of UNCLEAR) expect(() => claim(by, () => '/repo/.git/ravenseat-host')).toThrow(/last recorded host was another client.*delete \/repo\/\.git\/ravenseat-host/);
+    const asked = () => {
+      throw new Error('the marker was read');
+    };
+    for (const by of [above(BASH, CLAUDE, WT), above(PWSH, WT)]) expect(claim(by, asked)).toBe('claude');
+    // A recorded host answers by itself.
+    expect(CL.cursorHost({ env: {}, previous: { session: 'old', host: 'claude' }, above: () => UNCLEAR[0], marker: asked })).toBe('claude');
   });
 });
 

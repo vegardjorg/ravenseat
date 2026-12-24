@@ -238,6 +238,20 @@ function parseReviewAgents(s) {
 }
 
 /**
+ * The value as parseValue takes it (CMD-HINTS-1): a choice row whose choices are true and false (baseGate.enabled:
+ * auto, on, off) also takes true, yes, false and no, as an on/off row does. `settings set baseGate.enabled false` was a
+ * dead end ("takes auto, on or off"); it now means off and goes through the same weakening rule. Used by cli/settings.mjs
+ * and approval/hostOwner.js, so the check reads the value the command writes.
+ * @param {{ type?: string, choices?: unknown[] }} row
+ * @param {string} raw
+ */
+function choiceAlias(row, raw) {
+  if (row?.type !== 'choice' || !row.choices?.includes(true) || !row.choices?.includes(false)) return raw;
+  const x = String(raw).trim().toLowerCase();
+  return ['true', 'yes'].includes(x) ? 'on' : ['false', 'no'].includes(x) ? 'off' : raw;
+}
+
+/**
  * Parses a value for a row. `limits` (the limits now) lets the limit rule check maxDPlus against maxConcurrent.
  * @returns {{ value: unknown } | { error: string }}
  */
@@ -1339,6 +1353,7 @@ module.exports = {
   optionTextOf,
   weakenTexts,
   optionsOf,
+  choiceAlias,
   parseValue,
   needsConfirm,
   settingsView,

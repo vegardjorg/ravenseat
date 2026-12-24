@@ -346,9 +346,10 @@ export function pulseCursor(event, { strict = false, above = null, say = sayOnSt
     return null;
   }
   // HOST-PUSH-1: any command that records another client puts git's push stop in place, and one that records Claude Code
-  // after it takes it away (lib/agentPushBlock.js). `orchestrator pulse` (strict) does it itself and prints the warning.
+  // after it takes it away (lib/agentPushBlock.js). `orchestrator pulse` (strict) does it itself and prints the warning. Also
+  // with no host recorded before, as after "orchestrator stop": a marker left then would name the wrong last host.
   const claude = require('./lib/clients/index.js').clientIds()[0];
-  if (!strict && (m.host !== claude || (previous?.host && previous.host !== claude))) {
+  if (!strict && (m.host !== claude || previous?.host !== claude)) {
     const warning = require('./lib/agentPushBlock.js').syncHost(GIT_ROOT, m.host, CURSOR, { above });
     if (warning && !pushWarningSaidTo.has(say)) say(warning);
     if (warning) pushWarningSaidTo.add(say);

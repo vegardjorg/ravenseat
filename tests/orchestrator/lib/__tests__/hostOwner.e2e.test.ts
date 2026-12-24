@@ -1,12 +1,13 @@
 /* e2e-ok: runs queue.mjs, setup.mjs, merge-track.mjs and one real board in a temporary folder (the call sites of HOST-OWNER-1, and a click that must pass the running board's process) */
 // =============================================================
-// hostOwner.e2e.test.ts: the owner check at its real entries (HOST-OWNER-1): queue.mjs, setup.mjs, merge-track.mjs and the
-// board. The rules are in hostOwner.test.ts. The commands see a made list of the programs above them (helpers/programsAbove.cjs),
+// hostOwner.e2e.test.ts: the owner check at its real entries (HOST-OWNER-1, HOST-OWNER-2): queue.mjs, setup.mjs,
+// merge-track.mjs and the board, and who becomes the host after "orchestrator stop".The rules are in hostOwner.test.ts. The commands see a made list of the programs above them (helpers/programsAbove.cjs),
 // except the board's click, which reads the machine's own list with everything above the board cut off, as when the terminal
 // that started it is closed. So the answers are the same when the suite runs under Codex or Antigravity.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -16,6 +17,9 @@ import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { boardOpen,boardOrigin, keyFileArgs } from './boardKey';
 
 const SCRIPTS = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
+const load = createRequire(import.meta.url);
+const APB = load(path.join(SCRIPTS, 'lib', 'agentPushBlock.js'));
+const CL = load(path.join(SCRIPTS, 'lib', 'clients', 'index.js'));
 const UNDER_CODEX = 'bash.exe,codex.exe,WindowsTerminal.exe';
 const UNDER_AGY = 'bash.exe,agy.exe,WindowsTerminal.exe';
 const UNCLEAR = 'bash.exe';
@@ -50,8 +54,13 @@ const freePort = () =>
 
 describe('owner calls at the real entries', { timeout: 180_000 }, () => {
   it('queue.mjs refuses them under Codex before the command runs, and changes nothing', () => {
+    fs.writeFileSync(config, '{ "privatePaths": [{ "path": "notes/", "read": false }] }\n');
     const before = state();
     for (const args of [
+      ['checks', 'turn-on', 'share-backup'],
+      ['private', 'add', 'notes/'],
+      ['secrets', 'ignore', '0123456789abcdef'],
+      ['add', '--json', '{"id":"EX-2","title":"T","mission":"M","added_by":"owner"}'],
       ['away', 'on', '--by', 'owner'],
       ['edit', 'EX-1', '--add-files', 'a.js', '--by', 'owner'],
       ['plugins', 'pair', 'phone', '--may', 'owner-answer'],
@@ -95,6 +104,64 @@ describe('owner calls at the real entries', { timeout: 180_000 }, () => {
         expect(r.stdout).toBe('');
       }
     expect(fs.existsSync(path.join(folder, 'board.key'))).toBe(false);
+  });
+
+  it('with Claude Code recorded, queue.mjs, merge-track.mjs and setup.mjs answer as before the check, also on an unclear chain', () => {
+    recordHost('claude');
+    fs.writeFileSync(config, '{ "privatePaths": [{ "path": "notes/", "read": false }] }\n');
+    const cases = (id: string): [string, string[], number, RegExp][] => [
+      ['queue.mjs', ['private', 'add', 'notes/'], 0, /^notes\/ is private: /],
+      ['queue.mjs', ['add', '--json', JSON.stringify({ ...TASK, id, status: undefined, added_by: 'owner' })], 0, new RegExp(`^Added: ${id}\n`)],
+      // merge-track's own next stop: this temporary folder has no git identity.
+      ['merge-track.mjs', ['queue/EX-1', '--allow-guard'], 3, /^The identity guard stopped the merge/],
+      ['setup.mjs', ['--preset', 'solo', '--i-understand', '--by', 'owner', '--target', root, '--dry'], 0, /^\[DRY\] Preset solo/],
+    ];
+    for (const [above, id] of [['bash.exe,claude.exe,WindowsTerminal.exe', 'EX-2'], [UNCLEAR, 'EX-3']])
+      for (const [script, args, code, text] of cases(id)) {
+        const r = run(script, args, above);
+        expect(r.out, `${script} ${above}`).toMatch(text);
+        expect(r.code, r.out).toBe(code);
+      }
+    expect(JSON.parse(fs.readFileSync(config, 'utf8')).privatePaths).toEqual(['notes/']);
+  });
+
+  it('after "orchestrator stop" an unclear chain is refused the host only when another client was the last one', () => {
+    execFileSync('git', ['init', '-q', '-b', 'main', root], { windowsHide: true });
+    execFileSync('git', ['-C', root, '-c', 'user.name=Dev', '-c', 'user.email=dev@example.com', 'commit', '-q', '--allow-empty', '-m', 'first'], { windowsHide: true });
+    const cursor = path.join(folder, 'orchestrator.json');
+    const marker = path.join(root, '.git', 'ravenseat-host');
+    recordHost('codex');
+    expect(APB.syncHost(root, 'codex', cursor)).toBeNull();
+    const pulse = (above: string) => run('queue.mjs', ['orchestrator', 'pulse', '--session', 'new'], above);
+    const stop = () => expect(run('queue.mjs', ['orchestrator', 'stop'], UNCLEAR).code).toBe(0);
+    stop();
+    const refused = pulse(UNCLEAR);
+    expect(refused.code, refused.out).toBe(1);
+    expect(refused.stderr).toMatch(/last recorded host was another client.*delete .*ravenseat-host/);
+    expect(fs.existsSync(cursor)).toBe(false);
+    // Which marker counts: this queue's, one that names no cursor and one that cannot be read; not another queue's.
+    const left = () => CL.otherHostMarker({ cwd: root, folder }) !== null;
+    const own = fs.readFileSync(marker, 'utf8');
+    expect(left()).toBe(true);
+    fs.writeFileSync(marker, `x\n${path.join(root, 'other', 'orchestrator.json')}\n`);
+    expect(left()).toBe(false);
+    fs.writeFileSync(marker, 'x\n');
+    expect(left()).toBe(true);
+    fs.rmSync(marker);
+    expect(left()).toBe(false);
+    fs.mkdirSync(marker);
+    expect(left()).toBe(true);
+    fs.rmdirSync(marker);
+    fs.writeFileSync(marker, own);
+    // Claude Code takes over with another command than `orchestrator pulse`, so it is the last host now.
+    const check = run('queue.mjs', ['pulse-check', '--scratchpad', path.join(root, 's')], 'bash.exe,claude.exe,WindowsTerminal.exe', { QUEUE_SESSION: 'two' });
+    expect(fs.existsSync(cursor), check.out).toBe(true);
+    expect(JSON.parse(fs.readFileSync(cursor, 'utf8')).host, check.out).toBe('claude');
+    expect(fs.existsSync(marker)).toBe(false);
+    stop();
+    const ok = pulse(UNCLEAR);
+    expect(ok.code, ok.out).toBe(0);
+    expect(ok.stdout).toContain('host claude');
   });
 
   it('a click on the running board is written with Codex recorded and the board\'s terminal closed', async () => {
