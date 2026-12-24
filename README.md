@@ -206,7 +206,7 @@ Across 290,177 turns on the same project and model, **average cost per turn fell
 | Subagents · median context | 215k | 122k |
 | Subagents · cost per turn | $0.109 | $0.056 |
 
-*Opus 5.5 in 2026, priced at API list rates. Cost per commit fell by about half over the same change. Cost per inserted line did not fall in every period.*
+*Opus 5.5 in 2026, priced at API list rates. Counting all models used, cost per commit fell by about half over the same change. Cost per inserted line did not fall in every period.*
 
 The earlier runs used Claude Code's former default near 1M. The later runs used a 300k window, longer subagent caching and lower model effort, in the main conversation as well. Recent 1M models typically default to about 400k.
 
