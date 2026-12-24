@@ -850,7 +850,8 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
   const queued = [];
   const taken = [];
   // When the owner last took waiting messages back to edit them (popAll), ms, or null. Those were never sent, but one may
-  // come back as a stop: the push waits until an owner message typed after it comes in, at most QUEUED_MAX_MS.
+  // come back as a stop: the push waits until an owner message typed after it comes in, at most QUEUED_MAX_MS. On purpose
+  // stricter than ownerAnswerOf, which only drops them: there a dropped entry frees an answer, here it would free a push.
   let tookBack = null;
   const isSystem = (text) => chatRowWords(text) === null || isScheduledText(text, scheduled);
   const hash = (line) => shortHash(line, 32);
