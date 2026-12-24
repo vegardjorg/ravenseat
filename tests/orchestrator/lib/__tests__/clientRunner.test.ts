@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const CR = require('../../../../plugin/scripts/orchestrator/lib/clientRunner.js') as any;
@@ -270,27 +270,18 @@ describe('the start is refused', () => {
     put(payload.root, { [hook]: 'x' });
     put(payload.worktree, { [hook]: 'x' });
     // The mode is played, so the case also runs on Windows.
-    const real = fs.lstatSync;
-    const modes: Record<string, number> = {};
-    const spy = vi.spyOn(fs, 'lstatSync').mockImplementation(((f: string, o: object) => {
-      const s = real(f, o as { throwIfNoEntry: false });
-      const root = [payload.root, payload.worktree].find((r) => f === path.join(r, hook));
-      if (s && root) s.mode = 0o100000 | modes[root];
-      return s;
-    }) as unknown as typeof fs.lstatSync);
-    try {
-      const start = (main: number, own: number, base: unknown = null) => {
-        modes[payload.root] = main;
-        modes[payload.worktree] = own;
-        return CR.checkStart(payload, { ...ok, platform: 'linux', baseFiles: () => base });
+    const start = (main: number, own: number, base: unknown = null) => {
+      const lstat = (f: string, o: { throwIfNoEntry: false }) => {
+        const s = fs.lstatSync(f, o);
+        if (s?.isFile()) s.mode = 0o100000 | (f.startsWith(payload.root) ? main : own);
+        return s;
       };
-      expect(start(0o755, 0o755)).toBeNull();
-      expect(start(0o755, 0o644)).toContain(`${hook} is not the same`);
-      expect(start(0o755, 0o644, new Map([[hook, blob('x', '100755')]]))).toContain(`${hook} is not the same`);
-      expect(start(0o644, 0o755, new Map([[hook, blob('x', '100755')]]))).toBeNull();
-    } finally {
-      spy.mockRestore();
-    }
+      return CR.checkStart(payload, { ...ok, platform: 'linux', lstat, baseFiles: () => base });
+    };
+    expect(start(0o755, 0o755)).toBeNull();
+    expect(start(0o755, 0o644)).toContain(`${hook} is not the same`);
+    expect(start(0o755, 0o644, new Map([[hook, blob('x', '100755')]]))).toContain(`${hook} is not the same`);
+    expect(start(0o644, 0o755, new Map([[hook, blob('x', '100755')]]))).toBeNull();
   });
 
   it('a project Ravenseat is copied into, for now', () => {

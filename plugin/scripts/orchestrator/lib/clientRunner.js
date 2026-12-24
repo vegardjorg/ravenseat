@@ -129,14 +129,14 @@ const NOT_SETTINGS = '.claude/worktrees';
  * anything else that is no file. On Windows `text` has the line endings git would store, and there is no mode to compare;
  * elsewhere a changed line ending or a lost executable bit can stop a hook from running, so both count.
  */
-function filesUnder(root, rel, platform, out = new Map()) {
+function filesUnder(root, rel, d, out = new Map()) {
   const full = path.join(root, rel);
-  const s = fs.lstatSync(full, { throwIfNoEntry: false });
+  const s = d.lstat(full, { throwIfNoEntry: false });
   if (!s || rel === NOT_SETTINGS) return out;
-  if (s.isDirectory()) for (const name of fs.readdirSync(full)) filesUnder(root, `${rel}/${name}`, platform, out);
+  if (s.isDirectory()) for (const name of fs.readdirSync(full)) filesUnder(root, `${rel}/${name}`, d, out);
   else if (!s.isFile()) out.set(rel, null);
   else {
-    const win = platform === 'win32';
+    const win = d.platform === 'win32';
     const bytes = fs.readFileSync(full);
     const text = win ? Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1') : bytes;
     out.set(rel, { bytes, text, exec: win ? null : (s.mode & 0o100) !== 0 });
@@ -194,14 +194,14 @@ function ownedFiles(p) {
  * @param {string[]} settings the adapter's builder.settings
  */
 function settingsWhy(p, settings, deps = {}) {
-  const d = { baseFiles, ownedFiles, platform: process.platform, ...deps };
+  const d = { baseFiles, ownedFiles, lstat: fs.lstatSync, platform: process.platform, ...deps };
   let base; // asked for only when a file differs from the main checkout
   for (const rel of settings) {
     let own;
     let main;
     try {
-      own = filesUnder(p.worktree, rel, d.platform);
-      main = filesUnder(p.root, rel, d.platform);
+      own = filesUnder(p.worktree, rel, d);
+      main = filesUnder(p.root, rel, d);
     } catch {
       return `${rel} in the worktree could not be compared with the main checkout`; // error-ignored: said as the reason
     }

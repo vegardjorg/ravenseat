@@ -647,10 +647,15 @@ const until = async (what: () => boolean, ms = 30_000) => {
   expect(what()).toBe(true);
 };
 
+/** Lets the test worker answer its parent between the blocking commands: after 60 s without that vitest reports an error. */
+const breathe = () => new Promise((r) => setTimeout(r, 20));
+
 describe('HOST-WORK-1: the builder runner, as processes', () => {
-  it('a fake builder run writes events, report and finish file, and ravenseat wait reports it as done, once', () => {
+  it('a fake builder run writes events, report and finish file, and ravenseat wait reports it as done, once', async () => {
     const t = launched('do the work');
+    await breathe();
     const r = t.wait();
+    await breathe();
     expect(r.stdout, r.stderr).toMatch(/^BUILDER DONE T1: .*1 new commit.* Next: .+ receive T1 --scratchpad /m);
     expect(r.status).toBe(0);
     for (const f of [t.files.events, t.files.finish, t.report]) expect(fs.existsSync(f)).toBe(true);
@@ -662,6 +667,7 @@ describe('HOST-WORK-1: the builder runner, as processes', () => {
     // The same attempt is never run twice, and the same end wakes nobody twice.
     expect(t.start()).toMatchObject({ ok: false, error: expect.stringContaining('was started before') });
     expect(t.wait('0.001').stdout).not.toContain('BUILDER');
+    await breathe();
 
     // The settings the client would load from the worktree, through the real launcher, git and queue. An allowed start gets
     // as far as "was started before".
@@ -679,6 +685,7 @@ describe('HOST-WORK-1: the builder runner, as processes', () => {
     main('commit', '-q', '-m', 'settings');
     fs.rmSync(path.join(t.repo, '.claude', 'settings.json'));
     expect(start()).toContain('was started before');
+    await breathe();
     // A file the task owns in the queue of the main checkout.
     put(t.worktree, '.mcp.json', '{}\n');
     expect(start()).toContain('.mcp.json is not the same');
@@ -691,13 +698,16 @@ describe('HOST-WORK-1: the builder runner, as processes', () => {
     // A project Ravenseat is copied into.
     put(t.repo, 'scripts/orchestrator/ravenseat.mjs', '');
     expect(start()).toContain('Ravenseat is copied into this project');
+    await breathe();
   }, 120_000);
 
-  it('a second round through resume runs in the worktree resume detached, on the branch again', () => {
+  it('a second round through resume runs in the worktree resume detached, on the branch again', async () => {
     const t = launched('do the work');
     expect(t.wait().stdout).toMatch(/^BUILDER DONE T1: /m);
+    await breathe();
     const received = t.cli('receive', 'T1', '--scratchpad', t.scratch);
     expect(received.code, received.out).toBe(0);
+    await breathe();
     const findings = path.join(t.dir, 'findings.md');
     fs.writeFileSync(findings, '- H1: say it better in new.txt\n');
     const first = t.git('rev-parse', 'queue/T1');
@@ -713,9 +723,11 @@ describe('HOST-WORK-1: the builder runner, as processes', () => {
     expect(resumed.out).not.toContain('LAUNCH FAILED');
     expect(resumed.code, resumed.out).toBe(0);
     expect(fs.readFileSync(noted, 'utf8')).toBe('');
+    await breathe();
     expect(t.wait().stdout).toMatch(/^BUILDER DONE T1: .*1 new commit/m);
     expect(t.git('symbolic-ref', '--short', 'HEAD')).toBe('queue/T1');
     expect(t.git('rev-parse', 'queue/T1^')).toBe(first);
+    await breathe();
   }, 240_000);
 
   it('stopping a run stops only the process the runner started, wait says it is not done, and its next commands start a new run', async () => {
@@ -737,6 +749,7 @@ describe('HOST-WORK-1: the builder runner, as processes', () => {
       for (const command of next!.slice(1)) {
         const r = t.cli(...command.trim().split(' '));
         expect(r.code, r.out).toBe(0);
+        await breathe();
       }
       // The new prompt does not ask the fake to hang, so this round does the work.
       expect(t.wait().stdout).toMatch(/^BUILDER DONE T1: .*1 new commit/m);
