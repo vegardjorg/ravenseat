@@ -90,6 +90,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - You get fewer needless questions: a finding you answered is not asked about again once its own reviewer names it as fixed, "do not name X" is no longer read as a ban on changing X, a question about a guard change lists the protected files your one answer adds, and a stale task the queue made itself closes when its note points at something new on the main branch, and is listed for you.
 - A delivery with red gates is no longer listed as waiting on you, since the orchestrator starts its fix round
 - `resume --answer` is no longer refused by a file question that is not answered yet; an answered grant whose files are not owned still refuses
+- Receive says earlier what would cost a round later: reviewers are told the track's worktree and never to switch branch in the main folder, an automatic receive starts no reviewers when the branch has moved, and a raised ratchet baseline gets a line before the merge.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive

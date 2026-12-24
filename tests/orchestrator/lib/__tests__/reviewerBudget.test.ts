@@ -106,6 +106,42 @@ describe('reviewerPrompt budget', () => {
   });
 });
 
+describe('reviewerPrompt worktree line (FR-185)', () => {
+  const TYPES = ['reviewer', 'reviewer-light', 'reviewer-gap', 'reviewer-security', 'reviewer-custom-x'];
+  const NEVER = 'Never run git checkout or git switch in the main folder';
+  const prompt = (type: string, more: object = {}) => R.reviewerPrompt({ o: { id: 'A', class: 'K' }, type, folder: '/x', classes: ['other'], ...more }) as string;
+
+  it("every reviewer prompt names the track's worktree and says never to check out a branch in the main folder", () => {
+    for (const type of TYPES) {
+      const line = prompt(type, { worktree: '/repo/wt-a' }).split('\n').filter((l) => l.includes(NEVER));
+      expect(line).toEqual([expect.stringContaining("The track's worktree: /repo/wt-a")]);
+    }
+  });
+
+  it('with the worktree gone the line has no path and still says never', () => {
+    for (const type of TYPES) {
+      const line = prompt(type).split('\n').filter((l) => l.includes(NEVER));
+      expect(line).toEqual([expect.stringContaining("The track's worktree is gone")]);
+      expect(line[0]).not.toMatch(/null|undefined/);
+    }
+  });
+
+  it('receive finds the worktree: gone from disk, the main folder or no git answer give none', async () => {
+    const { reviewerWorktree } = (await import('../../../../plugin/scripts/orchestrator/cli/merge/receive.mjs')) as any;
+    const tip = 'c'.repeat(40);
+    const list = (at: string) => `worktree /repo\nHEAD ${'a'.repeat(40)}\nbranch refs/heads/main\n\nworktree ${at}\nHEAD ${tip}\nbranch refs/heads/queue/A\n`;
+    const ask = (porcelain: string | null, exists = true) => reviewerWorktree('queue/A', tip, { list: () => porcelain, exists: () => exists, main: '/repo' });
+    expect(ask(list('/repo/wt-a'))).toBe('/repo/wt-a');
+    expect(ask(list('/repo/wt-a'), false)).toBeNull();
+    expect(ask(list('/repo'))).toBeNull();
+    expect(ask(null)).toBeNull();
+    const broken = () => {
+      throw new Error('fake-git');
+    };
+    expect(reviewerWorktree('queue/A', tip, { list: broken, main: '/repo' })).toBeNull();
+  });
+});
+
 describe('changedFunctions', () => {
   it('names the functions the hunks touch and the ones the round added, with file and line', () => {
     const list = R.changedFunctions(PATCH);

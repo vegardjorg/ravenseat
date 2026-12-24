@@ -41,8 +41,14 @@ const part = (id: string, n: number): Task => ({
   fold: { part: `A.${n}`, origin: id, from_status: 'waiting', content_min: 20, cost_share: 0.25 },
 });
 
-/** A temporary project: a repo on develop, a track branch queue/A in a worktree, host A and the given extra tasks. */
-function project(extraTasks: Task[], config: Record<string, unknown> = {}) {
+const BASELINE = 'lib/x.baseline.json';
+const baseline = (max: number) => `${JSON.stringify({ about: 'x', max }, null, 2)}\n`;
+
+/**
+ * A temporary project: a repo on develop, a track branch queue/A in a worktree, host A and the given extra tasks.
+ * `raise`: develop has a ratchet baseline (max 1) and the track raises it to 2.
+ */
+function project(extraTasks: Task[], config: Record<string, unknown> = {}, { raise = false } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-foldrcv-'));
   temporary.push(folder);
   const repo = path.join(folder, 'repo');
@@ -55,10 +61,19 @@ function project(extraTasks: Task[], config: Record<string, unknown> = {}) {
   g(['init', '-q', '-b', 'develop']);
   fs.writeFileSync(path.join(repo, 'src', 'start.ts'), 'export const start = 0;\n');
   g(['add', '--', 'src/start.ts']);
+  if (raise) {
+    fs.mkdirSync(path.join(repo, 'lib'));
+    fs.writeFileSync(path.join(repo, BASELINE), baseline(1));
+    g(['add', '--', BASELINE]);
+  }
   g(['commit', '-q', '-m', 'start']);
   g(['branch', 'queue/A']);
   g(['worktree', 'add', '-q', worktree, 'queue/A']);
-  fs.mkdirSync(path.join(worktree, 'lib'));
+  fs.mkdirSync(path.join(worktree, 'lib'), { recursive: true });
+  if (raise) {
+    fs.writeFileSync(path.join(worktree, BASELINE), baseline(2));
+    g(['add', '--', BASELINE], worktree);
+  }
   fs.writeFileSync(path.join(worktree, 'lib', 'A.ts'), 'export const a = 1;\n');
   g(['add', '--', 'lib/A.ts'], worktree);
   g(['commit', '-q', '-m', 'feat: A'], worktree);
@@ -114,7 +129,8 @@ function project(extraTasks: Task[], config: Record<string, unknown> = {}) {
     const later = Date.now() / 1000 + 60;
     fs.utimesSync(f, later, later);
   };
-  return { run, tasks, report };
+  const reviewPackage = () => String(tasks().find((t) => t.id === 'A')?.review_package);
+  return { run, tasks, report, reviewPackage };
 }
 
 describe('receive prints the folded parts', () => {
@@ -168,7 +184,7 @@ describe('receive prints the folded parts', () => {
   // and every such line is a line printed above it. OUTPUT-REPEAT-1: the reviewer start block after them is only there.
   it('a real receive ends with a summary of its gates verdict and RESULT line, each a copy of a line above, then the start lines once', () => {
     // A tiny quick gate (the queueGateEvidence tests' form), so receive runs it and prints its verdict.
-    const p = project([], { gates: { quick: [`node -e "process.exit(0)"`] } });
+    const p = project([], { gates: { quick: [`node -e "process.exit(0)"`] } }, { raise: true });
     p.report([RES, '', '# Report A', ''].join('\n'));
     const r = p.run(['receive', 'A']);
     expect(r.code, r.out + r.error).toBe(0);
@@ -180,6 +196,10 @@ describe('receive prints the folded parts', () => {
     const above = new Set(lines.slice(0, start));
     expect(block.find((l) => /\bRESULT status=DONE\b/.test(l)), r.out).toBeDefined();
     expect(block.find((l) => /^(Gates (GREEN|RED|green) at|(BATCH|MERGE) GATE DECIDES:)/.test(l)), r.out).toBeDefined();
+    // FRIC-RECEIVE-1: the raised baseline has its line above and its copy here; the reviewer prompt names the worktree.
+    expect(block.find((l) => l.startsWith(`RATCHET BASELINE: A raises ${BASELINE} (max: 1 -> 2)`)), r.out).toBeDefined();
+    const prompt = fs.readFileSync(path.join(p.reviewPackage(), 'reviewer-reviewer-light.md'), 'utf8');
+    expect(prompt).toMatch(/The track's worktree: \S.*[\\/]wt-A \(.*Never run git checkout or git switch in the main folder/);
     const at = block.indexOf('Start these in the SAME turn:');
     expect(at, r.out).toBeGreaterThan(0);
     for (const l of block.slice(0, at)) expect(above.has(l), l).toBe(true);

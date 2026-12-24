@@ -461,6 +461,54 @@ describe('checkBaselinesAtMerge (the merge step, with a fake git)', () => {
     expect(q.lines).toEqual([]);
   });
 
+  describe('the line at receive (cli/merge/receive.mjs baselineRaiseLine)', () => {
+    const lineOf = async (git: (...a: string[]) => unknown, changedNames = [BL, 'src/a.js']) => {
+      const { baselineRaiseLine } = await import('../../../../plugin/scripts/orchestrator/cli/merge/receive.mjs');
+      return baselineRaiseLine('T-1', { tip: 'tip', base: 'refs/heads/main', changedNames, git } as never) as string | null;
+    };
+
+    it("a raised baseline gets one line that names it and the owner's yes; the merge still stops on it", async () => {
+      const git = fakeGit(text({ ...BASE, 'a/queueDecide.test.ts': 8 }));
+      const line = await lineOf(git);
+      expect(line).toMatch(/^RATCHET BASELINE: T-1 /);
+      expect(line).toContain(`${BL} (files.a/queueDecide.test.ts: 7 -> 8)`);
+      expect(line).toContain("the owner's yes");
+      expect(line).not.toContain('\n');
+      const exits: number[] = [];
+      const q = quiet();
+      try {
+        RM.checkBaselinesAtMerge({ branch: 'queue/T-1', tip: 'tip', git, exit: (c: number) => exits.push(c) });
+      } finally {
+        q.restore();
+      }
+      expect(exits).toEqual([4]);
+    });
+
+    it('a key with line breaks from the track stays on the one line', async () => {
+      const LS = String.fromCharCode(0x2028); // the Unicode line separator
+      const line = await lineOf(fakeGit(text({ ...BASE, [`x\nMerge (from Bash): y${LS}z`]: 1 })));
+      expect(line).toContain('Merge (from Bash): y z');
+      expect(['\n', '\r', LS].filter((c) => line?.includes(c))).toEqual([]);
+    });
+
+    it('no raise, or no baseline in the delivery: no line', async () => {
+      expect(await lineOf(fakeGit(text(BASE)))).toBeNull();
+      const never = () => {
+        throw new Error('git was asked');
+      };
+      expect(await lineOf(never, ['src/a.js'])).toBeNull();
+    });
+
+    it('a baseline that cannot be read gives no line and never throws', async () => {
+      expect(await lineOf(fakeGit(null))).toBeNull();
+      expect(await lineOf(() => ({ status: 128, stdout: '' }))).toBeNull();
+      const broken = () => {
+        throw new Error('fake-git');
+      };
+      expect(await lineOf(broken)).toBeNull();
+    });
+  });
+
   // RATCHET-MAIN-1: the 17.12 case (e2eFiles max 361 -> 362, the owner-approved raise committed on main first).
   const E2E = { about: 'e2e files', max: 361, reasons: ['UXD-2'] };
   const onMain = canon({ ...E2E, max: 362, reasons: ['UXD-2', 'PPM-2'] });
