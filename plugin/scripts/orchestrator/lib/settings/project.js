@@ -187,8 +187,8 @@ const ROWS = Object.freeze([
   row('timeLog', 'project', 'text', 'Time log', 'The file the time hook writes usage per agent to.', { edit: 'file' }),
   row('largeFileMb', 'project', 'number', 'Large file limit (MB)', 'Doctor warns about tracked files larger than this.'),
   row('sessionLog.warnMb', 'project', 'number', 'Session log warning (MB)',
-    'When the orchestrator session\'s own log grows past this size, you get one line a day advising a restart of ' +
-    'Claude Code with continue, so compactions stay cheap. 200 by default; 0 = off.'),
+    'When the orchestrator session\'s own log grows past this size, one line a day says what that costs ' +
+    '(disk space and reading time, not tokens) and what a new session clears. 200 by default; 0 = off.'),
   // Tidy (lib/tidy.js, cli/tidy.mjs, roadmap 1b). afterMerge deletes by itself after a merge, and a delete cannot be
   // undone even when the branch is merged (an ignored file, a local note, a build left in the folder is gone), so it is
   // off and the owner turns it on. minAgeHours keeps a fresh worktree with no commits

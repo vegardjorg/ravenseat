@@ -298,6 +298,29 @@ In 10 orchestrator sessions with about 6,000 turns (late September to early Octo
 - **Limit:** the compaction call itself is not in the transcript, so its cost is an estimate. It assumes the call reads
   from the prompt cache; if it misses the cache, compacting costs clearly more than a new chat.
 
+## Measured: what fills the context right after a compaction
+
+One orchestrator session, 126 compactions from 18 to 24 December 2026. The first call after a compaction rose from about
+87k tokens (mean of 40 compactions on Opus 5.5) to about 136k (mean of the last 20, on Opus 5.6). Where the 49k came from:
+
+| Part | Tokens added |
+|---|---|
+| A large skill body (`claude-api`), loaded once and put back by Claude Code at every compaction | 24k to 28k |
+| The summary, grown from 13k to 51k characters | 11k to 15k |
+| More kept messages, mostly tool results | about 9k |
+| Two Ravenseat skill bodies | about 2k |
+
+The rows are estimates from the text sent (about 2.5 characters per token), and shorter project memory took about 2k off again.
+
+- **What to do:** look things up from a large skill in a helper agent, not in the orchestrator chat. A loaded skill leaves
+  with a new session (`/clear`), not with a restart with continue, which goes on in the same session.
+- **What Ravenseat does:** the compaction focus asks for a summary of at most about 25,000 characters, and one line, at most
+  once a day, names the start and its largest parts when it is over 110k tokens.
+- **The size of the session log is not the cause:** the start stayed near 87k for about 40 compactions while the file grew.
+- **Calculated, not measured:** at the 300k window, a start of 85k instead of 135k costs about 21 % less per call. With a start
+  of 135k the 300k window is about 8 % cheaper per call than 250k; with 85k, 250k is about 2 to 4 % cheaper. The two cost
+  the same at a start of about 100k to 110k, so the start matters more than the window.
+
 ## Measured: where tokens were wasted, and what the plugin does about it
 
 These shares are from the first measured days (late September), before the changes below, with ten tracks in

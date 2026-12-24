@@ -1,22 +1,38 @@
 // =============================================================
-// sessionLogSize.js: the restart advice when the orchestrator's own session log grows large (SESSION-SIZE-WARN-1).
+// sessionLogSize.js: two plain lines about the orchestrator's own session, at most one of them a day.
 //
-// Why: a large session transcript keeps the base context big after every compaction (owner 18.12: about 650 MB on
-// 17.12 gave about 60 compactions; a restart with continue brought the cost per merge down about 40%). So when the
-// orchestrator's own transcript passes sessionLog.warnMb (default 200 MB; 0 turns it off), the pulse and the
-// after-compact brief show one plain line, at most once per day:
-//   "The session log is 230 MB: restart Claude Code with continue today to keep compactions cheap."
+// 1. The start line (BASE-CONTEXT-1): the first model call after the newest compaction was over START_LIMIT (110k
+//    tokens). It names the measured start and the largest parts the compaction carried over: a large skill body by name,
+//    the summary, the kept messages. Every turn until the next compaction pays for that start.
+// 2. The log line (SESSION-SIZE-WARN-1): the transcript file passed sessionLog.warnMb (default 200 MB; 0 turns it off).
+//
+// What the file size costs: disk space and the time to read the file, not tokens. Checked 24.12.2026: the start stayed
+// near 87k over about 40 compactions while the file grew. A restart with continue goes on in the same session and the same
+// file, so it clears nothing: in a 233 MB transcript the last call before two such restarts was 210k and 193k tokens and the
+// first one after 212k and 197k, with the same skill bodies back at the next compaction. A new session (/clear, or a start
+// without continue) has its own file and none of it (first call 50k to 53k in four of five). The older advice here,
+// "restart with continue to keep compactions cheap", was wrong.
+//
 // Advice only: no dialog, no block, no refusal.
 //
 // Which file: only the current session's own transcript, from the hook payload's transcript_path (the brief) or the
 // session id the orchestrator cursor holds (the pulse), as <transcripts folder>/<session id>.jsonl
-// (clients/claude/transcript.js). Never a guess across other sessions. Only its size is read (stat), never the content.
+// (clients/claude/transcript.js). Never a guess across other sessions. The log line reads only its size (stat), the start
+// line only its last START_TAIL_BYTES.
 //
-// The once-per-day record is <dataFolder>/session-log-warn.json { day: "YYYY-MM-DD" } (local date), shared by the pulse
-// and the brief, so the owner sees the line once a day whichever comes first. Written only when the line is shown.
+// WHEN the start can be measured: Claude Code writes the compaction row after the SessionStart(compact) hooks have run, and
+// the first call comes later still. So the brief could only see the start of the period that just ended: it gives the log
+// line only (start: false), and the pulse, which the brief asks for, gives the start line. When the last line shown was the
+// log line, the brief gives none and leaves the day to the pulse.
 //
-// measure, warnOnce, pulseLines and withWarning never throw: a missing file, a bad setting or a write error gives no
-// line (or the line without the record). fs and now are passed in, so the tests need no real transcript.
+// The record is <dataFolder>/session-log-warn.json { day, bytes, kind, waiting, session, owner } (local date), shared by the
+// pulse and the brief. When both lines are due the start line wins and `waiting` gives the log line the next day. The pulse
+// prints to the model only: `owner` is then false, and hook-after-compact.mjs (PostToolUse after the pulse command) gives
+// the owner the line once (ownerLine). The record holds no text to show: ownerLine builds the line again from the transcript,
+// so nothing written into the file can reach the owner.
+//
+// Nothing here throws: a missing file, a cut row, a bad setting or a write error gives no line (or the line without the
+// record). fs, tail and now are passed in, so the tests need no real transcript.
 // Tested in tests/orchestrator/lib/__tests__/sessionLogSize.test.ts.
 // =============================================================
 'use strict';
@@ -29,6 +45,10 @@ const MB = 1024 * 1024;
 const DEFAULT_MB = 200;
 /** The once-per-day record in the data folder. */
 const STATE_FILE = 'session-log-warn.json';
+/** A first call after a compaction over this many tokens gives the start line: about where 250k and 300k windows cost the same. */
+const START_LIMIT = 110_000;
+/** How much of the end of the transcript the start line reads: a compaction period was about 4 MB (24.12.2026). */
+const START_TAIL_BYTES = 8 * 1024 * 1024;
 /** A Claude Code session id is a uuid; anything else (a path, "..") is never joined into a file name. */
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/;
 
@@ -83,9 +103,102 @@ function measure({ file, config, fs = nodeFs } = {}) {
   return { bytes, over: limit > 0 && bytes != null && bytes > limit, limit };
 }
 
+/** What a new session clears and a restart with continue does not; the queue resumes by itself when nothing runs. */
+const NEW_SESSION = 'A new session (/clear when no task runs)';
+
 /** The plain advice line for a size in bytes. */
 function warningLine(bytes) {
-  return `The session log is ${Math.round(bytes / MB)} MB: restart Claude Code with continue today to keep compactions cheap.`;
+  return (
+    `The session log is ${Math.round(bytes / MB)} MB. That costs disk space and reading time, not tokens: only the last summary, ` +
+    `what was kept with it and what came after is in the context. ${NEW_SESSION} clears those and the loaded skills; a restart with continue keeps them.`
+  );
+}
+
+/** The end of the transcript as text (lib/trackGuard.js readTail). Throws when it cannot be read. */
+function readStartTail(file) {
+  return require('./trackGuard.js').readTail(file, START_TAIL_BYTES);
+}
+
+/** The characters of a row that go to the model: text, tool calls, tool results, and a message queued during a turn. */
+function contentChars(E, e) {
+  const queued = e.raw?.attachment?.type === 'queued_command' ? e.raw.attachment.prompt : null;
+  if (queued) return E.resultText(queued).length;
+  if (!e.parts) return e.text.length;
+  return e.parts.reduce((n, p) => {
+    if (p.kind === 'text') return n + String(p.text ?? '').length;
+    if (p.kind === 'tool') return n + JSON.stringify(p.input ?? {}).length;
+    return p.kind === 'result' ? n + E.resultText(p.content).length : n;
+  }, 0);
+}
+
+/** The line numbers [boundary, first call] of the newest compaction in `lines` with the parsed rows, or null. */
+function newestStart(lines, E) {
+  let b = lines.length - 1;
+  let row = null;
+  for (; b >= 0; b--) {
+    if (!lines[b].includes(E.MARK.compactionQuoted)) continue;
+    row = E.entry(E.parse(lines[b]));
+    if (row.compaction && !row.sidechain) break;
+  }
+  if (b < 0) return null;
+  for (let i = b + 1; i < lines.length; i++) {
+    if (!lines[i].includes(E.MARK.usage) || !lines[i].includes(E.MARK.assistant)) continue;
+    const e = E.entry(E.parse(lines[i]));
+    if (e.kind !== 'assistant' || !e.usage || e.synthetic || e.apiError || e.sidechain) continue;
+    return { from: b, to: i, row, usage: e.usage };
+  }
+  return null;
+}
+
+/**
+ * The start line for transcript text, or null: the newest compaction, the input tokens of the first real call after it
+ * (over `limit`), and the largest parts it carried over. No compaction in the text, no call after it yet, or a row that
+ * cannot be read gives null. Kept messages are named only when every one of them is in the text. Pure.
+ * @param {string} text @param {{ limit?: number, now?: number, host?: object }} [o] now: a compaction on another day is
+ *   named with its date; host: as in transcriptFor; a host whose rows cannot
+ *   be read gives null
+ */
+function startLine(text, { limit = START_LIMIT, now = Date.now(), host } = {}) {
+  const E = require('./hostSession.js').hostPart('entries', host);
+  if (!E || typeof E.parse !== 'function') return null;
+  const lines = String(text ?? '').split('\n');
+  const s = newestStart(lines, E);
+  if (!s) return null;
+  const tokens = (s.usage.input || 0) + (s.usage.cacheRead || 0) + (s.usage.cacheWritten || 0);
+  if (!(tokens > limit)) return null;
+  const period = lines.slice(s.from + 1, s.to);
+  // The large skills as OUTPUT-REPEAT-1 names them, with the name reduced to plain characters (a foreign skill wrote it).
+  const parts = require('./contextGuard.js')
+    .largeForeignSkills(period.join('\n'))
+    .map(({ name, chars }) => [`skill ${name.replace(/\s+/g, ' ').replace(/[^\w:.@/ -]/g, '').slice(0, 60)}`, chars]);
+  const summary = period.filter((l) => l.includes('"isCompactSummary"')).map((l) => E.entry(E.parse(l))).find((e) => e.compactSummary);
+  if (summary) parts.push(['summary', contentChars(E, summary)]);
+  const kept = keptChars(lines.slice(0, s.from), s.row.raw?.compactMetadata?.preservedMessages?.uuids, E);
+  if (kept) parts.push(['kept messages', kept]);
+  const k = (n) => `${Math.round(n / 1000)}k`;
+  const largest = parts.filter(([, n]) => n >= 1000).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  const day = s.row.at == null || dayOf(s.row.at) === dayOf(now) ? '' : ` on ${dayOf(s.row.at)}`;
+  const at = s.row.at == null ? '' : `${day} at ${new Date(s.row.at).toTimeString().slice(0, 5)}`;
+  return (
+    `After the compaction${at} the context started at about ${k(tokens)} tokens (over ${k(limit)}), and every turn pays for that. ` +
+    (largest.length ? `Largest parts: ${largest.map(([name, n]) => `${name} (${k(n)} characters)`).join(', ')}. ` : '') +
+    `${NEW_SESSION} starts ${largest.length ? 'without them' : 'smaller'}.`
+  );
+}
+
+/** The characters of the kept messages (the uuids the compaction row lists), or 0 unless all of them are in `lines`. */
+function keptChars(lines, uuids, E) {
+  if (!Array.isArray(uuids) || !uuids.length) return 0;
+  const left = new Set(uuids);
+  let n = 0;
+  for (let i = lines.length - 1; i >= 0 && left.size; i--) {
+    // The row's own uuid field first, so a large row that is not kept is not parsed.
+    const own = [...lines[i].matchAll(/"uuid":"([^"]+)"/g)].some((m) => left.has(m[1]));
+    if (!own) continue;
+    const raw = E.parse(lines[i]);
+    if (left.delete(raw?.uuid)) n += contentChars(E, E.entry(raw));
+  }
+  return left.size ? 0 : n;
 }
 
 /** The local date as YYYY-MM-DD. */
@@ -95,46 +208,92 @@ function dayOf(now) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-/**
- * The advice line when the file is over the threshold and it has not been shown today, else null. Records the day in
- * <folder>/session-log-warn.json when it returns the line (no folder: no record, the line every time). Never throws.
- * @param {{ file?: string|null, config?: object, folder?: string|null, now?: number, fs?: object }} o
- */
-function warnOnce({ file, config, folder = null, now = Date.now(), fs = nodeFs } = {}) {
+/** The day record, or null (none yet, or a broken one: not shown today). */
+function readRecord(folder, fs) {
   try {
-    const m = measure({ file, config, fs });
-    if (!m.over) return null;
+    const j = require('./stateFile.js').parseJson(fs.readFileSync(path.join(folder, STATE_FILE), 'utf8'));
+    return j && typeof j === 'object' ? j : null;
+  } catch {
+    return null; // error-ignored: no record means not shown today
+  }
+}
+
+/**
+ * The line that is due and has not been shown today, else null: the start line first, then the log line; the log line
+ * first on the day after a start line that it had to wait for. Records the day in <folder>/session-log-warn.json when it
+ * returns a line (no folder: no record, the line every time). Never throws.
+ * @param {{ file?: string|null, config?: object, folder?: string|null, now?: number, fs?: object,
+ *   tail?: (file: string) => string, session?: string|null, owner?: boolean, start?: boolean }} o
+ *   owner: the caller shows the line to the owner itself (the brief); false = the pulse, see ownerLine
+ *   start: false = the log line only (the brief, which runs before the new period has a call)
+ */
+function warnOnce({ file, config, folder = null, now = Date.now(), fs = nodeFs, tail = readStartTail, session = null, owner = true, start: withStart = true } = {}) {
+  try {
     const day = dayOf(now);
-    const state = folder ? path.join(folder, STATE_FILE) : null;
-    if (state) {
-      let seen = null;
+    const seen = folder ? readRecord(folder, fs) : null;
+    if (seen?.day === day) return null;
+    // The brief never gives the log line twice in a row: it would take the day from a start line only the pulse can see.
+    if (!withStart && seen?.kind === 'log') return null;
+    const m = measure({ file, config, fs });
+    if (m.bytes == null) return null;
+    let start = null;
+    if (withStart && !(seen?.waiting === true && m.over)) {
       try {
-        seen = JSON.parse(fs.readFileSync(state, 'utf8'))?.day ?? null;
+        start = startLine(tail(file), { now });
       } catch {
-        seen = null; // error-ignored: no record yet (or a broken one) means not shown today
+        start = null; // error-ignored: a transcript that cannot be read gives no start line
       }
-      if (seen === day) return null;
+    }
+    if (!start && !m.over) return null;
+    const line = start ?? warningLine(m.bytes);
+    if (folder) {
       try {
-        fs.writeFileSync(state, JSON.stringify({ day, bytes: m.bytes }) + '\n');
+        const record = { day, bytes: m.bytes, kind: start ? 'start' : 'log', waiting: Boolean(start) && m.over, session, owner };
+        fs.writeFileSync(path.join(folder, STATE_FILE), JSON.stringify(record) + '\n');
       } catch {
         // error-ignored: the advice still shows; it may then show again in the next round
       }
     }
-    return warningLine(m.bytes);
+    return line;
   } catch {
     return null; // error-ignored: advice only, never stops the pulse or the brief
   }
 }
 
 /**
- * The pulse's lines: [] or [the advice line], for the session the orchestrator cursor holds. Never throws.
+ * The line the pulse printed today for this session and the owner has not been given yet, else null; marks it as given.
+ * The record says only which line it was: the text is built again from the transcript `file`. A record that cannot be
+ * written gives null, so the owner never gets the line at every pulse. Never throws.
+ * @param {{ file?: string|null, config?: object, folder?: string|null, session?: string|null, now?: number, fs?: object,
+ *   tail?: (file: string) => string }} o
+ */
+function ownerLine({ file, config, folder = null, session = null, now = Date.now(), fs = nodeFs, tail = readStartTail } = {}) {
+  try {
+    const r = folder && session ? readRecord(folder, fs) : null;
+    if (!r || r.owner !== false || r.session !== session || r.day !== dayOf(now)) return null;
+    let line = null;
+    if (r.kind === 'start') line = startLine(tail(file), { now });
+    else if (r.kind === 'log') {
+      const m = measure({ file, config, fs });
+      line = m.over ? warningLine(m.bytes) : null;
+    }
+    if (!line) return null;
+    fs.writeFileSync(path.join(folder, STATE_FILE), JSON.stringify({ ...r, owner: true }) + '\n');
+    return line;
+  } catch {
+    return null; // error-ignored: advice only
+  }
+}
+
+/**
+ * The pulse's lines: [] or [the line that is due], for the session the orchestrator cursor holds. Never throws.
  * @param {{ config?: object, folder?: string|null, session?: string|null, mainTree?: string|null, dir?: string|null,
  *   now?: number, fs?: object }} o
  */
 function pulseLines({ config, folder = null, session = null, mainTree = null, dir = null, now = Date.now(), fs = nodeFs } = {}) {
   try {
     const file = transcriptFor({ session, mainTree, dir });
-    const line = file ? warnOnce({ file, config, folder, now, fs }) : null;
+    const line = file ? warnOnce({ file, config, folder, now, fs, session, owner: false }) : null;
     return line ? [line] : [];
   } catch {
     return [];
@@ -150,7 +309,7 @@ function pulseLines({ config, folder = null, session = null, mainTree = null, di
 function withWarning(text, { transcript = null, session = null, mainTree = null, config, folder = null, now = Date.now(), fs = nodeFs } = {}) {
   try {
     const file = transcriptFor({ transcript, session, mainTree });
-    const line = file ? warnOnce({ file, config, folder, now, fs }) : null;
+    const line = file ? warnOnce({ file, config, folder, now, fs, start: false }) : null;
     return line ? `${text}\n\n${line}` : text;
   } catch {
     return text;
@@ -160,12 +319,17 @@ function withWarning(text, { transcript = null, session = null, mainTree = null,
 module.exports = {
   DEFAULT_MB,
   STATE_FILE,
+  START_LIMIT,
+  START_TAIL_BYTES,
   thresholdBytes,
   transcriptFor,
   measure,
   warningLine,
+  readStartTail,
+  startLine,
   dayOf,
   warnOnce,
+  ownerLine,
   pulseLines,
   withWarning,
 };
