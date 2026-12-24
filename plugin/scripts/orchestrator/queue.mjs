@@ -108,7 +108,7 @@ if (command === 'init') {
 } else if (command === 'away') {
   (await import('./cli/away.mjs')).cmdAway();
 } else if (command === 'wait') {
-  (await import('./cli/wait.mjs')).cmdWait();
+  await (await import('./cli/wait.mjs')).cmdWait();
 } else if (command === 'decide') {
   (await import('./cli/decide.mjs')).cmdDecide();
 } else if (command === 'apply') {
