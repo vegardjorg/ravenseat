@@ -86,21 +86,52 @@ registers a hook or writes a file.
   line first and the attempt id when `pick` reserved one; save the final reply as the report file the line names.
 - Hooks: `ravenseat setup --client antigravity` shows the plugin it would install in `.agents/plugins/ravenseat`
   (`--scope global`: in `~/.gemini/config/plugins`), and `--apply` installs it with a backup and an `--undo`. Its hooks
-  then ask Claude's own write and push guards (`policyAntigravity.js`). A conversation the queue started, or any one in a
-  folder under `.claude/worktrees` (your own worktrees there too), gets a queue agent's answers, by the rules of the
-  project above that folder. So does one in a worktree elsewhere that is on a queue branch or detached. Any other one in
-  the project gets the main session's, also a queue role you start by hand in the main tree. Outside a queue project
-  every call passes, except a file path the hook cannot read safely (a colon, or a trailing dot or space). The owner's
-  "push" in the Antigravity chat is not read: push from your own terminal. Setup refuses when the policy host does not load.
+  then ask Claude's own write, push and read guards (`policyAntigravity.js`). A conversation the queue started, or any
+  one in a folder under `.claude/worktrees` (your own worktrees there too), gets a queue agent's answers, by the rules of the
+  project above that folder. So does one in a worktree elsewhere that is on a queue branch or detached. So does a
+  subagent (a `rootConversationId` that is not its own id). Any other one in the project is the orchestrator, also a
+  queue role you start by hand in the main tree (next point). Outside a queue project every call passes, except a file
+  path the hook cannot read safely (a colon, or a trailing dot or space). Setup refuses when the policy host does not load.
+- What the orchestrator may do there: ordinary commands pass, also with a pipe or the output in a file, and so does its
+  own `ravenseat gates --full --evidence`. Always denied, whatever the approval settings say:
+  - a push (`git push`, `git lfs push`, and a git command git does not have, which can be an alias for one);
+  - an owner value (`--by owner`, `--set-by owner`) or an override (`--allow-guard`, `--i-understand`), and a `ravenseat`
+    call with a word only known when it runs (a variable, a substitution). A text with a `$` goes in single quotes;
+  - a write or a redirect into the queue's own files (`queue.json`, `gate-evidence.json`, the owner log and the like) or a
+    control file, and the reads named under "Private files" below;
+  - any other command that names one of the queue's own files. Read them with `cat`, `type`, `head`, `tail`, `less`, `wc`,
+    `ls`, `dir`, `stat`, `grep`, `rg`, `findstr`, `jq`, `Get-Content`, `Select-String`, `Get-Item`, `Test-Path`, or `git diff`,
+    `log`, `show` and `status`, as one plain command: the reader is the first word, and its output goes only to `head`, `tail`,
+    `wc`, `grep`, `sort`, `uniq`, `jq`, `Select-Object`, `Select-String`, `Measure-Object`, `ConvertFrom-Json`, `Format-List`,
+    `Format-Table` or a file of your own. `python`, `node`, `sed` and the rest are denied there, also when they only read.
+    So is a read inside a substitution (`N=$(jq length data/queue.json)`), parentheses, a block or a loop, and any such line with
+    a variable, an assignment, an alias or a comment on it, or with a quote that bash and PowerShell end in different places.
+    A name in a commit message or in the text of a `ravenseat` call is no use of the file. That does not hold after `git -c` or a
+    variable set in front of the command, nor for what `ravenseat bisect --cmd` runs. Put such a text in single quotes: a
+    backtick or a `$` in double quotes is refused there.
+
+  A line run through `ravenseat heavy` is judged by the command it runs. A subagent gets these denies too, on top of a queue
+  agent's rules.
+
+  What asks you in Claude's main session is a deny here, for example a deploy command, a GitHub write, or a shell line whose
+  program or target file is a variable (`$f.Name` as a command, `> $file`): do that step from your own terminal or on the
+  board. `guards.unreadCommand` is followed as you set it. The owner's "push" in the Antigravity chat is not read: push
+  from your own terminal. Accepted limit: this is a guard against mistakes, so a push written in an unusual way (built
+  from variables, in a script file, through `xargs`) can pass, and so can a write of a queue file whose name is not in the
+  line (a glob, a script file, a list of names saved in a file). Two lines that name one can pass too: a commit message or
+  `ravenseat` text with a backslash before a quote, which PowerShell ends earlier than bash, and a text in single quotes run
+  by `cmd`, which does not read them as quotes.
 - Read-only for now, for every task: the hooks have not been tried in a real Antigravity run, and whether they fire
   inside its subagents is open. So the printed line never gives write tools or a `share`/`branch` workspace,
   whatever the role, and `add` and `edit` warn when an Antigravity task has class K, D or D+, as for Codex. Class U fits.
 - With write tools off the subagent has no search, list or shell tool: it reads the files the mission names by path
   (`read_file`), and the printed line says so. Seen with agy 1.6.0 on 2026-12-19 (`READ_ONLY_SUBAGENT_TOOLS` in
   `lib/clients/antigravity/facts.js`).
-- Private files: `privatePaths` with `"read": false` does not hold in an Antigravity run yet. `read_file` also reads
-  outside the active workspace (the main tree, `.git`), so the workspace keeps nothing closed. For queue agents the
-  installed hooks close only the stored board key, not `privatePaths`. Keep such files out of reach until then.
+- Private files: with the hooks installed, `read_file` and `read_resource` are denied a `privatePaths` entry with
+  `"read": false` and the stored board key, for the orchestrator and for queue agents, and secret files such as `.env`
+  when `guards.secretReads` is `block`. A shell line that reads the board key or such a secret file is denied too; only a
+  `privatePaths` entry is still open to the shell. The hooks have not been tried in a real run (above). `read_file` also reads outside the active workspace (the main tree, `.git`), so without the hooks
+  nothing is closed. Keep such files out of reach until then.
 - A fix round: `resume` prints a new hand run with the round's mission (the line above). Only when `resume` can name
   the agent that delivered does it print a `send_message` line to continue that agent instead (`continueLine`). That
   agent still has write tools off, so it can correct its report (class U) but not fix code; ignore "commit" in the brief

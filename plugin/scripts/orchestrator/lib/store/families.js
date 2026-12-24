@@ -234,6 +234,8 @@ const LIST = [
       'report-join.json',
       // PROJECTS-GLANCE-1: the port and pid of the running board, no key (lib/projectsGlance.js PORT_FILE).
       'board-port.json',
+      // AGY-HOST-1: the Antigravity conversations told to run takeover (lib/clients/antigravity/takeoverReminder.js STATE_FILE).
+      'antigravity-takeover.json',
     ],
     note: 'one small JSON each: cursors, caches and per-feature state',
   },
