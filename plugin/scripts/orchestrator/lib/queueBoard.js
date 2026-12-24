@@ -130,27 +130,18 @@ function columnFor(o) {
   }
 }
 
-/** Agent slots in use, with the same rule as the queue (counterAsAgent: running and review without picked_by). */
+/** The slots in use: the numbers the queue itself uses (spaceUse in lib/logic/guards.js), never a count of its own. */
 function wip(queue) {
   const tasks = queue.tasks ?? [];
-  const g = { ...L.DEFAULT_LIMITS, ...(queue.limits ?? {}) };
-  // REVIEW-PILE (11.12): review holds its slot until merged, as in spaceUse (limits.reviewTakesSlot false: JAM-3 split).
-  // SLOT-FREE-1 (owner 12.12): a review task that waits is set aside (spaceUse setAside) and holds no slot here either.
   const use = L.spaceUse(queue);
-  const aside = new Set(use.setAside.map((x) => x.id));
-  const agents = tasks.filter(
-    (o) =>
-      L.counterAsAgent(o) ||
-      (g.reviewTakesSlot !== false && L.reviewHolder(o) && !require('./logic/reviewHold.js').heldInReview(o) && !aside.has(o.id)),
-  );
   return {
-    agents: agents.length,
+    agents: use.agents + use.reviewSlots,
     max: use.limits.maxConcurrent, // a plugin's number while it decides (PLUGIN-DECIDE-1)
-    dPlus: agents.filter((o) => o.class === 'D+').length,
-    maxDPlus: g.maxDPlus,
+    dPlus: use.dPlus,
+    maxDPlus: use.limits.maxDPlus,
     picked: tasks.filter((o) => o.status === 'picked').length,
     external: tasks.filter((o) => L.isExternalRow(o) && o.status === 'external').length,
-    reviewHeld: require('./logic/reviewHold.js').reviewHeldList(tasks),
+    reviewHeld: use.reviewHeld,
   };
 }
 

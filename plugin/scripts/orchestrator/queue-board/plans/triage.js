@@ -21,25 +21,12 @@
   'use strict';
   const V = window.QueuePlanView;
   const LIMIT = V.PROPOSAL;
-  const KEY = 'queue-board-key'; // same as board.js (sessionStorage)
 
-  /** POST with the board key, as capture.js does (an error answer becomes an Error with the server's message). */
-  async function postJson(filePath, body) {
-    const res = await fetch(filePath, {
-      method: 'POST',
-      headers: { 'X-Queue-Key': sessionStorage.getItem(KEY) ?? '', 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    let answer = null;
-    try {
-      answer = await res.json();
-    } catch {
-      answer = null;
-    }
-    if (!res.ok) throw new Error(answer?.message ?? `HTTP ${res.status}`);
-    return answer;
-  }
-  const post = (h, filePath, body) => (h.post ? h.post(filePath, body) : postJson(filePath, body));
+  /**
+   * The write: `h.post` when the caller gives one (the tests), otherwise the board's shared write (board/start.js
+   * planWrite), which refuses while the board says changes are paused.
+   */
+  const post = (h, filePath, body) => (h.post ? h.post(filePath, body) : window.QueueBoard.write(filePath, body));
 
   const st = (h) => h.triage();
   const shown = (h, p) => Boolean(p?.inbox) && h.featureOn();

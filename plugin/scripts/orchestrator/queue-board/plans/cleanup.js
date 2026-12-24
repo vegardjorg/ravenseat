@@ -20,7 +20,7 @@
 //
 // `h` is the helpers from plans.js (cleanupHelp): el, cliChip, featureOn, cleanup/setCleanup (the panel's state, kept in
 // plans.js so a live redraw keeps it), message, undoToast, refresh, selectEntry and addTask (null until PC-3 gives the
-// form). `h.get` and `h.post` replace the board's own fetch in the tests. The GET and the POSTs are here.
+// form). `h.get` and `h.post` replace the calls in the tests. The GET is here; the POSTs use the board's shared write.
 // =============================================================
 (function () {
   'use strict';
@@ -58,9 +58,8 @@
   /** How many Ask ids the preview tries (ASK-X, ASK-X-2 … ASK-X-9) before it shows the refusal. */
   const ASK_TRIES = 9;
 
-  async function fetchJson(filePath, init = {}) {
+  async function fetchJson(filePath) {
     const res = await fetch(filePath, {
-      ...init,
       headers: { 'X-Queue-Key': sessionStorage.getItem(KEY) ?? '', 'Content-Type': 'application/json' },
     });
     let answer = null;
@@ -69,16 +68,20 @@
     } catch {
       answer = null;
     }
-    if (!res.ok) {
-      const e = new Error(answer?.message ?? `HTTP ${res.status}`);
-      e.outdated = answer?.outdated === true;
-      throw e;
-    }
+    if (!res.ok) throw new Error(answer?.message ?? `HTTP ${res.status}`);
     return answer;
   }
+  /** The shared write (board/start.js planWrite), with `outdated` on the error when the register changed meanwhile. */
+  async function postJson(filePath, body) {
+    try {
+      return await window.QueueBoard.write(filePath, body);
+    } catch (e) {
+      e.outdated = e.answer?.outdated === true;
+      throw e;
+    }
+  }
   const get = (h, filePath) => (h.get ? h.get(filePath) : fetchJson(filePath));
-  const post = (h, filePath, body) =>
-    h.post ? h.post(filePath, body) : fetchJson(filePath, { method: 'POST', body: JSON.stringify(body) });
+  const post = (h, filePath, body) => (h.post ? h.post(filePath, body) : postJson(filePath, body));
 
   // ---- Pure helpers (also on window.QueuePlanCleanup for the tests) ----
 
