@@ -246,7 +246,7 @@ const COUNTED_ENV = 'RAVENSEAT_PLUGIN_COUNTED';
  * passed on.
  */
 function chainEnv(entry, env = process.env, root = null) {
-  const { [DIR_ENV]: _dir, [CLI_ENV]: _cli, [ACTOR_ENV]: _actor, [COUNTED_ENV]: _counted, ...rest } = env;
+  const { [DIR_ENV]: _dir, [CLI_ENV]: _cli, [ACTOR_ENV]: _actor, [COUNTED_ENV]: _counted, RAVENSEAT_CHAT: _chat, ...rest } = env;
   if (!entry?.plugin) return rest;
   const own = root ? { [DIR_ENV]: path.join(path.resolve(root), '.ravenseat', 'hooks', entry.plugin), [CLI_ENV]: CLI_FILE, [ACTOR_ENV]: entry.plugin } : {};
   return { ...rest, [PE.CHAIN_ENV]: PE.nextChain(env[PE.CHAIN_ENV], entry.plugin), ...own };
@@ -568,7 +568,7 @@ function doctorRows(cfg, root, { env = process.env } = {}) {
     rows.push({
       status: 'OK',
       name,
-      message: `${h.event}: ${h.name} may ${h.may.join(', ')} (recorded as hook:${h.name}, never as you)`,
+      message: `${h.event}: ${h.name} may ${h.may.join(', ')} (recorded as hook:${h.name}, never as you${h.may.includes('owner-answer') ? '; only a message from your paired chat user counts as yours' : ''})`,
       fix: null,
     });
   return rows;

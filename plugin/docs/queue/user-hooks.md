@@ -140,13 +140,14 @@ A hook may do more when you say so in its own entry, with `may`:
 | `queue` | `{ "actions": [["approve", "A-1"]] }` | every event | a plugin only: runs any `ravenseat` commands after the plugin has ended, see [Acting back](plugins.md#acting-back). Includes `approve`, `grant-files` and `answer` |
 | `push-override` | `{ "push-override": { "branch": "main" } }` | `after.merge`, `after.push`, `owner.needed`, `queue.idle` | a plugin only: pushes any branch or tag with no checks, not even the secret scan, see [Push past the rules](plugins.md#push-past-the-rules) |
 | `push-force` | `{ "push-force": { "branch": "main" } }` | as `push-override` | a plugin only: a forced push, or a remote branch deleted. The old commit is logged first |
-| `all` | all of the above | as above | a plugin's `actions` as with `queue`, and every other power except `push-force` |
+| `owner-answer` | `{ "inbox": [...] }` | every event | a plugin only: messages from your own paired chat user count as yours, see [Answers from a chat](plugins.md#answers-from-a-chat) |
+| `all` | all of the above | as above | a plugin's `actions` as with `queue`, and every other power except `push-force` and `owner-answer` |
 
 - `may` is off by default. An unknown word is a config error and the hook does not run.
 - A hook that answers one of these without the word in its `may` list changes nothing and gets one `hooks.log` row
   that names the missing word.
 - Every change goes through the queue's own command and is recorded as `hook:<script name>`: in the queue log, the
-  decision log, the board and the statistics. It is never recorded as you and never counts as an owner intervention.
+  decision log, the board and the statistics. It is never recorded as you and never counts as an owner intervention, except a message from your paired chat user (`owner-answer`).
 - A `before.merge` hook with `approve` or `grant-files` runs once more before the merge checks, so its approval or
   grant counts before the holds and the merge guard read the task. Its `block` is still read in the normal run.
 - In push mode `owner` the push guard asks before every push, so the power `push` is refused there. With
