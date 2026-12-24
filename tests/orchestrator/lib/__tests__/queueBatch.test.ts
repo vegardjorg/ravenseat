@@ -726,7 +726,9 @@ describe('BATCH-AUTO-PACK-1: autoPackPlan, what the queue packs by itself', () =
         'agent_boost', 'head_start', 'silent', 'snapshots', 'cost', 'claude_fp', 'triage_asked', 'triage_log', 'now_category', 'wind', 'drop_reason', 'undone', 'closed', 'track', 'focus',
         't_receive', 't_merge', 'diff_lines', 'changed_files', 'archived_at', 'recipe', 'plan_review', 'rules', 'fold', 'base_fix_follows', 'delivery_state', 'received_commits',
         'split_from', 'auto_park_skip', 'hook_notes', 'briefs', 'secret_found', 'merge_danger', 'review_signals', 'decision_signals', 'catalog_checks', 'merge_batch', 't_review',
-        'lines_per_content_min', 'control_fp', 'grant_resume', 'reentry', 'qa_auto', 'xreview', 'archived', 'updated'],
+        'lines_per_content_min', 'control_fp', 'grant_resume', 'reentry', 'qa_auto', 'xreview', 'archived', 'updated',
+        // Written when a run starts or is received (trackLauncher.js, pluginDecide.js): the pack gets its own.
+        'launcher_started', 'plugin_model', 'review_choice'],
     };
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { KNOWN } = require('../../../../plugin/scripts/orchestrator/lib/taskFields.js') as { KNOWN: string[] };
