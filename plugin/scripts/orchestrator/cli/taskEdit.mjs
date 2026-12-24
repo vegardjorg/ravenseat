@@ -19,7 +19,7 @@ import path from 'node:path';
 import {
   a, autoAcceptContext, autoCleanFocus, BASE, FOLDER, GIT_ROOT, branchFor, branchInfo, byName, checkExpect, die, edit, editLogged, focusCleanOut, FX, hasLock, L, lastEntry, LOCK, P,
   missionMovedJson, missionMovedLine, moveLongMission, PREFIX, pulseCursor, read, readCursor, readMission, readPlans, require, undoHint, val, values, CONFIG, CLI, G, git,
-  restoreArchived, PLUGIN_BY,
+  restoreArchived, PLUGIN_BY, SF,
 } from './context.mjs';
 import { attemptRows, findGone, logTime, measurementLine, measureTask, minutes, readTimeLog, reviewReportsFor, saveMeasurement, turnWarningLines } from './tracks.mjs';
 import { registerReviewItems } from './reviewItem.mjs';
@@ -1000,7 +1000,6 @@ function addFilesRefusal(id, plan, OFA) {
 export function cmdEditMany() {
   const file = val('--file');
   if (!file) die('edit-many --file <json>');
-  const input = JSON.parse(fs.readFileSync(file, 'utf8'));
   const json = a.includes('--json');
   const now = new Date().toISOString();
   // With --json: the errors as JSON on stdout (the board shows them); the lock is released as in die().
@@ -1010,6 +1009,12 @@ export function cmdEditMany() {
     if (hasLock) fs.rmSync(LOCK, { recursive: true, force: true });
     process.exit(code);
   };
+  let input;
+  try {
+    input = SF.parseJson(fs.readFileSync(file, 'utf8'));
+  } catch (e) {
+    errorOut([`could not read ${file}: ${e.message}`]);
+  }
   // `plan` must point to a plan entry that exists (null removes the link).
   const planErrorList = (reg) =>
     (Array.isArray(input) ? input : (input?.tasks ?? []))

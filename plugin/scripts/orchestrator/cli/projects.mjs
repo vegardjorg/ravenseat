@@ -16,7 +16,7 @@ import fs from 'node:fs';
 
 import {
   a, byName, checkExpect, CLI, CONFIG, cut, die, edit, editLogged, hasLock, L, lastEntry, LOCK, P, PLUGIN_BY, positional, queueBranchId,
-  read, readPlans, require, stopIfNewer, uncommittedPaths, undoHint, val, values, WIDTH, withLock, write, writePlans,
+  read, readPlans, require, SF, stopIfNewer, uncommittedPaths, undoHint, val, values, WIDTH, withLock, write, writePlans,
 } from './context.mjs';
 import { reenterTasks } from './run.mjs';
 
@@ -273,7 +273,7 @@ export function cmdFocus() {
       die('focus save --file <plan.json> [--dry] [--expect-changed <iso>] [--json] [--by "..."]');
     let input;
     try {
-      input = JSON.parse(fs.readFileSync(file, 'utf8'));
+      input = SF.parseJson(fs.readFileSync(file, 'utf8'));
     } catch (e) {
       die(`could not read ${file}: ${e?.message ?? e}`);
     }
