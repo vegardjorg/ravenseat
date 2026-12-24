@@ -10,6 +10,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { cleanGitEnv, copyRepo } from '../../__tests__/fixtures/gitTemplate';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 type Rules = { enabled: boolean; classes: string[]; maxEstimateMin: number | null; maxValue: number | null };
@@ -29,6 +32,7 @@ const PR = require('../../../../plugin/scripts/orchestrator/lib/queueProposals.j
   boardArgs: (b: unknown) => { args?: string[]; error?: string };
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const CF = require('../../../../plugin/scripts/orchestrator/lib/controlFiles.js');
 const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
 
 const ON: Rules = { enabled: true, classes: ['K', 'U'], maxEstimateMin: 120, maxValue: null };
@@ -63,6 +67,8 @@ describe('autoAcceptDecision: the hard rules (no setting overrides them)', () =>
     ['a proposal from the inspection queue', { added_by: 'inspection agent' }, /inspection queue/],
     // GH-1: an imported GitHub issue's text is anyone's, so only the owner accepts it.
     ['an imported GitHub issue', { added_by: 'issue import agent' }, /imported GitHub issue/],
+    // PLUGIN-LINEAR-1: what a plugin proposes comes from outside the queue (a Linear issue, a chat), so the same holds.
+    ['a proposal from a plugin', { added_by: 'hook:linear' }, /proposal from a plugin/],
   ];
   for (const [name, extra, why] of cases)
     it(`never ${name}, even with the most permissive rules`, () => {
@@ -74,6 +80,32 @@ describe('autoAcceptDecision: the hard rules (no setting overrides them)', () =>
   it('never a task whose auto-accept the owner undid', () => {
     const d = PR.autoAcceptDecision(proposal('A'), ON, { ...CTX, undone: new Set(['A']) });
     expect(d).toEqual({ accept: false, reason: 'the owner undid an earlier auto-accept' });
+  });
+
+  it('never a pack or a host that holds a proposal from a plugin or a GitHub issue, at any depth', () => {
+    const pack = (id: string, merged_from: string[], status = 'proposed') => proposal(id, { status, merged_from, added_by: 'ravenseat batch pack' });
+    const gone = (id: string, extra: Partial<Task> = {}) => proposal(id, { status: 'cancelled', ...extra });
+    const tasks = [
+      gone('H-1', { added_by: 'hook:linear' }),
+      gone('G-1', { added_by: 'issue import agent', folded_into: 'HOST' }),
+      gone('A-1'),
+      gone('A-2'),
+      pack('INNER', ['A-1', 'H-1'], 'cancelled'),
+      pack('OUTER', ['A-2', 'INNER']),
+      proposal('HOST', { merged_from: ['G-1'] }),
+      pack('FINE', ['A-1', 'A-2']),
+      pack('LOST', ['A-1', 'NOT-THERE']),
+      pack('RING', ['RING-2']),
+      pack('RING-2', ['RING'], 'cancelled'),
+    ];
+    const decide = (id: string, ctx: object = { ...CTX, tasks }) => PR.autoAcceptDecision(tasks.find((t) => t.id === id)!, { ...ON, maxEstimateMin: null }, ctx as Record<string, unknown>);
+    expect(decide('OUTER')).toEqual({ accept: false, reason: 'holds H-1, a proposal from a plugin: its text can come from outside, so the owner accepts it' });
+    expect(decide('HOST').reason).toMatch(/^holds G-1, an imported GitHub issue/);
+    expect(decide('LOST').reason).toBe('holds NOT-THERE, which is not in the queue any more, so the owner accepts it');
+    expect(decide('FINE', CTX).accept, 'without the tasks, a part cannot be checked').toBe(false);
+    expect([decide('FINE').accept, decide('RING').accept]).toEqual([true, true]);
+    const queue: Queue = { tasks };
+    expect(PR.applyAutoAccept(queue, ON, CTX).map((x) => x.id)).toEqual(['FINE', 'RING']);
   });
 
   it('only proposals', () => {
@@ -272,6 +304,102 @@ describe('queue.mjs proposals, add and orchestrator pulse (against a temporary r
     expect(status('A-1')).toBe('proposed');
     expect(run('proposals', 'undo', 'A-1').code).toBe(1);
     expect(run('proposals', 'log', '--json').out).toContain('"undone"');
+
+    // PLUGIN-LINEAR-1: packing a plugin's proposal does not make it one the rules may take. A pack of two agents' is one.
+    for (const [id, by] of [['H-1', 'hook:linear'], ['A-5', 'rev-x'], ['A-6', 'rev-x'], ['A-7', 'rev-x']]) {
+      const q = queue();
+      q.tasks.push({ ...base, id, title: id, class: 'K', status: 'proposed', owned_files: [`src/${id}.ts`], added_by: by, own_track: 'test' });
+      seedQueue(folder, { extra: q });
+    }
+    expect(run('batch', 'pack', 'H-1', 'A-5', '--id', 'PACK-H').error).toBe('');
+    expect(run('batch', 'pack', 'A-6', 'A-7', '--id', 'PACK-A').error).toBe('');
+    expect([status('PACK-H'), status('PACK-A')]).toEqual(['proposed', 'proposed']);
+    expect(run('proposals').out).toMatch(/1 proposal\(s\) fit the rules now: PACK-A /);
+    run('orchestrator', 'pulse', '--session', 'test');
+    expect([status('PACK-H'), status('PACK-A')]).toEqual(['proposed', 'waiting']);
+  });
+
+  // PLUGIN-LINEAR-1: the real script and the real command line, with a fake Linear loaded in front of the script only.
+  it('the Linear plugin imports one issue as one proposal with auto-accept on, and the issue follows the task after Linear was down', () => {
+    const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-linear-')));
+    temporary.push(folder);
+    const repo = path.join(folder, 'repo');
+    copyRepo(repo);
+    const extra = { proposals: { autoAccept: { enabled: true, classes: ['K'], maxEstimateMin: 600 } } };
+    const { file: queueFile } = seedQueue(folder, { extra });
+    fs.writeFileSync(path.join(folder, 'queue.config.json'), '{}');
+    const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
+    const dir = path.join(repo, '.ravenseat', 'hooks', 'linear');
+    fs.cpSync(path.join(PLUGIN, 'docs', 'queue', 'hooks-examples', 'linear'), dir, { recursive: true });
+    const world = path.join(folder, 'linear-world.json');
+    const setWorld = (w: object) => fs.writeFileSync(world, JSON.stringify(w));
+    const issue = { id: '11111111-2222-4333-8444-555555555555', identifier: 'ENG-12', title: 'Totals are wrong', updatedAt: '2026-12-24T08:00:00.000Z', state: { type: 'unstarted' } };
+    const fake = path.join(folder, 'fake-linear.mjs');
+    fs.writeFileSync(
+      fake,
+      [
+        "import fs from 'node:fs';",
+        `const file = ${JSON.stringify(world)};`,
+        'globalThis.fetch = async (url, init) => {',
+        "  const w = JSON.parse(fs.readFileSync(file, 'utf8'));",
+        '  const { query, variables } = JSON.parse(init.body);',
+        "  const reply = (status, body) => ({ ok: status === 200, status, headers: { get: () => null }, json: async () => body });",
+        '  if (w.down) return reply(503, {});',
+        "  if (query.includes('issueUpdate')) {",
+        '    fs.writeFileSync(file, JSON.stringify({ ...w, moves: [...(w.moves ?? []), variables] }));',
+        '    return reply(200, { data: { issueUpdate: { success: true } } });',
+        '  }',
+        "  if (query.includes('states')) return reply(200, { data: { issue: { id: variables.id, state: { type: 'unstarted' }, team: { states: { nodes: [{ id: 'state-1', name: 'Doing', position: 1 }] } } } } });",
+        '  return reply(200, { data: { issues: { nodes: w.issues, pageInfo: { hasNextPage: false, endCursor: null } } } });',
+        '};',
+      ].join('\n'),
+    );
+    const childEnv = cleanGitEnv({
+      QUEUE_FOLDER: folder,
+      QUEUE_CONFIG: path.join(folder, 'queue.config.json'),
+      QUEUE_ROOT: folder,
+      QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+      QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+      RAVENSEAT_PLUGIN: 'linear',
+      RAVENSEAT_PLUGIN_DIR: dir,
+      RAVENSEAT_CLI: path.join(PLUGIN, 'scripts', 'orchestrator', 'ravenseat.mjs'),
+      LINEAR_API_KEY: 'fake-lin-key-1',
+      LINEAR_LABEL: '',
+      LINEAR_TEAM_ID: '',
+    });
+    const plugin = (events: object[]) => {
+      const input = JSON.stringify({ schema: 'ravenseat.events.v1', plugin: 'linear', dropped: 0, events, poll: { cursor: null } });
+      const r = spawnSync(process.execPath, ['--import', pathToFileURL(fake).href, path.join(dir, 'index.mjs')], { encoding: 'utf8', cwd: repo, env: childEnv, input });
+      return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
+    };
+    const tasks = () => JSON.parse(fs.readFileSync(queueFile, 'utf8')).tasks as Task[];
+
+    setWorld({ issues: [issue] });
+    const before = CF.fingerprint({ mainTree: repo });
+    for (let i = 0; i < 2; i++) {
+      const r = plugin([]);
+      expect(r.code, r.error).toBe(0);
+    }
+    // What it writes gives no other track a control file warning, and git ignores it.
+    expect(fs.existsSync(path.join(repo, '.ravenseat', 'linear', 'linear.json'))).toBe(true);
+    expect(Object.keys(before.files)).toContain('.ravenseat/hooks/linear/index.mjs');
+    expect(CF.fingerprint({ mainTree: repo }).files).toEqual(before.files);
+    const seen = execFileSync('git', ['-C', repo, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8', env: childEnv });
+    expect(seen).toContain('.ravenseat/hooks/linear/index.mjs');
+    expect(seen).not.toContain('.ravenseat/linear/');
+    expect(tasks().map((t) => [t.id, t.status, t.added_by, t.class])).toEqual([['LIN-ENG-12', 'proposed', 'hook:linear', 'K']]);
+
+    const [task] = tasks();
+    seedQueue(folder, { extra, after: (q) => void (q.tasks = [{ ...task, status: 'running' }]) });
+    setWorld({ issues: [issue], down: true });
+    const down = plugin([{ id: 'e1', name: 'task.status-changed', task: 'LIN-ENG-12', data: { from: 'proposed', to: 'running' } }]);
+    expect(down.code, down.error).toBe(0);
+    setWorld({ issues: [issue] });
+    const back = plugin([]);
+    expect(back.code, back.error).toBe(0);
+    expect(JSON.parse(fs.readFileSync(world, 'utf8')).moves).toEqual([{ id: issue.id, input: { stateId: 'state-1' } }]);
+    expect(tasks()).toHaveLength(1);
   });
 });
 

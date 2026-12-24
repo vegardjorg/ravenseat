@@ -414,6 +414,26 @@ describe('a plugin that ships as a folder (PLUGIN-POLL-1)', () => {
   });
 });
 
+describe('the linear plugin and the sample linear-sync (PLUGIN-LINEAR-1)', () => {
+  const LINE = 'Clashes with linear-sync, which is on too: both write to Linear. Keep one of them: ravenseat plugins disable linear-sync, or ravenseat plugins disable linear.';
+
+  it.each([['linear', 'linear-sync'], ['linear-sync', 'linear']])('a warning shows when both are on: %s first, then %s', (first, second) => {
+    const { root, configFile } = project();
+    const env = { LINEAR_API_KEY: 'fake-lin-key-1' };
+    const notices = () => HC.installedPlugins({ root, hooks: readConfig(configFile).hooks, env }).plugins.map((p: { name: string }) => [p.name, HC.noticeLines(p).filter((l: string) => l.startsWith('Clashes'))]);
+    const one = HC.enableSample(first, { root, configFile, env });
+    expect(one.code, one.lines.join('\n')).toBe(0);
+    expect(one.lines.join('\n')).not.toMatch(/Clashes/);
+    const both = HC.enableSample(second, { root, configFile, env });
+    expect(both.code).toBe(0);
+    const clash = second === 'linear' ? LINE : LINE.replace('Clashes with linear-sync', 'Clashes with linear').replace('disable linear-sync, or ravenseat plugins disable linear.', 'disable linear, or ravenseat plugins disable linear-sync.');
+    expect(both.lines.filter((l: string) => l.startsWith('Clashes'))).toEqual([clash]);
+    expect(Object.fromEntries(notices())).toMatchObject({ linear: [LINE], 'linear-sync': [expect.stringMatching(/^Clashes with linear, which is on too/)] });
+    HC.disableSample(first, { root, configFile });
+    expect(notices().flatMap(([, lines]: [string, string[]]) => lines)).toEqual([]);
+  });
+});
+
 describe('the folder of a plugin in the environment of what it runs', () => {
   const UH = require(`${LIB}/userHooks.js`);
   const PP = require(`${LIB}/pluginPump.js`);

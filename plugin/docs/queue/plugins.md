@@ -74,6 +74,7 @@ a default.
 | `notify-discord` | `owner.needed`, `queue.idle` | a Discord message: how many questions wait on you, or that the queue is idle | `DISCORD_WEBHOOK_URL` | no |
 | `notify-sound` | `owner.needed`, `queue.idle` | a short sound when questions wait or the queue is idle. No network | none | no |
 | `slack-queue-idle` | `queue.idle`, `owner.needed` | a Slack message: the queue has nothing active or startable, or how many questions wait on you | `SLACK_WEBHOOK_URL` | no |
+| `linear` | `task.status-changed` | turns a Linear issue with a label into a proposed task, and the issue follows the task, see [below](#linear-issues-as-proposals) | `LINEAR_API_KEY`, `LINEAR_LABEL` (optional), `LINEAR_TEAM_ID` (optional) | no |
 | `linear-sync` | `task.added`, `after.merge`, `after.push` | makes or links a Linear issue per task, moves it to done on merge and comments the pushed commit | `LINEAR_API_KEY`, `LINEAR_TEAM_ID` (optional) | no |
 | `jira-sync` | `task.added`, `after.merge`, `after.push` | the same for Jira | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_ISSUE_TYPE` (optional) | no |
 | `telegram` | `question.opened`, `question.answered`, `task.created`, `task.status-changed` | sends each owner question and proposed task to your private Telegram chat, and takes a tap or a reply as your answer. Needs the power `owner-answer`, see [below](#telegram) | `TELEGRAM_BOT_TOKEN` | no |
@@ -115,6 +116,36 @@ quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It nev
   `PLAYWRIGHT_CHECK_ENV=TEST_USER_PASSWORD,STRIPE_TEST_KEY`. This is no sandbox: the tests run as you and can read your files.
 - It sets `CI=1` when you have not set `CI`. The usual `reuseExistingServer: !process.env.CI` then starts a new server, and
   does not test the one you have running from another folder. If that one holds the port, the run fails and says so.
+
+### Linear issues as proposals
+
+`ravenseat plugins enable linear` reads your Linear issues with the label `ravenseat-import` every 5 minutes. Each one becomes a
+proposed task, such as `LIN-ENG-12`. Set `LINEAR_API_KEY` (a personal API key) where the queue runs. `LINEAR_LABEL` sets another
+label, and `LINEAR_TEAM_ID` reads one team only. Two projects that use the same Linear need a label each, or both import the issue.
+
+- **Nothing starts before you accept the proposal.** Automatic acceptance never takes it, whatever your rules say, also
+  when it is packed or folded into another task. This holds for what any plugin adds.
+- The task gets the issue's title, marked as reporter text: anyone who can write in Linear can write it. The description is
+  not copied. Comments are never read, so a comment never answers a question to you.
+- The issue moves to the first state of its team that means in progress, done or cancelled, when the task does. When the
+  task is packed into a batch or folded into another task, the issue follows that one. A team without such a state gives one
+  line in `hooks.log`, and the issue stays.
+- **A proposal you turn down leaves its issue as it is.** The issue is cancelled only when you had approved the task. An issue
+  that someone else completed, cancelled or marked as a duplicate in Linear is left alone too.
+- Issues that had the label before you turned the plugin on are taken too, at most 10 at each look.
+- An issue is imported once. Taking the label off keeps the task, and setting it again gives no second one. An issue that is
+  already done or cancelled is not imported.
+- A look is one small request for what changed. Linear does not say that a new label counts as a change, so once an hour the
+  plugin asks for every issue with the label. An old issue can therefore take up to an hour. Linear prefers webhooks to such looks, but a
+  webhook needs a public address, which your computer does not have.
+- When Linear does not answer, the newest state is kept and sent at a later look. An issue that cannot be imported 5 times gives
+  one line in `hooks.log`, and is then tried again about once an hour.
+- Not yet tried against the real Linear. Only that can show if its filters and states work as Linear's published schema says,
+  and how it reports a wrong key and its rate limit. If your first look fails, `hooks.log` says why.
+- **Use `linear` or `linear-sync`, not both.** `linear` makes tasks from issues, `linear-sync` makes issues from tasks. With both
+  on, `ravenseat plugins` and the board warn you. `linear` leaves an issue that `linear-sync` made or linked alone, and from
+  version 1.2.0 `linear-sync` makes no issue for an imported task.
+- What is imported is in `.ravenseat/linear/linear.json`, which git ignores. It is kept when you turn the plugin off.
 
 ### Before and after pictures
 
