@@ -138,10 +138,10 @@ function project(config: object = {}) {
   delete env.QUEUE_SESSION;
   // The output of the last receive: its dispatch lines are what the orchestrator starts the reviewers with.
   let lastReceive = '';
-  const run = (args: string[], cwd = folder) => {
+  const run = (args: string[], cwd = folder, more: NodeJS.ProcessEnv = {}) => {
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], {
       encoding: 'utf8',
-      env,
+      env: { ...env, ...more },
       cwd,
     });
     if (args[0] === 'receive') lastReceive = `${r.stdout ?? ''}${r.stderr ?? ''}`;
@@ -1492,12 +1492,30 @@ describe('resume --reason fix with open review items and no findings file', () =
     expect(read().resolutions['A.fixcap1']).toMatchObject({ by: 'owner', owner_said: 'A.fixcap1 ja, men bare i kveld' });
     expect(cap(2)).toMatchObject({ allowed: false, questionId: 'A.fixcap2' });
 
-    // A damaged log never stops the resolve.
+    // FIXCAP-APPLY-1: a line only the environment has (a plain yes) does not hide the logged one.
     ask(2);
-    fs.appendFileSync(path.join(p.folder, AA.AUTO_SAID_FILE), '{"at":');
-    const three = p.run(['resolve', 'A.fixcap2', '--choice', '1', '--by', 'owner']);
-    expect(three.code, three.all).toBe(0);
+    guard('A.fixcap2 ja, men bare i kveld', 'resolve A.fixcap2 --choice 1 --by owner');
+    const env = p.run(['resolve', 'A.fixcap2', '--choice', '1', '--by', 'owner'], undefined, { RAVENSEAT_OWNER_SAID: 'ja' });
+    expect(env.code, env.all).toBe(0);
+    expect(read().resolutions['A.fixcap2']).toMatchObject({ by: 'owner', owner_said: 'A.fixcap2 ja, men bare i kveld' });
     expect(cap(3)).toMatchObject({ allowed: false, questionId: 'A.fixcap3' });
+
+    // FIXCAP-APPLY-1: an apply, which the guard logs no line for: the choice covers its own round only.
+    ask(3);
+    const ops = path.join(p.folder, 'ops.json');
+    fs.writeFileSync(ops, JSON.stringify([{ op: 'resolve', id: 'A.fixcap3', choice: 1 }]));
+    const applied = p.run(['apply', '--file', ops, '--by', 'owner'], undefined, { RAVENSEAT_OWNER_SAID: 'ja' });
+    expect(applied.code, applied.all).toBe(0);
+    expect(read().resolutions['A.fixcap3']).toMatchObject({ answer: 'Keep the guard as it is today', by: 'owner', owner_said: '[owner line unknown, stored by apply]' });
+    expect(cap(3).allowed).toBe(true);
+    expect(cap(4)).toMatchObject({ allowed: false, questionId: 'A.fixcap4' });
+
+    // A damaged log never stops the resolve.
+    ask(4);
+    fs.appendFileSync(path.join(p.folder, AA.AUTO_SAID_FILE), '{"at":');
+    const last = p.run(['resolve', 'A.fixcap4', '--choice', '1', '--by', 'owner']);
+    expect(last.code, last.all).toBe(0);
+    expect(cap(5)).toMatchObject({ allowed: false, questionId: 'A.fixcap5' });
   });
 
   it('a round the owner allowed by answering about the finding withdraws the open cap question and prints its id', () => {

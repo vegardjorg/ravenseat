@@ -1406,7 +1406,17 @@ describe('AUTO-MERGE-REVIEW-1: no automatic merge while a chosen reviewer has no
     expect(run({}, ['CLOUD'], true)).toMatch(/^CLOUD .*a launcher started it/);
     expect(run({}, ['IN-CHAT'], true)).toBeNull();
 
+    // On a base head that takes no new batch the pulse names them for a merge by hand, never one another check holds too.
+    const { launchedOnly, singlesText } = await import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs');
+    expect(launchedOnly(off)).toEqual(['LAUNCHED', 'NO-REVIEWER', 'CLOUD']);
+    expect(launchedOnly(withReports([bare(reviewed('MOVED', { ...launched, review_sha: 'c'.repeat(40) }))], () => [report()], {}))).toEqual([]);
+    const text = singlesText({ ids: ['IN-CHAT'], byHand: ['LAUNCHED', 'CLOUD'], why: 'the batch of X stopped' });
+    expect(text).toMatch(/^NO NEW BATCH: the batch of X stopped\. Next, .*merge IN-CHAT --wait.* A launcher started LAUNCHED CLOUD: merge by hand after a look, one at a time: \S+ merge LAUNCHED --wait\.$/);
+    expect(singlesText({ ids: [], byHand: ['CLOUD'], why: 'the batch of X stopped' })).toMatch(/^NO NEW BATCH: the batch of X stopped\. A launcher started CLOUD: .* merge CLOUD --wait\.$/);
+    expect(singlesText({ ids: ['IN-CHAT'], why: 'x' })).not.toContain('launcher');
+
     const on = { tracks: { autoMerge: true } };
+    expect(launchedOnly(facts(on))).toEqual([]);
     expect(BM.autoReviewed(facts(on)).facts.map((c: { id: string }) => c.id)).toEqual(ids);
     expect(one([facts(on)[1]])).toMatchObject({ start: true, id: 'LAUNCHED' });
     expect(run(on, ids)).toBeNull();

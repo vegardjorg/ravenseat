@@ -673,6 +673,13 @@ function openQuestionText(o, queue, questionId, ownerCall) {
 /** The short plain yeses, as the whole line. A list of what lasts, not of what ends a yes: any other word asks again. */
 const PLAIN_YES = /^(?:(?:yes|ja)[.!]?(?: (?:as recommended|som anbefalt))?|as recommended|som anbefalt)[.!]?$/i;
 
+/** FIXCAP-APPLY-1: the words an answer behind question numbers starts with ("1 ja, 2 nei"). No unit: "2 runder" is no answer. */
+const ANSWER_START = '(?:ja|jo|yes|ok|okay|greit|som anbefalt|as recommended|nei|no)(?![\\p{L}\\p{N}])';
+/** "1 til 8 som anbefalt": a range of question numbers first in a line or a quote. Only before an answer word ("1 til 8 dager" is a time). */
+const NUMBER_RANGE = new RegExp(`(^\\s*|')(\\d{1,2}) til (\\d{1,2})(?=[.:)]? ${ANSWER_START})`, 'giu');
+/** The text with each such range as "1-8", the form linePicks reads and LIMITS does not take for "til 8" or "1 til". */
+const rangesRead = (text) => String(text).replace(NUMBER_RANGE, (all, lead, a, b) => (Number(a) < Number(b) ? `${lead}${a}-${b}` : all));
+
 /**
  * What one line picks: the exact text of a ready-made choice that starts a round, also by its number in the question
  * (`choices`); 'yes' for a short plain yes, also behind the numbers of the questions it answers ("1-8 som anbefalt");
@@ -681,7 +688,7 @@ const PLAIN_YES = /^(?:(?:yes|ja)[.!]?(?: (?:as recommended|som anbefalt))?|as r
 function linePicks(line, choices, ids) {
   const words = String(line ?? '').trim().split(/[\s,]+/);
   while (words.length && ids.includes(words[0].replace(/[.:)]$/, '').toLowerCase())) words.shift();
-  const rest = words.join(' ');
+  const rest = rangesRead(words.join(' '));
   const number = /^(?:choice )?(\d{1,2})[.)]?$/i.exec(rest)?.[1];
   const label = number ? choices?.[number - 1] : rest;
   if ([...DESIGN_CHOICES, STUCK_CHOICES[0]].includes(label)) return label;
@@ -696,6 +703,30 @@ function answerParts(o, queue, id) {
   return { main, note, picks: (line) => linePicks(line, queue.question?.[id]?.choices, [id, o.id].map((x) => String(x).toLowerCase())) };
 }
 
+/** One part of a batch line: question numbers, an answer word, and nothing but words behind it. */
+const BATCH_PART = new RegExp(`^\\d{1,2}(?:[-–]\\d{1,2})?[.:)]? ${ANSWER_START}(?: [\\p{L}\\p{N}'-]+)*$`, 'iu');
+/**
+ * FIXCAP-APPLY-1: what the owner's chat line, stored with the answer to question `id`, says about that question. A batch
+ * line ("1 ja, 2 nei") answers several, and its numbers are mapped by the --reading alone, which must quote exactly one
+ * whole part for this question ("<id>: 1 because '1 ja'"): then that part and the reading's own words for it count. In
+ * every other case the whole text does: no such reading, or a line with anything beside numbered answers, since a limit
+ * at its end can be about all of them.
+ */
+function saidAbout(said, id) {
+  const { plainWords } = require('./approval/ownerSaid.js');
+  const [, line, reading] = /^(.*) \[read as: (.*)\]$/s.exec(said) ?? [];
+  if (!line) return said;
+  const parts = line.replace(/[.!]$/, '').split(/[,;] ?| (?:og|and) |(?<=\p{L})[.!] /u).map(rangesRead);
+  if (parts.length < 2 || !parts.every((p) => BATCH_PART.test(p))) return said;
+  const name = String(id).replaceAll('.', '\\.');
+  const own = [...reading.matchAll(new RegExp(`(?<![\\p{L}\\p{N}._-])${name}: ([^'":,;]*)because '([^']+)'`, 'giu'))];
+  const named = reading.match(new RegExp(`(?<![\\p{L}\\p{N}._-])${name}(?![\\p{L}\\p{N}_-])`, 'giu')) ?? [];
+  if (own.length !== 1 || named.length !== 1) return said;
+  const number = (p) => /^\d{1,2}(?:[-–]\d{1,2})?/.exec(p)[0];
+  const hit = parts.filter((p) => plainWords(p) === plainWords(rangesRead(own[0][2])));
+  return hit.length === 1 && new Set(parts.map(number)).size === parts.length ? `${hit[0]} [read as: ${own[0][1]}]` : said;
+}
+
 /** One of these phrases as whole words, in a text in plainWords form with a space on each side. */
 const anyPhrase = (list) => new RegExp(` (?:${list.join('|')}) `, 'u');
 /** An answer for a time, or for this round only (English and Norwegian). Read only by endsOlder: nothing lasts by it. */
@@ -705,7 +736,7 @@ const LIMITS = anyPhrase([
   '(?:just|this|last|final|one|single|\\p{N}+)(?: more| last| final| single| fix)* (?:time|rounds?|go|pass|try|attempts?|chance)',
   '(?:an?|one|two|en|ei|et|\\p{N}+) (?:h|hrs?|hours?|mins?|minutes?|days?|weeks?|months?|t|timer?|minutt(?:er)?|dag(?:er)?|uker?|måned(?:er)?)',
   'bare', 'kun', 'inntil', '(?:enn )?så lenge', 'midlertidig\\p{L}*', 'foreløpig\\p{L}*', 'engangs\\p{L}*', '(?:for|akkurat) nå', 'i (?:dag|kveld|morgen|natt|år|første omgang)',
-  '(?:denne|siste|neste|[eé]n|ei|\\p{N}+)(?: siste| ekstra)* (?:gang(?:en)?|runden?|uken?|uka|måneden|kvelden)', '(?:[eé]n|ett?|\\p{N}+) til', '(?:ikke|ingen) flere runder',
+  '(?:denne|siste|neste|[eé]n|ei|\\p{N}+)(?: siste| ekstra)* (?:gang(?:en|er)?|runde[nr]?|uken?|uka|måneden|kvelden)', '(?:[eé]n|ett?|\\p{N}+) til', '(?:ikke|ingen) flere runder',
   'til (?:neste|jul|påske|\\p{L}+dag|\\p{N}+)',
 ]);
 /** A refusal in own words that lib/approval/ownerCall.js has no no-word for (English and Norwegian). Only for endsOlder. */
@@ -714,28 +745,34 @@ const REFUSES = anyPhrase([
   'forbid\\p{L}*', 'giv(?:e|ing) up', 'myself', 'tak(?:e|ing) (?:it |this |that )?over', '(?:leave|give|hand) (?:it|this|that) to me', 'i (?:ll|will) (?:do|take|handle|fix) (?:it|this|that)',
   'overta(?:r|tt)?', 'tar? (?:den |det |dette )?over', 'selv', 'jeg (?:gjør|tar|fikser|ordner) (?:det|den|dette|denne)', 'gi(?:r)? opp', 'avbr[yu]t\\p{L}*', 'la(?:r)? (?:det |den )?være', 'uenig', 'negativt?',
   'avvis\\p{L}*', 'kanseller\\p{L}*', 'dropp\\p{L}*', 'forkast\\p{L}*', 'uaktuelt', 'del(?: (?:den|det|oppgaven))? opp',
+  // The words that take an earlier answer back.
+  't(?:ake|akes|aking|aken|ook) (?:\\p{L}+ ){0,4}back', 'revert\\p{L}*', 'withdr[ae]w\\p{L}*', 'retract\\p{L}*', 'revok\\p{L}*', 'undo', 'chang(?:e|ed|ing) my mind',
+  'angr(?:er|e|et)', 'trekk(?:er|e)?', 'trukket', 'ta(?:r|tt)? (?:\\p{L}+ ){0,4}tilbake', 'ombestem\\p{L}*', 'tilbakekall\\p{L}*',
 ]);
 
 /**
  * FIXCAP-ONCE-1: does the answer to question `id`, which does not last itself, also end the older answers? Only a refusal
  * or a limit does (REFUSES, LIMITS, a no word of ownerCall.js); other own words say nothing about the older answers. A note
  * behind a choice that starts a round tells the agent what to do, so there only a limit counts ("don't touch the tests" is
- * no refusal). The owner's chat line (owner_said) counts too. Known limit: a refusal or limit in a word none of the lists
- * has leaves the older answers about other findings as they are; its own findings are asked about again all the same.
+ * no refusal). The owner's chat line (owner_said) counts too, the part about this question (saidAbout). Known limit: a
+ * refusal or limit in a word none of the lists has leaves the older answers about other findings as they are; its own
+ * findings are asked about again all the same.
  */
 function endsOlder(o, queue, id) {
   if (!answerAllowsRound(queue, id)) return true;
+  if (typeof queue.resolutions?.[id]?.answer !== 'string') return false;
   const { plainWords } = require('./approval/ownerSaid.js');
   const { readyReading } = require('./approval/ownerCall.js');
   const { main, note, picks } = answerParts(o, queue, id);
-  const said = queue.resolutions[id].owner_said ?? null;
+  const line = queue.resolutions[id].owner_said ?? null;
+  const said = line === null ? null : saidAbout(line, id);
   if ([main, note, said].some((x) => x !== null && picks(x) === 'no')) return true;
   // Without the ids and the choices' own words: a task can be named ONCE, and a choice says "today".
   const own = (text) => {
     let t = String(text);
     for (const c of [...DESIGN_CHOICES, STUCK_CHOICES[0]]) t = t.replaceAll(c, ' ');
     for (const x of [id, o.id]) t = t.replace(new RegExp(`(?<![\\p{L}\\p{N}_-])${String(x).replaceAll('.', '\\.')}(?![\\p{L}\\p{N}_-])`, 'giu'), ' ');
-    return ` ${plainWords(t.replace(/\p{N}+/gu, ' $& '))} `;
+    return ` ${plainWords(rangesRead(t).replace(/\p{N}+/gu, ' $& '))} `;
   };
   if ([main, note, said].some((x) => x !== null && LIMITS.test(own(x)))) return true;
   // readyReading gives a word a ready yes unless it is one of its no words, and nothing for a plain yes or a number.
@@ -827,7 +864,9 @@ function ownerCallYes(o, queue, cfg, used, causes) {
     said.push(questionId);
     questionId = capQuestionId(o?.id, used, said.length + 1);
   }
-  const before = earlierAnswers(o, queue, used);
+  // A refusal or a limit given to this round's own question ends the older answers at once, as one in an earlier round does:
+  // never an answer that lasts. endsOlder first: it takes a question with no stored answer, answerLasts does not.
+  const before = said.some((id) => endsOlder(o, queue, id) && !answerLasts(o, queue, id)) ? { refused: null, asked: new Map() } : earlierAnswers(o, queue, used);
   if (!said.length && before.refused) return { yes: null, questionId: before.refused, covered: [] };
   const belowHardCap = used < ER.setup(cfg).hardCap;
   const calls = ER.ownerCalls(o);

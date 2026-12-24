@@ -1,18 +1,19 @@
-// ntfy-owner-needed: a sample user hook for owner.needed (ravenseat.hook.v1, plugin/docs/queue/user-hooks.md).
+// ntfy-owner-needed 1.1.0: a sample user hook for owner.needed (ravenseat.hook.v1, plugin/docs/queue/user-hooks.md).
 //
 // A phone ping through ntfy (https://ntfy.sh) when owner questions wait for you. The ping holds only a count: no task
 // ids, titles, file names or paths, and never the topic or URL.
 // Set NTFY_TOPIC in your environment: a topic name (sent to https://ntfy.sh/<topic>) or a full https URL of your own
 // ntfy server's topic. A topic is a secret (anyone who knows it can read it), so keep it out of the script and the
-// config. Without NTFY_TOPIC the hook sends nothing and answers one note line. It never follows a redirect, stops after
-// 10 s, and always exits 0: a failed ping is one note in hooks.log, the queue goes on.
+// config. Without NTFY_TOPIC the hook sends nothing and answers one note line. A 429 or 5xx is tried once
+// more, after the time the server asks for, when that fits. It never follows a redirect, stops after
+// 10 s in all, and always exits 0: a failed ping is one note in hooks.log, the queue goes on.
 // Plain Node 18+, no imports from Ravenseat: edit it freely.
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const ENV = 'NTFY_TOPIC';
 const TOPIC = /^[A-Za-z0-9_-]{1,64}$/;
-const TIMEOUT_MS = 10_000;
+const TIMEOUT_MS = 10_000; // both tries and the wait between them
 
 /** The topic URL from the environment value, or null: a topic name, an https URL, or http only on this machine. */
 export function topicUrl(value) {
@@ -65,11 +66,33 @@ export async function readInput(stream = process.stdin) {
   return input;
 }
 
+const pauseFor = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** The wait in ms an answer asks for with Retry-After (seconds or a date); 1 s when it names none. */
+export function waitOf(res, now) {
+  const v = String(res.headers?.get?.('retry-after') ?? '').trim();
+  if (/^\d+(\.\d+)?$/.test(v)) return Math.ceil(Number(v) * 1000);
+  const at = Date.parse(v);
+  return Number.isFinite(at) ? Math.max(0, at - now) : 1_000;
+}
+
+/** Sends the request, once more on 429 or 5xx when the wait and a second try fit in TIMEOUT_MS. Returns the last answer. */
+async function post({ url, init }, { send, now, sleep }) {
+  const end = now() + TIMEOUT_MS;
+  const once = () => send(url, { ...init, signal: AbortSignal.timeout(Math.max(1, end - now())) });
+  const res = await once();
+  if (res.status !== 429 && !(res.status >= 500)) return res;
+  const wait = waitOf(res, now());
+  if (now() + wait + 1_000 > end) return res;
+  await sleep(wait);
+  return once();
+}
+
 /**
- * Reads the payload text, sends at most one request, prints one JSON note line. Always resolves 0.
- * @param {{ input: string, env?: object, send?: typeof fetch, out?: (line: string) => void }} o
+ * Reads the payload text, sends the request (at most two tries), prints one JSON note line. Always resolves 0.
+ * @param {{ input: string, env?: object, send?: typeof fetch, now?: () => number, sleep?: (ms: number) => Promise<void>, out?: (line: string) => void }} o
  */
-export async function main({ input, env = process.env, send = fetch, out = (l) => process.stdout.write(`${l}\n`) }) {
+export async function main({ input, env = process.env, send = fetch, now = Date.now, sleep = pauseFor, out = (l) => process.stdout.write(`${l}\n`) }) {
   const note = (text) => out(JSON.stringify({ note: text }));
   let e;
   try {
@@ -84,7 +107,7 @@ export async function main({ input, env = process.env, send = fetch, out = (l) =
     return 0;
   }
   try {
-    const res = await send(req.url, { ...req.init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    const res = await post(req, { send, now, sleep });
     note(res.ok ? 'ntfy-owner-needed: ping sent' : `ntfy-owner-needed: ntfy answered HTTP ${res.status}`);
   } catch (err) {
     // The error's name only: a message could hold the URL, and the URL is a secret.

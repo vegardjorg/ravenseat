@@ -637,6 +637,29 @@ describe('update (acceptance 4)', () => {
     expect(written(p).sort()).toEqual([`hooks/${NAME}/index.mjs`, `hooks/${NAME}/new.txt`, `hooks/${NAME}/${MANIFEST}`]);
   });
 
+  it('names the new events, and says when it gets whole rows of the time log, in an add and in an update', async () => {
+    const ROWS = /whole rows of the time log/;
+    const p = project();
+    const add = await cli(p, ['add', LINK, '--yes'], oneCommit({ ...base, events: ['after.merge'] }));
+    expect(add.text).toContain('  Events: after.merge');
+    expect(add.text).not.toMatch(ROWS);
+    // A point only: named, and no time log.
+    const point = await cli(p, ['update', NAME], next({ ...base, version: '2.0.0', events: ['after.merge', 'before.merge'] }), ['n']);
+    expect(point.lines).toContain('  New events: before.merge');
+    expect(point.text).not.toMatch(ROWS);
+    const rows = { ...base, version: '2.0.0', events: ['after.merge', 'task.*', 'from.later'] };
+    const more = await cli(p, ['update', NAME], next(rows), ['y']);
+    expect(more.lines).toContain('  New events: task.*, from.later (needs a newer Ravenseat)');
+    expect(more.text).toMatch(ROWS);
+    // The next update has no new event, so there is nothing to say.
+    const SHA3 = '3'.repeat(40);
+    const same = await cli(p, ['update', NAME], github({ refs: { HEAD: SHA3 }, trees: { [SHA3]: { ...treeOf({ ...rows, version: '3.0.0' }), 'index.mjs': '// three\n' } } }), ['n']);
+    expect(same.text).toContain('to 3.0.0');
+    expect(same.text).not.toMatch(/New events|whole rows of the time log/);
+    const other = project();
+    expect((await cli(other, ['add', LINK, '--yes'], oneCommit({ ...base, events: ['after.merge', 'task.*'] }))).text).toMatch(ROWS);
+  });
+
   it('shows the diff of a panel script, also when it looks like a picture', async () => {
     const p = project();
     const m = { ...base, needs: ['panels'], board: { panels: [{ name: 'cost', title: 'Cost', run: ['node', 'cost.png'] }] } };

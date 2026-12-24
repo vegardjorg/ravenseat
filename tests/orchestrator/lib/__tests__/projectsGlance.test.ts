@@ -119,6 +119,42 @@ describe('writing: a project writes only its own summary file', () => {
   });
 });
 
+// On POSIX the machine folder has a fixed name under the shared temp folder. The user id and the owner are stand-ins.
+describe('a machine folder that is not this user\'s own', () => {
+  const ME = 1000;
+  /** The real files, with what lstat says about the machine folder (at '') or its projects folder. */
+  const as = (at: string, over: object) => ({
+    ...fs,
+    lstatSync: (p: string) => Object.assign(fs.lstatSync(p), { uid: ME, mode: 0o40700 }, path.resolve(p) === path.join(dir, at) ? over : {}),
+  });
+
+  it.each([
+    ['owned by another user', '', { uid: 1001 }],
+    ['a link', '', { isSymbolicLink: () => true }],
+    ['with a projects folder of another user', 'projects', { uid: 1001 }],
+    ['with a projects folder that is a link', 'projects', { isSymbolicLink: () => true }],
+  ])('%s: nothing is written, read or removed', (_name, at, over) => {
+    const [me, b] = [projectNamed('me'), projectNamed('beta')];
+    b.write(queueWith(1));
+    me.write(queueWith(1));
+    const before = snapshot();
+    const o = { uid: ME, fsImpl: as(at, over) };
+    expect(me.write(queueWith(2), o)).toBe('failed');
+    expect(me.write(queueWith(2), { ...o, config: { projectsGlance: { enabled: false } } })).toBe('off');
+    expect(others(me.folder, o)).toEqual([]);
+    expect(snapshot()).toEqual(before);
+  });
+
+  it('its own folder works, also when neither folder is there yet', () => {
+    const [me, b] = [projectNamed('me'), projectNamed('beta')];
+    const o = { uid: ME, fsImpl: as('', {}) };
+    fs.rmSync(dir, { recursive: true });
+    expect(others(me.folder, o)).toEqual([]);
+    expect(b.write(queueWith(1), o)).toBe('written');
+    expect(others(me.folder, o)).toMatchObject([{ name: 'beta', waiting: 1 }]);
+  });
+});
+
 describe('reading: the other projects', () => {
   it('sorted by the oldest waiting question, then the ones where nothing waits, and never this project', () => {
     const [me, quiet, young, old] = ['me', 'a-quiet', 'b-young', 'c-old'].map(projectNamed);
@@ -170,6 +206,21 @@ describe('reading: the other projects', () => {
     b.write(queueWith(1));
     fs.rmSync(b.folder, { recursive: true });
     expect(others(me.folder)[0]).toMatchObject({ name: 'beta', active: false, gone: true });
+  });
+
+  it('a project on a network path or another drive is never looked at, so a drive that does not answer holds up nothing', () => {
+    const me = projectNamed('me');
+    fs.mkdirSync(path.join(dir, 'projects'));
+    const looked: string[] = [];
+    const fsImpl = { ...fs, existsSync: (p: string) => { looked.push(p); throw new Error('the drive does not answer'); } };
+    const used = [dir, me.folder].map((p) => p[0].toLowerCase());
+    const drive = ['q', 'r', 's'].find((d) => !used.includes(d));
+    // A summary as another project on this machine wrote it. A folder with a drive letter is only absolute on Windows.
+    const unc = process.platform === 'win32' ? '\\\\fake-server\\share\\far' : '//fake-server/share/far';
+    const far = [unc, ...(process.platform === 'win32' ? [`${drive}:\\work\\mapped`] : [])];
+    far.forEach((folder, i) => fs.writeFileSync(path.join(dir, 'projects', `far${i}.json`), JSON.stringify({ name: `far${i}`, folder, waiting: 1, since: ago(HOUR), running: 0, stopped: false, port: null, written: ago(0) })));
+    expect(others(me.folder, { fsImpl }).map((r) => [r.folder, r.active, r.gone]).sort()).toEqual(far.map((f) => [f, true, false]).sort());
+    expect(looked).toEqual([]);
   });
 
   it('the lines of projects --others: the same order, no control characters', () => {

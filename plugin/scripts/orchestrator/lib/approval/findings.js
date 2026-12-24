@@ -129,19 +129,50 @@ const TERMINALS = new Set(['script', 'expect', 'tmux', 'screen', 'dtach', 'abduc
 const TERMINAL_WORD = /\b(?:winpty|unbuffer|conpty|node-pty|pty)\b/i;
 
 /** The first heredoc with a quoted delimiter: its operator, the rest of that line with nothing quoted or built in it, and its text. */
-const QUOTED_HEREDOC = /<<(-?)[ \t]*(['"])([A-Za-z_][\w-]*)\2([^\n'"`\\$<#(]*)\n/;
+const QUOTED_HEREDOC = /<<(-?)[ \t]*(['"])([A-Za-z_][\w-]*)\2(?=[ \t;&|)\n])([^\n'"`\\$<#(]*)\n/;
+/** PLUGIN-ASK-1: all that stands beside `cat` when it writes its heredoc to one path with nothing the shell fills in. */
+const CAT_TARGET = /^[ \t]*>>?[ \t]*(?:([\w./:-]+)|(['"])([\w ./:-]+)\2)[ \t]*$/;
+/** PLUGIN-ASK-1: a note. Another file can run with its name nowhere on the line, as a Makefile, a CMakeLists.txt or a git hook does. */
+const NOTE_FILE = /(?<!(?:^|\/)CMakeLists)\.(?:md|txt)$/i;
 
-/** PLUGIN-PUSH-1: the line without the quoted heredoc that is the message of its first `git commit -F -`, or null. */
-function withoutMessageFile(text) {
+/**
+ * PLUGIN-PUSH-1: the line without its first quoted heredoc, when that is the message of a `git commit -F -` or (PLUGIN-ASK-1)
+ * the text a `cat` writes to a file: { text, file }, file being the path or null. Null for every other heredoc.
+ */
+function withoutDataHeredoc(text) {
   const m = QUOTED_HEREDOC.exec(text);
   // The strict reading of what stands before it: a quote or another heredoc still open there gives null.
   const words = m && strictCommands(text.slice(0, m.index), process.platform)?.at(-1)?.words;
   if (!words || !words.every(lit)) return null;
-  const [git, commit, ...rest] = words.map((x) => x.value);
-  if (git !== 'git' || commit !== 'commit' || !/(?:^| )(?:-F ?|--file[ =])-(?: |$)/.test(rest.join(' '))) return null;
+  const beside = text.slice(words.at(-1).end, m.index);
+  if (/[\n;|]/.test(beside)) return null; // the heredoc goes to another command
+  const [name, commit, ...rest] = words.map((x) => x.value);
+  let file = null;
+  if (name === 'cat' && words.length === 1) {
+    const target = CAT_TARGET.exec(beside + /^[^;&|)]*/.exec(m[4])[0]);
+    file = target && (target[1] ?? target[3]);
+    if (!file) return null;
+  } else if (name !== 'git' || commit !== 'commit' || !/(?:^| )(?:-F ?|--file[ =])-(?: |$)/.test(rest.join(' '))) return null;
   const lines = text.slice(m.index + m[0].length).split('\n');
   const end = lines.findIndex((l) => (m[1] ? l.replace(/^\t+/, '') : l) === m[3]);
-  return end < 0 ? null : [text.slice(0, m.index) + m[4], ...lines.slice(end + 1)].join('\n');
+  return end < 0 ? null : { text: [text.slice(0, m.index) + m[4], ...lines.slice(end + 1)].join('\n'), file };
+}
+
+/**
+ * PLUGIN-ASK-1: can nothing on the line run one of the files cat wrote? Each name stands there once, in any case and quotes, no
+ * command is a path, and no word is a glob or a brace list. A file that is no note: only READS_ONLY programs beside it.
+ */
+function onlyWritten(files, text, read) {
+  const line = text.replace(/["'\\]/g, '').toLowerCase();
+  const once = (file) => {
+    const name = file.split('/').pop().toLowerCase();
+    return name !== '' && line.split(name).length === 2;
+  };
+  return (
+    files.every(once) &&
+    !read.commands.some((c) => /[/\\]/.test(c.t[c.i0]) || /[*?[\]{}]/.test(c.t.slice(c.i0).join(' '))) &&
+    (files.every((f) => NOTE_FILE.test(f)) || read.commands.every((c) => READS_ONLY.has(c.t[c.i0])))
+  );
 }
 
 /** PLUGIN-PUSH-1: the line with each `git commit -m "$(cat <<'EOF' ...)"` message as the word TEXT; as it is when none can be read. */
@@ -159,36 +190,45 @@ function withoutMessageWords(text) {
 }
 
 /**
- * PLUGIN-PUSH-1: the line and its reading without the heredoc text it gives to git commit, which the shell runs nothing of. Only
- * when the rest is read in full: a pipe into a shell can run what git prints of a message. Otherwise the line as it is.
+ * PLUGIN-PUSH-1: the line and its reading without the heredoc text it gives to git commit or writes to a file with cat, which the
+ * shell runs nothing of. Only when the rest is read in full: a pipe into a shell can run what git prints of a message, and a later
+ * command the file (onlyWritten). Otherwise the line as it is.
  */
-function withoutCommitMessages(text, read) {
+function withoutDataText(text, read) {
   const asIs = { text, read };
   if (!text.includes('<<')) return asIs;
   try {
     let bare = text;
-    for (let next = text; next != null; next = withoutMessageFile(bare)) bare = next;
+    const files = [];
+    for (let next = withoutDataHeredoc(bare); next; next = withoutDataHeredoc(bare)) {
+      bare = next.text;
+      if (next.file) files.push(next.file);
+    }
     bare = withoutMessageWords(bare);
     if (bare === text) return asIs;
     const bareRead = SC.commandList(bare);
+    if (files.length && !onlyWritten(files, bare, bareRead)) return asIs;
     return SC.fullyRead(bare, bareRead) || onlyLiteralCalls(bare, bareRead) ? { text: bare, read: bareRead } : asIs;
   } catch {
-    return asIs; // error-ignored: fail closed, the message counts as part of the line
+    return asIs; // error-ignored: fail closed, the text counts as part of the line
   }
 }
 
 /**
  * PLUGIN-PUSH-1: a line that may give a plugin an ASKED_POWERS word in a part the reading cannot see into: why, as the step
  * that is missing, or null. (1) It is not read in full (SC.fullyRead), and names the CLI, plugins or hooks, and update or
- * --may: a brace list, xargs, a pipe into a shell, an alias. (2) An add or update that something gives a terminal: its
- * questions are then answered by the line, so no --yes and no --may stands in it. Whole words only, so a path is none.
+ * --may: a brace list, xargs, a pipe into a shell, an alias, or a heredoc withoutDataText left in it: SC.fullyRead takes a
+ * cat into a file as text, also when make or git commit on the line can run that file. (2) An add or update that something
+ * gives a terminal: its questions are then answered by the line, so no --yes and no --may stands in it. Whole words only, so
+ * a path is none.
  */
 function powerUnread(line, lineRead) {
-  const { text, read } = withoutCommitMessages(line, lineRead);
+  const { text, read } = withoutDataText(line, lineRead);
   const forms = [text.replace(/\\[nrt]/g, ' '), text.replace(/\\/g, ''), text.replace(/\\/g, '/')].map((s) => s.replace(/["'`^]/g, ''));
   const has = (re) => forms.some((s) => re.test(s));
   if (!has(POWER_WORDS.cli) || !has(POWER_WORDS.name)) return null;
-  if ((has(POWER_WORDS.gives) || has(GLUED_LIST)) && !SC.fullyRead(text, read) && !onlyLiteralCalls(text, read)) return 'write the command out on its own line, with nothing around it';
+  const inFull = !text.includes('<<') && SC.fullyRead(text, read);
+  if ((has(POWER_WORDS.gives) || has(GLUED_LIST)) && !inFull && !onlyLiteralCalls(text, read)) return 'write the command out on its own line, with nothing around it';
   if (has(POWER_WORDS.asks) && (read.commands.some((c) => TERMINALS.has(c.word)) || (TERMINAL_WORD.test(text) && !onlyLiteralCalls(text, read)))) return 'run it with no terminal around it, with --yes and each power in --may';
   return null;
 }
@@ -210,9 +250,9 @@ function powerCallAt(t, i0, line, held) {
   return inner && { ...inner, inner: true };
 }
 
-/** Commands that change the folder the next ones run in, and the variables that name the project (projectRoot.js, queueConfig.js). */
+/** Commands that change the folder the next ones run in, and the variables that name the project (projectRoot.js, queueConfig.js) or where a cd goes. */
 const MOVES = new Set(['cd', 'pushd', 'popd', 'chdir', 'sl', 'set-location', 'push-location', 'pop-location']);
-const PROJECT_VARS = /\b(?:QUEUE_ROOT|QUEUE_CONFIG|RAVENSEAT_PROJECT_DIR|CLAUDE_PROJECT_DIR)\b/i;
+const PROJECT_VARS = /\b(?:QUEUE_ROOT|QUEUE_CONFIG|RAVENSEAT_PROJECT_DIR|CLAUDE_PROJECT_DIR|CDPATH)\b/i;
 
 /**
  * PLUGIN-PUSH-1: may the call c run in another project than the session's, so that what its plugins hold is not known? The line
@@ -243,14 +283,22 @@ const YES_BESIDE = new Set('give gi gir to til with med for the and og plugin pl
 
 /**
  * PLUGIN-PUSH-1 (owner 23.12): a yes that needs no --reading: the line names the plugin and each power, has a yes word, and holds
- * nothing but YES_BESIDE words and where the plugin comes from. So a no, a question or any other word needs a reading, in every
- * language. The word all is an everyday word and is never clear.
+ * nothing but YES_BESIDE words and where the plugin comes from, as one whole phrase (PLUGIN-ASK-1: a folder name can hold a no). So
+ * a no, a question or any other word needs a reading, in every language. The word all is an everyday word and is never clear.
  */
 function clearYes(text, names, from) {
-  const source = String(from ?? '').toLowerCase().split(' ').filter(Boolean);
-  const said = quoteFolded(text).normalize('NFC').toLowerCase().split(/[\s,;:!()]+/).map((w) => w.replace(/\.+$/, '')).filter(Boolean);
+  const wordsOf = (x) => quoteFolded(x).normalize('NFC').toLowerCase().split(/[\s,;:!()]+/).map((w) => w.replace(/\.+$/, '')).filter(Boolean);
+  const said = wordsOf(text);
   if (names.includes('all') || !names.every((n) => said.includes(n))) return false;
-  const words = said.filter((w, i) => !names.includes(w) && !source.includes(w) && !(['from', 'fra'].includes(w) && source.includes(said[i + 1])));
+  const full = wordsOf(from ?? '');
+  const sources = [full, full.slice(0, 2).join(' ') === 'the folder' ? full.slice(2) : []].filter((s) => s.length);
+  const words = [];
+  for (let i = 0; i < said.length; ) {
+    const at = ['from', 'fra'].includes(said[i]) ? i + 1 : i;
+    const source = sources.find((s) => s.every((w, k) => said[at + k] === w));
+    if (!source && !names.includes(said[i])) words.push(said[i]);
+    i = source ? at + source.length : i + 1;
+  }
   let yes = false;
   for (let i = 0; i < words.length; ) {
     const head = YES_HEADS.find((h) => h.every((w, k) => words[i + k] === w));
@@ -269,7 +317,7 @@ function clearYes(text, names, from) {
 function powerYes(power, newest, now) {
   const { call, plugin, powers } = power;
   if (power.inner) return { why: 'run it alone, not behind another command' };
-  if (power.unread && power.elsewhere) return { why: "run it from the project's own folder, with no other folder and no QUEUE_ROOT or QUEUE_CONFIG on the line" };
+  if (power.unread && power.elsewhere) return { why: "run it from the project's own folder, with no other folder and no QUEUE_ROOT, QUEUE_CONFIG or CDPATH on the line" };
   if (power.unread || !plugin) return { why: 'write the plugin and each power out, with nothing the shell fills in' };
   const { raw } = splitSaid(call.args);
   const by = byValues(call.args);
@@ -1010,10 +1058,14 @@ function findingOf(
   const unsafeBeside = (entry) => unsafeNames(entry).length > 0;
   const knownId = knownIdReader(questionOf); // OWNER-LINE-PLAIN-1
   let ownerSeen = null; // DECIDE-APPLY-NODIALOG-1: ownerFlagSeen, read once per line
+  // PLUGIN-ASK-1: the calls outside the text cat or git commit gets (withoutDataText); null when the line has no such text.
+  const outside = withoutDataText(String(command ?? ''), read).read;
+  const realCalls = outside === read ? null : new Set(outside.commands.map((c) => JSON.stringify(c.t)));
   for (const c of read.commands) {
     // PLUGIN-PUSH-1 (owner 23.12): asks whatever approvals.ask says, and passes on the owner's line as the other owner steps.
     const elsewhere = callAt(c.t, c.i0) != null && runsElsewhere(c, read, String(command ?? ''), { tool, sameProject });
-    const power = powerCallAt(c.t, c.i0, String(command ?? ''), elsewhere ? heldUnknown : pluginMay);
+    const inText = realCalls != null && !realCalls.has(JSON.stringify(c.t));
+    const power = inText ? null : powerCallAt(c.t, c.i0, String(command ?? ''), elsewhere ? heldUnknown : pluginMay);
     if (power) {
       power.elsewhere = elsewhere;
       const yes = !outboundOnly

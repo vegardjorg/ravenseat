@@ -568,20 +568,15 @@ describe('PLUGIN-PUSH-1: push-override and push-force (lib/pluginPush.js)', () =
   const MIG = { pushCommand: null, environmentFile: null, allowedEnvironment: [] };
   const guard = (context: object) => (command: string) => PG.assess(command, { baseBranch: 'main', migrations: MIG, deployCommands: [], mainSession: true, ...context });
 
-  it.each([
-    ['your word', { ownerPushQuestion: () => 'goes only on your word' }, /only on your word/],
-    ['the minimum of tasks, the red base and the full gate', { batchQuestion: () => 'the base is red' }, /the base is red/],
-    ['push-check', { pushVerdict: () => 'push-check says BLOCKED' }, /push-check says BLOCKED/],
-    ['the secret scan', { secretQuestion: () => 'Possible secret: a.js:1' }, /Possible secret/],
-    ['private files', { trackingDeny: () => 'a private path is tracked' }, /a private path/],
-    ['the missing controls', { controlsQuestion: () => 'this project has no CI' }, /has no CI/],
-  ])('acceptance 1: %s refuses the power push, and push-override pushes', async (_name, context, why) => {
+  // The other checks, with a git that is a stub: pluginPush.test.ts (PLUGIN-ASK-1).
+  it('acceptance 1: push-check refuses the power push, and push-override pushes', async () => {
     const p = plugin(['push', 'push-override']);
+    const decide = guard({ pushVerdict: () => 'push-check says BLOCKED' });
     const tip = p.commit('a.txt');
-    const stopped = await p.ask({ push: true }, { decide: guard(context) });
-    expect(stopped.lines.join('\n')).toMatch(why);
+    const stopped = await p.ask({ push: true }, { decide });
+    expect(stopped.lines.join('\n')).toMatch(/push-check says BLOCKED/);
     expect(p.onRemote('refs/heads/main')).not.toBe(tip);
-    const r = await p.ask(override(), { decide: guard(context) });
+    const r = await p.ask(override(), { decide });
     expect(r.changed).toBe(1);
     expect(p.onRemote('refs/heads/main')).toBe(tip);
   }, 60_000);

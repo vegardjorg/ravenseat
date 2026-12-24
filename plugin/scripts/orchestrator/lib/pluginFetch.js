@@ -909,8 +909,8 @@ const addPlugin = step(async (l, { on, may = [] }, { root, configFile, io = {} }
  * power that has no answer yet is not up to date, also when its files are.
  * @returns {Promise<object>} upToDate (with look, given and edited), or look, changes ([{ rel, change, diff }]), given
  *   (every power it keeps on any entry: heldPowers), fresh (the powers to ask about: every one the user has not answered, also one an older version could not give),
- *   later (the ones that cannot be given now), asked (what is answered after a yes), leftOut, edited, on and from
- *   ({ version, commit })
+ *   later (the ones that cannot be given now), asked (what is answered after a yes), leftOut, edited, on, from
+ *   ({ version, commit }) and had (the events in the copy that is there now, [] when it cannot be read)
  */
 const planUpdate = step(async (name, { root, configFile, io = {} }) => {
   if (HC.sampleFor(name)) refuse(`${name} is a sample that ships with Ravenseat, so a new version comes with Ravenseat itself`);
@@ -953,6 +953,7 @@ const planUpdate = step(async (name, { root, configFile, io = {} }) => {
     edited: now.edited,
     on: entriesOf(obj, name, root).length > 0,
     from: { version: was?.version ?? null, commit: record.commit ?? null },
+    had: was ? [...was.events, ...was.laterEvents] : [],
   };
 });
 
@@ -1163,6 +1164,11 @@ function unusedOptions(plan, { may = [], discardEdits = false }) {
   return { lines, missed };
 }
 
+const eventText = (events, later) => [...events, ...later.map((e) => `${e} (needs a newer Ravenseat)`)].join(', ');
+/** What a plugin with one of these events also gets, or none. The board's dialogs say the same (board/hooks.js timeLogWarning). */
+const timeLogLines = (events) =>
+  events.some(require('./pluginEvents.js').isWatch) ? ['  It gets whole rows of the time log, which can hold your decisions and answers, setting values and reasons.'] : [];
+
 /** The trusted-source dialog as text. The board shows the same facts. */
 function dialogLines(l, { env = process.env } = {}) {
   const p = l.plugin;
@@ -1171,7 +1177,7 @@ function dialogLines(l, { env = process.env } = {}) {
   lines.push(`  Author: ${p.author || 'not named'}`, `  Source: ${shown(l.source)}`, `  Commit: ${l.commit ?? 'none (a folder on this machine)'}`, ...forkLines(l), `  Runs: ${p.run.join(' ')}`);
   for (const x of p.panels) lines.push(`  Panel: ${x.title}: ${x.run.join(' ')}`);
   for (const x of p.pages) lines.push(`  Page: ${x.title}: ${x.file}`);
-  lines.push(`  Events: ${[...p.events, ...p.laterEvents.map((e) => `${e} (needs a newer Ravenseat)`)].join(', ')}`);
+  lines.push(`  Events: ${eventText(p.events, p.laterEvents)}`, ...timeLogLines(p.events));
   for (const e of p.env) lines.push(`  Environment: ${e.name}${e.required ? ' (required)' : ''}${env[e.name] ? '' : ', not set'}${e.help ? `: ${e.help}` : ''}`);
   if (l.powers.length) lines.push('Powers it asks for:', ...powerLines(l.powers));
   lines.push('The plugin runs with your rights on this machine.');
@@ -1184,6 +1190,9 @@ function updateLines(plan) {
   const { look: l, from } = plan;
   const short = (c) => (c ? ` at ${c}` : '');
   const lines = [`${l.plugin.title} (${l.plugin.name}): ${from.version ?? 'unknown version'}${short(from.commit)} to ${l.plugin.version}${short(l.commit)}`, `  Source: ${shown(l.source)}`, ...forkLines(l)];
+  // Only what is new: the user has said yes to the events it has.
+  const [events, later] = [l.plugin.events, l.plugin.laterEvents].map((list) => list.filter((e) => !plan.had.includes(e)));
+  if (events.length + later.length) lines.push(`  New events: ${eventText(events, later)}`, ...timeLogLines(events));
   if (!plan.changes.length) lines.push('No file is different.');
   for (const c of plan.changes) lines.push(`  ${c.change} ${shown(c.rel)}`);
   for (const c of plan.changes) lines.push('', `--- ${shown(c.rel)} (${c.change})`, ...c.diff);

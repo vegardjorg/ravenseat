@@ -69,9 +69,9 @@ a default.
 | `sqlite-test-clone` | `worktree.created` | copies a SQLite test database into the new worktree | `SQLITE_TEST_DB` | no |
 | `standup-note` | `after.merge` | adds each merged task's id and title to a daily Markdown note | `STANDUP_DIR` (optional) | no |
 | `ntfy-owner-needed` | `owner.needed` | a phone ping through ntfy: how many questions wait on you | `NTFY_TOPIC` | no |
-| `notify-discord` | `owner.needed` | a Discord message: how many questions wait on you | `DISCORD_WEBHOOK_URL` | no |
+| `notify-discord` | `owner.needed`, `queue.idle` | a Discord message: how many questions wait on you, or that the queue is idle | `DISCORD_WEBHOOK_URL` | no |
 | `notify-sound` | `owner.needed`, `queue.idle` | a short sound when questions wait or the queue is idle. No network | none | no |
-| `slack-queue-idle` | `queue.idle` | a Slack message: the queue has nothing active or startable | `SLACK_WEBHOOK_URL` | no |
+| `slack-queue-idle` | `queue.idle`, `owner.needed` | a Slack message: the queue has nothing active or startable, or how many questions wait on you | `SLACK_WEBHOOK_URL` | no |
 | `linear-sync` | `task.added`, `after.merge`, `after.push` | makes or links a Linear issue per task, moves it to done on merge and comments the pushed commit | `LINEAR_API_KEY`, `LINEAR_TEAM_ID` (optional) | no |
 | `jira-sync` | `task.added`, `after.merge`, `after.push` | the same for Jira | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_ISSUE_TYPE` (optional) | no |
 
@@ -258,7 +258,7 @@ powers asks nothing new.
 - A clear yes has a yes word, names the plugin and each power, and says nothing else: "Yes, give slack-merged push-force" or
   "Ja, gi slack-merged push-force". For every other line, such as a plain "yes", one with other words in it or one with the word
   "all", Claude must also write how it reads the line (`--reading`), and you are shown that.
-- An `update --yes` that runs after a `cd` to another project, or with `QUEUE_ROOT` or `QUEUE_CONFIG` on the line, is asked
+- An `update --yes` that runs after a `cd` to another project, or with `QUEUE_ROOT` or `QUEUE_CONFIG` or CDPATH on the line, is asked
   about too: the guard does not know which powers the plugin has there.
 - The question says where the plugin comes from, `acme/slack-merged` or the folder. When your line does not name that, Claude
   is told to show it to you.

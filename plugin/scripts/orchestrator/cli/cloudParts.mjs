@@ -301,7 +301,11 @@ export async function cloudSend(ids) {
   if (useLauncher) {
     // PLUGIN-DECIDE-2: a certain failure (it never ran, an error before it, or an exit status that is not 0) made no
     // session, so the new tasks wait again; a time-out can have made one. A launcher that ran leaves its mark either way.
+    // The mark is set before the launcher runs, so it is there when this process is killed before the result is stored; it
+    // is taken back when the launcher never ran.
     let lr;
+    let before = null;
+    const now = new Date().toISOString();
     try {
       const CL = require('./lib/clients/index.js');
       const pkgDir = path.join(FOLDER, 'cloud-packages');
@@ -313,16 +317,23 @@ export async function cloudSend(ids) {
         { task_id: firstTask.id, track_id: ids.join('+'), class: firstTask.class, branch: firstTask.branch ?? `queue/${firstTask.id}`, prompt_file: pkgFile, client: firstTask.client },
         { root: GIT_ROOT, baseBranch: BASE, scratchpad: pkgDir, mode: 'cloud', role: 'track', reason: 'cloud-send', pausedAccounts: require('./lib/usageLimit.js').pausedAccounts(require('./lib/usageLimit.js').read(FOLDER)) },
       );
+      edit((queue) => {
+        const mine = queue.tasks.filter((t) => ids.includes(t.id));
+        before = new Map(mine.map((t) => [t.id, t.launcher_started]));
+        for (const t of mine) TL.markStarted(t, { now, mode: 'cloud' });
+      });
       lr = CL.launchThroughClient(payload, CONFIG, { root: GIT_ROOT, launchDir: pkgDir });
     } catch (e) {
       lr = { ok: false, error: `the launch stopped: ${e?.message ?? e}` };
     }
-    if (lr.ok || lr.ran) {
-      const now = new Date().toISOString();
+    if (before && !lr.ok && !lr.ran)
       edit((queue) => {
-        for (const t of queue.tasks) if (ids.includes(t.id)) TL.markStarted(t, { now, mode: 'cloud' });
+        for (const t of queue.tasks) {
+          if (!before.has(t.id)) continue;
+          if (before.get(t.id)) t.launcher_started = before.get(t.id);
+          else delete t.launcher_started;
+        }
       });
-    }
     r = lr.ok
       ? { ok: true, sessionId: lr.sessionId ?? lr.externalId, sessionUrl: lr.sessionUrl }
       : { ok: false, message: lr.error ?? 'tracks.launch failed', ...(lr.unclear ? {} : { created: false }) };

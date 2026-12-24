@@ -101,6 +101,101 @@ describe('redaction before writing (harmless fake values)', () => {
     expect(S.redactCommand('helm upgrade x --set image.tag=v2')).toBe('helm upgrade x --set image.tag=v2');
   });
 
+  it('a key that goes on after its secret name, has an index or uses a colon loses its value too', () => {
+    for (const key of ['auth.token.value', 'password.main', 'secrets[0]', 'secrets[0].value', 'a.secrets[0]', 'secrets["a"]'])
+      for (const c of [`tool ${key}=fake-value-1 x`, `tool --set ${key}=fake-value-1 x`, `tool --set=${key}=fake-value-1 x`, `tool --set a=1,${key}=fake-value-1 x`]) {
+        expect(S.redactCommand(c), c).not.toContain('fake-value-1');
+        expect(S.redactCommand(c), c).toMatch(/ x$/);
+        expect(S.redactText(c), c).not.toContain('fake-value-1');
+      }
+    for (const c of ['tool password:fake-value-1 x', 'tool db.password:fake-value-1 x', 'tool secrets[0]:fake-value-1 x']) expect(S.redactCommand(c), c).toMatch(/:\[redacted\] x$/);
+    expect(S.redactText('{"token.value": "fake-value-1", "a": "kept"}')).toBe(`{"token.value": ${R}, "a": "kept"}`);
+    // No pair with a secret name: kept.
+    for (const c of ['tool image.tag=v2 image:v2', 'tool C:\\keys\\a.pem src/auth.ts:12 auth.example.com:443', 'curl https://example.invalid/auth/a']) expect(S.redactCommand(c), c).toBe(c);
+    for (const t of ['see src/token.ts:12 for it', 'It read the token. Then: done']) expect(S.redactText(t), t).toBe(t);
+  });
+
+  it.each([
+    // [the command, what is left of it]; null: only that the value is gone and the last word stays.
+    ['helm x --set "secrets[0].value=fake-value-1" x', `helm x --set ${R} x`],
+    ["helm x --set 'secrets[0].value=fake-value-1' x", `helm x --set ${R} x`],
+    ['helm x --set secrets[0].value=fake-value-1 x', `helm x --set secrets[0].value=${R} x`],
+    ['helm x --set="a.token.value=fake-value-1" x', `helm x --set=${R} x`],
+    ['helm x --set=a.token.value=fake-value-1 x', `helm x --set=a.token.value=${R} x`],
+    [`curl -d '{"auth.token.value":"fake-value-1"}' x`, `curl -d ${R} x`],
+    [`curl -d'{"auth.token.value": "fake-value-1"}' x`, `curl -d${R} x`],
+    ['curl -d "{\\"auth.token.value\\":\\"fake-value-1\\"}" x', null],
+    ['tool "secrets[a b].value=fake-value-1" x', `tool ${R} x`],
+    [`tool 'secrets["a b"]=fake-value-1' x`, `tool ${R} x`],
+    ['tool secrets["a b"]=fake-value-1 x', `tool ${R} x`],
+    ['tool secrets[a b]=fake-value-1 x', `tool secrets[a b]=${R} x`],
+    ['tool "token/main=fake-value-1" x', `tool ${R} x`],
+    ['tool token/main=fake-value-1 x', `tool token/main=${R} x`],
+    ['tool --secrets[0]=fake-value-1 x', `tool --secrets[0]=${R} x`],
+    ['tool "--secrets[0]=fake-value-1" x', `tool ${R} x`],
+    ['tool --secrets["a b"]=fake-value-1 x', `tool --secrets["a b"]=${R} x`],
+    ['tool --token/main=fake-value-1 x', `tool --token/main=${R} x`],
+    ['java -Dapp.secrets[0]=fake-value-1 x', `java -Dapp.secrets[0]=${R} x`],
+    ['java "-Dapp.secrets[0]=fake-value-1" x', `java ${R} x`],
+    ['Connect-It -Password:fake-value-1 x', `Connect-It -Password:${R} x`],
+    ['Connect-It -Password:"fake-value-1 b" x', `Connect-It -Password:${R} x`],
+    ['Connect-It "-Password:fake-value-1" x', `Connect-It ${R} x`],
+    ['Connect-It -Password: fake-value-1 x', `Connect-It -Password: ${R} x`],
+  ])('every shape of a key with a secret name loses its value: %s', (c, left) => {
+    if (left) expect(S.redactCommand(c)).toBe(left);
+    expect(S.redactCommand(c)).not.toContain('fake-value-1');
+    expect(S.redactCommand(c)).toMatch(/ x$/);
+    expect(S.redactText(c)).not.toContain('fake-value-1');
+  });
+
+  it.each([
+    // The value is the next argument, also behind a lone sign or a scheme word.
+    ['curl -H X-Api-Key: fake-value-1 x', `curl -H X-Api-Key: ${R} x`],
+    ['curl -H Authorization: Basic fake-value-1 x', `curl -H Authorization: ${R} ${R} x`],
+    ['curl -H Authorization: Custom fake-value-1 x', `curl -H Authorization: ${R} ${R} x`],
+    ['curl -H Authorization:Basic fake-value-1 x', `curl -H Authorization:${R} ${R} x`],
+    ['curl -H Authorization:Custom fake-value-1 x', `curl -H Authorization:${R} ${R} x`],
+    ['curl -HAuthorization: Basic fake-value-1 x', `curl -HAuthorization: ${R} ${R} x`],
+    ['curl -HAuthorization:Basic fake-value-1 x', `curl -HAuthorization:${R} ${R} x`],
+    ['curl -H "Authorization: Basic" fake-value-1 x', `curl -H ${R} ${R} x`],
+    ['tool --authorization=Basic fake-value-1 x', `tool --authorization=${R} ${R} x`],
+    ['tool password: fake-value-1 x', `tool password: ${R} x`],
+    ['tool "password:" fake-value-1 x', null],
+    ['tool token= fake-value-1 x', `tool token=${R} ${R} x`],
+    ['tool a.token= fake-value-1 x', `tool a.token= ${R} x`],
+    ['tool token =fake-value-1 x', `tool token ${R} x`],
+    ['tool --token = fake-value-1 x', `tool --token = ${R} x`],
+    ['$password = "fake-value-1" x', `$password = ${R} x`],
+    ['$password="fake-value-1" x', `${R} x`],
+    ['$h["token"] = "fake-value-1" x', `$h["token"] = ${R} x`],
+    ['$h["token"]="fake-value-1" x', `${R} x`],
+    ['irm -Headers @{Authorization = "Basic fake-value-1"} x', `irm -Headers @{Authorization = ${R} x`],
+    ['irm -Headers @{ "X-Api-Key" = "fake-value-1" } x', `irm -Headers @{ "X-Api-Key" = ${R} } x`],
+    // An option with an attached value that is no plain pair.
+    ['curl -xhttp://u:fake-value-1@proxy:8080 x', `curl -xhttp://${R}@proxy:8080 x`],
+    ['tool --set=a=https://u:fake-value-1@h.invalid x', `tool --set=a=https://${R}@h.invalid x`],
+    ['tool a.url=https://u:fake-value-1@h.invalid x', `tool a.url=https://${R}@h.invalid x`],
+    ['tool --set=url=https://u:fake-value-1@h.invalid,token=fake-value-1 x', `tool --set=url=https://${R}@h.invalid,token=${R} x`],
+    ['cc -Wl,token=fake-value-1 x', `cc -Wl,token=${R} x`],
+  ])('a value in the next argument, or attached to an option, is gone: %s', (c, left) => {
+    if (left) expect(S.redactCommand(c)).toBe(left);
+    expect(S.redactCommand(c)).not.toContain('fake-value-1');
+    expect(S.redactCommand(c)).toMatch(/ x$/);
+  });
+
+  it('an inline script right after a name with no value is dropped whole', () => {
+    expect(S.redactCommand('TOKEN= bash --token -c "echo fake-value-1"')).toBe(`TOKEN=${R} ${R} --token -c ${R}`);
+  });
+
+  it('free text hides the value of an indexed PowerShell name too', () => {
+    for (const t of ['$h["token"] = "fake-value-1"', '$password = "fake-value-1"', 'X-Api-Key: fake-value-1']) expect(S.redactText(t), t).not.toContain('fake-value-1');
+  });
+
+  it.each(['ssh auth.example.com:443', 'ssh "auth.example.com:443"', 'code -g src/auth.ts:12', 'code "src/auth.ts:12"', 'tool -format:json --list[0]=a -p8080:80', 'curl "https://example.invalid/auth/a"'])(
+    'a host, a place in a file and other options stay readable: %s',
+    (c) => expect(S.redactCommand(c)).toBe(c),
+  );
+
   it('free text (the transcript tail) gets the same treatment', () => {
     const t = S.redactText('set password=not-a-real-pass then Authorization: Bearer FAKE_BEARER and https://u:p@example.invalid/x');
     expect(t).not.toContain('not-a-real-pass');
