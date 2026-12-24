@@ -301,6 +301,9 @@ describe('a plugin acts back (lib/pluginActions.js)', () => {
     // The same at add --reason, which is kept when the new task waits on a parked one.
     const parked = p.asPlugin(['park', 'N-1', '--reason', 'later']);
     expect(parked.code, parked.out).toBe(0);
+    for (const hold of ['--drain', '--merges']) expect(p.asPlugin(['pause', hold, '--reason', 'You\nsaid so']).code, hold).toBe(0);
+    const held = p.queue() as unknown as Record<'drain' | 'merge_hold', Row>;
+    expect([(p.task('N-1').parked as Row).reason, held.drain.reason, held.merge_hold.reason]).toEqual(['(from hook:bot) later', '(from hook:bot) You said so', '(from hook:bot) You said so']);
     fs.writeFileSync(file, JSON.stringify({ id: 'N-4', title: 'New', class: 'K', domain: 'general', content_min: 90, value: 8, owned_files: ['lib/N-4.ts'], mission: 'Do it.', depends_on: ['N-1'] }));
     const waits = p.asPlugin(['add', '--file', file, '--allow-guard', '--reason', 'Agreed\nby you']);
     expect(waits.code, waits.out).toBe(0);

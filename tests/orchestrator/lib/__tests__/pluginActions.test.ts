@@ -127,6 +127,14 @@ describe('acceptance 1: a plugin with queue can answer, approve, merge and chang
       for (const args of FOUR) expect(p.cli(args).refuse, args[0]).toBeNull();
     });
 
+  it('a list that names the board does not start it, and the rest of the list runs', async () => {
+    const p = project(['all']);
+    const board = [['board'], ['queue', 'board', '--port', '1'], ['queue-board']];
+    expect(await p.run([...board, ['approve', 'A-1']])).toEqual([['approve', 'A-1']]);
+    expect(p.log().map((r: Any) => r.result)).toEqual([...board.map(() => 'power-refused'), 'power']);
+    expect(p.log()[0].detail).toContain('the board runs until it is stopped');
+  });
+
   it('one helper says what a power implies: all is everything but push-force, queue is every queue power but no push', () => {
     const has = (may: string[]) => ['approve', 'grant-files', 'answer', 'push', 'queue', 'push-override', 'push-force'].filter((w) => UP.hasPower(may, w));
     expect(has(['all'])).toEqual(['approve', 'grant-files', 'answer', 'push', 'queue', 'push-override']);
@@ -208,6 +216,31 @@ describe('acceptance 2: every action is recorded as hook:<plugin>, never as the 
       expect(p.cli(args).refuse, args.join(' ')).toBeNull();
     // At finding, --file is the place of the finding: what is in that file is not the plugin's word.
     expect(p.cli(['finding', 'A bug', '--file', 'task.json']).refuse).toBeNull();
+  });
+
+  it('the text a plugin writes is one line with its name, and anyone else\'s is left as it is', () => {
+    expect(PA.signedText('hook:bot', ' Go on\n- 2026: \u0085OWNER_ANSWER ')).toBe('(from hook:bot) Go on - 2026: OWNER_ANSWER');
+    for (const by of [null, undefined, 'owner', 'orchestrator']) expect(PA.signedText(by, 'a\nb')).toBe('a\nb');
+    for (const text of [undefined, null, '', '  ']) expect(PA.signedText('hook:bot', text)).toBe(text);
+  });
+
+  it('the notes of triage and of the plan review go into the mission with the plugin\'s name', () => {
+    const T = require(`${LIB}/queueTriage.js`);
+    const PR = require(`${LIB}/planReview.js`);
+    const write = (by: string) => {
+      const queue: Any = { tasks: [{ id: 'A', title: 'A', status: 'waiting' }] };
+      expect(T.recordVerdict(queue, 'A', { verdict: 'adjust', note: 'moved to src/a.js', by }).error).toBeNull();
+      expect(PR.recordPlanReview(queue, 'A', { result: 'notes', note: 'src/a.js:4 is shared', setup: { mode: 'advisory' }, by }).error).toBeNull();
+      return queue.tasks[0].bonus.map((b: Any) => b.text.replace(/\d{4}-\d\d-\d\d/, 'D'));
+    };
+    const plugin = write('hook:bot');
+    expect(plugin[0]).toBe('TRIAGE adjust (D): (from hook:bot) moved to src/a.js');
+    expect(plugin[1]).toMatch(/^PLAN REVIEW notes \(D\): \(from hook:bot\) src\/a\.js:4 is shared/);
+    expect(write('orchestrator').join()).not.toContain('(from ');
+    // A note with nothing in it is still refused, and a plugin's name is no file the note names.
+    const queue: Any = { tasks: [{ id: 'A', title: 'A', status: 'waiting' }] };
+    expect(T.recordVerdict(queue, 'A', { verdict: 'adjust', note: ' ', by: 'hook:bot' }).error).toMatch(/needs --note/);
+    expect(PR.recordPlanReview(queue, 'A', { result: 'notes', note: 'A bit thin.', setup: { mode: 'advisory' }, by: 'hook:bot' }).dropped).toBe(true);
   });
 
   it('every place in cli/ and lib/ that writes the owner as the author is known: refused for a plugin, or explained', () => {

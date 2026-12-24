@@ -107,7 +107,7 @@ describe('REPORT-JOIN-1 A: the reports of one round come together', () => {
     const second = await send(handBack('r2', report('beta')));
     expect(second.decision).toBeUndefined(); // its own text is the message itself
     expect(contextOf(second)).toContain(report('alpha'));
-    expect(contextOf(second)).toMatch(/1 earlier reviewer report\(s\) for A-4 .* were held until/);
+    expect(contextOf(second)).toMatch(/\[reportJoin [0-9a-f]{8}\] 1 earlier reviewer report\(s\) for A-4 .* were held until/);
     expect(recordOf().held).toEqual([]);
   });
 

@@ -325,6 +325,15 @@ function isOwnerBy(by) {
 }
 
 /**
+ * What stands after `prefix` in a remark that is that record, else null. The writers put the record first, right after its
+ * time. The same words later in a remark are quoted text (a bonus, a reason, what a plugin wrote), never a record.
+ */
+function recordOf(remark, prefix) {
+  const s = String(remark ?? '').replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /, '');
+  return s.startsWith(prefix) ? s.slice(prefix.length) : null;
+}
+
+/**
  * The files added during the track, read back from the task's remarks (in order, no duplicates).
  * notByOwner (GRANT-FILTER-1 review L1, round 2): leave out the adds the owner made ("(by owner)"), so an owner
  * grant never reads as an automatic one.
@@ -332,10 +341,8 @@ function isOwnerBy(by) {
 function addedDuringTrack(task, { notByOwner = false } = {}) {
   const out = [];
   for (const r of task?.remarks ?? []) {
-    const s = String(r ?? '');
-    const at = s.indexOf(FILES_ADDED_PREFIX);
-    if (at < 0) continue;
-    const tail = s.slice(at + FILES_ADDED_PREFIX.length).trimEnd();
+    const tail = recordOf(r, FILES_ADDED_PREFIX)?.trimEnd();
+    if (tail === undefined) continue;
     // "(by <who>)" at the end; <who> may hold parentheses of its own ("owner (answer to Q-X-FILES)", lib/questionActions.js
     // via cli/owner.mjs), so the last " (by " decides, never the first ")" (GRANT-FILTER-1 review L1).
     const cut = tail.endsWith(')') ? tail.lastIndexOf(' (by ') : -1;
@@ -364,10 +371,8 @@ function grantedRemark(granted, { when = 'during the track', by = 'auto-grant' }
 function grantedOf(task) {
   const out = [];
   for (const r of task?.remarks ?? []) {
-    const s = String(r ?? '');
-    const at = s.indexOf(GRANTED_PREFIX);
-    if (at < 0) continue;
-    const colon = s.indexOf('):', at);
+    const s = recordOf(r, GRANTED_PREFIX);
+    const colon = s === null ? -1 : s.indexOf('):');
     if (colon < 0) continue;
     for (const m of s.slice(colon + 2).matchAll(/([^\s;[\]]+) \[([^\]]*)\]/g)) {
       const p = norm(m[1]);

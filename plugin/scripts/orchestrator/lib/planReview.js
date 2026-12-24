@@ -339,9 +339,9 @@ function recordPlanReview(queue, id, { result, note = null, files = null, setup,
   if (o.status !== 'waiting') return { error: `${id} has status ${o.status}; a plan review is for a waiting task` };
   // Review round 2: measured after the echo is cut, and the file reference read from the structured field first.
   const ref = fileRefs(note, { files, task: o });
-  const text = ref.text;
-  if (result !== 'ok' && !text) return { error: `--plan ${result} needs --plan-note "..." (each point with file:line)` };
-  if (text.length > NOTE_MAX) return { error: `the plan note is longer than ${NOTE_MAX.toLocaleString('en-US')} characters; keep it short` };
+  if (result !== 'ok' && !ref.text) return { error: `--plan ${result} needs --plan-note "..." (each point with file:line)` };
+  if (ref.text.length > NOTE_MAX) return { error: `the plan note is longer than ${NOTE_MAX.toLocaleString('en-US')} characters; keep it short` };
+  const text = require('./pluginActions.js').signedText(by, ref.text);
   const day = String(now).slice(0, 10);
   const byPart = by ? { by: String(by) } : {};
   const filesPart = ref.files?.length ? ` (files: ${ref.files.join(', ')})` : '';

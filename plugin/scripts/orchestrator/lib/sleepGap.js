@@ -187,15 +187,14 @@ function appendRow(file, row) {
   fs.writeFileSync(file, kept.slice(kept.indexOf('\n') + 1)); // the first row in it may be cut
 }
 
-const myUid = () => (typeof process.getuid === 'function' ? process.getuid() : null);
-
 /**
  * Is the machine folder this user's own (gateQueue.js runDirSafe, as lib/projectsGlance.js asks)? On POSIX another user can
- * have made it, or a link with its name, first. make: it is made first, for this user only. Windows (uid null): always true.
+ * have made it, or a link with its name, first. make: it is made first, for this user only. uid: undefined is this user
+ * (runDirSafe reads it), and on Windows, which has none, the answer is always true.
  */
-function ownDir(dir, { fsImpl = fs, uid = myUid(), make = false } = {}) {
+function ownDir(dir, { fsImpl = fs, uid, make = false } = {}) {
   if (make) fsImpl.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return uid == null || !require('./gateQueue.js').runDirSafe(dir, { fs: fsImpl, uid });
+  return !require('./gateQueue.js').runDirSafe(dir, { fs: fsImpl, uid });
 }
 
 /** Appends one stretch to the ledger. Never throws. */

@@ -15,7 +15,7 @@
 import fs from 'node:fs';
 
 import {
-  a, byName, checkExpect, CLI, CONFIG, cut, die, edit, editLogged, hasLock, L, lastEntry, LOCK, P, positional, queueBranchId,
+  a, byName, checkExpect, CLI, CONFIG, cut, die, edit, editLogged, hasLock, L, lastEntry, LOCK, P, PLUGIN_BY, positional, queueBranchId,
   read, readPlans, require, uncommittedPaths, undoHint, val, values, WIDTH, withLock, write, writePlans,
 } from './context.mjs';
 import { reenterTasks } from './run.mjs';
@@ -545,6 +545,9 @@ function reviewHoldFromTrack(queue, ids, what) {
     : null;
 }
 
+/** The --reason of park and pause, with the plugin's name when a plugin writes it. */
+const reasonGiven = () => require('./lib/pluginActions.js').signedText(PLUGIN_BY, val('--reason'));
+
 /** `ravenseat park` (the usage is at the top of queue.mjs). */
 export function cmdPark() {
   const ids = positional(1, ['--reason', '--to', '--by', '--expect-changed']);
@@ -553,7 +556,7 @@ export function cmdPark() {
     if (fromTrack) die(`Nothing parked: ${fromTrack}`);
     const s = L.park(queue, ids, {
       by: val('--by'),
-      reason: val('--reason') ?? null,
+      reason: reasonGiven(),
       to: val('--to') ?? null,
     });
     if (s.error.length) die(`Nothing parked:\n  ${s.error.join('\n  ')}`);
@@ -618,7 +621,7 @@ export function cmdPause() {
       `pause --drain [--reason "..."]: stop starting new tracks and let the running ones finish (${CLI} resume lifts it). ` +
         `pause --merges [--reason "..."]: only merges wait while a push is tested (${CLI} pause --merges --off lifts it).`,
     );
-  const reason = a.includes('--reason') ? String(val('--reason') ?? '').trim() || null : null;
+  const reason = reasonGiven()?.trim() || null;
   const d = edit((queue) => {
     const was = L.drainOf(queue);
     queue.drain = { since: was?.since ?? new Date().toISOString(), reason: reason ?? was?.reason ?? null, by: byName() };
@@ -646,7 +649,7 @@ function pauseMerges() {
     else console.log(`Merge hold lifted (it was on since ${String(was.since).slice(0, 16).replace('T', ' ')} UTC). Merges go again.`);
     return;
   }
-  const reason = a.includes('--reason') ? String(val('--reason') ?? '').trim() || null : null;
+  const reason = reasonGiven()?.trim() || null;
   const now = Date.now();
   const h = edit((queue) => {
     const was = L.mergeHoldOf(queue, now);
