@@ -6,12 +6,13 @@
 // that started it is closed. So the answers are the same when the suite runs under Codex or Antigravity.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { boardOpen,boardOrigin, keyFileArgs } from './boardKey';
@@ -126,8 +127,7 @@ describe('owner calls at the real entries', { timeout: 180_000 }, () => {
   });
 
   it('after "orchestrator stop" an unclear chain is refused the host only when another client was the last one', () => {
-    execFileSync('git', ['init', '-q', '-b', 'main', root], { windowsHide: true });
-    execFileSync('git', ['-C', root, '-c', 'user.name=Dev', '-c', 'user.email=dev@example.com', 'commit', '-q', '--allow-empty', '-m', 'first'], { windowsHide: true });
+    copyRepo(root);
     const cursor = path.join(folder, 'orchestrator.json');
     const marker = path.join(root, '.git', 'ravenseat-host');
     recordHost('codex');
