@@ -72,6 +72,12 @@ const UNDECODED = Object.freeze({
   rule: 'file-url',
   reason: 'read-guard: a file: URL in this call cannot be decoded, so the file it names is not known. Give the file as a plain path.',
 });
+const CONFIG_UNREAD = Object.freeze({
+  kind: 'deny',
+  rule: 'private-path',
+  guard: 'read',
+  reason: 'read-guard: queue.config.json does not parse, so which files are private (privatePaths) is not known and this was not read. The config file itself can be read: tell the owner what to repair in it (`ravenseat doctor` names the place), then read again.',
+});
 /** Added to a held ask: the way on it names for Claude Code (--owner-said after a yes in chat) does not open the step here. */
 const OWNER_ONLY = 'In an Antigravity session a yes in chat does not open it: the owner does it from their own terminal or on the board.';
 /** The answer hook-push-guard.mjs gives an agent that reads the stored board key. */
@@ -743,10 +749,10 @@ function answerOf(r, guard) {
 }
 
 /**
- * The config with approvals.ask on: what asks there is the owner's to answer, and here a deny (see the header). The spread
- * loses the configError of a file that does not parse, which is not enumerable: ownerLine asks that rule first.
+ * The config with approvals.ask on, and push.unreadAsk too: what asks there is the owner's to answer, and here a deny (see the
+ * header). The spread loses the configError of a file that does not parse, which is not enumerable: ownerLine asks that rule first.
  */
-const asking = (cfg) => ({ ...cfg, approvals: { ...cfg.approvals, ask: true } });
+const asking = (cfg) => ({ ...cfg, approvals: { ...cfg.approvals, ask: true }, push: { ...cfg.push, unreadAsk: 'ask' } });
 
 /**
  * The main session's write of a control file, as hook-write-guard.mjs mainSessionAsk decides it (that one also answers),
@@ -852,6 +858,8 @@ function createHost({
     if (forms.includes(null)) return UNDECODED;
     const named = new Set(forms.flat().flatMap((p) => input.cwds.flatMap((cwd) => readings(p, cwd))));
     const cfg = reads.config();
+    // The defaults of a file that does not parse hold no privatePaths, so only that file itself is read, to repair it.
+    if (cfg.configError && ![...named].every((p) => PK.key(p) === PK.key(cfg.configError.file))) return CONFIG_UNREAD;
     const ctx = { config: () => cfg, dataFolder: reads.dataFolder };
     let tried = 0;
     let noted = null;

@@ -145,6 +145,28 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     expect(await shell({ conversationId: TOP }, 'ravenseat status', host)).toEqual({});
   });
 
+  it('a read while queue.config.json does not parse, since its private paths are not known; the config file itself is read', async () => {
+    const file = path.join(root, 'queue.config.json');
+    const k = Object.defineProperty({ ...config(), privatePaths: [], guards: {} }, 'configError', { value: { file, message: 'broken' }, enumerable: false });
+    const host = hostWith({ config: () => k });
+    for (const [who, ids] of CALLERS) {
+      for (const [tool, args] of [['read_file', { Path: path.join(root, 'ops', 'plan.md') }], ['read_file', { Path: file, Also: 'ops/plan.md' }], ['read_resource', { Uri: 'file://ops/plan.md' }]] as const) {
+        const answer = await call(ids, tool, args, host);
+        expect(answer.decision, who).toBe('deny');
+        expect(answer.reason, who).toMatch(/does not parse, so which files are private/);
+      }
+      expect(await call(ids, 'read_file', { Path: file }, host), who).toEqual({});
+    }
+  });
+
+  it.each([`node -e "run('git', ['${push.slice(4)}'])"`, 'powershell -EncodedCommand bABzAA==', 'git $X origin main'])(
+    'a push the guard cannot read, also with push.unreadAsk off: %s',
+    async (line) => {
+      settings.push = { unreadAsk: 'off' };
+      await lines([line], /push|encoded/i);
+    },
+  );
+
   it('a protected write, by a write tool and in a shell line', async () => {
     for (const rel of ['data/queue.json', 'data/owner-log.json', 'queue.config.json', 'CLAUDE.md', '.claude/settings.json', '.agents/hooks.json']) {
       for (const tool of ['write_file', 'edit_file']) await denied([tool, { TargetFile: path.join(root, rel) }], /guard|Held/i);
