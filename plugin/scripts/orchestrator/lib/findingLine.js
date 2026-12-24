@@ -12,7 +12,7 @@
 //   mark      fix-round (H always), mechanical (M only), defer or before-merge (L only).
 //   class     an id from the taxonomy (lib/failureClasses.js); unknown or "-" is `other`.
 //   place     path, path:line or "-"; a path is checked like a WIRE path (lib/wiringItems.js checkPath).
-//   sentence  cut to 200 characters and masked with the secret rules (lib/secretScan.js matchLine).
+//   sentence  cut to 500 characters and masked with the secret rules (lib/secretScan.js matchLine).
 //
 // Optional last segment (GF-3): ` | catchable_by: gate|probe|test|instruction|no`, what could have caught the finding
 // before review. It becomes the item's `catchable_by` (lib/findingLog.js CATCHABLE); missing or unknown is no field and
@@ -38,8 +38,8 @@ const FC = require('./failureClasses.js');
 
 /** At most this many FINDING lines are read from one report; more give one summary item. */
 const MAX_LINES = 20;
-/** The sentence is cut to this many characters (after masking). */
-const MAX_TEXT = 200;
+/** The sentence is cut to this many characters (after masking): as lib/reviewItems.js plain, so an item keeps it whole. */
+const MAX_TEXT = 500;
 /** A free-text GATE title longer than this is cut (knownBugGate cuts the task title further). */
 const MAX_TITLE = 1000;
 

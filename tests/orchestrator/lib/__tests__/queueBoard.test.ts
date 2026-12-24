@@ -118,6 +118,7 @@ const T = require('../../../../plugin/scripts/orchestrator/lib/queueBoard') as {
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic') as {
   score: (o: Task, all: Task[], now?: number, register?: Register) => number;
+  spaceUse: (queue: Queue) => { available: number; dPlus: number; limits: Record<string, number> };
 };
 
 const NOW = Date.parse('2026-09-30T12:00:00Z');
@@ -315,6 +316,28 @@ describe('wip', () => {
       external: 1,
       reviewHeld: [],
     });
+  });
+
+  it('gives the numbers the queue counts with (spaceUse), also with a D+ task in review and with reviewTakesSlot off', () => {
+    const fixing = [{ round: 1, reason: 'fix', mode: 'continue', time: new Date().toISOString() }];
+    const tasks = [
+      up('A', { status: 'running', class: 'D+' }),
+      up('B', { status: 'review', class: 'D+', resumed: fixing } as Partial<Task>),
+      up('C', { status: 'review' }), // waits: set aside, no slot
+      up('D', { status: 'picked', class: 'D+', picked_by: 'owner' }),
+    ];
+    for (const reviewTakesSlot of [true, false]) {
+      const queue = { limits: { maxConcurrent: 4, maxDPlus: 1, reviewTakesSlot }, tasks } as unknown as Queue;
+      const use = L.spaceUse(queue);
+      const w = T.wip(queue);
+      expect({ agents: w.agents, free: w.max - w.agents, dPlus: w.dPlus, maxDPlus: w.maxDPlus }).toEqual({
+        agents: reviewTakesSlot ? 2 : 1,
+        free: use.available,
+        dPlus: use.dPlus,
+        maxDPlus: use.limits.maxDPlus,
+      });
+      expect(w.dPlus).toBe(1); // the one that runs: the queue starts no second one on this number
+    }
   });
 
   it('uses the default limits when the queue has none of its own', () => {
@@ -1546,5 +1569,16 @@ describe('aging marks real waits (test round 2: M15)', () => {
     expect(stuck('review', false)).toEqual(['A']);
     expect(stuck('review', true)).toEqual([]);
     expect(stuck('running', true)).toEqual(['A']);
+  });
+  it('FRIC-CARDS-1: a running task in a new fix round is aged from that round; without a readable round time, from its first start', () => {
+    const round = (...times: (string | undefined)[]) => ({ ...card('running', 300), resumed: times.map((time, i) => ({ round: i + 1, reason: 'fix', time })) });
+    expect(K.aging(round(since(200), since(10)), limits, now)).toBeNull();
+    expect(K.aging(round(since(200), since(45)), limits, now)).toMatchObject({ measure: 'work', age: 45 });
+    expect(K.aging(round(), limits, now)).toMatchObject({ age: 300 });
+    expect(K.aging(round(undefined, 'no time'), limits, now)).toMatchObject({ age: 300 });
+    // Put back and started again after the round: the newer start counts.
+    expect(K.aging({ ...round(since(200)), started: since(60) }, limits, now)).toMatchObject({ age: 60 });
+    // A task in review is still measured over the whole cycle.
+    expect(K.aging({ ...round(since(10)), status: 'review' }, limits, now)).toMatchObject({ measure: 'cycle', age: 300 });
   });
 });

@@ -181,12 +181,29 @@ function grantCard(card, id) {
   return Object.values(acts).some((a) => a?.task === id && Array.isArray(a.addFiles) && a.addFiles.length > 0);
 }
 
-/** The waiting tasks that count: waiting, not parked, not held, not in the batch queue. */
-function waitingTasks(tasks, { now, heldIds }) {
+/**
+ * The waiting tasks a park can help: { waiting, free }. AUDIT-QUEUE-1: the criteria are the ordinary start's own
+ * (logic/select.js selectNext): not held, not out of the ranking (ranking.js focusSpace: parked, a paused project, outside
+ * a focus that keeps the rest out) and no blocker (conflicts.js blockerParts: a dependency, an open question, a block, the
+ * batch queue) but conflicts. A conflict is what the park removes, so `waiting` keeps those tasks, however many hold their
+ * files; `free` are the ones with no blocker at all, which wait only for a limit.
+ */
+function waitingTasks(queue, { now, heldIds }) {
+  const tasks = queue?.tasks ?? [];
+  const waiting = [];
+  const free = [];
+  const all = tasks.filter((w) => w?.status === 'waiting' && !B.holdOf(w) && !heldIds.has(w.id));
+  if (!all.length) return { waiting, free };
   const ranking = require('./logic/ranking.js');
-  return tasks.filter(
-    (w) => w?.status === 'waiting' && !ranking.parkedNow(w, now) && !B.holdOf(w) && !heldIds.has(w.id) && !B.isBatched(w),
-  );
+  const k = ranking.rankingContext(queue, now);
+  for (const w of all) {
+    if (ranking.focusSpace(w, k).out) continue;
+    const parts = C.blockerParts(w, tasks, queue.resolved ?? []);
+    if (parts.some((p) => p.type !== 'conflict')) continue;
+    waiting.push(w);
+    if (!parts.length) free.push(w);
+  }
+  return { waiting, free };
 }
 
 /** A time field as ms (an ISO text or a number); NaN when missing. */
@@ -405,7 +422,7 @@ const HELD_CODES = new Set(['start-unknown', 'diff-unread', 'contested']);
 function planParks(queue, { now = Date.now(), heldIds = [], busy = [], merging = null, unmerged = null, reviewRows = null } = {}) {
   const tasks = queue?.tasks ?? [];
   const opts = { now, heldIds: asSet([...heldIds]), busy: asSet([...busy]), merging: merging == null ? null : asSet([...merging]), reviewRows };
-  const waiting = waitingTasks(tasks, opts);
+  const { waiting, free } = waitingTasks(queue, opts);
   const held = [];
   const skipped = [];
   if (!waiting.length) return { park: [], held, skipped };
@@ -448,7 +465,7 @@ function planParks(queue, { now = Date.now(), heldIds = [], busy = [], merging =
     const reason = cut(`${what}; its claim blocked ${named(blocked)}`, REASON_MAX);
     out.push({ id: o.id, kind: wait.kind, why: wait.why, ids: wait.ids, blocked, files, reason });
   }
-  out.push(...capacityParks(queue, { tasks, waiting, planned: out, opts, parts, diff, now, skipped }));
+  out.push(...capacityParks(queue, { tasks, free, planned: out, opts, parts, diff, now, skipped }));
   return { park: out, held, skipped };
 }
 
@@ -465,13 +482,12 @@ const CAPACITY_SKIP = new Set(['blocked', 'review-items']);
  * Fix round 1 (M1): the wait kinds in CAPACITY_SKIP are never capacity parked.
  * @returns {{ id, kind, why, ids, blocked, files, reason }[]}
  */
-function capacityParks(queue, { tasks, waiting, planned, opts, parts, diff, now, skipped = [] }) {
+function capacityParks(queue, { tasks, free, planned, opts, parts, diff, now, skipped = [] }) {
   const G = require('./logic/guards.js');
   const use = G.spaceUse(queue, { now, busy: opts.busy });
   const g = use.limits;
   const taken = new Set(planned.map((p) => p.id));
-  // Waiting tasks that could start but for a limit: no blocker at all (dependencies, files, questions).
-  const free = waiting.filter((w) => C.blockers(w, tasks, queue?.resolved ?? []).length === 0);
+  // `free`: the waiting tasks that could start but for a limit (waitingTasks).
   if (!free.length) return [];
   const delivered = (o) => {
     const t = [msOf(o.delivered), msOf(o.report_received), msOf(o.review_at)].filter(Number.isFinite);

@@ -90,10 +90,15 @@ export function awayLoopEnd(args) {
  * never parked. Fix round 2: `gone` null (the facts could not be read) changes no mark, and the held tasks (left out of
  * the facts) keep theirs; a mark kept on a conflict gives a GONE MARK KEPT line, unread facts a GONE FACTS UNREADABLE
  * line, and a parked task whose agent came back a GONE MARK CLEARED line (from the dry run when nothing changed).
- * Returns { lines, changed }; never throws (an error changes nothing). `deps` ({ lib, busy(), merging() }) replaces
- * lib/autoUnblock.js and the run readers for a test double (PULSE-WIRING-TEST-1).
+ * Returns { lines, items, changed }; never throws. AUDIT-QUEUE-1: an error before the edit changes nothing; one in the
+ * logging after it never hides that the queue changed; and an edit that failed once it had begun may have been written,
+ * so it says changed=true and the pulse reads the queue again. Each failure is one AUTO SKIP line, once per cause
+ * (unblockFailed). `deps` ({ lib, busy(), merging(), edit, logTime, logEvent }) replaces lib/autoUnblock.js, the run
+ * readers, the queue edit and the log writers for a test double (PULSE-WIRING-TEST-1).
  */
 export function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [], reviewRows: rowsIn = null, deps = null }) {
+  let begun = false;
+  let r = null;
   try {
     const AU = deps?.lib ?? require('./lib/autoUnblock.js');
     const busy = deps?.busy ?? busyIds;
@@ -111,19 +116,37 @@ export function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [],
     // PERF-SMALL-1: with nothing in review or parked (AU.idle) there is no copy at all (1.65 MB a pulse).
     const dry = AU.dryStep(queue, facts, { clone: L.cloneJson });
     if (!dry.changed) return { lines: dry.lines, items: [], changed: false };
-    const r = edit((q) => AU.step(q, { ...facts, busy, merging }));
-    const iso = new Date().toISOString();
-    for (const row of r?.rows ?? []) {
-      logTime(row.id, row.event, row.remark);
-      note('unblock', { task: row.id, kind: row.event, outcome: row.remark });
-      // PARK-MERGE-1B: one audit event per edit (no changelog entry: `undo` stays the owner's own last step).
-      logEvent([{ schema_v: 1, time: iso, event: 'auto-transition', action: 'done', kind: `auto-unblock-${row.event}`, task: row.id }]);
-    }
-    // PARK-MERGE-1B: the ACTION LATE START lines are items (they wake wait --pulse and are said once, under the lock).
-    return { lines: r?.lines ?? [], items: r?.items ?? [], changed: !!r?.changed };
-  } catch {
-    return { lines: [], items: [], changed: false }; // error-ignored: the rest of the pulse; the next pulse tries again
+    r = (deps?.edit ?? edit)((q) => {
+      begun = true;
+      return AU.step(q, { ...facts, busy, merging });
+    });
+  } catch (e) {
+    unblockFailed(begun ? 'the auto park step failed while it changed the queue, which is read again' : 'the auto park step failed and changed nothing', e);
+    return { lines: [], items: [], changed: begun }; // the rest of the pulse goes on; the next pulse tries again
   }
+  const iso = new Date().toISOString();
+  for (const row of r?.rows ?? []) {
+    note('unblock', { task: row.id, kind: row.event, outcome: row.remark });
+    try {
+      (deps?.logTime ?? logTime)(row.id, row.event, row.remark);
+      // PARK-MERGE-1B: one audit event per edit (no changelog entry: `undo` stays the owner's own last step).
+      (deps?.logEvent ?? logEvent)([{ schema_v: 1, time: iso, event: 'auto-transition', action: 'done', kind: `auto-unblock-${row.event}`, task: row.id }]);
+    } catch (e) {
+      unblockFailed('the queue was changed, but its time log row could not be written', e);
+    }
+  }
+  // PARK-MERGE-1B: the ACTION LATE START lines are items (they wake wait --pulse and are said once, under the lock).
+  return { lines: r?.lines ?? [], items: r?.items ?? [], changed: !!r?.changed };
+}
+
+/**
+ * AUDIT-QUEUE-1: a failure of autoUnblockStep as a skip in the decision log, which prints one AUTO SKIP line and stays
+ * quiet while the same cause repeats (lib/autonomyLog.js declineKey). The cause is the error's code, else its message
+ * with the numbers taken out, so a pid or a temporary file name does not make every pulse a new cause.
+ */
+function unblockFailed(what, e) {
+  const cause = e?.code ? [e.code, e.syscall].filter(Boolean).join(' ') : AL.reasonClass(String(e?.message ?? e).split(/\r?\n/)[0].slice(0, 160));
+  note('unblock', { task: 'auto-park', kind: 'skip', reason: `${what} (${cause})` });
 }
 
 /**
@@ -739,6 +762,25 @@ export function autonomyLogLines({ folder = FOLDER, now = Date.now(), session = 
 }
 
 /**
+ * The end of an automatic receive whose branch has moved since: lib/autonomy.js receiveFinish compares only recorded
+ * shas, so it is asked again with the live head as the recorded one, which gives its own doubt line (no reviewers, no
+ * READY TO MERGE, the output stays unread). null when the head stands or cannot be read: the first answer holds.
+ * @param {(branch: string) => string|null} tipOf the live branch head
+ */
+function movedHeadFinish(e, run, facts, tipOf) {
+  let tip = '';
+  try {
+    tip = String(tipOf(facts.task.branch ?? branchFor(facts.task.id)) ?? '').trim().toLowerCase();
+  } catch {
+    return null; // error-ignored: the head cannot be read, so the recorded shas decide as before
+  }
+  if (!/^[0-9a-f]{40,64}$/.test(tip) || tip === String(e.head_sha ?? '').toLowerCase()) return null;
+  const fin = AU.receiveFinish(e, run, { ...facts, task: { ...facts.task, result: { ...facts.task.result, head: tip } } });
+  fin.line = fin.line.replace(/but the recorded delivery is of head (\S+), not (\S+) \(received again, or the branch moved\)/, 'but the head moved: the branch is now at $1, not $2');
+  return fin;
+}
+
+/**
  * AUTONOMY-FINISH-1: the end of an automatic receive. Each auto-receive entry still 'started' in auto-transitions.json
  * whose run has ended gets its final state (lib/autonomy.js receiveFinish: completed, failed or lost), written under
  * the lock before anything is printed, so a run is ended once and never looped. A completed run's reviewer lines, or a
@@ -766,6 +808,8 @@ export function autoReceiveEndStep(queue, { heldIds = new Set(), now = Date.now(
     queue: () => read(),
     output: (run) => PR.runOutput(FOLDER, run),
     mark: (run, sizes) => PR.markShown(FOLDER, run, sizes),
+    // Read now, not from the pulse round's snapshot (branchTip): the head may have moved since the round began.
+    tip: (branch) => gitRead(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]),
     ...(deps ?? {}),
   };
   const open = (list) => (list ?? []).filter((e) => e?.kind === 'auto-receive' && e.status === 'started');
@@ -788,8 +832,10 @@ export function autoReceiveEndStep(queue, { heldIds = new Set(), now = Date.now(
         const out = e.run && run?.done && run.exit === 0 ? d.output(e.run) : null;
         live ??= d.queue() ?? queue;
         const task = (live.tasks ?? []).find((o) => o.id === e.task_id) ?? null;
-        const fin = AU.receiveFinish(e, run, { text: out?.text ?? null, read: Boolean(out?.read), task, cli: CLI, now });
+        const facts = { text: out?.text ?? null, read: Boolean(out?.read), task, cli: CLI, now };
+        let fin = AU.receiveFinish(e, run, facts);
         if (!fin) continue;
+        if (fin.show) fin = movedHeadFinish(e, run, facts, d.tip) ?? fin;
         state = AU.withEntry(state, { ...e, ...fin.patch });
         const hold = fin.line.startsWith('READY TO MERGE ') ? taskMergeHold(live, task) : null;
         if (hold) fin.line = fin.line.replace(/^READY TO MERGE (.*? no reviewer to start\.).*$/s, (_, told) => `AUTO RECEIVE ${told} ${require('./lib/reviewIdle.js').holdSentence(hold)}`);

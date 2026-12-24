@@ -22,6 +22,7 @@ import { a, CLI, CONFIG, die, FOLDER, HERE, L, MAIN_TREE, read, readCursor, requ
 import { logEvent } from './events.mjs';
 import { taskMergeHold } from './projects.mjs';
 
+const { holdOf, utcText } = require('./lib/logic/base.js');
 const SUP = require('./lib/supervisor.js');
 const RH = require('./lib/logic/reviewHold.js');
 const SW = require('./lib/stallWatch.js');
@@ -71,9 +72,20 @@ export function launchedHeld(config, tasks, ids) {
   return (tasks ?? []).filter((o) => ids.includes(o.id) && launcherHold(config, o)).map((o) => o.id);
 }
 
-/** The ready tasks `pause --merges --task` holds back, each { id, reason } (MERGE-HOLD-TASK-1, cli/projects.mjs taskMergeHold). */
+/**
+ * Why a tick leaves one task alone, or null: the owner's hold (pulse-check --hold), a park, also one the queue made itself
+ * (FAULT-HOLD-1), or `pause --merges --task` (MERGE-HOLD-TASK-1, cli/projects.mjs taskMergeHold). The first that applies.
+ */
+function holdReason(queue, o) {
+  const h = holdOf(o);
+  if (h) return `held by the owner${h.from ? ` since ${utcText(h.from)}` : ''}: ${h.reason}; skipped by auto-merge until ${CLI} pulse-check --unhold ${o.id}`;
+  if (RH.heldInReview(o)) return `${RH.holdText(o)}; skipped by auto-merge until ${CLI} continue ${o.id}`;
+  return taskMergeHold(queue, o);
+}
+
+/** The held ones of `ids`, each { id, reason }: one per task (holdReason). */
 export function taskHolds(queue, ids) {
-  return (queue.tasks ?? []).filter((o) => ids.includes(o.id)).map((o) => ({ id: o.id, reason: taskMergeHold(queue, o) })).filter((x) => x.reason);
+  return (queue.tasks ?? []).filter((o) => ids.includes(o.id)).map((o) => ({ id: o.id, reason: holdReason(queue, o) })).filter((x) => x.reason);
 }
 
 /**
@@ -202,11 +214,11 @@ export function cmdRunOnce() {
       const now = read();
       const candidates = SUP.findReadyToMerge(now);
       const launched = launchedHeld(CONFIG, now.tasks, candidates);
-      const one = taskHolds(now, candidates);
+      // Every review task, not only the candidates: a held one is no candidate, and it gets its one line all the same.
+      const one = taskHolds(now, (now.tasks ?? []).filter((o) => o.status === 'review').map((o) => o.id));
       summary.held = [
         ...one.map((x) => `HELD ${x.id}: ${x.reason}`),
-        ...RH.heldLines(now.tasks ?? [], { cli: CLI, what: 'auto-merge' }),
-        ...launched.map((id) => `HELD ${id}: a launcher started it, so it ran without the agent guards; skipped by auto-merge. Run ${CLI} merge ${id} after a look. ${LET_MERGE}`),
+        ...launched.filter((id) => !one.some((h) => h.id === id)).map((id) => `HELD ${id}: a launcher started it, so it ran without the agent guards; skipped by auto-merge. Run ${CLI} merge ${id} after a look. ${LET_MERGE}`),
       ];
       const go = candidates.filter((x) => !launched.includes(x) && !one.some((h) => h.id === x));
       if (dryRun) summary.merged.push(...go.map((id) => ({ id, dryRun: true })));

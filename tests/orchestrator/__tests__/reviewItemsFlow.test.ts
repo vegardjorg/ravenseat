@@ -354,7 +354,7 @@ describe('the merge gate and the review items', () => {
     // The fix is a commit on the track branch, not yet on the base: it closes the item before merge.
     const fixSha = p.g(['rev-parse', 'queue/A']);
 
-    // (4) The mechanical one cannot go to a task; a rejection needs a sentence.
+    // (4) The mechanical one cannot go to a task without a note; a rejection needs a sentence.
     expect(p.run(['review-item', 'A', 'reviewer#1:M1', '--task', 'A']).all).toMatch(/mechanical.*--commit or --reject/);
     expect(p.run(['review-item', 'A', 'reviewer#1:L2', '--reject', 'false-positive']).all).toMatch(/--note/);
     // A track worktree cannot close one.
@@ -1843,6 +1843,29 @@ describe('review-item: a test commit for a reviewer-tests finding, and a before-
     // Red before: the main tree's index alone saw one testRun, so the unique-stem rule closed the item.
     expect(r.all).not.toMatch(/reviewer-tests#1:M1 closed/);
     expect(p.find().review_items?.find((x) => x.key === 'reviewer-tests#1:M1')?.status).toBe('open');
+  });
+
+  // e2e-ok: the commit check on real git, the one queue write for several items and the holder defer-all reads from it must fit together
+  it('several keys in one call close all or none, and --defer-all-L leaves out a finding another task holds', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.json');
+    const a0 = JSON.parse(fs.readFileSync(file, 'utf8')).tasks[0];
+    const t = { ...a0, id: 'T', title: 'Task T', status: 'waiting', branch: undefined, started: undefined, owned_files: ['lib/t.ts'], review_items: [], bonus: [{ time: '2026-12-01T00:00:00.000Z', text: 'Review finding(s) from A placed here: reviewer#1:L3 (no file): held' }] };
+    const low = (code: string) => item(`reviewer#1:${code}`, { severity: 'L', mark: 'defer', file: null, line: null, text: `low ${code}` });
+    withItems(p, [low('L1'), low('L3'), item('reviewer#1:M1', { file: null, line: null })], [t]);
+    const state = () => Object.fromEntries((p.find().review_items ?? []).map((x) => [x.key.split(':')[1], x.disposition?.kind ?? x.status]));
+    // The commit names L1 only: it would close L1 alone, so M1 refuses both.
+    p.g(['commit', '-q', '--allow-empty', '-m', 'fix: reviewer#1:L1'], p.worktree);
+    const bad = p.run(['review-item', 'A', 'L1', 'M1', '--commit', p.g(['rev-parse', 'queue/A'])]);
+    expect(bad.code).not.toBe(0);
+    expect(bad.all).toMatch(/Nothing closed: 1 problem.*\n\s*reviewer#1:M1: not named in the commit message/);
+    expect(state()).toEqual({ L1: 'open', L3: 'open', M1: 'open' });
+    const moved = p.run(['review-item', 'A', 'L1', 'M1', '--task', 'T', '--note', 'they fit in T']);
+    expect(moved.code, moved.all).toBe(0);
+    expect((p.find('T').bonus as { findings?: number }[])[1]).toMatchObject({ findings: 2 });
+    const d = p.run(['review-item', 'A', '--defer-all-L']);
+    expect(d.all).toMatch(/left out reviewer#1:L3: T already holds it[\s\S]*no open deferrable LOW findings left to defer/);
+    expect(state()).toEqual({ L1: 'task', L3: 'open', M1: 'task' });
   });
 
   it('--map moves a before-merge LOW to a task with --note, as kind task; without --note the map changes nothing (FR-147)', () => {

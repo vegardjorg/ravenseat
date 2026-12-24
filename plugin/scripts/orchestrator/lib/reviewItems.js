@@ -14,7 +14,8 @@
 //     false or the queue is in lite mode (stopOn);
 //   - `ravenseat review-item` closes one in one of four ways (closeItem): fixed in a commit, placed in a task, placed in a
 //     batch task, or rejected with a fixed reason code and one sentence. `mechanical` and `before-merge` can only be fixed
-//     or rejected, since the reviewer said they belong to this merge (owner decision 15.11, question 5). An item that
+//     or rejected, since the reviewer said they belong to this merge (owner decision 15.11, question 5), or, below HIGH,
+//     placed in a task with a reason (movesWithNote; a before-merge MEDIUM not). An item that
 //     could not be parsed can only be rejected, after reading the report;
 //   - each closed item gives one row in the finding log (logInput, lib/findingLog.js), with its disposition.
 //
@@ -39,7 +40,7 @@ const FLOG = require('./findingLog.js');
 const KINDS = Object.freeze(['fixed', 'task', 'batch', 'rejected']);
 /** The reason codes of a rejection (shared with the finding log, so a closed item always makes a valid row). */
 const REJECT_REASONS = FLOG.REJECT_REASONS;
-/** The marks the reviewer reserved for this merge: only a commit or a rejection closes them. */
+/** The marks the reviewer reserved for this merge: a commit or a rejection closes them (or a move, movesWithNote). */
 const THIS_MERGE = Object.freeze(['mechanical', 'before-merge']);
 /** The label on the batch task --batch and --defer-all-L make, so the next call adds to it instead of making another. */
 const REST_LABEL = 'review-rest';
@@ -453,7 +454,8 @@ const placeOf = (file) => String(file).replace(/\\/g, '/').toLowerCase();
 function sameSpot(x, p) {
   if (placeOf(x.file ?? '') !== placeOf(p.file ?? '') || (x.line ?? null) !== (p.line ?? null)) return false;
   if ((x.class ?? 'other') !== (p.class ?? 'other')) return false;
-  return p.file && p.line != null ? true : x.text === p.text;
+  // A stored text may be from when findings were cut at 200 characters: read again whole, it is still the same finding.
+  return p.file && p.line != null ? true : x.text === p.text || x.text === plain(p.text, 200);
 }
 
 /** The key of report number `n` that used the code of `key` again for another finding: `reviewer#1:r2-H1`. */
@@ -637,6 +639,8 @@ const requireOn = (config) => config?.review?.requireFindings !== false;
  * an explicit call with a receipt, never a bulk move: --batch and --defer-all-L leave it alone.
  */
 const lowBeforeMerge = (x) => x?.mark === 'before-merge' && x?.severity === 'L' && !x?.invalid;
+/** A finding marked mechanical may move to a task the same way, with the same required reason; never a HIGH. */
+const movesWithNote = (x) => lowBeforeMerge(x) || (x?.mark === 'mechanical' && x?.severity !== 'H' && !x?.invalid);
 
 /**
  * The kinds that may close this item. FR-149: an unparsed item (kind X, no file) takes fixed too, like any item: a
@@ -646,7 +650,7 @@ const lowBeforeMerge = (x) => x?.mark === 'before-merge' && x?.severity === 'L' 
  */
 function allowedKinds(x) {
   if (x?.invalid) return ['fixed', 'rejected'];
-  if (lowBeforeMerge(x)) return ['fixed', 'task', 'rejected'];
+  if (movesWithNote(x)) return ['fixed', 'task', 'rejected'];
   if (THIS_MERGE.includes(x?.mark)) return ['fixed', 'rejected'];
   return [...KINDS];
 }
@@ -670,7 +674,7 @@ function closeCommands(taskId, x, cli = 'ravenseat') {
     fixed: x.invalid
       ? `${base} --commit <sha> --fixed-elsewhere "<why>"  or  ${base} --done "<what>"`
       : `${base} --commit <sha>  or  ${base} --done "<what>"`,
-    task: lowBeforeMerge(x) ? `${base} --task <id> --note "<why it can wait>"` : `${base} --task <id>`,
+    task: movesWithNote(x) ?`${base} --task <id> --note "<why it can wait>"` : `${base} --task <id>`,
     batch: `${base} --batch`,
     rejected: `${base} --reject <${REJECT_REASONS.join('|')}> --note "<one sentence>"`,
   };
@@ -801,6 +805,10 @@ function evidenceNote(check, why = null) {
   }
 }
 
+/** Why a finding the reviewer kept for this merge goes nowhere else, and the one way out movesWithNote gives. */
+const thisMergeOnly = (x) => `${x.key} is ${x.mark}: the reviewer said it belongs to this merge, so only fixed or rejected (--commit or --reject) close it`;
+const MOVE_HINT = ', or --task <id> --note "<why it can wait>"';
+
 /**
  * Closes one item on the task (mutates o.review_items). kind fixed: ref = the full sha (checked by the caller); task and
  * batch: ref = the task id; rejected: ref = a reason code, and a note (one sentence) is required.
@@ -817,7 +825,7 @@ function closeItem(o, ref, { kind, ref: what, note = null, now, by = null }) {
       ? `${x.key} could not be parsed (${x.invalid}): read the report, act on it, and close it with --commit <sha> --fixed-elsewhere "<why>", --done "<what>" or --reject`
       : lowBeforeMerge(x)
         ? `${x.key} is a LOW marked before-merge: --commit, --reject or --task <id> --note "<why it can wait>" close it`
-        : `${x.key} is ${x.mark}: the reviewer said it belongs to this merge, so only fixed or rejected (--commit or --reject) close it`;
+        : `${thisMergeOnly(x)}${movesWithNote(x) ? MOVE_HINT : ''}`;
     return { error: why };
   }
   const r = plain(what, 120);
@@ -827,8 +835,12 @@ function closeItem(o, ref, { kind, ref: what, note = null, now, by = null }) {
     if (!REJECT_REASONS.includes(r)) return { error: `--reject needs one of ${REJECT_REASONS.join(', ')}` };
     if (!n) return { error: '--reject needs one sentence: --note "<why>"' };
   }
-  if (kind === 'task' && lowBeforeMerge(x) && !n)
-    return { error: `${x.key} is a LOW marked before-merge: moving it to a task needs one sentence, --note "<why it can wait>"` };
+  if (kind === 'task' && movesWithNote(x) && !n)
+    return {
+      error: lowBeforeMerge(x)
+        ? `${x.key} is a LOW marked before-merge: moving it to a task needs one sentence, --note "<why it can wait>"`
+        : `${thisMergeOnly(x)}${MOVE_HINT}`,
+    };
   x.status = 'closed';
   x.disposition = { kind, ref: r, ...(n ? { note: n } : {}) };
   x.closed = now;

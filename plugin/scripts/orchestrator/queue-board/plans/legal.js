@@ -26,25 +26,19 @@
   // State that does not belong in the url: the lawyer package preview, the answer drafts (so an
   // update from the server does not wipe what you type), the open text field and an answer waiting for "Answer anyway".
   const u = { package: null, packageFetching: false, draft: new Map(), form: null, confirm: null, sender: false };
-  const KEY = 'queue-board-key'; // same as board.js (sessionStorage)
 
-  /** Write call with the key. Gives { status, answer } (the answer is JSON from the server, or an error text). */
+  /**
+   * The shared write (board/start.js planWrite) as { status, answer }: an error answer from the server is returned, not
+   * thrown (409 asks first). Changes paused, or no answer at all, is thrown.
+   */
   async function postJson(filePath, body) {
-    const res = await fetch(filePath, {
-      method: 'POST',
-      headers: {
-        'X-Queue-Key': sessionStorage.getItem(KEY) ?? '',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
-    });
-    let answer = null;
     try {
-      answer = await res.json();
-    } catch {
-      answer = null;
+      const answer = await window.QueueBoard.write(filePath, body);
+      return { status: 200, answer: answer ?? { ok: false, message: 'HTTP 200' } };
+    } catch (e) {
+      if (!e.status) throw e;
+      return { status: e.status, answer: e.answer ?? { ok: false, message: e.message } };
     }
-    return { status: res.status, answer: answer ?? { ok: false, message: `HTTP ${res.status}` } };
   }
 
   function summaryDate(s) {

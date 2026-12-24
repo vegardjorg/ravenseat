@@ -25,7 +25,6 @@
 
 (function () {
   const V = window.QueuePlanView;
-  const KEY = 'queue-board-key'; // same as board.js (sessionStorage)
   const DRAFT_STORAGE = 'queue-board-plans-map-draft'; // sessionStorage: the draft survives a reload
   const DROP_STORAGE = 'queue-board-plans-map-drop'; // localStorage: the Drop column is open
   // localStorage: the deadline band is open. UXD-6: closed by default (a pill with the count), so it is a new key; the
@@ -98,26 +97,8 @@
   }
 
   // ---- The write call ----
-  async function postJson(body) {
-    const key = sessionStorage.getItem(KEY) ?? '';
-    const res = await fetch('/api/plan-prioritize', {
-      method: 'POST',
-      headers: { 'X-Queue-Key': key, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    let answer = null;
-    try {
-      answer = await res.json();
-    } catch {
-      answer = null;
-    }
-    if (!res.ok) {
-      const e = new Error(answer?.message ?? `HTTP ${res.status}`);
-      e.answer = answer;
-      throw e;
-    }
-    return answer;
-  }
+  /** The shared write (board/start.js planWrite): refused while the board says changes are paused. */
+  const postJson = (body) => window.QueueBoard.write('/api/plan-prioritize', body);
 
   async function previewList(h, d) {
     const { changes, error } = V.draftChanges(k.draft, d.entries);

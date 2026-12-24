@@ -864,8 +864,10 @@ function changedFunctionsLine(list) {
  * classes to list (lib/failureClasses.js); by default the project's own (docs/queue/failure-classes.json), else the core.
  * `missionText`: the track's mission, for its checklist points in the answer budget (reviewerBudget). `diff`: on a
  * delta review, the delta's diff, for the functions the round changed (changedFunctions).
+ * `worktree`: the folder of the track's worktree, null when it is gone (FR-185: a reviewer that was not told it ran git
+ * checkout in the main folder).
  */
-function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = true, catchable = false, queue = null, missionText = null, diff = null, custom = false }) {
+function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = true, catchable = false, queue = null, missionText = null, diff = null, custom = false, worktree = null }) {
   const sep = String(folder).includes('\\') ? '\\' : '/';
   const points = reviewPoints({ o, type, queue, missionText });
   const budget = reviewerBudget(points.criteria + points.checks, { floor: REVIEW_FLOORS[type] ?? REVIEW_BUDGET.floor });
@@ -874,6 +876,7 @@ function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = 
     `Read the review package: ${folder}${sep}00-package.md first, then diff-index.md and only the diffs${sep} files you need (diff.patch when there is no index), and the files under files${sep} (full version from the`,
     "branch), and the track's answer and report when they are there. Look things up in the rest of the repo only for a concrete",
     `question, with grep -n and excerpts. At most approx. ${type === 'reviewer-light' ? 15 : 40} turns; rather leave the question open in the report.`,
+    `${worktree ? `The track's worktree: ${worktree} (read it, change nothing there).` : "The track's worktree is gone: read the branch with git show."} Never run git checkout or git switch in the main folder.`,
     `Your answer is at most approx. ${budget.toLocaleString('en-US')} characters. Do not repeat the package.`,
     // The finding format (lib/findingLine.js): the counts line, then one FINDING line per finding with a class id. Once
     // per reviewer start (CTX-SLIM-5): the plugin's reviewer agent files carry it, so only other types get it here.

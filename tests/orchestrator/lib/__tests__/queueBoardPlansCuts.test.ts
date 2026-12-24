@@ -24,6 +24,7 @@ import path from 'node:path';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const V = require('../../../../plugin/scripts/orchestrator/lib/queuePlanView.js') as any;
+const A11Y = require('../../../../plugin/scripts/orchestrator/queue-board/a11y.js') as any;
 type Any = any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 
@@ -110,7 +111,24 @@ afterAll(() => {
   (globalThis as Any).setTimeout = realSetTimeout;
 });
 
-/** Loads the Plans room at `search` with the given module switches, and waits until the register is drawn. */
+/**
+ * The board's own write for the Plans room: the real api() from board/api.js and the real window.QueueBoard from
+ * board/start.js, on a board state `t` (stale = the board says changes are paused).
+ */
+function boardWrite(t: Any = { key: 'fake-key', stale: null }) {
+  const read = (n: string) => fs.readFileSync(path.join(CLIENT, 'board', n), 'utf8').replace(/\r\n/g, '\n');
+  const part = (s: string, from: string, to: string) => {
+    expect(s.split(from).length, from).toBe(2);
+    return s.slice(s.indexOf(from), s.indexOf(to, s.indexOf(from)));
+  };
+  const api = part(read('api.js'), 'const OWNER_ACTIONS', '/**\n * A write call with the guard rules');
+  const start = part(read('start.js'), "/**\n * The Plans room's one write", '// ---- Start ----');
+  const page: Any = { QueueA11y: A11Y };
+  new Function('window', 't', 'showKeyBanner', `${api}\n${start}`)(page, t, () => undefined);
+  return page.QueueBoard.write;
+}
+
+/** Loads the Plans room at `search`with the given module switches, and waits until the register is drawn. */
 async function room(search: string, on: Record<string, boolean>, payload: Any = PAYLOAD) {
   flags = on;
   posts = [];
@@ -137,6 +155,7 @@ async function room(search: string, on: Record<string, boolean>, payload: Any = 
   w.QueuePlanView = V;
   w.QueueFeatures = { on: (name: string) => flags[name] ?? true };
   w.QueueA11y = { tabMeasure: () => null };
+  w.QueueBoard = { write: boardWrite() };
   (globalThis as Any).CSS ??= { escape: (x: string) => x };
   (globalThis as Any).fetch = vi.fn(async (url: string, init: Any) => {
     if (init?.method === 'POST') posts.push(url);
@@ -505,6 +524,105 @@ describe('the jsdom window between runs (TEST-LEAKS-1)', () => {
   });
 });
 
+// ---- The writes from the Plans room go through the board's api() (FAULT-BOARD-1) ----
+describe('writes from the Plans room', () => {
+  const roomFetch = globalThis.fetch;
+  beforeAll(() => {
+    dropListeners();
+    dropTimers();
+  });
+  afterAll(() => {
+    globalThis.fetch = roomFetch;
+  });
+  /** How each script sends a write (its own helper, taken out of the real file). */
+  const SEND: Record<string, string> = {
+    capture: 'post({}, path, body)',
+    triage: 'post({}, path, body)',
+    cleanup: 'post({}, path, body)',
+    work: 'postJson(path, body)',
+    read: 'postJson(path, body)',
+    legal: 'postJson(path, body)',
+    map: 'postJson(body)',
+  };
+  const PAUSED = { key: 'fake-key', stale: { kind: 'old' } };
+  function sender(name: string, t?: Any): (path: string, body: Any) => Promise<Any> {
+    const src = SCRIPTS.find(([n]) => n === name)![1];
+    const end = src.lastIndexOf('})();');
+    const w: Any = { QueuePlanView: V, QueueBoard: { write: boardWrite(t) }, addEventListener: () => undefined };
+    new Function('window', `${src.slice(0, end)}\nwindow.send = (path, body) => ${SEND[name]};\n${src.slice(end)}`)(w);
+    return w.send;
+  }
+  const answers = (status: number, body: Any) =>
+    ((globalThis as Any).fetch = vi.fn(async () => ({
+      ok: status < 400,
+      status,
+      json: async () => {
+        if (body === undefined) throw new SyntaxError('no JSON');
+        return body;
+      },
+    })));
+  const errorOf = async (p: Promise<Any>) => p.then((v) => ({ value: v }) as Any, (e) => e);
+
+  it.each(Object.keys(SEND))('%s: nothing is sent while changes are paused, and the error is the sentence of the board', async (name) => {
+    const fetched = answers(200, { ok: true });
+    const e = await errorOf(sender(name, PAUSED)('/api/plan-undo', { nr: [1] }));
+    expect(fetched).not.toHaveBeenCalled();
+    expect(e.message).toBe(A11Y.STALE_BLOCKED);
+  });
+
+  it.each(Object.keys(SEND))('%s: a write is sent with the key, and errors say what they said before', async (name) => {
+    const send = sender(name);
+    const sent = answers(200, { ok: true, message: 'Saved.' });
+    const ok = await send('/api/plan-prioritize', { a: 1 });
+    expect(name === 'legal' ? ok : { status: 200, answer: ok }).toEqual({ status: 200, answer: { ok: true, message: 'Saved.' } });
+    expect(sent.mock.calls).toEqual([
+      [
+        '/api/plan-prioritize',
+        { method: 'POST', headers: { 'X-Queue-Key': 'fake-key', 'Content-Type': 'application/json' }, body: '{"a":1}' },
+      ],
+    ]);
+
+    // legal.js returns the status and the answer (409 asks first); the others throw.
+    const conflict = { ok: false, outdated: true, confirm: true, message: 'The register has changed.', warnings: ['w'] };
+    answers(409, conflict);
+    const e = await errorOf(send('/api/x', { a: 1 }));
+    if (name === 'legal') expect(e.value).toEqual({ status: 409, answer: conflict });
+    else expect(e.message).toBe('The register has changed.');
+    if (name === 'map' || name === 'read') expect(e.answer).toEqual(conflict);
+    if (name === 'cleanup') expect(e.outdated).toBe(true);
+
+    // No message from the server: the status, as before.
+    answers(500, undefined);
+    const e500 = await errorOf(send('/api/x', { a: 1 }));
+    if (name === 'legal') expect(e500.value).toEqual({ status: 500, answer: { ok: false, message: 'HTTP 500' } });
+    else expect(e500.message).toBe('HTTP 500');
+
+    // No answer at all: the browser's own error, as before.
+    (globalThis as Any).fetch = vi.fn(async () => {
+      throw new TypeError('Failed to fetch');
+    });
+    expect((await errorOf(send('/api/x', { a: 1 }))).message).toBe('Failed to fetch');
+  });
+
+  it('no script of the room sends a write of its own', () => {
+    for (const [name, src] of SCRIPTS) expect(src, name).not.toMatch(/method:\s*'POST'/);
+  });
+
+  it('New plan while changes are paused: the form stays open and says why, and nothing is sent', async () => {
+    const r = await room('?room=plans&surface=inbox', OFF);
+    (window as Any).QueueBoard.write = boardWrite(PAUSED);
+    [...r.querySelectorAll('button')].find((b) => b.textContent === '+ New plan')!.click();
+    const title = r.querySelector('#plans-capture-title') as HTMLInputElement;
+    title.value = 'An idea';
+    title.dispatchEvent(new Event('input'));
+    r.querySelector('#plans-capture')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    for (let i = 0; i < 4; i++) await new Promise((ok) => setTimeout(ok, 0));
+    expect(r.querySelector('#plans-capture-error')?.textContent).toBe(`Could not add it: ${A11Y.STALE_BLOCKED}`);
+    expect((r.querySelector('#plans-capture-title') as HTMLInputElement).value).toBe('An idea');
+    expect(posts).toEqual([]);
+  });
+});
+
 // ---- "Add to queue" on a plan entry (PC-3); the CLI and the route are in queueBoardPlanToTask.test.ts ----
 //   - the form (plans/read.js, window.QueuePlanToTask): prefilled from the entry, a dialog that needs a preview before
 //     "Add to queue", an edit after the preview asks for a new one, the save sends `expect` from the preview, and
@@ -526,7 +644,7 @@ describe('Add to queue on a plan entry', () => {
 
   function client() {
     document.body.replaceChildren();
-    const w: Any = { QueuePlanView: V };
+    const w: Any = { QueuePlanView: V, QueueBoard: { write: boardWrite() } };
     new Function('window', readJs)(w);
     return w.QueuePlanToTask;
   }

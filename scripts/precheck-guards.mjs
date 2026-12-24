@@ -4,8 +4,9 @@
 //
 // Usage (queue.config.json gates.precheck): node scripts/precheck-guards.mjs {changed}
 //        npm run test:guards (scripts/test-phases.mjs) adds --store-register: the store register check whatever changed,
-//        and --register-cases: every case of the register test files (REGISTER_TESTS), without starting vitest (esbuild, which
-//        reads the TypeScript, is the one child process here).
+//        --register-cases: every case of the register test files (REGISTER_TESTS), without starting vitest (esbuild, which
+//        reads the TypeScript, is a child process), and --changed: it asks git for the changed code files itself
+//        (scripts/lib/guardChangedFiles.mjs), so their number has no limit from the command line.
 //
 // Runs hermeticEnv (HE-1), renameGuard, noRawQueueSeed (SEED-QUEUE-2), GATE-23 path lists on changed plugin/scripts
 // files (PRECHECK-GUARDS-QUOTEPATH-1), the settings doc row and sink register row on changed files
@@ -14,9 +15,9 @@
 // (LINT-PACK-PROD-1 G3: checkInstructionBudgets), the setting keys and flags every doc and skill names (DOC-KEY-DRIFT-1:
 // checkDocDrift, on the whole repo) and the e2eFiles count ratchet (E2E-RATCHET-1:
 // the repo's E2E test files against e2eFiles.baseline.json, scripts/lib/e2eFiles.mjs) and, on a changed orchestrator file,
-// the data folder register (PRECHECK-REGISTER-1: checkStoreRegister, scripts/lib/storeRegisterScan.mjs) as plain text scans, with no vitest and no child
-// process, so a small diff takes well under a second. These guards used to be caught only at receive, each costing a fix
-// round (PRECHECK-GUARDS-1). The scans, allow lists and baselines are the ones the guard tests use (scripts/lib/
+// the data folder register (PRECHECK-REGISTER-1: checkStoreRegister, scripts/lib/storeRegisterScan.mjs) as plain text scans, with no vitest and, on
+// files given by name, no child process, so a small diff takes well under a second. These guards used to be caught only at
+// receive, each costing a fix round (PRECHECK-GUARDS-1). The scans, allow lists and baselines are the ones the guard tests use (scripts/lib/
 // repoGuardScans.mjs), so this check and the tests cannot disagree; the tests still run at receive and in the full gate.
 // waitBounds is not here: its test and allowlist were removed in TC-0 (owner 12.12).
 // Exit 0: green. Exit 1: a guard failed (the message names the file, line and the fix).
@@ -581,6 +582,9 @@ function onceUnresolved(problems) {
   return problems.filter((p) => !UNRESOLVED.test(p) || (!seen.has(p) && seen.add(p)));
 }
 
+/** test:guards' argument: also check every changed code file (scripts/lib/guardChangedFiles.mjs). */
+export const CHANGED_FLAG = '--changed';
+
 /** test:guards' argument: run the store register check whatever changed. */
 export const STORE_REGISTER_FLAG = '--store-register';
 const STORE_REGISTER_OWN = ['scripts/lib/storeRegisterScan.mjs', 'tests/orchestrator/lib/__tests__/storeRegister.test.ts'];
@@ -771,7 +775,7 @@ export async function readAhead(repo = REPO, { read = fs.promises.readFile } = {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const args = process.argv.slice(2);
-  const files = args.filter((a) => a !== STORE_REGISTER_FLAG && a !== REGISTER_CASES_FLAG);
+  const files = args.filter((a) => ![STORE_REGISTER_FLAG, REGISTER_CASES_FLAG, CHANGED_FLAG].includes(a));
   await readAhead();
   // INSP-86: status lines wait for a green end. The precheck joins stdout and stderr and keeps the first line as the
   // failure, so a red run prints its problems only.
@@ -788,6 +792,12 @@ if (isMain) {
     const ended = `repo guards: the process ended before the verdict${where && `, in ${where}`}`;
     fs.writeSync(2, `${redLines([...problems, ...cases, ended]).join('\n')}\n`);
   });
+  if (args.includes(CHANGED_FLAG)) {
+    const changed = (await import('./lib/guardChangedFiles.mjs')).changedCodeFiles(REPO);
+    problems.push(...changed.problems);
+    files.push(...changed.files);
+    notes.push(`changed files: ${changed.files.length} code files checked, ${changed.base ? `all since ${changed.base}` : 'only the uncommitted ones: no origin/main or main here'}`);
+  }
   problems.push(...checkFiles(files, REPO, { e2e: true }), ...checkDocDrift());
   problems.push(...(await checkStoreRegister(files, { always: args.includes(STORE_REGISTER_FLAG), say: (l) => notes.push(l) })));
   if (args.includes(REGISTER_CASES_FLAG)) await checkRegisterCases(REGISTER_TESTS, REPO, { say: (l) => notes.push(l), problems: cases, at: (w) => (where = w) });

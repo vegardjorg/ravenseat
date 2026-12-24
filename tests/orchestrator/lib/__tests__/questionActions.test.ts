@@ -79,7 +79,7 @@ describe('grantOfText and grantChoice: the edges of the FILE GRANT patterns', ()
   });
 });
 
-// FR-63: resume --answer refuses while a question that grants files to the task has not put them in owned_files.
+// FR-63: resume --answer refuses while an answered question that grants files to the task has not put them in owned_files.
 describe('ungrantedFiles and answerRefusal (FR-63)', () => {
   const question = {
     'Q-OF1-FILES': {
@@ -103,10 +103,16 @@ describe('ungrantedFiles and answerRefusal (FR-63)', () => {
     expect(line).toContain('rs edit OF-1 --add-files src/d.js --by owner');
   });
 
-  it('an open file question is pending, and the way out is resolve with the granting choice', () => {
+  it('an open file question is listed but never refuses; beside it an answered grant still does, alone (FRIC-CARDS-1)', () => {
     const p = QA.ungrantedFiles(queueWith(['src/a.js'], null), 'OF-1');
     expect(p).toEqual([{ question: 'Q-OF1-FILES', answered: false, choice: null, option: 1, files: ['src/b.js', 'src/d.js'] }]);
-    expect(QA.answerRefusal('OF-1', p, { cli: 'rs' })).toContain('rs resolve Q-OF1-FILES --choice 1 --by owner');
+    expect(QA.answerRefusal('OF-1', p, { cli: 'rs' })).toBeNull();
+
+    const both = queueWith(['src/a.js'], 'Add both files');
+    const open = { text: 'More?', choices: ['Add it', 'No'], actions: { 'Add it': { task: 'OF-1', addFiles: ['src/open.js'] } } };
+    const line = QA.answerRefusal('OF-1', QA.ungrantedFiles({ ...both, question: { ...both.question, 'Q-OPEN': open } }, 'OF-1'), { cli: 'rs' });
+    expect(line).toContain('rs edit OF-1 --add-files src/b.js,src/d.js --by owner');
+    expect(line).not.toContain('Q-OPEN');
   });
 
   it('nothing pending: files already owned, a no, another task, or no question', () => {

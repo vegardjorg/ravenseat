@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 // queueBoardTips.test.ts: board pieces drawn alone in jsdom: the tips and the views and settings pieces around them, then
-// the Statistics chart cards; last, the whole board on a phone (BOARD-PHONE-1). Each block resets the window first.
+// the Statistics chart cards; last, the whole board on a phone (BOARD-PHONE-1) and with the Learn coach (LRN-1). Each block resets the window first.
 //
 // TIP-1: the board's tooltip engine (queue-board/board/tips.js) and its registry (board/helptexts.js).
 //   - a hover tip shows after 400 ms, keyboard focus shows it at once, a focus right after a pointer press does not,
@@ -17,7 +17,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } 
 import { existsSync, readFileSync, readdirSync } from 'fs';
 import { createRequire } from 'module';
 import { join } from 'path';
-import { CLIENT, boardScripts, boardSource, mountBoard, resetBoardWindow } from './boardClient';
+import { BOARD_SCRIPTS, CLIENT, boardScripts, boardSource, mountBoard, resetBoardWindow } from './boardClient';
 
 // The window as it was before the first block, so no listener, timer or global of the last one is left.
 afterAll(() => resetBoardWindow());
@@ -2635,6 +2635,476 @@ describe('The board on a phone', () => {
     const toggle = $('focus-how-toggle');
     expect(toggle.className).toBe('fold-button');
     expect(toggle.firstElementChild!.className).toBe('fold-chevron');
+  });
+  /* eslint-enable @typescript-eslint/no-explicit-any, @typescript-eslint/no-require-imports */
+});
+
+// LRN-1: the Learn coach (queue-board/board/learn.js) on the whole board, with fetch as a stand-in.
+//   - #view=learn opens the lesson list and #view=learn&lesson=<id> a lesson, and a link to another view closes them,
+//   - Back, Next, the arrow keys and Esc; the mark on the step's element, also after a redraw,
+//   - a step whose element is missing (or whose selector is none) shows its text and throws nothing,
+//   - lesson and step after the reload into the demo board; broken stored progress is ignored.
+describe('The Learn coach', () => {
+  /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-require-imports */
+  const B = require('../../../../plugin/scripts/orchestrator/lib/queueBoard.js') as { board: (queue: unknown) => any };
+  const DONE = 'ravenseat-learn:v1';
+  const AT = 'ravenseat-learn-at:v1';
+  const $ = (id: string) => document.getElementById(id) as HTMLElement;
+  const card = () => $('learn');
+  const text = (e: Element | null | undefined) => (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const by = (name: string) => card().querySelector(`[data-learn="${name}"]`) as HTMLButtonElement;
+  const step = () => text(card().querySelector('.learn-count'));
+  const marked = () => [...document.querySelectorAll('.learn-target')];
+  const settle = async () => {
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+  };
+  const press = async (key: string, on: Element = document.activeElement ?? document.body, more: object = {}) => {
+    const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more });
+    on.dispatchEvent(e);
+    await settle();
+    return e;
+  };
+  const go = async (hash: string) => {
+    location.hash = hash;
+    window.dispatchEvent(new Event('hashchange'));
+    await settle();
+  };
+
+  const task = { id: 'EX-1', title: 'A task', project: 'ex', class: 'K', status: 'queued', priority: 100, deps: [], owned_files: [], created_at: '2026-12-20T08:00:00Z' };
+  let version = 0;
+  let demo = false;
+  let demoAnswer: { status: number; body: object };
+  let sent: { path: string; body: any }[] = [];
+  const EXAMPLE = { settings: { projects: [{ id: 'ex', name: 'Example' }] }, tasks: [task] };
+  let queue: object = EXAMPLE;
+  let offer = false;
+  const state = () => ({
+    version: `v${version}`,
+    data: { ...B.board(queue), gitError: null, logo: false, checksPanel: false, demo: { on: demo, offer } },
+  });
+  /** Two lessons that show every part of the coach, in place of the real course (which has its own tests below). */
+  const examples = () => [
+    {
+      id: 'example-board',
+      title: 'Example: find your way on the board',
+      minutes: 1,
+      demo: false,
+      steps: [
+        { text: 'This card stays here while you use the board.' },
+        { text: 'New tasks start in the column <strong>In queue</strong>.', view: 'flat', target: '.column[data-col="queue"]' },
+        { text: 'What waits on you is under <strong>Decisions</strong>.', view: 'decisions', target: '#show-decisions' },
+      ],
+    },
+    {
+      id: 'example-demo',
+      title: 'Example: a lesson on the demo board',
+      minutes: 1,
+      demo: true,
+      steps: [
+        { text: 'This lesson uses a made-up project.', target: '#demo-banner' },
+        { text: 'Tasks an agent works on now are in the column <strong>In progress</strong>.', view: 'flat', target: '.column[data-col="inProgress"]' },
+      ],
+    },
+  ];
+  let realLessons = false;
+
+  /** Mounts the board on an address, with what the browser has stored. */
+  async function board(hash = '', stored: Record<string, string> = {}) {
+    resetBoardWindow();
+    version += 1;
+    history.replaceState(null, '', `/${hash}`);
+    mountBoard({
+      scripts: ['../lib/demoOffer.js', '../lib/queueDecisions.js', ...BOARD_SCRIPTS],
+      before: () => {
+        // The lessons are read when the address is applied, right after learn.js has set window.QueueLearn.
+        let coach: any;
+        if (!realLessons)
+          Object.defineProperty(window, 'QueueLearn', {
+            configurable: true,
+            get: () => coach,
+            set: (v) => {
+              coach = v;
+              v.LEARN.lessons = examples();
+            },
+          });
+        for (const [k, v] of Object.entries(stored)) localStorage.setItem(k, v);
+        (window as any).fetch = async (path: string, init?: { body?: string }) => {
+          if (init?.body) sent.push({ path, body: JSON.parse(init.body) });
+          const { status, body } = path.startsWith('/api/state') ? { status: 200, body: state() } : path === '/api/demo' ? demoAnswer : { status: 200, body: { ok: true } };
+          return { ok: status < 400, status, json: async () => body };
+        };
+      },
+    });
+    await settle();
+  }
+  /** The page again with the address and the storage it has now, as location.reload() gives it. */
+  const reload = () => board(location.hash, Object.fromEntries(Object.keys(localStorage).map((k) => [k, localStorage.getItem(k)!])));
+  /** Puts a lesson of the test's own in the course. */
+  const addLesson = (steps: object[]) => (window as any).QueueLearn.LEARN.lessons.push({ id: 'mine', title: 'Mine', minutes: 1, demo: false, steps });
+
+  beforeEach(() => {
+    demo = false;
+    demoAnswer = { status: 200, body: { ok: true } };
+    sent = [];
+    queue = EXAMPLE;
+    offer = false;
+    realLessons = false;
+  });
+
+  it('#view=learn opens the lesson list, beside the view the board has', async () => {
+    await board('#view=learn');
+    expect(card().hidden).toBe(false);
+    expect(text($('learn-title'))).toBe('Learn Ravenseat');
+    expect(card().querySelectorAll('.learn-lesson')).toHaveLength(2);
+    expect(text($('learn-progress-text'))).toBe('0 of 2 lessons done');
+    expect(location.hash).toBe('#view=learn');
+    expect($('board').querySelector('.column')).not.toBeNull();
+    expect(document.activeElement).toBe(by('lesson:example-board'));
+  });
+
+  it('#view=learn&lesson=<id> opens the lesson, and a lesson picked in the list gets its address', async () => {
+    await board('#view=learn&lesson=example-board');
+    expect(step()).toBe('Step 1 of 3');
+    expect(location.hash).toBe('#view=learn&lesson=example-board');
+    by('list').click();
+    expect(location.hash).toBe('#view=learn');
+    by('lesson:example-demo').click();
+    expect(location.hash).toBe('#view=learn&lesson=example-demo');
+    expect(step()).toBe('Step 1 of 2');
+  });
+
+  it('without view=learn the coach is closed, and a link to another view closes it', async () => {
+    await board();
+    expect(card().hidden).toBe(true);
+    await go('#view=learn&lesson=example-board');
+    expect(step()).toBe('Step 1 of 3');
+    await go('#view=statistics');
+    expect(card().hidden).toBe(true);
+    expect(location.hash).toBe('#view=statistics');
+    expect($('show-statistics').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('an unknown lesson opens the list, and says so', async () => {
+    for (const id of ['__proto__', '..%2Fx', 'nope']) {
+      await board(`#view=learn&lesson=${id}`);
+      expect(text($('learn-title')), id).toBe('Learn Ravenseat');
+      expect(location.hash, id).toBe('#view=learn');
+    }
+    expect(text(card())).toContain('That lesson does not exist.');
+  });
+
+  it('Next and Back move one step, focus stays in the card and the step is read out', async () => {
+    await board('#view=learn&lesson=example-board');
+    expect(by('back').disabled).toBe(true);
+    expect(document.activeElement).toBe(by('next'));
+    by('next').click();
+    expect(step()).toBe('Step 2 of 3');
+    expect(document.activeElement).toBe(by('next'));
+    expect(text($('learn-live'))).toBe('Step 2 of 3. New tasks start in the column In queue.');
+    by('back').click();
+    expect(step()).toBe('Step 1 of 3');
+    expect(card().contains(document.activeElement)).toBe(true);
+  });
+
+  it('the arrow keys move too, stop at both ends, and leave the browser its Alt+Left', async () => {
+    await board('#view=learn&lesson=example-board');
+    await press('ArrowLeft');
+    expect(step()).toBe('Step 1 of 3');
+    for (let i = 0; i < 3; i++) await press('ArrowRight');
+    expect(step()).toBe('Step 3 of 3');
+    expect((await press('ArrowLeft', undefined, { altKey: true })).defaultPrevented).toBe(false);
+    expect(step()).toBe('Step 3 of 3');
+    // Also with focus on nothing, but not from a field on the board.
+    (document.activeElement as HTMLElement).blur();
+    await press('ArrowLeft', document.body);
+    expect(step()).toBe('Step 2 of 3');
+    $('search').focus();
+    await press('ArrowLeft');
+    expect(step()).toBe('Step 2 of 3');
+  });
+
+  it('Esc closes: the mark goes, focus goes back and the address is the board again', async () => {
+    await board();
+    $('settings').focus();
+    await go('#view=learn&lesson=example-board');
+    by('next').click();
+    expect(marked()).toHaveLength(1);
+    await press('Escape');
+    expect(card().hidden).toBe(true);
+    expect(marked()).toEqual([]);
+    expect(document.activeElement).toBe($('settings'));
+    expect(location.hash).toBe('#view=flat');
+  });
+
+  it('a step opens its view and marks its element, and the mark is back after a redraw', async () => {
+    await board('#view=learn&lesson=example-board');
+    by('next').click();
+    expect(marked().map((e) => e.getAttribute('data-col'))).toEqual(['queue']);
+    const before = marked()[0];
+    version += 1;
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(before.isConnected).toBe(false);
+    expect(marked().map((e) => e.getAttribute('data-col'))).toEqual(['queue']);
+    by('next').click();
+    expect($('show-decisions').getAttribute('aria-selected')).toBe('true');
+    expect(marked()).toEqual([$('show-decisions')]);
+    expect(location.hash).toBe('#view=learn&lesson=example-board');
+  });
+
+  it('an element behind the card is scrolled to above it; one that is in sight stays', async () => {
+    await board();
+    // jsdom has no layout: the card, a column in an outer box and the element in it get their places and ranges here.
+    card().getBoundingClientRect = () => new DOMRect(576, 604, 360, 172);
+    const make = (parent: Element) => parent.appendChild(document.createElement('div'));
+    const outer = make(document.body);
+    const column = make(outer);
+    const spot = make(column);
+    spot.id = 'spot';
+    const range = new Map<Element, number>();
+    const at = new Map<Element, number>();
+    for (const box of [outer, column]) {
+      box.style.overflowY = 'auto';
+      Object.defineProperty(box, 'scrollTop', {
+        get: () => at.get(box) ?? 0,
+        set: (v: number) => void at.set(box, Math.max(0, Math.min(v, range.get(box)!))),
+      });
+    }
+    outer.getBoundingClientRect = () => new DOMRect(0, 100, 960, 700);
+    column.getBoundingClientRect = () => new DOMRect(700, 200 - outer.scrollTop, 212, 600);
+    addLesson([{ text: 'Here.', target: '#spot' }]);
+    /** How far the column and the outer box are scrolled for an element at this place, when they can go this far. */
+    const scrolls = (place: [number, number, number, number], columnRange: number, outerRange: number) => {
+      at.clear();
+      range.set(column, columnRange).set(outer, outerRange);
+      const [x, y, w, h] = place;
+      spot.getBoundingClientRect = () => new DOMRect(x, y - column.scrollTop - outer.scrollTop, w, h);
+      (window as any).QueueLearn.close();
+      (window as any).QueueLearn.open('mine');
+      return [column.scrollTop, outer.scrollTop];
+    };
+    // 750 (the element's end) to 604 (the card's top) is 146, and 16 of air.
+    expect(scrolls([700, 650, 200, 100], 900, 900), 'the column takes it all').toEqual([162, 0]);
+    expect(scrolls([700, 650, 200, 100], 40, 900), 'the outer box takes only the rest').toEqual([40, 122]);
+    expect(scrolls([700, 650, 200, 100], 0, 0), 'no room to scroll').toEqual([0, 0]);
+    expect(scrolls([736, 293, 212, 490], 900, 900), 'a tall column that ends behind the card').toEqual([0, 0]);
+    expect(scrolls([20, 650, 200, 100], 900, 900), 'low on the left').toEqual([0, 0]);
+    outer.remove();
+  });
+
+  it('a step whose element is missing shows its text and where to look, and throws nothing', async () => {
+    await board();
+    const errors: unknown[] = [];
+    window.addEventListener('error', (e) => errors.push(e.error));
+    addLesson([
+      { text: 'Not there.', target: '.no-such-thing' },
+      { text: 'Bad selector.', target: '..[' },
+      { text: 'In a view.', view: 'flat', target: '.column' },
+    ]);
+    await go('#view=learn&lesson=mine');
+    expect(text(card())).toContain('Not there.');
+    expect(text($('learn-hint'))).toBe('This is not on the board right now.');
+    by('next').click();
+    expect(text(card())).toContain('Bad selector.');
+    expect($('learn-hint').hidden).toBe(false);
+    by('next').click();
+    expect($('learn-hint').hidden).toBe(true);
+    // The user goes elsewhere: the line says where the step's element is, and goes away on the way back.
+    $('show-statistics').click();
+    await settle();
+    expect(text($('learn-hint'))).toBe('Open Flat to see this.');
+    expect(marked()).toEqual([]);
+    $('show-flat').click();
+    await settle();
+    expect($('learn-hint').hidden).toBe(true);
+    expect(marked()).toHaveLength(1);
+    expect(errors).toEqual([]);
+  });
+
+  it('only code, strong and term become elements; other markup stays text', async () => {
+    await board();
+    addLesson([{ text: 'Run <code>ravenseat show</code>, <strong>now</strong>, a <term tip="stat.window">window</term> and <img src=x>.', doc: 'https://example.com/guide' }]);
+    await go('#view=learn&lesson=mine');
+    const p = card().querySelector('.learn-text')!;
+    expect(p.textContent).toBe('Run ravenseat show, now, a window and <img src=x>.');
+    expect([...p.children].map((e) => e.tagName)).toEqual(['CODE', 'STRONG', 'SPAN']);
+    expect(p.querySelector('.learn-term')!.getAttribute('data-tip-id')).toBe('stat.window');
+    expect(card().querySelector('.learn-doc')!.getAttribute('href')).toBe('https://example.com/guide');
+    // Both links that leave the board say so: the step's and the one under the list.
+    expect(text(card().querySelector('.learn-doc'))).toBe('Read more (opens in a new tab)');
+    by('list').click();
+    expect(text(card().querySelector('.learn-doc'))).toBe('Install, common problems and bug reports (opens in a new tab)');
+  });
+
+  it('lesson and step survive the reload into the demo board, and the way back ends the lesson', async () => {
+    await board('#view=learn&lesson=example-demo');
+    expect(text($('learn-hint'))).toBe('Open the demo board to see this.');
+    by('next').click();
+    by('demo').click();
+    await settle();
+    expect(sent).toContainEqual({ path: '/api/demo', body: { action: 'enter' } });
+
+    demo = true;
+    await reload();
+    expect(text($('learn-title'))).toBe('Example: a lesson on the demo board');
+    expect(step()).toBe('Step 2 of 2');
+    expect(by('demo')).toBeNull();
+
+    by('leave').click();
+    await settle();
+    expect(sent.at(-1)).toEqual({ path: '/api/demo', body: { action: 'leave' } });
+    demo = false;
+    await reload();
+    expect(text($('learn-progress-text'))).toBe('1 of 2 lessons done');
+  });
+
+  it('a refused demo switch says why, and the lesson goes on', async () => {
+    demoAnswer = { status: 409, body: { ok: false, message: 'The demo could not be made' } };
+    await board('#view=learn&lesson=example-demo');
+    by('demo').click();
+    await settle();
+    expect(text($('message'))).toBe('The demo could not be made');
+    expect(by('demo').disabled).toBe(false);
+    expect(step()).toBe('Step 1 of 2');
+  });
+
+  it('Finish marks the lesson done, and it starts from the first step next time', async () => {
+    await board('#view=learn&lesson=example-board');
+    by('next').click();
+    by('next').click();
+    expect(text(by('next'))).toBe('Finish');
+    by('next').click();
+    expect(text(by('lesson:example-board'))).toContain('Done');
+    await reload();
+    expect(text($('learn-progress-text'))).toBe('1 of 2 lessons done');
+    by('lesson:example-board').click();
+    expect(step()).toBe('Step 1 of 3');
+  });
+
+  it('broken saved progress is ignored', async () => {
+    const id = 'example-board';
+    for (const v of ['', '{', 'null', '7', '[]', '"x"', `{"${id}":null}`, `{"${id}":{"done":"yes","t":1}}`, `{"${id}":{"done":true}}`]) {
+      await board('#view=learn', { [DONE]: v });
+      expect(text($('learn-progress-text')), v).toBe('0 of 2 lessons done');
+    }
+    const places = ['{', 'null', '[]', `{"lesson":"${id}"}`, ...['-1', '1.5', '99', '"1"', 'null'].map((n) => `{"lesson":"${id}","step":${n}}`), '{"lesson":"example-demo","step":1}'];
+    for (const v of places) {
+      await board(`#view=learn&lesson=${id}`, { [AT]: v });
+      expect(step(), v).toBe('Step 1 of 3');
+    }
+    await board(`#view=learn&lesson=${id}`, { [AT]: `{"lesson":"${id}","step":1}` });
+    expect(step()).toBe('Step 2 of 3');
+  });
+
+  // LRN-2: the real lessons and the three ways in.
+  type Step = { text: string; target?: string; view?: string; doc?: string; check?: { options: string[]; answer: number; why: string } };
+  type Lesson = { id: string; title: string; minutes: number; demo: boolean; steps: Step[] };
+  const course = () => (window as any).QueueLearn.LEARN.lessons as Lesson[];
+  const LINK = 'Learn Ravenseat in short lessons';
+  const buttonIn = (root: Element, words: string) => [...root.querySelectorAll('button')].find((b) => text(b) === words) as HTMLButtonElement;
+
+  it('the course: unique ids that work as an address, real views, and one question at the end of each lesson', async () => {
+    realLessons = true;
+    await board();
+    expect(course().map((l) => l.id)).toEqual(['first-task', 'board-decisions', 'questions', 'review-push']);
+    for (const l of course()) {
+      expect((window as any).QueueRoute.readRoute(`#view=learn&lesson=${l.id}`).lesson, l.id).toBe(l.id);
+      expect(l.title && l.minutes > 0 && l.steps.length > 1, l.id).toBe(true);
+      expect(l.steps.map((s) => !!s.check), l.id).toEqual(l.steps.map((_, i) => i === l.steps.length - 1));
+      const { options, answer, why } = l.steps.at(-1)!.check!;
+      expect(new Set(options).size, l.id).toBe(options.length);
+      expect(options[answer], l.id).toBeTruthy();
+      expect(why, l.id).toBeTruthy();
+      // A number would only be true on one board, and only until the learner answers something there.
+      expect([l.steps.at(-1)!.text, ...options, why].join(' '), l.id).not.toMatch(/\d|\b(two|three|four|five)\b/i);
+      for (const s of l.steps) {
+        expect(s.text, l.id).toBeTruthy();
+        if (s.view) expect($(`show-${s.view}`), `${l.id}: ${s.view}`).not.toBeNull();
+      }
+    }
+  });
+
+  it('on the demo board every step finds its element, in the view it names', async () => {
+    const D = require('../../../../plugin/scripts/orchestrator/lib/demoMode.js') as any;
+    realLessons = true;
+    demo = true;
+    queue = D.fromRelative(D.snapshot().data['queue.json'], Date.now());
+    await board('#view=learn');
+    for (const l of course()) {
+      (window as any).QueueLearn.open(l.id);
+      for (const [i, s] of l.steps.entries()) {
+        await settle();
+        const at = `${l.id}, step ${i + 1}`;
+        expect(step(), at).toBe(`Step ${i + 1} of ${l.steps.length}`);
+        expect($('learn-hint').hidden, at).toBe(true);
+        expect(marked().length, at).toBe(s.target ? 1 : 0);
+        if (s.view) expect($(`show-${s.view}`).getAttribute('aria-selected'), at).toBe('true');
+        if (l.id === 'board-decisions' && i === 2) expect(text(marked()[0])).toContain('As recommended');
+        by('next').click();
+      }
+    }
+    expect(text($('learn-progress-text'))).toBe('4 of 4 lessons done');
+  });
+
+  it('the question says right or not, and why, and Finish works without an answer', async () => {
+    realLessons = true;
+    const at = (n: number) => ({ [AT]: `{"lesson":"questions","step":${n}}` });
+    await board('#view=learn&lesson=questions', at(4));
+    const answer = () => text(by('answer'));
+    expect(by('answer').hidden).toBe(true);
+    by('option:0').click();
+    expect(answer()).toMatch(/^Not quite\. The answer: That task and the ones that depend on it\. Everything else/);
+    expect(text($('learn-live'))).toBe(answer());
+    by('option:1').click();
+    expect(answer()).toMatch(/^Right\. Everything else/);
+    expect([0, 1, 2].map((i) => by(`option:${i}`).getAttribute('aria-pressed'))).toEqual(['false', 'true', 'false']);
+
+    await board('#view=learn&lesson=questions', at(4));
+    by('next').click();
+    expect(text(by('lesson:questions'))).toContain('Done');
+  });
+
+  it('the question about Decisions asks what the red count means', async () => {
+    realLessons = true;
+    await board('#view=learn&lesson=board-decisions', { [AT]: '{"lesson":"board-decisions","step":4}' });
+    expect(text(card().querySelector('.learn-text'))).toBe('What does a red count on Decisions mean?');
+    by('option:0').click();
+    expect(text(by('answer'))).toBe('Right. The count is what waits for your answer, and it goes down as you answer. Work in progress is in the Queue room.');
+  });
+
+  it('only Show me and Not now look like buttons in the demo offer', async () => {
+    queue = { ...EXAMPLE, tasks: [] };
+    offer = true;
+    await board();
+    const T = (window as any).QueueDemo.TEXTS;
+    const row = [...$('board').querySelectorAll('.demo-offer-buttons button')];
+    expect(row.filter((b) => b.classList.contains('button')).map(text)).toEqual([T.show, T.notNow]);
+    expect(row.filter((b) => b.classList.contains('link-button')).map(text)).toEqual([LINK, T.never]);
+  });
+
+  it('the help, the card on an empty queue and the demo offer all open the lesson list', async () => {
+    const closed = () => expect(card().hidden).toBe(true);
+    const opened = () => {
+      expect(text($('learn-title'))).toBe('Learn Ravenseat');
+      expect(location.hash).toBe('#view=learn');
+      expect(card().contains(document.activeElement)).toBe(true);
+    };
+    queue = { ...EXAMPLE, tasks: [] };
+    offer = true;
+    await board();
+    buttonIn($('board'), 'How to use the board').click();
+    closed();
+    buttonIn($('panel'), LINK).click();
+    expect($('panel').hidden).toBe(true);
+    opened();
+    for (const at of ['.onboarding', '.demo-offer']) {
+      await board();
+      closed();
+      buttonIn($('board').querySelector(at)!, LINK).click();
+      opened();
+      expect(sent, 'nothing switches by itself').toEqual([]);
+    }
   });
   /* eslint-enable @typescript-eslint/no-explicit-any, @typescript-eslint/no-require-imports */
 });

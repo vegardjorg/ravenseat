@@ -130,27 +130,18 @@ function columnFor(o) {
   }
 }
 
-/** Agent slots in use, with the same rule as the queue (counterAsAgent: running and review without picked_by). */
+/** The slots in use: the numbers the queue itself uses (spaceUse in lib/logic/guards.js), never a count of its own. */
 function wip(queue) {
   const tasks = queue.tasks ?? [];
-  const g = { ...L.DEFAULT_LIMITS, ...(queue.limits ?? {}) };
-  // REVIEW-PILE (11.12): review holds its slot until merged, as in spaceUse (limits.reviewTakesSlot false: JAM-3 split).
-  // SLOT-FREE-1 (owner 12.12): a review task that waits is set aside (spaceUse setAside) and holds no slot here either.
   const use = L.spaceUse(queue);
-  const aside = new Set(use.setAside.map((x) => x.id));
-  const agents = tasks.filter(
-    (o) =>
-      L.counterAsAgent(o) ||
-      (g.reviewTakesSlot !== false && L.reviewHolder(o) && !require('./logic/reviewHold.js').heldInReview(o) && !aside.has(o.id)),
-  );
   return {
-    agents: agents.length,
+    agents: use.agents + use.reviewSlots,
     max: use.limits.maxConcurrent, // a plugin's number while it decides (PLUGIN-DECIDE-1)
-    dPlus: agents.filter((o) => o.class === 'D+').length,
-    maxDPlus: g.maxDPlus,
+    dPlus: use.dPlus,
+    maxDPlus: use.limits.maxDPlus,
     picked: tasks.filter((o) => o.status === 'picked').length,
     external: tasks.filter((o) => L.isExternalRow(o) && o.status === 'external').length,
-    reviewHeld: require('./logic/reviewHold.js').reviewHeldList(tasks),
+    reviewHeld: use.reviewHeld,
   };
 }
 
@@ -245,7 +236,7 @@ function predecessors(id, map) {
 
 /**
  * Aging work: a card in In progress (running) or Review is older than p85 for the class. Running: the time
- * since start against p85 of the work time (start to delivered). Review: the time since start against p85 of the whole cycle (start
+ * since the newest round started (the last resume, else the start) against p85 of the work time (start to delivered). Review: the time since start against p85 of the whole cycle (start
  * to done). The bounds are queueStatistics.ageBounds; a class without a limit (too few finished) is not marked.
  * @returns {{ measure: 'work'|'cycle', limit: number, age: number } | null} minutes
  */
@@ -255,7 +246,8 @@ function aging(o, ageLimits, now = Date.now()) {
   // own warning, so "flag it for the orchestrator" would only be noise (test round 5, Q7).
   if (o.status === 'review' && L.roundOpen(o)) return null;
   const measure = o.status === 'running' ? 'work' : o.status === 'review' ? 'cycle' : null;
-  const start = Date.parse(o.started ?? o.picked_at ?? '');
+  const round = measure === 'work' ? require('./logic/resume.js').resumedMs(o) : NaN;
+  const start = Math.max(...[Date.parse(o.started ?? o.picked_at ?? ''), round].filter(Number.isFinite));
   const limit = ageLimits?.[o.class]?.[measure];
   if (!measure || !Number.isFinite(start) || !(limit > 0)) return null;
   const age = Math.round((now - start) / 60_000);
@@ -922,7 +914,7 @@ function inbox(
           code: b.code,
           note: b.note ?? null,
           file: b.file ?? null,
-          // V4 (review P1-8): when the stop came, so a new gate-red in a later round is a new card after "Seen".
+          // V4 (review P1-8): when the stop came, so the same stop in a later round is a new card after "Seen".
           from: b.from ?? null,
           // A track question: how many were left as free text, and the ones registered (receive, section 6.2).
           ...(b.unfilled != null ? { unfilled: b.unfilled } : {}),
@@ -948,7 +940,9 @@ function inbox(
   // A track agent that auto mode refused, or that fails the same tool again and again (lib/toolTrouble.js).
   const onTrouble = new Map((toolTrouble ?? []).map((x) => [x.id, { denied: x.denied ?? null, failing: x.failing ?? null }]));
   // A red base stops every merge, and the owner sees that line above the list: a task in review only waits for it.
-  const longInReview = (k) => k.aging && !(baseRed && k.status === 'review');
+  // FRIC-CARDS-1: one with red gates waits for the orchestrator's fix round, so its age is no owner card either.
+  const gatesRed = (k) => L.openBlockOf(map.perId.get(k.id))?.code === 'gate-red';
+  const longInReview = (k) => k.aging && !(k.status === 'review' && (baseRed || gatesRed(k)));
   const stuck = [...(columns.inProgress ?? []), ...(columns.review ?? [])]
     .filter(
       (k) =>

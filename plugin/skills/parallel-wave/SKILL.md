@@ -32,6 +32,23 @@ The owner need not type commands. Read requests in any language as queue actions
   the owner said always queue planned work, add it unasked and say so.
 Run the `ravenseat` commands yourself; show the owner the result, not the command.
 
+## A critical look before building
+
+Only when the owner asks, in any wording or language (your judgement); never offer or start one yourself.
+- **"Be critical", "is this overengineering", "challenge this":** answer in chat yourself, no agent, about 200 to 400
+  words: the real problem and what is known about it, what we already have, the smallest version, the strongest
+  argument against, how we will know it was worth it, and ONE recommendation: build, build smaller, measure first,
+  wait or drop.
+- **"Second opinion", "independent look":** ONE read-only `reviewer-challenger` run in the background. Its prompt is a
+  neutral summary of the need, the limits, the proposal and the code areas, never which choice you prefer or who
+  supports it. It also says: nothing is built, there is no review package, and one to three objections plus the
+  cheapest test replace the agent's own answer format. Then give one joined recommendation.
+- **No friction:** one pass, no debate between agents, no second run unless the owner asks; no popup, no dialog. What
+  needs an answer is an ordinary numbered chat question that waits like the others and holds nothing else in the
+  queue. "Just build it" ends the look at once.
+- **Decided after a look:** the task's mission gets four short lines: `Decision:`, `Why:`, `Left out:`,
+  `Reconsider when:`.
+
 ## Skills
 
 Plugin install: `/ravenseat:<name>`; vendored: `/<name>`. ALWAYS `/parallel-wave` for parallel agents.

@@ -96,9 +96,9 @@ async function api(filePath, body) {
   let res;
   try {
     res = await fetch(filePath, init);
-  } catch {
+  } catch (cause) {
     // No answer at all (the server stopped, or the network is gone): a plain sentence instead of "Failed to fetch".
-    const e = new Error(window.QueueA11y.plainError(0));
+    const e = new Error(window.QueueA11y.plainError(0), { cause });
     e.status = 0;
     throw e;
   }

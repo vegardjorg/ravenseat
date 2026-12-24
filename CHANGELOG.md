@@ -59,6 +59,14 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A merge or a receive on a queue file from a newer Ravenseat version stops earlier, and `doctor` and `archive --dry-run` say so for a newer archive
 - The cut-off merge of a task held back from merge is shown with the hold's reason and no longer wakes the pulse, and the takeover does not suggest merging it.
 - The review package lists the briefs a track had at its start, and names apart those that only fit since its files grew.
+- A task in a new fix round is called long-running by that round's time, not from its first start
+- `--help` as the last word of a queue command, such as `ravenseat plan cleanup --help`, prints the help instead of running the command
+- The quick check of this repo now looks at every changed code file, new ones included, and says so when git cannot give the list.
+- The Plans room no longer saves while the board says changes are paused, and the board counts agent slots and heavy tasks with the queue's own numbers
+- `review-item` closes several findings in one call (all or none), moves a mechanical finding to a task with `--note`, and `--defer-all-L` leaves out a finding another task already holds; finding text is kept up to 500 characters, and `batch pack` no longer brings back a file taken out of a task.
+- A review task is no longer parked for a waiting task that could not start anyway, a failing automatic park says so once, and a released test slot is never taken from its new holder
+- `run --once --auto-merge` never merges a review task you hold, and prints one HELD line with the reason for each held or parked task
+- A fix round taken over with `resume --new-agent` frees its files and its slot when the new agent is gone
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
@@ -86,6 +94,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `linear-sync` 1.2.0 makes no issue for a task the plugin `linear` imported, and a warning shows when both are on.
 - The README and the board guide show today's board, with new pictures of Statistics, Plugins and the Timeline.
 - You get fewer needless questions: a finding you answered is not asked about again once its own reviewer names it as fixed, "do not name X" is no longer read as a ban on changing X, a question about a guard change lists the protected files your one answer adds, and a stale task the queue made itself closes when its note points at something new on the main branch, and is listed for you.
+- A delivery with red gates is no longer listed as waiting on you, since the orchestrator starts its fix round
+- `resume --answer` is no longer refused by a file question that is not answered yet; an answered grant whose files are not owned still refuses
+- Receive says earlier what would cost a round later: reviewers are told the track's worktree and never to switch branch in the main folder, an automatic receive starts no reviewers when the branch has moved, and a raised ratchet baseline gets a line before the merge.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive
@@ -105,6 +116,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - While a client other than Claude Code is the recorded orchestrator, git refuses a push from the main folder unless it comes from your own terminal; with Claude Code nothing changes, and no hook change needs accepting.
 - On a Codex or Antigravity host, a push in the arguments of an unknown tool and a search that finds a queue file by an unusual pattern are recognized in more forms
 - A Codex or Antigravity session can no longer give your approval: owner calls, plugin powers and settings that weaken a guard are refused there, and you give them on the board or in your own terminal.
+- A Codex or Antigravity session can no longer share the queue files through a check, let agents read a no-read path again, set a key finding aside or write your name in a command's JSON, and after `orchestrator stop` a program nobody can place does not become the Claude Code host or make your calls.
 
 ### Added
 - A hook can be a plugin in its own folder with a title, version, events and the environment names it needs; `ravenseat plugins` lists them and turns them on and off, and `ravenseat hooks --help` now answers.
@@ -143,6 +155,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Hold one delivered task back from automatic merge while a question about it is open: `ravenseat pause --merges --task <id> --reason "<why>"`; the other tasks merge as before
 - A category brief can be chosen by the files a task names, with a `paths` list of globs in its frontmatter beside `applies`.
 - `ravenseat doctor` warns when a path in a category brief matches no tracked file; and with two queues in one repo, git's push stop now stays on until neither has another client as its orchestrator.
+- `#view=learn` on the board opens a coach card that walks through a lesson step by step, marks what it talks about, and keeps your place, also into the demo board. Two example lessons for now.
+- Ask "be critical" or "give me a second opinion" before something is built and get one short look with one recommendation; it runs only when you ask, and a devil's advocate may now answer with one to three objections.
+- Four short lessons on the board (your first task, Decisions, questions, review and push), opened from the help, the empty queue or the demo offer.
 
 ## 0.34.0 (2026-12-22)
 

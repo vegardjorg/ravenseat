@@ -532,9 +532,9 @@ describe('the wiring in the board', () => {
 
   it('the map writes only via /api/plan-prioritize, and the server translates with prioritizeCall', () => {
     expect(code(map)).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML/);
-    const urls = [...code(map).matchAll(/fetch\(\s*'([^']+)'/g)].map((m) => m[1]);
+    const urls = [...code(map).matchAll(/QueueBoard\.write\(\s*'([^']+)'/g)].map((m) => m[1]);
     expect(urls).toEqual(['/api/plan-prioritize']);
-    expect(map).toContain("'X-Queue-Key'");
+    expect(code(map)).not.toMatch(/fetch\(/);
     expect(server).toContain("if (filePath === '/api/plan-prioritize') return planPrioritize(b);");
     expect(plansApi).toContain('PRIVACY.prioritizeCall(b.groups)');
     expect(plansApi).toContain("'--expect-changed'");

@@ -576,11 +576,13 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
         expect(q.tasks[0].owned_files).toEqual(['src/a.js', GUARD, HOOK]);
       });
 
-      it('it is no pending file grant, so resume --answer is not refused while it is open; a grant question still is (reviewer#2:M1)', () => {
+      it('it is no pending file grant, so resume --answer is not refused while it is open; a grant question is listed, and refuses once it is answered (reviewer#2:M1)', () => {
         const { q, card } = register([onGuard]);
         expect(QA.answerRefusal('A', QA.ungrantedFiles(q, 'A'))).toBeNull();
         q.question['A-FILES'] = { ...card, source: 'track' } as Card;
-        expect(QA.answerRefusal('A', QA.ungrantedFiles(q, 'A'))).toContain('A-FILES (not answered yet');
+        expect(QA.answerRefusal('A', QA.ungrantedFiles(q, 'A'))).toBeNull();
+        q.resolutions = { 'A-FILES': { answer: CHANGE } };
+        expect(QA.answerRefusal('A', QA.ungrantedFiles(q, 'A'))).toContain('A-FILES (answered');
       });
 
       it('only the change-the-guard choice adds files, never the recommended one', () => {

@@ -208,6 +208,64 @@ describe('tryAcquire and release', () => {
     expect(fs.existsSync(b.slot.dir)).toBe(true);
   });
 
+  // AUDIT-QUEUE-1 (G1). The order is forced: release reads its own identity right after it has read the holder, so a
+  // getter there runs exactly between the check and the removal.
+  const interrupted = (slot: { dir: string; holder: { pid: number; started: string } }, between: () => void) => {
+    let done = false;
+    return {
+      dir: slot.dir,
+      holder: {
+        pid: slot.holder.pid,
+        get started() {
+          if (!done) {
+            done = true;
+            between();
+          }
+          return slot.holder.started;
+        },
+      },
+    };
+  };
+  const holderPid = (dir: string) => JSON.parse(fs.readFileSync(path.join(dir, 'holder.json'), 'utf8')).pid;
+
+  it('red first: a slot taken over between the check and the removal of release is still there afterwards', () => {
+    const root = rootDir();
+    const a = GQ.tryAcquire({ root, slots: 1, who, now: NOW, pid: 7, alive });
+    const take = () => GQ.tryAcquire({ root, slots: 1, who, now: NOW + 5, pid: 8, alive: (p: number) => p !== 7 });
+    let b = { ok: false };
+    GQ.release(interrupted(a.slot, () => (b = take())));
+    if (!b.ok) b = take(); // the guard kept it out in between: it gets the slot on its next round
+    expect(b.ok).toBe(true);
+    expect(fs.existsSync(a.slot.dir)).toBe(true);
+    expect(holderPid(a.slot.dir)).toBe(8);
+    expect(fs.readdirSync(root)).toEqual(['slot-0']);
+  });
+
+  it('red first: a new holder that came without the guard (an older version) is put back, not removed', () => {
+    const root = rootDir();
+    const a = GQ.tryAcquire({ root, slots: 1, who, now: NOW, pid: 7, alive });
+    const swap = () => holdSlot(root, { pid: 8, started: new Date(NOW + 5).toISOString() });
+    expect(GQ.release(interrupted(a.slot, swap))).toBe(false);
+    expect(fs.existsSync(a.slot.dir)).toBe(true);
+    expect(holderPid(a.slot.dir)).toBe(8);
+    expect(fs.readdirSync(root)).toEqual(['slot-0']);
+  });
+
+  it('a dead guard never keeps a slot from being released, old or just left', () => {
+    for (const ageMs of [120_000, 0]) {
+      const root = rootDir();
+      const a = GQ.tryAcquire({ root, slots: 1, who, now: NOW, pid: 7, alive });
+      const guard = `${a.slot.dir}.takeover`;
+      fs.mkdirSync(guard);
+      const at = (Date.now() - ageMs) / 1000;
+      fs.utimesSync(guard, at, at);
+      expect(GQ.release(a.slot)).toBe(true);
+      expect(fs.existsSync(a.slot.dir)).toBe(false);
+      // A young guard may belong to a live taker, so it is left; an old one is removed.
+      expect(fs.existsSync(guard)).toBe(ageMs === 0);
+    }
+  });
+
   it('release never throws on a slot that is gone, or on none', () => {
     expect(GQ.release(null)).toBe(false);
     expect(GQ.release({ dir: path.join(rootDir(), 'nothing'), holder: { pid: 1, started: 'x' } })).toBe(false);
@@ -901,17 +959,27 @@ describe('LH-T2b: one takeover at a time, a busy release is tried again, a bare 
     expect(fs.existsSync(a.slot.dir)).toBe(false);
   });
 
-  it('a release that stays refused gives up after a few tries and never throws', () => {
-    const root = rootDir();
-    const a = GQ.tryAcquire({ root, slots: 1, who, now: NOW, pid: 7, alive });
-    let tries = 0;
-    vi.spyOn(fs, 'rmSync').mockImplementation(() => {
-      tries++;
-      throw Object.assign(new Error('busy'), { code: 'EPERM' });
-    });
-    expect(GQ.release(a.slot)).toBe(false);
-    vi.restoreAllMocks();
-    expect(tries).toBe(5);
+  // AUDIT-QUEUE-1: the slot is given back by the rename, so that is what a busy folder refuses (the removal after it only
+  // clears a leftover name).
+  it('a release that stays refused gives up after a few tries and never throws; refused twice only, it frees the slot', () => {
+    for (const refusals of [Infinity, 2]) {
+      const root = rootDir();
+      const a = GQ.tryAcquire({ root, slots: 1, who, now: NOW, pid: 7, alive });
+      const realRename = fs.renameSync;
+      let refused = 0;
+      vi.spyOn(fs, 'renameSync').mockImplementation((from: fs.PathLike, to: fs.PathLike) => {
+        if (refused < refusals) {
+          refused++;
+          throw Object.assign(new Error('busy'), { code: 'EPERM' });
+        }
+        realRename(from, to);
+      });
+      const freed = GQ.release(a.slot);
+      vi.restoreAllMocks();
+      expect(freed).toBe(refusals === 2);
+      expect(refused).toBe(refusals === 2 ? 2 : 5);
+      expect(fs.readdirSync(root)).toEqual(refusals === 2 ? [] : ['slot-0']);
+    }
   });
 
   it('red first: a bare .test.ts (a filter for the whole suite) is not a targeted run', () => {

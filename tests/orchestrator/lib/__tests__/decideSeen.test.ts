@@ -81,7 +81,7 @@ describe('decideSeen', () => {
     expect(DS.fingerprint({ ...silent(50), attempt: 1 }, null)).not.toBe(DS.fingerprint({ ...silent(50), attempt: 2 }, null));
   });
 
-  it('V4 (P1-8): through the board inbox, a repeat gate-red in a later attempt shows again after Seen', () => {
+  it('V4 (P1-8): through the board inbox, a repeat merge stop in a later attempt shows again after Seen', () => {
     const at = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
     const queueWith = (from: string, attempt: string) => ({
       created: at(48),
@@ -89,7 +89,7 @@ describe('decideSeen', () => {
       tasks: [
         {
           id: 'T-1', title: 'Red', domain: 'ui', class: 'K', status: 'review', value: 3,
-          blocks: [{ code: 'gate-red', from, note: 'lint' }],
+          blocks: [{ code: 'merge-stopped', from, note: 'lint' }],
           attempts: [{ id: attempt, state: 'ended' }],
         },
       ],

@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, editLogged, FOLDER, git, HELP, L, MAIN_TREE, MIGR, positional, read, require, ROOT, val } from '../context.mjs';
+import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, editLogged, FOLDER, git, GIT_ROOT, HELP, L, MAIN_TREE, MIGR, positional, read, require, ROOT, val } from '../context.mjs';
 import { attemptRows, gitLarge, gitShowAt, lastTrackReply, logTime, missionMark, readTimeLog, reviewReportsFor, scratchpadFor, taskAgents, trackReport } from '../tracks.mjs';
 import { notBuildingLines } from '../notBuilding.mjs';
 import { stopOnDrift, stopOnMovedPin, stopOnOwnerRows } from './evidence.mjs';
@@ -60,6 +60,8 @@ const SUMMARY_KEEP = [
   /^Parts of \S+ done: /,
   /^UNFOLDED: part /,
   /^E2E-GROWTH: /,
+  // FRIC-RECEIVE-1: a raised ratchet baseline stops the merge until the owner's yes (baselineRaiseLine).
+  /^RATCHET BASELINE: /,
   // CLW-2: a report delivery ends without a merge; this line says what comes instead.
   /^REPORT DELIVERY: /,
   // RESUME-NAMES-1: the start lines follow in the same block; this line says which of them not to use (lib/cutOff.js).
@@ -920,6 +922,50 @@ export function reviewGrantReviewer(reviewerList, readGrants) {
   return brief;
 }
 
+/**
+ * FR-185: the folder of the track's worktree for the reviewer prompts (lib/doneCheck.js trackWorktree), or null: none has
+ * the branch, it is gone from disk, git gave no answer, or it is the main folder (which no reviewer should work in).
+ * `list`, `exists` and `main` are for tests.
+ */
+export function reviewerWorktree(branch, tip, { list = () => git(['worktree', 'list', '--porcelain']), exists = fs.existsSync, main = GIT_ROOT } = {}) {
+  try {
+    const where = DC.trackWorktree(list(), branch, tip)?.path ?? null;
+    return where && path.relative(main, where) !== '' && exists(where) ? where : null;
+  } catch {
+    return null; // error-ignored: the prompt then has the line without a path
+  }
+}
+
+/**
+ * The line for a delivery that raises a ratchet baseline (lib/ratchetMerge.js raises, the check merge stops with), or
+ * null. Advice only: a git read that fails gives no line here, and the merge still stops on it (fails closed there).
+ * The counts come from the track's file, so control characters are taken out and the line stays one line.
+ * `git` (tests): (...args) => { status, stdout, error? }.
+ */
+export function baselineRaiseLine(id, { tip, base, changedNames, cwd = GIT_ROOT, git: run = null }) {
+  const RM = require('./lib/ratchetMerge.js');
+  if (!(changedNames ?? []).some((p) => RM.isRatchetBaseline(p))) return null;
+  try {
+    const ask = run ?? RM.defaultGit(cwd);
+    let unread = false;
+    const raised = RM.raises({
+      tip,
+      base,
+      git: (...args) => {
+        const r = ask(...args);
+        if (!r || r.error || r.status !== 0) unread = true;
+        return r;
+      },
+    });
+    if (unread || !raised.length) return null;
+    const what = raised.map((r) => `${r.path} (${r.raises.slice(0, 3).join('; ')}${r.raises.length > 3 ? `; ${r.raises.length - 3} more` : ''})`).join(', ');
+    const text = what.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').slice(0, 600);
+    return `RATCHET BASELINE: ${id} raises ${text}. The merge stops on it and will need the owner's yes; not intended: a fix round that lowers or keeps the count.`;
+  } catch {
+    return null; // error-ignored: the merge makes the same check and stops there
+  }
+}
+
 export function receivePackage({
   id, o0, scratch, branch, scope, folder, stat, diff, copy, skipped, trackReply, files, reportText, result, suspicious,
   assumptions, gateCheck, doneCheck, claims = [], pin, freshPackage = null,
@@ -1268,6 +1314,8 @@ export function receivePackage({
     const growth = spawnSync(process.execPath, [growthRun.script, '--base', scope.split('...')[0], '--head', tipRev], { cwd: growthRun.cwd, encoding: 'utf8', windowsHide: true, timeout: 60000 });
     if (growth.status === 0) for (const l of String(growth.stdout ?? '').split(/\r?\n/).filter((x) => x.startsWith('E2E-GROWTH: '))) console.log(l);
   }
+  const raised = baselineRaiseLine(id, { tip: tipRev, base: `refs/heads/${BASE}`, changedNames });
+  if (raised) console.log(raised);
   if (hotChanged.length)
     console.log(
       `HOTSPOT: ${id} changes shared config it has not agreed (hotspot_patch): ${hotChanged.slice(0, 10).join(', ')}. ` +
@@ -1391,9 +1439,10 @@ export function receivePackage({
     }
   }
   noteGivenReview(o0, reviewTip); // REVIEW-GATE-GRANT-1: a late HIGH of this review still stops after the next one
+  const worktree = reviewers.length ? reviewerWorktree(branch, reviewTip) : null;
   const prompts = reviewers.map((type) => {
     const file = path.join(folder, `reviewer-${type}.md`);
-    const text = L.reviewerPrompt({ o: o0, queue: read(), type, folder, base: BASE, delta, door: doorOn, catchable, missionText, diff: delta ? packageDiff : null, custom: customReviewers.has(type) });
+    const text = L.reviewerPrompt({ o: o0, queue: read(), type, folder, base: BASE, delta, door: doorOn, catchable, missionText, diff: delta ? packageDiff : null, custom: customReviewers.has(type), worktree });
     fs.writeFileSync(file, `${text}${grantBrief && type === 'reviewer-security' ? `\n${grantBrief}` : ''}${binding ? `\n${binding}` : ''}\n`);
     // The binding goes in the dispatch message too (receiveRecord): a reviewer started with a pointer message reads the
     // file through a tool, and only its first message is kept for the binding (fix round 1, H1).

@@ -43,7 +43,8 @@
 //     An older Ravenseat sharing the store does not read ceilingSec: it still takes a live evidence lock holder after
 //     MAX_HELD_MS (6 h), as it always did.
 //   - LH-T2b: one process at a time takes over a stale slot (the guard <slot>.takeover, takeOver), and it renames the slot
-//     only when it still is exactly the holder it judged stale. release tries a busy removal again for about half a second.
+//     only when it still is exactly the holder it judged stale. release does its
+//     check and its rename under the same guard, and tries a busy rename again for a moment.
 //   - GQ-PRIO (gateQueue.priority): "classes" (the default) is the order above. "merge-first": a base or receive run
 //     (a merge, a base gate, ravenseat receive) always goes before a track's own run (a track's gates or ravenseat heavy),
 //     also before one that has aged. With every mode the slot wait is outside the run's time budget (budgetAfterWait: the
@@ -73,7 +74,9 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { pidAlive } = require('./mergeLock.js');
+const { renameWithRetry } = require('./stateFile.js');
 const SG = require('./sleepGap.js');
 
 /**
@@ -754,28 +757,58 @@ function takeOver(dir, seen, { pid = process.pid, now = Date.now() } = {}) {
     } catch {
       return false; // Windows still holds a handle: looked at again next round
     }
-    const moved = readSlot(aside);
-    if ((moved.text ?? null) !== (seen.text ?? null)) {
-      try {
-        busyRetry(() => fs.renameSync(aside, dir));
-      } catch {
-        /* a new slot took the name meanwhile: the moved holder learns it at its next beat (startBeat onLost) */
-      }
-      return false;
-    }
-    try {
-      busyRetry(() => fs.rmSync(aside, { recursive: true, force: true }));
-    } catch {
-      /* a leftover name in the temp folder hurts nothing */
-    }
-    return true;
+    return dropMoved(dir, aside, (moved) => (moved.text ?? null) === (seen.text ?? null));
   } finally {
-    try {
-      fs.rmdirSync(guard);
-    } catch {
-      /* gone already, or busy: it counts as dead after a minute */
-    }
+    dropGuard(guard);
   }
+}
+
+/**
+ * The end of takeOver and release: the slot moved aside is compared once more. The right one is removed (true); any other
+ * is put back under its name (false).
+ */
+function dropMoved(dir, aside, isRight) {
+  if (!isRight(readSlot(aside))) {
+    try {
+      busyRetry(() => fs.renameSync(aside, dir));
+    } catch {
+      /* a new slot took the name meanwhile: the moved holder learns it at its next beat (startBeat onLost) */
+    }
+    return false;
+  }
+  try {
+    busyRetry(() => fs.rmSync(aside, { recursive: true, force: true }));
+  } catch {
+    /* a leftover name in the temp folder hurts nothing */
+  }
+  return true;
+}
+
+/** Removes the takeover guard this process made. */
+function dropGuard(guard) {
+  try {
+    fs.rmdirSync(guard);
+  } catch {
+    /* gone already, or busy: it counts as dead after a minute */
+  }
+}
+
+/**
+ * Takes the takeover guard for a release, waiting briefly while another process has it (a dead taker's is removed).
+ * False when it could not be had: release then goes on without it, so a dead guard never keeps a slot.
+ */
+function waitGuard(guard) {
+  for (let i = 1; i <= BUSY_TRIES; i++) {
+    try {
+      fs.mkdirSync(guard);
+      return true;
+    } catch (e) {
+      if (e?.code === 'ENOENT') return false; // the queue folder is gone, and the slot with it
+      if (e?.code === 'EEXIST') dropDeadGuard(guard);
+    }
+    if (i < BUSY_TRIES) pauseSync(BUSY_PAUSE_MS);
+  }
+  return false;
 }
 
 /** Removes a takeover guard left by a taker that died in it (older than CREATING_MS by the file system's clock). */
@@ -845,19 +878,27 @@ function tryAcquire({ root, slots, who = {}, now = Date.now(), pid = process.pid
 }
 
 /**
- * Gives a slot back, but only when it is still the one this process took. Never throws. Returns true when removed.
- * LH-T2b: a removal Windows refuses for a moment (EBUSY, EPERM) is tried again briefly; before, one refusal could leave
- * a half-removed slot without its holder file, which every waiter then counted as "being created" for a minute.
+ * Gives a slot back, but only when it is still the one this process took. Never throws. Returns true when the slot's name
+ * is free again. AUDIT-QUEUE-1: the check and a rename to a unique name are done under the guard of takeOver, and only the
+ * renamed folder is removed; before, a slot taken over between the check and the removal was removed under its new holder.
+ * The moved holder is compared once more (dropMoved), which covers a release that could not get the guard and a holder
+ * without one (an older Ravenseat). LH-T2b: a rename Windows refuses for a moment (EBUSY, EPERM) is tried again briefly.
  */
 function release(slot) {
   if (!slot) return false;
+  const guard = `${slot.dir}${GUARD_SUFFIX}`;
+  let guarded = false;
   try {
-    const seen = readSlot(slot.dir);
-    if (seen.holder?.pid !== slot.holder.pid || seen.holder?.started !== slot.holder.started) return false;
-    busyRetry(() => fs.rmSync(slot.dir, { recursive: true, force: true }));
-    return true;
+    const mine = ({ holder }) => !!holder && holder.pid === slot.holder.pid && holder.started === slot.holder.started;
+    guarded = waitGuard(guard);
+    if (!mine(readSlot(slot.dir))) return false;
+    const aside = `${slot.dir}.released-${process.pid}-${randomUUID()}`;
+    renameWithRetry(slot.dir, aside, { tries: BUSY_TRIES });
+    return dropMoved(slot.dir, aside, mine);
   } catch {
     return false; // the pid check is the safety net: the next waiter takes it over once this process is gone
+  } finally {
+    if (guarded) dropGuard(guard);
   }
 }
 
