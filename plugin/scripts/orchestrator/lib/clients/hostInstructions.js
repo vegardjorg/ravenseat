@@ -37,7 +37,7 @@ const HOST_NOTE = Object.freeze({
     '> **In Antigravity:** this text was written for Claude Code, and `rules/AGENTS.md` wins where the two differ. ' +
     'Bash is `run_command`, and `WaitMsBeforeAsync` belongs to `run_command` only. An approval given in this chat is refused: ' +
     'never add `--by owner`; the owner answers on the board or in their own terminal. The owner starts the board, never you. ' +
-    'The docs folder named below still uses Claude\'s tool names.',
+    'A Ravenseat docs file it points to may still use Claude\'s tool names.',
 });
 
 /** An owner approval or the board: what a ported skill may not do as written. */
