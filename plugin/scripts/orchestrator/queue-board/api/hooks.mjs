@@ -316,6 +316,7 @@ export function pluginsList({ root, configFile, folder, env = process.env, sampl
       ...pluginFacts(p, env),
       source: p.source,
       on: p.on,
+      blocking: p.on.some((ev) => cfg.hooks[ev].some((e) => (p.source === 'sample' ? HC.runsSample : HC.runsPlugin)(root, p.name)(e) && e.cmd.includes('--block'))),
       may: p.may,
       stored: p.stored,
       paused,
