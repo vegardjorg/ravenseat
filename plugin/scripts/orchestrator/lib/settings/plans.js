@@ -79,7 +79,7 @@ const ROWS = Object.freeze([
   // default; when on it is only offered for XL or zone plans, never run without a yes.
   row('plans.devilsAdvocate', 'plans', 'onoff', 'Devil\'s advocate for big plans',
     'On: /plans offers a challenger run for an XL or sensitive-zone plan. It reads only the decision section and the ' +
-    'code (not the investigation) and adds the three strongest objections and the cheapest test under the section. ' +
+    'code (not the investigation) and adds one to three objections and the cheapest test under the section. ' +
     'Off (default): no offer.'),
   // IN-8 (finding #25): renamed from modules and projectModuleSuggestion, so the config says area like the CLI and the
   // board. The old names are still read (INTERNAL in lib/settingsRegistry.js); doctor names the new key. No new switch.

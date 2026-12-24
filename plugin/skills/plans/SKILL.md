@@ -62,7 +62,7 @@ When the section is written and `ravenseat plan challenge <id> --json` gives a `
 offer the owner one challenger run in the report; it costs one agent run. On a yes: start one `reviewer-challenger`
 agent with exactly that brief (it holds the decision section and the code paths, never the investigation; give it no
 other document), save its answer to a file in your scratchpad, and run `ravenseat plan challenge <id> --answer <file>`.
-That checks three objections and one cheapest test and appends them under the section. Report them; change nothing
+That checks one to three objections and one cheapest test and appends them under the section. Report them; change nothing
 else because of them. Off, or `brief: null`: say nothing.
 
 ## 4. Wait for instruction

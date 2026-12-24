@@ -120,10 +120,13 @@ it, so it stops nothing; the answer goes into the record. `plan postcheck` print
 ### Devil's advocate
 
 `plans.devilsAdvocate` off. On, `/plans` offers one challenger run for an XL or zone plan: a `reviewer-challenger`
-agent gets only the decision section and the code, not the investigation, and answers with the three strongest
+agent gets only the decision section and the code, not the investigation, and answers with one to three
 objections and the cheapest test that would show the plan is wrong. `plan challenge <id>` prints the brief, and
 `plan challenge <id> --answer <file>` checks the shape and appends it under the section. It costs one agent run per
 use, so it is off; the "strongest case against" in the decision section comes first.
+
+With or without a plan, and with the setting off, you can ask in plain words: "be critical" or "give me a second
+opinion". Nothing of it runs unless you ask.
 
 ## Cleaning up the register
 

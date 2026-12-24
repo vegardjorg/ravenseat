@@ -2,7 +2,7 @@
 // devilsAdvocateCli.test.ts: `plan challenge` through queue.mjs, against a queue in a temporary folder (PG-7).
 //   - off (the default): no brief for any plan,
 //   - on: an XL plan gets the brief (the decision section, the plan's code, not the investigation); an L plan does not,
-//   - --answer appends three objections and the cheapest test under the decision section; a bad answer writes nothing.
+//   - --answer appends the one to three objections and the cheapest test under the decision section; a bad answer writes nothing.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
@@ -109,15 +109,16 @@ describe('plan challenge in the CLI', () => {
   it('--answer appends the block under the decision section; a bad answer writes nothing', () => {
     turnOn();
     const bad = join(folder, 'bad.txt');
-    writeFileSync(bad, 'OBJECTION 1: only one\nCHEAPEST TEST: try it');
+    writeFileSync(bad, 'OBJECTION 1: a\nOBJECTION 3: c\nCHEAPEST TEST: try it');
     const refused = run(['plan', 'challenge', 'PL-XL-1', '--answer', bad]);
     expect(refused.code).not.toBe(0);
     expect(refused.error).toMatch(/OBJECTION 2/);
     expect(doc()).toBe(DOC);
     const good = join(folder, 'good.txt');
-    writeFileSync(good, 'OBJECTION 1: a\nOBJECTION 2: b\nOBJECTION 3: c\nCHEAPEST TEST: open one export by hand');
+    writeFileSync(good, 'OBJECTION 1: a\nOBJECTION 2: b\nCHEAPEST TEST: open one export by hand');
     const r = run(['plan', 'challenge', 'PL-XL-1', '--answer', good]);
     expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('(2 objections and the cheapest test)');
     const text = doc();
     expect(text.indexOf("### Devil's advocate")).toBeGreaterThan(text.indexOf('## Decision'));
     expect(text.indexOf("### Devil's advocate")).toBeLessThan(text.indexOf('## Later'));

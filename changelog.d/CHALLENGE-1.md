@@ -1,0 +1,1 @@
+Added: ask "be critical" or "give me a second opinion" before something is built and get one short look with one recommendation; it runs only when you ask, and a devil's advocate may now answer with one to three objections.

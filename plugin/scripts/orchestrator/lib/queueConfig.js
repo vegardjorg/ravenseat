@@ -602,7 +602,7 @@ const STANDARD = Object.freeze({
   //   The plan follow-up (PG-6, lib/planPostCheck.js, always on) and the plan tolerance (TOL-1, lib/planTolerance.js,
   //   factor 1.5) are fixed since SETTINGS-CUT-B2 (plans.postCheck and plans.tolerance in RETIRED_SETTINGS).
   //   devilsAdvocate    PG-7 (lib/devilsAdvocate.js): /plans offers a challenger run on the decision section of an XL or
-  //                     zone plan (three objections and the cheapest test, appended under the section). false
+  //                     zone plan (one to three objections and the cheapest test, appended under the section). false
   //                     (default): no offer; it costs one agent run per use, and the premortem lines come first.
   plans: {
     inboxTriage: 'on-request',

@@ -2138,7 +2138,7 @@
           "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
         },
         "devilsAdvocate": {
-          "description": "Devil's advocate for big plans. On: /plans offers a challenger run for an XL or sensitive-zone plan. It reads only the decision section and the code (not the investigation) and adds the three strongest objections and the cheapest test under the section. Off (default): no offer.",
+          "description": "Devil's advocate for big plans. On: /plans offers a challenger run for an XL or sensitive-zone plan. It reads only the decision section and the code (not the investigation) and adds one to three objections and the cheapest test under the section. Off (default): no offer.",
           "default": false,
           "type": "boolean"
         },
