@@ -200,17 +200,44 @@ function isOwnText(t) {
   return !['--log', '--out', '--output'].some((flag) => value(flag).some((v) => writesState(`echo > ${v}`))) && !value('--cmd').some((v) => namesState(v, true));
 }
 
-const SEARCHES = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls']);
+/** Is the program of these words vitest or jest itself, also started by a package runner or node? Not when it is only a later word. */
+function isTestRun(words) {
+  const t = words.map(SC.commandWord);
+  const starters = [[/^(?:npx|pnpx|bunx)$/, /^-/], [/^(?:npm|pnpm|yarn|bun)$/, /^(?:-.*|exec|run|dlx|x)$/], [/^node$/, /^--max-/]];
+  const skip = starters.find(([program]) => program.test(t[0]))?.[1];
+  if (skip) t.shift();
+  while (skip?.test(t[0] ?? '')) t.shift();
+  return /^(?:vitest|jest)(?:\.mjs)?$/.test(t[0] ?? '');
+}
 /**
- * Does the statement name a state file? tamperReason leaves a whole search out, its files too, so here only the pattern is left
- * out: the first word after the program and the plain flags. t: its words, with the redirects.
+ * May namesState leave the text flags of this statement out (a git message, a ravenseat text, a test name)? It goes by any word
+ * of the statement, so the program itself is asked here, after a variable or `timeout`, whose own words are still read.
+ */
+function hasTextFlags(words) {
+  const t = SC.stripRedirects(words);
+  t.splice(0, SC.firstWordIndex(t));
+  if (t[0] === 'timeout') t.splice(0, 1 + t.slice(1).findIndex((w) => !/^[-\d]/.test(w)));
+  if (!t.length) return false;
+  return ['commit', 'tag', 'merge', 'stash'].includes(SC.gitInvocation(t, 0)?.sub.toLowerCase()) || isOwnText(t) || isTestRun(t);
+}
+
+const SEARCHES = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls']);
+/** A flag that gives a search its pattern, or takes it away (rg --files): then its first plain word can be a file. */
+const PATTERN_FLAG = /^-[^-gtTmABCdDjM]*[ef]|^--(?:reg|files?(?:=|$))/;
+const PATTERN_FLAGS = { findstr: /^\/[cgf]:/i, 'select-string': /^-pat(?!h)/i, sls: /^-pat(?!h)/i };
+/**
+ * Does the statement name a state file? tamperReason leaves a whole search out, its files too, so every word counts here but
+ * text (hasTextFlags) and the pattern of a search by its plain name: the first word after the program and the plain flags,
+ * when no flag gives the pattern. t: its words, with the redirects.
  */
 function namesFile(text, t) {
+  if (hasTextFlags(t)) return namesState(text);
   let i = 0;
   while (['do', 'then', 'else', 'if', 'while'].includes(t[i])) i++;
-  const sub = plainGitSub(t.slice(i));
-  if (sub === 'grep') i = t.indexOf('grep', i);
-  else if (!SEARCHES.has(String(t[i] ?? '').toLowerCase())) return namesState(text, GIT_READERS.has(sub));
+  const word = String(t[i] ?? '').toLowerCase();
+  if (plainGitSub(t.slice(i)) === 'grep') i = t.indexOf('grep', i);
+  else if (!SEARCHES.has(word)) return namesState(text, true);
+  if (t.slice(i + 1).some((w) => (PATTERN_FLAGS[word] ?? PATTERN_FLAG).test(w))) return namesState(text, true);
   do i++;
   while (/^-[nilcwrRsvoEFPhH]+$/.test(t[i] ?? ''));
   return namesState([...(/^[<>]/.test(t[i] ?? '') ? [t[i]] : []), ...t.slice(i + 1)].join(' '), true);

@@ -219,6 +219,24 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     await lines(['N=$(jq length data/queue.json)', 'cat data/queue.json | node x.mjs'], /one plain command/);
   });
 
+  // AGY-HOST-2: a search under another spelling, and a text flag of a program that is not the one it stands beside.
+  it.each([
+    ['a search by a path, .exe, other case or a global flag that hands the name on', [
+      ...['/usr/bin/grep -l x', 'rg.exe -l x', 'grep.exe -l x', 'git.exe diff --name-only', 'Git log', 'git --no-optional-locks log'].map((search) => `${search} data/queue.json | xargs python w.py`),
+      'python w.py $(rg.exe -l x data/queue.json)',
+    ]],
+    ['a search whose first word is a file, since a flag gives the pattern', [
+      'grep -l data/queue.json -e x | xargs python w.py', 'rg data/queue.json --files | xargs python w.py', 'Select-String data/queue.json -Pattern x | python w.py', 'grep -l data/queue.json -f words.txt | xargs python w.py',
+      'grep data/queue.json -lie x | xargs python w.py', 'grep -l data/queue.json --regexp=x | xargs python w.py', 'findstr /m data/queue.json /c:x | python w.py',
+    ]],
+    ['a text flag beside the name of a test runner or the CLI', [
+      'python w.py -t data/queue.json vitest', 'python w.py vitest -t data/queue.json', 'python w.py -t data/queue.json jest', 'node w.mjs vitest -t data/queue.json', 'npm run w vitest -t data/queue.json', 'timeout 5 python w.py vitest -t data/queue.json',
+      'python w.py --title data/queue.json ravenseat', 'python w.py ravenseat finding --title data/queue.json',
+    ]],
+  ])('a line that names a queue state file under another spelling gets the state-file text: %s', async (_what, all) => {
+    await lines(all, /names a file the queue keeps its state in[\s\S]*one plain command/);
+  });
+
   it('what ravenseat heavy runs is judged as a line of its own, also as one quoted text', async () => {
     await lines(
       [
@@ -300,6 +318,19 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
       'git add a.js && git commit -m "say \\"x\\" about data/queue.json"', "git commit -m 'costs $5, see data/queue.json'", 'git -C ../wt commit -m "about data/queue.json" | tail -3', 'for f in *.md; do rg "queue.json" "$f"; done', 'ravenseat bisect --cmd "npx vitest run a.test.ts"',
       'rg -n "queue\\.json|owner-log" plugin/*.js', 'git grep -n "queue.json"', 'rg -l "queue.json" src | sort',
     ]],
+    ['a queue file named in the text of a real test run, a git message or a ravenseat call', [
+      ...['vitest run', 'npx vitest run', 'npx --no-install vitest run', 'npm exec -- vitest run', 'pnpm vitest', 'npm run vitest --', 'yarn jest', 'npx jest', './node_modules/.bin/vitest run', 'node node_modules/vitest/vitest.mjs run', 'node --max-old-space-size=4096 node_modules/vitest/vitest.mjs run', 'CI=1 npx vitest run', 'timeout 60 npx vitest run'].map(
+        (run) => `${run} -t "reads data/queue.json" tests/a.test.ts`,
+      ),
+      'npx vitest run -t data/queue.json | tail -20', 'for f in a b; do npx vitest run -t "queue.json" "$f"; done',
+      'git merge x -m "about data/queue.json"', 'git tag -a v1 -m "about data/queue.json"', 'git stash push -m "about data/queue.json"', 'GIT_AUTHOR_DATE=now git commit -m "about data/queue.json"', 'git -c user.name=x commit -m "about data/queue.json"',
+      'ravenseat finding "a" --detail "data/queue.json is read twice"', 'QUEUE_X=1 ravenseat finding "a" --detail "data/queue.json"', 'timeout 60 ravenseat finding "a" --detail "data/queue.json"',
+    ]],
+    ['a search with a queue file only in its pattern', ['rg --files-with-matches "queue.json" src', 'rg -l "queue.json" src | xargs wc -l', 'rg "queue.json" src --files-with-matches | xargs wc -l', 'grep -P "queue.json" a.md | xargs echo', 'rg "queue.json" -tcoffee | xargs echo', 'grep -e "queue.json" a.md | sort']],
+    ['the same searches and flags on a file that is no queue state file', ['src/a.js', 'queue.config.json', 'docs/queue.md'].flatMap((f) => [
+      ...['/usr/bin/grep -l x', 'rg.exe -l x', 'git.exe diff --name-only', 'Git log', 'git --no-optional-locks log', 'grep -l -e x'].map((search) => `${search} ${f} | xargs python w.py`),
+      `grep -l ${f} -e x | xargs python w.py`, `rg ${f} --files | xargs python w.py`, `Select-String ${f} -Pattern x | python w.py`, `python w.py $(rg.exe -l x ${f})`, `python w.py -t ${f} vitest`, `python w.py --title ${f} ravenseat`,
+    ])],
     ['ravenseat heavy round an ordinary line', ['ravenseat heavy -- npx vitest run tests/a.test.ts', 'ravenseat heavy --now -- "npx vitest run tests/a.test.ts > out.txt 2>&1"', 'ravenseat heavy -- "cat data/queue.json"', 'ravenseat heavy -- cat data/queue.json', 'ravenseat heavy -- npx vitest run -t "a > b"', 'ravenseat heavy -- "ravenseat status > out.txt"']],
     ['a loop or a script that only names a push in a key or a file', ['for f in .github/workflows/*.yml; do yq .on.push "$f"; done', 'for f in a b; do node check.mjs --on push.yml "$f"; done']],
     ['a caret in git and npm, and git lfs', ['git show HEAD^', 'git log main^..HEAD', 'git rev-parse HEAD^{commit}', 'npm install x@^1.2', 'git lfs pull', 'git lfs ls-files']],

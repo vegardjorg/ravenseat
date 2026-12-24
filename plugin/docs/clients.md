@@ -104,11 +104,17 @@ registers a hook or writes a file.
     `log`, `show` and `status`, as one plain command: the reader is the first word, and its output goes only to `head`, `tail`,
     `wc`, `grep`, `sort`, `uniq`, `jq`, `Select-Object`, `Select-String`, `Measure-Object`, `ConvertFrom-Json`, `Format-List`,
     `Format-Table` or a file of your own. `python`, `node`, `sed` and the rest are denied there, also when they only read.
+    So is a reader written with a path or `.exe` (`/usr/bin/grep`, `rg.exe`), `Git` with a capital, and git with a
+    global option other than `-C`, `-P` and `--no-pager`: write the plain name.
     So is a read inside a substitution (`N=$(jq length data/queue.json)`), parentheses, a block or a loop, and any such line with
     a variable, an assignment, an alias or a comment on it, or with a quote that bash and PowerShell end in different places.
-    A name in a commit message or in the text of a `ravenseat` call is no use of the file. That does not hold after `git -c` or a
-    variable set in front of the command, nor for what `ravenseat bisect --cmd` runs. Put such a text in single quotes: a
-    backtick or a `$` in double quotes is refused there.
+    A name that is only text is no use of the file: the `-m` message of `git commit`, `tag`, `merge` or `stash`, the text of a
+    `ravenseat` call, the `-t` of a `vitest` or `jest` run (also through `npx`, `npm`, `pnpm`, `yarn`, `bun` or `node`), and the
+    pattern of a search by its plain name (`rg "queue.json" src`). With `-e`, `-f`, `--files`, `-Pattern` or findstr's `/c:`,
+    `/f:` and `/g:` every word of the search counts, and the word `vitest` or `ravenseat` later in another program's line changes
+    nothing. What `ravenseat bisect --cmd` runs is no text. A text with an escaped quote in it passes only in a plain
+    `git commit` or `ravenseat` call, with no `git -c`, variable or other program in front. Put such a text in single quotes:
+    a backtick or a `$` in double quotes is refused there.
 
   A line run through `ravenseat heavy` is judged by the command it runs. A subagent gets these denies too, on top of a queue
   agent's rules.
@@ -118,9 +124,11 @@ registers a hook or writes a file.
   board. `guards.unreadCommand` is followed as you set it. The owner's "push" in the Antigravity chat is not read: push
   from your own terminal. Accepted limit: this is a guard against mistakes, so a push written in an unusual way (built
   from variables, in a script file, through `xargs`) can pass, and so can a write of a queue file whose name is not in the
-  line (a glob, a script file, a list of names saved in a file). Two lines that name one can pass too: a commit message or
-  `ravenseat` text with a backslash before a quote, which PowerShell ends earlier than bash, and a text in single quotes run
-  by `cmd`, which does not read them as quotes.
+  line (a glob, a script file, a list of names saved in a file). Some lines that name one can pass too: a commit message or
+  `ravenseat` text with a backslash before a quote, which PowerShell ends earlier than bash; a text in single quotes run
+  by `cmd`, which does not read them as quotes; a message or text whose command prints it into a pipe
+  (`git commit -m "..." | xargs ...`); a pattern flag cut short or glued behind a number (`grep --fil=x`, `grep -A1e x`), so
+  that the file is taken for the pattern; and a program or an npm script of your own that is called `vitest` or `jest`.
 - Read-only for now, for every task: the hooks have not been tried in a real Antigravity run, and whether they fire
   inside its subagents is open. So the printed line never gives write tools or a `share`/`branch` workspace,
   whatever the role, and `add` and `edit` warn when an Antigravity task has class K, D or D+, as for Codex. Class U fits.
