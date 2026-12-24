@@ -479,6 +479,11 @@ function stopIfLockLost(what) {
         'Nothing was written, and the lock was left to its new holder. Run the command again.',
     );
 }
+/** Stops the command before it writes a file a newer Ravenseat made (lib/formatVersion.js). `data` is that file as read. */
+function stopIfNewer(data, file) {
+  const line = require('./lib/formatVersion.js').newerFormat(data, file);
+  if (line) die(line);
+}
 export function read() {
   if (!fs.existsSync(FILE)) die(`The queue does not exist. Run: ${CLI} init`);
   const before = FB.statOf(FILE);
@@ -555,6 +560,7 @@ export function parallelWarning({ fill = false } = {}) {
 // here was computed from the half state, so it is never written past the journal, nor over what a recovery just wrote.
 export function write(queue) {
   stopIfLockLost('queue.json');
+  stopIfNewer(queue, 'queue.json');
   queue.changed = new Date().toISOString();
   const staged = { archive: null, ownerLog: null };
   keepArchiveConsistent(queue, (tasks) => (staged.archive = tasks));
@@ -799,6 +805,7 @@ export function readPlans() {
 // `bump: false` (plan active) leaves `changed` alone: a pulse is no plan change and must not make --expect-changed outdated.
 export function writePlans(reg, { bump = true } = {}) {
   stopIfLockLost('plans.json');
+  stopIfNewer(reg, 'plans.json');
   if (bump) reg.changed = new Date().toISOString();
   PLAN_STORE.writeJson('plans', reg);
 }
