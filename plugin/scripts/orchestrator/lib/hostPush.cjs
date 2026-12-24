@@ -9,8 +9,10 @@
 // Lets through: prints ALLOWED on stdout. Refuses: the reason on stderr, exit 1. The block asks for the exact ALLOWED
 // line, so a crash, a missing file or an empty marker (node with an empty name exits 0) refuses.
 //
-// The cursor is read because every command that writes it can record Claude Code again, not only the pulse that takes the
-// marker away. Its path comes from the marker, never from QUEUE_FOLDER, which the caller of the push can set.
+// The cursor is read because Claude Code can be recorded again before the marker is taken away. Its path comes from the
+// marker, never from QUEUE_FOLDER, which the caller of the push can set. That record alone lets nothing through: after
+// "orchestrator stop" a program nobody can place may be recorded as Claude Code (lib/clients/index.js claimRefusal), so
+// Claude Code itself, or the owner's own terminal, must be above the push.
 //
 // Limits: a layer, not a wall (see lib/hostProcess.js and lib/agentPushBlock.js): `git push --no-verify` skips it.
 // Tested in: tests/orchestrator/__tests__/agentPushBlock.test.ts.
@@ -28,8 +30,17 @@ const ALLOWED = 'ravenseat: push allowed';
  * @param {{ clients: string[], complete: boolean }} above lib/hostProcess.js programsAbove
  */
 function refusal(host, above) {
-  if (host === require('./clients/index.js').clientIds()[0]) return null;
-  if (above.clients.length) return `This push runs under "${above.clients[0]}".`;
+  const claude = require('./clients/index.js').clientIds()[0];
+  const other = above.clients.find((x) => x !== claude);
+  if (other) return `This push runs under "${other}".`;
+  if (above.clients.length) {
+    if (host === claude) return null;
+    const under = `This push runs under "${claude}"`;
+    return host
+      ? `${under}, and the recorded orchestrator is "${host}".`
+      : `${under}, and no orchestrator is recorded now, or its record cannot be read; the last one was another client. ` +
+          'Run "ravenseat orchestrator pulse" in this session, then push again.';
+  }
   if (!above.complete)
     return 'The programs above this push do not show who started it ("ravenseat orchestrator programs" lists them). If this is your own terminal, push from an ordinary terminal window.';
   return null;

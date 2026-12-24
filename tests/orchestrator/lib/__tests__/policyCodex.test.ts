@@ -360,6 +360,7 @@ describe('review round 4: each of these got past the fourth version', () => {
     for (const input of [
       { command: ['bash'], args: ['-lc', push] }, { program: ['git', '-C', 'x'], args: ['push'] }, { command: ['git'], args: ['lfs', 'push', 'origin'] },
       { args: ['lfs', 'push', 'origin'] }, { args: ['-C', 'x', 'lfs', 'push'] }, { args: ['-c', 'alias.p=push', 'p'] }, { args: 'lfs push origin' },
+      { args: ['-c', 'alias.p=send-pack', 'p', 'origin'] }, { args: ['-c', 'alias.p=subtree push', 'p', 'origin'] }, { args: ['--config-env', 'alias.p=VAR', 'p'] },
       shellLine, { program: { name: 'x' }, ...shellLine }, { program: 7, args: ['push'] }, { program: 'echo', command: 'git', args: ['push'] },
     ]) await denied('mcp__x__run', input, /which branch is pushed|agents never push|push-guard/);
     await denied('mcp__x__run', { program: { name: 'x' }, args: ['-c', 'echo x > CLAUDE.md'] }, /CLAUDE\.md|guard/i);

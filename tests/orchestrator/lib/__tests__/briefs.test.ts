@@ -116,11 +116,23 @@ describe('selection by file path', () => {
 
   it('every path in the briefs of this repo names a file that exists', () => {
     const { globMatch } = require(path.join(LIB, 'mergeGuard.js'));
-    const lib = path.join(REPO, 'plugin/scripts/orchestrator/lib');
-    const files = (fs.readdirSync(lib, { recursive: true }) as string[]).map((f) => `plugin/scripts/orchestrator/lib/${f.replace(/\\/g, '/')}`);
+    // Looks in the folder the path names before its first wildcard, wherever in the repo that is.
+    const exists = (p: string) => {
+      if (!p.includes('*')) return fs.existsSync(path.join(REPO, p));
+      const dir = p.slice(0, p.lastIndexOf('/', p.indexOf('*')) + 1);
+      if (!dir || !fs.existsSync(path.join(REPO, dir))) return false;
+      return (fs.readdirSync(path.join(REPO, dir), { recursive: true }) as string[]).some((f) => globMatch(p, dir + f.replace(/\\/g, '/')));
+    };
+    expect(['plugin/hooks/*.json', 'plugin/scripts/orchestrator/cli/context.mjs'].map(exists)).toEqual([true, true]);
+    expect(['plugin/hooks/*.none', 'gone/*.js', 'plugin/gone.js'].map(exists)).toEqual([false, false, false]);
     const named = B.readBriefs(B.dirIn(REPO)).flatMap((b: { paths: string[] }) => b.paths);
     expect(named).toContain(GUARD);
-    for (const p of named) expect(files.some((f) => globMatch(p, f)), p).toBe(true);
+    for (const p of named) expect(exists(p), p).toBe(true);
+  });
+
+  it('`always: true` holds beside `paths` that match no file, and not beside `applies`', () => {
+    const root = tree({ 'A-a.md': brief('paths: ["a.js"]\nalways: true'), 'B-b.md': brief('applies: {"label": ["x"]}\nalways: true') });
+    expect(B.forTask(task({ owned_files: ['b.js'] }), { root }).picked).toEqual([{ id: 'A', title: 'A', why: 'always' }]);
   });
 
   it('a task that owns no such file gets the same mission as without paths, byte for byte', () => {
@@ -215,6 +227,19 @@ describe('the review package and the shipped briefs', () => {
     expect(t).toContain('- V: visible (label visual)');
     expect(t).toContain('- R: ready (always)');
     expect(B.packageText(task(), { root: tree({}) })).toBe('');
+  });
+
+  it('packageText lists the stamped briefs; one that fits only since the files grew is named apart', () => {
+    const r = tree({ 'R-ready.md': brief('title: ready\nalways: true'), 'S-s.md': brief('title: guards\npaths: ["a.js"]') });
+    const started = task({ owned_files: ['b.js'] });
+    const grown = { ...started, briefs: B.stamp(started, { root: r }), owned_files: ['b.js', 'a.js'] };
+    const t = B.packageText(grown, { root: r });
+    expect(t).toContain('- R: ready (always)');
+    expect(t).not.toContain('- S');
+    expect(t).toContain('- Fits the task now, but was not in the mission it started with: S');
+    // A brief that no longer fits, or is gone, was still in the mission; a task that got none has no section.
+    expect(B.packageText({ ...grown, briefs: ['Q@123456'] }, { root: r })).toContain('- Q (chosen at the start)');
+    expect(B.packageText({ ...grown, briefs: [] }, { root: r })).toBe('');
   });
 
   // M1 (review 18.12): receive passes the queue, so a brief chosen by a project the task gets through its id prefix is

@@ -57,6 +57,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A mission line above a file list, such as "The files are shared, so do not touch them" or "Files not to touch", keeps the files out of the task again, and a line that only says what a script does no longer does
 - The pulse no longer suggests a merge for a task you hold back with `pause --merges --task`; its lines give the reason and the command that lifts the hold instead
 - A merge or a receive on a queue file from a newer Ravenseat version stops earlier, and `doctor` and `archive --dry-run` say so for a newer archive
+- The cut-off merge of a task held back from merge is shown with the hold's reason and no longer wakes the pulse, and the takeover does not suggest merging it.
+- The review package lists the briefs a track had at its start, and names apart those that only fit since its files grew.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.

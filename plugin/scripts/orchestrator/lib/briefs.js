@@ -133,7 +133,8 @@ function readBriefs(dir, fsLike = fs) {
 /**
  * Does a brief reach a task, from the task's fields only? With `applies`: lib/catalog.js appliesMatch, ranked by the
  * most specific dimension it names. With `paths`: a glob matches a file the task names (lib/catalog.js covers). When both
- * match, the more specific counts. With neither: only `always: true`. Returns { rank, why } or null.
+ * match, the more specific counts. `always: true` counts when the brief has no `applies`, also when its `paths` match no
+ * file; beside `applies` it does not count. Returns { rank, why } or null.
  */
 function matchOf(brief, task, { register = null } = {}) {
   const C = require('./catalog.js');
@@ -243,15 +244,26 @@ function stamp(task, { root, register = null, fsLike = fs } = {}) {
  * "brief R item 2". '' when there were none (the package stays byte for byte). `queue` (the queue.json object) gives
  * the projects register when no `register` is passed, so a brief chosen by a project the task gets through its prefix
  * is listed here as it was in the mission (M1 review 18.12; the mission passes queue.projects the same way).
+ * A started task has the ids in its stamp (`briefs`), and those are listed: its files can have grown since, so the briefs
+ * that fit it now but are not in the stamp are named apart. Without a stamp the task's fields as they are now decide.
  * @param {object} task
  * @param {{ root?: string, register?: object|null, queue?: object|null, fsLike?: typeof fs }} [o]
  */
 function packageText(task, { queue = null, register, ...o } = {}) {
   const s = forTask(task, { ...o, register: register !== undefined ? register : (queue?.projects ?? null) });
-  if (!s) return '';
+  const stamped = Array.isArray(task.briefs) ? task.briefs.map((b) => String(b).split('@')[0]) : null;
+  if (stamped ? !stamped.length : !s) return '';
   const out = ['', '## Briefs the track got', ''];
-  for (const p of s.picked) out.push(`- ${p.id}: ${p.title} (${p.why})`);
-  if (s.cut.length) out.push(`- Cut over the cap: ${s.cut.map((c) => `${c.id} (${c.reason})`).join(', ')}`);
+  if (stamped) {
+    const now = [...(s?.picked ?? []), ...(s?.cut ?? [])];
+    for (const id of stamped) {
+      const p = s?.picked.find((x) => x.id === id);
+      out.push(p ? `- ${id}: ${p.title} (${p.why})` : `- ${id} (chosen at the start)`);
+    }
+    const later = now.filter((x) => !stamped.includes(x.id)).map((x) => x.id);
+    if (later.length) out.push(`- Fits the task now, but was not in the mission it started with: ${later.join(', ')}`);
+  } else for (const p of s.picked) out.push(`- ${p.id}: ${p.title} (${p.why})`);
+  if (!stamped && s.cut.length) out.push(`- Cut over the cap: ${s.cut.map((c) => `${c.id} (${c.reason})`).join(', ')}`);
   out.push('', 'Cite a missed item as "brief <id> item <n>" in a finding.');
   return `${out.join('\n')}\n`;
 }

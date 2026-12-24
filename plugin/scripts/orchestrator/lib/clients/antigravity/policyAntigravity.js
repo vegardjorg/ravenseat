@@ -31,6 +31,8 @@
 // and its gate run may record evidence. A word of a ravenseat call that is only known when the line runs is a deny (hidesBy).
 // Accepted limits, for every session here: a push written in an unusual way (built from variables, or in a line that hands
 // its command to another program or a script file: xargs, npx or Start-Process with a variable, git for-each-repo) can pass.
+// So can a write of a state file in the body of a commit heredoc that opens in a comment COMMIT_HEREDOC does not see as one: a #
+// right after a closing bracket or brace, or a PowerShell block comment.
 // An ask is always a deny here, worded by lib/noDialog.js as with approvals.dialog off: that a dialog reaches a person is
 // not tried in a real run, and there is no owner's chat word to read.
 // PreInvocation: the line about `ravenseat takeover`, once per conversation and compaction (./takeoverReminder.js). Any

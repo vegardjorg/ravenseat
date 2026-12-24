@@ -315,6 +315,7 @@ export function readCursor() {
 }
 const sayOnStderr = (line) => console.error(line);
 const refusalSaidTo = new WeakSet(); // the refusal line below, once per command to each `say`
+const pushWarningSaidTo = new WeakSet(); // the same for the push stop's warning
 /**
  * Updates the cursor (session name: --session, otherwise QUEUE_SESSION, otherwise the previous). An error never stops the
  * queue. HN-1 (owner 18.12): it also records the host client (`host`: --host, otherwise RAVENSEAT_HOST, otherwise the
@@ -341,10 +342,18 @@ export function pulseCursor(event, { strict = false, above = null, say = sayOnSt
   try {
     fs.mkdirSync(FOLDER, { recursive: true });
     require('./lib/store/fileBackend.js').writeText(CURSOR, JSON.stringify(m, null, 2) + '\n', { mkdir: false });
-    return m;
   } catch {
     return null;
   }
+  // HOST-PUSH-1: any command that records another client puts git's push stop in place, and one that records Claude Code
+  // after it takes it away (lib/agentPushBlock.js). `orchestrator pulse` (strict) does it itself and prints the warning.
+  const claude = require('./lib/clients/index.js').clientIds()[0];
+  if (!strict && (m.host !== claude || (previous?.host && previous.host !== claude))) {
+    const warning = require('./lib/agentPushBlock.js').syncHost(GIT_ROOT, m.host, CURSOR, { above });
+    if (warning && !pushWarningSaidTo.has(say)) say(warning);
+    if (warning) pushWarningSaidTo.add(say);
+  }
+  return m;
 }
 /** Prints the warning for `start`/`pick` when the owned files have changed outside the queue since the task was added. */
 export function writeExternalWarning(o) {

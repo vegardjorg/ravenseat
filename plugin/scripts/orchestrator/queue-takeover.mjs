@@ -153,6 +153,8 @@ const { stillFinishing } = mergeRules ? await import('./cli/merge/afterMerge.mjs
 const { containsCommit } = mergeRules
   ? await import('./cli/merge/lock.mjs')
   : { containsCommit: (sha, ref) => git(['merge-base', '--is-ancestor', sha, ref]) != null };
+// A task held back from merge gets the hold's reason, as in the pulse.
+const { heldCutOff } = mergeRules ? await import('./cli/pulseCheck.mjs') : { heldCutOff: (_queue, _task, cut) => cut };
 const reviewFilesOf = !K.configError && tasks.some((o) => CO.awaitsReview(o)) ? await import('./cli/tracks.mjs') : null;
 const mergeHolder = mergeStates.size ? ML.heldBy(QUEUE_FOLDER) : null;
 let timeRows = null;
@@ -216,13 +218,13 @@ const activeOnes = tasks
     });
     const tip = exists ? git(['rev-parse', g]) : null;
     const state = mergeStates.get(o.id) ?? null;
-    const cut = CO.cutOffMerge(o, {
+    const cut = heldCutOff(queue, o, CO.cutOffMerge(o, {
       state,
       running: Boolean(state) && (mergeHolder?.task === o.id || Boolean(stillFinishing(state))),
       branchTip: tip,
       inBase: (sha) => containsCommit(sha, BASE),
       cli: CLI_WORD,
-    });
+    }));
     const review = cut || delivery ? null : reviewOf(o, tip);
     return {
       id: o.id,

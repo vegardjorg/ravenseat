@@ -32,7 +32,9 @@
 // write; a list under such a key whose first item is one word is read as one command, unless the key is a plural (linesOf); a
 // glob of only dots and stars, and a recursive read from a folder above a closed one (`grep -r x .`), are not seen as a read of
 // what is in it; a push or a command line in an unknown tool is found by the names of the tool and its arguments (PUSH_TOOL,
-// LINE_ARG, ARGS_ARG), so not under another key, or split over two calls; a tool whose argument is a program text of its own
+// LINE_ARG, ARGS_ARG), so not under another key, or split over two calls; a program and its args under keys of their own are
+// joined with spaces (programLines), so a program path with a space in it is read as several words, and with no program that can
+// be read a shell's flag is looked for only in the first args key and only when it is a list; a tool whose argument is a program text of its own
 // (JavaScript) is not read; a tool Codex sends no hook for is never seen.
 // Refused though harmless: a commit message in a heredoc or a here-string that names a closed folder or Codex's setup (write
 // it to a file and use `git commit -F`), and a heredoc with several lines of prose after the word cd, each a folder change.
@@ -130,10 +132,10 @@ function linesOf(key, value) {
 
 /** A shell's flag with a line after it. */
 const SHELL_FLAG = /^(?:-[a-z]*c|\/c|-command)$/i;
-/** Would git push with this line? By its verb, `lfs push` or an alias on the line. */
+/** Would git push with this line, or can it? By its verb, `lfs push` or an alias on the line (one whose value is in the environment counts). */
 function gitPushes(line) {
   const git = SC.commandList(line).commands.map((c) => SC.gitInvocation(c.t, c.i0)).filter(Boolean);
-  return SC.looksLikePush(line) || git.some((g) => g.sub === 'push' || (g.sub === 'lfs' && g.args.find((w) => !w.startsWith('-')) === 'push'));
+  return SC.looksLikePush(line) || git.some((g) => SC.isGitPush(g) || g.aliasFromEnv || (g.sub === 'lfs' && g.args.find((w) => !w.startsWith('-')) === 'push'));
 }
 /**
  * The lines of a program whose arguments stand under a key of their own (`command: "bash", args: ["-lc", "..."]`, or the program as

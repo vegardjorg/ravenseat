@@ -438,16 +438,17 @@ export function idleFor(queue, display) {
 
 /**
  * SMALL11-REST-1: a cut-off merge (lib/cutOff.js cutOffMerge, or null) of a task held back from merge gives the hold's reason in
- * place of the merge command. Not once its commit is in the base: that merge is only finished.
+ * place of the merge command, and `held: true`. Not once its commit is in the base: that merge is only finished.
  */
 export function heldCutOff(queue, task, cut) {
   const hold = cut && !cut.merged ? taskMergeHold(queue, task) : null;
-  return hold ? { ...cut, line: cut.line.replace(/Next: .*$/s, () => require('./lib/reviewIdle.js').holdSentence(hold)) } : cut;
+  return hold ? { ...cut, held: true, line: cut.line.replace(/Next: .*$/s, () => require('./lib/reviewIdle.js').holdSentence(hold)) } : cut;
 }
 
 /**
  * RESUME-NAMES-1: the merges that were cut off and the reviewers nobody waits for any more, as { id, line, once }
  * (lib/cutOff.js cutOffItems). `skip`: the ids another line of this pulse names already (a cut-off merge is said anyway).
+ * `held: true` on a merge that waits for a hold (heldCutOff): the caller shows the line, and it is no item.
  */
 export function cutOffItems(queue, { skip = new Set(), folder = FOLDER, rows = () => [], reportsOf = reviewReportsFor, now = Date.now() } = {}) {
   try {
@@ -457,11 +458,14 @@ export function cutOffItems(queue, { skip = new Set(), folder = FOLDER, rows = (
       if (holder === undefined) holder = ML.heldBy(folder);
       return holder?.task === o.id || Boolean(stillFinishing(state));
     };
+    const waits = new Set();
     const mergeOf = (o) => {
       const state = ML.readState(folder, o.id);
-      return state && heldCutOff(queue, o, CO.cutOffMerge(o, { state, running: running(o, state), branchTip: taskTip(o), inBase: (sha) => containsCommit(sha, BASE), cli: CLI }));
+      const cut = state && heldCutOff(queue, o, CO.cutOffMerge(o, { state, running: running(o, state), branchTip: taskTip(o), inBase: (sha) => containsCommit(sha, BASE), cli: CLI }));
+      if (cut?.held && !cut.stopped) waits.add(o.id); // a stopped one gives no line of its own
+      return cut;
     };
-    return CO.cutOffItems(queue, { mergeOf, reportsOf, rows, tipOf: taskTip, exists: fs.existsSync, skip, now, cli: CLI });
+    return CO.cutOffItems(queue, { mergeOf, reportsOf, rows, tipOf: taskTip, exists: fs.existsSync, skip, now, cli: CLI }).map((x) => (waits.has(x.id) ? { ...x, held: true } : x));
   } catch {
     return []; // error-ignored: the rest of the pulse
   }
@@ -542,7 +546,8 @@ function pulseRound(args, ciRecheckLine) {
   // (open wiring, a delivery) is not listed twice.
   const named = (id) => head.some((l) => new RegExp(`(^|\\s)${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[:\\s]`).test(l));
   // RESUME-NAMES-1: before IDLE and JAMMED, so a task named here keeps this line only.
-  const cutOff = cutOffItems(live, { skip: new Set(live.tasks.filter((o) => o.status === 'review' && named(o.id)).map((o) => o.id)), rows: log.rows });
+  const cutAll = cutOffItems(live, { skip: new Set(live.tasks.filter((o) => o.status === 'review' && named(o.id)).map((o) => o.id)), rows: log.rows });
+  const cutOff = cutAll.filter((x) => !x.held);
   head.push(...cutOff.map((x) => x.line));
   // PULSE-IDLE-1: start first (its slot reading feeds JAMMED); a JAMMED holder line replaces that task's IDLE line.
   const startState = {};
@@ -556,8 +561,10 @@ function pulseRound(args, ciRecheckLine) {
   // HF2-PULSE (B2e): the queue as it is after this tick's hold and unblock steps, as START and JAMMED read it: a task
   // the tick parked or continued got an IDLE line for its old state before.
   const idleItems = idleFor(live, idleShown).filter(notNamed);
-  // MERGE-HOLD-TASK-1: one display line per task held back from merge: JAMMED, else REVIEW IN, else IDLE.
-  const joinedHeld = joinedClean.filter((x) => !named(x.id) && !jammed.ids.has(x.id));
+  // MERGE-HOLD-TASK-1: one display line per task held back from merge: JAMMED, else its cut-off merge, else REVIEW IN, else IDLE.
+  const cutHeld = cutAll.filter((x) => x.held && !heldIds.has(x.id) && !jammed.ids.has(x.id));
+  const cutIds = new Set(cutHeld.map((x) => x.id));
+  const joinedHeld = [...cutHeld, ...joinedClean.filter((x) => !named(x.id) && !jammed.ids.has(x.id) && !cutIds.has(x.id))];
   const joinedIds = new Set(joinedHeld.map((x) => x.id));
   // HF-FLOW-A: a held task that blocks waiting tasks, said once per state as a display line (lib/pulseSaid.js).
   let heldBlocks = [];
