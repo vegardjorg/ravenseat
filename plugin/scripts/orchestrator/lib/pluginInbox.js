@@ -335,8 +335,7 @@ function readMessage(m) {
 /** The queue in one line, for a status question. Counts only. */
 function statusText(queue) {
   const n = (...s) => (queue?.tasks ?? []).filter((o) => s.includes(o?.status)).length;
-  const resolved = new Set(queue?.resolved ?? []);
-  const open = Object.keys(isObject(queue?.question) ? queue.question : {}).filter((id) => !resolved.has(id)).length;
+  const open = require('./queueDiff.js').openQuestionIds(queue).length;
   return `Running ${n('running', 'review', 'picked')}, waiting ${n('waiting')}, proposed ${n('proposed')}, open questions ${open}.${isObject(queue?.drain) ? ' New starts are paused.' : ''}`;
 }
 

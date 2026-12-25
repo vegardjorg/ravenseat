@@ -461,7 +461,7 @@ describe('multi select and change in the row: the calls', () => {
       V.planBulkCall({ action: 'priority', ids: ['PL-A'], priority: 'drop' }).error[0],
     ).toMatch(/reason/);
   });
-  it('project and maturity: plan edit per entry with --set; only the maturities the owner sets', () => {
+  it('project and maturity: one plan edit for all the entries with --set; only the maturities the owner sets', () => {
     expect(
       V.planBulkCall({ action: 'project', ids: ['PL-A'], project: 'api' }).call,
     ).toEqual([
@@ -486,7 +486,7 @@ describe('multi select and change in the row: the calls', () => {
     ).toEqual(['invalid project']);
     expect(
       V.planBulkCall({ action: 'maturity', ids: ['PL-A', 'PL-B'], maturity: 'ready' }).call,
-    ).toHaveLength(2);
+    ).toEqual([['plan', 'edit', 'PL-A', 'PL-B', '--set', '{"maturity":"ready"}', '--set-by', 'owner', '--by', 'theBoard', '--json']]);
     expect(
       V.planBulkCall({ action: 'maturity', ids: ['PL-A'], maturity: 'built' }).error[0],
     ).toMatch(/is computed/);
@@ -670,6 +670,79 @@ describe('queue.mjs with the calls from multi select (copy in a temporary folder
     expect(readReg().archive['PL-B']).toBeTruthy();
     for (const k of V.undoCall(l).call) expect(run(k).code).toBe(0);
     expect(find('PL-B')).toBeTruthy();
+  });
+
+  /** The board's own handlers on the real queue.mjs, as queue-board.mjs calls them. */
+  const board = async () => {
+    const queueJson = async (args: string[]) => {
+      const r = run(args);
+      return { ok: r.code === 0, code: r.code, data: r.data };
+    };
+    const { planEditRoutes } = await import('../../../../plugin/scripts/orchestrator/queue-board/api/planEdits.mjs');
+    const { planRoutes } = await import('../../../../plugin/scripts/orchestrator/queue-board/api/plans.mjs');
+    return { ...planEditRoutes({ queueJson } as any), ...planRoutes({ queueJson } as any) } as any;
+  };
+  /** 60 more plans, and the register's text before the change. */
+  const many = () => {
+    const reg = readReg();
+    const like = reg.entries.find((p: Post) => p.id === 'PL-C');
+    const ids = Array.from({ length: 60 }, (_, i) => `PL-M${i + 1}`);
+    reg.entries.push(...ids.map((id) => ({ ...like, id, title: `Title ${id}` })));
+    writeFileSync(join(folder, 'plans.json'), JSON.stringify(reg));
+    return ids;
+  };
+
+  it.each([
+    ['maturity', { action: 'maturity', maturity: 'ready' }],
+    ['project', { action: 'project', project: 'other' }],
+    ['keep', null],
+  ])('FAULT-PLAN-1: a bulk change of 60 plans (%s) is one changelog entry, and one undo restores all of them', async (_name, body) => {
+    const B = await board();
+    const ids = many();
+    const before = readReg();
+    const send = (more: Post) => (body ? B.planBulk({ ...body, ids, ...more }) : B.planKeep({ ids, ...more }));
+    const dry = await send({ dry: true });
+    expect(dry.answer).toMatchObject({ can: true, error: [] });
+    expect(new Set(dry.answer.changes.map((c: Post) => c.id)).size).toBe(60);
+    const saved = await send({ expect: dry.answer.changed });
+    expect(saved.status).toBe(200);
+    expect(saved.answer.log).toHaveLength(1);
+    const after = readReg();
+    expect(after.changelog).toHaveLength((before.changelog ?? []).length + 1);
+    expect(after.entries).not.toEqual(before.entries);
+    const undone = await B.planUndo({ nr: saved.answer.log });
+    expect(undone.answer).toMatchObject({ ok: true, undone: 1 });
+    expect(readReg().entries).toEqual(before.entries);
+  });
+
+  it.each([
+    ['maturity', { action: 'maturity', maturity: 'ready' }],
+    ['keep', null],
+  ])('FAULT-PLAN-1: a bulk change (%s) where one entry fails changes no plan, and the answer names it', async (_name, body) => {
+    const B = await board();
+    const ids = [...many(), 'PL-GONE'];
+    const before = readFileSync(join(folder, 'plans.json'), 'utf8');
+    const send = (more: Post) => (body ? B.planBulk({ ...body, ids, ...more }) : B.planKeep({ ids, ...more }));
+    const dry = await send({ dry: true });
+    expect(dry.answer.can).toBe(false);
+    expect(dry.answer.error.join(' ')).toContain('PL-GONE');
+    const r = await send({});
+    expect(r.status).toBe(409);
+    expect(r.answer.message).toContain('PL-GONE');
+    expect(readFileSync(join(folder, 'plans.json'), 'utf8')).toBe(before);
+    const old = await send({ ids: ids.slice(0, 60), expect: '2020-01-01T00:00:00.000Z' });
+    expect(old).toMatchObject({ status: 409, answer: { outdated: true } });
+    expect(readFileSync(join(folder, 'plans.json'), 'utf8')).toBe(before);
+  });
+
+  it('FAULT-PLAN-1: editMany and verify with a list leave the register alone when one entry fails', () => {
+    const reg = readReg();
+    const before = JSON.stringify(reg);
+    const ctx = { role: 'owner', projects: { export: {}, other: {} }, question: {}, existsPath: () => true };
+    expect(P.editMany(reg, ['PL-A', 'PL-GONE'], { project: 'other' }, ctx)).toMatchObject({ error: ['unknown planEntry PL-GONE'], changed: [] });
+    expect(P.verify(reg, ['PL-A', 'PL-GONE'], { findings: 'looked' }, ctx).error).toEqual(['unknown planEntry PL-GONE']);
+    expect(JSON.stringify(reg)).toBe(before);
+    expect(P.editMany(reg, ['PL-A', 'PL-B', 'PL-A'], { project: 'other' }, ctx).changed).toEqual(['PL-A', 'PL-B']);
   });
 
   it('an outdated expect gives exit 6 and no write', () => {

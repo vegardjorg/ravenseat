@@ -4,8 +4,8 @@ node scripts/orchestrator/queue.mjs plan get <id|project|module> [--json]   (ent
                                                                           and copy line)
 node scripts/orchestrator/queue.mjs plan new --file <json> [--asked-in-chat] (one entry or a list; --asked-in-chat
      records that the owner questions were asked in the chat, so a priority owner entry needs no linked question)
-node scripts/orchestrator/queue.mjs plan edit <id> [--field name=val ...] [--set '{"field":...}']   (null or name=
-     removes the field)
+node scripts/orchestrator/queue.mjs plan edit <id…> [--field name=val ...] [--set '{"field":...}']   (null or name=
+     removes the field; several ids get the same fields in one write, all or nothing, one undo)
      --skip-decision "<reason>" records that a large plan skips its decision section (decision_skip, lib/planGate.js);
      setting an L/XL or zone plan to ready without a complete section warns (plans.readyCheck advisory) or is
      refused (block)
@@ -19,7 +19,7 @@ node scripts/orchestrator/queue.mjs plan prioritize <id…> <now|owner|later|dro
 node scripts/orchestrator/queue.mjs plan prioritize-many --file <json>   ([{ id, priority, category?, reason? }], all
      the moves in one write: one lock and one changelog entry, all or nothing)
 node scripts/orchestrator/queue.mjs plan combine <to-id> <from-id...>     (the others are moved to the archive)
-node scripts/orchestrator/queue.mjs plan verify <id> --findings "..." [--commit <sha>]
+node scripts/orchestrator/queue.mjs plan verify <id…> --findings "..." [--commit <sha>]   (several ids: one write)
 node scripts/orchestrator/queue.mjs plan undo [--show] [--nr <n>]
 node scripts/orchestrator/queue.mjs plan capture "<title>" [--text "..."] [--file <json>]   (quick capture: a plan in the
      Inbox with only a title; project general, later by the owner, idea, the inbox marker until it is sorted.

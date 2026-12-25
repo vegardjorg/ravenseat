@@ -14,6 +14,8 @@
 //     - Continue lets the rest start, Adjust parks them for a rewrite, Stop parks them (cancelling stays the owner's),
 //     - the forecast counts every task, the staged rest included,
 //     - the board card of a task that waits on it carries `checkpoint` (the "Waiting on checkpoint" badge).
+//   FAULT-PLAN-1: while it is hidden no count of what waits on the owner has it (run --once, the mascot, Plans and
+//     Decisions), and each has it once its stage is done. runOnce.test.ts has the counts that need a process of their own.
 //   PG-8  the large unplanned batch line at add (lib/planGate.js largeBatchLine): 5 unplanned warn, 5 with a plan or
 //     4 do not, shaped tasks were already asked, and the estimate over a week at the measured pace warns.
 // =============================================================
@@ -25,6 +27,11 @@ const G = require('../../../../plugin/scripts/orchestrator/lib/planGate.js') as 
 const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js') as any;
 const T = require('../../../../plugin/scripts/orchestrator/lib/queueBoard.js') as any;
 const F = require('../../../../plugin/scripts/orchestrator/lib/queueForecast.js') as any;
+const QD = require('../../../../plugin/scripts/orchestrator/lib/queueDiff.js') as any;
+const SUP = require('../../../../plugin/scripts/orchestrator/lib/supervisor.js') as any;
+const M = require('../../../../plugin/scripts/orchestrator/lib/queueMascot.js') as any;
+const P = require('../../../../plugin/scripts/orchestrator/lib/queuePlan.js') as any;
+const V = require('../../../../plugin/scripts/orchestrator/lib/queuePlanView.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 
 const NOW = Date.parse('2026-11-21T12:00:00.000Z');
@@ -194,6 +201,49 @@ describe('PG-4 hidden until stage 1 is done', () => {
     expect(r.error.join(' ')).toMatch(/opens when EX-1, EX-2 are done/);
     expect(queue.resolved).toEqual([]);
     expect(L.resolve(queue, [sp], { choice: 'Continue', early: true }).error).toEqual([]);
+  });
+});
+
+describe('FAULT-PLAN-1 a hidden checkpoint is in no count of what waits on the owner', () => {
+  const reg = (sp: string) => ({
+    ...P.emptyRegister('2026-11-01T00:00:00.000Z'),
+    entries: [{ id: 'PL-EX-1', title: 'Exports', priority: 'later', maturity: 'planned', ownerQuestions: [sp] }],
+  });
+  /** Every count that runs in this process, for one queue. */
+  const counts = (queue: any, sp: string) => {
+    const plans = V.plansData(reg(sp), queue, { now: new Date(NOW) });
+    return {
+      ids: QD.openQuestionIds(queue),
+      runOnce: SUP.findOwnerWaiting(queue),
+      mascotHours: M.numbers(queue, { now: NOW }).inbox_hours,
+      decisions: P.ownerDecisions(reg(sp), queue, { now: new Date(NOW) }).openOnes.map((x: any) => x.id),
+      entry: plans.entries[0].ownerQuestions.map((x: any) => x.id),
+      areaCards: V.moduleSummary(plans).reduce((n: number, c: any) => n + c.ownerQuestions, 0),
+    };
+  };
+
+  it('hidden: in none of them, also when a task or a plan entry names it; its stage done: in each', () => {
+    const before = staged('waiting');
+    expect(counts(before.queue, before.sp)).toEqual({ ids: [], runOnce: [], mascotHours: null, decisions: [], entry: [], areaCards: 0 });
+    const after = staged('done');
+    const { sp } = after;
+    expect(counts(after.queue, sp)).toEqual({ ids: [sp], runOnce: [sp], mascotHours: 8, decisions: [sp], entry: [sp], areaCards: 1 });
+  });
+
+  it('a queue without checkpoints counts as before: open ones, not answered ones, and an id nobody registered', () => {
+    const queue = makeQueue([task('EX-1', 'waiting', { waiting_on: ['Q-1', 'Q-LOOSE'] })], {
+      'Q-1': { type: 'question', text: 'Which?', added_at: ago(300) },
+      'Q-2': { type: 'question', text: 'Answered', added_at: ago(900) },
+    });
+    queue.resolved.push('Q-2');
+    expect(QD.openQuestionIds(queue)).toEqual(['Q-1']);
+    expect(SUP.findOwnerWaiting(queue)).toEqual(['Q-1', 'Q-LOOSE']);
+    expect(M.numbers(queue, { now: NOW }).inbox_hours).toBe(5);
+    const d = P.ownerDecisions(reg('Q-1'), queue, { now: new Date(NOW) });
+    expect(d.openOnes.map((x: any) => x.id).sort()).toEqual(['Q-1', 'Q-LOOSE']);
+    expect(d.answered.map((x: any) => x.id)).toEqual(['Q-2']);
+    expect(QD.openQuestionIds({ tasks: [] })).toEqual([]);
+    expect(QD.openQuestionIds(null)).toEqual([]);
   });
 });
 

@@ -736,7 +736,7 @@ function writeCounts(queue) {
     }
     require('./lib/store/fileBackend.js').writeText(
       COUNTS_FILE,
-      JSON.stringify({ key: `${st.mtimeMs}:${st.size}`, running, review, owner: Object.keys(queue?.question ?? {}).filter((id) => !(queue?.resolved ?? []).includes(id)).length }) + '\n',
+      JSON.stringify({ key: `${st.mtimeMs}:${st.size}`, running, review, owner: require('./lib/queueDiff.js').openQuestionIds(queue).length }) + '\n',
       { mkdir: false },
     );
   } catch {

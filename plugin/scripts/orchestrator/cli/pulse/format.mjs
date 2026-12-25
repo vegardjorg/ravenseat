@@ -85,8 +85,7 @@ export function sweepDrop(waitingIds, acted) {
  * only on the owner's yes (cloud.collect ask).
  */
 export function ownerLine(queue, cloudOwner) {
-  const resolved = new Set(queue.resolved ?? []);
-  const open = Object.keys(queue.question ?? {}).filter((id) => !resolved.has(id));
+  const open = require('./lib/queueDiff.js').openQuestionIds(queue);
   const parts = [];
   if (open.length) parts.push(`${open.length} open question(s)`);
   if (cloudOwner.length) parts.push(`${cloudOwner.length} finished cloud track(s) to collect on your yes (${cloudOwner.join(', ')})`);

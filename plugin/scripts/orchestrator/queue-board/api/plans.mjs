@@ -3,7 +3,7 @@
 //
 // The Plans room reads and the register writes: GET /api/plans (with the wait=1 live update), /api/plan-search,
 // /api/doc, /api/plan-check (with its cache) and /api/plan-cleanup (Clean up plans, PC-2); POST /api/plan-prioritize
-// (the priority map), /api/plan-new and /api/plan-source (the Unregistered box) and /api/plan-keep (Keep at cleanup). planWriteAnswer and expectValid are shared with planEdits.mjs.
+// (the priority map), /api/plan-new and /api/plan-source (the Unregistered box) and /api/plan-keep (Keep at cleanup). planWriteAnswer, planSelectionWrite and expectValid are shared with planEdits.mjs.
 //
 // Moved out of queue-board.mjs unchanged (SPLIT-1). A handler that needs the server takes its context `ctx` first:
 // the live paths and caches as getters (demo mode switches them), the data builders and the write plumbing
@@ -229,7 +229,7 @@ async function planCheck(ctx) {
 // ---- Clean up plans (PC-2, owner 10.12) ---------------------------------------------------------------
 // GET /api/plan-cleanup is `queue.mjs plan cleanup --json` (lib/planCleanup.js, read only): one computed verdict per plan
 // entry with one line of evidence. It reads git and the plan check, so the answer is cached until plans.json or
-// queue.json changes or one minute has passed. POST /api/plan-keep is the Keep button: `plan verify <id> --findings`
+// queue.json changes or one minute has passed. POST /api/plan-keep is the Keep button: `plan verify <id…> --findings`
 // with the owner option, which resets the entry's age (dry = preview; otherwise with --expect-changed, all or nothing).
 // Close goes through the existing POST /api/plan-bulk (priority drop with a reason), Undo through /api/plan-undo.
 const CLEANUP_VERDICTS = Object.freeze([
@@ -313,7 +313,7 @@ async function getPlanCleanup(ctx, req, res) {
 }
 
 /**
- * The `plan verify` calls for Keep, checked: at most KEEP_MAX valid, unique entry ids, the owner option and --by theBoard.
+ * The one `plan verify <id…>` call for Keep, checked: at most KEEP_MAX valid, unique entry ids, the owner option and --by theBoard.
  * Pure (exported for the test). @returns {{ error: string[], call: string[][] }}
  */
 function keepCall(ids) {
@@ -324,95 +324,60 @@ function keepCall(ids) {
     return { error: ['invalid or duplicate entry ids'], call: [] };
   return {
     error: [],
-    call: l.map((id) => [
-      'plan',
-      'verify',
-      id,
-      '--findings',
-      KEEP_FINDINGS,
-      '--set-by',
-      'owner',
-      '--by',
-      'theBoard',
-      '--json',
-    ]),
+    call: [['plan', 'verify', ...l, '--findings', KEEP_FINDINGS, '--set-by', 'owner', '--by', 'theBoard', '--json']],
   };
 }
 
 /**
- * POST /api/plan-keep { ids, dry, expect }. dry: every call with --dry, the changes summed. Otherwise the calls one after
- * the other with --expect-changed (from the preview, then from the previous call); when one fails the written ones are
- * undone newest first, so Keep is all or nothing. The answer's `log` (changelog numbers) is what Undo sends to
- * /api/plan-undo.
+ * One plan command for a whole selection (Keep and the multi select): one lock, one changelog entry and one undo, and
+ * queue.mjs saves all of it or nothing. dry = preview (--dry; a refusal is part of it, can: false). Otherwise it runs
+ * with --expect-changed from the preview; the answer's `log` is the list Undo sends to POST /api/plan-undo.
+ * @param {{ dry?: boolean, expect?: string|null }} b the request
+ * @param {{ what: string, failed: string, outdatedText: string, okText: string }} words
  */
-async function planKeep(ctx, b) {
+async function planSelectionWrite(ctx, args, b, { what, failed, outdatedText, okText }) {
   const { queueJson } = ctx;
+  if (b.dry === true) {
+    const r = await queueJson([...args, '--dry']);
+    const ok = r.data?.ok === true;
+    return {
+      status: 200,
+      answer: {
+        ok: true,
+        dry: true,
+        changed: ok ? (r.data.changed ?? null) : null,
+        changes: ok ? (r.data.changes ?? []) : [],
+        warnings: ok ? (r.data.warnings ?? []) : [],
+        error: ok ? [] : [errorText(r, failed)],
+        can: ok,
+      },
+    };
+  }
+  const r = await queueJson([...args, ...(b.expect == null ? [] : ['--expect-changed', String(b.expect)])]);
+  const ok = r.ok && r.data?.ok === true;
+  console.log(`${new Date().toLocaleTimeString('en-GB')} ${what}: ${ok ? 'ok' : 'failed'}`);
+  if (!ok) {
+    const outdated = r.code === 6 || r.data?.outdated === true;
+    return { status: 409, answer: { ok: false, outdated, message: outdated ? outdatedText : errorText(r, failed) } };
+  }
+  return { status: 200, answer: { ok: true, log: r.data.log != null ? [r.data.log] : [], message: okText } };
+}
+
+/** POST /api/plan-keep { ids, dry, expect }: one `plan verify` for all the ids (planSelectionWrite). */
+async function planKeep(ctx, b) {
   const no = (message) => ({ status: 400, answer: { ok: false, message } });
   const { error, call } = keepCall(b?.ids);
   if (error.length) return no(error.join('\n'));
   if (!expectValid(b.expect)) return no('invalid expect');
-  const clock = () => new Date().toLocaleTimeString('en-GB');
-  if (b.dry === true) {
-    const changes = [];
-    const warnings = [];
-    const errorOut = [];
-    let changed = null;
-    for (const args of call) {
-      const r = await queueJson([...args, '--dry']);
-      if (r.data?.ok === true) {
-        changes.push(...(r.data.changes ?? []));
-        warnings.push(...(r.data.warnings ?? []));
-        if (changed == null) changed = r.data.changed ?? null;
-      } else errorOut.push(errorText(r, `ravenseat plan verify ${args[2]} failed`));
-    }
-    return {
-      status: 200,
-      answer: { ok: true, dry: true, changed, changes, warnings, error: errorOut, can: !errorOut.length },
-    };
-  }
-  const written = [];
-  let version = b.expect == null ? null : String(b.expect);
-  for (const args of call) {
-    const r = await queueJson([...args, ...(version ? ['--expect-changed', version] : [])]);
-    if (r.ok && r.data?.ok === true) {
-      if (r.data.log != null) written.push(r.data.log);
-      version = r.data.changed ?? version;
-      continue;
-    }
-    const outdated = r.code === 6 || r.data?.outdated === true;
-    const notUndone = [];
-    for (const nr of [...written].reverse()) {
-      const a = await queueJson(['plan', 'undo', '--nr', String(nr), '--json', '--by', 'theBoard']);
-      if (!(a.ok && a.data?.ok === true)) {
-        notUndone.push(nr);
-        break;
-      }
-    }
-    console.log(`${clock()} plan keep (theBoard, ${call.length} call): failed`);
-    const reason = outdated
-      ? 'The plan register has changed since the preview. Review and preview again.'
-      : errorText(r, `ravenseat plan verify ${args[2]} failed`);
-    return {
-      status: 409,
-      answer: {
-        ok: false,
-        outdated,
-        message: notUndone.length
-          ? `${reason}\nSomething was saved and could not be undone automatically (changelog no. ${written.join(', ')}). Use ravenseat plan undo.`
-          : reason,
-      },
-    };
-  }
-  console.log(`${clock()} plan keep (theBoard, ${call.length} call): ok`);
-  cleanupCache = null;
-  return {
-    status: 200,
-    answer: {
-      ok: true,
-      log: written,
-      message: `Kept ${call.length === 1 ? call[0][2] : `${call.length} entries`} (verified today, the age starts again).`,
-    },
-  };
+  const n = b.ids.length;
+  const out = await planSelectionWrite(ctx, call[0], b, {
+    what: `plan keep (theBoard, ${n} entries)`,
+    failed: 'ravenseat plan verify failed',
+    outdatedText: 'The plan register has changed since the preview. Review and preview again.',
+    okText: `Kept ${n === 1 ? b.ids[0] : `${n} entries`} (verified today, the age starts again).`,
+  });
+  if (b.dry !== true && out.answer.ok) cleanupCache = null;
+  return out;
 }
 
 // The Plans space (read only). "unchanged" when nothing is new since the version the client has.
@@ -495,4 +460,4 @@ export function planRoutes(ctx) {
   };
 }
 
-export { planWriteAnswer, expectValid, resetPlanCheck, cleanupRows, keepCall, planKeep, planCleanup, KEEP_FINDINGS };
+export { planWriteAnswer, expectValid, resetPlanCheck, cleanupRows, keepCall, planKeep, planSelectionWrite, planCleanup, KEEP_FINDINGS };

@@ -112,7 +112,7 @@ function pushed(sha, branch, deps = {}) {
 }
 
 /**
- * The pulse's events from its facts: the open owner questions (question ids not resolved), the active tasks (running,
+ * The pulse's events from its facts: the owner questions that can be answered now, the active tasks (running,
  * review, picked) and the startable count (cli/pulse/collect.mjs startItems state). Never throws.
  * @returns {{ ownerNeeded: boolean, idle: boolean }}
  */
@@ -122,8 +122,7 @@ function pulse(live, startState = {}, deps = {}) {
     const pre = deps.cfg ?? require('./queueConfig.js').config();
     if (!hooksFor(pre, ['owner.needed', 'queue.idle'])) return none;
     const { folder } = env({ ...deps, cfg: pre });
-    const resolved = new Set(live?.resolved ?? []);
-    const questions = Object.keys(live?.question ?? {}).filter((id) => !resolved.has(id));
+    const questions = require('./queueDiff.js').openQuestionIds(live);
     const active = (live?.tasks ?? []).filter((o) => ['running', 'review', 'picked'].includes(o?.status)).length;
     const startable = Number(startState?.startable) || 0;
     const now = deps.now ?? Date.now();

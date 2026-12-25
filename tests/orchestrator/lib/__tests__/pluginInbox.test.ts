@@ -104,6 +104,17 @@ describe('what the paired user can do', () => {
     expect(p.state().replies.find((r: Any) => r.messageId === '4').text).toBe('Running 0, waiting 1, proposed 1, open questions 2.');
   });
 
+  it('FAULT-PLAN-1: the status leaves out a checkpoint whose stage is not done', () => {
+    const p = setup();
+    p.queue.question = { ...p.queue.question, 'CP-A-1': { text: 'Continue?', after: ['A-1'] } } as Any;
+    p.give([msg({ messageId: 'm-hidden', text: 'status' })]);
+    p.queue.tasks[0].status = 'done';
+    p.give([msg({ messageId: 'm-open', text: 'status' })]);
+    const said = (id: string) => p.state().replies.find((r: Any) => r.messageId === id).text;
+    expect(said('m-hidden')).toMatch(/open questions 2\.$/);
+    expect(said('m-open')).toMatch(/open questions 3\.$/);
+  });
+
   it('text that starts with a dash is never read as an option', () => {
     const p = setup();
     for (const [i, text] of ['--early', '-x', '--by', '--keep'].entries()) p.give([msg({ messageId: `d-${i}`, code: p.codes['Q-2'], text })]);

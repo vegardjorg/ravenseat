@@ -772,27 +772,26 @@ function priorityField(option) {
  * @returns {{ error: string[], warnings: string[], changed: string[], unchanged: string[], boost: string[] }}
  */
 function prioritize(reg, ids, option, ctx = {}) {
+  const no = (error) => ({ error: [error], warnings: [], changed: [], unchanged: [], boost: [] });
+  if (!PRIORITIES.includes(option?.priority)) return no(`priority must be one of ${PRIORITIES.join(', ')}`);
+  if (!ids?.length) return no('no plan entries selected');
+  const field = priorityField(option);
+  return field ? editMany(reg, ids, field, ctx) : no('--category is only used with now');
+}
+
+/**
+ * The same fields on several entries (`plan edit <id…>`, `plan verify <id…>`, `plan prioritize <id…>`), each by
+ * editEntry's rules. All or nothing: if one entry fails, none is changed.
+ * @returns {{ error: string[], warnings: string[], changed: string[], unchanged: string[], boost: string[] }}
+ */
+function editMany(reg, ids, field, ctx = {}) {
   const error = [];
   const warnings = [];
   const changed = [];
   const unchanged = [];
   const boost = [];
-  if (!PRIORITIES.includes(option?.priority))
-    return {
-      error: [`priority must be one of ${PRIORITIES.join(', ')}`],
-      warnings,
-      changed,
-      unchanged,
-      boost,
-    };
-  if (!ids?.length) return { error: ['no plan entries selected'], warnings, changed, unchanged, boost };
   const copy = cloneJson(reg);
-  for (const id of [...new Set(ids)]) {
-    const field = priorityField(option);
-    if (!field) {
-      error.push(`--category is only used with now`);
-      break;
-    }
+  for (const id of new Set(ids)) {
     const r = editEntry(copy, id, field, ctx);
     error.push(...r.error);
     warnings.push(...r.warnings);
@@ -874,8 +873,9 @@ function prioritizeMany(reg, list, ctx = {}) {
 }
 
 /**
- * Sets `verified` (`plan verify <id> --findings "…"`): today's date (Norwegian time), commit and who. `ctx` as in editEntry
- * (projects, question, existsPath), so the validation of the entry is the same.
+ * Sets `verified` (`plan verify <id…> --findings "…"`): today's date (Norwegian time), commit and who. `ctx` as in editEntry
+ * (projects, question, existsPath), so the validation of the entry is the same. `id` is one entry (editEntry's answer)
+ * or a list (editMany's, all or nothing).
  */
 function verify(
   reg,
@@ -891,7 +891,7 @@ function verify(
   const v = { date: osloDate(now), by: role === 'owner' ? 'owner' : 'agent', findings: findings.trim() };
   if (commit) v.commit = String(commit).trim();
   // Verification is not a priority change: the role plays no part in the access here.
-  return editEntry(reg, id, { verified: v }, { ...ctx, role: 'owner' });
+  return (Array.isArray(id) ? editMany : editEntry)(reg, id, { verified: v }, { ...ctx, role: 'owner' });
 }
 
 /**
@@ -3171,7 +3171,7 @@ function isoDay(s) {
 }
 
 /**
- * Owner decisions: every owner question in queue.json with what it blocks (plan entries directly and via depends_on,
+ * Owner decisions: every owner question in queue.json the owner can answer or has answered, with what it blocks (plan entries directly and via depends_on,
  * waiting queue tasks and their minutes), deadline, module and project, and how long it has been open.
  *
  * The sorting of the open ones (the top is "answer this first"):
@@ -3200,7 +3200,10 @@ function ownerDecisions(reg, queue, { now = new Date() } = {}) {
   const ids = new Set([...Object.keys(queue?.question ?? {}), ...perSp.keys()]);
   const openOnes = [];
   const answered = [];
+  // A checkpoint waits for its stage: it is no decision yet, also when a plan entry or a task names it.
+  const hidden = require('./queueDiff.js').hiddenQuestionIds(queue);
   for (const sp of ids) {
+    if (hidden.has(sp)) continue;
     const q = Object.hasOwn(queue?.question ?? {}, sp) ? queue.question[sp] : null;
     const links = perSp.get(sp) ?? { entries: new Set(), tasks: [] };
     const direct = [...links.entries];
@@ -3464,6 +3467,7 @@ module.exports = {
   priorityAccess,
   newEntry,
   editEntry,
+  editMany,
   prioritize,
   prioritizeMany,
   verify,

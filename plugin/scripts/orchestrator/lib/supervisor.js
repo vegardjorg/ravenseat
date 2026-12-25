@@ -56,20 +56,22 @@ function findReadyToMerge(queue) {
     .map((o) => o.id);
 }
 
-/** Tasks with open owner questions or merge holds that require an owner decision. */
+/**
+ * Tasks with open owner questions or merge holds that require an owner decision. A checkpoint whose stage is not done
+ * is not one of them (the owner cannot answer it yet), also when a task waits on it.
+ */
 function findOwnerWaiting(queue) {
-  const resolved = new Set(queue?.resolved ?? []);
+  const { openQuestionIds, hiddenQuestionIds } = require('./queueDiff.js');
+  const skip = new Set([...(queue?.resolved ?? []), ...hiddenQuestionIds(queue)]);
   const open = new Set();
   for (const o of queue?.tasks ?? []) {
     if (['done', 'cancelled', 'external'].includes(o?.status)) continue;
     for (const q of [...(o.waiting_on ?? []), ...(o.merge_waiting_on ?? [])]) {
-      if (!resolved.has(q)) open.add(q);
+      if (!skip.has(q)) open.add(q);
     }
     if (o?.status === 'proposed') open.add(`proposed:${o.id}`);
   }
-  for (const q of Object.keys(queue?.question ?? {})) {
-    if (!resolved.has(q)) open.add(q);
-  }
+  for (const q of openQuestionIds(queue)) open.add(q);
   return [...open];
 }
 

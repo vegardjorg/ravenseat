@@ -7,8 +7,10 @@ import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const SUP = require('../../../../plugin/scripts/orchestrator/lib/supervisor.js');
@@ -63,6 +65,19 @@ describe('lib/supervisor.js (ravenseat run --once, SEAM-5)', () => {
       }),
     ).toBe(14);
     expect(SUP.decideTickExit({ queue: { tasks: [] }, advanced: 0, errors: 1 })).toBe(1);
+  });
+
+  it('FAULT-PLAN-1: a hidden checkpoint is no owner wait (never 14 on its own); an open question beside it still is', () => {
+    const queue = (stage: string, more: object = {}) => ({
+      tasks: [{ id: 'S', status: stage }, { id: 'R', status: 'waiting', waiting_on: ['CP-S'], merge_waiting_on: ['CP-S'] }],
+      question: { 'CP-S': { text: 'Continue?', after: ['S'] }, ...more },
+      resolved: [],
+    });
+    expect(SUP.decideTickExit({ queue: queue('waiting') })).toBe(0);
+    expect(SUP.decideTickExit({ queue: { ...queue('waiting'), tasks: [{ id: 'S', status: 'proposed' }], question: { 'CP-S': { after: ['S'] } } } })).toBe(14); // the proposal
+    expect(SUP.decideTickExit({ queue: queue('done') })).toBe(14);
+    expect(SUP.findOwnerWaiting(queue('waiting', { Q1: { text: 'Which?' } }))).toEqual(['Q1']);
+    expect(SUP.decideTickExit({ queue: queue('waiting', { Q1: { text: 'Which?' } }) })).toBe(14);
   });
 
   it('acquireTickLock blocks a live concurrent tick and takes over a stale lock from a dead process', () => {
@@ -306,6 +321,56 @@ function tick(tracks: object, { args: argsFor = null, drain = null, more = [], e
   });
 }
 
+describe('the counts of the pulse and the status bar', () => {
+  // cli/context.mjs reads its folders at import, so the status bar's file and the pulse run in one child process.
+  it('FAULT-PLAN-1: the status bar, the FOR THE OWNER line and the stall counter leave a hidden checkpoint out, and have it once its stage is done', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-checkpoint-'));
+    try {
+      const stage = (id: string, more: object = {}) => ({ id, title: id, domain: 'other', class: 'K', status: 'waiting', mission: 'text', ...more });
+      seedQueue(root, {
+        tasks: [stage('EX-1'), stage('EX-2'), stage('EX-3', { waiting_on: ['CP-EX'] })],
+        extra: { question: { 'CP-EX': { type: 'condition', text: 'Continue?', after: ['EX-1', 'EX-2'] } } },
+      });
+      const cli = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/cli');
+      const from = (f: string) => JSON.stringify(pathToFileURL(path.join(cli, f)).href);
+      const child = `
+        const fs = await import('node:fs');
+        const path = await import('node:path');
+        const C = await import(${from('context.mjs')});
+        const { ownerLine } = await import(${from('pulse/format.mjs')});
+        const { stallItems } = await import(${from('pulse/act.mjs')});
+        const stall = (q) => {
+          stallItems(q, [], { startState: { slotsFree: 0, startIds: [] }, found: [], keep: [], goneList: [], waitingIds: new Set(), entries: [] });
+          return JSON.parse(fs.readFileSync(path.join(C.FOLDER, 'stall-fingerprint.json'), 'utf8')).fp;
+        };
+        const look = (change) => {
+          C.edit((q) => { change(q); });
+          const q = C.read();
+          return { bar: JSON.parse(fs.readFileSync(C.COUNTS_FILE, 'utf8')).owner, line: ownerLine(q, []), fp: stall(q), none: stall({ ...q, question: {} }) };
+        };
+        const hidden = look((q) => { q.note = 'x'; });
+        const open = look((q) => { for (const o of q.tasks) if (['EX-1', 'EX-2'].includes(o.id)) o.status = 'done'; });
+        console.log(JSON.stringify({ hidden, open }));
+      `;
+      const out = execFileSync(process.execPath, ['--input-type=module', '-e', child], {
+        cwd: root,
+        env: cleanEnvNoGit({ QUEUE_ROOT: root, QUEUE_FOLDER: root, QUEUE_GIT: root, QUEUE_TIME_LOG: path.join(root, 'times.jsonl') }),
+        encoding: 'utf8',
+        timeout: 60_000,
+        windowsHide: true,
+      });
+      const { hidden, open } = JSON.parse(out.trim().split('\n').pop() as string);
+      expect(hidden).toMatchObject({ bar: 0, line: null });
+      expect(hidden.fp).toBe(hidden.none);
+      expect(open.bar).toBe(1);
+      expect(open.line).toMatch(/^FOR THE OWNER: 1 open question\(s\)/);
+      expect(open.fp).not.toBe(open.none);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    }
+  }, 90_000);
+});
+
 describe('run --once --auto-merge --dry-run through the CLI (AM-1b)', { concurrent: true, timeout: 120_000 }, () => {
   const launch = { launch: [process.execPath, '-e', '0'], launchRoles: ['track'] };
 
@@ -363,6 +428,21 @@ describe('run --once --auto-merge --dry-run through the CLI (AM-1b)', { concurre
       expect.stringMatching(/^HELD PARTIAL-K: delivered PARTIAL; /),
       expect.stringMatching(/^HELD LAUNCHED-K: a launcher started it/),
     ]);
+  });
+
+  it('FAULT-PLAN-1: only a hidden checkpoint left: the tick does not exit 14, and it does once the stage is done', async () => {
+    const waiting = (id: string, more: object) => ({ id, title: id, domain: 'other', class: 'K', status: 'waiting', waiting_on: [], ...more });
+    const hold = { reason: 'the owner looks first', from: '2026-12-24T10:00:00.000Z' };
+    const extra = (stage: string) => ({
+      tasks: [waiting('STAGE-K', { hold, status: stage }), waiting('REST-K', { waiting_on: ['CP-STAGE-K'] })],
+      question: { 'CP-STAGE-K': { type: 'condition', text: 'Continue?', after: ['STAGE-K'] } },
+    });
+    const run = async (stage: string) => {
+      const r = await tick({}, { args: ['--no-launch', '--json'], extra: extra(stage) });
+      return { code: r.code, waits: JSON.parse(r.out.slice(r.out.indexOf('{'), r.out.lastIndexOf('}') + 1)).waiting_on_owner };
+    };
+    expect(await run('waiting')).toEqual({ code: 0, waits: [] });
+    expect(await run('done')).toEqual({ code: 14, waits: ['CP-STAGE-K'] });
   });
 
   // KS-S7-REST-1 (STALL-1 review L1): run --once itself on a drained queue, not stopped earlier by the stale path.
