@@ -119,7 +119,8 @@ const plain = (v) => String(v ?? '').trim().replace(/https?:\/\/[^\s<>|`*\\[\]]+
  * after: the channel is read up to here. user: the paired user's id, or null. greeted: the message about pairing is sent or in notes.
  * items: code -> an open question: { about, text, how, choices, msg, nonce, tries, bad, at, told }, msg: its message, or null before it is sent.
  * notes: other messages to send: { text, re?, about?, greet?, nonce, tries, bad, at, told }, re: the message it replies to. at: not before this time.
- * tries: how often it failed; bad: in how many looks where Discord answered another call; told: it was named in the log.
+ * tries: how often it failed; bad: in how many looks where Discord answered another call; told: it was named in the log;
+ * walled: the log said that Discord's network blocked it, which says nothing about the message itself.
  * asked: message id -> { user, code } of a message Ravenseat has not answered yet. pending: { cursor, after } of the last answer. noted: the
  * newest message that got a note. taken: the replies of the last batch, as text: after a look that failed they come again.
  * wait: { send, read }: when a 429 ends. limited: the row of 429s: { n, at, line }, line: what the log says about it, or null. mark: a hash of
@@ -204,7 +205,7 @@ function trim(state) {
 // ---- What is shown --------------------------------------------------------------------------------------------------------
 
 /** The part every message to send has. The nonce lets Discord drop the second of two tries when the answer to the first was lost. */
-const unsent = () => ({ nonce: randomUUID().replace(/-/g, '').slice(0, 24), tries: 0, bad: 0, at: 0, told: false });
+const unsent = () => ({ nonce: randomUUID().replace(/-/g, '').slice(0, 24), tries: 0, bad: 0, at: 0, told: false, walled: false });
 const addNote = (state, note) => void state.notes.push({ ...note, text: cut(note.text, NOTE_MAX), ...unsent() });
 
 /** The message of a question. The text is cut to what is left beside the choices, which are shown whole or not at all. */
@@ -604,8 +605,8 @@ async function look(ctx, state, { paired, cursor }) {
     // Discord answered another call in this look, so it may be the message. After an outage it is not: one look says nothing.
     for (const [x, e] of ctx.failed) {
       if (e.kind === 'blocked') {
-        if (!x.told) tell(state, lineOf(e)); // it keeps its turn, and no message is blamed
-        x.told = true;
+        if (!x.walled) tell(state, lineOf(e)); // it keeps its turn, and no message is blamed
+        x.walled = true;
         continue;
       }
       x.bad += 1;

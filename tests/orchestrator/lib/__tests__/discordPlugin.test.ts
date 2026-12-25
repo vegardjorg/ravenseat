@@ -569,6 +569,18 @@ describe('the failure paths', () => {
     expect(p.discord.question('Q-2')).toBeDefined();
   });
 
+  it('autonomi-RV36: a question that was blocked (40333) and is later refused itself is still named in the log', async () => {
+    const p = await project();
+    p.ask('Q-9'); // stays open, so the chat is read all the time
+    await p.look();
+    p.discord.fail = (route: string) => (route === 'send' ? { status: 403, body: { code: 40333 } } : null);
+    p.ask('Q-1');
+    await p.look();
+    p.discord.fail = (route: string) => (route === 'send' ? { status: 400, body: { code: 50068 } } : null);
+    await p.look(3 * MIN);
+    expect(p.said()).toEqual([expect.stringContaining('(40333)'), expect.stringContaining(DC.LINES.item('question Q-1', '50068'))]);
+  });
+
   it('what is written is shown as it is, not as formatting: signs get a backslash, an address stays whole, and it fits', async () => {
     const q = DC.questionText('A_1', { question: 'Q-1', text: 'Is `__init__.py` for *.ts? See https://example.com/a_b_c.', choices: ['||x_y||', '[a](https://example.com/b_c)'], recommendation: '~~no~~ # <b>', context: '```\\```' });
     expect(q.text).toBe(
