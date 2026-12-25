@@ -1,0 +1,1 @@
+Fixed: a hook that passes its time limit is ended together with everything it started, and on Windows a gate program written as `./name` that cmd cannot start is reported as a gate that cannot start, not as a red gate.

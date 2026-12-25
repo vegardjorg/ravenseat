@@ -29,11 +29,14 @@
 // far. A leftover that has left the run's process group is left alone; on POSIX one still in the group is ended when the
 // grace runs out. Output that cannot be passed on makes the run a failed one (OUTPUT_LOST).
 //
-// The script's two forms:
+// The script's forms:
 //   node treeRun.js <timeoutMs> <command> [<parentPid>]   the budget's supervisor (runBounded). Stays in its caller's
 //       process group, so Ctrl-C in the terminal still reaches it and it ends the tree. It also watches its caller.
+//   node treeRun.js exec <timeoutMs> <parentPid> <file> [...]   the same for a program without a shell, which gets this
+//       process's stdin (spawnTreeSync: the user hooks, lib/doneCheck.js runArgv).
 //   node treeRun.js guard <parentPid> shell <command>     the guard for a shell command (gates.mjs runShell, and the
-//   node treeRun.js guard <parentPid> exec <file> [...]   supervisor above) or for a program (lib/waitRunner.js).
+//   node treeRun.js guard <parentPid> exec <file> [...]   supervisor above) or for a program (lib/waitRunner.js);
+//       exec-stdin instead of exec: the program reads the guard's stdin.
 //
 // runBounded(command, o) stays synchronous for its callers (lib/doneCheck.js runDoneWhen and through it the base gate
 // and the red-on-base check): it runs the supervisor with spawnSync and gives back what spawnSync gives, plus
@@ -54,6 +57,8 @@ const fs = require('node:fs');
 const GRACE_MS = 5000;
 /** spawnSync's own limit over the budget: only reached when the supervisor itself cannot end. */
 const FALLBACK_MS = 30_000;
+/** Windows: how long what an ended program (a user hook) started may go on, to clean up, before it is ended too. */
+const CLEANUP_MS = 10_000;
 /** What the supervisor writes on fd 3 when the budget ran out. */
 const TIMED_OUT = 'timed-out';
 /** What the supervisor writes on fd 3, with the error code, when it could not pass the command's output on. */
@@ -146,6 +151,32 @@ function runBounded(command, { cwd, timeoutMs, maxBuffer = 1 << 28, spawn = spaw
     // OUTPUT_LOST)
     stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
   });
+  return withVerdict(s);
+}
+
+/**
+ * spawnSync(file, args, options) for a program without a shell, but at `options.timeout` (required) its whole tree is
+ * ended, not only the program (and when this process dies: the guard). On Windows the program goes first and the rest at
+ * most CLEANUP_MS later, so a process that cleans up after the program can do its work. `options.input` goes to its stdin. Gives back
+ * what spawnSync gives, the ETIMEDOUT error included; a program that cannot start is exit 1 with the reason on stderr.
+ */
+function spawnTreeSync(file, args, options) {
+  const timeoutMs = Math.max(1, Math.round(options.timeout));
+  const s = withVerdict(
+    spawnSync(process.execPath, [__filename, 'exec', String(timeoutMs), String(process.pid), file, ...args], {
+      ...options,
+      timeout: timeoutMs + 2 * FALLBACK_MS, // room for CLEANUP_MS and two process lists
+      killSignal: 'SIGKILL',
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe', 'pipe'], // fd 3 as in runBounded
+    }),
+  );
+  if (!s.timedOut) return s;
+  return { ...s, status: null, error: Object.assign(new Error(`spawnSync ${file} ETIMEDOUT`), { code: 'ETIMEDOUT' }) };
+}
+
+/** A supervisor's spawnSync result with what it said on fd 3: `timedOut`, and an error when output was lost. */
+function withVerdict(s) {
   const said = String(s?.output?.[3] ?? '');
   const timedOut = said.includes(TIMED_OUT) || s?.error?.code === 'ETIMEDOUT';
   const lost = said.split('\n').find((l) => l.startsWith(OUTPUT_LOST));
@@ -201,18 +232,42 @@ function endLeftInGroup(pid) {
   }
 }
 
+/** The machine's processes; empty when they could not be read. Never from a file named in the environment (env: {}). */
+function processList() {
+  return require('./silentSnapshot.js').listProcesses({ env: {} }).list;
+}
+
+/** The pids of everything started by `roots` in a process list, at any depth; the roots themselves are left out. Pure. */
+function descendants(list, roots) {
+  const seen = new Set(roots);
+  const out = [];
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const p of list) {
+      if (seen.has(p.pid) || !seen.has(p.ppid)) continue;
+      seen.add(p.pid);
+      out.push(p.pid);
+      grew = true;
+    }
+  }
+  return out;
+}
+
 /**
  * The supervisor: node treeRun.js <timeoutMs> <command> [<parentPid>]. Exits with the command's exit code (1 when it
  * has none). The command runs under a guard for this process, so a supervisor killed with its caller's group (which
- * runs no handler) still takes the command along.
+ * runs no handler) still takes the command along. `command` as an array (the exec form): a program and its arguments,
+ * with this process's stdin.
  */
 function supervise(timeoutMs, command, parentPid, meta = null) {
+  const program = Array.isArray(command);
   // the module only when there is a meta (passed or in the env to strip), so a run without one starts as before
   const PG = meta || process.env.RAVENSEAT_GUARD_META ? require('./processGuard.js') : null;
-  const child = spawnAsync(process.execPath, guardShellArgs(command), {
+  const guardArgs = program ? [__filename, 'guard', String(process.pid), 'exec-stdin', ...command] : guardShellArgs(command);
+  const child = spawnAsync(process.execPath, guardArgs, {
     detached: true, // the guard: its own process group (POSIX), outside this process's job (Windows)
-    // This process's own pipes, never 'inherit': see "Why (the output)" at the top.
-    stdio: ['ignore', 'pipe', 'pipe'],
+    // This process's own pipes for the output, never 'inherit': see "Why (the output)" at the top.
+    stdio: [program ? 'inherit' : 'ignore', 'pipe', 'pipe'],
     windowsHide: true,
     // hidden windows passed on to the command (lib/hideWindows.cjs: windowsHide here does not reach what the run starts),
     // and the process guard's meta for the guard (lib/processGuard.js), when the caller gave one
@@ -222,8 +277,9 @@ function supervise(timeoutMs, command, parentPid, meta = null) {
   let exited = false; // the guard is gone: its pid is never killed again (it can belong to another process by now)
   let left = false; // the guard is gone and something of the run is still in its group (leftInGroup)
   let lost = false; // some output did not reach the caller: the run is never green
+  let holding = false; // the program is ended and what it started gets its moment to clean up (endProgramFirst)
   const end = (code) => {
-    if (ended) return;
+    if (ended || holding) return;
     ended = true;
     process.exit(lost ? 1 : code);
   };
@@ -267,9 +323,44 @@ function supervise(timeoutMs, command, parentPid, meta = null) {
       }
     });
   }
+  // Windows, a program (the exec form): the program alone first, and what it started after CLEANUP_MS at the latest. A
+  // hook can have a detached process of its own that cleans up when the hook is gone (docs/queue/hooks-examples): it is
+  // outside the program's group on POSIX, but taskkill /T would take it along with its work half done.
+  const endProgramFirst = () => {
+    const before = processList();
+    const programs = before.filter((p) => p.ppid === child.pid);
+    if (exited || !programs.length) return endTree(); // the list could not be read: the whole tree at once
+    holding = true;
+    const known = descendants(before, [child.pid]);
+    for (const p of programs) {
+      try {
+        process.kill(p.pid, 'SIGKILL');
+      } catch {
+        // error-ignored: already gone
+      }
+    }
+    const until = Date.now() + CLEANUP_MS;
+    const look = setInterval(() => {
+      const living = known.filter((pid) => alive(pid));
+      if (living.length && Date.now() < until) return;
+      clearInterval(look);
+      if (living.length) {
+        // Read again: what the living ones started since, and a pid that went to another program is left alone.
+        const now = processList();
+        const other = (pid) => now.some((p) => p.pid === pid && p.cmd !== before.find((b) => b.pid === pid)?.cmd);
+        const ours = known.filter((pid) => !other(pid));
+        const pids = now.length ? [...ours.filter((pid) => living.includes(pid)), ...descendants(now, ours)] : living;
+        for (const pid of pids) if (alive(pid)) killTree(pid);
+      }
+      if (!exited) killTree(child.pid);
+      holding = false;
+      end(1);
+    }, 100);
+  };
   const timer = setTimeout(() => {
     tell(`${TIMED_OUT}\n`);
-    endTree();
+    if (program && process.platform === 'win32') endProgramFirst();
+    else endTree();
   }, timeoutMs);
   // The caller died alone (its group lives on, and so does this supervisor): nobody waits for the command any more.
   const watch = watchParent(parentPid, endTree);
@@ -279,6 +370,7 @@ function supervise(timeoutMs, command, parentPid, meta = null) {
       process.on(sig, () => {
         if (!exited) killTree(child.pid);
         else if (left) endLeftInGroup(child.pid); // during the grace
+        holding = false;
         end(1);
       });
     } catch {
@@ -334,7 +426,7 @@ function guard(parentPid, how, rest) {
   const registered = meta ? PG.register(meta, { pid: process.pid, parentPid }) : null;
   const child = spawnAsync(rest[0], shell ? [] : rest.slice(1), {
     shell,
-    stdio: ['ignore', 'inherit', 'inherit'],
+    stdio: [how === 'exec-stdin' ? 'inherit' : 'ignore', 'inherit', 'inherit'],
     windowsHide: true,
     ...(PG ? { env: PG.childEnv(process.env) } : {}), // the track tag (RAVENSEAT_TRACK) stays, the meta goes
   });
@@ -374,7 +466,8 @@ function guard(parentPid, how, rest) {
 if (require.main === module) {
   const argv = process.argv.slice(2);
   if (argv[0] === 'guard') guard(Number(argv[1]), argv[2], argv.slice(3));
+  else if (argv[0] === 'exec') supervise(Number(argv[1]), argv.slice(3), Number(argv[2]));
   else supervise(Number(argv[0]), argv[1], Number(argv[2]), argv[3] || null);
 }
 
-module.exports = { FALLBACK_MS, GRACE_MS, PARENT_POLL_MS, TASKKILL_TIMEOUT_MS, TIMED_OUT, alive, guardExecArgs, guardShellArgs, killTree, leftInGroup, parentAlive, runBounded };
+module.exports = { FALLBACK_MS, GRACE_MS, PARENT_POLL_MS, TASKKILL_TIMEOUT_MS, TIMED_OUT, alive, guardExecArgs, guardShellArgs, killTree, leftInGroup, parentAlive, runBounded, spawnTreeSync };

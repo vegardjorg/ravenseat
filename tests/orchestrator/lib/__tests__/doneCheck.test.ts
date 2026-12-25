@@ -25,7 +25,7 @@ const DC = require('../../../../plugin/scripts/orchestrator/lib/doneCheck.js') a
   doneWhenErrors: (o: object) => string[];
   doneCheckSetup: (cfg?: object) => { timeoutSec: number; tailLines: number };
   tailOf: (t: string, n?: number) => string[];
-  runDoneWhen: (x: { command: string; cwd: string; timeoutSec?: number; tailLines?: number }) => Run;
+  runDoneWhen: (x: { command?: string; argv?: string[]; input?: string; env?: object; cwd: string; timeoutSec?: number; tailLines?: number }) => Run & { stdout?: string };
   doneCheckReport: (x: object) => string;
   maxFixRoundsFor: (o: object, cfg?: object) => number;
   fixRoundsUsed: (o: object) => number;
@@ -143,6 +143,51 @@ describe('runDoneWhen: the command in the worktree, green on exit 0', () => {
       }
     }
     expect(leaked, 'the node the command started outlived the time budget').toBe(false);
+  }, 30_000);
+
+  it('a hook (argv form) past its time limit is ended with the child it started, and the timeout is reported', async () => {
+    const dir = tmp();
+    const pidFile = path.join(dir, 'pids');
+    const note = `require('fs').appendFileSync(${JSON.stringify(pidFile)}, JSON.stringify({ pid: process.pid, started: Date.now() - Math.round(process.uptime() * 1000) }) + '\\n');\n`;
+    // Both end themselves after a cap, so a failing run of this test leaks nothing for long.
+    const hang = 'setInterval(() => {}, 1000);\nsetTimeout(() => process.exit(0), 60000);\n';
+    fs.writeFileSync(path.join(dir, 'child.cjs'), note + hang);
+    // Through a shell: on Windows a node ends with the node that started it, but not when a cmd.exe stands between them.
+    fs.writeFileSync(
+      path.join(dir, 'hook.cjs'),
+      `${note}require('child_process').spawn('node child.cjs && node -e "0"', { shell: true, stdio: 'ignore', windowsHide: true });\n${hang}`,
+    );
+    const r = DC.runDoneWhen({ argv: [process.execPath, 'hook.cjs'], input: '{}\n', cwd: dir, timeoutSec: 4 });
+    const holders = fs.readFileSync(pidFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { pid: number; started: number });
+    const until = Date.now() + 5000;
+    while (holders.some((h) => PI.holderAlive(h)) && Date.now() < until) await new Promise((res) => setTimeout(res, 100));
+    const leaked = holders.filter((h) => PI.holderAlive(h));
+    for (const h of leaked) {
+      try {
+        process.kill(h.pid, 'SIGKILL'); // clean up after a red run
+      } catch {
+        // error-ignored: it ended between the check and the kill
+      }
+    }
+    expect(holders, 'the hook and its child had started').toHaveLength(2);
+    expect(leaked, 'a process of the hook outlived its time limit').toEqual([]);
+    expect(r).toMatchObject({ ok: false, exit: null, timedOut: true });
+    expect(r.tail.at(-1)).toBe('(stopped at the time limit (timeout) of 4 s)');
+  }, 60_000);
+
+  it('a hook (argv form) gets its input on stdin and its arguments as they are, and gives its own exit code and output', () => {
+    const dir = tmp();
+    fs.writeFileSync(
+      path.join(dir, 'hook.cjs'),
+      "const text = require('fs').readFileSync(0, 'utf8');\nconsole.log(JSON.stringify({ text, args: process.argv.slice(2), own: process.env.OWN }));\nconsole.error('warned');\nprocess.exit(3);\n",
+    );
+    const args = ['a b', '"q"', '%PATH%', '&', ''];
+    const r = DC.runDoneWhen({ argv: [process.execPath, 'hook.cjs', ...args], input: 'line æ\n', env: { ...process.env, OWN: 'x' }, cwd: dir, timeoutSec: 20 });
+    expect(r).toMatchObject({ ok: false, exit: 3, timedOut: false, tail: ['warned'] });
+    expect(JSON.parse(r.stdout ?? '')).toEqual({ text: 'line æ\n', args, own: 'x' });
+    const missing = DC.runDoneWhen({ argv: ['no-such-program-here'], cwd: dir, timeoutSec: 20 });
+    expect(missing).toMatchObject({ ok: false, timedOut: false });
+    expect(missing.tail.join('\n')).toContain('no-such-program-here ENOENT');
   }, 30_000);
 
   it('tailOf: the last lines, CRLF folded, trailing blank lines dropped, long lines cut', () => {
