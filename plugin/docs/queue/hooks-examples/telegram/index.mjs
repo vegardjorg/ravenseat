@@ -46,14 +46,15 @@ const ITEMS_MAX = 300;
 const NOTES_MAX = 100;
 const ASKED_MAX = 200;
 
+const RESTART = 'restart the background reader (see plugins.md).';
 /** Everything that can be printed about a failure. No text of an error, an address or an answer is ever added. */
 export const LINES = {
   down: 'telegram: Telegram does not answer. It is tried again by itself.',
-  token: `telegram: Telegram refuses the bot token: it is wrong or was withdrawn. Get a new one from BotFather and set ${ENV_TOKEN}.`,
+  token: `telegram: Telegram refuses the bot token: it is wrong or was withdrawn. Get a new one from BotFather, set ${ENV_TOKEN}, then ${RESTART}`,
   taken: "telegram: another program reads this bot's messages, or the bot has a webhook. Give this project a bot of its own.",
   blocked: 'telegram: the bot may not write to you. Open its chat in Telegram and start it again.',
   refused: 'telegram: Telegram refuses the request for messages.',
-  noToken: `telegram: ${ENV_TOKEN} is not set where the queue runs, or it is not a bot token.`,
+  noToken: `telegram: ${ENV_TOKEN} is not set where the queue runs, or it is not a bot token. Set it, then ${RESTART}`,
   noPower: 'telegram: it does not have the power owner-answer, so it can take no answer. Add "may": ["owner-answer"] to its entry in queue.config.json.',
   noBatch: 'telegram: the input is not a batch of events.',
   state: 'telegram: its state file could not be read or saved.',

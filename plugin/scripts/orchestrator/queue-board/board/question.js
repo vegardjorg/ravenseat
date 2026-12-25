@@ -516,15 +516,9 @@ function questionRow(item, { meta = [], onOpen } = {}) {
   );
 }
 
-// The Plans overview (plans/overview.js) draws owner questions through this.
+// The Plans overview (plans/overview.js) draws owner questions through this; decide.js uses the functions above directly.
 window.QueueQuestion = {
   /** A row of queuePlan.ownerDecisions as the decision item the Decisions room draws. */
   fromPlan: (row) => QD()?.fromPlanDecision(row) ?? null,
-  head: questionHead,
-  body: questionBody,
-  context: contextBlock,
-  consequences: consequenceBlock,
-  answers: answerButtons,
-  form: answerForm,
   compact: questionRow,
 };

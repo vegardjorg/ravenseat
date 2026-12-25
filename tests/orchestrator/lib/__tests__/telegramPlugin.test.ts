@@ -453,7 +453,7 @@ describe('acceptance 6: Telegram is down', () => {
   });
 
   it.each([
-    [401, 'token', /token: it is wrong or was withdrawn/],
+    [401, 'token', /token: it is wrong or was withdrawn.*then restart the background reader \(see plugins\.md\)\.$/],
     [409, 'taken', /another program reads this bot's messages/],
   ])('a %i gives one clear line, also when it comes after an outage', async (status, kind, text) => {
     const p = await project();
@@ -531,6 +531,7 @@ describe('acceptance 7 and 8: no power but owner-answer, and no token anywhere',
     const look = { schema: 'ravenseat.events.v1', events: [], inbox: { paired: true, cursor: 1, replies: [] } };
     const go = (batch: Any, env: Any) => TG.run(batch, { env, dir: path.join(p.root, '.ravenseat', 'hooks', 'telegram'), send: p.tg.send, now: () => p.now });
     expect(await go(look, {})).toEqual({ code: 1, err: TG.LINES.noToken });
+    expect(TG.LINES.noToken).toMatch(/Set it, then restart the background reader \(see plugins\.md\)\.$/);
     expect(await go(look, { TELEGRAM_BOT_TOKEN: 'fake-no-token' })).toEqual({ code: 1, err: TG.LINES.noToken });
     expect(await go({ ...look, inbox: undefined }, p.env)).toEqual({ code: 1, err: TG.LINES.noPower });
     expect(await go({ schema: 'x' }, p.env)).toEqual({ code: 1, err: TG.LINES.noBatch });
