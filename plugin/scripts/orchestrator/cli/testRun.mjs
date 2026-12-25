@@ -21,6 +21,8 @@
 // A file name may not start with "-" (it would reach the runner as an option).
 // The run is `queue.mjs heavy -- <line>` with the worktree as its folder, so it waits for a slot of the machine queue
 // (lib/gateQueue.js), gets its own temp folder and the short output, exactly as `ravenseat heavy` does by hand.
+// From a track's worktree a long run waits in steps, as heavy does: RUNNING with the next command, then the run's own
+// exit code (lib/waitMode.js; this file runs in the detached runner and sees no difference).
 // Exit codes: the runner's (through heavy); 1 refused (unknown task, no worktree, a bad file, no runner set); 2 usage.
 // Used by: queue.mjs (dispatch `test`) and gates.mjs (--in). Tested in: lib/__tests__/testRun.test.ts and
 // __tests__/gateInFlow.test.ts.

@@ -57,6 +57,17 @@ describe('wait mode setup', () => {
     expect(trackCodeEnv({ [W.INSIDE_ENV]: '1', QUEUE_WAIT: 'off' }).env).toMatchObject({ [W.INSIDE_ENV]: '1' });
   });
 
+  // PL-FINDING-349 (a real worktree and the real CLI are in testRun.test.ts).
+  it('test uses it only from a track, not in a terminal, with QUEUE_WAIT=off, inside another run or without arguments', () => {
+    const track = { command: 'test', args: ['T', 'a.test.ts'], isTTY: false, setup: { blockSec: 280 }, track: true, inside: false };
+    expect(W.wanted(track)).toBe(true);
+    expect(W.wanted({ ...track, isTTY: true })).toBe(false);
+    expect(W.wanted({ ...track, inside: true })).toBe(false);
+    expect(W.wanted({ ...track, setup: { blockSec: 0 } })).toBe(false);
+    expect(W.wanted({ ...track, args: [] })).toBe(false);
+    expect(W.wanted({ ...track, isTTY: true, args: ['--wait', 'test-abc'] })).toBe(true);
+  });
+
   it('a call from a track blocks 170 s, under the 180 s after which Claude Code moves a command to the background', () => {
     const track = { mainTree: 'C:/x', readSettings: () => ({ values: {} }) };
     expect(W.setupFrom({}, {}, track).blockSec).toBe(170);
@@ -376,6 +387,31 @@ describe('TOKEN-3: the backgrounded wait lasts until the run ends', () => {
       fs.rmSync(data, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it('PL-FINDING-349: a test run longer than one step gives RUNNING and the exact next command, then the exit code of the run', async () => {
+    const { data, folder } = plant('test-hhhh');
+    const meta = { id: 'test-hhhh', command: 'test', startedAt: new Date().toISOString(), what: 'ravenseat test T a.test.ts', keyCwd: data };
+    fs.writeFileSync(path.join(folder, 'test-hhhh.json'), JSON.stringify(meta));
+    const test = async (id: string) => {
+      let printed = '';
+      const stdout = { write: (s: string, cb?: () => void) => ((printed += s), cb?.(), true) };
+      const code = await W.main({ command: 'test', args: ['--wait', id], childArgv: [], setup: setup({ cacheTtlSec: 300 }), cwd: data, dataFolder: data, cli: 'ravenseat', stdout, stderr: stdout });
+      return { code, printed };
+    };
+    try {
+      const first = await test('test-hhhh');
+      expect(first.code).toBe(W.RUNNING_EXIT);
+      expect(first.printed).toMatch(/^RUNNING: ravenseat test T a\.test\.ts \(run test-hhhh\), started .+ UTC\. Next: ravenseat test --wait test-hhhh \(Bash timeout 21000\)$/m);
+      // A call cut off before its RUNNING line never gave its id: the error names it.
+      const none = await test('test-nosuchrun');
+      expect(none.code).toBe(2);
+      expect(none.printed).toContain('Running from this folder: test-hhhh.');
+      fs.writeFileSync(path.join(folder, 'test-hhhh.done.json'), JSON.stringify({ exit: 7 }));
+      expect((await test('test-hhhh')).code).toBe(7);
+    } finally {
+      fs.rmSync(data, { recursive: true, force: true });
+    }
+  }, 20_000);
 
   it('a backgrounded wait on a run that prints nothing ends STALLED with exit 75, never green', async () => {
     const { data } = plant('gates-eeee');
