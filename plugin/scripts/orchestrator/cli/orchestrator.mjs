@@ -240,6 +240,15 @@ export function cmdCompact() {
   );
 }
 
+/**
+ * What `orchestrator programs` prints for a process list: lib/hostProcess.js programLines, or one line when no program is above
+ * the command (HOST-CLAIM-1: no output looked like a fault). null: the list cannot be read. `o`: where the walk starts (tests).
+ */
+export function programsOutput(list, o) {
+  const lines = require('./lib/hostProcess.js').programLines(list, o);
+  return lines?.length === 0 ? ['No program is found above this command: the one that started it has exited, or a sandbox or container hides it.'] : lines;
+}
+
 /** `ravenseat orchestrator` (the usage is at the top of queue.mjs). */
 export function cmdOrchestrator() {
   // ---- Orchestrator cursor ----
@@ -339,8 +348,7 @@ export function cmdOrchestrator() {
     console.log('The orchestrator cursor is removed: no orchestrator is active.');
   } else if (under === 'programs') {
     // HOST-ID-1: what the host check sees above this command, names and process numbers only (lib/hostProcess.js). Read-only.
-    const HP = require('./lib/hostProcess.js');
-    const lines = HP.programLines(HP.readProcesses());
+    const lines = programsOutput(require('./lib/hostProcess.js').readProcesses());
     if (!lines) die('The process list could not be read.');
     for (const l of lines) console.log(l);
   } else if (!under) {
