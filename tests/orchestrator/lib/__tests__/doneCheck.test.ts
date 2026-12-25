@@ -1406,7 +1406,7 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
 describe('who speaks in a fix round (FRIC-RESUME-1)', () => {
   const D = DC as unknown as {
     ownerSpoke: (by: string | null, x: { id: string; said?: object; logged?: string | null; surface?: string }) => boolean;
-    uncommittedFiles: (branch: string, git: (args: string[]) => string | null) => string[] | null;
+    uncommittedFiles: (branch: string, git: (args: string[]) => string | null, tasks?: object[]) => string[] | null;
     answerLine: (text: string, byOwner: boolean) => string;
     recordedAnswerLines: (o: object, queue: object, used: number, mark: string | null) => string[];
     textOnlyCauses: (o: object, queue: object, cfg: object, causes: object[], commits: unknown, uncommitted: string[] | null) => object[];
@@ -1451,6 +1451,25 @@ describe('who speaks in a fix round (FRIC-RESUME-1)', () => {
     // The other task's name does not stop the line for that task.
     expect(spoke('T-2: do it as T-1 did', 'T-2')).toBe(true);
     expect(spoke('Once T-1 is merged start T-2', 'T-2')).toBe(true);
+  });
+
+  it('an id that leads its part or follows a command word can still be only mentioned', () => {
+    const spoke = (line: string, id = 'T-1') => D.ownerSpoke('owner', { id, logged: line });
+    // A statement about the task, a command word in a clause or as a noun, and the id alone.
+    for (const line of [
+      'T-1 is done, park T-2', 'T-1 ready', 'T-1, which is done, was hard', 'ok T-1 is done', 'T-1 merge is done, park T-2', 'T-1 no longer matters', 'T-1',
+      'after we merge T-1, park T-2', 'After we merge T-2 and start T-1, park T-3', 'Until you start T-1, park T-2', 'the merge T-1 had was fine', 'merge T-1 is done, park T-2', 'I start T-1',
+    ])
+      expect(spoke(line), line).toBe(false);
+    for (const line of ['T-1 is done, park T-2', 'after we merge T-1, park T-2', 'T-1 is merged. Start T-2']) expect(spoke(line, 'T-2'), line).toBe(true);
+    // Addressed or ordered, also with more words around it.
+    for (const line of [
+      'T-1: ready when you are', 'T-1, yes', 'T-1, T-2: yes', 'T-1 yes please', 'T-1: no', 'T-1 no', 'T-1 as recommended', 'T-1 start it', 'YES T-1',
+      'start T-1 with the cache', 'Go ahead and start T-1', 'ok, now start T-1', "don't start T-1 until I say", 'merge T-2 and start T-1', 'If T-2 is merged then start T-1', 'approve T-1, park T-2', 'follow-up: resume T-1',
+    ])
+      expect(spoke(line), line).toBe(true);
+    // In doubt: a --reading that quotes the line settles it.
+    expect(spoke("T-1 is ready to go on [read as: T-1: yes because 'T-1 is ready to go on']")).toBe(true);
   });
 
   it('the line in the fix file names the speaker', () => {
@@ -1513,7 +1532,7 @@ describe('who speaks in a fix round (FRIC-RESUME-1)', () => {
       };
       expect(D.uncommittedFiles('queue/A', git('lib/a.js\0', 'new file.md\0'))).toEqual(['lib/a.js', 'new file.md']);
       expect(D.uncommittedFiles('queue/A', git('', ''))).toEqual([]);
-      expect(D.uncommittedFiles('queue/B', git(null, null))).toEqual([]); // no worktree has the branch: nothing is uncommitted
+      expect(D.uncommittedFiles('queue/B', git(null, null), [{ id: 'A' }])).toEqual([]); // no worktree has the branch: nothing is uncommitted
       expect(D.uncommittedFiles('queue/A', git(null, ''))).toBeNull();
       expect(D.uncommittedFiles('queue/A', git('', null))).toBeNull();
       expect(D.uncommittedFiles('queue/A', () => null)).toBeNull();
@@ -1525,7 +1544,11 @@ describe('who speaks in a fix round (FRIC-RESUME-1)', () => {
       const on = (name: string, more = '') => () => `worktree C:/main\nHEAD 1\nbranch refs/heads/main\n\nworktree C:/wt\nHEAD 2\nbranch refs/heads/${name}\n${more}`;
       expect(D.uncommittedFiles('queue/A', on('worktree-agent-a1'))).toBeNull();
       expect(D.uncommittedFiles('queue/A', on('worktree-agent-a1', 'prunable gone\n'))).toEqual([]);
-      expect(D.uncommittedFiles('queue/A', on('queue/B'))).toEqual([]);
+      expect(D.uncommittedFiles('queue/A', on('queue/B'), [{ id: 'A' }, { id: 'B' }])).toEqual([]);
+      expect(D.uncommittedFiles('queue/A', on('own/name'), [{ id: 'B', branch: 'own/name' }])).toEqual([]);
+      // The prefix alone does not make it another task's: a track can switch to a branch it named itself.
+      for (const name of ['queue/A-wip', 'queue/B']) expect(D.uncommittedFiles('queue/A', on(name), [{ id: 'A' }, { id: 'C' }]), name).toBeNull();
+      expect(D.uncommittedFiles('queue/A', on('queue/B'))).toBeNull();
     });
 
     it('asks as today: an architecture finding beside it, a refusal by the owner, and the hard ceiling', () => {

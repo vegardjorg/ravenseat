@@ -46,16 +46,16 @@ describe('plan gate in the CLI', () => {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      return { code: 0, out, data: json ? JSON.parse(out.trim().split('\n').pop() ?? 'null') : null };
+      return { code: 0, out, err: '', data: json ? JSON.parse(out.trim().split('\n').pop() ?? 'null') : null };
     } catch (e) {
-      const x = e as { status: number; stdout: string };
+      const x = e as { status: number; stdout: string; stderr: string };
       let data = null;
       try {
         data = JSON.parse(String(x.stdout ?? '').trim().split('\n').pop() ?? 'null');
       } catch {
         data = null;
       }
-      return { code: x.status, out: String(x.stdout ?? ''), data };
+      return { code: x.status, out: String(x.stdout ?? ''), err: String(x.stderr ?? ''), data };
     }
   };
   const entry = () => JSON.parse(readFileSync(join(folder, 'plans.json'), 'utf8')).entries[0];
@@ -140,5 +140,36 @@ describe('plan gate in the CLI', () => {
     expect(entry().category).toBeUndefined();
     expect(run(['plan', 'edit', 'PL-EX-1', '--field', 'category=security,for-prod', '--field', 'priority_reason=Rule 3.', '--set-by', 'owner']).code).toBe(0);
     expect(entry().now_category).toEqual(['security', 'for-prod']);
+  });
+
+  it('plan edit with several ids: one write, the entries rule 1 lifted named, all or nothing, and no id refused', () => {
+    const file = join(folder, 'plans.json');
+    const reg = JSON.parse(readFileSync(file, 'utf8'));
+    const base = { ...reg.entries[0], priority: 'later', priority_set_by: 'owner' };
+    reg.entries = ['PL-EX-1', 'PL-EX-2'].map((id) => ({ ...base, id }));
+    reg.entries.push({ ...base, id: 'PL-EX-3', priority_set_by: 'agent' });
+    writeFileSync(file, JSON.stringify(reg));
+    const entries = () => JSON.parse(readFileSync(file, 'utf8')).entries as { id: string; size: string; priority: string }[];
+
+    const plain = run(['plan', 'edit', 'PL-EX-1', 'PL-EX-2', 'PL-EX-1', '--field', 'size=M'], false);
+    expect(plain.code, plain.err).toBe(0);
+    expect(plain.out).toContain('Changed 2 of 2 entries');
+    expect(plain.out).not.toContain('lifted');
+    expect(entries().map((x) => x.size)).toEqual(['M', 'M', 'L']);
+
+    const lift = ['--field', 'priority=now', '--field', 'now_category=security', '--field', 'priority_reason=Rule 1.'];
+    const missing = run(['plan', 'edit', 'PL-EX-1', 'PL-NONE', ...lift]);
+    expect(missing.code).toBe(1);
+    expect(missing.data.error.join(' ')).toContain('PL-NONE');
+    expect(entries().map((x) => x.priority)).toEqual(['later', 'later', 'later']);
+
+    const lifted = run(['plan', 'edit', 'PL-EX-1', 'PL-EX-2', 'PL-EX-3', ...lift], false);
+    expect(lifted.code, lifted.err).toBe(0);
+    expect(lifted.out).toContain('Changed 3 of 3 entries (lifted to now/security by rule 1: PL-EX-1, PL-EX-2; shown in the inbox)');
+
+    const none = run(['plan', 'edit', '--field', 'size=S'], false);
+    expect(none.code).toBe(1);
+    expect(none.err).toContain('plan edit <id...>');
+    expect(entries().map((x) => x.size)).toEqual(['M', 'M', 'L']);
   });
 });
