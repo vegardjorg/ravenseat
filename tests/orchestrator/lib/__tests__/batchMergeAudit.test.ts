@@ -11,62 +11,18 @@
 // Temporary queues and repos only (QUEUE_FOLDER, QUEUE_GIT). Never the main repo.
 // =============================================================
 
-import { afterAll, describe, expect, it } from 'vitest';
-import { execFileSync, spawn } from 'node:child_process';
+import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
-import { seedQueue } from '../../__tests__/helpers/seedQueue';
+import { batchProject, linesOf, tempRepo, registerTempCleanup } from '../../__tests__/helpers/batchProject';
 
 const require = createRequire(import.meta.url);
 const BM = require('../../../../plugin/scripts/orchestrator/lib/batchMerge.js');
 
-type Task = Record<string, unknown> & { id: string; status: string };
-
-const QUEUE = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
-const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', '-c', 'core.autocrlf=false'];
-
-const temporary: string[] = [];
-afterAll(() => {
-  for (const m of temporary) {
-    try { fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); } catch { /* left for the OS */ }
-  }
-});
-
-/** spawnSync's result without blocking the worker. */
-function spawnAsync(cmd: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; timeout?: number }) {
-  const { timeout, ...rest } = options;
-  return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
-    // hermetic-env: options.env is required by this helper's signature and goes in through `rest` (every caller passes cleanEnv)
-    const child = spawn(cmd, args, { ...rest, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    const timer = timeout ? setTimeout(() => child.kill(), timeout) : null;
-    child.stdout.setEncoding('utf8').on('data', (d: string) => { stdout += d; });
-    child.stderr.setEncoding('utf8').on('data', (d: string) => { stderr += d; });
-    child.on('error', (e) => { if (timer) clearTimeout(timer); resolve({ status: null, stdout, stderr: stderr + String(e) }); });
-    child.on('close', (status) => { if (timer) clearTimeout(timer); resolve({ status, stdout, stderr }); });
-  });
-}
-
-/** The environment a child gets: the test identity, and none of the caller's GIT_* or QUEUE_* settings. */
-function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (/^(GIT_|QUEUE_|RAVENSEAT_)/.test(k)) continue;
-    env[k] = v;
-  }
-  return {
-    ...env,
-    GIT_AUTHOR_NAME: 'queue-test',
-    GIT_AUTHOR_EMAIL: 'queue-test@example.invalid',
-    GIT_COMMITTER_NAME: 'queue-test',
-    GIT_COMMITTER_EMAIL: 'queue-test@example.invalid',
-    ...extra,
-  };
-}
+const temporary = registerTempCleanup();
 
 /**
  * A temporary project on develop with tracks in review. `runner`: the injected gate (QUEUE_MERGE_RUNNING) red on a tip
@@ -74,34 +30,11 @@ function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
  * `baseFiles` are committed on develop before the tracks branch off.
  */
 function project({ extra = {}, runner = true, baseFiles = {} }: { extra?: Record<string, unknown>; runner?: boolean; baseFiles?: Record<string, string> } = {}) {
-  const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-bm-audit-')));
-  temporary.push(folder);
-  const repo = path.join(folder, 'repo');
-  fs.mkdirSync(repo);
-  const g = (args: string[]) =>
-    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv({}) }).trim();
+  const at = tempRepo('queue-bm-audit-', temporary);
+  const { folder, g } = at;
   g(['init', '-q', '-b', 'develop']);
-  const files = { 'shared.txt': 'base\n', ...baseFiles };
-  for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(repo, f), text);
-  g(['add', '--', ...Object.keys(files)]);
-  g(['commit', '-q', '-m', 'start']);
-  const tasks: Task[] = [];
-  // seedQueue validates each task as `add` would and writes the queue file the way the CLI does (SEED-QUEUE-2).
-  const writeQueue = () =>
-    seedQueue(folder, { tasks, projects: {}, now: '2026-01-01T00:00:00.000Z', extra: { limits: {}, next_migr: 3600 } });
-  writeQueue();
-  const configFile = path.join(folder, 'queue.config.json');
-  const cfg: Record<string, unknown> = {
-    baseBranch: 'develop', gates: { quick: ['node check.js'] }, baseGate: { enabled: false }, gateEvidence: { mode: 'off' },
-    identity: { allow: ['queue-test@example.invalid'] },
-    ...extra,
-  };
-  fs.writeFileSync(configFile, JSON.stringify(cfg));
   const steps = path.join(folder, 'steps.log');
-  const runnerFile = path.join(folder, 'runner.mjs');
-  fs.writeFileSync(
-    runnerFile,
-    [
+  const runnerText = [
       "import { spawnSync } from 'node:child_process';",
       "import fs from 'node:fs';",
       'export default ({ step, tip }) => {',
@@ -125,45 +58,9 @@ function project({ extra = {}, runner = true, baseFiles = {} }: { extra?: Record
       "  return { code: 0, out: 'ALL GREEN' };",
       '};',
       '',
-    ].join('\n'),
-  );
-  const env = cleanEnv({
-    QUEUE_FOLDER: folder,
-    QUEUE_CONFIG: configFile,
-    QUEUE_ROOT: folder,
-    QUEUE_GIT: repo,
-    QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
-    QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
-    QUEUE_LOAD: 'free=100,cpu=5',
-    QUEUE_WAIT: 'off',
-    QUEUE_GATE_QUEUE: 'off',
-    QUEUE_GATE_QUEUE_DIR: path.join(folder, 'gate-queue'),
-    RAVENSEAT_TEST_RUNS_LOG: path.join(folder, 'test-runs.jsonl'),
-    ...(runner ? { QUEUE_MERGE_RUNNING: runnerFile } : {}),
-  });
-  const run = async (...args: string[]) => {
-    const r = await spawnAsync(process.execPath, [QUEUE, ...args], { env, cwd: repo, timeout: 200_000 });
-    return { code: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
-  };
-  const ranSteps = () => (fs.existsSync(steps) ? fs.readFileSync(steps, 'utf8') : '').split('\n').filter(Boolean);
-  const find = (id: string) =>
-    (JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: Task[] }).tasks.find((t) => t.id === id) as Task;
-  /** A track in review: branch queue/<id> from develop with the files committed, its quick gate green on its tip. */
-  const track = (id: string, files: Record<string, string>) => {
-    g(['switch', '-q', '-c', `queue/${id}`, 'develop']);
-    for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(repo, f), text);
-    g(['add', '--', ...Object.keys(files)]);
-    g(['commit', '-q', '-m', `feat: ${id}`]);
-    g(['switch', '-q', 'develop']);
-    const tip = g(['rev-parse', `queue/${id}`]);
-    tasks.push({
-      id, title: `Task ${id}`, domain: 'dom', class: 'K', status: 'review', mission: `The mission for ${id}.`, value: 5,
-      depends_on: [], waiting_on: [], owned_files: Object.keys(files), started: '2026-01-01T00:00:00.000Z',
-      delivered: `2026-01-01T00:0${tasks.length}:00.000Z`, branch: `queue/${id}`, gate_check: { ok: true, tip },
-    } as Task);
-    writeQueue();
-    return tip;
-  };
+  ].join('\n');
+  const p = batchProject(at, { files: { 'shared.txt': 'base\n', ...baseFiles }, config: extra, runner: runnerText, injected: runner });
+  const ranSteps = () => linesOf(steps);
   /** base-health.json with one green record on the current develop tip (the base gate's guard then lets the batch go). */
   const seedGreenBase = () => {
     const tip = g(['rev-parse', 'develop']);
@@ -172,7 +69,7 @@ function project({ extra = {}, runner = true, baseFiles = {} }: { extra?: Record
     return tip;
   };
   const health = () => JSON.parse(fs.readFileSync(path.join(folder, 'base-health.json'), 'utf8'));
-  return { folder, repo, g, run, ranSteps, find, track, tasks, env, seedGreenBase, health };
+  return { ...p, ranSteps, seedGreenBase, health };
 }
 
 // ---- P0-1: run times from test-phases rows, redteam counted --------------------------------------------------------

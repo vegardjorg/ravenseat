@@ -12,8 +12,8 @@
 // Runs queue.mjs against a temporary queue (QUEUE_FOLDER) and repo (QUEUE_GIT) with an injected runner
 // (QUEUE_MERGE_RUNNING) for the gate and the file runs. Never the main repo.
 // =============================================================
-import { afterAll, describe, expect, it, vi } from 'vitest';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { describe, expect, it, vi } from 'vitest';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -21,6 +21,9 @@ import path from 'node:path';
 import { deflateSync, inflateSync } from 'node:zlib';
 import { createRequire } from 'node:module';
 import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
+import {
+  ID, MERGE_LOCK, QUEUE, cleanEnv as childEnv, findTask, gitIn, linesOf, queueVars, reviewTask, runScript, spawnAsync, registerTempCleanup, writeConfig, type Task,
+} from '../../__tests__/helpers/batchProject';
 
 const require = createRequire(import.meta.url);
 const BM = require('../../../../plugin/scripts/orchestrator/lib/batchMerge.js');
@@ -28,58 +31,14 @@ const RI = require('../../../../plugin/scripts/orchestrator/lib/reviewItems.js')
 const PB = require('../../../../plugin/scripts/orchestrator/lib/pushBatch.js');
 const G = require('../../../../plugin/scripts/orchestrator/lib/queueGit.js');
 
-type Task = Record<string, unknown> & { id: string; status: string };
-
-const QUEUE = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
-const MERGE_LOCK = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', 'mergeLock.js');
-const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', '-c', 'core.autocrlf=false'];
-
-/**
- * spawnSync's result, without blocking the worker (TEST-HEAVY-1): each test builds its own temporary project, so the
- * describes run concurrently and their queue.mjs children run side by side. `timeout` kills the child as spawnSync did.
- */
-function spawnAsync(cmd: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; timeout?: number; encoding?: string }) {
-  const { timeout, encoding: _encoding, ...rest } = options;
-  return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
-    // hermetic-env: options.env is required by this helper's signature and goes in through `rest` (every caller passes cleanEnv)
-    const child = spawn(cmd, args, { ...rest, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    const timer = timeout ? setTimeout(() => child.kill(), timeout) : null;
-    child.stdout.setEncoding('utf8').on('data', (d: string) => { stdout += d; });
-    child.stderr.setEncoding('utf8').on('data', (d: string) => { stderr += d; });
-    child.on('error', (e) => { if (timer) clearTimeout(timer); resolve({ status: null, stdout, stderr: stderr + String(e) }); });
-    child.on('close', (status) => { if (timer) clearTimeout(timer); resolve({ status, stdout, stderr }); });
-  });
-}
 // The tests wait on child processes, not on this worker's CPU: more of them at once than vitest's default 5. Read when
 // the run starts, after this file is collected; reset by vitest after the file. LOAD-3 (owner 11.12): 6, not 32 (see
 // queueBaseGate.test.ts: 32 at once in the heavy files reached about 575 node processes and 1 GB free).
 vi.setConfig({ maxConcurrency: 3 });
 
-const temporary: string[] = [];
-afterAll(() => {
-  for (const m of temporary) {
-    try { fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); } catch { /* left for the OS */ }
-  }
-});
-
-/** The environment a child gets: the test identity, and none of the caller's GIT_* or QUEUE_* settings. */
-function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (/^(GIT_|QUEUE_)/.test(k)) continue;
-    env[k] = v;
-  }
-  return {
-    ...env,
-    GIT_AUTHOR_NAME: 'queue-test',
-    GIT_AUTHOR_EMAIL: 'queue-test@example.invalid',
-    GIT_COMMITTER_NAME: 'queue-test',
-    GIT_COMMITTER_EMAIL: 'queue-test@example.invalid',
-    ...extra,
-  };
-}
+const temporary = registerTempCleanup();
+/** The caller's RAVENSEAT_* go through to the children here, unlike in the other batch merge tests. */
+const cleanEnv = (extra: Record<string, string>) => childEnv(extra, { keepRavenseat: true });
 
 // ---- A track's commit without a process (TEST-TOP-SLOW-2) ---------------------------------------------------------------
 // track() ran five git calls (switch, add, commit, switch, rev-parse) with execFileSync: on Windows 0.1 to 0.2 s each, and
@@ -156,8 +115,7 @@ function project(extra: Record<string, unknown> = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-batch-'));
   temporary.push(folder);
   const repo = path.join(folder, 'repo');
-  const g = (args: string[]) =>
-    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv({}) }).trim();
+  const g = gitIn(repo, cleanEnv);
   copyRepo(repo, { branch: 'develop', files: { 'shared.txt': 'base\n', 'CHANGELOG.md': '# Changelog\n\n## Unreleased\n' }, message: 'start', gitConfig: { 'gc.auto': '0', 'maintenance.auto': 'false' } });
   const start = g(['rev-parse', 'develop']);
   const tasks: Task[] = [];
@@ -167,14 +125,7 @@ function project(extra: Record<string, unknown> = {}) {
       JSON.stringify({ created: '2026-01-01T00:00:00.000Z', limits: {}, next_migr: 3600, resolved: [], tasks }),
     );
   writeQueue();
-  const configFile = path.join(folder, 'queue.config.json');
-  const cfg: Record<string, unknown> = {
-    baseBranch: 'develop', gates: { quick: ['node check.js'] }, baseGate: { enabled: false }, gateEvidence: { mode: 'off' },
-    identity: { allow: ['queue-test@example.invalid'] },
-    ...extra,
-  };
-  for (const [k, v] of Object.entries(cfg)) if (v === null) delete cfg[k];
-  fs.writeFileSync(configFile, JSON.stringify(cfg));
+  const configFile = writeConfig(folder, Object.fromEntries(Object.entries(extra).map(([k, v]) => [k, v ?? undefined])));
   const steps = path.join(folder, 'steps.log');
   const runner = path.join(folder, 'runner.mjs');
   // The gate is red on a commit whose tree has broken.txt; the red file is test/broken.test.ts.
@@ -240,38 +191,18 @@ function project(extra: Record<string, unknown> = {}) {
       '',
     ].join('\n'),
   );
-  const env = cleanEnv({
-    QUEUE_FOLDER: folder,
-    QUEUE_CONFIG: configFile,
-    QUEUE_ROOT: folder,
-    QUEUE_GIT: repo,
-    QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
-    QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
-    QUEUE_MERGE_RUNNING: runner,
-    QUEUE_LOAD: 'free=100,cpu=5',
-    QUEUE_WAIT: 'off',
-    // MB-1: the run times of the cost verdict come from this file only, never the caller's log.
-    RAVENSEAT_TEST_RUNS_LOG: path.join(folder, 'test-runs.jsonl'),
-  });
-  const run = async (...args: string[]) => {
-    const r = await spawnAsync(process.execPath, [QUEUE, ...args], { env, cwd: repo, timeout: 120_000 });
-    return { code: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
-  };
+  const env = cleanEnv({ ...queueVars(folder, repo, configFile), QUEUE_MERGE_RUNNING: runner });
+  const run = (...args: string[]) => runScript([QUEUE, ...args], { env, cwd: repo, timeout: 120_000 });
   const ranSteps = () => {
-    const t = fs.existsSync(steps) ? fs.readFileSync(steps, 'utf8') : '';
+    const ran = linesOf(steps);
     fs.rmSync(steps, { force: true });
-    return t.split('\n').filter(Boolean);
+    return ran;
   };
-  const find = (id: string) =>
-    (JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: Task[] }).tasks.find((t) => t.id === id) as Task;
+  const find = (id: string) => findTask(folder, id);
   /** A track in review: branch queue/<id> from develop with the files committed, receive's gate green on its tip. */
   const track = (id: string, files: Record<string, string>) => {
     const tip = commitOnBranch(repo, `queue/${id}`, files, `feat: ${id}`);
-    tasks.push({
-      id, title: `Task ${id}`, domain: 'dom', class: 'K', status: 'review', mission: `The mission for ${id}.`, value: 5,
-      depends_on: [], waiting_on: [], owned_files: Object.keys(files), started: '2026-01-01T00:00:00.000Z',
-      delivered: `2026-01-01T00:0${tasks.length}:00.000Z`, branch: `queue/${id}`, gate_check: { ok: true, tip },
-    } as Task);
+    tasks.push(reviewTask(id, files, tip, tasks.length));
     writeQueue();
     return tip;
   };
@@ -1495,7 +1426,7 @@ describe('AUTO-BATCH r3: the run itself (cmdAutoBatchRun, temp repos) refuses wh
     );
     const autoRun = async (list: string[]) => {
       const r = await spawnAsync(process.execPath, [driver, 'merge', '--auto-batch-run', list.join(',')], {
-        encoding: 'utf8', env: { ...p.env, QUEUE_STUCK_PIGGYBACK: 'off' }, cwd: p.repo, timeout: 120_000,
+        env: { ...p.env, QUEUE_STUCK_PIGGYBACK: 'off' }, cwd: p.repo, timeout: 120_000,
       });
       return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
     };
