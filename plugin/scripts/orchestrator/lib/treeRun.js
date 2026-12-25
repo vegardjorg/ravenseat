@@ -295,8 +295,9 @@ function follow(known, list, at) {
  * work half done. The program runs on while the first list is read, and a process can start another one right before it
  * is ended, so the list is read again after every kill, until it shows nothing of the run. Only a process a list just
  * read shows as the run's own is ended, each by its own number (taskkill /T looks at the parent's number alone).
- * Returns false when the first list does not show the program (nothing is ended then); else `done(clean)` is called
- * once, with false when something may still run. The other options are the tests' own.
+ * Returns false when the first list does not show the program (nothing is ended then); else `done(clean, left)` is called
+ * once: `clean` false when something may still run, `left` the numbers of the known ones not seen gone. The other options
+ * are the tests' own.
  */
 function endProgramFirst(guardPid, done, { read = processTable, kill = (pid) => process.kill(pid, 'SIGKILL'), isAlive = alive, cleanupMs = CLEANUP_MS, everyMs = 100 } = {}) {
   let known = [];
@@ -324,7 +325,9 @@ function endProgramFirst(guardPid, done, { read = processTable, kill = (pid) => 
   let rounds = END_ROUNDS;
   const timer = setInterval(() => {
     const inTime = Date.now() < until;
-    if (inTime && known.some((k) => !k.gone && isAlive(k.pid))) return;
+    // Marked gone here, not at the next list: until then its number can go to another process, with children of its own.
+    known = known.map((k) => (k.gone || isAlive(k.pid) ? k : { ...k, gone: Date.now() }));
+    if (inTime && known.some((k) => !k.gone)) return;
     const seen = look();
     const living = known.filter((k) => !k.gone);
     if (seen && living.length && inTime) return; // found only now: it gets its moment too
@@ -333,7 +336,7 @@ function endProgramFirst(guardPid, done, { read = processTable, kill = (pid) => 
     rounds -= 1;
     if (!clean && rounds > 0) return;
     clearInterval(timer);
-    done(clean);
+    done(clean, living.map((k) => k.pid));
   }, everyMs);
   return true;
 }
@@ -409,8 +412,9 @@ function supervise(timeoutMs, command, parentPid, meta = null) {
     });
   }
   const endProgram = () => {
-    holding = endProgramFirst(child.pid, (clean) => {
-      if (!clean) say('Something this program started may still run: it could not be ended, or the process list could not be read.');
+    holding = endProgramFirst(child.pid, (clean, left) => {
+      const which = left.length ? ` (pid ${left.join(', ')})` : '';
+      if (!clean) say(`Something this program started may still run${which}: it could not be ended, or the process list could not be read.`);
       if (!exited) child.kill('SIGKILL');
       holding = false;
       end(1);

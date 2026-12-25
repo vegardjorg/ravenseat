@@ -218,43 +218,50 @@ describe('a hook past its time limit on Windows: whose process is whose, with fi
   type P = { pid: number; ppid: number; started: number };
   const TR = require('../../../../plugin/scripts/orchestrator/lib/treeRun.js') as {
     follow: (known: object[], list: P[], at: number) => { pid: number; gone?: number }[];
-    endProgramFirst: (guardPid: number, done: (clean: boolean) => void, o: object) => boolean;
+    endProgramFirst: (guardPid: number, done: (clean: boolean, left: number[]) => void, o: object) => boolean;
   };
   const p = (pid: number, ppid: number, started: number): P => ({ pid, ppid, started });
   const [guard, hook, child] = [p(10, 1, 1000), p(20, 10, 1100), p(30, 20, 1200)];
 
   /** Runs the end of a hook over the lists, one per read (null: unreadable; the last one repeats): what it ended. */
-  async function run(lists: (P[] | null)[], living: number[], cleanupMs = 0) {
+  async function run(lists: (P[] | null | (() => P[]))[], living: number[] | ((pid: number) => boolean), cleanupMs = 0) {
     const killed: number[] = [];
     let reads = 0;
+    let left: number[] = [];
     const clean = await new Promise<boolean | 'refused'>((resolve) => {
-      const started = TR.endProgramFirst(10, resolve, {
-        read: () => lists[Math.min(reads++, lists.length - 1)],
+      const started = TR.endProgramFirst(10, (ok, pids) => {
+        left = pids;
+        resolve(ok);
+      }, {
+        read: () => {
+          const list = lists[Math.min(reads++, lists.length - 1)];
+          return typeof list === 'function' ? list() : list;
+        },
         kill: (pid: number) => killed.push(pid),
-        isAlive: (pid: number) => living.includes(pid),
+        isAlive: (pid: number) => (typeof living === 'function' ? living(pid) : living.includes(pid)),
         cleanupMs,
         everyMs: 1,
       });
       if (!started) resolve('refused');
     });
-    return { killed, clean, reads };
+    return { killed, clean, reads, left };
   }
 
   it('a child the hook started while the first list was read is ended, also when no process known before lives', async () => {
     const late = p(40, 20, 1900);
-    expect(await run([[guard, hook], [late], [late], []], [])).toEqual({ killed: [20, 40], clean: true, reads: 4 });
+    expect(await run([[guard, hook], [late], [late], []], [40])).toEqual({ killed: [20, 40], clean: true, reads: 4, left: [] });
     // Started by the late one right before that was ended: the list after the kill shows it.
     const later = p(50, 40, 1950);
-    expect(await run([[guard, hook], [late], [late], [later], []], [])).toMatchObject({ killed: [20, 40, 50], clean: true });
+    expect(await run([[guard, hook], [late], [late], [later], []], [40, 50])).toMatchObject({ killed: [20, 40, 50], clean: true });
   });
 
   it('what the hook started gets its moment to clean up, and is not ended when it ends by itself', async () => {
-    expect(await run([[guard, hook, child], [child], []], [], 60_000)).toEqual({ killed: [20], clean: true, reads: 3 });
+    expect(await run([[guard, hook, child], [child], []], [], 60_000)).toEqual({ killed: [20], clean: true, reads: 3, left: [] });
   });
 
   it('an older process whose dead parent had the number of the guard or the hook is never ended', async () => {
     const old = [p(60, 10, 500), p(61, 20, 600), p(62, 61, 1500)];
-    expect(await run([[guard, hook, child, ...old], [child, ...old], [child, ...old], old], [30])).toEqual({ killed: [20, 30], clean: true, reads: 4 });
+    expect(await run([[guard, hook, child, ...old], [child, ...old], [child, ...old], old], [30])).toEqual({ killed: [20, 30], clean: true, reads: 4, left: [] });
   });
 
   it('a number that went to another process: neither that process nor its children are ended', async () => {
@@ -267,11 +274,32 @@ describe('a hook past its time limit on Windows: whose process is whose, with fi
     expect(TR.follow(known, [p(71, 30, 2500), p(72, 30, 1999)], 3000).map((k) => k.pid)).toEqual([10, 20, 30, 72]);
   });
 
+  it('a child that ends early in the cleanup is marked gone at once, so a later process with its number has no children of ours', async () => {
+    const sibling = p(31, 20, 1300);
+    let polls = 0;
+    let after = 0; // a moment after the poll that found 30 dead
+    const isAlive = (pid: number) => {
+      if (pid === 71) return true;
+      if (pid !== 31) return false;
+      polls += 1;
+      if (polls === 2) {
+        const t = Date.now();
+        while (Date.now() <= t); // the next millisecond, so the order of the two times is sure
+        after = Date.now();
+      }
+      return polls < 3;
+    };
+    // 30 went to another process, which started 71 and ended too, all while 31 still cleaned up.
+    const r = await run([[guard, hook, child, sibling], [child, sibling], () => [p(71, 30, after)]], isAlive, 2000);
+    expect(after).toBeGreaterThan(0);
+    expect(r).toEqual({ killed: [20], clean: true, reads: 3, left: [] });
+  });
+
   it('a list that cannot be read ends nothing: not the first, and not a later one', async () => {
-    expect(await run([null], [])).toEqual({ killed: [], clean: 'refused', reads: 1 });
+    expect(await run([null], [])).toEqual({ killed: [], clean: 'refused', reads: 1, left: [] });
     expect(await run([[p(20, 10, 1100)]], [])).toMatchObject({ killed: [], clean: 'refused' }); // the guard is not in it
     const r = await run([[guard, hook, child], null], [30]);
-    expect(r).toMatchObject({ killed: [20], clean: false });
+    expect(r).toMatchObject({ killed: [20], clean: false, left: [30] }); // named, not ended
     // One that can be read again after that is used.
     expect(await run([[guard, hook, child], null, null, [child], []], [30])).toMatchObject({ killed: [20, 30], clean: true });
   });
