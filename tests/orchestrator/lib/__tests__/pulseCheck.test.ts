@@ -297,6 +297,78 @@ const { autoReentryStep, autoUnblockStep } = await import('../../../../plugin/sc
 const ACT = (await import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs')) as any;
 const AUT = require('../../../../plugin/scripts/orchestrator/lib/autonomy.js') as any;
 
+describe('MERGE-BUSY-REST-1: busyTrees sees the worktree under another name, and a cut name holds no other worktree', () => {
+  const T = require('../../../../plugin/scripts/orchestrator/lib/tidy.js') as any;
+  const WIN = process.platform === 'win32';
+  let top = '';
+  let repo = '';
+  const tree = (name: string) => path.join(repo, '.claude', 'worktrees', name);
+  beforeEach(() => {
+    top = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-busy-')));
+    repo = path.join(top, 'repo');
+    for (const n of ['agent-a1', 'agent-a12', 'other-b']) fs.mkdirSync(path.join(tree(n), 'tests'), { recursive: true });
+    fs.symlinkSync(tree('agent-a1'), path.join(top, 'short'), WIN ? 'junction' : 'dir');
+  });
+  afterEach(() => {
+    T.removeLinkOnly(path.join(top, 'short'));
+    fs.rmSync(top, { recursive: true, force: true });
+  });
+  /** The tasks a live run with this command, started in `cwd`, holds: T-1 has agent-a1, T-2 agent-a12, T-3 other-b. */
+  const held = (command: string, { cwd = repo, rows = [] as object[] } = {}) => {
+    const folder = fs.mkdtempSync(path.join(top, 'data-'));
+    fs.mkdirSync(path.join(folder, 'runs'));
+    fs.writeFileSync(path.join(folder, 'runs', 'heavy-x1.json'), JSON.stringify({ id: 'heavy-x1', command: 'heavy', args: ['--now', '--', command], keyCwd: cwd, cwd, startedAt: new Date().toISOString(), hardSec: 600 }));
+    fs.writeFileSync(path.join(folder, 'runs', 'heavy-x1.pid'), String(process.pid));
+    const block = (p: string, branch: string) => `worktree ${p.replace(/\\/g, '/')}\nHEAD ${'a'.repeat(40)}\nbranch refs/heads/${branch}\n`;
+    const list = [block(repo, 'main'), block(tree('agent-a1'), 'queue/T-1'), block(tree('agent-a12'), 'queue/T-2'), block(tree('other-b'), 'queue/T-3')].join('\n');
+    const tasks = ['T-1', 'T-2', 'T-3'].map((id) => ({ id, branch: `queue/${id}` }));
+    return [...ACT.busyTrees(tasks, { folder, worktrees: () => list, tipOf: () => null, rows }).keys()];
+  };
+
+  it('a run that names the worktree by a relative path, a junction or the long path prefix holds its merge, and only its', () => {
+    const rel = held('npx vitest run --root ../agent-a1 a.test.ts', { cwd: tree('other-b') });
+    expect(rel).toEqual(['T-1', 'T-3']); // T-3: the run was started in it
+    for (const command of [
+      'npx vitest run --root=../short/tests a.test.ts',
+      `npx vitest run --root "${path.join(top, 'short')}"`,
+      'cd .claude/./worktrees/agent-a1 && npx vitest run a.test.ts',
+      ...(WIN ? [`npx vitest run --root \\\\?\\${path.join(top, 'short')}`] : []),
+    ])
+      expect(held(command), command).toEqual(['T-1']);
+    expect(held('npx vitest run', { cwd: path.join(top, 'short', 'tests') })).toEqual(['T-1']);
+    expect(held('npx vitest run --root ../elsewhere a.test.ts')).toEqual([]);
+  });
+
+  it('the cleanup after a merge keeps the folder for the same run (lib/tidy.js busyRun)', () => {
+    const row = (command: string, cwd: string) => ({ cfg: {}, rows: [{ pid: -1, kind: 'heavy', command, cwd }] });
+    expect(T.busyRun(tree('agent-a1'), row('npx vitest run --root ../agent-a1', tree('other-b')))).toMatch(/^a live heavy run/);
+    expect(T.busyRun(tree('agent-a1'), row('npx vitest run --root ../short', repo))).toMatch(/^a live heavy run/);
+    expect(T.busyRun(tree('agent-a12'), row('npx vitest run --root ../short', repo))).toBeNull();
+  });
+
+  it('a cut name that fits several worktrees holds only the one it surely names', () => {
+    const abs = (name: string) => `npx vitest run --root ${tree(name)}`;
+    expect(held(`${abs('agent-a')}…`)).toEqual([]); // agent-a1 or agent-a12
+    expect(held(`${abs('agent-a1')}…`)).toEqual(['T-1']);
+    expect(held(`${abs('oth')}…`)).toEqual(['T-3']);
+    expect(held(`${abs('agent-a12')}${path.sep}te…`)).toEqual(['T-2']);
+    // The same for a relative path.
+    const from = path.join(repo, '.claude');
+    expect(held('npx vitest run --root worktrees/agent-a…', { cwd: from })).toEqual([]);
+    expect(held('npx vitest run --root worktrees/oth…', { cwd: from })).toEqual(['T-3']);
+    // The gate queue's row of the same run has the whole path.
+    const rows = [{ pid: 2 ** 30, kind: 'heavy', command: `${abs('agent-a')}…`, cwd: repo, worktrees: ['.claude/worktrees/agent-a12'] }];
+    expect(held(`${abs('agent-a')}…`, { rows })).toEqual(['T-2']);
+  });
+
+  it('a path that cannot be resolved is compared as text, as before', () => {
+    fs.rmSync(tree('agent-a1'), { recursive: true });
+    expect(held(`npx vitest run --root ${tree('agent-a1')}/tests`)).toEqual(['T-1']);
+    expect(held('npx vitest run --root ../agent-a1', { cwd: path.join(repo, '.claude', 'worktrees', 'gone') })).toEqual(['T-1']);
+    expect(held('npx vitest run https://example.invalid/agent-a1 //no-such-host/agent-a1')).toEqual([]);
+  });
+});
+
 describe('PULSE-WIRING-TEST-1: autoReentryStep (cli/pulseCheck.mjs) around lib/reentryAutoResume.js runStep', () => {
   let folder = '';
   beforeEach(() => {

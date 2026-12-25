@@ -1,0 +1,1 @@
+Fixed: `run --once --auto-merge` also waits while a test run uses the task's worktree, a run that names the worktree by a relative path or a link is seen, and a long command that was cut no longer holds the merge of another task

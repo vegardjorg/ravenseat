@@ -187,27 +187,61 @@ function liveRuns(cfg, env = process.env) {
   }
 }
 
-/** Does a row's command name the worktree? Any spelling of the path: the part from .claude/worktrees/ on is compared. */
-function commandNames(command, wtPath) {
+/**
+ * Does a row's command name the worktree? Any spelling of the path: the part from .claude/worktrees/ on is compared.
+ * lib/waitMode.js shownCommand cuts a long command and ends it with an ellipsis: a cut path counts as this one, but not
+ * when it fits one of `others` (the paths of the other worktrees) too, since it then names neither for sure.
+ */
+function commandNames(command, wtPath, others = []) {
   const plain = (s) => String(s ?? '').replace(/[\\/]+/g, '/').toLowerCase();
   const root = '.claude/worktrees/';
-  const full = plain(wtPath);
-  const at = full.lastIndexOf(root);
-  const name = at < 0 ? full : full.slice(at);
+  const nameOf = (p) => {
+    const full = plain(p);
+    const at = full.lastIndexOf(root);
+    return at < 0 ? full : full.slice(at);
+  };
+  const name = nameOf(wtPath);
   const text = plain(command);
   if (new RegExp(`${escapeRe(name)}(?![\\w.-])`).test(text)) return true;
-  // lib/waitMode.js shownCommand cuts a long command and ends it with an ellipsis: a cut path counts as this one.
   const cut = text.endsWith('…') ? text.slice(text.lastIndexOf(root), -1) : '';
-  return cut.length > root.length && cut.startsWith(root) && name.startsWith(cut);
+  if (cut.length <= root.length || !cut.startsWith(root) || !name.startsWith(cut)) return false;
+  return !others.map(nameOf).some((other) => other !== name && other.startsWith(cut));
+}
+
+/**
+ * MERGE-BUSY-REST-1: does a word of the command, read from the run's folder `cwd`, lead into the worktree: a relative path,
+ * a junction, an 8.3 short name or the \\?\ prefix? Both sides are resolved by lib/pathKey.js key; a path that does not
+ * exist is compared as text. A cut last word counts by commandNames' rule. A network path is not looked up (it can hang).
+ */
+function commandLeadsTo(command, cwd, wtPath, others = []) {
+  const PK = require('./pathKey.js');
+  const text = String(command ?? '');
+  const tree = PK.key(wtPath);
+  const quoted = [...text.matchAll(/"([^"]*)(?:"|$)|'([^']*)(?:'|$)/g)].map((m) => m[1] ?? m[2]);
+  for (const raw of new Set([...quoted, ...text.split(/[\s"'`;|&<>()=]+/)])) {
+    const cut = raw.endsWith('…') && text.endsWith(raw);
+    const word = (cut ? raw.slice(0, -1) : raw).replace(/^[\\/]{2}[?.][\\/](?=[A-Za-z]:)/, '');
+    if (!word || /^(?:-|[\\/]{2})/.test(word) || (typeof cwd !== 'string' && !path.isAbsolute(word))) continue;
+    for (const p of PK.localPaths(word, cwd ?? path.parse(word).root)) {
+      const at = PK.key(p);
+      if (at === tree || at.startsWith(`${tree}/`)) return true;
+      if (!cut || /(?:^|[\\/])\.{0,2}$/.test(word)) continue;
+      const start = `${PK.key(path.dirname(p)).replace(/\/$/, '')}/${PK.key(path.basename(p), { real: false }).split('/').pop()}`;
+      const fits = (key) => key.startsWith(start) && !key.slice(start.length).includes('/');
+      if (fits(tree) && !others.map((o) => PK.key(o)).some((o) => o !== tree && fits(o))) return true;
+    }
+  }
+  return false;
 }
 
 /**
  * WT-BUSY-1: why a live run of the gate queue still needs this worktree, or null. A run needs it when it was started in
  * it (cwd), its command names it, or it is a run of the task whose branch the worktree has. Only the queue's own live
  * rows count (pid and heartbeat, lib/gateQueue.js), so a dead run never keeps a folder. Reads files only, never waits.
- * `rows` and `cfg` are for the tests.
+ * `others`: the paths of the project's other worktrees, when the caller knows them (commandNames); without them a cut
+ * name that may be this worktree keeps it. `rows` and `cfg` are for the tests.
  */
-function busyRun(wtPath, { branch = null, cfg = undefined, rows = null } = {}) {
+function busyRun(wtPath, { branch = null, cfg = undefined, rows = null, others = [] } = {}) {
   let c = cfg;
   if (c === undefined) {
     try {
@@ -223,7 +257,8 @@ function busyRun(wtPath, { branch = null, cfg = undefined, rows = null } = {}) {
     if (typeof r.cwd === 'string' && within(r.cwd, wtPath)) return true;
     // `worktrees`: the paths of the whole command (cli/heavy.mjs worktreePaths); `command` is cut.
     const named = [r.command, ...(Array.isArray(r.worktrees) ? r.worktrees : [])];
-    return named.some((c) => commandNames(c, wtPath)) || (!!track && r.track === track && r.project === project);
+    if (named.some((c) => commandNames(c, wtPath, others)) || (!!track && r.track === track && r.project === project)) return true;
+    return commandLeadsTo(r.command, r.cwd, wtPath, others);
   });
   return run ? `a live ${run.kind ?? 'test'} run (pid ${run.pid}) still uses it; the next sweep after the run removes it` : null;
 }
