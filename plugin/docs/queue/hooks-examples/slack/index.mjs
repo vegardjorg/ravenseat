@@ -7,7 +7,7 @@
 //   a batch without       a look: sends what waits, then reads the threads of the open questions and prints the replies as
 //                         { inbox, cursor }. Ravenseat decides what they do: it knows the paired user, the codes and the ids used. What
 //                         came of them is in the next batch, as `replies`.
-//   queue.idle            one message with counts only. It does not touch the state file, since a look may be running.
+//   queue.idle            one message with counts only. It reads the state file but never writes it, since a look may be running.
 // It prints nothing but that, so it can answer as you within the list in plugins.md, and never push or run a command.
 //
 // WHO: only the user you paired. A batch never says who that is, so the plugin learns it from the first reply to a message.
@@ -17,7 +17,7 @@
 // Ravenseat has saved the cursor printed with it (pending), so a reply it did not take is read again.
 // THE LIMIT: Slack counts the reads of all threads together, about 50 a minute for an app in the workspace it was made in. A look reads
 // at most READS_MAX pages, the thread that has waited longest first, a second apart: 28 a minute at most.
-// ONE THREAD THAT FAILS never stops the others. It is tried again in its turn, and its line is logged once.
+// ONE THREAD OR MESSAGE THAT FAILS never stops the others. It is tried again in its turn, and its line is logged once.
 // If Slack took a message but its answer was lost, that message is sent once more: twice is better than never.
 //
 // THE STATE is in .ravenseat/slack/state.json: the paired user's Slack id and the texts shown and not yet shown. The folder ignores
@@ -42,10 +42,15 @@ const REQUEST_MS = 5_000;
 const GAP_MS = 1_000; // Slack asks for at most one message a second in a channel, and one call a second of a method
 const READS_MAX = 7; // calls for replies in one look: 4 looks a minute give 28
 const DOWN_MAX = 2; // so many threads without an answer, and none with one: Slack is down
+const AGAIN_MS = 60_000; // the first wait before a message that got no answer is sent again; it doubles each time, to
+const AGAIN_MAX_MS = 5 * 60_000; // this. Slack may have taken it, so each try can be one more message
+const NOTE_FAILS = 5; // and a note is given up after this many
 const PAGE = 200;
 const WAIT_UNKNOWN_SEC = 60; // a 429 that names no time; Slack counts in minutes
 const WAITS_QUIET = 2; // so many in a row are normal; the next one is logged, once
 const WAITS_APART_MS = 10 * 60_000; // longer than this between two of them, and it is a new row
+const WAIT_LONG_SEC = 10 * 60; // one wait longer than this is logged at once
+const WORKSPACE_FULL = 'message_limit_exceeded'; // it is about the workspace, so another app does not help
 const MESSAGES_MAX = 50; // as many messages as Ravenseat takes in one answer
 const ANSWER_BYTES = 60_000; // under the 64 KB of one answer
 const REPLY_MAX = 2_000; // the longest text Ravenseat takes
@@ -56,17 +61,22 @@ const ITEMS_MAX = 300;
 const NOTES_MAX = 100;
 const ASKED_MAX = 200;
 
-/** Everything that can be printed about a failure. */
+/** The background reader gives the plugin the environment it was itself started with. */
+const RESTART = 'restart the background reader (see plugins.md).';
+
+/** Everything that can be printed about a failure. hooks.log keeps 300 characters of a line. */
 export const LINES = {
   down: () => 'slack: Slack does not answer. It is tried again by itself.',
-  token: (why) => `slack: Slack refuses the bot token (${why}). Copy it again from your app, under OAuth & Permissions, and set ${ENV_TOKEN}.`,
-  scope: (scope) => `slack: the app lacks the scope ${scope}. Add it under OAuth & Permissions and install the app again.`,
-  channel: (why) => `slack: the bot is not in the channel, or ${ENV_CHANNEL} is wrong (${why}). In a private channel, type /invite and the bot's name.`,
+  token: (why) => `slack: Slack refuses the bot token (${why}). Copy it again from your app, under OAuth & Permissions, set ${ENV_TOKEN}, then ${RESTART}`,
+  scope: (scope) => `slack: the app lacks ${scope}. Add it under OAuth & Permissions and install the app again.`,
+  channel: (why) => `slack: the bot is not in the channel, or ${ENV_CHANNEL} is wrong (${why}). In a private channel, type /invite and the bot's name. After a change of ${ENV_CHANNEL}, ${RESTART}`,
   refused: (why) => `slack: Slack refuses a request (${why}).`,
   update: (why) => `slack: Slack did not change a message (${why}). A question that is answered can still look open there.`,
   limit: (why) => `slack: Slack keeps telling this app to wait (${why}), so answers come late. Use an app made in this workspace, for this project only.`,
-  noToken: () => `slack: ${ENV_TOKEN} is not set where the queue runs, or it is not a bot token (xoxb-).`,
-  noChannel: () => `slack: ${ENV_CHANNEL} is not set where the queue runs, or it is not the ID of a user or a channel.`,
+  long: (secs) => `slack: Slack asks this app to wait ${Math.ceil(secs / 60)} minutes, so messages and answers come late. Until then, answer on the board.`,
+  full: (why) => `slack: the workspace sends too many messages (${why}). It is tried again by itself.`,
+  noToken: () => `slack: ${ENV_TOKEN} is not set where the queue runs, or it is not a bot token (xoxb-). Set it, then ${RESTART}`,
+  noChannel: () => `slack: ${ENV_CHANNEL} is not set where the queue runs, or it is not the ID of a user or a channel. Set it, then ${RESTART}`,
   noPower: () => 'slack: it does not have the power owner-answer, so it can take no answer. Add "may": ["owner-answer"] to its entry in queue.config.json.',
   noBatch: () => 'slack: the input is not a batch of events or a queue.idle event.',
   state: () => 'slack: its state file could not be read or saved.',
@@ -75,7 +85,7 @@ const lineOf = (e) => (LINES[e.kind] ?? LINES.refused)(e.why);
 const HOW_CHOICE = 'Reply in this thread with a number, or with your own words.';
 const HOW_ADVICE = 'Reply in this thread with your answer, or with ok to take the recommendation.';
 const HOW_TEXT = 'Reply in this thread with your answer.';
-const HELP = 'Each open question comes as a message of its own: reply in its thread.';
+const HELP = 'Each new question comes as a message of its own: reply in its thread. Those already open are on the board.';
 const GREETING = 'Ravenseat: to pair, run "ravenseat plugins pair slack" in your own terminal, and reply in this thread with the code it shows.';
 const ON_BOARD = 'Answer it on the board.';
 
@@ -111,12 +121,12 @@ export function plain(v) {
 /**
  * to: SLACK_CHANNEL as it was when the messages were sent. me: the bot's own user id. user: the paired user's id, or null.
  * pairing: the message to reply to with a pair code, or null. items: code -> a question shown or to be shown: { id, text, how, choices, note,
- * closed, dirty, tries }; dirty: Slack has not got it as it is now. An item that was sent, and pairing, is a thread: { channel, ts, oldest, readAt,
- * bad }; oldest: read up to here; bad: the line of the failure it has now, or null, also of a question Slack refuses to post. notes: messages to send: { text, about?, channel?, ts? },
- * with channel and ts in that thread. asked: message id -> { user, code, channel, ts } of a reply Ravenseat has not answered yet. pending: { cursor, marks } of the last answer, marks: the new `oldest`
+ * closed, dirty, tries, at }; dirty: Slack has not got it as it is now; at: it is not sent before this time. An item that was sent, and pairing, is a thread: { channel, ts, oldest, readAt,
+ * bad }; oldest: read up to here; bad: the line of the failure it has now, or null, also of a question Slack refuses to post. notes: messages to send: { text, about?, channel?, ts?,
+ * tries?, at?, fails? }, with channel and ts in that thread; fails: how many looks it failed in while Slack answered other calls. asked: message id -> { user, code, channel, ts } of a reply Ravenseat has not answered yet. pending: { cursor, marks } of the last answer, marks: the new `oldest`
  * of each thread. taken: the replies of the last batch, as text: after a look that failed they come again. notBefore: when a 429 ends.
  * trouble: the failure that was printed last. check: ask Slack again which bot this is, the token may be another one's. tell: lines to print once
- * each. unchanged: the line of the last chat.update when it was refused. limited: the row of 429s: { n, why, said }; said: it was logged.
+ * each. unchanged: the line of the last chat.update when it was refused. limited: the row of 429s: { n, why, long, said }; long: the seconds of a long one, or null; said: it was logged.
  */
 const EMPTY = {
   to: null, me: null, user: null, pairing: null, items: {}, notes: [], asked: {}, pending: null, taken: [], notBefore: 0, trouble: null,
@@ -263,7 +273,7 @@ function takeReply(state, r) {
 /** Another place or another bot: what is still open is sent again, and the old threads are left. */
 function startAgain(state) {
   const open = Object.entries(state.items).filter(([, x]) => !x.closed);
-  for (const [, x] of open) Object.assign(x, { channel: null, ts: null, bad: null, dirty: true });
+  for (const [, x] of open) Object.assign(x, { channel: null, ts: null, bad: null, dirty: true, at: 0 });
   Object.assign(state, { pairing: null, pending: null, items: Object.fromEntries(open) });
 }
 
@@ -271,7 +281,7 @@ function startAgain(state) {
 function takeBatch(state, { events, inbox, to }) {
   if (to && state.to !== to) {
     startAgain(state);
-    state.to = to;
+    Object.assign(state, { to, notBefore: 0, limited: null }); // the wait was for the other place
   }
   if (inbox) {
     if (state.pending && state.pending.cursor === inbox.cursor) for (const [key, ts] of Object.entries(state.pending.marks)) if (threadOf(state, key)) threadOf(state, key).oldest = ts;
@@ -322,16 +332,15 @@ const KINDS = {
 /** The failures of one message or one thread that waiting does not end. They say nothing about the others. */
 const FOR_GOOD = ['channel', 'refused'];
 
-/** The scope a refused call needs: Slack's own word, else the one the method takes. */
-function scopeOf(needed, method, channel) {
-  if (typeof needed === 'string' && /^[a-z]+:[a-z.]+(,[a-z]+:[a-z.]+)*$/.test(needed) && needed.length < 100) return needed;
-  if (method !== 'conversations.replies') return 'chat:write';
-  return String(channel).startsWith('D') ? 'im:history' : 'groups:history';
+/** The scope a refused call needs: Slack's own word, else what the method takes. Which one a thread needs depends on the kind of channel. */
+function scopeOf(needed, method) {
+  if (typeof needed === 'string' && /^[a-z]+:[a-z.]+(,[a-z]+:[a-z.]+)*$/.test(needed) && needed.length < 100) return `the scope ${needed}`;
+  return method === 'conversations.replies' ? 'a history scope for this kind of channel' : 'the scope chat:write';
 }
 
 /**
  * One request. Slack answers 200 also when it refuses, so only `ok: true` counts as done.
- * @param {{ place: object, send: typeof fetch }} ctx
+ * @param {{ place: object, send: typeof fetch, answered: boolean }} ctx answered: Slack answered a call in this run, also when it was a no to that call
  * @param {'json'|'query'} as conversations.replies does not read a JSON body, so its arguments go in the address
  */
 async function call(ctx, method, args = {}, as = 'json') {
@@ -353,7 +362,10 @@ async function call(ctx, method, args = {}, as = 'json') {
   } catch {
     throw new Trouble('down'); // the error itself is never kept: it could hold what was sent
   }
-  if (status < 300 && answer?.ok === true) return answer;
+  if (status < 300 && answer?.ok === true) {
+    ctx.answered = true;
+    return answer;
+  }
   const code = typeof answer?.error === 'string' && /^[a-z_]{1,60}$/.test(answer.error) ? answer.error : null;
   if (status === 429 || KINDS[code] === 'wait') {
     const after = Number(header);
@@ -361,12 +373,13 @@ async function call(ctx, method, args = {}, as = 'json') {
   }
   if (status >= 500) throw new Trouble('down');
   const kind = (code && KINDS[code]) || (code || status >= 400 ? 'refused' : 'down');
-  throw new Trouble(kind, { why: kind === 'scope' ? scopeOf(answer.needed, method, args.channel) : (code ?? `HTTP ${status}`) });
+  if (kind === 'gone' || FOR_GOOD.includes(kind)) ctx.answered = true;
+  throw new Trouble(kind, { why: kind === 'scope' ? scopeOf(answer.needed, method) : (code ?? `HTTP ${status}`) });
 }
 
-/** Posts one message, in the thread of `ts` when it is given. The text is escaped already. Returns where it is. */
+/** Posts one message, in the thread of `ts` when it is given. The text is escaped already, and no * or _ in it is formatting. Returns where it is. */
 async function post(ctx, channel, text, ts = null) {
-  const r = await call(ctx, 'chat.postMessage', { channel, text, ...(ts ? { thread_ts: ts } : {}), parse: 'none', unfurl_links: false, unfurl_media: false });
+  const r = await call(ctx, 'chat.postMessage', { channel, text, ...(ts ? { thread_ts: ts } : {}), parse: 'none', mrkdwn: false, unfurl_links: false, unfurl_media: false });
   if (typeof r.ts !== 'string' || typeof r.channel !== 'string') throw new Trouble('down');
   return { channel: r.channel, ts: r.ts, oldest: r.ts, readAt: 0, bad: null };
 }
@@ -377,8 +390,8 @@ const tell = (state, line) => void (state.tell.includes(line) || state.tell.push
 /** Sends or changes the message of a question. */
 async function sendItem(ctx, state, item) {
   const text = `${item.text}\n\n${item.note ?? item.how}`;
+  item.tries += 1; // one that fails goes behind the others
   if (!item.ts) {
-    item.tries += 1; // one Slack refuses goes behind the others
     Object.assign(item, await post(ctx, state.to, text));
   } else {
     let line = null;
@@ -390,31 +403,50 @@ async function sendItem(ctx, state, item) {
     });
     if (line && line !== state.unchanged) tell(state, line);
     state.unchanged = line;
+    item.bad = null;
   }
   item.dirty = false;
 }
 
 /**
  * Sends what waits, one message a second, for at most SEND_MS. Each is saved as sent at once. It ends at a question Slack refuses for
- * good, and returns that failure: its line is logged once, and the question is tried again behind the others.
+ * good, and returns that failure: its line is logged once, and the question is tried again behind the others. One that got no answer is
+ * put in ctx.failed, and the next is tried: after DOWN_MAX of them in a row the sending ends.
  */
 async function sendWaiting(ctx, state, paired) {
-  for (let first = true; ; first = false) {
-    const [note] = state.notes;
+  const due = (x) => !ctx.failed.includes(x) && !(x.at > ctx.now());
+  let row = 0;
+  /** No answer: is it this message or Slack? The end of the look knows. */
+  const noAnswer = (x, e) => {
+    if (e.kind !== 'down') return false;
+    ctx.failed.push(x);
+    row += 1;
+    return true;
+  };
+  for (let first = true; row < DOWN_MAX; first = false) {
+    const byTries = (a, b) => (a.tries ?? 0) - (b.tries ?? 0);
+    const [note] = state.notes.filter(due).sort(byTries);
     const greet = !note && !paired && !state.pairing;
-    const item = Object.values(state.items).filter((x) => x.dirty).sort((a, b) => a.tries - b.tries)[0];
+    const [item] = Object.values(state.items).filter((x) => x.dirty && due(x)).sort(byTries);
     if ((!note && !greet && !item) || ctx.now() - ctx.began >= SEND_MS) return null;
     if (!first) await ctx.sleep(GAP_MS);
     if (note) {
-      await post(ctx, note.channel ?? state.to, note.text, note.ts).catch((e) => {
+      try {
+        note.tries = (note.tries ?? 0) + 1;
+        await post(ctx, note.channel ?? state.to, note.text, note.ts);
+        row = 0;
+      } catch (e) {
+        if (noAnswer(note, e)) continue;
         if (!['refused', 'gone'].includes(e.kind) && !(note.ts && e.kind === 'channel')) throw e; // else it can never be sent
-      });
-      state.notes.shift();
+      }
+      state.notes.splice(state.notes.indexOf(note), 1);
     } else if (greet) state.pairing = await post(ctx, state.to, GREETING);
     else {
       try {
         await sendItem(ctx, state, item);
+        row = 0;
       } catch (e) {
+        if (noAnswer(item, e)) continue;
         if (!FOR_GOOD.includes(e.kind)) throw e;
         const line = lineOf(e);
         if (!Object.values(state.items).some((x) => x.bad === line)) tell(state, line);
@@ -424,6 +456,25 @@ async function sendWaiting(ctx, state, paired) {
     }
     await ctx.save(state);
   }
+  return null;
+}
+
+/**
+ * The messages that got no answer in this look, when Slack answered another call: it is about them. Each waits longer before it is sent again,
+ * a question's line is logged once, and a note is given up in the end.
+ */
+function blameMessages(ctx, state) {
+  for (const x of ctx.failed) {
+    x.at = ctx.now() + Math.min(AGAIN_MS * 2 ** (x.tries - 1), AGAIN_MAX_MS);
+    if (state.notes.includes(x)) {
+      x.fails = (x.fails ?? 0) + 1;
+      continue;
+    }
+    const line = LINES.down();
+    if (state.trouble !== line && !Object.values(state.items).some((i) => i.bad === line)) tell(state, line);
+    x.bad = line;
+  }
+  state.notes = state.notes.filter((n) => !(n.fails >= NOTE_FAILS));
 }
 
 // ---- What you write -------------------------------------------------------------------------------------------------------
@@ -577,8 +628,9 @@ async function readThreads(ctx, state, got, paired) {
 
 /** Slack asks to wait: until when, and how many times in a row it did. A call that worked in between does not end the row. */
 function noteWait(state, e, now) {
-  if (!state.limited || now > state.notBefore + WAITS_APART_MS) state.limited = { n: 0, why: e.why, said: false };
+  if (!state.limited || now > state.notBefore + WAITS_APART_MS) state.limited = { n: 0, why: e.why, long: null, said: false };
   state.limited.n += 1;
+  if (e.after > WAIT_LONG_SEC && !state.limited.long) Object.assign(state.limited, { long: e.after, said: false });
   state.notBefore = now + e.after * 1000;
 }
 
@@ -595,6 +647,8 @@ async function look(ctx, state, { paired, cursor }) {
   const refused = await sendWaiting(ctx, state, paired).catch(failed);
   // One that may not write may still read. In the other cases the next call would fail too.
   const read = ['wait', 'down', 'token'].includes(trouble?.kind) ? false : await readThreads(ctx, state, got, paired).catch(failed);
+  if (ctx.failed.length && ctx.answered) blameMessages(ctx, state);
+  else if (ctx.failed.length) trouble ??= new Trouble('down');
   // A refused question fails the look only when no thread was read, since after a failed look the next one comes later.
   if (refused && !read) trouble ??= refused;
   trim(state);
@@ -615,8 +669,16 @@ export function idleText(e) {
 }
 
 /** The queue.idle event. As slack-queue-idle it always ends well: a message that failed is one note in hooks.log. */
-async function idle(e, ctx, to) {
+async function idle(e, ctx, to, file) {
   const note = (text) => ({ code: 0, out: { note: text } });
+  const late = (secs) => note(`slack: Slack asks to wait ${secs} s, so the message that the queue is idle was not sent.`);
+  let state = EMPTY;
+  try {
+    state = readState(file);
+  } catch {
+    // It only says if a wait is running: without it the message is sent.
+  }
+  if (state.to === to && ctx.now() < state.notBefore) return late(Math.ceil((state.notBefore - ctx.now()) / 1000));
   for (let again = false; ; again = true) {
     try {
       await post(ctx, to, idleText(e));
@@ -624,7 +686,7 @@ async function idle(e, ctx, to) {
     } catch (err) {
       if (!(err instanceof Trouble)) throw err;
       if (err.kind !== 'wait') return note(lineOf(err));
-      if (again || ctx.now() - ctx.began + err.after * 1000 >= RUN_MS) return note(`slack: Slack asks to wait ${err.after} s, so the message that the queue is idle was not sent.`);
+      if (again || ctx.now() - ctx.began + err.after * 1000 >= RUN_MS) return late(err.after);
       await ctx.sleep(err.after * 1000);
     }
   }
@@ -640,16 +702,16 @@ export async function run(batch, { env = process.env, dir = env.RAVENSEAT_PLUGIN
   const bad = (kind) => ({ code: 1, err: LINES[kind]() });
   const place = placeOf(env);
   const to = channelOf(env);
-  const ctx = { place, send, now, sleep, began: now(), reads: 0 };
+  const ctx = { place, send, now, sleep, began: now(), reads: 0, answered: false, failed: [] };
+  const file = path.resolve(dir, '..', '..', 'slack', 'state.json'); // dir is .ravenseat/hooks/slack
   if (batch?.schema === 'ravenseat.hook.v1' && batch.event === 'queue.idle') {
     if (!place || !to) return { code: 0, out: { note: LINES[place ? 'noChannel' : 'noToken']() } };
-    return idle(batch, ctx, to);
+    return idle(batch, ctx, to, file);
   }
   if (batch?.schema !== 'ravenseat.events.v1' || !Array.isArray(batch.events)) return bad('noBatch');
   const inbox = isMap(batch.inbox) ? batch.inbox : null;
   const looks = !batch.events.length;
   if (looks && !inbox) return bad('noPower');
-  const file = path.resolve(dir, '..', '..', 'slack', 'state.json'); // dir is .ravenseat/hooks/slack
   try {
     const state = readState(file);
     let saved = JSON.stringify(state);
@@ -675,11 +737,11 @@ export async function run(batch, { env = process.env, dir = env.RAVENSEAT_PLUGIN
       await ctx.save(state);
       return other ? { code: 0 } : { code: 1, err: line };
     };
-    /** Slack asked to wait. A row of them gets its line once: said again only until a look has worked, since that is one row in the log. */
+    /** Slack asked to wait. A row of them, or a long one, gets its line once: said again only until a look has worked, since that is one row in the log. */
     const waits = async () => {
-      const { n, why, said } = state.limited ?? { n: 0 };
-      const line = LINES.limit(why);
-      if (n <= WAITS_QUIET || (said && state.trouble !== line)) {
+      const { n, why, long, said } = state.limited ?? { n: 0 };
+      const line = long ? LINES.long(long) : why === WORKSPACE_FULL ? LINES.full(why) : LINES.limit(why);
+      if ((n <= WAITS_QUIET && !long) || (said && state.trouble !== line)) {
         await ctx.save(state);
         return { code: 0 };
       }

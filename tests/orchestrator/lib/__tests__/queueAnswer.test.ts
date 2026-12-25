@@ -607,14 +607,20 @@ it('the slack plugin: turned on, paired, a question sent, and a reply in its thr
     for await (const d of req) text += d;
     const url = new URL(String(req.url), 'http://127.0.0.1');
     const method = url.pathname.replace('/api/', '');
-    const args = text ? JSON.parse(text) : Object.fromEntries(url.searchParams);
+    // As Slack: this method reads only the address, the others only JSON that says it is JSON.
+    const isJson = String(req.headers['content-type']).startsWith('application/json');
+    const args = method === 'conversations.replies' ? Object.fromEntries(url.searchParams) : isJson ? JSON.parse(text) : {};
     calls.push({ method, ...args });
-    const result =
+    const result: Any =
       method === 'chat.postMessage'
         ? { channel: 'D1', ts: put({ user: 'U0BOT', bot_id: 'B1', text: args.text, thread_ts: args.thread_ts }).ts }
         : method === 'conversations.replies'
           ? { messages: messages.filter((m) => m.ts === args.ts || (m.thread_ts === args.ts && m.ts > args.oldest)) }
-          : { user_id: 'U0BOT' };
+          : method === 'auth.test'
+            ? { user_id: 'U0BOT' }
+            : method === 'chat.update'
+              ? {}
+              : { ok: false, error: 'unknown_method' };
     const known = req.headers.authorization === `Bearer ${token}`;
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(known ? { ok: true, ...result } : { ok: false, error: 'invalid_auth' }));
   });

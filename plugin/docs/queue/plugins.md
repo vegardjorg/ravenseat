@@ -247,16 +247,38 @@ PAGE_SHOTS_WIDTHS=1440,390
   It leads to your real `node_modules`, and a forced removal can empty that folder.
 - The app gets the same cleaned environment as the Playwright tests above. `PAGE_SHOTS_ENV` names the secrets it needs.
 
+### Run ravenseat in your own terminal
+
+`ravenseat` is found only inside Claude Code. Where a step below says your own terminal, open one in the project folder and write
+`node "<plugin folder>/scripts/orchestrator/ravenseat.mjs"` instead of `ravenseat`. In Claude Code, the `terminal` row of
+`ravenseat doctor` shows that line with the right folder.
+
+### Restart the background reader
+
+One background process in each project, the reader, runs the plugins that watch events: all the chat plugins, and others such as `jira`.
+It keeps the environment variables it was started with, also when it renews itself after some hours. So **a new or changed variable, such as
+a token, reaches a plugin only after the reader is restarted**. That holds for the first setup too, when another such plugin is on already:
+
+1. Set the variable for your user, in the settings window of the system, not on a command line.
+2. Run `ravenseat plugins disable <name>` for every plugin that watches events. `ravenseat plugins` shows which are on.
+3. Wait 1 minute, so that the old reader has ended.
+4. Restart the board and Claude Code, and VS Code if you use its terminal. Each of them can start a reader with its own old variables.
+5. Open a new terminal in the project and run `ravenseat plugins enable <name>` for the same plugins.
+6. `disable` took the power away: for a chat plugin that brings answers, add `"may": ["owner-answer"]` in `queue.config.json` again.
+
+The pairing stays. A question that was asked while the plugin was off is not sent: answer it on the board.
+
 ### Telegram
 
 `telegram` sends each owner question to your private chat with the bot, with its choices as buttons and the recommended one
 marked. Tap a choice, or reply to the message with your own words. A proposed task comes with an Approve button. Set it up:
 
 1. In Telegram, open **@BotFather**, send `/newbot` and choose a name. It gives you a token.
-2. Set `TELEGRAM_BOT_TOKEN` to that token where the queue runs, never in a file in the project.
+2. Set `TELEGRAM_BOT_TOKEN` to that token as an environment variable for your user, never in a file in the project. Open a new terminal.
+   A new or changed token counts only after you [restart the background reader](#restart-the-background-reader).
 3. Run `ravenseat plugins enable telegram`.
 4. In `queue.config.json`, add `"may": ["owner-answer"]` to the plugin's entry under `hooks`, `question.opened`.
-5. Run `ravenseat plugins pair telegram` in your own terminal. It shows a code.
+5. Run `ravenseat plugins pair telegram` in [your own terminal](#run-ravenseat-in-your-own-terminal). It shows a code.
 6. Open the chat with your bot, tap Start and send the code within 10 minutes. The bot says that you are paired.
 
 - **Commands:** `/status`, `/pause` (no new starts), `/resume` and `/add <title>`, a proposal with the mission on the lines after
@@ -281,13 +303,17 @@ marked. Tap a choice, or reply to the message with your own words. A proposed ta
 message, with a number or your own words, and that is your answer. Make your own app, in your own workspace:
 
 1. Open `https://api.slack.com/apps?new_app=1`, choose to make the app from a manifest, pick your workspace and paste the text below.
+   Then click **Next** and **Create**.
 2. Under **OAuth & Permissions**, click **Install to Workspace**, then **Allow**. A workspace can ask an administrator first.
-3. Copy the bot token there (`xoxb-...`) and set `SLACK_BOT_TOKEN` to it where the queue runs, never in a file in the project.
-4. In Slack, open your own profile and its menu, choose **Copy member ID**, and set `SLACK_CHANNEL` to that id (`U...`).
+3. Copy the bot token there (`xoxb-...`) and set `SLACK_BOT_TOKEN` to it as an environment variable for your user, never in a file in the
+   project. A new or changed one counts only after you [restart the background reader](#restart-the-background-reader).
+4. In Slack, open your own profile and its menu, choose **Copy member ID**, and set `SLACK_CHANNEL` to that id (`U...`) in the same way.
+   Open a new terminal.
 5. Run `ravenseat plugins enable slack`, then `ravenseat plugins test slack`: the app writes to you that the queue is idle.
 6. In `queue.config.json`, add `"may": ["owner-answer"]` to the plugin's entry under `hooks`, `question.opened`.
 7. The app now writes a message about pairing, when the queue or the board next runs a command.
-8. Run `ravenseat plugins pair slack` in your own terminal, and reply in the thread of that message with the code within 10 minutes.
+8. Run `ravenseat plugins pair slack` in [your own terminal](#run-ravenseat-in-your-own-terminal), and reply in the thread of that message
+   with the code within 10 minutes. From then on each new question is sent. Those already open are on the board.
 
 ```json
 {
@@ -297,14 +323,15 @@ message, with a number or your own words, and that is your answer. Make your own
     "app_home": { "home_tab_enabled": false, "messages_tab_enabled": true, "messages_tab_read_only_enabled": false },
     "bot_user": { "display_name": "ravenseat", "always_online": false }
   },
-  "oauth_config": { "scopes": { "bot": ["chat:write", "groups:history", "im:history"] } },
+  "oauth_config": { "scopes": { "bot": ["chat:write", "im:history"] } },
   "settings": { "org_deploy_enabled": false, "socket_mode_enabled": false, "token_rotation_enabled": false }
 }
 ```
 
 - **Use a direct message or a private channel.** The question texts are sent there, and everyone in a channel can read them. A
   private channel has its id (`C...` or `G...`) at the end of its address in the browser. Set `SLACK_CHANNEL` to it, and type
-  `/invite @ravenseat` there. A public channel is not advised, and the app then needs the scope `channels:history` too.
+  `/invite @ravenseat` there. The app then needs the scope `groups:history` too: add it under **OAuth & Permissions** and install the app
+  again. A public channel is not advised, and needs `channels:history` instead.
 - **Everyone makes their own app.** To read replies and history, Slack gives an app 50 calls a minute or more in the workspace it
   was made in, but only 1 call a minute and 15 messages in any other. So do not share yours. Two projects with one app share the
   limit: make one each. When you change to the token of another app, which cannot read the old messages, the open
@@ -322,7 +349,7 @@ message, with a number or your own words, and that is your answer. Make your own
 - While Slack is down, the questions wait and come when it answers again. If Slack took a message but its answer was lost on the way,
   that message comes twice: reply to the newest.
 - When a scope is missing, the token is wrong or the bot is not in the channel, one line in `hooks.log` says which. So it does when
-  Slack will not change a message, or keeps telling the app to wait. One thread that cannot be read does not stop the others.
+  Slack will not change a message, or keeps telling the app to wait, or asks once for more than 10 minutes. One thread or message that fails does not stop the others.
 - To pair another user, run `ravenseat plugins unpair slack` first, then pair again.
 - Slack user and message ids and the shown texts are kept in `.ravenseat/slack/`, which git ignores. The plugin never writes the token to a
   file, a log or an error. `ravenseat plugins remove slack` leaves that folder, so delete it yourself when you no longer want it.
