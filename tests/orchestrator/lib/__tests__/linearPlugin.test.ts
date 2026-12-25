@@ -54,6 +54,8 @@ function setup() {
     ],
     pageSize: 50,
     down: null as null | 'timeout' | { status: number; body: unknown },
+    /** The answer to every call for one issue, by its id. */
+    broken: {} as Record<string, 'timeout' | { status: number; body: unknown }>,
     requests: [] as Req[],
     commands: [] as string[][],
     moves: [] as [string, string][],
@@ -72,8 +74,9 @@ function setup() {
   const send = async (_url: string, init: { body: string }) => {
     const req = JSON.parse(init.body) as Req;
     s.requests.push(req);
-    if (s.down === 'timeout') throw Object.assign(new Error(`timed out with ${KEY}`), { name: 'TimeoutError' });
-    if (s.down) return reply(s.down.status, s.down.body);
+    const bad = s.down ?? s.broken[req.variables.id];
+    if (bad === 'timeout') throw Object.assign(new Error(`timed out with ${KEY}`), { name: 'TimeoutError' });
+    if (bad) return reply(bad.status, bad.body);
     const { query: q, variables: v } = req;
     if (q.includes('issueUpdate')) {
       s.moves.push([v.id, v.input.stateId]);
@@ -469,6 +472,81 @@ describe('when Linear does not do what is asked', () => {
     s.down = null;
     expect((await s.look()).code).toBe(0);
     expect(s.moves).toEqual([[uuid(1), 'done']]);
+  });
+
+  /** The issues that were asked about since the requests were last emptied. */
+  const askedFor = (s: { requests: Req[] }) => s.requests.filter((r) => r.query.includes('states(')).map((r) => r.variables.id);
+
+  it.each([
+    ['HTTP 500', { status: 500, body: {} }, 'Linear answered HTTP 500'],
+    ['no answer', 'timeout' as const, 'no answer from Linear (TimeoutError)'],
+    ['no JSON data', { status: 200, body: null }, 'Linear answered something other than JSON data'],
+    ['Forbidden', { status: 200, body: { errors: [{ extensions: { type: 'Forbidden' } }] } }, 'Linear refused the key: LINEAR_API_KEY is wrong, has expired or may not do this'],
+  ])('one issue that always fails (%s): the one behind it is updated in the same round, the log names the failing one, and it is moved when it works again', async (_name, answer, why) => {
+    const s = setup();
+    s.issue(1);
+    s.issue(2);
+    await s.look();
+    s.broken[uuid(1)] = answer;
+    for (const t of s.tasks) t.status = 'running';
+    await s.changed('LIN-ENG-1', 'LIN-ENG-2');
+    expect(s.moves).toEqual([[uuid(2), 'doing']]);
+    s.issue(3);
+    const said = [];
+    for (let i = 0; i < 8; i++) said.push(await s.look());
+    expect(s.tasks.map((t) => t.id)).toContain('LIN-ENG-3');
+    expect(said.map((r) => r.err).filter(Boolean)).toEqual([`linear: ENG-1 was not moved after 5 tries, and is tried again once an hour: ${why}`]);
+    s.requests.length = 0;
+    expect((await s.look()).code).toBe(0);
+    expect(askedFor(s)).toEqual([]);
+    expect((await s.look(60)).err, 'the line is said once').toBe('');
+    s.broken = {};
+    await s.look(60);
+    expect(s.moves).toEqual([[uuid(2), 'doing'], [uuid(1), 'doing']]);
+  });
+
+  it('two issues in a row that fail end the round, and the ones behind them come first at the next look', async () => {
+    const s = setup();
+    for (let n = 1; n <= 4; n++) s.issue(n);
+    await s.look();
+    for (const n of [1, 2]) s.broken[uuid(n)] = { status: 500, body: {} };
+    for (const t of s.tasks) t.status = 'running';
+    s.requests.length = 0;
+    await s.look(60);
+    expect(askedFor(s)).toEqual([uuid(1), uuid(2)]);
+    expect(s.moves).toEqual([]);
+    await s.look();
+    expect(s.moves).toEqual([[uuid(3), 'doing'], [uuid(4), 'doing']]);
+  });
+
+  it.each([
+    ['HTTP 401', { status: 401, body: {} }, /refused the key/],
+    ['an authentication error', { status: 400, body: { errors: [{ extensions: { type: 'AuthenticationError' } }] } }, /refused the key/],
+    ['the rate limit', { status: 429, body: {} }, /rate limit/],
+  ])('a refused login or the rate limit stops the round at once, and uses up no try (%s)', async (_name, answer, why) => {
+    const s = setup();
+    s.issue(1);
+    s.issue(2);
+    await s.look();
+    s.broken[uuid(1)] = answer;
+    for (const t of s.tasks) t.status = 'running';
+    s.requests.length = 0;
+    const r = await s.look(60);
+    expect([r.code, r.err]).toEqual([1, expect.stringMatching(why)]);
+    expect(askedFor(s)).toEqual([uuid(1)]);
+    expect(s.moves).toEqual([]);
+    expect(s.links()[uuid(1)]).toMatchObject({ want: 'started' });
+    expect(s.links()[uuid(1)]).not.toHaveProperty('refused');
+  });
+
+  it('changes while Linear is down use up no tries: the state is sent at the first look that works', async () => {
+    const s = await imported();
+    s.task('LIN-ENG-1').status = 'running';
+    s.down = { status: 503, body: {} };
+    for (let i = 0; i < 8; i++) await s.changed('LIN-ENG-1');
+    s.down = null;
+    expect(await s.look()).toMatchObject({ code: 0, err: '' });
+    expect(s.moves).toEqual([[uuid(1), 'doing']]);
   });
 
   it('the team has no state of the needed type: one clear line, nothing is guessed', async () => {

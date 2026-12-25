@@ -41,11 +41,14 @@ const TITLE_MAX = 160;
 const TYPES = { picked: 'started', running: 'started', review: 'started', done: 'completed', cancelled: 'canceled' };
 const ENDED = ['completed', 'canceled', 'duplicate'];
 
-/** A failure whose message is safe to print. stop: other work would fail too; wait: no failure, only the limit of this run. */
+/**
+ * A failure whose message is safe to print. stop: other work would fail too; one: when the call was for one issue, the next
+ * issue may still work; wait: no failure, only the limit of this run.
+ */
 class Quiet extends Error {
-  constructor(message, { stop = false, wait = false } = {}) {
+  constructor(message, { stop = false, one = false, wait = false } = {}) {
     super(message);
-    Object.assign(this, { stop, wait });
+    Object.assign(this, { stop, one, wait });
   }
 }
 const reason = (e) => (e instanceof Quiet ? e.message : `it failed (${e?.code ?? e?.name ?? 'error'})`);
@@ -136,17 +139,19 @@ async function gql(ctx, query, variables) {
       return null; // no JSON: judged by the status below
     });
   } catch (e) {
-    throw new Quiet(`no answer from Linear (${e?.name ?? 'error'})`, { stop: true });
+    throw new Quiet(`no answer from Linear (${e?.name ?? 'error'})`, { stop: true, one: true });
   }
   const errors = Array.isArray(body?.errors) ? body.errors : [];
   // Linear's page names extensions.code ("RATELIMITED"), its own client reads extensions.type ("Ratelimited").
   const said = errors.flatMap((x) => [x?.extensions?.code, x?.extensions?.type]).map((v) => String(v ?? '').replace(/[\s_]/g, '').toLowerCase());
   const is = (...names) => names.some((n) => said.includes(n));
   if (res.status === 429 || is('ratelimited')) throw new Quiet("Linear's rate limit is reached", { stop: true });
-  if (res.status === 401 || res.status === 403 || is('authenticationerror', 'forbidden')) throw new Quiet(`Linear refused the key: ${ENV_KEY} is wrong, has expired or may not do this`, { stop: true });
-  if (!res.ok) throw new Quiet(`Linear answered HTTP ${res.status}`, { stop: res.status >= 500 });
+  const login = res.status === 401 || is('authenticationerror');
+  // Forbidden without that can be about one issue only, such as one in a team the key may not change.
+  if (login || res.status === 403 || is('forbidden')) throw new Quiet(`Linear refused the key: ${ENV_KEY} is wrong, has expired or may not do this`, { stop: true, one: !login });
+  if (!res.ok) throw new Quiet(`Linear answered HTTP ${res.status}`, { stop: res.status >= 500, one: true });
   if (errors.length) throw new Quiet('Linear answered with an error');
-  if (!isMap(body?.data)) throw new Quiet('Linear answered something other than JSON data', { stop: true });
+  if (!isMap(body?.data)) throw new Quiet('Linear answered something other than JSON data', { stop: true, one: true });
   return body.data;
 }
 
@@ -255,8 +260,13 @@ async function wantedOf(id, link, ctx) {
   return TYPES[task?.status] ?? null;
 }
 
-/** Looks up the tasks that may have changed, then moves their issues. What is not done stays in the link file. */
-async function follow(ctx) {
+/**
+ * Looks up the tasks that may have changed, then moves their issues. What is not done stays in the link file. An issue that
+ * fails does not stop the ones behind it, but two in a row end the round: then it is likely Linear itself. After TRIES looks
+ * it is tried once an hour, or given up when Linear said no to the move itself. place: placeOf of a look, null for an event,
+ * which counts no try while Linear is down, or an hour without it could use them all up.
+ */
+async function follow(ctx, place) {
   const links = Object.entries(ctx.data.links);
   for (const [id, link] of links.filter(([, l]) => l.check)) {
     try {
@@ -272,8 +282,12 @@ async function follow(ctx) {
     }
   }
   await ctx.save(); // before anything is sent: a run that is stopped now loses no change
-  // One that is still to be looked up may have a newer state than the one that waits.
-  for (const [id, link] of links.filter(([, l]) => l.want && !l.check)) {
+  // One that is still to be looked up may have a newer state than the one that waits. Those that failed most come last, so
+  // two that always fail never keep the others from their turn.
+  const tried = ([, l]) => l.refused ?? 0;
+  const due = links.filter((x) => x[1].want && !x[1].check && (place?.all || tried(x) < TRIES)).sort((a, b) => tried(a) - tried(b));
+  let failed = 0; // in a row
+  for (const [id, link] of due) {
     if (ctx.left() <= 0) break;
     if (ctx.synced.has(id)) {
       settle(link);
@@ -281,15 +295,18 @@ async function follow(ctx) {
     }
     try {
       await move(id, link, ctx);
+      failed = 0;
     } catch (e) {
-      if (!(e instanceof Quiet) || e.stop) {
+      if (e?.stop && !e.one) {
         ctx.problem(reason(e));
         break;
       }
-      link.refused = (link.refused ?? 0) + 1;
-      if (link.refused < TRIES) continue;
-      ctx.tell(`${link.issue} was not moved after ${TRIES} tries: ${reason(e)}`);
-      settle(link);
+      if (place || !e?.stop) link.refused = (link.refused ?? 0) + 1;
+      if (e instanceof Quiet && !e.stop && link.refused >= TRIES) {
+        ctx.tell(`${link.issue} was not moved after ${TRIES} tries: ${reason(e)}`);
+        settle(link);
+      } else if (link.refused === TRIES) ctx.tell(`${link.issue} was not moved after ${TRIES} tries, and is tried again once an hour: ${reason(e)}`);
+      if (++failed === 2) break;
     }
   }
 }
@@ -491,7 +508,7 @@ export async function main({
         problems.push(reason(e));
         works = !e?.stop;
       }
-    if (works) await follow(ctx);
+    if (works) await follow(ctx, place);
   } catch (e) {
     if (!isLook && !kept) {
       say(reason(e));
