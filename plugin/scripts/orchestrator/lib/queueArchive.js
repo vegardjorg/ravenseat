@@ -564,7 +564,7 @@ function restoreQuestions(queue, archived, ids) {
  * @param {{ folder: string, days: number|null, now?: number, save?: (files: object[]) => void, fsImpl?: object }} o
  *   save: where the files of the step go instead of the disk (cli/context.mjs write stages them in the same store
  *   transaction as queue.json, step 7: the files then change together or not at all)
- *   save receives [{ family, id?, text }] in write order (stepFiles)
+ *   save receives [{ family, id?, text }] (stepFiles); the store writes them by family and path, not in this order
  * @returns {{ moved: string[], questions: string[], restoredQuestions?: string[], error?: string }}
  *   questions: the resolved questions moved (see RESOLVED QUESTIONS in the header)
  */
