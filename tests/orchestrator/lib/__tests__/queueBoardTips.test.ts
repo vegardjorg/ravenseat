@@ -3079,6 +3079,25 @@ describe('The Learn coach', () => {
     expect(rule('.learn')).toMatch(/max-height: calc\([^;]*var\(--demo-height, 0px\)/);
   });
 
+  it('the open card leaves room below the decisions, and the ring on a filled button stands outside it', () => {
+    // jsdom has no layout, so the rules are read as text; the selector is tried on the page's own HTML.
+    const css = readFileSync(join(CLIENT, 'board.css'), 'utf8').replace(/\r\n/g, '\n');
+    const at = (selector: string) => css.indexOf(`\n${selector} {`);
+    const rule = (selector: string) => (at(selector) < 0 ? '' : css.slice(at(selector)).split('}')[0]);
+    const room = 'body:has(> .learn:not([hidden])) .board.decisions';
+    expect(rule(room)).toMatch(/\n\s*padding-bottom: var\(--learn-space\);/);
+    expect(css).toMatch(/\n\s*--learn-space: calc\(var\(--learn-width\) \+ var\(--distance-lg\)\);/);
+    const page = new DOMParser().parseFromString(readFileSync(join(CLIENT, 'index.html'), 'utf8'), 'text/html');
+    page.getElementById('board')!.classList.add('decisions');
+    expect(page.querySelectorAll(room)).toHaveLength(0);
+    page.getElementById('learn')!.removeAttribute('hidden');
+    expect([...page.querySelectorAll(room)]).toEqual([page.getElementById('board')]);
+    // The general ring is drawn inward; the filled button's rule comes after it and turns it outward.
+    expect(rule('.learn-target')).toMatch(/\n\s*outline-offset: -3px;/);
+    expect(rule('.button-filled.learn-target')).toMatch(/\n\s*outline-offset: 2px;/);
+    expect(at('.button-filled.learn-target')).toBeGreaterThan(at('.learn-target'));
+  });
+
   // LRN-2: the real lessons and the three ways in.
   type Step = { text: string; target?: string; view?: string; card?: boolean; doc?: string };
   type Lesson = { id: string; title: string; minutes: number; demo: boolean; steps: Step[] };
