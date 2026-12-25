@@ -97,6 +97,39 @@ describe('ownerMessages', () => {
     expect(CR.ownerMessages(rows, { fromStart: true })).toEqual(['fix this file', 'and this line']);
   });
 
+  // SMALL-2512-6 reviewer-security#2:M1: the row's origin decides who wrote it; the tags only when it has none.
+  describe('the origin of a row', () => {
+    const text = (t: string) => ({ type: 'text', text: t });
+    const reminder = '<system-reminder>hook text</system-reminder>';
+    const read = (rows: string[]) => CR.ownerMessages(rows.join('\n'), { fromStart: true, max: 20 });
+
+    it("a human row that starts with a system-reminder keeps the owner's text, in its own block or the same one", () => {
+      const human = { origin: { kind: 'human' } };
+      expect(
+        read([
+          user([text(reminder), text('own block')], human),
+          user(`${reminder}\nsame block`, human),
+          user([text('<ide_opened_file>a.ts</ide_opened_file>'), text('after an IDE tag')], human),
+          user('why does <system-reminder> show up here', human),
+          user(reminder, human),
+          user('<system-reminder>never closed', human),
+        ]),
+      ).toEqual(['own block', 'same block', 'after an IDE tag', 'why does <system-reminder> show up here']);
+    });
+
+    it.each(['ide_opened_file', 'teammate-message', 'command-name', 'system-reminder'])("a peer row that starts with <%s> is never the owner's", (tag) => {
+      expect(read([user([text(`<${tag}>x</${tag}>`), text('PEER TEXT')], { origin: { kind: 'peer' } })])).toEqual([]);
+    });
+
+    it("an untagged peer row, or an origin without a kind, is never the owner's", () => {
+      expect(read([user('PEER TEXT', { origin: { kind: 'peer' } }), user('NO KIND', { origin: {} })])).toEqual([]);
+    });
+
+    it('a row with no origin follows the tag rule', () => {
+      expect(read([user('plain'), user([text('<ide_selection>x</ide_selection>'), text('after a tag')]), user([text(reminder), text('UNTAGGED')])])).toEqual(['plain', 'after a tag']);
+    });
+  });
+
   it('keeps the total under the cap (newest kept first) and the block about 250 tokens at most', () => {
     const many = Array.from({ length: 8 }, (_, i) => user(`${i} ${'y'.repeat(300)}`)).join('\n');
     const m = CR.ownerMessages(many, { fromStart: true });
