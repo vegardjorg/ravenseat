@@ -280,9 +280,11 @@ function coveringTest(where, diff, isTest) {
     const head = /^a\/(\S+) b\/(\S+)/.exec(part);
     const p = head?.[2];
     if (!p || p === file || typeof isTest !== 'function' || !isTest(p)) continue;
-    const added = part
+    // The hunks only, so the "+++ b/<file>" header is left out and an added line that starts with "++" is not.
+    const hunks = part.search(/^@@ /m);
+    const added = (hunks < 0 ? '' : part.slice(hunks))
       .split('\n')
-      .filter((l) => l.startsWith('+') && !l.startsWith('+++'))
+      .filter((l) => l.startsWith('+'))
       .join('\n');
     if (p.split('/').pop().toLowerCase().includes(stem.toLowerCase()) || word.test(added)) return p;
   }

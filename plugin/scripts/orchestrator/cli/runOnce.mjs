@@ -75,13 +75,15 @@ export function launchedHeld(config, tasks, ids) {
 
 /**
  * The command that ends an open blocker: the answer for an owner block (its first open question; free text the track
- * wrote has no question id, so the answer goes with a new round), a fix round for a possible secret, else unblock.
+ * wrote has no question id, so the answer goes with a new round), a fix round for a possible secret, else unblock. An
+ * owner-question block without an open question (set by hand) is unblocked too: resume closes only a track's own.
  */
 function blockStep(queue, o, block, open) {
   if (block.code === 'secret-found') return `${CLI} resume ${o.id} --reason fix`;
   if (!['track-question', 'owner-question'].includes(block.code)) return `${CLI} unblock ${o.id}`;
   const asked = [...(Array.isArray(block.registered) ? block.registered : []), ...open].find((id) => !(queue.resolved ?? []).includes(id));
-  return asked ? `${CLI} resolve ${asked} --answer "..."` : `${CLI} resume ${o.id} --reason context --answer "..."`;
+  if (asked) return `${CLI} resolve ${asked} --answer "..."`;
+  return block.code === 'track-question' ? `${CLI} resume ${o.id} --reason context --answer "..."` : `${CLI} unblock ${o.id}`;
 }
 
 /**

@@ -625,6 +625,43 @@ describe('items before the merge, closed without a commit (IN-10 #44, FB-1 #72, 
     expect(mission).toContain('reviewer#1:L2 src/c.ts:1');
     expect(p.find(restId).bonus).toBeUndefined();
   });
+
+  it('a rest task parked between the pick and the edit gives a "Not closed" line, no stack trace, and the finding stays open', () => {
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const finding = { key: 'reviewer#1:L1', code: 'L1', severity: 'L', mark: 'defer', class: 'other', file: 'lib/E.ts', line: 7, text: 'a low of its own', status: 'open', disposition: null, reviewer: 'reviewer', round: 1 };
+    q.tasks.push({ ...q.tasks[0], id: 'E', branch: 'queue/E', status: 'review', owned_files: ['lib/E.ts'], review_items: [finding] });
+    fs.writeFileSync(file, JSON.stringify(q));
+    const before = p.find('A-RV1');
+    // Another command parks it right before this one takes the queue lock: the pick is made, the edit is not.
+    const preload = path.join(p.folder, 'park-at-lock.cjs');
+    fs.writeFileSync(
+      preload,
+      [
+        "const fs = require('node:fs');",
+        'const { mkdirSync } = fs;',
+        'let done = false;',
+        'Error.stackTraceLimit = 50;',
+        'fs.mkdirSync = (dir, ...rest) => {',
+        "  if (!done && String(dir).endsWith('.lockState') && new Error().stack.includes('toBatch')) {",
+        '    done = true;',
+        `    const file = ${JSON.stringify(file)};`,
+        "    const q = JSON.parse(fs.readFileSync(file, 'utf8'));",
+        "    q.tasks.find((t) => t.id === 'A-RV1').parked = { from: '2026-12-01T00:00:00.000Z', reason: 'later' };",
+        '    fs.writeFileSync(file, JSON.stringify(q));',
+        '  }',
+        '  return mkdirSync(dir, ...rest);',
+        '};',
+        '',
+      ].join('\n'),
+    );
+    const r = p.run(['review-item', 'E', '--defer-all-L'], p.folder, { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require "${preload.replace(/\\/g, '/')}"`.trim() });
+    expect(r.code, r.all).toBe(1);
+    expect(r.error).toContain('Not closed: could not add to A-RV1 (it is parked). The findings stay open on E; run the step again.');
+    expect(r.error).not.toMatch(/^\s+at /m);
+    expect((p.find('E').review_items as { status: string }[]).map((x) => x.status)).toEqual(['open']);
+    expect(p.find('A-RV1')).toEqual({ ...before, parked: { from: '2026-12-01T00:00:00.000Z', reason: 'later' } });
+  });
 });
 
 // REST-PROPOSED-1 (owner 22.12): a rest task the queue makes by itself starts as proposed, so the owner sees it first.

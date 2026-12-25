@@ -84,6 +84,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A hook that passes its time limit is ended together with everything it started, and on Windows a gate program written as `./name` that cmd cannot start is reported as a gate that cannot start, not as a red gate.
 - With the `slack` plugin, one thread that never loads or one question Slack refuses no longer delays your answers in the other threads.
 - One Linear issue that always fails no longer holds back the ones after it: they are updated in the same round, and `hooks.log` names the one that fails after 5 tries.
+- After a fix round, changes git cannot read give the reviewers the whole diff instead of an empty one; a deferred finding whose rest task was just parked, held or filled stays open with one clear line; a finding a reviewer names as both fixed and doubtful stays open; the owner messages given back after a compaction are only the owner's own, also when Claude Code put a reminder first.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.

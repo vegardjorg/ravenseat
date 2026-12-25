@@ -133,7 +133,16 @@ function ownerMessages(text, { fromStart = false, max = OWNER_MAX, each = OWNER_
     // A tool result or any other block is not the owner's words; an image is skipped, the text beside it is kept.
     if (e.parts && e.parts.some((p) => p.kind !== 'text' && !(p.kind === 'other' && p.type === 'image'))) continue;
     // Block by block: a hook text after the owner's own (behind an image, say) is dropped, not taken as the message's end.
-    const own = e.parts ? e.parts.filter((p) => p.kind === 'text').map((p) => String(p.text ?? '')) : [String(e.text ?? '')];
+    let own = e.parts ? e.parts.filter((p) => p.kind === 'text').map((p) => String(p.text ?? '')) : [String(e.text ?? '')];
+    // The row's origin says who wrote it (as in approval/transcript.js, pushBatch.js and skillGuard.js): only "human" is
+    // the owner, whatever tag another row starts with (a peer session's message). In the owner's row, text after a
+    // reminder in the same block is kept too.
+    const origin = e.raw?.origin;
+    if (origin != null) {
+      if (origin.kind !== 'human') continue;
+      own = own.map((x) => (NOT_OWNER.test(x) ? (require('./approvalAsk.js').ownerTextOutsideFrames(x) ?? '') : x));
+    } else if (/^\s*<system-reminder[\s>]/i.test(own[0] ?? '')) continue; // no origin: the tag tells, the untagged blocks go too
+    // Any other tag drops only its own block: the owner's text comes after an IDE tag (ide_opened_file).
     const t = oneLine(own.filter((x) => !NOT_OWNER.test(x)).join(' '));
     if (!t) continue;
     found.push(cutMiddle(redacted(t), each));
