@@ -343,3 +343,65 @@ describe('writeContextPack on this repo', () => {
     expect(start.join('\n')).toContain('(+2 more in context-pack.md)');
   });
 });
+
+// LESS-CTXPACK-1: both forms share one body; these pin the answers of the sync form and what still differs.
+describe('writeContextPackSync and what it shares with writeContextPack', () => {
+  const root = path.resolve(__dirname, '..', '..', '..', '..');
+  const FILE = 'plugin/scripts/orchestrator/lib/fixRound.js';
+  const base = { root, track: 'CTX-TEST', owned: [FILE], history: false, timeLimitMs: 30_000 };
+  const inTemp = async (run: (dir: string) => unknown) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-pack-sync-'));
+    try {
+      await run(dir);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const packIn = (folder: string) => path.join(folder, 'context-pack.md');
+  const TIME = / \(made in \d+ ms: grep \d+ ms, scan \d+ ms, test names \d+ ms\)$/m;
+
+  it('writes the same map as the async form, and only the async form returns start and phases', () =>
+    inTemp(async (dir) => {
+      const a = await CP.writeContextPack({ ...base, folder: path.join(dir, 'a') });
+      // The sync form cleans the owned list: a backslash path and a repeat give one section.
+      const s = CP.writeContextPackSync({ ...base, owned: [FILE, FILE.replace(/\//g, '\\')], folder: path.join(dir, 's') });
+      expect(Object.keys(s).sort()).toEqual(['cut', 'file', 'ms']);
+      expect(s.file).toBe(packIn(path.join(dir, 's')));
+      expect(Object.keys(a).sort()).toEqual(['cut', 'file', 'ms', 'phases', 'start']);
+      expect(a.start.join('\n')).toContain(FILE);
+      const text = fs.readFileSync(s.file, 'utf8');
+      expect(text).toMatch(TIME);
+      expect(text).toContain('fixRoundSetup:');
+      expect(text).toContain('fixRound.test.ts');
+      expect(text.replace(TIME, '')).toBe(fs.readFileSync(a.file, 'utf8').replace(TIME, ''));
+    }), 60_000);
+
+  it('skipExisting leaves a file that is there as it is', () =>
+    inTemp((dir) => {
+      fs.writeFileSync(packIn(dir), 'old');
+      expect(CP.writeContextPackSync({ ...base, folder: dir, skipExisting: true })).toEqual({ file: packIn(dir), ms: 0, cut: [] });
+      expect(fs.readFileSync(packIn(dir), 'utf8')).toBe('old');
+      CP.writeContextPackSync({ ...base, folder: dir });
+      expect(fs.readFileSync(packIn(dir), 'utf8')).toContain(`## ${FILE}`);
+    }), 60_000);
+
+  it('answers { ms: 0, cut: [] } and writes nothing when no file is owned', () =>
+    inTemp((dir) => {
+      const folder = path.join(dir, 'track');
+      for (const owned of [undefined, [], ['']])
+        expect(CP.writeContextPackSync({ ...base, owned, folder })).toEqual({ ms: 0, cut: [] });
+      expect(fs.existsSync(folder)).toBe(false);
+    }));
+
+  it('both forms return an error, never throw, when the folder cannot be written', () =>
+    inTemp(async (dir) => {
+      const blocker = path.join(dir, 'a-file');
+      fs.writeFileSync(blocker, 'x');
+      const folder = path.join(blocker, 'track');
+      for (const r of [CP.writeContextPackSync({ ...base, folder }), await CP.writeContextPack({ ...base, folder })]) {
+        expect(Object.keys(r).sort()).toEqual(['cut', 'error', 'ms']);
+        expect(r.cut).toEqual([]);
+        expect(r.error).toMatch(/ENOTDIR|ENOENT|EEXIST/);
+      }
+    }), 60_000);
+});
