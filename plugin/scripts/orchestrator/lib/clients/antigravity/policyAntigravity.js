@@ -29,9 +29,9 @@
 // The line `ravenseat heavy` runs is judged as a line of its own (heavyLines).
 // So the shell shape rule (lib/orchShellRule.js, Claude Code's dialogs) does not hold here, guards.unreadCommand is followed as set,
 // and its gate run may record evidence. A word of a ravenseat call that is only known when the line runs is a deny (hidesBy).
-// A line that would record another client as the orchestrator's host is a deny in an Antigravity session (HOST-CLAIM-1,
-// claimsOtherHost), whatever the process list says. Its limits: a script file or a pipe that gives the words, and what the queue
-// starts by itself under a command that records nothing (the stuck sweep of add and edit).
+// While Antigravity is not the recorded host, a line of the main session that names the queue's CLI anywhere passes only as plain
+// reads or as `orchestrator pulse` with `--host antigravity` (HOST-CLAIM-1, claimsOtherHost), so it never records another client,
+// whatever the process list says. Its limit: a script file that runs the CLI, or words a program gets from a file or in pieces.
 // Accepted limits, for every session here: a push written in an unusual way (built from variables, or in a line that hands
 // its command to another program or a script file: xargs, npx or Start-Process with a variable, git for-each-repo) can pass.
 // So can a write of a state file in the body of a commit heredoc that opens in a comment COMMIT_HEREDOC does not see as one: a #
@@ -490,93 +490,119 @@ const hidesBy = (command) =>
     return words.some(built) || values.some((v) => !/^[\w.:@-]+$/.test(v));
   });
 
-/**
- * The queue's commands that record who the orchestrator's host is (cli/context.mjs pulseCursor), each with the arguments it does
- * so with. The last three run one of the others as a step of their own: merge (set, fill), wait --pulse and cloud collect (receive).
- */
-const HOST_RECORDS = {
-  orchestrator: (args) => args.includes('pulse'),
-  fill: () => true,
-  start: () => true,
-  receive: () => true,
-  set: () => true,
-  resume: (args) => args.length > 0,
-  'pulse-check': (args) => !args.includes('--stale'),
-  triage: (args) => ['--verdict', '--plan', '--execute'].some((flag) => args.includes(flag)),
-  merge: (args) => !args.includes('--plan'),
-  wait: (args) => args.some((w) => w.startsWith('--pulse')),
-  cloud: (args) => args[0] === 'collect',
+/** The queue's CLI named in a text (`ravenseat/` with more after it is only a folder), and as a file or program name. */
+const CLI_NAMED = /ravenseat(?![\w.-]*[\\/]+[\w.])|\b(?:queue|merge-track)\.mjs/i;
+const CLI_FILE = /^(?:ravenseat(?:\.\w+)?|(?:queue|merge-track)\.mjs)$/i;
+/** The CLI's read commands, each with the arguments it may have: none of them records a host or starts a command that does. */
+const HOST_READS = {
+  ...Object.fromEntries(['show', 'info', 'status', 'takeover', 'blockers', 'help'].map((name) => [name, /^/])),
+  orchestrator: /^(?:programs|--json|2>&1)$/,
+  decide: /^(?:--json|--full|--today|--max|\d+|2>&1)$/,
+  resolutions: /^(?:--unlogged|--json|2>&1)$/,
 };
-/** A variable that names the host, the session or the queue's folders for the CLI. */
-const HOST_NAMED = /RAVENSEAT_HOST/i;
-const QUEUE_NAMED = /QUEUE_(?:ROOT|FOLDER|FILE|CONFIG|SESSION)|(?:RAVENSEAT|CLAUDE)_PROJECT_DIR/i;
-const CHANGES_DIR = /^(?:(?:cd|chdir)(?:$|[.\\/~])|(?:pushd|popd|sl|(?:set|push|pop)-location)$)/i;
+/** Programs that start no CLI by a later word of their own, so `git -C $dir merge x` is ordinary. npm exec does. */
+const OTHER_PROGRAMS = new Set('git npm pnpm yarn cargo go dotnet docker kubectl make'.split(' '));
+const PACKAGE_EXEC = ['exec', 'x', 'dlx'];
+/** Programs that start the script or program in their first word that is no flag. */
+const STARTS = new Set('node nodejs bun deno tsx npx pnpx bunx start-process saps start bash sh zsh pwsh powershell cmd'.split(' '));
+/** What can make the CLI read another record than this project's live one, or record another: a claim, a folder, a stop with more after it. */
+const LEAVES_RECORD = new RegExp(
+  [
+    '--host', '--session', 'RAVENSEAT_HOST', 'QUEUE_(?:ROOT|FOLDER|FILE|CONFIG|SESSION)', '(?:RAVENSEAT|CLAUDE)_PROJECT_DIR', '--chdir', String.raw`\benv\b.*\s-\w*C`,
+    String.raw`orchestrator\s+stop\b[\s\S]*\S`,
+    // A cd to anything but a plain folder below this one.
+    String.raw`(?<![\w-])(?:cd|chdir|pushd|popd|sl|(?:set|push|pop)-location)(?![\w-])(?!\s+(?![^\s;&|]*\.\.)\w[\w.\\/-]*(?=[\s;&|]|$))`,
+  ].join('|'),
+  'i',
+);
 const hostDeny = (id) => ({
   kind: 'deny',
   rule: 'host-claim',
   guard: 'host',
   reason:
-    `host-guard: this line would record, or can record, another client than this session's as the orchestrator's host. Run instead: ravenseat orchestrator pulse --session "<name>" --host ${id} (two words, no "="). ` +
-    'After it the queue commands pass, each on its own line from the project folder, with no other --host, --session, RAVENSEAT_HOST, QUEUE_ variable or cd.',
+    `host-guard: this line names a queue command, or hides one, while the orchestrator's host is not recorded as ${id}, so it could record another client. Run instead: ravenseat orchestrator pulse --session "<name>" --host ${id} (alone, in these words). ` +
+    'Before that only plain reads pass (ravenseat show, info, status, takeover, blockers, decide). After it the queue commands pass from the project folder, with no --host, --session, QUEUE_ variable or cd to another folder.',
 });
 
-/**
- * The call of the queue's CLI in one command as { name, args }, or null: the call itself, or one that is handed to another program
- * (`xargs ravenseat fill`) or stands behind a variable (`$cli fill`), known by a word of HOST_RECORDS after it. A search or a
- * commit only names it. `ravenseat <command> --help` prints the help; queue.mjs itself has none and runs the command.
- */
-function queueCallIn({ t: words, i0 }) {
-  const t = SC.stripRedirects(words.slice(i0));
-  const own = CALLS.callAt(t, 0);
-  if (own) {
-    const asksHelp = [own.args[0], own.args.at(-1)].some((w) => w === '--help' || w === '-h') && !t.some((w) => w === '--' || /queue\.mjs$/i.test(w));
-    return asksHelp ? null : own;
+/** The line's statements in one reading (escapes: a backslash as bash reads it), each with whether it names the queue's CLI. */
+const cliStatements = (text, escapes) =>
+  SC.segments(text, escapes).map((seg) => {
+    const words = SC.tokens(seg.text, escapes);
+    const t = SC.stripRedirects(words);
+    // The joined words are the text without its quotes. Not with escapes: there a Windows path loses its backslashes.
+    const named = CLI_NAMED.test(seg.text) || (!escapes && CLI_NAMED.test(words.join(' '))) || words.some((w) => CLI_FILE.test(w.split(/[\\/]/).pop()));
+    return { ...seg, words, t, word: String(t[0] ?? '').toLowerCase(), named };
+  });
+
+/** Is it `ravenseat` (or `node <path>/ravenseat.mjs`) with a read command, or `orchestrator pulse` with one `--host <id>`? */
+function isPlainCall(words, id) {
+  const at = words[0] === 'ravenseat' ? 1 : words[0] === 'node' && /^ravenseat\.mjs$/i.test(String(words[1]).split(/[\\/]/).pop()) ? 2 : 0;
+  if (!at) return false;
+  const [name = '--help', ...args] = words.slice(at);
+  if (/^(?:--help|-h|--version|-v)$/.test(name)) return !args.length;
+  if (/^[a-z][a-z-]*$/.test(name) && args.length === 1 && /^(?:--help|-h)$/.test(args[0])) return true;
+  if (name === 'orchestrator' && args[0] === 'pulse') {
+    const flags = args.filter((_, i) => i % 2 === 1);
+    const values = args.filter((_, i) => i > 0 && i % 2 === 0);
+    if (flags.length !== values.length || new Set(flags).size !== flags.length || !flags.every((f) => ['--session', '--host', '--event'].includes(f))) return false;
+    return values[flags.indexOf('--host')] === id && values.every((v) => /^[\p{L}\p{N}][\p{L}\p{N} _.:-]*$/u.test(v));
   }
-  if (!t.length || isOwnText(t) || isReader(t, String(t[0]).toLowerCase())) return null;
-  const at = SC.isBuiltWord(t[0]) ? 0 : t.findIndex((_, i) => CALLS.callAt(t, i));
-  const rest = at < 0 ? [] : t.slice(at + 1).flatMap((w) => w.split(/[\s,]+/));
-  const name = rest.findIndex((w) => Object.hasOwn(HOST_RECORDS, w));
-  return name < 0 ? null : { name: rest[name], args: rest.slice(name + 1) };
+  return Object.hasOwn(HOST_READS, name) && args.every((w) => HOST_READS[name].test(w));
 }
 
-/** Is the live orchestrator the queue in `folder` has recorded this client's, by the name the call goes by? Not when it cannot be read. */
+/**
+ * Is every statement that names the CLI a plain call, a known reader or a commit, on a line both shells read alike? The same plain
+ * line as for a state file (stateWrite): what is not plain is refused and never read further, so add no parsing here.
+ */
+function isPlainQueueLine(command, id) {
+  const outside = bashOutside(command);
+  if (NOT_PLAIN_TEXT.test(outside) || outside !== psOutside(command) || /[\u2018-\u201f]/.test(command)) return false;
+  if ((command.match(BASH_QUOTED) ?? []).some((q) => q[0] === '"' && /[$`]/.test(q))) return false;
+  return [true, false].every((escapes) => {
+    const list = cliStatements(command, escapes);
+    return plainStatements(list) && list.every((s) => !s.named || isReader(s.t, s.word) || plainGitSub(s.t) === 'commit' || isPlainCall(s.words, id));
+  });
+}
+
+/** Can the command run the CLI by a word only the shell knows: the program or script itself, or one before a queue command's name? */
+function hidesCli({ t: words, i0 }) {
+  const t = SC.stripRedirects(words.slice(i0));
+  if (!t.some(SC.isBuiltWord)) return false;
+  const word = SC.commandWord(t[0]);
+  const first = STARTS.has(word) ? t.slice(1).find((w) => !w.startsWith('-')) : null;
+  if (first && SC.isBuiltWord(first) && !/[\\/][\w.-]+$/.test(first)) return true;
+  if (READERS.has(word) || FILTERS.has(word) || (OTHER_PROGRAMS.has(word) && !(/^(?:npm|pnpm|yarn)$/.test(word) && t.some((w) => PACKAGE_EXEC.includes(w))))) return false;
+  const names = require('../../cliHelp.js').QUEUE_COMMANDS;
+  return t.some((w, i) => SC.isBuiltWord(w) && names.includes(t.slice(i + 1).flatMap((x) => x.split(/[\s,]+/)).find((x) => x && !x.startsWith('-'))));
+}
+
+/** Is this client the host of the live orchestrator the queue in `folder` has recorded, in the session the CLI goes by? */
 function isRecordedHost(folder, id, session) {
   let cursor = null;
   try {
     cursor = require('../../stateFile.js').parseJson(fs.readFileSync(path.join(folder, 'orchestrator.json'), 'utf8'));
   } catch {
-    return false; // error-ignored: no record, or a broken one, is not this client's, and the caller refuses
+    return false; // error-ignored: no record, or a broken one, is not this client's, and the closed rule holds
   }
   const own = String(session ?? '').trim();
   return require('../../logic/commits.js').orchestratorStatus(cursor).active && cursor.host === id && (!own || own === cursor.session);
 }
 
 /**
- * Would the line record another host than `id` (HOST-CLAIM-1)? The hook knows which client it runs in, and the CLI may not: agy's
- * sandbox hides the programs above a command. A call that records the host passes with `--host <id>`, read as the CLI reads it
- * (the next word). `orchestrator pulse` always needs it. The others also pass while this client is the recorded host, when nothing
- * on the line, or the folder it runs in, can name another session or queue: a new or expired session falls back to Claude Code.
+ * Can the line record another host than `id` (HOST-CLAIM-1)? The hook knows which client it runs in, and the CLI may not: agy's
+ * sandbox hides the programs above a command. While this client is the live recorded host the CLI keeps it, also in a command that
+ * another one starts (lib/clients/index.js cursorHost), so only a line that leaves that record is asked further. Else a line that
+ * names the CLI anywhere, or can hide it, passes only as plain reads and the plain pulse: the rule lists what passes, never what
+ * is refused.
  */
 function claimsOtherHost(command, cwd, { id, reads, env }) {
-  const all = SC.commandList(command).commands;
-  const calls = all.map(queueCallIn);
-  const moves = () =>
-    QUEUE_NAMED.test(command) ||
-    all.some((c) => CHANGES_DIR.test(c.t[c.i0] ?? '') || c.t.slice(0, c.i0).some((w) => /^(?:-\w*C|--chdir)/.test(w))) ||
-    calls.some((call) => call?.name === 'orchestrator' && call.args.includes('stop'));
-  const isOtherProject = () => {
-    const tree = PR.gitTree(cwd);
-    return tree !== null && PK.key(tree.main) !== PK.key(reads.config().root);
-  };
-  return calls.some((call) => {
-    if (!call || !Object.hasOwn(HOST_RECORDS, call.name) || !HOST_RECORDS[call.name](call.args)) return false;
-    if (HOST_NAMED.test(command) || call.args.some((w) => w.startsWith('--host='))) return true;
-    const hosts = CALLS.valuesOf(call.args, '--host');
-    if (hosts.length) return hosts.some((host) => host.trim().toLowerCase() !== id);
-    if (call.name === 'orchestrator' || moves() || isOtherProject()) return true;
-    const [session = env.QUEUE_SESSION] = CALLS.valuesOf(call.args, '--session');
-    return !isRecordedHost(reads.dataFolder(), id, session);
-  });
+  const names = [true, false].some((escapes) => cliStatements(command, escapes).some((s) => s.named)) || CLI_NAMED.test(command);
+  if (!names && !/(?:^|[\s;|{(=])[&.]\s*\(/.test(command) && !SC.commandList(command).commands.some(hidesCli)) return false;
+  const tree = PR.gitTree(cwd);
+  const isHere = tree === null || PK.key(tree.main) === PK.key(reads.config().root);
+  const leaves = LEAVES_RECORD.test(command) || LEAVES_RECORD.test(command.replace(/["'\\]/g, ''));
+  if (isHere && !leaves && isRecordedHost(reads.dataFolder(), id, env.QUEUE_SESSION)) return false;
+  return !names || !isPlainQueueLine(command, id);
 }
 
 /** The push guard's answer to an agent whose queue call has a `$`, a bracket or a brace outside single quotes (queueCallUnread). */

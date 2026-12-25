@@ -509,9 +509,9 @@ describe('an Antigravity session records no other client as the host', () => {
       `RAVENSEAT_HOST=claude ${PULSE}`, `env RAVENSEAT_HOST=claude ${PULSE}`, `export RAVENSEAT_HOST=claude; ${PULSE}`, `set RAVENSEAT_HOST=claude && ${PULSE}`, `$env:RAVENSEAT_HOST='claude'; ${PULSE}`, `$env:ravenseat_host = "claude"; ${PULSE}`,
       `RAVENSEAT_HOST=claude ${PULSE} --host antigravity`, 'RAVENSEAT_HOST=claude ravenseat fill',
     ]],
-    ['no host', [PULSE, 'ravenseat orchestrator pulse', 'ravenseat orchestrator pulse --session new']],
+    ['no host on a new session', [PULSE, 'ravenseat orchestrator pulse --session new']],
     ['another way to run the CLI', [
-      'npx ravenseat orchestrator pulse', 'node scripts/orchestrator/queue.mjs orchestrator pulse --host claude', 'node scripts/orchestrator/queue.mjs orchestrator pulse --help', 'ravenseat queue orchestrator pulse', `${PULSE} -- --help`, `bash -c "${PULSE} --host claude"`, `powershell -Command "${PULSE} --host claude"`,
+      `npx ${PULSE}`, 'node scripts/orchestrator/queue.mjs orchestrator pulse --host claude', 'ravenseat queue orchestrator pulse --session new', `${PULSE} -- --help`, `bash -c "${PULSE} --host claude"`, `powershell -Command "${PULSE} --host claude"`,
       `cmd /c ${PULSE} --host claude`, `timeout 60 ${PULSE} --host claude`, `echo x; ${PULSE} --host claude`, 'ravenseat orch^estrator pulse --host claude', `ravenseat heavy -- ${PULSE} --host claude`,
       'R=ravenseat; $R orchestrator pulse --host claude', '& $cli orchestrator pulse --host claude', `echo claude | xargs ${PULSE} --host`, "Start-Process ravenseat -ArgumentList 'orchestrator','pulse','--host','claude'", `Start-Process ravenseat '${PULSE.slice(10)}'`,
     ]],
@@ -523,6 +523,42 @@ describe('an Antigravity session records no other client as the host', () => {
     for (const line of lines) expect((await shell({ conversationId: SUB, rootConversationId: TOP }, line)).decision, line).toBe('deny');
   });
 
+  it('a line that names the queue\'s CLI in any other way than a plain read or the plain pulse is refused, while this client is not recorded', async () => {
+    const own = `${PULSE} --host antigravity`;
+    const lines = [
+      // An owner flag before the command, which the CLI takes off.
+      `ravenseat --owner-said x orchestrator pulse --host claude`, `ravenseat --reading x orchestrator pulse --host claude`, 'ravenseat --owner-said x fill', 'ravenseat --owner-said=x receive A-1',
+      // A command that starts one of the others, by itself or in its stuck sweep.
+      'ravenseat cloud collect --host antigravity', 'ravenseat wait --pulse --host antigravity', 'ravenseat merge A-1 --host antigravity', 'ravenseat add X-1 --title a', 'ravenseat edit A-1 --title a', 'ravenseat wait', 'ravenseat resolve Q1 --choice 1', 'ravenseat apply x.json', 'ravenseat fill --host antigravity',
+      // A program, a script or a word that only the shell knows.
+      'node $q orchestrator pulse --host claude', 'npx $cli fill', 'node "$q" fill', 'npx -y $cli fill', 'npm exec $cli fill', 'node $q', 'Start-Process $cli fill', '$cli fill', '& $cli fill', 'xargs $cli fill', 'node --title x $q orchestrator pulse', "& ('raven'+'seat') fill",
+      // A redirect sign in quotes, which is a word to the CLI.
+      `${PULSE} --host claude ">" --host antigravity`, `${PULSE} ">" --host claude --host antigravity`, `${own} ">" x`, `ravenseat decide ">" --apply-recommended`, `ravenseat ">" show orchestrator pulse --host claude`,
+      // The whole line as one text.
+      `ravenseat bisect --cmd "${PULSE} --host claude"`, 'ravenseat bisect --cmd "ravenseat fill"', `node -e "require('child_process').execSync('ravenseat fill')"`, `python -c "import os; os.system('ravenseat fill')"`, `echo "${PULSE} --host claude" | sh`, 'rg "ravenseat fill" a.md | sh', 'watch "ravenseat fill"', 'ssh localhost "ravenseat fill"', 'cat a.md | xargs ravenseat',
+      'ravenseat show "a\\" ; ravenseat fill "', 'ravenseat show "$(ravenseat fill)"', 'ravenseat show `ravenseat fill`', 'git commit -m "$(ravenseat fill)"', 'cat (ravenseat fill)', 'ravenseat show <<EOF\nravenseat fill\nEOF', 'alias r=ravenseat; r fill', 'node scripts/orchestrator/merge-track.mjs A-1', 'raven"seat" fill', 'ravenseat decide --apply-recommended', 'RAVENSEAT_HOST=claude ravenseat show',
+      // The pulse in another form than the plain one.
+      'ravenseat orchestrator pulse', 'npx ravenseat orchestrator pulse', 'node scripts/orchestrator/queue.mjs orchestrator pulse --help',
+      `${own} --host antigravity`, `${own} --host claude`, `${own} --other x`, 'ravenseat orchestrator --host antigravity pulse', `bash -c "${own}"`, `X=1 ${own}`, `ravenseat orchestrator pulse --session "a\\" --host claude " --host antigravity`,
+    ];
+    for (const cursor of [null, { host: 'claude' }, '{broken']) {
+      record(cursor);
+      const passed: string[] = [];
+      for (const line of lines) if ((await top(line)).decision !== 'deny') passed.push(line);
+      expect(passed).toEqual([]);
+    }
+  });
+
+  it('ordinary lines that do not run the queue\'s CLI pass, also while no host is recorded', async () => {
+    record(null);
+    await passes([
+      'git status', 'git -C $dir merge x', 'git commit -m "tidy the ravenseat setup"', 'npm test', 'npm run start', 'npm --prefix $dir run build', 'FOO=1 npm test', 'npx vitest run "$FILE"', 'npm test; if ($LASTEXITCODE -ne 0) { exit 1 }',
+      'grep -n ravenseat README.md', 'rg "ravenseat fill" src | head -5', 'Get-Content docs/ravenseat.md', 'Select-String ravenseat a.md', 'cat C:/tools/ravenseat/notes.md',
+      'node build.js', 'node "$dir/build.js"', 'node -e "console.log(1)"', 'node C:\\x\\ravenseat\\build.js', 'cd C:/x/ravenseat/app', 'docker start x',
+      '$x = Get-ChildItem', '(ls).Count', 'foreach ($f in $files) { cat $f }', 'Get-ChildItem | Where-Object { $_.Length -gt 5 }', 'for f in a b; do echo $f; done',
+    ]);
+  });
+
   it('a claim with a word the shell builds is refused', async () => {
     for (const line of [`${PULSE} --host $h`, 'ravenseat orchestrator $p --host claude', 'ravenseat orchestrator $p', 'ravenseat $c --host claude', 'ravenseat $c', 'ravenseat orchestrator "pu"lse --host claude', 'ravenseat @a', "ravenseat orchestrator ('pul'+'se')"]) {
       expect((await top(line)).decision, line).toBe('deny');
@@ -532,7 +568,7 @@ describe('an Antigravity session records no other client as the host', () => {
   it('AC3: a pulse with --host antigravity passes, whatever is recorded', async () => {
     for (const cursor of [null, { host: 'claude' }, { host: 'antigravity' }, '{broken']) {
       record(cursor);
-      await passes([`${PULSE} --host antigravity`, 'ravenseat orchestrator pulse --session "my work" --host antigravity', 'ravenseat orchestrator pulse --host antigravity --session new', `bash -c "${PULSE} --host antigravity"`, 'ravenseat fill --scratchpad x --host antigravity']);
+      await passes([`${PULSE} --host antigravity`, 'ravenseat orchestrator pulse --session "my work" --host antigravity', 'ravenseat orchestrator pulse --host antigravity --session new', 'node "C:/x/orchestrator/ravenseat.mjs" orchestrator pulse --session prove --host antigravity']);
     }
   });
 
@@ -543,7 +579,7 @@ describe('an Antigravity session records no other client as the host', () => {
 
   it('the other commands that record the host pass while this session is the recorded one, and only then', async () => {
     await passes(RECORDS);
-    await passes(['ravenseat fill --session prove', 'ravenseat receive A-1 2>&1 | tail -20']);
+    await passes(['ravenseat orchestrator pulse', 'ravenseat orchestrator stop', 'ravenseat add X-1 --title a', 'ravenseat wait', 'ravenseat receive A-1 2>&1 | tail -20', 'cd src && ravenseat receive A-1', 'npx $cli test']);
     const old = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
     for (const cursor of [null, '{broken', '[]', { host: 'claude' }, { host: undefined }, { host: 'antigravity', updated: old }, { host: 'antigravity', updated: 'x' }]) {
       record(cursor);
@@ -553,7 +589,7 @@ describe('an Antigravity session records no other client as the host', () => {
 
   it('they are refused beside a claim, another session name or another queue, also with this session recorded', async () => {
     await refused(RECORDS.flatMap((line) => [`${line} --host claude`, `${line} --host=claude`, `${line} --session new`, `RAVENSEAT_HOST=claude ${line}`, `QUEUE_SESSION=new ${line}`]));
-    await refused(['cd ../other && ravenseat fill', 'Set-Location ..; ravenseat fill', 'QUEUE_FOLDER=x ravenseat fill', '$env:QUEUE_ROOT = "x"; ravenseat fill', 'ravenseat orchestrator stop; ravenseat fill', 'env -C ../other ravenseat fill']);
+    await refused(['cd ../other && ravenseat fill', 'cd C:/other && ravenseat fill', 'cd src/../.. && ravenseat fill', 'ravenseat fill --ho"st" claude','Set-Location ..; ravenseat fill', 'QUEUE_FOLDER=x ravenseat fill', '$env:QUEUE_ROOT = "x"; ravenseat fill', 'ravenseat orchestrator stop; ravenseat fill', 'env -C ../other ravenseat fill']);
     await refused(['ravenseat fill'], hostWith({}, { env: { QUEUE_SESSION: 'new' } }));
     await passes(['ravenseat fill'], hostWith({}, { env: { QUEUE_SESSION: 'prove' } }));
   });
@@ -568,10 +604,9 @@ describe('an Antigravity session records no other client as the host', () => {
 
   it('AC2: show, takeover, decide and the other reads pass, whatever is recorded', async () => {
     const reads = [
-      'ravenseat show', 'ravenseat takeover', 'ravenseat decide', 'ravenseat info A-1', 'ravenseat status', 'ravenseat orchestrator', 'ravenseat orchestrator --json', 'ravenseat orchestrator programs', 'ravenseat orchestrator stop', 'ravenseat blockers', 'ravenseat resolutions --unlogged',
-      'ravenseat triage', 'ravenseat triage --auto', 'ravenseat merge --batch --plan', 'ravenseat pulse-check --stale', 'ravenseat resume', 'ravenseat fill --help', 'ravenseat orchestrator pulse --help', 'ravenseat wait',
-      'RAVENSEAT_HOST=claude ravenseat show', 'cd src && ravenseat show',
-      'rg ravenseat fill src', `rg "${PULSE} --host claude" docs`, `git commit -m "${PULSE} --host claude"`, `ravenseat finding "${PULSE} --host claude is accepted"`, 'npm run start', 'git add set.js', 'docker start x',
+      'ravenseat show', 'ravenseat takeover', 'ravenseat decide', 'ravenseat info A-1', 'ravenseat status', 'ravenseat orchestrator', 'ravenseat orchestrator --json', 'ravenseat orchestrator programs', 'ravenseat blockers', 'ravenseat resolutions --unlogged',
+      'ravenseat', 'ravenseat --help', 'ravenseat help fill', 'ravenseat fill --help', 'ravenseat decide --json --max 5', 'ravenseat show A-1 2>&1 | head -40', 'ravenseat status > out.txt', 'cd src && ravenseat show', 'ravenseat show; git status', 'node "C:/x/orchestrator/ravenseat.mjs" show',
+      'rg ravenseat fill src', `rg "${PULSE} --host claude" docs`, `git commit -m "${PULSE} --host claude"`,
     ];
     for (const cursor of [null, { host: 'claude' }, { host: 'antigravity' }, '{broken']) {
       record(cursor);

@@ -12,10 +12,10 @@ CLI line at the end of this file in its place. Do what the output says: most ans
 2. Tell the owner in a few plain lines what runs, what is delivered and what waits on them. Ask in chat whether to
    start, and wait for the answer.
 3. On yes: `ravenseat orchestrator pulse --session "<name>" --host antigravity`, with one name for the whole session.
-   When it refuses this client as host, stop and tell the owner. Never go round it with another host name: the hook
-   refuses that, and it refuses `fill`, `receive`, `merge` and the other queue steps until this session is the recorded
-   host. After two hours without a queue command, run the line again. Run each step alone, from the project folder,
-   without `cd`.
+   When it refuses this client as host, stop and tell the owner. Never go round it with another host name. Until
+   this session is the recorded host, the hook lets only this line, exactly as written, and plain reads through:
+   `takeover`, `show`, `info`, `status`, `blockers`, `decide`. It refuses every other line that names `ravenseat`. After
+   two hours without a queue command, run the line again. Run each step from the project folder.
 4. If another orchestrator is active, stop and ask. Two at once start the same work twice.
 
 ## Start a builder
