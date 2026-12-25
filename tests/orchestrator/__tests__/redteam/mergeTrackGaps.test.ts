@@ -10,6 +10,7 @@
 //   G1. A conflict in a binary file was "resolved" by the text merge: the three versions were read as utf8, the diff of
 //       a binary file has no hunks, so the base text came back as the result, and it was written and committed. Both
 //       sides' changes were lost, and invalid bytes became U+FFFD. The same for text that is not UTF-8.
+// And one found later (FAULT-MERGE-1): the text merge dropped added lines that start with "++".
 // Each scenario runs merge-track.mjs as a real process in a temporary repo; git is never mocked.
 // =============================================================
 import { spawnSync } from 'node:child_process';
@@ -104,23 +105,46 @@ describe('S1: the merge guard reads paths with non-ASCII characters', () => {
   });
 });
 
-describe('G1: a conflict in a binary or non-UTF-8 file is resolved by hand, never by the text merge', () => {
-  /** base, main and queue/A each with their own version of `file`, so git merge stops with a conflict in it. */
-  function conflict(file: string, base: Buffer, ours: Buffer, theirs: Buffer) {
-    const s = setup();
-    s.queue(['a.txt', file]);
-    s.write(file, base);
-    s.g('add', '--', file);
-    s.g('commit', '-q', '-m', 'base file');
-    s.g('switch', '-q', '-c', 'queue/A');
-    s.write(file, theirs);
-    s.g('commit', '-q', '-am', 'track');
-    s.g('switch', '-q', 'main');
-    s.write(file, ours);
-    s.g('commit', '-q', '-am', 'main');
-    return s;
-  }
+/** base, main and queue/A each with their own version of `file`, so git merge stops with a conflict in it. */
+function conflict(file: string, base: string | Buffer, ours: string | Buffer, theirs: string | Buffer) {
+  const s = setup();
+  s.queue(['a.txt', file]);
+  s.write(file, base);
+  s.g('add', '--', file);
+  s.g('commit', '-q', '-m', 'base file');
+  s.g('switch', '-q', '-c', 'queue/A');
+  s.write(file, theirs);
+  s.g('commit', '-q', '-am', 'track');
+  s.g('switch', '-q', 'main');
+  s.write(file, ours);
+  s.g('commit', '-q', '-am', 'main');
+  return s;
+}
 
+// FAULT-MERGE-1: in the diff an added line "++x" is "+++x", which the text merge took for a file header and dropped,
+// while it reported the file as resolved.
+describe('the text merge keeps lines that look like diff headers when both sides changed the file', () => {
+  it('added lines starting with ++ are kept from both sides', () => {
+    const { repo, run } = conflict('notes/n.txt', 'one\n', 'one\n++ours;\n++ b/ours\nours\n', 'one\n++theirs;\n++ b/theirs\ntheirs\n');
+    const r = run();
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+    expect(r.stdout).toMatch(/Conflicts in 1 files/);
+    expect(fs.readFileSync(path.join(repo, 'notes', 'n.txt'), 'utf8')).toBe(
+      'one\n++ours;\n++ b/ours\nours\n++theirs;\n++ b/theirs\ntheirs\n',
+    );
+  });
+
+  it('a removed line starting with -- goes, and the lines around it stay', () => {
+    const base = 'top\n-- a/old\nmid\nend\n';
+    const { repo, run } = conflict('notes/n.txt', base, 'top\nmid\nend\nours\n', 'top\n-- a/old\nmid\nend\ntheirs\n');
+    const r = run();
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+    expect(r.stdout).toMatch(/Conflicts in 1 files/);
+    expect(fs.readFileSync(path.join(repo, 'notes', 'n.txt'), 'utf8')).toBe('top\nmid\nend\nours\ntheirs\n');
+  });
+});
+
+describe('G1: a conflict in a binary or non-UTF-8 file is resolved by hand, never by the text merge', () => {
   it('a binary file with both sides changed: the merge is left for the owner, and nothing is committed', () => {
     const bytes = (...b: number[]) => Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x00, 0xff, 0xfe, ...b, 0x0a, 0x00, 0xc3]);
     const { repo, g, run } = conflict('img/logo.png', bytes(1, 2, 3), bytes(1, 9, 3), bytes(1, 2, 7));

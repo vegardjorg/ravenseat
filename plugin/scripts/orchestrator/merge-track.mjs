@@ -582,7 +582,7 @@ function hunker(base, side, name) {
       continue;
     }
     if (!cur) continue;
-    if (l.startsWith('+') && !l.startsWith('+++')) cur.new.push(l.slice(1));
+    if (l.startsWith('+')) cur.new.push(l.slice(1)); // the "+++" file header is above the first hunk: "+++x" here is the line "++x"
   }
   return out;
 }

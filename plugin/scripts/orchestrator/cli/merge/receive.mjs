@@ -362,12 +362,18 @@ export function receiveIntake() {
   if (withCommits) console.log(withCommits);
   // The whole track diff. WHICH reviewers run, the DB objects, the test-weakening check and the ownership notes always
   // use it, also when the package itself is a delta (below).
-  const stat = gitLarge(['diff', '--stat', scope]) ?? '';
-  const diff = gitLarge(['diff', scope]) ?? '';
-  const { copy, skipped } = L.packageFiles(
-    gitLarge(['diff', '--name-status', '--no-renames', scope]),
-    gitLarge(['diff', '--numstat', '--no-renames', scope]),
-  );
+  // null is a git call that failed, never "no changes" (FAULT-MERGE-1): it stops here, before the gates and freshPackage.
+  // An empty answer is fine: a report delivery has no commits.
+  const wholeDiff = (...flags) => {
+    const args = ['diff', ...flags, scope];
+    const out = gitLarge(args);
+    if (out === null)
+      die(`${id} is not received: git ${args.join(' ')} failed, so what the track changed cannot be read. Nothing was done. Run ${CLI} receive ${id} again.`);
+    return out;
+  };
+  const stat = wholeDiff('--stat');
+  const diff = wholeDiff();
+  const { copy, skipped } = L.packageFiles(wholeDiff('--name-status', '--no-renames'), wholeDiff('--numstat', '--no-renames'));
   const files = {};
   /**
    * AUD-B6-5 (verify-B 3.5): the package folder is made again (a new round after a fix replaces the old one; only files

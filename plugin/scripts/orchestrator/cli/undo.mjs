@@ -160,7 +160,14 @@ export async function cmdUndoMerge() {
   // 4. The facts, the refusal and the plan.
   const o = read().tasks.find((x) => x.id === id) ?? o0;
   const head = git(['rev-parse', '--abbrev-ref', 'HEAD']);
-  const dirty = String(git(['status', '--porcelain', '--untracked-files=no']) ?? '')
+  // A status git could not give is never read as a clean tree (FAULT-MERGE-1).
+  const status = git(['status', '--porcelain', '--untracked-files=no']);
+  if (status === null)
+    die(
+      `${CLI} undo ${id}: git status --porcelain --untracked-files=no failed in ${GIT_ROOT}, so uncommitted work there cannot be ` +
+        `ruled out. Nothing was done. Check it with git status, then run ${CLI} undo ${id} again.`,
+    );
+  const dirty = status
     .split(/\r?\n/)
     .filter((l) => l.trim())
     .map((l) => l.slice(3));
