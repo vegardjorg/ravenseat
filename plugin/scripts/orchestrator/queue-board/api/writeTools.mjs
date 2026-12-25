@@ -12,7 +12,7 @@
 // writeTools(ctx) binds them, so queue-board.mjs calls them with the old arguments.
 //
 // Used by: queue-board.mjs (puts the bound tools on ctx for every route module).
-// Tested in: lib/__tests__/queueBoardServe.test.ts and the other board tests that start the server.
+// Tested in: lib/__tests__/boardWriteTime.test.ts (the time limit), queueBoardServe.test.ts and the other board tests that start the server.
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
@@ -28,8 +28,19 @@ const SV = require('../../lib/settingsView.js');
 const T = require('../../lib/queueBoard.js');
 
 // ---- queue.mjs (all writing) ---------------------------------------------------------------------------------------
+/**
+ * The one limit of a run, so a hung CLI still ends. It covers the slow steps one write may take after each other: the
+ * process list (lib/hostProcess.js, up to 45 s), the queue lock (lib/queueLock.js, 15 s) and the next round after an approved
+ * file grant (cli/owner.mjs GRANT_RESUME_MS, 120 s). A browser gives up on an answer after about 5 minutes, so it stays below.
+ */
+const WRITE_LIMIT_MS = 200_000;
+/** The answer when the limit is reached: the run was stopped, and nobody knows how far it came. */
+const gaveUpText = (ms) =>
+  `The board stopped waiting after ${ms / 1000} seconds. The change may or may not be saved: look at the task before you try again.`;
+
+/** Runs queue.mjs. Never rejects: { ok, code, out, error, timedOut }. ctx.writeLimitMs is for the tests. */
 function queueMjs(ctx, args) {
-  const { DEMO_PATHS, QUEUE_MJS, REAL, ROOT } = ctx;
+  const { DEMO_PATHS, QUEUE_MJS, REAL, ROOT, writeLimitMs: limitMs = WRITE_LIMIT_MS } = ctx;
   // Demo mode: the run gets the demo folder as its whole world (lib/demoMode.js childEnv: every QUEUE_* path there,
   // git locked out, no tokens) and its cwd there. The folder and every path are checked again first, so a link planted
   // since demo mode started cannot send the write anywhere else.
@@ -46,14 +57,17 @@ function queueMjs(ctx, args) {
       process.execPath,
       [QUEUE_MJS, ...args],
       // RAVENSEAT_SURFACE: the decision rows in the time log (lib/decisionRows.js) say the answer came from the board.
-      { cwd: place.cwd, env: { ...place.env, RAVENSEAT_SURFACE: 'board' }, timeout: 30_000, windowsHide: true, maxBuffer: 4 << 20 },
+      { cwd: place.cwd, env: { ...place.env, RAVENSEAT_SURFACE: 'board' }, timeout: limitMs, windowsHide: true, maxBuffer: 4 << 20 },
       (err, out, error) => {
+        // execFile also kills a run that prints more than maxBuffer; that one has its own code.
+        const timedOut = !!err?.killed && err.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
         resolve({
           ok: !err,
+          timedOut,
           // The exit code: 6 = the queue has changed since the preview (--expect-changed).
           code: err ? (typeof err.code === 'number' ? err.code : -1) : 0,
           out: String(out ?? '').trim(),
-          error: String(error ?? '').trim(),
+          error: timedOut ? gaveUpText(limitMs) : String(error ?? '').trim(),
         });
       },
     );
@@ -116,6 +130,7 @@ async function queueJson(ctx, args) {
   } catch {
     data = null;
   }
+  if (r.timedOut) data = null; // a stopped run's answer is not the outcome, and its error would hide the sentence
   return { ...r, data };
 }
 
@@ -222,4 +237,4 @@ export function writeTools(ctx) {
   };
 }
 
-export { ID, PID, idOrNull, pidOrNull, cleanText, spaceArgs, errorText };
+export { WRITE_LIMIT_MS, ID, PID, idOrNull, pidOrNull, cleanText, spaceArgs, errorText };
