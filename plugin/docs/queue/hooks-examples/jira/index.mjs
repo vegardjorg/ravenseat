@@ -208,6 +208,7 @@ async function call(ctx, method, apiPath, body) {
   if (!res.ok) throw new Quiet(`Jira answered HTTP ${status}`, { stop: status >= 500, one: true, status });
   if (method === 'GET' && !isMap(data)) throw new Quiet('Jira answered something other than JSON data', { stop: true });
   delete ctx.data.refused;
+  if (method !== 'GET') delete ctx.data.noWrite;
   return data;
 }
 
@@ -406,7 +407,6 @@ async function follow(ctx, place) {
     }
     try {
       await move(id, link, ctx);
-      delete ctx.data.noWrite;
       failed = 0;
     } catch (e) {
       if (e?.status === 401) {
