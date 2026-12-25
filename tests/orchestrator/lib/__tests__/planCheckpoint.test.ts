@@ -14,18 +14,12 @@
 //     - Continue lets the rest start, Adjust parks them for a rewrite, Stop parks them (cancelling stays the owner's),
 //     - the forecast counts every task, the staged rest included,
 //     - the board card of a task that waits on it carries `checkpoint` (the "Waiting on checkpoint" badge).
-//   FAULT-PLAN-1: while it is hidden no count of what waits on the owner has it (run --once, the status bar, the pulse,
-//     the stall counter, the chat status, the mascot, Plans and Decisions), and each has it once its stage is done.
+//   FAULT-PLAN-1: while it is hidden no count of what waits on the owner has it (run --once, the mascot, Plans and
+//     Decisions), and each has it once its stage is done. runOnce.test.ts has the counts that need a process of their own.
 //   PG-8  the large unplanned batch line at add (lib/planGate.js largeBatchLine): 5 unplanned warn, 5 with a plan or
 //     4 do not, shaped tasks were already asked, and the estimate over a week at the measured pace warns.
 // =============================================================
 import { describe, it, expect } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const CP = require('../../../../plugin/scripts/orchestrator/lib/checkpoint.js') as any;
@@ -251,51 +245,6 @@ describe('FAULT-PLAN-1 a hidden checkpoint is in no count of what waits on the o
     expect(QD.openQuestionIds({ tasks: [] })).toEqual([]);
     expect(QD.openQuestionIds(null)).toEqual([]);
   });
-
-  // cli/context.mjs reads its folders at import, so the status bar's file and the pulse run in one child process.
-  it('the status bar, the FOR THE OWNER line and the stall counter agree with it', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-checkpoint-'));
-    try {
-      const { queue } = staged('waiting');
-      fs.writeFileSync(path.join(root, 'queue.json'), JSON.stringify(queue));
-      const cli = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/cli');
-      const from = (f: string) => JSON.stringify(pathToFileURL(path.join(cli, f)).href);
-      const child = `
-        const fs = await import('node:fs');
-        const path = await import('node:path');
-        const C = await import(${from('context.mjs')});
-        const { ownerLine } = await import(${from('pulse/format.mjs')});
-        const { stallItems } = await import(${from('pulse/act.mjs')});
-        const stall = (q) => {
-          stallItems(q, [], { startState: { slotsFree: 0, startIds: [] }, found: [], keep: [], goneList: [], waitingIds: new Set(), entries: [] });
-          return JSON.parse(fs.readFileSync(path.join(C.FOLDER, 'stall-fingerprint.json'), 'utf8')).fp;
-        };
-        const look = (change) => {
-          C.edit((q) => { change(q); });
-          const q = C.read();
-          return { bar: JSON.parse(fs.readFileSync(C.COUNTS_FILE, 'utf8')).owner, line: ownerLine(q, []), fp: stall(q), none: stall({ ...q, question: {} }) };
-        };
-        const hidden = look((q) => { q.note = 'x'; });
-        const open = look((q) => { for (const o of q.tasks) if (['EX-1', 'EX-2'].includes(o.id)) o.status = 'done'; });
-        console.log(JSON.stringify({ hidden, open }));
-      `;
-      const out = execFileSync(process.execPath, ['--input-type=module', '-e', child], {
-        cwd: root,
-        env: cleanEnvNoGit({ QUEUE_ROOT: root, QUEUE_FOLDER: root, QUEUE_GIT: root, QUEUE_TIME_LOG: path.join(root, 'times.jsonl') }),
-        encoding: 'utf8',
-        timeout: 60_000,
-        windowsHide: true,
-      });
-      const { hidden, open } = JSON.parse(out.trim().split('\n').pop() as string);
-      expect(hidden).toMatchObject({ bar: 0, line: null });
-      expect(hidden.fp).toBe(hidden.none);
-      expect(open.bar).toBe(1);
-      expect(open.line).toMatch(/^FOR THE OWNER: 1 open question\(s\)/);
-      expect(open.fp).not.toBe(open.none);
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
-    }
-  }, 90_000);
 });
 
 describe('PG-4 the answer', () => {

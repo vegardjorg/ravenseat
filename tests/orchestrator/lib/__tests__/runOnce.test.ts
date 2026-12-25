@@ -7,8 +7,10 @@ import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const SUP = require('../../../../plugin/scripts/orchestrator/lib/supervisor.js');
@@ -318,6 +320,56 @@ function tick(tracks: object, { args: argsFor = null, drain = null, more = [], e
     });
   });
 }
+
+describe('the counts of the pulse and the status bar', () => {
+  // cli/context.mjs reads its folders at import, so the status bar's file and the pulse run in one child process.
+  it('FAULT-PLAN-1: the status bar, the FOR THE OWNER line and the stall counter leave a hidden checkpoint out, and have it once its stage is done', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-checkpoint-'));
+    try {
+      const stage = (id: string, more: object = {}) => ({ id, title: id, domain: 'other', class: 'K', status: 'waiting', mission: 'text', ...more });
+      seedQueue(root, {
+        tasks: [stage('EX-1'), stage('EX-2'), stage('EX-3', { waiting_on: ['CP-EX'] })],
+        extra: { question: { 'CP-EX': { type: 'condition', text: 'Continue?', after: ['EX-1', 'EX-2'] } } },
+      });
+      const cli = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/cli');
+      const from = (f: string) => JSON.stringify(pathToFileURL(path.join(cli, f)).href);
+      const child = `
+        const fs = await import('node:fs');
+        const path = await import('node:path');
+        const C = await import(${from('context.mjs')});
+        const { ownerLine } = await import(${from('pulse/format.mjs')});
+        const { stallItems } = await import(${from('pulse/act.mjs')});
+        const stall = (q) => {
+          stallItems(q, [], { startState: { slotsFree: 0, startIds: [] }, found: [], keep: [], goneList: [], waitingIds: new Set(), entries: [] });
+          return JSON.parse(fs.readFileSync(path.join(C.FOLDER, 'stall-fingerprint.json'), 'utf8')).fp;
+        };
+        const look = (change) => {
+          C.edit((q) => { change(q); });
+          const q = C.read();
+          return { bar: JSON.parse(fs.readFileSync(C.COUNTS_FILE, 'utf8')).owner, line: ownerLine(q, []), fp: stall(q), none: stall({ ...q, question: {} }) };
+        };
+        const hidden = look((q) => { q.note = 'x'; });
+        const open = look((q) => { for (const o of q.tasks) if (['EX-1', 'EX-2'].includes(o.id)) o.status = 'done'; });
+        console.log(JSON.stringify({ hidden, open }));
+      `;
+      const out = execFileSync(process.execPath, ['--input-type=module', '-e', child], {
+        cwd: root,
+        env: cleanEnvNoGit({ QUEUE_ROOT: root, QUEUE_FOLDER: root, QUEUE_GIT: root, QUEUE_TIME_LOG: path.join(root, 'times.jsonl') }),
+        encoding: 'utf8',
+        timeout: 60_000,
+        windowsHide: true,
+      });
+      const { hidden, open } = JSON.parse(out.trim().split('\n').pop() as string);
+      expect(hidden).toMatchObject({ bar: 0, line: null });
+      expect(hidden.fp).toBe(hidden.none);
+      expect(open.bar).toBe(1);
+      expect(open.line).toMatch(/^FOR THE OWNER: 1 open question\(s\)/);
+      expect(open.fp).not.toBe(open.none);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    }
+  }, 90_000);
+});
 
 describe('run --once --auto-merge --dry-run through the CLI (AM-1b)', { concurrent: true, timeout: 120_000 }, () => {
   const launch = { launch: [process.execPath, '-e', '0'], launchRoles: ['track'] };
