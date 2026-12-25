@@ -177,11 +177,15 @@ function ownerWords(e, content) {
 /** The names a tool call that schedules a prompt, or a scheduled turn, leaves in its row (scheduledTexts). */
 const SCHEDULE_MARKS = ['CronCreate', 'ScheduleWakeup', '"scheduled"'];
 
-/** The scheduled prompts a row shows (trimmed): clients/claude/entries.js scheduledPrompts, and a ScheduleWakeup call's. */
+/**
+ * The scheduled prompts a row shows (trimmed): clients/claude/entries.js scheduledPrompts, a ScheduleWakeup call's, and a
+ * scheduled turn's blocks without the frames Claude Code added to that turn.
+ */
 function scheduledTexts(e) {
   const calls = e?.type === 'assistant' && Array.isArray(e.message?.content) ? e.message.content : [];
   const wakeups = calls.filter((c) => c?.type === 'tool_use' && c.name === 'ScheduleWakeup').map((c) => c.input?.prompt);
-  return [...require('../clients/claude/entries.js').scheduledPrompts(e), ...wakeups].filter((p) => typeof p === 'string').map((p) => p.trim());
+  const turn = e?.type === 'user' && e.turnOrigin === 'scheduled' ? (ownBlocks(e.message?.content) ?? []) : [];
+  return [...require('../clients/claude/entries.js').scheduledPrompts(e), ...wakeups, ...turn].filter((p) => typeof p === 'string').map((p) => p.trim());
 }
 
 /** A slash command as Claude Code stores it (its name, message and arguments in command tags, nothing outside them). */
@@ -194,47 +198,66 @@ function commandLine(text) {
   return `/${name} ${args ?? ''}`.trim();
 }
 
-/** A test for one text: is it word for word one of the `scheduled` prompts, as it stands or outside its system frames? */
-function scheduledTest(scheduled) {
-  const framed = [...scheduled].filter((p) => p.includes('<')).map((p) => ownBlocks(p)?.join(' ').trim());
-  const has = (t) => !!t && (scheduled.has(t) || framed.includes(t));
-  return (text) => has(text.trim()) || has(commandLine(text));
+/** A text as its lines with the whitespace collapsed, blank ones left out, each between line breaks; a system frame has lines of its own. */
+function linesOf(text) {
+  const own = text.replace(/<\/?(?:task-notification|agent-message|teammate-message|system-reminder)\b/gi, '\n$&').replace(/<\/(?:task-notification|agent-message|teammate-message|system-reminder)\s*>/gi, '$&\n');
+  return `\n${own.split('\n').map((l) => l.trim().replace(/\s+/g, ' ')).filter(Boolean).join('\n')}\n`;
+}
+
+/** The prompts of a set as linesOf, the longest first; kept per set, which only grows. */
+const promptLines = new WeakMap();
+function promptLinesOf(scheduled) {
+  const kept = promptLines.get(scheduled);
+  if (kept?.size === scheduled.size) return kept.list;
+  const list = [...scheduled].map(linesOf).filter((p) => p.trim()).sort((a, b) => b.length - a.length);
+  promptLines.set(scheduled, { size: scheduled.size, list });
+  return list;
 }
 
 /**
- * OWNER-LINE-AGE-1: is a row's text word for word one of the `scheduled` prompts seen so far (trimmed, scheduledTexts)?
- * Then it is Claude Code's own turn, also when the row is marked human (the rule of clients/claude/ownerPending.js). What
- * Claude Code added to the row does not hide it: a reminder block, a system frame beside the prompt (the text rowWords
- * reads is compared too), the command tags of a slash command, or a second scheduled prompt. A row with no text (an owner
- * message's enqueue row) never matches, not even a blank prompt.
+ * general-RV52 r2, the one rule: a block holds a scheduled prompt when the prompt stands raw in it as whole lines (linesOf),
+ * searched before any system frame is stripped, so no tag in the prompt and no frame added to it hides it. Gives the
+ * block without its prompts, or null when it holds none. A stored slash command is also read as the line it was given as.
+ */
+function withoutPrompts(block, scheduled) {
+  for (const text of [block, commandLine(ownerTextOutsideFrames(block) ?? '')]) {
+    const lines = linesOf(text ?? '');
+    let rest = lines;
+    for (const p of promptLinesOf(scheduled)) while (rest.includes(p)) rest = rest.replace(p, '\n');
+    if (rest !== lines) return rest;
+  }
+  return null;
+}
+
+const FRAME = /<(task-notification|agent-message|teammate-message|system-reminder)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+/** Is a text nothing but system frames? */
+const onlyFrames = (text) => WHOLE_REMINDER.test(text) || WHOLE_SYSTEM.test(text) || !text.replace(FRAME, '').trim();
+
+/**
+ * OWNER-LINE-AGE-1: is a row nothing but `scheduled` prompts seen so far (scheduledTexts) and system frames? Then it is Claude
+ * Code's own turn, also when it is marked human (the rule of clients/claude/ownerPending.js). A row with no text (an owner
+ * message's enqueue row) never is, not even for a blank prompt.
  */
 function isScheduledText(content, scheduled) {
-  if (!scheduled.size) return false;
-  const known = scheduledTest(scheduled);
   const blocks = blockList(content);
-  if (known(blocks.join(' ')) || known(blocks.filter((b) => !WHOLE_REMINDER.test(b)).join(' '))) return true;
-  const own = (ownBlocks(content) ?? []).filter((b) => b.trim());
-  return own.length > 0 && (known(own.join(' ')) || own.every(known));
-}
-
-/** A row's content without the text blocks that are a scheduled prompt: beside one, only the other blocks are the owner's. */
-function withoutScheduled(content, scheduled) {
-  if (!scheduled.size || !Array.isArray(content)) return content;
-  return content.filter((c) => !blockList([c]).length || !isScheduledText([c], scheduled));
+  const rest = blocks.map((b) => withoutPrompts(b, scheduled));
+  return rest.some((r) => r !== null) && blocks.every((b, i) => onlyFrames(rest[i] ?? b));
 }
 
 /**
- * general-RV52: the owner's words of a plain human row. One that is word for word a scheduled prompt can be a model's text
- * (its CronCreate call), so it is never an answer: null, Claude Code's own row, when its words outside the system frames
- * name the loop call (the push reader's rule, lib/pushBatch.js namesLoopCall), else BLIND, since the owner can have typed a
- * short prompt's words ("stop") too and an older line must not stand in its place.
+ * general-RV52: the owner's words of a human row, plain or mid-turn. A block that holds a scheduled prompt can be a model's
+ * text (its CronCreate call), so it is never an answer: only the other blocks are read. With none left the row is BLIND,
+ * since the owner can have typed a short prompt's words ("stop") too and an older line must not stand in its place; but
+ * null, Claude Code's own row, when it is only the prompt and names the loop call (lib/pushBatch.js namesLoopCall).
  */
-function plainRowWords(e, scheduled) {
-  const content = e.message?.content;
+function humanWords(e, content, scheduled) {
   const words = ownerWords(e, content);
-  if (words === null) return null;
-  if (!isScheduledText(content, scheduled)) return ownerWords(e, withoutScheduled(content, scheduled)) ?? BLIND;
-  return ownBlocks(content)?.some(require('../clients/claude/entries.js').isLoopPrompt) ? null : BLIND;
+  const blocks = blockList(content);
+  const kept = blocks.filter((b) => withoutPrompts(b, scheduled) === null);
+  if (words === null || kept.length === blocks.length) return words;
+  const { isLoopPrompt } = require('../clients/claude/entries.js');
+  if (isScheduledText(content, scheduled) && ownBlocks(content)?.some(isLoopPrompt)) return null;
+  return ownerWords(e, kept.map((text) => ({ type: 'text', text }))) || BLIND;
 }
 
 /** HF-FLOW-C: a user row that holds only tool results (the main session's own tool calls coming back). */
@@ -342,7 +365,7 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null, before = 
       continue;
     }
     if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
-      const words = plainRowWords(e, scheduled);
+      const words = humanWords(e, e.message?.content, scheduled);
       if (words == null) {
         clear(); // HF-FLOW-C: a hand-back, notification or reminder row: no question stands before the next line
         continue;
@@ -360,8 +383,7 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null, before = 
       e.attachment?.type === 'queued_command' &&
       (e.attachment.origin?.kind === 'human' || e.attachment.humanTurn === true)
     ) {
-      const own = !isScheduledText(e.attachment.prompt, scheduled);
-      const words = own ? ownerWords(e.attachment, withoutScheduled(e.attachment.prompt, scheduled)) : null;
+      const words = humanWords(e.attachment, e.attachment.prompt, scheduled);
       clear(); // HF-FLOW-C: a mid-turn message answers no finished question
       if (words == null) continue;
       last = words;
@@ -369,6 +391,7 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null, before = 
       key = keyOf(e, line);
       asked = null;
       addLine(words, key, null, e.attachment.timestamp ?? e.timestamp);
+      if (isScheduledText(e.attachment.prompt, scheduled)) continue; // it takes no owner entry out of the queue
       // Its own entry only: one a dequeue or remove already took, else (a lost remove) the one still queued.
       if (taken) taken -= 1;
       else takeQueued(queued, blockList(e.attachment.prompt).join(' '), isSystem);
@@ -448,9 +471,19 @@ function addScheduled(buf, found) {
  * general-RV52: the scheduled prompts in the rows of a transcript that start before byte `to`, where a tail read starts:
  * a prompt scheduled long ago would else read as the owner's once its CronCreate row is out of the tail (the push reader's
  * scheduledBefore, lib/pushBatch.js). A row the tail cuts is one of them. The part is searched as bytes, in steps, and only
- * a row with a mark is parsed (a transcript can be hundreds of MB). A failed read throws.
+ * a row with a mark is parsed (a transcript can be hundreds of MB). A failed read throws. The answer is kept in memory per
+ * file and offset (rows are only ever added at the end), so one command never looks back twice (spend.js asks per key).
  */
+const lookedBack = new Map();
 function scheduledBefore(file, to) {
+  const key = `${to} ${file}`;
+  if (!lookedBack.has(key)) {
+    if (lookedBack.size >= 20) lookedBack.clear(); // a long-lived process
+    lookedBack.set(key, readScheduledBefore(file, to));
+  }
+  return lookedBack.get(key);
+}
+function readScheduledBefore(file, to) {
   const fs = require('node:fs');
   const found = new Set();
   const fd = fs.openSync(file, 'r');

@@ -590,7 +590,7 @@ export function busyTrees(tasks, { folder = FOLDER, worktrees = () => gitRead(['
   }));
   const list = worktrees();
   const main = /^worktree (.*)$/m.exec(list ?? '')?.[1]; // the first one: a merge never removes it
-  const others = gateQueue ?parseWorktrees(list ?? '').map((w) => w.path) : [];
+  const others = gateQueue ? parseWorktrees(list ?? '').map((w) => w.path) : [];
   for (const o of tasks) {
     if (list == null) {
       if (runs.length) out.set(o.id, `git could not list the worktrees while run ${runs[0].id} is live; the next ${by} asks again`);
