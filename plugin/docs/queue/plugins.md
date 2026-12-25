@@ -185,8 +185,8 @@ task, such as `JIRA-ENG-12`. Everyone makes their own token, for their own site:
   not copied. Comments are never read, so a comment never answers a question to you.
 - **The issue moves to in progress and to done with the task.** The plugin reads which steps your workflow has open for the issue, and
   takes the first one that leads to a status of the right category. It never looks at names. So if several statuses count as
-  done, such as "Done" and "Won't do", it takes the one Jira lists first. When there was a choice, one line per issue in `hooks.log` names the status it chose, for in progress
-  and for done. With no such step, one line in `hooks.log` says so.
+  done, such as "Done" and "Won't do", it takes the one Jira lists first. When there was a choice, one
+  line per issue in `hooks.log` names the status it chose, for in progress and for done. With no such step, one line says so.
   Jira can refuse a step, for example because a field must be filled in. To done the plugin tries no other step, so a finished
   task does not end as "Won't do" for that reason: the issue stays, and you move it by hand. To in progress it tries the next one.
   The line about a refused step names up to three fields that Jira complained about, by their key.
