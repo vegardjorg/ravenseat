@@ -43,6 +43,7 @@ const REFUSED_MAX_MS = 60 * 60_000;
 const TOKEN_MS = 60 * 60_000; // a token Discord refused is not used again before this, unless it is changed
 const WAITS_TOLD = 3; // so many 429s with less than WAITS_APART_MS between them are logged, once
 const WAITS_APART_MS = 10 * 60_000;
+const WAIT_LONG_S = 10 * 60; // one wait of this length is logged at once
 const PAGE = 100; // the most Discord gives at once
 const PAGES_BACK = 10;
 const MESSAGES_MAX = 50; // as many messages as Ravenseat takes in one answer
@@ -66,6 +67,8 @@ export const LINES = {
   refused: (why) => `discord: Discord refuses a request (${why}).`,
   item: (about, why) => `discord: Discord does not take the message about ${about} (${why}). Answer it on the board.`,
   limit: () => 'discord: Discord keeps telling this bot to wait, so messages and answers come late. Use a bot for this project only.',
+  long: (secs) => `discord: Discord asks this bot to wait ${Math.ceil(secs / 60)} minutes, so messages and answers come late. Until then, answer on the board.`,
+  blocked: (why) => `discord: Discord's network blocks this bot's requests (${why}). It is tried again by itself. Until then, answer on the board.`,
   busy: () => 'discord: Discord asks to wait, and does not say how long. It is tried again by itself.',
   many: () => 'discord: more than 1,000 direct messages came at once, and the oldest of them were not read. If an answer is missing, reply again.',
   empty: () => 'discord: a direct message came without its text. If it had one, turn on Message Content Intent on the Bot page of your application.',
@@ -91,11 +94,19 @@ const isId = (v) => typeof v === 'string' && /^\d{1,20}$/.test(v);
 /** Is the id a newer than b? They are 64-bit numbers as text, and a Number would lose the last digits. */
 const isAfter = (a, b) => BigInt(a) > BigInt(b);
 
-/** Text of at most max characters, with a mark where it was cut, and never half a character. */
+/** Text of at most max characters, with a mark where it was cut, and never half a character or a backslash without its sign. */
 export function cut(v, max) {
   const text = String(v ?? '').trim();
-  return text.length <= max ? text : `${text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '')}…`;
+  if (text.length <= max) return text;
+  const part = text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '');
+  return `${/\\*$/.exec(part)[0].length % 2 ? part.slice(0, -1) : part}…`;
 }
+
+/**
+ * Text as Discord shows it when it is sent: Discord reads markdown, so __init__ would lose its underscores and ||x|| would be hidden. An
+ * address is left as it is, since a backslash would become a part of it. Do this before the text is cut: it gets longer.
+ */
+const plain = (v) => String(v ?? '').trim().replace(/https?:\/\/[^\s<>|`*\\[\]]+|[\\*_~|[\]<>#`]/g, (s) => (s.length > 1 ? s : `\\${s}`));
 
 // ---- The state file -------------------------------------------------------------------------------------------------------
 
@@ -107,12 +118,12 @@ export function cut(v, max) {
  * tries: how often it failed; bad: in how many looks where Discord answered another call; told: it was named in the log.
  * asked: message id -> { user, code } of a message Ravenseat has not answered yet. pending: { cursor, after } of the last answer. noted: the
  * newest message that got a note. taken: the replies of the last batch, as text: after a look that failed they come again.
- * wait: { send, read }: when a 429 ends. limited: the row of 429s: { n, at }. refused: { mark, at } of a token Discord refused; mark is a
- * hash. trouble: the line that was printed last. tell: lines to print once each.
+ * wait: { send, read }: when a 429 ends. limited: the row of 429s: { n, at, line }, line: what the log says about it, or null. mark: a hash of
+ * the token they are for. refused: { mark, at } of a token Discord refused. trouble: the line that was printed last. tell: lines to print once each.
  */
 const EMPTY = {
   to: null, channel: null, me: null, after: null, user: null, greeted: false, items: {}, notes: [], asked: {}, pending: null, noted: null, taken: [],
-  wait: { send: 0, read: 0 }, limited: null, refused: null, trouble: null, tell: [],
+  wait: { send: 0, read: 0 }, limited: null, mark: null, refused: null, trouble: null, tell: [],
 };
 
 function readState(file) {
@@ -147,6 +158,7 @@ function readState(file) {
     taken: list(s?.taken),
     wait: { send: Number(s?.wait?.send) || 0, read: Number(s?.wait?.read) || 0 },
     limited: map(s?.limited),
+    mark: typeof s?.mark === 'string' ? s.mark : null,
     refused: map(s?.refused),
     trouble: typeof s?.trouble === 'string' ? s.trouble : null,
     tell: list(s?.tell).filter((l) => typeof l === 'string'),
@@ -193,35 +205,33 @@ const addNote = (state, note) => void state.notes.push({ ...note, text: cut(note
 
 /** The message of a question. The text is cut to what is left beside the choices, which are shown whole or not at all. */
 export function questionText(task, d) {
-  const choices = Array.isArray(d.choices) ? d.choices.map((c) => String(c).trim()) : [];
-  const advice = typeof d.recommendation === 'string' ? d.recommendation.trim() : '';
+  const choices = Array.isArray(d.choices) ? d.choices.map(plain) : [];
+  const advice = typeof d.recommendation === 'string' ? plain(d.recommendation) : '';
   const best = choices.findIndex((c) => c.toLowerCase() === advice.toLowerCase());
   const how = choices.length ? HOW_CHOICE : advice ? HOW_ADVICE : HOW_TEXT;
   let short = false;
-  const part = (v, max) => {
-    const text = cut(v, max);
-    short ||= text !== String(v ?? '').trim();
+  const part = (all, max) => {
+    const text = cut(all, max);
+    short ||= text !== all;
     return text;
   };
-  const head = `Question ${part(d.question, 100)}${task ? ` (${part(task, 100)})` : ''}`;
+  const head = `Question ${part(plain(d.question), 100)}${task ? ` (${part(plain(task), 100)})` : ''}`;
   let list = choices.map((c, i) => `${i + 1}. ${c}${i === best ? ' (recommended)' : ''}`).join('\n');
   if (list.length > 1_000) {
     list = 'The choices are too long to show here. Read them on the board.';
     short = true;
   }
   const recommended = advice && best < 0 ? `Recommended: ${part(advice, 300)}` : '';
-  // 20: the line breaks between the parts, and the end of a code block that was cut.
-  let room = TEXT_MAX - 20 - [head, list, recommended, SOME_CUT, how].join('').length;
-  const text = part(d.text, room);
+  // 12: the line breaks between the parts.
+  let room = TEXT_MAX - 12 - [head, list, recommended, SOME_CUT, how].join('').length;
+  const text = part(plain(d.text), room);
   room -= text.length;
   let context = '';
   if (typeof d.context === 'string' && d.context.trim()) {
-    if (room >= 40) context = part(d.context, room);
+    if (room >= 40) context = part(plain(d.context), room);
     else short = true;
   }
-  // A code block without its end would swallow the choices.
-  const closed = (v) => ((v.match(/```/g)?.length ?? 0) % 2 ? `${v}\n\`\`\`` : v);
-  const blocks = [`${head}\n${closed(text)}`, list, recommended, closed(context), short ? SOME_CUT : '', how];
+  const blocks = [`${head}\n${text}`, list, recommended, context, short ? SOME_CUT : '', how];
   return { text: blocks.filter(Boolean).join('\n\n'), how, choices: choices.length };
 }
 
@@ -234,7 +244,7 @@ function takeEvent(state, e) {
     for (const [code, x] of Object.entries(state.items)) {
       if (x.about !== about) continue;
       delete state.items[code]; // one that was never sent is never shown
-      if (x.msg) addNote(state, { text: d.answer ? `Answered: ${d.answer}` : 'Answered.', re: x.msg });
+      if (x.msg) addNote(state, { text: d.answer ? `Answered: ${plain(d.answer)}` : 'Answered.', re: x.msg });
     }
   } else if (e.name === 'question.opened') {
     // Kept until it is sent. The same code is the same message, also when the event comes twice.
@@ -242,7 +252,7 @@ function takeEvent(state, e) {
       if (!own(state.items, d.code)) state.items[d.code] = { about, ...questionText(e.task, d), msg: null, ...unsent() };
     } else if (!state.notes.some((n) => n.about === about)) {
       // No code: it was changed before it was sent, so its text here is old.
-      addNote(state, { about, text: `Question ${cut(about, 100)} cannot be answered from here. ${ON_BOARD}` });
+      addNote(state, { about, text: `Question ${cut(plain(about), 100)} cannot be answered from here. ${ON_BOARD}` });
     }
   }
 }
@@ -256,7 +266,7 @@ function takeReply(state, r) {
     if (state.user) Object.assign(state, { items: {}, notes: [] }); // another user is paired now, and the old codes are dead
     state.user = asked.user;
   }
-  let text = String(r.text ?? '').trim();
+  let text = plain(r.text);
   if (asked.code && ['done', 'answered', 'unknown-code'].includes(r.result)) delete state.items[asked.code];
   if (r.result === 'unknown-code') text += ' If it is still open, answer it on the board.';
   if (r.result === 'paired') text += `\n${HELP}`;
@@ -314,6 +324,7 @@ const KINDS = {
   50007: 'user', 50278: 'user', 10013: 'who', 50033: 'who',
   10003: 'channel', 50001: 'channel',
   50013: 'refused',
+  40333: 'blocked', // by Cloudflare: it is about the client, not about the message
   20028: 'down', 40003: 'down', 40004: 'down', 130000: 'down',
 };
 /** The codes that say that the text itself is not taken: moderation, a link, a form error, an empty message. The same text is not sent again. */
@@ -442,7 +453,7 @@ async function sendWaiting(ctx, state) {
       if (key) x.msg = m.id;
       else state.notes.splice(state.notes.indexOf(x), 1);
     } catch (e) {
-      if (!(e instanceof Trouble) || !['down', 'refused', 'message'].includes(e.kind)) throw e;
+      if (!(e instanceof Trouble) || !['down', 'refused', 'blocked', 'message'].includes(e.kind)) throw e;
       fails += 1;
       notTaken(ctx, state, key, x, e);
     }
@@ -530,13 +541,14 @@ function takeMessages(state, messages, got, paired) {
 
 // ---- One run ---------------------------------------------------------------------------------------------------------------
 
-/** Discord asks to wait: until when, and a line when it keeps doing so. */
+/** Discord asks to wait: until when, and one line in a row of waits, when it keeps doing so or the wait is long. */
 function noteWait(state, e, route, now) {
   const until = now + e.after * 1000;
   for (const r of e.all ? ['send', 'read'] : [route]) state.wait[r] = Math.max(state.wait[r], until);
-  const row = state.limited && now - state.limited.at < WAITS_APART_MS ? state.limited.n : 0;
-  state.limited = { n: row + 1, at: Math.max(now, until) };
-  if (row + 1 === WAITS_TOLD) tell(state, LINES.limit());
+  const row = state.limited && now - state.limited.at < WAITS_APART_MS ? state.limited : { n: 0, line: null };
+  const line = row.line ?? (e.after >= WAIT_LONG_S ? LINES.long(e.after) : row.n + 1 >= WAITS_TOLD ? LINES.limit() : null);
+  state.limited = { n: row.n + 1, at: Math.max(now, until), line };
+  if (line && !row.line) tell(state, line);
 }
 
 const markOf = (token) => createHash('sha256').update(token).digest('hex').slice(0, 16);
@@ -582,6 +594,11 @@ async function look(ctx, state, { paired, cursor }) {
   if (ctx.worked) {
     // Discord answered another call in this look, so it may be the message. After an outage it is not: one look says nothing.
     for (const [x, e] of ctx.failed) {
+      if (e.kind === 'blocked') {
+        if (!x.told) tell(state, lineOf(e)); // it keeps its turn, and no message is blamed
+        x.told = true;
+        continue;
+      }
       x.bad += 1;
       if (e.kind !== 'message' && x.bad >= TOLD_AFTER) blame(state, x, e.why, ctx.now());
     }
@@ -668,11 +685,17 @@ export async function run(batch, { env = process.env, dir = env.RAVENSEAT_PLUGIN
     };
     // The questions are for the paired user only, so another id gets none of them.
     if (inbox.paired && state.user && state.user !== to) return await say(LINES.other());
-    if (state.refused?.mark === markOf(token) && now() - state.refused.at < TOKEN_MS) return await say(LINES.token());
+    // A limit is for the bot it was given to, so another token starts without one.
+    const mark = markOf(token);
+    if (state.mark !== mark) Object.assign(state, { mark, wait: { send: 0, read: 0 }, tell: state.tell.filter((l) => l !== state.limited?.line), limited: null });
+    if (state.refused?.mark === mark && now() - state.refused.at < TOKEN_MS) return await say(LINES.token());
     state.refused = null;
     try {
       const out = await look(ctx, state, inbox);
-      if (!out && state.tell.length) return await say(state.tell[0]);
+      // In a wait that was logged, a look that called nothing is no sign that Discord is back.
+      const waits = !ctx.worked && Math.max(state.wait.send, state.wait.read) > now() ? state.limited?.line : null;
+      const line = state.tell[0] ?? waits;
+      if (!out && line) return await say(line);
       state.trouble = null;
       await ctx.save(state);
       return { code: 0, out };

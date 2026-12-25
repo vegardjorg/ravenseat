@@ -124,22 +124,39 @@ describe('the failure paths', () => {
     p.fail = null;
     p.now += 3_599_000;
     expect((await p.run(batch(opened('Q-2')))).err).toMatch(/asked to wait/);
+    await p.run(batch(opened('Q-2')));
+    expect((await p.run(needed(2))).out.note).toMatch(/asked to wait.*no count sent/);
     expect(p.calls).toHaveLength(1);
     p.now += 2_000;
     expect(await p.run(batch(opened('Q-3')))).toEqual({ code: 0 });
     expect(p.sent.map((t: string) => t.slice(9, 12))).toEqual(['Q-1', 'Q-2', 'Q-3']);
   });
 
-  it.each([[{ status: 503 }, 'HTTP 503'], ['down', 'does not answer'], [{ status: 413 }, 'HTTP 413']])('a text that always fails (%j) does not stop the others, is named, and is given up', async (fail, why) => {
+  it('the wait belongs to the topic: another address is used at once, and the file holds a hash only', async () => {
+    const p = setup({ NTFY_QUESTION_TEXT: 'on' });
+    p.fail = () => ({ status: 429, headers: { 'retry-after': '3600' } });
+    await p.run(batch(opened('Q-1')));
+    p.fail = null;
+    p.env.NTFY_TOPIC = 'https://ntfy.example.org/fake-own';
+    expect(await p.run(batch(opened('Q-2')))).toEqual({ code: 0 });
+    expect(p.calls.slice(1).map((c: Any) => [c.url, c.body.slice(9, 12)])).toEqual([[p.env.NTFY_TOPIC, 'Q-1'], [p.env.NTFY_TOPIC, 'Q-2']]);
+    expect(fs.readFileSync(p.stateFile, 'utf8')).not.toMatch(/fake-|example/);
+  });
+
+  it.each([[{ status: 503 }, 'HTTP 503'], ['down', 'does not answer'], [{ status: 413 }, 'HTTP 413']])('a text that always fails (%j) does not stop the others, is named, and is given up; a count is sent in its place', async (fail, why) => {
     const p = setup({ NTFY_QUESTION_TEXT: 'on' });
     p.fail = (body: string) => (body.startsWith('Question Q-1 ') ? fail : null);
     const first = batch(opened('Q-1'), opened('Q-2'));
     expect(await p.run(first)).toEqual({ code: 1, err: expect.stringMatching(new RegExp(`the text of question Q-1 was not sent .*${why}`)) });
     await p.run(first); // Ravenseat gives the batch again, and Q-2 is not sent again
-    await p.run(first);
+    expect((await p.run(needed(1))).out.note).toMatch(/no count sent/); // its tries are not over
     expect(p.sent).toHaveLength(1);
+    await p.run(first);
+    expect(p.sent.slice(1)).toEqual(['Ravenseat: 1 question waits on you']);
+    expect((await p.run(needed(2))).out.note).toBe('ntfy: ping sent');
+    expect(p.sent.slice(2)).toEqual(['Ravenseat: 2 questions wait on you']);
     expect(await p.run(batch(opened('Q-3')))).toEqual({ code: 0 });
-    expect(p.sent).toHaveLength(2);
+    expect(p.sent).toHaveLength(4);
     expect(p.waiting()).toEqual([]);
   });
 

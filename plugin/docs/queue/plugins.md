@@ -322,11 +322,13 @@ message, with a number or your own words, and that is your answer. Make your own
 2. Open `https://discord.com/developers/applications` and make a new application.
 3. On its **Bot** page, click **Reset Token** and copy the token. Set `DISCORD_BOT_TOKEN` to it where the queue runs, never in a file in
    the project. Leave Message Content Intent off.
-4. On its **Installation** page, turn on **Guild Install** with the scope `bot`. It needs no permissions. Open the install link there and add
-   the bot to your server.
+4. On its **Installation** page, choose **Discord Provided Link** as the install link, and turn on **Guild Install** with the scope `bot`. It
+   needs no permissions. Open the link and add the bot to your server.
 5. In that server's privacy settings, allow direct messages from its members.
-6. In Discord's settings, turn on Developer Mode. Then right-click your own name, copy your user ID and set `DISCORD_USER_ID` to it.
-7. Run `ravenseat plugins enable discord`, then `ravenseat plugins test discord`: the bot writes to you that the queue is idle.
+6. In Discord's settings, turn on Developer Mode. Then right-click your own name (on a phone: the three dots on your profile), copy your
+   user ID and set `DISCORD_USER_ID` to it.
+7. Run `ravenseat plugins enable discord`, then `ravenseat plugins test discord`: the bot writes to you that the queue is idle. If you see
+   no message, look in Message Requests.
 8. In `queue.config.json`, add `"may": ["owner-answer"]` to the plugin's entry under `hooks`, `question.opened`.
 9. The bot now writes a message about pairing, when the queue or the board next runs a command.
 10. Run `ravenseat plugins pair discord` in your own terminal, and send the bot the code within 10 minutes.
@@ -344,7 +346,7 @@ message, with a number or your own words, and that is your answer. Make your own
   warns you. The idle message holds counts only, and it is not tried again later when Discord is down.
 - While Discord is down, the questions wait and come when it answers again. If a message still comes twice, reply to the newest.
 - When the bot cannot write to you, the token is wrong or Discord will not take a message, one line in `hooks.log` says what to do.
-  One message that fails does not stop the others.
+  One message that fails does not stop the others. A wait of 10 minutes or more that Discord asks for is also logged.
 - Use one bot per project: two projects with the same bot would write in the same chat, and each reads the other's messages. To pair another
   user, run `ravenseat plugins unpair discord` first, change `DISCORD_USER_ID`, then pair again. With another bot, the open questions are sent again.
 - Discord ids and the texts of open questions are kept in `.ravenseat/discord/`, which git ignores. The plugin never writes the token to a
@@ -361,10 +363,11 @@ message, with a number or your own words, and that is your answer. Make your own
 - **One way.** An ntfy message does not say who sent it, so nothing is read from the topic. Answer on the board.
 - **The ping only says how many questions wait**, at most once an hour. That is all that is sent unless you ask for more.
 - `NTFY_QUESTION_TEXT=on` sends each new question as a ping of its own instead: its text, its choices and the recommendation. **Anyone who
-  knows the name of a public topic can read it**, and send false messages to it. On ntfy.sh every topic is public, and a message is kept for about 12 hours.
+  knows the name of a public topic can read it**, and send false messages to it. On ntfy.sh a topic is public unless you reserve it with a paid plan, and a message is kept for about 12 hours.
 - A long question is cut, and says so. The choices are always shown whole.
 - When ntfy is down or asks to wait, the text comes with the next new question, unless you have answered it by then. `hooks.log` gets one line.
-  Until then the texts are in `.ravenseat/ntfy/`, which git ignores. The topic's name is never written there.
+  When a text still waits after three tries, a count is sent. Until then the texts are in `.ravenseat/ntfy/`, which git ignores. The topic's
+  name is never written there, only a hash of its address.
 - **It replaces `ntfy-owner-needed`**, which still works. With both on, `ravenseat plugins` warns you.
 - `ravenseat plugins test ntfy` sends a real ping. With the text on, use `--event question.opened`.
 - Not yet tried against the real ntfy.

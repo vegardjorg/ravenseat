@@ -6,14 +6,15 @@
 // WHAT IS SENT:
 //   owner.needed           a count only: no text, task id, title, file name or path.
 //   with NTFY_QUESTION_TEXT=on, each new question as a ping of its own instead: its text, its choices and the recommendation.
+//                          A count then comes only when a text could not be sent.
 // It is off unless you turn it on, since anyone who knows the name of a public topic can read it, and the server keeps it for hours.
 //
 // A TEXT THAT WAS NOT SENT is kept in .ravenseat/ntfy/state.json (git ignores the folder) and comes with the next question. It is dropped
-// when the question is answered first. One text that fails never stops the others. A 429 is waited for as long as ntfy says: here when that
-// fits, else nothing is sent before then.
+// when the question is answered first. One text that fails never stops the others. When a text still waits after its tries, a count is sent, so
+// you hear of it. A 429 is waited for as long as ntfy says: here when that fits, else nothing is sent to that topic before then.
 //
-// NTFY_TOPIC is a secret: it is never printed or written to a file, and no redirect is followed.
-import { randomUUID } from 'node:crypto';
+// NTFY_TOPIC is a secret: it is never printed or written to a file (only a hash of it is), and no redirect is followed.
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -138,9 +139,10 @@ async function sendCount(ctx, e) {
 
 /**
  * waiting: the texts that are not sent: { about, text, tries }. seen: the ids of the events that were taken, since a batch that failed comes
- * again. until: nothing is sent before this time. fails: the runs in a row that left a text.
+ * again. until: nothing is sent before this time. fails: the runs in a row that left a text. mark: a hash of the topic's address that until,
+ * fails and tries are for: with another address they start again.
  */
-function readState(file) {
+function readState(file, url) {
   let s = null;
   try {
     s = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -148,7 +150,11 @@ function readState(file) {
     if (e?.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e; // a damaged file is started again
   }
   const list = (v) => (Array.isArray(v) ? v : []);
-  return { waiting: list(s?.waiting).filter((x) => isMap(x) && typeof x.text === 'string'), seen: list(s?.seen), until: Number(s?.until) || 0, fails: Number(s?.fails) || 0 };
+  const waiting = list(s?.waiting).filter((x) => isMap(x) && typeof x.text === 'string');
+  const state = { waiting, seen: list(s?.seen), until: Number(s?.until) || 0, fails: Number(s?.fails) || 0, mark: s?.mark ?? null };
+  const mark = url && createHash('sha256').update(url).digest('hex').slice(0, 16);
+  if (!mark || mark === state.mark) return state;
+  return { ...state, waiting: waiting.map((x) => ({ ...x, tries: 0 })), until: 0, fails: 0, mark };
 }
 
 /** Writes the state with a rename, so a crash never leaves half a file. A rename on Windows can fail while someone reads. */
@@ -217,13 +223,19 @@ async function sendTexts(ctx, state) {
     failed.push(x);
   }
   // ntfy takes other texts, and this one failed before too: it was named in the log then.
+  const all = state.waiting.length;
   if (sent) state.waiting = state.waiting.filter((x) => !failed.includes(x) || x.tries < TRIES);
+  // When the tries of a text are over, a count says at least that a question waits. Once in a row of runs that leave a text.
+  const over = state.fails === TRIES - 1 || (state.fails < TRIES && state.waiting.length < all);
+  if (all && over && ctx.now() >= state.until) {
+    await ping(ctx, countText({ counts: { waitingOnOwner: all } }), 'bell', REQUEST_MS);
+  }
   return state.waiting.length ? failure : null;
 }
 
 /** A batch of events. Exit 1 makes Ravenseat give it again, and log the line the last time. */
 async function takeBatch(ctx, events, on, { file, rename, sleep }) {
-  const state = readState(file);
+  const state = readState(file, ctx.url);
   let saved = JSON.stringify(state);
   ctx.save = async (s) => {
     const text = JSON.stringify(s);
@@ -231,7 +243,7 @@ async function takeBatch(ctx, events, on, { file, rename, sleep }) {
     saved = text;
   };
   if (!on) {
-    state.waiting = []; // the setting was turned off: what waits is not sent either
+    Object.assign(state, { waiting: [], fails: 0 }); // the setting was turned off: what waits is not sent either
     await ctx.save(state);
     return { code: 0 };
   }
@@ -261,16 +273,25 @@ export async function run(e, { env = process.env, dir = env.RAVENSEAT_PLUGIN_DIR
   const note = (text) => ({ code: 0, out: { note: `ntfy: ${text}` } });
   const ctx = { url: topicUrl(env[ENV_TOPIC]), send, now, sleep, began: now() };
   const on = textOn(env);
+  const file = path.resolve(dir, '..', '..', 'ntfy', 'state.json'); // dir is .ravenseat/hooks/ntfy
   if (e?.schema === 'ravenseat.hook.v1') {
     if (e.event !== 'owner.needed') return note(`runs on owner.needed, not ${String(e.event).slice(0, 40)}; nothing sent`);
     if (!String(env[ENV_TOPIC] ?? '').trim()) return note(`${ENV_TOPIC} is not set, nothing sent`);
     if (!ctx.url) return note(`${ENV_TOPIC} is not a topic name or an https URL, nothing sent`);
-    if (on) return note(`${ENV_TEXT} is on, so each question comes as a ping of its own; no count sent`);
+    if (on) {
+      let state = null; // a state file that cannot be read says nothing about the texts, so the count is sent
+      try {
+        state = readState(file, ctx.url);
+      } catch {}
+      if (state && now() < state.until) return note('ntfy asked to wait, so no count sent');
+      const left = !state || (state.waiting.length > 0 && state.fails >= TRIES);
+      if (!left) return note(`${ENV_TEXT} is on, so each question comes as a ping of its own; no count sent`);
+    }
     return sendCount(ctx, e);
   }
   if (e?.schema !== 'ravenseat.events.v1' || !Array.isArray(e.events)) return note('the input is not an owner.needed event or a batch of events, nothing sent');
   try {
-    return await takeBatch(ctx, e.events, on, { file: path.resolve(dir, '..', '..', 'ntfy', 'state.json'), rename, sleep }); // dir is .ravenseat/hooks/ntfy
+    return await takeBatch(ctx, e.events, on, { file, rename, sleep });
   } catch {
     return { code: 1, err: 'ntfy: its state file could not be read or saved.' };
   }

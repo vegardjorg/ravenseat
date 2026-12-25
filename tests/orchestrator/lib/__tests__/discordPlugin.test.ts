@@ -442,12 +442,12 @@ describe('the failure paths', () => {
     await p.look();
     p.ask('Q-2');
     p.discord.write('1', { to: p.discord.question('Q-1') });
-    p.discord.fail = (route: string) => (route === 'send' ? { status: 429, body: { retry_after: 600, global: false } } : null);
+    p.discord.fail = (route: string) => (route === 'send' ? { status: 429, body: { retry_after: 590, global: false } } : null);
     await p.look();
     expect(p.queue.resolved).toEqual(['Q-1']);
     expect(p.state().wait).toMatchObject({ read: 0 });
     p.put({ wait: { send: 0, read: 0 } });
-    p.discord.fail = { status: 429, body: { retry_after: 600, global: true } };
+    p.discord.fail = { status: 429, body: { retry_after: 590, global: true } };
     await p.look(20_000);
     expect(p.state().wait.read).toBe(p.state().wait.send);
     expect(p.state().wait.read).toBeGreaterThan(p.now + 9 * MIN);
@@ -479,6 +479,115 @@ describe('the failure paths', () => {
     p.discord.write('1', { to: p.discord.question('Q-1') });
     await p.look(6 * MIN);
     expect(p.queue.resolved).toEqual(['Q-1']);
+  });
+
+  it('a long wait is said at once, and once; nothing is called before it is over, and the log does not say that Discord is back', async () => {
+    const p = await project();
+    p.ask('Q-1');
+    await p.look();
+    p.discord.fail = { status: 429, body: { retry_after: 3_600, global: true } };
+    p.discord.calls.length = 0;
+    await p.look();
+    expect(p.said()).toEqual([expect.stringContaining('Discord asks this bot to wait 60 minutes')]);
+    p.ask('Q-2');
+    await p.look(50 * MIN);
+    expect(p.discord.calls).toHaveLength(1);
+    expect(p.said()).toHaveLength(1);
+    const back = () => p.rows().filter((r: Any) => /answers again/.test(r.note ?? ''));
+    expect(back()).toEqual([]);
+    p.discord.fail = null;
+    await p.look(16 * MIN);
+    expect(p.discord.question('Q-2')).toBeDefined();
+    expect(back()).toHaveLength(1);
+  });
+
+  it('a long wait for sending only is said at once too, and a reply is still read', async () => {
+    const p = await project();
+    p.ask('Q-1');
+    await p.look();
+    p.discord.fail = (route: string) => (route === 'send' ? { status: 429, body: { retry_after: 600, global: false } } : null);
+    p.ask('Q-2');
+    await p.look();
+    expect(p.said()).toEqual([expect.stringContaining('wait 10 minutes')]);
+    p.discord.write('1', { to: p.discord.question('Q-1') });
+    await p.look(2 * MIN);
+    expect(p.queue.resolved).toEqual(['Q-1']);
+  });
+
+  it('the wait and the count of limits belong to the token: a new one sends and reads at once, and the file holds a hash only', async () => {
+    const p = await project();
+    p.ask('Q-1');
+    await p.look();
+    const old = p.discord.question('Q-1');
+    p.discord.fail = { status: 429, body: { retry_after: 86_400, global: true } };
+    await p.look();
+    expect(p.state().limited.n).toBe(1);
+    p.discord.fail = null;
+    p.env.DISCORD_BOT_TOKEN = p.discord.token = 'fake-discord-token.of.another';
+    p.discord.bot = '900000000000000002';
+    await p.look(6 * MIN);
+    const m = p.discord.question('Q-1');
+    expect(m.channel).not.toBe(old.channel);
+    p.discord.write('1', { to: m });
+    await p.look();
+    expect(p.queue.resolved).toEqual(['Q-1']);
+    expect(p.state()).toMatchObject({ wait: { send: 0, read: 0 }, limited: null });
+    expect(fs.readFileSync(p.stateFile, 'utf8')).not.toContain('fake-discord-token');
+  });
+
+  it('a block of the requests (40333) is not said to be about the question, which comes as soon as it ends', async () => {
+    const p = await project();
+    p.ask('Q-0');
+    p.ask('Q-9'); // stays open, so the chat is read all the time
+    await p.look();
+    const blocked = { status: 403, body: { code: 40333 } };
+    p.discord.fail = (route: string) => (route === 'send' ? blocked : null);
+    p.ask('Q-1');
+    p.discord.write('1', { to: p.discord.question('Q-0') });
+    await p.look(20 * MIN);
+    expect(p.queue.resolved).toEqual(['Q-0']);
+    expect(p.said()).toEqual([expect.stringMatching(/blocks this bot's requests \(40333\)/)]);
+    p.discord.fail = null;
+    await p.look();
+    expect(p.discord.question('Q-1')).toBeDefined();
+    expect(p.discord.find('Answered Q-0.')).toHaveLength(1); // a note is not given up either
+    p.discord.fail = blocked;
+    p.ask('Q-2');
+    await p.look(20 * MIN);
+    expect(p.said().slice(1)).toEqual([expect.stringContaining('(40333)')]);
+    p.discord.fail = null;
+    await p.look(6 * MIN);
+    expect(p.discord.question('Q-2')).toBeDefined();
+  });
+
+  it('what is written is shown as it is, not as formatting: signs get a backslash, an address stays whole, and it fits', async () => {
+    const q = DC.questionText('A_1', { question: 'Q-1', text: 'Is `__init__.py` for *.ts? See https://example.com/a_b_c.', choices: ['||x_y||', '[a](https://example.com/b_c)'], recommendation: '~~no~~ # <b>', context: '```\\```' });
+    expect(q.text).toBe(
+      [
+        'Question Q-1 (A\\_1)\nIs \\`\\_\\_init\\_\\_.py\\` for \\*.ts? See https://example.com/a_b_c.',
+        '1. \\|\\|x\\_y\\|\\|\n2. \\[a\\](https://example.com/b_c)',
+        'Recommended: \\~\\~no\\~\\~ \\# \\<b\\>',
+        '\\`\\`\\`\\\\\\`\\`\\`',
+        'Reply to this message with a number, or with your own words.',
+      ].join('\n\n'),
+    );
+    const choices = ['*', '_', '|', '`'].map((c) => c.repeat(60));
+    for (const text of ['*'.repeat(5_000), `x${'*'.repeat(5_000)}`]) {
+      const long = DC.questionText(null, { question: 'Q-1', text, choices, recommendation: choices[0] }).text;
+      expect(long.length).toBeLessThanOrEqual(2_000);
+      expect(long).toMatch(/\\\*…\n/); // no backslash is left alone before the mark
+      for (const c of choices) expect(long).toContain(c.replace(/./g, '\\$&'));
+    }
+    const p = await project();
+    p.ask('Q-1', { choices: ['__init__.py', 'No'], recommendation: '__INIT__.py' });
+    p.ask('Q-2');
+    await p.look();
+    expect(p.discord.question('Q-1').content).toContain('1. \\_\\_init\\_\\_.py (recommended)');
+    p.discord.write('use __main__.py', { to: p.discord.question('Q-1') });
+    p.answer('Q-2', 'a_b');
+    await p.look();
+    expect(p.queue.resolutions['Q-1'].answer).toBe('use __main__.py');
+    expect(p.discord.find('Answered: a\\_b')).toHaveLength(1);
   });
 
   it.each([
