@@ -229,6 +229,88 @@ describe('autoReceiveEndStep: the live branch tip decides whether the reviewer l
   });
 });
 
+describe('MERGE-BUSY-TREE-1: a live run in the task\'s worktree holds its automatic merge', () => {
+  const TREE = 'C:/work/repo/.claude/worktrees/agent-a1';
+  const PORCELAIN = [
+    `worktree C:/work/repo\nHEAD ${PRE}\nbranch refs/heads/main\n`,
+    `worktree ${TREE}\nHEAD ${TIP}\nbranch refs/heads/queue/T-1\n`,
+    `worktree ${TREE}2\nHEAD ${WIRED}\nbranch refs/heads/queue/T-2\n`,
+  ].join('\n');
+  type Meta = { keyCwd?: string; args?: string[] };
+  const act = () => import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs');
+  /** A data folder with one run file; `pid` is the runner's (this test's own: it lives). */
+  const withRun = ({ keyCwd = 'C:/work/repo', args = [] }: Meta, { pid = process.pid, id = 'heavy-abc123' } = {}) => {
+    const folder = tmp();
+    const file = (ext: string) => path.join(folder, 'runs', `${id}${ext}`);
+    fs.mkdirSync(path.join(folder, 'runs'));
+    fs.writeFileSync(file('.json'), JSON.stringify({ id, command: 'heavy', args, keyCwd, cwd: keyCwd, startedAt: new Date().toISOString(), hardSec: 600 }));
+    fs.writeFileSync(file('.pid'), String(pid));
+    return { folder, file };
+  };
+  const busy = async (folder: string, worktrees: () => string | null = () => PORCELAIN) =>
+    (await act()).busyTrees([{ id: 'T-1' }, { id: 'T-2' }], { folder, worktrees, tipOf: () => null } as never) as Map<string, string>;
+
+  it('a run started in the worktree, or with it in its command, holds that task only, and the reason names the run', async () => {
+    for (const meta of [{ keyCwd: TREE }, { keyCwd: `${TREE}/tests` }, { args: ['--now', '--', `npx vitest run --root ${TREE} a.test.ts`] }]) {
+      const r = await busy(withRun(meta).folder);
+      expect([...r.keys()], JSON.stringify(meta)).toEqual(['T-1']);
+      expect(r.get('T-1')).toContain('run heavy-abc123 still uses its worktree');
+    }
+  });
+
+  it('a run in another worktree or in the main checkout holds nothing', async () => {
+    expect([...(await busy(withRun({ keyCwd: `${TREE}2` }).folder)).keys()]).toEqual(['T-2']);
+    for (const keyCwd of ['C:/work/repo', `${TREE}-old`, `${TREE}.bak`, 'C:/work/other']) expect((await busy(withRun({ keyCwd }).folder)).size, keyCwd).toBe(0);
+    // A branch checked out in the main checkout has no worktree a merge removes.
+    const main = PORCELAIN.replace('refs/heads/main', 'refs/heads/queue/T-3');
+    expect(((await act()).busyTrees([{ id: 'T-3' }], { folder: withRun({}).folder, worktrees: () => main, tipOf: () => null } as never) as Map<string, string>).size).toBe(0);
+  });
+
+  it('a finished run, a run whose process is gone and a run file that cannot be read hold nothing, and git is not asked', async () => {
+    const never = () => {
+      throw new Error('git was asked');
+    };
+    const done = withRun({ keyCwd: TREE });
+    fs.writeFileSync(done.file('.done.json'), JSON.stringify({ exit: 0 }));
+    const gone = withRun({ keyCwd: TREE }, { pid: 2 ** 30 });
+    const broken = withRun({ keyCwd: TREE });
+    fs.writeFileSync(broken.file('.json'), '{"id": "heavy-');
+    for (const { folder } of [done, gone, broken]) expect((await busy(folder, never)).size).toBe(0);
+    expect((await busy(tmp(), never)).size).toBe(0);
+  });
+
+  it('a live run and a git that cannot list the worktrees: the merges wait for the next pulse', async () => {
+    const r = await busy(withRun({ keyCwd: 'C:/work/repo' }).folder, () => null);
+    expect(r.get('T-1')).toMatch(/git could not list the worktrees/);
+  });
+
+  it('Windows: / and \\ are the same and case does not count, also in Git Bash form; elsewhere case counts', async () => {
+    const { runInTree } = await act();
+    const run = (meta: Meta) => [{ id: 'heavy-abc123', meta }] as never[];
+    const same = [{ keyCwd: 'c:\\WORK\\repo\\.claude\\worktrees\\Agent-A1' }, { args: ['--', 'npx vitest --root="C:\\work\\repo\\.claude\\worktrees\\agent-a1"'] }, { args: ['--root', '/c/work/repo/.claude/worktrees/agent-a1/'] }];
+    for (const meta of same) expect(runInTree(TREE, run(meta), true), JSON.stringify(meta)).not.toBeNull();
+    expect(runInTree('/work/tree-a', run({ keyCwd: '/work/tree-a/x' }), false)).not.toBeNull();
+    for (const keyCwd of ['/work/Tree-a', '/old/work/tree-a', '/work/tree-ab']) expect(runInTree('/work/tree-a', run({ keyCwd }), false), keyCwd).toBeNull();
+  });
+
+  it('the held task is in no automatic merge, gets one AUTO SKIP line with the run\'s id, and is no launcher\'s', async () => {
+    const A = await act();
+    const BM = require('../../../../plugin/scripts/orchestrator/lib/batchMerge.js');
+    const reason = (await busy(withRun({ keyCwd: TREE }).folder)).get('T-1');
+    const all = A.withReports([{ id: 'T-1', task: { id: 'T-1', status: 'review' }, tip: TIP, busy: reason }] as never, undefined, {} as never);
+    const { facts, left } = BM.autoReviewed(all);
+    expect(facts).toEqual([]);
+    expect(A.launchedOnly(all)).toEqual([]);
+    const folder = tmp();
+    const say = () => {
+      A.note('merge', { task: left[0].id, head: left[0].tip, kind: 'skip', reason: left[0].reason });
+      return A.autonomyLogLines({ folder, mode: 'safe' } as never);
+    };
+    expect(say()).toEqual([expect.stringMatching(/^AUTO SKIP .*T-1.*run heavy-abc123 still uses its worktree/)]);
+    expect(say()).toEqual([]); // the same run at the next pulse: said already
+  });
+});
+
 /** The step around it, with git, the gate, the queue and the copy faked (a temp folder for the copy and the state). */
 function stepFixture(gateOk: boolean) {
   const data = tmp();

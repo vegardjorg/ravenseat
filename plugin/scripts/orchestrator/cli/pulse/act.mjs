@@ -378,7 +378,8 @@ export function runAutoBatch(ids, { say = (l) => console.log(l) } = {}) {
       return { ran: false, steps: [], left: [], refused: 'merges are held' };
     }
     // MERGE-HOLD-TASK-1: the same for a hold on one of them; the next pulse starts the others without it.
-    const one = heldTask(queue, ids);
+    // MERGE-BUSY-TREE-1: and for a run that started in a task's worktree since the pulse.
+    const one = heldTask(queue, ids) ?? busyTask(queue, ids);
     if (one) {
       const given = BM.writeAutoMemory(FOLDER, {}, { takesBack: BM.autoKey(ids, base) });
       say(`AUTO BATCH: ${one.id} ${one.reason}. Nothing was done; ${BM.againText(given, 'the next pulse tries the others')}.`);
@@ -468,7 +469,9 @@ export function autoRunSteps(ids, { say, key = null, memory = null }) {
         break;
       }
       // MERGE-HOLD-TASK-1: a hold on one task set while the run goes: its step is left out, the others go on.
-      const one = heldTask(read(), step.args);
+      // MERGE-BUSY-TREE-1: the same for a run in its worktree, asked right before the merge that would remove it.
+      const now = read();
+      const one = heldTask(now, step.args) ?? busyTask(now, step.args);
       if (one) {
         left.push(one);
         skipped = true;
@@ -548,13 +551,13 @@ export function spawnAutoBatch(ids, { onError = null } = {}) {
  * automatic merge of that task (fail closed). A task whose recorded review is not of its tip needs no transcript read.
  * `launched`: why a task a launcher started waits for a merge by hand, or null (PLUGIN-DECIDE-2, lib/trackLauncher.js
  * launcherHold); set here because all three automatic paths take their facts through this function.
- * A hold on the task (`hold`, readyFacts) goes in the same field: it too waits for a person. `reader` and `config` are
- * for a test double.
+ * A hold on the task (`hold`, readyFacts) goes in the same field: it too waits for a person. So does a run in its worktree
+ * (`busy`), which waits for the run. `reader` and `config` are for a test double.
  */
 export function withReports(facts, reader = reviewReportsFor, config = CONFIG) {
   const { launcherHold } = require('./lib/trackLauncher.js');
   return facts.map((fact) => {
-    const c = { ...fact, launched: fact.hold ?? launcherHold(config, fact.task) };
+    const c = { ...fact, launched: fact.hold ?? fact.busy ?? launcherHold(config, fact.task) };
     if (!c.task.review_reviewers?.length || c.task.review_sha !== c.tip) return { ...c, reports: null };
     try {
       return { ...c, reports: reader(c.task) };
@@ -564,8 +567,59 @@ export function withReports(facts, reader = reviewReportsFor, config = CONFIG) {
   });
 }
 
-/** The ready tasks' facts for the automatic merges, with the hold on each one (MERGE-HOLD-TASK-1, `hold`). */
-const readyFacts = (queue, found, x) => withReports(autoReadyFacts(queue, found, x).map((c) => ({ ...c, hold: taskMergeHold(queue, c.task) })));
+/**
+ * MERGE-BUSY-TREE-1: the first of `runs` (lib/waitMode.js liveRuns) that uses the folder `tree`: started in it, or with it in
+ * its command. A folder whose name only starts the same is another one. On Windows / and \ are the same and case does not
+ * count, and Git Bash's /c/ is C:/. A command is stored cut at 120 characters, so a path after that is not seen. Pure.
+ */
+export function runInTree(tree, runs, win = process.platform === 'win32') {
+  const plain = (s) => (win ? String(s ?? '').replace(/[\\/]+/g, '/').replace(/(^|[\s"'=])\/([a-z])\//gi, '$1$2:/').toLowerCase() : String(s ?? ''));
+  const root = plain(tree).replace(/\/+$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!root) return null;
+  const names = new RegExp(`(?<![\\w./\\\\-])${root}(?![\\w.-])`);
+  return runs.find((r) => [r.meta?.keyCwd, r.meta?.cwd, (r.meta?.args ?? []).join(' ')].some((s) => names.test(plain(s)))) ?? null;
+}
+
+/**
+ * MERGE-BUSY-TREE-1: why each of these tasks waits with its automatic merge, by id: a live run still uses its worktree,
+ * which the merge removes. A run whose process is gone, or whose file cannot be read, is no live run (liveRuns). With a
+ * live run and no answer from git every task waits: the next pulse asks again. Git is asked only when a run is live.
+ * @param {{ id: string, branch?: string|null }[]} tasks
+ */
+export function busyTrees(tasks, { folder = FOLDER, worktrees = () => gitRead(['worktree', 'list', '--porcelain']), tipOf = taskTip } = {}) {
+  const W = require('./lib/waitMode.js');
+  const out = new Map();
+  const runs = tasks.length ? W.liveRuns(W.runsFolder(folder)) : [];
+  if (!runs.length) return out;
+  const list = worktrees();
+  const main = /^worktree (.*)$/m.exec(list ?? '')?.[1]; // the first one: a merge never removes it
+  for (const o of tasks) {
+    if (list == null) {
+      out.set(o.id, `git could not list the worktrees while run ${runs[0].id} is live; the next pulse asks again`);
+      continue;
+    }
+    const tree = require('./lib/doneCheck.js').trackWorktree(list, o.branch ?? branchFor(o.id), tipOf(o))?.path;
+    const run = tree && tree !== main ? runInTree(tree, runs) : null;
+    if (run) out.set(o.id, `run ${run.id} still uses its worktree; merged by a pulse after the run has ended`);
+  }
+  return out;
+}
+
+/** The first of `ids` that busyTrees holds back now, as { id, reason }, or null. */
+function busyTask(queue, ids) {
+  const [first] = busyTrees((queue.tasks ?? []).filter((o) => ids.includes(o.id)));
+  return first ? { id: first[0], reason: first[1] } : null;
+}
+
+/**
+ * The ready tasks' facts for the automatic merges, with the hold on each one (MERGE-HOLD-TASK-1, `hold`) and the live run
+ * in its worktree (MERGE-BUSY-TREE-1, `busy`).
+ */
+const readyFacts = (queue, found, x) => {
+  const ready = autoReadyFacts(queue, found, x);
+  const busy = busyTrees(ready.map((c) => c.task));
+  return withReports(ready.map((c) => ({ ...c, hold: taskMergeHold(queue, c.task), busy: busy.get(c.id) ?? null })));
+};
 
 /** The first of `ids` that `pause --merges --task` holds back now, as { id, reason }, or null (MERGE-HOLD-TASK-1). */
 function heldTask(queue, ids) {
@@ -578,7 +632,7 @@ function heldTask(queue, ids) {
 
 /** The ids that only a launcher's hold keeps out of the automatic merges: a person may merge them now. Pure. */
 export function launchedOnly(facts) {
-  const held = new Set(facts.filter((c) => c.launched && !c.hold).map((c) => c.id));
+  const held = new Set(facts.filter((c) => c.launched && !c.hold && !c.busy).map((c) => c.id));
   return BM.autoReviewed(facts.map((c) => ({ ...c, launched: null }))).facts.map((c) => c.id).filter((id) => held.has(id));
 }
 

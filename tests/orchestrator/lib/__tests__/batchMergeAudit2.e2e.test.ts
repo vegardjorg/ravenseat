@@ -425,6 +425,29 @@ describe('PLUGIN-DECIDE-2: the pulse with a task a launcher started (temp repos)
   }, 240_000);
 });
 
+describe('MERGE-BUSY-TREE-1: the pulse with a live run in a ready task\'s worktree (temp repos)', () => {
+  // e2e-ok: the step reads the real run files and git's worktree list. The rule itself: autonomyWire.test.ts.
+  it('it does not merge and says why once; the pulse after the run has ended merges', async () => {
+    const p = project(['A'], { merge: { autoBatch: 3 }, env: { RAVENSEAT_AUTO_BATCH: 'inline' }, config: { autonomy: { transitions: 'safe' } } });
+    const tree = path.join(p.folder, 'tree-a');
+    execFileSync('git', ['-C', path.join(p.folder, 'repo'), 'worktree', 'add', '-q', tree, 'queue/A'], { env: cleanEnv({}), stdio: 'ignore', windowsHide: true });
+    const file = (ext: string) => path.join(p.folder, 'runs', `heavy-abc123${ext}`);
+    fs.mkdirSync(path.join(p.folder, 'runs'), { recursive: true });
+    fs.writeFileSync(file('.json'), JSON.stringify({ id: 'heavy-abc123', command: 'heavy', args: ['--', `npx vitest run --root ${tree}`], keyCwd: p.folder, cwd: p.folder, startedAt: new Date().toISOString(), hardSec: 3600 }));
+    fs.writeFileSync(file('.pid'), String(process.pid));
+    const head = p.head();
+    const held = (await p.run('pulse-check')).out;
+    expect(held.match(/^AUTO SKIP .*run heavy-abc123 still uses its worktree/gm), held).toHaveLength(1);
+    expect(held).not.toMatch(/AUTO MERGE started/);
+    expect(p.head()).toBe(head);
+    expect(fs.existsSync(tree)).toBe(true);
+    fs.writeFileSync(file('.done.json'), JSON.stringify({ exit: 0 }));
+    const free = (await p.run('pulse-check')).out;
+    expect(free).toMatch(/AUTO MERGE started for A /);
+    expect(free).toMatch(/^AUTO BATCH \S+ merge A --without-fill: exit /m); // the merge step ran (the injected runner makes no merge commit)
+  }, 240_000);
+});
+
 // The rules are pure and locked in batchClog.test.ts; these run the commands once for real, so the wiring is checked too
 // (which file the memory is in, which locks the stop reads, what the pulse prints).
 describe('BATCH-CLOG-1: a batch that gives no verdict (temp repos)', { concurrent: true, timeout: 240_000 }, () => {
