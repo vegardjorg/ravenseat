@@ -155,7 +155,9 @@ label, and `LINEAR_TEAM_ID` reads one team only. Two projects that use the same 
 task, such as `JIRA-ENG-12`. Everyone makes their own token, for their own site:
 
 1. Open `https://id.atlassian.com/manage-profile/security/api-tokens` and choose **Create API token with scopes**. Pick Jira and the
-   scopes `read:jira-work` and `write:jira-work`. A token ends after at most a year: note the date, and make a new one before it.
+   scopes `read:jira-work` and `write:jira-work`. Copy the token at once: it is shown only once. It ends after at most a year, so
+   note the date and make a new one before it. Atlassian also revokes a token that is not used for 90 days, and at a company an
+   administrator can block tokens.
 2. Open `https://<site>.atlassian.net/_edge/tenant_info` in your browser and copy the `cloudId`.
 3. Set these where the queue runs, never in a file in the project: `JIRA_BASE_URL` to `https://api.atlassian.com/ex/jira/<cloudId>`,
    `JIRA_EMAIL` to the email of your account, `JIRA_API_TOKEN` to the token and `JIRA_PROJECT` to the project key, such as `ENG`.
@@ -170,6 +172,7 @@ task, such as `JIRA-ENG-12`. Everyone makes their own token, for their own site:
 - **The issue moves to in progress and to done with the task.** The plugin reads which steps your workflow has open for the issue, and
   takes the first one that leads to a status of the right category. It never looks at names. So if several statuses count as
   done, such as "Done" and "Won't do", it takes the one Jira lists first. With no such step, one line in `hooks.log` says so.
+  When Jira refuses the step, for example because a field must be filled in, it tries the next one of the same category.
 - **A cancelled task leaves its issue where it is**, because Jira has no category for cancelled. One line in `hooks.log` says so, unless
   it was a proposal you turned down. An issue that someone else moved to done is left alone too.
 - When the task is packed into a batch or folded into another task, the issue follows that one.
@@ -179,6 +182,8 @@ task, such as `JIRA-ENG-12`. Everyone makes their own token, for their own site:
   the project (Browse projects) and move its issues (Transition issues), and `hooks.log` says when it may not.
 - When Jira does not answer, the newest state is kept and sent at a later look. When Jira refuses the login, one line says that
   the token may have ended, and the plugin waits up to an hour before it tries the same token again.
+- An issue that cannot be moved does not stop the others. After 5 tries one line in `hooks.log` names it, and it is tried again once
+  an hour. A token that lacks `write:jira-work` still imports issues, and one line says that they do not follow their tasks.
 - The token is sent only to the two addresses above. Any other one is refused, also one that is not https.
 - **When you change `JIRA_BASE_URL`**, nothing is imported or moved until you say if it is the same Jira site. The line in `hooks.log`
   tells how. Two sites can use the same numbers for their issues.

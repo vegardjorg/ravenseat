@@ -47,11 +47,14 @@ const TITLE_MAX = 160;
 const CATEGORIES = { picked: 'indeterminate', running: 'indeterminate', review: 'indeterminate', done: 'done', cancelled: 'cancelled' };
 const ENDED = ['done', 'cancelled'];
 
-/** A failure whose message is safe to print. stop: other work would fail too; wait: no failure, only the limit of this run. */
+/**
+ * A failure whose message is safe to print. stop: other work would fail too; one: when the call was for one issue, the next
+ * issue may still work; wait: no failure, only the limit of this run; status: the HTTP answer that a caller may act on.
+ */
 class Quiet extends Error {
-  constructor(message, { stop = false, wait = false } = {}) {
+  constructor(message, { stop = false, one = false, wait = false, status = null } = {}) {
     super(message);
-    Object.assign(this, { stop, wait });
+    Object.assign(this, { stop, one, wait, status });
   }
 }
 const reason = (e) => (e instanceof Quiet ? e.message : `it failed (${e?.code ?? e?.name ?? 'error'})`);
@@ -93,7 +96,8 @@ export function configFrom(env = process.env) {
   const label = get(ENV_LABEL) || LABEL;
   if (!/^[\p{L}\p{N}_.:/-]{1,100}$/u.test(label)) return { skip: `${ENV_LABEL} may only have letters, digits and _ . : / -, so nothing was read or sent` };
   const auth = `Basic ${Buffer.from(`${get(ENV_EMAIL)}:${get(ENV_TOKEN)}`, 'utf8').toString('base64')}`;
-  return { base, site: base.slice('https://'.length), auth, project, label };
+  const login = createHash('sha256').update(`${base} ${auth}`).digest('hex').slice(0, 12); // to know another login, never the token
+  return { base, site: base.slice('https://'.length), auth, login, project, label };
 }
 
 // ---- the files ----
@@ -157,20 +161,24 @@ const madeBySync = (issue) => {
 
 // ---- Jira ----
 
+/** If this login was refused within the hour. refusal: { at, login }. */
+function isRefused(refusal, ctx) {
+  const since = refusal?.login === ctx.cfg.login ? ctx.now() - refusal.at : NaN;
+  return since >= 0 && since < ALL_MS;
+}
+
 /**
  * One REST call: the JSON answer, or null for one without content. Not tried again here: the next look does that. After a
  * refused login nobody is asked for an hour, unless the login is another one: Jira can lock an account that keeps failing.
- * Never gives the token or the answer's text in an error.
+ * A 401 on a change is not that: Jira answers so too when the token lacks a scope, and reading still works. Never gives the
+ * token or the answer's text in an error.
  */
 async function call(ctx, method, apiPath, body) {
-  const { base, auth } = ctx.cfg;
-  const login = createHash('sha256').update(`${base} ${auth}`).digest('hex').slice(0, 12);
+  const { base, auth, login } = ctx.cfg;
   const loginLine =
     `Jira refused the login (HTTP 401): the token may have ended (it lasts at most a year), or ${ENV_EMAIL}, ${ENV_TOKEN}, its scopes or the ` +
     `form of ${ENV_URL} is wrong. It is tried again within the hour, or at once with another token`;
-  const { refused } = ctx.data;
-  const since = refused?.login === login ? ctx.now() - refused.at : NaN;
-  if (since >= 0 && since < ALL_MS) throw new Quiet(loginLine, { stop: true });
+  if (isRefused(ctx.data.refused, ctx)) throw new Quiet(loginLine, { stop: true });
   let res;
   let data = null;
   try {
@@ -187,16 +195,17 @@ async function call(ctx, method, apiPath, body) {
         return null; // no JSON: judged below
       });
   } catch (e) {
-    throw new Quiet(`no answer from Jira (${e?.name ?? 'error'})`, { stop: true });
+    throw new Quiet(`no answer from Jira (${e?.name ?? 'error'})`, { stop: true, one: true });
   }
   const { status } = res;
+  if (status === 401 && method !== 'GET') throw new Quiet('Jira refused the change (HTTP 401)', { status });
   if (status === 401) {
     ctx.data.refused = { at: ctx.now(), login };
     throw new Quiet(loginLine, { stop: true });
   }
-  if (status === 403) throw new Quiet('Jira refused this (HTTP 403): the account or the token may not do it', { stop: true });
+  if (status === 403) throw new Quiet('Jira refused this (HTTP 403): the account or the token may not do it', { stop: true, one: true });
   if (status === 429) throw new Quiet("Jira's rate limit is reached", { stop: true });
-  if (!res.ok) throw Object.assign(new Quiet(`Jira answered HTTP ${status}`, { stop: status >= 500 }), { status });
+  if (!res.ok) throw new Quiet(`Jira answered HTTP ${status}`, { stop: status >= 500, one: true, status });
   if (method === 'GET' && !isMap(data)) throw new Quiet('Jira answered something other than JSON data', { stop: true });
   delete ctx.data.refused;
   return data;
@@ -207,7 +216,7 @@ async function callOr(ctx, lines, ...args) {
   try {
     return await call(ctx, ...args);
   } catch (e) {
-    if (lines[e?.status]) throw new Quiet(`${e.message}: ${lines[e.status]}`, { stop: e.stop });
+    if (lines[e?.status]) throw new Quiet(`${e.message}: ${lines[e.status]}`, e);
     throw e;
   }
 }
@@ -255,7 +264,8 @@ const categoryOf = (status) => status?.statusCategory?.key;
 const needsField = (step) => Object.values(step.fields ?? {}).some((f) => f?.required === true && f.hasDefaultValue !== true);
 
 /**
- * Moves an issue one step, to a status of the category: the first open step that asks for nothing, else the first one. When
+ * Moves an issue one step, to a status of the category: the first open step that asks for nothing, else the first one. A step
+ * can still be refused with 400, since Jira does not list every field a workflow checks: then the next one is tried. When
  * there is none, it gives one line, and nothing is guessed. An issue that someone else ended is left alone.
  */
 async function move(id, link, ctx) {
@@ -271,10 +281,17 @@ async function move(id, link, ctx) {
     const { transitions } = await callOr(ctx, GONE, 'GET', `issue/${id}/transitions?expand=transitions.fields`);
     if (!Array.isArray(transitions)) throw new Quiet('Jira answered without a list of steps');
     const open = transitions.filter((t) => t?.id && t.isAvailable !== false && categoryOf(t.to) === link.want);
-    const step = open.find((t) => !needsField(t)) ?? open[0];
-    if (step) {
+    const steps = [...open.filter((t) => !needsField(t)), ...open.filter(needsField)];
+    if (steps.length) {
       const refused = { 400: 'the account may not take this step, or the step needs a field filled in' };
-      await callOr(ctx, { ...GONE, ...refused }, 'POST', `issue/${id}/transitions`, { transition: { id: String(step.id) } });
+      for (const [i, step] of steps.entries()) {
+        try {
+          await callOr(ctx, { ...GONE, ...refused }, 'POST', `issue/${id}/transitions`, { transition: { id: String(step.id) } });
+          break;
+        } catch (e) {
+          if (e?.status !== 400 || i === steps.length - 1 || ctx.left() <= 0) throw e;
+        }
+      }
       if (ENDED.includes(link.want)) link.ended = link.want;
       else delete link.ended;
     } else if (transitions.length) {
@@ -353,8 +370,13 @@ async function wantedOf(id, link, ctx) {
   return CATEGORIES[task?.status] ?? null;
 }
 
-/** Looks up the tasks that may have changed, then moves their issues. What is not done stays in the link file. */
-async function follow(ctx) {
+/**
+ * Looks up the tasks that may have changed, then moves their issues. What is not done stays in the link file. An issue that
+ * fails does not stop the ones behind it, but two in a row end the round: then it is likely Jira itself. After TRIES looks it
+ * is tried once an hour. place: placeOf of a look, null for an event, which counts no try, or an hour without Jira could use
+ * them all up.
+ */
+async function follow(ctx, place) {
   const links = Object.entries(ctx.data.links);
   for (const [id, link] of links.filter(([, l]) => l.check)) {
     try {
@@ -370,9 +392,13 @@ async function follow(ctx) {
     }
   }
   await ctx.save(); // before anything is sent: a run that is stopped now loses no change
-  if (ctx.data.noMoves) return; // the states wait until the account may move issues
-  // One that is still to be looked up may have a newer state than the one that waits.
-  for (const [id, link] of links.filter(([, l]) => l.want && !l.check)) {
+  if (ctx.data.noMoves || isRefused(ctx.data.noWrite, ctx)) return; // the states wait until the account and the token may move issues
+  // One that is still to be looked up may have a newer state than the one that waits. Those that failed most come last, so
+  // two that always fail never keep the others from their turn.
+  const tried = ([, l]) => l.refused ?? 0;
+  const due = links.filter((x) => x[1].want && !x[1].check && (place?.all || tried(x) < TRIES)).sort((a, b) => tried(a) - tried(b));
+  let failed = 0; // in a row
+  for (const [id, link] of due) {
     if (ctx.left() <= 0) break;
     if (ctx.synced.has(link.issue)) {
       settle(link);
@@ -380,15 +406,27 @@ async function follow(ctx) {
     }
     try {
       await move(id, link, ctx);
+      delete ctx.data.noWrite;
+      failed = 0;
     } catch (e) {
-      if (!(e instanceof Quiet) || e.stop) {
+      if (e?.status === 401) {
+        // Not a problem of the look: the import goes on at its pace. The line is said once for each token.
+        const { login } = ctx.cfg;
+        if (ctx.data.noWrite?.login !== login)
+          ctx.tell(`Jira refused to move ${link.issue} (HTTP 401): the token may lack the scope write:jira-work. Issues are imported, but do not follow their tasks until it may. It is tried again within the hour, or at once with another token`);
+        ctx.data.noWrite = { at: ctx.now(), login };
+        break;
+      }
+      if (e?.stop && !e.one) {
         ctx.problem(reason(e));
         break;
       }
-      link.refused = (link.refused ?? 0) + 1;
-      if (link.refused < TRIES) continue;
-      ctx.tell(`${link.issue} was not moved after ${TRIES} tries: ${reason(e)}`);
-      settle(link);
+      if (place || !e?.stop) link.refused = (link.refused ?? 0) + 1;
+      if (e?.status === 404 && link.refused >= TRIES) {
+        ctx.tell(`${link.issue} was not moved after ${TRIES} tries: ${reason(e)}`);
+        settle(link);
+      } else if (link.refused === TRIES) ctx.tell(`${link.issue} was not moved after ${TRIES} tries, and is tried again once an hour: ${reason(e)}`);
+      if (++failed === 2) break;
     }
   }
 }
@@ -586,7 +624,7 @@ export async function main({
         problems.push(reason(e));
         works = !e?.stop;
       }
-    if (works) await follow(ctx);
+    if (works) await follow(ctx, place);
   } catch (e) {
     if (!isLook && !kept) {
       say(reason(e));

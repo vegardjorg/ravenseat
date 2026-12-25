@@ -66,6 +66,10 @@ function setup() {
     repeat: 0,
     down: null as null | 'timeout' | number,
     refuseStep: null as number | null,
+    /** The steps that answer 400, as when a workflow checks a field that Jira did not list. */
+    badSteps: [] as string[],
+    /** What every call for one issue answers, by its key. */
+    broken: {} as Record<string, number | 'timeout'>,
     requests: [] as Req[],
     commands: [] as string[][],
     moves: [] as [string, string][],
@@ -113,11 +117,15 @@ function setup() {
     const [, id, what] = /^issue\/(\d+)(\/transitions)?$/.exec(at) ?? [];
     const x = s.issues.find((i) => i.id === id);
     if (!x) return reply(404, { errorMessages: ['Issue does not exist'] });
+    const broken = s.broken[x.key];
+    if (broken === 'timeout') throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+    if (broken) return reply(broken);
     if (!what) return reply(200, { id, key: x.key, fields: { status: status(x.category) } });
     if (init.method === 'GET')
       return reply(200, { transitions: s.may.TRANSITION_ISSUES ? s.steps.map((st) => ({ id: st.id, name: st.name, to: status(st.to), ...(st.fields ? { fields: st.fields } : {}) })) : [] });
     if (s.refuseStep) return reply(s.refuseStep);
     const step = s.steps.find((st) => st.id === JSON.parse(init.body!).transition.id)!;
+    if (s.badSteps.includes(step.id)) return reply(400);
     s.moves.push([x.key, step.id]);
     x.category = step.to;
     return reply(204);
@@ -624,7 +632,7 @@ describe('when Jira does not do what is asked', () => {
 
   it.each([
     ['the issue is gone', 404, /ENG-1 was not moved after 5 tries: Jira answered HTTP 404: the issue is gone, or the account may not see it/],
-    ['the step is refused', 400, /ENG-1 was not moved after 5 tries: Jira answered HTTP 400: the account may not take this step, or the step needs a field filled in/],
+    ['the step is refused', 400, /ENG-1 was not moved after 5 tries, and is tried again once an hour: Jira answered HTTP 400: the account may not take this step, or the step needs a field filled in/],
   ])('%s: given up with one line after 5 tries', async (_name, code, line) => {
     const s = await imported();
     if (code === 404) s.issues.length = 0;
@@ -634,6 +642,96 @@ describe('when Jira does not do what is asked', () => {
     for (let i = 0; i < 7; i++) said.push(await s.look());
     expect(said.filter((r) => line.test(r.err))).toHaveLength(1);
     expect(s.requests.filter((r) => r.url.pathname.endsWith(`/issue/${num(1)}`))).toHaveLength(5);
+  });
+
+  it.each([
+    ['HTTP 500', 500, 'Jira answered HTTP 500'],
+    ['HTTP 403', 403, 'Jira refused this (HTTP 403): the account or the token may not do it'],
+    ['no answer', 'timeout' as const, 'no answer from Jira (TimeoutError)'],
+  ])('one issue that always fails (%s) does not stop the one behind it, gives one line with its name, and is moved when it works again', async (_name, answer, why) => {
+    const s = setup();
+    s.issue(1);
+    s.issue(2);
+    await s.look();
+    s.broken['ENG-1'] = answer;
+    for (const t of s.tasks) t.status = 'running';
+    await s.changed('JIRA-ENG-1', 'JIRA-ENG-2');
+    expect(s.moves).toEqual([['ENG-2', '21']]);
+    s.issue(3);
+    const said = [];
+    for (let i = 0; i < 8; i++) said.push(await s.look());
+    expect(s.tasks.map((t) => t.id)).toContain('JIRA-ENG-3');
+    expect(said.map((r) => r.err).filter(Boolean)).toEqual([`jira: ENG-1 was not moved after 5 tries, and is tried again once an hour: ${why}`]);
+    s.requests.length = 0;
+    expect((await s.look()).code).toBe(0);
+    expect(s.asked().filter((a) => a.includes('/issue/'))).toEqual([]);
+    expect((await s.look(60)).err, 'the line is said once').toBe('');
+    s.broken = {};
+    await s.look(60);
+    expect(s.moves).toEqual([['ENG-2', '21'], ['ENG-1', '21']]);
+  });
+
+  it('two issues in a row that fail end the round, and the ones behind them come first at the next look', async () => {
+    const s = setup();
+    for (let n = 1; n <= 4; n++) s.issue(n);
+    await s.look();
+    Object.assign(s.broken, { 'ENG-1': 500, 'ENG-2': 500 });
+    for (const t of s.tasks) t.status = 'running';
+    s.requests.length = 0;
+    await s.look(60);
+    expect(s.asked().filter((a) => a.includes('/issue/'))).toEqual([1, 2].map((n) => `GET /rest/api/3/issue/${num(n)}`));
+    expect(s.moves).toEqual([]);
+    await s.look();
+    expect(s.moves).toEqual([['ENG-3', '21'], ['ENG-4', '21']]);
+  });
+
+  it('changes while Jira is down use up no tries: the state is sent at the first look that works', async () => {
+    const s = await imported();
+    s.task('JIRA-ENG-1').status = 'running';
+    s.down = 503;
+    for (let i = 0; i < 8; i++) await s.changed('JIRA-ENG-1');
+    s.down = null;
+    expect(await s.look()).toMatchObject({ code: 0, err: '' });
+    expect(s.moves).toEqual([['ENG-1', '21']]);
+  });
+
+  it('401 on a move only: one line that names the scope, the import goes on at its pace, and another token is tried at once', async () => {
+    const s = await imported();
+    s.refuseStep = 401;
+    s.task('JIRA-ENG-1').status = 'running';
+    expect((await s.changed('JIRA-ENG-1')).code).toBe(0);
+    s.issue(2);
+    const first = await s.look();
+    expect(first.err).toMatch(/^jira: Jira refused to move ENG-1 \(HTTP 401\): the token may lack the scope write:jira-work/);
+    expect(first.err).not.toMatch(/may have ended/);
+    expect(s.tasks).toHaveLength(2);
+    s.issue(3);
+    expect(await s.look()).toMatchObject({ code: 0, err: '' });
+    expect(s.tasks).toHaveLength(3);
+    const posts = () => s.requests.filter((r) => r.method === 'POST').length;
+    expect(posts()).toBe(1);
+    expect((await s.look(60)).err, 'tried again within the hour, and the line is said once').toBe('');
+    expect(posts()).toBe(2);
+    s.refuseStep = null;
+    s.task('JIRA-ENG-1').status = 'done';
+    s.env.JIRA_API_TOKEN = 'fake-jira-token-new';
+    await s.changed('JIRA-ENG-1');
+    expect(s.moves).toEqual([['ENG-1', '31']]);
+  });
+
+  it('a step that is refused (400): the next one to the same category is taken in the same run, never one to another', async () => {
+    const s = await imported();
+    s.badSteps = ['21'];
+    s.task('JIRA-ENG-1').status = 'running';
+    await s.changed('JIRA-ENG-1');
+    expect(s.moves).toEqual([['ENG-1', '22']]);
+    s.badSteps = ['31'];
+    s.task('JIRA-ENG-1').status = 'done';
+    await s.changed('JIRA-ENG-1');
+    expect(s.moves).toEqual([['ENG-1', '22']]);
+    s.badSteps = [];
+    await s.look();
+    expect(s.moves).toEqual([['ENG-1', '22'], ['ENG-1', '31']]);
   });
 
   it('a damaged link file is never taken for an empty one', async () => {
