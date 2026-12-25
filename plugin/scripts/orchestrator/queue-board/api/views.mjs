@@ -49,8 +49,8 @@ function getState(ctx, states, req, res, url) {
     // The demo field is outside the state cache (the offer follows the real queue and demo-offer.json), so it is part
     // of the version: a change in it reaches the open board on its next poll.
     const demo = demoNow(ctx.demoOn ? ctx.realConfig : KK.config({ fresh: true }));
-    // The catalog fields are put on after data/state.mjs takes its version, so they are part of this one too: without
-    // that a board could keep old entries ("unchanged"), or get a delta counted from entries it never had.
+    // data/state.mjs takes its version last, so t.version covers the catalog fields already. Their own hash here is a
+    // second guard: a board never keeps old entries ("unchanged"), or gets a delta counted from entries it never had.
     const catalog = createHash('sha1').update(JSON.stringify([t.data.notBuilding, t.data.catalogGroups])).digest('hex').slice(0, 8);
     const version = `${t.version}|demo:${demo.on ? 1 : 0}${demo.offer ? 1 : 0}${demo.setting ? 1 : 0}|catalog:${catalog}`;
     const from = url.searchParams.get('version');

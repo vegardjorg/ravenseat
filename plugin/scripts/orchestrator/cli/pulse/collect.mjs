@@ -127,12 +127,12 @@ export function scratchText(given) {
   return s ? path.resolve(s) : '<scratchpad>';
 }
 
-/** The delivered tracks (not received yet), as action lines. */
+/** The deliveries not received yet (a track-result.md, or a hand-in with `ravenseat deliver`), as action lines. */
 export function deliveryItems(queue, scratch, found = findDeliveries(queue)) {
   const now = Date.now();
   return found.map(
     (d) =>
-      `RECEIVE ${d.id}: track-result.md ${d.status}, written ${L.ageText(now - d.mtimeMs)} ago. ` +
+      `RECEIVE ${d.id}: ${d.status === 'handed in' ? `handed in with ${CLI} deliver` : `track-result.md ${d.status}, written`} ${L.ageText(now - d.mtimeMs)} ago. ` +
       `Next: ${CLI} receive ${d.id}${scratch === '<scratchpad>' ? '' : ` --scratchpad ${scratch}`}`,
   );
 }

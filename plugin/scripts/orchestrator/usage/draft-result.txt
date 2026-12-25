@@ -1,7 +1,4 @@
 node scripts/orchestrator/queue.mjs draft-result [<id>] [--scratchpad <root>] [--out <file>] [--log <file>]... [--force] [--print] [--judgement <json file>]   (a track's track-result.md skeleton from git and its gate runs; status stays TODO. cli/draftResult.mjs)
      --judgement <file>: the whole report in one call from the track's judgement JSON (lib/draftResult.js buildReport).
-     In a track's worktree: only the worktree's own task, and --out only in that task's work folder (<id>/ or <id>-r<N>/).
-     (a track reports something it noticed outside its scope instead of fixing it: an idea in the plan register,
-      PL-FINDING-<n>, priority later, linked to the task (default: the task of the worktree's queue branch) and
-      deduplicated on the normalized title (the same title again adds the task and files and counts it). New until
-      triaged; `orchestrator pulse`, `show` and `state` (the field findings) show how many. lib/queueFindings.js)
+     In a track's worktree: only the worktree's own task, and --out only in that task's work folder (<id>/ or <id>-r<N>/);
+     a call from the main checkout (also after a cd) or for a task picked by hand has no such limit.

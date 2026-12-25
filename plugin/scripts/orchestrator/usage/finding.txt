@@ -1,5 +1,8 @@
 node scripts/orchestrator/queue.mjs finding "<title>" [--detail "..."] [--task <id>] [--files a,b] [--project <pid>] [--dry] [--json]
-
+     (a track reports something it noticed outside its scope instead of fixing it: an idea in the plan register,
+      PL-FINDING-<n>, priority later, linked to the task (default: the task of the worktree's queue branch) and
+      deduplicated on the normalized title (the same title again adds the task and files and counts it). New until
+      triaged; `orchestrator pulse`, `show` and `state` (the field findings) show how many. lib/queueFindings.js)
 node scripts/orchestrator/queue.mjs finding list [--all] [--json]   (the findings nobody has triaged yet; --all: every one)
 node scripts/orchestrator/queue.mjs finding stages [--apply] [--json]   (the one-time stage import of old finding log
      rows, GF-1: a dry run by default, --apply writes follow-up rows; idempotent)

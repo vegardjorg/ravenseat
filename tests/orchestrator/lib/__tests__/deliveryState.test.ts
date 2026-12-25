@@ -121,6 +121,15 @@ describe('findDeliveries (cli/tracks.mjs): a task handed in with ravenseat deliv
     fs.rmSync(path.join(scratch, ID), { recursive: true });
   });
 
+  it('its RECEIVE line in the pulse names the hand-in, and names track-result.md only for a delivery with a RESULT line', async () => {
+    const { deliveryItems } = (await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs')) as any;
+    const queue = handedIn();
+    const [line] = deliveryItems(queue, '<scratchpad>', find(queue));
+    expect(line).toMatch(new RegExp(`^RECEIVE ${ID}: handed in with \\S+ deliver .+ ago\\. Next: \\S+ receive ${ID}$`));
+    const done = [{ id: ID, status: 'DONE', mtimeMs: Date.now() }];
+    expect(deliveryItems(queue, '<scratchpad>', done)[0]).toMatch(new RegExp(`^RECEIVE ${ID}: track-result\\.md DONE, written .+ ago\\. Next: `));
+  });
+
   it('is new until a pulse has reported it, is gone after receive, and a picked task is not listed', () => {
     const queue = handedIn();
     const [first] = find(queue);
