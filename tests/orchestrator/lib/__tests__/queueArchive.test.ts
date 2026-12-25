@@ -1006,7 +1006,7 @@ describe('the archive is one file per month (ARCHIVE-SHARDS-1)', () => {
     expect(QA.stats(folder)).toMatchObject({ state: 'ok', tasks: 5 });
     fs.writeFileSync(path.join(folder, 'queue.json'), '{ broken');
     expect(QA.stats(folder)).toMatchObject({ state: 'ok', tasks: 5 });
-    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify(q));
+    seedQueue(folder, { extra: { archived: (q as any).archived, archived_questions: (q as any).archived_questions } });
     expect(QA.stats(folder)).toMatchObject({ state: 'ok', tasks: 5 });
     expect(QA.stats(folder).error).toBeUndefined();
 
