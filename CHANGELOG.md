@@ -71,6 +71,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A merge keeps added lines that start with `++` when both sides changed the file, and `receive`, `merge` and `undo` stop with a plain message when git fails, instead of going on as if nothing had changed
 - A fix round says whether you or the orchestrator spoke and quotes your recorded answer with its mark, a corrected report replaces its own unchanged copy in plans/, and a round that only corrects a report no longer asks you about a guard.
 - A plan that grows past its size asks you also when its finished tasks are archived, and a new overrun after an archived answer gets its own question.
+- A chat line that only mentions a task, or asks about it, no longer counts as your answer to it, and the plan text a corrected report replaces is kept in the track's folder.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
@@ -102,6 +103,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `resume --answer` is no longer refused by a file question that is not answered yet; an answered grant whose files are not owned still refuses
 - Receive says earlier what would cost a round later: reviewers are told the track's worktree and never to switch branch in the main folder, an automatic receive starts no reviewers when the branch has moved, and a raised ratchet baseline gets a line before the merge.
 - The Learn lessons only tell what a feature does, without a question at the end, and in a narrow window each step points at something the screen shows; the demo banner no longer covers the top of the help panel.
+- With no `--scratchpad`, mission prompts, review packages and results are kept in the queue data folder, so a reboot or a temp cleanup no longer deletes them.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive

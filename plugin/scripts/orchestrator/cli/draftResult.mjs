@@ -7,7 +7,8 @@
 //        gate run on the tip from the time log and the test counts from the gate log. The track then fills status,
 //        summary, owner questions, assumptions and the acceptance lines. It never writes status=DONE.
 //        <id>: default the task of the worktree's queue branch. <folder>: --out's file, otherwise the newest track folder
-//        (<id> or <id>-r<N>) under the scratchpad root (--scratchpad, QUEUE_SCRATCHPAD or the root saved on the task).
+//        (<id> or <id>-r<N>) under the scratchpad root (--scratchpad, QUEUE_SCRATCHPAD or the root saved on the task;
+//        for a task started with no scratchpad: the temp work root, and --judgement keeps a copy in the data folder).
 //        --log: the log(s) to read the test counts from (default <folder>/gates.log, the precheck's --log file; the
 //        last summary found wins). An existing track-result.md is kept unless --force (the owner's; the push guard
 //        denies --force to queue agents, so the advice never names it); --print writes to stdout only.
@@ -28,7 +29,7 @@ import path from 'node:path';
 
 import { a, BASE, branchFor, CLI, die, git, MIGR, PREFIX, positional, read, require, TIME_LOG, val, values } from './context.mjs';
 import { trackBranchHere } from './taskEdit.mjs';
-import { scratchpadFor } from './tracks.mjs';
+import { keepResult, namedScratch, scratchpadFor, workRootFor } from './tracks.mjs';
 
 const DR = require('./lib/draftResult.js');
 
@@ -89,7 +90,8 @@ export function cmdDraftResult() {
   const gate = DR.gatesValue({ cls: o.class, runs: DR.gateRuns(logText), track: id, branch, sha: tip });
 
   const outArg = val('--out');
-  const root = outArg ? null : scratchpadFor(o.scratchpad ?? null);
+  // SCRATCH-OUT-TEMP: with no root named, a task in the data folder default has its work folder in the temp folder.
+  const root = outArg ? null : namedScratch() != null ? scratchpadFor() : workRootFor(scratchpadFor(o.scratchpad ?? null));
   if (!outArg && !root) die('No scratchpad root: pass --scratchpad <root> (the one in your mission) or --out <file>.');
   const file = path.resolve(outArg ?? path.join(trackFolder(root, id), 'track-result.md'));
   const folder = path.dirname(file);
@@ -162,6 +164,7 @@ export function cmdDraftResult() {
     }
     fs.mkdirSync(folder, { recursive: true });
     fs.writeFileSync(file, `${report.text}\n`);
+    keepResult(o, [file, path.join(folder, 'handover.md')]); // SCRATCH-OUT-TEMP
     console.log(`Report written: ${file}`);
     if (kept) console.log(DR.ADVICE.handKept(kept));
     console.log(report.result);

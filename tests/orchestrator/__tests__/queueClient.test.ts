@@ -244,14 +244,15 @@ describe('a codex task is never started as a Claude agent', () => {
   }, 120_000);
 
   // e2e-ok: two real commands must agree on the default folder: pick writes there and receive reads the report from it
-  it('pick for antigravity without a scratchpad writes the mission in the temp folder, where receive finds the report', () => {
+  it('pick for antigravity without a scratchpad: the mission in the data folder, the work folder in temp, and receive keeps a copy of the report', () => {
     const p = setup();
     // The branch is already there at the base with no worktree (a hand run that was cleaned up): pick reuses it.
     p.g(['branch', 'queue/AG1']);
     expect(p.run('add', '--approved', '--json', JSON.stringify(task('AG1', { client: 'antigravity' }))).code).toBe(0);
     const tmp = path.join(p.folder, 'tmp');
     fs.mkdirSync(tmp);
-    const r = p.runEnv({ TEMP: tmp, TMP: tmp, TMPDIR: tmp }, 'pick', 'AG1', '--by', 'owner');
+    const temp = { TEMP: tmp, TMP: tmp, TMPDIR: tmp };
+    const r = p.runEnv(temp, 'pick', 'AG1', '--by', 'owner');
     expect(r.code, r.error + r.out).toBe(0);
     expect(r.out).not.toMatch(CLI_STEPS);
     expect(p.g(['-C', worktreeOf(p, 'AG1'), 'branch', '--show-current'])).toBe('queue/AG1');
@@ -260,14 +261,27 @@ describe('a codex task is never started as a Claude agent', () => {
     const scratch = path.join(tmp, 'queue-track', project);
     const report = path.join(scratch, 'AG1', 'a1', 'track-result.md');
     const step = r.out.split('\n').find((l) => l.includes('invoke_subagent')) ?? '';
-    for (const x of [worktreeOf(p, 'AG1'), path.join(scratch, 'prompt-AG1.md'), report]) expect(step).toContain(JSON.stringify(x));
-    expect(fs.existsSync(path.join(scratch, 'prompt-AG1.md'))).toBe(true);
+    // SCRATCH-OUT-TEMP: the prompt in the data folder, the report in the attempt's own folder under the temp work root.
+    const kept = path.join(p.folder, 'mission', 'tracks');
+    const prompt = path.join(kept, 'prompt-AG1.md');
+    for (const x of [worktreeOf(p, 'AG1'), prompt, report]) expect(step).toContain(JSON.stringify(x));
+    expect(fs.existsSync(prompt)).toBe(true);
+    expect(fs.existsSync(path.join(scratch, 'prompt-AG1.md'))).toBe(false);
+    expect(p.taskOf('AG1').scratchpad).toBe(kept);
     // REVIEW-SMALL-PACK-1 (M3): only the user can open the default folder (Windows has no such mode).
     if (process.platform !== 'win32') expect(fs.statSync(scratch).mode & 0o777).toBe(0o700);
     expect(r.out).not.toContain('reuses the worktree');
     fs.writeFileSync(report, 'RESULT status=PARTIAL branch=queue/AG1 commits=0 migr=- gates=RED probe=- ownerQuestions=0 edge=- attempt=a1\n');
-    const got = p.run('receive', 'AG1');
+    fs.writeFileSync(path.join(path.dirname(report), 'handover.md'), 'what is left\n');
+    const got = p.runEnv(temp, 'receive', 'AG1');
     expect(got.error + got.out).toContain('The track says: RESULT status=PARTIAL');
+    // Written by hand, with no draft-result: receive keeps the copy, and it stands in when the temp folder is cleared.
+    expect(fs.existsSync(path.join(kept, 'AG1', 'a1', 'track-result.md')), got.error + got.out).toBe(true);
+    expect(fs.readFileSync(path.join(kept, 'AG1', 'a1', 'track-result.md'), 'utf8')).toBe(fs.readFileSync(report, 'utf8'));
+    expect(fs.readFileSync(path.join(kept, 'AG1', 'a1', 'handover.md'), 'utf8')).toBe('what is left\n');
+    fs.rmSync(path.join(tmp, 'queue-track'), { recursive: true, force: true });
+    const again = p.runEnv(temp, 'receive', 'AG1');
+    expect(again.error + again.out).toContain('The track says: RESULT status=PARTIAL');
   }, 120_000);
 
   // e2e-ok: the refusal must come before the queue file is written, which only the real command shows
