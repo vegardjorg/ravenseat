@@ -117,6 +117,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The Learn lessons only tell what a feature does, without a question at the end, and in a narrow window each step points at something the screen shows; the demo banner no longer covers the top of the help panel.
 - With no `--scratchpad`, mission prompts, review packages and results are kept in the queue data folder, so a reboot or a temp cleanup no longer deletes them.
 - `jira-sync` 1.2.0 makes no issue for a task the plugin `jira` imported, and a warning shows when both are on.
+- The Jira plugin says more clearly why it could not reach Jira or move an issue, names the status it chose when there were several, waits as long as Jira's rate limit asks, and its setup steps have no gaps.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive
