@@ -484,14 +484,14 @@ const ARGV_STDOUT_MAX = 1024 * 1024;
 /**
  * The argv form of runDoneWhen (HOOKS-1, owner 17.12: user hooks run with this runner, no new one): `argv` is an
  * argument array run WITHOUT a shell (execFile semantics: no quoting, no expansion), `input` goes to its stdin, `env`
- * replaces the environment when given. Hidden window (windowsHide), the budget as spawnSync's timeout with SIGKILL: with
- * no shell in between, the process the budget ends is the command itself. Returns runDoneWhen's shape plus `stdout`
+ * replaces the environment when given. Hidden window (windowsHide). At the budget the program is ended with everything it
+ * started (lib/treeRun.js spawnTreeSync), as in the shell form. Returns runDoneWhen's shape plus `stdout`
  * (the raw answer, at most ARGV_STDOUT_MAX; the caller reads and caps it) and the tail of stderr only.
  * @returns {{ ok: boolean, exit: number|null, timedOut: boolean, durationSec: number, tail: string[], stdout: string }}
  */
 function runArgv({ argv, input, env, cwd, timeoutSec, tailLines, spawn }) {
   const t0 = Date.now();
-  const run = spawn ?? require('node:child_process').spawnSync;
+  const run = spawn ?? require('./treeRun.js').spawnTreeSync;
   let s;
   try {
     s = run(String(argv[0]), argv.slice(1).map(String), {

@@ -87,17 +87,33 @@ function missingPrograms(output) {
 }
 
 /**
+ * cmd.exe ends a program's name at the first slash, so it can never start `./name` and says that '.' is not recognized
+ * (`../name`: '..'). True when `output` is that answer to `command`. `.\name` is not meant here: cmd can start it, and
+ * names it whole when it is missing (missingPrograms reads that). Narrow, since a program can print the same words:
+ * only on Windows (no other shell says it), only as the first words of the output with nothing right after them (a gate
+ * log's section can hold gates.mjs's own lines after an empty one), and only when no other part of the command can have
+ * given the exit code: after `&&` nothing more ran, but after `&`, `|` or `||` it did.
+ */
+function dotNotStarted(command, output, platform) {
+  const dots = platform === 'win32' ? /^(\.\.?)\//.exec(String(command ?? '').trim())?.[1] : null;
+  if (!dots) return false;
+  if (/[&|]/.test(command.replace(/"[^"]*"/g, '').replace(/&&|>&\d/g, ''))) return false;
+  const said = /^\s*'(\.\.?)' is not recognized as an internal or external command,\r?\noperable program or batch file\.[^\S\r\n]*(?:\r?\n[^\S\r\n]*(?:\r?\n|$)|$)/.exec(output);
+  return said?.[1] === dots;
+}
+
+/**
  * Could the shell not start this gate command's own program? The program name, or null.
  * Null for a green run, a timeout, any "Cannot find module" and a missing program that is not the first one.
- * @param {{ command: string, exit: number|null, output: string, timedOut?: boolean }} run
+ * @param {{ command: string, exit: number|null, output: string, timedOut?: boolean, platform?: string }} run
  */
-function cannotRun({ command, exit, output, timedOut = false }) {
+function cannotRun({ command, exit, output, timedOut = false, platform = process.platform }) {
   if (exit === 0 || timedOut) return null;
   const text = String(output ?? '');
   if (/Cannot find module/i.test(text)) return null;
   const program = firstProgram(command);
   if (!program) return null;
-  return missingPrograms(text).includes(program) ? program : null;
+  return missingPrograms(text).includes(program) || dotNotStarted(command, text, platform) ? program : null;
 }
 
 /**
@@ -127,12 +143,12 @@ function logSections(text) {
  * The red commands of the run whose own program could not start: [{ command, program }]. Only commands that are in
  * `commands` (the configured quick gates) count.
  */
-function candidates(logText, commands) {
+function candidates(logText, commands, platform = process.platform) {
   const want = new Set((commands ?? []).map((c) => String(c).trim()));
   const out = [];
   for (const s of logSections(logText)) {
     if (!want.has(s.command.trim())) continue;
-    const program = cannotRun(s);
+    const program = cannotRun({ ...s, platform });
     if (program) out.push({ command: s.command, program });
   }
   return out;
@@ -149,10 +165,10 @@ function questionId(id, setupHash) {
  * to its base run { exit, output, timedOut }. Null when none is confirmed.
  * @returns {null | { commands: string[], program: string, setup_hash: string, question: string, at: string }}
  */
-function verdict({ id, found, baseRuns, setupHash, now = new Date().toISOString() }) {
+function verdict({ id, found, baseRuns, setupHash, now = new Date().toISOString(), platform = process.platform }) {
   const sure = (found ?? []).filter((c) => {
     const b = baseRuns?.[c.command];
-    return b && cannotRun({ command: c.command, ...b }) === c.program;
+    return b && cannotRun({ command: c.command, platform, ...b }) === c.program;
   });
   if (!sure.length) return null;
   return {
