@@ -19,6 +19,10 @@ const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js')
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const WG = require('../../../../plugin/scripts/orchestrator/lib/writeGuard.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const RP = require('../../../../plugin/scripts/orchestrator/lib/rescuePulse.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const TR = require('../../../../plugin/scripts/orchestrator/lib/approval/transcript.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { QUEUED_MAX_MS } = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending.js');
 
 const MIN = 60_000;
@@ -38,6 +42,10 @@ const said = (text: string, at = NOW - 4 * MIN) =>
 const toolOutput = (bytes: number, at = NOW - 3 * MIN) =>
   JSON.stringify({ type: 'user', timestamp: iso(at), message: { content: [{ type: 'tool_result', tool_use_id: 't', content: 'x'.repeat(bytes) }] } });
 const jsonl = (...rows: string[]) => `${rows.join('\n')}\n`;
+/** The away loop's prompt as a whole: the pulse-check call alone. */
+const loop = 'Run `ravenseat pulse-check --agent --until 2026-12-17T14:00Z`';
+/** A loop prompt with free words after the call: not known by its text alone. */
+const freeForm = 'Run ravenseat pulse-check --until 2026-12-17T14:00Z, then stop and wait';
 /** A tool output longer than the transcript tail chatWordCheck reads (4 MB), so a word before it is out of the tail. */
 const BIG = 5 * 1024 * 1024;
 
@@ -127,12 +135,205 @@ describe('chatWordScan (the transcript)', () => {
     expect(scanAt(jsonl(owner('push', NOW - 5 * MIN), wait))).toMatchObject({ newer: true });
   });
   it('fix round 7: a loop or pulse prompt newer than the push line, or a pure task notification, does not count as newer', () => {
-    const loop = 'Run ravenseat pulse-check --until 2026-12-17T14:00Z, then stop and wait';
     expect(scanAt(jsonl(owner('push', NOW - 5 * MIN), owner(loop, NOW - MIN)))).toMatchObject({ newer: false, word: { line: 'push' } });
     const queued = (content: string) => JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: iso(NOW - MIN), content });
     expect(scanAt(jsonl(owner('push', NOW - 5 * MIN), queued(loop))).newer).toBe(false);
     expect(scanAt(jsonl(owner('push', NOW - 5 * MIN), owner('<task-notification>done</task-notification>'), owner(loop)))).toMatchObject({ newer: false });
-    expect(scanAt(jsonl(owner('push pulse-check --until x'))).word).toBeNull();
+    // FAULT-PUSH-1 r1: "push" is no time, so this is no whole loop prompt: a newer owner line, and still never the word.
+    expect(scanAt(jsonl(owner('pulse-check --until push')))).toEqual({ word: null, newer: true });
+  });
+  describe('FAULT-PUSH-1: only a block that is a loop prompt as a whole is dropped, every other block is the owner\'s words', () => {
+    const blocks = (...texts: string[]) => owner('', NOW - MIN, { message: { role: 'user', content: texts.map((text) => ({ type: 'text', text })) } });
+    const lines = RP.loopLines({ now: NOW, scratch: 'C:/tmp/scratch pad' });
+    const word = owner('push', NOW - 5 * MIN);
+    it.each([
+      ['the command quoted in it', 'stop, do not send it, I saw pulse-check --until 18:00 run'],
+      ['a loop prompt on the line after it', `stop\n${loop}`],
+      ['words after a loop prompt', `${loop} but first stop`],
+      ['the rescue prompt before it', `${lines.prompt}\nstop`],
+      ['a /loop line before it', `${lines.loop} stop`],
+    ])('an owner stop with %s is newer than the push word', (_name, text) => {
+      for (const row of [owner(text, NOW - MIN), blocks(text)]) {
+        const scan = scanAt(jsonl(word, row));
+        expect(scan).toMatchObject({ newer: true, unread: false, word: { line: 'push' } });
+        expect(scan.later?.[0].text).toContain('stop');
+        expect(PB.chatWordDecision({ scan, now: NOW }).skip).toBe(false);
+      }
+      const queued = JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: iso(NOW - MIN), content: text });
+      expect(scanAt(jsonl(word, queued))).toMatchObject({ newer: true, waiting: true });
+      const midTurn = JSON.stringify({ type: 'attachment', uuid: 'q-stop', timestamp: iso(NOW - MIN), attachment: { type: 'queued_command', prompt: text, origin: { kind: 'human' } } });
+      expect(scanAt(jsonl(word, midTurn))).toMatchObject({ newer: true, word: { line: 'push' } });
+    });
+    it('a prompt block beside an owner block: only the owner block is read, in either order', () => {
+      for (const prompt of [loop, lines.prompt, lines.loop]) {
+        for (const row of [blocks(prompt, 'stop'), blocks('stop', prompt)]) {
+          expect(scanAt(jsonl(word, row)), prompt).toMatchObject({ newer: true, later: [{ text: 'stop' }] });
+        }
+      }
+    });
+    describe('r1: a one-word stop after a loop call that ends in a flag is never read as the flag\'s value', () => {
+      const call = 'Run ravenseat pulse-check --until 2026-12-17T14:00Z';
+      const ends = [`${call} --agent`, `${call} --full`, `${call} --include-owner`, 'Run ravenseat pulse-check --agent --until', `${call} --max-ticks`, `${call} --max-merged`, `${call} --max-spend`];
+      it.each(['stop', 'wait', 'no'])('"%s", as a block of its own and in one string', (text) => {
+        for (const end of ends) {
+          for (const row of [blocks(end, text), blocks(end, '', text), blocks(text, end), owner(`${end} ${text}`, NOW - MIN), owner(`${end}\n${text}`, NOW - MIN)]) {
+            const scan = scanAt(jsonl(word, row));
+            expect(scan, `${end} | ${text}`).toMatchObject({ newer: true, word: { line: 'push' } });
+            expect(scan.later?.[0].text.split(' '), `${end} | ${text}`).toContain(text);
+          }
+        }
+        // A value flag at the end takes the word only in one string: as a block of its own it is the owner's.
+        for (const end of [`${call} --session`, `${call} --scratchpad`]) expect(scanAt(jsonl(word, blocks(end, text))), end).toMatchObject({ newer: true });
+      });
+      it('the calls the command takes are still whole loop prompts, with no backticks too', () => {
+        for (const flags of ['--agent', '--full --include-owner', '--session main --scratchpad C:/tmp/x', '--max-ticks 3 --max-merged 2 --max-spend 7.5']) {
+          for (const until of ['18:00', '2026-12-17T14:00Z', '2026-12-17T14:00:00+01:00']) {
+            for (const prompt of [`pulse-check ${flags} --until ${until}`, `Run \`ravenseat pulse-check --until ${until} ${flags}\`.`])
+              expect(scanAt(jsonl(word, owner(prompt, NOW - MIN))), prompt).toMatchObject({ newer: false, word: { line: 'push' } });
+          }
+        }
+      });
+    });
+    describe('r1: a row that names the loop call is never the push word itself, only a newer line', () => {
+      it.each([
+        ['free words with "never push" after the call', `${freeForm}. Never push.`],
+        ['a push on the line before a loop prompt', `push\n${loop}`],
+        ['a push that quotes the call', 'push, I saw pulse-check --until 18:00 run'],
+      ])('%s', (_name, text) => {
+        for (const row of [owner(text), blocks(text)]) expect(scanAt(jsonl(row))).toEqual({ word: null, newer: true });
+        const midTurn = JSON.stringify({ type: 'attachment', uuid: 'q-push', timestamp: iso(NOW - MIN), attachment: { type: 'queued_command', prompt: text, origin: { kind: 'human' } } });
+        expect(scanAt(jsonl(midTurn))).toMatchObject({ word: null, newer: true });
+        // An earlier word stays the word, and this line must be named like any other.
+        const scan = scanAt(jsonl(owner('push', NOW - 9 * MIN, { uuid: 'u-first' }), owner(text)));
+        expect(scan).toMatchObject({ newer: true, unread: false, word: { key: 'uuid:u-first' } });
+        expect(PB.chatWordDecision({ scan, now: NOW })).toMatchObject({ skip: false, reading: expect.any(String) });
+      });
+      it('a push block beside a whole loop prompt costs the question too', () => {
+        for (const prompt of [loop, lines.prompt, lines.loop]) {
+          for (const row of [blocks(prompt, 'push'), blocks('push', prompt)]) expect(scanAt(jsonl(row)), prompt).toEqual({ word: null, newer: true });
+        }
+      });
+      it('a plain push works at once, also beside a report or a reminder that names the call', () => {
+        expect(scanAt(jsonl(owner('push')))).toMatchObject({ newer: false, word: { line: 'push' } });
+        for (const tag of ['task-notification', 'system-reminder']) {
+          const report = `<${tag}>${loop}</${tag}>`;
+          for (const row of [blocks('push', report), owner(`push\n${report}`)]) expect(scanAt(jsonl(row)), tag).toMatchObject({ newer: false, word: { line: 'push' } });
+        }
+        expect(scanAt(jsonl(owner(loop, NOW - 9 * MIN), owner('push')))).toMatchObject({ newer: false, word: { line: 'push' } });
+      });
+    });
+    it('r1: a free-form loop prompt is a newer line, unless its row or a scheduled prompt says it is Claude Code\'s own', () => {
+      expect(scanAt(jsonl(word, owner(freeForm, NOW - MIN)))).toMatchObject({ newer: true, unread: false, word: { line: 'push' } });
+      expect(scanAt(jsonl(word, owner(freeForm, NOW - MIN, { turnOrigin: 'scheduled' })))).toMatchObject({ newer: false, word: { line: 'push' } });
+      const cron = JSON.stringify({ type: 'assistant', timestamp: iso(NOW - 9 * MIN), message: { content: [{ type: 'tool_use', name: 'CronCreate', input: { prompt: freeForm } }] } });
+      const midTurn = JSON.stringify({ type: 'attachment', uuid: 'q-free', timestamp: iso(NOW - MIN), attachment: { type: 'queued_command', prompt: freeForm, humanTurn: true } });
+      const queued = JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: iso(NOW - MIN), content: freeForm });
+      for (const row of [midTurn, queued]) {
+        expect(scanAt(jsonl(word, row))).toMatchObject({ newer: true, word: { line: 'push' } });
+        expect(scanAt(jsonl(cron, word, row))).toMatchObject({ newer: false, word: { line: 'push' } });
+      }
+    });
+    describe('r2: a row that names the loop call only holds something back, it never grants anything', () => {
+      const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'push-loop-row-'));
+      afterAll(() => fs.rmSync(folder, { recursive: true, force: true }));
+      const op = (operation: string, minutes: number, extra: object = {}) => JSON.stringify({ type: 'queue-operation', operation, timestamp: iso(NOW - minutes * MIN), ...extra });
+      const midTurn = (text: string, typed: number | null) =>
+        JSON.stringify({ type: 'attachment', uuid: `m-${++n}`, timestamp: iso(NOW - MIN), attachment: { type: 'queued_command', prompt: text, origin: { kind: 'human' }, ...(typed == null ? {} : { timestamp: iso(NOW - typed * MIN) }) } });
+      const old = owner('push', NOW - 60 * MIN);
+      const code = 'secret 0123456789ab';
+      const deny = JSON.stringify({ type: 'user', uuid: 'h', timestamp: iso(NOW - 30 * MIN), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', is_error: true, content: `push-guard: ${code}` }] } });
+      const yes = (named: string, ...rows: string[]) => {
+        const transcript = path.join(folder, `s-${++n}.jsonl`);
+        fs.writeFileSync(transcript, jsonl(old, deny, ...rows));
+        return PB.secretYesCheck({ transcript, code, reading: `${code} / ${named}`, now: NOW });
+      };
+      const says = `${freeForm}. It is a false alarm.`;
+      /** The rows that name the call: a free-form prompt as a turn or mid-turn, with its own time or none, and one beside owner words. */
+      const LOOP_ROWS: [string, string][] = [
+        ['a turn', owner(says, NOW - MIN)],
+        ['a turn with a whole prompt and a block beside it', blocks(loop, 'false alarm')],
+        ['mid-turn with no time of its own', midTurn(says, null)],
+        ['mid-turn with its own time', midTurn(says, 1)],
+      ];
+      it.each(LOOP_ROWS)('it is no answer to a held secret check, and must still be named (%s)', (_name, row) => {
+        const { named } = yes('x', row);
+        expect(named).toBeTruthy();
+        expect(yes(named ?? '', row)).toMatchObject({ ok: false, answered: false });
+        // The owner's own answer beside it counts, once both are named.
+        expect(yes('false alarm', owner('false alarm'))).toMatchObject({ ok: true, said: 'false alarm' });
+        const both = yes('x', row, owner('it is fine')).named ?? '';
+        expect(yes(both, row, owner('it is fine'))).toMatchObject({ ok: true, said: 'it is fine' });
+        expect(yes('it is fine', row, owner('it is fine'))).toMatchObject({ ok: false });
+      });
+      it.each(LOOP_ROWS)('it never ends the wait for an owner message that has not come in (%s)', (_name, row) => {
+        const waits: [string, string[]][] = [
+          ['still in the queue', [op('enqueue', 3)]],
+          ['in the queue for over 10 minutes', [op('enqueue', 14)]],
+          ['with its text', [op('enqueue', 14, { content: 'stop' })]],
+          ['dequeued, on its way in', [op('enqueue', 3), op('dequeue', 2)]],
+          ['taken back to be edited', [op('enqueue', 3), op('popAll', 2)]],
+        ];
+        for (const [name, rows] of waits) {
+          expect(scanAt(jsonl(old, ...rows, row)), name).toMatchObject({ waiting: true, unread: true, word: { line: 'push' } });
+          // An owner line that does not name the call ends it as before.
+          expect(scanAt(jsonl(old, ...rows, row, owner('status', NOW))), name).toMatchObject({ waiting: false, unread: false });
+        }
+      });
+      it('it takes its own queue entry, by its text or its own time, so it does not wait for itself', () => {
+        const own = { content: says };
+        for (const row of [owner(says, NOW - MIN), midTurn(says, null), midTurn(says, 3)]) {
+          for (const rows of [[op('enqueue', 3, own)], [op('enqueue', 3, own), op('dequeue', 2)], [op('enqueue', 3, own), op('remove', 2, own)]])
+            expect(scanAt(jsonl(old, ...rows, row))).toMatchObject({ waiting: false, unread: false });
+          // The dequeue has no text and took the owner's older entry: that message is still to come.
+          expect(scanAt(jsonl(old, op('enqueue', 4), op('enqueue', 3, own), op('dequeue', 2), row))).toMatchObject({ waiting: true });
+        }
+        const quote = 'thanks, I saw pulse-check --until 18:00 run';
+        expect(scanAt(jsonl(old, op('enqueue', 3), op('remove', 2), midTurn(quote, 3)))).toMatchObject({ waiting: false, later: [{ text: 'thanks i saw pulse check until 18 00 run' }] });
+      });
+    });
+    it('r2: the approval reader: a stop after a flag is the owner\'s line; a call with other flags or values is no line, and hides the older one', () => {
+      const newest = (text: string) => TR.ownerAnswerOf(jsonl(owner('approve T-1', NOW - 5 * MIN), owner(text, NOW - MIN)), { now: NOW })?.text ?? null;
+      const call = 'pulse-check --until 18:00';
+      expect(newest(`${call} --agent`)).toBe('approve T-1');
+      for (const text of ['stop', 'wait', 'no', 'stop.'])
+        for (const flag of ['--agent', '--full', '--include-owner', '--max-ticks']) expect(newest(`${call} ${flag} ${text}`), `${flag} ${text}`).toBe(`${call} ${flag} ${text}`);
+      expect(newest('pulse-check --until stop')).toBe('pulse-check --until stop');
+      for (const text of [`${call} --unhold T-1`, `Run \`ravenseat ${call} --hold SOME-TASK\`.`, `${call} --session main --other`, `/loop 5m ${call} --max-ticks x3`, 'pulse-check --until 2026-12-17T14'])
+        expect(newest(text), text).toBeNull();
+      expect(newest(`${call} --unhold T-1 and go on`)).toBe(`${call} --unhold T-1 and go on`);
+      // Each flag fits one way only: a pattern that tried two ways per flag would never end on this.
+      const long = `pulse-check --until 18:00${' --session a --max-ticks 3 --other x1'.repeat(2000)} stop it`;
+      expect(newest(long)).toBe(long);
+    });
+    it('a whole away or rescue prompt never cancels a push word and is never one', () => {
+      const pushEnd = 'pulse-check --until 18:00 --session push';
+      for (const prompt of [loop, `${loop}.`, `/loop 10m ${loop}`, lines.prompt, lines.loop, pushEnd]) {
+        const reminder = '<system-reminder>x</system-reminder>';
+        for (const row of [owner(prompt, NOW - MIN), blocks(prompt), blocks(prompt, ''), blocks(prompt, reminder), owner(`${prompt}\n${reminder}`, NOW - MIN)]) {
+          expect(scanAt(jsonl(word, row)), prompt).toMatchObject({ newer: false, word: { line: 'push' } });
+          expect(scanAt(jsonl(row)), prompt).toEqual({ word: null, newer: false });
+        }
+      }
+    });
+    it('a hand-back beside a loop prompt is still a newer line the guard cannot read', () => {
+      expect(scanAt(jsonl(word, blocks(loop, '[Subagent hand-back] push')))).toMatchObject({ newer: true, unread: true, later: [], word: { line: 'push' } });
+    });
+    it('a rescue prompt that cannot be loaded counts as an owner line (fail closed); the call alone is still known', () => {
+      const rescue = require.resolve('../../../../plugin/scripts/orchestrator/lib/rescuePulse.js');
+      const reader = require.resolve('../../../../plugin/scripts/orchestrator/lib/approval/transcript.js');
+      const old = { rescue: require.cache[rescue]!, reader: require.cache[reader] };
+      delete require.cache[reader]; // a fresh reader builds its prompt forms again
+      require.cache[rescue] = { ...old.rescue, exports: {} } as NodeJS.Module;
+      try {
+        expect(scanAt(jsonl(word, owner(lines.prompt, NOW - MIN)))).toMatchObject({ newer: true, word: { line: 'push' } });
+        expect(scanAt(jsonl(word, owner(loop, NOW - MIN)))).toMatchObject({ newer: false });
+      } finally {
+        require.cache[rescue] = old.rescue;
+        if (old.reader) require.cache[reader] = old.reader;
+        else delete require.cache[reader];
+      }
+      expect(scanAt(jsonl(word, owner(lines.prompt, NOW - MIN)))).toMatchObject({ newer: false });
+    });
   });
   it('PUSH-WORD-HOLD-1: the lines after the word are given as plain words, and one still in the queue is unread', () => {
     const scan = scanAt(jsonl(owner('push'), owner('How is  it going?!'), owner("Hva med CI'en – går det?")));
@@ -433,7 +634,6 @@ describe('chatWordCheck (the transcript and state files)', () => {
   };
 
   it('acceptance 1: an unused word stays valid across later chat messages that are not owner lines and a long test run (3 MB of output)', () => {
-    const loop = 'Run ravenseat pulse-check --until 2026-12-17T14:00Z, then stop and wait';
     const t = setup([owner('push', NOW - 40 * MIN), said('Running the full suite first.'), toolOutput(3 * 1024 * 1024), said('Still running.', NOW - 2 * MIN), owner(loop, NOW - MIN)]);
     const r = t.check(TIP1);
     expect(r).toMatchObject({ skip: true, line: expect.stringContaining('I pushed on your chat word "push"') });
@@ -590,8 +790,9 @@ describe('chatWordCheck (the transcript and state files)', () => {
   });
 
   it('fix round 7: a loop or pulse prompt newer than the push line does not count as newer', () => {
-    const loop = 'Run ravenseat pulse-check --until 2026-12-17T14:00Z, then stop and wait';
     expect(setup([owner('push', NOW - 5 * MIN), owner(loop, NOW - MIN)]).check(TIP1).skip).toBe(true);
+    // FAULT-PUSH-1 r1: with free words in it the prompt costs one question.
+    expect(setup([owner('push', NOW - 5 * MIN), owner(freeForm, NOW - MIN)]).check(TIP1)).toMatchObject({ skip: false, why: expect.stringMatching(/newer message of yours/) });
   });
 
   it('fix round 7: a newer owner line after the first push keeps the CI re-push cover', () => {

@@ -684,10 +684,10 @@ const SYSTEM_TAG = /<\/?(?:task-notification|agent-message|teammate-message|syst
 const HANDBACK_TEXT = /^\s*(?:\[Subagent hand-back\]|Another Claude session sent a message)/i;
 
 /**
- * The owner's words of a row's content (the rule of lib/approvalAsk.js rowWords): null when the row is Claude Code's
- * own (only whole reminder or system blocks), BLIND when a system tag sits anywhere else or it opens like a hand-back.
+ * A row's text blocks outside the system frames, loop prompts included: null when all of them are Claude Code's own
+ * reminder or system blocks, BLIND when a system tag sits anywhere else.
  */
-function chatRowWords(content) {
+function chatRowBlocks(content) {
   const blocks =
     typeof content === 'string'
       ? [content]
@@ -696,18 +696,39 @@ function chatRowWords(content) {
         : [];
   const kept = blocks.filter((b) => !WHOLE_REMINDER.test(b) && !WHOLE_SYSTEM.test(b));
   if (!kept.length) return null;
-  // Fix round 6: a Ravenseat loop prompt (pulse-check --until) is no owner line, so it is never newer than the word
-  // (lib/clients/claude/entries.js isLoopPrompt). Fix round 7: a pure system row is dropped above (WHOLE_SYSTEM); a
-  // system tag plus owner text is an owner line (BLIND below: newer than the word, never a word itself).
-  const E = require('./clients/claude/entries.js');
-  if (kept.some((b) => E.isLoopPrompt(b))) return null;
+  // Fix round 7: a pure system row is dropped above (WHOLE_SYSTEM); a system tag plus owner text is an owner line (BLIND
+  // below: newer than the word, never a word itself).
   // PUSH-FRICTION-1 (AUD-B3-5 review L2): a block with system tags keeps the owner's words outside the frames (the text
   // before the first tag and after the last, lib/approvalAsk.js outsideFrames), so a "push" sent in the same message as
   // a notification is read; nothing left outside, or a frame the reader cannot trust, is BLIND as before.
   const own = kept.map((b) => (SYSTEM_TAG.test(b) ? require('./approvalAsk.js').ownerTextOutsideFrames(b) : b));
-  if (own.some((b) => b === null)) return BLIND;
-  const text = own.join(' ');
+  return own.some((b) => b === null) ? BLIND : own;
+}
+
+/**
+ * The owner's words of a row's content (the rule of lib/approvalAsk.js rowWords): null when the row is Claude Code's
+ * own (only whole reminder, system or loop prompt blocks), BLIND when chatRowBlocks is or it opens like a hand-back.
+ */
+function chatRowWords(content) {
+  const own = chatRowBlocks(content);
+  if (own === null || own === BLIND) return own;
+  // FAULT-PUSH-1: a block that is a Ravenseat loop prompt as a whole is no owner line, so it is never newer than the word
+  // and never one. A block that only quotes one, or stands beside one, is the owner's words. Each block is judged alone:
+  // joined, a "stop" after a prompt could read as its last flag's value.
+  const { isLoopRow } = require('./approval/transcript.js');
+  const words = own.filter((b) => b.trim() && !isLoopRow(b));
+  if (!words.length && own.some(isLoopRow)) return null;
+  const text = words.join(' ');
   return HANDBACK_TEXT.test(text) ? BLIND : text;
+}
+
+/**
+ * FAULT-PUSH-1 r1: does the row name the loop's call outside the system frames (the loose rule, isLoopPrompt)? A model
+ * may have written it, so it only holds a push back (chatWordScan holdOnly).
+ */
+function namesLoopCall(content) {
+  const own = chatRowBlocks(content);
+  return Array.isArray(own) && own.some(require('./clients/claude/entries.js').isLoopPrompt);
 }
 
 // ---- PUSH-WORD-HOLD-1: the model's reading of the owner lines after the word ------------------------------------------
@@ -858,23 +879,38 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
   const dropOwner = (test) => {
     for (let i = queued.length - 1; i >= 0; i -= 1) if (!queued[i].system && test(queued[i], i)) queued.splice(i, 1);
   };
+  const keyOf = (e, line) => (typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hash(line)}`);
+  const add = (s, e, line, words, typed) => {
+    if (words === BLIND) s.blind = true;
+    else s.later.push({ key: keyOf(e, line), text: pushWords(words), typed });
+  };
   // `upTo`: when this message was queued, ms. It passes the entries queued at or before that, never a newer one, which is
   // still unread (NaN passes none). Infinity, all of them, when nothing says which entry was its own (PUSH-WAIT-NEWER-1).
   const take = (e, line, words, at, typed, start, upTo) => {
     if (words === null) return;
     if (words !== BLIND) for (const q of queued) if (q.at <= upTo) q.passed = true;
     if (typed >= tookBack) tookBack = null;
-    const key = typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hash(line)}`;
-    const add = (s) => {
-      if (words === BLIND) s.blind = true;
-      else s.later.push({ key, text: pushWords(words), typed });
-    };
-    if (hold) add(hold);
+    if (hold) add(hold, e, line, words, typed);
     if (words !== BLIND && isPushWord(words)) {
       const pushLine = linesOf(words).find((l) => PUSH_RE.test(l)) ?? 'push';
-      word = { key, at: String(at ?? ''), line: pushLine.slice(0, 60), pos: start };
+      word = { key: keyOf(e, line), at: String(at ?? ''), line: pushLine.slice(0, 60), pos: start };
       since = { later: [], blind: false };
-    } else add(since);
+    } else add(since, e, line, words, typed);
+  };
+  // FAULT-PUSH-1 r2: the one rule for a row that names the loop call (namesLoopCall), which a model may have written: it
+  // only holds, so it never goes through take. It is a line to name after the word and after a hold, with no time, so it
+  // answers no hold; it is never the word, and an owner message that waits, is on its way in or was taken back stays so.
+  // The one entry it takes is its own: the same text, or (an owner's has none) the time a mid-turn row was queued.
+  const holdOnly = (e, line, words, content, queuedAt = NaN) => {
+    if (hold) add(hold, e, line, words, NaN);
+    add(since, e, line, words, NaN);
+    for (const list of [taken, queued]) {
+      const i = list.findIndex((q) => !q.system && (q.text === content || (q.noText && Math.abs(q.at - queuedAt) <= 5)));
+      if (i >= 0) {
+        list.splice(i, 1);
+        return;
+      }
+    }
   };
   for (const line of String(jsonlText ?? '').split('\n')) {
     const start = pos;
@@ -912,6 +948,10 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
     if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
       const words = meta(e) ? null : chatRowWords(e.message?.content);
       if (words === null) continue;
+      if (namesLoopCall(e.message?.content)) {
+        holdOnly(e, line, words, e.message?.content);
+        continue;
+      }
       // The row's time is when it came in; a queued message was typed when it was queued (NaN when that is not known).
       const cameIn = Date.parse(e.timestamp ?? ''); // node-safety-ok: NaN means it is no answer to a hold
       // An owner message's enqueue row has no text, so with no dequeue of it (or one that took a system entry) this row is
@@ -934,6 +974,10 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
     ) {
       const words = meta(e.attachment) || isScheduledText(e.attachment.prompt, scheduled) ? null : chatRowWords(e.attachment.prompt);
       if (words === null) continue;
+      if (namesLoopCall(e.attachment.prompt)) {
+        holdOnly(e, line, words, e.attachment.prompt, Date.parse(e.attachment.timestamp ?? '')); // node-safety-ok: NaN matches no entry's time
+        continue;
+      }
       // Its own queue entry, then the older ones whose dequeue was lost. A newer one is still waiting (5 ms: Claude Code
       // can stamp the enqueue row just after the message). The attachment's own time is when it was queued, the row's is
       // when it came in, which says nothing about when it was typed.
