@@ -682,8 +682,9 @@ A plugin with `poll` is also run when nothing happens, so it can ask a service f
   time, and when the saved place is damaged. The last case gives one row in `hooks.log` (`place-lost`).
 - A plugin with the power `owner-answer` has its cursor in `inbox` instead, see [Answers from a chat](#answers-from-a-chat).
 - When a run fails or is stopped at `timeoutSec`, the wait doubles each time, to at most 5 minutes. `hooks.log` gets one row when
-  the service goes down and one when it answers again. The plugin is never paused for it, and other plugins go on. So exit with
-  another code than 0 when the service does not answer.
+  the service goes down, one for each new line that starts with your plugin's name and a colon (not with `owner-answer`), and one when
+  it answers again. The plugin is never paused for it, and other plugins go on. So exit with another code than 0 when the service does
+  not answer.
 - A run can wait for the service (long polling), but not longer than `timeoutSec`. Events wait while it goes on, and are sent when
   it ends, before the next look.
 - After the computer has slept, the plugin is run once, not once for each time that was missed.
