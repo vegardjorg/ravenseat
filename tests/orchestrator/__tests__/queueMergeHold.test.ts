@@ -142,7 +142,10 @@ describe('ravenseat pause --merges', () => {
 
     // Only reads, or finishes what started: not held.
     expect(p.run('merge', '--batch', '--plan').all).not.toContain('MERGE HOLD');
-    expect(p.run('merge', 'A', '--resume').all).not.toContain('MERGE HOLD');
+    // --without-fill: the finished merge would fill T1 and T2 (a scratchpad is always found since SCRATCH-OUT-TEMP), and
+    // the start below proves start by hand.
+    expect(p.run('merge', 'A', '--resume', '--without-fill').all).not.toContain('MERGE HOLD');
+    expect(p.queue().tasks.find((o: Task) => o.id === 'T1').status).toBe('waiting');
 
     // The rest of the queue goes on.
     const s = p.run('start', 'T1');

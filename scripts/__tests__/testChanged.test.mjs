@@ -527,14 +527,17 @@ describe('the parts', () => {
     const fs = await import('node:fs');
     const text = fs.readFileSync(new URL('../../plugin/scripts/orchestrator/queue.mjs', import.meta.url), 'utf8');
     const { map, unmapped } = commandMap(text);
-    expect(unmapped.size).toBe(0);
+    // The one branch without a command word is the catch-all for a plugin's own command (PLUGIN-CMD-1: `command &&
+    // command !== 'help'`): any word may reach it, so every file that names queue.mjs reaching it is right. Any other
+    // unmapped branch fails here.
+    expect([...unmapped]).toEqual([`${O}/cli/pluginCommand.mjs`]);
     // merge also loads cli/pulseCheck.mjs: the JAM-9d stuck-sweep piggyback branch (merge --plan) comes before the
     // command branches since HOTFIX-1211, and it is a real dependency of the merge command.
     expect([...map.get('merge')].sort()).toEqual([`${O}/cli/merge.mjs`, `${O}/cli/pulseCheck.mjs`]);
     expect([...map.get('wiring')]).toEqual([`${O}/cli/wiring.mjs`]);
-    // every import('./cli/x.mjs') in the file is in the map
+    // every import('./cli/x.mjs') in the file is in the map, or is the catch-all above
     const imported = new Set([...text.matchAll(/import\('\.\/(cli\/[\w-]+\.mjs)'\)/g)].map((m) => `${O}/${m[1]}`));
-    const mapped = new Set([...map.values()].flatMap((s) => [...s]));
+    const mapped = new Set([...map.values(), unmapped].flatMap((s) => [...s]));
     expect([...imported].filter((m) => !mapped.has(m))).toEqual([]);
   });
 

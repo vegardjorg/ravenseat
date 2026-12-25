@@ -96,7 +96,8 @@ describe('the real path', () => {
   // On Windows "C:" alone is the process's own folder on that drive; elsewhere the walk up ended in ".", the same folder.
   it('a missing folder right under a drive is never a path inside the folder of the process', () => {
     const o = { platform: 'win32' };
-    const here = path.parse(process.cwd()).root.slice(0, 2) || 'C:';
+    // The drive of the process's own folder; on Linux and macOS (root "/") there is none, so C: again.
+    const here = /^[A-Za-z]:/.exec(path.parse(process.cwd()).root)?.[0] ?? 'C:';
     for (const drive of new Set(['C:', here, 'Q:'])) {
       const missing = `${drive}/no-such-ark-missing`;
       const want = missing.toLowerCase();

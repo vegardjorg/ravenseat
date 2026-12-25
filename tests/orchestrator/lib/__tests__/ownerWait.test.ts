@@ -376,14 +376,18 @@ describe('queue.mjs wait', () => {
   it('the debounce window batches several owner actions into one line', async () => {
     writeQueue(baseQueue());
     // The window opens at the first owner action and must hold the four queue.mjs runs after it; under a loaded gate
-    // run one start can take several seconds, so 6 s lost the last edit (12.12).
+    // run one start can take several seconds, so 6 s lost the last edit (12.12), and on the Windows CI machine five runs
+    // one after the other passed 20 s (CI 51860421873). So the five run at the same time (the queue lock orders their
+    // writes): the window then holds about one start, not five.
     const w = start('wait', '--debounce', '20', '--timeout', '0.05');
     await started(w);
-    await ravenseat('resolve', 'Q1', '--answer', SECRET, '--by', 'owner');
-    await ravenseat('resolve', 'Q2', '--answer', 'b', '--by', 'theBoard');
-    await ravenseat('approve', 'T-3');
-    await ravenseat('qa', 'ok', 'T-4');
-    await ravenseat('edit', 'T-1', '--json', '{"value":8}', '--by', 'theBoard');
+    await Promise.all([
+      ravenseat('resolve', 'Q1', '--answer', SECRET, '--by', 'owner'),
+      ravenseat('resolve', 'Q2', '--answer', 'b', '--by', 'theBoard'),
+      ravenseat('approve', 'T-3'),
+      ravenseat('qa', 'ok', 'T-4'),
+      ravenseat('edit', 'T-1', '--json', '{"value":8}', '--by', 'theBoard'),
+    ]);
     const r = await w.done;
     expect(r.code, r.out).toBe(0);
     const lines = r.out.split('\n').filter((l) => l.startsWith('OWNER ACTED'));

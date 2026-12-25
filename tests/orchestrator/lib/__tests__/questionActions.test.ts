@@ -390,8 +390,9 @@ describe('queue.mjs: resolve applies the picked option\'s action', () => {
 
   it('resume --answer stops on an answered grant whose files are not owned, and goes on past an open one (FRIC-CARDS-1)', () => {
     const resume = () => run(['resume', 'OF-1', '--reason', 'context', '--answer', 'Use the short name', '--by', 'owner']);
-    // Open: the call gets as far as the next stop, the scratchpad this test leaves out.
-    expect(resume().error).toMatch(/Needs --scratchpad/);
+    // Open: the call gets as far as the next stop, the branch this test leaves out (a scratchpad is always found since
+    // SCRATCH-OUT-TEMP: the default one in the data folder).
+    expect(resume().error).toMatch(/^Branch queue\/OF-1 does not exist; resume continues a branch that exists/);
     writeQueue({ ...baseQueue(), resolved: ['Q-OF1-FILES'], resolutions: { 'Q-OF1-FILES': { answer: 'Add both files' } } });
     const before = readQueue();
     const r = resume();

@@ -195,7 +195,8 @@ describe('review round 1: each of these got past the first version', () => {
     await lines(
       [
         'cp x ~/.codex/worktrees/../hooks.json', 'cp x .co""dex/hooks.json', 'cp x .code?/hooks.json', 'cp x {src,.codex}/hooks.json', 'cp x ../codex-home/hooks.json', 'cp x ../codex-h*/hooks.json',
-        `cp x ${home.toUpperCase()}/hooks.json`, 'cd ../codex-home && cp x hooks.json', ...(process.platform === 'win32' ? [`cp x /${home[0].toLowerCase()}${home.slice(2)}/hooks.json`] : []),
+        // In upper case only where the file system folds case (Windows, macOS): on Linux it is another folder.
+        ...(['win32', 'darwin'].includes(process.platform) ? [`cp x ${home.toUpperCase()}/hooks.json`] : []), 'cd ../codex-home && cp x hooks.json', ...(process.platform === 'win32' ? [`cp x /${home[0].toLowerCase()}${home.slice(2)}/hooks.json`] : []),
       ],
       /Hook guard/,
     );

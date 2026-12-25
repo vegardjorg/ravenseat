@@ -797,7 +797,10 @@ export function trackReport(o, roots = trackRoots(o)) {
   const found = find(attempt);
   const own = attempt?.artifacts;
   if (found.report || !own?.report || !isDefaultScratch(o.scratchpad)) return found;
-  const kept = (file) => SCR.moved(file, workRootNow(), DEFAULT_SCRATCH);
+  // The work root is gone with the temp folder: where users share it (Linux, macOS) workRootNow() is then null, so the
+  // place it had is named without the owner check (only a path; nothing is read from the temp folder).
+  const workRoots = [workRootNow(), SCR.tempRunFolder({ ...SCR_AT, uid: null, make: false })];
+  const kept = (file) => workRoots.map((r) => SCR.moved(file, r, DEFAULT_SCRATCH)).find(Boolean) ?? null;
   if (!kept(own.report)) return found;
   const copy = find({ ...attempt, artifacts: { ...own, report: kept(own.report), handover: kept(own.handover) } });
   return { ...copy, handover: found.handover ?? copy.handover };
