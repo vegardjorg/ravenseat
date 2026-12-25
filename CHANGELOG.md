@@ -93,6 +93,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The Telegram plugin says to restart the background reader after a new token, and the `ntfy-owner-needed` sample sends nothing and says why when its address has no topic
 - On a slow or busy PC the board waits up to 200 seconds for a change to be saved (was 30), and when it stops waiting it says that the change may or may not be saved
 - Doctor now warns when a file of the task archive is missing, and a task archived again after the computer's clock was set back keeps its newest version
+- The board says that it is still saving when a change takes more than about 5 seconds, and a plugin without events is described in plain words and no longer listed as one of your own hooks.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.

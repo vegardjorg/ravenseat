@@ -108,12 +108,13 @@ function hooksView(answer) {
   const samples = answer.samples.map((s) => ({
     ...s,
     // Every event the sample runs on (an older server sends `event` only).
-    events: Array.isArray(s.events) && s.events.length ? s.events.map(String) : [String(s.event ?? '')],
+    events: Array.isArray(s.events) && s.events.length ? s.events.map(String) : s.event ? [String(s.event)] : [],
     env: (Array.isArray(s.env) ? s.env : []).map((e) => ({ name: String(e?.name ?? ''), set: e?.set === true })),
     marks: sampleMarks(s),
     lastText: lastRunText(s.last),
   }));
-  const own = (Array.isArray(answer.own) ? answer.own : []).map((h) => ({ ...h, lastText: lastRunText(h.last) }));
+  // Under no-event stands only a plugin that is on without an event (lib/userHooks.js NO_EVENT): it has its own row.
+  const own = (Array.isArray(answer.own) ? answer.own : []).filter((h) => h.event !== 'no-event').map((h) => ({ ...h, lastText: lastRunText(h.last) }));
   return { samples, own, onCount: samples.filter((s) => s.on).length, configError: answer.configError ?? null };
 }
 
@@ -375,6 +376,9 @@ const eventList = (events, later = []) => [
   events.map((e, i) => [i ? ', ' : null, eventWords(e), ' ', el('code', { text: e })]),
   later.map((e, i) => [i || events.length ? ', ' : null, el('code', { text: e }), ' (needs a newer Ravenseat)']),
 ];
+/** When a plugin runs, as one line of its row. Without events it has only commands, panels or pages. */
+const runsWhen = (events, later = []) =>
+  el('p', { class: 'plugin-meta' }, events.length + later.length ? ['Runs when: ', eventList(events, later)] : 'Nothing in the queue starts it: its commands, panels and pages run when they are used.');
 const timeLogWarning = (events) =>
   events.some(isWatched) ? el('p', { class: 'plugin-warning', text: 'It gets whole rows of the time log, which can hold your decisions and answers, setting values and reasons.' }) : null;
 const forkWarning = (l) =>
@@ -650,7 +654,7 @@ function installedRow(p) {
         on ? 'On' : 'Off'),
     ),
     p.description ? el('p', { text: p.description }) : null,
-    el('p', { class: 'plugin-meta' }, 'Runs when: ', eventList(p.events, p.laterEvents)),
+    runsWhen(p.events, p.laterEvents),
     missing.length
       ? el('p', { class: 'plugin-warning', text: `Missing: ${missing.map((e) => `${e.name}${e.help ? ` (${e.help})` : ''}`).join(', ')}. Set ${missing.length > 1 ? 'them' : 'it'} as an environment variable where you start the board, then start the board again.` })
       : null,
@@ -729,7 +733,7 @@ function catalogRow(s) {
       there || s.shipped === false ? null : pluginButton('Turn on', `on:${s.name}`, () => setPlugin({ name: s.name, title }, true), `Turn on ${title}`),
     ),
     el('p', { text: s.purpose }),
-    el('p', { class: 'plugin-meta' }, 'Runs when: ', eventList(s.events)),
+    runsWhen(s.events),
     s.env.length ? el('p', { class: 'plugin-meta' }, 'Reads: ', s.env.map((e, i) => [i ? ', ' : null, el('code', { text: e.name }), e.set ? ' (set)' : ' (not set)'])) : null,
     refused,
   );
