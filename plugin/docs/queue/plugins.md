@@ -77,6 +77,7 @@ a default.
 | `linear` | `task.status-changed` | turns a Linear issue with a label into a proposed task, and the issue follows the task, see [below](#linear-issues-as-proposals) | `LINEAR_API_KEY`, `LINEAR_LABEL` (optional), `LINEAR_TEAM_ID` (optional) | no |
 | `linear-sync` | `task.added`, `after.merge`, `after.push` | makes or links a Linear issue per task, moves it to done on merge and comments the pushed commit | `LINEAR_API_KEY`, `LINEAR_TEAM_ID` (optional) | no |
 | `jira-sync` | `task.added`, `after.merge`, `after.push` | the same for Jira | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_ISSUE_TYPE` (optional) | no |
+| `slack` | `queue.idle`, `question.opened`, `question.answered` | sends each owner question to Slack, takes your reply in its thread as your answer, and says when the queue is idle. Needs the power `owner-answer`, see [below](#slack) | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL` | no |
 | `telegram` | `question.opened`, `question.answered`, `task.created`, `task.status-changed` | sends each owner question and proposed task to your private Telegram chat, and takes a tap or a reply as your answer. Needs the power `owner-answer`, see [below](#telegram) | `TELEGRAM_BOT_TOKEN` | no |
 
 One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead. The note is one
@@ -210,6 +211,59 @@ marked. Tap a choice, or reply to the message with your own words. A proposed ta
   `.ravenseat/telegram/`, which git ignores. The plugin never writes the token to a file, a log or an error.
   `ravenseat plugins remove telegram` leaves that folder, so delete it yourself when you no longer want it.
 - Do not set `NODE_DEBUG` to `fetch` or `undici` where the queue runs: Node itself can then print the address with the token.
+
+### Slack
+
+`slack` sends each owner question to Slack as a message of its own, with its choices as a numbered list. Reply **in the thread** of the
+message, with a number or your own words, and that is your answer. Make your own app, in your own workspace:
+
+1. Open `https://api.slack.com/apps?new_app=1`, choose to make the app from a manifest, pick your workspace and paste the text below.
+2. Under **OAuth & Permissions**, click **Install to Workspace**, then **Allow**. A workspace can ask an administrator first.
+3. Copy the bot token there (`xoxb-...`) and set `SLACK_BOT_TOKEN` to it where the queue runs, never in a file in the project.
+4. In Slack, open your own profile and its menu, choose **Copy member ID**, and set `SLACK_CHANNEL` to that id (`U...`).
+5. Run `ravenseat plugins enable slack`, then `ravenseat plugins test slack`: the app writes to you that the queue is idle.
+6. In `queue.config.json`, add `"may": ["owner-answer"]` to the plugin's entry under `hooks`, `question.opened`.
+7. The app now writes a message about pairing, when the queue or the board next runs a command.
+8. Run `ravenseat plugins pair slack` in your own terminal, and reply in the thread of that message with the code within 10 minutes.
+
+```json
+{
+  "_metadata": { "major_version": 1, "minor_version": 1 },
+  "display_information": { "name": "Ravenseat", "description": "Sends the queue's questions and reads your replies." },
+  "features": {
+    "app_home": { "home_tab_enabled": false, "messages_tab_enabled": true, "messages_tab_read_only_enabled": false },
+    "bot_user": { "display_name": "ravenseat", "always_online": false }
+  },
+  "oauth_config": { "scopes": { "bot": ["chat:write", "groups:history", "im:history"] } },
+  "settings": { "org_deploy_enabled": false, "socket_mode_enabled": false, "token_rotation_enabled": false }
+}
+```
+
+- **Use a direct message or a private channel.** The question texts are sent there, and everyone in a channel can read them. A
+  private channel has its id (`C...` or `G...`) at the end of its address in the browser. Set `SLACK_CHANNEL` to it, and type
+  `/invite @ravenseat` there. A public channel is not advised, and the app then needs the scope `channels:history` too.
+- **Everyone makes their own app.** To read replies and history, Slack gives an app 50 calls a minute or more in the workspace it
+  was made in, but only 1 call a minute and 15 messages in any other. So do not share yours. Two projects with one app share the
+  limit: make one each. When you change to the token of another app, which cannot read the old messages, the open
+  questions are sent again: reply to the newest.
+- **Only you.** Replies from others in the channel change nothing and get no answer. What an app writes, also this one, is never read
+  as an answer. What an answer from a chat can do, and what is left for the board: see [Answers from a chat](#answers-from-a-chat).
+- Only the threads of open questions are read, and the pairing message while nobody is paired. A message you write outside a thread
+  is not seen. A proposed task is not sent here: approve it on the board.
+- A reply is read within about 15 seconds. With more than 7 open questions the threads take turns, so that Slack's limit holds: with
+  20 it can take 45 seconds.
+- A reply with a file is not read, and neither is a bare `1` on a question without choices. The thread then says what to write.
+- When you answer on the board, the message in Slack shows the answer.
+- **It replaces `slack-queue-idle`**, which still works. With both on you get two messages when the queue is idle, and
+  `ravenseat plugins` warns you. That message holds counts only, and it is not tried again later when Slack is down.
+- While Slack is down, the questions wait and come when it answers again. If Slack took a message but its answer was lost on the way,
+  that message comes twice: reply to the newest.
+- When a scope is missing, the token is wrong or the bot is not in the channel, one line in `hooks.log` says which. So it does when
+  Slack will not change a message, or keeps telling the app to wait. One thread that cannot be read does not stop the others.
+- To pair another user, run `ravenseat plugins unpair slack` first, then pair again.
+- Slack user and message ids and the shown texts are kept in `.ravenseat/slack/`, which git ignores. The plugin never writes the token to a
+  file, a log or an error. `ravenseat plugins remove slack` leaves that folder, so delete it yourself when you no longer want it.
+- Not yet tried against the real Slack. If your first look fails, `hooks.log` says why.
 
 ## The folder
 

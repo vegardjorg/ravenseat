@@ -178,6 +178,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Ask "be critical" or "give me a second opinion" before something is built and get one short look with one recommendation; it runs only when you ask, and a devil's advocate may now answer with one to three objections.
 - Four short lessons on the board (your first task, Decisions, questions, review and push), opened from the help, the empty queue or the demo offer.
 - `ravenseat instructions` names each `@` import whose file is missing or cannot be read, and the guide says when a project needs more setup.
+- The plugin `slack` sends each owner question to Slack and takes your reply in its thread as your answer; it also says when the queue is idle
 
 ## 0.34.0 (2026-12-22)
 
