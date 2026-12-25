@@ -184,6 +184,39 @@ describe('receivePlans', () => {
     expect(fs.readdirSync(path.dirname(p.record()))).toEqual(['U-1.json']);
   });
 
+  it('an id with a slash, dots or a space gives one record file in plans-copied, and nothing outside it', () => {
+    for (const id of ['../../U-1', '..', 'a/b c']) {
+      const p = setup();
+      p.plan('a.md', 'first\n');
+      expect(receivePlans({ cls: 'U', ...p.at, id }), id).toEqual([`PLAN: copied a.md to ${p.inMain('a.md')}.`]);
+      expect(fs.readdirSync(p.folder), id).toEqual(['plans-copied']);
+      const files = fs.readdirSync(path.dirname(p.record()), { withFileTypes: true });
+      expect(files.map((f) => [f.name, f.isFile()]), id).toEqual([[`${encodeURIComponent(id)}.json`, true]]);
+      expect(fs.readdirSync(path.dirname(p.root)).sort(), id).toEqual(['data', 'main', 'scratch']);
+      p.plan('a.md', 'second\n');
+      expect(receivePlans({ cls: 'U', ...p.at, id })[0], id).toMatch(/^PLAN: replaced /);
+    }
+  });
+
+  // A file symlink needs a right on Windows that a test cannot count on; the fake lstat below covers it there.
+  it.runIf(process.platform !== 'win32')('a real file symlink in the record\'s place is refused, and its target is unchanged', () => {
+    const p = setup();
+    const target = path.join(p.dir, 'forged.json');
+    const forged = JSON.stringify({ 'a.md': createHash('sha256').update('old\n').digest('hex') });
+    fs.writeFileSync(target, forged);
+    fs.mkdirSync(path.dirname(p.record()), { recursive: true });
+    fs.symlinkSync(target, p.record());
+    p.plan('a.md', 'new\n');
+    fs.writeFileSync(p.inMain('a.md'), 'old\n');
+    const lines = receivePlans({ cls: 'U', ...p.at });
+    expect(lines[0]).toMatch(/^PLAN RECORD REFUSED: .* is not a plain file/);
+    expect(lines[1]).toMatch(/^PLAN NOT COPIED: a\.md /);
+    expect(lines).toHaveLength(2);
+    expect(fs.readFileSync(p.inMain('a.md'), 'utf8')).toBe('old\n');
+    expect(fs.readFileSync(target, 'utf8')).toBe(forged);
+    expect(fs.lstatSync(p.record()).isSymbolicLink()).toBe(true);
+  });
+
   it('a link in the record\'s place, or as its folder, is refused with one line and its target is unchanged', () => {
     for (const asFolder of [false, true]) {
       const p = setup();

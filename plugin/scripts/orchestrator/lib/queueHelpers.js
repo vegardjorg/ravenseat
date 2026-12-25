@@ -361,12 +361,9 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
   }
   // DR-3: acceptance criteria lift a helper with `acceptance` in (reviewer-gap by default, helpers.reviewer-gap.acceptance),
   // also while it is off: the owner opted in per task by writing the criteria, so the cost follows the owner's intent.
-  // The criteria of its folded parts count too (the gap prompt lists them, doneCheck.js partCriteria); not a part that is
-  // done with its host already.
-  const { acceptanceList } = require('./doneCheck.js');
-  const inParts = (o?.id ? require('./logic/foldParts.js').partsOf(queue, o.id) : [])
-    .filter((p) => p.status !== 'done' && typeof p.fold?.part === 'string')
-    .reduce((n, p) => n + acceptanceList(p).length, 0);
+  // The criteria of its folded parts count too, the same parts the gap prompt lists.
+  const { acceptanceList, partCriteria } = require('./doneCheck.js');
+  const inParts = partCriteria(o, queue).reduce((n, p) => n + p.list.length, 0);
   const criteria = acceptanceList(o).length + inParts;
   if (criteria)
     for (const [type, h] of Object.entries(setup)) {

@@ -1544,6 +1544,16 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       t.stat = { data: { x: 1 }, version: 'v1', error: null };
     });
 
+    it('statWaiting: a part that is missing, has no data or is for other days is waited for; one being refreshed is not', () => {
+      const part = (days: number, updating = false) => ({ days, version: 'v', data: { x: 1 }, updating });
+      expect(S.statWaiting({ summary: part(14, true), cost: part(14, true) }, 14, 'cost', 'v')).toBe(false);
+      expect(S.statWaiting({ summary: part(14) }, 14, 'cost', 'v')).toBe(true);
+      expect(S.statWaiting({ summary: part(14), cost: { ...part(14, true), data: null } }, 14, 'cost', 'v')).toBe(true);
+      expect(S.statWaiting({ summary: part(14), cost: part(14) }, 7, 'cost', 'v')).toBe(true);
+      expect(S.statWaiting({ summary: part(7), cost: part(14, true) }, 7, 'cost', 'v')).toBe(true);
+      expect(S.statWaiting({ summary: part(7), cost: part(7) }, 7, 'cost', 'v')).toBe(false);
+    });
+
     it('statLoading: a failed fetch or refresh replaces the bar with its error line, never a bar spinning on', () => {
       saved.set('queue-board-stat-days', '28');
       t.stat = { data: data(), version: null, error: 'HTTP 500', parts: {} };

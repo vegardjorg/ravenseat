@@ -1762,6 +1762,10 @@ describe('The Statistics chart cards', () => {
         const bare = { windowDays: 14 };
         expect(T.qualitySectionOf(bare).textContent).toContain('No flow figures, findings or gate runs yet.');
         expect(T.machineSectionOf(bare).textContent).toContain('No machine readings in the window yet.');
+        // Still loading: a status without aria-busy, which can silence a screen reader (as lazyPending).
+        const loading = T.efficiencySectionOf(null);
+        expect(loading.querySelector('[role="status"]')!.textContent).toBe('Fetching the cost detail …');
+        expect(loading.outerHTML).not.toContain('aria-busy');
         expect(T.efficiencySectionOf(null, 'boom').textContent).toContain('Could not build the cost detail: boom');
         expect(T.efficiencySectionOf({ sections: { efficiency: { error: 'x' } } }).textContent).toContain('Could not build the cost detail: x');
         expect(T.efficiencySectionOf({ sections: { efficiency: { empty: true, days: 28 } } }).textContent).toContain('No task accepted');
