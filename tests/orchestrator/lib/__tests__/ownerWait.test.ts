@@ -377,12 +377,12 @@ describe('queue.mjs wait', () => {
     writeQueue(baseQueue());
     // The window opens at the first owner action and must hold the four queue.mjs runs after it; under a loaded gate
     // run one start can take several seconds, so 6 s lost the last edit (12.12), and on the Windows CI machine five runs
-    // one after the other passed 20 s (CI 51860421873). So the five run at the same time (the queue lock orders their
-    // writes): the window then holds about one start, not five.
+    // one after the other passed 20 s (CI 51860421873). So the four after the first run at the same time (the queue lock
+    // orders their writes): the window then holds about one start, not four. Q1 first: resolutions are named in the order written.
     const w = start('wait', '--debounce', '20', '--timeout', '0.05');
     await started(w);
+    await ravenseat('resolve', 'Q1', '--answer', SECRET, '--by', 'owner');
     await Promise.all([
-      ravenseat('resolve', 'Q1', '--answer', SECRET, '--by', 'owner'),
       ravenseat('resolve', 'Q2', '--answer', 'b', '--by', 'theBoard'),
       ravenseat('approve', 'T-3'),
       ravenseat('qa', 'ok', 'T-4'),
