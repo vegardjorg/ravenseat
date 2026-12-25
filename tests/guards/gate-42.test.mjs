@@ -32,12 +32,7 @@ const STARTS_TASKS = ['fill', 'merge', 'run'];
 const FLAG = '--scratchpad';
 
 /** Places that may stay, each with its reason. Key: repo-relative path, a bar and the command. */
-const EXCEPTIONS = new Map([
-  [
-    'plugin/scripts/orchestrator/cli/runOnce.mjs|fill',
-    'PL-FINDING-422: run --once passes its own default folder (run-once) to fill. A known fault with its own fix; remove this entry with it.',
-  ],
-]);
+const EXCEPTIONS = new Map([]);
 
 const isText = (n, value) => n?.type === 'Literal' && n.value === value;
 const childrenOf = (n) => Object.entries(n).filter(([k]) => k !== 'parent').flatMap(([, v]) => (Array.isArray(v) ? v : [v])).filter((c) => c && typeof c.type === 'string');

@@ -94,8 +94,17 @@ function loopPromptForms() {
   loopForms = new RegExp(`^\\s*${LOOP_LINE}${one}\\s*$`, 'i');
   return loopForms;
 }
+/** A typed /loop as Claude Code stores it: its name and arguments in command tags, and nothing outside them. */
+const COMMAND_MESSAGE = '(?:<command-message>[^<]*</command-message>\\s*)?';
+const LOOP_COMMAND = new RegExp(
+  `^\\s*${COMMAND_MESSAGE}<command-name>/loop</command-name>\\s*${COMMAND_MESSAGE}<command-args>([^<]*)</command-args>\\s*$`,
+);
 /** r3 (M1): a loop prompt is a whole row in a known loop form that runs pulse-check --until; anything else is no loop prompt. */
-const isLoopRow = (text) => /--until\b/.test(text) && loopPromptForms().test(text);
+const isLoopRow = (text) => {
+  if (!/--until\b/.test(text)) return false;
+  const typed = LOOP_COMMAND.exec(text);
+  return loopPromptForms().test(typed ? `/loop ${typed[1]}` : text);
+};
 
 /** OWNER-LINE-LLM-1: every system tag of a block, open or close, with its name (lower case) and whether it closes. */
 const SYSTEM_TAG_ALL = /<(\/?)(task-notification|agent-message|teammate-message|system-reminder)\b[^>]*>/gi;

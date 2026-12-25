@@ -900,12 +900,18 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
   // FAULT-PUSH-1 r2: the one rule for a row that names the loop call (namesLoopCall), which a model may have written: it
   // only holds, so it never goes through take. It is a line to name after the word and after a hold, with no time, so it
   // answers no hold; it is never the word, and an owner message that waits, is on its way in or was taken back stays so.
-  // The one entry it takes is its own: the same text, or (an owner's has none) the time a mid-turn row was queued.
+  // The one entry it takes is its own (takeOwn).
   const holdOnly = (e, line, words, content, queuedAt = NaN) => {
     if (hold) add(hold, e, line, words, NaN);
     add(since, e, line, words, NaN);
+    takeOwn(content, queuedAt);
+  };
+  // The queue entry of a row that names the loop call: the same text (also when the row is a block list, or has a reminder
+  // block added), or (an owner's has none) the time a mid-turn row was queued.
+  const takeOwn = (content, queuedAt = NaN) => {
+    const isOwn = (q) => (q.noText ? Math.abs(q.at - queuedAt) <= 5 : typeof q.text === 'string' && isScheduledText(content, new Set([q.text.trim()])));
     for (const list of [taken, queued]) {
-      const i = list.findIndex((q) => !q.system && (q.text === content || (q.noText && Math.abs(q.at - queuedAt) <= 5)));
+      const i = list.findIndex((q) => !q.system && isOwn(q));
       if (i >= 0) {
         list.splice(i, 1);
         return;
@@ -945,6 +951,12 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
     }
     if (marked && showsMark(e, holdMark)) hold = { later: [], blind: false, at: Date.parse(e.timestamp ?? '') }; // node-safety-ok: NaN means no line counts as an answer to it
     const meta = (x) => x.isMeta === true || x.turnOrigin === 'task_notification' || x.turnOrigin === 'scheduled';
+    // A scheduled prompt that names the loop call, by its row's mark or word for word: no owner line, and neither is the
+    // entry it was queued as, which may have come before anything showed the prompt as scheduled.
+    if (e.type === 'user' && namesLoopCall(e.message?.content) && (e.turnOrigin === 'scheduled' || isScheduledText(e.message.content, scheduled))) {
+      takeOwn(e.message.content);
+      continue;
+    }
     if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
       const words = meta(e) ? null : chatRowWords(e.message?.content);
       if (words === null) continue;
@@ -972,7 +984,10 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
       e.attachment?.type === 'queued_command' &&
       (e.attachment.origin?.kind === 'human' || e.attachment.humanTurn === true)
     ) {
-      const words = meta(e.attachment) || isScheduledText(e.attachment.prompt, scheduled) ? null : chatRowWords(e.attachment.prompt);
+      const wasScheduled = isScheduledText(e.attachment.prompt, scheduled);
+      // As for a scheduled prompt's own turn above: the entry it was queued as goes with it.
+      if (namesLoopCall(e.attachment.prompt) && (e.attachment.turnOrigin === 'scheduled' || wasScheduled)) takeOwn(e.attachment.prompt);
+      const words = meta(e.attachment) || wasScheduled ? null : chatRowWords(e.attachment.prompt);
       if (words === null) continue;
       if (namesLoopCall(e.attachment.prompt)) {
         holdOnly(e, line, words, e.attachment.prompt, Date.parse(e.attachment.timestamp ?? '')); // node-safety-ok: NaN matches no entry's time
