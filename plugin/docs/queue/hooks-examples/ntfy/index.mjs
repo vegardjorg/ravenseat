@@ -279,10 +279,12 @@ export async function run(e, { env = process.env, dir = env.RAVENSEAT_PLUGIN_DIR
     if (!String(env[ENV_TOPIC] ?? '').trim()) return note(`${ENV_TOPIC} is not set, nothing sent`);
     if (!ctx.url) return note(`${ENV_TOPIC} is not a topic name or an https URL, nothing sent`);
     if (on) {
-      let state = null; // a state file that cannot be read says nothing about the texts, so the count is sent
+      let state;
       try {
         state = readState(file, ctx.url);
-      } catch {}
+      } catch {
+        state = null; // it says nothing about the texts, so the count is sent
+      }
       if (state && now() < state.until) return note('ntfy asked to wait, so no count sent');
       const left = !state || (state.waiting.length > 0 && state.fails >= TRIES);
       if (!left) return note(`${ENV_TEXT} is on, so each question comes as a ping of its own; no count sent`);
