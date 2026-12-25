@@ -423,25 +423,58 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null, before = 
   return out;
 }
 
+/** How much of the transcript scheduledBefore reads at a time. */
+const SCHEDULE_STEP = 8 * 1024 * 1024;
+
+/** The scheduled prompts of the rows in `buf` that hold a mark (scheduledTexts), added to `found`. */
+function addScheduled(buf, found) {
+  for (const mark of SCHEDULE_MARKS) {
+    for (let i = buf.indexOf(mark); i >= 0; ) {
+      const nl = buf.indexOf(0x0a, i);
+      const stop = nl < 0 ? buf.length : nl;
+      const row = buf.subarray(buf.lastIndexOf(0x0a, i) + 1, stop);
+      try {
+        // A tool call is an assistant row's; most rows that name one are long request or attachment rows, never parsed.
+        if (mark === '"scheduled"' || row.includes('"assistant"')) for (const p of scheduledTexts(JSON.parse(row.toString('utf8')))) found.add(p);
+      } catch {
+        // error-ignored: a row that is not JSON holds no prompt, as in ownerAnswerOf
+      }
+      i = buf.indexOf(mark, stop);
+    }
+  }
+}
+
 /**
  * general-RV52: the scheduled prompts in the rows of a transcript that start before byte `to`, where a tail read starts:
  * a prompt scheduled long ago would else read as the owner's once its CronCreate row is out of the tail (the push reader's
- * scheduledBefore, lib/pushBatch.js). The file is streamed and only a row with a mark is parsed. A failed read throws.
+ * scheduledBefore, lib/pushBatch.js). A row the tail cuts is one of them. The part is searched as bytes, in steps, and only
+ * a row with a mark is parsed (a transcript can be hundreds of MB). A failed read throws.
  */
-function scheduledBefore(reader, file, to) {
+function scheduledBefore(file, to) {
+  const fs = require('node:fs');
   const found = new Set();
-  let at = 0;
-  for (const line of reader.readLines(file, { chunkBytes: OWNER_LINE_TAIL, strict: true })) {
-    if (at >= to) break;
-    at += Buffer.byteLength(line) + 1;
-    if (!SCHEDULE_MARKS.some((m) => line.includes(m))) continue;
-    try {
-      for (const p of scheduledTexts(JSON.parse(line))) found.add(p);
-    } catch {
-      // error-ignored: a row that is not JSON holds no prompt, as in ownerAnswerOf
+  const fd = fs.openSync(file, 'r');
+  try {
+    const step = Buffer.alloc(SCHEDULE_STEP);
+    let rest = Buffer.alloc(0);
+    for (let at = 0; ; ) {
+      const n = fs.readSync(fd, step, 0, step.length, at);
+      const buf = Buffer.concat([rest, step.subarray(0, n)]);
+      const from = at - rest.length;
+      at += n;
+      // The last of these rows ends at the first line break at or after the byte before `to`.
+      const last = at < to ? -1 : buf.indexOf(0x0a, Math.max(0, to - 1 - from));
+      if (last >= 0 || n === 0) {
+        addScheduled(last >= 0 ? buf.subarray(0, last) : buf, found);
+        return found;
+      }
+      const whole = buf.lastIndexOf(0x0a) + 1;
+      addScheduled(buf.subarray(0, whole), found);
+      rest = buf.subarray(whole);
     }
+  } finally {
+    fs.closeSync(fd);
   }
-  return found;
 }
 
 /** ownerAnswerOf the last `bytes` of the file; the rows before them are read only when there is an answer they could change. */
@@ -450,7 +483,7 @@ function answerInTail(reader, file, bytes, o = {}) {
   if (!tail) return { answer: null, whole: true };
   const answer = ownerAnswerOf(tail.text, o);
   if (!answer || tail.fromStart) return { answer, whole: tail.fromStart };
-  const before = scheduledBefore(reader, file, tail.size - bytes);
+  const before = scheduledBefore(file, tail.size - bytes);
   return { answer: before.size ? ownerAnswerOf(tail.text, { ...o, before }) : answer, whole: false };
 }
 

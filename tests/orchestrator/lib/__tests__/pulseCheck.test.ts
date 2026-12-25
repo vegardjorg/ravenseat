@@ -310,12 +310,11 @@ describe('MERGE-BUSY-REST-1: busyTrees sees the worktree under another name, and
     fs.symlinkSync(tree('agent-a1'), path.join(top, 'short'), WIN ? 'junction' : 'dir');
   });
   afterEach(() => {
-    vi.unstubAllEnvs();
     T.removeLinkOnly(path.join(top, 'short'));
     fs.rmSync(top, { recursive: true, force: true });
   });
   /** The tasks a live run with this command, started in `cwd`, holds: T-1 has agent-a1, T-2 agent-a12, T-3 other-b. */
-  const held = (command: string, { cwd = repo, rows = [] as object[] } = {}) => {
+  const held = (command: string, { cwd = repo, rows = [] as object[], gateQueue = true } = {}) => {
     const folder = fs.mkdtempSync(path.join(top, 'data-'));
     fs.mkdirSync(path.join(folder, 'runs'));
     fs.writeFileSync(path.join(folder, 'runs', 'heavy-x1.json'), JSON.stringify({ id: 'heavy-x1', command: 'heavy', args: ['--now', '--', command], keyCwd: cwd, cwd, startedAt: new Date().toISOString(), hardSec: 600 }));
@@ -323,7 +322,7 @@ describe('MERGE-BUSY-REST-1: busyTrees sees the worktree under another name, and
     const block = (p: string, branch: string) => `worktree ${p.replace(/\\/g, '/')}\nHEAD ${'a'.repeat(40)}\nbranch refs/heads/${branch}\n`;
     const list = [block(repo, 'main'), block(tree('agent-a1'), 'queue/T-1'), block(tree('agent-a12'), 'queue/T-2'), block(tree('other-b'), 'queue/T-3')].join('\n');
     const tasks = ['T-1', 'T-2', 'T-3'].map((id) => ({ id, branch: `queue/${id}` }));
-    return [...ACT.busyTrees(tasks, { folder, worktrees: () => list, tipOf: () => null, rows }).keys()];
+    return [...ACT.busyTrees(tasks, { folder, worktrees: () => list, tipOf: () => null, rows, gateQueue }).keys()];
   };
 
   it('a run that names the worktree by a relative path, a junction or the long path prefix holds its merge, and only its', () => {
@@ -350,9 +349,7 @@ describe('MERGE-BUSY-REST-1: busyTrees sees the worktree under another name, and
   it('a cut name that fits several worktrees holds only the one it surely names', () => {
     const abs = (name: string) => `npx vitest run --root ${tree(name)}`;
     // With the gate queue off no row has the whole path, so a name that fits two worktrees holds both.
-    vi.stubEnv('QUEUE_GATE_QUEUE', 'off');
-    expect(held(`${abs('agent-a')}…`)).toEqual(['T-1', 'T-2']);
-    vi.stubEnv('QUEUE_GATE_QUEUE', 'on');
+    expect(held(`${abs('agent-a')}…`, { gateQueue: false })).toEqual(['T-1', 'T-2']);
     expect(held(`${abs('agent-a')}…`)).toEqual([]); // agent-a1 or agent-a12
     expect(held(`${abs('agent-a1')}…`)).toEqual(['T-1']);
     expect(held(`${abs('oth')}…`)).toEqual(['T-3']);

@@ -576,10 +576,10 @@ export function withReports(facts, reader = reviewReportsFor, config = CONFIG) {
  * task waits: the next pulse asks again. With no run file they do not: the cleanup keeps a folder a gate queue row uses.
  * MERGE-BUSY-REST-1: a cut name that fits two worktrees holds neither; the gate queue's row has the whole path. With the
  * gate queue off there is no such row, so the cut name holds both. `by` is who asks again, for the reason. `rows` (the
- * gate queue's live rows) is for the tests.
+ * gate queue's live rows) and `gateQueue` (is it on) are for the tests.
  * @param {{ id: string, branch?: string|null }[]} tasks
  */
-export function busyTrees(tasks, { folder = FOLDER, worktrees = () => gitRead(['worktree', 'list', '--porcelain']), tipOf = taskTip, rows = null, by = 'pulse' } = {}) {
+export function busyTrees(tasks, { folder = FOLDER, worktrees = () => gitRead(['worktree', 'list', '--porcelain']), tipOf = taskTip, rows = null, by = 'pulse', gateQueue = require('./lib/gateQueue.js').setupFrom(CONFIG).enabled } = {}) {
   const out = new Map();
   if (!tasks.length) return out;
   const W = require('./lib/waitMode.js');
@@ -590,7 +590,7 @@ export function busyTrees(tasks, { folder = FOLDER, worktrees = () => gitRead(['
   }));
   const list = worktrees();
   const main = /^worktree (.*)$/m.exec(list ?? '')?.[1]; // the first one: a merge never removes it
-  const others = require('./lib/gateQueue.js').setupFrom(CONFIG).enabled ? parseWorktrees(list ?? '').map((w) => w.path) : [];
+  const others = gateQueue ?parseWorktrees(list ?? '').map((w) => w.path) : [];
   for (const o of tasks) {
     if (list == null) {
       if (runs.length) out.set(o.id, `git could not list the worktrees while run ${runs[0].id} is live; the next ${by} asks again`);
