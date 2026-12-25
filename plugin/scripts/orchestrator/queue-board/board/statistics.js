@@ -2404,7 +2404,11 @@ function refocusWindow(root) {
   if (statFocusDays == null) return;
   const a = document.activeElement;
   if (!a || a === document.body) root?.querySelector?.(`.stat-window [data-days="${CSS.escape(statFocusDays)}"]`)?.focus?.();
-  if (!STAT_TABS.some((x) => statWaiting(t.stat.parts ?? null, statDays(), x.key, t.stat.version, statPartError))) statFocusDays = null;
+  // A part still marked updating redraws the page once more, so the pick is kept for it too.
+  const coming = (tab) =>
+    statWaiting(t.stat.parts ?? null, statDays(), tab, t.stat.version, statPartError) ||
+    ['summary', tab].some((name) => !statPartError(name) && t.stat.parts?.[name]?.updating);
+  if (!STAT_TABS.some((x) => coming(x.key))) statFocusDays = null;
 }
 /** The 7d | 14d | 28d segmented control (role group, aria-pressed), the same .toggles as the other switches. */
 function windowPicker() {
@@ -2447,7 +2451,8 @@ function statHead() {
 
 /**
  * STATS-THINKING-BOX-1: whether the page still waits on figures for window `days`: the tiles (summary) or the chosen
- * tab `tab` are missing, are for another window, or are marked updating. `parts` is t.stat.parts; without parts (an
+ * tab `tab` are missing or are for another window. Figures of the window that are only being refreshed (updating) are not
+ * waited for: a busy queue refreshes them all the time. `parts` is t.stat.parts; without parts (an
  * older server, the whole answer at once) it waits until the answer has a version. A part that failed is not waited for
  * (`failed(name)`). Pure, for the unit test.
  */
@@ -2456,7 +2461,7 @@ function statWaiting(parts, days, tab, version, failed = () => false) {
   return ['summary', tab].some((name) => {
     if (failed(name)) return false;
     const p = parts[name];
-    return !p?.data || p.days !== days || Boolean(p.updating);
+    return !p?.data || p.days !== days;
   });
 }
 
@@ -3318,12 +3323,11 @@ function machineSectionOf(d) {
  * measured in the window). Only existing classes, so light and dark mode follow the board's tokens.
  */
 function efficiencySectionOf(d, error = null) {
-  const body = (text, busy = false) =>
-    el('p', { class: 'empty', role: 'status', 'aria-busy': busy ? 'true' : null, text });
+  const body = (text) => el('p', { class: 'empty', role: 'status', text });
   // ST-C: a closed deep-dive fold at the bottom of Cost and tokens, its window as a chip in the summary.
   const fold = (days, ...content) => deepFold('efficiency', ['Cost detail ', days ? windowChip(days) : null], ...content);
   if (!d)
-    return fold(null, error ? body(`Could not build the cost detail: ${error}`) : body('Fetching the cost detail …', true));
+    return fold(null, error ? body(`Could not build the cost detail: ${error}`) : body('Fetching the cost detail …'));
   const e = d.sections?.efficiency;
   if (!d.sections || !e || e.error)
     return fold(null, body(`Could not build the cost detail${e?.error ? `: ${e.error}` : ' (see the board server log)'}.`));
@@ -3482,8 +3486,8 @@ function partSections() {
   });
 }
 /**
- * A failed server refresh: its reason and the time of the figures shown (role alert). STATS-THINKING-BOX-1: a refresh
- * on its way is the bar under the window buttons (statLoading), so no "Updating …" line here.
+ * A failed server refresh: its reason and the time of the figures shown (role alert). A refresh on its way over figures
+ * already shown says nothing.
  */
 function statUpdating() {
   const parts = Object.values(t.stat.parts ?? {});
@@ -3496,6 +3500,11 @@ function statUpdating() {
     return el('p', { class: 'stat-state stat-state-error', role: 'alert', text: `Could not refresh: ${stale.error}; showing data from ${at}.` });
   }
   return null;
+}
+
+/** The line that says the figures are without the archived tasks (data/statistics.mjs archiveUnread), or null. */
+function statArchiveLine(d) {
+  return d.archiveUnread ? el('p', { class: 'graph-remark', text: 'The archive could not be read, so old tasks are missing from these figures.' }) : null;
 }
 
 function drawStatistics() {
@@ -3521,7 +3530,7 @@ function drawStatistics() {
     // ST-B: append() turns null into "null", so the state line, the strip (null when nothing fires) and the Focus
     // line are filtered.
     ...(d
-      ? [statState(d) ?? statUpdating(), attentionStrip(d, targets), topRow(d), statFocusLine(d)]
+      ? [statState(d) ?? statUpdating(), attentionStrip(d, targets), topRow(d), statFocusLine(d), statArchiveLine(d)]
       : t.stat.error
         ? [el('p', { class: 'stat-state stat-state-error', role: 'alert', text: `Could not fetch the key figures: ${t.stat.error}.` })]
         : [statUpdating() ?? (loading ? null : el('p', { class: 'empty', role: 'status', text: 'Fetching the statistics …' })), topRowSkeleton()]
