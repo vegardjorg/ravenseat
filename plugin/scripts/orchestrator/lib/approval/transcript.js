@@ -94,8 +94,11 @@ function loopPromptForms() {
   loopForms = new RegExp(`^\\s*${LOOP_LINE}${one}\\s*$`, 'i');
   return loopForms;
 }
-/** A typed /loop as Claude Code stores it: its name and arguments in command tags, and nothing outside them. */
-const COMMAND_MESSAGE = '(?:<command-message>[^<]*</command-message>\\s*)?';
+/**
+ * A typed /loop as Claude Code stores it: its name and arguments in command tags, and nothing outside them. general-RV52:
+ * its message tag holds the word "loop" only; with other words in it the row is the owner's.
+ */
+const COMMAND_MESSAGE = '(?:<command-message>loop</command-message>\\s*)?';
 const LOOP_COMMAND = new RegExp(
   `^\\s*${COMMAND_MESSAGE}<command-name>/loop</command-name>\\s*${COMMAND_MESSAGE}<command-args>([^<]*)</command-args>\\s*$`,
 );
@@ -180,6 +183,19 @@ function isScheduledText(content, scheduled) {
     return text !== '' && scheduled.has(text);
   };
   return known(blocks) || known(blocks.filter((b) => !WHOLE_REMINDER.test(b)));
+}
+
+/**
+ * general-RV52: the owner's words of a plain human row. One that is word for word a scheduled prompt can be a model's text
+ * (its CronCreate call), so it is never an answer: null, Claude Code's own row, when it names the loop call (the push
+ * reader's rule, lib/pushBatch.js), else BLIND, since the owner can have typed a short prompt's words ("stop") too and an
+ * older line must not stand in its place.
+ */
+function plainRowWords(e, scheduled) {
+  const content = e.message?.content;
+  const words = ownerWords(e, content);
+  if (words === null || !isScheduledText(content, scheduled)) return words;
+  return blockList(content).some(require('../clients/claude/entries.js').isLoopPrompt) ? null : BLIND;
 }
 
 /** HF-FLOW-C: a user row that holds only tool results (the main session's own tool calls coming back). */
@@ -286,7 +302,7 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
     }
     for (const p of scheduledPrompts(e)) scheduled.add(p.trim());
     if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
-      const words = ownerWords(e, e.message?.content);
+      const words = plainRowWords(e, scheduled);
       if (words == null) {
         clear(); // HF-FLOW-C: a hand-back, notification or reminder row: no question stands before the next line
         continue;

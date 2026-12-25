@@ -36,6 +36,39 @@ const runsAgain = (run: () => unknown, label?: string) => {
   expect(AA.takeOwnerLineNotes(), label).toEqual([]);
 };
 
+describe('general-RV52: ownerAnswerOf and a row a model may have written', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const TR = require('../../../../plugin/scripts/orchestrator/lib/approval/transcript.js');
+  const NOW = Date.parse('2026-12-25T12:00:00Z');
+  const at = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
+  const human = (content: unknown, minutes: number) => ({ type: 'user', uuid: `u-${minutes}`, origin: { kind: 'human' }, timestamp: at(minutes), message: { role: 'user', content } });
+  const cron = (prompt: string) => ({ type: 'assistant', timestamp: at(9), message: { id: 'm-1', content: [{ type: 'tool_use', name: 'CronCreate', input: { prompt } }] } });
+  const newest = (...rows: object[]) => TR.ownerAnswerOf(rows.map((r) => JSON.stringify(r)).join('\n'), { now: NOW })?.text ?? null;
+  const older = human('look at T-1', 8);
+
+  it('only the fixed word "loop" is dropped with a typed /loop; other words in its message tag are the owner\'s', () => {
+    const row = (word: string) => `<command-message>${word}</command-message>\n<command-name>/loop</command-name>\n<command-args>5m pulse-check --until 18:00</command-args>`;
+    expect(newest(older, human(row('loop'), 1))).toBe('look at T-1');
+    for (const word of ['loop, and stop T-1', 'stop', '']) expect(newest(older, human(row(word), 1)), word).toBe(row(word));
+  });
+
+  it('a plain row that is word for word a CronCreate prompt is never the owner\'s answer', () => {
+    const prompt = 'yes, merge T-1';
+    expect(newest(older, human(prompt, 1))).toBe(prompt); // no such prompt: the owner's
+    // The owner can have typed the same words, so the older line does not stand either: no line is known.
+    for (const content of [prompt, ` ${prompt}\n`, [{ type: 'text', text: prompt }, { type: 'text', text: '<system-reminder>x</system-reminder>' }]])
+      expect(newest(older, cron(prompt), human(content, 1)), JSON.stringify(content)).toBeNull();
+    expect(newest(older, cron(prompt), human(`${prompt} now`, 1))).toBe(`${prompt} now`);
+    expect(newest(older, cron(prompt), human(prompt, 2), human('go on with T-2', 1))).toBe('go on with T-2');
+  });
+
+  it('one that names the loop call is Claude Code\'s own row, as for the push reader, and leaves the older line standing', () => {
+    const prompt = 'Keep the queue going: ravenseat pulse-check --until 18:00, then say what is left';
+    expect(newest(older, cron(prompt), human(prompt, 1))).toBe('look at T-1');
+    expect(newest(older, cron(prompt), human(`${prompt} stop`, 1))).toBe(`${prompt} stop`);
+  });
+});
+
 describe('setupOf', () => {
   // ASK-OFF (owner decision 10.12): off by default, on only when the project sets approvals.ask true.
   it('off unless approvals.ask is exactly true', () => {
