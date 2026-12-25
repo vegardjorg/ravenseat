@@ -86,6 +86,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - One Linear issue that always fails no longer holds back the ones after it: they are updated in the same round, and `hooks.log` names the one that fails after 5 tries.
 - After a fix round, changes git cannot read give the reviewers the whole diff instead of an empty one; a deferred finding whose rest task was just parked, held or filled stays open with one clear line; a finding a reviewer names as both fixed and doubtful stays open; the owner messages given back after a compaction are only the owner's own, also when Claude Code put a reminder first.
 - After a compaction, a scheduled prompt or an agent's hand-back is no longer listed as one of your last messages.
+- A track report keeps wiring, known-bug and evidence lines whose code compares a status, and a batch run with a red gate beside a stalled one counts as red and names the red gate.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.

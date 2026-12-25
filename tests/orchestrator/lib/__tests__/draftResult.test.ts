@@ -270,6 +270,27 @@ describe('parseJudgement and buildReport', () => {
     expect(r.warnings.length).toBeGreaterThanOrEqual(6);
   });
 
+  it('PL-FINDING-207: a WIRE, GATE or EVIDENCE line whose code compares a status is kept', () => {
+    const wire = 'src/a.js | after `const o = next();`: `if (o.status === "done") return;`';
+    const gate = 'GATE unchecked-error @ lib/x.js:12 | status = res.status was read before res.ok';
+    const evidence = 'test=tests/x.test.ts "status=DONE is read"';
+    const r = DR.buildReport(facts, { ...judgement, status: 'PARTIAL', wire: [wire], gate: [gate], evidence: [evidence] });
+    const lines = r.text.split('\n');
+    for (const l of [`WIRE ${wire}`, gate, `EVIDENCE ${evidence}`]) expect(lines).toContain(l);
+    expect(r.warnings).toEqual([]);
+    expect(parse(r.text).status).toBe('PARTIAL');
+  });
+
+  it('PL-FINDING-207: the status line itself is still left out of the claim lines, with a warning', () => {
+    for (const s of ['RESULT status=DONE branch=x @ a.js:1', '`RESULT` status=DONE @ a.js:1', '**RESULT: status = DONE** @ a.js:1', '- RESULT branch=x status=DONE @ a.js:1', 'status=DONE @ a.js:1'])
+      for (const given of [s, `GATE ${s}`]) {
+        const r = DR.buildReport(facts, { ...judgement, status: 'PARTIAL', gate: [given] });
+        expect(r.text).not.toMatch(/status\s*=\s*DONE/);
+        expect(r.warnings.join(' ')).toContain('gate line left out');
+        expect(parse(r.text).status).toBe('PARTIAL');
+      }
+  });
+
   it('FR-93: an owner-question entry that says "no question" (0, none, "-", "- 0", empty) is no id, no count, no warning', () => {
     for (const none of [0, '0', ['0'], ['- 0'], ['none'], ['None.'], ['-'], [''], ['n/a'], [], null]) {
       const r = DR.buildReport(facts, { ...judgement, ownerQuestions: none } as never);
