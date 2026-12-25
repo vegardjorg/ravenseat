@@ -43,13 +43,14 @@
 // `timedOut`. The supervisor says "timed out" on its own fd 3, so the command's exit code and output are never read
 // for it. spawnSync keeps a fallback limit a little above the budget, for a supervisor that cannot end.
 //
-// Pure except the runs. Tested in lib/__tests__/doneCheck.test.ts (a hanging command leaves no process behind),
+// Pure except the runs. Tested in lib/__tests__/doneCheck.test.ts (a hanging command leaves no process behind; whose
+// process is whose, with fixed lists),
 // lib/__tests__/processGuard.test.ts (a leftover process holds the output) and
 // __tests__/redteam/rt15-hanging-gate.test.ts (a runner killed without warning takes its command along).
 // =============================================================
 'use strict';
 
-const { spawn: spawnAsync, spawnSync } = require('node:child_process');
+const { execFileSync, spawn: spawnAsync, spawnSync } = require('node:child_process');
 const { hiddenWindowsEnv } = require('./hideWindows.cjs');
 const fs = require('node:fs');
 
@@ -59,6 +60,10 @@ const GRACE_MS = 5000;
 const FALLBACK_MS = 30_000;
 /** Windows: how long what an ended program (a user hook) started may go on, to clean up, before it is ended too. */
 const CLEANUP_MS = 10_000;
+/** Windows: the bound on one read of the process list. */
+const LIST_TIMEOUT_MS = 8000;
+/** Windows: how many times what is left after CLEANUP_MS is looked up and ended. */
+const END_ROUNDS = 3;
 /** What the supervisor writes on fd 3 when the budget ran out. */
 const TIMED_OUT = 'timed-out';
 /** What the supervisor writes on fd 3, with the error code, when it could not pass the command's output on. */
@@ -157,15 +162,16 @@ function runBounded(command, { cwd, timeoutMs, maxBuffer = 1 << 28, spawn = spaw
 /**
  * spawnSync(file, args, options) for a program without a shell, but at `options.timeout` (required) its whole tree is
  * ended, not only the program (and when this process dies: the guard). On Windows the program goes first and the rest at
- * most CLEANUP_MS later, so a process that cleans up after the program can do its work. `options.input` goes to its stdin. Gives back
- * what spawnSync gives, the ETIMEDOUT error included; a program that cannot start is exit 1 with the reason on stderr.
+ * most CLEANUP_MS later, so a process that cleans up after the program can do its work (endProgramFirst).
+ * `options.input` goes to its stdin. Gives back what spawnSync gives, the ETIMEDOUT error included; a program that
+ * cannot start is exit 1 with the reason on stderr.
  */
 function spawnTreeSync(file, args, options) {
   const timeoutMs = Math.max(1, Math.round(options.timeout));
   const s = withVerdict(
     spawnSync(process.execPath, [__filename, 'exec', String(timeoutMs), String(process.pid), file, ...args], {
       ...options,
-      timeout: timeoutMs + 2 * FALLBACK_MS, // room for CLEANUP_MS and two process lists
+      timeout: timeoutMs + 2 * FALLBACK_MS, // room for CLEANUP_MS and the process lists (at most 2 + END_ROUNDS)
       killSignal: 'SIGKILL',
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe', 'pipe'], // fd 3 as in runBounded
@@ -232,25 +238,104 @@ function endLeftInGroup(pid) {
   }
 }
 
-/** The machine's processes; empty when they could not be read. Never from a file named in the environment (env: {}). */
-function processList() {
-  return require('./silentSnapshot.js').listProcesses({ env: {} }).list;
+/**
+ * Windows: the machine's processes with their start times ({ pid, ppid, started: epoch ms }), or null when they could not
+ * be read (also when this process is not in the answer). lib/silentSnapshot.js listProcesses has no start times.
+ */
+function processTable() {
+  const query =
+    'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate -ErrorAction Stop | Where-Object { $_.CreationDate } | ' +
+    "ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate.ToUniversalTime().Ticks }";
+  try {
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', query], {
+      encoding: 'utf8',
+      timeout: LIST_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+      windowsHide: true,
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const rows = [];
+    for (const m of out.matchAll(/^(\d+) (\d+) (\d+)\r?$/gm)) {
+      // .NET ticks: 100 ns since the year 1
+      rows.push({ pid: Number(m[1]), ppid: Number(m[2]), started: Number(BigInt(m[3]) / 10_000n) - 62_135_596_800_000 });
+    }
+    return rows.some((p) => p.pid === process.pid) ? rows : null;
+  } catch {
+    return null; // error-ignored: unknown, and the caller ends nothing it cannot identify
+  }
 }
 
-/** The pids of everything started by `roots` in a process list, at any depth; the roots themselves are left out. Pure. */
-function descendants(list, roots) {
-  const seen = new Set(roots);
-  const out = [];
-  for (let grew = true; grew; ) {
-    grew = false;
+/**
+ * The run's processes after one more look at the process list: `known` ({ pid, started, gone? }), with `gone` (`at`, when
+ * the list had been read) on those no longer there, and everything they started, at any depth. Windows keeps a dead
+ * parent's number in its children and gives the number to a new process, so a number alone says nothing: a process is the
+ * same one only with the same start time, and it is a child of `parent` only when it started after the parent did and
+ * before the parent was gone or another process had its number. Pure.
+ */
+function follow(known, list, at) {
+  const byPid = new Map(list.map((p) => [p.pid, p]));
+  const same = (a, b) => a?.pid === b?.pid && a?.started === b?.started;
+  const out = known.map((k) => (k.gone || same(byPid.get(k.pid), k) ? k : { ...k, gone: at }));
+  for (let i = 0; i < out.length; i += 1) {
+    const parent = out[i];
+    const next = byPid.get(parent.pid);
+    const last = Math.min(parent.gone ?? Infinity, next && !same(next, parent) ? next.started - 1 : Infinity);
     for (const p of list) {
-      if (seen.has(p.pid) || !seen.has(p.ppid)) continue;
-      seen.add(p.pid);
-      out.push(p.pid);
-      grew = true;
+      if (p.ppid === parent.pid && p.started >= parent.started && p.started <= last && !out.some((k) => same(k, p))) out.push(p);
     }
   }
   return out;
+}
+
+/**
+ * Windows, a program (the exec form) at its time limit: the program alone first, and what it started after `cleanupMs`
+ * at the latest. A hook can have a detached process of its own that cleans up when the hook is gone
+ * (docs/queue/hooks-examples): it is outside the program's group on POSIX, but taskkill /T would take it along with its
+ * work half done. The program runs on while the first list is read, and a process can start another one right before it
+ * is ended, so the list is read again after every kill, until it shows nothing of the run. Only a process a list just
+ * read shows as the run's own is ended, each by its own number (taskkill /T looks at the parent's number alone).
+ * Returns false when the first list does not show the program (nothing is ended then); else `done(clean)` is called
+ * once, with false when something may still run. The other options are the tests' own.
+ */
+function endProgramFirst(guardPid, done, { read = processTable, kill = (pid) => process.kill(pid, 'SIGKILL'), isAlive = alive, cleanupMs = CLEANUP_MS, everyMs = 100 } = {}) {
+  let known = [];
+  const look = () => {
+    const list = read();
+    if (list) known = follow(known, list, Date.now());
+    return !!list;
+  };
+  const endAll = (those) => {
+    for (const p of those) {
+      try {
+        kill(p.pid);
+      } catch {
+        // error-ignored: already gone, and the next list says if it is not
+      }
+    }
+  };
+  const first = read() ?? [];
+  known = follow(first.filter((p) => p.pid === guardPid), first, Date.now());
+  const programs = known.filter((p) => p.ppid === guardPid);
+  if (!programs.length) return false;
+  endAll(programs);
+  const until = Date.now() + cleanupMs;
+  look(); // at once: the shorter a number has been free, the surer it is whose child a process is
+  let rounds = END_ROUNDS;
+  const timer = setInterval(() => {
+    const inTime = Date.now() < until;
+    if (inTime && known.some((k) => !k.gone && isAlive(k.pid))) return;
+    const seen = look();
+    const living = known.filter((k) => !k.gone);
+    if (seen && living.length && inTime) return; // found only now: it gets its moment too
+    const clean = seen && !living.length;
+    if (seen) endAll(living);
+    rounds -= 1;
+    if (!clean && rounds > 0) return;
+    clearInterval(timer);
+    done(clean);
+  }, everyMs);
+  return true;
 }
 
 /**
@@ -323,43 +408,18 @@ function supervise(timeoutMs, command, parentPid, meta = null) {
       }
     });
   }
-  // Windows, a program (the exec form): the program alone first, and what it started after CLEANUP_MS at the latest. A
-  // hook can have a detached process of its own that cleans up when the hook is gone (docs/queue/hooks-examples): it is
-  // outside the program's group on POSIX, but taskkill /T would take it along with its work half done.
-  const endProgramFirst = () => {
-    const before = processList();
-    const programs = before.filter((p) => p.ppid === child.pid);
-    if (exited || !programs.length) return endTree(); // the list could not be read: the whole tree at once
-    holding = true;
-    const known = descendants(before, [child.pid]);
-    for (const p of programs) {
-      try {
-        process.kill(p.pid, 'SIGKILL');
-      } catch {
-        // error-ignored: already gone
-      }
-    }
-    const until = Date.now() + CLEANUP_MS;
-    const look = setInterval(() => {
-      const living = known.filter((pid) => alive(pid));
-      if (living.length && Date.now() < until) return;
-      clearInterval(look);
-      if (living.length) {
-        // Read again: what the living ones started since, and a pid that went to another program is left alone.
-        const now = processList();
-        const other = (pid) => now.some((p) => p.pid === pid && p.cmd !== before.find((b) => b.pid === pid)?.cmd);
-        const ours = known.filter((pid) => !other(pid));
-        const pids = now.length ? [...ours.filter((pid) => living.includes(pid)), ...descendants(now, ours)] : living;
-        for (const pid of pids) if (alive(pid)) killTree(pid);
-      }
-      if (!exited) killTree(child.pid);
+  const endProgram = () => {
+    holding = endProgramFirst(child.pid, (clean) => {
+      if (!clean) say('Something this program started may still run: it could not be ended, or the process list could not be read.');
+      if (!exited) child.kill('SIGKILL');
       holding = false;
       end(1);
-    }, 100);
+    });
+    if (!holding) endTree(); // the program is not in the list, or there is no list: the whole tree at once, as for a shell command
   };
   const timer = setTimeout(() => {
     tell(`${TIMED_OUT}\n`);
-    if (program && process.platform === 'win32') endProgramFirst();
+    if (program && process.platform === 'win32') endProgram();
     else endTree();
   }, timeoutMs);
   // The caller died alone (its group lives on, and so does this supervisor): nobody waits for the command any more.
@@ -470,4 +530,4 @@ if (require.main === module) {
   else supervise(Number(argv[0]), argv[1], Number(argv[2]), argv[3] || null);
 }
 
-module.exports = { FALLBACK_MS, GRACE_MS, PARENT_POLL_MS, TASKKILL_TIMEOUT_MS, TIMED_OUT, alive, guardExecArgs, guardShellArgs, killTree, leftInGroup, parentAlive, runBounded, spawnTreeSync };
+module.exports = { FALLBACK_MS, GRACE_MS, PARENT_POLL_MS, TASKKILL_TIMEOUT_MS, TIMED_OUT, alive, endProgramFirst, follow, guardExecArgs, guardShellArgs, killTree, leftInGroup, parentAlive, runBounded, spawnTreeSync };

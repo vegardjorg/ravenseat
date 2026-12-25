@@ -214,6 +214,69 @@ describe('runDoneWhen: the command in the worktree, green on exit 0', () => {
   });
 });
 
+describe('a hook past its time limit on Windows: whose process is whose, with fixed process lists', () => {
+  type P = { pid: number; ppid: number; started: number };
+  const TR = require('../../../../plugin/scripts/orchestrator/lib/treeRun.js') as {
+    follow: (known: object[], list: P[], at: number) => { pid: number; gone?: number }[];
+    endProgramFirst: (guardPid: number, done: (clean: boolean) => void, o: object) => boolean;
+  };
+  const p = (pid: number, ppid: number, started: number): P => ({ pid, ppid, started });
+  const [guard, hook, child] = [p(10, 1, 1000), p(20, 10, 1100), p(30, 20, 1200)];
+
+  /** Runs the end of a hook over the lists, one per read (null: unreadable; the last one repeats): what it ended. */
+  async function run(lists: (P[] | null)[], living: number[], cleanupMs = 0) {
+    const killed: number[] = [];
+    let reads = 0;
+    const clean = await new Promise<boolean | 'refused'>((resolve) => {
+      const started = TR.endProgramFirst(10, resolve, {
+        read: () => lists[Math.min(reads++, lists.length - 1)],
+        kill: (pid: number) => killed.push(pid),
+        isAlive: (pid: number) => living.includes(pid),
+        cleanupMs,
+        everyMs: 1,
+      });
+      if (!started) resolve('refused');
+    });
+    return { killed, clean, reads };
+  }
+
+  it('a child the hook started while the first list was read is ended, also when no process known before lives', async () => {
+    const late = p(40, 20, 1900);
+    expect(await run([[guard, hook], [late], [late], []], [])).toEqual({ killed: [20, 40], clean: true, reads: 4 });
+    // Started by the late one right before that was ended: the list after the kill shows it.
+    const later = p(50, 40, 1950);
+    expect(await run([[guard, hook], [late], [late], [later], []], [])).toMatchObject({ killed: [20, 40, 50], clean: true });
+  });
+
+  it('what the hook started gets its moment to clean up, and is not ended when it ends by itself', async () => {
+    expect(await run([[guard, hook, child], [child], []], [], 60_000)).toEqual({ killed: [20], clean: true, reads: 3 });
+  });
+
+  it('an older process whose dead parent had the number of the guard or the hook is never ended', async () => {
+    const old = [p(60, 10, 500), p(61, 20, 600), p(62, 61, 1500)];
+    expect(await run([[guard, hook, child, ...old], [child, ...old], [child, ...old], old], [30])).toEqual({ killed: [20, 30], clean: true, reads: 4 });
+  });
+
+  it('a number that went to another process: neither that process nor its children are ended', async () => {
+    const other = [p(30, 1, 5000), p(70, 30, 5100)];
+    const orphan = p(31, 30, 1300); // of the child that had the number before
+    expect(await run([[guard, hook, child], [orphan, ...other], [orphan, ...other], other], [30, 31, 70])).toMatchObject({ killed: [20, 31], clean: true });
+    // The other process came and went between two lists: its child started after ours was seen gone.
+    const known = TR.follow([guard, hook, child], [], 2000);
+    expect(known.map((k) => k.gone)).toEqual([2000, 2000, 2000]);
+    expect(TR.follow(known, [p(71, 30, 2500), p(72, 30, 1999)], 3000).map((k) => k.pid)).toEqual([10, 20, 30, 72]);
+  });
+
+  it('a list that cannot be read ends nothing: not the first, and not a later one', async () => {
+    expect(await run([null], [])).toEqual({ killed: [], clean: 'refused', reads: 1 });
+    expect(await run([[p(20, 10, 1100)]], [])).toMatchObject({ killed: [], clean: 'refused' }); // the guard is not in it
+    const r = await run([[guard, hook, child], null], [30]);
+    expect(r).toMatchObject({ killed: [20], clean: false });
+    // One that can be read again after that is used.
+    expect(await run([[guard, hook, child], null, null, [child], []], [30])).toMatchObject({ killed: [20, 30], clean: true });
+  });
+});
+
 describe('the fix-round cap', () => {
   const fix = (n: number) => Array.from({ length: n }, (_, i) => ({ round: i + 1, reason: 'fix' }));
 
