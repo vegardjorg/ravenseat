@@ -76,6 +76,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `run --once --auto-merge` prints a HELD line with the reason also for a review task it skips for a partial delivery, an open blocker or an unanswered question; a heavy-run slot is freed also when its holder file is busy during the release; and a failed time log write after an automatic park or continue is said.
 - A checkpoint question is counted as waiting on you, and tells you, only once its first part is done, and a change to many plans at once is one save with one undo.
 - `tidy --scratch` also removes the old work folders in the temp folder, and the board, `takeover` and the stop hook see a result there before it is copied.
+- The settings reference shows the defaults the code uses (`merge.partialStop`, `wiring.stop` and `locks` were out of date), and a test now names a setting whose default differs.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
