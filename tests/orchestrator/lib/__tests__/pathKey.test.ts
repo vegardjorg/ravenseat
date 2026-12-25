@@ -84,6 +84,31 @@ describe('the real path', () => {
     expect(PK.inside(path.join(link, 'x', 'y.txt'), target)).toBe(true);
   });
 
+  it('a missing folder under a link: the real path of the link plus the rest', () => {
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ark-pathkey-rest-')));
+    temporary.push(root);
+    fs.mkdirSync(path.join(root, 'target'));
+    fs.symlinkSync(path.join(root, 'target'), path.join(root, 'link'), 'junction');
+    expect(PK.key(path.join(root, 'link', 'gone', 'x.md'))).toBe(PK.key(path.join(root, 'target', 'gone', 'x.md')));
+    expect(PK.key(path.join(root, 'link', 'gone', 'x.md'))).toContain('/target/gone/x.md');
+  });
+
+  // On Windows "C:" alone is the process's own folder on that drive; elsewhere the walk up ended in ".", the same folder.
+  it('a missing folder right under a drive is never a path inside the folder of the process', () => {
+    const o = { platform: 'win32' };
+    const here = path.parse(process.cwd()).root.slice(0, 2) || 'C:';
+    for (const drive of new Set(['C:', here, 'Q:'])) {
+      const missing = `${drive}/no-such-ark-missing`;
+      const want = missing.toLowerCase();
+      expect(PK.key(missing, o), missing).toBe(want);
+      expect(PK.keys(missing, o), missing).toEqual([want]);
+      expect(PK.key(`${missing}/a.md`, o)).toBe(`${want}/a.md`);
+      expect(PK.inside(missing, process.cwd(), o), missing).toBe(false);
+      expect(PK.keys(`${drive}/`, o), drive).toEqual([drive.toLowerCase()]);
+      expect(PK.inside(missing, `${drive}/`, o), missing).toBe(true);
+    }
+  });
+
   it('a CLAUDE.md that is a link to AGENTS.md is still a control file, and a link to CLAUDE.md is one too', () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ark-pathkey-link-')));
     temporary.push(root);

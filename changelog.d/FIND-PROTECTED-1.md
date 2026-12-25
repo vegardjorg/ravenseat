@@ -1,0 +1,1 @@
+Fixed: `--help` after a script such as `ravenseat prepush` or `ravenseat takeover` prints its help and starts nothing, a task handed in with `ravenseat deliver` shows up in `ravenseat deliveries`, a plan is no longer "in queue" or "built" because of an agent check, and a Linear or Jira sync no longer gives a false control file warning.

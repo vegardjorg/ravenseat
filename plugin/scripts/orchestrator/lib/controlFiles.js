@@ -58,6 +58,11 @@ const SCRIPTS_KEY = 'plugin-scripts/';
 const MAX_FILES = 400;
 /** The folders in the scripts folder that are not code that runs. */
 const SCRIPTS_SKIP = new Set(['__tests__', 'node_modules']);
+/**
+ * The link files the Linear and Jira samples write on every sync, directly in .ravenseat/hooks/: data, not a hook that
+ * runs. Left out of the fingerprint only, by exact name; a queue agent's own write of one is still denied.
+ */
+const SYNC_FILES = new Set(['linear-sync.json', 'linear-sync.json.lock', 'jira-sync.json', 'jira-sync.json.lock']);
 
 const bare = (t) => (typeof t === 'string' && t ? t.replace(/^ravenseat:/, '') : null);
 
@@ -478,7 +483,7 @@ function fingerprint({ mainTree, scriptsDir = null, configFile = null, now = new
   // H3 (HOOKS-1): the user hooks (run as the owner) and the guard registry. The rest of .ravenseat/ (its docs folder,
   // a data folder, a plugin copy the scripts entry already covers) changes through the queue's own commands.
   const rs = path.join(mainTree, '.ravenseat');
-  const inHooks = filesUnder(path.join(rs, 'hooks'));
+  const inHooks = filesUnder(path.join(rs, 'hooks')).filter((f) => !SYNC_FILES.has(f));
   if (inHooks.length > MAX_FILES) files['.ravenseat/hooks/'] = groupHash(path.join(rs, 'hooks'), inHooks);
   else for (const f of inHooks) files[`.ravenseat/hooks/${f}`] = fileHash(path.join(rs, 'hooks', f));
   // The guard registry, named through its tree family (lib/store/families.js 'guards', root tree): a project file.

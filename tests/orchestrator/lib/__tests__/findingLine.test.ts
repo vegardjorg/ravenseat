@@ -328,6 +328,15 @@ describe('parseGateLine: the old and the new GATE line', () => {
     expect(F.parseGateLine('Gate: a heading')).toBeNull();
     expect(F.parseGateLine(null)).toBeNull();
   });
+  it('a green line or none first: the real line below is found; only green lines give null', () => {
+    const green = 'GATE: precheck GREEN (eslint 6 s)';
+    const real = 'GATE unchecked-error @ src/api.js:42 | the fetch result is used without its error';
+    expect(F.parseGateLine(`${green}\nText between\n- \`GATE targeted tests PASSED\`\n${real}\n`)).toEqual(F.parseGateLine(real));
+    expect(F.parseGateLine(`GATE none\n${real}`)).toMatchObject({ class: 'unchecked-error' });
+    // The first real one counts, also with another below it.
+    expect(F.parseGateLine(`${green}\n${real}\nGATE a missing retry @ src/a.js`)).toMatchObject({ class: 'unchecked-error' });
+    expect(F.parseGateLine(`${green}\nGATE TIMEOUT after 30 min\n${green}`)).toBeNull();
+  });
   it('the sentence is masked', () => {
     const key = ['gh', 'p_', 'Z9y8X7w6'.repeat(5)].join('');
     expect(F.parseGateLine(`GATE secret-leak @ a.js:1 | key ${key} in a test`).text).not.toContain(key);

@@ -230,6 +230,53 @@ describe('ravenseat.mjs runs a queue command in its own process', () => {
   });
 });
 
+describe('ravenseat <script> --help', () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-help-')));
+  afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+  // Every node process loads this first: a script other than ravenseat.mjs notes its call and ends before it does anything.
+  const calls = path.join(root, 'calls.txt');
+  const preload = path.join(root, 'preload.cjs');
+  fs.writeFileSync(
+    preload,
+    "const p = require('node:path'); const [, file, ...args] = process.argv;\n" +
+      `if (file && p.basename(file) !== 'ravenseat.mjs') { require('node:fs').appendFileSync(${JSON.stringify(calls)}, [p.basename(file), ...args].join(' ') + '\\n'); process.exit(0); }\n`,
+  );
+  const env = {
+    ...cleanEnvNoGit(),
+    QUEUE_ROOT: root,
+    QUEUE_FOLDER: path.join(root, 'q'),
+    QUEUE_GIT: root,
+    QUEUE_TIME_LOG: path.join(root, 'times.jsonl'),
+    QUEUE_WAIT: 'off',
+    NODE_OPTIONS: `--require "${preload.replace(/\\/g, '/')}"`,
+  };
+  /** The call's exit code, its output and the scripts it started. */
+  const call = (...args: string[]) => {
+    fs.rmSync(calls, { force: true });
+    const r = spawnSync(process.execPath, [path.join(DIR, 'ravenseat.mjs'), ...args], { cwd: root, env, encoding: 'utf8', windowsHide: true });
+    return { status: r.status, out: r.stdout, started: fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n') : [] };
+  };
+
+  // e2e-ok: whether ravenseat.mjs starts the script after --help only shows in a real process
+  it('prepush, takeover and cloud-go (a header with no === line) print their help text and start nothing', { timeout: 60_000 }, () => {
+    for (const script of ['prepush', 'takeover', 'cloud-go']) {
+      const help = call('help', script);
+      expect(help.out.trim().split('\n').length, script).toBeGreaterThan(1);
+      expect(help.out).toContain(script);
+      expect(help.out, script).not.toMatch(/^(?:#!|import |\/\/)/m);
+      for (const words of [['--help'], ['-h'], ['--json', '--help']]) expect(call(script, ...words), `${script} ${words.join(' ')}`).toEqual({ ...help, started: [] });
+    }
+    expect(call('queue', 'prepush', '--help')).toMatchObject({ status: 0, started: [] });
+  });
+
+  // e2e-ok: the same entry point, the calls that must still start the script
+  it('the board answers --help itself, and a call without --help or with it after -- still starts the script', { timeout: 60_000 }, () => {
+    expect(call('board', '--help').started).toEqual(['queue-board.mjs --help']);
+    expect(call('prepush').started).toEqual(['prepush.mjs']);
+    expect(call('prepush', '--', '--help').started).toEqual(['prepush.mjs -- --help']);
+  });
+});
+
 // PLUGIN-CMD-1: a plugin's own command through the real CLI. The rules are unit tested in lib/__tests__/pluginCommand.test.ts.
 describe('ravenseat <plugin> <command> through the CLI', () => {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-plugin-cli-')));

@@ -451,12 +451,37 @@ export function questionIdSlip(queue, ids, args) {
 // ---- Adoption: deliveries without <task-notification> (a new session has adopted the tracks) ----
 /** The roots where the track folder can lie: the orchestrator's (named or the default), the task's saved one, the work root. */
 export const trackRoots = (o) => withWorkRoot([scratchpadFor(), o?.scratchpad ?? null]);
-/** Active tasks (running, review; not picked) with a track-result.md that has not been received (queueLogic.assessDelivery). */
+/**
+ * The deliveries that have not been received, each task once: an active one (running, review; not picked) with a
+ * track-result.md (queueLogic.assessDelivery), and a picked one handed in with `ravenseat deliver` (lib/logic/pick.js
+ * awaitingReceive), with or without a report. A fix round clears picked_by, so then only the round's own report counts.
+ */
 export function findDeliveries(queue) {
+  const { awaitingReceive } = require('./lib/logic/pick.js');
   return queue.tasks
-    .filter((o) => ['running', 'review'].includes(o.status) && !o.picked_by)
-    .map((o) => L.assessDelivery(o, trackReport(o).report))
+    .filter((o) => ['running', 'review'].includes(o.status) && (!o.picked_by || awaitingReceive(o)))
+    .map((o) => {
+      const { report } = trackReport(o);
+      return L.assessDelivery(o, report) ?? (o.picked_by ? handedIn(o, report) : null);
+    })
     .filter(Boolean);
+}
+/**
+ * The delivery row of a task handed in with `ravenseat deliver` that has no report newer than the hand-in. No RESULT line,
+ * so lib/autonomy.js never receives it by itself. Its time is one ms after deliveryBase: receiveDoubt reads a delivery at
+ * or before the base as already received, and the pulse would then hide its RECEIVE line.
+ */
+function handedIn(o, report) {
+  const mtimeMs = L.deliveryBase(o) + 1;
+  return {
+    id: o.id,
+    taskStatus: o.status,
+    status: 'handed in',
+    line: `handed in with ${CLI} deliver (picked by ${o.picked_by})`,
+    path: report?.path ?? 'no track-result.md',
+    mtimeMs,
+    new: mtimeMs > Number(o.report_seen ?? 0),
+  };
 }
 /**
  * Prints the delivery lines. With `update` (pulse) report_seen is saved for the new ones under the lock, so the same

@@ -143,6 +143,8 @@ export const ELSEWHERE = {
   'task.json': ['a temp folder (cli/kickstart.mjs, cli/reviewItem.mjs)', ['cli/kickstart.mjs', 'cli/reviewItem.mjs']], 'results.json': ["vitest's cache under node_modules/.vite (lib/deltaClass.js)", ['lib/deltaClass.js']],
   'ravenseat-plugin.json': "a user's plugin folder, .ravenseat/hooks/<name>/ in the project",
   'index.mjs': ["a user's plugin folder, .ravenseat/hooks/<name>/ in the project (plugins new)", ['lib/pluginCreate.js']],
+  'linear-sync.json': ['the Linear sample\'s link file, .ravenseat/hooks/ in the project (lib/controlFiles.js SYNC_FILES)', ['lib/controlFiles.js']],
+  'jira-sync.json': ['the Jira sample\'s link file, .ravenseat/hooks/ in the project (lib/controlFiles.js SYNC_FILES)', ['lib/controlFiles.js']],
   'plugins.md': ['docs/queue of the plugin (named in the text for Claude)', ['lib/pluginCreate.js']], 'user-hooks.md': ['docs/queue of the plugin (named in the text for Claude)', ['lib/pluginCreate.js']],
   // r1: .md and .log names. The project's instruction and doc files can never be a data folder state file.
   'README.md': 'a project doc', 'readme.md': 'a project doc (lib/deltaClass.js docs list)', 'CHANGELOG.md': 'a project doc', 'changelog.md': 'a project doc (lib/deltaClass.js docs list)',
