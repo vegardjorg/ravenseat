@@ -204,7 +204,7 @@ const SAMPLES = Object.freeze(
     },
     {
       name: 'jira-sync',
-      version: '1.1.0',
+      version: '1.2.0',
       title: 'Jira issue per task',
       category: 'issues',
       event: 'task.added',
@@ -541,9 +541,13 @@ const CLASHES = Object.freeze({ linear: { other: 'linear-sync', service: 'Linear
 
 /** The one that is on and clashes with this name: { other, service }, or null. */
 function clashOf(root, name, hooks) {
-  const c = Object.hasOwn(CLASHES, name) ? CLASHES[name] : null;
+  const all = { ...CLASHES, ...JIRA_CLASHES };
+  const c = Object.hasOwn(all, name) ? all[name] : null;
   return c && eventsOn(hooks, (sampleFor(c.other) ? runsSample : runsPlugin)(root, c.other)).length ? c : null;
 }
+
+/** The same for Jira. */
+const JIRA_CLASHES = Object.freeze({ jira: { other: 'jira-sync', service: 'Jira' }, 'jira-sync': { other: 'jira', service: 'Jira' } });
 
 /** The line for a clash, as a list. */
 const clashLines = (name, clash) =>

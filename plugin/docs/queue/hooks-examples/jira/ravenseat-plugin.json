@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "name": "jira",
+  "version": "1.0.0",
+  "title": "Jira issues as proposals",
+  "description": "turns a Jira Cloud issue with a label into a proposed task, and moves the issue to in progress and done with the task (JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN, JIRA_PROJECT)",
+  "category": "issues",
+  "run": ["node", "index.mjs"],
+  "events": ["task.status-changed"],
+  "needs": ["events.all", "poll"],
+  "poll": 300,
+  "timeoutSec": 120,
+  "env": [
+    { "name": "JIRA_BASE_URL", "required": true, "help": "https://<site>.atlassian.net, or https://api.atlassian.com/ex/jira/<cloudId> for a token with scopes" },
+    { "name": "JIRA_EMAIL", "required": true, "help": "the email of the account the token belongs to" },
+    { "name": "JIRA_API_TOKEN", "required": true, "help": "your own Jira API token, best with the scopes read:jira-work and write:jira-work (it ends after at most a year)" },
+    { "name": "JIRA_PROJECT", "required": true, "help": "the project key, such as ENG" },
+    { "name": "JIRA_LABEL", "required": false, "help": "the label that makes an issue a proposal (default ravenseat-import)" }
+  ]
+}
