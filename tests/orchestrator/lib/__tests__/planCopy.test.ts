@@ -115,6 +115,38 @@ describe('receivePlans', () => {
     expect(fs.readFileSync(p.inMain('a.md'), 'utf8')).toBe('first\n');
   });
 
+  it('a plans-replaced that is a link is not followed: nothing is written behind it and the plan stays', () => {
+    const p = setup();
+    p.plan('a.md', 'first\n');
+    receivePlans({ cls: 'U', dir: p.dir, root: p.root });
+    p.plan('a.md', 'second\n');
+    const elsewhere = path.join(path.dirname(p.root), 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    fs.symlinkSync(elsewhere, path.join(p.dir, 'plans-replaced'), 'junction'); // the type counts on Windows only
+    const lines = receivePlans({ cls: 'U', dir: p.dir, root: p.root });
+    expect(fs.readdirSync(elsewhere)).toEqual([]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^PLAN NOT COPIED: a\.md \(.*plans-replaced is not a plain folder/);
+    expect(fs.readFileSync(p.inMain('a.md'), 'utf8')).toBe('first\n');
+  });
+
+  it('the same replace again uses the text kept before; a kept file with other text stops the replace', () => {
+    const p = setup();
+    const receive = (text: string) => {
+      p.plan('a.md', text);
+      return receivePlans({ cls: 'U', dir: p.dir, root: p.root })[0];
+    };
+    receive('first\n');
+    const file = /the earlier text is in (.+?)\)\.$/.exec(receive('second\n'))![1];
+    receive('first\n');
+    expect(receive('second\n')).toContain(`the earlier text is in ${file})`);
+    receive('first\n');
+    fs.writeFileSync(file, 'something else\n');
+    expect(receive('second\n')).toMatch(/^PLAN NOT COPIED: a\.md \(the earlier text could not be kept in /);
+    expect(fs.readFileSync(p.inMain('a.md'), 'utf8')).toBe('first\n');
+    expect(fs.readFileSync(file, 'utf8')).toBe('something else\n');
+  });
+
   it('another class, or no plans folder in the scratchpad: nothing', () => {
     const p = setup();
     p.plan('a.md', 'x\n');

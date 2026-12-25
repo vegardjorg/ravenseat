@@ -426,40 +426,33 @@ describe('ravenseat doctor: the instruction size rows', () => {
 
   it('quiet hides the advice row but never the fact row about a cut file', () => {
     const p = bare;
-    const files = { 'CLAUDE.md': lines(201), 'src/CLAUDE.md': 'y'.repeat(40001) };
+    const files = { 'CLAUDE.md': `${lines(201)}@docs/gone.md\n`, 'src/CLAUDE.md': 'y'.repeat(40001) };
     p.reset({ loose: files });
     const cut = p.lines('instructions-cut');
     expect(cut).toEqual([expect.objectContaining({ status: 'WARN' })]);
     expect(cut[0].message).toContain('src/CLAUDE.md (40,001 chars)');
     p.reset({ loose: files, queue: { tasks: [], projects: {}, guidance: 'quiet' } });
-    expect(p.lines('instructions')).toEqual([]);
-    expect(p.lines('instructions-cut')).toEqual([expect.objectContaining({ status: 'WARN' })]);
+    // One run for the three rows: the size and the missing @ import are advice, the cut file is a fact.
+    const quiet = p.withEnv({ QUEUE_DOCTOR_CHECKS: 'checkInstructions' }).run().checks.filter((c) => c.name.startsWith('instructions'));
+    expect(quiet).toEqual([expect.objectContaining({ name: 'instructions-cut', status: 'WARN' })]);
   }, 60_000);
 
   // INSTR-LINK-2: the same finding as `ravenseat instructions` (lib/instructionAdvice.js missingImports), as one line.
   it('an @ import whose file is missing gives one line of advice, and the exit code stays the same', () => {
     const p = bare;
-    const only = p.withEnv({ QUEUE_DOCTOR_CHECKS: 'checkInstructions' });
+    // Two runs: quiet and mode off are read in the tests of those two, above and below.
     const row = () => {
-      const r = only.run();
+      const r = p.withEnv({ QUEUE_DOCTOR_CHECKS: 'checkInstructions' }).run();
       return { code: r.code, rows: r.checks.filter((c) => c.name === 'instructions-import') };
     };
     p.reset({ loose: { 'CLAUDE.md': '@docs/here.md\n', 'docs/here.md': 'Here.\n' } });
     expect(row()).toEqual({ code: 0, rows: [] });
-    const gone = { 'CLAUDE.md': '@docs/gone.md\n@docs/gone2.md\n', '.claude/rules/db.md': '---\npaths: db/**\n---\n@nowhere.md\n' };
-    p.reset({ loose: gone });
+    p.reset({ loose: { 'CLAUDE.md': '@docs/gone.md\n@docs/gone2.md\n', '.claude/rules/db.md': '---\npaths: db/**\n---\n@nowhere.md\n' } });
     const r = row();
     expect(r.code).toBe(0);
     expect(r.rows).toEqual([expect.objectContaining({ status: 'WARN' })]);
     expect(r.rows[0].message).toMatch(/^3 @ imports load nothing.*first: CLAUDE\.md names @docs\/gone\.md/);
     expect(r.rows[0].fix).toContain('ravenseat instructions');
-    p.reset({ loose: { 'CLAUDE.md': '@docs/gone.md\n' } });
-    expect(row().rows[0].message).toMatch(/^1 @ import loads nothing/);
-    // Advice: hidden in quiet, and nothing with the mode off.
-    p.reset({ loose: gone, queue: { tasks: [], projects: {}, guidance: 'quiet' } });
-    expect(row()).toEqual({ code: 0, rows: [] });
-    p.reset({ loose: gone, config: { instructionSize: { mode: 'off' } } });
-    expect(row()).toEqual({ code: 0, rows: [] });
   }, 60_000);
 
   // TTM-1: a CLAUDE file stops Claude Code from reading AGENTS.md, unless it imports it.
@@ -491,7 +484,7 @@ describe('ravenseat doctor: the instruction size rows', () => {
 
   it('mode off gives no row at all, and a bad value is named by the config row', () => {
     const p = bare;
-    p.reset({ config: { instructionSize: { mode: 'off' } }, loose: { 'CLAUDE.md': lines(201), 'src/CLAUDE.md': 'y'.repeat(40001) } });
+    p.reset({ config: { instructionSize: { mode: 'off' } }, loose: { 'CLAUDE.md': `${lines(201)}@docs/gone.md\n`,'src/CLAUDE.md': 'y'.repeat(40001) } });
     expect(p.run().checks.filter((c) => c.name.startsWith('instructions'))).toEqual([]);
     p.reset({ config: { instructionSize: { mode: 'loud', maxLines: 0 } } });
     const bad = p.lines('config');

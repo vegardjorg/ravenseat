@@ -9,7 +9,7 @@
 // plans/ folder; never over a file that is there with other text, unless that file is this task's own earlier copy,
 // unchanged since (copiesOf keeps the hash): then the corrected report replaces it (FR-187). The hash record is in the
 // scratchpad, which a track can write, so it is no proof: the text a replace lets go is always kept first, in
-// <folder>/plans-replaced/, and the line names it. A file that is not copied is
+// <folder>/plans-replaced/ (a plain folder, never a link), and the line names it. A file that is not copied is
 // named with its path and the reason. The text is agent text, so it is stored through lib/storeText.js (redacted, never cut: a file over its
 // input limit is not copied). Never throws: a failed copy is a line, not a stopped receive.
 //
@@ -31,7 +31,10 @@ const hashOf = (text) => require('./helperFiles.js').sha256(text);
 /** Keeps the text a replace lets go, in <folder>/plans-replaced/ (one file per text). Returns the file; throws when it cannot. */
 function keepEarlier(from, name, text, fsImpl) {
   const file = path.join(path.dirname(path.dirname(from)), 'plans-replaced', `${path.parse(name).name}-${hashOf(text).slice(0, 12)}.md`);
-  fsImpl.mkdirSync(path.dirname(file), { recursive: true });
+  const folder = path.dirname(file);
+  fsImpl.mkdirSync(folder, { recursive: true });
+  // The track can write here: mkdir accepts a link to a folder, and the text would then land behind it.
+  if (!fsImpl.lstatSync(folder).isDirectory()) throw new Error(`${folder} is not a plain folder`);
   if (!fsImpl.existsSync(file)) fsImpl.writeFileSync(file, text, { flag: 'wx' });
   else if (fsImpl.readFileSync(file, 'utf8') !== text) throw new Error(`the earlier text could not be kept in ${file}`);
   return file;
