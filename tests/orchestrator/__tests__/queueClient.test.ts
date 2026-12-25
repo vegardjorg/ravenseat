@@ -306,6 +306,46 @@ describe('a codex task is never started as a Claude agent', () => {
     expect(p.taskOf('CX1').status).toBe('waiting');
   });
 
+  // e2e-ok: only the real git knows whether its own stale record stops git worktree add
+  it('a worktree folder deleted by hand: pick makes it again and clears only that stale record', () => {
+    const p = twoTasks();
+    for (const id of ['CX1', 'OTHER']) {
+      p.g(['worktree', 'add', '-q', '-b', `queue/${id}`, worktreeOf(p, id)]);
+      fs.rmSync(worktreeOf(p, id), { recursive: true, force: true });
+    }
+    const r = p.run('pick', 'CX1', '--by', 'owner', '--scratchpad', p.scratch);
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(p.taskOf('CX1').status).toBe('picked');
+    expect(p.g(['-C', worktreeOf(p, 'CX1'), 'branch', '--show-current'])).toBe('queue/CX1');
+    expect(p.g(['worktree', 'list', '--porcelain'])).toContain('branch refs/heads/queue/OTHER');
+  }, 120_000);
+
+  // e2e-ok: the refusals must leave the queue file and git's own records as they were
+  it('a worktree folder deleted by hand: a locked record, or a branch with work, stops the pick and nothing is cleared', () => {
+    const p = twoTasks();
+    const wt = worktreeOf(p, 'CX1');
+    p.g(['worktree', 'add', '-q', '-b', 'queue/CX1', wt]);
+    p.g(['worktree', 'lock', wt]);
+    fs.rmSync(wt, { recursive: true, force: true });
+    const pick = () => p.run('pick', 'CX1', '--by', 'owner', '--scratchpad', p.scratch);
+    const untouched = () => {
+      expect(p.taskOf('CX1').status).toBe('waiting');
+      expect(p.g(['worktree', 'list', '--porcelain'])).toContain('branch refs/heads/queue/CX1');
+    };
+    const locked = pick();
+    expect(locked.code).not.toBe(0);
+    expect((locked.error + locked.out).trim()).toMatch(/^CX1 is not picked: .*queue-CX1 is gone, but git has its record locked; .*git worktree unlock "[^"]*queue-CX1".*$/);
+    untouched();
+    p.g(['worktree', 'unlock', wt]);
+    const work = p.g(['commit-tree', 'develop^{tree}', '-p', 'develop', '-m', 'work']);
+    p.g(['update-ref', 'refs/heads/queue/CX1', work]);
+    const ahead = pick();
+    expect(ahead.code).not.toBe(0);
+    expect((ahead.error + ahead.out).trim()).toMatch(/^CX1 is not picked: branch queue\/CX1 is at [0-9a-f]{8}, not at the base .*$/);
+    untouched();
+    expect(p.g(['rev-parse', 'queue/CX1'])).toBe(work);
+  }, 120_000);
+
   // e2e-ok: REVIEW-SMALL-PACK-1 (M3): the warning comes from git's real status of a real worktree, and pick must still finish
   it('a reused worktree with uncommitted changes gives one warning line and the pick goes on', () => {
     const p = twoTasks();
