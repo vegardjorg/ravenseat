@@ -7,7 +7,9 @@
 //
 // Rules: class U only; plain .md files directly in <folder>/plans/ (no link is followed); only when the main tree has a
 // plans/ folder; never over a file that is there with other text, unless that file is this task's own earlier copy,
-// unchanged since (copiesOf keeps the hash): then the corrected report replaces it (FR-187). A file that is not copied is
+// unchanged since (copiesOf keeps the hash): then the corrected report replaces it (FR-187). The hash record is in the
+// scratchpad, which a track can write, so it is no proof: the text a replace lets go is always kept first, in
+// <folder>/plans-replaced/ (a plain folder, never a link), and the line names it. A file that is not copied is
 // named with its path and the reason. The text is agent text, so it is stored through lib/storeText.js (redacted, never cut: a file over its
 // input limit is not copied). Never throws: a failed copy is a line, not a stopped receive.
 //
@@ -24,7 +26,19 @@ const messageOf = (e) => String(e?.message ?? e).split('\n')[0];
 /** The main tree, as cli/context.mjs GIT_ROOT. */
 const mainTree = () => process.env.QUEUE_GIT ?? require('./projectRoot.js').roots().main;
 
-const hashOf = (text) => require('node:crypto').createHash('sha256').update(text).digest('hex');
+const hashOf = (text) => require('./helperFiles.js').sha256(text);
+
+/** Keeps the text a replace lets go, in <folder>/plans-replaced/ (one file per text). Returns the file; throws when it cannot. */
+function keepEarlier(from, name, text, fsImpl) {
+  const file = path.join(path.dirname(path.dirname(from)), 'plans-replaced', `${path.parse(name).name}-${hashOf(text).slice(0, 12)}.md`);
+  const folder = path.dirname(file);
+  fsImpl.mkdirSync(folder, { recursive: true });
+  // The track can write here: mkdir accepts a link to a folder, and the text would then land behind it.
+  if (!fsImpl.lstatSync(folder).isDirectory()) throw new Error(`${folder} is not a plain folder`);
+  if (!fsImpl.existsSync(file)) fsImpl.writeFileSync(file, text, { flag: 'wx' });
+  else if (fsImpl.readFileSync(file, 'utf8') !== text) throw new Error(`the earlier text could not be kept in ${file}`);
+  return file;
+}
 
 /**
  * What this task has copied to plans/ (name to hash of the stored text), beside its round folders `<id>` and `<id>-r<N>`,
@@ -72,9 +86,10 @@ function copyOne({ from, to, name, copies, fsImpl }) {
       const there = fsImpl.readFileSync(to, 'utf8');
       if (there === stored.text) return null;
       if (!fsImpl.lstatSync(to).isFile() || !copies.own(name, there)) return kept(`${PLANS}/${name} is there with other text`);
+      const earlier = keepEarlier(from, name, there, fsImpl);
       // Through a temporary file: a failed write leaves the earlier copy as it was.
       require('./store/fileBackend.js').writeText(to, stored.text, { fs: fsImpl, mkdir: false });
-      return `PLAN: replaced ${to} with the corrected ${name} (it was this task's own copy, unchanged)${redacted}.${copies.add(name, stored.text)}`;
+      return `PLAN: replaced ${to} with the corrected ${name} (it was this task's own copy, unchanged; the earlier text is in ${earlier})${redacted}.${copies.add(name, stored.text)}`;
     }
     fsImpl.writeFileSync(to, stored.text, { flag: 'wx' }); // wx: never over a file made since the look above
     return `PLAN: copied ${name} to ${to}${redacted}.${copies.add(name, stored.text)}`;

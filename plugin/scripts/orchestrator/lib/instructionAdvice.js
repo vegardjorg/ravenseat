@@ -202,6 +202,8 @@ function opens(file, fsImpl) {
  * The @ imports that load nothing, since the file is missing or cannot be read: [{ rel, import }], where rel is the file
  * that names it and import is as written. Once per file that names it. When in doubt it says nothing.
  * @param {{ root: string, always: object[], onDemand: { parts: object[] }[] }} m a measurement made with keepText
+ * @param {{ fsImpl?: typeof fs, home?: string }} [o] home: what `~/` stands for. The default is the one IS.measureDisk
+ *   uses; pass the same home as to IS.measure when that was given another one.
  */
 function missingImports(m, { fsImpl = fs, home = os.homedir() } = {}) {
   const files = new Map([...m.always, ...m.onDemand.flatMap((f) => f.parts)].map((f) => [f.path, f]));
