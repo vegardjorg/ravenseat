@@ -14,8 +14,11 @@ describe('newerFormat', () => {
     for (const file of FILES) for (const data of [{}, { tasks: [] }, { version: 1 }, { version: undefined }, null, undefined, []]) expect(FV.newerFormat(data, file)).toBeNull();
   });
 
-  it('a version above 1 gives one plain line that names the file and what to do', () => {
-    for (const file of FILES) {
+  it('a version above the newest known one gives one plain line that names the file and what to do', () => {
+    // queue-archive.json is at version 2 (one file per month, ARCHIVE-SHARDS-1); its month files and the others at 1.
+    expect(FV.newerFormat({ version: 2 }, 'queue-archive.json')).toBeNull();
+    expect(FV.newerFormat({ version: 3 }, 'queue-archive.json')).toContain('queue-archive.json has version 3, written by a newer Ravenseat');
+    for (const file of ['queue.json', 'plans.json', 'queue-archive/2026-12.json', 'constructor']) {
       expect(FV.newerFormat({ version: 2 }, file)).toBe(`${file} has version 2, written by a newer Ravenseat: update the plugin. The file was not changed.`);
       expect(FV.newerFormat({ version: 1.5 }, file)).toContain('has version 1.5');
     }

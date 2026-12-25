@@ -144,6 +144,28 @@ describe('repoDepBlocker: met only when done', () => {
     }
   });
 
+  it('reads the other repo\'s month files (ARCHIVE-SHARDS-1); an unreadable one only means unknown ids', () => {
+    writeQueue({ tasks: [] });
+    const data = path.join(other, 'q-data');
+    const put = (name: string, text: string) => {
+      fs.mkdirSync(path.join(data, 'queue-archive'), { recursive: true });
+      fs.writeFileSync(path.join(data, name), text);
+    };
+    put('queue-archive.json', JSON.stringify({ version: 2, layout: 'months' }));
+    put('queue-archive/2026-11.json', JSON.stringify({ version: 1, tasks: [{ id: 'T-A', status: 'done' }] }));
+    put('queue-archive/2026-12.json', JSON.stringify({ version: 1, tasks: [{ id: 'T-C', status: 'cancelled' }] }));
+    try {
+      expect(repoDepBlocker('repo-b:T-A', { root, repos })).toBeNull();
+      expect(repoDepBlocker('repo-b:T-C', { root, repos })?.text).toBe('waiting on repo-b:T-C (cancelled)');
+      clearCache();
+      put('queue-archive/2026-11.json', '{ broken');
+      expect(repoDepBlocker('repo-b:T-A', { root, repos })?.text).toBe('waiting on repo-b:T-A (unknown task in repo-b)');
+    } finally {
+      fs.rmSync(path.join(data, 'queue-archive'), { recursive: true, force: true });
+      fs.rmSync(path.join(data, 'queue-archive.json'), { force: true });
+    }
+  });
+
   it('keeps only id and status of the other repo, never a title or mission', () => {
     writeQueue({ tasks: [{ id: 'T-012', status: 'review', title: 'secret title', mission: 'secret mission' }] });
     const r = readOtherQueue(other);

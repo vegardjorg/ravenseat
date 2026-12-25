@@ -48,9 +48,12 @@ describe('readTrim: noise files are trimmed with a note', () => {
   });
 
   it('every listed noise kind counts; trimPatterns add more; a small noise file is not trimmed', () => {
-    for (const f of ['/r/yarn.lock', '/r/pnpm-lock.yaml', '/r/queue.json', '/r/q/queue-archive.json', '/h/.claude/projects/p/s/tool-results/t.txt'])
+    for (const f of ['/r/yarn.lock', '/r/pnpm-lock.yaml', '/r/queue.json', '/r/q/queue-archive.json', '/r/q/queue-archive/2026-12.json', 'C:\\r\\q\\queue-archive\\undated.json', '/r/q/queue-archive-before-months.json', '/h/.claude/projects/p/s/tool-results/t.txt'])
       expect(T.noiseKind(f), f).toBe('head');
     expect(T.noiseKind('/r/src/app.ts')).toBeNull();
+    expect(T.noiseKind('/r/other/2026-12.json')).toBeNull();
+    // A month file gets the same plan as queue-archive.json (ARCHIVE-SHARDS-1).
+    expect(plan('/r/q/queue-archive/2026-12.json', 1000)).toEqual(plan('/r/q/queue-archive.json', 1000));
     expect(plan('/r/queue.json', 400)).toBeNull();
     const s = T.trimSettings({ trimPatterns: ['fixtures/**/*.csv'], trimLines: 50 });
     expect(T.planTrim({ filePath: '/r/fixtures/a/b.csv', countLines: 51, blockLines: 2000, settings: s })).toMatchObject({ limit: 50 });

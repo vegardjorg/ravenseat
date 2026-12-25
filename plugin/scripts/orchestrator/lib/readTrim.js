@@ -35,7 +35,8 @@ const NOISE_HEAD = [
   /(^|\/)poetry\.lock$/i,
   /(^|\/)Gemfile\.lock$/i,
   /(^|\/)queue\.json$/i,
-  /(^|\/)queue-archive\.json$/i,
+  /(^|\/)queue-archive(?:-before-months)?\.json$/i,
+  /(^|\/)queue-archive\/(?:\d{4}-\d{2}|undated)\.json$/i,
   /\/tool-results\/[^/]+\.txt$/i,
 ];
 

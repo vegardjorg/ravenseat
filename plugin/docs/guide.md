@@ -220,8 +220,8 @@ To keep everything local, git-ignore the folder's contents but keep the guard re
   config names no base branch and `main` does not exist, it writes the current branch as `baseBranch`.
 - **Where the history lives:** `scripts/.queue/` holds the queue (`queue.json`) and the time log (`times.jsonl`). The time
   log starts a new file each month and keeps the old ones next to it (`times-2026-10.jsonl`), and done tasks older than
-  30 days move to `queue-archive.json`, where `ravenseat info <id>`, the plans and the statistics still find them. Both
-  only keep the files small; `history` in `queue.config.json` changes them (see the History and storage table in
+  30 days move to `queue-archive/` (one file per month), where `ravenseat info <id>`, the plans and the statistics still
+  find them. Both only keep the files small; `history` in `queue.config.json` changes them (see the History and storage table in
   `queue.md`).
 - **A mission:** add one when the title is not enough:
   `ravenseat add "Fix the login bug" --mission "Users with a + in the email cannot log in; add a test"`.

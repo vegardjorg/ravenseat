@@ -95,7 +95,11 @@ const LIST = [
   // ---- The queue and what is written with it ----------------------------------------------------------------------
   { name: 'queue', trust: 'track-denied', file: 'queue.json', writers: ['main', 'track', 'board'], backup: 'tiers', onCorrupt: 'fail', lock: 'queue', note: 'the queue (cli/context.mjs read/write, lib/stateFile.js)' },
   { name: 'queue-snapshots', trust: 'public', dir: 'snapshots', kind: 'collection', note: 'rolling copies of queue.json (lib/stateSnapshots.js)' },
-  { name: 'queue-archive', trust: 'public', file: 'queue-archive.json', writers: ['main'], backup: 'prev', onCorrupt: 'broken', lock: 'queue', commitFirst: true, note: 'done tasks moved out of the queue (lib/queueArchive.js)' },
+  // ARCHIVE-SHARDS-1: the commit goes by name within commitFirst, so the month files and the kept old archive land before
+  // the marker that says the tasks are in them: a commit that stops part way never hides a task.
+  { name: 'archive-months', trust: 'public', dir: 'queue-archive', kind: 'collection', writers: ['main'], backup: 'prev', onCorrupt: 'broken', owner: 'lib/queueArchive.js', lock: 'queue', commitFirst: true, note: 'done tasks moved out of the queue, one file per month of archived_at, <YYYY-MM>.json or undated.json (lib/queueArchive.js)' },
+  { name: 'archive-old', trust: 'public', file: 'queue-archive-before-months.json', writers: ['main'], backup: 'prev', onCorrupt: 'broken', owner: 'lib/queueArchive.js', lock: 'queue', commitFirst: true, note: 'the archive as it was in one file, kept when it was split into months; nothing reads it (lib/queueArchive.js)' },
+  { name: 'queue-archive', trust: 'public', file: 'queue-archive.json', writers: ['main'], onCorrupt: 'broken', lock: 'queue', commitFirst: true, note: 'the format marker of the archive (version 2: the tasks are in queue-archive/), or the whole archive before the split (lib/queueArchive.js)' },
   { name: 'plans', trust: 'public', file: 'plans.json', writers: ['main', 'track', 'board'], backup: 'prev', onCorrupt: 'fail', empty: null, lock: 'queue', note: 'the plan register (cli/context.mjs readPlans/writePlans)' },
   { name: 'follow', trust: 'public', file: 'follow.json', writers: ['main'], onCorrupt: 'fail', lock: 'queue', note: 'follow up entries (lib/queueFollow.js)' },
   { name: 'follow-reports', trust: 'public', dir: 'follow', kind: 'blob', backend: 'file-only', note: 'follow up reports' },

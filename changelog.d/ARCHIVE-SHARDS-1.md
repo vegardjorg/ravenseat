@@ -1,0 +1,1 @@
+Changed: Archiving finished tasks is lighter on a big queue: the archive is one file per month, so a write touches only the current month. An older queue-archive.json is split on the first archive step and kept unchanged; an older plugin stops with "update the plugin".

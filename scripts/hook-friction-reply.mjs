@@ -7,8 +7,8 @@
 //
 // Reads the Stop hook JSON on stdin, takes the last assistant message from the transcript and looks for FR-n ids and
 // "known problem / bug / false alarm / issue / flake" wording. Each named FR row must have the status `fixed <sha>` or
-// `task <id>` in plans/friction-log.md, or a queue task (scripts/.queue/queue.json or queue-archive.json, title or
-// mission) must name it. Otherwise the stop is blocked once with
+// `task <id>` in plans/friction-log.md, or a queue task (scripts/.queue/queue.json or its archive, title or mission)
+// must name it. Otherwise the stop is blocked once with
 //   {"decision":"block","reason":"FR-n has no task or fix: add a queue task or fix it, then answer"}.
 // "Known" wording without any FR id blocks too: the reply calls something known that has no row to back it.
 // A second stop in the same turn (stop_hook_active) passes, so it never loops. A missing log or transcript passes.
@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { namesId, parseFrictionRows, taskTexts } from './friction-open.mjs';
+import { namesId, parseFrictionRows, queueTexts } from './friction-open.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FR_ID = /(?<![\w-])FR-(\d+[a-z]?)(?![0-9a-z])/gi;
@@ -139,7 +139,7 @@ export function hookOutput(stdin, root = REPO) {
     const reply = lastAssistantText(jsonl);
     if (!reply) return '';
     const dir = path.join(root, 'scripts', '.queue');
-    const texts = [...taskTexts(readJson(path.join(dir, 'queue.json'))), ...taskTexts(readJson(path.join(dir, 'queue-archive.json')))];
+    const texts = queueTexts(dir);
     const reason = blockReason(reply, logText, texts);
     return reason ? JSON.stringify({ decision: 'block', reason }) : '';
   } catch {

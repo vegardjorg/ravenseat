@@ -3,9 +3,9 @@
 // acceptance criterion 1 of QUEUE-ARCHIVE-1). The rules are in lib/queueArchive.js (history.archiveDoneAfterDays).
 //
 //   ravenseat archive             one queue write (cli/context.mjs edit): the write runs the archive pass as every write
-//                                 does (stamps the newly finished tasks, moves the due ones to queue-archive.json, under
-//                                 the lock, in the same store transaction as queue.json), then prints what moved and
-//                                 when the next pass moves something
+//                                 does (stamps the newly finished tasks, moves the due ones to this month's file in
+//                                 queue-archive/, under the lock, in the same store transaction as queue.json), then
+//                                 prints what moved and when the next pass moves something
 //   ravenseat archive --dry-run   reads only: what a pass would move now, and the next date. Nothing is written, not
 //                                 even the first-seen stamps
 //   --json                        the same as one JSON object
@@ -35,7 +35,7 @@ function report({ dryRun, moved, next, newer = null }) {
     return;
   }
   const verb = dryRun ? 'would move' : 'moved';
-  if (moved.length) console.log(`Archive ${verb} ${moved.length} task(s) to queue-archive.json: ${moved.join(', ')}`);
+  if (moved.length) console.log(`Archive ${verb} ${moved.length} task(s) to the archive (${QA.MONTHS_DIR}/): ${moved.join(', ')}`);
   else console.log(`Archive ${verb} nothing (history.archiveDoneAfterDays: ${ARCHIVE_DAYS}).`);
   console.log(`Next: ${QA.nextPassText(next, CLI)}`);
   if (dryRun && moved.length) console.log(`Run \`${CLI} archive\` to move them now.`);

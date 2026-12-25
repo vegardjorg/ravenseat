@@ -1,6 +1,6 @@
 // =============================================================
 // queueArchive.test.ts: done and cancelled tasks older than history.archiveDoneAfterDays move from queue.json to
-// <dataFolder>/queue-archive.json (lib/queueArchive.js, owner decision B5).
+// <dataFolder>/queue-archive/, one file per month (lib/queueArchive.js, owner decision B5, ARCHIVE-SHARDS-1).
 //
 // Locks: which tasks move (terminal, untouched for N days, no open task depends on them or fixes them, no QA waiting);
 // the archive is written before the queue lets go of them, so a crash in between leaves a task in both places, which
@@ -53,6 +53,10 @@ const queueOf = (tasks: any[], extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 const ids = (q: any) => q.tasks.map((t: any) => t.id);
+const MARKER = 'queue-archive.json';
+const KEPT = 'queue-archive-before-months.json';
+const fileText = (name: string) => fs.readFileSync(path.join(folder, name), 'utf8');
+const month = (name: string) => JSON.parse(fileText(`queue-archive/${name}.json`));
 
 describe('candidates', () => {
   it('done and cancelled tasks untouched for more than N days; open ones, recent ones and N = null never', () => {
@@ -134,6 +138,7 @@ describe('the kept copy (the board reads the archive at every state rebuild)', (
     const io = {
       reads: 0,
       statSync: (f: string) => fs.statSync(f),
+      readdirSync: (f: string) => fs.readdirSync(f),
       readFileSync: (f: string, enc: BufferEncoding) => {
         io.reads += 1;
         const text = fs.readFileSync(f, enc);
@@ -202,13 +207,13 @@ describe('the kept copy (the board reads the archive at every state rebuild)', (
 });
 
 describe('archiveDone', () => {
-  it('moves the tasks to queue-archive.json, keeps their ids and status in queue.archived, and says which moved', () => {
+  it('moves the tasks to the current month file, keeps their ids and status in queue.archived, and says which moved', () => {
     const q = queueOf([task('OLD'), task('GONE', { status: 'cancelled' }), task('OPEN', { status: 'waiting', done: undefined })]);
     const r = QA.archiveDone(q, { folder, days: 30, now: NOW });
     expect(r.moved).toEqual(['OLD', 'GONE']);
     expect(ids(q)).toEqual(['OPEN']);
     expect(q.archived).toEqual({ OLD: 'done', GONE: 'cancelled' });
-    const file = JSON.parse(fs.readFileSync(path.join(folder, 'queue-archive.json'), 'utf8'));
+    const file = month('2026-11');
     expect(file.version).toBe(1);
     expect(file.tasks.map((t: any) => t.id)).toEqual(['OLD', 'GONE']);
     expect(file.tasks[0].archived_at).toBe(new Date(NOW).toISOString());
@@ -230,8 +235,7 @@ describe('archiveDone', () => {
     expect(view.tasks.map((t: any) => t.id)).toEqual(['OLD']);
     expect(view.tasks[0].archived).toBeUndefined(); // the queue's own copy wins
     QA.archiveDone(q, { folder, days: 30, now: NOW + 1000 });
-    const file = JSON.parse(fs.readFileSync(path.join(folder, 'queue-archive.json'), 'utf8'));
-    expect(file.tasks.map((t: any) => t.id)).toEqual(['OLD']);
+    expect(month('2026-11').tasks.map((t: any) => t.id)).toEqual(['OLD']);
     expect(ids(q)).toEqual([]);
   });
 
@@ -247,7 +251,7 @@ describe('archiveDone', () => {
 
   it('an archive with a newer version, or one that is no number, is never written over; it can still be read', () => {
     const file = path.join(folder, 'queue-archive.json');
-    for (const version of [2, 'two', null]) {
+    for (const version of [3, 'two', null]) {
       const text = JSON.stringify({ version, tasks: [task('KEPT')] });
       fs.writeFileSync(file, text);
       const q = queueOf([task('OLD')]);
@@ -264,8 +268,8 @@ describe('archiveDone', () => {
       expect(QA.stats(folder)).toMatchObject({ state: 'ok', tasks: 1, newer: expect.stringMatching(/update the plugin/) });
     }
     // A shape this version does not know: the text says update, not that the file is broken.
-    fs.writeFileSync(file, '{"version":2,"months":{}}');
-    expect(QA.archiveDone(queueOf([task('OLD')]), { folder, days: 30, now: NOW }).error).toContain('has version 2, written by a newer Ravenseat');
+    fs.writeFileSync(file, '{"version":3,"years":{}}');
+    expect(QA.archiveDone(queueOf([task('OLD')]), { folder, days: 30, now: NOW }).error).toContain('has version 3, written by a newer Ravenseat');
     // doctor says to update, never to put an older copy back.
     const [row] = SV.historyLines({}, { cli: 'ravenseat', archive: QA.stats(folder) });
     expect(row).toMatchObject({ status: 'WARN', message: expect.stringContaining('written by a newer Ravenseat'), fix: 'update the plugin' });
@@ -359,7 +363,7 @@ describe('ARCHIVE-RUN-1: resolved questions and their resolutions move to the ar
     expect(Object.keys(q.question).sort()).toEqual(['NEWQ', 'OPENQ', 'WAITQ']);
     expect(q.resolved).toContain('OLDQ'); // the blockers still read it as resolved
     expect(q.archived_questions).toEqual(['OLDQ', 'UNLOG']);
-    const file = JSON.parse(fs.readFileSync(QA.archiveFile(folder), 'utf8'));
+    const file = month('2026-11');
     expect(file.questions.OLDQ.question.text).toBe('Ship it?');
     expect(file.questions.OLDQ.resolution.answer).toBe('yes');
   });
@@ -564,6 +568,228 @@ describe('reading archived tasks', () => {
     expect(ids(q)).toEqual(['OLD']);
     expect(q.tasks[0].archived_at).toBeUndefined();
     expect(q.archived).toEqual({ X: 'done' });
+  });
+});
+
+// ---- ARCHIVE-SHARDS-1: one file per month --------------------------------------------------------------------------------
+
+describe('the archive is one file per month (ARCHIVE-SHARDS-1)', () => {
+  /** An archive as the plugin before the split wrote it: two months, a task without archived_at, a question. */
+  const oldArchive = () => ({
+    version: 1,
+    tasks: [
+      task('NODATE', { title: 'No time' }),
+      task('SEP', { mission: 'Æøå, "quotes"', cost: { usd: 3.5 }, archived_at: '2026-09-30T23:30:00.000Z' }),
+      task('OCT', { files: ['a.js'], archived_at: '2026-10-01T00:00:00.000Z' }),
+      task('OCT2', { status: 'cancelled', archived_at: '2026-10-20T08:00:00.000Z' }),
+    ],
+    questions: { Q1: { question: { text: 'Which?', added_at: ago(70) }, resolution: { answer: 'this', time: ago(69), logged: true }, archived_at: '2026-10-02T00:00:00.000Z' } },
+  });
+  const putOld = (text = `${JSON.stringify(oldArchive())}\n`) => {
+    fs.writeFileSync(path.join(folder, MARKER), text);
+    return text;
+  };
+  /** The queue that goes with it: NEW is due now. */
+  const live = () => queueOf([task('NEW')], { archived: { NODATE: 'done', SEP: 'done', OCT: 'done', OCT2: 'cancelled' }, archived_questions: ['Q1'] });
+  const step = (q: any, o: object = {}) => QA.archiveDone(q, { folder, days: 30, now: NOW, ...o });
+  /** Every file under the data folder with its text. */
+  const files = () =>
+    Object.fromEntries(
+      (fs.readdirSync(folder, { recursive: true }) as string[])
+        .map((n) => n.replace(/\\/g, '/'))
+        .filter((n) => fs.statSync(path.join(folder, n)).isFile())
+        .map((n) => [n, fileText(n)]),
+    );
+  /** The real fs, stopped at the n-th rename (before it lands). */
+  const stopAt = (n: number) => {
+    let left = n;
+    return { ...fs, renameSync: (a: string, b: string) => {
+      left -= 1;
+      if (left <= 0) throw Object.assign(new Error('ECRASH'), { code: 'ECRASH' });
+      return fs.renameSync(a, b);
+    } };
+  };
+  const byId = (tasks: any[]) => [...tasks].sort((x, y) => (x.id < y.id ? -1 : 1));
+
+  it('criterion 1: every task of the old file is there after the split with the same content, and the old file is kept as it was', () => {
+    const text = putOld();
+    const q = live();
+    expect(step(q)).toMatchObject({ moved: ['NEW'] });
+    const after = QA.load(folder);
+    expect(after.state).toBe('ok');
+    expect(after.tasks.filter((t: any) => t.id !== 'NEW')).toEqual(oldArchive().tasks);
+    expect(after.questions).toEqual(oldArchive().questions);
+    expect(month('undated').tasks.map((t: any) => t.id)).toEqual(['NODATE']);
+    expect(month('2026-09').tasks.map((t: any) => t.id)).toEqual(['SEP']);
+    expect(month('2026-10').tasks.map((t: any) => t.id)).toEqual(['OCT', 'OCT2']);
+    expect(Object.keys(month('2026-10').questions)).toEqual(['Q1']);
+    expect(month('2026-11').tasks.map((t: any) => t.id)).toEqual(['NEW']);
+    expect(fileText(KEPT)).toBe(text);
+    expect(QA.stats(folder)).toMatchObject({ state: 'ok', tasks: 5 });
+  });
+
+  it('criterion 2: lookup, the joined queue, the search list, restore and the cost figures are the same before and after the split', () => {
+    const CM = require('../../../../plugin/scripts/orchestrator/lib/costMeasures.js') as any; // eslint-disable-line @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any
+    putOld();
+    const q = live();
+    const answers = () => {
+      const view = QA.withArchive({ ...q, tasks: [] }, folder);
+      const back: any = { tasks: [], archived: { SEP: 'done' } };
+      const restored = QA.restore(back, folder, ['SEP', 'NOPE']);
+      const keep = (t: any) => t.id !== 'NEW';
+      return {
+        lookup: ['NODATE', 'SEP', 'OCT', 'OCT2', 'NOPE'].map((id) => QA.lookup(folder, id)),
+        list: QA.load(folder).tasks.filter(keep),
+        view: view.tasks.filter(keep),
+        questions: [view.question, view.resolutions],
+        restored,
+        back,
+        cost: CM.measuredQueue({ tasks: view.tasks.filter(keep) }),
+      };
+    };
+    const before = answers();
+    expect(before.list).toHaveLength(4);
+    expect(step(q).moved).toEqual(['NEW']);
+    expect(JSON.parse(fileText(MARKER)).tasks).toBeUndefined(); // it was split
+    expect(answers()).toEqual(before);
+  });
+
+  it('criterion 3: after the split an archive step writes the current month file and nothing else', () => {
+    putOld();
+    step(live());
+    const before = files();
+    const second = queueOf([task('NEXT')]);
+    const names: string[] = [];
+    const fsImpl = { ...fs, renameSync: (a: string, b: string) => {
+      names.push(path.relative(folder, b).replace(/\\/g, '/'));
+      return fs.renameSync(a, b);
+    } };
+    expect(step(second, { fsImpl }).moved).toEqual(['NEXT']);
+    expect([...new Set(names)].sort()).toEqual(['queue-archive/2026-11.json', 'queue-archive/2026-11.json.prev']);
+    const after = files();
+    const changed = Object.keys(after).filter((n) => after[n] !== before[n]);
+    expect(changed.sort()).toEqual(['queue-archive/2026-11.json', 'queue-archive/2026-11.json.prev']);
+    expect(month('2026-11').tasks.map((t: any) => t.id)).toEqual(['NEW', 'NEXT']);
+    // The store transaction stages the same single file.
+    let staged: any[] = [];
+    step(queueOf([task('THIRD')]), { save: (f: any[]) => (staged = f), now: NOW + 30 * DAY });
+    expect(staged.map((f) => [f.family, f.id])).toEqual([['archive-months', '2026-12.json']]);
+  });
+
+  it('criterion 4: a split cut off at any write loses and doubles no task, and the next step finishes it', () => {
+    let stops = 0;
+    for (let n = 1; n < 40; n++) {
+      fs.rmSync(folder, { recursive: true, force: true });
+      fs.mkdirSync(folder);
+      const text = putOld();
+      const q = live();
+      const r = step(q, { fsImpl: stopAt(n) });
+      if (!r.error) break;
+      stops += 1;
+      expect(r.moved).toEqual([]);
+      expect(ids(q)).toEqual(['NEW']);
+      // A reader between the two runs: each task once, with its content.
+      const mid = QA.withArchive(q, folder).tasks;
+      expect(byId(mid.map(({ archived, ...t }: any) => t)), `stopped at rename ${n}`).toEqual(byId([task('NEW'), ...oldArchive().tasks]));
+      expect(step(q, { now: NOW + 1000 }).moved).toEqual(['NEW']);
+      const all = QA.load(folder).tasks;
+      expect(byId(all.filter((t: any) => t.id !== 'NEW'))).toEqual(byId(oldArchive().tasks));
+      expect(all.map((t: any) => t.id).sort()).toEqual(['NEW', 'NODATE', 'OCT', 'OCT2', 'SEP']);
+      expect(fileText(KEPT)).toBe(text);
+    }
+    expect(stops).toBeGreaterThanOrEqual(6); // four month files, the kept file, the marker
+  });
+
+  it('criterion 5: the plugin before the split stops at the marker with a clear line, and the tasks stay where they are', () => {
+    putOld();
+    step(live());
+    const before = files();
+    // lib/formatVersion.js and lib/queueArchive.js readFresh and archiveDone's stop as they were at e6dee042c (KNOWN = 1).
+    const newerFormat = (data: any, file: string) => {
+      const v = data?.version;
+      if (v === undefined || (Number.isFinite(v) && v <= 1)) return null;
+      return `${file} has version ${v}, written by a newer Ravenseat: update the plugin. The file was not changed.`;
+    };
+    const s = JSON.parse(fileText(MARKER));
+    const newer = newerFormat(s, MARKER);
+    const old = Array.isArray(s.tasks) ? { state: 'ok', newer } : { state: 'broken', error: newer };
+    // broken: every reader of the older plugin says the line, and archiveDone returns it before it writes.
+    expect(old).toEqual({ state: 'broken', error: 'queue-archive.json has version 2, written by a newer Ravenseat: update the plugin. The file was not changed.' });
+    expect(files()).toEqual(before);
+    // And this version stops the same way at a month file a newer one wrote.
+    const file = path.join(folder, 'queue-archive', '2026-11.json');
+    fs.writeFileSync(file, JSON.stringify({ version: 2, tasks: [task('LATER')] }));
+    const q = queueOf([task('NEXT')]);
+    expect(step(q).error).toBe('queue-archive/2026-11.json has version 2, written by a newer Ravenseat: update the plugin. The file was not changed.');
+    expect(ids(q)).toEqual(['NEXT']);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).tasks.map((t: any) => t.id)).toEqual(['LATER']);
+  });
+
+  it('an unreadable month file is named, reads as a broken archive and is never written over', () => {
+    putOld();
+    step(live());
+    const file = path.join(folder, 'queue-archive', '2026-11.json');
+    fs.writeFileSync(file, '{ broken');
+    expect(QA.load(folder)).toMatchObject({ state: 'broken', tasks: [], error: expect.stringContaining(`${file} does not parse`) });
+    const q = queueOf([task('NEXT')]);
+    expect(step(q)).toMatchObject({ moved: [], error: expect.stringContaining(`${file} does not parse`) });
+    expect(ids(q)).toEqual(['NEXT']);
+    expect(fs.readFileSync(file, 'utf8')).toBe('{ broken');
+    expect(QA.leaveMonths(folder, ['OCT']).map((f: any) => f.id)).toEqual(['2026-10.json']); // the broken one is left alone
+    // Another month: this month's step goes on, and the broken file is still named.
+    expect(step(queueOf([task('NEXT')]), { now: NOW + 30 * DAY }).moved).toEqual(['NEXT']);
+    expect(fs.readFileSync(file, 'utf8')).toBe('{ broken');
+    expect(QA.stats(folder)).toMatchObject({ state: 'broken', error: expect.stringContaining('2026-11.json') });
+  });
+
+  it('a split with an unreadable month file next to the old one writes nothing', () => {
+    const text = putOld();
+    fs.mkdirSync(path.join(folder, 'queue-archive'));
+    fs.writeFileSync(path.join(folder, 'queue-archive', '2026-10.json'), '{ broken');
+    const before = files();
+    const q = live();
+    expect(step(q)).toMatchObject({ moved: [], error: expect.stringContaining('2026-10.json does not parse') });
+    expect(ids(q)).toEqual(['NEW']);
+    expect(files()).toEqual(before);
+    expect(fileText(MARKER)).toBe(text);
+  });
+
+  it('the month folder gone, or not listable: a broken archive that says so, never an empty one', () => {
+    putOld();
+    step(live());
+    const denied = { ...fs, readdirSync: () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); } };
+    expect(QA.load(folder, { fsImpl: denied })).toMatchObject({ state: 'broken', error: expect.stringMatching(/queue-archive cannot be read \(EACCES\)/) });
+    expect(step(queueOf([task('NEXT')]), { fsImpl: denied })).toMatchObject({ moved: [], error: expect.stringContaining('EACCES') });
+    fs.rmSync(path.join(folder, 'queue-archive'), { recursive: true });
+    expect(QA.load(folder)).toMatchObject({ state: 'broken', error: expect.stringContaining('is missing') });
+    expect(step(queueOf([task('NEXT')]))).toMatchObject({ moved: [], error: expect.stringContaining('put the folder back') });
+    expect(fs.existsSync(path.join(folder, 'queue-archive'))).toBe(false);
+  });
+
+  it('restore of a task from an old month: it leaves that month file only, and archived again it is there once', () => {
+    putOld();
+    const q: any = live();
+    step(q);
+    expect(QA.restore(q, folder, ['OCT']).restored).toEqual(['OCT']);
+    const out = QA.leaveMonths(folder, ['OCT']);
+    expect(out.map((f: any) => [f.family, f.id])).toEqual([['archive-months', '2026-10.json']]);
+    expect(JSON.parse(out[0].text)).toMatchObject({ version: 1, tasks: [{ id: 'OCT2' }], questions: { Q1: {} } });
+    // Not written (a stop in between): the copy stays, and the newest one counts when the task is archived again.
+    q.terminal_since = { OCT: ago(58) };
+    q.tasks[0].title = 'Changed since';
+    expect(step(q, { now: NOW + 1000 }).moved).toEqual(['OCT']);
+    expect(month('2026-10').tasks.map((t: any) => t.id)).toEqual(['OCT', 'OCT2']);
+    expect(QA.load(folder).tasks.filter((t: any) => t.id === 'OCT')).toEqual([expect.objectContaining({ title: 'Changed since' })]);
+  });
+
+  it('the split undone by hand: nothing archived after it is lost, and the next step splits again', () => {
+    const text = putOld();
+    step(live());
+    fs.copyFileSync(path.join(folder, KEPT), path.join(folder, MARKER));
+    expect(QA.load(folder).tasks.map((t: any) => t.id).sort()).toEqual(['NEW', 'NODATE', 'OCT', 'OCT2', 'SEP']);
+    expect(step(queueOf([task('NEXT')])).moved).toEqual(['NEXT']);
+    expect(QA.load(folder).tasks.map((t: any) => t.id).sort()).toEqual(['NEW', 'NEXT', 'NODATE', 'OCT', 'OCT2', 'SEP']);
+    expect(fileText(KEPT)).toBe(text);
   });
 });
 
@@ -816,6 +1042,7 @@ describe('every reader family still sees an archived task (QUEUE-ARCHIVE-3)', ()
 describe('files written by a newer Ravenseat, through the command line (FORMAT-NEWER-1)', () => {
   const OLD = '2026-01-01T10:00:00.000Z';
   const NEWER = 'has version 2, written by a newer Ravenseat: update the plugin. The file was not changed.';
+  const NEWER_3 = NEWER.replace('version 2', 'version 3');
   const at = (name: string) => path.join(folder, 'q', name);
   const text = (name: string) => fs.readFileSync(at(name), 'utf8');
   const json = (name: string) => JSON.parse(text(name));
@@ -873,30 +1100,33 @@ describe('files written by a newer Ravenseat, through the command line (FORMAT-N
     expect(text('plans.json')).toBe(plans);
   }, 120_000);
 
-  it('queue-archive.json with version 2 stays as it is, with a warning; files with version 1 or none are written as before', () => {
+  it('queue-archive.json with version 3 stays as it is, with a warning; files with version 1 or none are split into months', () => {
     const done = { id: 'EX-1', title: 'Old', class: 'K', domain: 'general', mission: 'm', project: 'example', feature: 'f', status: 'done', added_at: OLD, done: OLD };
     const seed = () => seedQueue(path.join(folder, 'q'), { tasks: [done], extra: { terminal_since: { 'EX-1': OLD } } });
     seed();
-    fs.writeFileSync(at('queue-archive.json'), '{"version":2,"tasks":[]}\n');
+    fs.writeFileSync(at('queue-archive.json'), '{"version":3,"tasks":[]}\n');
     const r = ravenseat('limit', 'maxConcurrent', '2');
     expect(r.code, r.out).toBe(0);
-    expect(r.stderr).toContain(`queue-archive.json ${NEWER}`);
-    expect(text('queue-archive.json')).toBe('{"version":2,"tasks":[]}\n');
+    expect(r.stderr).toContain(`queue-archive.json ${NEWER_3}`);
+    expect(text('queue-archive.json')).toBe('{"version":3,"tasks":[]}\n');
     expect(ids(json('queue.json'))).toEqual(['EX-1']);
     expect(json('queue.json').limits.maxConcurrent).toBe(2);
     const dry = ravenseat('archive', '--dry-run');
-    expect(dry.stdout.trim()).toBe(`Archive would move nothing: queue-archive.json ${NEWER}`);
-    expect(JSON.parse(ravenseat('archive', '--dry-run', '--json').stdout)).toMatchObject({ moved: [], newer: `queue-archive.json ${NEWER}` });
+    expect(dry.stdout.trim()).toBe(`Archive would move nothing: queue-archive.json ${NEWER_3}`);
+    expect(JSON.parse(ravenseat('archive', '--dry-run', '--json').stdout)).toMatchObject({ moved: [], newer: `queue-archive.json ${NEWER_3}` });
 
     for (const archive of ['{"version":1,"tasks":[]}\n', '{"tasks":[]}\n']) {
       seed();
+      fs.rmSync(at('queue-archive'), { recursive: true, force: true });
       fs.writeFileSync(at('queue-archive.json'), archive);
       const ok = ravenseat('limit', 'maxConcurrent', '2');
       expect(ok.code, ok.out).toBe(0);
       expect(ok.stderr).not.toContain('newer Ravenseat');
       expect(json('queue.json')).not.toHaveProperty('version');
       expect(json('queue.json').tasks).toEqual([]);
-      expect(json('queue-archive.json')).toMatchObject({ version: 1, tasks: [{ id: 'EX-1' }] });
+      expect(json(`queue-archive/${new Date().toISOString().slice(0, 7)}.json`)).toMatchObject({ version: 1, tasks: [{ id: 'EX-1' }] });
+      expect(json('queue-archive.json')).toMatchObject({ version: 2, layout: 'months' });
+      expect(text('queue-archive-before-months.json')).toBe(archive);
     }
   }, 120_000);
 });

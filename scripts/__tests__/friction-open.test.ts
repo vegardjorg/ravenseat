@@ -145,6 +145,15 @@ describe('collect on a repo folder', () => {
     expect(collect(root, NOW)).toEqual([expect.stringMatching(/^FRICTION NO TASK: FR-6 \(27h\) /)]);
   });
 
+  it('reads the month files of the archive (ARCHIVE-SHARDS-1)', () => {
+    put('plans/friction-log.md', LOG);
+    put('scripts/.queue/queue.json', JSON.stringify({ tasks: [{ id: 'A', title: 'Close FR-2', mission: 'x' }] }));
+    put('scripts/.queue/queue-archive.json', JSON.stringify({ version: 2, layout: 'months' }));
+    put('scripts/.queue/queue-archive/2026-11.json', JSON.stringify({ version: 1, tasks: [{ id: 'B', title: 't', mission: 'covers FR-12' }] }));
+    put('scripts/.queue/queue-archive/2026-12.json', JSON.stringify({ version: 1, tasks: [{ id: 'C', title: 'FR-6 too', mission: '' }] }));
+    expect(collect(root, NOW)).toEqual([]);
+  });
+
   it('the hook shows the list only when it changed; an older age alone is no change (OUTPUT-REPEAT-1)', () => {
     put('plans/friction-log.md', LOG);
     const pulse = JSON.stringify({ tool_input: { command: 'ravenseat pulse-check' } });

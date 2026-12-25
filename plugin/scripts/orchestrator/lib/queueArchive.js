@@ -1,6 +1,6 @@
 // =============================================================
 // queueArchive.js: done and cancelled tasks older than history.archiveDoneAfterDays (default 30; null = never) move
-// from queue.json to <dataFolder>/queue-archive.json (owner decision B5).
+// from queue.json to the archive, one file per month in <dataFolder>/queue-archive/ (owner decision B5, ARCHIVE-SHARDS-1).
 //
 // Why: queue.json only grew. Every command reads and parses it, the board sends it, and most of it was finished work
 // nobody changes again. The archive keeps that work, read-only, out of the file every command parses.
@@ -20,20 +20,32 @@
 // that. A task that is open again loses its entry. So nothing moves in the first N days after the setting is turned on
 // (or after an upgrade): every finished task is first seen then.
 //
-// THE FILE: { version: 1, tasks: [...] }, each task as it was in queue.json plus archived_at. queue.json keeps
+// THE FILES (ARCHIVE-SHARDS-1): one file per month of archived_at (UTC), <dataFolder>/queue-archive/<YYYY-MM>.json, each
+// { version: 1, tasks: [...], questions? }, each task as it was in queue.json plus archived_at. A task without a readable
+// archived_at is in undated.json. An archive step writes the current month's file only. queue-archive.json stays as the
+// format marker { version: 2, layout: "months", ... } with no tasks in it: an older plugin stops there with "written by a
+// newer Ravenseat: update the plugin" (lib/formatVersion.js) and neither writes nor empties anything. queue.json keeps
 // `archived`: { <id>: <status> } for every moved task, so an id is never given out again (the id generators and
 // cli/context.mjs write read it) and a dependency on an archived task still counts as done (lib/conflicts.js).
 //
+// THE SPLIT: before this the whole archive was in queue-archive.json (version 1). The first archive step that moves
+// something puts its tasks in the month files, keeps the old file byte for byte as queue-archive-before-months.json, and
+// writes the marker LAST. By hand it is undone by copying that file back over queue-archive.json (tasks archived later are
+// in the month files only, so keep those). Cut off part way, the old file is still there: readers join all the files by
+// id (the newest archived_at wins), so a task in both counts once, and the next step does the split again from all of them.
+//
 // THE ORDER (crash safe): the archive is written first (atomically: a temporary file, a rename, and a .prev copy of
-// the one before, lib/stateFile.js), and only then does the caller's queue let go of the tasks. A crash between the two
-// leaves a task in both files: readers take the queue's copy (withArchive), and the next pass writes it again by id, so
-// there is never a duplicate. A broken archive file is never written over: nothing moves and the pass says why (doctor
-// shows it too). All of this runs inside the queue write (cli/context.mjs write), under the queue lock, and never from a
-// track's worktree.
+// the month file before, lib/stateFile.js), and only then does the caller's queue let go of the tasks. A crash between the
+// two leaves a task in both files: readers take the queue's copy (withArchive), and the next pass writes it again by id, so
+// there is never a duplicate. A broken file is never written over: a broken month file reads as a broken archive that names
+// the file, and stops the steps that would write it (doctor shows it too). All of this runs inside the queue write
+// (cli/context.mjs write), under the queue lock, and never from a track's worktree.
 //
 // READING: lookup(folder, id) finds one task, withArchive(queue, folder) is the queue with the archived tasks added last,
 // marked archived: true (read-only: the queue's own copy wins on an id in both). restore(queue, folder, ids) puts tasks
-// back in the queue (a new task depends on one, or names it in fixes).
+// back in the queue (a new task depends on one, or names it in fixes). After that queue write, leaveMonths gives the month
+// files without them (only the files that had one), and cli/context.mjs writes those: the queue has the task first, so a
+// crash in between leaves it in both, never in neither.
 //
 // THE OWNER LOG (lib/ownerLog.js): it is keyed per task in the queue. A moved task's rows simply leave the set the log
 // is compared with; a pass adds no row and removes none from the log, so nothing that moved can make receive or merge
@@ -68,7 +80,16 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+const FAM = require('./store/families.js');
+
 const FILE_NAME = 'queue-archive.json';
+/** The folder of the month files, and the file a split keeps the old archive in (see THE FILES and THE SPLIT). */
+const MONTHS_DIR = 'queue-archive';
+const OLD_NAME = 'queue-archive-before-months.json';
+/** The version of queue-archive.json that says the tasks are in the month files (lib/formatVersion.js knows it). */
+const MONTHS_VERSION = 2;
+const UNDATED = 'undated';
+const MONTH_FILE = /^(?:\d{4}-(?:0[1-9]|1[0-2])|undated)\.json$/;
 const DAY_MS = 86_400_000;
 const TERMINAL = new Set(['done', 'cancelled']);
 const TIME_FIELDS = ['done', 'delivered', 'started', 'picked_at', 'added_at', 't_merge'];
@@ -77,7 +98,7 @@ const isObject = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 const listOf = (x) => (Array.isArray(x) ? x : x == null || x === '' ? [] : [x]).map(String);
 
-/** The archive file in a data folder. */
+/** queue-archive.json in a data folder: the format marker, or the whole archive before the split. */
 function archiveFile(folder) {
   return path.join(folder, FILE_NAME);
 }
@@ -254,7 +275,8 @@ function stamp(queue, now = Date.now()) {
   return changed;
 }
 
-/** The last parsed archive per file (the board reads it at every state rebuild): { mtimeMs, size, value }. */
+/** The last parsed archive files, per path: { mtimeMs, size, value }, and the joined archive per folder: { seen, value }. */
+const keptFiles = new Map();
 const kept = new Map();
 const sameFile = (a, b) => !!a && !!b && a.mtimeMs === b.mtimeMs && a.size === b.size;
 
@@ -264,64 +286,188 @@ function freezeAll(x) {
   return Object.freeze(x);
 }
 
-/**
- * The archive: { state: 'missing' | 'ok' | 'broken', tasks, questions, error? }. Read again only when the file's time or
- * size changed. The tasks and questions in it are frozen (a change to one throws): what goes back into the queue is read
- * with readFresh.
- */
-function load(folder, { fsImpl = fs } = {}) {
-  const file = archiveFile(folder);
-  const stat = () => {
-    try {
-      return fsImpl.statSync(file);
-    } catch {
-      return null; // error-ignored: the read says what is wrong with the file, and nothing is kept
-    }
-  };
-  const before = stat();
-  const had = kept.get(file);
-  if (had && sameFile(before, had)) return { ...had.value };
-  kept.delete(file);
-  const value = readFresh(folder, { fsImpl });
-  // Replaced while it was read: which file the text came from is not known, so it is not kept.
-  if (value.state !== 'ok' || !sameFile(before, stat())) return value;
-  kept.set(file, { mtimeMs: before.mtimeMs, size: before.size, value: freezeAll(value) });
-  return { ...value };
+/** A file's stat, or null: the read says what is wrong with the file, and nothing is kept then. */
+function statOf(file, f) {
+  try {
+    return f.statSync(file);
+  } catch {
+    return null; // error-ignored: see above
+  }
+}
+
+/** The month a task or question belongs to: its archived_at in UTC as YYYY-MM, or 'undated'. */
+function monthOf(x) {
+  const ms = Date.parse(x?.archived_at ?? '');
+  if (!Number.isFinite(ms)) return UNDATED;
+  const month = new Date(ms).toISOString().slice(0, 7);
+  return MONTH_FILE.test(`${month}.json`) ? month : UNDATED;
+}
+
+/** The month files in the folder, oldest first (undated before them): { found, names, error? }. */
+function monthFiles(folder, f) {
+  const dir = path.join(folder, MONTHS_DIR);
+  let names;
+  try {
+    names = f.readdirSync(dir);
+  } catch (e) {
+    if (e?.code === 'ENOENT') return { found: false, names: [] };
+    return { found: true, names: [], error: `${dir} cannot be read (${e?.code ?? e?.message ?? e})` };
+  }
+  const rank = (n) => (n === `${UNDATED}.json` ? '' : n);
+  return { found: true, names: names.map(String).filter((n) => MONTH_FILE.test(n)).sort((x, y) => (rank(x) < rank(y) ? -1 : 1)) };
 }
 
 /**
- * The archive read from the file now, as objects of the caller's own. `newer`: the line that stops a write, when a newer
- * Ravenseat wrote the file (lib/formatVersion.js); its tasks can still be read.
+ * One archive file read now: { state: 'missing' | 'ok' | 'broken', tasks, questions, text?, months?, error?, newer? }.
+ * months: queue-archive.json is the marker and the tasks are in the month files. `newer`: the line that stops a write,
+ * when a newer Ravenseat wrote the file (lib/formatVersion.js); its tasks can still be read.
  */
-function readFresh(folder, { fsImpl = fs } = {}) {
+function readFile(folder, shown, f) {
+  const file = path.join(folder, ...shown.split('/'));
   let text;
   try {
-    text = fsImpl.readFileSync(archiveFile(folder), 'utf8');
+    text = f.readFileSync(file, 'utf8');
   } catch (e) {
     if (e?.code === 'ENOENT') return { state: 'missing', tasks: [], questions: {} };
-    return { state: 'broken', tasks: [], questions: {}, error: `${archiveFile(folder)} cannot be read (${e?.code ?? e?.message ?? e})` };
+    return { state: 'broken', tasks: [], questions: {}, error: `${file} cannot be read (${e?.code ?? e?.message ?? e})` };
   }
   let newer = null;
   try {
     const s = require('./stateFile.js').parseJson(text);
-    newer = require('./formatVersion.js').newerFormat(s, FILE_NAME);
-    if (isObject(s) && Array.isArray(s.tasks))
-      return { state: 'ok', tasks: s.tasks.filter((o) => isObject(o) && o.id != null), questions: isObject(s.questions) ? s.questions : {}, ...(newer ? { newer } : {}) };
+    newer = require('./formatVersion.js').newerFormat(s, shown);
+    const months = shown === FILE_NAME && isObject(s) && s.version === MONTHS_VERSION;
+    if (isObject(s) && (Array.isArray(s.tasks) || months))
+      return {
+        state: 'ok',
+        tasks: listOfTasks(s.tasks),
+        questions: isObject(s.questions) ? s.questions : {},
+        text,
+        ...(months ? { months } : {}),
+        ...(newer ? { newer } : {}),
+      };
   } catch {
     /* below */
   }
-  return { state: 'broken', tasks: [], questions: {}, error: newer ?? `${archiveFile(folder)} does not parse; nothing was archived (fix it or move it away)`, ...(newer ? { newer } : {}) };
+  return { state: 'broken', tasks: [], questions: {}, error: newer ?? `${file} does not parse; nothing was archived (fix it or move it away)`, ...(newer ? { newer } : {}) };
 }
+const listOfTasks = (x) => (Array.isArray(x) ? x.filter((o) => isObject(o) && o.id != null) : []);
 
-/** Writes the archive atomically, with a .prev copy of the one before (lib/stateFile.js). */
-function save(folder, content) {
-  fs.mkdirSync(folder, { recursive: true });
-  require('./stateFile.js').writeState(archiveFile(folder), archiveText(content));
+/** readFile through the kept copies: parsed again only when the file's time or size changed, and frozen. */
+function readKept(folder, shown, f) {
+  const file = path.join(folder, ...shown.split('/'));
+  const before = statOf(file, f);
+  const had = keptFiles.get(file);
+  if (had && sameFile(before, had)) return had.value;
+  keptFiles.delete(file);
+  const { text: _text, ...value } = readFile(folder, shown, f);
+  // Replaced while it was read: which file the text came from is not known, so it is not kept.
+  if (value.state !== 'ok' || !sameFile(before, statOf(file, f))) return value;
+  keptFiles.set(file, { mtimeMs: before.mtimeMs, size: before.size, value: freezeAll(value) });
+  return value;
 }
 
 /**
- * The archive file's text (cli/context.mjs write stages it in its store transaction): a task list, or
- * { tasks, questions } (the questions map is left out while it is empty, so an archive without questions reads as before).
+ * Every archive file: { main, months: [{ name, ...}], error? }. queue-archive.json is read FIRST: a split that lands in
+ * between puts the month files down before the marker, so a marker seen here has all of them next to it.
+ */
+function readFiles(folder, f, one = readFile) {
+  const main = one(folder, FILE_NAME, f);
+  const list = monthFiles(folder, f);
+  const months = list.names.map((name) => ({ name, ...one(folder, `${MONTHS_DIR}/${name}`, f) }));
+  return { main, months, error: list.error ?? (main.months && !list.found ? monthsGone(folder) : null) };
+}
+/** The marker is there, but the folder with the tasks is not: that is no empty archive. */
+const monthsGone = (folder) =>
+  `${path.join(folder, MONTHS_DIR)} is missing, and ${FILE_NAME} says the archive is there; nothing was archived (put the folder back)`;
+
+const archivedMs = (x) => {
+  const ms = Date.parse(x?.archived_at ?? '');
+  return Number.isFinite(ms) ? ms : -Infinity;
+};
+
+/** The files' tasks and questions as one archive, each id once: the newest archived_at wins (a question part by part). */
+function join(parts) {
+  const tasks = new Map();
+  const questions = {};
+  for (const p of parts) {
+    for (const o of p.tasks) {
+      const id = String(o.id);
+      const had = tasks.get(id);
+      if (had && archivedMs(o) < archivedMs(had)) continue;
+      tasks.delete(id);
+      tasks.set(id, o);
+    }
+    for (const [id, x] of Object.entries(p.questions)) {
+      const had = questions[id];
+      if (!isObject(had) || !isObject(x)) questions[id] = isObject(had) ? had : x;
+      else questions[id] = archivedMs(x) < archivedMs(had) ? { ...x, ...had } : { ...had, ...x };
+    }
+  }
+  return { tasks: [...tasks.values()], questions };
+}
+
+/** readFiles as one answer (the shape load gives). One broken file makes the archive broken, and the error names it. */
+function answerOf({ main, months, error }) {
+  const parts = [main, ...months];
+  const newer = parts.find((p) => p.newer)?.newer;
+  const bad = parts.find((p) => p.state === 'broken');
+  if (error || bad) return { state: 'broken', tasks: [], questions: {}, error: bad?.error ?? error, ...(newer ? { newer } : {}) };
+  return { state: parts.some((p) => p.state === 'ok') ? 'ok' : 'missing', ...join(parts), ...(newer ? { newer } : {}) };
+}
+
+/** Every archive file's path, time and size as one text, or null when one of them cannot be listed. */
+function seenNow(folder, f) {
+  const list = monthFiles(folder, f);
+  if (list.error) return null;
+  return [FILE_NAME, ...list.names.map((n) => `${MONTHS_DIR}/${n}`)]
+    .map((n) => {
+      const s = statOf(path.join(folder, ...n.split('/')), f);
+      return `${n}|${s ? `${s.mtimeMs}:${s.size}` : 'none'}`;
+    })
+    .join('|');
+}
+
+/**
+ * The archive: { state: 'missing' | 'ok' | 'broken', tasks, questions, error? }. A file is read again only when its time
+ * or size changed. The tasks and questions in it are frozen (a change to one throws): what goes back into the queue is
+ * read with readFresh.
+ */
+function load(folder, { fsImpl = fs } = {}) {
+  const key = archiveFile(folder);
+  const before = seenNow(folder, fsImpl);
+  const had = kept.get(key);
+  if (had && before !== null && had.seen === before) return { ...had.value };
+  kept.delete(key);
+  const value = answerOf(readFiles(folder, fsImpl, readKept));
+  if (value.state !== 'ok' || before === null || before !== seenNow(folder, fsImpl)) return value;
+  // The parsed files are frozen already (readKept); the joined list and map are frozen here.
+  Object.freeze(value.tasks);
+  for (const x of Object.values(value.questions)) if (isObject(x)) Object.freeze(x);
+  Object.freeze(value.questions);
+  kept.set(key, { seen: before, value: Object.freeze(value) });
+  return { ...value };
+}
+
+/** The archive read from the files now, as objects of the caller's own; nothing is kept (lib/crossRepo.js too). */
+function readFresh(folder, { fsImpl = fs } = {}) {
+  return answerOf(readFiles(folder, fsImpl));
+}
+
+/**
+ * Writes the files of an archive step one by one, in the order given (month files, the kept old archive, the marker), each
+ * atomically and with its family's .prev copy. cli/context.mjs stages them in its store transaction instead.
+ */
+function save(folder, files, f = fs) {
+  for (const x of files) {
+    const fam = FAM.family(x.family);
+    const file = x.id === undefined ? path.join(folder, fam.file) : path.join(folder, fam.dir, x.id);
+    require('./store/fileBackend.js').writeText(file, x.text, { fs: f, backup: fam.backup, json: true });
+  }
+}
+
+/**
+ * The text of a month file (or of an archive from before the split): a task list, or { tasks, questions } (the questions
+ * map is left out while it is empty, so an archive without questions reads as before).
  */
 // PERF (11.12): compact, like queue.json (indentation was about a third of the bytes).
 const archiveText = (content) => {
@@ -329,6 +475,72 @@ const archiveText = (content) => {
   const questions = !Array.isArray(content) && isObject(content?.questions) && Object.keys(content.questions).length ? content.questions : null;
   return `${JSON.stringify(questions ? { version: 1, tasks, questions } : { version: 1, tasks })}\n`;
 };
+
+/** The marker's text (see THE FILES). It has no task list on purpose: an older plugin then says why instead of showing none. */
+const markerText = () =>
+  `${JSON.stringify({ version: MONTHS_VERSION, layout: 'months', folder: MONTHS_DIR, note: `The archived tasks are in ${MONTHS_DIR}/, one file per month. Keep this file: it stops an older Ravenseat.` })}\n`;
+
+/**
+ * The files one archive step writes, for `tasks` and `questions` archived at `at`: the current month's file, and nothing
+ * else once the archive is split; before that every month, the old file under its new name and the marker (THE SPLIT).
+ * @returns {{ files?: { family: string, id?: string, text: string }[], error?: string }}
+ */
+function stepFiles(folder, { tasks, questions, at }, f = fs) {
+  const ids = new Set(tasks.map((o) => String(o.id)));
+  const monthFile = (name, content) => ({ family: 'archive-months', id: name, text: archiveText(content) });
+  // By id: a task already there (a crash between the two writes, or an id restored and archived again) is replaced, and a
+  // question already there keeps the part the queue no longer has (a question whose answer was logged later).
+  const add = (cur) => {
+    const q = { ...cur.questions };
+    for (const [id, x] of Object.entries(questions)) q[id] = { ...(isObject(q[id]) ? q[id] : {}), ...x };
+    return { tasks: [...cur.tasks.filter((o) => !ids.has(String(o.id))), ...tasks], questions: q };
+  };
+  const main = readFile(folder, FILE_NAME, f);
+  const stop = (x) => (x.state === 'broken' ? x.error : x.newer);
+  if (stop(main)) return { error: stop(main) };
+  if (main.months) {
+    const list = monthFiles(folder, f);
+    if (list.error || !list.found) return { error: list.error ?? monthsGone(folder) };
+    const name = `${monthOf({ archived_at: at })}.json`;
+    const cur = readFile(folder, `${MONTHS_DIR}/${name}`, f);
+    return stop(cur) ? { error: stop(cur) } : { files: [monthFile(name, add(cur))] };
+  }
+  const found = readFiles(folder, f);
+  const all = answerOf(found);
+  if (stop(all)) return { error: stop(all) };
+  const next = add(all);
+  const months = new Map(found.months.map((m) => [m.name, { tasks: [], questions: {} }]));
+  const into = (x) => {
+    const name = `${monthOf(x)}.json`;
+    if (!months.has(name)) months.set(name, { tasks: [], questions: {} });
+    return months.get(name);
+  };
+  for (const o of next.tasks) into(o).tasks.push(o);
+  for (const [id, x] of Object.entries(next.questions)) into(x).questions[id] = x;
+  return {
+    files: [
+      ...[...months].map(([name, content]) => monthFile(name, content)),
+      ...(found.main.state === 'ok' ? [{ family: 'archive-old', text: found.main.text }] : []),
+      { family: 'queue-archive', text: markerText() },
+    ],
+  };
+}
+
+/**
+ * The month files without these tasks, for the ones that are in the queue again (cli/context.mjs write, after the queue
+ * has them): only the files that hold one. A file that cannot be read is left alone, and so is an archive not split yet.
+ * @returns {{ family: string, id: string, text: string }[]}
+ */
+function leaveMonths(folder, ids, { fsImpl = fs } = {}) {
+  const gone = new Set(listOf(ids));
+  if (!gone.size) return [];
+  const { main, months } = readFiles(folder, fsImpl);
+  if (!main.months || main.newer) return [];
+  const has = (o) => gone.has(String(o.id));
+  return months
+    .filter((m) => m.state === 'ok' && !m.newer && m.tasks.some(has))
+    .map((m) => ({ family: 'archive-months', id: m.name, text: archiveText({ tasks: m.tasks.filter((o) => !has(o)), questions: m.questions }) }));
+}
 
 /**
  * A read-only view (withArchive marks its archived questions archived: true) written back into queue.json: those copies
@@ -359,14 +571,14 @@ function restoreQuestions(queue, archived, ids) {
 /**
  * Moves the candidates from `queue` (changed in place) to the archive (see THE ORDER in the header). Never throws.
  * @param {object} queue
- * @param {{ folder: string, days: number|null, now?: number, save?: (tasks: object[]) => void }} o
- *   save: where the new archive goes instead of the file (cli/context.mjs write stages it in the same store transaction
- *   as queue.json, step 7: the two files then change together or not at all)
- *   save receives { tasks, questions } (archiveText takes it as it is)
+ * @param {{ folder: string, days: number|null, now?: number, save?: (files: object[]) => void, fsImpl?: object }} o
+ *   save: where the files of the step go instead of the disk (cli/context.mjs write stages them in the same store
+ *   transaction as queue.json, step 7: the files then change together or not at all)
+ *   save receives [{ family, id?, text }] in write order (stepFiles)
  * @returns {{ moved: string[], questions: string[], restoredQuestions?: string[], error?: string }}
  *   questions: the resolved questions moved (see RESOLVED QUESTIONS in the header)
  */
-function archiveDone(queue, { folder, days, now = Date.now(), save: saveTo = null }) {
+function archiveDone(queue, { folder, days, now = Date.now(), save: saveTo = null, fsImpl = fs }) {
   try {
     if (!Number.isInteger(days) || days < 0) return { moved: [], questions: [] };
     stamp(queue, now);
@@ -376,26 +588,22 @@ function archiveDone(queue, { folder, days, now = Date.now(), save: saveTo = nul
     const back = archivedQuestionIds(queue).filter((id) => named.has(id));
     const qids = questionCandidates(queue, { days, now });
     if ((!list.length && !qids.length && !back.length) || !folder) return { moved: [], questions: [] };
-    const cur = readFresh(folder);
-    if (cur.state === 'broken') return { moved: [], questions: [], error: cur.error };
     // An archived question an open task names again comes back first (the archive keeps its copy).
-    const restoredQuestions = back.length ? restoreQuestions(queue, cur.questions, back) : [];
+    let restoredQuestions = [];
+    if (back.length) {
+      const cur = readFresh(folder, { fsImpl });
+      if (cur.state === 'broken') return { moved: [], questions: [], error: cur.error };
+      restoredQuestions = restoreQuestions(queue, cur.questions, back);
+    }
     if (!list.length && !qids.length) return { moved: [], questions: [], restoredQuestions };
-    // Before both ways out (saveTo and save): archiveText always writes version 1.
-    if (cur.newer) return { moved: [], questions: [], restoredQuestions, error: cur.newer };
     const at = new Date(now).toISOString();
     const ids = new Set(list.map((o) => String(o.id)));
-    // By id: a task already there (a crash between the two writes, or an id restored and archived again) is replaced.
-    const kept = cur.tasks.filter((o) => !ids.has(String(o.id)));
     // PERF (11.12): the start fingerprints are hashes for receive only, no use in the archive.
     const lean = ({ claude_fp, control_fp, ...rest }) => rest;
-    const next = [...kept, ...list.map((o) => ({ ...lean(o), archived_at: at }))];
-    // By id too: a question already there is replaced by the queue's copy.
-    // An entry already there keeps the part the queue no longer has (a question whose answer was logged later).
-    const questions = { ...cur.questions };
+    const questions = {};
     const resGone = new Set();
     for (const id of qids) {
-      const x = { ...(isObject(questions[id]) ? questions[id] : {}), archived_at: at };
+      const x = { archived_at: at };
       if (queue.question?.[id] !== undefined) x.question = queue.question[id];
       const r = queue.resolutions?.[id];
       if (r !== undefined && resolutionMoves(r)) {
@@ -404,9 +612,11 @@ function archiveDone(queue, { folder, days, now = Date.now(), save: saveTo = nul
       }
       questions[id] = x;
     }
-    const content = { tasks: next, questions };
-    if (typeof saveTo === 'function') saveTo(content);
-    else save(folder, content);
+    const step = stepFiles(folder, { tasks: list.map((o) => ({ ...lean(o), archived_at: at })), questions, at }, fsImpl);
+    // A broken file, or one a newer Ravenseat wrote: before both ways out (saveTo and save).
+    if (step.error) return { moved: [], questions: [], restoredQuestions, error: step.error };
+    if (typeof saveTo === 'function') saveTo(step.files);
+    else save(folder, step.files, fsImpl);
     // Only now does the queue let go of them.
     if (ids.size) {
       queue.tasks = queue.tasks.filter((o) => !(isObject(o) && ids.has(String(o.id))));
@@ -483,8 +693,8 @@ function withArchivedQuestions(queue, folder) {
 }
 
 /**
- * Puts archived tasks back in `queue` (changed in place) and takes them off queue.archived. The archive file keeps its
- * copy (the next pass replaces it by id), so a crash before the queue write loses nothing.
+ * Puts archived tasks back in `queue` (changed in place) and takes them off queue.archived. The archive keeps its copy
+ * until the queue is written (leaveMonths then), so a crash before that write loses nothing.
  * @returns {{ restored: string[], missing: string[] }}
  */
 function restore(queue, folder, ids) {
@@ -508,20 +718,18 @@ function restore(queue, folder, ids) {
   return { restored, missing };
 }
 
-/** For doctor and `ravenseat archive --dry-run`: { tasks, bytes, state, newer? } of the archive file (newer: see readFresh). */
+/** For doctor and `ravenseat archive --dry-run`: { tasks, bytes, state, newer? } of the archive's files (newer: see readFile). */
 function stats(folder) {
-  let bytes = 0;
-  try {
-    bytes = fs.statSync(archiveFile(folder)).size;
-  } catch {
-    bytes = 0;
-  }
+  const files = [FILE_NAME, ...monthFiles(folder, fs).names.map((n) => `${MONTHS_DIR}/${n}`)];
+  const bytes = files.reduce((sum, n) => sum + (statOf(path.join(folder, ...n.split('/')), fs)?.size ?? 0), 0);
   const cur = load(folder);
   return { state: cur.state, tasks: cur.tasks.length, bytes, error: cur.error, ...(cur.newer ? { newer: cur.newer } : {}) };
 }
 
 module.exports = {
   FILE_NAME,
+  MONTHS_DIR,
+  OLD_NAME,
   archiveFile,
   daysOf,
   archivedIds,
@@ -535,6 +743,8 @@ module.exports = {
   nextPassText,
   stamp,
   load,
+  readFresh,
+  leaveMonths,
   archiveDone,
   archiveText,
   lookup,

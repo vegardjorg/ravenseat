@@ -7,7 +7,7 @@
 // met only when that task is done in repo-b's queue.
 //
 // READ ONLY: the other repo's queue.config.json is read for its dataFolder (default scripts/.queue, its .ravenseat/
-// layout too, projectRoot.configHome), then <dataFolder>/queue.json and <dataFolder>/queue-archive.json (done tasks
+// layout too, projectRoot.configHome), then <dataFolder>/queue.json and its archive (lib/queueArchive.js; done tasks
 // move there). Only { id -> status } is kept, never a title or mission, so no text of the other repo reaches logs or
 // the board. Nothing in the other repo is ever written, and no lock is taken (a half-written file is just unreadable
 // for one round: the task waits). The `repos` paths are resolved from this repo's main tree, never from cwd.
@@ -102,9 +102,9 @@ function addStatuses(map, tasks) {
 
 /**
  * Reads the other repo's task statuses (read-only): queue.json first, then its `archived` { id: status } list and
- * <dataFolder>/queue-archive.json (lib/queueArchive.js moves done tasks there after history.archiveDoneAfterDays).
- * { statuses: Map<id, status> } or { error: '<why, one short phrase>' }. Cached per queue file while the two files'
- * mtimes are unchanged and for at most CACHE_MS.
+ * its archive (lib/queueArchive.js moves done tasks there after history.archiveDoneAfterDays, one file per month).
+ * { statuses: Map<id, status> } or { error: '<why, one short phrase>' }. Cached per queue file while the mtimes of
+ * queue.json and queue-archive.json are unchanged and for at most CACHE_MS (an archive step writes queue.json too).
  * @param {string} folder the other repo's root (absolute)
  */
 function readOtherQueue(folder, { fs: f = fs, now = Date.now() } = {}) {
@@ -125,8 +125,8 @@ function readOtherQueue(folder, { fs: f = fs, now = Date.now() } = {}) {
   }
   const data = typeof config?.dataFolder === 'string' && config.dataFolder.trim() ? config.dataFolder : 'scripts/.queue';
   const file = path.resolve(folder, data, 'queue.json');
-  const archiveFile = path.resolve(folder, data, 'queue-archive.json');
-  const stamp = `${mtimeOf(f, file)}|${mtimeOf(f, archiveFile)}`;
+  const QA = require('./queueArchive.js');
+  const stamp = `${mtimeOf(f, file)}|${mtimeOf(f, QA.archiveFile(path.dirname(file)))}`;
   const hit = cache.get(file);
   if (hit && hit.stamp === stamp && now - hit.at < CACHE_MS) return hit.value;
   let value;
@@ -138,13 +138,9 @@ function readOtherQueue(folder, { fs: f = fs, now = Date.now() } = {}) {
       addStatuses(statuses, queue.tasks);
       const archived = queue.archived && typeof queue.archived === 'object' ? queue.archived : {};
       for (const [id, s] of Object.entries(archived)) if (typeof s === 'string' && !statuses.has(id)) statuses.set(id, s);
-      // The archive file adds what the `archived` list lacks; a missing or broken archive only means fewer known ids
-      // (an id found nowhere is "unknown", never "done").
-      try {
-        addStatuses(statuses, readJson(f, archiveFile)?.tasks);
-      } catch {
-        /* no archive file: nothing archived yet */
-      }
+      // The archive adds what the `archived` list lacks; a missing or broken archive only means fewer known ids (an id
+      // found nowhere is "unknown", never "done"). readFresh keeps nothing, so none of the other repo's text stays here.
+      addStatuses(statuses, QA.readFresh(path.dirname(file), { fsImpl: f }).tasks);
       value = { statuses };
     }
   } catch {

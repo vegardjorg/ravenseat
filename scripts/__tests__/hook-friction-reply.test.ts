@@ -135,6 +135,12 @@ describe('hookOutput', () => {
     expect(hookOutput(stdin(), root)).toBe('');
   });
 
+  it('passes when a task in a month file of the archive names the row (ARCHIVE-SHARDS-1)', () => {
+    write('scripts/.queue/queue-archive.json', JSON.stringify({ version: 2, layout: 'months' }));
+    write('scripts/.queue/queue-archive/2026-12.json', JSON.stringify({ version: 1, tasks: [{ id: 'X-1', title: 'FR-125 gate', mission: '' }] }));
+    expect(hookOutput(stdin(), root)).toBe('');
+  });
+
   it('passes with a missing log, transcript or bad stdin', () => {
     expect(hookOutput(stdin({ transcript_path: path.join(root, 'none.jsonl') }), root)).toBe('');
     expect(hookOutput(stdin({ transcript_path: undefined }), root)).toBe('');
