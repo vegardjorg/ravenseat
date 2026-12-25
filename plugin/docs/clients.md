@@ -2,7 +2,7 @@
 
 Ravenseat is a Claude Code plugin, and the orchestrator is a Claude Code session. Codex or Antigravity as the orchestrator
 is not finished and has not been tried in a real run yet, so it is off: `ravenseat setup --client codex` or `antigravity`
-shows its plan, and `--apply` writes nothing until `clients.hostSetup` is `true` in `queue.config.json`. An `--undo` of an
+shows its plan, and `--apply` writes nothing and names the setting that turns it on (off by default). An `--undo` of an
 earlier setup always works. Other coding clients run tracks or reviews, by hand, through the same pick, deliver and
 receive path as any task. Each client is an adapter in `scripts/orchestrator/lib/clients/<client>/`, registered in `lib/clients/index.js`.
 
@@ -20,7 +20,7 @@ A task names its client with `"client"` (or `"runner"`, the same field); see
 **Settings > Run & Cost > Other clients** has one block per client: installed, installed but restart needed, not
 installed, or unknown (the saved PATH could not be read); whether Ravenseat's hooks are set up; how many open tasks name
 it; what it can do now, read from its adapter; the switch `clients.<id>.autoLaunch` with the reason when a launch cannot
-work yet; and the setup commands to copy, or while `clients.hostSetup` is off a line that it is not ready yet, with the
+work yet; and the setup commands to copy, or while that setup is off a line that it is not ready yet, with the
 undo command when the hooks are set up. The board never runs them. The launcher command `clients.<id>.launch` stays a
 file setting: the block shows its value and the file. Work for a client is sent to its provider (OpenAI, Google). In demo
 mode the states are fixed (Codex installed, Antigravity not) and nothing on your machine is looked at.
@@ -73,7 +73,7 @@ not say (read-only blocks every write and the network, Codex itself writes the r
 only; the facts live in `lib/clients/codex/facts.js`.
 
 **Codex as the host:** `ravenseat setup --client codex` shows what it would change in the Codex folder (`CODEX_HOME`, else
-`~/.codex`) and writes nothing. With `--apply`, and `clients.hostSetup` on, it writes:
+`~/.codex`) and writes nothing. With `--apply`, once the setup is turned on, it writes:
 
 - the queue's guards in `hooks.json`. Your own entries stay, and the entries of an earlier Ravenseat plugin folder are replaced;
 - the orchestrator instructions, in a marked block at the end of `AGENTS.md` (of `AGENTS.override.md` when Codex reads that one).
@@ -105,8 +105,8 @@ registers a hook or writes a file.
   tools off, in the task's worktree; the prompt is "read the mission file and follow it, read-only", with the RESULT
   line first and the attempt id when `pick` reserved one; save the final reply as the report file the line names.
 - Hooks: `ravenseat setup --client antigravity` shows the plugin it would install in `.agents/plugins/ravenseat`
-  (`--scope global`: in `~/.gemini/config/plugins`), and `--apply` (with `clients.hostSetup` on) installs it with a backup and an `--undo`. Its hooks
-  then ask Claude's own write, push and read guards (`policyAntigravity.js`). A conversation the queue started, or any
+  (`--scope global`: in `~/.gemini/config/plugins`), and `--apply`, once the setup is turned on, installs it with a
+  backup and an `--undo`. Its hooks then ask Claude's own write, push and read guards (`policyAntigravity.js`). A conversation the queue started, or any
   one in a folder under `.claude/worktrees` (your own worktrees there too), gets a queue agent's answers, by the rules of the
   project above that folder. So does one in a worktree elsewhere that is on a queue branch or detached. So does a
   subagent (a `rootConversationId` that is not its own id). Any other one in the project is the orchestrator, also a
