@@ -74,6 +74,7 @@ a default.
 | `notify-discord` | `owner.needed`, `queue.idle` | a Discord message: how many questions wait on you, or that the queue is idle | `DISCORD_WEBHOOK_URL` | no |
 | `notify-sound` | `owner.needed`, `queue.idle` | a short sound when questions wait or the queue is idle. No network | none | no |
 | `slack-queue-idle` | `queue.idle`, `owner.needed` | a Slack message: the queue has nothing active or startable, or how many questions wait on you | `SLACK_WEBHOOK_URL` | no |
+| `jira` | `task.status-changed` | turns a Jira Cloud issue with a label into a proposed task, and the issue follows the task, see [below](#jira-issues-as-proposals) | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_LABEL` (optional) | no |
 | `linear` | `task.status-changed` | turns a Linear issue with a label into a proposed task, and the issue follows the task, see [below](#linear-issues-as-proposals) | `LINEAR_API_KEY`, `LINEAR_LABEL` (optional), `LINEAR_TEAM_ID` (optional) | no |
 | `linear-sync` | `task.added`, `after.merge`, `after.push` | makes or links a Linear issue per task, moves it to done on merge and comments the pushed commit | `LINEAR_API_KEY`, `LINEAR_TEAM_ID` (optional) | no |
 | `jira-sync` | `task.added`, `after.merge`, `after.push` | the same for Jira | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_ISSUE_TYPE` (optional) | no |
@@ -148,6 +149,51 @@ label, and `LINEAR_TEAM_ID` reads one team only. Two projects that use the same 
   on, `ravenseat plugins` and the board warn you. `linear` leaves an issue that `linear-sync` made or linked alone, and from
   version 1.2.0 `linear-sync` makes no issue for an imported task.
 - What is imported is in `.ravenseat/linear/linear.json`, which git ignores. It is kept when you turn the plugin off.
+
+### Jira issues as proposals
+
+`jira` reads the issues with the label `ravenseat-import` in one Jira Cloud project every 5 minutes. Each one becomes a proposed
+task, such as `JIRA-ENG-12`. Everyone makes their own token, for their own site:
+
+1. Open `https://id.atlassian.com/manage-profile/security/api-tokens` and choose **Create API token with scopes**. Pick Jira and the
+   scopes `read:jira-work` and `write:jira-work`. Copy the token at once: it is shown only once. It ends after at most a year, so
+   note the date and make a new one before it. Atlassian also revokes a token that is not used for 90 days, and at a company an
+   administrator can block tokens.
+2. Open `https://<site>.atlassian.net/_edge/tenant_info` in your browser and copy the `cloudId`.
+3. Set these where the queue runs, never in a file in the project: `JIRA_BASE_URL` to `https://api.atlassian.com/ex/jira/<cloudId>`,
+   `JIRA_EMAIL` to the email of your account, `JIRA_API_TOKEN` to the token and `JIRA_PROJECT` to the project key, such as `ENG`.
+   For a token without scopes, `JIRA_BASE_URL` is `https://<site>.atlassian.net` instead. Such a token can do all that you can do.
+4. Run `ravenseat plugins enable jira`.
+
+`JIRA_LABEL` sets another label. Two queues that read the same Jira project need a label each, or both import the issue.
+
+- **Nothing starts before you accept the proposal.** Automatic acceptance never takes it, whatever your rules say.
+- The task gets the issue's title, marked as reporter text: anyone who can write in the project can write it. The description is
+  not copied. Comments are never read, so a comment never answers a question to you.
+- **The issue moves to in progress and to done with the task.** The plugin reads which steps your workflow has open for the issue, and
+  takes the first one that leads to a status of the right category. It never looks at names. So if several statuses count as
+  done, such as "Done" and "Won't do", it takes the one Jira lists first. With no such step, one line in `hooks.log` says so.
+  Jira can refuse a step, for example because a field must be filled in. To done the plugin tries no other step, so a finished
+  task does not end as "Won't do" for that reason: the issue stays, and you move it by hand. To in progress it tries the next one.
+- **A cancelled task leaves its issue where it is**, because Jira has no category for cancelled. One line in `hooks.log` says so, unless
+  it was a proposal you turned down. An issue that someone else moved to done is left alone too.
+- When the task is packed into a batch or folded into another task, the issue follows that one.
+- An issue is imported once. Taking the label off keeps the task, and setting it again gives no second one. An issue that is
+  already done is not imported. Issues that had the label before you turned the plugin on are taken too, at most 10 at each look.
+- Jira answers with an empty list when the account lacks a permission. So once an hour the plugin asks if the account may see
+  the project (Browse projects) and move its issues (Transition issues), and `hooks.log` says when it may not.
+- When Jira does not answer, the newest state is kept and sent at a later look. When Jira refuses the login, one line says that
+  the token may have ended, and the plugin waits up to an hour before it tries the same token again.
+- An issue that cannot be moved does not stop the others. After 5 tries one line in `hooks.log` names it, and it is tried again once
+  an hour. A token that lacks `write:jira-work` still imports issues, and one line says that they do not follow their tasks.
+- The token is sent only to the two addresses above. Any other one is refused, also one that is not https.
+- **When you change `JIRA_BASE_URL`**, nothing is imported or moved until you say if it is the same Jira site. The line in `hooks.log`
+  tells how. Two sites can use the same numbers for their issues.
+- **Use `jira` or `jira-sync`, not both.** `jira` makes tasks from issues, `jira-sync` makes issues from tasks. With both on,
+  `ravenseat plugins` and the board warn you. `jira` leaves an issue that `jira-sync` made or linked alone, and from version 1.2.0
+  `jira-sync` makes no issue for an imported task.
+- Not yet tried against the real Jira. If your first look fails, `hooks.log` says why.
+- What is imported is in `.ravenseat/jira/jira.json`, which git ignores. It is kept when you turn the plugin off.
 
 ### Before and after pictures
 

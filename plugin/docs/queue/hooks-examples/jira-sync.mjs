@@ -1,4 +1,4 @@
-// jira-sync 1.1.0: a sample user hook for task.added, after.merge and after.push (ravenseat.hook.v1,
+// jira-sync 1.2.0: a sample user hook for task.added, after.merge and after.push (ravenseat.hook.v1,
 // plugin/docs/queue/user-hooks.md). It keeps one Jira issue per queue task (Jira Cloud REST API v3).
 //
 // Which queue field goes where:
@@ -9,6 +9,9 @@
 //                (after.push needs push.ciWatch on)
 // The task-to-issue link is kept in .ravenseat/hooks/jira-sync.json in the project root: issue keys and shas, and the
 // title and class of a task whose issue is not created yet. One run at a time uses the file (jira-sync.json.lock).
+//
+// Use this or the plugin `jira` (issues become tasks), not both. A task the plugin imported gets no issue from here, and
+// an issue it has is not linked (.ravenseat/jira/jira.json, only read).
 //
 // When Jira is down: what could not be done is kept in that file and done at the next event for the queue. A create that
 // may have worked is looked up before it is sent again, and never sent again within a minute, since Jira's search can
@@ -75,6 +78,20 @@ export function shaOf(v) {
 export function linkedKey(title) {
   const m = /\[([A-Z][A-Z0-9_]{0,9}-\d{1,9})\]/.exec(String(title ?? ''));
   return m ? m[1] : null;
+}
+
+/** The task or the issue of a new task that the plugin `jira` already has, or null. */
+function takenByPlugin(root, job) {
+  let links;
+  try {
+    links = Object.values(JSON.parse(fs.readFileSync(path.join(root, '.ravenseat', 'jira', 'jira.json'), 'utf8')).links);
+  } catch (e) {
+    // The plugin is not used, or its file cannot be read: then the ids it gives its tasks are what is known.
+    return e?.code !== 'ENOENT' && job.id.startsWith('JIRA-') ? job.id : null;
+  }
+  if (links.some((l) => l?.task === job.id)) return job.id;
+  const key = linkedKey(job.title);
+  return key && links.some((l) => l?.issue === key) ? key : null;
 }
 
 /** The site URL from the environment value without a trailing slash, or null: https, no user or password in it. */
@@ -599,8 +616,11 @@ export async function run(e, { env = process.env, send = fetch, root, now = Date
   if ('skip' in cfg) return cfg.skip;
   const job = jobOf(e);
   if ('skip' in job) return `${NAME}: ${job.skip}`;
+  const project = root || e.projectRoot || process.cwd();
+  const taken = job.event === 'task.added' ? takenByPlugin(project, job) : null;
+  if (taken) return `${NAME}: ${taken} belongs to the jira plugin, nothing sent`;
   try {
-    return `${NAME}: ${await withLinks(linkFile(root || e.projectRoot || process.cwd()), job, contextFor(cfg, { send, now, sleep }))}`;
+    return `${NAME}: ${await withLinks(linkFile(project), job, contextFor(cfg, { send, now, sleep }))}`;
   } catch (err) {
     return `${NAME}: ${reason(err)}`;
   }
