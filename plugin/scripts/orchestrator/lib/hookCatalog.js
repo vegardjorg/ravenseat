@@ -542,6 +542,10 @@ const CLASHES = Object.freeze({
   'linear-sync': { other: 'linear', service: 'Linear' },
   slack: { other: 'slack-queue-idle', service: 'Slack' },
   'slack-queue-idle': { other: 'slack', service: 'Slack' },
+  discord: { other: 'notify-discord', service: 'Discord' },
+  'notify-discord': { other: 'discord', service: 'Discord' },
+  ntfy: { other: 'ntfy-owner-needed', service: 'ntfy' },
+  'ntfy-owner-needed': { other: 'ntfy', service: 'ntfy' },
 });
 
 /** The one that is on and clashes with this name: { other, service }, or null. */

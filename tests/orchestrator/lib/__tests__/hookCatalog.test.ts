@@ -449,6 +449,21 @@ describe('the slack plugin and the sample slack-queue-idle (PLUGIN-SLACK-1)', ()
   });
 });
 
+describe('the discord and ntfy plugins and their old samples (PLUGIN-DISCORD-1)', () => {
+  it.each([
+    ['discord', 'notify-discord', 'Discord'],
+    ['ntfy', 'ntfy-owner-needed', 'ntfy'],
+  ])('%s and %s: a warning shows on both when both are on, and neither is turned off', (plugin, sample, service) => {
+    const { root, configFile } = project();
+    const env = { NTFY_TOPIC: 'fake-topic', DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/fake', DISCORD_BOT_TOKEN: 'fake-token', DISCORD_USER_ID: '1' };
+    expect(HC.enableSample(sample, { root, configFile, env }).lines.join('\n')).not.toMatch(/Clashes/);
+    const line = `Clashes with ${sample}, which is on too: both write to ${service}. Keep one of them: ravenseat plugins disable ${sample}, or ravenseat plugins disable ${plugin}.`;
+    expect(HC.enableSample(plugin, { root, configFile, env }).lines).toContain(line);
+    const { plugins } = HC.installedPlugins({ root, hooks: readConfig(configFile).hooks, env });
+    expect(plugins.map((p: { name: string; on: string[]; clash: { other: string } }) => [p.name, p.on.length > 0, p.clash.other])).toEqual([[plugin, true, sample], [sample, true, plugin]]);
+  });
+});
+
 describe('the folder of a plugin in the environment of what it runs', () => {
   const UH = require(`${LIB}/userHooks.js`);
   const PP = require(`${LIB}/pluginPump.js`);

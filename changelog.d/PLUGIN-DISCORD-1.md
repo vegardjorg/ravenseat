@@ -1,0 +1,1 @@
+Added: The plugin `discord` sends you each owner question as a direct message and takes your reply to it as your answer, and the plugin `ntfy` can send the question with its choices to your phone when you turn that on
