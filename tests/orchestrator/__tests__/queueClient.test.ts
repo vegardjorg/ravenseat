@@ -354,8 +354,17 @@ describe('a codex task is never started as a Claude agent', () => {
       `const fs = require('fs');
 const path = require('path');
 const real = fs.lstatSync;
+// The folder's parent by its real path, so a short name (RUNNER~1 in the Windows CI temp folder) and the long one match.
+const key = (p) => {
+  const r = path.resolve(p);
+  let dir = path.dirname(r);
+  try { dir = fs.realpathSync.native(dir); } catch {}
+  const k = path.join(dir, path.basename(r));
+  return process.platform === 'win32' ? k.toLowerCase() : k;
+};
+const at = key(${JSON.stringify(path.resolve(at))});
 fs.lstatSync = function (f, ...rest) {
-  if (typeof f === 'string' && path.resolve(f) === ${JSON.stringify(path.resolve(at))}) { ${body} }
+  if (typeof f === 'string' && key(f) === at) { ${body} }
   return real.call(this, f, ...rest);
 };
 require('module').syncBuiltinESMExports();

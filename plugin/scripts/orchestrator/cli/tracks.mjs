@@ -797,7 +797,8 @@ export function trackReport(o, roots = trackRoots(o)) {
   const found = find(attempt);
   const own = attempt?.artifacts;
   if (found.report || !own?.report || !isDefaultScratch(o.scratchpad)) return found;
-  const kept = (file) => SCR.moved(file, workRootNow(), DEFAULT_SCRATCH);
+  // Also when the work root is gone with the temp folder (Linux, macOS: the owner check then finds none; scratchRoots.js).
+  const kept = (file) => SCR.keptCopyOf(file, SCR_AT);
   if (!kept(own.report)) return found;
   const copy = find({ ...attempt, artifacts: { ...own, report: kept(own.report), handover: kept(own.handover) } });
   return { ...copy, handover: found.handover ?? copy.handover };

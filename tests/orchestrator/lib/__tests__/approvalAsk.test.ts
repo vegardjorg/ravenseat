@@ -8,7 +8,7 @@
 // =============================================================
 import { afterAll, describe, it, expect } from 'vitest';
 import path, { join } from 'node:path';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -3804,7 +3804,9 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
   });
 
   describe('through the push guard hook', () => {
-    const root = mkdtempSync(join(tmpdir(), 'aa-power-'));
+    // native: the long name, as the project root always is; the Windows CI temp folder has a short one (RUNNER~1), and a
+    // cd is judged by its real path.
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'aa-power-')));
     afterAll(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
     const entry = (name: string, may: string[]) => ({ cmd: ['node', `.ravenseat/hooks/${name}/index.mjs`], may });
     const k = {

@@ -5,6 +5,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+### Fixed
+- On Linux and macOS, receive finds a track's report in the data folder after the temp folder was cleared.
+
 ## 0.35.0 (2026-12-25)
 
 ### Fixed

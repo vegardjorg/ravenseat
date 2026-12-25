@@ -781,7 +781,9 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
   const boardKey = () => fs.writeFileSync(path.join(root, 'data', 'board.key'), 'fake-key');
 
   it.runIf(process.platform === 'win32')('Windows: a cwd or tool path that is a drive or a folder on this drive is judged as both', async () => {
-    expect((await ask(hostWith(), 'conv-track', 'write_file', { Path: 'data/queue.json' }, twice())).decision).toBe('deny');
+    // startedIn: the drive-less reading is on the drive the host started on, which is the temp folder's drive here (on the
+    // CI machine the checkout is on D: and the temp folder on C:).
+    expect((await ask(hostWith({}, { startedIn: root }), 'conv-track', 'write_file', { Path: 'data/queue.json' }, twice())).decision).toBe('deny');
     const readings = (p: string, base: string) => localPaths(p, base, { exists: () => true });
     const both = localInput({ cwd: root, tool: { name: 'write_file', input: { Path: '/q/f' } } }, { readings });
     expect(both.tool.paths).toEqual(['q:\\f', `${root.slice(0, 3)}q\\f`]);

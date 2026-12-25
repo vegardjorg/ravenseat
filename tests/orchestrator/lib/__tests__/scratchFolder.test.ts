@@ -176,6 +176,36 @@ describe('the copy of a result in the data folder', () => {
     expect(SCR.keepCopies([path.join(from, 'C', 'track-result.md')], { id: 'C', from, to: kept })[0]).toContain('not a plain file');
   });
 
+  describe('keptCopyOf: where the copy of a result is, also after the temp folder was cleared', () => {
+    const data = path.join(tmp, 'data');
+    const keptRoot = path.join(data, 'mission', 'tracks');
+    const gitRoot = path.join(tmp, 'repo');
+    const gone = { lstatSync: () => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }); } };
+    // Linux and macOS: uid set, and the temp work root is gone, so the owner check finds none.
+    const shared = { folder: data, gitRoot, tmpdir: tmp, uid: 7, fsImpl: gone };
+    const named = SCR.tempRunFolder({ ...shared, uid: null });
+    const report = (root: string) => path.join(root, 'AG1', 'a1', 'track-result.md');
+
+    it('the shared work root by its name, with uid set and the folder gone', () => {
+      expect(SCR.tempRunFolder({ ...shared, make: false })).toBeNull();
+      expect(SCR.keptCopyOf(report(named), shared)).toBe(path.join(keptRoot, 'AG1', 'a1', 'track-result.md'));
+    });
+
+    it('the random work root the owner check fell back to (queue-track-<random>)', () => {
+      expect(SCR.keptCopyOf(report(path.join(tmp, 'queue-track-Ab12Cd')), shared)).toBe(path.join(keptRoot, 'AG1', 'a1', 'track-result.md'));
+    });
+
+    it('Windows (no uid): the work root as tempRunFolder names it', () => {
+      expect(SCR.keptCopyOf(report(named), { folder: data, gitRoot, tmpdir: tmp, uid: null })).toBe(path.join(keptRoot, 'AG1', 'a1', 'track-result.md'));
+    });
+
+    it('none for a file outside a temp work root, in queue-track itself, or no file', () => {
+      expect(SCR.keptCopyOf(report(path.join(tmp, 'elsewhere')), shared)).toBeNull();
+      expect(SCR.keptCopyOf(path.join(tmp, 'queue-track', 'track-result.md'), shared)).toBeNull();
+      expect(SCR.keptCopyOf(null, shared)).toBeNull();
+    });
+  });
+
   it('is made of a report under its old name too, which the readers still accept', () => {
     const file = written('O/report.md', 'RESULT old\n');
     expect(SCR.keepCopies([file], { id: 'O', from, to: kept })).toEqual([]);

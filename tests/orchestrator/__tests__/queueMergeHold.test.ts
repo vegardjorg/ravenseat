@@ -142,7 +142,10 @@ describe('ravenseat pause --merges', () => {
 
     // Only reads, or finishes what started: not held.
     expect(p.run('merge', '--batch', '--plan').all).not.toContain('MERGE HOLD');
-    expect(p.run('merge', 'A', '--resume').all).not.toContain('MERGE HOLD');
+    // --without-fill: the finished merge would fill T1 and T2 (a scratchpad is always found since SCRATCH-OUT-TEMP), and
+    // the start below proves start by hand.
+    expect(p.run('merge', 'A', '--resume', '--without-fill').all).not.toContain('MERGE HOLD');
+    expect(p.queue().tasks.find((o: Task) => o.id === 'T1').status).toBe('waiting');
 
     // The rest of the queue goes on.
     const s = p.run('start', 'T1');
@@ -152,6 +155,18 @@ describe('ravenseat pause --merges', () => {
     expect(f.code).not.toBe(EXIT_HELD);
     expect(f.all).not.toContain('MERGE HOLD');
     expect(p.run('receive', 'A', '--scratchpad', p.scratch).all).not.toContain('MERGE HOLD');
+    expect(p.queue().merge_hold).toBeTruthy();
+  });
+
+  it('the fill after a finished merge --resume is not held either: it marks the next task running', () => {
+    const p = project([inReview('A'), task('T1')]);
+    p.g(['branch', 'queue/A']);
+    p.run('pause', '--merges', '--reason', 'proof run');
+    expect(p.run('merge', 'A', '--scratchpad', p.scratch).code).toBe(EXIT_HELD);
+    const r = p.run('merge', 'A', '--resume');
+    expect(r.all).not.toContain('MERGE HOLD');
+    expect(r.all).toMatch(/fill: FILLED 1 track/);
+    expect(p.queue().tasks.find((o: Task) => o.id === 'T1').status).toBe('running');
     expect(p.queue().merge_hold).toBeTruthy();
   });
 
