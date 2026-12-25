@@ -66,11 +66,10 @@ afterAll(async () => {
 it('startBoard fails at once with the output, the key hidden, when the board ends before its start line', async () => {
   const early = path.join(root, 'early.cjs');
   fs.writeFileSync(early, "require('node:fs').writeSync(2, 'no luck http://x/#key=fake-board-key end\\n'); process.exit(3);\n");
-  const started = Date.now();
-  const e: Error = await startBoard(root, { ...env, NODE_OPTIONS: `--require "${early.replace(/\\/g, '/')}"` }, { timeoutMs: 15_000 }).then(() => new Error('it started'), (x) => x);
+  // The helper's own limit (60 s) is longer than this test's, so a helper that waits for it fails here.
+  const e: Error = await startBoard(root, { ...env, NODE_OPTIONS: `--require "${early.replace(/\\/g, '/')}"` }).then(() => new Error('it started'), (x) => x);
   expect(e.message.includes('fake-board-key'), 'the error text carries the key').toBe(false);
   expect(e.message).toMatch(/^the board ended \(exit code 3\) before its start line: no luck http:\/\/x\/#key=\.\.\. end/);
-  expect(Date.now() - started).toBeLessThan(15_000);
 }, 30_000);
 
 describe('the board server and the client scripts', () => {
