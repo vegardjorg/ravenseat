@@ -284,6 +284,18 @@ describe('acceptance 4: ntfy-owner-needed beside it, and the file of the plugin'
     expect(out).toEqual(['{"note":"ntfy-owner-needed: ping sent"}']);
   });
 
+  it('ntfy-owner-needed sends nothing to an address without a topic, and says why in one line', async () => {
+    const { main } = await import('../../../../plugin/docs/queue/hooks-examples/ntfy-owner-needed.mjs');
+    for (const url of ['https://ntfy.sh/', 'https://ntfy.sh', 'https://ntfy.sh/?auth=fake-auth', 'https://ntfy.sh//']) {
+      const calls: string[] = [];
+      const out: string[] = [];
+      const send = async (u: string) => (calls.push(u), { ok: true, status: 200 });
+      expect(await main({ input: JSON.stringify(needed(1)), env: { NTFY_TOPIC: url }, send: send as Any, out: (l: string) => out.push(l) })).toBe(0);
+      expect(calls, url).toEqual([]);
+      expect(out, url).toEqual(['{"note":"ntfy-owner-needed: NTFY_TOPIC is not a topic name or an https URL, nothing sent"}']);
+    }
+  });
+
   it('asks for no power, ships as a folder, and takes the same topics as the sample', async () => {
     const { plugin, error } = PM.checkManifest(manifest);
     expect(error).toBeNull();
@@ -291,6 +303,6 @@ describe('acceptance 4: ntfy-owner-needed beside it, and the file of the plugin'
     expect(plugin.env.map((e: Any) => [e.name, e.required])).toEqual([['NTFY_TOPIC', true], ['NTFY_QUESTION_TEXT', false]]);
     expect(HC.folderSamples().map((s: Any) => s.name)).toContain('ntfy');
     const old = await import('../../../../plugin/docs/queue/hooks-examples/ntfy-owner-needed.mjs');
-    for (const v of [TOPIC, 'https://ntfy.example.org/fake-t', 'http://localhost:80/t', 'http://example.org/t', 'https://a:b@example.org/t', 'a b', '']) expect(N.topicUrl(v), v).toBe(old.topicUrl(v));
+    for (const v of [TOPIC, 'https://ntfy.example.org/fake-t', 'http://localhost:80/t', 'https://ntfy.sh/', 'http://example.org/t', 'https://a:b@example.org/t', 'a b', '']) expect(N.topicUrl(v), v).toBe(old.topicUrl(v));
   });
 });

@@ -394,8 +394,8 @@ With two or more cards in **Check** or **Approve**, each card has a checkbox and
 with the files and the plan; **Accept proposal** (or a selection and **Accept all proposals for selected**) moves them,
 with the change shown before it is saved. It is cleanup, so it is not counted. A line at the bottom names answers not
 in the decision log yet (`ravenseat resolutions --unlogged`).
-The cards are drawn by `board/question.js`, the one renderer for owner questions that Plans > Decisions and the Plans
-overview use too: the same type names (Question, Waiting on condition, Waiting on lawyer, Owner task), the choices in
+The cards are drawn by `board/question.js`, the one renderer for owner questions that the Plans
+overview uses too: the same type names (Question, Waiting on condition, Waiting on lawyer, Owner task), the choices in
 their written order with the recommended one filled, and the same button words. The rules are
 `lib/queueDecisions.js`, the same file `ravenseat decide` and `/ravenseat:decide` use, so the writes are the same commands (see
 [CLI parity](cli-parity.md)). "Flag for the orchestrator" on running work is `ravenseat block <id> other` with a fixed note.

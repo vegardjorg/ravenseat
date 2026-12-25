@@ -27,7 +27,7 @@ export function topicUrl(value) {
     return null;
   }
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
-  if (u.username || u.password) return null;
+  if (u.username || u.password || !u.pathname.replace(/\//g, '')) return null; // without a path there is no topic
   if (u.protocol === 'https:' || (u.protocol === 'http:' && local)) return u.href;
   return null;
 }
