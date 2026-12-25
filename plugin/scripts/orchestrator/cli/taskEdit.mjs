@@ -284,7 +284,7 @@ export function cmdSet() {
       if (!s.error?.length) postCheckAdded = postCheck;
     }
     // TOL-1 (lib/planTolerance.js): a done task can take its plan past its tolerance (cost included); printed below.
-    if (status === 'done' && o.plan) tolLines = require('./lib/planTolerance.js').applyForTasks(queue, [id], { cfg: CONFIG, entries: readPlans().entries ?? [], events: require('./lib/timeCost.js').usageEvents(readTimeLog()) }).lines;
+    if (status === 'done' && o.plan) tolLines = require('./lib/planTolerance.js').applyForTasks(queue, [id], { cfg: CONFIG, entries: readPlans().entries ?? [], events: require('./lib/timeCost.js').usageEvents(readTimeLog()), history: require('./lib/queueArchive.js').withArchive(queue, FOLDER) }).lines;
     return o;
   });
   if (measurement) {

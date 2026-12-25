@@ -310,3 +310,98 @@ describe('applyForTasks (the CLI entry)', () => {
     expect(T.applyForTasks(null, ['x'], { entries: null }).lines).toEqual([]);
   });
 });
+
+// FAULT-PLAN-2: finished tasks and answered questions leave queue.json (lib/queueArchive.js); `history` has them back.
+describe('applyForTasks with the archive (history)', () => {
+  const waiting = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, i) => task(`PX-${from + i}`, 'waiting', { plan: 'PX' }));
+  const run = (live: any, history: any, own: object = {}) =>
+    T.applyForTasks(live, live.tasks.map((o: any) => o.id), { entries: [entry('PX')], now: NOW, history, ...own });
+
+  /** Plan PX: 11 done tasks and its answered TOL-PX, all archived. `live` is queue.json, history(live) the joined view. */
+  const answeredAndArchived = (choice: string) => {
+    const old: any = { tasks: planTasks('PX', 11, 10) };
+    T.apply(old, entry('PX'), { now: NOW });
+    expect(L.resolve(old, ['TOL-PX'], { choice, now: NOW }).error).toEqual([]);
+    const archived = planTasks('PX', 11, 11).map((o) => ({ ...o, archived: true }));
+    const live: any = { tasks: [], resolved: ['TOL-PX'], archived_questions: ['TOL-PX'] };
+    const history = () => ({
+      ...live,
+      tasks: [...live.tasks, ...archived],
+      question: { ...old.question, ...live.question },
+      resolutions: { ...old.resolutions, ...live.resolutions },
+    });
+    return { live, history };
+  };
+
+  it('an L plan with nine archived tasks asks when three more are added, and only the live queue is written', () => {
+    const live: any = { tasks: waiting(10, 12) };
+    const history = { ...live, tasks: [...live.tasks, ...planTasks('PX', 9, 9).map((o) => Object.freeze({ ...o, archived: true }))] };
+    const r = run(live, history);
+    expect(r.results).toMatchObject([{ id: 'TOL-PX', fired: true, held: ['PX-10', 'PX-11', 'PX-12'] }]);
+    expect(live.question['TOL-PX'].text).toContain('has used 12 of 7 tracks');
+    expect(live.tasks.map((o: any) => [o.id, o.waiting_on])).toEqual([['PX-10', ['TOL-PX']], ['PX-11', ['TOL-PX']], ['PX-12', ['TOL-PX']]]);
+  });
+
+  it.each([
+    ['1', 22, 23, 15],
+    ['Cut scope', 14, 15, 7],
+    ['Stop', 14, 15, 7],
+  ])('an archived answer (%s) still counts: quiet at %i tracks, a new id that holds the tasks at %i', (choice, quiet, over, tracks) => {
+    const { live, history } = answeredAndArchived(choice);
+    live.tasks = waiting(12, quiet);
+    expect(run(live, history())).toEqual({ results: [], lines: [] });
+    live.tasks.push(...waiting(over, over));
+    const r = run(live, history());
+    expect(r.results).toMatchObject([{ id: 'TOL-PX.2', fired: true, held: live.tasks.map((o: any) => o.id) }]);
+    expect(live.question['TOL-PX.2'].text).toContain(`has used ${over} of ${tracks} tracks`);
+    expect(live.resolved).not.toContain('TOL-PX.2');
+  });
+
+  it('one overrun gives one question: the next add only waits on it', () => {
+    const { live, history } = answeredAndArchived('Cut scope');
+    live.tasks = waiting(12, 40);
+    expect(run(live, history()).results).toMatchObject([{ id: 'TOL-PX.2', fired: true }]);
+    live.tasks.push(...waiting(41, 41));
+    expect(run(live, history()).results).toMatchObject([{ id: 'TOL-PX.2', fired: false, held: ['PX-41'] }]);
+    expect(Object.keys(live.question)).toEqual(['TOL-PX.2']);
+  });
+
+  it('without the archive the live queue is used, and an answer that cannot be read is not asked about again', () => {
+    const first: any = { tasks: waiting(1, 11) };
+    expect(run(first, undefined).results).toMatchObject([{ id: 'TOL-PX', fired: true }]);
+    const { live } = answeredAndArchived('1');
+    live.tasks = waiting(12, 30);
+    const r = run(live, live);
+    expect(r.results).toEqual([]);
+    expect(r.lines).toEqual([expect.stringMatching(/^WARNING: plan PX .*TOL-PX cannot be read.*no new question/)]);
+    expect(live.question).toBe(undefined);
+    expect(live.tasks.some((o: any) => o.waiting_on?.length)).toBe(false);
+  });
+
+  it('a number used by a question that is gone is never used again', () => {
+    const { live, history } = answeredAndArchived('Cut scope');
+    live.tasks = waiting(12, 40);
+    const h: any = history();
+    h.question['TOL-PX.4'] = h.question['TOL-PX'];
+    h.resolved = live.resolved = ['TOL-PX', 'TOL-PX.4'];
+    expect(run(live, h).results).toMatchObject([{ id: 'TOL-PX.5', fired: true }]);
+  });
+
+  it('archived plans are peers for the cost test, and archived tasks count in the cost', () => {
+    const live: any = { tasks: waiting(2, 3) };
+    const old = ['D1', 'D2', 'D3', 'PX'].flatMap((p) => planTasks(p, 1, 1));
+    const seen: any[] = [];
+    const usd = new Map([['D1-1', 20], ['D2-1', 20], ['D3-1', 20], ['PX-1', 30]]);
+    const history = { ...live, tasks: [...live.tasks, ...old] };
+    const entries = ['D1', 'D2', 'D3', 'PX'].map((p) => entry(p));
+    seen.push(T.apply(live, entry('PX'), { usd, entries, now: NOW }).fired, T.apply(live, entry('PX'), { usd, entries, history, now: NOW }));
+    expect(seen).toMatchObject([false, { id: 'TOL-PX', fired: true, held: ['PX-2', 'PX-3'] }]);
+  });
+
+  it('a plan without a size gives no question, archive or not', () => {
+    const live: any = { tasks: waiting(10, 40) };
+    const history = { ...live, tasks: [...live.tasks, ...planTasks('PX', 9, 9)] };
+    expect(run(live, history, { entries: [entry('PX', null)] })).toEqual({ results: [], lines: [] });
+  });
+});

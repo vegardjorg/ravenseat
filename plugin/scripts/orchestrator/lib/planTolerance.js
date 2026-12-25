@@ -21,6 +21,10 @@
 // the use the question named (askedLimits). Nothing is written to the plan register: the raised size lives in the answered
 // question, and a stored plan size is never changed behind the owner's back.
 //
+// The archive (FAULT-PLAN-2): finished tasks and answered questions leave queue.json (lib/queueArchive.js), so the callers
+// pass `history`, the queue with its archive, and every read uses it: the plan's use and cost, the peers, the earlier
+// answers and the ids used. Without an archive the queue alone is measured.
+//
 // The factor is fixed at 1.5 since SETTINGS-CUT-B2 (plans.tolerance retired).
 //
 // The parts:
@@ -81,6 +85,18 @@ function questionIds(queue, plan) {
 }
 
 const answered = (queue, id) => (queue?.resolved ?? []).includes(id);
+
+/** The answered TOL ids of a plan whose question text is not here: archived, and the archive is missing or unreadable. */
+function unreadAnswers(queue, plan) {
+  const ids = Object.fromEntries((queue?.resolved ?? []).map((id) => [id, true]));
+  return questionIds({ question: ids }, plan).filter((id) => !Object.hasOwn(queue?.question ?? {}, id));
+}
+
+/** The id of the plan's next question: one past the highest number used, answered and archived ones included. */
+function nextId(queue, plan) {
+  const last = [...questionIds(queue, plan), ...unreadAnswers(queue, plan)].map((id) => Number(id.slice(questionId(plan).length + 1)) || 1);
+  return questionId(plan, Math.max(0, ...last) + 1);
+}
 
 /** The tracks of a raise label ("XL" or "30 tracks"), or null. */
 function labelTracks(label) {
@@ -215,7 +231,7 @@ function check(entry, queue, { factor = STANDARD.factor, usd = null, entries = [
   const overTracks = used >= Math.max(factor * tracks, asked.tracks);
   const overCost = costLimit != null && cost != null && cost >= Math.max(costLimit, asked.cost);
   if (!overTracks && !overCost) return null;
-  const id = questionId(entry.id, questionIds(queue, entry.id).length + 1);
+  const id = questionId(entry.id) && nextId(queue, entry.id);
   if (!id) return null;
   const why = [
     overTracks ? `${used} tracks (tasks plus fix rounds) reach ${factor}x the ${tracks} the plan is sized for` : null,
@@ -244,17 +260,21 @@ function check(entry, queue, { factor = STANDARD.factor, usd = null, entries = [
 
 /**
  * Register the question when the plan passes its tolerance, and hold the plan's unstarted waiting tasks on the open TOL
- * question (a new task of the plan too). Idempotent. Mutates the queue.
- * @returns {{ id: string|null, fired: boolean, held: string[], error: string[] }}
+ * question (a new task of the plan too). Idempotent. Mutates the queue. `history` is what is measured: the queue with its
+ * archive (queueArchive.withArchive, taken after the caller's own change), default the queue. Only the queue is written.
+ * An overrun of a plan with an answer that cannot be read (`unread`) is not asked about: it may be the one answered.
+ * @returns {{ id: string|null, fired: boolean, held: string[], error: string[], unread?: string[] }}
  */
-function apply(queue, entry, { factor = STANDARD.factor, usd = null, entries = [], now = new Date().toISOString() } = {}) {
+function apply(queue, entry, { factor = STANDARD.factor, usd = null, entries = [], now = new Date().toISOString(), history = queue } = {}) {
   const none = { id: null, fired: false, held: [], error: [] };
   if (!(factor > 0) || !entry?.id) return none;
-  let id = openQuestion(queue, entry.id);
+  let id = openQuestion(history, entry.id);
   let fired = false;
   if (!id) {
-    const c = check(entry, queue, { factor, usd, entries });
+    const c = check(entry, history, { factor, usd, entries });
     if (!c) return none;
+    const unread = unreadAnswers(history, entry.id);
+    if (unread.length) return { ...none, unread };
     const L = require('./queueLogic.js');
     const s = L.setQuestion(queue, { [c.id]: c.question }, now, { strict: true });
     if (s.error?.length) return { ...none, error: s.error };
@@ -283,23 +303,29 @@ function entryFor(entries, plan) {
  * @param {object} queue the queue
  * @param {string[]} ids the task ids just added or changed
  * @param {{ entries?: object[], events?: object[]|null, now?: string }} [o] events: the time log's usage
- *   events (timeCost.usageEvents), null skips the cost test (a `cfg` a caller still passes is not read)
+ *   events (timeCost.usageEvents), null skips the cost test (a `cfg` a caller still passes is not read);
+ *   history: the queue with its archive, see apply
  * @returns {{ results: object[], lines: string[] }}
  */
-function applyForTasks(queue, ids, { entries = [], events = null, now = new Date().toISOString() } = {}) {
+function applyForTasks(queue, ids, { entries = [], events = null, now = new Date().toISOString(), history = queue } = {}) {
   const out = { results: [], lines: [] };
   try {
     const { factor } = toleranceSetup();
     const want = new Set(ids ?? []);
     const plans = new Set((queue?.tasks ?? []).filter((o) => want.has(o.id) && o.plan).map((o) => o.plan));
     if (!plans.size) return out;
-    const usd = Array.isArray(events) && events.length ? require('./planPostCheck.js').usdPerTask(queue, events) : null;
+    const usd = Array.isArray(events) && events.length ? require('./planPostCheck.js').usdPerTask(history, events) : null;
     const seen = new Set();
     for (const plan of plans) {
       const entry = entryFor(entries, plan);
       if (!entry || seen.has(entry.id)) continue;
       seen.add(entry.id);
-      const r = apply(queue, entry, { factor, usd, entries, now });
+      const r = apply(queue, entry, { factor, usd, entries, now, history });
+      if (r.unread)
+        out.lines.push(
+          `WARNING: plan ${entry.id} passed its tolerance, but the answer to ${r.unread.join(', ')} cannot be read ` +
+            `(queue-archive.json is missing or broken), so no new question was asked.`,
+        );
       if (!r.id && !r.error.length) continue;
       out.results.push({ plan: entry.id, ...r });
       if (r.error.length) out.lines.push(`WARNING: plan tolerance question for ${entry.id} not registered: ${r.error.join('; ')}`);
