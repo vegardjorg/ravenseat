@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   a, BASE, branchFor, branchInfo, CLI, CONFIG, cut, die, edit, FOLDER, git, GIT_ROOT, gitRead, KK, L, positional, read, REMOTE, require, val,
-  WIDTH,
+  SF, WIDTH,
 } from './context.mjs';
 import { logTime, minutes } from './tracks.mjs';
 import { guardWeakening, logWeakened } from './settings.mjs';
@@ -89,7 +89,7 @@ function changeOwnConfig(change) {
   let own = {};
   if (text != null) {
     try {
-      own = JSON.parse(text);
+      own = SF.parseJson(text);
     } catch (e) {
       die(`${file} does not parse (${e.message}). Nothing changed.`);
     }

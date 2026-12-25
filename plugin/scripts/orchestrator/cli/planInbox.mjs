@@ -37,7 +37,7 @@
 import fs from 'node:fs';
 
 import {
-  a, byName, CLI, CONFIG, cut, die, editLogged, KK, L, readPlans, readQueueForPlan, require, val, WIDTH,
+  a, byName, CLI, CONFIG, cut, die, editLogged, KK, L, readPlans, readQueueForPlan, require, SF, val, WIDTH,
 } from './context.mjs';
 import { editPlans, existsSource, planAnswer, planError, planRole } from './planShared.mjs';
 import { notBuildingLines } from './notBuilding.mjs';
@@ -64,7 +64,7 @@ function jsonFile(fallback) {
   const file = val('--file');
   if (file == null) return fallback;
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
+    return SF.parseJson(fs.readFileSync(file, 'utf8'));
   } catch (e) {
     return planError([`could not read ${file}: ${e.message}`], 1);
   }
@@ -151,7 +151,7 @@ function input() {
   if (file != null) {
     let raw;
     try {
-      raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      raw = SF.parseJson(fs.readFileSync(file, 'utf8'));
     } catch (e) {
       planError([`could not read ${file}: ${e.message}`], 1);
     }

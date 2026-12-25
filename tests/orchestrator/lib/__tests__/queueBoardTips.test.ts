@@ -2714,6 +2714,7 @@ describe('The Learn coach', () => {
     resetBoardWindow();
     version += 1;
     history.replaceState(null, '', `/${hash}`);
+    let swapped = false;
     mountBoard({
       scripts: ['../lib/demoOffer.js', '../lib/queueDecisions.js', ...BOARD_SCRIPTS],
       before: () => {
@@ -2726,6 +2727,7 @@ describe('The Learn coach', () => {
             set: (v) => {
               coach = v;
               v.LEARN.lessons = examples();
+              swapped = true;
             },
           });
         for (const [k, v] of Object.entries(stored)) localStorage.setItem(k, v);
@@ -2736,6 +2738,8 @@ describe('The Learn coach', () => {
         };
       },
     });
+    // Without this the tests would run on the real course and fail far from the cause.
+    if (!realLessons && !swapped) throw new Error('learn.js did not set window.QueueLearn while it loaded, so the example lessons are not in place');
     await settle();
   }
   /** The page again with the address and the storage it has now, as location.reload() gives it. */

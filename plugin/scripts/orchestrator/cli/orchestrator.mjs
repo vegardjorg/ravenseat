@@ -17,7 +17,7 @@ import path from 'node:path';
 
 import {
   a, autoAcceptIn, autoAcceptRules, CONFIG, CLI, CURSOR, cut, die, edit, F, FOLDER, FOLLOW_FILE, FOLLOW_REPORTS, GIT_ROOT, HO, KK,
-  KV, L, missionRef, parallelWarning, positional, pulseCursor, read, readCursor, require, val, values, WIDTH, withLock, write,
+  KV, L, missionRef, parallelWarning, positional, pulseCursor, read, readCursor, require, SF, val, values, WIDTH, withLock, write,
 } from './context.mjs';
 import { cloudPulseLines } from './cloudParts.mjs';
 import { deliveryWarning, findSilent, findSpinning, findWithoutAgent, loadSlotsLine, measureLoad } from './tracks.mjs';
@@ -148,7 +148,7 @@ export function followCommand() {
     if (!file) die(`Use: ${CLI} follow add --file <json>`);
     let input;
     try {
-      input = JSON.parse(fs.readFileSync(file, 'utf8'));
+      input = SF.parseJson(fs.readFileSync(file, 'utf8'));
     } catch (e) {
       die(`Could not read ${file}: ${e?.message ?? e}`);
     }

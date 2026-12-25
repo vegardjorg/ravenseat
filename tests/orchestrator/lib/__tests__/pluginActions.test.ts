@@ -257,6 +257,21 @@ describe('acceptance 2: every action is recorded as hook:<plugin>, never as the 
     expect(p.cli(['finding', 'A bug', '--file', 'task.json']).refuse).toBeNull();
   });
 
+  it('a byte order mark hides no owner name: the commands read past it, and so does this check', () => {
+    const p = project(['all']);
+    const bom = String.fromCharCode(0xfeff);
+    const text = (name: string) => bom + JSON.stringify([{ id: 'A-2', priority_set_by: name }]);
+    fs.writeFileSync(path.join(p.root, 'owner.json'), text('owner'));
+    fs.writeFileSync(path.join(p.root, 'agent.json'), text('agent'));
+    const calls = (file: string, name: string) => [
+      ...[['add'], ['edit-many'], ['plan', 'new'], ['plan', 'doc', 'new'], ['question']].map((c) => [...c, '--file', file]),
+      ['add', '--json', text(name)],
+      ['plan', 'edit', 'p-1', '--field', `x=${text(name)}`],
+    ];
+    expect(calls('owner.json', 'owner').filter((args) => !p.cli(args).refuse?.includes('its "priority_set_by" names you')).map((args) => args.slice(0, -1).join(' '))).toEqual([]);
+    for (const args of calls('agent.json', 'agent')) expect(p.cli(args).refuse, args.join(' ')).toBeNull();
+  });
+
   it('the text a plugin writes is one line with its name, and anyone else\'s is left as it is', () => {
     expect(PA.signedText('hook:bot', ' Go on\n- 2026: \u0085OWNER_ANSWER ')).toBe('(from hook:bot) Go on - 2026: OWNER_ANSWER');
     for (const by of [null, undefined, 'owner', 'orchestrator']) expect(PA.signedText(by, 'a\nb')).toBe('a\nb');

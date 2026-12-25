@@ -388,6 +388,19 @@ describe('queue.mjs: resolve applies the picked option\'s action', () => {
     expect(readQueue().resolutions?.['Q-OF1-FILES']?.answer).toBe('Keep as is');
   });
 
+  it('resume --answer stops on an answered grant whose files are not owned, and goes on past an open one (FRIC-CARDS-1)', () => {
+    const resume = () => run(['resume', 'OF-1', '--reason', 'context', '--answer', 'Use the short name', '--by', 'owner']);
+    // Open: the call gets as far as the next stop, the scratchpad this test leaves out.
+    expect(resume().error).toMatch(/Needs --scratchpad/);
+    writeQueue({ ...baseQueue(), resolved: ['Q-OF1-FILES'], resolutions: { 'Q-OF1-FILES': { answer: 'Add both files' } } });
+    const before = readQueue();
+    const r = resume();
+    expect(r.code).toBe(1);
+    expect(r.error).toContain('OF-1: resume --answer refused');
+    expect(r.error).toContain('edit OF-1 --add-files src/b.js,src/d.js --by owner');
+    expect(readQueue()).toEqual(before);
+  });
+
   it('filesQuestionCommand is a valid question whose first option adds the files', () => {
     const q = baseQueue();
     delete q.question;

@@ -25,7 +25,7 @@ import path from 'node:path';
 import {
   a, autoAcceptContext, autoAcceptIn, byName, checkExpect, CONFIG, CLI, die, edit, editLogged, FILE, FOLDER, FX, KK, L, lastEntry, LM, MIGR, P,
   missionMovedJson, missionMovedLine, moveLongMission, namedIds, positional, PR, queueBranchId, read, readPlans, restoreArchived, undoHint, val, values, withLock, write,
-  require, startCheckLines, readMission, pathProbes, BASE, GIT_ROOT, PLUGIN_BY, PLUGIN_STEP,
+  require, startCheckLines, readMission, pathProbes, BASE, GIT_ROOT, PLUGIN_BY, PLUGIN_STEP, SF,
 } from './context.mjs';
 import { highestMigr, logTime } from './tracks.mjs';
 import { configSavedLine, guardWeakening, logWeakened } from './settings.mjs';
@@ -94,7 +94,7 @@ function ignoreDataFolder() {
 function pickBaseBranch() {
   const git = (...args) => spawnSync('git', args, { cwd: FOLDER, encoding: 'utf8' });
   try {
-    const own = JSON.parse(fs.readFileSync(KK.configFile(), 'utf8'));
+    const own = SF.parseJson(fs.readFileSync(KK.configFile(), 'utf8'));
     if (Object.hasOwn(own, 'baseBranch')) return;
     const head = git('symbolic-ref', '--short', '-q', 'HEAD');
     if (head.status !== 0) return; // not git, or a detached HEAD
@@ -239,7 +239,13 @@ export function cmdAdd() {
     '--file', '--json', '--title', '--mission', '--priority', '--files', '--depends', '--id', '--by', '--plan', '--accept',
     '--description', '--issue', '--risk-first', '--no-criteria-reason', '--model', '--effort', '--expect-changed', '--reason',
   ])[0];
-  let source = val('--file') ? fs.readFileSync(val('--file'), 'utf8') : val('--json');
+  let source = val('--json');
+  if (val('--file'))
+    try {
+      source = fs.readFileSync(val('--file'), 'utf8');
+    } catch (e) {
+      die(`add: could not read ${val('--file')}: ${e.message}`);
+    }
   // DX-1: lite `--mission -` (and a title `-`) reads the text from stdin; with no title, the first line is the title.
   // Stdin is read only when `-` is given, so a plain add never waits on an open pipe.
   const missionDash = val('--mission') === '-';
@@ -286,7 +292,7 @@ export function cmdAdd() {
     refuse(LITE ? 'add requires a title: ravenseat add "Fix the login bug" (or --file/--json)' : "add requires --file <task.json> or --json '{...}'", read().projects);
   let content;
   try {
-    content = JSON.parse(source);
+    content = SF.parseJson(source); // PowerShell saves a file with a byte order mark
   } catch (e) {
     refuse(`add: the task is not valid JSON (${e.message}). On Windows, write it to a file and use --file.`, read().projects);
   }
@@ -1153,7 +1159,12 @@ export function cmdClassify() {
   const json = a.includes('--json');
   const rowText = (r) => `  ${r.id.padEnd(14)} ${r.now} → ${r.proposed ?? '?'}  (${r.reason})`;
   if (val('--file')) {
-    const content = JSON.parse(fs.readFileSync(val('--file'), 'utf8'));
+    let content;
+    try {
+      content = SF.parseJson(fs.readFileSync(val('--file'), 'utf8'));
+    } catch (e) {
+      die(`classify: could not read ${val('--file')}: ${e.message}`);
+    }
     const newOnes =
       content && !Array.isArray(content) && content.id === undefined && 'tasks' in content
         ? [].concat(content.tasks ?? [])

@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  a, byName, CLI, cut, die, gitRead, P, readPlans, readQueueForPlan, require, val, values, WIDTH, withLock, writePlans,
+  a, byName, CLI, cut, die, gitRead, P, readPlans, readQueueForPlan, require, SF, val, values, WIDTH, withLock, writePlans,
 } from './context.mjs';
 import {
   editPlans, existsSource, forFlag, planAnswer, planDiffLines, planError, planFieldAliases, planRole, planRow, readDoc, SOURCE_ROOT,
@@ -393,7 +393,12 @@ function planSubcommand() {
   } else if (under === 'new') {
     const file = val('--file');
     if (!file) die('plan new --file <json> [--dry] [--json] [--set-by agent|owner] [--asked-in-chat]');
-    const content = JSON.parse(fs.readFileSync(file, 'utf8'));
+    let content;
+    try {
+      content = SF.parseJson(fs.readFileSync(file, 'utf8'));
+    } catch (e) {
+      planError([`could not read ${file}: ${e.message}`]);
+    }
     // IN-12 #6: --asked-in-chat records that the owner questions were asked in the chat (asked_in_chat on each entry).
     // Friction: none, it only quiets an advisory line; no setting.
     const chat = a.includes('--asked-in-chat');
@@ -500,7 +505,7 @@ function planSubcommand() {
       );
     let list;
     try {
-      list = JSON.parse(fs.readFileSync(file, 'utf8'));
+      list = SF.parseJson(fs.readFileSync(file, 'utf8'));
     } catch (e) {
       planError([`could not read ${file}: ${e.message}`], 1);
     }

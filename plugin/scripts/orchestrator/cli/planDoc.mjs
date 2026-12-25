@@ -13,7 +13,7 @@
 
 import fs from 'node:fs';
 
-import { a, byName, cut, die, P, readPlans, readQueueForPlan, val, values, WIDTH } from './context.mjs';
+import { a, byName, cut, die, P, readPlans, readQueueForPlan, SF, val, values, WIDTH } from './context.mjs';
 import {
   docFindingsLine, editPlans, existsSource, planAnswer, planDiffLines, planError, planRole, readDoc,
 } from './planShared.mjs';
@@ -125,7 +125,12 @@ function docRow(d) {
 function readDocFile() {
   const file = val('--file');
   if (!file) die('plan doc new --file <json> [--dry] [--json] [--set-by agent|owner]');
-  const content = JSON.parse(fs.readFileSync(file, 'utf8'));
+  let content;
+  try {
+    content = SF.parseJson(fs.readFileSync(file, 'utf8'));
+  } catch (e) {
+    planError([`could not read ${file}: ${e.message}`]);
+  }
   return Array.isArray(content) ? content : [content];
 }
 export function planDoc(json) {

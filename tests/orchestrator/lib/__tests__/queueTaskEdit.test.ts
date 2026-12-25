@@ -10,6 +10,8 @@
 // =============================================================
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { boardOpen, keyFileArgs } from './boardKey';
+import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
@@ -51,6 +53,93 @@ const task = (id: string, status: string, extra: Partial<Task> = {}): Task => ({
   owner_db: [],
   shared_patch: [],
   ...extra,
+});
+
+// FAULT-BOM-1: PowerShell 5.1 starts a UTF-8 file with a byte order mark, and a file can be cut or not be JSON at all.
+describe('queue.mjs: a JSON file the user saved', () => {
+  const QUEUE_MJS = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
+  const BOM = String.fromCharCode(0xfeff);
+  const NEW = { id: 'EX-2', title: 'A small thing', mission: 'Change one line.', class: 'K', domain: 'docs', project: 'example' };
+  /** One command on in.json in a temporary queue of its own, so the commands run side by side. */
+  const call = async (args: string[], text: string, config = '{ "features": { "follow": true } }', prepare?: (folder: string) => void) => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-json-file-'));
+    try {
+      seedQueue(folder, { tasks: [task('EX-1', 'waiting', { domain: 'docs', project: 'example', mission: 'm' })] });
+      const conf = path.join(folder, 'queue.config.json');
+      fs.writeFileSync(conf, config);
+      const file = path.join(folder, 'in.json');
+      fs.writeFileSync(file, text);
+      prepare?.(folder);
+      const env = cleanEnvNoGit({ QUEUE_ROOT: folder, QUEUE_FOLDER: folder, QUEUE_CONFIG: conf, QUEUE_GIT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') });
+      const r = await new Promise<{ code: number | null; out: string }>((done) => {
+        const p = spawn(process.execPath, [QUEUE_MJS, ...args.map((x) => (x === 'FILE' ? file : x))], { cwd: folder, env, windowsHide: true });
+        let out = '';
+        p.stdout.on('data', (d) => (out += d));
+        p.stderr.on('data', (d) => (out += d));
+        p.on('close', (code) => done({ code, out }));
+      });
+      return { ...r, tasks: JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks as Task[], config: fs.readFileSync(conf, 'utf8') };
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  };
+  /** Every command that reads such a file, and what a good one may hold. */
+  const COMMANDS: [string[], unknown][] = [
+    [['add', '--file', 'FILE'], NEW],
+    [['classify', '--file', 'FILE'], { tasks: [NEW] }],
+    [['edit-many', '--file', 'FILE'], [{ id: 'EX-1', batched: true }]],
+    [['focus', 'save', '--file', 'FILE'], {}],
+    [['plan', 'new', '--file', 'FILE'], []],
+    [['plan', 'prioritize-many', '--file', 'FILE'], []],
+    [['plan', 'capture', '--file', 'FILE'], { title: 'An idea' }],
+    [['plan', 'propose', 'PL-1', '--file', 'FILE'], {}],
+    [['plan', 'doc', 'new', '--file', 'FILE'], []],
+    [['question', '--file', 'FILE'], {}],
+    [['follow', 'add', '--file', 'FILE'], {}],
+  ];
+
+  it('with a byte order mark it is read, and the task in it is added', async () => {
+    const all = await Promise.all(COMMANDS.map(([args, value]) => call(args, BOM + JSON.stringify(value))));
+    all.forEach((r, i) => expect(r.out, COMMANDS[i][0].join(' ')).not.toMatch(/could not read|not valid JSON|SyntaxError|\n {4}at /i));
+    expect(all[0].code, all[0].out).toBe(0);
+    expect(all[0].tasks.map((t) => t.id)).toEqual(['EX-1', 'EX-2']);
+    expect(all[2].code, all[2].out).toBe(0);
+    expect(all[2].tasks[0].batched).toBe(true);
+  }, 60_000);
+
+  it('a broken or missing one gives one plain sentence and exit 1, never a stack trace, and changes nothing', async () => {
+    const missing = COMMANDS.map(([args]) => args.map((x) => (x === 'FILE' ? 'gone.json' : x)));
+    const runs = [...COMMANDS.map(([args]) => [args, '{"id": "EX-2",'] as const), ...missing.map((args) => [args, ''] as const), [['edit-many', '--file', 'FILE', '--json'], '{'] as const];
+    const all = await Promise.all(runs.map(([args, text]) => call([...args], text)));
+    all.forEach((r, i) => {
+      const what = `${runs[i][0].join(' ')}\n${r.out}`;
+      expect(r.code, what).toBe(1);
+      expect(r.out, what).toMatch(/could not read .*\.json: |the task is not valid JSON \(/i);
+      expect(r.out, what).not.toMatch(/SyntaxError|\n {4}at |node:internal/);
+      expect(r.tasks.map((t) => t.id)).toEqual(['EX-1']);
+    });
+    expect(JSON.parse(all.at(-1)!.out)).toMatchObject({ ok: false, error: [expect.stringMatching(/could not read/)] });
+  }, 60_000);
+
+  it('a project config with a byte order mark is read by the commands that change it', async () => {
+    const r = await call(['cloud', 'off'], '', `${BOM}{ "baseBranch": "trunk" }\n`);
+    expect(r.code, r.out).toBe(0);
+    expect(JSON.parse(r.config)).toMatchObject({ baseBranch: 'trunk', features: { cloud: false } });
+    // checks packs --apply (checks.mjs ownConfig).
+    const packs = await call(['checks', 'packs', '--apply'], '', `${BOM}{ "baseBranch": "trunk" }\n`, (folder) =>
+      fs.writeFileSync(path.join(folder, 'package.json'), '{ "dependencies": { "next": "1.0.0" } }'),
+    );
+    expect(packs.code, packs.out).toBe(0);
+    expect(JSON.parse(packs.config)).toMatchObject({ baseBranch: 'trunk', review: { packs: expect.arrayContaining(['nextjs']) } });
+    // A first init in a repo on master (tasks.mjs pickBaseBranch).
+    const init = await call(['init'], '', `${BOM}{ "mode": "lite" }\n`, (folder) => {
+      fs.rmSync(path.join(folder, 'queue.json'));
+      copyRepo(folder, { branch: 'master', files: {} });
+    });
+    expect(init.code, init.out).toBe(0);
+    expect(init.out).toContain('Base branch: master');
+    expect(JSON.parse(init.config)).toEqual({ mode: 'lite', baseBranch: 'master' });
+  }, 60_000);
 });
 
 describe('the rules (pure)', () => {

@@ -118,6 +118,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - On a Codex or Antigravity host, a push in the arguments of an unknown tool and a search that finds a queue file by an unusual pattern are recognized in more forms
 - A Codex or Antigravity session can no longer give your approval: owner calls, plugin powers and settings that weaken a guard are refused there, and you give them on the board or in your own terminal.
 - A Codex or Antigravity session can no longer share the queue files through a check, let agents read a no-read path again, set a key finding aside or write your name in a command's JSON, and after `orchestrator stop` a program nobody can place does not become the Claude Code host or make your calls.
+- A devil's advocate answer with an objection line that cannot be read is refused instead of losing that objection, and the check of who last ran the orchestrator also looks in the project's own checkout.
 
 ### Added
 - A hook can be a plugin in its own folder with a title, version, events and the environment names it needs; `ravenseat plugins` lists them and turns them on and off, and `ravenseat hooks --help` now answers.

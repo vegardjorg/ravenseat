@@ -42,7 +42,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { a, CONFIG, CLI, die, edit, FILE, FOLDER, KK, LM, MAIN_TREE, read, require } from './context.mjs';
+import { a, CONFIG, CLI, die, edit, FILE, FOLDER, KK, LM, MAIN_TREE, read, require, SF } from './context.mjs';
 import { addTask, ensureProject, PROJECT, readFacts } from './kickstart.mjs';
 import { ciParityFacts, guardById, guardRecord, guardsBoard, ledgerScan } from './inspection.mjs';
 import { allowlistFacts, broadFacts, gitignoreFacts, lockfileFacts, mcpFacts, unrunnableGates } from './doctorBaseline.mjs';
@@ -591,7 +591,7 @@ function setMode(mode) {
 function ownConfig(file) {
   if (!fs.existsSync(file)) return {};
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
+    return SF.parseJson(fs.readFileSync(file, 'utf8'));
   } catch (e) {
     return die(`queue.config.json does not parse (${e.message}). Nothing written.`);
   }

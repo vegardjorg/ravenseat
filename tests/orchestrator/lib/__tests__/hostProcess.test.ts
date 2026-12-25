@@ -6,12 +6,19 @@
 // whether it is recorded); the other lists are written by hand in the shape readProcesses returns. No process is started
 // here. The claim rules on top are in clientContract.test.ts, and the real walk through the CLI in stallWatch.e2e.test.ts.
 // =============================================================
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const HP = require('../../../../plugin/scripts/orchestrator/lib/hostProcess.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { HOST_MARKER } = require('../../../../plugin/scripts/orchestrator/lib/agentPushBlock.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { roots } = require('../../../../plugin/scripts/orchestrator/lib/projectRoot.js');
 
 type Row = { name: string; cmd?: string; started?: number };
 /** A chain, nearest first: each row's parent is the next one, and the last one's parent (pid 1) has exited. */
@@ -165,7 +172,7 @@ describe('which program is a client', () => {
     expect(above({ name: 'bash', cmd: '-bash' }, { name: 'sshd' }, { name: 'sshd' }, INIT)).toEqual({ clients: [], complete: true });
     expect(above({ name: 'bash', cmd: '-bash' }, { name: 'sshd-session' }, { name: 'sshd' }, INIT)).toEqual({ clients: [], complete: true });
     // Today's rule: the tmux server's parent is systemd, not the terminal that shows it. It counts only while another
-    // client is the recorded host, and the refusal then names 'ravenseat orchestrator stop'.
+    // client is the recorded host (the refusal then names 'ravenseat orchestrator stop'), or was the last one before a stop.
     expect(above({ name: 'bash', cmd: '-bash' }, { name: 'tmux: server', cmd: 'tmux' }, INIT)).toEqual({ clients: [], complete: false });
     expect(above({ name: 'bash' }, { name: 'codex' }, { name: 'tmux: server', cmd: 'tmux' }, INIT)).toEqual({ clients: ['codex'], complete: false });
   });
@@ -206,6 +213,34 @@ describe('a claim to be Claude Code after "orchestrator stop"', () => {
     for (const answer of failed) {
       expect(() => claim(UNCLEAR[0], () => ask(answer)), JSON.stringify(answer)).toThrow(/^Git cannot say who the last recorded host was.*"git status"/);
       expect(claim(above(BASH, CLAUDE, WT), () => ask(answer))).toBe('claude');
+    }
+  });
+
+  it('a first checkout outside any repo (QUEUE_GIT) does not hide the marker of the main checkout, and its line counts through a link too', () => {
+    const gitBefore = process.env.QUEUE_GIT;
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-marker-'));
+    try {
+      const folder = path.join(root, 'real', 'q');
+      fs.mkdirSync(folder, { recursive: true });
+      fs.symlinkSync(path.join(root, 'real'), path.join(root, 'link'), 'junction');
+      const git = (_: string, args: string[]) =>
+        args[1] === '/outside' ? { status: 128, stderr: 'fatal: not a git repository (or any of the parent directories): .git\n' } : { status: 0, stdout: `${root}\n` };
+      const left = (cwd: string | string[], own: string) => CL.otherHostMarker({ cwd, folder: own, git }) !== null;
+      fs.writeFileSync(path.join(root, HOST_MARKER), `x\n${path.join(folder, 'orchestrator.json')}\n`);
+      expect(left('/outside', folder)).toBe(false);
+      expect(left(['/outside', '/repo'], folder)).toBe(true);
+      expect(left('/repo', path.join(root, 'link', 'q'))).toBe(true);
+      expect(left('/repo', path.join(root, 'real', 'other'))).toBe(false);
+      // Without a list: the default asks QUEUE_GIT first, then the main checkout.
+      process.env.QUEUE_GIT = '/outside';
+      const asked: string[] = [];
+      const found = CL.otherHostMarker({ folder, git: (cmd: string, args: string[]) => (asked.push(args[1]), git(cmd, args)) });
+      expect(asked).toEqual(['/outside', roots().main]);
+      expect(found).toMatchObject({ file: path.join(root, HOST_MARKER) });
+    } finally {
+      if (gitBefore === undefined) delete process.env.QUEUE_GIT;
+      else process.env.QUEUE_GIT = gitBefore;
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 });

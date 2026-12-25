@@ -17,7 +17,7 @@ import path from 'node:path';
 
 import {
   a, autoAcceptContext, autoAcceptRules, autoCleanFocus, CLI, CONFIG, cut, die, edit, FOLDER, focusCleanOut, GIT_ROOT, HERE, L, positional,
-  PR, PREFIX, queueBranchId, read, require, val, WIDTH,
+  PR, PREFIX, queueBranchId, read, require, SF, val, WIDTH,
 } from './context.mjs';
 import { guardWeakening, logWeakened } from './settings.mjs';
 import { captureOn, draftFromAnswer, notFromTrack, writeProposal } from './catalog.mjs';
@@ -546,7 +546,11 @@ export function cmdQuestion() {
     // OWN-APPLY: the options' actions (lib/questionActions.js) are kept out of setQuestion and written here.
     const wanted = {};
     if (file) {
-      input = JSON.parse(fs.readFileSync(file, 'utf8'));
+      try {
+        input = SF.parseJson(fs.readFileSync(file, 'utf8'));
+      } catch (e) {
+        die(`question: could not read ${file}: ${e.message}`);
+      }
       if (input && typeof input === 'object' && !Array.isArray(input))
         for (const [qid, s] of Object.entries(input))
           if (s && typeof s === 'object' && !Array.isArray(s) && Object.hasOwn(s, 'actions')) {

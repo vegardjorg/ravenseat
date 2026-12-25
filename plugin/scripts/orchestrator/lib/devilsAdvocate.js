@@ -99,14 +99,21 @@ const oneLine = (s) => {
   return t.length > LINE_MAX ? `${t.slice(0, LINE_MAX - 1)}…` : t;
 };
 
+/** The word before the first colon or dash, or right before a full stop with text after it: "Third objection: ...". */
+const OBJECTION_HEAD = /^[^:–—]*\bobjections?\b(?:[^:–—]*[:–—]|\s+-\s|\s*[.)]\s+\S)/i;
+/** Does a line parseAnswer cannot read look like an objection: the word with a number, first on the line, or as its heading? */
+const looksLikeObjection = (l) => /objection/i.test(l) && (/\p{N}/u.test(l) || /^\W*objection/i.test(l) || OBJECTION_HEAD.test(l));
+
 /**
  * The agent's answer. One to OBJECTIONS OBJECTION lines, numbered from 1 without a gap, each once, and one CHEAPEST TEST
- * line, each with text; other lines are ignored. Any case; "**OBJECTION 1:**" is read too.
+ * line, each with text; other lines are ignored. Any case; "**OBJECTION 1:**" is read too. A line that looks like an
+ * objection but cannot be read ("### OBJECTION 3: ...", "Third objection: ...") is an error, so none is dropped without a word.
  * @returns {{ objections: string[], test: string|null, error: string[] }}
  */
 function parseAnswer(text) {
   const found = new Map();
   const tests = [];
+  const unread = [];
   for (const raw of String(text ?? '').split(/\r?\n/)) {
     const l = raw.replace(/\*\*/g, '').replace(/^\s*[-*]\s+/, '').trim();
     const o = l.match(/^objection\s+(\d+)\s*[:.)-]\s*(.*)$/i);
@@ -118,11 +125,13 @@ function parseAnswer(text) {
     }
     const c = l.match(/^cheapest\s+test\s*[:.)-]\s*(.*)$/i);
     if (c) tests.push(oneLine(c[1]));
+    else if (looksLikeObjection(l.replace(/[*_`~]/g, ''))) unread.push(l);
   }
-  const error = [];
+  const error = unread.map((l) => `cannot read this line as an objection: "${l.length > 80 ? `${l.slice(0, 79)}…` : l}" (write "OBJECTION <n>: <text>")`);
   const objections = [];
-  if (!found.size) error.push(`no OBJECTION line: give one to ${OBJECTIONS}, numbered from 1`);
-  const last = Math.min(OBJECTIONS, Math.max(0, ...found.keys()));
+  if (!found.size && !unread.length) error.push(`no OBJECTION line: give one to ${OBJECTIONS}, numbered from 1`);
+  // Only a number that fits says how many there should be: "OBJECTION 4" alone does not make 1 to 3 missing.
+  const last = Math.max(0, ...[...found.keys()].filter((n) => n <= OBJECTIONS));
   for (let n = 1; n <= last; n++) {
     const list = found.get(n) ?? [];
     if (list.length !== 1 || !list[0]) error.push(`OBJECTION ${n} must be there once, with text`);

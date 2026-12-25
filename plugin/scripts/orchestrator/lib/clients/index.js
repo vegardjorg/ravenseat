@@ -207,14 +207,23 @@ function claimRefusal(above, recorded, marker) {
  * the queue's cursor; a queue's line goes when Claude Code or the owner's own terminal takes over there). So Claude Code as
  * the last host leaves no line. A marker that cannot be read, or names no queue, counts. Without a git repo none was written;
  * any other failure of git counts, since then nobody knows. Git's own variables are left out, so they cannot point it at
- * another repo.
+ * another repo. QUEUE_GIT is the caller's word too, so the marker of the project's own main checkout is asked beside it.
  *
  * Limit: another queue of the repo that writes the marker after the stop drops the stopped queue's line.
- * @param {{ cwd?: string, folder?: string, git?: typeof import('node:child_process').spawnSync }} [o] cwd: the main checkout;
- *   folder: the queue's data folder; git: runs git (tests)
+ * @param {{ cwd?: string|string[], folder?: string, git?: typeof import('node:child_process').spawnSync }} [o] cwd: the
+ *   checkouts to ask (default: QUEUE_GIT and the main checkout); folder: the queue's data folder; git: runs git (tests)
  * @returns {{ why: string, file?: string }|null} why: words for the refusal; file: the marker
  */
-function otherHostMarker({ cwd = process.env.QUEUE_GIT ?? require('../projectRoot.js').roots().main, folder = require('../queueConfig.js').dataFolder(), git = require('node:child_process').spawnSync } = {}) {
+function otherHostMarker({ cwd = [process.env.QUEUE_GIT, require('../projectRoot.js').roots().main], folder = require('../queueConfig.js').dataFolder(), git = require('node:child_process').spawnSync } = {}) {
+  for (const tree of new Set([cwd].flat().filter(Boolean))) {
+    const found = markerIn(tree, folder, git);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** otherHostMarker for one checkout. */
+function markerIn(cwd, folder, git) {
   const path = require('node:path');
   const { GIT_ENV } = require('../gitHead.js');
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !GIT_ENV.includes(k.toUpperCase())));
@@ -225,8 +234,9 @@ function otherHostMarker({ cwd = process.env.QUEUE_GIT ?? require('../projectRoo
   const marked = { why: 'the last recorded host was another client', file };
   try {
     const cursors = require('node:fs').readFileSync(file, 'utf8').split(/\r?\n/).slice(1).filter(Boolean);
-    const own = path.resolve(folder, 'orchestrator.json');
-    return !cursors.length || cursors.some((cursor) => path.relative(own, path.resolve(cursor)) === '') ? marked : null;
+    // By folder, since the stop removed the cursor itself: a junction or a short Windows path is still the same folder.
+    const { samePath } = require('../projectRoot.js');
+    return !cursors.length || cursors.some((cursor) => samePath(path.dirname(cursor), folder)) ? marked : null;
   } catch (e) {
     return e?.code === 'ENOENT' ? null : marked;
   }
