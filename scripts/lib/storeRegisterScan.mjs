@@ -152,7 +152,7 @@ export const ELSEWHERE = {
   'MEMORY.md': "Claude Code's auto-memory index", 'SKILL.md': 'a skill folder of the plugin', 'mission-template.md': 'docs/queue in the tree',
   'stack.md': 'docs/queue/catalog in the tree', 'reuse.md': 'docs/queue/catalog in the tree',
   // A track's scratchpad and a review package folder: generic names, so each is excused only in the scripts that use it.
-  'track-result.md': ['a track scratchpad', ['cli/ask.mjs', 'cli/draftResult.mjs', 'lib/clients/antigravity/index.js', 'lib/clients/codex/index.js', 'lib/logic/attempt.js', 'lib/logic/resume.js', 'lib/tidy.js', 'lib/trackLauncher.js']],
+  'track-result.md': ['a track scratchpad, or its copy inside mission/tracks/<id>/ (family missions, lib/scratchRoots.js)', ['cli/ask.mjs', 'cli/draftResult.mjs', 'lib/clients/antigravity/index.js', 'lib/clients/codex/index.js', 'lib/logic/attempt.js', 'lib/logic/resume.js', 'lib/scratchRoots.js', 'lib/tidy.js', 'lib/trackLauncher.js']],
   'gates.log': ['a track scratchpad (cli/draftResult.mjs --log default)', ['cli/draftResult.mjs']],
   'judgement.json': ["a track scratchpad, read beside the track's report (cli/merge/receive.mjs)", ['cli/merge/receive.mjs']],
   'bundle.md': ['an ask bundle in the scratchpad (cli/ask.mjs)', ['cli/ask.mjs']],
