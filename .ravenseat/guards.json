@@ -2062,6 +2062,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-74",
+      "title": "No unnamed scratchpad passed on",
+      "explain": "A command that starts tasks gets a --scratchpad only when the user named one, so tasks keep their saved folder.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "a command that passes one task's saved folder on as a named --scratchpad, which moves every task the next command starts"
+      },
+      "command": "npm run test:guards",
+      "task": "GATE-42",
+      "built": "2026-12-25",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
