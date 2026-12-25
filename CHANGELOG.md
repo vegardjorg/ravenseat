@@ -89,6 +89,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A track report keeps wiring, known-bug and evidence lines whose code compares a status, and a batch run with a red gate beside a stalled one counts as red and names the red gate.
 - `hooks.log` gets every line the Jira and Linear plugins have for you, once each, also when several come at one look or the cause changes while the service is down, and no line quotes an issue's text or a login.
 - `--help` after a script such as `ravenseat prepush` or `ravenseat takeover` prints its help and starts nothing, a task handed in with `ravenseat deliver` shows up in `ravenseat deliveries`, a plan is no longer "in queue" or "built" because of an agent check, and a Linear or Jira sync no longer gives a false control file warning.
+- The pulse says when a task was handed in with `ravenseat deliver` instead of naming a report that may not exist, and the help for `finding` and `draft-result` each shows its own text.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.

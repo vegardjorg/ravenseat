@@ -286,7 +286,7 @@ describe('GET /api/state?version=&delta=1 (the poll, BOARD-LAZY-LOAD-2)', () => 
     expect(b.get(`/api/state${query(version)}&delta=1`)).toMatchObject({ data: { title: 'v5' } });
   });
 
-  // data/state.mjs puts notBuilding and catalogGroups on after it takes its version.
+  // data/state.mjs takes its version after both fields are set; this holds the route's own hash of them (api/views.mjs).
   it.each(['notBuilding', 'catalogGroups'])('%s changed under the same state version: a new version, and the page never keeps the old entries', async (field) => {
     const b = board(stateOf({ [field]: ['one'] }));
     const first = b.get('/api/state');
