@@ -7,7 +7,7 @@
 // nowhere else; (5) a missing permission, an ended token and a workflow without the step give one line each; (6) Jira down:
 // the newest state is kept and sent later; (7) an issue of jira-sync is left alone, and the other way round. Unit level: a
 // fake Jira, a fake command line and a fake clock, no child process and no network. The real script with the real command
-// line is in tests/orchestrator/__tests__/jiraPluginFlow.test.ts.
+// line is one test in queueProposals.test.ts.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
