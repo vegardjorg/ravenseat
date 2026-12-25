@@ -200,6 +200,47 @@ describe('the checks before a task starts, at add and start', () => {
     expect(fs.existsSync(path.join(root, 'prompt-D2.md'))).toBe(false);
   });
 
+  // e2e-ok: the folder is chosen in start and fill themselves, so only the real commands show a restart keeps it
+  it('start, fill and fill --ids keep the folder saved on the task, and only a task without one gets the default (SCRATCH-OUT-TEMP)', () => {
+    const p = setup({}, { dataInRepo: true });
+    const root = path.join(p.repo, 'scripts', '.queue', 'mission', 'tracks');
+    const saved = (id: string) => path.join(p.tmp, `saved-${id}`);
+    const scratchOf = (id: string) => p.tasks().find((x) => x.id === id)!.scratchpad;
+    const task = (id: string, extra = {}) => ({
+      id, title: `Task ${id}`, domain: id.toLowerCase(), class: 'K', value: 5, content_min: 90, mission: `Do ${id}.${FP_NONE}`, owned_files: [`src/${id}.ts`], new_files: [`src/${id}.ts`], ...extra,
+    });
+    for (const id of ['S1', 'S2', 'S3', 'S4']) {
+      const added = p.run('add', '--approved', '--json', JSON.stringify(task(id)));
+      expect(added.code, added.error).toBe(0);
+    }
+    const file = path.join(p.repo, 'scripts', '.queue', 'queue.json');
+    const queue = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const t of queue.tasks) if (t.id !== 'S4') t.scratchpad = saved(t.id);
+    queue.limits = { ...queue.limits, maxConcurrent: 5 }; // room for all four
+    fs.writeFileSync(file, JSON.stringify(queue));
+
+    const s = p.run('start', 'S1', '--force');
+    expect(s.code, s.error).toBe(0);
+    expect(scratchOf('S1')).toBe(saved('S1'));
+    expect(fs.existsSync(path.join(saved('S1'), 'prompt-S1.md')), s.out).toBe(true);
+
+    const one = p.run('fill', '--ids', 'S2');
+    expect(one.code, one.error).toBe(0);
+    expect(scratchOf('S2')).toBe(saved('S2'));
+    expect(fs.readFileSync(path.join(saved('S2'), 'prompt-S2.md'), 'utf8')).toContain(`--scratchpad "${saved('S2')}"`);
+
+    // One fill, two folders: each prompt in its own task's, and queue-fill.json names both.
+    const rest = p.run('fill');
+    expect(rest.code, rest.error).toBe(0);
+    expect(scratchOf('S3')).toBe(saved('S3'));
+    expect(scratchOf('S4')).toBe(root);
+    expect(fs.existsSync(path.join(saved('S3'), 'prompt-S3.md')), rest.out).toBe(true);
+    expect(fs.existsSync(path.join(root, 'prompt-S4.md')), rest.out).toBe(true);
+    expect(fs.readdirSync(root).filter((f) => f.startsWith('prompt-'))).toEqual(['prompt-S4.md']);
+    const filled = JSON.parse(fs.readFileSync(path.join(root, 'queue-fill.json'), 'utf8'));
+    expect(filled.track.map((x: { id: string }) => x.id).sort()).toEqual(['S3', 'S4']);
+  }, 120_000);
+
   it('start.uncommittedCheck: an owned file uncommitted in the main tree refuses start by default; false starts it (off switch)', () => {
     const k = { id: 'K1', title: 'A small task', domain: 'docs', class: 'K', value: 5, content_min: 90, mission: 'Edit README.md.', owned_files: ['README.md'] };
     for (const off of [false, true]) {

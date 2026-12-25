@@ -29,7 +29,7 @@ import path from 'node:path';
 
 import { a, BASE, branchFor, CLI, die, git, MIGR, PREFIX, positional, read, require, TIME_LOG, val, values } from './context.mjs';
 import { trackBranchHere } from './taskEdit.mjs';
-import { DEFAULT_SCRATCH, isDefaultScratch, namedScratch, scratchpadFor, workRootFor } from './tracks.mjs';
+import { keepResult, namedScratch, scratchpadFor, workRootFor } from './tracks.mjs';
 
 const DR = require('./lib/draftResult.js');
 
@@ -47,27 +47,6 @@ function trackFolder(root, id) {
     if (m && Number(m[1]) > best.round) best = { round: Number(m[1]), name: n };
   }
   return path.join(root, best.name);
-}
-
-/**
- * SCRATCH-OUT-TEMP: a copy of the result (and of handover.md, when the track wrote one) in the data folder, so a reboot
- * that clears the temp work folder loses neither. Written before the track's own file, so that one stays the newest
- * (cli/tracks.mjs withWorkRoot). Only for a folder named as the task's or its fix round's. A copy that fails is one line,
- * never a stop: the report itself is still written. `root` is for the tests.
- */
-export function keepInDataFolder(id, folder, text, root = DEFAULT_SCRATCH) {
-  const name = path.basename(folder);
-  if (name !== id && !(name.startsWith(`${id}-r`) && /^\d+$/.test(name.slice(id.length + 2)))) return;
-  const kept = path.join(root, name);
-  if (path.resolve(kept) === path.resolve(folder)) return;
-  try {
-    fs.mkdirSync(kept, { recursive: true });
-    const handover = path.join(folder, 'handover.md');
-    if (fs.existsSync(handover)) fs.writeFileSync(path.join(kept, 'handover.md'), fs.readFileSync(handover, 'utf8'));
-    fs.writeFileSync(path.join(kept, 'track-result.md'), text);
-  } catch (e) {
-    console.error(`Warning: no copy of the result in ${kept}: ${e?.code ?? e?.message ?? e}`);
-  }
 }
 
 function lines(text) {
@@ -184,8 +163,8 @@ export function cmdDraftResult() {
       }
     }
     fs.mkdirSync(folder, { recursive: true });
-    if (isDefaultScratch(o.scratchpad)) keepInDataFolder(id, folder, `${report.text}\n`);
     fs.writeFileSync(file, `${report.text}\n`);
+    keepResult(o, [file, path.join(folder, 'handover.md')]); // SCRATCH-OUT-TEMP
     console.log(`Report written: ${file}`);
     if (kept) console.log(DR.ADVICE.handKept(kept));
     console.log(report.result);

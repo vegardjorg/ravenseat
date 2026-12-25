@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, editLogged, FOLDER, git, GIT_ROOT, HELP, L, MAIN_TREE, MIGR, positional, read, require, ROOT, val } from '../context.mjs';
-import { attemptRows, gitLarge, gitShowAt, lastTrackReply, logTime, missionMark, readTimeLog, reviewReportsFor, scratchpadFor, taskAgents, trackReport } from '../tracks.mjs';
+import { attemptRows, gitLarge, gitShowAt, keepResult, lastTrackReply, logTime, missionMark, readTimeLog, reviewReportsFor, scratchpadFor, taskAgents, trackReport } from '../tracks.mjs';
 import { notBuildingLines } from '../notBuilding.mjs';
 import { stopOnDrift, stopOnMovedPin, stopOnOwnerRows } from './evidence.mjs';
 import {
@@ -282,6 +282,7 @@ export function receiveIntake() {
     const reply = lastTrackReply(taskAgents(o0));
     const found = trackReport(o0, [scratch, o0.scratchpad ?? null]);
     const file = found.report?.path && fs.existsSync(found.report.path) ? found.report.path : null;
+    keepResult(o0, [found.report?.path, found.handover?.path]); // here too: most of these ways end the receive below
     // AUD-B6-5: a report receive took in already, or one from before the last ravenseat resume, has been dealt with.
     // Never report_seen: the pulse saves it when it first lists the report, so it says "seen", not "dealt with".
     const fresh = !file || found.report.mtimeMs > dealtWith(o0);
@@ -323,6 +324,8 @@ export function receiveIntake() {
   const trackFound = reportRead?.found ?? trackReport(o0, [scratch, o0.scratchpad ?? null]);
   const reportPath = reportRead ? reportRead.file : trackFound.report?.path && fs.existsSync(trackFound.report.path) ? trackFound.report.path : null;
   const reportText = reportRead ? reportRead.text : reportPath ? fs.readFileSync(reportPath, 'utf8') : null;
+  // SCRATCH-OUT-TEMP: also a result the track wrote by hand (no draft-result) is kept in the data folder.
+  keepResult(o0, [trackFound.report?.path, trackFound.handover?.path]);
   // The rest of the pin: the task's active attempt as the queue has it now and the report just read (its time).
   let reportMtime = reportRead ? (reportRead.found.report?.mtimeMs ?? null) : null;
   try {

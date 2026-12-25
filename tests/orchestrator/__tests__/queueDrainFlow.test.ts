@@ -122,7 +122,14 @@ describe('the run.mjs fill sites with clients.codex.autoLaunch on', () => {
     const r = p.run('start', 'CXU');
     expect(r.code, r.all).toBe(0);
     expect(r.all).toContain('LAUNCHED CXU');
-    expect(fs.existsSync(path.join(p.folder, 'mission', 'tracks', 'prompt-CXU.md'))).toBe(true);
+    const kept = path.join(p.folder, 'mission', 'tracks');
+    expect(fs.existsSync(path.join(kept, 'prompt-CXU.md'))).toBe(true);
+    // The launched track works in its own folder in temp, and its mission names the same root.
+    const launch = JSON.parse(fs.readFileSync(path.join(kept, 'launch-CXU.json'), 'utf8'));
+    expect(path.basename(path.dirname(launch.scratchpad))).toBe('queue-track');
+    expect(launch.work_folder).toBe(path.join(launch.scratchpad, 'CXU'));
+    expect(path.dirname(launch.report_file)).toBe(launch.work_folder);
+    expect(fs.readFileSync(launch.prompt_file, 'utf8')).toContain(launch.scratchpad);
     expect(p.statusOf('CXU')).toBe('running');
   }, 120_000);
   const codexProject = () => {

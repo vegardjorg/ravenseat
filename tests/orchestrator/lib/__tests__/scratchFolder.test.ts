@@ -1,6 +1,6 @@
 // =============================================================
 // scratchFolder.test.ts: where prompts and results go when no scratchpad is named (SCRATCH-OUT-TEMP, cli/tracks.mjs
-// scratchpadFor, workRootFor, withWorkRoot; cli/draftResult.mjs keepInDataFolder). No process: the start that writes the
+// scratchpadFor, workRootFor, withWorkRoot; lib/scratchRoots.js keepCopies). No process: the start that writes the
 // prompt file, and git status after it, are in tests/orchestrator/__tests__/startChecksFlow.test.ts.
 // =============================================================
 import fs from 'node:fs';
@@ -15,13 +15,14 @@ const SR = require(`${ORCH}/lib/orchShellRule.js`) as any;
 const PS = require(`${ORCH}/lib/promptShape.js`) as any;
 const SF = require(`${ORCH}/lib/store/families.js`) as any;
 
+const SCR = require(`${ORCH}/lib/scratchRoots.js`) as any;
+const RS = require(`${ORCH}/lib/logic/resume.js`) as any;
+
 let T: any;
-let DR: any;
 let args: string[];
 let FOLDER: string;
 beforeAll(async () => {
   T = await import('../../../../plugin/scripts/orchestrator/cli/tracks.mjs');
-  DR = await import('../../../../plugin/scripts/orchestrator/cli/draftResult.mjs');
   ({ a: args, FOLDER } = (await import('../../../../plugin/scripts/orchestrator/cli/context.mjs')) as any);
 });
 
@@ -96,25 +97,45 @@ describe('the work folders of the tracks', () => {
 
 describe('the copy of a result in the data folder', () => {
   const kept = path.join(tmp, 'kept');
-  const work = (name: string) => {
-    const dir = path.join(tmp, 'work', name);
-    fs.mkdirSync(dir, { recursive: true });
-    return dir;
+  const from = path.join(tmp, 'work');
+  const written = (rel: string, text: string) => {
+    const file = path.join(from, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+    return file;
   };
+  const read = (rel: string) => fs.readFileSync(path.join(kept, ...rel.split('/')), 'utf8');
 
-  it('holds the result and the handover, for the task and for its fix round', () => {
-    fs.writeFileSync(path.join(work('A'), 'handover.md'), 'the handover\n');
-    DR.keepInDataFolder('A', work('A'), 'RESULT 1\n', kept);
-    DR.keepInDataFolder('A', work('A-r2'), 'RESULT 2\n', kept);
-    expect(fs.readFileSync(path.join(kept, 'A', 'track-result.md'), 'utf8')).toBe('RESULT 1\n');
-    expect(fs.readFileSync(path.join(kept, 'A', 'handover.md'), 'utf8')).toBe('the handover\n');
-    expect(fs.readFileSync(path.join(kept, 'A-r2', 'track-result.md'), 'utf8')).toBe('RESULT 2\n');
+  it('holds the result and the handover in the same place, for a task, a fix round and an attempt of a hand run', () => {
+    const files = [written('A/track-result.md', 'RESULT 1\n'), written('A/handover.md', 'left\n'), written('A-r2/track-result.md', 'RESULT 2\n'), written('A/a1/track-result.md', 'RESULT 3\n')];
+    expect(SCR.keepCopies([...files, null, path.join(from, 'A-r2', 'handover.md')], { from, to: kept })).toEqual([]);
+    expect(read('A/track-result.md')).toBe('RESULT 1\n');
+    expect(read('A/handover.md')).toBe('left\n');
+    expect(read('A-r2/track-result.md')).toBe('RESULT 2\n');
+    expect(read('A/a1/track-result.md')).toBe('RESULT 3\n');
+    expect(fs.existsSync(path.join(kept, 'A-r2', 'handover.md'))).toBe(false);
   });
 
-  it('is not made for a folder with another name', () => {
-    DR.keepInDataFolder('A', work('B'), 'RESULT\n', kept);
-    DR.keepInDataFolder('A', work('A-rx'), 'RESULT\n', kept);
-    expect(fs.readdirSync(kept).sort()).toEqual(['A', 'A-r2']);
+  it('is never newer than the original, so the track\'s own folder still wins', () => {
+    const file = written('T/track-result.md', 'RESULT\n');
+    SCR.keepCopies([file], { from, to: kept });
+    expect(fs.statSync(path.join(kept, 'T', 'track-result.md')).mtimeMs).toBeLessThanOrEqual(fs.statSync(file).mtimeMs);
+    expect(RS.findTrackReport('T', [from, kept]).report.path).toBe(file);
+    fs.rmSync(path.join(from, 'T'), { recursive: true });
+    expect(RS.findTrackReport('T', [from, kept]).report.path).toBe(path.join(kept, 'T', 'track-result.md'));
+  });
+
+  it('is not made of a file outside the work root or with no work root, and a failed copy is one line', () => {
+    const outside = path.join(tmp, 'track-result.md');
+    fs.writeFileSync(outside, 'RESULT\n');
+    expect(SCR.keepCopies([outside], { from, to: path.join(tmp, 'none') })).toEqual([]);
+    expect(SCR.keepCopies([written('B/track-result.md', 'x')], { from: null, to: path.join(tmp, 'none') })).toEqual([]);
+    expect(fs.existsSync(path.join(tmp, 'none'))).toBe(false);
+    const fsImpl = { ...fs, mkdirSync: () => { throw Object.assign(new Error('no'), { code: 'EACCES' }); } };
+    expect(SCR.keepCopies([written('B/track-result.md', 'x')], { from, to: kept, fsImpl })).toEqual([expect.stringMatching(/^Warning: no copy of .*track-result\.md in .*: EACCES$/)]);
+    // A folder (or a link) in the file's place is not followed.
+    fs.mkdirSync(path.join(from, 'C', 'track-result.md'), { recursive: true });
+    expect(SCR.keepCopies([path.join(from, 'C', 'track-result.md')], { from, to: kept })[0]).toContain('not a plain file');
   });
 });
 
@@ -140,10 +161,16 @@ describe('the guards treat the new folder as the data folder', () => {
     expect(shape(`${data}/mission/tracks`)).toBe(shape(data));
   });
 
-  it('the write guard gives an agent the same answer there as in mission/, and still protects the queue file', () => {
-    const judge = (rel: string) => WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, ...rel.split('/')), folder: FOLDER }) ?? null;
-    expect(judge('mission/tracks/prompt-A.md')).toEqual(judge('mission/A.md'));
-    expect(judge('queue.json')).not.toBeNull();
-    expect(judge('mission/tracks/owner-mark.key') === null).toBe(judge('mission/owner-mark.key') === null);
+  it('the write guard gives an agent the same verdict there as directly under the data folder: a gate evidence file denied, a plain file not its business', () => {
+    const judge = (rel: string) => WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, ...rel.split('/')), folder: FOLDER });
+    for (const rel of ['gate-evidence.json', 'prepush-evidence.json', 'gate-evidence.d/run.json']) {
+      const direct = judge(rel);
+      expect(direct?.reason, rel).toContain(rel.startsWith('prepush') ? 'the pre-push record' : 'the gate evidence store');
+      expect(judge(`mission/tracks/${rel}`)?.reason, rel).toContain(rel.startsWith('prepush') ? 'the pre-push record' : 'the gate evidence store');
+    }
+    // It guards the state files, not the folder: Claude Code itself keeps an isolated agent out of the main checkout.
+    expect(judge('prompt-A.md')).toBeNull();
+    expect(judge('mission/tracks/prompt-A.md')).toBeNull();
+    expect(judge('queue.json')?.reason).toContain('the queue');
   });
 });

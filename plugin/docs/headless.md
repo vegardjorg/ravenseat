@@ -97,7 +97,9 @@ the main checkout or on the base branch.
 scratchpad folder and passes its path in `RAVENSEAT_LAUNCH_FILE`. It holds `mode` (`local` or `cloud`), `role`,
 `reason`, `task_id`, `track_id`, `attempt_id`, `client`, `class`, `model`, `effort`, `branch`, `base_branch`,
 `base_sha`, `root`, `worktree`, `prompt_file`, `report_file`, `scratchpad`, `paused_accounts` and `delivery` (`code`,
-`report` or `code-and-report`: a task that hands in a report only can be done without a commit). A Codex or
+`report` or `code-and-report`: a task that hands in a report only can be done without a commit). `scratchpad` is the
+root of the tracks' work folders and `work_folder` this track's own one, the only folder outside the worktree it has to
+write in; `prompt_file` can be in another folder, which the track only reads. A Codex or
 Antigravity task also gets `output_file` (`client-output-<attempt>.jsonl` next to the report): the launcher writes the
 client's event stream there (`codex exec --json`, `agy --output-format stream-json`). At `receive` Ravenseat reads it:
 a tool refused while the run went on (a soft denial) or the run's own failure makes the delivery PARTIAL with a line,

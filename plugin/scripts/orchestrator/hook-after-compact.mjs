@@ -631,9 +631,11 @@ function trackFileLines(task, { edited }) {
   }
   const scratch = typeof task?.scratchpad === 'string' && task.scratchpad.trim() ? task.scratchpad.trim() : null;
   const id = String(task?.id ?? '');
+  // SCRATCH-OUT-TEMP: a task in the default scratchpad has its own folder under the temp work root (lib/scratchRoots.js).
+  const work = scratch && (require('./lib/scratchRoots.js').workRootFor(scratch, { folder: QUEUE_FOLDER, gitRoot: GIT_ROOT, make: false }) ?? scratch);
   lines.push(
     scratch
-      ? `- Mission: ${path.join(scratch, `prompt-${id}.md`)}; handover: ${path.join(scratch, id, 'handover.md')}`
+      ? `- Mission: ${path.join(scratch, `prompt-${id}.md`)}; handover: ${path.join(work, id, 'handover.md')}`
       : `- Mission: prompt-${id}.md in the scratchpad; handover: <scratchpad>/${id}/handover.md`,
   );
   lines.push('- Files you read before the compaction: re-read only what you will change (the readHint guard counts repeat reads).');

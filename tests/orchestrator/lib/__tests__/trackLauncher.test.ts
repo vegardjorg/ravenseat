@@ -73,6 +73,9 @@ describe('lib/trackLauncher.js (SEAM-5)', () => {
     expect(TL.buildLaunchPayload(d, { scratchpad: '/s' }).report_file).toBe(own);
     expect(TL.buildLaunchPayload(d, { scratchpad: '/s', reportFile: '/given.md' }).report_file).toBe('/given.md');
     expect(TL.buildLaunchPayload({ ...d, report_file: undefined }, { scratchpad: '/s' }).report_file).toBe(path.join('/s', 'T1-r1', 'track-result.md'));
+    // SCRATCH-OUT-TEMP: the one folder outside the worktree the run may write in.
+    expect(TL.buildLaunchPayload(d, { scratchpad: '/s' }).work_folder).toBe(path.join('/s', 'T1-r1'));
+    expect(TL.buildLaunchPayload(d, {}).work_folder).toBeNull();
   });
 
   it('HOST-WORK-1: the payload says what the task hands in, so a run without a commit can be told from a report task', () => {

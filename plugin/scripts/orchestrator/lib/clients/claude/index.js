@@ -136,6 +136,21 @@ function scheduleLines(l) {
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 /**
+ * SCRATCH-OUT-TEMP: the folders outside the worktree. Writable (--add-dir): the track's own work folder, and the folder of
+ * its report when that is another one. Read only: the folder of its prompt, where the review packages and findings of a fix
+ * round are too, and the root of the work folders (an earlier round's report), as Read rules ("//" is an absolute path; C:\x is //c/x), so no track can write another one's prompt.
+ */
+function folderArgs(p) {
+  const path = require('node:path');
+  const inside = (f, dir) => !path.relative(dir, f).startsWith('..') && !path.isAbsolute(path.relative(dir, f));
+  const own = [p.work_folder, p.report_file && path.dirname(p.report_file)].filter(Boolean);
+  const dirs = own.filter((f, i) => !own.slice(0, i).some((dir) => inside(f, dir)));
+  const rule = (dir) => `Read(/${path.resolve(dir).replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, c) => `/${c.toLowerCase()}`)}/**)`;
+  const read = new Set([p.prompt_file && path.dirname(p.prompt_file), p.scratchpad].filter(Boolean).map(rule));
+  return [...(read.size ? ['--allowedTools', ...read] : []), ...(dirs.length ? ['--add-dir', ...dirs] : [])];
+}
+
+/**
  * HOST-WORK-1: Claude Code started as a command, as a builder for an orchestrator that is not Claude Code
  * (lib/clientRunner.js). Flags from `claude --help`, 2.1.352, 2026-12-24.
  *
@@ -146,7 +161,7 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
  * `settings` is what it loads from the folder it starts in, and `nestedSettings` the folder name it also reads settings,
  * skills and rules from further down: lib/clientRunner.js settingsWhy refuses the start when one of those files is not as in
  * the main checkout or on the base branch and the task does not own it. A project's own hook and MCP scripts outside .claude
- * are not compared. acceptEdits lets it change files in its worktree and the scratchpad; what
+ * are not compared. acceptEdits lets it change files in its worktree and its own work folder (folderArgs); what
  * the project's own permission rules do not allow is refused, since nobody can be asked, and counted in `denials`. The prompt goes on stdin: --add-dir takes every argument after it.
  */
 const builder = Object.freeze({
@@ -165,7 +180,7 @@ const builder = Object.freeze({
         '--permission-mode', 'acceptEdits',
         ...(EFFORTS.includes(p.effort) ? ['--effort', p.effort] : []),
         ...(x.model ? ['--model', x.model] : []),
-        ...(p.scratchpad ? ['--add-dir', p.scratchpad] : []),
+        ...folderArgs(p),
       ],
       input: x.message,
     };
