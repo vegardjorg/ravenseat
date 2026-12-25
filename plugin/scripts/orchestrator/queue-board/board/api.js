@@ -79,6 +79,36 @@ $('key-form').addEventListener('submit', (e) => {
 // The write calls that are the owner's actions (approve, resolve, mark, bulk, move, focus). After a successful call the
 // mascot may say something (the night line on an owner action); a dry run or a preview does not count.
 const OWNER_ACTIONS = new Set(['/api/action', '/api/bulk', '/api/move', '/api/focus', '/api/task-edit']);
+
+// ---- The line while a write waits ----
+// A write can wait on the queue for minutes. After about 5 seconds the message line says that it is still saving, until
+// the last waiting write has its answer. Another message is left to be read first; then the line is back.
+const SAVING_TEXT = 'Still saving. You do not need to press again.';
+const SAVING_AFTER_MS = 5000;
+let savesWaiting = 0;
+let savingTimer = null; // set while the line is due
+/** Is this call a write that saves? A read has no body; a dry run, a preview and a look or a test of a plugin save nothing. */
+const saves = (filePath, body) =>
+  !!body && !body.dry && !body.show && !(filePath === '/api/plugin' && ['look', 'update-look', 'test'].includes(body.do));
+function showSaving() {
+  clearTimeout(savingTimer);
+  if ($('message').hidden) message(SAVING_TEXT, false, 600_000);
+  savingTimer = setTimeout(showSaving, 1000);
+}
+/** A write starts to wait. Answers the function to call when it has its answer, or has failed. */
+function saveWaits() {
+  savesWaiting += 1;
+  const late = setTimeout(showSaving, SAVING_AFTER_MS);
+  return () => {
+    clearTimeout(late);
+    savesWaiting -= 1;
+    if (savesWaiting || savingTimer === null) return;
+    clearTimeout(savingTimer);
+    savingTimer = null;
+    if ($('message').textContent === SAVING_TEXT) hideToast('message');
+  };
+}
+
 async function api(filePath, body) {
   // B29: no write from a board that shows old data, so nobody acts on it. The reason is the error's text (the toast).
   if (body && t.stale) {
@@ -93,20 +123,23 @@ async function api(filePath, body) {
     init.headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
   }
+  const answered = saves(filePath, body) ? saveWaits() : null;
   let res;
+  let answer = null;
   try {
     res = await fetch(filePath, init);
+    try {
+      answer = await res.json();
+    } catch {
+      answer = null;
+    }
   } catch (cause) {
     // No answer at all (the server stopped, or the network is gone): a plain sentence instead of "Failed to fetch".
     const e = new Error(window.QueueA11y.plainError(0), { cause });
     e.status = 0;
     throw e;
-  }
-  let answer = null;
-  try {
-    answer = await res.json();
-  } catch {
-    answer = null;
+  } finally {
+    answered?.();
   }
   // 401 means the server has been restarted with a new key. The banner asks for the link, and
   // polling stops until the key is in place.
