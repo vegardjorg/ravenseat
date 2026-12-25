@@ -22,7 +22,10 @@
 // NOT SEEN: what happens and is undone between two looks, and the steps in between. Texts that change (a title, a question,
 // a finding, an answer that is replaced) give no event; a plan entry does.
 //
-// Used by: lib/pluginPump.js. Tested in tests/orchestrator/lib/__tests__/queueDiff.test.ts.
+// openQuestionIds and hiddenQuestionIds are also what every count of open owner questions uses (the pulse, the status
+// bar, run --once, the hooks, the chat status, the mascot, Plans).
+//
+// Used by: lib/pluginPump.js, and the counts above. Tested in tests/orchestrator/lib/__tests__/queueDiff.test.ts.
 // =============================================================
 'use strict';
 
@@ -103,11 +106,28 @@ function slimTask(o) {
   };
 }
 
-/** The ids of the questions the owner can answer now: not resolved, and not waiting for a task (`after`). */
-function openQuestions(queue, resolved) {
+const questionsOf = (queue) => (isObject(queue?.question) ? queue.question : {});
+const resolvedOf = (queue) => (Array.isArray(queue?.resolved) ? queue.resolved : []).map(String);
+
+/**
+ * The ids of the questions the owner can answer now: not resolved, and not waiting for a task (`after`). Every count of
+ * what waits on the owner takes it from here, so a checkpoint is in none of them before its stage is done.
+ */
+function openQuestionIds(queue) {
   const { questionHidden } = require('./logic/questions.js');
-  const done = new Set(resolved);
-  return Object.keys(isObject(queue.question) ? queue.question : {}).filter((id) => isObject(queue.question[id]) && !done.has(id) && !questionHidden(queue, id));
+  const questions = questionsOf(queue);
+  const done = new Set(resolvedOf(queue));
+  return Object.keys(questions).filter((id) => isObject(questions[id]) && !done.has(id) && !questionHidden(queue, id));
+}
+
+/**
+ * The registered questions that are neither answered nor open: for a reader that also takes ids from `waiting_on` or a
+ * plan entry, where an id without a registered question still counts.
+ * @returns {Set<string>}
+ */
+function hiddenQuestionIds(queue) {
+  const seen = new Set([...resolvedOf(queue), ...openQuestionIds(queue)]);
+  return new Set(Object.keys(questionsOf(queue)).filter((id) => !seen.has(id)));
 }
 
 const slimPlans = (plans) => Object.fromEntries(plans.entries.filter((p) => isObject(p) && p.id != null).map((p) => [String(p.id), sha(JSON.stringify(p))]));
@@ -210,9 +230,9 @@ function diff(before, seen, at = Date.now()) {
     else if (status !== was.status) adder(time, id)('task.status-changed', `${was.status}>${status}`, { title: null, from: was.status, to: status });
   }
 
-  const resolved = same(old.resolved, (Array.isArray(queue.resolved) ? queue.resolved : []).map(String));
-  const open = same(old.open, openQuestions(queue, resolved));
-  const questions = isObject(queue.question) ? queue.question : {};
+  const resolved = same(old.resolved, resolvedOf(queue));
+  const open = same(old.open, openQuestionIds(queue));
+  const questions = questionsOf(queue);
   const opened = new Set(old.open);
   for (const id of open) if (!opened.has(id)) adder(time, text(questions[id].track))('question.opened', id, questionData(id, questions[id]));
   const answered = new Set(old.resolved);
@@ -240,4 +260,4 @@ function diff(before, seen, at = Date.now()) {
   return { events, copy: { v: VERSION, mark: seen.mark, tasks, archived, open, resolved, plans: same(old.plans ?? undefined, slim) } };
 }
 
-module.exports = { signature, read, diff, isCopy };
+module.exports = { signature, read, diff, isCopy, openQuestionIds, hiddenQuestionIds };

@@ -1094,6 +1094,9 @@
     ].map((oid) => ({ oid, title: areas[oid]?.title ?? oid }));
     const perId = new Map((queue?.tasks ?? []).map((o) => [o.id, o]));
     const resolved = new Set(queue?.resolved ?? []);
+    // A checkpoint whose stage is not done is left out of the entries' questions, as in P.ownerDecisions, so the area
+    // cards, the filters and Decisions agree.
+    const hidden = require('./queueDiff.js').hiddenQuestionIds(queue);
     const activeOnes = P.activeEntries(reg, { now });
     const history = new Map();
     for (const h of reg.changelog ?? []) {
@@ -1146,7 +1149,7 @@
         roadmap: p.roadmap ?? [],
         depends_on: p.depends_on ?? [],
         blocks: P.blocks(p, all).map((q) => q.id),
-        ownerQuestions: (p.ownerQuestions ?? []).map((s) => ({
+        ownerQuestions: (p.ownerQuestions ?? []).filter((s) => !hidden.has(s)).map((s) => ({
           id: s,
           text: queue?.question?.[s]?.text ?? null,
           resolved: resolved.has(s),
@@ -3393,11 +3396,11 @@
   const OWNER_TAIL = ['--set-by', 'owner', '--by', 'theBoard', '--json'];
 
   /**
-   * The server's check of a multi-select (or a change in the row) and the calls to queue.mjs. Anything invalid gives an error,
-   * and then nothing runs.
+   * The server's check of a multi-select (or a change in the row) and the ONE call to queue.mjs for all the entries: one
+   * lock, one changelog entry and one undo. Anything invalid gives an error, and then nothing runs.
    *   priority:   { priority, category?, reason? }  → `plan prioritize <id…> <priority>` (like the priority map)
-   *   project:    { project: pid|null }            → `plan edit <id> --set {"project":…}` per entry
-   *   maturity:    { maturity: idea|investigated|planned|ready } → `plan edit <id> --set {"maturity":…}` per entry
+   *   project:    { project: pid|null }            → `plan edit <id…> --set {"project":…}`
+   *   maturity:    { maturity: idea|investigated|planned|ready } → `plan edit <id…> --set {"maturity":…}`
    *   combine: { to }  (one of the selected)       → `plan combine <to> <the others…>`
    * @returns {{ error: string[], call: string[][] }}
    */
@@ -3418,34 +3421,14 @@
     if (b.action === 'project') {
       const pid = b.project == null || b.project === '' ? null : String(b.project);
       if (pid != null && !KEY.test(pid)) return no('invalid project');
-      return {
-        error: [],
-        call: ids.map((id) => [
-          'plan',
-          'edit',
-          id,
-          '--set',
-          JSON.stringify({ project: pid }),
-          ...OWNER_TAIL,
-        ]),
-      };
+      return { error: [], call: [['plan', 'edit', ...ids, '--set', JSON.stringify({ project: pid }), ...OWNER_TAIL]] };
     }
     if (b.action === 'maturity') {
       if (!MATURITY_MANUAL.includes(b.maturity))
         return no(
           'the maturity can only be set to idea, investigated, planned or ready (the rest is computed)',
         );
-      return {
-        error: [],
-        call: ids.map((id) => [
-          'plan',
-          'edit',
-          id,
-          '--set',
-          JSON.stringify({ maturity: b.maturity }),
-          ...OWNER_TAIL,
-        ]),
-      };
+      return { error: [], call: [['plan', 'edit', ...ids, '--set', JSON.stringify({ maturity: b.maturity }), ...OWNER_TAIL]] };
     }
     // combine
     const to = String(b.to ?? '');

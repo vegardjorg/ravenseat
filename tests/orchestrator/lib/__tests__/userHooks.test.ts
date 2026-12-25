@@ -429,6 +429,23 @@ describe('fireAndForget and lifecycle.emit', () => {
     LC.pulse(live, { startable: 0 }, { ...deps, now: 2000 });
     expect(events).toEqual(['owner.needed', 'queue.idle']);
   });
+
+  it('FAULT-PLAN-1: a checkpoint tells the owner once, when its stage is done, and not while it is hidden', () => {
+    const folder = tempDir();
+    const told: number[] = [];
+    const spawn = (_f: string, args: string[]) => {
+      told.push(JSON.parse(fs.readFileSync(args[2], 'utf8')).payload.counts.waitingOnOwner);
+      return { unref() {}, on() {} };
+    };
+    const deps = { cfg: cfgWith({ 'owner.needed': [{ cmd: ['x'] }] }), root: project(), folder, spawn };
+    const live = (status: string) => ({ tasks: [{ id: 'A', status }], question: { 'CP-A': { text: 'Continue?', after: ['A'] } }, resolved: [] });
+    const at = (status: string, now: number) => LC.pulse(live(status), { startable: 0 }, { ...deps, now }).ownerNeeded;
+    const H = UH.OWNER_EVERY_MS;
+    expect([at('running', 1000), at('running', 2 * H)]).toEqual([false, false]);
+    expect(told).toEqual([]);
+    expect([at('done', 2 * H + 1000), at('done', 2 * H + 2000), at('done', 5 * H)]).toEqual([true, false, false]);
+    expect(told).toEqual([1]);
+  });
 });
 
 describe('pulseDecide', () => {

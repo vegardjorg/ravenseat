@@ -640,24 +640,25 @@ describe('the key, the text-only client and the plan write routes (from the cut 
       const A = await api();
       const { error, call } = A.keepCall(['PL-A', 'PL-B']);
       expect(error).toEqual([]);
-      expect(call[0]).toEqual(['plan', 'verify', 'PL-A', '--findings', A.KEEP_FINDINGS, '--set-by', 'owner', '--by', 'theBoard', '--json']);
+      expect(call).toEqual([['plan', 'verify', 'PL-A', 'PL-B', '--findings', A.KEEP_FINDINGS, '--set-by', 'owner', '--by', 'theBoard', '--json']]);
       expect(A.keepCall([]).error[0]).toMatch(/no entries/);
       expect(A.keepCall(['PL-A', 'PL-A']).error[0]).toMatch(/duplicate/);
       expect(A.keepCall(['--dry']).error[0]).toMatch(/invalid/);
       expect(A.keepCall(Array.from({ length: 101 }, (_, i) => `PL-K${i}`)).error[0]).toMatch(/too many/);
     });
 
-    it('a failure undoes the written ones (all or nothing) and an outdated register gives 409', async () => {
+    it('one call for all the ids: its changelog number is the log Undo reads, and an outdated register gives 409', async () => {
       const A = await api();
-      const q = fakeQueue((args) => {
-        if (args[1] === 'undo') return { ok: true, data: { ok: true } };
-        if (args[2] === 'PL-B') return { ok: false, code: 6, data: { ok: false, outdated: true } };
-        return { ok: true, data: { ok: true, changed: 'v2', log: 21 } };
-      });
-      const r = await A.planKeep(q, { ids: ['PL-A', 'PL-B'], expect: '2026-12-11T00:00:00Z' });
+      const body = { ids: ['PL-A', 'PL-B'], expect: '2026-12-11T00:00:00Z' };
+      const good = fakeQueue(() => ({ ok: true, data: { ok: true, changed: 'v2', log: 21 } }));
+      expect(await A.planKeep(good, body)).toMatchObject({ status: 200, answer: { ok: true, log: [21] } });
+      expect(good.calls).toHaveLength(1);
+      expect(good.calls[0].slice(-2)).toEqual(['--expect-changed', '2026-12-11T00:00:00Z']);
+      const old = fakeQueue(() => ({ ok: false, code: 6, data: { ok: false, outdated: true } }));
+      const r = await A.planKeep(old, body);
       expect(r.status).toBe(409);
       expect(r.answer.outdated).toBe(true);
-      expect(q.calls.at(-1)).toEqual(['plan', 'undo', '--nr', '21', '--json', '--by', 'theBoard']);
+      expect(old.calls).toHaveLength(1); // nothing was saved, so nothing is undone
     });
 
     it('an invalid expect is refused before anything runs', async () => {

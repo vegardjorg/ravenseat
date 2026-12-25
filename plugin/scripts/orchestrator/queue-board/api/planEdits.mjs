@@ -18,7 +18,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { errorText } from './writeTools.mjs';
-import { planWriteAnswer, expectValid } from './plans.mjs';
+import { planSelectionWrite, planWriteAnswer, expectValid } from './plans.mjs';
 
 const require = createRequire(import.meta.url);
 const INBOX = require('../../lib/planInbox.js');
@@ -93,89 +93,25 @@ async function planProposal(ctx, b) {
 
 // ---- Multi select and change in the row -----------------------------------------------------------
 // POST /api/plan-bulk { action, ids, priority?, category?, reason?, project?, maturity?, to?, dry, expect }.
-// The calls are made and checked by queuePlanView.planBulkCall (always queue.mjs, with the owner option and --by theBoard). dry =
-// preview (--dry on every call). Otherwise the calls are written one after the other with --expect-changed from
-// the preview (and then from the previous call); if one fails, the written ones are undone newest first (`plan undo --nr`), so
-// the save becomes all or nothing. The response has the changelog numbers (`log`), which POST /api/plan-undo { nr } undoes.
+// The one call for the whole selection is made and checked by queuePlanView.planBulkCall (always queue.mjs, with the owner
+// option and --by theBoard) and run by planSelectionWrite (plans.mjs): dry = preview, otherwise saved with
+// --expect-changed from the preview, all or nothing. The response has the changelog number in a list (`log`), which
+// POST /api/plan-undo { nr } undoes.
 async function planBulk(ctx, b) {
-  const { queueJson } = ctx;
   const no = (message) => ({ status: 400, answer: { ok: false, message } });
   const { error, call } = PRIVACY.planBulkCall(b);
   if (error.length) return no(error.join('\n'));
   if (!expectValid(b.expect)) return no('invalid expect');
-  const what = `plan ${b.action} (theBoard, ${call.length} call)`;
-  const log = (ok) => console.log(`${new Date().toLocaleTimeString('en-GB')} ${what}: ${ok}`);
-  if (b.dry === true) {
-    const changes = [];
-    const warnings = [];
-    const errorOut = [];
-    let changed = null;
-    for (const args of call) {
-      const r = await queueJson([...args, '--dry']);
-      if (r.data?.ok === true) {
-        changes.push(...(r.data.changes ?? []));
-        warnings.push(...(r.data.warnings ?? []));
-        if (changed == null) changed = r.data.changed ?? null;
-      } else errorOut.push(errorText(r, `queue.mjs ${args[1]} failed`));
-    }
-    return {
-      status: 200,
-      answer: {
-        ok: true,
-        dry: true,
-        changed,
-        changes,
-        warnings,
-        error: errorOut,
-        can: !errorOut.length,
-      },
-    };
-  }
-  const written = [];
-  let version = b.expect == null ? null : String(b.expect);
-  for (const args of call) {
-    const r = await queueJson([...args, ...(version ? ['--expect-changed', version] : [])]);
-    if (r.ok && r.data?.ok === true) {
-      if (r.data.log != null) written.push(r.data.log);
-      version = r.data.changed ?? version;
-      continue;
-    }
-    const outdated = r.code === 6 || r.data?.outdated === true;
-    const notUndone = [];
-    for (const nr of [...written].reverse()) {
-      const a = await queueJson(['plan', 'undo', '--nr', String(nr), '--json', '--by', 'theBoard']);
-      if (!(a.ok && a.data?.ok === true)) {
-        notUndone.push(nr);
-        break;
-      }
-    }
-    log(`failed${written.length ? `, undone ${written.length - notUndone.length}` : ''}`);
+  return planSelectionWrite(ctx, call[0], b, {
+    what: `plan ${b.action} (theBoard, ${b.ids.length} entries)`,
+    failed: `queue.mjs ${call[0][1]} failed`,
     // The Inbox's bulk Drop (plans/triage.js, from: 'inbox') writes without a preview, so its words name none.
-    const reason = outdated
-      ? b.from === 'inbox'
+    outdatedText:
+      b.from === 'inbox'
         ? 'The plans changed. Check your selection and try again.'
-        : 'The plan register has changed since the preview. Review and preview again.'
-      : errorText(r, `queue.mjs ${args[1]} failed`);
-    return {
-      status: 409,
-      answer: {
-        ok: false,
-        outdated,
-        message: notUndone.length
-          ? `${reason}\nSomething was saved and could not be undone automatically (changelog no. ${written.join(', ')}). Use ravenseat plan undo.`
-          : reason,
-      },
-    };
-  }
-  log('ok');
-  return {
-    status: 200,
-    answer: {
-      ok: true,
-      log: written,
-      message: `Saved: ${PRIVACY.bulkText(b, { projects: ctx.planCache?.data?.projects ?? {} })}.`,
-    },
-  };
+        : 'The plan register has changed since the preview. Review and preview again.',
+    okText: `Saved: ${PRIVACY.bulkText(b, { projects: ctx.planCache?.data?.projects ?? {} })}.`,
+  });
 }
 
 async function planUndo(ctx, b) {

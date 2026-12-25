@@ -382,11 +382,12 @@
     }
 
     // The oldest unanswered owner question and the oldest card in Review, in whole hours (at least 1).
-    const resolved = new Set(queue?.resolved ?? []);
+    // Only the server calls numbers(), so the browser copy of this file never reaches the require.
     let inboxHours = null;
-    for (const [sp, q] of Object.entries(queue?.question ?? {})) {
-      if (resolved.has(sp) || !Number.isFinite(toMs(q?.added_at))) continue;
-      const h = Math.floor((now - toMs(q.added_at)) / HOUR);
+    for (const sp of require('./queueDiff.js').openQuestionIds(queue)) {
+      const addedAt = toMs(queue.question[sp].added_at);
+      if (!Number.isFinite(addedAt)) continue;
+      const h = Math.floor((now - addedAt) / HOUR);
       if (h >= 1 && (inboxHours == null || h > inboxHours)) inboxHours = h;
     }
     let review = null;

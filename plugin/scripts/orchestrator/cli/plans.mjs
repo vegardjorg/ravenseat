@@ -427,9 +427,9 @@ function planSubcommand() {
     });
     planAnswer(r, `${r.newOnes.length} new plan entr(ies): ${r.newOnes.join(', ')}`);
   } else if (under === 'edit') {
-    const id = a[2];
-    if (!id || id.startsWith('--'))
-      die('plan edit <id> [--field name=val ...] [--set \'{"field":...}\'] [--dry] [--json]');
+    const ids = [...new Set(forFlag(2))];
+    if (!ids.length)
+      die('plan edit <id...> [--field name=val ...] [--set \'{"field":...}\'] [--dry] [--json]');
     const t = P.parseFieldArg(values('--field'));
     if (t.error.length) die(t.error.join('\n'));
     let field = t.field;
@@ -452,22 +452,26 @@ function planSubcommand() {
     }
     if (!Object.keys(field).length)
       die("no field to edit (--field name=val, --set '{...}' or --skip-decision \"<reason>\")");
-    const ids = linkIds();
+    const links = linkIds();
     const gate = decisionGateNow();
+    // Several entries get the same fields in one write: one lock, one changelog entry and one undo, all or nothing.
+    const one = ids.length === 1;
     const r = editPlans('plan edit', (reg, queue) =>
-      P.editEntry(reg, id, field, {
+      (one ? P.editEntry : P.editMany)(reg, one ? ids[0] : ids, field, {
         role,
         by: byName(),
         projects: queue.projects ?? {},
         question: queue.question ?? {},
         existsPath: existsSource,
-        decisionIds: ids,
+        decisionIds: links,
         decisionGate: gate.forTasks(queue.tasks ?? []),
       }),
     );
+    const lifted = one ? r.boost : r.boost.length > 0;
     planAnswer(
       r,
-      `Changed ${id}${r.boost ? ' (lifted to now/security by rule 1; shown in the inbox)' : ''}`,
+      `Changed ${one ? ids[0] : `${r.changed.length} of ${ids.length} entries`}` +
+        `${lifted ? ` (lifted to now/security by rule 1${one ? '' : `: ${r.boost.join(', ')}`}; shown in the inbox)` : ''}`,
     );
   } else if (under === 'prioritize') {
     const pos = forFlag(2);
@@ -531,21 +535,21 @@ function planSubcommand() {
     const r = editPlans('plan combine', (reg) => P.combineTogether(reg, to, from));
     planAnswer(r, `Combined ${from.join(', ')} into ${to} (the others are in the archive)`);
   } else if (under === 'verify') {
-    const id = a[2];
-    if (!id || id.startsWith('--') || val('--findings') == null)
-      die('plan verify <id> --findings "..." [--commit <sha>] [--dry] [--json]');
+    const ids = [...new Set(forFlag(2))];
+    if (!ids.length || val('--findings') == null)
+      die('plan verify <id...> --findings "..." [--commit <sha>] [--dry] [--json]');
     const commit =
       val('--commit') ?? (String(gitRead(['rev-parse', '--short', 'HEAD']) ?? '').trim() || null);
     const role = planRole();
     const r = editPlans('plan verify', (reg, queue) =>
       P.verify(
         reg,
-        id,
+        ids.length === 1 ? ids[0] : ids,
         { findings: val('--findings'), commit, role },
         { projects: queue.projects ?? {}, question: queue.question ?? {}, existsPath: existsSource },
       ),
     );
-    planAnswer(r, `Verified ${id}`);
+    planAnswer(r, `Verified ${ids.join(', ')}`);
   } else if (under === 'undo') {
     // Like `queue.mjs undo`, but for the plan register's own changelog.
     const textFor = (p) =>

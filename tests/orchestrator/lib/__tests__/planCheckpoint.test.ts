@@ -14,10 +14,18 @@
 //     - Continue lets the rest start, Adjust parks them for a rewrite, Stop parks them (cancelling stays the owner's),
 //     - the forecast counts every task, the staged rest included,
 //     - the board card of a task that waits on it carries `checkpoint` (the "Waiting on checkpoint" badge).
+//   FAULT-PLAN-1: while it is hidden no count of what waits on the owner has it (run --once, the status bar, the pulse,
+//     the stall counter, the chat status, the mascot, Plans and Decisions), and each has it once its stage is done.
 //   PG-8  the large unplanned batch line at add (lib/planGate.js largeBatchLine): 5 unplanned warn, 5 with a plan or
 //     4 do not, shaped tasks were already asked, and the estimate over a week at the measured pace warns.
 // =============================================================
 import { describe, it, expect } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const CP = require('../../../../plugin/scripts/orchestrator/lib/checkpoint.js') as any;
@@ -25,6 +33,11 @@ const G = require('../../../../plugin/scripts/orchestrator/lib/planGate.js') as 
 const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js') as any;
 const T = require('../../../../plugin/scripts/orchestrator/lib/queueBoard.js') as any;
 const F = require('../../../../plugin/scripts/orchestrator/lib/queueForecast.js') as any;
+const QD = require('../../../../plugin/scripts/orchestrator/lib/queueDiff.js') as any;
+const SUP = require('../../../../plugin/scripts/orchestrator/lib/supervisor.js') as any;
+const M = require('../../../../plugin/scripts/orchestrator/lib/queueMascot.js') as any;
+const P = require('../../../../plugin/scripts/orchestrator/lib/queuePlan.js') as any;
+const V = require('../../../../plugin/scripts/orchestrator/lib/queuePlanView.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 
 const NOW = Date.parse('2026-11-21T12:00:00.000Z');
@@ -195,6 +208,94 @@ describe('PG-4 hidden until stage 1 is done', () => {
     expect(queue.resolved).toEqual([]);
     expect(L.resolve(queue, [sp], { choice: 'Continue', early: true }).error).toEqual([]);
   });
+});
+
+describe('FAULT-PLAN-1 a hidden checkpoint is in no count of what waits on the owner', () => {
+  const reg = (sp: string) => ({
+    ...P.emptyRegister('2026-11-01T00:00:00.000Z'),
+    entries: [{ id: 'PL-EX-1', title: 'Exports', priority: 'later', maturity: 'planned', ownerQuestions: [sp] }],
+  });
+  /** Every count that runs in this process, for one queue. */
+  const counts = (queue: any, sp: string) => {
+    const plans = V.plansData(reg(sp), queue, { now: new Date(NOW) });
+    return {
+      ids: QD.openQuestionIds(queue),
+      runOnce: SUP.findOwnerWaiting(queue),
+      mascotHours: M.numbers(queue, { now: NOW }).inbox_hours,
+      decisions: P.ownerDecisions(reg(sp), queue, { now: new Date(NOW) }).openOnes.map((x: any) => x.id),
+      entry: plans.entries[0].ownerQuestions.map((x: any) => x.id),
+      areaCards: V.moduleSummary(plans).reduce((n: number, c: any) => n + c.ownerQuestions, 0),
+    };
+  };
+
+  it('hidden: in none of them, also when a task or a plan entry names it; its stage done: in each', () => {
+    const before = staged('waiting');
+    expect(counts(before.queue, before.sp)).toEqual({ ids: [], runOnce: [], mascotHours: null, decisions: [], entry: [], areaCards: 0 });
+    const after = staged('done');
+    const { sp } = after;
+    expect(counts(after.queue, sp)).toEqual({ ids: [sp], runOnce: [sp], mascotHours: 8, decisions: [sp], entry: [sp], areaCards: 1 });
+  });
+
+  it('a queue without checkpoints counts as before: open ones, not answered ones, and an id nobody registered', () => {
+    const queue = makeQueue([task('EX-1', 'waiting', { waiting_on: ['Q-1', 'Q-LOOSE'] })], {
+      'Q-1': { type: 'question', text: 'Which?', added_at: ago(300) },
+      'Q-2': { type: 'question', text: 'Answered', added_at: ago(900) },
+    });
+    queue.resolved.push('Q-2');
+    expect(QD.openQuestionIds(queue)).toEqual(['Q-1']);
+    expect(SUP.findOwnerWaiting(queue)).toEqual(['Q-1', 'Q-LOOSE']);
+    expect(M.numbers(queue, { now: NOW }).inbox_hours).toBe(5);
+    const d = P.ownerDecisions(reg('Q-1'), queue, { now: new Date(NOW) });
+    expect(d.openOnes.map((x: any) => x.id).sort()).toEqual(['Q-1', 'Q-LOOSE']);
+    expect(d.answered.map((x: any) => x.id)).toEqual(['Q-2']);
+    expect(QD.openQuestionIds({ tasks: [] })).toEqual([]);
+    expect(QD.openQuestionIds(null)).toEqual([]);
+  });
+
+  // cli/context.mjs reads its folders at import, so the status bar's file and the pulse run in one child process.
+  it('the status bar, the FOR THE OWNER line and the stall counter agree with it', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-checkpoint-'));
+    try {
+      const { queue } = staged('waiting');
+      fs.writeFileSync(path.join(root, 'queue.json'), JSON.stringify(queue));
+      const cli = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/cli');
+      const from = (f: string) => JSON.stringify(pathToFileURL(path.join(cli, f)).href);
+      const child = `
+        const fs = await import('node:fs');
+        const path = await import('node:path');
+        const C = await import(${from('context.mjs')});
+        const { ownerLine } = await import(${from('pulse/format.mjs')});
+        const { stallItems } = await import(${from('pulse/act.mjs')});
+        const stall = (q) => {
+          stallItems(q, [], { startState: { slotsFree: 0, startIds: [] }, found: [], keep: [], goneList: [], waitingIds: new Set(), entries: [] });
+          return JSON.parse(fs.readFileSync(path.join(C.FOLDER, 'stall-fingerprint.json'), 'utf8')).fp;
+        };
+        const look = (change) => {
+          C.edit((q) => { change(q); });
+          const q = C.read();
+          return { bar: JSON.parse(fs.readFileSync(C.COUNTS_FILE, 'utf8')).owner, line: ownerLine(q, []), fp: stall(q), none: stall({ ...q, question: {} }) };
+        };
+        const hidden = look((q) => { q.note = 'x'; });
+        const open = look((q) => { for (const o of q.tasks) if (['EX-1', 'EX-2'].includes(o.id)) o.status = 'done'; });
+        console.log(JSON.stringify({ hidden, open }));
+      `;
+      const out = execFileSync(process.execPath, ['--input-type=module', '-e', child], {
+        cwd: root,
+        env: cleanEnvNoGit({ QUEUE_ROOT: root, QUEUE_FOLDER: root, QUEUE_GIT: root, QUEUE_TIME_LOG: path.join(root, 'times.jsonl') }),
+        encoding: 'utf8',
+        timeout: 60_000,
+        windowsHide: true,
+      });
+      const { hidden, open } = JSON.parse(out.trim().split('\n').pop() as string);
+      expect(hidden).toMatchObject({ bar: 0, line: null });
+      expect(hidden.fp).toBe(hidden.none);
+      expect(open.bar).toBe(1);
+      expect(open.line).toMatch(/^FOR THE OWNER: 1 open question\(s\)/);
+      expect(open.fp).not.toBe(open.none);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    }
+  }, 90_000);
 });
 
 describe('PG-4 the answer', () => {

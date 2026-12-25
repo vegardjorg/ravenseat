@@ -65,6 +65,19 @@ describe('lib/supervisor.js (ravenseat run --once, SEAM-5)', () => {
     expect(SUP.decideTickExit({ queue: { tasks: [] }, advanced: 0, errors: 1 })).toBe(1);
   });
 
+  it('FAULT-PLAN-1: a hidden checkpoint is no owner wait (never 14 on its own); an open question beside it still is', () => {
+    const queue = (stage: string, more: object = {}) => ({
+      tasks: [{ id: 'S', status: stage }, { id: 'R', status: 'waiting', waiting_on: ['CP-S'], merge_waiting_on: ['CP-S'] }],
+      question: { 'CP-S': { text: 'Continue?', after: ['S'] }, ...more },
+      resolved: [],
+    });
+    expect(SUP.decideTickExit({ queue: queue('waiting') })).toBe(0);
+    expect(SUP.decideTickExit({ queue: { ...queue('waiting'), tasks: [{ id: 'S', status: 'proposed' }], question: { 'CP-S': { after: ['S'] } } } })).toBe(14); // the proposal
+    expect(SUP.decideTickExit({ queue: queue('done') })).toBe(14);
+    expect(SUP.findOwnerWaiting(queue('waiting', { Q1: { text: 'Which?' } }))).toEqual(['Q1']);
+    expect(SUP.decideTickExit({ queue: queue('waiting', { Q1: { text: 'Which?' } }) })).toBe(14);
+  });
+
   it('acquireTickLock blocks a live concurrent tick and takes over a stale lock from a dead process', () => {
     const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-runlock-')));
     temps.push(dir);
@@ -363,6 +376,21 @@ describe('run --once --auto-merge --dry-run through the CLI (AM-1b)', { concurre
       expect.stringMatching(/^HELD PARTIAL-K: delivered PARTIAL; /),
       expect.stringMatching(/^HELD LAUNCHED-K: a launcher started it/),
     ]);
+  });
+
+  it('FAULT-PLAN-1: only a hidden checkpoint left: the tick does not exit 14, and it does once the stage is done', async () => {
+    const waiting = (id: string, more: object) => ({ id, title: id, domain: 'other', class: 'K', status: 'waiting', waiting_on: [], ...more });
+    const hold = { reason: 'the owner looks first', from: '2026-12-24T10:00:00.000Z' };
+    const extra = (stage: string) => ({
+      tasks: [waiting('STAGE-K', { hold, status: stage }), waiting('REST-K', { waiting_on: ['CP-STAGE-K'] })],
+      question: { 'CP-STAGE-K': { type: 'condition', text: 'Continue?', after: ['STAGE-K'] } },
+    });
+    const run = async (stage: string) => {
+      const r = await tick({}, { args: ['--no-launch', '--json'], extra: extra(stage) });
+      return { code: r.code, waits: JSON.parse(r.out.slice(r.out.indexOf('{'), r.out.lastIndexOf('}') + 1)).waiting_on_owner };
+    };
+    expect(await run('waiting')).toEqual({ code: 0, waits: [] });
+    expect(await run('done')).toEqual({ code: 14, waits: ['CP-STAGE-K'] });
   });
 
   // KS-S7-REST-1 (STALL-1 review L1): run --once itself on a drained queue, not stopped earlier by the stale path.
