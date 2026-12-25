@@ -290,6 +290,14 @@ describe('the checks before a task starts, at add and start', () => {
     const r = p.run('receive', 'U1');
     expect(r.out, r.error).toContain('PLAN: copied next.md');
     expect(fs.readFileSync(path.join(p.repo, 'plans', 'next.md'), 'utf8')).toBe('the plan\n');
+    // Recorded for this task in the data folder, so a corrected plan replaces the copy (lib/planCopy.js).
+    const record = path.join(p.repo, 'scripts', '.queue', 'plans-copied', 'U1.json');
+    expect(Object.keys(JSON.parse(fs.readFileSync(record, 'utf8')))).toEqual(['next.md']);
+    // The failure path: a plan changed by hand is kept, and receive names the file that waits.
+    fs.writeFileSync(path.join(p.repo, 'plans', 'next.md'), 'changed by hand\n');
+    const kept = p.run('receive', 'U1');
+    expect(kept.out, kept.error).toContain('PLAN NOT COPIED: next.md (plans/next.md is there with other text)');
+    expect(fs.readFileSync(path.join(p.repo, 'plans', 'next.md'), 'utf8')).toBe('changed by hand\n');
   }, 120_000);
 
   it('start.uncommittedCheck: an owned file uncommitted in the main tree refuses start by default; false starts it (off switch)', () => {

@@ -121,7 +121,7 @@ const LIST = [
   { name: 'quarantine', trust: 'track-denied', file: 'quarantine.json', writers: ['main'], onCorrupt: 'broken', share: 'never', owner: 'lib/quarantine.js', note: "the owner's test quarantine list: an entry changes what a gate proves (lib/quarantine.js)" },
   { name: 'merge-state', trust: 'public', match: [/^merge-state-.+\.json$/], kind: 'collection', writers: ['main'], onCorrupt: 'broken', note: 'a merge in progress, per task (lib/mergeLock.js)' },
   { name: 'cloud-packages', trust: 'public', dir: 'cloud-packages', kind: 'blob', backend: 'file-only', share: 'never', note: 'packages for cloud-mode launches (cli/cloud.mjs, SEAM-5)' },
-  { name: 'run-once', trust: 'public', dir: 'run-once', kind: 'cache', share: 'never', note: 'the default scratch of ravenseat run --once (cli/runOnce.mjs)' },
+  { name: 'run-once', trust: 'public', dir: 'run-once', kind: 'cache', share: 'never', note: 'left by an older ravenseat run --once, which used it as its default scratch; nothing makes it now' },
   { name: 'collect', trust: 'public', dir: 'collect', kind: 'blob', backend: 'file-only', note: 'cloud track results, per task' },
   { name: 'clean-gate', trust: 'public', dir: 'clean-gate', kind: 'cache', note: 'clean copies for the gate (lib/gateClean.js)' },
   { name: 'gate-logs', trust: 'public', dir: 'gate-logs', kind: 'collection', share: 'never', note: 'gate command logs <run>-<n>.log (gates.mjs, keep rule lib/gateLogKeep.js) and the batch gate logs merge-batch-gates-<n>[.stdout].log, rewritten per batch (lib/batchMerge.js batchGateLogs, GATE-LOGS-TIDY-1)' },

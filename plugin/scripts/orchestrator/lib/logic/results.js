@@ -728,10 +728,7 @@ function reviewPoints({ o, type, queue = null, missionText = null }) {
     const DC = require('../doneCheck.js');
     const hasDone = (x) => (typeof x?.done_when === 'string' && x.done_when.trim() ? 1 : 0);
     criteria = DC.acceptanceList(o).length + hasDone(o);
-    // The folded parts gapCriteriaBlock lists (doneCheck.js partCriteria, not exported): the open ones with a part id.
-    if (o?.id && Array.isArray(queue?.tasks))
-      for (const p of require('./foldParts.js').partsOf(queue, o.id))
-        if (p.status !== 'done' && typeof p.fold?.part === 'string') criteria += DC.acceptanceList(p).length + hasDone(p);
+    for (const p of DC.partCriteria(o, queue)) criteria += p.list.length + (p.doneWhen ? 1 : 0); // as gapCriteriaBlock lists them
   }
   let checks = 0;
   let generic = false;

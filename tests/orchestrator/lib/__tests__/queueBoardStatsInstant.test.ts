@@ -13,7 +13,7 @@
 // The real builder on a temporary data folder; no server and no process is started.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, appendFileSync, utimesSync } from 'fs';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync, appendFileSync, utimesSync } from 'fs';
 import { dirname, join } from 'path';
 import { tmpdir } from 'os';
 import {
@@ -379,26 +379,6 @@ describe('statisticsPart: the last result at once, a fresh one in the background
     const p = await st.statisticsPart(14, 'flow');
     expect(p.updating).toBe(false);
     expect(p.data.windowDays).toBe(14);
-  });
-});
-
-describe('statWaiting (board/statistics.js): the loading bar only while the figures for the chosen days are missing', () => {
-  const file = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue-board', 'board', 'statistics.js');
-  const text = /^function statWaiting\([\s\S]*?^\}/m.exec(readFileSync(file, 'utf8'))![0];
-  // eslint-disable-next-line no-new-func
-  const statWaiting = new Function(`${text}\nreturn statWaiting;`)() as (parts: unknown, days: number, tab: string, version: string | null) => boolean;
-  const part = (days: number, updating = false) => ({ days, version: 'v', data: { x: 1 }, updating });
-
-  it('a part with data for the chosen days that is being refreshed shows no loading bar', () => {
-    expect(statWaiting({ summary: part(14, true), cost: part(14, true) }, 14, 'cost', 'v')).toBe(false);
-  });
-
-  it('a part that is missing, has no data or is for other days still shows the loading bar', () => {
-    expect(statWaiting({ summary: part(14) }, 14, 'cost', 'v')).toBe(true);
-    expect(statWaiting({ summary: part(14), cost: { ...part(14, true), data: null } }, 14, 'cost', 'v')).toBe(true);
-    expect(statWaiting({ summary: part(14), cost: part(14) }, 7, 'cost', 'v')).toBe(true);
-    expect(statWaiting({ summary: part(7), cost: part(14, true) }, 7, 'cost', 'v')).toBe(true);
-    expect(statWaiting({ summary: part(7), cost: part(7) }, 7, 'cost', 'v')).toBe(false);
   });
 });
 

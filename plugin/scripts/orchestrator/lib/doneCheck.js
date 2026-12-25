@@ -1507,5 +1507,6 @@ module.exports = {
   lockStarted,
   doneLockError,
   acceptanceBlock,
+  partCriteria,
   gapCriteriaBlock,
 };
