@@ -276,6 +276,18 @@ To run the queue on a schedule or on your own server, see [Headless and server u
 
 A project split across several repos runs one queue per repo, each with its own `board.port`. For order between them, name the other repo in `repos` (`{ "repo-b": "../repo-b" }`) and write `repo-b:T-012` in `depends_on`: the task waits until T-012 is done in repo-b's queue, which is only read, never written, and the board says why (`waiting on repo-b:T-012 (review)`). Git submodules are not supported.
 
+## When a project needs more setup
+
+Start small and add setup when you see a symptom. Setup without a symptom only costs context.
+
+| Symptom | Remedy |
+|---|---|
+| Claude misses important rules because one file grew long | Split it; `ravenseat instructions --plan` proposes how |
+| Rules that fit only some folders load every time | Move them to `.claude/rules/<topic>.md` with `paths:` |
+| The same procedure is described in several places | Make it one skill, and point to it from the others |
+| Something must hold every time, not most of the time | Use a hook or a gate (`gates` in `queue.config.json`), not text |
+| A rule in an imported file is never followed | `ravenseat instructions` names each `@` import whose file is missing |
+
 ## How it works
 
 ```

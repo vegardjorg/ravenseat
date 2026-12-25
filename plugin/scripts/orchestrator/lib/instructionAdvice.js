@@ -10,11 +10,17 @@
 //           `paths: <folder>/**` loads only when Claude works on files there
 //   keep    the rest: no paths, paths from several areas, or a short section where a move saves little
 // Duplicates: the same line (normalized) in two files drifts when one copy is fixed; keep one and point to it.
-// Nothing here reads or writes a file: the text comes in, suggestions come out.
+// Missing imports: an @ import whose file is missing or cannot be read loads nothing, and Claude Code does not say so.
+// Nothing here writes a file: the text comes in, suggestions come out. Only missingImports looks at the disk (does the
+// file open?).
 //
 // Tested in lib/__tests__/instructionsCli.test.ts.
 // =============================================================
 'use strict';
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const IS = require('./instructionSize.js');
 
@@ -151,4 +157,62 @@ function duplicates(files) {
   return [...seen.values()].filter((d) => d.files.size > 1).map(({ line, at }) => ({ line, at }));
 }
 
-module.exports = { SHORT_CHARS, ONE_AREA, sectionsOf, pathsIn, adviseSection, adviceText, duplicates };
+/** The text without what only shows an @: comments and fences (IS), front matter, <pre>/<code> and indented code blocks. */
+function proseOf(raw) {
+  const text = IS.loadedText(String(raw ?? '').replace(/\r\n/g, '\n').replace(/^---\n[\s\S]*?\n---(?=\n|$)/, '')).replace(
+    /<(pre|code)\b[\s\S]*?<\/\1>/gi,
+    '',
+  );
+  let codeMayStart = true;
+  return text
+    .split('\n')
+    .map((l) => {
+      const blank = !l.trim();
+      const code = !blank && codeMayStart && /^(?: {4}| {0,3}\t)/.test(l);
+      codeMayStart = blank || code;
+      return code ? '' : l;
+    })
+    .join('\n');
+}
+
+/** Is this surely meant as a file? Only an explicit relative or home path, or a text file's name; "@/" is a code alias. */
+const namesFile = (imp) => !/[@*?{}$|\\]/.test(imp) && !imp.startsWith('/') && (/^(\.{1,2}|~)\//.test(imp) || /\.(md|mdx|markdown|txt)$/i.test(imp));
+
+/** A file the measurement looks for itself (it is optional there), or a CLAUDE.local.md anywhere. */
+function isStandard(target, root) {
+  const name = path.basename(target);
+  if (name === 'CLAUDE.local.md') return true;
+  if (name !== 'CLAUDE.md' && name !== 'AGENTS.md') return false;
+  const dir = path.dirname(target);
+  const fromDir = path.relative(path.basename(dir) === '.claude' ? path.dirname(dir) : dir, root);
+  return !fromDir.startsWith('..') && !path.isAbsolute(fromDir);
+}
+
+/** Can the file be opened? A folder counts as yes: it is no file import, so there is nothing to say about it. */
+function opens(file, fsImpl) {
+  try {
+    if (fsImpl.statSync(file).isFile()) fsImpl.closeSync(fsImpl.openSync(file, 'r'));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The @ imports that load nothing, since the file is missing or cannot be read: [{ rel, import }], where rel is the file
+ * that names it and import is as written. Once per file that names it. When in doubt it says nothing.
+ * @param {{ root: string, always: object[], onDemand: { parts: object[] }[] }} m a measurement made with keepText
+ */
+function missingImports(m, { fsImpl = fs, home = os.homedir() } = {}) {
+  const files = new Map([...m.always, ...m.onDemand.flatMap((f) => f.parts)].map((f) => [f.path, f]));
+  const out = [];
+  for (const f of files.values())
+    for (const imp of new Set(IS.importsOf(proseOf(f.raw)))) {
+      if (!namesFile(imp)) continue;
+      const target = imp.startsWith('~/') ? path.join(home, imp.slice(2)) : path.resolve(path.dirname(f.path), imp);
+      if (!isStandard(target, m.root) && !opens(target, fsImpl)) out.push({ rel: f.rel, import: `@${imp}` });
+    }
+  return out;
+}
+
+module.exports = { SHORT_CHARS, ONE_AREA, sectionsOf, pathsIn, adviseSection, adviceText, duplicates, missingImports };
