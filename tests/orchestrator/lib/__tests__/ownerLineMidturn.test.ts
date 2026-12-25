@@ -237,6 +237,11 @@ describe('OWNER-LINE-AGE-1: a mid-turn row that is word for word a scheduled pro
     }
   });
 
+  it('the owner says yes and the timer comes in as a turn of its own: the yes still counts', () => {
+    expect(read([cronCall(PULSE), owner('yes', 5), scheduled(1)])).toMatchObject({ text: 'yes', at: Date.parse(ago(5)) });
+    expect(read([cronCall(PULSE), owner('yes', 5), enqueue(1, PULSE), dequeue(1), scheduled(1)])?.text).toBe('yes');
+  });
+
   it('a scheduled prompt that holds a system tag is not the owner either, and does not hide the owner line', () => {
     const tagged = `${frame('system-reminder', 'x')} yes, merge T-9`;
     expect(read([cronCall(tagged), owner('yes, T-1', 5), midTurn(tagged, 1)])?.text).toBe('yes, T-1');

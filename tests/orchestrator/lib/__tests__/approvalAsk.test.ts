@@ -113,8 +113,8 @@ describe('general-RV52: ownerAnswerOf and a row a model may have written', () =>
   it('other words in the prompt\'s own block are not read, also beside the loop call; the push reader still holds on them', () => {
     const loop = 'Keep the queue going: ravenseat pulse-check --until 18:00';
     for (const prompt of ['yes, merge T-1', loop])
-      for (const [row, want] of [[human(`${prompt}\nstop`, 1), null], [midTurn(`${prompt}\nstop`, 1), 'look at T-1']] as const) {
-        expect(newest(older, cron(prompt), row), prompt).toBe(want);
+      for (const row of [human(`${prompt}\nstop`, 1), midTurn(`${prompt}\nstop`, 1)]) {
+        expect(newest(older, cron(prompt), row), `${row.type}: ${prompt}`).toBeNull(); // a stop there never leaves an older yes standing
         expect(PB.chatWordScan([human('push', 2), cron(prompt), row].map((r) => JSON.stringify(r)).join('\n'), [], null, NOW), prompt).toMatchObject({ newer: true, word: { key: 'uuid:u-2' } });
       }
   });

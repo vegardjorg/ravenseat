@@ -246,10 +246,11 @@ function isScheduledText(content, scheduled) {
 
 /**
  * general-RV52: the owner's words of a human row, plain or mid-turn. A block that holds a scheduled prompt can be a model's
- * text (its CronCreate call), so it is never an answer: only the other blocks are read. With none left the row gives `none`.
- * A plain row: BLIND, since the owner can have typed a short prompt's words ("stop") too and an older line must not stand
- * in its place; but null, Claude Code's own row, when it is only the prompt and names the loop call (lib/pushBatch.js
- * namesLoopCall). A mid-turn row: null, so a timer's prompt never takes away the owner's line before it (OWNER-LINE-AGE-1).
+ * text (its CronCreate call), so it is never an answer: only the other blocks are read. With none left the row is
+ * BLIND when other words stand beside the prompt (they can be the owner's "stop", so an older line must not stand). A row
+ * that is only the prompt gives null, Claude Code's own row, when it names the loop call (lib/pushBatch.js namesLoopCall),
+ * else `none`: BLIND for a plain row (the owner can have typed a short prompt's words too), null for a mid-turn row, so a
+ * timer's prompt never takes away the owner's line before it (OWNER-LINE-AGE-1).
  */
 function humanWords(e, content, scheduled, none) {
   const words = ownerWords(e, content);
@@ -258,7 +259,7 @@ function humanWords(e, content, scheduled, none) {
   if (words === null || kept.length === blocks.length) return words;
   const { isLoopPrompt } = require('../clients/claude/entries.js');
   if (isScheduledText(content, scheduled)) return ownBlocks(content)?.some(isLoopPrompt) ? null : none;
-  return ownerWords(e, kept.map((text) => ({ type: 'text', text }))) || none;
+  return ownerWords(e, kept.map((text) => ({ type: 'text', text }))) || BLIND;
 }
 
 /** HF-FLOW-C: a user row that holds only tool results (the main session's own tool calls coming back). */
