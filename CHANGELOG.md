@@ -77,6 +77,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A checkpoint question is counted as waiting on you, and tells you, only once its first part is done, and a change to many plans at once is one save with one undo.
 - `tidy --scratch` also removes the old work folders in the temp folder, and the board, `takeover` and the stop hook see a result there before it is copied.
 - The settings reference shows the defaults the code uses (`merge.partialStop`, `wiring.stop` and `locks` were out of date), and a test now names a setting whose default differs.
+- Combined tasks keep the rules of their parts: a folded part's acceptance criteria give the gap review, and a pack is not auto-accepted when it holds an inspection proposal or a task whose auto-accept you undid.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.

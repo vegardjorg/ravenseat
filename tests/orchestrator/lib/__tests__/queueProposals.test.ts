@@ -108,6 +108,29 @@ describe('autoAcceptDecision: the hard rules (no setting overrides them)', () =>
     expect(PR.applyAutoAccept(queue, ON, CTX).map((x) => x.id)).toEqual(['FINE', 'RING']);
   });
 
+  it('a pack never brings back an acceptance the owner undid, and waits for the owner with an inspection proposal, at any depth', () => {
+    const gone = (id: string, extra: Partial<Task> = {}) => proposal(id, { status: 'cancelled', ...extra });
+    const tasks = [
+      gone('U-1'),
+      gone('I-1', { added_by: 'inspection agent' }),
+      gone('A-1'),
+      gone('INNER', { merged_from: ['A-1', 'U-1'] }),
+      proposal('UNDID', { merged_from: ['A-1', 'U-1'] }),
+      proposal('DEEP', { merged_from: ['INNER'] }),
+      proposal('GUARD', { merged_from: ['A-1', 'I-1'] }),
+      proposal('LOST', { merged_from: ['A-1', 'NOT-THERE'] }),
+      proposal('FINE', { merged_from: ['A-1'] }),
+    ];
+    const ctx = { ...CTX, tasks, undone: new Set(['U-1']) };
+    const reason = (id: string) => PR.autoAcceptDecision(tasks.find((t) => t.id === id)!, ON, ctx).reason;
+    expect(reason('UNDID')).toBe('holds U-1, the owner undid an earlier auto-accept');
+    expect(reason('DEEP')).toBe('holds U-1, the owner undid an earlier auto-accept');
+    expect(reason('GUARD')).toMatch(/^holds I-1, a proposal from the inspection queue/);
+    expect(reason('LOST')).toMatch(/^holds NOT-THERE, which is not in the queue any more/);
+    const queue: Queue = { tasks, auto_accepted: [{ id: 'U-1', at: 'x', reason: 'r', undone: 'y' }] };
+    expect(PR.applyAutoAccept(queue, ON, CTX).map((x) => x.id)).toEqual(['FINE']);
+  });
+
   it('only proposals', () => {
     expect(PR.autoAcceptDecision(proposal('A', { status: 'waiting' }), ON, CTX).accept).toBe(false);
   });
@@ -317,6 +340,14 @@ describe('queue.mjs proposals, add and orchestrator pulse (against a temporary r
     expect(run('proposals').out).toMatch(/1 proposal\(s\) fit the rules now: PACK-A /);
     run('orchestrator', 'pulse', '--session', 'test');
     expect([status('PACK-H'), status('PACK-A')]).toEqual(['proposed', 'waiting']);
+
+    // A-1's acceptance was undone above: a pack that holds it stays a proposal too.
+    const q = queue();
+    q.tasks.push({ ...base, id: 'A-8', title: 'A-8', class: 'K', status: 'proposed', owned_files: ['src/A-8.ts'], added_by: 'rev-x', own_track: 'test' });
+    seedQueue(folder, { extra: q });
+    expect(run('batch', 'pack', 'A-1', 'A-8', '--id', 'PACK-U').error).toBe('');
+    run('orchestrator', 'pulse', '--session', 'test');
+    expect(status('PACK-U')).toBe('proposed');
   });
 
   // PLUGIN-LINEAR-1: the real script and the real command line, with a fake Linear loaded in front of the script only.
