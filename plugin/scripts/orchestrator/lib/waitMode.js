@@ -38,6 +38,8 @@
 //     orchestrator runs heavy in the background from the main tree and needs the result in one go. Every heavy call
 //     starts its own run (uncommitted edits do not move HEAD, so no key can say "the same content"); only `--wait <id>`
 //     joins one. A call from a track blocks for TRACK_BLOCK_SEC, and its cache TTL is the subagents' (cacheTtlFrom).
+//   - PL-FINDING-349: `ravenseat test` from a track waits the same way (OWN_RUNS): it runs heavy below itself. This file
+//     reads the folder for it (wanted, testSetup), since ravenseat.mjs asks git only for gates and heavy.
 // The run files are a relay for what the command printed, not evidence: the queue state and the gate evidence store
 // (lib/gateEvidence.js) stay what receive, merge and the push check rely on.
 // =============================================================
@@ -68,7 +70,9 @@ const MAX_BLOCK_SEC = 590;
  */
 const RUNNING_EXIT = 75;
 /** The commands that use the wait mode. */
-const COMMANDS = Object.freeze(['gates', 'receive', 'merge', 'heavy']);
+const COMMANDS = Object.freeze(['gates', 'receive', 'merge', 'heavy', 'test']);
+/** Those that wait in steps only from a track, and whose every call starts a run of its own (no key, startOwn). */
+const OWN_RUNS = Object.freeze(['heavy', 'test']);
 /** How often a waiter looks for new output and the result. */
 const POLL_MS = 200;
 /**
@@ -205,9 +209,10 @@ function insideRun(env = process.env) {
 
 /**
  * Does this call use the wait mode? `--wait <id>` always does; otherwise not for --health/--help or a terminal, and
- * heavy only from a track (`track`), not inside another run, and with a command to run.
+ * heavy only from a track (`track`), not inside another run, and with a command to run; test the same, with the track
+ * read from `cwd`.
  */
-function wanted({ command, args: all = [], isTTY = false, setup, track = false, inside = false }) {
+function wanted({ command, args: all = [], isTTY = false, setup, track = false, inside = false, cwd = process.cwd() }) {
   if (!COMMANDS.includes(command)) return false;
   const args = ownWords(all);
   // TOKEN-3: --until-done always waits too (the flag is stripped before the command runs, so it never reaches it).
@@ -215,7 +220,24 @@ function wanted({ command, args: all = [], isTTY = false, setup, track = false, 
   if (args.some((a) => a === '--health' || a === '--help' || a === '-h')) return false;
   if (isTTY) return false;
   if (command === 'heavy' && (!track || inside || args.length === all.length)) return false;
-  return Number(setup?.blockSec) > 0;
+  if (!(Number(setup?.blockSec) > 0)) return false;
+  return command !== 'test' || (!inside && args.length > 0 && (track || linkedWorktree(cwd)));
+}
+
+/**
+ * PL-FINDING-349: the setup of a `test` call from a track: the track's step and the subagents' cache TTL. ravenseat.mjs
+ * gives it the main session's. Any other call keeps the one it has.
+ */
+function testSetup({ command, cwd, setup }, env = process.env) {
+  const mainTree = command === 'test' ? mainTreeOf(cwd) : null;
+  if (!mainTree) return setup;
+  let cfg = {};
+  try {
+    cfg = require('./queueConfig.js').config();
+  } catch {
+    // error-ignored: no config to read, the defaults
+  }
+  return setupFrom(cfg, env, { mainTree });
 }
 
 /**
@@ -902,9 +924,10 @@ function waitArgs({ args = [], childArgv = [] } = {}) {
 
 async function main(input) {
   const { untilDone, args, childArgv } = waitArgs(input);
-  const o = { ...input, args, childArgv };
+  const o = { ...input, args, childArgv, setup: testSetup(input) };
   // A heavy command goes into the run files and the RUNNING line masked and short, as into the slot's holder.json.
   if (o.command === 'heavy' && args.includes('--')) o.args = [...ownWords(args), '--', shownCommand(args.slice(args.indexOf('--') + 1).join(' '))];
+  if (o.command === 'test' && !args.includes('--wait')) o.args = [shownCommand(args.join(' '))];
   const folder = runsFolder(o.dataFolder);
   const blockSec = o.setup.blockSec > 0 ? o.setup.blockSec : DEFAULT_BLOCK_SEC;
   const background = backgroundPays(o.setup);
@@ -936,7 +959,7 @@ async function mainWait({ o, folder, blockSec, background, say, what, untilDone,
     if (r.stalled) await say(stalledLine({ what: meta.what, id, stallSec }));
     await say(runningLine({ what: meta.what, id, startedAt: meta.startedAt, command: o.command, cli: o.cli, blockSec, background }));
     if (o.status) o.status.running = true;
-    if (o.command === 'heavy') {
+    if (OWN_RUNS.includes(o.command)) {
       // heavy prints only when its command ends: a followed run is not a quiet one (lib/pulseRuns.js runFacts reads this).
       try {
         fs.utimesSync(files(folder, id).meta, new Date(), new Date());
@@ -951,7 +974,7 @@ async function mainWait({ o, folder, blockSec, background, say, what, untilDone,
     const s = id && /^[a-z]+-[a-z0-9]+$/.test(id) ? runState(folder, id) : { missing: true };
     if (s.missing) {
       // A heavy call cut off before its RUNNING line never gave its id: name this folder's live ones.
-      const live = o.command === 'heavy' ? liveRuns(folder).filter((x) => x.meta.command === 'heavy' && x.meta.keyCwd === o.cwd).map((x) => x.id) : [];
+      const live = OWN_RUNS.includes(o.command) ? liveRuns(folder).filter((x) => x.meta.command === o.command && x.meta.keyCwd === o.cwd).map((x) => x.id) : [];
       const has = live.length ? ` Running from this folder: ${live.join(', ')}.` : '';
       stderr.write(`ravenseat: no run ${id ?? '(none given)'} in ${folder}. Use the id the RUNNING line printed.${has}\n`);
       return 2;
@@ -964,12 +987,12 @@ async function mainWait({ o, folder, blockSec, background, say, what, untilDone,
     if (r.done) return r.exit;
     return notDone(r, s.meta, id);
   }
-  if (o.command === 'heavy') {
+  if (OWN_RUNS.includes(o.command)) {
     let own;
     try {
       own = startOwn({ folder, command: o.command, args: o.args, what, childArgv: o.childArgv, cwd: o.cwd, hardSec: o.setup.hardSec, env: guardEnv(o), extra: { keyCwd: o.cwd, linked: true } });
     } catch (e) {
-      stderr.write(`ravenseat heavy: the run could not start in ${folder} (${e.code ?? e.message}), so it runs in the foreground until it is done.\n`);
+      stderr.write(`ravenseat ${o.command}: the run could not start in ${folder} (${e.code ?? e.message}), so it runs in the foreground until it is done.\n`);
       return null;
     }
     const r = await waitFor({ folder, id: own.id, fromStart: true, ...waitOpts });
@@ -1049,6 +1072,7 @@ module.exports = {
   setupFrom,
   bashTimeoutMs,
   wanted,
+  testSetup,
   runningLine,
   runsFolder,
   ownRunFile,

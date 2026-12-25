@@ -74,8 +74,19 @@ function project(runFiles: string | null = 'node seen.cjs {files}') {
     const r = spawnSync(process.execPath, [TEST_RUN, ...args], { env: env as NodeJS.ProcessEnv, cwd: repo, encoding: 'utf8', timeout: 60_000 });
     return { code: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
   };
+  /** The real entry from the track's worktree, each wait step `blockSec` long. */
+  const cli = (args: string[], blockSec: string) => {
+    const r = spawnSync(process.execPath, [path.join(ORCH, 'ravenseat.mjs'), ...args], {
+      env: { ...env, QUEUE_WAIT_BLOCK_SEC: blockSec } as NodeJS.ProcessEnv,
+      cwd: worktree,
+      encoding: 'utf8',
+      timeout: 90_000,
+      windowsHide: true,
+    });
+    return { code: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
+  };
   const seenRun = () => (fs.existsSync(seen) ? JSON.parse(fs.readFileSync(seen, 'utf8')) : null);
-  return { folder, repo, worktree, gateQueue, run, seenRun };
+  return { folder, repo, worktree, gateQueue, run, cli, seenRun };
 }
 
 // .native expands a Windows 8.3 short name (CI's tmpdir is C:\Users\RUNNER~1\...); the JS realpathSync keeps it.
@@ -138,6 +149,50 @@ describe('ravenseat test <id> <files>', () => {
   });
 });
 
+// PL-FINDING-349, through the real entry (ravenseat.mjs) from the track's own worktree, the step cut to 1 s.
+describe('ravenseat test from a track waits in steps', () => {
+  it('a red run longer than one step: RUNNING with a next command, which ends with the exit code of the tests, never 0', () => {
+    const p = project('node job.cjs {files}');
+    const go = path.join(p.folder, 'go');
+    fs.writeFileSync(
+      path.join(p.worktree, 'job.cjs'),
+      `const fs=require('fs');const t=Date.now();const i=setInterval(()=>{if(!fs.existsSync(${JSON.stringify(go)})&&Date.now()-t<60000)return;` +
+        "clearInterval(i);console.log('tests-are-red');process.exitCode=5},50);\n",
+    );
+    const first = p.cli(['test', 'T', 'src/a.test.ts'], '1');
+    // The RUNNING step itself exits 0 (WAIT-EXIT-1): it is progress, and its line names the next command.
+    const id = /^RUNNING: .+\(run (test-[a-z0-9]+)\), started .+ Next: .+ test --wait \1 \(Bash timeout 21000\)$/m.exec(first.out)?.[1] ?? '';
+    expect(id, first.out).not.toBe('');
+    expect(first.out).not.toContain('tests-are-red');
+    // Uncommitted edits do not move HEAD, so the same words again are a run of their own, never the first one.
+    const second = p.cli(['test', 'T', 'src/a.test.ts'], '1');
+    const id2 = /\(run (test-[a-z0-9]+)\)/.exec(second.out)?.[1] ?? '';
+    expect(id2, second.out).not.toBe('');
+    expect(id2).not.toBe(id);
+    fs.writeFileSync(go, '');
+    expect(p.cli(['test', '--wait', id2], '60').code).toBe(5);
+    const end = p.cli(['test', '--wait', id], '60');
+    expect(end.code, end.out).toBe(5);
+    expect(end.out).toContain('tests-are-red');
+    expect(end.out).not.toMatch(/RUNNING/);
+    // Asked once more: still red.
+    expect(p.cli(['test', '--wait', id], '60').code).toBe(5);
+  }, 120_000);
+
+  it('only from a linked worktree, with the step of a track; the main tree keeps its own', () => {
+    const W = require('../../../../plugin/scripts/orchestrator/lib/waitMode.js');
+    const p = project();
+    // ravenseat.mjs says track: false for `test`: the folder decides.
+    const call = { command: 'test', args: ['T', 'src/a.test.ts'], isTTY: false, setup: { blockSec: 280 }, track: false, inside: false };
+    expect(W.wanted({ ...call, cwd: p.worktree })).toBe(true);
+    expect(W.wanted({ ...call, cwd: p.repo })).toBe(false);
+    const main = { blockSec: 280, hardSec: 3600 };
+    expect(W.testSetup({ command: 'test', cwd: p.worktree, setup: main }, {}).blockSec).toBe(W.TRACK_BLOCK_SEC);
+    expect(W.testSetup({ command: 'test', cwd: p.repo, setup: main }, {})).toBe(main);
+    expect(W.testSetup({ command: 'gates', cwd: p.worktree, setup: main }, {})).toBe(main);
+  });
+});
+
 describe('the pure parts', async () => {
   const T = await import('../../../../plugin/scripts/orchestrator/cli/testRun.mjs');
 
@@ -146,6 +201,11 @@ describe('the pure parts', async () => {
     expect(T.runLine('npx vitest run', ['a.test.ts'])).toBe('npx vitest run a.test.ts');
     expect(T.runLine('', ['a.test.ts'])).toBeNull();
     expect(T.runLine(undefined, ['a.test.ts'])).toBeNull();
+  });
+
+  it('the usage text of plan names plan cleanup', () => {
+    const lines: string[] = require('../../../../plugin/scripts/orchestrator/usage/index.js').commandLines('plan');
+    expect(lines.join('\n')).toMatch(/plan cleanup \[--json\]/);
   });
 
   it('heavyArgv runs the line through queue.mjs heavy', () => {

@@ -79,6 +79,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The settings reference shows the defaults the code uses (`merge.partialStop`, `wiring.stop` and `locks` were out of date), and a test now names a setting whose default differs.
 - Combined tasks keep the rules of their parts: a folded part's acceptance criteria give the gap review, and a pack is not auto-accepted when it holds an inspection proposal or a task whose auto-accept you undid.
 - Statistics no longer shows the loading bar over figures that are already there, updates the time of figures that could not be refreshed, says so when the archive cannot be read, and its loading text is no longer marked busy for screen readers.
+- A long `ravenseat test` from a track waits in short steps instead of being cut off, a mission's Verify line runs the tests through `ravenseat heavy`, and `ravenseat help plan` names `plan cleanup`.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
