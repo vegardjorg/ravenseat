@@ -1,1 +1,1 @@
-Fixed: the Discord plugin names why Discord does not answer, the ntfy plugin always sends a count when the background reader does not send the question texts, and the setup steps for both say what to do when a message or a new setting does not come through
+Fixed: the Discord plugin names why Discord does not answer, the ntfy plugin sends a count when the background reader does not send the question texts, and the setup steps for both say what to do when a message or a new setting does not come through
