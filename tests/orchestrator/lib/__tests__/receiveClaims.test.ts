@@ -226,12 +226,12 @@ describe('bonusAsks: which bonus lines are work', () => {
   const at = '2026-12-02T08:00:00Z';
   it('leaves out owner answers, relays, triage and plan-review notes', () => {
     const notes = [
-      'OWNER_ANSWER Q (2026-12-02): a', 'HOOK_ANSWER Q (h): a', "The owner's answer: yes", 'OWNER_RELAY (2026-12-02, round 1): x',
+      'OWNER_ANSWER Q (2026-12-02): a', 'HOOK_ANSWER Q (h): a', "The owner's answer: yes", 'From the orchestrator: use the cache', 'OWNER_RELAY (2026-12-02, round 1): x',
       'TRIAGE adjust (2026-12-02): x', 'PLAN REVIEW notes (2026-12-02): x', 'The unfinished rest of A moved to B at the partial merge', 'CHANGELOG-FRAG-1: write it',
     ];
     const work = ['Review finding(s) from B placed here (x): r#1:L1 a.js:1: y', 'Owner 22.12: count both'];
     const bonus = [...notes, ...work].map((text) => ({ time: at, text }));
-    expect(RC.bonusAsks({ id: 'T1', bonus }).map((x: { n: number }) => x.n)).toEqual([9, 10]);
+    expect(RC.bonusAsks({ id: 'T1', bonus }).map((x: { n: number }) => x.n)).toEqual([10, 11]);
   });
   it('a fix round asks only for the lines added since the last review', () => {
     const t = {

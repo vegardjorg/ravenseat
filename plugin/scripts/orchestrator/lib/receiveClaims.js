@@ -194,8 +194,8 @@ function untouchedFindings(task, changes, message = '') {
   return items.every((x) => RI.commitCheck(x, { sha, full: sha, inBase: true, touched, message }).error) ? items : [];
 }
 
-/** The bonus lines that are a record or a note, not work: owner answers, relays, triage, plan review, queue moves. */
-const BONUS_NOTE = /^(OWNER_ANSWER|HOOK_ANSWER|OWNER_RELAY|TRIAGE|PLAN REVIEW|CHANGELOG-FRAG-1:|The owner's answer:|The unfinished rest of )/;
+/** The bonus lines that are a record or a note, not work: owner and orchestrator answers, relays, triage, plan review, queue moves. */
+const BONUS_NOTE = /^(OWNER_ANSWER|HOOK_ANSWER|OWNER_RELAY|TRIAGE|PLAN REVIEW|CHANGELOG-FRAG-1:|The owner's answer:|From the orchestrator:|The unfinished rest of )/;
 
 /**
  * The bonus lines the track must answer: { n (its place in task.bonus, from 1), text, k (its place among these), of (how

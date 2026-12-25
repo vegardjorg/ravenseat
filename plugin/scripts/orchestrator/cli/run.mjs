@@ -1745,10 +1745,11 @@ export function cmdResume() {
   const answer = a.includes('--answer') ? String(val('--answer') ?? '').trim() : null;
   if (answer === '') die(`${use}\n--answer is empty.`);
   // --by owner: the owner answered (the board, ravenseat decide), so nobody may be reading this output. ravenseat wait wakes on it.
-  // FR-188: without an owner line that was found the text is the orchestrator's, also with --by owner (ownerSpoke).
+  // FR-188: without an owner line about this task the text is the orchestrator's, also with --by owner (ownerSpoke).
   const answerBy = String(val('--by') ?? '').trim();
   const OWNERS = require('./lib/ownerLog.js').OWNER_BY;
   const fromOwner = !!answer && require('./lib/doneCheck.js').ownerSpoke(answerBy, {
+    id,
     said: require('./lib/approvalAsk.js').ownerSaidEntry(answerBy),
     logged: loggedOwnerLine((r) => r.command === 'resume' && r.ids.includes(id.toLowerCase())),
     surface: process.env.RAVENSEAT_SURFACE,
@@ -1913,7 +1914,7 @@ export function cmdResume() {
   const ownCauses = EROUTE.resumeCauses(fixTask, { from: fromList, cause: causeFlag });
   // FR-186: a class U round that can only correct a text asks no design question (doneCheck.js textOnlyCauses).
   const ahead = git(['rev-list', '--count', `${BASE}..${branch}`]);
-  const routeCauses = DC.textOnlyCauses(fixTask, queue, CONFIG, ownCauses, /^\d+$/.test(ahead ?? '') ? Number(ahead) : null);
+  const routeCauses = DC.textOnlyCauses(fixTask, queue, CONFIG, ownCauses, /^\d+$/.test(ahead ?? '') ? Number(ahead) : null, fixTask.class === 'U' ? DC.uncommittedFiles(branch, git) : null);
   const fixed = reason === 'fix' ? fixedByOwnReviewer(fixTask) : [];
   if (reason === 'fix' && !again) {
     const cap = DC.fixCap(fixTask, queue, CONFIG, { causes: routeCauses, fixed });

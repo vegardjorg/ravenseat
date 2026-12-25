@@ -1287,14 +1287,31 @@ function capQuestion(o, cap, { lastFailure = null, files = false } = {}) {
 const lineUnknown = (r) => !!r?.owner_said_unverified || /^\s*\[/.test(String(r?.owner_said ?? ''));
 
 /**
- * FR-188: is the text of `resume --answer` the owner's? Only with --by owner and an owner line: `said` (approvalAsk.js
- * ownerSaidEntry), else `logged` (cli/owner.mjs loggedOwnerLine), or a click on the board. Anything else is the
- * orchestrator's. It names the speaker in a text; it lets nothing through.
+ * Is the stored owner line about `id` (a task or a question)? The line names it, or its --reading names it and quotes the
+ * line (approval/ownerSaid.js readingBindsLine). The push guard logs the owner's newest chat line for a call that line
+ * does not answer too, so a real line alone does not say who wrote the answer. A question is named by its task's id, and
+ * a task by the id of one of its questions; another question of the task does not name this one.
  */
-function ownerSpoke(by, { said = {}, logged = null, surface = null } = {}) {
+function lineAbout(said, id) {
+  const { lineTokens, namesId } = require('./approval/ownerLine.js');
+  const want = String(id).toLowerCase();
+  const named = (text) =>
+    [...lineTokens(text, { knownId: () => true }, [want])].find((w) => namesId(new Set([w]), want) || (!want.includes('.') && w.startsWith(`${want}.`)));
+  const [, line, reading] = /^(.*) \[read as: (.*)\]$/s.exec(said) ?? [null, said, null];
+  if (named(line)) return true;
+  const word = named(reading);
+  return !!word && require('./approval/ownerSaid.js').readingBindsLine(reading, line, [word]);
+}
+
+/**
+ * FR-188: is the text of `resume <id> --answer` the owner's? Only with --by owner and an owner line about the task
+ * (lineAbout): `said` (approvalAsk.js ownerSaidEntry), else `logged` (cli/owner.mjs loggedOwnerLine), or a click on the
+ * board. Anything else is the orchestrator's. It names the speaker in a text; it lets nothing through.
+ */
+function ownerSpoke(by, { id, said = {}, logged = null, surface = null }) {
   if (!OWNER_BY.has(String(by ?? '').trim())) return false;
   const line = said?.owner_said ? said : logged ? { owner_said: logged } : null;
-  return line ? !lineUnknown(line) : surface === 'board';
+  return line ? !lineUnknown(line) && lineAbout(line.owner_said, id) : surface === 'board';
 }
 
 /** The line in a fix file for the text of `resume --answer`. */
@@ -1311,7 +1328,7 @@ function recordedAnswerLines(o, queue, used, mark) {
     const r = queue.resolutions?.[id];
     if (!r?.answer || r.by === SYSTEM_BY) continue;
     out.push(
-      OWNER_BY.has(r.by) && !lineUnknown(r)
+      OWNER_BY.has(r.by) && !lineUnknown(r) && (r.owner_said == null || lineAbout(r.owner_said, id)) // no line: the board or a terminal
         ? `${require('./ownerMark.js').tag(`**The owner's answer to ${id}**`, mark)} "${r.answer}"`
         : `**From the orchestrator** (the recorded answer to ${id}): "${r.answer}"`,
     );
@@ -1320,20 +1337,40 @@ function recordedAnswerLines(o, queue, used, mark) {
 }
 
 /**
+ * The changed and new files not committed in the worktree(s) that have `branch` checked out; [] when none has it, null
+ * when git could not tell. Names only, not `git status`: cli/context.mjs git() trims, which cuts a status line's first path.
+ */
+function uncommittedFiles(branch, git) {
+  const list = git(['worktree', 'list', '--porcelain']);
+  if (list == null) return null;
+  const out = [];
+  for (const { dir } of require('./logic/attempt.js').branchHolders(list, branch)) {
+    for (const args of [['diff', '--name-only', '--no-renames', '-z', 'HEAD'], ['ls-files', '--others', '--exclude-standard', '-z']]) {
+      const names = git(['-C', dir, ...args]);
+      if (names == null) return null;
+      out.push(...names.split('\0').filter(Boolean));
+    }
+  }
+  return out;
+}
+
+/**
  * FR-186: the causes of a fix round, with a security-design finding counted as code when the round can only correct a
  * text: a class U task that owns nothing but unprotected .md and .txt files and has no commit. No guard can change there,
  * so the owner is not asked. The same list comes back, and the owner is asked as before, in every other case: an unknown
- * commit count, an architecture cause, or a round question the owner answered with a no.
+ * commit count, uncommitted files that are not such text, an architecture cause, or a round question the owner answered
+ * with a no.
  * @param {number|null} commits the commits on the task's branch ahead of the base; null when they could not be counted
+ * @param {string[]|null} uncommitted uncommittedFiles of the task's branch
  */
-function textOnlyCauses(o, queue, cfg, causes, commits) {
+function textOnlyCauses(o, queue, cfg, causes, commits, uncommitted) {
   const ER = require('./errorRoute.js');
   const OFA = require('./ownedFilesAdd.js');
   const classes = causes.map(ER.classify);
   if (o?.class !== 'U' || commits !== 0 || !classes.includes('security-design') || classes.includes('architecture')) return causes;
   const guarded = OFA.protectedList(cfg?.protectedPaths);
   const text = (f) => typeof f === 'string' && /^[^*?]+\.(?:md|txt)$/i.test(f) && !OFA.isProtected(f, guarded);
-  if (!(o.owned_files ?? []).every(text) || ['owner_db', 'shared_patch', 'hotspot_patch'].some((k) => o[k]?.length)) return causes;
+  if (!uncommitted || ![...(o.owned_files ?? []), ...uncommitted].every(text) || ['owner_db', 'shared_patch', 'hotspot_patch'].some((k) => o[k]?.length)) return causes;
   if (roundQuestionIds(queue, o.id).some((id) => (queue.resolved ?? []).includes(id) && !answerAllowsRound(queue, id))) return causes;
   return causes.map((c, i) => (classes[i] === 'security-design' ? { source: 'finding', class: 'correctness' } : c));
 }
@@ -1414,6 +1451,7 @@ module.exports = {
   ownerSpoke,
   answerLine,
   recordedAnswerLines,
+  uncommittedFiles,
   textOnlyCauses,
   askedAbout,
   STUCK_CHOICES,

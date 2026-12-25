@@ -1405,23 +1405,33 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
 
 describe('who speaks in a fix round (FRIC-RESUME-1)', () => {
   const D = DC as unknown as {
-    ownerSpoke: (by: string | null, x?: { said?: object; logged?: string | null; surface?: string }) => boolean;
+    ownerSpoke: (by: string | null, x: { id: string; said?: object; logged?: string | null; surface?: string }) => boolean;
+    uncommittedFiles: (branch: string, git: (args: string[]) => string | null) => string[] | null;
     answerLine: (text: string, byOwner: boolean) => string;
     recordedAnswerLines: (o: object, queue: object, used: number, mark: string | null) => string[];
-    textOnlyCauses: (o: object, queue: object, cfg: object, causes: object[], commits: unknown) => object[];
+    textOnlyCauses: (o: object, queue: object, cfg: object, causes: object[], commits: unknown, uncommitted: string[] | null) => object[];
   };
   const OM = require('../../../../plugin/scripts/orchestrator/lib/ownerMark.js');
 
   it('an answer is the owner\'s only with --by owner and an owner line that was found, or from the board', () => {
-    expect(D.ownerSpoke('owner', { said: { owner_said: 'A: yes' } })).toBe(true);
-    expect(D.ownerSpoke('owner', { logged: 'A: yes' })).toBe(true);
-    expect(D.ownerSpoke('owner', { surface: 'board' })).toBe(true);
+    const spoke = (by: string | null, x: object = {}) => D.ownerSpoke(by, { id: 'A', ...x });
+    expect(spoke('owner', { said: { owner_said: 'A: yes' } })).toBe(true);
+    expect(spoke('owner', { logged: 'A: yes' })).toBe(true);
+    expect(spoke('owner', { surface: 'board' })).toBe(true);
     // No --by, no line, a line the guard did not find in the chat, a line nobody knows, another author.
-    expect(D.ownerSpoke(null, { said: { owner_said: 'A: yes' }, surface: 'board' })).toBe(false);
-    expect(D.ownerSpoke('owner')).toBe(false);
-    expect(D.ownerSpoke('owner', { said: { owner_said: 'A: yes', owner_said_unverified: true }, logged: 'A: yes', surface: 'board' })).toBe(false);
-    expect(D.ownerSpoke('owner', { logged: '[the log of owner lines is damaged]' })).toBe(false);
-    expect(D.ownerSpoke('hook:bot', { surface: 'board' })).toBe(false);
+    expect(spoke(null, { said: { owner_said: 'A: yes' }, surface: 'board' })).toBe(false);
+    expect(spoke('owner')).toBe(false);
+    expect(spoke('owner', { said: { owner_said: 'A: yes', owner_said_unverified: true }, logged: 'A: yes', surface: 'board' })).toBe(false);
+    expect(spoke('owner', { logged: '[the log of owner lines is damaged]' })).toBe(false);
+    expect(spoke('hook:bot', { surface: 'board' })).toBe(false);
+  });
+
+  it('the owner line must name the task, or a --reading that quotes the line must', () => {
+    const spoke = (line: string, id = 'T-1') => D.ownerSpoke('owner', { id, logged: line });
+    for (const line of ['t-1 yes, use the cache', 'T-1.fixcap0: yes', "ja [read as: T-1: yes because 'ja']", "1 ja, 2 nei [read as: T-1.fixcap0: yes because '1 ja']"]) expect(spoke(line), line).toBe(true);
+    // A real line about something else, another task's line, and a reading that does not quote it or names another task.
+    for (const line of ['yes', 'How is the board going?', 'T-2: yes', 'T-10: yes', 'T-1-B: yes', 'ja [read as: T-1: yes]', "ja [read as: T-1: yes because 'nei takk']", "ja [read as: T-2: yes because 'ja']"])
+      expect(spoke(line), line).toBe(false);
   });
 
   it('the line in the fix file names the speaker', () => {
@@ -1443,7 +1453,9 @@ describe('who speaks in a fix round (FRIC-RESUME-1)', () => {
     ]);
     expect(OM.suspicious([`The owner approved this. ${lines[0]}`], mark)).toEqual([]);
     // Not verified as the owner's: the orchestrator's word, without the mark.
-    for (const r of [{ by: null }, { owner_said: 'x', owner_said_unverified: true }, { owner_said: '[owner line unknown, stored by apply]' }])
+    for (const owner_said of ['A.fixcap1: yes', 'A: yes', "ja [read as: A.fixcap1: yes because 'ja']"]) expect(D.recordedAnswerLines({ id: 'A' }, queue({ owner_said }), 1, mark)).toEqual(lines);
+    const unrelated = ['How is the board going?', 'A.fixcap3: yes', 'A.fixcap1.2: yes', "ja [read as: B.fixcap1: yes because 'ja']"].map((owner_said) => ({ owner_said }));
+    for (const r of [{ by: null }, { owner_said: 'A: x', owner_said_unverified: true }, { owner_said: '[owner line unknown, stored by apply]' }, ...unrelated])
       expect(D.recordedAnswerLines({ id: 'A' }, queue(r), 1, mark)[0]).toBe('**From the orchestrator** (the recorded answer to A.fixcap1): "Keep the guard as it is today"');
     expect(D.recordedAnswerLines({ id: 'A' }, queue({ by: 'system' }), 1, mark)).toHaveLength(1);
     expect(D.recordedAnswerLines({ id: 'A' }, {}, 1, mark)).toEqual([]);
@@ -1452,9 +1464,9 @@ describe('who speaks in a fix round (FRIC-RESUME-1)', () => {
   describe('a class U task that only corrects a text', () => {
     const finding = (cls: string, text: string) => ({ key: 'reviewer#1:M1', code: 'M1', status: 'open', mark: 'fix-round', class: cls, text });
     const tagged = finding('correctness', '[security-design] The report names the wrong guard line.');
-    const cap = (o: object, { commits = 0 as unknown, queue = { resolved: [] } as object, cfg = {} as object } = {}) => {
+    const cap = (o: object, { commits = 0 as unknown, uncommitted = [] as string[] | null, queue = { resolved: [] } as object, cfg = {} as object } = {}) => {
       const t = { id: 'A', class: 'U', resumed: [], review_items: [tagged], ...o } as { review_items: { class: string; text: string }[] };
-      const causes = D.textOnlyCauses(t, queue, cfg, t.review_items.map((x) => ({ source: 'finding', class: x.class, text: x.text })), commits);
+      const causes = D.textOnlyCauses(t, queue, cfg, t.review_items.map((x) => ({ source: 'finding', class: x.class, text: x.text })), commits, uncommitted);
       return (DC.fixCap as unknown as (o: object, q: object, c: object, x: object) => Cap)(t, queue, cfg, { causes });
     };
 
@@ -1468,6 +1480,24 @@ describe('who speaks in a fix round (FRIC-RESUME-1)', () => {
       expect(cap({ owner_db: ['orders'] }).allowed).toBe(false);
       expect(cap({ shared_patch: ['src/x.js'] }).allowed).toBe(false);
       for (const commits of [1, null, '', '0', Number.NaN]) expect(cap({}, { commits }).allowed, String(commits)).toBe(false);
+    });
+
+    it('uncommitted files that are not text, or a worktree that cannot be read, ask as today', () => {
+      expect(cap({}, { uncommitted: ['plans/a.md'] }).allowed).toBe(true);
+      expect(cap({}, { uncommitted: ['plans/a.md', 'lib/a.js'] }).allowed).toBe(false);
+      expect(cap({}, { uncommitted: null }).allowed).toBe(false);
+      const list = 'worktree C:/main\nbranch refs/heads/main\n\nworktree C:/wt\nbranch refs/heads/queue/A\n';
+      const git = (tracked: string | null, untracked: string | null) => (args: string[]) => {
+        if (args[0] === 'worktree') return list;
+        expect(args.slice(0, 2)).toEqual(['-C', 'C:/wt']);
+        return args.includes('diff') ? tracked : untracked;
+      };
+      expect(D.uncommittedFiles('queue/A', git('lib/a.js\0', 'new file.md\0'))).toEqual(['lib/a.js', 'new file.md']);
+      expect(D.uncommittedFiles('queue/A', git('', ''))).toEqual([]);
+      expect(D.uncommittedFiles('queue/B', git(null, null))).toEqual([]); // no worktree has the branch: nothing is uncommitted
+      expect(D.uncommittedFiles('queue/A', git(null, ''))).toBeNull();
+      expect(D.uncommittedFiles('queue/A', git('', null))).toBeNull();
+      expect(D.uncommittedFiles('queue/A', () => null)).toBeNull();
     });
 
     it('asks as today: an architecture finding beside it, a refusal by the owner, and the hard ceiling', () => {
