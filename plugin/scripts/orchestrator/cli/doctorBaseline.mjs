@@ -46,7 +46,9 @@
 //              OK with the size and the share per scope; WARN (advice, hidden in quiet) when a file has more than
 //              instructionSize.maxLines lines or the set more than .maxChars characters.
 //   instructions-cut  a file loaded on demand that Claude Code cuts at 40,000 characters: WARN, a fact, shown in quiet.
-//              instructionSize.mode off: neither row.
+//   instructions-import  @ imports that load nothing, since the file is missing or cannot be read (lib/instructionAdvice.js
+//              missingImports): one WARN with the number and the first (advice, hidden in quiet).
+//              instructionSize.mode off: none of the three rows.
 //   agents-md  AGENTS.md in the root that a CLAUDE file keeps from loading (none imports it, setup.mjs agentsImport): INFO.
 // Every hint is one plain line. Nothing here changes anything; git runs read-only.
 //
@@ -787,7 +789,7 @@ export function checkInstructions() {
   const IS = require('./lib/instructionSize.js');
   const limits = IS.limitsOf(CONFIG);
   if (limits.mode === 'off') return [];
-  const m = IS.measureDisk(MAIN_TREE, { nested: true });
+  const m = IS.measureDisk(MAIN_TREE, { nested: true, keepText: true });
   const a = IS.assess(m, limits);
   const t = limitTexts(limits);
   const size =
@@ -818,6 +820,17 @@ export function checkInstructions() {
         `split it into smaller files, or move a procedure in it to a skill; ${CLI} instructions shows the sections`,
       ),
     );
+  // INSTR-LINK-2: one line for all of them, never FAIL. `advice: true` is what quiet guidance hides (lib/guidance.js).
+  const gone = require('./lib/instructionAdvice.js').missingImports(m);
+  if (gone.length)
+    out.push({
+      ...warn(
+        'instructions-import',
+        `${gone.length === 1 ? '1 @ import loads' : `${gone.length} @ imports load`} nothing, because the file is missing or cannot be read; first: ${gone[0].rel} names ${gone[0].import}`,
+        `fix the path or remove the import; ${CLI} instructions lists them all`,
+      ),
+      advice: true,
+    });
   return out;
 }
 
