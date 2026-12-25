@@ -22,6 +22,8 @@
 // DRAFT-OWN-1: from a track's worktree only the worktree's own task is accepted, and --out only in that task's own work
 // folder (<id>/ or <id>-r<N>/); a linked worktree on no task's branch is refused. The main checkout and a hand run (pick)
 // have no such limit. The caller is read from git where the command runs: a rule for agents, not a sandbox.
+// Known limit: a track that runs `cd <main checkout> && ravenseat draft-result <other id>` counts as the main checkout and
+// is not refused, here or by the push guard (which lets a cd stand before this command). The owner kept it so (2026-12-25).
 // The rules (what counts as proven, the format) are in lib/draftResult.js.
 //
 // Used by: queue.mjs (dispatch). Tested in: lib/__tests__/draftResult.test.ts and __tests__/receiveClaimsFlow.test.ts.
