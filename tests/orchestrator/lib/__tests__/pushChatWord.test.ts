@@ -42,6 +42,8 @@ const toolOutput = (bytes: number, at = NOW - 3 * MIN) =>
 const jsonl = (...rows: string[]) => `${rows.join('\n')}\n`;
 /** The away loop's prompt as a whole: the pulse-check call alone. */
 const loop = 'Run `ravenseat pulse-check --agent --until 2026-12-17T14:00Z`';
+/** A loop prompt with free words after the call: not known by its text alone. */
+const freeForm = 'Run ravenseat pulse-check --until 2026-12-17T14:00Z, then stop and wait';
 /** A tool output longer than the transcript tail chatWordCheck reads (4 MB), so a word before it is out of the tail. */
 const BIG = 5 * 1024 * 1024;
 
@@ -135,7 +137,8 @@ describe('chatWordScan (the transcript)', () => {
     const queued = (content: string) => JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: iso(NOW - MIN), content });
     expect(scanAt(jsonl(owner('push', NOW - 5 * MIN), queued(loop))).newer).toBe(false);
     expect(scanAt(jsonl(owner('push', NOW - 5 * MIN), owner('<task-notification>done</task-notification>'), owner(loop)))).toMatchObject({ newer: false });
-    expect(scanAt(jsonl(owner('pulse-check --until push')))).toEqual({ word: null, newer: false });
+    // FAULT-PUSH-1 r1: "push" is no time, so this is no whole loop prompt: a newer owner line, and still never the word.
+    expect(scanAt(jsonl(owner('pulse-check --until push')))).toEqual({ word: null, newer: true });
   });
   describe('FAULT-PUSH-1: only a block that is a loop prompt as a whole is dropped, every other block is the owner\'s words', () => {
     const blocks = (...texts: string[]) => owner('', NOW - MIN, { message: { role: 'user', content: texts.map((text) => ({ type: 'text', text })) } });
@@ -164,13 +167,72 @@ describe('chatWordScan (the transcript)', () => {
         for (const row of [blocks(prompt, 'stop'), blocks('stop', prompt)]) {
           expect(scanAt(jsonl(word, row)), prompt).toMatchObject({ newer: true, later: [{ text: 'stop' }] });
         }
-        // The owner's push beside it is the word, with the owner's own line and not the prompt's.
-        expect(scanAt(jsonl(blocks(prompt, 'push'))), prompt).toMatchObject({ newer: false, word: { line: 'push' } });
       }
-      expect(scanAt(jsonl(owner(`push\n${loop}`)))).toMatchObject({ newer: false, word: { line: 'push' } });
+    });
+    describe('r1: a one-word stop after a loop call that ends in a flag is never read as the flag\'s value', () => {
+      const call = 'Run ravenseat pulse-check --until 2026-12-17T14:00Z';
+      const ends = [`${call} --agent`, `${call} --full`, `${call} --include-owner`, 'Run ravenseat pulse-check --agent --until', `${call} --max-ticks`, `${call} --max-merged`, `${call} --max-spend`];
+      it.each(['stop', 'wait', 'no'])('"%s", as a block of its own and in one string', (text) => {
+        for (const end of ends) {
+          for (const row of [blocks(end, text), blocks(end, '', text), blocks(text, end), owner(`${end} ${text}`, NOW - MIN), owner(`${end}\n${text}`, NOW - MIN)]) {
+            const scan = scanAt(jsonl(word, row));
+            expect(scan, `${end} | ${text}`).toMatchObject({ newer: true, word: { line: 'push' } });
+            expect(scan.later?.[0].text.split(' '), `${end} | ${text}`).toContain(text);
+          }
+        }
+        // A value flag at the end takes the word only in one string: as a block of its own it is the owner's.
+        for (const end of [`${call} --session`, `${call} --scratchpad`]) expect(scanAt(jsonl(word, blocks(end, text))), end).toMatchObject({ newer: true });
+      });
+      it('the calls the command takes are still whole loop prompts, with no backticks too', () => {
+        for (const flags of ['--agent', '--full --include-owner', '--session main --scratchpad C:/tmp/x', '--max-ticks 3 --max-merged 2 --max-spend 7.5']) {
+          for (const until of ['18:00', '2026-12-17T14:00Z', '2026-12-17T14:00:00+01:00']) {
+            for (const prompt of [`pulse-check ${flags} --until ${until}`, `Run \`ravenseat pulse-check --until ${until} ${flags}\`.`])
+              expect(scanAt(jsonl(word, owner(prompt, NOW - MIN))), prompt).toMatchObject({ newer: false, word: { line: 'push' } });
+          }
+        }
+      });
+    });
+    describe('r1: a row that names the loop call is never the push word itself, only a newer line', () => {
+      it.each([
+        ['free words with "never push" after the call', `${freeForm}. Never push.`],
+        ['a push on the line before a loop prompt', `push\n${loop}`],
+        ['a push that quotes the call', 'push, I saw pulse-check --until 18:00 run'],
+      ])('%s', (_name, text) => {
+        for (const row of [owner(text), blocks(text)]) expect(scanAt(jsonl(row))).toEqual({ word: null, newer: true });
+        const midTurn = JSON.stringify({ type: 'attachment', uuid: 'q-push', timestamp: iso(NOW - MIN), attachment: { type: 'queued_command', prompt: text, origin: { kind: 'human' } } });
+        expect(scanAt(jsonl(midTurn))).toMatchObject({ word: null, newer: true });
+        // An earlier word stays the word, and this line must be named like any other.
+        const scan = scanAt(jsonl(owner('push', NOW - 9 * MIN, { uuid: 'u-first' }), owner(text)));
+        expect(scan).toMatchObject({ newer: true, unread: false, word: { key: 'uuid:u-first' } });
+        expect(PB.chatWordDecision({ scan, now: NOW })).toMatchObject({ skip: false, reading: expect.any(String) });
+      });
+      it('a push block beside a whole loop prompt costs the question too', () => {
+        for (const prompt of [loop, lines.prompt, lines.loop]) {
+          for (const row of [blocks(prompt, 'push'), blocks('push', prompt)]) expect(scanAt(jsonl(row)), prompt).toEqual({ word: null, newer: true });
+        }
+      });
+      it('a plain push works at once, also beside a report or a reminder that names the call', () => {
+        expect(scanAt(jsonl(owner('push')))).toMatchObject({ newer: false, word: { line: 'push' } });
+        for (const tag of ['task-notification', 'system-reminder']) {
+          const report = `<${tag}>${loop}</${tag}>`;
+          for (const row of [blocks('push', report), owner(`push\n${report}`)]) expect(scanAt(jsonl(row)), tag).toMatchObject({ newer: false, word: { line: 'push' } });
+        }
+        expect(scanAt(jsonl(owner(loop, NOW - 9 * MIN), owner('push')))).toMatchObject({ newer: false, word: { line: 'push' } });
+      });
+    });
+    it('r1: a free-form loop prompt is a newer line, unless its row or a scheduled prompt says it is Claude Code\'s own', () => {
+      expect(scanAt(jsonl(word, owner(freeForm, NOW - MIN)))).toMatchObject({ newer: true, unread: false, word: { line: 'push' } });
+      expect(scanAt(jsonl(word, owner(freeForm, NOW - MIN, { turnOrigin: 'scheduled' })))).toMatchObject({ newer: false, word: { line: 'push' } });
+      const cron = JSON.stringify({ type: 'assistant', timestamp: iso(NOW - 9 * MIN), message: { content: [{ type: 'tool_use', name: 'CronCreate', input: { prompt: freeForm } }] } });
+      const midTurn = JSON.stringify({ type: 'attachment', uuid: 'q-free', timestamp: iso(NOW - MIN), attachment: { type: 'queued_command', prompt: freeForm, humanTurn: true } });
+      const queued = JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: iso(NOW - MIN), content: freeForm });
+      for (const row of [midTurn, queued]) {
+        expect(scanAt(jsonl(word, row))).toMatchObject({ newer: true, word: { line: 'push' } });
+        expect(scanAt(jsonl(cron, word, row))).toMatchObject({ newer: false, word: { line: 'push' } });
+      }
     });
     it('a whole away or rescue prompt never cancels a push word and is never one', () => {
-      const pushEnd = 'pulse-check --until push';
+      const pushEnd = 'pulse-check --until 18:00 --session push';
       for (const prompt of [loop, `${loop}.`, `/loop 10m ${loop}`, lines.prompt, lines.loop, pushEnd]) {
         const reminder = '<system-reminder>x</system-reminder>';
         for (const row of [owner(prompt, NOW - MIN), blocks(prompt), blocks(prompt, ''), blocks(prompt, reminder), owner(`${prompt}\n${reminder}`, NOW - MIN)]) {
@@ -655,6 +717,8 @@ describe('chatWordCheck (the transcript and state files)', () => {
 
   it('fix round 7: a loop or pulse prompt newer than the push line does not count as newer', () => {
     expect(setup([owner('push', NOW - 5 * MIN), owner(loop, NOW - MIN)]).check(TIP1).skip).toBe(true);
+    // FAULT-PUSH-1 r1: with free words in it the prompt costs one question.
+    expect(setup([owner('push', NOW - 5 * MIN), owner(freeForm, NOW - MIN)]).check(TIP1)).toMatchObject({ skip: false, why: expect.stringMatching(/newer message of yours/) });
   });
 
   it('fix round 7: a newer owner line after the first push keeps the CI re-push cover', () => {

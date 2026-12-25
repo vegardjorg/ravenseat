@@ -47,10 +47,18 @@ const WHOLE_REMINDER = /^\s*<system-reminder>[\s\S]*<\/system-reminder>\s*$/;
 const WHOLE_SYSTEM = /^\s*<(task-notification|agent-message|teammate-message)\b[^>]*>[\s\S]*<\/\1\s*>\s*$/i;
 /**
  * r3 (M1): the away loop's prompt, the pulse-check call alone: `[Run] [`][npx] [<cli>] pulse-check --flag [value] ...[`][.]`.
- * Flags and their values only, so no owner word fits in it.
+ * Flags and their values only, so no owner word fits in it. FAULT-PUSH-1: the flags of cli/pulseCheck.mjs that a loop
+ * can have, each with the value it takes there (a time, a number, a name) or none, so in "--agent stop" the stop is the owner's.
  */
+const PULSE_FLAGS = [
+  '(?:agent|full|include-owner)',
+  'until[ =](?:\\d{1,2}:\\d{2}|\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:Z|[+-]\\d{2}:?\\d{2})?)?)',
+  'max-(?:ticks|merged)[ =]\\d+',
+  'max-spend[ =]\\d+(?:\\.\\d+)?',
+  '(?:session|scratchpad)[ =][^\\s`-][^\\s`]*',
+].join('|');
 const PULSE_CALL =
-  `(?:run\\s+)?(\`?)(?:npx\\s+)?(?:${escapeRe(NAMES.CLI_NAME)}\\s+)?pulse-check(?:\\s+--[a-z][\\w-]*(?:[ =][^\\s\`-][^\\s\`]*)?)*\\1\\.?`;
+  `(?:run\\s+)?(\`?)(?:npx\\s+)?(?:${escapeRe(NAMES.CLI_NAME)}\\s+)?pulse-check(?:\\s+--(?:${PULSE_FLAGS}))*\\1\\.?`;
 let loopForms = null;
 /**
  * r3 (M1): the whole-row loop prompt forms: the rescue pulse prompt word for word (lib/rescuePulse.js loopLines, its

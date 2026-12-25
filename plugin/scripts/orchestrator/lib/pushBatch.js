@@ -684,11 +684,10 @@ const SYSTEM_TAG = /<\/?(?:task-notification|agent-message|teammate-message|syst
 const HANDBACK_TEXT = /^\s*(?:\[Subagent hand-back\]|Another Claude session sent a message)/i;
 
 /**
- * The owner's words of a row's content (the rule of lib/approvalAsk.js rowWords): null when the row is Claude Code's
- * own (only whole reminder, system or loop prompt blocks), BLIND when a system tag sits anywhere else or it opens like
- * a hand-back.
+ * A row's text blocks outside the system frames, loop prompts included: null when all of them are Claude Code's own
+ * reminder or system blocks, BLIND when a system tag sits anywhere else.
  */
-function chatRowWords(content) {
+function chatRowBlocks(content) {
   const blocks =
     typeof content === 'string'
       ? [content]
@@ -703,14 +702,33 @@ function chatRowWords(content) {
   // before the first tag and after the last, lib/approvalAsk.js outsideFrames), so a "push" sent in the same message as
   // a notification is read; nothing left outside, or a frame the reader cannot trust, is BLIND as before.
   const own = kept.map((b) => (SYSTEM_TAG.test(b) ? require('./approvalAsk.js').ownerTextOutsideFrames(b) : b));
-  if (own.some((b) => b === null)) return BLIND;
-  // FAULT-PUSH-1: a block (or the row) that is a Ravenseat loop prompt as a whole is no owner line, so it is never newer
-  // than the word and never one. A block that only quotes one, or stands beside one, is the owner's words.
+  return own.some((b) => b === null) ? BLIND : own;
+}
+
+/**
+ * The owner's words of a row's content (the rule of lib/approvalAsk.js rowWords): null when the row is Claude Code's
+ * own (only whole reminder, system or loop prompt blocks), BLIND when chatRowBlocks is or it opens like a hand-back.
+ */
+function chatRowWords(content) {
+  const own = chatRowBlocks(content);
+  if (own === null || own === BLIND) return own;
+  // FAULT-PUSH-1: a block that is a Ravenseat loop prompt as a whole is no owner line, so it is never newer than the word
+  // and never one. A block that only quotes one, or stands beside one, is the owner's words. Each block is judged alone:
+  // joined, a "stop" after a prompt could read as its last flag's value.
   const { isLoopRow } = require('./approval/transcript.js');
-  const words = own.filter((b) => !isLoopRow(b));
-  if (!words.length || isLoopRow(own.join(' '))) return null;
+  const words = own.filter((b) => b.trim() && !isLoopRow(b));
+  if (!words.length && own.some(isLoopRow)) return null;
   const text = words.join(' ');
   return HANDBACK_TEXT.test(text) ? BLIND : text;
+}
+
+/**
+ * FAULT-PUSH-1 r1: does the row name the loop's call outside the system frames (the loose rule, isLoopPrompt)? A model
+ * may have written it, so a "push" in it is never the push word, only a newer line.
+ */
+function namesLoopCall(content) {
+  const own = chatRowBlocks(content);
+  return Array.isArray(own) && own.some(require('./clients/claude/entries.js').isLoopPrompt);
 }
 
 // ---- PUSH-WORD-HOLD-1: the model's reading of the owner lines after the word ------------------------------------------
@@ -873,7 +891,7 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
       else s.later.push({ key, text: pushWords(words), typed });
     };
     if (hold) add(hold);
-    if (words !== BLIND && isPushWord(words)) {
+    if (words !== BLIND && isPushWord(words) && !namesLoopCall(e.type === 'attachment' ? e.attachment.prompt : e.message?.content)) {
       const pushLine = linesOf(words).find((l) => PUSH_RE.test(l)) ?? 'push';
       word = { key, at: String(at ?? ''), line: pushLine.slice(0, 60), pos: start };
       since = { later: [], blind: false };
