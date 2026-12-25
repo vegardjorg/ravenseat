@@ -82,6 +82,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A long `ravenseat test` from a track waits in short steps instead of being cut off, a mission's Verify line runs the tests through `ravenseat heavy`, and `ravenseat help plan` names `plan cleanup`.
 - A message from you that quotes the loop command is no longer taken for the loop's own prompt, and `pick` works again after a worktree folder was deleted by hand.
 - A hook that passes its time limit is ended together with everything it started, and on Windows a gate program written as `./name` that cmd cannot start is reported as a gate that cannot start, not as a red gate.
+- With the `slack` plugin, one thread that never loads or one question Slack refuses no longer delays your answers in the other threads.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
