@@ -542,17 +542,15 @@ const CLASHES = Object.freeze({
   'linear-sync': { other: 'linear', service: 'Linear' },
   slack: { other: 'slack-queue-idle', service: 'Slack' },
   'slack-queue-idle': { other: 'slack', service: 'Slack' },
+  jira: { other: 'jira-sync', service: 'Jira' },
+  'jira-sync': { other: 'jira', service: 'Jira' },
 });
 
 /** The one that is on and clashes with this name: { other, service }, or null. */
 function clashOf(root, name, hooks) {
-  const all = { ...CLASHES, ...JIRA_CLASHES };
-  const c = Object.hasOwn(all, name) ? all[name] : null;
+  const c = Object.hasOwn(CLASHES, name) ? CLASHES[name] : null;
   return c && eventsOn(hooks, (sampleFor(c.other) ? runsSample : runsPlugin)(root, c.other)).length ? c : null;
 }
-
-/** The same for Jira. */
-const JIRA_CLASHES = Object.freeze({ jira: { other: 'jira-sync', service: 'Jira' }, 'jira-sync': { other: 'jira', service: 'Jira' } });
 
 /** The line for a clash, as a list. */
 const clashLines = (name, clash) =>

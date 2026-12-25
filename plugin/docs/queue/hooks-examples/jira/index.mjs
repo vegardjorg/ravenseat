@@ -203,8 +203,8 @@ async function call(ctx, method, apiPath, body) {
     ctx.data.refused = { at: ctx.now(), login };
     throw new Quiet(loginLine, { stop: true });
   }
-  if (status === 403) throw new Quiet('Jira refused this (HTTP 403): the account or the token may not do it', { stop: true, one: true });
-  if (status === 429) throw new Quiet("Jira's rate limit is reached", { stop: true });
+  if (status === 403) throw new Quiet('Jira refused this (HTTP 403): the account or the token may not do it', { stop: true, one: true, status });
+  if (status === 429) throw new Quiet("Jira's rate limit is reached", { stop: true, status });
   if (!res.ok) throw new Quiet(`Jira answered HTTP ${status}`, { stop: status >= 500, one: true, status });
   if (method === 'GET' && !isMap(data)) throw new Quiet('Jira answered something other than JSON data', { stop: true });
   delete ctx.data.refused;
@@ -265,9 +265,11 @@ const categoryOf = (status) => status?.statusCategory?.key;
 const needsField = (step) => Object.values(step.fields ?? {}).some((f) => f?.required === true && f.hasDefaultValue !== true);
 
 /**
- * Moves an issue one step, to a status of the category: the first open step that asks for nothing, else the first one. A step
- * can still be refused with 400, since Jira does not list every field a workflow checks: then the next one is tried. When
- * there is none, it gives one line, and nothing is guessed. An issue that someone else ended is left alone.
+ * Moves an issue one step, to a status of the category. To done only the first open step is ever sent: a finished task must
+ * not end as "Won't do" because "Done" was refused. To in progress it is the first one that asks for nothing, else the first,
+ * and after a 400 the next one, since Jira does not list every field a workflow checks. When there is no step, it gives one
+ * line, and nothing is guessed. An issue that someone else ended is left alone. link.doneSent: a step to done was sent and
+ * its answer is not known, so an issue found done was ended here.
  */
 async function move(id, link, ctx) {
   if (link.want === 'cancelled') {
@@ -277,23 +279,33 @@ async function move(id, link, ctx) {
   const GONE = { 404: 'the issue is gone, or the account may not see it' };
   const at = categoryOf((await callOr(ctx, GONE, 'GET', `issue/${id}?fields=status`)).fields?.status);
   if (!at) throw new Quiet('Jira answered without the status of the issue');
+  if (at !== 'done') delete link.ended;
+  else if (link.doneSent) link.ended = 'done';
+  delete link.doneSent;
   const endedByOther = at === 'done' && link.ended !== 'done';
   if (at !== link.want && !endedByOther) {
     const { transitions } = await callOr(ctx, GONE, 'GET', `issue/${id}/transitions?expand=transitions.fields`);
     if (!Array.isArray(transitions)) throw new Quiet('Jira answered without a list of steps');
     const open = transitions.filter((t) => t?.id && t.isAvailable !== false && categoryOf(t.to) === link.want);
-    const steps = [...open.filter((t) => !needsField(t)), ...open.filter(needsField)];
+    const toDone = link.want === 'done';
+    const steps = toDone ? open.slice(0, 1) : [...open.filter((t) => !needsField(t)), ...open.filter(needsField)];
     if (steps.length) {
+      if (toDone) {
+        link.doneSent = true;
+        await ctx.save(); // before the step is sent: the run can be stopped while it waits for the answer
+      }
       const refused = { 400: 'the account may not take this step, or the step needs a field filled in' };
       for (const [i, step] of steps.entries()) {
         try {
           await callOr(ctx, { ...GONE, ...refused }, 'POST', `issue/${id}/transitions`, { transition: { id: String(step.id) } });
           break;
         } catch (e) {
+          if (e?.status >= 400 && e.status < 500) delete link.doneSent; // Jira said no, so the step was not taken
           if (e?.status !== 400 || i === steps.length - 1 || ctx.left() <= 0) throw e;
         }
       }
-      if (ENDED.includes(link.want)) link.ended = link.want;
+      delete link.doneSent;
+      if (toDone) link.ended = 'done';
       else delete link.ended;
     } else if (transitions.length) {
       const seen = [...new Set(transitions.map((t) => clean(categoryOf(t?.to), 30) || 'none'))].join(', ');
@@ -384,7 +396,7 @@ async function follow(ctx, place) {
       const want = await wantedOf(id, link, ctx);
       delete link.check;
       if (want !== link.want) delete link.refused; // the tries belong to the state that was refused
-      if (want && want !== link.sent) link.want = want;
+      if (want && (want !== link.sent || link.doneSent)) link.want = want; // after a done that may have come through, sent is not sure
       else delete link.want;
     } catch (e) {
       if (e?.wait) break;

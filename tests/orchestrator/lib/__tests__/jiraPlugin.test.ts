@@ -68,6 +68,10 @@ function setup() {
     refuseStep: null as number | null,
     /** The steps that answer 400, as when a workflow checks a field that Jira did not list. */
     badSteps: [] as string[],
+    /** Jira takes the step, but its answer does not come in time. */
+    lateAnswer: false,
+    /** The link in the file at that moment. */
+    onDisk: null as null | { doneSent?: boolean },
     /** What every call for one issue answers, by its key. */
     broken: {} as Record<string, number | 'timeout'>,
     requests: [] as Req[],
@@ -128,6 +132,9 @@ function setup() {
     if (s.badSteps.includes(step.id)) return reply(400);
     s.moves.push([x.key, step.id]);
     x.category = step.to;
+    // The run can be stopped here, so what it needs later must be on disk already.
+    if (s.lateAnswer) s.onDisk = JSON.parse(fs.readFileSync(s.file, 'utf8')).links[id];
+    if (s.lateAnswer) throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
     return reply(204);
   };
   const ask = async (args: string[]) => {
@@ -351,15 +358,18 @@ describe('the issue follows the task by the category of a status', () => {
     expect(s.moves).toEqual([['ENG-1', '21'], ['ENG-1', '31']]);
   });
 
-  it('takes a step that asks for nothing before one with a field that must be filled in, and else the first', async () => {
+  it('to in progress it takes a step that asks for nothing before one with a field that must be filled in, to done always the first', async () => {
     const need = { resolution: { required: true, hasDefaultValue: false } };
-    for (const [steps, took] of [
-      [[{ id: '41', name: 'a', to: 'done', fields: need }, { id: '42', name: 'b', to: 'done', fields: { x: { required: true, hasDefaultValue: true } } }], '42'],
-      [[{ id: '41', name: 'a', to: 'done', fields: need }, { id: '42', name: 'b', to: 'done', fields: need }], '41'],
+    const free = { x: { required: true, hasDefaultValue: true } };
+    for (const [status, to, second, took] of [
+      ['done', 'done', free, '41'],
+      ['done', 'done', need, '41'],
+      ['running', 'indeterminate', free, '42'],
+      ['running', 'indeterminate', need, '41'],
     ] as const) {
       const s = await imported();
-      s.steps = [...steps];
-      s.task('JIRA-ENG-1').status = 'done';
+      s.steps = [{ id: '41', name: 'a', to, fields: need }, { id: '42', name: 'b', to, fields: second }];
+      s.task('JIRA-ENG-1').status = status;
       await s.changed('JIRA-ENG-1');
       expect(s.moves).toEqual([['ENG-1', took]]);
     }
@@ -719,7 +729,54 @@ describe('when Jira does not do what is asked', () => {
     expect(s.moves).toEqual([['ENG-1', '31']]);
   });
 
-  it('a step that is refused (400): the next one to the same category is taken in the same run, never one to another', async () => {
+  it('a done step that is refused (400): the other done step is never sent, the issue stays, and one line names it', async () => {
+    const s = await imported();
+    s.steps = [{ id: '31', name: 'Done', to: 'done' }, { id: '32', name: "Won't do", to: 'done' }];
+    s.badSteps = ['31'];
+    s.task('JIRA-ENG-1').status = 'done';
+    await s.changed('JIRA-ENG-1');
+    const said = [];
+    for (let i = 0; i < 6; i++) said.push(await s.look());
+    await s.look(60);
+    expect([...new Set(s.requests.filter((r) => r.method === 'POST').map((r) => JSON.parse(r.init.body!).transition.id))]).toEqual(['31']);
+    expect([s.moves, s.issues[0].category]).toEqual([[], 'new']);
+    expect(said.map((r) => r.err).filter(Boolean)).toEqual([expect.stringMatching(/^jira: ENG-1 was not moved after 5 tries, and is tried again once an hour: Jira answered HTTP 400/)]);
+  });
+
+  it.each([
+    ['at once', false],
+    ['after a look has seen it done', true],
+  ])('the answer to a done step comes too late, but Jira took it: a task that is opened again %s moves its issue back', async (_name, look) => {
+    const s = await imported();
+    s.task('JIRA-ENG-1').status = 'running';
+    await s.changed('JIRA-ENG-1');
+    s.lateAnswer = true;
+    s.task('JIRA-ENG-1').status = 'done';
+    await s.changed('JIRA-ENG-1');
+    s.lateAnswer = false;
+    expect(s.onDisk?.doneSent).toBe(true);
+    if (look) await s.look();
+    s.task('JIRA-ENG-1').status = 'running';
+    await s.changed('JIRA-ENG-1');
+    expect(s.moves).toEqual([['ENG-1', '21'], ['ENG-1', '31'], ['ENG-1', '21']]);
+    expect(s.links()[num(1)].doneSent).toBeUndefined();
+  });
+
+  it('a done step that Jira refused is not taken for a sent one: an issue someone then closes by hand is left alone', async () => {
+    for (const code of [400, 403]) {
+      const s = await imported();
+      s.refuseStep = code;
+      s.task('JIRA-ENG-1').status = 'done';
+      await s.changed('JIRA-ENG-1');
+      s.refuseStep = null;
+      s.issues[0].category = 'done';
+      s.task('JIRA-ENG-1').status = 'running';
+      await s.changed('JIRA-ENG-1');
+      expect(s.moves).toEqual([]);
+    }
+  });
+
+  it('a step to in progress that is refused (400): the next one to the same category is taken in the same run, never one to another', async () => {
     const s = await imported();
     s.badSteps = ['21'];
     s.task('JIRA-ENG-1').status = 'running';

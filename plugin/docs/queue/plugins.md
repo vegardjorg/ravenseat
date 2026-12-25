@@ -173,7 +173,8 @@ task, such as `JIRA-ENG-12`. Everyone makes their own token, for their own site:
 - **The issue moves to in progress and to done with the task.** The plugin reads which steps your workflow has open for the issue, and
   takes the first one that leads to a status of the right category. It never looks at names. So if several statuses count as
   done, such as "Done" and "Won't do", it takes the one Jira lists first. With no such step, one line in `hooks.log` says so.
-  When Jira refuses the step, for example because a field must be filled in, it tries the next one of the same category.
+  Jira can refuse a step, for example because a field must be filled in. To done the plugin tries no other step, so a finished
+  task does not end as "Won't do" for that reason: the issue stays, and you move it by hand. To in progress it tries the next one.
 - **A cancelled task leaves its issue where it is**, because Jira has no category for cancelled. One line in `hooks.log` says so, unless
   it was a proposal you turned down. An issue that someone else moved to done is left alone too.
 - When the task is packed into a batch or folded into another task, the issue follows that one.
