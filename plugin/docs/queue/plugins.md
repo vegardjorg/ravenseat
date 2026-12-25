@@ -242,20 +242,24 @@ message, with a number or your own words, and that is your answer. Make your own
 - **Use a direct message or a private channel.** The question texts are sent there, and everyone in a channel can read them. A
   private channel has its id (`C...` or `G...`) at the end of its address in the browser. Set `SLACK_CHANNEL` to it, and type
   `/invite @ravenseat` there. A public channel is not advised, and the app then needs the scope `channels:history` too.
-- **Everyone makes their own app.** Slack gives an app 50 calls a minute or more in the workspace it was made in, but only 1 call a
-  minute and 15 messages in any other. So do not share yours. Two projects with one app share the limit: make one each.
+- **Everyone makes their own app.** To read replies and history, Slack gives an app 50 calls a minute or more in the workspace it
+  was made in, but only 1 call a minute and 15 messages in any other. So do not share yours. Two projects with one app share the
+  limit: make one each. When you change to the token of another app, which cannot read the old messages, the open
+  questions are sent again: reply to the newest.
 - **Only you.** Replies from others in the channel change nothing and get no answer. What an app writes, also this one, is never read
   as an answer. What an answer from a chat can do, and what is left for the board: see [Answers from a chat](#answers-from-a-chat).
 - Only the threads of open questions are read, and the pairing message while nobody is paired. A message you write outside a thread
   is not seen. A proposed task is not sent here: approve it on the board.
 - A reply is read within about 15 seconds. With more than 7 open questions the threads take turns, so that Slack's limit holds: with
   20 it can take 45 seconds.
+- A reply with a file is not read, and neither is a bare `1` on a question without choices. The thread then says what to write.
 - When you answer on the board, the message in Slack shows the answer.
 - **It replaces `slack-queue-idle`**, which still works. With both on you get two messages when the queue is idle, and
   `ravenseat plugins` warns you. That message holds counts only, and it is not tried again later when Slack is down.
 - While Slack is down, the questions wait and come when it answers again. If Slack took a message but its answer was lost on the way,
   that message comes twice: reply to the newest.
-- When a scope is missing, the token is wrong or the bot is not in the channel, one line in `hooks.log` says which.
+- When a scope is missing, the token is wrong or the bot is not in the channel, one line in `hooks.log` says which. So it does when
+  Slack will not change a message, or keeps telling the app to wait. One thread that cannot be read does not stop the others.
 - To pair another user, run `ravenseat plugins unpair slack` first, then pair again.
 - Slack user and message ids and the shown texts are kept in `.ravenseat/slack/`, which git ignores. The plugin never writes the token to a
   file, a log or an error. `ravenseat plugins remove slack` leaves that folder, so delete it yourself when you no longer want it.

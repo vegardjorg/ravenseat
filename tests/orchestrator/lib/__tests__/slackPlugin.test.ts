@@ -39,12 +39,12 @@ const manifest = JSON.parse(fs.readFileSync(path.join(HC.SAMPLE_DIR, 'slack', PM
 
 /** A Slack in memory, as its pages describe it: messages in threads, pages of replies, and refusals with status 200. */
 function fakeSlack(clock: { now: number }) {
-  const s: Any = { messages: [], calls: [], tooFast: 0, fail: null, page: 1_000, n: 0, lastPost: -Infinity, token: TOKEN };
+  const s: Any = { messages: [], calls: [], tooFast: 0, fail: null, page: 1_000, n: 0, lastPost: -Infinity, token: TOKEN, bot: BOT };
   const json = (status: number, body: Any, headers: Record<string, string> = {}) => ({ status, headers: { get: (h: string) => headers[h.toLowerCase()] ?? null }, json: async () => body });
   const stamp = () => `${Math.floor(clock.now / 1000)}.${String(++s.n).padStart(6, '0')}`;
   const put = (m: Any) => (s.messages.push({ type: 'message', ts: stamp(), ...m }), s.messages.at(-1));
   const methods: Record<string, (a: Any) => Any> = {
-    'auth.test': () => ({ user_id: BOT, bot_id: 'B0BOT' }),
+    'auth.test': () => ({ user_id: s.bot, bot_id: 'B0BOT' }),
     'chat.postMessage': (a) => {
       expect(a.text.length).toBeLessThan(4_000);
       expect(a).toMatchObject({ parse: 'none', unfurl_links: false, unfurl_media: false });
@@ -52,7 +52,7 @@ function fakeSlack(clock: { now: number }) {
       if (clock.now - s.lastPost < 1_000) s.tooFast += 1;
       s.lastPost = clock.now;
       const channel = a.channel.startsWith('U') ? `D${a.channel.slice(1)}` : a.channel;
-      return { channel, ts: put({ channel, user: BOT, bot_id: 'B0BOT', text: a.text, ...(a.thread_ts ? { thread_ts: a.thread_ts } : {}) }).ts };
+      return { channel, ts: put({ channel, user: s.bot, bot_id: 'B0BOT', text: a.text, ...(a.thread_ts ? { thread_ts: a.thread_ts } : {}) }).ts };
     },
     'chat.update': (a) => {
       expect(a.parse).toBe('none');
@@ -90,7 +90,7 @@ function fakeSlack(clock: { now: number }) {
   };
   /** A reply in the thread of the message m. */
   s.reply = (m: Any, text: string | undefined, { user = OWNER, ...more }: Any = {}) => put({ channel: m.channel, user, text, thread_ts: m.ts, ...more });
-  s.find = (text: string) => s.messages.filter((m: Any) => m.user === BOT && m.text.includes(text));
+  s.find = (text: string) => s.messages.filter((m: Any) => [BOT, s.bot].includes(m.user) && m.text.includes(text));
   s.question = (id: string) => s.messages.find((m: Any) => m.user === BOT && m.text.startsWith(`Question ${id}`));
   s.of = (method: string) => s.calls.filter((c: Any) => c.method === method);
   /** The most calls of a method in any minute. */
@@ -580,6 +580,156 @@ describe('the failure paths', () => {
     p.slack.reply(p.slack.question('Q-2'), '1');
     await p.look(6 * MIN);
     expect(p.queue.resolved).toEqual(['Q-2']);
+  });
+
+  it.each(['channel_not_found', 'msg_blocked'])('a thread that fails for good (%s) does not stop the others, and is said once', async (error) => {
+    const p = await project();
+    p.ask('Q-1');
+    p.ask('Q-2');
+    await p.look();
+    const bad = p.slack.question('Q-1').ts;
+    p.slack.fail = (m: string, a: Any) => (m === 'conversations.replies' && a.ts === bad ? { body: { error } } : null);
+    p.slack.reply(p.slack.question('Q-2'), '1');
+    await p.look();
+    expect(p.queue.resolved).toEqual(['Q-2']);
+    p.ask('Q-3');
+    await p.look(3 * MIN);
+    p.slack.calls.length = 0;
+    await p.look(2 * MIN);
+    expect(p.slack.of('conversations.replies').filter((c: Any) => c.args.ts === p.slack.question('Q-3').ts).length).toBeGreaterThanOrEqual(6); // not slowed down
+    expect(p.said()).toEqual([expect.stringContaining(`(${error})`)]);
+    p.slack.fail = null;
+    p.slack.reply(p.slack.question('Q-1'), '2');
+    await p.look();
+    expect(p.queue.resolved).toEqual(['Q-2', 'Q-1']);
+  });
+
+  it.each([false, true])('the token of another bot: the pairing message and the open questions are sent again (the old token was refused first: %s)', async (refused) => {
+    const p = await project({ paired: false });
+    const swap = async (bot: string) => {
+      const old = new Set(p.slack.messages.map((m: Any) => m.ts));
+      p.slack.token = p.env.SLACK_BOT_TOKEN = ['xoxb', 'fake', bot].join('-');
+      if (refused) {
+        p.env.SLACK_BOT_TOKEN = TOKEN;
+        if (p.slack.token !== TOKEN) await p.look(30_000);
+        p.env.SLACK_BOT_TOKEN = p.slack.token;
+      }
+      p.slack.bot = bot;
+      p.slack.fail = (m: string, a: Any) => (m === 'conversations.replies' && old.has(a.ts) ? { body: { error: 'channel_not_found' } } : null);
+      await p.look(3 * MIN);
+    };
+    await swap('U0BOT2');
+    expect(p.slack.find('to pair, run').map((m: Any) => m.user)).toEqual([BOT, 'U0BOT2']);
+    await p.pair();
+    p.ask('Q-1');
+    await p.look();
+    await swap('U0BOT3');
+    const asked = p.slack.messages.filter((m: Any) => m.text.startsWith('Question Q-1'));
+    expect(asked.map((m: Any) => m.user)).toEqual(['U0BOT2', 'U0BOT3']);
+    p.slack.reply(asked[1], '1');
+    await p.look();
+    expect(p.queue.resolved).toEqual(['Q-1']);
+  });
+
+  it('a bare 1 on a question without choices is not taken as the recommendation: the thread says what to write', async () => {
+    const p = await project();
+    p.ask('Q-1', { choices: [], recommendation: 'Raven' });
+    p.ask('Q-2', { choices: [], recommendation: null });
+    await p.look();
+    p.slack.reply(p.slack.question('Q-1'), '1');
+    p.slack.reply(p.slack.question('Q-2'), '1.');
+    await p.look();
+    expect(p.ran).toEqual([]);
+    expect(p.slack.find('This question has no numbered choices.').map((m: Any) => [m.thread_ts, m.text])).toEqual([
+      [p.slack.question('Q-1').ts, 'This question has no numbered choices. Reply with ok to take the recommendation, or with a fuller answer. Nothing was changed.'],
+      [p.slack.question('Q-2').ts, 'This question has no numbered choices. Reply with a fuller answer. Nothing was changed.'],
+    ]);
+    p.slack.reply(p.slack.question('Q-1'), 'ok');
+    await p.look();
+    expect(p.queue.resolved).toEqual(['Q-1']);
+  });
+
+  it('a reply with a file is not an answer, also when it has text and no subtype', async () => {
+    const p = await project();
+    p.ask('Q-1');
+    await p.look();
+    p.slack.reply(p.slack.question('Q-1'), 'See the picture', { files: [{ id: 'F1' }] });
+    await p.look();
+    expect(p.ran).toEqual([]);
+    expect(p.slack.find('Only plain text')).toHaveLength(1);
+    p.slack.reply(p.slack.question('Q-1'), '1', { files: [] });
+    await p.look();
+    expect(p.queue.resolved).toEqual(['Q-1']);
+  });
+
+  it('a thread of more pages than one look reads is read on from where it stopped, and the others get their turn', async () => {
+    const p = await project();
+    p.ask('Q-1');
+    p.ask('Q-2');
+    await p.look();
+    p.slack.page = 1;
+    for (let i = 0; i < 20; i += 1) p.slack.reply(p.slack.question('Q-1'), `talk ${i}`, { user: OTHER });
+    p.slack.reply(p.slack.question('Q-1'), '1');
+    p.slack.reply(p.slack.question('Q-2'), '2');
+    await p.look(3 * MIN);
+    expect(p.queue.resolved.sort()).toEqual(['Q-1', 'Q-2']);
+    expect(p.errs).toEqual([]);
+  });
+
+  it('an app with 1 read a minute: pages are not read twice, and one line says why it is slow', async () => {
+    const p = await project();
+    p.ask('Q-1');
+    p.ask('Q-2');
+    await p.look();
+    p.slack.page = 2;
+    for (let i = 0; i < 5; i += 1) p.slack.reply(p.slack.question('Q-1'), `talk ${i}`, { user: OTHER });
+    let last = -Infinity;
+    p.slack.fail = (m: string) => {
+      if (m !== 'conversations.replies') return null;
+      const left = last + MIN - p.now;
+      if (left > 0) return { status: 429, body: { error: 'ratelimited' }, headers: { 'retry-after': `${Math.ceil(left / 1000)}` } };
+      last = p.now;
+      return null;
+    };
+    await p.look(20 * MIN);
+    expect(p.said()).toEqual([expect.stringContaining('Slack keeps telling this app to wait (ratelimited)')]);
+    p.slack.reply(p.slack.question('Q-1'), '1');
+    p.slack.reply(p.slack.question('Q-2'), '1');
+    await p.look(5 * MIN);
+    expect(p.queue.resolved.sort()).toEqual(['Q-1', 'Q-2']); // each has its turn, also when the other was the one that was read
+    expect(p.said()).toHaveLength(1);
+  });
+
+  it.each([
+    [{ status: 429, headers: { 'retry-after': '30' } }, 'HTTP 429'],
+    [{ body: { error: 'message_limit_exceeded' } }, 'message_limit_exceeded'],
+  ])('a limit that lasts (%j) is said once, and the work goes on after it', async (fail, why) => {
+    const p = await project();
+    p.ask('Q-1');
+    await p.look();
+    p.slack.reply(p.slack.question('Q-1'), '1');
+    p.slack.fail = fail;
+    await p.look(20 * MIN);
+    expect(p.said()).toEqual([expect.stringContaining(`Slack keeps telling this app to wait (${why})`)]);
+    p.slack.fail = null;
+    await p.look(6 * MIN);
+    expect(p.queue.resolved).toEqual(['Q-1']);
+    expect(p.said()).toHaveLength(1);
+  });
+
+  it('a message Slack will not change is said once, and holds nothing up', async () => {
+    const p = await project();
+    for (const id of ['Q-1', 'Q-2', 'Q-3']) p.ask(id);
+    await p.look();
+    p.slack.fail = (m: string) => (m === 'chat.update' ? { body: { error: 'cant_update_message' } } : null);
+    p.answer('Q-1', 'Red');
+    await p.look(2 * MIN);
+    p.answer('Q-2', 'Red');
+    p.slack.reply(p.slack.question('Q-3'), '1');
+    await p.look(2 * MIN);
+    expect(p.queue.resolved).toEqual(['Q-1', 'Q-2', 'Q-3']);
+    expect(p.said()).toEqual([expect.stringContaining('Slack did not change a message (cant_update_message)')]);
+    expect(p.state().items).toEqual({});
   });
 
   it('without a token, a channel, the power or a batch it says which, and sends nothing', async () => {

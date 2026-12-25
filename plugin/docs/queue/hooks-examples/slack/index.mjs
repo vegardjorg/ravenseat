@@ -15,8 +15,9 @@
 // WHAT IS READ: the threads of open questions, and the pairing message while nobody is paired. Nothing else in the channel.
 // ONCE: a message's channel and time are its id, and Ravenseat uses an id once. How far each thread is read counts first when
 // Ravenseat has saved the cursor printed with it (pending), so a reply it did not take is read again.
-// THE LIMIT: Slack counts the calls of all threads together, about 50 a minute for an app in the workspace it was made in. A look reads
+// THE LIMIT: Slack counts the reads of all threads together, about 50 a minute for an app in the workspace it was made in. A look reads
 // at most READS_MAX pages, the thread that has waited longest first, a second apart: 28 a minute at most.
+// ONE THREAD THAT FAILS never stops the others. It is tried again in its turn, and its line is logged once.
 // If Slack took a message but its answer was lost, that message is sent once more: twice is better than never.
 //
 // THE STATE is in .ravenseat/slack/state.json: the paired user's Slack id and the texts shown and not yet shown. The folder ignores
@@ -42,6 +43,8 @@ const GAP_MS = 1_000; // Slack asks for at most one message a second in a channe
 const READS_MAX = 7; // calls for replies in one look: 4 looks a minute give 28
 const PAGE = 200;
 const WAIT_UNKNOWN_SEC = 60; // a 429 that names no time; Slack counts in minutes
+const WAITS_QUIET = 2; // so many in a row are normal; the next one is logged, once
+const WAITS_APART_MS = 10 * 60_000; // longer than this between two of them, and it is a new row
 const MESSAGES_MAX = 50; // as many messages as Ravenseat takes in one answer
 const ANSWER_BYTES = 60_000; // under the 64 KB of one answer
 const REPLY_MAX = 2_000; // the longest text Ravenseat takes
@@ -59,6 +62,8 @@ export const LINES = {
   scope: (scope) => `slack: the app lacks the scope ${scope}. Add it under OAuth & Permissions and install the app again.`,
   channel: (why) => `slack: the bot is not in the channel, or ${ENV_CHANNEL} is wrong (${why}). In a private channel, type /invite and the bot's name.`,
   refused: (why) => `slack: Slack refuses a request (${why}).`,
+  update: (why) => `slack: Slack did not change a message (${why}). A question that is answered can still look open there.`,
+  limit: (why) => `slack: Slack keeps telling this app to wait (${why}), so answers come late. Use an app made in this workspace, for this project only.`,
   noToken: () => `slack: ${ENV_TOKEN} is not set where the queue runs, or it is not a bot token (xoxb-).`,
   noChannel: () => `slack: ${ENV_CHANNEL} is not set where the queue runs, or it is not the ID of a user or a channel.`,
   noPower: () => 'slack: it does not have the power owner-answer, so it can take no answer. Add "may": ["owner-answer"] to its entry in queue.config.json.',
@@ -105,13 +110,17 @@ export function plain(v) {
 /**
  * to: SLACK_CHANNEL as it was when the messages were sent. me: the bot's own user id. user: the paired user's id, or null.
  * pairing: the message to reply to with a pair code, or null. items: code -> a question shown or to be shown: { id, text, how, choices, note,
- * closed, dirty, tries }; dirty: Slack has not got it as it is now. An item that was sent, and pairing, is a thread: { channel, ts, oldest, readAt };
- * oldest: read up to here. notes: messages to send: { text, about?, channel?, ts? }, with channel and ts in that thread. asked: message id ->
- * { user, code, channel, ts } of a reply Ravenseat has not answered yet. pending: { cursor, marks } of the last answer, marks: the new `oldest`
+ * closed, dirty, tries }; dirty: Slack has not got it as it is now. An item that was sent, and pairing, is a thread: { channel, ts, oldest, readAt,
+ * bad }; oldest: read up to here; bad: the line of the failure it has now, or null. notes: messages to send: { text, about?, channel?, ts? },
+ * with channel and ts in that thread. asked: message id -> { user, code, channel, ts } of a reply Ravenseat has not answered yet. pending: { cursor, marks } of the last answer, marks: the new `oldest`
  * of each thread. taken: the replies of the last batch, as text: after a look that failed they come again. notBefore: when a 429 ends.
- * trouble: the failure that was printed last.
+ * trouble: the failure that was printed last. check: ask Slack again which bot this is, the token may be another one's. tell: lines to print once
+ * each. unchanged: the line of the last chat.update when it was refused. limited: the row of 429s: { n, why, said }; said: it was logged.
  */
-const EMPTY = { to: null, me: null, user: null, pairing: null, items: {}, notes: [], asked: {}, pending: null, taken: [], notBefore: 0, trouble: null };
+const EMPTY = {
+  to: null, me: null, user: null, pairing: null, items: {}, notes: [], asked: {}, pending: null, taken: [], notBefore: 0, trouble: null,
+  check: false, tell: [], unchanged: null, limited: null,
+};
 
 function readState(file) {
   let text;
@@ -142,6 +151,10 @@ function readState(file) {
     taken: list(s?.taken),
     notBefore: Number(s?.notBefore) || 0,
     trouble: word(s?.trouble),
+    check: s?.check === true,
+    tell: list(s?.tell).filter((l) => typeof l === 'string'),
+    unchanged: word(s?.unchanged),
+    limited: map(s?.limited),
   };
 }
 
@@ -246,13 +259,18 @@ function takeReply(state, r) {
   if (text) state.notes.push({ text: r.result === 'paired' ? `${text}\n${HELP}` : text, channel: asked.channel, ts: asked.ts });
 }
 
+/** Another place or another bot: what is still open is sent again, and the old threads are left. */
+function startAgain(state) {
+  const open = Object.entries(state.items).filter(([, x]) => !x.closed);
+  for (const [, x] of open) Object.assign(x, { channel: null, ts: null, bad: null, dirty: true });
+  Object.assign(state, { pairing: null, pending: null, items: Object.fromEntries(open) });
+}
+
 /** Takes in what a batch says. The replies first: what the queue itself says about a question then has the last word. */
 function takeBatch(state, { events, inbox, to }) {
   if (to && state.to !== to) {
-    // Another place: what is still open is sent there, and the old threads are left.
-    const open = Object.entries(state.items).filter(([, x]) => !x.closed);
-    for (const [, x] of open) Object.assign(x, { channel: null, ts: null, dirty: true });
-    Object.assign(state, { to, pairing: null, pending: null, items: Object.fromEntries(open) });
+    startAgain(state);
+    state.to = to;
   }
   if (inbox) {
     if (state.pending && state.pending.cursor === inbox.cursor) for (const [key, ts] of Object.entries(state.pending.marks)) if (threadOf(state, key)) threadOf(state, key).oldest = ts;
@@ -300,6 +318,9 @@ const KINDS = {
   internal_error: 'down', fatal_error: 'down', service_unavailable: 'down', request_timeout: 'down',
 };
 
+/** The failures of one message or one thread that waiting does not end. They say nothing about the others. */
+const FOR_GOOD = ['channel', 'refused'];
+
 /** The scope a refused call needs: Slack's own word, else the one the method takes. */
 function scopeOf(needed, method, channel) {
   if (typeof needed === 'string' && /^[a-z]+:[a-z.]+(,[a-z]+:[a-z.]+)*$/.test(needed) && needed.length < 100) return needed;
@@ -335,7 +356,7 @@ async function call(ctx, method, args = {}, as = 'json') {
   const code = typeof answer?.error === 'string' && /^[a-z_]{1,60}$/.test(answer.error) ? answer.error : null;
   if (status === 429 || KINDS[code] === 'wait') {
     const after = Number(header);
-    throw new Trouble('wait', { after: header && Number.isFinite(after) && after >= 0 ? after : WAIT_UNKNOWN_SEC });
+    throw new Trouble('wait', { why: code ?? `HTTP ${status}`, after: header && Number.isFinite(after) && after >= 0 ? after : WAIT_UNKNOWN_SEC });
   }
   if (status >= 500) throw new Trouble('down');
   const kind = (code && KINDS[code]) || (code || status >= 400 ? 'refused' : 'down');
@@ -346,8 +367,11 @@ async function call(ctx, method, args = {}, as = 'json') {
 async function post(ctx, channel, text, ts = null) {
   const r = await call(ctx, 'chat.postMessage', { channel, text, ...(ts ? { thread_ts: ts } : {}), parse: 'none', unfurl_links: false, unfurl_media: false });
   if (typeof r.ts !== 'string' || typeof r.channel !== 'string') throw new Trouble('down');
-  return { channel: r.channel, ts: r.ts, oldest: r.ts, readAt: 0 };
+  return { channel: r.channel, ts: r.ts, oldest: r.ts, readAt: 0, bad: null };
 }
+
+/** A line to print once. While it waits it is not added again. */
+const tell = (state, line) => void (state.tell.includes(line) || state.tell.push(line));
 
 /** Sends or changes the message of a question. */
 async function sendItem(ctx, state, item) {
@@ -356,9 +380,15 @@ async function sendItem(ctx, state, item) {
     item.tries += 1; // one Slack refuses goes behind the others
     Object.assign(item, await post(ctx, state.to, text));
   } else {
+    let line = null;
     await call(ctx, 'chat.update', { channel: item.channel, ts: item.ts, text, parse: 'none' }).catch((e) => {
-      if (!['refused', 'gone'].includes(e.kind)) throw e; // else you deleted the message, or it is too old to change
+      if (e.kind === 'gone') return; // you deleted the message
+      if (!FOR_GOOD.includes(e.kind)) throw e;
+      line = LINES.update(e.why); // it stays as it was, and the others go on
+      state.check = true;
     });
+    if (line && line !== state.unchanged) tell(state, line);
+    state.unchanged = line;
   }
   item.dirty = false;
 }
@@ -397,19 +427,32 @@ export function threadsOf(state, paired) {
 /** Is the message time a after b? They are texts of digits with a dot, and a number would lose the last ones. */
 const isAfter = (a, b) => (a.length === b.length ? a > b : a.length > b.length);
 
-/** The new messages in a thread, oldest first, or null when the calls of this look are used up before its end: then it is read again. */
+/**
+ * The new messages in a thread, oldest first, with the number of pages read, or null when no call was left for it. When the calls are used
+ * up or one fails before its end, it is what was read so far, with the failure: Slack gives the earliest first, so the next look goes on
+ * from there.
+ */
 async function readThread(ctx, thread) {
   const all = [];
+  let failure = null;
+  let pages = 0;
   let next = '';
   do {
-    if (ctx.reads >= READS_MAX || ctx.now() - ctx.began >= RUN_MS) return null;
+    if (ctx.reads >= READS_MAX || ctx.now() - ctx.began >= RUN_MS) break;
     if (ctx.reads > 0) await ctx.sleep(GAP_MS);
     ctx.reads += 1;
-    const r = await call(ctx, 'conversations.replies', { channel: thread.channel, ts: thread.ts, oldest: thread.oldest, limit: String(PAGE), ...(next ? { cursor: next } : {}) }, 'query');
-    all.push(...(Array.isArray(r.messages) ? r.messages : []));
-    next = typeof r.response_metadata?.next_cursor === 'string' ? r.response_metadata.next_cursor : '';
-  } while (next);
-  return all.filter((m) => typeof m?.ts === 'string' && /^\d+\.\d+$/.test(m.ts) && isAfter(m.ts, thread.oldest)).sort((a, b) => (isAfter(a.ts, b.ts) ? 1 : -1));
+    try {
+      const r = await call(ctx, 'conversations.replies', { channel: thread.channel, ts: thread.ts, oldest: thread.oldest, limit: String(PAGE), ...(next ? { cursor: next } : {}) }, 'query');
+      all.push(...(Array.isArray(r.messages) ? r.messages : []));
+      next = typeof r.response_metadata?.next_cursor === 'string' ? r.response_metadata.next_cursor : '';
+      pages += 1;
+    } catch (e) {
+      failure = e;
+    }
+  } while (next && !failure);
+  if (!pages && !failure) return null;
+  const messages = all.filter((m) => typeof m?.ts === 'string' && /^\d+\.\d+$/.test(m.ts) && isAfter(m.ts, thread.oldest)).sort((a, b) => (isAfter(a.ts, b.ts) ? 1 : -1));
+  return { messages, pages, failure };
 }
 
 /** Does the text look like the code of `plugins pair` (8 characters)? Ravenseat checks if it is the one. */
@@ -427,8 +470,11 @@ export function readReply(m, key, state, paired) {
   if (!paired || (known && m.user !== state.user)) return maybePairCode(text) ? { message: { ...message, text } } : null;
   // Paired, but the state was lost: Ravenseat compares the sender, and its reply says that this is the one.
   const no = (why) => (known ? { note: `${why} Nothing was changed.` } : null);
-  if (!text || (m.subtype && m.subtype !== 'thread_broadcast')) return no('Only plain text is read here.');
+  // A file can come without the subtype.
+  if (!text || (m.subtype && m.subtype !== 'thread_broadcast') || (Array.isArray(m.files) && m.files.length)) return no('Only plain text is read here.');
   if (text.length > REPLY_MAX) return no(`That is longer than ${REPLY_MAX} characters, the most that is read here.`);
+  // Without choices, Ravenseat takes a 1 as yes to the recommendation, and it can be meant as an answer.
+  if (thread.choices === 0 && /^1[.)]?$/.test(text)) return no(`This question has no numbered choices. Reply with ${thread.how === HOW_ADVICE ? 'ok to take the recommendation, or with ' : ''}a fuller answer.`);
   // As a choice, so that a number that is not in the list is refused and never becomes the answer.
   const number = thread.choices ? /^(\d{1,3})[.)]?$/.exec(text)?.[1] : null;
   return { message: { ...message, code: key, ...(number ? { choice: Number(number) } : { text }) } };
@@ -451,34 +497,54 @@ function takeMessages(state, key, messages, got, paired) {
   }
 }
 
-/** Reads the threads, as many as the limit lets it. */
+/** Asks Slack which bot this is. Another one than before cannot read or change the messages of the old one: they are sent again. */
+async function checkBot(ctx, state) {
+  const { user_id: me } = await call(ctx, 'auth.test');
+  if (typeof me !== 'string') throw new Trouble('down');
+  if (state.me && state.me !== me) startAgain(state);
+  Object.assign(state, { me, check: false });
+}
+
+/** Reads the threads, as many as the limit lets it. Fails when none of them can be read. */
 async function readThreads(ctx, state, got, paired) {
+  if (!threadsOf(state, paired).length) return;
+  if (!state.me || state.check) await checkBot(ctx, state);
+  let failed = null;
   for (const key of threadsOf(state, paired)) {
-    if (ctx.reads >= READS_MAX) return;
-    if (!state.me) {
-      const { user_id: me } = await call(ctx, 'auth.test');
-      if (typeof me !== 'string') throw new Trouble('down');
-      state.me = me;
-    }
     const thread = threadOf(state, key);
-    try {
-      const messages = await readThread(ctx, thread);
-      if (!messages) return;
-      thread.readAt = ctx.now();
-      takeMessages(state, key, messages, got, paired);
-    } catch (e) {
-      if (e.kind !== 'gone') throw e;
+    const read = await readThread(ctx, thread);
+    if (!read) break;
+    const e = read.failure;
+    // Also one that failed for good has had its turn. One that Slack had no time for has not.
+    if (!e || read.pages || FOR_GOOD.includes(e.kind)) thread.readAt = ctx.now();
+    takeMessages(state, key, read.messages, got, paired);
+    if (!e) thread.bad = null;
+    else if (e.kind === 'gone') {
       // You deleted the message, so nobody can reply to it.
       if (key === PAIR) state.pairing = null;
       else {
         state.notes.push({ about: thread.id, text: `The message of question ${cut(esc(thread.id), 100)} is gone. ${ON_BOARD}` });
         delete state.items[key];
       }
-    }
+    } else if (FOR_GOOD.includes(e.kind)) {
+      failed = e;
+      const line = lineOf(e);
+      if (!threadsOf(state, paired).some((k) => threadOf(state, k).bad === line)) tell(state, line);
+      thread.bad = line;
+      state.check = true;
+    } else throw e;
   }
+  if (failed && threadsOf(state, paired).every((k) => threadOf(state, k).bad)) throw failed;
 }
 
 // ---- One run ---------------------------------------------------------------------------------------------------------------
+
+/** Slack asks to wait: until when, and how many times in a row it did. A call that worked in between does not end the row. */
+function noteWait(state, e, now) {
+  if (!state.limited || now > state.notBefore + WAITS_APART_MS) state.limited = { n: 0, why: e.why, said: false };
+  state.limited.n += 1;
+  state.notBefore = now + e.after * 1000;
+}
 
 /** One look: what waits is sent, then the threads are read. Returns what is printed, or null. */
 async function look(ctx, state, { paired, cursor }) {
@@ -486,8 +552,8 @@ async function look(ctx, state, { paired, cursor }) {
   let trouble = null;
   const failed = (e) => {
     if (!(e instanceof Trouble)) throw e;
-    if (e.kind === 'wait') state.notBefore = ctx.now() + e.after * 1000;
-    if (e.kind === 'token') state.me = null; // the next token may be another bot's
+    if (e.kind === 'wait') noteWait(state, e, ctx.now());
+    if (e.kind === 'token') state.check = true; // the next token may be another bot's
     trouble ??= e;
   };
   await sendWaiting(ctx, state, paired).catch(failed);
@@ -559,26 +625,39 @@ export async function run(batch, { env = process.env, dir = env.RAVENSEAT_PLUGIN
     if (!looks) return { code: 0 };
     if (!place) return bad('noToken');
     if (!to) return bad('noChannel');
-    if (now() < state.notBefore) return { code: 0 };
+    /** Ends the look with a line. Ravenseat logs the first failure of a row only. When Slack answers again, but with another refusal, this
+     *  run says that it answers, so the next one gets its line. */
+    const say = async (line, down = false) => {
+      const other = !down && state.trouble !== null && state.trouble !== line;
+      if (other) state.trouble = null;
+      else {
+        state.trouble ??= line;
+        state.tell = state.tell.filter((l) => l !== line);
+      }
+      await ctx.save(state);
+      return other ? { code: 0 } : { code: 1, err: line };
+    };
+    /** Slack asked to wait. A row of them gets its line once: said again only until a look has worked, since that is one row in the log. */
+    const waits = async () => {
+      const { n, why, said } = state.limited ?? { n: 0 };
+      const line = LINES.limit(why);
+      if (n <= WAITS_QUIET || (said && state.trouble !== line)) {
+        await ctx.save(state);
+        return { code: 0 };
+      }
+      state.limited.said = state.trouble === null || state.trouble === line;
+      return say(line);
+    };
+    if (now() < state.notBefore) return await waits();
     try {
       const out = await look(ctx, state, inbox);
+      if (!out && state.tell.length) return await say(state.tell[0]);
       state.trouble = null;
       await ctx.save(state);
       return { code: 0, out };
     } catch (e) {
       if (!(e instanceof Trouble)) throw e;
-      if (e.kind === 'wait') {
-        await ctx.save(state);
-        return { code: 0 };
-      }
-      const line = lineOf(e);
-      // Ravenseat logs the first failure of a row only. When Slack answers again, but with another refusal, this run says that it
-      // answers, so the next one gets its line.
-      const other = e.kind !== 'down' && state.trouble !== null && state.trouble !== line;
-      if (other) state.trouble = null;
-      else state.trouble ??= line;
-      await ctx.save(state);
-      return other ? { code: 0 } : { code: 1, err: line };
+      return e.kind === 'wait' ? await waits() : await say(lineOf(e), e.kind === 'down');
     }
   } catch {
     return bad('state');
