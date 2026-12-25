@@ -5,9 +5,14 @@
 // every class, D and D+ included: DRAFT-RESULT-FIX-1), red when that run was red, and TODO when there is none; (2) vitest/jest test counts are read from a
 // log; (3) the skeleton has the provable RESULT fields, the commit list, the changed files, the gate lines and the test
 // counts, and leaves status, summary and questions to the track; (4) it never writes status=DONE, whatever it is given;
-// (5) the advice names the queue id, JSON that parses and no --force; the Claude mission lists the guard's commands.
+// (5) the advice names the queue id, JSON that parses and no --force; the Claude mission lists the guard's commands;
+// (6) which task a caller is limited to, and which files are inside that task's own folder (DRAFT-OWN-1).
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { callerTask, inOwnFolder, trackFolder } from '../../../../plugin/scripts/orchestrator/cli/draftResult.mjs';
 
 const DR = require('../../../../plugin/scripts/orchestrator/lib/draftResult.js');
 
@@ -386,6 +391,68 @@ describe('advice texts and the fix round id', () => {
     expect(parsed.errors).toEqual([]);
     expect(parsed.warnings).toEqual([]);
     expect(DR.buildReport({ id: 'X-1', branch: 'queue/X-1', base: 'main', tip: TIP, commits: [], changed: [], gate: { value: 'TARGETED', run: null }, tests: null, migr: '-', acceptance: ['a'] }, parsed.judgement).warnings).toEqual([]);
+  });
+});
+
+// DRAFT-OWN-1: who runs the command, and which files are the task's own. The real command is in draftResult.e2e.test.ts.
+describe('callerTask and inOwnFolder', () => {
+  const tasks = [{ id: 'W' }, { id: 'V', branch: 'topic/v' }, { id: 'P', picked_by: 'someone' }, { id: 'W-r7' }];
+  const isTask = (x: string) => tasks.some((t) => t.id === x);
+  const from = (answer: string[] | null, inRepo: unknown = { top: 'x' }) => callerTask(tasks, { cwd: os.tmpdir(), ask: () => answer, inRepo: () => inRepo });
+
+  it('a linked worktree is limited to the task of its branch; the main checkout, a hand run and no repository are not', () => {
+    expect(from(['/r/.git/worktrees/w', '/r/.git', 'refs/heads/queue/W'])).toEqual({ id: 'W' });
+    expect(from(['/r/.git/worktrees/w', '/r/.git', 'refs/heads/topic/v'])).toEqual({ id: 'V' });
+    expect(from(['/r/.git/worktrees/w', '/r/.git', 'refs/heads/queue/P'])).toEqual({ any: true });
+    expect(from(['.git', '.git', 'refs/heads/queue/W'])).toEqual({ any: true });
+    expect(from(null, null)).toEqual({ any: true });
+  });
+
+  it('no task is known on a detached HEAD, another branch, or when git fails inside a repository', () => {
+    expect(from(['/r/.git/worktrees/w', '/r/.git', 'HEAD'])).toEqual({ id: null });
+    expect(from(['/r/.git/worktrees/w', '/r/.git', 'refs/heads/queue/gone'])).toEqual({ id: null });
+    expect(from(null)).toEqual({ id: null });
+    expect(from([])).toEqual({ id: null });
+  });
+
+  describe('the own folder', () => {
+    let root = '';
+    beforeEach(() => {
+      root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'draft-own-unit-')));
+      for (const d of ['W', 'V']) fs.mkdirSync(path.join(root, d));
+    });
+    afterEach(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+    const own = (...parts: string[]) => inOwnFolder([root, ...parts].join(path.sep), [root], 'W', isTask);
+
+    it('is <id>/ and <id>-r<N>/, there or not yet; never another task, the root itself or a way out with ..', () => {
+      expect(own('W', 'track-result.md')).toBe(true);
+      expect(own('W-r2', 'sub', 'x.md')).toBe(true);
+      expect(own('V', '..', 'W', 'x.md')).toBe(true);
+      expect(own('V', 'track-result.md')).toBe(false);
+      expect(own('W', '..', 'V', 'track-result.md')).toBe(false);
+      expect(own('W', '..', '..', 'x.md')).toBe(false);
+      expect(own('prompt-W.md')).toBe(false);
+      expect(own('W')).toBe(false);
+      expect(own('W-r7', 'track-result.md')).toBe(false); // a task of its own, not a fix round of W
+      expect(own('W-rx', 'track-result.md')).toBe(false);
+    });
+
+    it('the default folder is the newest fix round, never the folder of another task named <id>-r<N>', () => {
+      for (const d of ['W-r1', 'W-r2', 'W-r7']) fs.mkdirSync(path.join(root, d));
+      expect(trackFolder(root, 'W', isTask)).toBe(path.join(root, 'W-r2'));
+    });
+
+    it('follows a link before it compares, also one to a file or folder that is not there', () => {
+      fs.symlinkSync(path.join(root, 'V'), path.join(root, 'W', 'link'), 'junction');
+      fs.symlinkSync(path.join(root, 'gone'), path.join(root, 'W', 'nowhere'), 'junction');
+      expect(own('W', 'link', 'track-result.md')).toBe(false);
+      expect(own('W', 'nowhere', 'track-result.md')).toBe(false);
+      expect(own('V', '..', 'W', 'link', 'track-result.md')).toBe(false);
+    });
+
+    it.runIf(process.platform === 'win32')('the case of the path does not matter on Windows', () => {
+      expect(inOwnFolder(path.join(root.toUpperCase(), 'w', 'x.md'), [root.toLowerCase()], 'W', isTask)).toBe(true);
+    });
   });
 });
 
