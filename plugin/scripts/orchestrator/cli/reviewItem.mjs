@@ -176,20 +176,21 @@ export function withShortNames(o, reports) {
     const keysOf = (x) => [x.key, ...(x.also ?? [])].map((k) => String(k).toLowerCase());
     const own = (k) => k.startsWith(`${type}#`);
     const codeOf = (k) => k.slice(k.indexOf(':') + 1);
-    const fixed = [];
-    // The keys the report names exactly (fixedKeys). A short name with a doubt takes its item's key out again, and a clear
-    // name for an item that is in here says nothing new, so what is printed as open is open.
-    const exact = new Set(r.report.fixed ?? []);
-    for (const { name, clear } of r.report.names) {
+    const asked = r.report.names.map(({ name, clear }) => {
       const whole = name.includes('#');
       const isIt = (k) => (whole ? k === name : own(k) && codeOf(k) === name);
       // Another client's or a repeated run's L1 has a prefix in its code (codex-L1): it only makes the short name unclear.
       const near = (k) => isIt(k) || (!whole && own(k) && codeOf(k).endsWith(`-${name}`));
-      const hits = (o.review_items ?? []).filter((x) => keysOf(x).some(near));
+      return { name, clear, whole, isIt, hits: (o.review_items ?? []).filter((x) => keysOf(x).some(near)) };
+    });
+    // Every key a doubt can mean, collected first: the order and the spelling (short or whole) of the names do not matter.
+    const doubted = new Set(asked.filter((n) => !n.clear).flatMap((n) => n.hits.flatMap(keysOf)));
+    const fixed = new Set((r.report.fixed ?? []).filter((k) => !doubted.has(k)));
+    const notFixed = [];
+    for (const { name, clear, whole, isIt, hits } of asked) {
       if (!hits.some((y) => y.status === 'open')) continue;
       const [x] = hits;
-      if (!clear) for (const k of hits.flatMap(keysOf)) exact.delete(k);
-      else if (hits.length === 1 && keysOf(x).some((k) => exact.has(k))) continue;
+      if (clear && hits.length === 1 && keysOf(x).some((k) => doubted.has(k))) continue; // the doubt's own line says it
       const why =
         hits.length > 1
           ? `it can mean ${hits.map((y) => `${y.key}${y.status === 'open' ? '' : ' (closed)'}`).join(' or ')}`
@@ -205,10 +206,13 @@ export function withShortNames(o, reports) {
                   : x.late
                     ? `${x.key} came after that review began`
                     : null;
-      if (why) left.push({ type: r.type, name, why });
-      else fixed.push(x.key.toLowerCase());
+      if (why) notFixed.push({ name, why, hits });
+      else fixed.add(x.key.toLowerCase());
     }
-    named.set(r, { ...r, report: { ...r.report, fixed: [...exact, ...fixed] } });
+    // A line only for a name with an open item that no other name says is fixed.
+    const open = (y) => y.status === 'open' && !keysOf(y).some((k) => fixed.has(k));
+    for (const { name, why, hits } of notFixed) if (hits.some(open)) left.push({ type: r.type, name, why });
+    named.set(r, { ...r, report: { ...r.report, fixed: [...fixed] } });
   }
   return { reports: (reports ?? []).map((r) => named.get(r) ?? r), left };
 }

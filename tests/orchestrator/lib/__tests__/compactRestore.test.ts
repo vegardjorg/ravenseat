@@ -87,6 +87,16 @@ describe('ownerMessages', () => {
     expect(CR.ownerMessages(rows, { fromStart: true, max: 20 })).toEqual(['this button is wrong', 'and this one', 'a third']);
   });
 
+  it("a row that starts with an IDE tag keeps the owner's own text after it", () => {
+    const text = (t: string) => ({ type: 'text', text: t });
+    const rows = [
+      user([text('<ide_opened_file>The user opened a.ts</ide_opened_file>'), text('fix this file')]),
+      user([text('<ide_selection>line 3</ide_selection>'), text('and this line'), text('<system-reminder>LATE HOOK</system-reminder>')]),
+      user([text('<ide_opened_file>The user opened b.ts</ide_opened_file>')]),
+    ].join('\n');
+    expect(CR.ownerMessages(rows, { fromStart: true })).toEqual(['fix this file', 'and this line']);
+  });
+
   it('keeps the total under the cap (newest kept first) and the block about 250 tokens at most', () => {
     const many = Array.from({ length: 8 }, (_, i) => user(`${i} ${'y'.repeat(300)}`)).join('\n');
     const m = CR.ownerMessages(many, { fromStart: true });

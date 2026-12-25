@@ -101,6 +101,25 @@ describe('short names on a FIXED line (FRIC-FIXED-1)', () => {
     expect(await closes(task(item(other)), `${GREEN}\nFIXED: ${other}\nFIXED: ${other} (demo.js:90)`)).toEqual({ closed: [other], left: [] });
   });
 
+  it('a doubt in one spelling and a clear name in the other leave the item open, in both orders, with the one line of the doubt', async () => {
+    const why = 'its note holds more than places (file:line)';
+    const key = D('L1');
+    const o = task(item(key), item(D('L2')));
+    const pairs = [['L1 (partly)', `${key} (a.js:3)`, 'l1'], [`${key} (partly)`, 'L1 (a.js:3)', key.toLowerCase()]];
+    for (const [doubt, clear, name] of pairs)
+      for (const [a, b] of [[doubt, clear], [clear, doubt]])
+        expect(await closes(o, `${GREEN}\nFIXED: ${a}\nFIXED: ${b}\nFIXED: L2 (a.js:4)`), `${a}, ${b}`).toEqual({ closed: [D('L2')], left: [`${name}: ${why}`] });
+  });
+
+  it('an unclear short name prints no line when each open item it can mean is closed by its whole key', async () => {
+    const o = task(item(D('L1')), item(D('codex-L1')));
+    const both = [`${D('L1')} (a.js:3)`, `${D('codex-L1')} (a.js:4)`];
+    for (const names of [['L1', ...both], [...both, 'L1']])
+      expect(await closes(o, `${GREEN}\nFIXED: ${names.join(', ')}`)).toEqual({ closed: [D('L1'), D('codex-L1')], left: [] });
+    // One of them stays open: the line stands.
+    expect(await closes(o, `${GREEN}\nFIXED: L1, ${both[0]}`)).toEqual({ closed: [D('L1')], left: [`l1: it can mean ${D('L1')} or ${D('codex-L1')}`] });
+  });
+
   it('a report of an older commit, of round 1 or that is not green closes nothing, nor does a name for a late finding', async () => {
     const o = task(item(D('L1')));
     const line = 'FIXED: L1 (demo.js:90)';
