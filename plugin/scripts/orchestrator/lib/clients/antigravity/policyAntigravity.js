@@ -29,6 +29,9 @@
 // The line `ravenseat heavy` runs is judged as a line of its own (heavyLines).
 // So the shell shape rule (lib/orchShellRule.js, Claude Code's dialogs) does not hold here, guards.unreadCommand is followed as set,
 // and its gate run may record evidence. A word of a ravenseat call that is only known when the line runs is a deny (hidesBy).
+// A line that would record another client as the orchestrator's host is a deny in an Antigravity session (HOST-CLAIM-1,
+// claimsOtherHost), whatever the process list says. Its limits: a script file or a pipe that gives the words, and what the queue
+// starts by itself under a command that records nothing (the stuck sweep of add and edit).
 // Accepted limits, for every session here: a push written in an unusual way (built from variables, or in a line that hands
 // its command to another program or a script file: xargs, npx or Start-Process with a variable, git for-each-repo) can pass.
 // So can a write of a state file in the body of a commit heredoc that opens in a comment COMMIT_HEREDOC does not see as one: a #
@@ -487,6 +490,95 @@ const hidesBy = (command) =>
     return words.some(built) || values.some((v) => !/^[\w.:@-]+$/.test(v));
   });
 
+/**
+ * The queue's commands that record who the orchestrator's host is (cli/context.mjs pulseCursor), each with the arguments it does
+ * so with. The last three run one of the others as a step of their own: merge (set, fill), wait --pulse and cloud collect (receive).
+ */
+const HOST_RECORDS = {
+  orchestrator: (args) => args.includes('pulse'),
+  fill: () => true,
+  start: () => true,
+  receive: () => true,
+  set: () => true,
+  resume: (args) => args.length > 0,
+  'pulse-check': (args) => !args.includes('--stale'),
+  triage: (args) => ['--verdict', '--plan', '--execute'].some((flag) => args.includes(flag)),
+  merge: (args) => !args.includes('--plan'),
+  wait: (args) => args.some((w) => w.startsWith('--pulse')),
+  cloud: (args) => args[0] === 'collect',
+};
+/** A variable that names the host, the session or the queue's folders for the CLI. */
+const HOST_NAMED = /RAVENSEAT_HOST/i;
+const QUEUE_NAMED = /QUEUE_(?:ROOT|FOLDER|FILE|CONFIG|SESSION)|(?:RAVENSEAT|CLAUDE)_PROJECT_DIR/i;
+const CHANGES_DIR = /^(?:(?:cd|chdir)(?:$|[.\\/~])|(?:pushd|popd|sl|(?:set|push|pop)-location)$)/i;
+const hostDeny = (id) => ({
+  kind: 'deny',
+  rule: 'host-claim',
+  guard: 'host',
+  reason:
+    `host-guard: this line would record, or can record, another client than this session's as the orchestrator's host. Run instead: ravenseat orchestrator pulse --session "<name>" --host ${id} (two words, no "="). ` +
+    'After it the queue commands pass, each on its own line from the project folder, with no other --host, --session, RAVENSEAT_HOST, QUEUE_ variable or cd.',
+});
+
+/**
+ * The call of the queue's CLI in one command as { name, args }, or null: the call itself, or one that is handed to another program
+ * (`xargs ravenseat fill`) or stands behind a variable (`$cli fill`), known by a word of HOST_RECORDS after it. A search or a
+ * commit only names it. `ravenseat <command> --help` prints the help; queue.mjs itself has none and runs the command.
+ */
+function queueCallIn({ t: words, i0 }) {
+  const t = SC.stripRedirects(words.slice(i0));
+  const own = CALLS.callAt(t, 0);
+  if (own) {
+    const asksHelp = [own.args[0], own.args.at(-1)].some((w) => w === '--help' || w === '-h') && !t.some((w) => w === '--' || /queue\.mjs$/i.test(w));
+    return asksHelp ? null : own;
+  }
+  if (!t.length || isOwnText(t) || isReader(t, String(t[0]).toLowerCase())) return null;
+  const at = SC.isBuiltWord(t[0]) ? 0 : t.findIndex((_, i) => CALLS.callAt(t, i));
+  const rest = at < 0 ? [] : t.slice(at + 1).flatMap((w) => w.split(/[\s,]+/));
+  const name = rest.findIndex((w) => Object.hasOwn(HOST_RECORDS, w));
+  return name < 0 ? null : { name: rest[name], args: rest.slice(name + 1) };
+}
+
+/** Is the live orchestrator the queue in `folder` has recorded this client's, by the name the call goes by? Not when it cannot be read. */
+function isRecordedHost(folder, id, session) {
+  let cursor = null;
+  try {
+    cursor = require('../../stateFile.js').parseJson(fs.readFileSync(path.join(folder, 'orchestrator.json'), 'utf8'));
+  } catch {
+    return false; // error-ignored: no record, or a broken one, is not this client's, and the caller refuses
+  }
+  const own = String(session ?? '').trim();
+  return require('../../logic/commits.js').orchestratorStatus(cursor).active && cursor.host === id && (!own || own === cursor.session);
+}
+
+/**
+ * Would the line record another host than `id` (HOST-CLAIM-1)? The hook knows which client it runs in, and the CLI may not: agy's
+ * sandbox hides the programs above a command. A call that records the host passes with `--host <id>`, read as the CLI reads it
+ * (the next word). `orchestrator pulse` always needs it. The others also pass while this client is the recorded host, when nothing
+ * on the line, or the folder it runs in, can name another session or queue: a new or expired session falls back to Claude Code.
+ */
+function claimsOtherHost(command, cwd, { id, reads, env }) {
+  const all = SC.commandList(command).commands;
+  const calls = all.map(queueCallIn);
+  const moves = () =>
+    QUEUE_NAMED.test(command) ||
+    all.some((c) => CHANGES_DIR.test(c.t[c.i0] ?? '') || c.t.slice(0, c.i0).some((w) => /^(?:-\w*C|--chdir)/.test(w))) ||
+    calls.some((call) => call?.name === 'orchestrator' && call.args.includes('stop'));
+  const isOtherProject = () => {
+    const tree = PR.gitTree(cwd);
+    return tree !== null && PK.key(tree.main) !== PK.key(reads.config().root);
+  };
+  return calls.some((call) => {
+    if (!call || !Object.hasOwn(HOST_RECORDS, call.name) || !HOST_RECORDS[call.name](call.args)) return false;
+    if (HOST_NAMED.test(command) || call.args.some((w) => w.startsWith('--host='))) return true;
+    const hosts = CALLS.valuesOf(call.args, '--host');
+    if (hosts.length) return hosts.some((host) => host.trim().toLowerCase() !== id);
+    if (call.name === 'orchestrator' || moves() || isOtherProject()) return true;
+    const [session = env.QUEUE_SESSION] = CALLS.valuesOf(call.args, '--session');
+    return !isRecordedHost(reads.dataFolder(), id, session);
+  });
+}
+
 /** The push guard's answer to an agent whose queue call has a `$`, a bracket or a brace outside single quotes (queueCallUnread). */
 const SHELL_BUILT = /is evaluated by the shell, so the guard cannot read the call/;
 
@@ -826,7 +918,8 @@ function mainControlAsk(p, reads) {
  * @param {{ reads?: object, guards?: () => Promise<object>, shellContext?: object, env?: object, enter?: (dir: string) => void,
  *   elapsed?: () => number, record?: (row: object) => void, readings?: (p: string, base: string) => string[], startedIn?: string }} [o]
  *   enter: makes the project the process's own, so the config and the guards read that one; elapsed: ms since the start;
- *   readings, startedIn: see HERE
+ *   readings, startedIn: see HERE; onlyHost (string): the one client the session may record as the orchestrator's host
+ *   (claimsOtherHost). No rule by default: the Codex host (../codex/policyCodex.js) is made here too, and names none yet
  */
 function createHost({
   reads = projectReads,
@@ -838,6 +931,7 @@ function createHost({
   record = (row) => require('../../guardLog.js').recordHook(row),
   readings = HERE.readings,
   startedIn = HERE.startedIn,
+  onlyHost = null,
 } = {}) {
   const from = { readings, startedIn };
   /** The agent type of a call in this project, or null for the user's own session: a subagent never is that one. */
@@ -845,6 +939,8 @@ function createHost({
 
   /** One reading of the orchestrator's shell line: the main session's rules, then what holds for every session here (see the header). */
   const ownerLine = (decideShell, input, command, cwd, logSecretRead) => {
+    // First, so a question from another rule is never what lets the claim through.
+    if (onlyHost && claimsOtherHost(command, cwd, { id: onlyHost, reads, env })) return hostDeny(onlyHost);
     const tool = { name: 'Bash', input: { command } };
     const cfg = shellContext.k ?? reads.config();
     const k = asking(cfg);
@@ -1021,4 +1117,4 @@ function createHost({
   };
 }
 
-module.exports = { ...createHost(), createHost, textNaming, localInput, BUDGET_MS };
+module.exports = { ...createHost({ onlyHost: CLIENT }), createHost, textNaming, localInput, BUDGET_MS };

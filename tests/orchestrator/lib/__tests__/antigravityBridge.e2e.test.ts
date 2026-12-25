@@ -303,6 +303,12 @@ describe('antigravity bridge with the shipped policy host (AGW-POLICY-HOST-1)', 
     expect(call('conv-user', 'run_command', { CommandLine: 'git push origin main' }, other)).toEqual({});
   });
 
+  it('the installed hook refuses the main session a claim to be Claude Code, and lets its own host and a read through (HOST-CLAIM-1)', () => {
+    const line = (CommandLine: string) => call('conv-user', 'run_command', { CommandLine });
+    for (const claim of ['ravenseat orchestrator pulse --session prove --host claude', 'ravenseat fill']) expect(line(claim).reason, claim).toMatch(/^host-guard: .*--host antigravity/);
+    for (const own of ['ravenseat orchestrator pulse --session prove --host antigravity', 'ravenseat show']) expect(line(own), own).toEqual({});
+  }, 60_000);
+
   it('a read the Claude read hook closes to an agent is closed to the orchestrator and to a subagent, in the same words (AGY-HOST-1)', () => {
     const config = path.join(project, 'queue.config.json');
     const before = fs.readFileSync(config, 'utf8');

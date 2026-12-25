@@ -13,10 +13,13 @@
 // Limits: a layer, not a wall. A program that starts its command through the desktop itself, or edits the marker, is not
 // seen. A terminal that is not in TERMINAL_OR_DESKTOP makes the chain unclear, which only matters while another client is
 // the recorded host, or was the last one before "orchestrator stop" (lib/clients/index.js otherHostMarker); a tmux or screen
-// server is one such (it is started apart from the terminal that shows it). A Codex sandbox that hides the programs above
-// it, or blocks ps, also makes the chain unclear, so a claim from inside it is accepted while Claude Code is recorded, or
-// no host is and no marker of another client is left. Antigravity is matched as agy only: a shell under a desktop app of
-// its own with another program name reads as the owner's terminal.
+// server is one such (it is started apart from the terminal that shows it). A sandbox that hides the programs above
+// it, or blocks ps, also makes the chain unclear, so a claim from inside it is accepted here while Claude Code is recorded, or
+// no host is and no marker of another client is left. Antigravity's does: in agy 1.6.2 on Windows the list held not even the
+// command's own parent, so its hook refuses the claim (clients/antigravity/policyAntigravity.js claimsOtherHost); Codex's may,
+// and its hook has no such rule yet. An empty chain alone is no proof of a sandbox: a parent that has exited, a detached run and
+// `docker exec` give one too. Antigravity is matched as agy only: a shell under a desktop app of its own with another program
+// name reads as the owner's terminal.
 // Used by: lib/clients/index.js, cli/ghWrite.mjs, cli/orchestrator.mjs. Tested in: tests/orchestrator/lib/__tests__/hostProcess.test.ts.
 // =============================================================
 'use strict';

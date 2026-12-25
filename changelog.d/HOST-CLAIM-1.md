@@ -1,0 +1,1 @@
+Hardened: an Antigravity session can no longer record itself as Claude Code, also when its sandbox hides the process list, and `ravenseat orchestrator programs` says so when it finds no program above it

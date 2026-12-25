@@ -160,6 +160,24 @@ describe('which program is a client', () => {
     expect(HP.programLines(chain({ ...BASH, started: 2000 }, { ...DESKTOP, started: 5000 }), { pid: 100 })).toEqual(['100 bash.exe']);
   });
 
+  it('orchestrator programs says in one line that no program is above it, and is silent only on a list it cannot read', async () => {
+    const { programsOutput } = (await import('../../../../plugin/scripts/orchestrator/cli/orchestrator.mjs')) as unknown as { programsOutput: (list: object[] | null, o?: object) => string[] | null };
+    // As inside agy's sandbox: the list was read, but does not hold the command's own parent.
+    for (const list of [[], chain(PWSH, DESKTOP)]) {
+      const lines = programsOutput(list, { pid: 7 })!;
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/^No program is found above this command: .*sandbox/);
+    }
+    expect(programsOutput(chain(BASH, WT), { pid: 100 })).toEqual(['100 bash.exe', '101 WindowsTerminal.exe']);
+    expect(programsOutput(null)).toBeNull();
+  });
+
+  it('the owner\'s terminal and Claude Code are never refused for an empty chain: it is accepted as before', () => {
+    const empty = HP.programsAbove([], { pid: 7 });
+    expect(CL.cursorHost({ env: {}, previous: null, above: () => empty, marker: () => null })).toBe('claude');
+    expect(CL.cursorHost({ flag: 'claude', env: {}, previous: { session: 'x', host: 'claude' }, above: () => empty, marker: () => null })).toBe('claude');
+  });
+
   it('macOS and Linux: the chain always ends at pid 1, so it must hold a terminal', () => {
     const INIT = { name: 'systemd', cmd: '/sbin/init' };
     expect(above({ name: 'bash' }, { name: 'gnome-terminal-' }, INIT)).toEqual({ clients: [], complete: true });
