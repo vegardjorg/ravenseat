@@ -594,3 +594,53 @@ it('the telegram plugin: turned on, paired, a question sent, and a tap that answ
   expect(calls[1]).toMatchObject({ chat_id: '4711', text: expect.stringContaining('Blue or red?') });
   expect(calls[3]).toMatchObject({ message_id: 72, reply_markup: { inline_keyboard: [] }, text: expect.stringMatching(/Answered Q-1\.$/) });
 }, 120_000);
+
+// PLUGIN-SLACK-1: the same for Slack. The rules are in slackPlugin.test.ts.
+it('the slack plugin: turned on, paired, a question sent, and a reply in its thread that answers it in queue.json', async () => {
+  const { root, folder, configFile, env, read } = chatProject({ mode: 'lite' }, { tasks: [], question: { 'Q-1': { text: 'Blue or red?', choices: ['Blue', 'Red'] } } });
+  const token = ['xoxb', 'fake-slack-token'].join('-');
+  const messages: Any[] = [];
+  const calls: Any[] = [];
+  const put = (m: Any) => (messages.push({ type: 'message', ts: `1000.${String(messages.length + 1).padStart(6, '0')}`, ...m }), messages.at(-1));
+  const server = createServer(async (req, res) => {
+    let text = '';
+    for await (const d of req) text += d;
+    const url = new URL(String(req.url), 'http://127.0.0.1');
+    const method = url.pathname.replace('/api/', '');
+    const args = text ? JSON.parse(text) : Object.fromEntries(url.searchParams);
+    calls.push({ method, ...args });
+    const result =
+      method === 'chat.postMessage'
+        ? { channel: 'D1', ts: put({ user: 'U0BOT', bot_id: 'B1', text: args.text, thread_ts: args.thread_ts }).ts }
+        : method === 'conversations.replies'
+          ? { messages: messages.filter((m) => m.ts === args.ts || (m.thread_ts === args.ts && m.ts > args.oldest)) }
+          : { user_id: 'U0BOT' };
+    const known = req.headers.authorization === `Bearer ${token}`;
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(known ? { ok: true, ...result } : { ok: false, error: 'invalid_auth' }));
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  onTestFinished(() => void server.close());
+
+  expect(HC.enableSample('slack', { root, configFile }).code).toBe(0);
+  const [watcher] = UH.readWatchers(JSON.parse(readFileSync(configFile, 'utf8'))).watchers;
+  writeFileSync(configFile, JSON.stringify({ mode: 'lite' })); // as above: this test is the reader
+  Object.assign(env, { SLACK_BOT_TOKEN: token, SLACK_CHANNEL: 'U0OWNER', RAVENSEAT_SLACK_TEST_SERVER: `http://127.0.0.1:${(server.address() as Any).port}` });
+  const run = async (events: Any[] = []) => {
+    const x = IB.forBatch(folder, 'slack', events, read());
+    const r = await PP.runBatch(watcher, { schema: 'ravenseat.events.v1', plugin: 'slack', dropped: 0, events: x.events, inbox: x.inbox }, '', { root, env });
+    expect(r).toMatchObject({ exit: 0, timedOut: false, refused: null, stderr: '' });
+    IB.repliesSent(folder, 'slack', x.inbox.replies);
+    if (r.stdout) IB.apply({ name: 'slack', plugin: 'slack', may: ['owner-answer'] }, IB.readInbox(JSON.parse(r.stdout)), { root, folder, env });
+  };
+  await run(); // says how to pair
+  put({ user: 'U0OWNER', text: IB.pair(folder, 'slack').code, thread_ts: messages[0].ts });
+  await run();
+  await run(QD.diff(NOTHING_SEEN, QD.read(folder)).events);
+  await run(); // sends the question
+  const asked = messages.find((m) => m.text.includes('Blue or red?'));
+  const reply = put({ user: 'U0OWNER', text: '2', thread_ts: asked.ts });
+  await run();
+  expect(read().resolutions['Q-1']).toMatchObject({ answer: 'Red', by: 'owner', via: { service: 'slack', messageId: `D1:${reply.ts}` } });
+  await run();
+  expect(calls.at(-1)).toMatchObject({ method: 'chat.update', channel: 'D1', ts: asked.ts, text: expect.stringMatching(/Answered Q-1\.$/) });
+}, 120_000);

@@ -434,6 +434,21 @@ describe('the linear plugin and the sample linear-sync (PLUGIN-LINEAR-1)', () =>
   });
 });
 
+describe('the slack plugin and the sample slack-queue-idle (PLUGIN-SLACK-1)', () => {
+  it('a warning shows on both when both are on, and neither is turned off', () => {
+    const { root, configFile } = project();
+    const env = { SLACK_WEBHOOK_URL: 'https://hooks.example.com/x', SLACK_BOT_TOKEN: 'fake-token', SLACK_CHANNEL: 'U1' };
+    expect(HC.enableSample('slack-queue-idle', { root, configFile, env }).lines.join('\n')).not.toMatch(/Clashes/);
+    const LINE = 'Clashes with slack-queue-idle, which is on too: both write to Slack. Keep one of them: ravenseat plugins disable slack-queue-idle, or ravenseat plugins disable slack.';
+    expect(HC.enableSample('slack', { root, configFile, env }).lines).toContain(LINE);
+    const { plugins } = HC.installedPlugins({ root, hooks: readConfig(configFile).hooks, env });
+    expect(plugins.map((p: { name: string; on: string[]; clash: { other: string } }) => [p.name, p.on, p.clash.other])).toEqual([
+      ['slack', ['queue.idle', 'question.opened', 'question.answered'], 'slack-queue-idle'],
+      ['slack-queue-idle', ['queue.idle', 'owner.needed'], 'slack'],
+    ]);
+  });
+});
+
 describe('the folder of a plugin in the environment of what it runs', () => {
   const UH = require(`${LIB}/userHooks.js`);
   const PP = require(`${LIB}/pluginPump.js`);

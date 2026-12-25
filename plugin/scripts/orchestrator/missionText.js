@@ -1092,6 +1092,22 @@ function toolCatalog({ pkg = null, bin = [], cli = 'ravenseat', heavy = false, r
 const CHECKLIST_HEADING = '## Before you deliver (checklist)';
 
 /**
+ * PL-FINDING-280: the project's test command run through `<cli> heavy`, so a track's tests take a shared slot. A command
+ * that calls heavy itself stays as it is. A line the shell would split (&&, |, ;) goes in quotes, whole. Pure.
+ */
+function inHeavySlot(command, cli) {
+  const SC = require('./lib/shellCommands.js');
+  const own = SC.segments(command).some((seg) => {
+    const t = SC.stripRedirects(SC.tokens(seg.text));
+    const i0 = SC.firstWordIndex(t);
+    return i0 < t.length && SC.queueCall(t, i0)?.name === 'heavy';
+  });
+  if (own) return command;
+  const q = command.includes('"') ? "'" : '"';
+  return `${cli} heavy -- ${/[&|;<>]/.test(command) ? q + command + q : command}`;
+}
+
+/**
  * The closing checklist: owned files, the do-not list, the acceptance criteria and the verify command. 8 to 10 lines.
  * Pure. `task` may be null (a wave mission without a queue task): the lines then point to the mission.
  * @param {{ owned_files?: string[], reads?: string[], acceptance?: string[], done_when?: string }|null} task
@@ -1113,7 +1129,7 @@ function missionChecklist(task, { cli = 'ravenseat', tests = null, cls = null, l
   const reads = list(task?.reads, 5);
   const accept = (Array.isArray(task?.acceptance) ? task.acceptance : []).filter((c) => typeof c === 'string' && c.trim());
   const done = typeof task?.done_when === 'string' && task.done_when.trim() ? task.done_when.trim() : null;
-  const testCmd = typeof tests === 'string' && tests.trim() ? tests.trim().split('{files}').join('<files>') : null;
+  const testCmd = typeof tests === 'string' && tests.trim() ? inHeavySlot(tests.trim(), cli).split('{files}').join('<files>') : null;
   // DELIVERY-KIND-1: a task with a delivery field says what to hand in; a report-only one gets no commit and test lines.
   const handIn = require('./lib/logic/missionDescriptor.js').handInLine(task);
   const reportOnly = require('./lib/taskFields.js').deliveryOf({ class: cls, delivery: task?.delivery }) === 'report';

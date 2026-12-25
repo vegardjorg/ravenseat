@@ -41,6 +41,7 @@ Writing plan commands take --dry (preview), --expect-changed <iso>, --json (answ
 node scripts/orchestrator/queue.mjs plan check [--json] [--max N]   (unregistered documents, dead paths, stale,
      statusDeviation, ruleDeviation, gaps, possible duplicates and capacity, and INDEX drift against the register
      (make-index.mjs --check, the field `index` in --json); read-only)
+node scripts/orchestrator/queue.mjs plan cleanup [--json]   (one verdict per entry with its evidence; read-only)
 node scripts/orchestrator/queue.mjs plan areas [--link] [--prune] [--dry] [--json]   (old name: plan modules; creates
      the areas in config().areas (old name modules) that are missing in the queue; --link gives projects without an
      area the proposal in config().projectAreaSuggestion (old name projectModuleSuggestion); it lists the areas the

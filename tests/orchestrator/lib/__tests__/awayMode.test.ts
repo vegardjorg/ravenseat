@@ -858,6 +858,20 @@ describe('red first AUTO-2b: no secret value in the away deny text; a broken que
     expect(ap.stdout).not.toContain('No queued asks.');
     expect(fs.readFileSync(file, 'utf8')).toBe('{"ask-1": {"status": "queued"');
   });
+
+  it('away off names the file with the waiting lines when it does not parse, and when it cannot be read', () => {
+    const p = project();
+    p.awayOn();
+    const file = path.join(p.folder, 'queued-asks.json');
+    fs.writeFileSync(file, '{"ask-1": {"status": "queued"');
+    const off = p.away('off');
+    expect(off.status, off.stderr).toBe(0);
+    expect(off.stdout).toMatch(/^Away off\. .*queued-asks\.json does not parse; restore it from queued-asks\.json\.prev/m);
+    // A folder in its place: the read itself fails.
+    fs.rmSync(file);
+    fs.mkdirSync(file);
+    expect(p.away('off').stdout).toMatch(/^Away off\. .*queued-asks\.json cannot be read \(\w+\)/m);
+  });
 });
 
 // AUD-B3-4: the outside audit's away-night rows (bolk 3, B5 B6 B7 B10). Pure calls of the hook functions and the
