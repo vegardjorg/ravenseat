@@ -8,7 +8,9 @@
 // Rules: class U only; plain .md files directly in <folder>/plans/ (no link is followed); only when the main tree has a
 // plans/ folder; never over a file that is there with other text, unless that file is this task's own earlier copy,
 // unchanged since (copiesOf keeps the hash): then the corrected report replaces it (FR-187). The hash record is in the
-// scratchpad, which a track can write, so it is no proof: the text a replace lets go is always kept first, in
+// queue data folder, one file per task id (<dataFolder>/plans-copied/<id>.json, PLAN-COPY-1), which the write guard
+// closes to queue agents; a record in the scratchpad (its old place) is never read. A link in the record's place is
+// refused with one PLAN RECORD REFUSED line. The text a replace lets go is always kept first, in
 // <folder>/plans-replaced/ (a plain folder, never a link), and the line names it. A file that is not copied is
 // named with its path and the reason. The text is agent text, so it is stored through lib/storeText.js (redacted, never cut: a file over its
 // input limit is not copied). Never throws: a failed copy is a line, not a stopped receive.
@@ -40,26 +42,43 @@ function keepEarlier(from, name, text, fsImpl) {
   return file;
 }
 
+/** Why the record cannot be used: something else than a plain folder and a plain file is in its place. Null when it can. */
+function recordProblem(file, fsImpl) {
+  for (const [at, plain, what] of [[path.dirname(file), 'isDirectory', 'folder'], [file, 'isFile', 'file']]) {
+    try {
+      if (!fsImpl.lstatSync(at)[plain]()) return `${at} is not a plain ${what}`; // lstat: a link is neither
+    } catch (e) {
+      if (e?.code === 'ENOENT') return null; // nothing there yet
+      return `${at} could not be looked at (${messageOf(e)})`;
+    }
+  }
+  return null;
+}
+
 /**
- * What this task has copied to plans/ (name to hash of the stored text), beside its round folders `<id>` and `<id>-r<N>`,
- * so every round reads the same record. A record that is missing or damaged is empty: then no copy is replaced.
+ * What task `id` has copied to plans/ (name to hash of the stored text), in the queue data folder `folder`. By the task's
+ * id, never by its scratchpad folder: every round of a task reads the same record, and a task named `<id>-r2` has its
+ * own. A record that is missing, damaged or refused (`refused`: the line to print) is empty: then no copy is replaced.
  */
-function copiesOf(dir, fsImpl) {
-  const file = path.join(path.dirname(dir), `plans-copied-${path.basename(dir).replace(/-r\d+$/, '')}.json`);
+function copiesOf(id, folder, fsImpl) {
+  const file = path.join(folder, require('./store/families.js').family('plans-copied').dir, `${encodeURIComponent(id)}.json`);
+  const problem = recordProblem(file, fsImpl);
   let had = {};
   try {
-    const v = require('./stateFile.js').parseJson(fsImpl.readFileSync(file, 'utf8'));
+    const v = problem ? null : require('./stateFile.js').parseJson(fsImpl.readFileSync(file, 'utf8'));
     if (v && typeof v === 'object' && !Array.isArray(v)) had = v;
   } catch {
     // error-ignored: no readable record, so a file that is there is kept
   }
   return {
+    refused: problem && `PLAN RECORD REFUSED: ${problem}, so it is not read or written, and no earlier copy is replaced.`,
     own: (name, text) => Object.hasOwn(had, name) && had[name] === hashOf(text),
-    /** Returns a note for the line when the record could not be written. */
+    /** Returns a note for the line when the record could not be written (a refused one has its own line). */
     add: (name, text) => {
+      if (problem) return '';
       had = { ...had, [name]: hashOf(text) };
       try {
-        fsImpl.writeFileSync(file, `${JSON.stringify(had, null, 2)}\n`);
+        require('./store/fileBackend.js').writeJson(file, had, { fs: fsImpl });
         return '';
       } catch (e) {
         return ` The copy could not be recorded (${messageOf(e)}), so a corrected version will not replace it.`;
@@ -100,10 +119,11 @@ function copyOne({ from, to, name, copies, fsImpl }) {
 
 /**
  * Copies the plan files of a class U delivery. Returns the lines receive prints (none when there is nothing to say).
- * @param {{ cls: string|null, dir: string, root?: string, fsImpl?: typeof fs }} x  dir: the track's scratchpad folder
+ * @param {{ cls: string|null, id: string, folder: string, dir: string, root?: string, fsImpl?: typeof fs }} x  id: the
+ *   task's id; folder: the queue data folder (the record's place); dir: the track's scratchpad folder
  * @returns {string[]}
  */
-function receivePlans({ cls, dir, root = null, fsImpl = fs }) {
+function receivePlans({ cls, id, folder, dir, root = null, fsImpl = fs }) {
   if (cls !== 'U') return [];
   const source = path.join(dir, PLANS);
   try {
@@ -113,8 +133,8 @@ function receivePlans({ cls, dir, root = null, fsImpl = fs }) {
     if (!names.length) return [];
     const target = path.join(root ?? mainTree(), PLANS);
     if (!fsImpl.existsSync(target)) return [`PLAN NOT COPIED: ${names.join(', ')} (the main tree has no ${PLANS}/ folder). In ${source}.`];
-    const copies = copiesOf(dir, fsImpl);
-    return names.map((name) => copyOne({ from: path.join(source, name), to: path.join(target, name), name, copies, fsImpl })).filter(Boolean);
+    const copies = copiesOf(id, folder, fsImpl);
+    return [copies.refused, ...names.map((name) => copyOne({ from: path.join(source, name), to: path.join(target, name), name, copies, fsImpl }))].filter(Boolean);
   } catch (e) {
     return [`PLAN NOT COPIED: ${source} could not be read (${messageOf(e)}).`];
   }

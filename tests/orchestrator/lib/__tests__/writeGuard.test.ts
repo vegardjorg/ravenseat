@@ -117,11 +117,19 @@ describe('writeGuard (pure)', () => {
     expect(ask('track', path.join(os.tmpdir(), 'app', 'adv-review', 'a.md'))).toBeNull();
   });
 
+  // PLAN-COPY-1: the record of copied plans; the same folder name in the track's scratchpad is free (receive never reads it).
+  it('denies a queue agent the record of copied plans in the data folder, never the same name elsewhere', () => {
+    const ask = (agentType: string | null, filePath: string) => WG.assessWrite({ agentType, filePath, folder: FOLDER, guardedTypes: types });
+    expect(ask('track', path.join(FOLDER, 'plans-copied', 'U-1.json'))?.reason).toMatch(/record of copied plans/);
+    expect(ask(null, path.join(FOLDER, 'plans-copied', 'U-1.json'))).toBeNull();
+    expect(ask('track', path.join(os.tmpdir(), 'app', 'plans-copied', 'U-1.json'))).toBeNull();
+  });
+
   // GUARD-MSG-1: a state-file deny cost the agent a turn of guessing (47 such denials in agents, 02.12-11.12). Every reason
   // now ends with one line that names the next step, so the agent's next call is the right one.
   it('every state-file reason ends with one line: the exact next step', () => {
     const P = (WG as unknown as { PROTECTED: { re: RegExp }[] }).PROTECTED;
-    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'prepush-evidence.json', 'owner-mark.key', 'gate-budget-runs.jsonl', 'quarantine.json', 'secret-scan-ignore.json', 'push-chat-word.json', 'outbound-preview.json', 'statusline-run.mjs', 'git-surface-watched.json', 'issues/poll.json', 'adv-review.json', 'antigravity/backups/x/install.json', 'codex/backups/x/apply.json', 'board.key', 'plugin-inbox.json'];
+    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'prepush-evidence.json', 'owner-mark.key', 'gate-budget-runs.jsonl', 'quarantine.json', 'secret-scan-ignore.json', 'push-chat-word.json', 'outbound-preview.json', 'statusline-run.mjs', 'git-surface-watched.json', 'issues/poll.json', 'adv-review.json', 'antigravity/backups/x/install.json', 'codex/backups/x/apply.json', 'board.key', 'plugin-inbox.json', 'plans-copied/U-1.json'];
     expect(names.length).toBe(P.length);
     for (const name of names) {
       const reason = WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, name), folder: FOLDER, guardedTypes: types })?.reason ?? '';

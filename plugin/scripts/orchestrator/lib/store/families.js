@@ -257,6 +257,8 @@ const LIST = [
   { name: 'plugin-events', trust: 'public', dir: 'plugin-events', kind: 'collection', writers: ['main', 'track', 'board'], onCorrupt: 'empty', share: 'never', owner: 'lib/pluginPump.js', note: 'one file per plugin that watches the time log, <name>.json: how far it has read, its failed batches and why it is paused; unreadable: the plugin starts from now. The reader holds plugin-events.lock (family locks) (lib/pluginPump.js STATE_DIR)' },
   // ---- PLUGIN-INBOX-1 -------------------------------------------------------------------------------------------------
   { name: 'plugin-inbox', trust: 'track-denied', file: 'plugin-inbox.json', writers: ['main', 'board'], onCorrupt: 'broken', share: 'never', owner: 'lib/pluginInbox.js', note: "per plugin that takes messages from a chat: the paired user's id, a hash of the pair code, the codes of open questions, the used message ids. A paired user counts as the owner, so tracks may not write it; unreadable: no message is accepted until the next plugins pair" },
+  // ---- PLAN-COPY-1 ----------------------------------------------------------------------------------------------------
+  { name: 'plans-copied', trust: 'track-denied', dir: 'plans-copied', kind: 'collection', writers: ['main'], share: 'never', owner: 'lib/planCopy.js', note: "one file per class U task, <id>.json: the plan files receive copied to the main tree's plans/ and the hash of each text; a corrected plan replaces only a copy named here, unchanged. Missing or unreadable: no copy is replaced (lib/planCopy.js copiesOf)" },
 ];
 
 const FAMILIES = LIST.map((f) => Object.freeze({ ...BASE, ...f, writers: Object.freeze([...(f.writers ?? BASE.writers)]), match: Object.freeze([...(f.match ?? [])]) }));
