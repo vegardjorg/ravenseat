@@ -265,6 +265,20 @@ describe('plugins test <name>', () => {
     expect(calls[0].argv).toEqual(['node', '.ravenseat/hooks/notify-sound.mjs']);
   });
 
+  it('a plugin with no events has no sample to run: the line names its command', async () => {
+    const p = project();
+    const file = path.join(await made(p), 'ravenseat-plugin.json');
+    const { events: _events, ...rest } = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const { calls, run } = stub();
+    const line = async (more: Any) => {
+      fs.writeFileSync(file, JSON.stringify({ ...rest, ...more }));
+      return (await PC.testPlugin('my-plugin', {}, { root: p.root, run })).line;
+    };
+    expect(await line({ commands: [{ name: 'report', run: ['node', 'index.mjs'] }] })).toMatch(/^my-plugin runs on no event, so there is no sample to test it with\. Try it with: ravenseat my-plugin report/);
+    expect(await line({ board: { pages: [{ name: 'week', title: 'Week', file: 'week.html' }] } })).toMatch(/^my-plugin runs on no event, so there is no sample to test it with\. Its panels and pages are on the board/);
+    expect(calls).toHaveLength(0);
+  });
+
   it('the arguments: a name runs a plugin, an event runs its hooks as before', () => {
     expect(parseHooksArgs(['test', 'my-plugin', '--event', 'after.push'])).toEqual({ mode: 'testPlugin', name: 'my-plugin', event: 'after.push', task: null });
     expect(parseHooksArgs(['test', 'after.merge'])).toEqual({ mode: 'test', event: 'after.merge', task: null });

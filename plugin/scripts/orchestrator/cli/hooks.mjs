@@ -120,8 +120,9 @@ function parsePairArgs([mode, name, ...rest]) {
 
 /** One installed plugin as lines: what it is, then what the user has to know. Never an env value. */
 function pluginLines(p, record) {
-  const events = [...p.events, ...p.laterEvents].join(', ');
-  const state = p.on.length ? `on for ${p.on.join(', ')}` : 'off';
+  const events = [...p.events, ...p.laterEvents].join(', ') || 'none';
+  const onFor = p.on.filter((e) => e !== UH.NO_EVENT).join(', ');
+  const state = p.on.length ? `on${onFor && ` for ${onFor}`}` : 'off';
   const from = typeof record?.source === 'string' && p.source !== 'sample' ? [`    From ${record.source}${record.commit ? ` at ${record.commit}` : ''}`] : [];
   return [`  ${p.name} ${p.version}: ${p.title} (${p.source === 'sample' ? 'sample; ' : ''}events ${events}; ${state})`, ...from, ...HC.noticeLines(p).map((l) => `    ${l}`)];
 }
@@ -352,7 +353,7 @@ export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.
   const { hooks, errors } = UH.readHooks(cfg);
   for (const e of errors) out(`CONFIG: ${e}`);
   if (p.mode === 'list') {
-    const set = Object.entries(hooks);
+    const set = Object.entries(hooks).filter(([event]) => event !== UH.NO_EVENT); // no event runs those: they are listed as plugins
     if (!set.length) out('No user hooks set (hooks in queue.config.json). The contract: plugin/docs/queue/user-hooks.md.');
     for (const [event, list] of set)
       for (const h of list) out(`${event}: ${h.cmd.join(' ')} (timeout ${h.timeoutSec} s${UH.ASYNC_EVENTS.includes(event) ? ', async' : ''})`);

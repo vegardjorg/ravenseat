@@ -251,6 +251,7 @@ function installedAs(name, { root, hooks = {}, env }) {
 const planTest = step(async (name, { event = null }, o) => {
   const { plugin, cmd } = installedAs(name, { env: process.env, ...o });
   const { events } = plugin;
+  if (!events.length && !plugin.laterEvents.length) refuse(`${name} runs on no event, so there is no sample to test it with. ${HC.tryText(plugin)}`);
   if (!events.length) refuse(`${name} needs a newer Ravenseat: this one does not send it ${plugin.laterEvents.join(', ')}`);
   if (event !== null && !events.includes(event)) refuse(`${name} does not run on ${shown(event)}. It runs on ${events.join(', ')}`);
   return { name, event: event ?? events[0], warning: testWarning(name), limitSec: plugin.timeoutSec ?? UH.DEFAULT_TIMEOUT_SEC, plugin, cmd };

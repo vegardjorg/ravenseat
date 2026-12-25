@@ -127,6 +127,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `jira-sync` 1.2.0 makes no issue for a task the plugin `jira` imported, and a warning shows when both are on.
 - The Jira plugin says more clearly why it could not reach Jira or move an issue, names the status it chose when there were several, waits as long as Jira's rate limit asks, and its setup steps have no gaps.
 - Archiving finished tasks is lighter on a big queue: the archive is one file per month, so a write touches only the current month. An older queue-archive.json is split on the first archive step and kept unchanged; an older plugin stops with "update the plugin".
+- A plugin with only commands, panels or pages can be turned on without naming an event.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive

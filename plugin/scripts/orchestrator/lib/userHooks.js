@@ -41,6 +41,11 @@ const PE = require('./pluginEvents.js');
 const SCHEMA = 'ravenseat.hook.v1';
 /** The seven events of the plan. The first three are synchronous (part 2, HOOKS-2): known names, not called yet. */
 const EVENTS = Object.freeze(['worktree.created', 'task.added', 'before.merge', 'after.merge', 'after.push', 'owner.needed', 'queue.idle']);
+/**
+ * The name in hooks for a plugin that is on without an event (only commands, panels or pages). It is no event: nothing is ever
+ * sent under it. Its entries are in readHooks' answer, so that their powers are read as those of any other entry.
+ */
+const NO_EVENT = 'no-event';
 /** The events that run detached and fail open (HOOKS-1). */
 const ASYNC_EVENTS = Object.freeze(['after.merge', 'after.push', 'owner.needed', 'queue.idle']);
 /** The timeout per hook when unset, and the most a hook may ask for. */
@@ -154,7 +159,7 @@ function scriptArg(cmd) {
 /**
  * The hooks config read and checked. A bad entry is left out with an error line (never run); an unknown event name is
  * an error too. A watched name (PLUGIN-EVENTS-1: "*", "gate.*", "gate.finished") is no direct event: its entries are
- * checked here and read with readWatchers, never in `hooks`.
+ * checked here and read with readWatchers, never in `hooks`. NO_EVENT is a key in `hooks` too.
  * @param {object} cfg the configuration (config())
  * @returns {{ hooks: Record<string, { cmd: string[], timeoutSec: number, required: boolean, name: string }[]>, errors: string[] }}
  */
@@ -192,7 +197,7 @@ function readEntries(cfg) {
   for (const [event, list] of Object.entries(raw)) {
     if (event.startsWith('$') || event.startsWith('_')) continue;
     const watch = PE.isWatch(event);
-    if (!watch && !EVENTS.includes(event)) {
+    if (!watch && event !== NO_EVENT && !EVENTS.includes(event)) {
       errors.push(`hooks.${event}: unknown event (known: ${EVENTS.join(', ')})`);
       continue;
     }
@@ -216,6 +221,7 @@ function readEntries(cfg) {
       const may = require('./userHookPowers.js').readMay(e.may, at);
       if (may.error) return errors.push(may.error);
       const plugin = pluginOf(e);
+      if (event === NO_EVENT && !plugin) return errors.push(`${at}: only a plugin can be on without an event (turn it on with ravenseat plugins enable <name>)`);
       if (watch) {
         // Its state and `via` go by the plugin's name. Of its answer only the actions and the pushes past the rules are read
         // (WATCH_WORDS), so another power never counts.
@@ -571,7 +577,7 @@ function doctorRows(cfg, root, { env = process.env } = {}) {
           status: 'WARN',
           name,
           message: `${event}: ${shown}: ${!programFound ? `${h.cmd[0]} is not on PATH` : `script ${script} is not a file inside the project root`}`,
-          fix: watched[event] ? 'fix the plugin, or turn it off with ravenseat plugins disable <name>' : `run ravenseat hooks test ${event} to see the error`,
+          fix: watched[event] || event === NO_EVENT ? 'fix the plugin, or turn it off with ravenseat plugins disable <name>' : `run ravenseat hooks test ${event} to see the error`,
         });
     }
   // HOOKS-3: one row per hook with a may list, with its powers (lib/userHookPowers.js).
@@ -588,6 +594,7 @@ function doctorRows(cfg, root, { env = process.env } = {}) {
 module.exports = {
   SCHEMA,
   EVENTS,
+  NO_EVENT,
   ASYNC_EVENTS,
   DEFAULT_TIMEOUT_SEC,
   MAX_TIMEOUT_SEC,

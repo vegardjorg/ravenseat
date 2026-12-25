@@ -165,6 +165,30 @@ describe('readWatchers (PLUGIN-EVENTS-1)', () => {
   });
 });
 
+describe('hooks.no-event: a plugin that is on without an event', () => {
+  const own = (more = {}) => ({ plugin: 'my-stats', cmd: ['node', '.ravenseat/hooks/my-stats/index.mjs'], required: false, ...more });
+
+  it('its entry is read with its powers, is no event, and watches nothing', () => {
+    const cfg = { hooks: { 'no-event': [own({ may: ['queue'] })] } };
+    expect(UH.readHooks(cfg)).toMatchObject({ hooks: { 'no-event': [{ plugin: 'my-stats', may: ['queue'] }] }, errors: [] });
+    expect(UH.readWatchers(cfg)).toEqual({ watchers: [] });
+    expect(UH.EVENTS).not.toContain('no-event');
+  });
+
+  it('an entry that is no plugin is an error, and a bad field is one as on an event', () => {
+    const { hooks, errors } = UH.readHooks({ hooks: { 'no-event': [entry, own({ may: ['fly'] })] } });
+    expect(hooks).toEqual({});
+    expect(errors).toHaveLength(2);
+    expect(errors[0]).toBe('hooks.no-event[0]: only a plugin can be on without an event (turn it on with ravenseat plugins enable <name>)');
+    expect(errors[1]).toMatch(/^hooks\.no-event\[1\]\.may has unknown word/);
+  });
+
+  it('doctor names a missing script and how to fix it', () => {
+    const [row] = UH.doctorRows({ hooks: { 'no-event': [own({ cmd: [process.execPath, '.ravenseat/hooks/my-stats/index.mjs'] })] } }, project());
+    expect(row).toMatchObject({ status: 'WARN', fix: 'fix the plugin, or turn it off with ravenseat plugins disable <name>' });
+  });
+});
+
 describe('the plugin chain on what a plugin starts (PLUGIN-EVENTS-1)', () => {
   const UP = require(`${LIB}/userHookPowers.js`);
   const chainOf = (o: { env?: Record<string, string> }) => o.env?.RAVENSEAT_PLUGIN_CHAIN;

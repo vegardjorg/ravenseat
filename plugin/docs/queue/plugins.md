@@ -458,7 +458,8 @@ single-file hook with an entry in `queue.config.json` needs no change.
   (`--discard-edits` without a terminal).
 - `ravenseat plugins pair <name>` and `ravenseat plugins unpair <name>` say which chat user counts as you, see
   [Answers from a chat](#answers-from-a-chat).
-- `ravenseat plugins enable <name>` adds one entry per event to `queue.config.json`. Nothing runs. Add `--block` for a
+- `ravenseat plugins enable <name>` adds one entry per event to `queue.config.json`, or one under `hooks`, `no-event` for a
+  plugin without events (its powers go on that entry). Nothing runs. Add `--block` for a
   plugin with `canBlock`. Run it again after an update that changes `events`: it adds the new entries and removes its own
   on events the file no longer names. An entry you wrote by hand stays, unless it has `"required": false`: enable puts
   the plugin's name on it, and it then counts as the plugin's.
@@ -468,6 +469,7 @@ single-file hook with an entry in `queue.config.json` needs no change.
 - `ravenseat plugins test <name>` runs one plugin now with a sample, also when it is off. It is a real run: a plugin that
   sends messages sends one. It prints the exit code, the time, the note and the end of stderr, and stops the plugin at its
   time limit. The sample is of the first event in the file; `--event <event>` takes another, and `--task <id>` a real task.
+  A plugin without events has no sample: run one of its commands, or look at its panels and pages.
   No log row is written and no power is used.
 - `ravenseat plugins test <event>` runs the event's hooks now. It takes the seven direct events, not a watched one.
 
@@ -601,7 +603,7 @@ A plugin can also add commands of its own: see [Plugin commands](#plugin-command
 | `version` | yes | A short text such as `1.0.0`. |
 | `title` | yes | One line for the list. |
 | `run` | yes | The program, the script, then any arguments. The script is a relative path with `/`, read from the plugin's own folder. The arguments are passed as they are. The working folder is the project root (the new worktree for `worktree.created`). |
-| `events` | yes | Event names, groups or `"*"`: see [Events](#events). |
+| `events` | see text | Event names, groups or `"*"`: see [Events](#events). It can be empty or left out when the plugin has at least one command, panel or page. |
 | `timeoutSec` | no | Stop the script after this many seconds: 30 by default, 600 at most. |
 | `description`, `author`, `homepage` | no | Text. `homepage` starts with `https://` or `http://`. |
 | `category` | no | `notify`, `issues`, `checks`, `setup` or `other` (the default). |
@@ -787,7 +789,8 @@ With the plugin on, `ravenseat my-stats report --since 7d` runs `report.mjs` in 
 - The script gets the arguments in `run`, then the ones you typed, as they are. Its output and its exit code are the
   command's. The working folder is the one you typed the command in, and there is no time limit.
 - `ravenseat --help` lists the commands under Plugins, and `ravenseat my-stats` lists the plugin's own.
-- A plugin that is off has no commands. A plugin still needs at least one event to be turned on.
+- A plugin that is off has no commands. A plugin with commands needs no event: leave `events` out, and turn it on as any other.
+  An older Ravenseat then refuses the file.
 - A built-in command always wins, and never reads the plugins.
 
 ## Deciding the task order and the number of tracks
