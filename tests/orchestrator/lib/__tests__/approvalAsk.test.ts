@@ -6,7 +6,7 @@
 // the hooks end to end; this file holds the settings, the control file set for the main session, the doctor reading of
 // a PermissionRequest hook and the pushBatch question.
 // =============================================================
-import { afterAll, describe, it, expect, vi } from 'vitest';
+import { afterAll, describe, it, expect } from 'vitest';
 import path, { join } from 'node:path';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -177,20 +177,11 @@ describe('general-RV52: ownerAnswerOf and a row a model may have written', () =>
       // The row the read starts inside is one of those before it.
       expect(lineOf(call('CronCreate', prompt, { pad: 'x'.repeat(1024 * 1024) }), said(prompt))).toBeNull();
       expect(lineOf(call('CronCreate', prompt), ...filler(2), said(`${prompt} now`))).toBe(`${prompt} now`);
-      // The same file asked again: the rows before the tail are not read a second time.
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const opened = vi.spyOn(require('node:fs'), 'openSync');
-      const opens = () => {
-        opened.mockClear();
-        expect(TR.ownerAnswerOfTranscript(join(dir, 'fake-session.jsonl'), { host: { env: { RAVENSEAT_HOST: 'claude' }, cursor: null } })?.text).toBe(`${prompt} now`);
-        return opened.mock.calls.length;
-      };
-      try {
-        writeFileSync(join(dir, 'fake-session.jsonl'), `${JSON.stringify({ type: 'data' })}\n`, { flag: 'a' }); // a new offset
-        expect([opens(), opens()]).toEqual([2, 1]);
-      } finally {
-        opened.mockRestore();
-      }
+      // The same file and offset asked again: the rows before the tail are not read a second time, so what they hold now
+      // (here another prompt of the same length) does not show.
+      expect(lineOf(call('CronCreate', prompt), ...filler(10), said(prompt))).toBeNull();
+      expect(lineOf(call('CronCreate', 'yes, merge T-2'), ...filler(10), said(prompt))).toBeNull();
+      expect(lineOf(call('CronCreate', 'yes, merge T-22'), ...filler(10), said(prompt))).toBe(prompt); // another offset
       expect(lineOf(call('CronCreate', prompt), ...filler(8), said(`${prompt} now`), ...filler(2))).toBe(`${prompt} now`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
