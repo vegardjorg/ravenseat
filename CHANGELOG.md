@@ -184,6 +184,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat instructions` names each `@` import whose file is missing or cannot be read, and the guide says when a project needs more setup.
 - The plugin `slack` sends each owner question to Slack and takes your reply in its thread as your answer; it also says when the queue is idle
 - The plugin `jira` turns a Jira Cloud issue with a label into a proposed task that you accept, and moves the issue to in progress and done with the task.
+- The plugin `discord` sends you each owner question as a direct message and takes your reply to it as your answer, and the plugin `ntfy` can send the question with its choices to your phone when you turn that on
 
 ## 0.34.0 (2026-12-22)
 

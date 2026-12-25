@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "name": "discord",
+  "version": "1.0.0",
+  "title": "Answer the queue from a Discord direct message",
+  "description": "sends you each owner question as a Discord direct message, takes your reply to that message as your answer, and says when the queue is idle (token from DISCORD_BOT_TOKEN, you from DISCORD_USER_ID)",
+  "category": "notify",
+  "run": ["node", "index.mjs"],
+  "events": ["queue.idle", "question.opened", "question.answered"],
+  "needs": ["events.all", "poll"],
+  "poll": 15,
+  "timeoutSec": 45,
+  "env": [
+    { "name": "DISCORD_BOT_TOKEN", "required": true, "help": "the token of your own Discord bot" },
+    { "name": "DISCORD_USER_ID", "required": true, "help": "your own Discord user ID, a long number: the bot writes to nobody else" }
+  ],
+  "wants": [{ "power": "owner-answer", "why": "your reply to the message of a question counts as your answer" }]
+}

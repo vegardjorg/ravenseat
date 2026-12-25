@@ -544,6 +544,10 @@ const CLASHES = Object.freeze({
   'slack-queue-idle': { other: 'slack', service: 'Slack' },
   jira: { other: 'jira-sync', service: 'Jira' },
   'jira-sync': { other: 'jira', service: 'Jira' },
+  discord: { other: 'notify-discord', service: 'Discord' },
+  'notify-discord': { other: 'discord', service: 'Discord' },
+  ntfy: { other: 'ntfy-owner-needed', service: 'ntfy' },
+  'ntfy-owner-needed': { other: 'ntfy', service: 'ntfy' },
 });
 
 /** The one that is on and clashes with this name: { other, service }, or null. */
