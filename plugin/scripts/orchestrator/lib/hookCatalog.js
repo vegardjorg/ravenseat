@@ -13,6 +13,8 @@
 // power by hand. disable finds the entries by the folder, so a plugin with a broken or missing file can still be turned off.
 // A watched event ("*", "gate.*", PLUGIN-EVENTS-1) is wired the same way under its own name; enable then also writes where
 // the plugin starts in the time log (now), and the list shows why the reader paused a plugin (lib/pluginPump.js).
+// A plugin with only commands, panels or pages has no event to be wired on: its one entry is under "no-event"
+// (lib/userHooks.js NO_EVENT), which says that it is on and holds its powers.
 //
 // The list is a constant on purpose, not a setting: a sample is shipped code the user reads before it runs. Each sample
 // is described with the plugin fields (title, category, env, wants); sampleManifest gives it in the plugin format.
@@ -26,7 +28,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const PM = require('./pluginManifest.js');
-const { EVENTS, scriptArg } = require('./userHooks.js');
+const { EVENTS, NO_EVENT, scriptArg } = require('./userHooks.js');
 const { isWatch } = require('./pluginEvents.js');
 const { parseJson, renameWithRetry } = require('./stateFile.js');
 
@@ -266,6 +268,15 @@ const SAMPLES = Object.freeze(
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
+/** The names in hooks a plugin gets an entry under: its events, or NO_EVENT when its file names none at all. */
+const entryNames = (p) => (p.events.length || p.laterEvents.length ? p.events : [NO_EVENT]);
+
+/** The events of a plugin or sample in a line. */
+const eventsText = (p) => p.events.join(', ') || 'no event';
+
+/** How to try a plugin that no event runs, as a sentence. */
+const tryText = (p) => (p.commands.length ? `Try it with: ravenseat ${p.name} ${p.commands[0].name}` : 'Its panels and pages are on the board');
+
 /** The sample by name, or null. */
 function sampleFor(name) {
   return SAMPLES.find((s) => s.name === name) ?? null;
@@ -381,7 +392,7 @@ function copyOf(root, name) {
 /** The catalog as lines, for a usage error and `ravenseat hooks enable` without a name. */
 function catalogLines(sampleDir = SAMPLE_DIR) {
   const folders = folderSamples(sampleDir).map((p) => ({ name: p.name, events: p.events, blockable: p.canBlock, purpose: p.description || p.title }));
-  return [...SAMPLES, ...folders].map((s) => `  ${s.name} (${s.events.join(', ')}${s.blockable ? ', note by default, --block to block' : ''}): ${s.purpose}`);
+  return [...SAMPLES, ...folders].map((s) => `  ${s.name} (${eventsText(s)}${s.blockable ? ', note by default, --block to block' : ''}): ${s.purpose}`);
 }
 
 /** True when the disk the project is on reads "A" and "a" as the same name. */
@@ -685,7 +696,8 @@ function wire(cfg, { configFile, write, events, cmd, rel, runs, id = {}, timeout
       if (at < 0) next = [...list, { ...id, cmd, ...(timeoutSec === null ? {} : { timeoutSec }), required: false }];
       else if (JSON.stringify(list[at].cmd) !== JSON.stringify(cmd) || (id.plugin && list[at].plugin !== id.plugin))
         next = list.map((e, i) => (i === at ? { ...e, ...id, cmd } : e));
-      if (next === list) lines.push(`hooks.${ev} already runs ${rel}${cmd.includes('--block') ? ' with --block' : ''} (queue.config.json not changed).`);
+      if (next === list && ev === NO_EVENT) lines.push(`${id.plugin} is on already (queue.config.json not changed).`);
+      else if (next === list) lines.push(`hooks.${ev} already runs ${rel}${cmd.includes('--block') ? ' with --block' : ''} (queue.config.json not changed).`);
       else {
         text = SV().setJsonText(text, ['hooks', ev], next);
         changed.push(ev);
@@ -699,8 +711,18 @@ function wire(cfg, { configFile, write, events, cmd, rel, runs, id = {}, timeout
   } catch (e) {
     return { code: 1, lines: [...lines, `hooks enable: could not write ${configFile} (${e.message}).`] };
   }
-  for (const ev of changed) lines.push(`hooks.${ev} now runs ${cmd.join(' ')} (required false; queue.config.json updated).`);
-  for (const ev of dropped) lines.push(`hooks.${ev} no longer runs ${rel}: the plugin's file does not name that event now (queue.config.json updated).`);
+  for (const ev of changed)
+    lines.push(
+      ev === NO_EVENT
+        ? `${id.plugin} is on. It runs on no event: only its commands, panels and pages are used (hooks.${NO_EVENT} in queue.config.json updated).`
+        : `hooks.${ev} now runs ${cmd.join(' ')} (required false; queue.config.json updated).`,
+    );
+  for (const ev of dropped)
+    lines.push(
+      ev === NO_EVENT
+        ? `hooks.${NO_EVENT} no longer names ${id.plugin}: its file names an event now (queue.config.json updated).`
+        : `hooks.${ev} no longer runs ${rel}: the plugin's file does not name that event now (queue.config.json updated).`,
+    );
   return { code: 0, lines };
 }
 
@@ -716,7 +738,7 @@ function enableFolder(p, sampleDir, o) {
   const lines = [];
   const copy = folderCopy(o.root, p.name, sampleDir);
   if (copy === 'none') {
-    if (o.block && !p.canBlock) return { code: 2, lines: [`${p.name} never blocks, so --block does not apply (it runs on ${p.events.join(', ')}).`] };
+    if (o.block && !p.canBlock) return { code: 2, lines: [`${p.name} never blocks, so --block does not apply (it runs on ${eventsText(p)}).`] };
     try {
       readConfigText(o.configFile);
       copyFolder(o.root, p.name, sampleDir);
@@ -753,8 +775,9 @@ function enablePlugin(name, { root, configFile, block, write, after, env }) {
     return bad ? { code: 1, lines: [`${bad.line}. Nothing was changed.`] } : unknownName(name, plugins);
   }
   if (p.unknownNeeds.length) return { code: 1, lines: [`${name} needs a newer Ravenseat (it needs ${p.unknownNeeds.join(', ')}). Nothing was changed.`] };
-  if (!p.events.length) return { code: 1, lines: [`${name} needs a newer Ravenseat: this one does not send it ${p.laterEvents.join(', ')}. Nothing was changed.`] };
-  if (block && !p.canBlock) return { code: 2, lines: [`${name} does not read --block (no "canBlock" in its file), so --block does not apply. It runs on ${p.events.join(', ')}. Nothing was changed.`, ...stopLines(p)] };
+  const names = entryNames(p);
+  if (!names.length) return { code: 1, lines: [`${name} needs a newer Ravenseat: this one does not send it ${p.laterEvents.join(', ')}. Nothing was changed.`] };
+  if (block && !p.canBlock) return { code: 2, lines: [`${name} does not read --block (no "canBlock" in its file), so --block does not apply. It runs on ${eventsText(p)}. Nothing was changed.`, ...stopLines(p)] };
   let cfg;
   try {
     cfg = readConfigText(configFile);
@@ -764,7 +787,7 @@ function enablePlugin(name, { root, configFile, block, write, after, env }) {
   const cmd = [p.run[0], p.rel, ...p.run.slice(2), ...(block ? ['--block'] : [])];
   const runs = runsPlugin(root, name);
   const watches = p.events.some(isWatch);
-  const r = wire(cfg, { configFile, write, events: p.events, cmd, rel: p.rel, runs, id: { plugin: name }, timeoutSec: p.timeoutSec });
+  const r = wire(cfg, { configFile, write, events: names, cmd, rel: p.rel, runs, id: { plugin: name }, timeoutSec: p.timeoutSec });
   if (r.code !== 0) return r;
   // After the config: a write that failed leaves the position and the pause as they were (after: see enableSample).
   after(() => {
@@ -773,7 +796,7 @@ function enablePlugin(name, { root, configFile, block, write, after, env }) {
   });
   const lines = [...r.lines, `The file: ${path.join(root, ...p.rel.split('/'))} (read it before you run it).`];
   const byHand = eventsOn(cfg.obj.hooks, (e) => runs(e) && !writtenByEnable(e, name));
-  const kept = byHand.filter((ev) => !p.events.includes(ev) && !p.laterEvents.includes(ev));
+  const kept = byHand.filter((ev) => ev !== NO_EVENT && !p.events.includes(ev) && !p.laterEvents.includes(ev));
   lines.push(...kept.map((ev) => `hooks.${ev} keeps the entry you wrote, so ${name} still runs there: the plugin's file does not name that event.`));
   lines.push(...noticeLines({ ...p, on: byHand, clash: clashOf(root, name, cfg.obj.hooks), missingEnv: missingEnv(p, env), may: powersNow(configFile, cfg.obj, runs) }));
   if (watches)
@@ -783,7 +806,8 @@ function enablePlugin(name, { root, configFile, block, write, after, env }) {
       '"*" and the task, question, review and plan events also send task titles, question texts, the owner\'s answers and review findings.',
     );
   const direct = p.events.find((e) => EVENTS.includes(e));
-  lines.push(direct ? `Nothing ran. Try it with: ravenseat hooks test ${direct}` : 'Nothing ran.');
+  if (names.includes(NO_EVENT)) lines.push(`Nothing ran. ${tryText(p)}`);
+  else lines.push(direct ? `Nothing ran. Try it with: ravenseat hooks test ${direct}` : 'Nothing ran.');
   return { code: 0, lines };
 }
 
@@ -887,4 +911,4 @@ function disableSample(name, { root, configFile, write = writeAtomic, after = at
   };
 }
 
-module.exports = { SAMPLES, SAMPLE_DIR, HOOK_DIR, sampleFor, folderSample, folderSamples, folderCopy, sampleManifest, scriptRel, catalogLines, installedPlugins, noticeLines, runsSample, runsPlugin, writtenByEnable, findName, enableSample, disableSample };
+module.exports = { SAMPLES, SAMPLE_DIR, HOOK_DIR, sampleFor, folderSample, folderSamples, folderCopy, sampleManifest, scriptRel, catalogLines, installedPlugins, noticeLines, runsSample, runsPlugin, writtenByEnable, entryNames, tryText, findName, enableSample, disableSample };

@@ -355,6 +355,8 @@ describe('a plugin that ships as a folder (PLUGIN-POLL-1)', () => {
     const sampleDir = shipped();
     expect(HC.folderSamples(sampleDir).map((p: { name: string }) => p.name)).toEqual(['chat-demo']);
     expect(HC.catalogLines(sampleDir)).toContain('  chat-demo (question.opened): Asks a chat.');
+    const noEvent = shipped({ events: [], poll: undefined, needs: ['commands'], commands: [{ name: 'ask', run: ['node', 'src/index.mjs'] }] });
+    expect(HC.catalogLines(noEvent)).toContain('  chat-demo (no event): Asks a chat.');
     expect(HC.folderSamples(path.join(sampleDir, 'nope'))).toEqual([]);
     expect(HC.folderSample('../chat-demo', path.join(sampleDir, 'no-plugin'))).toBeNull();
   });

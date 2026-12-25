@@ -4,8 +4,8 @@
 //
 // A plugin is one folder .ravenseat/hooks/<name>/ with this file and its script. The file only DESCRIBES the plugin: what
 // runs is still the entry under hooks.<event> in queue.config.json (lib/userHooks.js), written by lib/hookCatalog.js when
-// the user turns the plugin on. So nothing here runs anything, and the file never turns a power on by itself: only the
-// user's yes does, stored in queue.config.json. A `may` in the file is an unknown field, and unknown fields are ignored.
+// the user turns the plugin on (under hooks.no-event when the file names no event). So nothing here runs anything, and the
+// file never turns a power on by itself: only the user's yes does, stored in queue.config.json. A `may` in the file is an unknown field, and unknown fields are ignored.
 //
 // OPEN FOR LATER, so format 1 never has to be broken: an event or group this version does not deliver goes to
 // `laterEvents` and is shown as needing a newer Ravenseat, never an error; so does a word in `needs` it does not know

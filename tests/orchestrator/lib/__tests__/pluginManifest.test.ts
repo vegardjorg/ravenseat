@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { hooksMain } from '../../../../plugin/scripts/orchestrator/cli/hooks.mjs';
+import { pluginMain } from '../../../../plugin/scripts/orchestrator/cli/pluginCommand.mjs';
 import { hooksList } from '../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -509,6 +510,68 @@ describe('a plugin with no events', () => {
     const p = project();
     plugin(p.root, 'slack-merged', { ...base, events: undefined, needs: ['commands'], commands: [COMMAND] });
     expect(PM.readPlugins(p.root)).toMatchObject({ plugins: [{ name: 'slack-merged', events: [] }], problems: [] });
+  });
+
+  const only = { ...base, events: undefined, needs: ['commands'], commands: [COMMAND] };
+  const cmd = ['node', '.ravenseat/hooks/slack-merged/index.mjs'];
+  /** What `ravenseat slack-merged report` starts, and what it says. */
+  function runReport(p: Any) {
+    const started: string[][] = [];
+    const said: string[] = [];
+    const say = (l: string) => said.push(l);
+    const start = (_program: string, argv: string[]) => (started.push(argv), { status: 0 });
+    const code = pluginMain(['slack-merged', 'report', '--since', '7d'], { root: p.root, hooks: readConfig(p.configFile).hooks, env: {}, out: say, err: say, start });
+    return { code, started, said: said.join('\n') };
+  }
+
+  it('is turned on under hooks.no-event, its command runs, nothing runs on an event, and it is turned off again', () => {
+    const p = project();
+    const dir = plugin(p.root, 'slack-merged', only);
+    fs.writeFileSync(path.join(dir, 'report.mjs'), '// report\n');
+    expect(cli(p, []).lines).toContain('  slack-merged 1.0.0: Slack message on merge (events none; off)');
+    expect(runReport(p)).toMatchObject({ code: 1, started: [] });
+
+    const on = cli(p, ['enable', 'slack-merged']);
+    expect(on.code, on.text).toBe(0);
+    expect(on.lines[0]).toBe('slack-merged is on. It runs on no event: only its commands, panels and pages are used (hooks.no-event in queue.config.json updated).');
+    expect(on.lines).toContain('Nothing ran. Try it with: ravenseat slack-merged report');
+    expect(readConfig(p.configFile).hooks).toEqual({ 'no-event': [{ plugin: 'slack-merged', cmd, required: false }] });
+    expect(runReport(p)).toEqual({ code: 0, started: [[path.join(dir, 'report.mjs'), '--since', '7d']], said: '' });
+
+    const list = cli(p, []);
+    expect(list).toMatchObject({ code: 0 });
+    expect(list.lines).toContain('  slack-merged 1.0.0: Slack message on merge (events none; on)');
+    expect(list.text).not.toMatch(/CONFIG|no-event/);
+
+    const before = fs.readFileSync(p.configFile, 'utf8');
+    expect(cli(p, ['enable', 'slack-merged']).lines[0]).toBe('slack-merged is on already (queue.config.json not changed).');
+    expect(fs.readFileSync(p.configFile, 'utf8')).toBe(before);
+
+    expect(cli(p, ['disable', 'slack-merged']).code).toBe(0);
+    expect(readConfig(p.configFile).hooks).toBeUndefined();
+    expect(runReport(p)).toMatchObject({ code: 1, started: [] });
+  });
+
+  it('enable follows a file that gets its first event, and one that loses its last', () => {
+    const p = project();
+    plugin(p.root, 'slack-merged', only);
+    cli(p, ['enable', 'slack-merged']);
+    plugin(p.root, 'slack-merged', { ...only, events: ['after.merge'] });
+    const gets = cli(p, ['enable', 'slack-merged']);
+    expect(gets.lines).toContain('hooks.no-event no longer names slack-merged: its file names an event now (queue.config.json updated).');
+    expect(readConfig(p.configFile).hooks).toEqual({ 'after.merge': [{ plugin: 'slack-merged', cmd, required: false }] });
+    plugin(p.root, 'slack-merged', only);
+    cli(p, ['enable', 'slack-merged']);
+    expect(readConfig(p.configFile).hooks).toEqual({ 'no-event': [{ plugin: 'slack-merged', cmd, required: false }] });
+  });
+
+  it('--block is refused with a whole sentence, and one with only events from a later version is still not turned on', () => {
+    const p = project();
+    plugin(p.root, 'slack-merged', only);
+    expect(cli(p, ['enable', 'slack-merged', '--block'])).toMatchObject({ code: 2, lines: ['slack-merged does not read --block (no "canBlock" in its file), so --block does not apply. It runs on no event. Nothing was changed.'] });
+    plugin(p.root, 'slack-merged', { ...only, events: ['task.nope'] });
+    expect(cli(p, ['enable', 'slack-merged'])).toMatchObject({ code: 1, lines: ['slack-merged needs a newer Ravenseat: this one does not send it task.nope. Nothing was changed.'] });
+    expect(readConfig(p.configFile).hooks).toBeUndefined();
   });
 });
 

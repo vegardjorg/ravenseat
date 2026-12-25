@@ -1,1 +1,1 @@
-Changed: a plugin file without events is read when it has a command, panel or page.
+Changed: a plugin with only commands, panels or pages can be turned on without naming an event.

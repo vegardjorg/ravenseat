@@ -507,7 +507,7 @@ function powersOf(plugin) {
 /** Why this version cannot turn the plugin on (the same two reasons as hookCatalog.js enable), or null. */
 function cannotTurnOn(plugin) {
   if (plugin.unknownNeeds.length) return `it needs a newer Ravenseat (${plugin.unknownNeeds.join(', ')})`;
-  if (!plugin.events.length) return `it needs a newer Ravenseat (this one does not send ${plugin.laterEvents.join(', ')})`;
+  if (!HC.entryNames(plugin).length) return `it needs a newer Ravenseat (this one does not send ${plugin.laterEvents.join(', ')})`;
   return null;
 }
 
@@ -923,7 +923,7 @@ const planUpdate = step(async (name, { root, configFile, io = {} }) => {
   if (l.plugin.name !== name) refuse(`The plugin at ${l.source} is now named ${l.plugin.name}: remove ${name} and add it again`);
   const now = folderState(name, root, record);
   const missing = now.kind === 'none';
-  const given = heldPowers(obj, name, root, l.plugin.events);
+  const given = heldPowers(obj, name, root, HC.entryNames(l.plugin));
   const answered = [...given, ...(Array.isArray(record.asked) ? record.asked : [])];
   const open = l.powers.filter((p) => !answered.includes(p.power));
   const fresh = askable(l).filter((p) => open.includes(p));
@@ -1177,7 +1177,7 @@ function dialogLines(l, { env = process.env } = {}) {
   lines.push(`  Author: ${p.author || 'not named'}`, `  Source: ${shown(l.source)}`, `  Commit: ${l.commit ?? 'none (a folder on this machine)'}`, ...forkLines(l), `  Runs: ${p.run.join(' ')}`);
   for (const x of p.panels) lines.push(`  Panel: ${x.title}: ${x.run.join(' ')}`);
   for (const x of p.pages) lines.push(`  Page: ${x.title}: ${x.file}`);
-  lines.push(`  Events: ${eventText(p.events, p.laterEvents)}`, ...timeLogLines(p.events));
+  lines.push(`  Events: ${eventText(p.events, p.laterEvents) || 'none'}`, ...timeLogLines(p.events));
   if (p.poll) lines.push(`  On a timer: every ${p.poll} seconds while it is on`);
   for (const e of p.env) lines.push(`  Environment: ${e.name}${e.required ? ' (required)' : ''}${env[e.name] ? '' : ', not set'}${e.help ? `: ${e.help}` : ''}`);
   if (l.powers.length) lines.push('Powers it asks for:', ...powerLines(l.powers));

@@ -1335,6 +1335,40 @@ describe('a plugin that watches', () => {
   });
 });
 
+describe('a plugin with only commands', () => {
+  const only = { ...base, events: undefined, needs: ['commands'], commands: [{ name: 'report', run: ['node', 'index.mjs'] }], wants: ['queue'] };
+  const next = (manifest: Any) => github({ refs: { HEAD: SHA2 }, trees: { [SHA2]: treeOf({ ...manifest, version: '2.0.0' }) } });
+  const entry = (p: Any, event: string) => readConfig(p).hooks[event];
+
+  it('is added and turned on with the power that was ticked, and keeps it through an update, also to a first event', async () => {
+    const p = project();
+    const r = await cli(p, ['add', LINK, '--yes', '--may', 'queue'], oneCommit(only));
+    expect(r.code, r.text).toBe(0);
+    expect(r.text).toMatch(/^ {2}Events: none$/m);
+    expect(r.text).toContain('It is on. Powers: queue.');
+    expect(entry(p, 'no-event')).toMatchObject([{ plugin: NAME, may: ['queue'] }]);
+    const same = await cli(p, ['update', NAME, '--yes'], next(only));
+    expect(same.text).toContain('Powers it keeps: queue');
+    expect(entry(p, 'no-event')).toMatchObject([{ plugin: NAME, may: ['queue'] }]);
+    const gh = github({ refs: { HEAD: SHA1 }, trees: { [SHA1]: treeOf({ ...only, version: '3.0.0', events: ['after.merge'] }) } });
+    const more = await cli(p, ['update', NAME, '--yes'], gh);
+    expect(more.text).toContain('New events: after.merge');
+    expect(readConfig(p).hooks).toMatchObject({ 'after.merge': [{ plugin: NAME, may: ['queue'] }] });
+    expect(entry(p, 'no-event')).toBeUndefined();
+  });
+
+  it('off and on again gives the power back, and remove leaves no entry', async () => {
+    const p = project();
+    await cli(p, ['add', LINK, '--yes', '--may', 'queue'], oneCommit(only));
+    await cli(p, ['disable', NAME], null);
+    expect(readConfig(p).hooks).toBeUndefined();
+    await cli(p, ['enable', NAME], null);
+    expect(entry(p, 'no-event')).toMatchObject([{ plugin: NAME, may: ['queue'] }]);
+    expect((await cli(p, ['remove', NAME], null)).code).toBe(0);
+    expect(readConfig(p).hooks).toBeUndefined();
+  });
+});
+
 describe('an update says which option it did not use', () => {
   const m = { ...base, wants: ['approve', 'push'] };
   async function added() {
