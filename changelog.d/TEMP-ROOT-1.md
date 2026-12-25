@@ -1,0 +1,1 @@
+Fixed: `tidy --scratch` keeps a work folder that changed within 7 days, skips a temp work folder that is a link, and removes nothing when `queue.json` cannot be read; a task resumed with another scratchpad keeps its finding references, and `c:\` and `C:\` give the same work folder

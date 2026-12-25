@@ -574,38 +574,41 @@ export function withReports(facts, reader = reviewReportsFor, config = CONFIG) {
  * by every worktree its whole command names (a run file's command is cut at 120 characters), but only by pid. A run
  * whose process is gone, or whose file cannot be read, is no live run. With a live run file and no answer from git every
  * task waits: the next pulse asks again. With no run file they do not: the cleanup keeps a folder a gate queue row uses.
- * `rows` (the gate queue's live rows) is for the tests.
+ * MERGE-BUSY-REST-1: a cut name that fits two worktrees holds neither; the gate queue's row has the whole path. With the
+ * gate queue off there is no such row, so the cut name holds both. `by` is who asks again, for the reason. `rows` (the
+ * gate queue's live rows) and `gateQueue` (is it on) are for the tests.
  * @param {{ id: string, branch?: string|null }[]} tasks
  */
-export function busyTrees(tasks, { folder = FOLDER, worktrees = () => gitRead(['worktree', 'list', '--porcelain']), tipOf = taskTip, rows = null } = {}) {
+export function busyTrees(tasks, { folder = FOLDER, worktrees = () => gitRead(['worktree', 'list', '--porcelain']), tipOf = taskTip, rows = null, by = 'pulse', gateQueue = require('./lib/gateQueue.js').setupFrom(CONFIG).enabled } = {}) {
   const out = new Map();
   if (!tasks.length) return out;
   const W = require('./lib/waitMode.js');
-  const { busyRun } = require('./lib/tidy.js');
+  const { busyRun, parseWorktrees } = require('./lib/tidy.js');
   // pid -1: liveRuns has checked the process, and busyRun leaves out only a row with no pid or the caller's own.
   const runs = W.liveRuns(W.runsFolder(folder)).map(({ id, meta }) => ({
     id, rows: [meta?.keyCwd, meta?.cwd].map((cwd) => ({ pid: -1, cwd, command: (meta?.args ?? []).join(' ') })),
   }));
   const list = worktrees();
   const main = /^worktree (.*)$/m.exec(list ?? '')?.[1]; // the first one: a merge never removes it
+  const others = gateQueue ? parseWorktrees(list ?? '').map((w) => w.path) : [];
   for (const o of tasks) {
     if (list == null) {
-      if (runs.length) out.set(o.id, `git could not list the worktrees while run ${runs[0].id} is live; the next pulse asks again`);
+      if (runs.length) out.set(o.id, `git could not list the worktrees while run ${runs[0].id} is live; the next ${by} asks again`);
       continue;
     }
     const branch = o.branch ?? branchFor(o.id);
     const tree = require('./lib/doneCheck.js').trackWorktree(list, branch, tipOf(o))?.path;
     if (!tree || tree === main) continue;
-    const run = runs.find((r) => busyRun(tree, { cfg: CONFIG, rows: r.rows }));
-    const who = run ? `run ${run.id}` : busyRun(tree, { branch, cfg: CONFIG, rows })?.replace(/ still uses it;.*$/, '');
-    if (who) out.set(o.id, `${who} still uses its worktree; merged by a pulse after the run has ended`);
+    const run = runs.find((r) => busyRun(tree, { cfg: CONFIG, rows: r.rows, others }));
+    const who = run ? `run ${run.id}` : busyRun(tree, { branch, cfg: CONFIG, rows, others })?.replace(/ still uses it;.*$/, '');
+    if (who) out.set(o.id, `${who} still uses its worktree; merged by a ${by} after the run has ended`);
   }
   return out;
 }
 
 /** The first of `ids` that busyTrees holds back now, as { id, reason }, or null. */
-function busyTask(queue, ids) {
-  const [first] = busyTrees((queue.tasks ?? []).filter((o) => ids.includes(o.id)));
+export function busyTask(queue, ids, o = {}) {
+  const [first] = busyTrees((queue.tasks ?? []).filter((x) => ids.includes(x.id)), o);
   return first ? { id: first[0], reason: first[1] } : null;
 }
 

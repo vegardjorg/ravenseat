@@ -21,6 +21,7 @@ import path from 'node:path';
 import { a, CLI, CONFIG, die, FOLDER, HERE, L, MAIN_TREE, read, readCursor, require, val } from './context.mjs';
 import { logEvent } from './events.mjs';
 import { taskMergeHold } from './projects.mjs';
+import { busyTask } from './pulse/act.mjs';
 
 const { cutText, holdOf, openBlockOf, openQuestion, utcText } = require('./lib/logic/base.js');
 const { mergeWaitingOn } = require('./lib/logic/conflicts.js');
@@ -113,14 +114,17 @@ export function taskHolds(queue, ids) {
 
 /**
  * Merges the ready tasks one by one. The queue is read again before each (taskHolds), since the merges before it took
- * minutes and a hold may have come on.
- * @param {string[]} ids @param {{ readQueue: () => object, merge: (id: string) => { code: number|null } }} io
+ * minutes and a hold may have come on. MERGE-BUSY-REST-1: `busy` is asked then too: a live run in the task's worktree holds
+ * the merge (cli/pulse/act.mjs busyTask, the check of the pulse's automatic merges), and a later tick merges it.
+ * @param {string[]} ids
+ * @param {{ readQueue: () => object, merge: (id: string) => { code: number|null }, busy?: (queue: object, id: string) => { reason: string }|null }} io
  * @returns {{ merged: { id: string, ok: true }[], held: string[], errors: string[] }}
  */
-export function mergeEach(ids, { readQueue, merge }) {
+export function mergeEach(ids, { readQueue, merge, busy = () => null }) {
   const out = { merged: [], held: [], errors: [] };
   for (const id of ids) {
-    const late = taskHolds(readQueue(), [id])[0];
+    const queue = readQueue();
+    const late = taskHolds(queue, [id])[0] ?? busy(queue, id);
     if (late) {
       out.held.push(`HELD ${id}: ${late.reason}`);
       continue;
@@ -246,13 +250,14 @@ export function cmdRunOnce() {
         ...launched.filter((id) => !one.some((h) => h.id === id)).map((id) => `HELD ${id}: a launcher started it, so it ran without the agent guards; skipped by auto-merge. Run ${CLI} merge ${id} after a look. ${LET_MERGE}`),
       ];
       const go = candidates.filter((x) => !launched.includes(x) && !one.some((h) => h.id === x));
-      if (dryRun) summary.merged.push(...go.map((id) => ({ id, dryRun: true })));
-      else {
-        const r = mergeEach(go, { readQueue: read, merge: (id) => runStep(['merge', id, '--without-fill'], TIMEOUTS.merge) });
-        summary.merged.push(...r.merged);
-        summary.held.push(...r.held);
-        summary.errors.push(...r.errors);
-      }
+      const r = mergeEach(go, {
+        readQueue: read,
+        merge: (id) => (dryRun ? { code: 0 } : runStep(['merge', id, '--without-fill'], TIMEOUTS.merge)),
+        busy: (queue, id) => busyTask(queue, [id], { by: 'later tick' }),
+      });
+      summary.merged.push(...(dryRun ? r.merged.map(({ id }) => ({ id, dryRun: true })) : r.merged));
+      summary.held.push(...r.held);
+      summary.errors.push(...r.errors);
     }
 
     // 4. Fill (invokes tracks.launch when configured unless --no-launch). A drained queue (pause --drain, IN-18) gets

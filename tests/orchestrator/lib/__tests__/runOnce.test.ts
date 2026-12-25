@@ -182,6 +182,17 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
     expect(r).toEqual({ merged: [{ id: 'A', ok: true }], held: [expect.stringMatching(/^HELD B: held back from automatic merge .*asked in chat/)], errors: ['merge C exited 1'] });
   });
 
+  it('MERGE-BUSY-REST-1: a run in the task\'s work folder is asked for before each merge, and holds that task only', async () => {
+    const { mergeEach } = await load();
+    const tasks = ['A', 'B', 'C'].map((id) => ({ id, status: 'review' }));
+    const ran: string[] = [];
+    // The run in B's folder starts while A is merged.
+    const busy = (_queue: object, id: string) => (id === 'B' && ran.includes('A') ? { id, reason: 'run heavy-x1 still uses its worktree' } : null);
+    const r = mergeEach(['A', 'B', 'C'], { readQueue: () => ({ tasks }), merge: (id: string) => ({ code: ran.push(id) && 0 }), busy });
+    expect(ran).toEqual(['A', 'C']);
+    expect(r).toEqual({ merged: [{ id: 'A', ok: true }, { id: 'C', ok: true }], held: ['HELD B: run heavy-x1 still uses its worktree'], errors: [] });
+  });
+
   it('FAULT-HOLD-1: a task the owner holds is never a merge candidate, and a hold or park set while the tick merges is read before each merge', async () => {
     const { mergeEach } = await load();
     const free = { id: 'A', status: 'review' };
@@ -284,7 +295,7 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
  */
 function tick(
   tracks: object,
-  { args: argsFor = null, drain = null, more = [], extra = {}, scratch = true, branch = null }: { args?: string[] | null; drain?: object | null; more?: object[]; extra?: object; scratch?: boolean; branch?: string | null } = {},
+  { args: argsFor = null, drain = null, more = [], extra = {}, scratch = true, branch = null, busyTree = false }: { args?: string[] | null; drain?: object | null; more?: object[]; extra?: object; scratch?: boolean; branch?: string | null; busyTree?: boolean } = {},
 ) {
   const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-runonce-am-')));
   temps.push(folder);
@@ -303,6 +314,14 @@ function tick(
     git(['add', 'a.txt']);
     git(['commit', '-q', '-m', 'feat: a']);
     git(['switch', '-q', 'main']);
+  }
+  if (branch && busyTree) {
+    // The branch's worktree, and a live run (this test's own process) that was started in it.
+    const tree = path.join(folder, 'tree');
+    git(['worktree', 'add', '-q', tree, branch]);
+    fs.mkdirSync(path.join(folder, 'runs'));
+    fs.writeFileSync(path.join(folder, 'runs', 'heavy-x1.json'), JSON.stringify({ id: 'heavy-x1', command: 'heavy', args: ['--now', '--', 'npx vitest run'], keyCwd: tree, cwd: tree, startedAt: new Date().toISOString(), hardSec: 600 }));
+    fs.writeFileSync(path.join(folder, 'runs', 'heavy-x1.pid'), String(process.pid));
   }
   const queue = {
     tasks: [{ id: 'LAUNCHED-K', title: 'Launched', domain: 'core', class: 'K', status: 'review', branch: 'queue/LAUNCHED-K', waiting_on: [], attempts: [{ id: 'a1', launched: { mode: 'local' } }] }, ...more],
@@ -415,6 +434,19 @@ describe('run --once --auto-merge --dry-run through the CLI (AM-1b)', { concurre
     const summary = JSON.parse(r.out.slice(r.out.indexOf('{'), r.out.lastIndexOf('}') + 1));
     expect(summary.merged).toEqual([{ id: 'IN-CHAT-K', dryRun: true }]);
     expect(summary.held).toEqual([expect.stringMatching(/^HELD ASKED-K: held back from automatic merge .*asked in chat/), expect.stringMatching(/^HELD LAUNCHED-K: a launcher started it, .*tracks\.autoMerge/)]);
+  });
+
+  it('MERGE-BUSY-REST-1: while a test runs in the task\'s work folder the tick does not merge it, also without --dry-run, and says why', async () => {
+    const review = (id: string) => ({ id, title: id, domain: 'other', class: 'K', status: 'review', branch: `queue/${id}`, waiting_on: [], attempts: [{ id: 'a1' }] });
+    for (const dry of [['--dry-run'], []]) {
+      const more = dry.length ? [review('BUSY-K'), review('FREE-K')] : [review('BUSY-K')];
+      const r = await tick({}, { args: ['--auto-merge', '--no-launch', '--json', ...dry], more, branch: 'queue/BUSY-K', busyTree: true });
+      const summary = JSON.parse(r.out.slice(r.out.indexOf('{'), r.out.lastIndexOf('}') + 1));
+      expect(summary.merged, r.out).toEqual(dry.length ? [{ id: 'FREE-K', dryRun: true }] : []);
+      expect(summary.errors).toEqual([]);
+      expect(summary.held).toContain('HELD BUSY-K: run heavy-x1 still uses its worktree; merged by a later tick after the run has ended');
+      expect(fs.existsSync(path.join(r.folder, 'tree', 'a.txt'))).toBe(true);
+    }
   });
 
   it('FAULT-HOLD-1: a held or parked review task is not merged, and each gets exactly one HELD line with its reason', async () => {

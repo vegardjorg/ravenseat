@@ -283,8 +283,10 @@ describe('MERGE-BUSY-TREE-1: a live run in the task\'s worktree holds its automa
   });
 
   it('a relative worktree path and one cut at the end of a stored command are seen too', async () => {
+    // The cut one fits T-1's worktree alone (MERGE-BUSY-REST-1: a cut name that fits two holds neither, pulseCheck.test.ts).
+    const alone = PORCELAIN.replaceAll(`${TREE}2`, 'C:/work/repo/.claude/worktrees/agent-b2');
     for (const command of ['npx vitest run .claude/worktrees/agent-a1/tests/a.test.ts', 'npx vitest run --root C:\\work\\repo\\.claude\\worktrees\\agent-a…']) {
-      const r = await busy(withRun({ args: ['--now', '--', command] }).folder);
+      const r = await busy(withRun({ args: ['--now', '--', command] }).folder, () => alone);
       expect(r.get('T-1'), command).toContain('run heavy-abc123 still uses its worktree');
     }
   });
