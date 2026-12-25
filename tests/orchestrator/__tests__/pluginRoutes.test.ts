@@ -9,14 +9,14 @@
 // shows it. Without a browser on the machine it is skipped (BOARD_QA_BROWSER names one); the rest: pluginPages.test.ts and boardPlugins.test.ts.
 // =============================================================
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import http from 'node:http';
-import net from 'node:net';
+import type net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { boardOpen, keyFileArgs } from '../lib/__tests__/boardKey';
+import { startBoard } from '../lib/__tests__/helpers/startBoard';
 
 const SCRIPTS = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 const { pidAlive } = createRequire(import.meta.url)(path.join(SCRIPTS, 'lib', 'pidIdentity.js'));
@@ -24,17 +24,9 @@ const GETS = ['/api/plugins', '/api/plugins?panels=1', '/api/plugins?pages=1', '
 const ACTIONS = ['look', 'fetch', 'update-look', 'update', 'remove', 'on', 'off', 'create', 'test'];
 
 let root = '';
-let proc: ChildProcess | null = null;
 let base = '';
 let key = '';
-
-const freePort = () =>
-  new Promise<number>((done) => {
-    const s = net.createServer().listen(0, '127.0.0.1', () => {
-      const p = (s.address() as net.AddressInfo).port;
-      s.close(() => done(p));
-    });
-  });
+let stop = async () => {};
 
 async function call(route: string, body: object | null, withKey: boolean) {
   const r = await fetch(`${base}${route}`, {
@@ -82,20 +74,11 @@ beforeAll(async () => {
   });
   fs.writeFileSync(path.join(root, 'queue.config.json'), '{ "mode": "full" }\n');
   expect(spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), 'init'], { cwd: root, env, windowsHide: true }).status).toBe(0);
-  const kf = keyFileArgs();
-  proc = spawn(process.execPath, [path.join(SCRIPTS, 'queue-board.mjs'), '--port', String(await freePort()), ...kf.args], { cwd: root, env, windowsHide: true });
-  let all = '';
-  proc.stdout!.on('data', (d) => (all += String(d)));
-  proc.stderr!.on('data', (d) => (all += String(d)));
-  [, base, key] = await vi.waitUntil(() => boardOpen(all, kf.file), { timeout: 60_000, interval: 50 });
+  ({ base, key, stop } = await startBoard(root, env));
 }, 90_000);
 
 afterAll(async () => {
-  if (proc && proc.exitCode == null) {
-    const gone = new Promise((done) => proc!.once('exit', done));
-    proc.kill();
-    await gone;
-  }
+  await stop();
   if (root) fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 

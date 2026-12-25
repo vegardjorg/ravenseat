@@ -7,26 +7,14 @@
 // hidden behind an empty board.
 // =============================================================
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { boardOpen, keyFileArgs } from './boardKey';
+import { startBoard } from './helpers/startBoard';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const SF = require('../../../../plugin/scripts/orchestrator/lib/stateFile.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
-
-const SCRIPTS = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
-
-const freePort = () =>
-  new Promise<number>((done) => {
-    const s = net.createServer().listen(0, '127.0.0.1', () => {
-      const p = (s.address() as net.AddressInfo).port;
-      s.close(() => done(p));
-    });
-  });
 
 describe('readQueueOrEmpty (the board read path)', () => {
   it('a missing file is an empty queue, a broken file throws, a good file parses', () => {
@@ -76,9 +64,9 @@ describe('readQueueOrEmpty (the board read path)', () => {
 
 let root = '';
 let folder = '';
-let proc: ChildProcess | null = null;
 let base = '';
 let key = '';
+let stop = async () => {};
 
 const get = async (route: string) => {
   const r = await fetch(`${base}${route}`, { headers: { 'x-queue-key': key } });
@@ -100,33 +88,11 @@ beforeAll(async () => {
   };
   fs.writeFileSync(path.join(root, 'queue.config.json'), '{ "mode": "full" }\n');
   // No `queue.mjs init`: the folder has no queue.json.
-  const port = await freePort();
-  const kf = keyFileArgs();
-  proc = spawn(process.execPath, [path.join(SCRIPTS, 'queue-board.mjs'), '--port', String(port), ...kf.args], { cwd: root, env });
-  let all = '';
-  proc.stdout!.on('data', (d) => (all += String(d)));
-  proc.stderr!.on('data', (d) => (all += String(d)));
-  await new Promise<void>((done, fail) => {
-    const t = setTimeout(() => fail(new Error(`the board did not start: ${all.slice(-400)}`)), 60_000);
-    const check = () => {
-      const m = boardOpen(all, kf.file);
-      if (m) {
-        base = m[1];
-        key = m[2];
-        clearTimeout(t);
-        done();
-      } else setTimeout(check, 50);
-    };
-    check();
-  });
+  ({ base, key, stop } = await startBoard(root, env));
 }, 90_000);
 
 afterAll(async () => {
-  if (proc && proc.exitCode == null) {
-    const gone = new Promise((done) => proc!.once('exit', done));
-    proc.kill();
-    await gone;
-  }
+  await stop();
   // A child the board started in the background (the Checks report) can hold the folder for a moment on Windows; a
   // leftover temp folder is not a test failure.
   try {

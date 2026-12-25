@@ -10,25 +10,16 @@
 //     number, so Undo takes the order back.
 // =============================================================
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { boardOpen, keyFileArgs } from './boardKey';
+import { startBoard } from './helpers/startBoard';
 
 const SCRIPTS = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 const H = 3_600_000;
 const NOW = Date.now();
 const iso = (ms: number) => new Date(ms).toISOString();
-
-const freePort = () =>
-  new Promise<number>((done) => {
-    const s = net.createServer().listen(0, '127.0.0.1', () => {
-      const p = (s.address() as net.AddressInfo).port;
-      s.close(() => done(p));
-    });
-  });
 
 const run = (env: NodeJS.ProcessEnv, cwd: string, script: string, ...args: string[]) =>
   new Promise<{ code: number | null; out: string }>((resolve, reject) => {
@@ -42,9 +33,9 @@ const run = (env: NodeJS.ProcessEnv, cwd: string, script: string, ...args: strin
 
 let root = '';
 let folder = '';
-let proc: ChildProcess | null = null;
 let base = '';
 let key = '';
+let stop = async () => {};
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const get = async (route: string) => {
@@ -102,33 +93,11 @@ beforeAll(async () => {
   q.focus = { order: ['project:a', 'project:b'], rest: 'wait', from: iso(NOW - 24 * H), now_count: 1 };
   q.changed = iso(NOW - H);
   fs.writeFileSync(queueFile(), JSON.stringify(q, null, 2));
-  const port = await freePort();
-  const kf = keyFileArgs();
-  proc = spawn(process.execPath, [path.join(SCRIPTS, 'queue-board.mjs'), '--port', String(port), ...kf.args], { cwd: root, env });
-  let all = '';
-  proc.stdout!.on('data', (d) => (all += String(d)));
-  proc.stderr!.on('data', (d) => (all += String(d)));
-  await new Promise<void>((done, fail) => {
-    const t = setTimeout(() => fail(new Error(`the board did not start: ${all.slice(-400)}`)), 60_000);
-    const check = () => {
-      const m = boardOpen(all, kf.file);
-      if (m) {
-        base = m[1];
-        key = m[2];
-        clearTimeout(t);
-        done();
-      } else setTimeout(check, 50);
-    };
-    check();
-  });
+  ({ base, key, stop } = await startBoard(root, env));
 }, 90_000);
 
 afterAll(async () => {
-  if (proc && proc.exitCode == null) {
-    const gone = new Promise((done) => proc!.once('exit', done));
-    proc.kill();
-    await gone;
-  }
+  await stop();
   if (root) fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 

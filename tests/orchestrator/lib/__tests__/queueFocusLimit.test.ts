@@ -16,12 +16,11 @@
 // Every queue is synthetic and lives in a temporary folder (never the real queue).
 // =============================================================
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
-import { execFileSync, spawn, type ChildProcess } from 'child_process';
+import { execFileSync } from 'child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from 'fs';
-import net from 'node:net';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { boardOpen, keyFileArgs } from './boardKey';
+import { startBoard } from './helpers/startBoard';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 // A start queue built here, written the way init and add write it (seedQueue, SEED-QUEUE-5).
@@ -230,10 +229,9 @@ describe('the CLI: focus set, focus add and focus save', () => {
 
 describe('the board API: POST /api/focus { plan }', () => {
   let root = '';
-  let board: ChildProcess | null = null;
   let base = '';
   let key = '';
-  const KF = keyFileArgs();
+  let stop = async () => {};
   const queueFile = () => join(root, 'q', 'queue.json');
   const post = async (body: object) => {
     const r = await fetch(`${base}/api/focus`, {
@@ -267,40 +265,12 @@ describe('the board API: POST /api/focus { plan }', () => {
     };
     execFileSync(process.execPath, [QUEUE_MJS, 'init'], { cwd: root, env, stdio: 'ignore' });
     seedFrom(folder, makeQueue());
-    const port = await new Promise<number>((done) => {
-      const s = net.createServer().listen(0, '127.0.0.1', () => {
-        const p = (s.address() as net.AddressInfo).port;
-        s.close(() => done(p));
-      });
-    });
-    board = spawn(process.execPath, [join(ORCH, 'queue-board.mjs'), '--port', String(port), ...KF.args], {
-      cwd: root,
-      env,
-    });
-    await new Promise<void>((done, fail) => {
-      let out = '';
-      const t = setTimeout(() => fail(new Error(`no start line: ${out}`)), 60_000);
-      board!.stdout!.on('data', (d) => {
-        out += String(d);
-        const m = boardOpen(out, KF.file);
-        if (m) {
-          clearTimeout(t);
-          base = m[1];
-          key = m[2];
-          done();
-        }
-      });
-    });
+    ({ base, key, stop } = await startBoard(root, env));
   }, 120_000);
 
   afterAll(async () => {
-    if (board && board.exitCode == null) {
-      const gone = new Promise((done) => board!.once('exit', done));
-      board.kill();
-      await gone;
-    }
+    await stop();
     if (root) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-    rmSync(join(KF.file, '..'), { recursive: true, force: true });
   });
 
   it('saves a plan of 51 steps', async () => {
