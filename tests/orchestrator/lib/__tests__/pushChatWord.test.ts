@@ -291,6 +291,53 @@ describe('chatWordScan (the transcript)', () => {
         expect(scanAt(jsonl(old, op('enqueue', 3), op('remove', 2), midTurn(quote, 3)))).toMatchObject({ waiting: false, later: [{ text: 'thanks i saw pulse check until 18 00 run' }] });
       });
     });
+    describe('general-RV50: a loop prompt known as Claude Code\'s own costs no question and leaves nothing waiting', () => {
+      const op = (operation: string, minutes: number, extra: object = {}) => JSON.stringify({ type: 'queue-operation', operation, timestamp: iso(NOW - minutes * MIN), ...extra });
+      const cron = JSON.stringify({ type: 'assistant', timestamp: iso(NOW - 9 * MIN), message: { content: [{ type: 'tool_use', name: 'CronCreate', input: { prompt: freeForm } }] } });
+      const free = { newer: false, word: { line: 'push' } };
+      it('an unmarked turn that is word for word a CronCreate prompt is no owner line; one more word and it is', () => {
+        expect(scanAt(jsonl(cron, word, owner(freeForm, NOW - MIN)))).toMatchObject(free);
+        expect(scanAt(jsonl(cron, word, blocks(freeForm, '<system-reminder>x</system-reminder>')))).toMatchObject(free);
+        expect(scanAt(jsonl(cron, word, owner(`${freeForm} stop`, NOW - MIN)))).toMatchObject({ newer: true });
+        // Only a prompt that names the loop call: another scheduled text the owner types is still the owner's.
+        const other = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'CronCreate', input: { prompt: 'stop' } }] } });
+        expect(scanAt(jsonl(other, word, owner('stop', NOW - MIN)))).toMatchObject({ newer: true });
+      });
+      it('a prompt queued before anything showed it as scheduled is out of the queue when its scheduled turn comes', () => {
+        const turn = owner(freeForm, NOW - MIN, { turnOrigin: 'scheduled' });
+        const entry = op('enqueue', 3, { content: freeForm });
+        for (const rows of [[entry], [entry, op('dequeue', 2)]]) expect(scanAt(jsonl(word, ...rows, turn))).toMatchObject(free);
+        // An owner message beside it still waits.
+        expect(scanAt(jsonl(word, op('enqueue', 4), entry, turn))).toMatchObject({ newer: true, waiting: true });
+      });
+      it('a row that is a block list with a reminder takes the entry queued as one string', () => {
+        const row = blocks(freeForm, '<system-reminder>x</system-reminder>');
+        expect(scanAt(jsonl(word, op('enqueue', 3, { content: freeForm }), row))).toMatchObject({ newer: true, waiting: false, unread: false });
+        expect(scanAt(jsonl(word, op('enqueue', 3, { content: 'stop' }), row))).toMatchObject({ waiting: true });
+      });
+      it('a row that names the call beside a system tag with no owner text outside it is a line nobody can name', () => {
+        const code = 'secret 0123456789ab';
+        const deny = JSON.stringify({ type: 'user', uuid: 'h', timestamp: iso(NOW - 3 * MIN), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', is_error: true, content: `push-guard: ${code}` }] } });
+        const scan = PB.chatWordScan(jsonl(word, deny, blocks(freeForm, '<task-notification>open')), [], code, NOW);
+        expect(scan).toMatchObject({ newer: true, unread: true, word: { line: 'push' }, hold: { unread: true, later: [] } });
+      });
+      it('a typed /loop in its command tags is a whole loop prompt, for the push and the approval reader; other text in or beside the tags is not', () => {
+        const args = `5m ${loop}`;
+        const forms = (a: string) => [
+          `<command-message>loop</command-message>\n<command-name>/loop</command-name>\n<command-args>${a}</command-args>`,
+          `<command-name>/loop</command-name>\n<command-message>loop</command-message>\n<command-args>${a}</command-args>`,
+        ];
+        const newest = (text: string) => TR.ownerAnswerOf(jsonl(owner('approve T-1', NOW - 5 * MIN), owner(text, NOW - MIN)), { now: NOW })?.text ?? null;
+        for (const text of [...forms(args), ...forms(lines.loop.replace(/^\/loop /, ''))]) {
+          expect(scanAt(jsonl(word, owner(text, NOW - MIN))), text).toMatchObject(free);
+          expect(newest(text), text).toBe('approve T-1');
+        }
+        for (const text of [...forms(`${args} stop`), `${forms(args)[0]} stop`, `stop ${forms(args)[0]}`, forms(args)[0].replace('/loop', '/other')]) {
+          expect(scanAt(jsonl(word, owner(text, NOW - MIN))), text).toMatchObject({ newer: true });
+          expect(newest(text), text).toBe(text);
+        }
+      });
+    });
     it('r2: the approval reader: a stop after a flag is the owner\'s line; a call with other flags or values is no line, and hides the older one', () => {
       const newest = (text: string) => TR.ownerAnswerOf(jsonl(owner('approve T-1', NOW - 5 * MIN), owner(text, NOW - MIN)), { now: NOW })?.text ?? null;
       const call = 'pulse-check --until 18:00';
