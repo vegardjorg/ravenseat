@@ -57,8 +57,18 @@ const PULSE_FLAGS = [
   'max-spend[ =]\\d+(?:\\.\\d+)?',
   '(?:session|scratchpad)[ =][^\\s`-][^\\s`]*',
 ].join('|');
-const PULSE_CALL =
-  `(?:run\\s+)?(\`?)(?:npx\\s+)?(?:${escapeRe(NAMES.CLI_NAME)}\\s+)?pulse-check(?:\\s+--(?:${PULSE_FLAGS}))*\\1\\.?`;
+const pulseCall = (flags) =>
+  `(?:run\\s+)?(\`?)(?:npx\\s+)?(?:${escapeRe(NAMES.CLI_NAME)}\\s+)?pulse-check(?:\\s+--(?:${flags}))*\\1\\.?`;
+const PULSE_CALL = pulseCall(PULSE_FLAGS);
+const LOOP_LINE = '(?:/loop\\s+\\d+[smhd]\\s+)?';
+/**
+ * FAULT-PUSH-1 r2: a call with flags only, some of them not a loop's ("--unhold T-1"). A value with no digit, "_", "/",
+ * "\", ":", "=" or "-" in it is a plain word, so "--agent stop" does not fit (only --session and --scratchpad take one).
+ */
+const OTHER_CALL = new RegExp(
+  `^\\s*${LOOP_LINE}${pulseCall('(?:session|scratchpad)[ =][^\\s`-][^\\s`]*|(?!(?:session|scratchpad)[ =])[a-z][\\w-]*(?:[ =](?![^\\d\\s`_/\\\\:=-]+(?:[\\s`]|$))[^\\s`-][^\\s`]*)?')}\\s*$`,
+  'i',
+);
 let loopForms = null;
 /**
  * r3 (M1): the whole-row loop prompt forms: the rescue pulse prompt word for word (lib/rescuePulse.js loopLines, its
@@ -81,7 +91,7 @@ function loopPromptForms() {
     rescue = null; // error-ignored: the rescue prompt is then not known as a loop prompt (fail closed)
   }
   const one = rescue ? `(?:${rescue}|${PULSE_CALL})` : PULSE_CALL;
-  loopForms = new RegExp(`^\\s*(?:/loop\\s+\\d+[smhd]\\s+)?${one}\\s*$`, 'i');
+  loopForms = new RegExp(`^\\s*${LOOP_LINE}${one}\\s*$`, 'i');
   return loopForms;
 }
 /** r3 (M1): a loop prompt is a whole row in a known loop form that runs pulse-check --until; anything else is no loop prompt. */
@@ -138,6 +148,7 @@ function rowWords(content) {
   const text = own.join(' ');
   if (isLoopRow(text)) return null;
   if (HANDBACK_TEXT.test(text)) return BLIND;
+  if (/--until\b/.test(text) && OTHER_CALL.test(text)) return BLIND; // FAULT-PUSH-1 r2: maybe a model's loop prompt
   return text;
 }
 

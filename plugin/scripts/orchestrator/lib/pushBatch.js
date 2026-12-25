@@ -724,7 +724,7 @@ function chatRowWords(content) {
 
 /**
  * FAULT-PUSH-1 r1: does the row name the loop's call outside the system frames (the loose rule, isLoopPrompt)? A model
- * may have written it, so a "push" in it is never the push word, only a newer line.
+ * may have written it, so it only holds a push back (chatWordScan holdOnly).
  */
 function namesLoopCall(content) {
   const own = chatRowBlocks(content);
@@ -879,23 +879,38 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
   const dropOwner = (test) => {
     for (let i = queued.length - 1; i >= 0; i -= 1) if (!queued[i].system && test(queued[i], i)) queued.splice(i, 1);
   };
+  const keyOf = (e, line) => (typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hash(line)}`);
+  const add = (s, e, line, words, typed) => {
+    if (words === BLIND) s.blind = true;
+    else s.later.push({ key: keyOf(e, line), text: pushWords(words), typed });
+  };
   // `upTo`: when this message was queued, ms. It passes the entries queued at or before that, never a newer one, which is
   // still unread (NaN passes none). Infinity, all of them, when nothing says which entry was its own (PUSH-WAIT-NEWER-1).
   const take = (e, line, words, at, typed, start, upTo) => {
     if (words === null) return;
     if (words !== BLIND) for (const q of queued) if (q.at <= upTo) q.passed = true;
     if (typed >= tookBack) tookBack = null;
-    const key = typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hash(line)}`;
-    const add = (s) => {
-      if (words === BLIND) s.blind = true;
-      else s.later.push({ key, text: pushWords(words), typed });
-    };
-    if (hold) add(hold);
-    if (words !== BLIND && isPushWord(words) && !namesLoopCall(e.type === 'attachment' ? e.attachment.prompt : e.message?.content)) {
+    if (hold) add(hold, e, line, words, typed);
+    if (words !== BLIND && isPushWord(words)) {
       const pushLine = linesOf(words).find((l) => PUSH_RE.test(l)) ?? 'push';
-      word = { key, at: String(at ?? ''), line: pushLine.slice(0, 60), pos: start };
+      word = { key: keyOf(e, line), at: String(at ?? ''), line: pushLine.slice(0, 60), pos: start };
       since = { later: [], blind: false };
-    } else add(since);
+    } else add(since, e, line, words, typed);
+  };
+  // FAULT-PUSH-1 r2: the one rule for a row that names the loop call (namesLoopCall), which a model may have written: it
+  // only holds, so it never goes through take. It is a line to name after the word and after a hold, with no time, so it
+  // answers no hold; it is never the word, and an owner message that waits, is on its way in or was taken back stays so.
+  // The one entry it takes is its own: the same text, or (an owner's has none) the time a mid-turn row was queued.
+  const holdOnly = (e, line, words, content, queuedAt = NaN) => {
+    if (hold) add(hold, e, line, words, NaN);
+    add(since, e, line, words, NaN);
+    for (const list of [taken, queued]) {
+      const i = list.findIndex((q) => !q.system && (q.text === content || (q.noText && Math.abs(q.at - queuedAt) <= 5)));
+      if (i >= 0) {
+        list.splice(i, 1);
+        return;
+      }
+    }
   };
   for (const line of String(jsonlText ?? '').split('\n')) {
     const start = pos;
@@ -933,6 +948,10 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
     if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
       const words = meta(e) ? null : chatRowWords(e.message?.content);
       if (words === null) continue;
+      if (namesLoopCall(e.message?.content)) {
+        holdOnly(e, line, words, e.message?.content);
+        continue;
+      }
       // The row's time is when it came in; a queued message was typed when it was queued (NaN when that is not known).
       const cameIn = Date.parse(e.timestamp ?? ''); // node-safety-ok: NaN means it is no answer to a hold
       // An owner message's enqueue row has no text, so with no dequeue of it (or one that took a system entry) this row is
@@ -955,6 +974,10 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
     ) {
       const words = meta(e.attachment) || isScheduledText(e.attachment.prompt, scheduled) ? null : chatRowWords(e.attachment.prompt);
       if (words === null) continue;
+      if (namesLoopCall(e.attachment.prompt)) {
+        holdOnly(e, line, words, e.attachment.prompt, Date.parse(e.attachment.timestamp ?? '')); // node-safety-ok: NaN matches no entry's time
+        continue;
+      }
       // Its own queue entry, then the older ones whose dequeue was lost. A newer one is still waiting (5 ms: Claude Code
       // can stamp the enqueue row just after the message). The attachment's own time is when it was queued, the row's is
       // when it came in, which says nothing about when it was typed.
