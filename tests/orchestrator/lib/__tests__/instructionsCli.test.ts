@@ -82,6 +82,86 @@ describe('instructionAdvice: duplicates', () => {
   });
 });
 
+describe('instructionAdvice: imports that load nothing', () => {
+  const root = path.resolve('/proj');
+  const file = (rel: string, raw: string) => ({ rel, path: path.join(root, rel), raw });
+  /** A disk with these files; the ones in `locked` exist but cannot be opened. */
+  const disk = (files: string[], { locked = [] as string[], dirs = [] as string[] } = {}) => {
+    const has = (list: string[], p: string) => list.some((f) => path.join(root, f) === p);
+    return {
+      statSync: (p: string) => {
+        if (has(dirs, p)) return { isFile: () => false };
+        if (has(files, p) || has(locked, p)) return { isFile: () => true };
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      },
+      openSync: (p: string) => {
+        if (has(locked, p)) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+        return 7;
+      },
+      closeSync: () => undefined,
+    };
+  };
+  const missing = (always: any[], { onDemand = [] as any[], fsImpl = disk([]) as any } = {}) =>
+    A.missingImports({ root, always, onDemand }, { fsImpl, home: path.join(root, 'home') });
+
+  it('names the file that points at a missing file, and says nothing about one that is there', () => {
+    const got = missing([file('CLAUDE.md', 'See @docs/gone.md, and @docs/here.md.\n@./other\n@~/mine.md\n')], { fsImpl: disk(['docs/here.md', 'home/mine.md']) });
+    expect(got).toEqual([
+      { rel: 'CLAUDE.md', import: '@docs/gone.md' },
+      { rel: 'CLAUDE.md', import: '@./other' },
+    ]);
+  });
+
+  it('resolves an import from the folder of the file that names it', () => {
+    const f = file('.claude/rules/a.md', '@x.md\n');
+    expect(missing([f], { fsImpl: disk(['.claude/rules/x.md']) })).toEqual([]);
+    expect(missing([f], { fsImpl: disk(['x.md']) })).toEqual([{ rel: '.claude/rules/a.md', import: '@x.md' }]);
+  });
+
+  it('an npm scope, an email, a handle, an alias, a glob and a folder give no line', () => {
+    const text = [
+      'Use @types/node, @eslint/js, @types/chart.js and @scope/pkg@1.2.3.',
+      'Mail me@example.com or notes@example.md, ask @someone or @some.one, and use @media queries.',
+      'Import from @/components/Button or @/content/post.md, read @docs/*.md and @docs/ and @./src.',
+    ].join('\n');
+    expect(missing([file('CLAUDE.md', text)], { fsImpl: disk([], { dirs: ['src', 'docs'] }) })).toEqual([]);
+  });
+
+  it('an @ inside code, a comment or front matter gives no line', () => {
+    const text = [
+      '---\ndescription: about @front.md\n---',
+      'Write `@span.md` or ``see @span2.md``.',
+      '```\n@fence.md\n```',
+      '~~~md\n@tilde.md\n~~~',
+      'Example:\n\n    @indented.md\n\n\t@tab.md\n',
+      '<pre>\n@pre.md\n</pre>',
+      '<!-- @comment.md -->',
+      '',
+    ].join('\n');
+    expect(missing([file('CLAUDE.md', text)])).toEqual([]);
+    expect(missing([file('CLAUDE.md', text.replace(/\n/g, '\r\n'))])).toEqual([]);
+  });
+
+  it('CLAUDE.local.md and the standard files the check looks for are never missing', () => {
+    expect(missing([file('CLAUDE.md', '@CLAUDE.local.md\n@AGENTS.md\n@.claude/CLAUDE.md\n@../CLAUDE.md\n')])).toEqual([]);
+    expect(missing([file('CLAUDE.md', '@packages/api/AGENTS.md\n')])).toHaveLength(1);
+  });
+
+  it('a file that exists but cannot be read is named with the same line', () => {
+    expect(missing([file('CLAUDE.md', '@locked.md\n')], { fsImpl: disk([], { locked: ['locked.md'] }) })).toEqual([{ rel: 'CLAUDE.md', import: '@locked.md' }]);
+  });
+
+  it('one line per file that names it, also when the file is measured twice, and an on-demand rule is named', () => {
+    const shared = file('shared.md', '@gone.md and again @gone.md\n');
+    const rule = file('.claude/rules/db.md', '---\npaths: db/**\n---\n@../../gone.md\n');
+    expect(missing([file('CLAUDE.md', '@gone.md\n'), shared], { onDemand: [{ parts: [rule, shared] }] })).toEqual([
+      { rel: 'CLAUDE.md', import: '@gone.md' },
+      { rel: 'shared.md', import: '@gone.md' },
+      { rel: '.claude/rules/db.md', import: '@../../gone.md' },
+    ]);
+  });
+});
+
 /** A temporary project with a queue (data folder outside the repo) and the given files. */
 function project(files: Record<string, string>, { queue = true } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'instr-cli-'));
@@ -186,6 +266,23 @@ describe('ravenseat instructions', () => {
     expect(plan).not.toContain('Read an existing file there');
     expect(plan).not.toContain('Read before the first');
     expect(r.out).toContain('instructions-plan.md');
+  });
+
+  it('names a missing import in the text, --json and --plan, with exit code 0', () => {
+    const p = project({ 'CLAUDE.md': '# P\n\n@docs/gone.md\n@docs/here.md\n', 'docs/here.md': 'Here.\n', '.claude/rules/db.md': '---\npaths: db/**\n---\n@nowhere.md\n' });
+    const text = p.run();
+    expect(text.code).toBe(0);
+    expect(text.out).toContain('CLAUDE.md: @docs/gone.md');
+    expect(text.out).toContain('.claude/rules/db.md: @nowhere.md');
+    expect(text.out).not.toContain('CLAUDE.md: @docs/here.md');
+    const json = p.run('--json');
+    expect(json.code).toBe(0);
+    expect(JSON.parse(json.out).missingImports).toEqual([
+      { rel: 'CLAUDE.md', import: '@docs/gone.md' },
+      { rel: '.claude/rules/db.md', import: '@nowhere.md' },
+    ]);
+    expect(p.run('--plan').code).toBe(0);
+    expect(fs.readFileSync(path.join(p.data, 'instructions-plan.md'), 'utf8')).toContain('- CLAUDE.md: @docs/gone.md');
   });
 
   it('--plan before ravenseat init prints the plan instead of saving it', () => {

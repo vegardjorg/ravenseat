@@ -4,7 +4,8 @@
 //
 //   ravenseat instructions          the files loaded at the start of every session, track and subagent (with the share of the
 //                                   project, the user's ~/.claude, Ravenseat and the organization), the files loaded on
-//                                   demand, the auto memory line, a suggestion per section and the duplicate lines
+//                                   demand, the @ imports whose file is missing, the auto memory line, a suggestion per
+//                                   section and the duplicate lines
 //   ravenseat instructions --json   the same as data
 //   ravenseat instructions --plan   the same as a Markdown plan with a ready text for Claude, saved as instructions-plan.md
 //                                   in the queue's data folder (ignored by git); before ravenseat init it is printed instead
@@ -23,6 +24,7 @@ import { a, CLI, CONFIG, FILE, KK, MAIN_TREE, require } from './context.mjs';
 const IS = require('./lib/instructionSize.js');
 const AD = require('./lib/instructionAdvice.js');
 const PLAN_FILE = 'instructions-plan.md';
+const MISSING = 'Imports that load nothing, because the file is missing or cannot be read';
 
 /** Everything the three outputs show, from one measurement (each file is read once). */
 function picture() {
@@ -37,7 +39,7 @@ function picture() {
     .flatMap((f) => AD.sectionsOf(f.raw).map((s) => ({ source: f.rel, line: s.line, heading: s.heading, chars: s.chars, ...AD.adviseSection(s) })));
   const texts = [...m.always, ...m.onDemand.flatMap((f) => f.parts)].filter((f) => f.scope !== 'organization');
   const dups = AD.duplicates([...new Map(texts.map((f) => [f.rel, f])).values()]);
-  return { m, limits, assessment, memory, sections, duplicates: dups };
+  return { m, limits, assessment, memory, sections, duplicates: dups, missingImports: AD.missingImports(m) };
 }
 
 const pad = (s, w) => String(s).padStart(w);
@@ -83,6 +85,10 @@ function printText(p) {
     const cut = f.chars > IS.CUT_CHARS ? '  CUT' : '';
     console.log(`  ${pad(IS.n(f.chars), 8)}  ${f.rel}${what}${f.files > 1 ? `, with ${f.files - 1} import(s)` : ''}${cut}`);
   }
+  if (p.missingImports.length) {
+    console.log(`\n${MISSING} (fix the path or remove the import):`);
+    for (const i of p.missingImports) console.log(`  ${i.rel}: ${i.import}`);
+  }
   if (memory) console.log(`\nAuto memory (the main session only, not tracks): ${IS.n(memory.chars)} chars of MEMORY.md`);
   console.log('\nSuggestions per section (rules of thumb; nothing is changed):');
   if (!p.sections.length) console.log('  none: the project has no instruction file of its own');
@@ -124,6 +130,8 @@ function planText(p, where) {
         : ' Within them.'),
   ];
   if (x.cut.length) out.push(`- Cut when loaded on demand (only the first ${IS.n(IS.CUT_CHARS)} chars reach Claude): ${x.cut.map((f) => f.rel).join(', ')}.`);
+  if (p.missingImports.length)
+    out.push('', '## Missing imports', '', `${MISSING}. Fix the path or remove the import:`, '', ...p.missingImports.map((i) => `- ${i.rel}: ${i.import}`));
   out.push('', '## Suggestions per section', '');
   if (!p.sections.length) out.push('None: the project has no instruction file of its own.');
   else {
@@ -158,7 +166,7 @@ function planText(p, where) {
 export function cmdInstructions() {
   const p = picture();
   if (a.includes('--json')) {
-    const { m, limits, assessment: x, memory, sections, duplicates } = p;
+    const { m, limits, assessment: x, memory, sections, duplicates, missingImports } = p;
     const strip = ({ raw, parts, path: _p, ...rest }) => rest;
     console.log(
       JSON.stringify(
@@ -173,6 +181,7 @@ export function cmdInstructions() {
           assessment: { overLines: x.overLines.map((f) => f.rel), overTotal: x.overTotal, cut: x.cut.map((f) => f.rel) },
           sections,
           duplicates,
+          missingImports,
         },
         null,
         2,
