@@ -275,7 +275,7 @@ function buildDraft(d) {
 //     PARTIAL (a red run is never delivered as done). A missing gate run stays gates=TODO, never a pass.
 //   - ownerQuestions on the RESULT line is the number of question ids given.
 //   - WIRE, GATE and EVIDENCE lines are kept only in their own form (one line each); a line in another form is left
-//     out with a warning, so a free-text field can never become a claim receive reads.
+//     out with a warning, so a free-text field can never become a claim receive reads. So is the status line itself.
 //   - free text (summary, assumptions, ...) is defused: no line starts with a claim word (RESULT, GATE, WIRE, EVIDENCE,
 //     FINDING), no `status=` and no heading, so the sections and the RESULT line stay as the facts built them.
 
@@ -377,11 +377,17 @@ function evidenceEntries(v) {
   return out.slice(0, LIST_MAX);
 }
 
+/**
+ * A claim value that is the report's status line itself (`RESULT ... status=...` or a bare `status=...`, markup before it
+ * too). A status inside a claim's code (`if (o.status === "done")`) is not one, so that line is kept (PL-FINDING-207).
+ */
+const STATUS_LINE = /^[\s>#*`_-]*(?:RESULT\b.*\bstatus|status)[\s*`]*=/i;
+
 function claimLine(kind, v) {
   const s = String(v ?? '').trim();
   if (/[\r\n]/.test(s)) return null;
   const line = s.startsWith(kind) ? s : `${kind} ${s}`;
-  return CLAIM_FORMS[kind].test(line) && !/status\s*=/i.test(line) ? line : null;
+  return CLAIM_FORMS[kind].test(line) && !STATUS_LINE.test(line.slice(kind.length)) ? line : null;
 }
 
 /**

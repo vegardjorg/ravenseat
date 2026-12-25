@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { closingText } from '../../../../plugin/scripts/orchestrator/cli/gates/output.mjs';
 
 const require = createRequire(import.meta.url);
 const BM = require('../../../../plugin/scripts/orchestrator/lib/batchMerge.js');
@@ -749,9 +750,6 @@ describe('RV-BM2: the pure verdict rules', () => {
     for (const code of [null, 3, 4, 7]) expect(BM.gateVerdict({ code, out: 'Red test files (1): a.test.ts.' }).notRun).toEqual(expect.any(String));
     expect(BM.gateVerdict({ code: 7, out: '' }).notRun).toMatch(/free-disk floor/);
     expect(BM.gateVerdict({ code: 1, out: 'STALLED: npm test stalled (no output for gates.noProgressMin); not completed' }).notRun).toMatch(/stalled/);
-    expect(
-      BM.gateVerdict({ code: 1, out: 'RED: 1 of 2 gate(s) --full failed and npm test stalled (no output for gates.noProgressMin); not completed' }).notRun,
-    ).toMatch(/stalled/);
     expect(BM.gateVerdict({ code: 1, out: 'TIMEOUT: 1 of 1 gate(s) --full stopped at the time budget (900 s, gates.timeoutSec); not green' }).notRun).toMatch(/budget/);
     // A real red beside a budget stop is red.
     expect(BM.gateVerdict({ code: 1, out: 'RED: 1 of 2 gate(s) --full failed and 1 stopped at the time budget (900 s)' })).toMatchObject({ ok: false, files: [] });
@@ -800,6 +798,35 @@ describe('RV-BM2: the pure verdict rules', () => {
   it('an overload stop alone gives no verdict, starts no culprit search and holds the tasks', () => {
     expect(BM.gateVerdict({ code: 1, out: overloadAlone }).notRun).toMatch(/overloaded machine again/);
     const { r, gates } = batchOf(overloadAlone);
+    expect(gates).toBe(1);
+    expect(r).toMatchObject({ landed: [], culprits: [], noVerdict: true });
+    expect(r.waiting.map((w: { id: string }) => w.id)).toEqual(['T1', 'T2']);
+  });
+
+  // PL-FINDING-70: the closing lines are cli/gates/output.mjs closingText's own.
+  const closing = (failedGates: string[], stalled: string[], skipped: string[] = []) =>
+    closingText({
+      failedGates, failedCount: failedGates.length, timedOutGates: new Set<string>(), stalledGates: new Set(stalled), skippedAfterStall: skipped,
+      gateCount: 3, mode: 'full', total: 610, budgetSec: 900, budgetSource: 'gates.timeoutSec', logFile: null, ownLogs: [],
+    });
+  const stalledLine = 'node suite.mjs                     STALLED 601 s: no output and no child CPU for 10 min (gates.noProgressMin), stopped';
+
+  it('a red gate beside a stalled gate is a red batch verdict that names the red gate', () => {
+    const out = ['node lint.mjs                      RED 1 s: error: unused variable', stalledLine, closing(['node lint.mjs', 'node suite.mjs', 'node last.mjs'], ['node suite.mjs'], ['node last.mjs'])].join('\n');
+    expect(BM.gateVerdict({ code: 1, out })).toEqual({ ok: false, failed: ['node lint.mjs'], files: [], complete: false, commands: [] });
+    // A red the lines do not account for is still red, without a guess.
+    expect(BM.gateVerdict({ code: 1, out: `npm test   RED 3 s: x\n${out}` })).toMatchObject({ ok: false, failed: [] });
+    // The gate's own list of red files is read as on any red run.
+    expect(BM.gateVerdict({ code: 1, out: `${out}\nRed test files (1): a.test.ts. Run only them: npx vitest run a.test.ts` })).toMatchObject({ files: ['a.test.ts'], complete: true });
+    const { r, lines } = batchOf(out);
+    expect(lines.find((l) => l.startsWith('RED batch tip'))).toContain('red gate: node lint.mjs');
+    expect(r.culprits.map((c: { id: string }) => c.id)).toEqual(['T1']);
+  });
+
+  it('a stalled gate with nothing red gives no verdict, blames no task and holds them all', () => {
+    const out = `${stalledLine}\n${closing(['node suite.mjs', 'node last.mjs'], ['node suite.mjs'], ['node last.mjs'])}`;
+    expect(BM.gateVerdict({ code: 1, out }).notRun).toMatch(/stalled/);
+    const { r, gates } = batchOf(out);
     expect(gates).toBe(1);
     expect(r).toMatchObject({ landed: [], culprits: [], noVerdict: true });
     expect(r.waiting.map((w: { id: string }) => w.id)).toEqual(['T1', 'T2']);
