@@ -298,7 +298,11 @@ describe('the track injection after a compaction (COMPACT-INJECT-1)', () => {
     fs.writeFileSync(
       path.join(dir, 'queue.json'),
       JSON.stringify({
-        tasks: [task('TR1', base), task('TR2', 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef')],
+        tasks: [
+          task('TR1', base),
+          task('TR2', 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'),
+          { ...task('TR3', base), scratchpad: path.join(dir, 'mission', 'tracks') },
+        ],
         limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 5 },
         next_migr: 100,
       }),
@@ -316,6 +320,11 @@ describe('the track injection after a compaction (COMPACT-INJECT-1)', () => {
     // 3. The mission and handover.md paths, and the re-read rule.
     expect(ctx).toContain(`- Mission: ${path.join(scratch, 'prompt-TR1.md')}; handover: ${path.join(scratch, 'TR1', 'handover.md')}`);
     expect(ctx).toContain('re-read only what you will change');
+    // SCRATCH-OUT-TEMP: a task in the default scratchpad has its handover under the temp work root, not in the data folder.
+    // Where users share the temp folder and no work root is there yet, the hook only looks and names the data folder.
+    const moved = compactTrack('TR3');
+    expect(moved).toContain(`- Mission: ${path.join(dir, 'mission', 'tracks', 'prompt-TR3.md')}; handover: `);
+    if (process.platform === 'win32') expect(moved).toMatch(/handover: .*[\\/]queue-track[\\/][^\\/]+-[0-9a-f]{8}[\\/]TR3[\\/]handover\.md/);
 
     // 6. A base git cannot read: the owned list only, and the hook still injects.
     const bad = compactTrack('TR2');

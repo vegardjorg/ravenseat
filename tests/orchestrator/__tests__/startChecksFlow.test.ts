@@ -23,17 +23,23 @@ afterAll(() => {
   for (const m of temporary) fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
 });
 
-function setup(config: Record<string, unknown> = {}) {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-start-checks-'));
-  temporary.push(folder);
-  const repo = path.join(folder, 'repo');
+function setup(config: Record<string, unknown> = {}, { dataInRepo = false } = {}) {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-start-checks-')));
+  temporary.push(base);
+  const repo = path.join(base, 'repo');
+  const tmp = path.join(base, 'tmp');
+  fs.mkdirSync(tmp);
+  // dataInRepo: the data folder where setup puts it, scripts/.queue in the repo, with setup's own .gitignore line.
+  const folder = dataInRepo ? path.join(repo, 'scripts', '.queue') : base;
+  fs.mkdirSync(folder, { recursive: true });
   fs.mkdirSync(path.join(repo, 'src', 'widgets'), { recursive: true });
   const g = (args: string[]) =>
     execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   g(['init', '-q', '-b', 'develop']);
   fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
   fs.writeFileSync(path.join(repo, 'src', 'widgets', 'a.ts'), 'export {};\n');
-  g(['add', '--', 'README.md', 'src/widgets/a.ts']);
+  if (dataInRepo) fs.writeFileSync(path.join(repo, '.gitignore'), 'scripts/.queue/\n');
+  g(['add', '--', 'README.md', 'src/widgets/a.ts', ...(dataInRepo ? ['.gitignore'] : [])]);
   g(['commit', '-q', '-m', 'start']);
   const queueFile = path.join(folder, 'queue.json');
   seedQueue(path.dirname(queueFile), { projects: {}, extra: { next_migr: 3600 }, now: '2026-01-01T00:00:00.000Z' });
@@ -48,6 +54,9 @@ function setup(config: Record<string, unknown> = {}) {
     QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
     QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
     QUEUE_LOAD: 'free=100,cpu=5', // a free machine, so a start without --force is not stopped by the load guard
+    TEMP: tmp, // the tracks' work folders are made there, not in the shared temp folder
+    TMP: tmp,
+    TMPDIR: tmp,
   } as NodeJS.ProcessEnv;
   delete env.QUEUE_SCRATCHPAD;
   delete env.QUEUE_SESSION;
@@ -60,7 +69,9 @@ function setup(config: Record<string, unknown> = {}) {
     return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
   };
   const tasks = () => (JSON.parse(fs.readFileSync(queueFile, 'utf8')) as { tasks: Record<string, unknown>[] }).tasks;
-  return { run, tasks, repo };
+  const prepare = (cwd: string, ...args: string[]) =>
+    spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'prepare-track.mjs'), ...args], { encoding: 'utf8', env, cwd }).stdout ?? '';
+  return { run, tasks, repo, tmp, g, prepare };
 }
 
 const dTask = (extra: Record<string, unknown> = {}) => ({
@@ -145,6 +156,132 @@ describe('the checks before a task starts, at add and start', () => {
     expect(r.out).toContain('WARNING: D1: the mission names paths');
     expect(r.out).toContain('WARNING: D1: class D with no owned_files');
   });
+
+  // e2e-ok: only the real start writes the prompt file, and only git itself says what it ignores
+  it('start with no scratchpad writes the prompt in the data folder, git status stays clean, and the work folder is in temp (SCRATCH-OUT-TEMP)', () => {
+    const p = setup({}, { dataInRepo: true });
+    expect(p.run('add', '--json', JSON.stringify(dTask())).code).toBe(0);
+    const r = p.run('start', 'D1', '--force');
+    expect(r.code, r.error).toBe(0);
+    const root = path.join(p.repo, 'scripts', '.queue', 'mission', 'tracks');
+    const prompt = path.join(root, 'prompt-D1.md');
+    expect(fs.existsSync(prompt), r.out).toBe(true);
+    expect(p.tasks()[0].scratchpad).toBe(root);
+    expect(p.g(['status', '--porcelain', '--untracked-files=all'])).toBe('');
+    // The mission names the temp folder as the scratchpad root: an isolated agent cannot write in the main checkout.
+    const text = fs.readFileSync(prompt, 'utf8');
+    const work = /--scratchpad "([^"]+)"/.exec(text)?.[1] ?? '';
+    expect(path.dirname(path.resolve(work))).toBe(path.join(p.tmp, 'queue-track'));
+
+    // The track reports from its work folder; a reboot then clears the temp folder, and the result is still found.
+    p.g(['branch', 'queue/D1']);
+    const own = path.join(work, 'D1');
+    fs.mkdirSync(own, { recursive: true });
+    fs.writeFileSync(path.join(own, 'handover.md'), 'what is left\n');
+    fs.writeFileSync(path.join(own, 'judgement.json'), JSON.stringify({ status: 'PARTIAL', summary: 'half of it' }));
+    const d = p.run('draft-result', 'D1', '--scratchpad', work, '--judgement', path.join(own, 'judgement.json'));
+    expect(d.code, d.error).toBe(0);
+    expect(fs.existsSync(path.join(own, 'track-result.md'))).toBe(true);
+    fs.rmSync(path.join(p.tmp, 'queue-track'), { recursive: true, force: true });
+    expect(fs.readFileSync(path.join(root, 'D1', 'handover.md'), 'utf8')).toBe('what is left\n');
+    const found = p.run('deliveries');
+    expect(found.out, found.error).toContain('D1');
+    // The next agent's mission goes in the data folder too, and names a work folder in temp again.
+    const next = p.run('resume', 'D1', '--reason', 'context', '--new-agent');
+    expect(next.code, next.error).toBe(0);
+    const again = fs.readdirSync(root).find((f) => /^prompt-D1-r\d+\.md$/.test(f)) ?? '';
+    expect(fs.readFileSync(path.join(root, again), 'utf8')).toContain(`--scratchpad "${work}"`);
+    expect(p.g(['status', '--porcelain', '--untracked-files=all'])).toBe('');
+
+    // A named scratchpad is used as before, for the prompt and for the work folder.
+    const named = path.join(p.tmp, 'named');
+    expect(p.run('add', '--json', JSON.stringify(dTask({ id: 'D2', domain: 'other' }))).code).toBe(0);
+    const s = p.run('start', 'D2', '--force', '--scratchpad', named);
+    expect(s.code, s.error).toBe(0);
+    expect(fs.readFileSync(path.join(named, 'prompt-D2.md'), 'utf8')).toContain(`--scratchpad "${named}"`);
+    expect(fs.existsSync(path.join(root, 'prompt-D2.md'))).toBe(false);
+  });
+
+  // e2e-ok: the folder is chosen in start and fill themselves, so only the real commands show a restart keeps it
+  it('start, fill and fill --ids keep the folder saved on the task, and only a task without one gets the default (SCRATCH-OUT-TEMP)', () => {
+    const p = setup({}, { dataInRepo: true });
+    const root = path.join(p.repo, 'scripts', '.queue', 'mission', 'tracks');
+    const saved = (id: string) => path.join(p.tmp, `saved-${id}`);
+    const scratchOf = (id: string) => p.tasks().find((x) => x.id === id)!.scratchpad;
+    const task = (id: string, extra = {}) => ({
+      id, title: `Task ${id}`, domain: id.toLowerCase(), class: 'K', value: 5, content_min: 90, mission: `Do ${id}.${FP_NONE}`, owned_files: [`src/${id}.ts`], new_files: [`src/${id}.ts`], ...extra,
+    });
+    for (const id of ['S1', 'S2', 'S3', 'S4']) {
+      const added = p.run('add', '--approved', '--json', JSON.stringify(task(id)));
+      expect(added.code, added.error).toBe(0);
+    }
+    const file = path.join(p.repo, 'scripts', '.queue', 'queue.json');
+    const queue = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const t of queue.tasks) if (t.id !== 'S4') t.scratchpad = saved(t.id);
+    queue.limits = { ...queue.limits, maxConcurrent: 5 }; // room for all four
+    fs.writeFileSync(file, JSON.stringify(queue));
+
+    const s = p.run('start', 'S1', '--force');
+    expect(s.code, s.error).toBe(0);
+    expect(scratchOf('S1')).toBe(saved('S1'));
+    expect(fs.existsSync(path.join(saved('S1'), 'prompt-S1.md')), s.out).toBe(true);
+
+    const one = p.run('fill', '--ids', 'S2');
+    expect(one.code, one.error).toBe(0);
+    expect(scratchOf('S2')).toBe(saved('S2'));
+    expect(fs.readFileSync(path.join(saved('S2'), 'prompt-S2.md'), 'utf8')).toContain(`--scratchpad "${saved('S2')}"`);
+
+    // One fill, two folders: each prompt in its own task's, and queue-fill.json names both.
+    const rest = p.run('fill');
+    expect(rest.code, rest.error).toBe(0);
+    expect(scratchOf('S3')).toBe(saved('S3'));
+    expect(scratchOf('S4')).toBe(root);
+    expect(fs.existsSync(path.join(saved('S3'), 'prompt-S3.md')), rest.out).toBe(true);
+    expect(fs.existsSync(path.join(root, 'prompt-S4.md')), rest.out).toBe(true);
+    expect(fs.readdirSync(root).filter((f) => f.startsWith('prompt-'))).toEqual(['prompt-S4.md']);
+    const filled = JSON.parse(fs.readFileSync(path.join(root, 'queue-fill.json'), 'utf8'));
+    expect(filled.track.map((x: { id: string }) => x.id).sort()).toEqual(['S3', 'S4']);
+  }, 120_000);
+
+  // e2e-ok: draft-result, prepare-track and receive each choose the folder themselves, and prepare-track needs a real worktree
+  it('with the default folder: --out never reaches another task\'s prompt, a fix round\'s context pack reads its prompt, and receive finds the plans in temp (SCRATCH-OUT-TEMP)', () => {
+    const p = setup({}, { dataInRepo: true });
+    const root = path.join(p.repo, 'scripts', '.queue', 'mission', 'tracks');
+    const task = { ...dTask({ id: 'U1', class: 'U', domain: 'docs', content_min: 90, mission: `Look at src/widgets/a.ts.${FP_NONE}`, owned_files: ['src/widgets/a.ts'] }) };
+    expect(p.run('add', '--approved', '--json', JSON.stringify(task)).code).toBe(0);
+    const s = p.run('start', 'U1', '--force');
+    expect(s.code, s.error).toBe(0);
+    const work = /--scratchpad "([^"]+)"/.exec(fs.readFileSync(path.join(root, 'prompt-U1.md'), 'utf8'))?.[1] ?? '';
+    const wt = path.join(p.tmp, 'wt');
+    p.g(['worktree', 'add', '-q', '-b', 'queue/U1', wt]);
+    fs.writeFileSync(path.join(wt, 'src', 'widgets', 'b.ts'), 'export {};\n\nexport function widgetName() {}\n'); // not owned: only the findings name it
+    p.g(['-C', wt, 'add', '--', 'src/widgets/b.ts']);
+    p.g(['-C', wt, 'commit', '-q', '-m', 'U1']);
+
+    // The path mirrors another task's prompt in the data folder.
+    fs.writeFileSync(path.join(root, 'prompt-V.md'), 'theirs\n');
+    fs.mkdirSync(path.join(work, 'U1', 'plans'), { recursive: true });
+    const judgement = path.join(work, 'U1', 'judgement.json');
+    fs.writeFileSync(judgement, JSON.stringify({ status: 'PARTIAL', summary: 'half of it' }));
+    const d = p.run('draft-result', 'U1', '--out', path.join(work, 'prompt-V.md'), '--judgement', judgement);
+    expect(d.code, d.error).toBe(0);
+    expect.soft(fs.readFileSync(path.join(root, 'prompt-V.md'), 'utf8')).toBe('theirs\n'); // soft: the three findings are independent
+
+    // The round's prompt is in the data folder, not next to the work folder; the file it names is in the pack.
+    const findings = path.join(p.tmp, 'findings.md');
+    fs.writeFileSync(findings, '- src/widgets/b.ts:1 widgetName is wrong\n');
+    fs.writeFileSync(path.join(root, 'prompt-U1-r1.md'), `The findings to fix: "${findings}"\n`);
+    const prepared = p.prepare(wt, 'U1-r1', '--branch', 'queue/U1', '--continue', '--scratchpad', work);
+    expect(prepared).toMatch(/^READY U1-r1:/);
+    expect.soft(prepared).toContain('Moved src/widgets/b.ts:1 widgetName -> :3');
+
+    // No report: the plan the track wrote in its work folder is still copied to the main tree.
+    fs.mkdirSync(path.join(p.repo, 'plans'));
+    fs.writeFileSync(path.join(work, 'U1', 'plans', 'next.md'), 'the plan\n');
+    const r = p.run('receive', 'U1');
+    expect(r.out, r.error).toContain('PLAN: copied next.md');
+    expect(fs.readFileSync(path.join(p.repo, 'plans', 'next.md'), 'utf8')).toBe('the plan\n');
+  }, 120_000);
 
   it('start.uncommittedCheck: an owned file uncommitted in the main tree refuses start by default; false starts it (off switch)', () => {
     const k = { id: 'K1', title: 'A small task', domain: 'docs', class: 'K', value: 5, content_min: 90, mission: 'Edit README.md.', owned_files: ['README.md'] };

@@ -705,7 +705,7 @@ describe('smoke: lines that had only a unit test', () => {
     expect(fs.readFileSync(path.join(dir, 'sleep-power-sessions'), 'utf8').trim().split('\n')).toHaveLength(1);
   });
 
-  it('a launchable task: a launch written as a shell string is named by doctor; without a scratchpad a plain start starts nothing and says how to launch it', () => {
+  it('a launchable task: a launch written as a shell string is named by doctor; with an empty scratchpad name a plain start starts nothing and says how to launch it', () => {
     const bad = project({ clients: { codex: { launch: 'codex exec' } } });
     expect(bad.run('doctor').out).toMatch(/clients\.codex\.launch/);
 
@@ -713,7 +713,7 @@ describe('smoke: lines that had only a unit test', () => {
     const q = p.queue();
     q.tasks.push({ ...q.tasks[0], id: 'CX1', title: 'Task CX1', client: 'codex', class: 'U', status: 'waiting', owned_files: ['docs/x.md'], started: undefined, branch: undefined, scratchpad: undefined });
     p.setQueue(q);
-    const r = p.run('start', 'CX1');
+    const r = p.run('start', 'CX1', '--scratchpad', ''); // an empty name; with none named the default folder is used (SCRATCH-OUT-TEMP)
     expect(r.code, r.out + r.error).toBe(1);
     expect(r.out + r.error).toContain('ravenseat fill --ids CX1 --scratchpad <dir>');
     expect(r.out + r.error).toContain('Nothing was started');

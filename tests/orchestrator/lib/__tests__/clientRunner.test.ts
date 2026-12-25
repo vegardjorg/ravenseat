@@ -471,6 +471,26 @@ describe('the Claude Code start command', () => {
     expect(args.join(' ')).not.toContain(payload.prompt_file);
   });
 
+  it('may write in the track\'s own work folder only, and read the folder of its prompt (SCRATCH-OUT-TEMP)', () => {
+    const root = path.resolve('/t', 'work');
+    const scratch = path.resolve('/r', '.queue', 'mission', 'tracks');
+    const p = { ...payload, scratchpad: root, work_folder: path.join(root, 'T1'), prompt_file: path.join(scratch, 'prompt-T1.md') };
+    const after = (args: string[], flag: string) => {
+      const rest = args.slice(args.indexOf(flag) + 1);
+      const next = rest.findIndex((x) => x.startsWith('--'));
+      return next < 0 ? rest : rest.slice(0, next);
+    };
+    // The report is in the work folder, also in an attempt's own folder: one writable folder, never the root or the scratchpad.
+    for (const report of [path.join(root, 'T1', 'track-result.md'), path.join(root, 'T1', 'a2', 'track-result.md')])
+      expect(after(CLAUDE.builder.command({ ...p, report_file: report }).args, '--add-dir')).toEqual([path.join(root, 'T1')]);
+    // A fix round whose attempt reports in the first round's folder gets that folder too.
+    expect(after(CLAUDE.builder.command({ ...p, work_folder: path.join(root, 'T1-r1'), report_file: path.join(root, 'T1', 'a2', 'track-result.md') }).args, '--add-dir'))
+      .toEqual([path.join(root, 'T1-r1'), path.join(root, 'T1', 'a2')]);
+    const rule = (dir: string) => `Read(/${dir.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, c) => `/${c.toLowerCase()}`)}/**)`;
+    expect(after(CLAUDE.builder.command(p).args, '--allowedTools')).toEqual([rule(scratch), rule(root)]);
+    expect(rule(scratch)).toMatch(/^Read\(\/\/[^:\\]+\/mission\/tracks\/\*\*\)$/);
+  });
+
   it('takes the task\'s model and effort only when they are known ones', () => {
     const args = CLAUDE.builder.command({ ...payload, model: 'opus', effort: 'high' }).args;
     expect(args[args.indexOf('--model') + 1]).toBe('opus');

@@ -143,6 +143,8 @@ function buildLaunchPayload(
     prompt_file: descriptor.prompt_file ?? null,
     report_file: resolvedReport,
     scratchpad,
+    // SCRATCH-OUT-TEMP: the one folder outside the worktree this run may write in (its report, handover, context pack).
+    work_folder: scratchpad && trackId ? path.join(scratchpad, trackId) : null,
     // Accounts at their usage limit (UL-2): [{ account, until }]; the launcher starts this work on another one or later.
     paused_accounts: (pausedAccounts ?? []).map((x) => ({ account: x.account, until: x.until })),
   };

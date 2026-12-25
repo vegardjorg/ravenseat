@@ -112,7 +112,26 @@ describe('the drain guard (pure)', () => {
 // and hold the writing one; pick keeps the plain clientWait. The launch itself: queueClient.test.ts; the select.js and
 // cloud.js sites: lib/__tests__/clientLaunch.test.ts. The launcher is a `node -e`, never a real codex.
 describe('the run.mjs fill sites with clients.codex.autoLaunch on', () => {
-  it('a plain start of a launchable task with no scratchpad refuses with the fill --ids hint and starts nothing', () => { const p = codexProject(); const r = p.run('start', 'CXU'); expect(r.code, r.all).not.toBe(0); expect(r.all).toContain('ravenseat fill --ids CXU --scratchpad <dir>'); expect(r.all).not.toContain('Started CXU'); expect(p.statusOf('CXU')).toBe('waiting'); }, 120_000);
+  it('a plain start of a launchable task with no scratchpad writes its mission in the data folder and launches it; an empty name starts nothing', () => {
+    const p = codexProject();
+    const none = p.run('start', 'CXU', '--scratchpad', '');
+    expect(none.code, none.all).not.toBe(0);
+    expect(none.all).toContain('ravenseat fill --ids CXU --scratchpad <dir>');
+    expect(p.statusOf('CXU')).toBe('waiting');
+    // SCRATCH-OUT-TEMP: before, no scratchpad was refused as the empty one is.
+    const r = p.run('start', 'CXU');
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toContain('LAUNCHED CXU');
+    const kept = path.join(p.folder, 'mission', 'tracks');
+    expect(fs.existsSync(path.join(kept, 'prompt-CXU.md'))).toBe(true);
+    // The launched track works in its own folder in temp, and its mission names the same root.
+    const launch = JSON.parse(fs.readFileSync(path.join(kept, 'launch-CXU.json'), 'utf8'));
+    expect(path.basename(path.dirname(launch.scratchpad))).toBe('queue-track');
+    expect(launch.work_folder).toBe(path.join(launch.scratchpad, 'CXU'));
+    expect(path.dirname(launch.report_file)).toBe(launch.work_folder);
+    expect(fs.readFileSync(launch.prompt_file, 'utf8')).toContain(launch.scratchpad);
+    expect(p.statusOf('CXU')).toBe('running');
+  }, 120_000);
   const codexProject = () => {
     const p = project([task('CXU', { client: 'codex', class: 'U', content_min: 100, done_when: 'node -v' }), task('CXK', { client: 'codex', content_min: 100, done_when: 'node -v' })]);
     const launch = [process.execPath, '-e', "console.log(JSON.stringify({sessionId:'cx-1'}))"];
