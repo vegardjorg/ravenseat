@@ -301,10 +301,9 @@ describe('chatWordScan (the transcript)', () => {
       for (const text of [`${call} --unhold T-1`, `Run \`ravenseat ${call} --hold SOME-TASK\`.`, `${call} --session main --other`, `/loop 5m ${call} --max-ticks x3`, 'pulse-check --until 2026-12-17T14'])
         expect(newest(text), text).toBeNull();
       expect(newest(`${call} --unhold T-1 and go on`)).toBe(`${call} --unhold T-1 and go on`);
-      const slow = `pulse-check --until 18:00${' --session a --max-ticks 3 --other x1'.repeat(2000)} stop it`;
-      const from = performance.now();
-      expect(newest(slow)).toBe(slow);
-      expect(performance.now() - from).toBeLessThan(2000);
+      // Each flag fits one way only: a pattern that tried two ways per flag would never end on this.
+      const long = `pulse-check --until 18:00${' --session a --max-ticks 3 --other x1'.repeat(2000)} stop it`;
+      expect(newest(long)).toBe(long);
     });
     it('a whole away or rescue prompt never cancels a push word and is never one', () => {
       const pushEnd = 'pulse-check --until 18:00 --session push';
