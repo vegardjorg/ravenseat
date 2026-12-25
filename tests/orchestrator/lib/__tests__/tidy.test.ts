@@ -1102,6 +1102,17 @@ describe('ravenseat tidy: stale state files and the age of a worktree (TIDY-STAL
 describe('ravenseat tidy --scratch: recorded scratch entries of tasks finished over 7 days ago (TIDY-SCRATCH-1)', () => {
   const DAY = 24 * 3600e3;
 
+  /** Sets the time of a folder and everything in it (never through a link): the entries are as old as their task. */
+  const ageScratch = (dir: string, ms: number) => {
+    for (const n of fs.readdirSync(dir)) {
+      const p = path.join(dir, n);
+      const st = fs.lstatSync(p);
+      if (st.isDirectory()) ageScratch(p, ms);
+      else if (st.isFile()) fs.utimesSync(p, new Date(ms), new Date(ms));
+    }
+    fs.utimesSync(dir, new Date(ms), new Date(ms));
+  };
+
   /** A scratchpad root with entries of several tasks, a second root, and a shared folder a link points to. */
   const plantScratch = () => {
     const top = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-tidy-scratch-')));
@@ -1122,6 +1133,7 @@ describe('ravenseat tidy --scratch: recorded scratch entries of tasks finished o
     // A link named like a task entry is never a scratch entry, and its target is never touched.
     link(path.join(root, 'OLD-1-r1'), shared);
     const now = Date.now();
+    for (const at of [root, other]) ageScratch(at, now - 8 * DAY);
     const iso = (ms: number) => new Date(ms).toISOString();
     const tasks = [
       { id: 'OLD-1', status: 'done', done: iso(now - 8 * DAY), scratchpad: root },
@@ -1175,6 +1187,7 @@ describe('ravenseat tidy --scratch: recorded scratch entries of tasks finished o
     for (const r of [main, work]) for (const n of ['OLD-1', 'OLD-1-r2', 'NEW-1', 'RUN-1', 'STRAY-1', 'OLD-1-r9']) fs.mkdirSync(path.join(r, n), { recursive: true });
     fs.writeFileSync(path.join(work, 'OLD-1', 'gates.log'), 'x\n');
     link(path.join(work, 'OLD-1-r1'), s.shared);
+    for (const r of [main, work]) ageScratch(r, s.now - 8 * DAY);
     const paths = (scratchpad: string) =>
       T.scratchCandidates({ tasks: s.tasks.map((o) => ({ ...o, scratchpad })), terminalSince: s.terminalSince, now: s.now, at }).map((x: { path: string }) => x.path).sort();
     const own = [main, work].flatMap((r) => ['OLD-1', 'OLD-1-r2'].map((n) => path.join(r, n))).sort();
@@ -1192,10 +1205,65 @@ describe('ravenseat tidy --scratch: recorded scratch entries of tasks finished o
     const s = plantScratch();
     const found = T.scratchCandidates({ tasks: s.tasks, terminalSince: s.terminalSince, now: s.now });
     link(path.join(s.root, 'OLD-1', 'nm'), s.shared);
+    ageScratch(path.join(s.root, 'OLD-1'), s.now - 8 * DAY); // the link rule alone
     const r = T.removeScratch(found);
     expect(r.skipped.map((x: { name: string }) => x.name)).toEqual(['OLD-1']);
     expect(r.skipped[0].reason).toMatch(/another link inside: nm/);
     expect(fs.existsSync(path.join(s.shared, 'sentinel.txt'))).toBe(true);
+  });
+
+  it('TEMP-ROOT-1: an entry that changed within 7 days stays, whatever the queue says of its task, also when it changed after the list was made', () => {
+    const s = plantScratch();
+    const names = (found: { name: string }[]) => found.map((x) => x.name).sort();
+    const list = () => T.scratchCandidates({ tasks: s.tasks, terminalSince: s.terminalSince, now: s.now });
+    const at = (ms: number, ...rel: string[]) => fs.utimesSync(path.join(s.root, ...rel), new Date(ms), new Date(ms));
+    at(s.now - 6 * DAY, 'OLD-1', 'notes.md'); // a file in the folder
+    at(s.now - DAY, 'prompt-OLD-1.md'); // the file itself
+    at(s.now - DAY, 'CAN-1'); // a new, still empty folder has only its own time
+    const found = list();
+    expect(names(found)).toEqual(['OLD-1-r2', 'fix-OLD-1-r1.md', 'prompt-OLD-1-r2.md', 'rev-OLD-1']);
+    fs.writeFileSync(path.join(s.root, 'OLD-1-r2', 'notes.md'), 'a live agent wrote this\n');
+    const r = T.removeScratch(found);
+    expect(names(r.removed)).toEqual(['fix-OLD-1-r1.md', 'prompt-OLD-1-r2.md', 'rev-OLD-1']);
+    expect(r.skipped).toEqual([expect.objectContaining({ name: 'OLD-1-r2', reason: 'changed within the last 7 days' })]);
+    for (const n of ['OLD-1', 'OLD-1-r2', 'CAN-1']) expect(fs.existsSync(path.join(s.root, n)), n).toBe(true);
+  });
+
+  it('TEMP-ROOT-1: a temp work root, or its queue-track parent, that is a link is skipped with one line, and its target survives', () => {
+    const SCR = require('../../../../plugin/scripts/orchestrator/lib/scratchRoots.js');
+    for (const linked of ['root', 'parent']) {
+      const s = plantScratch();
+      const at = { folder: path.join(s.top, 'data'), gitRoot: path.join(s.top, 'repo'), tmpdir: s.top, uid: null };
+      const main = SCR.defaultScratch(at.folder);
+      const work = SCR.tempRunFolder(at);
+      const target = path.join(s.top, 'elsewhere');
+      const real = linked === 'root' ? target : path.join(target, path.basename(work));
+      for (const d of [path.join(main, 'OLD-1'), path.join(real, 'OLD-1')]) fs.mkdirSync(d, { recursive: true });
+      for (const d of [main, target]) ageScratch(d, s.now - 8 * DAY);
+      if (linked === 'root') fs.mkdirSync(path.dirname(work));
+      link(linked === 'root' ? work : path.dirname(work), target);
+      const lines: string[] = [];
+      const tasks = ['OLD-1', 'CAN-1'].map((id) => ({ ...s.tasks.find((o) => o.id === id), scratchpad: main }));
+      const found = T.scratchCandidates({ tasks, terminalSince: s.terminalSince, now: s.now, at, note: (l: string) => lines.push(l) });
+      expect(found.map((x: { path: string }) => x.path), linked).toEqual([path.join(main, 'OLD-1')]);
+      expect(lines, linked).toEqual([expect.stringMatching(/^Skipped the temp work folder .*: it, or the folder above it, is a link\.$/)]);
+      T.removeScratch(found);
+      expect(fs.existsSync(path.join(real, 'OLD-1')), linked).toBe(true);
+    }
+  });
+
+  it('TEMP-ROOT-1: queue.json cannot be read: --scratch --apply deletes nothing and says why, also with the tasks in the archive', () => {
+    const p = project();
+    const s = plantScratch();
+    fs.writeFileSync(path.join(p.data, 'queue-archive.json'), JSON.stringify({ tasks: s.tasks.filter((o) => o.id === 'OLD-1') }));
+    for (const text of ['{"tasks": [', '{"tasks": {}}', null]) {
+      if (text === null) fs.rmSync(path.join(p.data, 'queue.json'));
+      else fs.writeFileSync(path.join(p.data, 'queue.json'), text);
+      const r = p.cli('--scratch', '--apply');
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toMatch(/Nothing was removed: .*queue\.json cannot be read/);
+      for (const n of removable) expect(fs.existsSync(path.join(s.root, n)), n).toBe(true);
+    }
   });
 
   it('through the command: dry by default, --apply removes', () => {

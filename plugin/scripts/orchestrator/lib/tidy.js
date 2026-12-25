@@ -1500,6 +1500,8 @@ function tidyWorktree(target, o) {
  * better (the longest matching id wins: prompt-KS-S3-1.md is KS-S3-1's, not KS-S3's), never a link, never an entry of a
  * task with any open record, and only when the task is done or cancelled since more than SCRATCH_MIN_AGE_DAYS: the
  * latest of queue.terminal_since[id], o.done and o.archived_at (no known time keeps it).
+ * TEMP-ROOT-1: the record can be wrong about a live task, so an entry that changed within the same days stays too
+ * (scratchChanged, asked again right before the delete), and a temp work root that is a link is skipped with one line.
  */
 const SCRATCH_MIN_AGE_DAYS = 7;
 const DAY_MS = 24 * 3600e3;
@@ -1525,11 +1527,26 @@ function finishedAtMs(o, terminalSince = {}) {
 }
 
 /**
+ * TEMP-ROOT-1: did this scratch entry change at or after `since` (ms)? Its own time counts (a new, still empty folder has
+ * no other), and for a folder every file in it, however many, also in a .git folder at its top. An entry that cannot be
+ * looked at counts as changed.
+ */
+function scratchChanged(p, kind, since) {
+  try {
+    if (fs.lstatSync(p).mtimeMs >= since) return true;
+  } catch {
+    return true;
+  }
+  return kind === 'folder' && [p, path.join(p, '.git')].some((d) => lastChangedMs(d, { since, cap: Infinity }) >= since);
+}
+
+/**
  * The scratch entries tidy --scratch would remove (read only). o: { tasks (the queue with its archive), terminalSince
  * (queue.terminal_since), now, minAgeDays = 7, sizes = true, at (lib/scratchRoots.js; default: this
- * project's) }. Returns [{ task, status, finishedAt, root, path, name, kind, bytes, capped }].
+ * project's), note (gets the line of a skipped temp work root) }. Returns [{ task, status, finishedAt, root, path, name,
+ * kind, bytes, capped }].
  */
-function scratchCandidates({ tasks = [], terminalSince = {}, now = Date.now(), minAgeDays = SCRATCH_MIN_AGE_DAYS, sizes = true, at: scratchAt = null } = {}) {
+function scratchCandidates({ tasks = [], terminalSince = {}, now = Date.now(), minAgeDays = SCRATCH_MIN_AGE_DAYS, sizes = true, at: scratchAt = null, note = () => {} } = {}) {
   const byId = new Map();
   const open = new Set();
   for (const o of Array.isArray(tasks) ? tasks : []) {
@@ -1565,6 +1582,12 @@ function scratchCandidates({ tasks = [], terminalSince = {}, now = Date.now(), m
     for (const root of rootsOf(o.scratchpad.trim())) {
       if (path.parse(root).root === root) continue; // a drive root is never a scratchpad root
       if (!listing.has(root)) {
+        // The temp work root is the one withWorkRoot added: the named scratchpad may be a link, as before.
+        if (root !== path.resolve(o.scratchpad.trim()) && [root, path.dirname(root)].some((p) => linkType(p) === 'link')) {
+          listing.set(root, []);
+          note(`Skipped the temp work folder ${root}: it, or the folder above it, is a link.`);
+          continue;
+        }
         try {
           listing.set(root, fs.readdirSync(root));
         } catch {
@@ -1578,6 +1601,7 @@ function scratchCandidates({ tasks = [], terminalSince = {}, now = Date.now(), m
         const p = path.join(root, name);
         if (linkType(p) !== hit[1] || seen.has(p.toLowerCase())) continue;
         seen.add(p.toLowerCase());
+        if (scratchChanged(p, hit[1], now - days * DAY_MS)) continue;
         let size = { bytes: 0, capped: false };
         if (sizes) {
           if (hit[1] === 'folder') size = folderSize(p);
@@ -1598,7 +1622,8 @@ function scratchCandidates({ tasks = [], terminalSince = {}, now = Date.now(), m
 
 /**
  * Removes the entries scratchCandidates found. A folder goes through removeFolderSafely with no allowed link (any link
- * inside keeps it, named); a file only while it is still a plain file. Returns { removed: [x], skipped: [{ ...x, reason }] }.
+ * inside keeps it, named); a file only while it is still a plain file. One that changed since the list was made stays.
+ * Returns { removed: [x], skipped: [{ ...x, reason }] }.
  */
 function removeScratch(found) {
   const removed = [];
@@ -1608,6 +1633,10 @@ function removeScratch(found) {
     if (t === 'missing') continue;
     if (t !== x.kind) {
       skipped.push({ ...x, reason: `is a ${t} now, not a ${x.kind}` });
+      continue;
+    }
+    if (scratchChanged(x.path, x.kind, Date.now() - SCRATCH_MIN_AGE_DAYS * DAY_MS)) {
+      skipped.push({ ...x, reason: `changed within the last ${SCRATCH_MIN_AGE_DAYS} days` });
       continue;
     }
     if (x.kind === 'folder') {

@@ -53,11 +53,11 @@ function tasks() {
  * TIDY-STALE-1: the tasks a merge-state file is judged by: the queue and its archive (a task done long ago is archived;
  * its leftover file is still a leftover). A broken archive means the queue alone (the file of an unknown task stays).
  */
-function stateTasks() {
+function stateTasks(list = tasks()) {
   try {
-    return require('./lib/queueArchive.js').withArchive({ tasks: tasks() }, FOLDER).tasks ?? [];
+    return require('./lib/queueArchive.js').withArchive({ tasks: list }, FOLDER).tasks ?? [];
   } catch {
-    return tasks();
+    return list;
   }
 }
 
@@ -167,23 +167,24 @@ function tidyOne(target, execute, unlockAgentLocked = false) {
   process.exit(1);
 }
 
-/** queue.terminal_since (when each finished task was first seen finished); a missing or broken file means none. */
-function terminalSince() {
-  try {
-    const t = JSON.parse(fs.readFileSync(FILE, 'utf8')).terminal_since;
-    return t && typeof t === 'object' ? t : {};
-  } catch {
-    return {};
-  }
-}
-
 /**
  * TIDY-SCRATCH-1: --scratch [--apply]. Read only by default: the recorded scratch entries of tasks done or cancelled
- * more than 7 days ago, with sizes (lib/tidy.js scratchCandidates). --apply removes them, no question: the list is
- * rule-bound and the flag is the choice.
+ * more than 7 days ago and not changed since then, with sizes (lib/tidy.js scratchCandidates). --apply removes them, no
+ * question: the list is rule-bound and the flag is the choice. TEMP-ROOT-1: without a readable queue.json the open tasks
+ * are not known, and the archive alone would give their folders away, so nothing is listed or removed (exit 1).
  */
 function tidyScratch(apply) {
-  const found = T.scratchCandidates({ tasks: stateTasks(), terminalSince: terminalSince() });
+  let queue;
+  try {
+    queue = require('./lib/stateFile.js').parseJson(fs.readFileSync(FILE, 'utf8'));
+    if (!Array.isArray(queue?.tasks)) throw new Error('it has no task list');
+  } catch (e) {
+    console.error(`Nothing was removed: ${FILE} cannot be read (${e?.code ?? e?.message ?? e}), so the tasks that still use a folder are not known.`);
+    process.exitCode = 1;
+    return;
+  }
+  const since = queue.terminal_since;
+  const found = T.scratchCandidates({ tasks: stateTasks(queue.tasks), terminalSince: since && typeof since === 'object' ? since : {}, note: (line) => console.log(line) });
   const total = found.reduce((n, x) => n + x.bytes, 0);
   console.log(`Scratch entries of tasks done or cancelled more than ${T.SCRATCH_MIN_AGE_DAYS} days ago: ${found.length} (${T.sizeText(total, found.some((x) => x.capped))})`);
   for (const x of found) console.log(`  ${x.path} (${x.kind}, ${T.sizeText(x.bytes, x.capped)}; task ${x.task} ${x.status} ${x.finishedAt.slice(0, 10)})`);

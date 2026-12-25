@@ -57,9 +57,14 @@ function ownRunFolder(name, { tmpdir = os.tmpdir(), uid = process.getuid?.() ?? 
   return make ? fsImpl.mkdtempSync(path.join(tmpdir, 'queue-track-')) : null;
 }
 
-/** The temp folder for this project's work folders, one per project. */
-const tempRunFolder = ({ gitRoot, ...o }) =>
-  ownRunFolder(`${path.basename(gitRoot)}-${createHash('sha256').update(path.resolve(gitRoot)).digest('hex').slice(0, 8)}`, o);
+/**
+ * The temp folder for this project's work folders, one per project. TEMP-ROOT-1: the drive letter counts as a capital one,
+ * so a process started in c:\ and one in C:\ have the same folder.
+ */
+const tempRunFolder = ({ gitRoot, ...o }) => {
+  const root = path.resolve(gitRoot).replace(/^[a-z]:/, (drive) => drive.toUpperCase());
+  return ownRunFolder(`${path.basename(gitRoot)}-${createHash('sha256').update(root).digest('hex').slice(0, 8)}`, o);
+};
 
 /**
  * The root of the tracks' own work folders (<root>/<id>/, the mission's <folder>) for a scratchpad root. Claude Code
@@ -77,15 +82,26 @@ function withWorkRoot(roots, at) {
 }
 
 /**
- * The roots where a round's prompt may be, for prepare-track, which is given the work root. With the default scratchpad
- * (saved on the task, or `root` is the temp work root) only the data folder: every track can write in the work root, so a
- * prompt there can be another track's. Otherwise the root itself, then the default scratchpad.
+ * Is `root` a folder ownRunFolder gives: one in <temp>/queue-track, or <temp>/queue-track-<random>? By its place, not its
+ * name in full, so a work folder made with another spelling of the project's path is one too.
+ */
+function isTempRunFolder(root, { tmpdir = os.tmpdir() } = {}) {
+  const { samePath } = require('./projectRoot.js');
+  const parent = path.dirname(path.resolve(root));
+  return samePath(parent, path.join(tmpdir, 'queue-track')) || (samePath(parent, tmpdir) && /^queue-track-[A-Za-z0-9]+$/.test(path.basename(root)));
+}
+
+/**
+ * The roots where a round's prompt may be, for prepare-track, which is given the work root: the root itself, then the
+ * default scratchpad. Not a temp work folder: every track can write there, so a prompt in it can be another track's. The
+ * same for <temp>/queue-track itself (prepare-track with no --scratchpad) when the task has the default scratchpad saved.
+ * TEMP-ROOT-1: any other root counts whatever is saved, since `resume --scratchpad X` does not save X.
  */
 function promptRoots(root, saved, at) {
   const kept = defaultScratch(at.folder);
-  const work = tempRunFolder({ ...at, make: false });
-  const ours = isDefaultScratch(saved, at.folder) || (work != null && require('./projectRoot.js').samePath(root, work));
-  return ours ? [kept] : [root, kept];
+  const { samePath } = require('./projectRoot.js');
+  const shared = isDefaultScratch(saved, at.folder) && samePath(root, path.join(at.tmpdir ?? os.tmpdir(), 'queue-track'));
+  return shared || isTempRunFolder(root, at) || samePath(root, kept) ? [kept] : [root, kept];
 }
 
 /** The same path under another root, or null when `file` is not inside `from`. */

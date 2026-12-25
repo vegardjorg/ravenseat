@@ -77,6 +77,13 @@ describe('the work folders of the tracks', () => {
     expect(T.workRootFor(TEMP_SCRATCH, o)).toBe(TEMP_SCRATCH);
   });
 
+  // Only Windows has drive letters: elsewhere "c:\x" is a relative name.
+  it.runIf(process.platform === 'win32')('TEMP-ROOT-1: a small and a capital drive letter give the same folder', () => {
+    const at = (gitRoot: string) => SCR.tempRunFolder({ ...o, gitRoot });
+    expect(at('c:\\work\\repo')).toBe(at('C:\\work\\repo'));
+    expect(at('d:\\work\\repo')).not.toBe(at('C:\\work\\repo'));
+  });
+
   it('a report is looked for in the work root too, only when the default scratchpad is one of the roots', () => {
     const root = T.workRootFor(T.DEFAULT_SCRATCH, o);
     expect(T.withWorkRoot([T.DEFAULT_SCRATCH, null], o)).toEqual([root, T.DEFAULT_SCRATCH]);
@@ -106,6 +113,18 @@ describe('where the prompt of a round is read', () => {
 
   it('only the data folder when the task has the default scratchpad saved, also for a work root with a random name', () => {
     expect(SCR.promptRoots(path.join(tmp, 'queue-track-Ab12'), main, at)).toEqual([main]);
+  });
+
+  it('TEMP-ROOT-1: a task saved with the default scratchpad and resumed with another one: that one first, so its finding references are found', () => {
+    expect(SCR.promptRoots(TEMP_SCRATCH, main, at)).toEqual([TEMP_SCRATCH, main]);
+    expect(SCR.promptRoots(main, main, at)).toEqual([main]);
+  });
+
+  it('TEMP-ROOT-1: never a folder other tracks write in, also one in the shared parent or with a random name and nothing saved', () => {
+    const family = path.join(tmp, 'queue-track');
+    for (const root of [path.join(family, 'repo-0a1b2c3d'), path.join(tmp, 'queue-track-Ab12Cd')]) expect(SCR.promptRoots(root, null, at), root).toEqual([main]);
+    expect(SCR.promptRoots(family, main, at)).toEqual([main]);
+    expect(SCR.promptRoots(family, null, at)).toEqual([family, main]); // prepare-track with no --scratchpad, as before
   });
 
   it('a named scratchpad first, as before', () => {
