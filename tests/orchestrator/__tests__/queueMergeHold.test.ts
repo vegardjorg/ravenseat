@@ -158,6 +158,18 @@ describe('ravenseat pause --merges', () => {
     expect(p.queue().merge_hold).toBeTruthy();
   });
 
+  it('the fill after a finished merge --resume is not held either: it marks the next task running', () => {
+    const p = project([inReview('A'), task('T1')]);
+    p.g(['branch', 'queue/A']);
+    p.run('pause', '--merges', '--reason', 'proof run');
+    expect(p.run('merge', 'A', '--scratchpad', p.scratch).code).toBe(EXIT_HELD);
+    const r = p.run('merge', 'A', '--resume');
+    expect(r.all).not.toContain('MERGE HOLD');
+    expect(r.all).toMatch(/fill: FILLED 1 track/);
+    expect(p.queue().tasks.find((o: Task) => o.id === 'T1').status).toBe('running');
+    expect(p.queue().merge_hold).toBeTruthy();
+  });
+
   it('pause --merges --off lifts it: merge is no longer held; off again says so', () => {
     const p = project([inReview('A')]);
     p.g(['branch', 'queue/A']);

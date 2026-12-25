@@ -112,6 +112,25 @@ function moved(file, from, to) {
 }
 
 /**
+ * Where keepCopies put the copy of `file`, a result file in a temp work root, or null. Also when that work root is gone
+ * (a reboot cleared the temp folder): then the owner check of tempRunFolder finds nothing where users share the temp
+ * folder (Linux, macOS), so the work root is the nearest folder above the file that ownRunFolder can give (isTempRunFolder:
+ * <temp>/queue-track/<name>, or <temp>/queue-track-<random>). Only a path: nothing in the temp folder is read.
+ * @param {string|null|undefined} file
+ * @param {{ folder: string, gitRoot: string, tmpdir?: string, uid?: number|null, fsImpl?: object }} at
+ */
+function keptCopyOf(file, at) {
+  if (!file) return null;
+  const to = defaultScratch(at.folder);
+  const now = tempRunFolder({ ...at, make: false });
+  const fromNow = moved(file, now, to);
+  if (fromNow) return fromNow;
+  for (let dir = path.dirname(path.resolve(file)); path.dirname(dir) !== dir; dir = path.dirname(dir))
+    if (isTempRunFolder(dir, at)) return moved(file, dir, to);
+  return null;
+}
+
+/**
  * The files keepCopies copies: the ones findTrackReport (lib/logic/resume.js) reads, report.md being the old name. The names
  * match exactly, so no other file in the default scratchpad is written over.
  */
@@ -155,4 +174,4 @@ function keepCopies(files, { id, from, to, fsImpl = fs }) {
   return warnings;
 }
 
-module.exports = { defaultScratch, isDefaultScratch, ownRunFolder, tempRunFolder, workRootFor, withWorkRoot, promptRoots, moved, keepCopies };
+module.exports = { defaultScratch, isDefaultScratch, ownRunFolder, tempRunFolder, workRootFor, withWorkRoot, promptRoots, moved, keptCopyOf, keepCopies };
