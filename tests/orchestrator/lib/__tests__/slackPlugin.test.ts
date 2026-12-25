@@ -821,6 +821,30 @@ describe('the failure paths', () => {
     expect(p.slack.find('Question Q-1').at(-1).channel).toBe(ROOM);
   });
 
+  it('the token of another app does not wait for the old one; the same token does, also with a state from before this was kept', async () => {
+    const p = await project();
+    p.ask('Q-1');
+    await p.look();
+    p.slack.fail = { status: 429, headers: { 'retry-after': '7200' } };
+    await p.look(5 * MIN);
+    p.slack.fail = null;
+    const { app, ...old } = p.state();
+    expect(app).toMatch(/^[0-9a-f]{16}$/);
+    fs.writeFileSync(p.stateFile, JSON.stringify(old));
+    p.slack.calls.length = 0;
+    p.ask('Q-2');
+    await p.look(5 * MIN);
+    expect(p.slack.calls).toEqual([]);
+    expect(p.state().app).toBe(app);
+    p.slack.token = p.env.SLACK_BOT_TOKEN = ['xoxb', 'fake', 'other-app'].join('-');
+    const idle = { schema: 'ravenseat.hook.v1', event: 'queue.idle', counts: {} };
+    expect((await p.plugin(idle)).out.note).toBe('slack: message sent'); // before the reader has looked
+    await p.look(6 * MIN);
+    expect(p.slack.question('Q-2')).toBeDefined();
+    expect(p.state()).toMatchObject({ notBefore: 0, limited: null });
+    expect(fs.readFileSync(p.stateFile, 'utf8')).not.toContain('other-app');
+  });
+
   it('SLACK-API-FIX-1: the line about a wrong token says that the background reader must be restarted, and never holds the token', async () => {
     const p = await project();
     p.slack.fail = { body: { error: 'invalid_auth', needed: TOKEN } };

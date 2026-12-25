@@ -144,6 +144,31 @@ describe('the bundle holds no task text (acceptance 2)', () => {
     expect(bundle.versions.claudeCode).toBe('2.1.0');
   });
 
+  // JIRA-LINES-REST-1: one look of a plugin writes a row per line, all with the same time.
+  describe('one look of a plugin is one run', () => {
+    const row = (time: string | undefined, more = {}) => ({ ...(time ? { time } : {}), event: 'events', hook: 'jira', result: 'crashed', exit: 1, ms: 200, ...more });
+    const hooksOf = (hookRows: object[]) => DB.buildBundle({ home: HOME, hookRows }).bundle.hooks;
+    const T1 = '2026-12-25T07:00:00.000Z';
+    const T2 = '2026-12-25T07:05:00.000Z';
+
+    it('a look that wrote 40 rows is counted as one failed run', () => {
+      const rows = Array.from({ length: 40 }, (_, k) => row(T1, { stderr: `jira: line ${k}` }));
+      expect(hooksOf(rows)).toEqual([{ hook: 'jira', event: 'events', runs: 1, failed: 1, avgMs: 200, maxMs: 200 }]);
+    });
+
+    it('two looks at different times are counted as two runs, and the average is per run', () => {
+      expect(hooksOf([row(T1), row(T1), row(T1), row(T2, { ms: 400 })])).toEqual([{ hook: 'jira', event: 'events', runs: 2, failed: 2, avgMs: 300, maxMs: 400 }]);
+    });
+
+    it('two hooks at the same time are a run each', () => {
+      expect(hooksOf([row(T1), row(T1, { hook: 'linear' })]).map((h: { runs: number }) => h.runs)).toEqual([1, 1]);
+    });
+
+    it('a row without a time, or with one that is no date, is a run of its own', () => {
+      expect(hooksOf([row(undefined), row(undefined), row('t'), row('t')])[0]).toMatchObject({ runs: 4, failed: 4 });
+    });
+  });
+
   it('keeps only the last 50 time-log rows', () => {
     const i = input();
     i.timeRows = Array.from({ length: 80 }, (_, k) => ({ event: 'done', agent_type: 'reviewer', duration_s: k }));

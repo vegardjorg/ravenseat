@@ -4,7 +4,6 @@
 // One owner question used to look and read differently in four places. Now every surface draws it from here, with the
 // words from the one word table (lib/queueDecisions.js QUESTION_WORDS) and the item from QueueDecisions.questionItem:
 //   - the Decisions room (board/decide.js): the full card, and the answer buttons on every other card too,
-//   - Plans > Decisions (plans/legal.js): the recommendation, why it is asked, the same buttons and text field,
 //   - the Plans overview (plans/overview.js): one compact row per question.
 // So the type names, the order of the choices (as written: the number on a button is the --choice number), the
 // recommended one ("As recommended", filled) and the button words are the same wherever the owner answers.
@@ -517,9 +516,9 @@ function questionRow(item, { meta = [], onOpen } = {}) {
   );
 }
 
-// The Plans scripts (plans/legal.js, plans/overview.js) draw owner questions through this.
+// The Plans overview (plans/overview.js) draws owner questions through this.
 window.QueueQuestion = {
-  /** A Plans > Decisions row (queuePlan.ownerDecisions) as the decision item the Decisions room draws. */
+  /** A row of queuePlan.ownerDecisions as the decision item the Decisions room draws. */
   fromPlan: (row) => QD()?.fromPlanDecision(row) ?? null,
   head: questionHead,
   body: questionBody,

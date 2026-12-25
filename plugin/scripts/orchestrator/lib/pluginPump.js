@@ -286,8 +286,23 @@ const isPos = (p) => p !== null && typeof p === 'object' && (p.head === null || 
 /** A cursor is what lib/pluginInbox.js takes as one: null, a whole number or a short text. */
 const okCursor = (cursor) => cursor !== undefined && IB.readInbox({ inbox: [], cursor }).problem === null;
 
-/** What a log row says went wrong, as a short hash. A time in it does not count: a wait that is asked for again has a new one. */
-const causeOf = (row) => sha(`${row.result} ${row.exit} ${(row.stderr ?? row.reason ?? '').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '')}`).slice(0, 12);
+/**
+ * What changes in a refusal that is otherwise the same: a time, a process number, and a number with a time unit ("30 s", "5 min").
+ * An issue key, an HTTP code and a count are part of the cause: a number after a letter, "-" or "." is left alone, and so is one without a unit.
+ */
+const CHANGING = /\d{4}-\d\d-\d\dT[\d:.]+Z|\bpid[ :=]*\d+|(?<![\w.-])\d+(?:\.\d+)? ?(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hours?|d|days?)\b/g;
+/** A plugin cuts what it quotes at 200 characters or later, and hooks.log at 300: a longer number before the cut moves the end of the line. */
+const CUT_FROM = 200;
+const CUT_KEEP = 150;
+/**
+ * What a log row says went wrong, as a short hash, without what changes from look to look. Of a line with such a part that is long enough to
+ * have been cut, only the start counts, since its end moves with the length of the numbers.
+ */
+function causeOf(row) {
+  const text = row.stderr ?? row.reason ?? '';
+  const same = text.replace(CHANGING, '');
+  return sha(`${row.result} ${row.exit} ${same !== text && text.length >= CUT_FROM ? same.slice(0, CUT_KEEP) : same}`).slice(0, 12);
+}
 
 /**
  * The saved place of a plugin on a timer: { cursor, at, downAt, fails }. at: its last look; downAt: since when its service does not

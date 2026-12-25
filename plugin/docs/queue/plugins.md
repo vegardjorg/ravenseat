@@ -147,6 +147,8 @@ label, and `LINEAR_TEAM_ID` reads one team only. Two projects that use the same 
   one line in `hooks.log`, and is then tried again about once an hour.
 - An issue that always fails to move does not stop the others. After 5 failed looks (about 25 minutes) one line in `hooks.log` names it,
   and it is then tried once an hour. When Linear itself says no to the move, it is not tried again until the task gets another status.
+- A refusal quoted in `hooks.log` hides words from the issue's title only when they stand there whole, in the same case, and are longer
+  than 3 characters.
 - Not yet tried against the real Linear. Only that can show if its filters and states work as Linear's published schema says,
   and how it reports a wrong key and its rate limit. If your first look fails, `hooks.log` says why.
 - **Use `linear` or `linear-sync`, not both.** `linear` makes tasks from issues, `linear-sync` makes issues from tasks. With both
@@ -190,6 +192,8 @@ task, such as `JIRA-ENG-12`. Everyone makes their own token, for their own site:
   Jira can refuse a step, for example because a field must be filled in. To done the plugin tries no other step, so a finished
   task does not end as "Won't do" for that reason: the issue stays, and you move it by hand. To in progress it tries the next one.
   The line about a refused step names up to three fields that Jira complained about, by their key.
+- A refusal quoted in `hooks.log` hides words from the issue's title only when they stand there whole, in the same case, and are longer
+  than 3 characters.
 - **A cancelled task leaves its issue where it is**, because Jira has no category for cancelled. One line in `hooks.log` says so, unless
   it was a proposal you turned down. An issue that someone else moved to done is left alone too.
 - When the task is packed into a batch or folded into another task, the issue follows that one.
@@ -335,7 +339,7 @@ message, with a number or your own words, and that is your answer. Make your own
 - **Everyone makes their own app.** To read replies and history, Slack gives an app 50 calls a minute or more in the workspace it
   was made in, but only 1 call a minute and 15 messages in any other. So do not share yours. Two projects with one app share the
   limit: make one each. When you change to the token of another app, which cannot read the old messages, the open
-  questions are sent again: reply to the newest.
+  questions are sent again: reply to the newest. A wait that Slack asked the old app for does not hold the new one.
 - **Only you.** Replies from others in the channel change nothing and get no answer. What an app writes, also this one, is never read
   as an answer. What an answer from a chat can do, and what is left for the board: see [Answers from a chat](#answers-from-a-chat).
 - Only the threads of open questions are read, and the pairing message while nobody is paired. A message you write outside a thread
@@ -422,7 +426,8 @@ and run `ravenseat plugins enable ntfy`. A password manager can make the name: 3
   When a text still waits after three tries, a count is sent. Until then the texts are in `.ravenseat/ntfy/`, which git ignores. The topic's
   name is never written there, only a hash of its address.
 - **It replaces `ntfy-owner-needed`**, which still works. With both on, `ravenseat plugins` warns you.
-- `ravenseat plugins test ntfy` sends a real ping with a count. With the texts on it sends nothing: let the queue ask you a question instead.
+- `ravenseat plugins test ntfy` sends a real ping with a count. With the texts on, it sends nothing once the background reader sends them:
+  let the queue ask you a question instead. Before the reader's first events, or when a text still waits after three tries, it sends a count.
 - Not yet tried against the real ntfy.
 
 ## The folder

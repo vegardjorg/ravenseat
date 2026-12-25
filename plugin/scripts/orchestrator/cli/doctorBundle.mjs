@@ -114,17 +114,32 @@ function timeRow(r) {
   };
 }
 
-/** The user hooks per name and event: runs, failed runs, average and highest latency (ms). No note, stderr or reason. */
+/**
+ * The user hooks per name and event: runs, failed runs, average and highest latency (ms). No note, stderr or reason.
+ * One look of a plugin writes a row per line, all with the same time: those rows are one run. A row without a time is its own.
+ */
 function hookStats(rows) {
   if (!Array.isArray(rows) || !rows.length) return null;
   const by = new Map();
+  const seen = new Map(); // a run -> did it fail
   for (const r of rows) {
     if (!r || typeof r.hook !== 'string') continue;
     const key = `${r.hook}\u0000${r.event ?? ''}`;
     const x = by.get(key) ?? { hook: r.hook, event: typeof r.event === 'string' ? r.event : null, runs: 0, failed: 0, total: 0, maxMs: 0 };
+    const failed = Boolean(r.result && r.result !== 'ok');
+    const at = Date.parse(r.time);
+    if (Number.isFinite(at)) {
+      const run = `${key}\u0000${at}`;
+      const before = seen.get(run);
+      seen.set(run, failed || before === true);
+      if (before !== undefined) {
+        if (failed && !before) x.failed += 1;
+        continue;
+      }
+    }
     const ms = num(r.ms) ?? 0;
     x.runs += 1;
-    if (r.result && r.result !== 'ok') x.failed += 1;
+    if (failed) x.failed += 1;
     x.total += ms;
     x.maxMs = Math.max(x.maxMs, ms);
     by.set(key, x);
