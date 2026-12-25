@@ -17,14 +17,14 @@
 // Temporary queues and repos only (QUEUE_FOLDER, QUEUE_GIT). Never the main repo.
 // =============================================================
 
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
-import { seedQueue } from '../../__tests__/helpers/seedQueue';
+import { QUEUE, batchProject, cleanEnv, spawnAsync, tempRepo, registerTempCleanup } from '../../__tests__/helpers/batchProject';
 
 const require = createRequire(import.meta.url);
 const BM = require('../../../../plugin/scripts/orchestrator/lib/batchMerge.js');
@@ -34,38 +34,10 @@ const { pidAlive } = require('../../../../plugin/scripts/orchestrator/lib/pidIde
 const GATES = { quick: ['node check.js'] };
 const SETUP = GE.setupHash(GATES);
 
-const QUEUE = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
-const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', '-c', 'core.autocrlf=false'];
-
-const temporary: string[] = [];
-afterAll(() => {
-  for (const m of temporary) {
-    try { fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); } catch { /* left for the OS */ }
-  }
-});
+const temporary = registerTempCleanup();
 afterEach(() => {
   vi.restoreAllMocks();
 });
-
-/**
- * The environment a child gets: the test identity, and none of the caller's GIT_*, QUEUE_* or RAVENSEAT_*. NODE_OPTIONS
- * stays as the run set it, with the hidden-window preload (vitest.config.mjs, lib/hideWindows.cjs): removing it opened a
- * console window for every git and gate child on Windows (TEST-HYGIENE-BUGS-1, audit 18.12 1.5). The read counter is
- * its own --require on argv.
- */
-function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (/^(GIT_|QUEUE_|RAVENSEAT_)/.test(k)) continue;
-    env[k] = v;
-  }
-  return {
-    ...env,
-    GIT_AUTHOR_NAME: 'queue-test', GIT_AUTHOR_EMAIL: 'queue-test@example.invalid',
-    GIT_COMMITTER_NAME: 'queue-test', GIT_COMMITTER_EMAIL: 'queue-test@example.invalid',
-    ...extra,
-  };
-}
 
 /**
  * The preload: counts fs.readFileSync calls per file name (queue.json, gate-evidence.json), and the reads of the time
@@ -139,81 +111,38 @@ type Options = {
 };
 function project(ids: string[], { mode = 'own', dplus = [], red = [], missing = [], deferred = [], merge, runnerText, config = {}, extra = {}, env: more = {} }: Options = {}) {
   const tips: Record<string, string> = {};
-  const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-bm-audit2-')));
-  temporary.push(folder);
-  const repo = path.join(folder, 'repo');
-  fs.mkdirSync(repo);
-  const g = (args: string[]) =>
-    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv({}), windowsHide: true }).trim();
+  const at = tempRepo('queue-bm-audit2-', temporary);
+  const { folder, repo, g } = at;
   g(['init', '-q', '-b', 'develop']);
-  fs.writeFileSync(path.join(repo, 'shared.txt'), 'base\n');
-  g(['add', '--', 'shared.txt']);
-  g(['commit', '-q', '-m', 'start']);
-  const tasks: Record<string, unknown>[] = [];
+  const counts = path.join(folder, 'counts.json');
+  const { tasks, writeQueue, env, find, track } = batchProject(at, {
+    config: { gates: GATES, gateEvidence: { mode }, ...(merge ? { merge } : {}), ...config },
+    runner: runnerText ? runnerText(folder) : "export default () => ({ code: 0, out: 'ALL GREEN' });\n",
+    vars: { BM_AUDIT2_COUNTS: counts, ...more },
+  });
   const entries: Record<string, unknown>[] = [];
-  for (const [n, id] of ids.entries()) {
-    g(['switch', '-q', '-c', `queue/${id}`, 'develop']);
-    fs.writeFileSync(path.join(repo, `${id}.txt`), `${id}\n`);
-    for (const rel of extra[id] ?? []) {
-      fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
-      fs.writeFileSync(path.join(repo, rel), `${id}\n`);
-    }
-    g(['add', '--', `${id}.txt`, ...(extra[id] ?? [])]);
-    g(['commit', '-q', '-m', `feat: ${id}`]);
-    g(['switch', '-q', 'develop']);
-    const tip = g(['rev-parse', `queue/${id}`]);
+  for (const id of ids) {
+    const files = Object.fromEntries([`${id}.txt`, ...(extra[id] ?? [])].map((f) => [f, `${id}\n`]));
+    const tip = track(id, files, { class: dplus.includes(id) ? 'D+' : 'K', owned_files: [`${id}.txt`] });
     tips[id] = tip;
-    tasks.push({
-      id, title: `Task ${id}`, domain: 'dom', class: dplus.includes(id) ? 'D+' : 'K', status: 'review', mission: `The mission for ${id}.`, value: 5,
-      depends_on: [], waiting_on: [], owned_files: [`${id}.txt`], started: '2026-01-01T00:00:00.000Z',
-      delivered: `2026-01-01T00:0${n}:00.000Z`, branch: `queue/${id}`,
-      gate_check: deferred.includes(id) ? { ok: null, state: 'deferred', tip } : { ok: true, tip },
-    });
+    if (deferred.includes(id)) tasks[tasks.length - 1].gate_check = { ok: null, state: 'deferred', tip };
     if (!missing.includes(id))
       entries.push({
         id: `ge-${id}`, sha: tip, kind: 'quick', ok: !red.includes(id), clean: true, setup_hash: SETUP,
         writer: 'orchestrator', commands: GATES.quick, gates: GATES.quick,
       });
   }
-  seedQueue(folder, { tasks, projects: {}, now: '2026-01-01T00:00:00.000Z', extra: { limits: {}, next_migr: 3600 } });
+  writeQueue();
   fs.writeFileSync(path.join(folder, 'gate-evidence.json'), JSON.stringify({ version: 1, entries }));
-  const times = path.join(folder, 'times.jsonl');
-  fs.writeFileSync(times, `${JSON.stringify({ time: '2026-01-01T00:00:00.000Z', event: 'start', label: 'x' })}\n`);
-  const configFile = path.join(folder, 'queue.config.json');
-  fs.writeFileSync(configFile, JSON.stringify({
-    baseBranch: 'develop', gates: GATES, baseGate: { enabled: false }, gateEvidence: { mode },
-    identity: { allow: ['queue-test@example.invalid'] }, ...(merge ? { merge } : {}), ...config,
-  }));
-  const runner = path.join(folder, 'runner.mjs');
-  fs.writeFileSync(runner, runnerText ? runnerText(folder) : "export default () => ({ code: 0, out: 'ALL GREEN' });\n");
+  fs.writeFileSync(path.join(folder, 'times.jsonl'), `${JSON.stringify({ time: '2026-01-01T00:00:00.000Z', event: 'start', label: 'x' })}\n`);
   const preload = path.join(folder, 'count-reads.cjs');
   fs.writeFileSync(preload, PRELOAD);
-  const counts = path.join(folder, 'counts.json');
-  const env = cleanEnv({
-    QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_GIT: repo,
-    QUEUE_TIME_LOG: times, QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
-    QUEUE_LOAD: 'free=100,cpu=5', QUEUE_WAIT: 'off', QUEUE_GATE_QUEUE: 'off', QUEUE_GATE_QUEUE_DIR: path.join(folder, 'gate-queue'),
-    RAVENSEAT_TEST_RUNS_LOG: path.join(folder, 'test-runs.jsonl'), BM_AUDIT2_COUNTS: counts, QUEUE_MERGE_RUNNING: runner,
-    ...more,
-  });
-  const run = (...args: string[]) =>
-    new Promise<{ status: number | null; out: string; stdout: string; counts: Record<string, number> & { diffs?: string[] } }>((resolve) => {
-      fs.rmSync(counts, { force: true });
-      // hermetic-env: env is cleanEnv's, built above
-      const child = spawn(process.execPath, ['--require', preload, QUEUE, ...args], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-      let stdout = '';
-      let stderr = '';
-      const timer = setTimeout(() => child.kill(), 200_000);
-      child.stdout.setEncoding('utf8').on('data', (d: string) => { stdout += d; });
-      child.stderr.setEncoding('utf8').on('data', (d: string) => { stderr += d; });
-      child.on('close', (status) => {
-        clearTimeout(timer);
-        const seen = fs.existsSync(counts) ? JSON.parse(fs.readFileSync(counts, 'utf8')) : {};
-        resolve({ status, out: stdout + stderr, stdout, counts: seen });
-      });
-    });
-  const find = (id: string) =>
-    (JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: Record<string, unknown>[] }).tasks.find((t) => t.id === id);
+  const run = async (...args: string[]) => {
+    fs.rmSync(counts, { force: true });
+    const { status, stdout, stderr } = await spawnAsync(process.execPath, ['--require', preload, QUEUE, ...args], { cwd: repo, env, timeout: 200_000 });
+    const seen = (fs.existsSync(counts) ? JSON.parse(fs.readFileSync(counts, 'utf8')) : {}) as Record<string, number> & { diffs?: string[] };
+    return { status, out: stdout + stderr, stdout, counts: seen };
+  };
   return { run, find, tips, folder, head: () => g(['rev-parse', 'refs/heads/develop']) };
 }
 

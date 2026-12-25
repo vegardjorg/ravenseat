@@ -10,94 +10,33 @@
 // =============================================================
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
+import { ORCH, batchProject, cleanEnv, linesOf, runScript, spawnAsync, tempRepo, registerTempCleanup } from '../../__tests__/helpers/batchProject';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
 const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
 
-type Task = Record<string, unknown> & { id: string; status: string };
-
-const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 /** The temp project's gates, and lines far enough apart for two tracks to change one file without a conflict. */
 const GATES = { quick: ['node check.js'], full: ['node check.js', 'node suite.js'] };
 const LINES = Array.from({ length: 30 }, (_, i) => `line ${i}`);
 const changed = (at: number, text: string) => `${LINES.map((l, i) => (i === at ? text : l)).join('\n')}\n`;
-const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', '-c', 'core.autocrlf=false'];
 
-const temporary: string[] = [];
-afterAll(() => {
-  for (const m of temporary) {
-    try { fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); } catch { /* left for the OS */ }
-  }
-});
-
-function spawnAsync(cmd: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; timeout?: number }) {
-  const { timeout, ...rest } = options;
-  return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
-    // hermetic-env: options.env is required by this helper's signature and goes in through `rest` (every caller passes cleanEnv)
-    const child = spawn(cmd, args, { ...rest, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    const timer = timeout ? setTimeout(() => child.kill(), timeout) : null;
-    child.stdout.setEncoding('utf8').on('data', (d: string) => { stdout += d; });
-    child.stderr.setEncoding('utf8').on('data', (d: string) => { stderr += d; });
-    child.on('error', (e) => { if (timer) clearTimeout(timer); resolve({ status: null, stdout, stderr: stderr + String(e) }); });
-    child.on('close', (status) => { if (timer) clearTimeout(timer); resolve({ status, stdout, stderr }); });
-  });
-}
-
-function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (/^(GIT_|QUEUE_|RAVENSEAT_)/.test(k)) continue;
-    env[k] = v;
-  }
-  return {
-    ...env,
-    GIT_AUTHOR_NAME: 'queue-test',
-    GIT_AUTHOR_EMAIL: 'queue-test@example.invalid',
-    GIT_COMMITTER_NAME: 'queue-test',
-    GIT_COMMITTER_EMAIL: 'queue-test@example.invalid',
-    ...extra,
-  };
-}
+const temporary = registerTempCleanup();
 
 /** A temporary project on develop; the injected gate logs each batch-gate's args and is red on a tip with broken.txt. `realGate`: gates.mjs itself. */
 function project(extra: Record<string, unknown>, { realGate = false } = {}) {
-  const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-bq-')));
-  temporary.push(folder);
-  const repo = path.join(folder, 'repo');
-  fs.mkdirSync(repo);
-  const g = (args: string[]) =>
-    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv({}) }).trim();
+  const at = tempRepo('queue-bq-', temporary);
+  const { folder, repo, g } = at;
   g(['init', '-q', '-b', 'develop']);
-  fs.writeFileSync(path.join(repo, 'shared.txt'), `${LINES.join('\n')}\n`);
-  g(['add', '--', 'shared.txt']);
-  g(['commit', '-q', '-m', 'start']);
-  const tasks: Task[] = [];
-  const writeQueue = () =>
-    seedQueue(folder, { tasks, projects: {}, now: '2026-01-01T00:00:00.000Z', extra: { limits: {}, next_migr: 3600 } });
-  writeQueue();
-  const configFile = path.join(folder, 'queue.config.json');
-  fs.writeFileSync(
-    configFile,
-    JSON.stringify({
-      baseBranch: 'develop', gates: GATES, baseGate: { enabled: false },
-      gateEvidence: { mode: 'off' }, identity: { allow: ['queue-test@example.invalid'] }, ...extra,
-    }),
-  );
   const steps = path.join(folder, 'steps.jsonl');
-  const runnerFile = path.join(folder, 'runner.mjs');
-  fs.writeFileSync(
-    runnerFile,
-    [
+  const runner = [
       "import { spawnSync } from 'node:child_process';",
       "import fs from 'node:fs';",
       'export default ({ step, cmd, tip, args, at, env }) => {',
@@ -125,20 +64,13 @@ function project(extra: Record<string, unknown>, { realGate = false } = {}) {
       "  return { code: 0, out: 'ALL GREEN' };",
       '};',
       '',
-    ].join('\n'),
-  );
-  const env = cleanEnv({
-    QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_GIT: repo,
-    QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
-    QUEUE_LOAD: 'free=100,cpu=5', QUEUE_WAIT: 'off', QUEUE_GATE_QUEUE: 'off', QUEUE_GATE_QUEUE_DIR: path.join(folder, 'gate-queue'),
-    RAVENSEAT_TEST_RUNS_LOG: path.join(folder, 'test-runs.jsonl'), ...(realGate ? {} : { QUEUE_MERGE_RUNNING: runnerFile }),
+  ].join('\n');
+  const { env, run, find, commit, track: inReview } = batchProject(at, {
+    files: { 'shared.txt': `${LINES.join('\n')}\n` }, config: { gates: GATES, ...extra }, runner, injected: !realGate,
   });
+  const nodeWith = (more: Record<string, string>, script: string, ...args: string[]) =>
+    runScript([path.join(ORCH, script), ...args], { env: { ...env, ...more }, cwd: repo, timeout: 200_000 });
   const node = (script: string, ...args: string[]) => nodeWith({}, script, ...args);
-  const nodeWith = async (more: Record<string, string>, script: string, ...args: string[]) => {
-    const r = await spawnAsync(process.execPath, [path.join(ORCH, script), ...args], { env: { ...env, ...more }, cwd: repo, timeout: 200_000 });
-    return { code: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
-  };
-  const run = (...args: string[]) => node('queue.mjs', ...args);
   // BATCH-FAST-1: a trusted green quick run on `tip` in the evidence store (read only with gateEvidence.mode own).
   const entries: Record<string, unknown>[] = [];
   const addGreen = (tip: string, commands: string[]) => {
@@ -149,43 +81,20 @@ function project(extra: Record<string, unknown>, { realGate = false } = {}) {
     fs.writeFileSync(path.join(folder, 'gate-evidence.json'), JSON.stringify({ version: 1, entries }));
   };
   /** A commit on develop itself: the base moves. */
-  const onBase = (file: string, text: string) => {
-    fs.writeFileSync(path.join(repo, file), text);
-    g(['add', '--', file]);
-    g(['commit', '-q', '-m', `base: ${file}`]);
-  };
+  const onBase = (file: string, text: string) => commit({ [file]: text }, `base: ${file}`);
   const stepRuns = (step: string) =>
-    (fs.existsSync(steps) ? fs.readFileSync(steps, 'utf8') : '')
-      .split('\n').filter(Boolean).map((l) => JSON.parse(l) as { step: string; tip: string; args: string[]; gateBase: string | null })
-      .filter((s) => s.step === step);
+    linesOf(steps).map((l) => JSON.parse(l) as { step: string; tip: string; args: string[]; gateBase: string | null }).filter((s) => s.step === step);
   const gateRuns = () => stepRuns('batch-gate');
   const gateArgs = () => gateRuns().map((s) => s.args);
-  const find = (id: string) =>
-    (JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: Task[] }).tasks.find((t) => t.id === id) as Task;
   const track = (id: string, files: Record<string, string>, cls = 'K', { green = GATES.quick, more = {} }: { green?: string[]; more?: Record<string, unknown> } = {}) => {
-    g(['switch', '-q', '-c', `queue/${id}`, 'develop']);
-    for (const [f, text] of Object.entries(files)) {
-      fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true });
-      fs.writeFileSync(path.join(repo, f), text);
-    }
-    g(['add', '--', ...Object.keys(files)]);
-    g(['commit', '-q', '-m', `feat: ${id}`]);
-    g(['switch', '-q', 'develop']);
-    const tip = g(['rev-parse', `queue/${id}`]);
+    const tip = inReview(id, files, { class: cls, ...more });
     addGreen(tip, green);
-    tasks.push({
-      id, title: `Task ${id}`, domain: 'dom', class: cls, status: 'review', mission: `The mission for ${id}.`, value: 5,
-      depends_on: [], waiting_on: [], owned_files: Object.keys(files), started: '2026-01-01T00:00:00.000Z',
-      delivered: `2026-01-01T00:0${tasks.length}:00.000Z`, branch: `queue/${id}`, gate_check: { ok: true, tip }, ...more,
-    } as Task);
-    writeQueue();
     return tip;
   };
   const parkAtGate = (id: string) => fs.writeFileSync(path.join(folder, 'park-at-gate'), id);
   /** The gate layer rows merge wrote: one per reused gate. */
   const layers = () => {
-    const file = path.join(folder, 'times.jsonl');
-    const rows = (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { event?: string; source?: string; track?: string; sha?: string });
+    const rows = linesOf(path.join(folder, 'times.jsonl')).map((l) => JSON.parse(l) as { event?: string; source?: string; track?: string; sha?: string });
     return rows.filter((x) => x.event === 'gateLayer' && x.source === 'merge');
   };
   return { folder, g, node, nodeWith, run, gateArgs, gateRuns, stepRuns,find, track, addGreen, onBase, parkAtGate, layers };
