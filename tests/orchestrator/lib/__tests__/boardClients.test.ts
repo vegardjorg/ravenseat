@@ -198,6 +198,13 @@ describe('the setup steps of a client (clients.hostSetup)', () => {
     }
   });
 
+  it('a link to the setting goes to the section, since the board has no switch for it', () => {
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    const idOf = new Function(`${src}\n;return clientControlId;`)();
+    expect(idOf('clients.hostSetup')).toBe('setting-clients');
+    expect(idOf('clients.codex.launch')).toBe('clients-codex-autoLaunch');
+  });
+
   it('on: the three steps as before', () => {
     for (const r of rows(true, bare)) {
       const c = `ravenseat setup --client ${r.id}`;

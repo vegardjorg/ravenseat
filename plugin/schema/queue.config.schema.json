@@ -486,6 +486,11 @@
               "default": null
             }
           }
+        },
+        "hostSetup": {
+          "description": "Set up Codex or Antigravity as the orchestrator. Off (default): not finished or tried in a real run yet, so ravenseat setup --client codex or antigravity shows its plan and --apply writes nothing. On: --apply sets it up. An --undo always works, and tasks for these clients are not affected.",
+          "default": false,
+          "type": "boolean"
         }
       }
     },

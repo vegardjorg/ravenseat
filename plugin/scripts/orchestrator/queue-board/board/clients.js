@@ -22,8 +22,11 @@ const CLIENT_STATES = {
 };
 const CLIENT_DEMO_TEXT = 'Off in demo mode: settings are view only on the demo board.';
 
-/** The id of a client's switch, also for its launcher key: a link to either goes to the client's block. */
-const clientControlId = (key) => `clients-${String(key).split('.')[1]}-autoLaunch`;
+/**
+ * The id of a client's switch, also for its launcher key: a link to either goes to the client's block. clients.hostSetup
+ * has no switch on the board, so a link to it goes to the section.
+ */
+const clientControlId = (key) => (key === 'clients.hostSetup' ? 'setting-clients' : `clients-${String(key).split('.')[1]}-autoLaunch`);
 
 /** The state to show for a row: a part that failed, or a row it did not name, is unknown and never "not installed". */
 function clientState(row, clients) {
