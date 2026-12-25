@@ -60,6 +60,8 @@ const storeOf = (folder) => require('./store/index.js').openStore({ folder });
 
 /** A text that is not the owner's own words: hook output, system reminders, notifications, slash command echoes. */
 const NOT_OWNER = /^\s*(?:<[a-z][\w-]*[\s>]|\[hook-|\[Request interrupted|Caveat:|This session is being continued)/i;
+/** How an agent's plain hand-back opens (the same text as HANDBACK_TEXT in approval/transcript.js, which does not export it). */
+const HANDBACK_TEXT = /^\s*(?:\[Subagent hand-back\]|Another Claude session sent a message)/i;
 
 const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 /** At most `n` characters: the start and the end, the end a little longer (a condition often stands last), the cut marked. */
@@ -107,7 +109,8 @@ function redacted(s) {
 
 /**
  * The owner's last real messages in a transcript (JSON lines), oldest first: user rows with plain text, not meta, not a
- * notification, no tool result, not the compaction summary and not hook or system text. The text beside an image counts.
+ * notification, no scheduled prompt, no agent hand-back, no tool result, not the compaction summary and not hook or
+ * system text. The text beside an image counts.
  * Each message is one line, redacted, and cut in the middle to `each` characters; the newest come first under `total`.
  * @param {string} text the transcript or its tail
  * @param {{ fromStart?: boolean, max?: number, each?: number, total?: number }} [o]
@@ -130,6 +133,7 @@ function ownerMessages(text, { fromStart = false, max = OWNER_MAX, each = OWNER_
     const e = E.entry(r);
     if (e.kind !== 'user' || e.meta || e.notification) continue;
     if (e.compactSummary || e.sidechain) continue;
+    if (e.raw?.turnOrigin === 'scheduled') continue; // a loop or cron prompt, also when the row is marked human
     // A tool result or any other block is not the owner's words; an image is skipped, the text beside it is kept.
     if (e.parts && e.parts.some((p) => p.kind !== 'text' && !(p.kind === 'other' && p.type === 'image'))) continue;
     // Block by block: a hook text after the owner's own (behind an image, say) is dropped, not taken as the message's end.
@@ -144,7 +148,7 @@ function ownerMessages(text, { fromStart = false, max = OWNER_MAX, each = OWNER_
     } else if (/^\s*<system-reminder[\s>]/i.test(own[0] ?? '')) continue; // no origin: the tag tells, the untagged blocks go too
     // Any other tag drops only its own block: the owner's text comes after an IDE tag (ide_opened_file).
     const t = oneLine(own.filter((x) => !NOT_OWNER.test(x)).join(' '));
-    if (!t) continue;
+    if (!t || HANDBACK_TEXT.test(t)) continue;
     found.push(cutMiddle(redacted(t), each));
   }
   const out = [];

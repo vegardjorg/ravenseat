@@ -128,6 +128,39 @@ describe('ownerMessages', () => {
     it('a row with no origin follows the tag rule', () => {
       expect(read([user('plain'), user([text('<ide_selection>x</ide_selection>'), text('after a tag')]), user([text(reminder), text('UNTAGGED')])])).toEqual(['plain', 'after a tag']);
     });
+
+    // COMPACT-SCHED-1: the rule of approval/transcript.js (ownerWords, HANDBACK_TEXT), also in a row marked human.
+    it('a scheduled row marked human is left out, and an older real owner message takes its place', () => {
+      const human = { origin: { kind: 'human' } };
+      const scheduled = Array.from({ length: 5 }, (_, i) => user(`loop prompt ${i}`, { ...human, turnOrigin: 'scheduled' }));
+      const rows = [user('older owner words', human), ...scheduled, user('newest', human)].join('\n');
+      expect(CR.ownerMessages(rows, { fromStart: true })).toEqual(['older owner words', 'newest']);
+      expect(read([user('no origin', { turnOrigin: 'scheduled' })])).toEqual([]);
+    });
+
+    it.each(['[Subagent hand-back]', 'Another Claude session sent a message'])('a row that opens as a plain hand-back (%s) is left out', (open) => {
+      const human = { origin: { kind: 'human' } };
+      expect(
+        read([
+          user('older owner words', human),
+          user(`${open}: REPORT`, human),
+          user(`${open}: REPORT`),
+          user([text(reminder), text(`\n${open}: REPORT`)], human),
+          user(`${reminder}\n${open}: REPORT`, human),
+        ]),
+      ).toEqual(['older owner words']);
+    });
+
+    it('a real owner message is still listed: after a system-reminder, with a hand-back named later in it, with no turnOrigin', () => {
+      const human = { origin: { kind: 'human' } };
+      expect(
+        read([
+          user([text(reminder), text('after a reminder')], { ...human, turnOrigin: 'human' }),
+          user('what does [Subagent hand-back] mean', human),
+          user('no turnOrigin'),
+        ]),
+      ).toEqual(['after a reminder', 'what does [Subagent hand-back] mean', 'no turnOrigin']);
+    });
   });
 
   it('keeps the total under the cap (newest kept first) and the block about 250 tokens at most', () => {
