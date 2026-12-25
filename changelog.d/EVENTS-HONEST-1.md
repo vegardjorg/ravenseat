@@ -1,1 +1,0 @@
-Fixed: "Since you left" shows one CI event per commit with its last verdict and calls only a red one red, the merge figures say when the base gate is off, and "Fixed without you" no longer mixes up tasks with similar ids.

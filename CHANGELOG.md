@@ -5,6 +5,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+## 0.35.0 (2026-12-25)
+
 ### Fixed
 - A receive that could not take its claim always says so, and the Antigravity guard reads every spelling of a project folder (Git Bash paths, file URLs, links, a drive root)
 - Your "push" in the chat still counts after a status question from you, a false alarm from the secret check goes through on your yes in the chat (that commit and those findings only), and a held push names what holds it.
@@ -94,6 +96,24 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - On a slow or busy PC the board waits up to 200 seconds for a change to be saved (was 30), and when it stops waiting it says that the change may or may not be saved
 - Doctor now warns when a file of the task archive is missing, and a task archived again after the computer's clock was set back keeps its newest version
 - The board says that it is still saving when a change takes more than about 5 seconds, and a plugin without events is described in plain words and no longer listed as one of your own hooks.
+- A very long line with many comment starts in a changed test file no longer slows down the check for switched-off tests.
+- The Discord plugin names why Discord does not answer, the ntfy plugin sends a count when the background reader does not send the question texts, and the setup steps for both say what to do when a message or a new setting does not come through
+- "Since you left" shows one CI event per commit with its last verdict and calls only a red one red, the merge figures say when the base gate is off, and "Fixed without you" no longer mixes up tasks with similar ids.
+- A JSON file saved by PowerShell (with a byte order mark) is read by every command that takes `--file`, and a file that is missing or broken gives one plain sentence.
+- A small finding that its own reviewer lists as fixed by its short name (FIXED: L1 (demo.js:90)) closes by itself in a clean later review, and a refused review-item --map entry prints the single command that works.
+- `ravenseat doctor --bundle` counts one look of a plugin as one run however many lines it logged, and a refusal that differs only in a wait time or a process number is logged once
+- Two tasks that own the same Python, Rust, Go, Ruby, PHP or Bun lock file no longer run at once, and a fix round names `npx vitest run` only in a project that uses Vitest or Vite, else your `tests.runFiles` command or none.
+- `run --once --auto-merge` also waits while a test run uses the task's worktree, a run that names the worktree by a relative path or a link is seen, and a long command that was cut no longer holds the merge of another task
+- An automatic merge waits while a test run still uses the task's worktree, so the worktree is no longer removed under the test
+- A task that hands in a report gets no files added at `ravenseat add`, a negative token count from Antigravity gives a clear error, and a comment sign in a nested template no longer reads as a commented-out test.
+- `run --once` without `--scratchpad` leaves each task in the work folder it already has, instead of moving it to a folder of its own
+- The Slack plugin says at once when Slack asks for a long wait, one question that Slack never answers no longer stops the others, signs such as `*` are shown as written, and the plugin guide says how a new token reaches a chat plugin
+- A fix round in a project with Jest and no Vitest names `npx jest` as its test command
+- When Ravenseat could start none of the reviewers, `receive` and the pulse say so and name the next step, instead of telling you to wait
+- A review whose text quotes the commit line of an older review is no longer counted as missing
+- `tidy --scratch` keeps a work folder that changed within 7 days, skips a temp work folder that is a link, and removes nothing when `queue.json` cannot be read; a task resumed with another scratchpad keeps its finding references, and `c:\` and `C:\` give the same work folder
+- A question that Discord's network blocked for a while, and that Discord then refuses, is named in `hooks.log`, so you know to answer it on the board
+- The Slack plugin starts at once with the token of another app instead of waiting out the limit of the old one, and the plugin guide says when `ravenseat plugins test ntfy` sends a count
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
@@ -131,6 +151,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Archiving finished tasks is lighter on a big queue: the archive is one file per month, so a write touches only the current month. An older queue-archive.json is split on the first archive step and kept unchanged; an older plugin stops with "update the plugin".
 - A plugin with only commands, panels or pages can be turned on without naming an event.
 - Codex and Antigravity as the orchestrator are off until they have been tried in a real run (`clients.hostSetup` turns them on, and an undo always works), and six plugins say they are not tried live yet.
+- You get fewer needless questions: a track proposes a split instead of asking about it, and the refusal for a file another task owns names the two ways on.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive
@@ -155,6 +176,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - An Antigravity session can no longer record itself as Claude Code, also when its sandbox hides the process list, and `ravenseat orchestrator programs` says so when it finds no program above it
 - `receive` keeps its record of copied plan files in the queue data folder, where a track's file tools cannot change it, and refuses a link in its place.
 - `draft-result` run in a track's worktree writes only that track's own result, in its own work folder
+- The outside review also finds a private key in a file with an unusual name and in a long key, a plugin's returned commands no longer stop at one that only waits, and the texts a plugin leaves on a parked task or a pause are marked and masked.
+- A plugin's returned commands no longer stop at `gates`, `receive`, `merge` or `heavy` with `--wait`, and a task a plugin parks through `edit --json` always carries the plugin's name.
+- On an Antigravity host, a line that looks like a push but cannot be read is refused also with `push.unreadAsk` off, and while `queue.config.json` does not parse the read tools open only that file
+- On an Antigravity host, more ways to write a search or a package runner flag are recognised when the line names a queue state file
+- A chat message that repeats a scheduled prompt as whole lines is never read as your answer, and only a plain `/loop` row is skipped as a loop prompt
 
 ### Added
 - A hook can be a plugin in its own folder with a title, version, events and the environment names it needs; `ravenseat plugins` lists them and turns them on and off, and `ravenseat hooks --help` now answers.
@@ -200,6 +226,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The plugin `slack` sends each owner question to Slack and takes your reply in its thread as your answer; it also says when the queue is idle
 - The plugin `jira` turns a Jira Cloud issue with a label into a proposed task that you accept, and moves the issue to in progress and done with the task.
 - The plugin `discord` sends you each owner question as a direct message and takes your reply to it as your answer, and the plugin `ntfy` can send the question with its choices to your phone when you turn that on
+- On a GitHub project `ravenseat setup --ci` also writes a workflow that runs `gates.full` on `batch/` branches, ready for the CI proof before a push (`push.ciProof` stays off until you turn it on).
+- `ravenseat doctor` gives one line of advice when a CLAUDE.md or rule file has an `@` import whose file is missing or cannot be read.
+- The takeover names a running Codex or Antigravity task whose agent it cannot check as UNKNOWN, instead of saying nothing.
 
 ## 0.34.0 (2026-12-22)
 

@@ -1,1 +1,0 @@
-Added: on a GitHub project `ravenseat setup --ci` also writes a workflow that runs `gates.full` on `batch/` branches, ready for the CI proof before a push (`push.ciProof` stays off until you turn it on).

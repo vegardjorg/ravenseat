@@ -1,1 +1,0 @@
-Hardened: The outside review also finds a private key in a file with an unusual name and in a long key, a plugin's returned commands no longer stop at one that only waits, and the texts a plugin leaves on a parked task or a pause are marked and masked.

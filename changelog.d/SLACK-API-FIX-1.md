@@ -1,1 +1,0 @@
-Fixed: the Slack plugin says at once when Slack asks for a long wait, one question that Slack never answers no longer stops the others, signs such as `*` are shown as written, and the plugin guide says how a new token reaches a chat plugin
