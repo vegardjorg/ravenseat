@@ -28,6 +28,7 @@ import { copyRepo } from './fixtures/gitTemplate';
 const QUEUE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
 const CRASH_PRELOAD = path.resolve(__dirname, 'journalCrashPreload.cjs');
 const OL = require('../../../plugin/scripts/orchestrator/lib/ownerLog.js');
+const QA = require('../../../plugin/scripts/orchestrator/lib/queueArchive.js');
 const ST = require('../../../plugin/scripts/orchestrator/lib/store/index.js');
 
 const temporary: string[] = [];
@@ -329,6 +330,8 @@ const readJson = (data: string, name: string) => {
     return null;
   }
 };
+/** The ids in the archive as a reader finds them (one file per month, lib/queueArchive.js). */
+const archivedIn = (data: string): string[] => QA.readFresh(data).tasks.map((o: any) => o.id);
 /**
  * What a reader sees on disk keeps both ordering rules: D-1 is in queue.json or in the archive (never in neither), and
  * every owner row in queue.json is in the owner log.
@@ -336,7 +339,7 @@ const readJson = (data: string, name: string) => {
 function consistent(data: string) {
   const q = readJson(data, 'queue.json');
   const inQueue = q.tasks.map((o: any) => o.id);
-  const inArchive = (readJson(data, 'queue-archive.json')?.tasks ?? []).map((o: any) => o.id);
+  const inArchive = archivedIn(data);
   expect(inQueue.includes('D-1') || inArchive.includes('D-1'), `D-1 is in neither file (queue ${inQueue}, archive ${inArchive})`).toBe(true);
   const had = new Set((readJson(data, 'owner-log.json')?.entries ?? []).map((e: any) => e.key));
   for (const o of q.tasks) for (const r of OL.rowsOf(q, o.id)) expect(had.has(r.key), `${r.label} is not in the owner log`).toBe(true);
@@ -345,7 +348,7 @@ function consistent(data: string) {
 function finished(p: ReturnType<typeof project>) {
   consistent(p.data);
   expect(ids(p.data)).toEqual(['T-1', 'T-2']);
-  expect(readJson(p.data, 'queue-archive.json').tasks.map((o: any) => o.id)).toEqual(['D-1']);
+  expect(archivedIn(p.data)).toEqual(['D-1']);
   expect(readJson(p.data, 'queue.json').archived).toMatchObject({ 'D-1': 'done' });
   expect(p.journal()).toEqual([]);
 }
@@ -354,17 +357,17 @@ const SECOND = ['add', 'Second task', '--id', 'T-2'];
 const ARCHIVE_EPERM = 'eperm:queue-archive\\.json\\.\\d+\\.[0-9a-f]+\\.tmp$';
 
 describe('the real queue write, killed at each point of its commit', () => {
-  it('the write has three targets (the archive, the owner log and queue.json), and leaves no journal', () => {
+  it('the write has its targets (the month file and the marker of the archive,the owner log and queue.json), and leaves no journal', () => {
     const p = archiving();
     const r = p.run(FIRST);
     expect(r.code, r.all).toBe(0);
     expect(ids(p.data)).toEqual(['T-1']);
-    expect(readJson(p.data, 'queue-archive.json').tasks.map((o: any) => o.id)).toEqual(['D-1']);
+    expect(archivedIn(p.data)).toEqual(['D-1']);
     expect(readJson(p.data, 'owner-log.json').entries.length).toBeGreaterThan(0);
     expect(p.journal()).toEqual([]);
   });
 
-  it.each(['journal', 'rename:1', 'rename:2', 'rename:3', 'rm', ARCHIVE_EPERM])(
+  it.each(['journal', 'rename:1', 'rename:2', 'rename:3', 'rename:4', 'rm', ARCHIVE_EPERM])(
     'stopped at %s: a reader never sees D-1 in neither file, and the next command finishes the commit after the lock',
     (point) => {
       const p = archiving();

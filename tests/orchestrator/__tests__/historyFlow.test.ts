@@ -2,7 +2,8 @@
 // historyFlow.test.ts: owner decision B5 through the CLI, against a temporary queue (lib/queueArchive.js,
 // lib/timeLogArchive.js, history in queue.config.json).
 //
-//   - a queue write moves the old done and cancelled tasks to queue-archive.json and keeps their ids in queue.archived;
+//   - a queue write moves the old done and cancelled tasks to the archive (one file per month) and keeps their ids in
+//     queue.archived;
 //   - info and explain find an archived task read-only and say so; undo says a change to one cannot be undone;
 //   - a new task that depends on an archived task brings it back, and its dependency counts as done;
 //   - an archived id is never given out again, and an explicit one is refused;
@@ -34,6 +35,9 @@ const configFile = () => path.join(root, 'queue.config.json');
 const timeLog = () => path.join(root, 'times.jsonl');
 const queueFile = () => path.join(folder(), 'queue.json');
 const archiveFile = () => path.join(folder(), 'queue-archive.json');
+const monthOf = (at: string) => path.join(folder(), 'queue-archive', `${at.slice(0, 7)}.json`);
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const tasksIn = (file: string): string[] => JSON.parse(fs.readFileSync(file, 'utf8')).tasks.map((t: any) => t.id);
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const queue = (): any => JSON.parse(fs.readFileSync(queueFile(), 'utf8'));
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -92,7 +96,8 @@ describe('the archive of done tasks through the CLI', () => {
     let q = queue();
     expect(ids(q)).toEqual(['NEW', 'T-001']);
     expect(q.archived).toEqual({ OLD: 'done', GONE: 'cancelled' });
-    expect(JSON.parse(fs.readFileSync(archiveFile(), 'utf8')).tasks.map((t: { id: string }) => t.id)).toEqual(['OLD', 'GONE']);
+    expect(tasksIn(monthOf(ago(0)))).toEqual(['OLD', 'GONE']);
+    expect(JSON.parse(fs.readFileSync(archiveFile(), 'utf8'))).toMatchObject({ version: 2, layout: 'months' });
 
     const info = await ravenseat(['info', 'OLD']);
     expect(info.code, info.err).toBe(0);
@@ -119,6 +124,69 @@ describe('the archive of done tasks through the CLI', () => {
     // Restoring records no owner row for it as new (its rows were never written by this write).
     expect(OL.check(folder(), q, 'T-002').missing).toEqual([]);
   });
+
+  it('ARCHIVE-SHARDS-1: a write splits the old archive; info and cost say the same, and info names the month file', async () => {
+    seed([done('OLD')], { archived: { FAR: 'done', NEAR: 'done' } });
+    const old = `${JSON.stringify({ version: 1, tasks: [done('FAR', { archived_at: ago(70) }), done('NEAR', { archived_at: ago(35) })] })}\n`;
+    fs.writeFileSync(archiveFile(), old);
+    const says = async () => {
+      const lines = (await ravenseat(['info', 'FAR', '--json'])).out;
+      return [lines, (await ravenseat(['cost'])).out];
+    };
+    const before = await says();
+    const pass = await ravenseat(['archive']); // a write that adds nothing, so the cost report has nothing new to say
+    expect(pass.code, pass.err).toBe(0);
+    expect(pass.out).toContain('Archive moved 1 task(s) to the archive (queue-archive/): OLD');
+    expect(fs.readFileSync(path.join(folder(), 'queue-archive-before-months.json'), 'utf8')).toBe(old);
+    expect(tasksIn(monthOf(ago(70)))).toEqual(['FAR']);
+    expect(tasksIn(monthOf(ago(35)))).toEqual(['NEAR']);
+    expect(tasksIn(monthOf(ago(0)))).toEqual(['OLD']);
+    expect(await says()).toEqual(before);
+
+    expect((await ravenseat(['info', 'FAR'])).out).toContain(` to ${monthOf(ago(70))} (history.`);
+  }, 60_000);
+
+  it('ARCHIVE-SHARDS-1: a restored task stays in its month file until it is archived again, and counts once', async () => {
+    seed([done('OLD')], { archived: { FAR: 'done', NEAR: 'done' } });
+    const far = done('FAR', { labels: ['gate'], archived_at: ago(70) });
+    fs.writeFileSync(archiveFile(), `${JSON.stringify({ version: 1, tasks: [far, done('NEAR', { archived_at: ago(35) })] })}\n`);
+    expect((await ravenseat(['archive'])).code).toBe(0);
+    const gates = async () => JSON.parse((await ravenseat(['checks', '--json'])).out).knownBugs.done;
+    // Without the inflow line: it counts the task this test adds.
+    const costNow = async () => (await ravenseat(['cost'])).out.replace(/^ *inflow: .*$/m, '');
+    const cost = await costNow();
+    expect(await gates()).toBe(1);
+
+    const archive = () => [monthOf(ago(70)), monthOf(ago(35)), monthOf(ago(0)), archiveFile()].map((f) => fs.readFileSync(f, 'utf8'));
+    const files = archive();
+    const backup = fs.readFileSync(queueFile(), 'utf8');
+    const dep = await ravenseat(['add', 'After the far one', '--id', 'T-002', '--depends', 'FAR']);
+    expect(dep.code, dep.err).toBe(0);
+    expect(dep.err).not.toContain('WARNING');
+    expect(ids(queue())).toContain('FAR');
+    // In the queue and in its month file: counted once.
+    expect(await gates()).toBe(1);
+    expect(await costNow()).toBe(cost);
+
+    // The documented recovery: a queue.json from before the restore. The task is still in the archive.
+    const now = queue();
+    fs.writeFileSync(queueFile(), backup);
+    const info = await ravenseat(['info', 'FAR']);
+    expect(info.code, info.err).toBe(0);
+    expect(info.out).toMatch(/^ARCHIVED \(read-only\): FAR is done/);
+    expect(archive()).toEqual(files);
+
+    // Archived again: this month's file has the newest content; the older month keeps its row, and the task counts once.
+    seed([{ ...now.tasks.find((t: { id: string }) => t.id === 'FAR'), title: 'Changed since' }], { archived: now.archived });
+    const again = await ravenseat(['archive']);
+    expect(again.out).toContain('Archive moved 1 task(s) to the archive (queue-archive/): FAR');
+    expect(archive().slice(0, 2)).toEqual(files.slice(0, 2));
+    expect(tasksIn(monthOf(ago(0)))).toEqual(['OLD', 'FAR']);
+    const newest = (await ravenseat(['info', 'FAR'])).out;
+    expect(newest).toContain('Changed since');
+    expect(newest).toContain(` to ${monthOf(ago(0))} (history.`);
+    expect(await gates()).toBe(1);
+  }, 60_000);
 
   it('an archived id is never given out again, and an explicit one is refused', async () => {
     seed([done('T-001'), done('T-002', { status: 'cancelled' })]);

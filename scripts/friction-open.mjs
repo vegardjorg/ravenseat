@@ -7,7 +7,7 @@
 // Reads plans/friction-log.md (this repo's local, gitignored log; a missing file is a silent exit 0) and prints one line
 //   FRICTION NO TASK: FR-n (age) <first 80 chars of what happened>
 // per row that is older than 24 h, whose status does not close it (isClosedStatus), and whose FR id is
-// named in no queue task title or mission (scripts/.queue/queue.json and queue-archive.json, read only).
+// named in no queue task title or mission (scripts/.queue/queue.json and its archive, read only).
 // Both row shapes count: table rows `| FR-n | date | what | ... | status |` and list rows `- FR-n | date | what | ... |`;
 // the status is the last cell. The age runs from the newest date in the date cell (DD.MM, DD.MM.YYYY, an optional HH:MM).
 //
@@ -114,6 +114,12 @@ export function taskTexts(store) {
   return tasks.map((t) => `${typeof t?.title === 'string' ? t.title : ''}\n${typeof t?.mission === 'string' ? t.mission : ''}`);
 }
 
+/** taskTexts of the queue and its archive (lib/queueArchive.js: one file per month) in a data folder. */
+export function queueTexts(dir) {
+  const archive = require('../plugin/scripts/orchestrator/lib/queueArchive.js').load(dir);
+  return [...taskTexts(readJson(path.join(dir, 'queue.json'))), ...taskTexts(archive)];
+}
+
 /** "3d" from 48 h on, else "30h". */
 export function formatAge(ms) {
   const h = Math.floor(ms / (60 * 60 * 1000));
@@ -161,7 +167,7 @@ export function collect(root = REPO, now = new Date()) {
     if (!fs.existsSync(log)) return [];
     const text = fs.readFileSync(log, 'utf8');
     const dir = path.join(root, 'scripts', '.queue');
-    const texts = [...taskTexts(readJson(path.join(dir, 'queue.json'))), ...taskTexts(readJson(path.join(dir, 'queue-archive.json')))];
+    const texts = queueTexts(dir);
     return openFrictionLines(text, texts, now);
   } catch {
     return [];

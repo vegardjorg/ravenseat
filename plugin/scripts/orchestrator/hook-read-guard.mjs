@@ -16,7 +16,8 @@
 //     the file's outline (Markdown headings, JS/TS top-level declarations and exports, SQL create statements, with line
 //     numbers, at most 60; lib/readOutline.js). readGuard.outline false gives the text without it; it fails open.
 //   - CTX-READ-LIMIT-1: instead of that denial, a whole-file Read (no offset, no limit) of a noise file (lockfiles, *.log,
-//     *.jsonl, queue.json, queue-archive.json, tool-results/*.txt, readGuard.trimPatterns) over readGuard.trimLines (400),
+//     *.jsonl, queue.json, queue-archive.json and its month files, tool-results/*.txt, readGuard.trimPatterns) over
+//     readGuard.trimLines (400),
 //     or of any text file over blockLines, runs trimmed: allow + updatedInput with limit (the tail of a log or .jsonl) +
 //     a note "trimmed to lines A-B of M" (with the outline for a long file). lib/readTrim.js; readGuard.trim false
 //     turns it off; it fails open. An ordinary code file under blockLines keeps the denial (never cut silently). A file

@@ -255,7 +255,7 @@ const SMALL_READERS = new Map(Object.entries({
   'get-content': GET, gc: GET, type: GET, 'select-string': SELECT, sls: SELECT,
 }));
 /** Public in the register, but big, held under a lock or with keys in them: never read from the shell. */
-const NEVER_SMALL = new Set(['queue-archive', 'queue-snapshots', 'time-log', 'log-index', 'secrets-backup', 'locks', 'journal']);
+const NEVER_SMALL = new Set(['queue-archive', 'archive-months', 'archive-old', 'queue-snapshots', 'time-log', 'log-index', 'secrets-backup', 'locks', 'journal']);
 
 /**
  * Does the reader get this pattern as written? A variable can hold an option (-r) or files, and so can a glob the shell

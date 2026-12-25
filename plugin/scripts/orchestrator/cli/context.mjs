@@ -582,7 +582,7 @@ export function write(queue) {
   stopIfNewer(queue, 'queue.json');
   queue.changed = new Date().toISOString();
   const staged = { archive: null, ownerLog: null };
-  keepArchiveConsistent(queue, (tasks) => (staged.archive = tasks));
+  keepArchiveConsistent(queue, (files) => (staged.archive = files));
   const before = ownerKeysOnDisk(queue);
   // A restored task's owner rows are not new (they were recorded when they were written, and the owner log keeps them):
   // they count as on disk, so a row put into the archive file by hand is still missing at a check.
@@ -610,12 +610,12 @@ export function write(queue) {
   if (before) OL.recordWrite(FOLDER, { before, after: queue, inTrack: queueBranchId() !== null, save: (log) => (staged.ownerLog = OL.logText(log)) });
   // Pure: it only stages what was computed above (a database backend may run it again).
   const stage = (tx) => {
-    if (staged.archive) tx.put('queue-archive', QA.archiveText(staged.archive));
+    putArchive(tx, staged.archive);
     tx.put('queue', text);
     if (staged.ownerLog) tx.put('owner-log', staged.ownerLog);
   };
   try {
-    QUEUE_STORE.transaction(['owner-log', 'queue', 'queue-archive'], stage, { snapshots: { queue: snapshotTiers() }, pending: 'refuse' });
+    QUEUE_STORE.transaction(['archive-months', 'archive-old', 'owner-log', 'queue', 'queue-archive'], stage, { snapshots: { queue: snapshotTiers() }, pending: 'refuse' });
   } catch (e) {
     if (e?.code === 'ESTOREJOURNAL') die(e.message.replace(/\bravenseat (?=doctor)/g, `${CLI} `));
     throw e;
@@ -623,6 +623,10 @@ export function write(queue) {
     keysAtRead.delete(queue); // the file on disk is no longer the one read
   }
   writeCounts(queue);
+}
+/** Stages the files of an archive step (lib/queueArchive.js stepFiles). */
+function putArchive(tx, files) {
+  for (const x of files ?? []) x.id === undefined ? tx.put(x.family, x.text) : tx.put(x.family, x.id, x.text);
 }
 /**
  * Saves the owner log on its own (owner-log accept, the first check's baseline: lib/ownerLog.js check and accept take
@@ -646,7 +650,8 @@ const OL = lazy(() => require('./lib/ownerLog.js'));
 //   1. an archived task an open task now names (depends_on, fixes, qa_original: an edit, the board) comes back, so
 //      nothing waits on a task the queue cannot see;
 //   2. a task in queue.tasks whose id is also in queue.archived (a hand edit put it back) is the queue's again: the id
-//      leaves queue.archived, and the archive keeps its copy until the next pass replaces it;
+//      leaves queue.archived, and the archive keeps its copy (as after step 1 and restoreArchived), so a queue.json from
+//      before the restore still finds the task in the archive; archived again, its newest row counts;
 //   3. the done and cancelled tasks older than N days move to the archive (the archive is written first). Not from a
 //      track's worktree.
 // A failure never stops the write: the tasks stay in queue.json and the warning says why.

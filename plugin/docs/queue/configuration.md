@@ -45,7 +45,7 @@ board ("Protects against: ...") and in that view.
 | `remote`, `branchPrefix` | `origin`, `queue/` | The push remote (also for cloud sessions); track branches are named `<prefix><task id>` | Advanced |
 | `productionBranch` | `null` (unknown) | The branch that goes live; `ravenseat doctor` warns when it equals `baseBranch` (every batch push would go to production) | Basic |
 | `sharedLinks` | `["node_modules"]` | Folders linked into each worktree instead of reinstalled | Advanced |
-| `repos` | `{}` | Other repos by short name, relative to this repo's root (`{ "repo-b": "../repo-b" }`). `depends_on` may then hold `repo-b:T-012`: the task waits until T-012 is done in repo-b's queue (queue.json and queue-archive.json, read only, never written). A missing repo, unreadable file or unknown id keeps it waiting with one reason line; add and edit refuse an unknown repo name with the known ones. Repo names are lower case | Advanced |
+| `repos` | `{}` | Other repos by short name, relative to this repo's root (`{ "repo-b": "../repo-b" }`). `depends_on` may then hold `repo-b:T-012`: the task waits until T-012 is done in repo-b's queue (queue.json and its archive, read only, never written). A missing repo, unreadable file or unknown id keeps it waiting with one reason line; add and edit refuse an unknown repo name with the known ones. Repo names are lower case | Advanced |
 
 <!-- settings-table:public-project:end -->
 
@@ -220,7 +220,7 @@ hidden without a run, so it has no setting ([Reviews you run by hand](checks-and
 
 | Key | Default | Used for | Marks |
 |---|---|---|---|
-| `history.archiveDoneAfterDays` | `30` | Done and cancelled tasks untouched for this many days move from queue.json to `queue-archive.json` in the data folder; `null` keeps them all in queue.json | Advanced |
+| `history.archiveDoneAfterDays` | `30` | Done and cancelled tasks untouched for this many days move from queue.json to the archive in the data folder (`queue-archive/`, one file per month); `null` keeps them all in queue.json | Advanced |
 
 <!-- settings-table:public-history:end -->
 
@@ -236,15 +236,21 @@ mission text longer than 16000 characters out of queue.json (fixed; see the `mis
   crash leaves every row readable. A reader that needs a window (today's budget, a running agent) reads only the files
   that reach it; `ravenseat cost`, the board's statistics, the gate attempt count and the takeover read every archive, so
   no number changes when the log rotates.
-- Done and cancelled tasks move to `<dataFolder>/queue-archive.json` once they have been finished for N days (counted
+- Done and cancelled tasks move to `<dataFolder>/queue-archive/<YYYY-MM>.json`, one file per month, once they have been finished for N days (counted
   from when the queue first saw them finished, so nothing moves in the first N days after an upgrade), nothing
   changed them in that time, no open task depends on them, fixes them or is their QA fix, their QA is settled, and they
   are not gate or kickstart tasks. queue.json keeps `archived: { <id>: <status> }`, so an id is never given out again.
   `ravenseat info` and `explain` show an archived task read-only with an ARCHIVED line, `undo` says a change to one
   cannot be undone, plans, the findings, `ravenseat cost` and the board's statistics count them, and the board's
   `/api/task` and `/api/archive?q=` find them. A new task (or an edit) that depends on, fixes or is the QA fix of an
-  archived task brings it back into queue.json first. The archive is written before queue.json lets go of a task, so a
-  crash between the two leaves it in both, and the next write settles it.
+  archived task brings it back into queue.json first. Its month file keeps the old copy, also when
+  the task is archived again in a later month, so a queue.json from a backup still finds it. The task counts once: the
+  copy in queue.json, or else the one archived last. The archive is written before queue.json lets go of a task, so a
+  crash between the two leaves it in both, and the next write settles it. Before this the whole archive was one file,
+  `queue-archive.json`. The first write that archives something splits it into months and keeps it unchanged as
+  `queue-archive-before-months.json`; `queue-archive.json` then only says where the tasks are, and an older plugin
+  stops there and asks for an update. To undo the split by hand, copy the kept file back over `queue-archive.json`
+  and leave the `queue-archive/` folder in place (tasks archived after the split are only there).
 
 ## Internal settings
 

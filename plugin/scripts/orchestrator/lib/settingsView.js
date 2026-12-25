@@ -917,7 +917,7 @@ function historyLines(config, { cli = 'ravenseat', timeLog = null, queue = null,
       status: 'INFO',
       name,
       message: `DONE TASKS STAY IN queue.json (history.archiveDoneAfterDays: none)${size}`,
-      fix: `${cli} settings set history.archiveDoneAfterDays 30 moves the old ones to queue-archive.json`,
+      fix: `${cli} settings set history.archiveDoneAfterDays 30 moves the old ones to the archive`,
     });
   }
   if (archive?.newer)
@@ -927,7 +927,7 @@ function historyLines(config, { cli = 'ravenseat', timeLog = null, queue = null,
       status: 'WARN',
       name,
       message: `the archive of done tasks is broken: ${archive.error ?? 'it does not parse'}`,
-      fix: 'restore it from queue-archive.json.prev, or move it away (its tasks are then no longer found)',
+      fix: 'restore that file from the .prev copy next to it, or move it away (its tasks are then no longer found)',
     });
   return out;
 }

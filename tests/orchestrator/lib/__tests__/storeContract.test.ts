@@ -617,6 +617,32 @@ describe.each([['file', fileEnv], ['memory', memoryEnv]] as const)('store transa
     expect(env.read('handover-archive/2026-11.md')).toBe('b\n');
   });
 
+  it('the archive split (ARCHIVE-SHARDS-1): the month files and the kept old file land before the marker, the queue last', () => {
+    for (const last of ['2026-12.json', 'queue-archive-before-months.json', 'queue-archive.json']) {
+      const env = make();
+      env.write('queue.json', JSON.stringify({ tasks: [{ id: 'D-2' }] }));
+      env.write('queue-archive.json', JSON.stringify({ version: 1, tasks: [{ id: 'D-1' }] }));
+      const st0 = env.crashStore({ op: 'rename', match: TMP_OF(last), after: true });
+      expect(() =>
+        st0.transaction(['queue', 'queue-archive', 'archive-old', 'archive-months'], (tx: any) => {
+          tx.put('queue', { tasks: [] });
+          tx.put('queue-archive', { version: 2 });
+          tx.put('archive-old', { version: 1, tasks: [{ id: 'D-1' }] });
+          tx.put('archive-months', '2026-11.json', { version: 1, tasks: [{ id: 'D-1' }] });
+          tx.put('archive-months', '2026-12.json', { version: 1, tasks: [{ id: 'D-2' }] });
+        }),
+      ).toThrow(/ECRASH/);
+      env.restart();
+      const journal = JSON.parse(env.read(`.journal/${env.listIn('.journal').find((n) => n.endsWith('.json'))}`)!);
+      expect(journal.targets.map((t: any) => t.family)).toEqual(['archive-months', 'archive-months', 'archive-old', 'queue-archive', 'queue']);
+      expect(env.listIn('queue-archive')).toEqual(['2026-11.json', '2026-12.json']);
+      expect(JSON.parse(env.read('queue.json')!).tasks).toEqual([{ id: 'D-2' }]);
+      expect(env.store().recover().results[0].outcome).toBe('forward');
+      expect(JSON.parse(env.read('queue-archive.json')!)).toEqual({ version: 2 });
+      expect(JSON.parse(env.read('queue.json')!).tasks).toEqual([]);
+    }
+  });
+
   it('append, remove and a collection member by id', () => {
     const env = seeded();
     env.write('handover-ongoing.md', 'a\n');
