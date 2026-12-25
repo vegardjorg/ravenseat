@@ -177,8 +177,7 @@ describe('the archive of done tasks through the CLI', () => {
     expect(archive()).toEqual(files);
 
     // Archived again: once, in this month's file, with the newest content.
-    now.tasks = now.tasks.filter((t: { id: string }) => t.id === 'FAR').map((t: object) => ({ ...t, title: 'Changed since' }));
-    fs.writeFileSync(queueFile(), JSON.stringify({ ...now, changelog: [], terminal_since: { FAR: ago(90) } }));
+    seed([{ ...now.tasks.find((t: { id: string }) => t.id === 'FAR'), title: 'Changed since' }], { archived: now.archived });
     const again = await ravenseat(['archive']);
     expect(again.out).toContain('Archive moved 1 task(s) to the archive (queue-archive/): FAR');
     expect(tasksIn(monthOf(ago(70)))).toEqual([]);
