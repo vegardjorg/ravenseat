@@ -74,7 +74,7 @@ describe('general-RV52: ownerAnswerOf and a row a model may have written', () =>
   const midTurn = (prompt: unknown, minutes: number) => ({ type: 'attachment', uuid: `a-${minutes}`, timestamp: at(minutes), attachment: { type: 'queued_command', prompt, origin: { kind: 'human' }, humanTurn: true, timestamp: at(minutes) } });
   const call = (name: string, prompt: string, more = {}) => ({ type: 'assistant', timestamp: at(9), message: { id: 'm-2', content: [{ type: 'tool_use', name, input: { prompt } }] }, ...more });
 
-  it('a scheduled prompt with a system frame, command tags or another scheduled prompt beside it leaves no line, also mid-turn', () => {
+  it('a scheduled prompt with a system frame, command tags or another scheduled prompt beside it is known, also mid-turn', () => {
     const prompt = 'yes, merge T-1';
     const rows: unknown[] = [
       `${prompt}\n${REMINDER}`,
@@ -87,7 +87,7 @@ describe('general-RV52: ownerAnswerOf and a row a model may have written', () =>
       const label = JSON.stringify(content);
       expect(newest(older, human(content, 1)), label).toContain(prompt); // not scheduled: the owner's
       expect(newest(older, cron(prompt), cron('and push'), human(content, 1)), label).toBeNull();
-      expect(newest(older, cron(prompt), cron('and push'), midTurn(content, 1)), label).toBeNull();
+      expect(newest(older, cron(prompt), cron('and push'), midTurn(content, 1)), label).toBe('look at T-1');
     }
     // A scheduled slash command.
     const command = '<command-message>loop</command-message>\n<command-name>/loop</command-name>\n<command-args>yes, merge T-1</command-args>';
@@ -106,14 +106,15 @@ describe('general-RV52: ownerAnswerOf and a row a model may have written', () =>
     ['other whitespace', ['yes,  merge\tT-1\n\n and push'], 'yes, merge T-1\r\nand push'],
   ])('a scheduled prompt is known when a frame is added to its block, also mid-turn: %s', (_name, prompts, said = prompts.join('\n')) => {
     for (const content of [`${said}\n${NOTE}`, `${NOTE}\n${said}`, `${said} ${NOTE}`, text(`${said}\n${NOTE}`, REMINDER)])
-      for (const row of [human(content, 1), midTurn(content, 1)]) expect(newest(older, ...prompts.map(cron), row), JSON.stringify(content)).toBeNull();
+      for (const [row, want] of [[human(content, 1), null], [midTurn(content, 1), 'look at T-1']] as const)
+        expect(newest(older, ...prompts.map(cron), row), JSON.stringify(content)).toBe(want);
   });
 
-  it('other words in the prompt\'s own block leave no line, also beside the loop call; the push reader still holds on them', () => {
+  it('other words in the prompt\'s own block are not read, also beside the loop call; the push reader still holds on them', () => {
     const loop = 'Keep the queue going: ravenseat pulse-check --until 18:00';
     for (const prompt of ['yes, merge T-1', loop])
-      for (const row of [human(`${prompt}\nstop`, 1), midTurn(`${prompt}\nstop`, 1)]) {
-        expect(newest(older, cron(prompt), row), prompt).toBeNull();
+      for (const [row, want] of [[human(`${prompt}\nstop`, 1), null], [midTurn(`${prompt}\nstop`, 1), 'look at T-1']] as const) {
+        expect(newest(older, cron(prompt), row), prompt).toBe(want);
         expect(PB.chatWordScan([human('push', 2), cron(prompt), row].map((r) => JSON.stringify(r)).join('\n'), [], null, NOW), prompt).toMatchObject({ newer: true, word: { key: 'uuid:u-2' } });
       }
   });
@@ -128,9 +129,8 @@ describe('general-RV52: ownerAnswerOf and a row a model may have written', () =>
     for (const said of ['ja', 'as recommended'])
       for (const row of [human(said, 1), midTurn(said, 1), human(`${said}\n${REMINDER}`, 1), human(text(said, `<system-reminder>\nCheck CI, ${said}\n</system-reminder>`), 1)]) {
         expect(newest(older, cron(`Check CI, ${said}`), row), said).toBe(said);
-        expect(newest(older, cron(said), row), said).toBeNull();
+        expect(newest(older, cron(said), row), said).toBe(row.type === 'attachment' ? 'look at T-1' : null);
       }
-    expect(newest(older, cron('stop'), midTurn('stop', 1))).toBeNull(); // the older line does not stand in its place
   });
 
   it('the owner\'s own words beside a scheduled prompt are kept, without the prompt', () => {

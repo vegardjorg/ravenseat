@@ -246,18 +246,19 @@ function isScheduledText(content, scheduled) {
 
 /**
  * general-RV52: the owner's words of a human row, plain or mid-turn. A block that holds a scheduled prompt can be a model's
- * text (its CronCreate call), so it is never an answer: only the other blocks are read. With none left the row is BLIND,
- * since the owner can have typed a short prompt's words ("stop") too and an older line must not stand in its place; but
- * null, Claude Code's own row, when it is only the prompt and names the loop call (lib/pushBatch.js namesLoopCall).
+ * text (its CronCreate call), so it is never an answer: only the other blocks are read. With none left the row gives `none`.
+ * A plain row: BLIND, since the owner can have typed a short prompt's words ("stop") too and an older line must not stand
+ * in its place; but null, Claude Code's own row, when it is only the prompt and names the loop call (lib/pushBatch.js
+ * namesLoopCall). A mid-turn row: null, so a timer's prompt never takes away the owner's line before it (OWNER-LINE-AGE-1).
  */
-function humanWords(e, content, scheduled) {
+function humanWords(e, content, scheduled, none) {
   const words = ownerWords(e, content);
   const blocks = blockList(content);
   const kept = blocks.filter((b) => withoutPrompts(b, scheduled) === null);
   if (words === null || kept.length === blocks.length) return words;
   const { isLoopPrompt } = require('../clients/claude/entries.js');
-  if (isScheduledText(content, scheduled) && ownBlocks(content)?.some(isLoopPrompt)) return null;
-  return ownerWords(e, kept.map((text) => ({ type: 'text', text }))) || BLIND;
+  if (isScheduledText(content, scheduled)) return ownBlocks(content)?.some(isLoopPrompt) ? null : none;
+  return ownerWords(e, kept.map((text) => ({ type: 'text', text }))) || none;
 }
 
 /** HF-FLOW-C: a user row that holds only tool results (the main session's own tool calls coming back). */
@@ -365,7 +366,7 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null, before = 
       continue;
     }
     if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
-      const words = humanWords(e, e.message?.content, scheduled);
+      const words = humanWords(e, e.message?.content, scheduled, BLIND);
       if (words == null) {
         clear(); // HF-FLOW-C: a hand-back, notification or reminder row: no question stands before the next line
         continue;
@@ -383,7 +384,7 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null, before = 
       e.attachment?.type === 'queued_command' &&
       (e.attachment.origin?.kind === 'human' || e.attachment.humanTurn === true)
     ) {
-      const words = humanWords(e.attachment, e.attachment.prompt, scheduled);
+      const words = humanWords(e.attachment, e.attachment.prompt, scheduled, null);
       clear(); // HF-FLOW-C: a mid-turn message answers no finished question
       if (words == null) continue;
       last = words;
@@ -391,7 +392,6 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null, before = 
       key = keyOf(e, line);
       asked = null;
       addLine(words, key, null, e.attachment.timestamp ?? e.timestamp);
-      if (isScheduledText(e.attachment.prompt, scheduled)) continue; // it takes no owner entry out of the queue
       // Its own entry only: one a dequeue or remove already took, else (a lost remove) the one still queued.
       if (taken) taken -= 1;
       else takeQueued(queued, blockList(e.attachment.prompt).join(' '), isSystem);
