@@ -98,6 +98,17 @@ describe('the conditions: class, label, paths, mostlyPaths, plan, mission points
     expect(types({ class: 'K' }, on, { missionText: '1. a\n2. b\n3. c\n' })).not.toContain('reviewer-gap');
     expect(H.missionItems('1. a\n  12) b\nnot 3. this\n')).toBe(2);
   });
+  it('gap: the criteria of a folded part count for its host, also when the host has none', () => {
+    const host = { id: 'HOST', class: 'K' };
+    const part = (id: string, n: number, extra: object = {}) => ({ id, status: 'cancelled', folded_into: 'HOST', fold: { part: `HOST.${n}` }, ...extra });
+    const gap = (o: object, tasks: object[]) =>
+      H.reviewersForTask(o, { config: conf(), queue: { tasks: [o, ...tasks] } }).find((r: { type: string }) => r.type === 'reviewer-gap');
+    const two = part('P-1', 1, { acceptance: ['One', 'Two'] });
+    expect(gap(host, [two])).toEqual({ type: 'reviewer-gap', fixed: false, acceptance: true, reasons: ['acceptance: 2 criteria (2 in folded parts)'] });
+    expect(gap({ ...host, acceptance: ['Own'] }, [two]).reasons).toEqual(['acceptance: 3 criteria (2 in folded parts)']);
+    // Not a part of this host, done with it already, or without criteria: nothing to check.
+    expect(gap(host, [{ ...two, folded_into: 'OTHER' }, { ...two, id: 'P-2', status: 'done' }, part('P-3', 3)])).toBeUndefined();
+  });
   it('no condition = never runs, even when on', () => {
     const c = conf({ helpers: { 'my-helper': { enabled: true } } });
     expect(types({ class: 'D', labels: ['bug'] }, c)).not.toContain('my-helper');

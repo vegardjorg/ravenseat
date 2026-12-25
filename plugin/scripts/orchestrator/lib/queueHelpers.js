@@ -14,8 +14,8 @@
 //       plan             (true) the task has a plan field (a plan register entry)
 //       minMissionItems  the mission file has at least this many numbered points
 //       whenControlsMissing  the task's class is in the list and the project has no CI config or no gates (lib/controls.js)
-//       acceptance       (true) the task has acceptance criteria. Unlike the others it lifts the helper in even while
-//                        the helper is off, like the drift signal (DR-3, plans/drift-vurdering-2026-11-21.md): the owner
+//       acceptance       (true) the task or a part folded into it has acceptance criteria. Unlike the
+//                        others it lifts the helper in even while the helper is off, like the drift signal (DR-3, plans/drift-vurdering-2026-11-21.md): the owner
 //                        wrote down what done means, so the MET / NOT MET check runs. reviewer-gap has it on by default.
 //     The register is open: a helper is `source: "builtin"` (one of the agents the plugin ships, CATALOG) or
 //     `source: "custom"` (an agent file of the project's own, with `path` and `sha256` of that file). Conditions, the
@@ -361,11 +361,17 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
   }
   // DR-3: acceptance criteria lift a helper with `acceptance` in (reviewer-gap by default, helpers.reviewer-gap.acceptance),
   // also while it is off: the owner opted in per task by writing the criteria, so the cost follows the owner's intent.
-  const criteria = require('./doneCheck.js').acceptanceList(o).length;
+  // The criteria of its folded parts count too (the gap prompt lists them, doneCheck.js partCriteria); not a part that is
+  // done with its host already.
+  const { acceptanceList } = require('./doneCheck.js');
+  const inParts = (o?.id ? require('./logic/foldParts.js').partsOf(queue, o.id) : [])
+    .filter((p) => p.status !== 'done' && typeof p.fold?.part === 'string')
+    .reduce((n, p) => n + acceptanceList(p).length, 0);
+  const criteria = acceptanceList(o).length + inParts;
   if (criteria)
     for (const [type, h] of Object.entries(setup)) {
       if (!h.acceptance || blocked(type)) continue;
-      const reason = `acceptance: ${criteria} ${criteria === 1 ? 'criterion' : 'criteria'}`;
+      const reason = `acceptance: ${criteria} ${criteria === 1 ? 'criterion' : 'criteria'}${inParts ? ` (${inParts} in folded parts)` : ''}`;
       const there = out.find((x) => x.type === type);
       if (there) {
         if (!there.reasons.includes(reason)) there.reasons.push(reason);

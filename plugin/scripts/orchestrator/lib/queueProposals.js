@@ -23,7 +23,7 @@
 //     a repeated failure is worth a guard,
 //   - never an imported GitHub issue (added_by "issue import agent"; lib/githubIssues.js): issue text is anyone's,
 //   - never what a plugin added (added_by "hook:<plugin>"): its text can come from outside too,
-//   - never a pack or a host task that holds one of these two, at any depth (merged_from).
+//   - never a pack or a host task that holds one of these four, at any depth (merged_from).
 // Applied by `queue.mjs add` (the new proposals) and `queue.mjs orchestrator pulse` (older ones). Pure functions without I/O;
 // tested in lib/__tests__/queueProposals.test.ts.
 // =============================================================
@@ -133,12 +133,23 @@ function fromOutside(task) {
   return null;
 }
 
+/** Why only the owner accepts this task, by its own id and added_by, or null. */
+function ownerOnly(task, undone) {
+  if (undone?.has(task.id)) return 'the owner undid an earlier auto-accept';
+  // The inspection queue (lib/inspection.js) asks the owner whether a repeated failure is worth a guard: a yes by a rule
+  // would build guards nobody chose.
+  // added_by "inspection agent" (an agent label, so `add` makes it proposed); the label "inspection" alone counts too.
+  if (/^inspection\b/i.test(String(task.added_by ?? '')))
+    return 'a proposal from the inspection queue: the owner decides whether a guard is worth building';
+  return fromOutside(task);
+}
+
 /**
  * The same for what is packed or folded into the task (merged_from), at any depth: `batch pack` puts the parts' missions in
- * the new task, whose added_by is the pack's own. A part that is not in `tasks` (archived, removed) cannot be checked, so
- * the owner accepts that one too.
+ * the new task, whose id and added_by are the pack's own. A part that is not in `tasks` (archived, removed) cannot be
+ * checked, so the owner accepts that one too.
  */
-function holdsOutside(task, tasks) {
+function holdsOwnerOnly(task, tasks, undone) {
   const byId = new Map(tasks.map((o) => [o?.id, o]));
   const seen = new Set([task.id]);
   const left = [task];
@@ -149,7 +160,7 @@ function holdsOutside(task, tasks) {
       seen.add(id);
       const part = byId.get(id);
       if (!part) return `holds ${id}, which is not in the queue any more, so the owner accepts it`;
-      const why = fromOutside(part);
+      const why = ownerOnly(part, undone);
       if (why) return `holds ${id}, ${why}`;
       left.push(part);
     }
@@ -182,14 +193,8 @@ function autoAcceptDecision(task, rules, ctx = {}) {
     return no(`the plan entry ${task.plan} has open legal points`);
   const prot = ownsProtected(task, ctx.protectedPaths ?? []);
   if (prot) return no(`owns the protected path ${prot}`);
-  if (ctx.undone?.has(task.id)) return no('the owner undid an earlier auto-accept');
-  // The inspection queue (lib/inspection.js) asks the owner whether a repeated failure is worth a guard: a yes by a rule
-  // would build guards nobody chose.
-  // added_by "inspection agent" (an agent label, so `add` makes it proposed); the label "inspection" alone counts too.
-  if (/^inspection\b/i.test(String(task.added_by ?? '')))
-    return no('a proposal from the inspection queue: the owner decides whether a guard is worth building');
-  const outside = fromOutside(task) ?? holdsOutside(task, ctx.tasks ?? []);
-  if (outside) return no(outside);
+  const owner = ownerOnly(task, ctx.undone) ?? holdsOwnerOnly(task, ctx.tasks ?? [], ctx.undone);
+  if (owner) return no(owner);
   // ---- The owner's rules ----
   const r = rules ?? DEFAULT_RULES;
   if (!r.enabled) return no('auto-accept is off');

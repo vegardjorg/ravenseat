@@ -1,0 +1,1 @@
+Fixed: Combined tasks keep the rules of their parts: a folded part's acceptance criteria give the gap review, and a pack is not auto-accepted when it holds an inspection proposal or a task whose auto-accept you undid.
