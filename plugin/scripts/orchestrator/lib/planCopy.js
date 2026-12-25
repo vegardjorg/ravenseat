@@ -6,8 +6,9 @@
 // scratchpad, and receive copies them to plans/ in the main tree.
 //
 // Rules: class U only; plain .md files directly in <folder>/plans/ (no link is followed); only when the main tree has a
-// plans/ folder; never over a file that is there with other text. A file that is not copied is named with its path and
-// the reason. The text is agent text, so it is stored through lib/storeText.js (redacted, never cut: a file over its
+// plans/ folder; never over a file that is there with other text, unless that file is this task's own earlier copy,
+// unchanged since (copiesOf keeps the hash): then the corrected report replaces it (FR-187). A file that is not copied is
+// named with its path and the reason. The text is agent text, so it is stored through lib/storeText.js (redacted, never cut: a file over its
 // input limit is not copied). Never throws: a failed copy is a line, not a stopped receive.
 //
 // Used by: cli/merge/receive.mjs. Tested in tests/orchestrator/lib/__tests__/planCopy.test.ts.
@@ -23,11 +24,41 @@ const messageOf = (e) => String(e?.message ?? e).split('\n')[0];
 /** The main tree, as cli/context.mjs GIT_ROOT. */
 const mainTree = () => process.env.QUEUE_GIT ?? require('./projectRoot.js').roots().main;
 
+const hashOf = (text) => require('node:crypto').createHash('sha256').update(text).digest('hex');
+
+/**
+ * What this task has copied to plans/ (name to hash of the stored text), beside its round folders `<id>` and `<id>-r<N>`,
+ * so every round reads the same record. A record that is missing or damaged is empty: then no copy is replaced.
+ */
+function copiesOf(dir, fsImpl) {
+  const file = path.join(path.dirname(dir), `plans-copied-${path.basename(dir).replace(/-r\d+$/, '')}.json`);
+  let had = {};
+  try {
+    const v = require('./stateFile.js').parseJson(fsImpl.readFileSync(file, 'utf8'));
+    if (v && typeof v === 'object' && !Array.isArray(v)) had = v;
+  } catch {
+    // error-ignored: no readable record, so a file that is there is kept
+  }
+  return {
+    own: (name, text) => Object.hasOwn(had, name) && had[name] === hashOf(text),
+    /** Returns a note for the line when the record could not be written. */
+    add: (name, text) => {
+      had = { ...had, [name]: hashOf(text) };
+      try {
+        fsImpl.writeFileSync(file, `${JSON.stringify(had, null, 2)}\n`);
+        return '';
+      } catch (e) {
+        return ` The copy could not be recorded (${messageOf(e)}), so a corrected version will not replace it.`;
+      }
+    },
+  };
+}
+
 /**
  * Copies one plan file. Returns the line to print, or null when the same text is there already.
- * @param {{ from: string, to: string, name: string, fsImpl: typeof fs }} x
+ * @param {{ from: string, to: string, name: string, copies: ReturnType<typeof copiesOf>, fsImpl: typeof fs }} x
  */
-function copyOne({ from, to, name, fsImpl }) {
+function copyOne({ from, to, name, copies, fsImpl }) {
   const kept = (why) => `PLAN NOT COPIED: ${name} (${why}). It is in ${from}.`;
   try {
     if (!fsImpl.lstatSync(from).isFile()) return kept('not a plain file');
@@ -36,10 +67,17 @@ function copyOne({ from, to, name, fsImpl }) {
     if (raw.length > ST.MAX_INPUT) return kept('too large');
     const stored = ST.forStore(raw);
     if (stored.withheld) return kept('the redaction failed');
-    if (fsImpl.existsSync(to))
-      return fsImpl.readFileSync(to, 'utf8') === stored.text ? null : kept(`${PLANS}/${name} is there with other text`);
+    const redacted = stored.count ? ` (${stored.count} secret-looking value(s) redacted)` : '';
+    if (fsImpl.existsSync(to)) {
+      const there = fsImpl.readFileSync(to, 'utf8');
+      if (there === stored.text) return null;
+      if (!fsImpl.lstatSync(to).isFile() || !copies.own(name, there)) return kept(`${PLANS}/${name} is there with other text`);
+      // Through a temporary file: a failed write leaves the earlier copy as it was.
+      require('./store/fileBackend.js').writeText(to, stored.text, { fs: fsImpl, mkdir: false });
+      return `PLAN: replaced ${to} with the corrected ${name} (it was this task's own copy, unchanged)${redacted}.${copies.add(name, stored.text)}`;
+    }
     fsImpl.writeFileSync(to, stored.text, { flag: 'wx' }); // wx: never over a file made since the look above
-    return `PLAN: copied ${name} to ${to}${stored.count ? ` (${stored.count} secret-looking value(s) redacted)` : ''}.`;
+    return `PLAN: copied ${name} to ${to}${redacted}.${copies.add(name, stored.text)}`;
   } catch (e) {
     return kept(messageOf(e));
   }
@@ -60,7 +98,8 @@ function receivePlans({ cls, dir, root = null, fsImpl = fs }) {
     if (!names.length) return [];
     const target = path.join(root ?? mainTree(), PLANS);
     if (!fsImpl.existsSync(target)) return [`PLAN NOT COPIED: ${names.join(', ')} (the main tree has no ${PLANS}/ folder). In ${source}.`];
-    return names.map((name) => copyOne({ from: path.join(source, name), to: path.join(target, name), name, fsImpl })).filter(Boolean);
+    const copies = copiesOf(dir, fsImpl);
+    return names.map((name) => copyOne({ from: path.join(source, name), to: path.join(target, name), name, copies, fsImpl })).filter(Boolean);
   } catch (e) {
     return [`PLAN NOT COPIED: ${source} could not be read (${messageOf(e)}).`];
   }
