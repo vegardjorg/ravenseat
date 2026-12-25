@@ -218,6 +218,27 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
     expect(r).toEqual({ merged: [], held: [expect.stringMatching(/^HELD BLOCKED: open blocker gate-red/)], errors: [] });
   });
 
+  it('the HELD line of a blocker names its own step: the answer for an owner block, a fix round for a secret, unblock for the rest', async () => {
+    const { taskHolds } = await load();
+    const from = '2026-12-24T10:00:00.000Z';
+    const at = (id: string, block: object, more: object = {}) => ({ id, status: 'review', blocks: [{ from, ...block }], ...more });
+    const tasks = [
+      at('BOTH', { code: 'owner-question' }, { waiting_on: ['Q-OLD', 'Q1'] }),
+      at('TRACK', { code: 'track-question', registered: ['Q-OLD', 'Q2'] }),
+      at('FREE', { code: 'track-question', registered: ['Q-OLD'], unfilled: 1 }),
+      at('SECRET', { code: 'secret-found', note: 'lib/a.ts:3' }, { waiting_on: ['Q1'] }),
+      at('RED', { code: 'gate-red' }, { waiting_on: ['Q1'] }),
+    ];
+    const steps = taskHolds({ resolved: ['Q-OLD'], tasks }, tasks.map((o) => o.id)).map((h: { reason: string }) => h.reason);
+    expect(steps).toEqual([
+      expect.stringMatching(/^open blocker owner-question; .* resolve Q1 --answer "\.\.\."$/),
+      expect.stringMatching(/^open blocker track-question; .* resolve Q2 --answer "\.\.\."$/),
+      expect.stringMatching(/^open blocker track-question; .* resume FREE --reason context --answer "\.\.\."$/),
+      expect.stringMatching(/^open blocker secret-found \(lib\/a\.ts:3\); .* resume SECRET --reason fix$/),
+      expect.stringMatching(/^open blocker gate-red; .* unblock RED$/),
+    ]);
+  });
+
   it('a task any launcher started is held, whatever the config says now, and only tracks.autoMerge lets it through', async () => {
     const { launchedHeld } = await load();
     const at = '2026-12-23T12:00:00.000Z';

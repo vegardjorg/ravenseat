@@ -973,6 +973,11 @@ describe('items closed with commits: a round, a fix in another file, a map (IN-1
     const none = p.run(['review-item', 'A', '--map', 'reviewer#1:M10=fixed:abcdef12']);
     expect(none.code).not.toBe(0);
     expect(none.all).not.toContain('close it alone');
+    // Nor does an item that is closed already: the command would exit non-zero.
+    const shut = p.run(['review-item', 'A', '--map', `reviewer#1:M8=fixed:${sha}`]);
+    expect(shut.code).not.toBe(0);
+    expect(shut.all).toContain('reviewer#1:M8');
+    expect(shut.all).not.toContain('close it alone');
   });
 });
 

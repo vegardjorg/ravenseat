@@ -29,7 +29,7 @@ const D = (code: string, round = 1) => `reviewer-design#${round}:${code}`;
 describe('short names on a FIXED line (FRIC-FIXED-1)', () => {
   it('FIXED: M1 (...). L1 (...). L2 (...) closes all three open items of that role, whatever the severity', async () => {
     const o = task(item(D('M1')), item(D('L1')), item(D('L2')));
-    const line = 'FIXED: M1 (learn.js:187). L1 (demo.js:90, the row has three controls now). L2 (learn.js line 322).';
+    const line = 'FIXED: M1 (learn.js:187). L1 (board/demo.js:90, demo.js line 95 and tests/tips.test.ts:12). L2 (learn.js line 322).';
     expect(await closes(o, `${GREEN}\n${line}`)).toEqual({ closed: [D('M1'), D('L1'), D('L2')], left: [] });
     expect((await closes(o, `- **FIXED:** \`L1\`, L2 and ${D('M1')} (learn.js:187)\n${GREEN}`)).closed).toEqual([D('M1'), D('L1'), D('L2')]);
   });
@@ -40,6 +40,18 @@ describe('short names on a FIXED line (FRIC-FIXED-1)', () => {
     const client = await closes(task(item(D('L1')), item(D('codex-L1'))), `${GREEN}\nFIXED: L1 (demo.js:90)`);
     expect(client).toEqual({ closed: [], left: [`l1: it can mean ${D('L1')} or ${D('codex-L1')}`] });
     expect((await closes(task(item(D('codex-L1'))), `${GREEN}\nFIXED: L1`)).closed).toEqual([]);
+  });
+
+  it('a closed item of an earlier round with the same code makes the name unclear: the older open one stays open', async () => {
+    const o = (...items: object[]) => ({ ...task(...items), review_sha: 'tip3', resumed: [1, 2].map(() => ({ reason: 'fix', time: '2026-12-24T08:00:00.000Z' })) });
+    const third = { bound: { sha: 'tip3', round: 3 } };
+    const shut = { round: 2, status: 'closed', disposition: { kind: 'fixed', ref: 'tip2' } };
+    const line = `${GREEN}\nFIXED: L1 (demo.js:90)`;
+    expect(await closes(o(item(D('L1')), item(D('L1', 2), shut)), line, third)).toEqual({ closed: [], left: [`l1: it can mean ${D('L1')} or ${D('L1', 2)} (closed)`] });
+    // Another reviewer's closed L1 is not this reviewer's, the whole key says which one, and a closed one alone says nothing.
+    expect((await closes(o(item(D('L1')), item('reviewer#2:L1', shut)), line, third)).closed).toEqual([D('L1')]);
+    expect((await closes(o(item(D('L1')), item(D('L1', 2), shut)), `${GREEN}\nFIXED: ${D('L1')} (demo.js:90)`, third)).closed).toEqual([D('L1')]);
+    expect(await closes(o(item(D('L1', 2), shut)), line, third)).toEqual({ closed: [], left: [] });
   });
 
   it('a name from another role stays open, also when the item is shared with this role', async () => {
@@ -58,10 +70,16 @@ describe('short names on a FIXED line (FRIC-FIXED-1)', () => {
     expect(await closes(joined, `${also.replace('L1', 'L3')}\nFIXED: L1 (demo.js:90)`)).toEqual(listed);
   });
 
+  it('a place with any other word beside it closes nothing, whatever the word', async () => {
+    for (const note of ['(demo.js:90, I assume)', '(demo.js:90 supposedly)', '(demo.js:90 to be confirmed)'])
+      expect((await closes(task(item(D('L1'))), `${GREEN}\nFIXED: L1 ${note}`)).closed, note).toEqual([]);
+  });
+
   it('an unclear note, a vague line or an unknown name closes nothing', async () => {
     const o = task(item(D('L1')));
-    const unclear = ['l1: its note gives no file and line, or says it is not all fixed'];
-    for (const note of ['(partly)', '(demo.js:90, but the label is still there)', "(demo.js:90 doesn't)", '(looks fine)'])
+    const unclear = ['l1: its note holds more than places (file:line)'];
+    // Any prose, also words no list of doubts would have.
+    for (const note of ['(partly)', '(demo.js:90, but the label is still there)', '(demo.js:90, I assume)', '(demo.js:90 supposedly)', '(demo.js:90 to be confirmed)', '(demo.js:90, the row has three controls now)', '(looks fine)', '(demo.js)', '(demo.js:90 demo.js:91)'])
       expect(await closes(o, `${GREEN}\nFIXED: L1 ${note}`), note).toEqual({ closed: [], left: unclear });
     expect((await closes(o, `${GREEN}\nFIXED: L1 (demo.js:90). L1 (partly)`)).left).toEqual(unclear);
     for (const line of ['NOT FIXED: L1', 'FIXED: L1, the rest', 'FIXED: L1-L3', 'FIXED: L7 (demo.js:90)', 'FIXED: all', '```\nFIXED: L1\n```'])

@@ -74,6 +74,17 @@ export function launchedHeld(config, tasks, ids) {
 }
 
 /**
+ * The command that ends an open blocker: the answer for an owner block (its first open question; free text the track
+ * wrote has no question id, so the answer goes with a new round), a fix round for a possible secret, else unblock.
+ */
+function blockStep(queue, o, block, open) {
+  if (block.code === 'secret-found') return `${CLI} resume ${o.id} --reason fix`;
+  if (!['track-question', 'owner-question'].includes(block.code)) return `${CLI} unblock ${o.id}`;
+  const asked = [...(Array.isArray(block.registered) ? block.registered : []), ...open].find((id) => !(queue.resolved ?? []).includes(id));
+  return asked ? `${CLI} resolve ${asked} --answer "..."` : `${CLI} resume ${o.id} --reason context --answer "..."`;
+}
+
+/**
  * Why a tick leaves one task alone, or null: the owner's hold (pulse-check --hold), a park, also one the queue made itself
  * (FAULT-HOLD-1), `pause --merges --task` (MERGE-HOLD-TASK-1, cli/projects.mjs taskMergeHold), a partial delivery, an open
  * blocker or an open owner question. The first that applies. Every task lib/supervisor.js findReadyToMerge leaves out has
@@ -87,8 +98,8 @@ function holdReason(queue, o) {
   if (asked) return asked;
   if (o.delivered_partial) return `delivered PARTIAL; skipped by auto-merge until ${CLI} resume ${o.id} has brought the rest`;
   const block = openBlockOf(o);
-  if (block) return `open blocker ${block.code}${block.note ? ` (${cutText(block.note, 120)})` : ''}; skipped by auto-merge until ${CLI} unblock ${o.id}`;
   const open = [...new Set([...openQuestion(o, queue.resolved), ...mergeWaitingOn(o, queue.resolved)])];
+  if (block) return `open blocker ${block.code}${block.note ? ` (${cutText(block.note, 120)})` : ''}; skipped by auto-merge until ${blockStep(queue, o, block, open)}`;
   if (open.length) return `waits for the owner's answer to ${open.join(', ')}; skipped by auto-merge until ${CLI} resolve ${open[0]} --answer "..."`;
   return null;
 }

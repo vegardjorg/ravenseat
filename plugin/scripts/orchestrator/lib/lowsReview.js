@@ -7,8 +7,8 @@
 //
 // The rules:
 //   - due (dueReview): 200 new deferred Lows since the last review, or 7 days with at least 30 new; at most every 2 days.
-//   - the brief (pickGroups, briefText): at most 12 files and 10 rows per file, each with the whole finding text (the log
-//     and the queue keep 500 characters; fullText finds the rest in the reviewer's own report). The text is data: one
+//   - the brief (pickGroups, briefText): at most 12 files and 10 rows per file, each with the whole finding text (the
+//     finding log keeps 200 characters and the queue 500; fullText finds the rest in the reviewer's own report). The text is data: one
 //     quoted line per finding, so it can not end its own block.
 //   - the answer (parseAnswer): one line per row, between a start and an end line that name the run. ALL OR NOTHING: a
 //     missing row, a missing end line or one bad line refuses the whole answer, and the caller writes nothing.

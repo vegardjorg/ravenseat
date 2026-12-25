@@ -125,15 +125,17 @@ function answerLines(answer) {
 /** One name on a FIXED line: a whole key or a short code (L1), with or without a note in brackets after it. */
 const FIXED_NAME = `(?:${KEY}|[HML]\\d+)(?:\\s*\\((?:[^()]|\\([^()]*\\))*\\))?`;
 const EACH_NAME = new RegExp(FIXED_NAME, 'gi');
-const NAMES_LINE =new RegExp(`^(?:[-*]\\s+)?FIXED:\\s*(${FIXED_NAME}(?:(?:\\s*[.,;]\\s*|\\s+and\\s+)${FIXED_NAME})*)\\.?$`, 'i');
-/** A note that says where the fix is (`demo.js:90`), and the words that make it a doubt. */
-const FIX_PLACE = /[\w-]\.[a-z][a-z0-9]{0,4}(?::|,?\s+lines?\s+)\d+/i;
-const FIX_DOUBT = /\b(?:part(?:ly|ial|ially)?|not|never|but|except|still|remain\w*|open|mostly|almost|half|unclear|unverified|unsure|maybe|todo|however|later)\b|n't\b|\?/i;
+const NAMES_LINE = new RegExp(`^(?:[-*]\\s+)?FIXED:\\s*(${FIXED_NAME}(?:(?:\\s*[.,;]\\s*|\\s+and\\s+)${FIXED_NAME})*)\\.?$`, 'i');
+/**
+ * A clear note: empty, or places only (`demo.js:90`, `demo.js line 90`, several with a comma or "and"). A closed rule, not
+ * a list of doubting words: any other word can be a doubt ("I assume"), so it leaves the item open.
+ */
+const PLACE = '[\\w@./\\\\-]+\\.[a-z][a-z0-9]*(?::|\\s+line\\s+)\\d+';
+const CLEAR_NOTE = new RegExp(`^\\(\\s*(?:${PLACE}(?:(?:\\s*,\\s*(?:and\\s+)?|\\s+and\\s+)${PLACE})*)?\\s*\\)$`, 'i');
 
 /**
  * FRIC-FIXED-1 (FR-192): the names on FIXED lines in the form reviewers write by themselves, `FIXED: M1 (a.js:3). L1
- * (b.js:9).`, which fixedKeys does not read. `clear` is false when a note gives no file and line, or has a word of doubt
- * ("partly"); a name written twice is clear only when both are. A line with anything else on it names nothing. What a
+ * (b.js:9).`, which fixedKeys does not read. `clear` is false when a note holds more than places (CLEAR_NOTE); a name written twice is clear only when both are. A line with anything else on it names nothing. What a
  * name means is decided by withShortNames. Pure.
  * @param {string|null|undefined} answer @returns {{ name: string, clear: boolean }[]} lower case
  */
@@ -146,7 +148,7 @@ export function fixedNames(answer) {
       const at = entry.indexOf('(');
       const name = (at < 0 ? entry : entry.slice(0, at)).trim().toLowerCase();
       const note = at < 0 ? null : entry.slice(at);
-      const clear = note === null || (FIX_PLACE.test(note) && !FIX_DOUBT.test(note));
+      const clear = note === null || CLEAR_NOTE.test(note.trim());
       out.set(name, clear && out.get(name) !== false);
     }
   }
@@ -154,9 +156,10 @@ export function fixedNames(answer) {
 }
 
 /**
- * FRIC-FIXED-1: the reports with the names of fixedNames that mean exactly one open item put in `report.fixed` as its
- * key, for namedDeltaCloses, whose rules all stand (the recorded review, a later round, green). Such a name speaks only
- * for the reviewer's own type. Fail closed: a name that is unclear, can mean two open items, is also a finding of that
+ * FRIC-FIXED-1: the reports with the names of fixedNames that mean exactly one item, an open one, put in `report.fixed`
+ * as its key, for namedDeltaCloses, whose rules all stand (the recorded review, a later round, green). Such a name speaks
+ * only for the reviewer's own type. Fail closed: a name that is unclear, can mean two items of any round, open or closed
+ * (the reviewer may mean the newer L1 that is closed, not the older open one), is also a finding of that
  * report, or means an item another reviewer shares or that came after the review began stays open and is in `left`,
  * with why; a name that means no open item says nothing. Call it with the report's own findings already on the task. Pure.
  * @param {object} o the task @param {object[]} reports deltaReports' answer
@@ -177,14 +180,14 @@ export function withShortNames(o, reports) {
       const isIt = (k) => (whole ? k === name : own(k) && codeOf(k) === name);
       // Another client's or a repeated run's L1 has a prefix in its code (codex-L1): it only makes the short name unclear.
       const near = (k) => isIt(k) || (!whole && own(k) && codeOf(k).endsWith(`-${name}`));
-      const hits = RI.openItems(o).filter((x) => keysOf(x).some(near));
-      if (!hits.length) continue;
+      const hits = (o.review_items ?? []).filter((x) => keysOf(x).some(near));
+      if (!hits.some((y) => y.status === 'open')) continue;
       const [x] = hits;
       const why =
         hits.length > 1
-          ? `it can mean ${hits.map((y) => y.key).join(' or ')}`
+          ? `it can mean ${hits.map((y) => `${y.key}${y.status === 'open' ? '' : ' (closed)'}`).join(' or ')}`
           : !clear
-            ? 'its note gives no file and line, or says it is not all fixed'
+            ? 'its note holds more than places (file:line)'
             : (!whole && (r.report.items ?? []).some((f) => String(f.code).toLowerCase() === name)) ||
                 keysOf(x).some((k) => Number(/#(\d+):/.exec(k)?.[1]) >= r.bound.round) // a finding of this round joined it
               ? 'the same report lists it as a finding'
@@ -198,7 +201,7 @@ export function withShortNames(o, reports) {
       if (why) left.push({ type: r.type, name, why });
       else fixed.push(x.key.toLowerCase());
     }
-    if (fixed.length) named.set(r,{ ...r, report: { ...r.report, fixed: [...(r.report.fixed ?? []), ...fixed] } });
+    if (fixed.length) named.set(r, { ...r, report: { ...r.report, fixed: [...(r.report.fixed ?? []), ...fixed] } });
   }
   return { reports: (reports ?? []).map((r) => named.get(r) ?? r), left };
 }
@@ -1359,7 +1362,7 @@ function closeMap(id) {
       if (c.error) {
         // FRIC-FIXED-1: the error advises --fixed-elsewhere, which --map refuses: name the command that takes it, when it would close.
         const alone = checkCommit(o0, x, sha, 'a reason', { alone: true });
-        const next = alone.error ? '' : `; --map takes no --fixed-elsewhere, so close it alone: ${CLI} review-item ${id} ${x.key} --commit ${alone.full} --fixed-elsewhere "<one line why>"`;
+        const next = x.status !== 'open' || alone.error ? '' : `; --map takes no --fixed-elsewhere, so close it alone: ${CLI} review-item ${id} ${x.key} --commit ${alone.full} --fixed-elsewhere "<one line why>"`;
         errors.push(`${x.key}: ${c.error}${next}`);
         continue;
       }
