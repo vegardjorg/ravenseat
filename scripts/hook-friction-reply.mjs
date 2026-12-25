@@ -113,14 +113,6 @@ function readText(file) {
   }
 }
 
-function readJson(file) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
 /**
  * The Stop hook answer for the hook's stdin text, or '' to let the stop pass. Never throws.
  * @param {string} stdin
