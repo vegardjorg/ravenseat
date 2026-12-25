@@ -247,8 +247,9 @@ describe('MERGE-BUSY-TREE-1: a live run in the task\'s worktree holds its automa
     fs.writeFileSync(file('.pid'), String(pid));
     return { folder, file };
   };
-  const busy = async (folder: string, worktrees: () => string | null = () => PORCELAIN) =>
-    (await act()).busyTrees([{ id: 'T-1' }, { id: 'T-2' }], { folder, worktrees, tipOf: () => null } as never) as Map<string, string>;
+  /** `rows`: the live rows of the machine's gate queue, never the real ones. */
+  const busy = async (folder: string, worktrees: () => string | null = () => PORCELAIN, rows: object[] = []) =>
+    (await act()).busyTrees([{ id: 'T-1' }, { id: 'T-2' }], { folder, worktrees, tipOf: () => null, rows } as never) as Map<string, string>;
 
   it('a run started in the worktree, or with it in its command, holds that task only, and the reason names the run', async () => {
     for (const meta of [{ keyCwd: TREE }, { keyCwd: `${TREE}/tests` }, { args: ['--now', '--', `npx vitest run --root ${TREE} a.test.ts`] }]) {
@@ -263,20 +264,42 @@ describe('MERGE-BUSY-TREE-1: a live run in the task\'s worktree holds its automa
     for (const keyCwd of ['C:/work/repo', `${TREE}-old`, `${TREE}.bak`, 'C:/work/other']) expect((await busy(withRun({ keyCwd }).folder)).size, keyCwd).toBe(0);
     // A branch checked out in the main checkout has no worktree a merge removes.
     const main = PORCELAIN.replace('refs/heads/main', 'refs/heads/queue/T-3');
-    expect(((await act()).busyTrees([{ id: 'T-3' }], { folder: withRun({}).folder, worktrees: () => main, tipOf: () => null } as never) as Map<string, string>).size).toBe(0);
+    expect(((await act()).busyTrees([{ id: 'T-3' }], { folder: withRun({}).folder, worktrees: () => main, tipOf: () => null, rows: [] } as never) as Map<string, string>).size).toBe(0);
   });
 
-  it('a finished run, a run whose process is gone and a run file that cannot be read hold nothing, and git is not asked', async () => {
-    const never = () => {
-      throw new Error('git was asked');
-    };
+  it('a finished run, a run whose process is gone and a run file that cannot be read hold nothing, also when git cannot list the worktrees', async () => {
     const done = withRun({ keyCwd: TREE });
     fs.writeFileSync(done.file('.done.json'), JSON.stringify({ exit: 0 }));
     const gone = withRun({ keyCwd: TREE }, { pid: 2 ** 30 });
     const broken = withRun({ keyCwd: TREE });
     fs.writeFileSync(broken.file('.json'), '{"id": "heavy-');
-    for (const { folder } of [done, gone, broken]) expect((await busy(folder, never)).size).toBe(0);
-    expect((await busy(tmp(), never)).size).toBe(0);
+    for (const folder of [done.folder, gone.folder, broken.folder, tmp()])
+      for (const list of [PORCELAIN, null]) expect((await busy(folder, () => list)).size).toBe(0);
+    // No task is ready: git is not asked.
+    const never = () => {
+      throw new Error('git was asked');
+    };
+    expect(((await act()).busyTrees([], { folder: done.folder, worktrees: never } as never) as Map<string, string>).size).toBe(0);
+  });
+
+  it('a relative worktree path and one cut at the end of a stored command are seen too', async () => {
+    for (const command of ['npx vitest run .claude/worktrees/agent-a1/tests/a.test.ts', 'npx vitest run --root C:\\work\\repo\\.claude\\worktrees\\agent-a…']) {
+      const r = await busy(withRun({ args: ['--now', '--', command] }).folder);
+      expect(r.get('T-1'), command).toContain('run heavy-abc123 still uses its worktree');
+    }
+  });
+
+  it('with no run file, a live row of the gate queue holds the task it works on, by folder, whole command or task', async () => {
+    const row = { pid: 2 ** 30, kind: 'heavy', command: 'npx vitest run a-long-list…', cwd: 'C:/work/repo' };
+    for (const own of [{ cwd: `${TREE}/tests` }, { worktrees: [TREE] }]) {
+      const r = await busy(tmp(), undefined, [{ ...row, ...own }]);
+      expect([...r.keys()], JSON.stringify(own)).toEqual(['T-1']);
+      expect(r.get('T-1')).toMatch(/^a live heavy run \(pid \d+\) still uses its worktree; merged by a pulse after the run has ended$/);
+    }
+    const { CONFIG } = await import('../../../../plugin/scripts/orchestrator/cli/context.mjs');
+    const project = CONFIG.projectName ?? path.basename(CONFIG.root);
+    expect([...(await busy(tmp(), undefined, [{ ...row, track: 'T-2', project }])).keys()]).toEqual(['T-2']);
+    expect((await busy(tmp(), undefined, [row])).size).toBe(0);
   });
 
   it('a live run and a git that cannot list the worktrees: the merges wait for the next pulse', async () => {
@@ -284,13 +307,11 @@ describe('MERGE-BUSY-TREE-1: a live run in the task\'s worktree holds its automa
     expect(r.get('T-1')).toMatch(/git could not list the worktrees/);
   });
 
-  it('Windows: / and \\ are the same and case does not count, also in Git Bash form; elsewhere case counts', async () => {
-    const { runInTree } = await act();
-    const run = (meta: Meta) => [{ id: 'heavy-abc123', meta }] as never[];
-    const same = [{ keyCwd: 'c:\\WORK\\repo\\.claude\\worktrees\\Agent-A1' }, { args: ['--', 'npx vitest --root="C:\\work\\repo\\.claude\\worktrees\\agent-a1"'] }, { args: ['--root', '/c/work/repo/.claude/worktrees/agent-a1/'] }];
-    for (const meta of same) expect(runInTree(TREE, run(meta), true), JSON.stringify(meta)).not.toBeNull();
-    expect(runInTree('/work/tree-a', run({ keyCwd: '/work/tree-a/x' }), false)).not.toBeNull();
-    for (const keyCwd of ['/work/Tree-a', '/old/work/tree-a', '/work/tree-ab']) expect(runInTree('/work/tree-a', run({ keyCwd }), false), keyCwd).toBeNull();
+  it('a command that spells the path with \\, in other case or in Git Bash form names the same worktree', async () => {
+    for (const command of ['npx vitest --root="C:\\work\\repo\\.claude\\worktrees\\Agent-A1"', 'npx vitest --root /c/work/repo/.claude/worktrees/agent-a1/']) {
+      const r = await busy(withRun({ args: ['--', command] }).folder);
+      expect([...r.keys()], command).toEqual(['T-1']);
+    }
   });
 
   it('the held task is in no automatic merge, gets one AUTO SKIP line with the run\'s id, and is no launcher\'s', async () => {

@@ -109,6 +109,13 @@ const PRELOAD = [
   "  if (mode === 'stale') fs.writeFileSync(to, JSON.stringify({ ...lock, at: new Date(Date.now() - 365 * 86400000).toISOString() }));",
   "  throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });",
   '};',
+  // MERGE-BUSY-TREE-1: a run that starts after the pulse looked: its done file goes when the named file is first written.
+  'const late = process.env.BM_AUDIT2_RUN_AT;',
+  'const beforeLate = fs.renameSync;',
+  'if (late) fs.renameSync = function (from, to) {',
+  "  if (path.basename(String(to)) === late) fs.rmSync(path.join(process.env.QUEUE_FOLDER, 'runs', 'heavy-abc123.done.json'), { force: true });",
+  '  return beforeLate.call(this, from, to);',
+  '};',
   "require('node:module').syncBuiltinESMExports();",
   "process.on('exit', () => fs.writeFileSync(out, JSON.stringify(counts)));",
   '',
@@ -427,15 +434,33 @@ describe('PLUGIN-DECIDE-2: the pulse with a task a launcher started (temp repos)
 
 describe('MERGE-BUSY-TREE-1: the pulse with a live run in a ready task\'s worktree (temp repos)', () => {
   // e2e-ok: the step reads the real run files and git's worktree list. The rule itself: autonomyWire.test.ts.
-  it('it does not merge and says why once; the pulse after the run has ended merges', async () => {
-    const p = project(['A'], { merge: { autoBatch: 3 }, env: { RAVENSEAT_AUTO_BATCH: 'inline' }, config: { autonomy: { transitions: 'safe' } } });
+  const withRun = (more: Record<string, string> = {}) => {
+    const p = project(['A'], { merge: { autoBatch: 3 }, env: { RAVENSEAT_AUTO_BATCH: 'inline', ...more }, config: { autonomy: { transitions: 'safe' } } });
     const tree = path.join(p.folder, 'tree-a');
     execFileSync('git', ['-C', path.join(p.folder, 'repo'), 'worktree', 'add', '-q', tree, 'queue/A'], { env: cleanEnv({}), stdio: 'ignore', windowsHide: true });
     const file = (ext: string) => path.join(p.folder, 'runs', `heavy-abc123${ext}`);
     fs.mkdirSync(path.join(p.folder, 'runs'), { recursive: true });
     fs.writeFileSync(file('.json'), JSON.stringify({ id: 'heavy-abc123', command: 'heavy', args: ['--', `npx vitest run --root ${tree}`], keyCwd: p.folder, cwd: p.folder, startedAt: new Date().toISOString(), hardSec: 3600 }));
     fs.writeFileSync(file('.pid'), String(process.pid));
-    const head = p.head();
+    return { p, tree, file, head: p.head() };
+  };
+
+  it.each([
+    ['before the merge run starts', 'auto-batch.json', /AUTO BATCH: A run heavy-abc123 still uses its worktree.*Nothing was done; /],
+    ['right before the merge step', 'auto-batch.lock', /AUTO BATCH left A: run heavy-abc123 still uses its worktree/],
+  ])('a run that appears after the pulse looked, %s: nothing is merged', async (_when, at, line) => {
+    const { p, tree, file, head } = withRun({ BM_AUDIT2_RUN_AT: at });
+    fs.writeFileSync(file('.done.json'), JSON.stringify({ exit: 0 }));
+    const { out } = await p.run('pulse-check');
+    expect(out).toMatch(/AUTO MERGE started for A /); // the pulse itself saw no live run
+    expect(out).toMatch(line);
+    expect(out).not.toMatch(/AUTO BATCH \S+ merge A [^\n]*: exit/);
+    expect(p.head()).toBe(head);
+    expect(fs.existsSync(tree)).toBe(true);
+  }, 240_000);
+
+  it('it does not merge and says why once; the pulse after the run has ended merges', async () => {
+    const { p, tree, file, head } = withRun();
     const held = (await p.run('pulse-check')).out;
     expect(held.match(/^AUTO SKIP .*run heavy-abc123 still uses its worktree/gm), held).toHaveLength(1);
     expect(held).not.toMatch(/AUTO MERGE started/);

@@ -984,7 +984,10 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
       e.attachment?.type === 'queued_command' &&
       (e.attachment.origin?.kind === 'human' || e.attachment.humanTurn === true)
     ) {
-      const words = meta(e.attachment) || isScheduledText(e.attachment.prompt, scheduled) ? null : chatRowWords(e.attachment.prompt);
+      const wasScheduled = isScheduledText(e.attachment.prompt, scheduled);
+      // As for a scheduled prompt's own turn above: the entry it was queued as goes with it.
+      if (namesLoopCall(e.attachment.prompt) && (e.attachment.turnOrigin === 'scheduled' || wasScheduled)) takeOwn(e.attachment.prompt);
+      const words = meta(e.attachment) || wasScheduled ? null : chatRowWords(e.attachment.prompt);
       if (words === null) continue;
       if (namesLoopCall(e.attachment.prompt)) {
         holdOnly(e, line, words, e.attachment.prompt, Date.parse(e.attachment.timestamp ?? '')); // node-safety-ok: NaN matches no entry's time

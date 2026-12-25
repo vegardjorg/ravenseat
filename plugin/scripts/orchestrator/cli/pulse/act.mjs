@@ -568,39 +568,37 @@ export function withReports(facts, reader = reviewReportsFor, config = CONFIG) {
 }
 
 /**
- * MERGE-BUSY-TREE-1: the first of `runs` (lib/waitMode.js liveRuns) that uses the folder `tree`: started in it, or with it in
- * its command. A folder whose name only starts the same is another one. On Windows / and \ are the same and case does not
- * count, and Git Bash's /c/ is C:/. A command is stored cut at 120 characters, so a path after that is not seen. Pure.
- */
-export function runInTree(tree, runs, win = process.platform === 'win32') {
-  const plain = (s) => (win ? String(s ?? '').replace(/[\\/]+/g, '/').replace(/(^|[\s"'=])\/([a-z])\//gi, '$1$2:/').toLowerCase() : String(s ?? ''));
-  const root = plain(tree).replace(/\/+$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  if (!root) return null;
-  const names = new RegExp(`(?<![\\w./\\\\-])${root}(?![\\w.-])`);
-  return runs.find((r) => [r.meta?.keyCwd, r.meta?.cwd, (r.meta?.args ?? []).join(' ')].some((s) => names.test(plain(s)))) ?? null;
-}
-
-/**
  * MERGE-BUSY-TREE-1: why each of these tasks waits with its automatic merge, by id: a live run still uses its worktree,
- * which the merge removes. A run whose process is gone, or whose file cannot be read, is no live run (liveRuns). With a
- * live run and no answer from git every task waits: the next pulse asks again. Git is asked only when a run is live.
+ * which the merge removes. The rule is the cleanup's own (lib/tidy.js busyRun), asked twice: for each live run file
+ * (lib/waitMode.js liveRuns), which has the run's id, and for the rows of the gate queue, which know a run by its task and
+ * by every worktree its whole command names (a run file's command is cut at 120 characters), but only by pid. A run
+ * whose process is gone, or whose file cannot be read, is no live run. With a live run file and no answer from git every
+ * task waits: the next pulse asks again. With no run file they do not: the cleanup keeps a folder a gate queue row uses.
+ * `rows` (the gate queue's live rows) is for the tests.
  * @param {{ id: string, branch?: string|null }[]} tasks
  */
-export function busyTrees(tasks, { folder = FOLDER, worktrees = () => gitRead(['worktree', 'list', '--porcelain']), tipOf = taskTip } = {}) {
-  const W = require('./lib/waitMode.js');
+export function busyTrees(tasks, { folder = FOLDER, worktrees = () => gitRead(['worktree', 'list', '--porcelain']), tipOf = taskTip, rows = null } = {}) {
   const out = new Map();
-  const runs = tasks.length ? W.liveRuns(W.runsFolder(folder)) : [];
-  if (!runs.length) return out;
+  if (!tasks.length) return out;
+  const W = require('./lib/waitMode.js');
+  const { busyRun } = require('./lib/tidy.js');
+  // pid -1: liveRuns has checked the process, and busyRun leaves out only a row with no pid or the caller's own.
+  const runs = W.liveRuns(W.runsFolder(folder)).map(({ id, meta }) => ({
+    id, rows: [meta?.keyCwd, meta?.cwd].map((cwd) => ({ pid: -1, cwd, command: (meta?.args ?? []).join(' ') })),
+  }));
   const list = worktrees();
   const main = /^worktree (.*)$/m.exec(list ?? '')?.[1]; // the first one: a merge never removes it
   for (const o of tasks) {
     if (list == null) {
-      out.set(o.id, `git could not list the worktrees while run ${runs[0].id} is live; the next pulse asks again`);
+      if (runs.length) out.set(o.id, `git could not list the worktrees while run ${runs[0].id} is live; the next pulse asks again`);
       continue;
     }
-    const tree = require('./lib/doneCheck.js').trackWorktree(list, o.branch ?? branchFor(o.id), tipOf(o))?.path;
-    const run = tree && tree !== main ? runInTree(tree, runs) : null;
-    if (run) out.set(o.id, `run ${run.id} still uses its worktree; merged by a pulse after the run has ended`);
+    const branch = o.branch ?? branchFor(o.id);
+    const tree = require('./lib/doneCheck.js').trackWorktree(list, branch, tipOf(o))?.path;
+    if (!tree || tree === main) continue;
+    const run = runs.find((r) => busyRun(tree, { cfg: CONFIG, rows: r.rows }));
+    const who = run ? `run ${run.id}` : busyRun(tree, { branch, cfg: CONFIG, rows })?.replace(/ still uses it;.*$/, '');
+    if (who) out.set(o.id, `${who} still uses its worktree; merged by a pulse after the run has ended`);
   }
   return out;
 }

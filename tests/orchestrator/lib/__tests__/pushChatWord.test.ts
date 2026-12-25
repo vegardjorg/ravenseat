@@ -310,6 +310,13 @@ describe('chatWordScan (the transcript)', () => {
         // An owner message beside it still waits.
         expect(scanAt(jsonl(word, op('enqueue', 4), entry, turn))).toMatchObject({ newer: true, waiting: true });
       });
+      it('the same for a prompt that came in mid-turn: its own entry goes, an owner message beside it still waits', () => {
+        const entry = op('enqueue', 3, { content: freeForm });
+        const midTurn = (extra: object = {}) => JSON.stringify({ type: 'attachment', uuid: `m-${++n}`, timestamp: iso(NOW - MIN), attachment: { type: 'queued_command', prompt: freeForm, humanTurn: true, ...extra } });
+        // Known word for word from the CronCreate call after the entry, or by the row's own mark.
+        for (const rows of [[entry, cron, midTurn()], [entry, midTurn({ turnOrigin: 'scheduled' })]]) expect(scanAt(jsonl(word, ...rows))).toMatchObject(free);
+        expect(scanAt(jsonl(word, op('enqueue', 4), entry, cron, midTurn()))).toMatchObject({ newer: true, waiting: true });
+      });
       it('a row that is a block list with a reminder takes the entry queued as one string', () => {
         const row = blocks(freeForm, '<system-reminder>x</system-reminder>');
         expect(scanAt(jsonl(word, op('enqueue', 3, { content: freeForm }), row))).toMatchObject({ newer: true, waiting: false, unread: false });

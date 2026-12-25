@@ -167,7 +167,8 @@ ravenseat run --once [--auto-merge] [--dry-run] [--no-launch] [--live-min <min>]
   `<min>` minutes, so a scheduled tick never works the queue beside a live orchestrator (exit 18, nothing done).
 - `--dry-run` lists what it would receive and merge, and starts nothing.
 - `--no-launch` fills without calling `tracks.launch`.
-- `--scratchpad` sets the folder for launch files and reports (default: `run-once` in the queue's data folder).
+- `--scratchpad` sets the folder for launch files and reports. Without it (and without `QUEUE_SCRATCHPAD`) each task keeps
+  its saved folder, else it gets the queue's default folder.
 - `--json` prints a `ravenseat.runOnce.v1` summary: `received`, `merged`, `filled`, `errors`, `controlChanged`,
   `waiting_on_owner` and `exit_code`.
 

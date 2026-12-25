@@ -282,7 +282,7 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
  */
 function tick(
   tracks: object,
-  { args: argsFor = null, drain = null, more = [], extra = {}, scratch = true }: { args?: string[] | null; drain?: object | null; more?: object[]; extra?: object; scratch?: boolean } = {},
+  { args: argsFor = null, drain = null, more = [], extra = {}, scratch = true, branch = null }: { args?: string[] | null; drain?: object | null; more?: object[]; extra?: object; scratch?: boolean; branch?: string | null } = {},
 ) {
   const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-runonce-am-')));
   temps.push(folder);
@@ -294,6 +294,14 @@ function tick(
   fs.writeFileSync(path.join(repo, 'README.md'), 'init\n');
   git(['add', 'README.md']);
   git(['commit', '-q', '-m', 'init']);
+  if (branch) {
+    // A delivered branch: one commit with a.txt.
+    git(['switch', '-q', '-c', branch]);
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+    git(['add', 'a.txt']);
+    git(['commit', '-q', '-m', 'feat: a']);
+    git(['switch', '-q', 'main']);
+  }
   const queue = {
     tasks: [{ id: 'LAUNCHED-K', title: 'Launched', domain: 'core', class: 'K', status: 'review', branch: 'queue/LAUNCHED-K', waiting_on: [], attempts: [{ id: 'a1', launched: { mode: 'local' } }] }, ...more],
     question: {},
@@ -466,6 +474,21 @@ describe('run --once --auto-merge --dry-run through the CLI (AM-1b)', { concurre
     const named = await run(true);
     expect(named.saved).toBe(path.join(named.r.folder, 'scratch'));
     expect(fs.existsSync(path.join(named.r.folder, 'scratch', 'prompt-AGAIN-K.md'))).toBe(true);
+  });
+
+  it('RUNONCE-FOLDER-1: without --scratchpad receive gets none, so the review package goes in the task\'s saved folder', async () => {
+    const own = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-runonce-own-')));
+    temps.push(own);
+    fs.mkdirSync(path.join(own, 'DONE-K'));
+    fs.writeFileSync(path.join(own, 'DONE-K', 'track-result.md'), 'RESULT status=DONE branch=queue/DONE-K head=abc1234 commits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-\n');
+    const task = { id: 'DONE-K', title: 'Done', domain: 'other', class: 'K', status: 'running', mission: 'Text.', value: 5, waiting_on: [], depends_on: [], owned_files: ['a.txt'], started: '2026-01-01T00:00:00.000Z', branch: 'queue/DONE-K', scratchpad: own };
+    const r = await tick({}, { args: ['--no-launch', '--json'], extra: { tasks: [task] }, scratch: false, branch: 'queue/DONE-K' });
+    const summary = JSON.parse(r.out.slice(r.out.indexOf('{'), r.out.lastIndexOf('}') + 1));
+    expect(summary.received, r.out).toEqual([{ id: 'DONE-K', ok: true }]);
+    const queue = JSON.parse(fs.readFileSync(path.join(r.folder, 'queue.json'), 'utf8'));
+    expect(path.resolve(queue.tasks[0].scratchpad)).toBe(own);
+    expect(fs.existsSync(path.join(own, 'rev-DONE-K'))).toBe(true);
+    expect(fs.existsSync(path.join(r.folder, 'run-once'))).toBe(false);
   });
 
   // KS-S7-REST-1 (STALL-1 review L1): run --once itself on a drained queue, not stopped earlier by the stale path.
