@@ -70,6 +70,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Cut scope and Stop no longer raise a plan's size, continuing after a context limit no longer counts as a fix round, a parked or held rest task takes no new findings, and after a compaction your long messages keep their end and text sent with an image is included.
 - A merge keeps added lines that start with `++` when both sides changed the file, and `receive`, `merge` and `undo` stop with a plain message when git fails, instead of going on as if nothing had changed
 - A fix round says whether you or the orchestrator spoke and quotes your recorded answer with its mark, a corrected report replaces its own unchanged copy in plans/, and a round that only corrects a report no longer asks you about a guard.
+- A plan that grows past its size asks you also when its finished tasks are archived, and a new overrun after an archived answer gets its own question.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.

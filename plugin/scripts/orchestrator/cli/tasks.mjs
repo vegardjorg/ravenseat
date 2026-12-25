@@ -592,7 +592,7 @@ export function cmdAdd() {
       storedOnes.push(stored);
     }
     // TOL-1 (lib/planTolerance.js): a task added to a plan past its tolerance registers or waits on TOL-<plan>.
-    if (newOnes.some((n) => n?.plan)) for (const l of require('./lib/planTolerance.js').applyForTasks(queue, newOnes.map((n) => n.id), { cfg: CONFIG, entries: readPlans().entries ?? [] }).lines) liteNotes.push(l);
+    if (newOnes.some((n) => n?.plan)) for (const l of require('./lib/planTolerance.js').applyForTasks(queue, newOnes.map((n) => n.id), { cfg: CONFIG, entries: readPlans().entries ?? [], history: require('./lib/queueArchive.js').withArchive(queue, FOLDER) }).lines) liteNotes.push(l);
     // The protected paths a new task names without owning them: granted, refused, or (GRANT-TIER-1) recorded as
     // named_protected for receive to decide from the diff; never a question at add.
     if (!track) filesQuestions = registerFilesQuestions(queue, newOnes);

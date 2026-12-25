@@ -7,6 +7,7 @@
 //   - a new task that depends on an archived task brings it back, and its dependency counts as done;
 //   - an archived id is never given out again, and an explicit one is refused;
 //   - the owner log stays consistent: archiving records nothing and nothing it moved makes a check stop;
+//   - the plan tolerance counts a plan's archived tasks at add and set done, and a broken archive stops neither;
 //   - `ravenseat cost` prints the same before and after the time log rotates;
 //   - doctor: turning either setting off is an INFO line, never a WARN.
 // =============================================================
@@ -172,6 +173,54 @@ describe('the archive of done tasks through the CLI', () => {
     expect((await ravenseat(['add', 'A write'])).code).toBe(0);
     expect(ids(queue())).toContain('OLD');
     expect(fs.existsSync(archiveFile())).toBe(false);
+  });
+});
+
+// FAULT-PLAN-2: the rules themselves are in lib/__tests__/planTolerance.test.ts.
+describe('the plan tolerance counts archived tasks', () => {
+  const plan = 'PL-PX-1';
+  const doneTasks = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, i) => done(`T-${from + i}`, { plan, started: ago(1), done: ago(1) }));
+  const archiveOf = (tasks: object[]) => fs.writeFileSync(archiveFile(), JSON.stringify({ version: 1, tasks }));
+  const register = () =>
+    fs.writeFileSync(path.join(folder(), 'plans.json'), JSON.stringify({ version: 1, entries: [{ id: plan, title: 'Plan PX', size: 'L' }] }));
+  /** `add` with new tasks of the plan, from a file. */
+  const add = (from: number, to: number) => {
+    const file = path.join(root, 'new.json');
+    const list = Array.from({ length: to - from + 1 }, (_, i) => ({
+      id: `T-${from + i}`, title: `New part ${from + i}`, class: 'K', domain: 'general', plan, mission: `Build part ${from + i}.`,
+    }));
+    fs.writeFileSync(file, JSON.stringify(list));
+    return ravenseat(['add', '--file', file]);
+  };
+
+  it('add: nine archived tasks and three new ones ask once, and a task in both files counts once', async () => {
+    seed(doneTasks(109, 109));
+    register();
+    archiveOf(doneTasks(101, 109));
+    const r = await add(110, 112);
+    expect(r.code, r.err).toBe(0);
+    const q = queue();
+    expect(Object.keys(q.question ?? {})).toEqual([`TOL-${plan}`]);
+    expect(q.question[`TOL-${plan}`].text).toContain('has used 12 of 7 tracks');
+    expect(ids(q)).toEqual(['T-109', 'T-110', 'T-111', 'T-112']);
+    expect(q.tasks.slice(1).every((o: { waiting_on: string[] }) => o.waiting_on.includes(`TOL-${plan}`))).toBe(true);
+  });
+
+  it('set done counts them too, and an archive that does not parse stops neither add nor set done', async () => {
+    seed([done('T-110', { plan, status: 'running', done: undefined }), done('T-111', { plan, status: 'waiting', started: undefined, done: undefined })]);
+    register();
+    fs.writeFileSync(archiveFile(), '{ broken');
+    const a = await add(112, 112);
+    expect(a.code, a.err).toBe(0);
+    const d = await ravenseat(['set', 'T-112', 'done']);
+    expect(d.code, d.err).toBe(0);
+    expect(queue().question ?? {}).toEqual({});
+    archiveOf(doneTasks(101, 109));
+    const s = await ravenseat(['set', 'T-110', 'done']);
+    expect(s.code, s.err).toBe(0);
+    expect(s.out).toContain(`Plan ${plan} passed its tolerance (factor 1.5): owner question TOL-${plan}. T-111 waits on it`);
+    expect(queue().tasks.find((o: { id: string }) => o.id === 'T-111').waiting_on).toEqual([`TOL-${plan}`]);
   });
 });
 
