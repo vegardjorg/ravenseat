@@ -19,10 +19,10 @@
 
 /**
  * The lessons. A lesson: { id, title, minutes, demo, steps }; demo true offers the demo board. A step:
- * { text, target?, view?, doc?, check? }: target is a CSS selector, view a name from LEARN_PLACES, doc an https address.
+ * { text, target?, view?, card?, doc? }: target is a CSS selector, view a name from LEARN_PLACES, doc an https address.
+ * card true: the target is on a question's card, which is opened first where Decisions shows only the list (below 1200 px).
  * text is plain, apart from <code>, <strong> and <term tip="a HELP_TEXTS key or the text itself"> (learnText below).
- * check { options, answer, why } makes the step a question: answer is the right option's index, why the line after an
- * answer. It is never required: Finish works without one. The targets are checked against the demo board's data
+ * A lesson only tells, it never asks. The targets are checked against the demo board's data
  * (tests/orchestrator/lib/__tests__/queueBoardTips.test.ts). Install, common problems and bug reports are in LEARN.start.
  */
 const LEARN = {
@@ -36,7 +36,7 @@ const LEARN = {
       demo: true,
       steps: [
         {
-          text: 'You ask for work in the Claude Code chat: <strong>"Add to the queue: ..."</strong>. It becomes a card in <strong>In queue</strong>. Adding a task does not start it.',
+          text: 'You ask for work in the Claude Code chat: <strong>"Add to the queue: ..."</strong>. It becomes a card in <strong>In queue</strong>. Adding a task does not start it: it starts when the queue runs and a slot is free.',
           view: 'flat',
           target: '.column[data-col="queue"]',
         },
@@ -60,14 +60,6 @@ const LEARN = {
           view: 'flat',
           target: '.column[data-col="built"]',
         },
-        {
-          text: 'You said "Add to the queue: dark mode". Is it running now?',
-          check: {
-            options: ['Yes, it starts at once', 'Not until the queue runs'],
-            answer: 1,
-            why: 'Adding puts the task in the queue. It starts when the queue runs and a slot is free.',
-          },
-        },
       ],
     },
     {
@@ -77,32 +69,26 @@ const LEARN = {
       demo: true,
       steps: [
         {
-          text: 'The tabs at the top are the rooms. The red count on <strong>Decisions</strong> is how many things wait on you.',
+          text: 'The tabs at the top are the rooms. The red count on <strong>Decisions</strong> is how many things wait on you, and it goes down as you answer. Work in progress is under <strong>Queue</strong>.',
           view: 'flat',
           target: '#show-decisions',
         },
         {
           text: 'Decisions has one card for each: questions, finished work to look at, and tasks an agent proposed.',
           view: 'decisions',
-          target: '.decide-card',
+          // The first card, or the list where only that is shown (below 1200 px it is inside .decide).
+          target: '.decide-card, .decide > .decide-inbox',
         },
         {
           text: 'The filled button is the recommendation. On the demo board, press <strong>As recommended</strong> and see the card go. Nothing there is real.',
           view: 'decisions',
+          card: true,
           target: '.decide-group[aria-labelledby="decide-decide"] .decide-recommended',
         },
         {
           text: 'Back on the cards: a click on one opens what the task is about, what stands in its way and what you can do. <code>Esc</code> closes it.',
           view: 'flat',
           target: '.column[data-col="review"] .summary',
-        },
-        {
-          text: 'What does a red count on Decisions mean?',
-          check: {
-            options: ['How many things wait on you', 'How many tasks failed', 'How many agents are working'],
-            answer: 0,
-            why: 'The count is what waits for your answer, and it goes down as you answer. Work in progress is in the Queue room.',
-          },
         },
       ],
     },
@@ -115,30 +101,25 @@ const LEARN = {
         {
           text: 'Agents fix technical problems themselves. They ask you about unclear requirements and choices that are hard to undo.',
           view: 'decisions',
+          card: true,
           target: '.decide-group[aria-labelledby="decide-decide"] .decide-card',
         },
         {
           text: 'A question can say what follows if you take the recommendation, and what follows if you choose something else.',
           view: 'decisions',
+          card: true,
           target: '.sp-if',
         },
         {
           text: 'Not sure, or want to add something? <strong>Other / Comment</strong> takes your own words.',
           view: 'decisions',
+          card: true,
           target: '.decide-other',
         },
         {
-          text: 'You can answer here or in the chat with <code>/ravenseat:decide</code>. It is the same list, and there is no hurry.',
+          text: 'You can answer here or in the chat with <code>/ravenseat:decide</code>. It is the same list, and there is no hurry: an open question holds only that task and the ones that depend on it, and the rest of the queue goes on.',
           view: 'decisions',
           target: '#show-decisions',
-        },
-        {
-          text: 'You leave a question open until tomorrow. What waits?',
-          check: {
-            options: ['The whole queue', 'That task and the ones that depend on it', 'Nothing, the agent guesses'],
-            answer: 1,
-            why: 'Everything else that is ready goes on. Your answer lets the task go on too.',
-          },
         },
       ],
     },
@@ -151,7 +132,7 @@ const LEARN = {
         {
           text: 'A card in <strong>Review</strong> is delivered, but not merged. Your checks run first, and then reviewers may read the change.',
           view: 'flat',
-          target: '.column[data-col="review"] .summary',
+          target: '.column[data-col="review"]',
         },
         {
           text: 'What a reviewer reports is a <term tip="A problem or a risk a reviewer saw in the change, from LOW to HIGH.">finding</term>. A HIGH one goes back to an agent to fix before the merge. Click the card to see what is open.',
@@ -164,20 +145,15 @@ const LEARN = {
           target: '.column[data-col="built"]',
         },
         {
-          text: 'Pushing is your call. Say <strong>"push"</strong> when you want the merged work on your remote. <code>ravenseat push-check</code> says whether it is ready.',
-        },
-        {
-          text: 'When does code reach your remote?',
-          check: {
-            options: ['When the agent is done', 'When the task is merged', 'When you say push'],
-            answer: 2,
-            why: 'Merges stay on your machine. Unless you turn on automatic push in the settings, nothing leaves it before you say so.',
-          },
+          text: 'Pushing is your call: unless you turn on automatic push in the settings, nothing leaves your machine before you say so. Say <strong>"push"</strong> when you want the merged work on your remote. <code>ravenseat push-check</code> says whether it is ready.',
         },
       ],
     },
   ],
 };
+
+/** How far the ring reaches outside its element, in px (board.css .learn-target). */
+const LEARN_RING = 6;
 
 /** The views a step may name, as the tabs call them. */
 const LEARN_PLACES = {
@@ -224,20 +200,19 @@ function learnStored(key) {
 function learnDone() {
   return Object.fromEntries(Object.entries(learnStored(LEARN_DONE_KEY)).filter(([, v]) => v?.done === true && Number.isFinite(v.t)));
 }
-/** The step to start `lesson` on: where it was left, or 0. */
+/** The step to start `lesson` on: where it was left, or 0. A place past the end (the lesson was longer then) is its last step. */
 function learnStepAt(lesson) {
   const at = learnStored(LEARN_AT_KEY);
-  return at.lesson === lesson.id && Number.isInteger(at.step) && at.step >= 0 && at.step < lesson.steps.length ? at.step : 0;
+  return at.lesson === lesson.id && Number.isInteger(at.step) && at.step >= 0 ? Math.min(at.step, lesson.steps.length - 1) : 0;
 }
 const learnKeepPlace = () => store.setItem(LEARN_AT_KEY, JSON.stringify({ lesson: learn.lesson.id, step: learn.step }));
 
 // ---- The mark on the board ----
-/** The step's element when it is on the page and not in something hidden. A selector that is no selector finds nothing. */
+/** The first of the step's elements that is shown, never one hidden by an attribute or by the styles. A selector that is no selector finds nothing. */
 function learnFind(step) {
   if (!step?.target) return null;
   try {
-    const e = document.querySelector(step.target);
-    return e && !e.closest('[hidden]') ? e : null;
+    return [...document.querySelectorAll(step.target)].find((e) => !e.closest('[hidden]') && e.checkVisibility?.() !== false) ?? null;
   } catch {
     return null;
   }
@@ -273,15 +248,15 @@ function learnMark() {
   }
 }
 /**
- * Scrolls the target into sight. When the card then hides more than half of its height, it is scrolled on to above the
- * card; a tall column that only ends behind the card stays where it is.
+ * Scrolls the target into sight. When the card then hides any of it, or its ring, it is scrolled on to above the card.
+ * Something taller than the card, such as a column, stays where it is while the card hides at most half of its height.
  */
 function learnScrollTo(target) {
   target.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
   const a = target.getBoundingClientRect();
   const c = learnCard.getBoundingClientRect();
   const hidden = Math.min(a.bottom, c.bottom) - Math.max(a.top, c.top);
-  if (a.right <= c.left || a.left >= c.right || hidden <= a.height / 2) return;
+  if (a.right <= c.left || a.left >= c.right || hidden <= (a.height > c.height ? a.height / 2 : -LEARN_RING)) return;
   // Only as far as it takes, the innermost scroll box first, and never past the top of a box: a scroll margin would
   // count in every box around the target, also in one that ends above the card.
   let left = Math.ceil(a.bottom - c.top) + 16;
@@ -365,20 +340,6 @@ function learnListNodes() {
   ];
 }
 
-/** A step's question: the options as buttons, and under them whether the pressed one is right, and why. */
-function learnCheck({ options, answer, why }) {
-  const said = el('p', { class: 'learn-hint', 'data-learn': 'answer', hidden: true });
-  const buttons = options.map((text, i) =>
-    learnButton(`option:${i}`, text, () => {
-      buttons.forEach((b, j) => b.setAttribute('aria-pressed', String(j === i)));
-      said.textContent = `${i === answer ? 'Right.' : `Not quite. The answer: ${options[answer]}.`} ${why}`;
-      said.hidden = false;
-      $('learn-live').textContent = said.textContent;
-    }, 'button-outline', { 'aria-pressed': 'false' }),
-  );
-  return el('div', { class: 'learn-check', role: 'group', 'aria-label': 'Check yourself' }, buttons, said);
-}
-
 function learnStepNodes() {
   const { lesson } = learn;
   const step = lesson.steps[learn.step];
@@ -392,7 +353,6 @@ function learnStepNodes() {
     el('p', { class: 'learn-count', text: `Step ${learn.step + 1} of ${lesson.steps.length}` }),
     el('p', { class: 'learn-text' }, learnText(step.text)),
     el('p', { id: 'learn-hint', class: 'learn-hint', hidden: true }),
-    step.check ? learnCheck(step.check) : null,
     step.doc ? learnDoc(step.doc, 'Read more') : null,
     demo ? el('div', { class: 'learn-demo' }, demo) : null,
     el(
@@ -422,12 +382,25 @@ function drawLearn(focus) {
   syncRoute();
 }
 
+/**
+ * Opens a question's card for a step that points into one, where Decisions shows only the list or another card. One with
+ * a recommendation and what follows from it first, since the steps talk about those. Without a question nothing opens.
+ */
+function learnOpenCard(step) {
+  if (!step.card || t.view !== 'decisions' || !decideNarrow() || learnFind(step)) return;
+  const questions = decisionItems().filter((x) => x.verb === 'decide');
+  const pick = questions.find((x) => x.recommendation && x.ifYes) ?? questions[0];
+  if (pick) openCard(pick.key);
+}
+
 /** Shows the step learn.step: its view first, then the card with the mark. */
 function showLearnStep(focus) {
   learnKeepPlace();
-  const { view } = learn.lesson.steps[learn.step];
+  const step = learn.lesson.steps[learn.step];
+  const { view } = step;
   // The open card is named too, so applyRoute leaves its panel open.
   if (view && (view !== t.view || document.body.classList.contains('room-plans'))) applyRoute({ view, task: t.selected });
+  learnOpenCard(step);
   drawLearn(focus);
 }
 

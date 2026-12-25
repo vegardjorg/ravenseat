@@ -1391,7 +1391,7 @@ a.badge.issue-badge:hover {
 .panel {
   position: fixed;
   z-index: 11;
-  top: 0;
+  top: var(--demo-height, 0px); /* below the demo banner (board/demo.js), so its close button is never under it */
   right: 0;
   bottom: 0;
   width: min(600px, 100vw);
@@ -1411,7 +1411,7 @@ a.badge.issue-badge:hover {
     --panel-side: clamp(420px, 36vw, 560px);
   }
   body.panel-float .panel {
-    top: var(--top-height);
+    top: calc(var(--top-height) + var(--demo-height, 0px));
     width: var(--panel-side);
     box-shadow: var(--elevation-overlay);
   }
@@ -9193,6 +9193,7 @@ body.room-plans .overview {
 
 .demo-offer-buttons .link-button {
   margin: 0;
+  white-space: nowrap;
 }
 
 @media (max-width: 640px) {
@@ -9573,7 +9574,7 @@ html[data-motion='off'] :is(.board-tip, .toggletip) {
   right: var(--distance-lg);
   bottom: var(--distance-lg);
   width: min(var(--learn-width), calc(100vw - 2 * var(--distance-lg)));
-  max-height: calc(100vh - var(--top-height) - 2 * var(--distance-lg));
+  max-height: calc(100vh - var(--top-height) - var(--demo-height, 0px) - 2 * var(--distance-lg));
   overflow-y: auto;
   padding: var(--distance-md);
   border: 1px solid var(--color-outline-variant);
@@ -9585,6 +9586,10 @@ html[data-motion='off'] :is(.board-tip, .toggletip) {
 }
 .learn[hidden] {
   display: none;
+}
+/* Room to scroll the last card's buttons to above the coach, also when that card is alone (below 1200 px). */
+body:has(> .learn:not([hidden])) .board.decisions {
+  padding-bottom: var(--learn-space);
 }
 body.panel-float .learn {
   right: calc(var(--panel-side) + var(--distance-lg));
@@ -9644,23 +9649,6 @@ body.panel-float .learn:not([hidden]) ~ .toaster {
 .learn-list + .learn-doc {
   display: inline-block;
   margin-top: var(--distance-md);
-}
-/* The question at the end of a lesson: one option per row, so a long one wraps inside its own button. */
-.learn-check {
-  display: grid;
-  gap: var(--distance-sm);
-}
-.learn-check .button {
-  padding-block: var(--distance-xs);
-  white-space: normal;
-  text-align: left;
-}
-.learn-check .button[aria-pressed='true'] {
-  border-color: var(--color-primary);
-  box-shadow: inset 0 0 0 1px var(--color-primary);
-}
-.learn-check .learn-hint {
-  margin: 0;
 }
 .learn-demo {
   margin: var(--distance-sm) 0;
@@ -9726,6 +9714,10 @@ body.panel-float .learn:not([hidden]) ~ .toaster {
   outline: 3px solid var(--color-primary);
   outline-offset: -3px;
   box-shadow: 0 0 0 6px color-mix(in srgb, var(--color-primary) 25%, transparent);
+}
+/* A filled button has the ring's own color, so there the ring stands outside it, with a gap. */
+.button-filled.learn-target {
+  outline-offset: 2px;
 }
 /* On a tab the ring is an inner shadow: it is drawn under the tab's content, so the red count stays whole on top of it.
    The outline is transparent and not gone: forced colors drop the shadow and show the outline. */
