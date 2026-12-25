@@ -24,7 +24,7 @@
 // have no such limit. The caller is read from git where the command runs: a rule for agents, not a sandbox.
 // The rules (what counts as proven, the format) are in lib/draftResult.js.
 //
-// Used by: queue.mjs (dispatch). Tested in: lib/__tests__/draftResult.test.ts and draftResult.e2e.test.ts.
+// Used by: queue.mjs (dispatch). Tested in: lib/__tests__/draftResult.test.ts and __tests__/receiveClaimsFlow.test.ts.
 // =============================================================
 
 import fs from 'node:fs';

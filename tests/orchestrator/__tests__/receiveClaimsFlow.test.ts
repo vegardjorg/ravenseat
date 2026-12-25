@@ -7,13 +7,17 @@
 //   time log row with evidence: true, so a second receive still warns on gates=OK; (3) a fix round after the base was
 //   merged into the branch has no clean delta: one NOTE line with the reason, no drift line for the base's files, and the
 //   gate part stays (green here, so no gate line); (4) a fix round with a clean delta gives the finding-files line only
-//   when neither a finding's file nor its key in a commit message shows the fix; (5) draft-result passes the bonus lines.
+//   when neither a finding's file nor its key in a commit message shows the fix; (5) draft-result passes the bonus lines;
+//   (6) draft-result in a track's worktree writes only that track's own result (DRAFT-OWN-1).
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanGitEnv, copyRepo } from './fixtures/gitTemplate';
+import { cleanEnvNoGit, runNode } from './helpers/runNode';
+import { seedQueue } from './helpers/seedQueue';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 
@@ -216,4 +220,90 @@ describe('receive: claims and fix round limits, wired', () => {
     expect(await round(2, 'src/b.ts', `fix: ${key} in the caller`)).not.toMatch(/WARN fix round/);
     expect(await round(3, 'src/a.ts', 'fix: the value')).not.toMatch(/WARN fix round/);
   }, 180_000);
+});
+
+// DRAFT-OWN-1: the caller is read from the real worktree the command runs in (the rules: lib/__tests__/draftResult.test.ts).
+describe('draft-result writes only the result of the task whose worktree it runs in', { timeout: 180_000 }, () => {
+  /** The tasks W and V (running) and P (picked by hand), each with a worktree; V has a prompt and a result. */
+  function project() {
+    const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'draft-own-')));
+    temporary.push(base);
+    const at = (...parts: string[]) => path.join(base, ...parts);
+    const git = (...args: string[]) => execFileSync('git', ['-C', at('repo'), ...args], { env: cleanGitEnv(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    copyRepo(at('repo'));
+    for (const id of ['W', 'V', 'P']) git('worktree', 'add', '-q', '-b', `queue/${id}`, at(`wt-${id}`));
+    git('worktree', 'add', '-q', '-b', 'other', at('wt-other'));
+    git('worktree', 'add', '-q', '--detach', at('wt-detached'));
+    const task = (id: string, status: string) => ({ id, title: `Task ${id}`, mission: 'Change one line.', class: 'K', domain: id.toLowerCase(), project: 'example', status });
+    seedQueue(at('data'), {
+      tasks: [task('W', 'running'), task('V', 'running'), task('P', 'picked')],
+      after: (queue) => {
+        for (const t of queue.tasks) t.scratchpad = at('scratch');
+        queue.tasks.find((t: { id: string }) => t.id === 'P').picked_by = 'someone';
+      },
+    });
+    const config = at('data', 'queue.config.json');
+    fs.writeFileSync(config, JSON.stringify({ baseBranch: 'main' }));
+    fs.writeFileSync(at('judgement.json'), JSON.stringify({ status: 'PARTIAL', summary: 'the new text' }));
+    const result = (folder: string) => at('scratch', folder, 'track-result.md');
+    const prompt = at('scratch', 'prompt-V.md');
+    /** V's files as they were, and no result of W. */
+    const reset = () => {
+      fs.rmSync(at('scratch'), { recursive: true, force: true });
+      fs.mkdirSync(at('scratch', 'V'), { recursive: true });
+      fs.writeFileSync(prompt, 'the prompt of V\n');
+      fs.writeFileSync(result('V'), 'the result of V\n');
+    };
+    reset();
+    const draft = (where: string, args: string[], set: Record<string, string> = {}) =>
+      runNode(path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ['draft-result', ...args, '--judgement', at('judgement.json')], {
+        cwd: at(where),
+        env: cleanEnvNoGit({ QUEUE_ROOT: at('repo'), QUEUE_FOLDER: at('data'), QUEUE_CONFIG: config, QUEUE_GIT: at('repo'), QUEUE_TIME_LOG: at('data', 'times.jsonl'), TEMP: base, TMP: base, TMPDIR: base, ...set }),
+      });
+    return { at, result, prompt, reset, draft };
+  }
+  const read = (file: string) => fs.readFileSync(file, 'utf8');
+
+  // e2e-ok: the refusal depends on the git worktree the process stands in, and must come before any write
+  it('refuses another task, an --out outside the own folder, and a linked worktree with no known task', async () => {
+    const { at, result, prompt, reset, draft } = project();
+    const cases: [string, string[], RegExp, Record<string, string>?][] = [
+      ['wt-W', ['V'], /belongs to W.*draft-result W/],
+      ['wt-W', ['V'], /belongs to W/, { GIT_DIR: at('repo', '.git') }],
+      ['wt-W', ['W', '--out', prompt], /outside the work folder of W/],
+      ['wt-W', ['W', '--out', result('V')], /outside the work folder of W/],
+      ['wt-other', ['V'], /on no queue task's branch.*git switch/],
+      ['wt-detached', ['W'], /on no queue task's branch.*git switch/],
+    ];
+    for (const [where, args, says, set] of cases) {
+      await loopTurn();
+      const r = draft(where, args, set);
+      const name = `${where} ${args.join(' ')}: ${r.out}`;
+      expect.soft(r.code, name).toBe(1);
+      expect.soft(r.stderr.trim(), name).toMatch(says);
+      expect.soft(r.stderr.trim().split('\n'), name).toHaveLength(1);
+      expect.soft(read(prompt), name).toBe('the prompt of V\n');
+      expect.soft(read(result('V')), name).toBe('the result of V\n');
+      expect.soft(fs.existsSync(result('W')), name).toBe(false);
+      reset();
+    }
+  });
+
+  // e2e-ok: the other side of the same check, so a refusal that is too wide shows at the real command
+  it('writes the own result in the default and the fix round folder; the main checkout and a hand run have no limit', async () => {
+    const { at, result, draft } = project();
+    const wrote = async (where: string, args: string[], file: string) => {
+      await loopTurn();
+      const r = draft(where, args);
+      expect(r.code, r.out).toBe(0);
+      expect(read(file)).toContain('the new text');
+    };
+    await wrote('wt-W', ['W'], result('W'));
+    await wrote('wt-W', ['W', '--out', at('scratch', 'W', 'again.md')], at('scratch', 'W', 'again.md'));
+    fs.mkdirSync(at('scratch', 'W-r1'));
+    await wrote('wt-W', ['W-r1', '--scratchpad', at('scratch')], result('W-r1'));
+    await wrote('repo', ['V'], result('V'));
+    await wrote('repo', ['V', '--out', at('elsewhere', 'main.md')], at('elsewhere', 'main.md'));
+    await wrote('wt-P', ['P', '--out', at('elsewhere', 'hand.md')], at('elsewhere', 'hand.md'));
+  });
 });

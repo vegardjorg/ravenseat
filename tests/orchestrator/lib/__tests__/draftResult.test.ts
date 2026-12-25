@@ -394,7 +394,7 @@ describe('advice texts and the fix round id', () => {
   });
 });
 
-// DRAFT-OWN-1: who runs the command, and which files are the task's own. The real command is in draftResult.e2e.test.ts.
+// DRAFT-OWN-1: who runs the command, and which files are the task's own. The real command is in __tests__/receiveClaimsFlow.test.ts.
 describe('callerTask and inOwnFolder', () => {
   const tasks = [{ id: 'W' }, { id: 'V', branch: 'topic/v' }, { id: 'P', picked_by: 'someone' }, { id: 'W-r7' }];
   const isTask = (x: string) => tasks.some((t) => t.id === x);
