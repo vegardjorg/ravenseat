@@ -33,7 +33,9 @@
 // from the repo root (as scripts/test-runs.mjs does), not through lib/queueConfig.js. QUEUE_LOAD="free=..,cpu=.."
 // replaces the measurement (lib/loadSlots.js measure).
 //
-// Used by: scripts/test-changed.mjs (vitest), vitest.config.mjs and scripts/test-phases.mjs (the pool line and the overload
+// Every local vitest run also makes its test time limits longer on a busy machine (limitPlan below, TEST-LIMIT-BUSY-1).
+//
+// Used by: scripts/test-changed.mjs (vitest), vitest.config.mjs, scripts/test-limits.mjs and scripts/test-phases.mjs (the pool line and the overload
 // stop of a full run, SUITE-OVERLOAD-1). Tested in scripts/__tests__/testLoad.test.mjs and suiteOverload.test.mjs.
 // =============================================================
 import fs from 'node:fs';
@@ -337,6 +339,43 @@ export function loadLine(plan) {
   const list = what.length > 1 ? `${what.slice(0, -1).join(', ')} and ${what.at(-1)}` : what[0];
   const level = plan.level ?? 'busy';
   return `test:changed: the machine is ${level === 'high' ? 'very busy' : level === 'normal' ? 'loaded' : 'busy'} (${plan.reason}), so ${list} (off: \`ravenseat settings set testChanged.adaptLoad off\` or RAVENSEAT_TEST_LOAD=off; fixed values: testChanged.workers).`;
+}
+
+// ---- Longer test time limits on a busy PC (TEST-LIMIT-BUSY-1, owner 25.12) ------------------------------------------------
+// Why: heavy test files went red only because a time limit ran out, and passed on a calm PC. So every local vitest run
+// measures the load once at its start (vitest.config.mjs); a busy machine makes every test limit longer, up to a fixed
+// ceiling, so a test that hangs still ends. No setting: calm, CI, an unknown load and RAVENSEAT_TEST_LOAD=off give 1.
+
+/** How many times longer the limits are, per load level (LOAD_LEVELS); a level not named here keeps them. */
+const LIMIT_FACTORS = { busy: 2, high: 3 };
+/** No limit is made longer than this. */
+export const LIMIT_CEILING_MS = 10 * 60_000;
+
+/** The factor of one run: { factor, reason }. Never throws: a failed measurement is a calm machine. */
+export function limitPlan({ env = process.env, measure = null } = {}) {
+  const calm = { factor: 1, reason: null };
+  if (env.CI || String(env.RAVENSEAT_TEST_LOAD ?? '').toLowerCase() === 'off') return calm;
+  try {
+    const read = measure ?? require('../plugin/scripts/orchestrator/lib/loadSlots.js').measure;
+    // env '': the machine itself, never QUEUE_LOAD, which vitest.config.mjs sets to a roomy machine for the tests.
+    const plan = loadPlan({ ...read({ cpu: true, sampleMs: SAMPLE_MS, env: '' }), cores: 1 });
+    return { factor: LIMIT_FACTORS[plan?.level] ?? 1, reason: plan?.reason ?? null };
+  } catch {
+    // error-ignored: no measurement means today's limits
+    return calm;
+  }
+}
+
+/** One limit, made longer: at most LIMIT_CEILING_MS, never shorter than it was; no limit (0, Infinity) stays none. Pure. */
+export function limitMs(ms, factor) {
+  if (!Number.isFinite(ms) || ms <= 0) return ms;
+  return Math.max(ms, Math.min(ms * factor, LIMIT_CEILING_MS));
+}
+
+/** The one line a run prints when its limits are longer, else null. Pure. */
+export function limitLine({ factor, reason }) {
+  if (!(factor > 1)) return null;
+  return `vitest: test time limits are ${factor} times as long in this run (at most ${LIMIT_CEILING_MS / 60_000} min): the machine is busy (${reason}). Off: RAVENSEAT_TEST_LOAD=off.`;
 }
 
 /**

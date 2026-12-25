@@ -103,8 +103,16 @@ import { isUnitFile, LIB_TESTS, RULE_TESTS, SIGN_DIRS } from './scripts/test-poo
 // lowered --maxWorkers. In CI only (CI set, as on GitHub runners), RAVENSEAT_CI_MAX_WORKERS can raise the workers
 // (.github/workflows/ci.yml): a runner does nothing else. Only a percentage (1-100%) or a whole number (1-99) counts;
 // anything else keeps the local value. test-load.mjs is a module, not a runnable script (PHASE-RECURSE-1).
-import { poolFor } from './scripts/test-load.mjs';
+import { limitLine, limitMs, limitPlan, poolFor } from './scripts/test-load.mjs';
 const POOL = poolFor({ argv: process.argv.slice(2), env: process.env });
+// TEST-LIMIT-BUSY-1 (owner 25.12): on a busy PC every test time limit is longer, so slow is not reported as broken; calm
+// and in CI they are as written. Measured once per process (vitest loads this file for the root and each project).
+const LIMITS = (globalThis[Symbol.for('ravenseat.testLimits')] ??= (() => {
+  const plan = limitPlan();
+  const line = limitLine(plan);
+  if (line) process.stderr.write(`${line}\n`);
+  return plan;
+})());
 // The effective counts for the run log (scripts/test-runs.mjs adds them to a plain vitest run's row). Set after the
 // hermetic clean-up above, so a nested run never reads its parent's value.
 process.env.RAVENSEAT_TEST_POOL = `${POOL.workers ?? ''}/${POOL.forks ?? ''}`;
@@ -278,14 +286,18 @@ export default defineConfig({
     // NO-DIALOG-1: the hooks the tests spawn keep the ask path they were written for (lib/noDialog.js TEST_ENV); the
     // default without it (a deny naming the owner question) is tested in tests/orchestrator/lib/__tests__/noDialog.test.ts.
     env: { CQ_TEST_DIALOG: 'on' },
-    testTimeout: 60000,
+    testTimeout: limitMs(60000, LIMITS.factor),
+    provide: { testLimitFactor: LIMITS.factor },
     // The same limit for hooks: an afterAll that removes many temporary git repos can take over the default 10 s on Windows
     // under load (fs.rmSync retries on EPERM), and then the file fails though every test in it passed.
-    hookTimeout: 60000,
+    hookTimeout: limitMs(60000, LIMITS.factor),
     pool: 'forks',
     sequence: { sequencer: sequencerClass(BaseSequencer) },
+    // A timed-out test's error points at the test, not at the wrapper in scripts/test-limits.mjs.
+    ...(LIMITS.factor > 1 ? { onStackTrace: (_error, frame) => !frame.file.endsWith('/scripts/test-limits.mjs') } : {}),
     // Keeps a file of blocking spawnSync tests from timing out vitest's own progress calls (see the file).
-    setupFiles: ['tests/orchestrator/__tests__/yieldBetweenTests.setup.mjs'],
+    // scripts/test-limits.mjs: the limits the tests set in their own calls, only when they are to be longer.
+    setupFiles: ['tests/orchestrator/__tests__/yieldBetweenTests.setup.mjs', ...(LIMITS.factor > 1 ? ['scripts/test-limits.mjs'] : [])],
     globalSetup: ['tests/orchestrator/__tests__/redteam/project.ts'],
     maxWorkers: POOL.maxWorkers,
     // LOAD-2 (owner 11.12) capped the local e2e forks (unit runs in threads and keeps maxWorkers): each e2e file spawns the
