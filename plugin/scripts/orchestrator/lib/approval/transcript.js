@@ -368,6 +368,7 @@ function ownerAnswerOfTranscript(file, { host } = {}) {
 module.exports = {
   ownerLineOf,
   ownerTextOutsideFrames,
+  isLoopRow,
   isScheduledText,
   ownerAnswerOf,
   ownerLineOfTranscript,

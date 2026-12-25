@@ -225,6 +225,9 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     q.queueMerge('A-1');
     fs.writeFileSync(transcript, `${ownerRow('push')}\n${ownerRow('wait')}\n`);
     expect((await q.hook('git push origin main', withWord))?.permissionDecisionReason).toMatch(/did not count: a newer message of yours came after it/);
+    // FAULT-PUSH-1: so is a stop that quotes the loop's command.
+    fs.writeFileSync(transcript, `${ownerRow('push')}\n${ownerRow('stop, I saw pulse-check --until 18:00 run')}\n`);
+    expect((await q.hook('git push origin main', withWord))?.permissionDecisionReason).toMatch(/did not count: a newer message of yours came after it/);
     // push.chatWord off: every push asks again.
     const off = project({ minTasks: 0, ownerAsk: true, chatWord: false });
     off.queueMerge('A-1');

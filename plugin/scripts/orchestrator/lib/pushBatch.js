@@ -685,7 +685,8 @@ const HANDBACK_TEXT = /^\s*(?:\[Subagent hand-back\]|Another Claude session sent
 
 /**
  * The owner's words of a row's content (the rule of lib/approvalAsk.js rowWords): null when the row is Claude Code's
- * own (only whole reminder or system blocks), BLIND when a system tag sits anywhere else or it opens like a hand-back.
+ * own (only whole reminder, system or loop prompt blocks), BLIND when a system tag sits anywhere else or it opens like
+ * a hand-back.
  */
 function chatRowWords(content) {
   const blocks =
@@ -696,17 +697,19 @@ function chatRowWords(content) {
         : [];
   const kept = blocks.filter((b) => !WHOLE_REMINDER.test(b) && !WHOLE_SYSTEM.test(b));
   if (!kept.length) return null;
-  // Fix round 6: a Ravenseat loop prompt (pulse-check --until) is no owner line, so it is never newer than the word
-  // (lib/clients/claude/entries.js isLoopPrompt). Fix round 7: a pure system row is dropped above (WHOLE_SYSTEM); a
-  // system tag plus owner text is an owner line (BLIND below: newer than the word, never a word itself).
-  const E = require('./clients/claude/entries.js');
-  if (kept.some((b) => E.isLoopPrompt(b))) return null;
+  // Fix round 7: a pure system row is dropped above (WHOLE_SYSTEM); a system tag plus owner text is an owner line (BLIND
+  // below: newer than the word, never a word itself).
   // PUSH-FRICTION-1 (AUD-B3-5 review L2): a block with system tags keeps the owner's words outside the frames (the text
   // before the first tag and after the last, lib/approvalAsk.js outsideFrames), so a "push" sent in the same message as
   // a notification is read; nothing left outside, or a frame the reader cannot trust, is BLIND as before.
   const own = kept.map((b) => (SYSTEM_TAG.test(b) ? require('./approvalAsk.js').ownerTextOutsideFrames(b) : b));
   if (own.some((b) => b === null)) return BLIND;
-  const text = own.join(' ');
+  // FAULT-PUSH-1: a block (or the row) that is a Ravenseat loop prompt as a whole is no owner line, so it is never newer
+  // than the word and never one. A block that only quotes one, or stands beside one, is the owner's words.
+  const { isLoopRow } = require('./approval/transcript.js');
+  const words = own.filter((b) => !isLoopRow(b));
+  if (!words.length || isLoopRow(own.join(' '))) return null;
+  const text = words.join(' ');
   return HANDBACK_TEXT.test(text) ? BLIND : text;
 }
 
