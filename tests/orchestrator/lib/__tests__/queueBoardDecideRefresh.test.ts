@@ -2239,8 +2239,10 @@ describe('The other coding clients', () => {
   });
   const queueWith = (tasks: object[]) => ({ created: iso, limits: {}, tasks, projects: {}, areas: {}, question: [], resolutions: [], changelog: [] });
   const config = KK.merge(KK.STANDARD, { mode: 'full' });
+  // clients.hostSetup on, so the setup steps are drawn; off is in boardClients.test.ts.
+  const hostOn = KK.merge(config, { clients: { hostSetup: true } });
   const rowsFor = (tasks: object[], states: Record<string, object> | null, over: object = {}) =>
-    CP.clientRows({ tasks, config, projectRoot: home, cli: 'ravenseat', configFile: 'C:\\p\\queue.config.json', states, env: {}, home }).map((r: object) => ({ ...r, ...over }));
+    CP.clientRows({ tasks, config: hostOn, projectRoot: home, cli: 'ravenseat', configFile: 'C:\\p\\queue.config.json', states, env: {}, home }).map((r: object) => ({ ...r, ...over }));
   const states = (codex: string, antigravity: string) => ({ codex: { state: codex, dir: 'C:\\bin' }, antigravity: { state: antigravity, dir: 'C:\\bin' } });
 
   const flush = async () => {

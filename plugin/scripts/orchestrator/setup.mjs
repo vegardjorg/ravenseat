@@ -1470,6 +1470,23 @@ export function presetArgs(args) {
 /** The exit code of a preset run: 1 when a write failed or the preset is unknown, else 0. */
 export const presetExit = (out) => (out?.failed ? 1 : 0);
 
+/**
+ * `setup --client codex|antigravity`: the client's own setup, a dry run unless --apply (CODEX-HOST-SETUP-1: Codex gets
+ * its hook file in the user's Codex folder). While clients.hostSetup is off an --apply writes nothing (exit 1) and a dry
+ * run ends with why; an undo always runs (lib/clientPresence.js hostSetupHold). Returns the exit code.
+ */
+export function clientSetup({ args, config, out = console.log, err = console.error, ...o }) {
+  const hold = require('./lib/clientPresence.js').hostSetupHold(args, config);
+  if (hold?.stop) {
+    err(hold.line);
+    return 1;
+  }
+  const CXS = require('./lib/clients/codex/setupApply.js');
+  const code = (CXS.handles(args) ? CXS : require('./lib/clients/antigravity/packageBuild.js')).cli({ args, out, err, ...o });
+  if (hold && code === 0) out(hold.line);
+  return code;
+}
+
 // ---- command line (not when imported by install.mjs) ----
 const started = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : '';
 const isMain =
@@ -1494,10 +1511,8 @@ if (isMain) {
     }
     const projectRoot = PRc.roots().main;
     const gitIn = (a) => require('node:child_process').execFileSync('git', a, { encoding: 'utf8', cwd: projectRoot, windowsHide: true });
-    // CODEX-HOST-SETUP-1: Codex gets its hook file (in the user's Codex folder), dry run unless --apply.
-    const CXS = require('./lib/clients/codex/setupApply.js');
-    if (CXS.handles(args)) process.exit(CXS.cli({ args, pluginRoot: PLUGIN_ROOT, projectRoot, dataFolder: require('./lib/queueConfig.js').dataFolder(), git: gitIn }));
-    process.exit(require('./lib/clients/antigravity/packageBuild.js').cli({ args, pluginRoot: PLUGIN_ROOT, projectRoot, dataFolder: require('./lib/queueConfig.js').dataFolder(), git: gitIn }));
+    const QC = require('./lib/queueConfig.js');
+    process.exit(clientSetup({ args, config: QC.config(), pluginRoot: PLUGIN_ROOT, projectRoot, dataFolder: QC.dataFolder(), git: gitIn }));
   }
   const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--adopt-permissions', '--ci', '--target', '--data-folder', '--root', '--record', '--upgrade', '--preset', '--i-understand', '--by'];
   const unknown = [...flags].filter((f) => !known.includes(f));

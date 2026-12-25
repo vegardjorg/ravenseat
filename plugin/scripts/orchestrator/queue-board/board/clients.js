@@ -131,8 +131,18 @@ function clientLauncher(r, d) {
   );
 }
 
-/** Three steps with commands to copy. */
+/**
+ * Three steps with commands to copy. While clients.hostSetup is off: one line that it is not ready, and the undo when
+ * the hooks are set up already (or their file could not be read, so they may be).
+ */
 function clientSteps(r) {
+  if (!r.hostSetup)
+    return el(
+      'div',
+      { class: 'setting-explanation' },
+      el('p', { text: `${r.name} as the orchestrator is not ready yet: it has not been tried in a real run. You can still give ${r.name} a task.` }),
+      r.hooks === false ? null : el('p', null, 'To undo an earlier setup, put the id it printed in place of <id>: ', cliChip(r.commands.undo)),
+    );
   return el(
     'ol',
     { class: 'setting-explanation' },

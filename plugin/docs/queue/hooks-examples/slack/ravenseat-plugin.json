@@ -3,7 +3,7 @@
   "name": "slack",
   "version": "1.0.0",
   "title": "Answer the queue from a Slack thread",
-  "description": "sends each owner question to Slack as a message of its own, takes your reply in its thread as your answer, and says when the queue is idle (token from SLACK_BOT_TOKEN, place from SLACK_CHANNEL)",
+  "description": "sends each owner question to Slack as a message of its own, takes your reply in its thread as your answer, and says when the queue is idle (token from SLACK_BOT_TOKEN, place from SLACK_CHANNEL); not tried live yet",
   "category": "notify",
   "run": ["node", "index.mjs"],
   "events": ["queue.idle", "question.opened", "question.answered"],
