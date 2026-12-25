@@ -1,0 +1,1 @@
+Fixed: A small finding that its own reviewer lists as fixed by its short name (FIXED: L1 (demo.js:90)) closes by itself in a clean later review, and a refused review-item --map entry prints the single command that works.

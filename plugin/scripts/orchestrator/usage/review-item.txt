@@ -15,6 +15,8 @@ node scripts/orchestrator/queue.mjs review-item <id> <item> [<item> ...] --commi
      or any reviewer-tests finding) closes with a commit newer than the reviewed one that adds or changes a test file.
      A green delta review of the task's recorded review (its commit and round) closes the findings it names on a line
      FIXED: <key>, <key>, whichever reviewer raised them (a report written as a file: only its own reviewer type).
+     A short name with its place, FIXED: M1 (a.js:3). L1 (b.js:9), closes that reviewer's own finding when it can mean
+     only one open; an unclear name stays open and is printed.
 node scripts/orchestrator/queue.mjs review-item <id> --defer-all-L   (every open deferrable LOW into one batch task; a
      new one starts as proposed, so it waits for an approval; a finding another unfinished task already holds is left
      out and named)
@@ -23,4 +25,5 @@ node scripts/orchestrator/queue.mjs review-item <id> --round <n> --commit <sha>
       it cannot close are named and stay open)
 node scripts/orchestrator/queue.mjs review-item <id> --map "<item>=<task>|batch|fixed:<sha>,..."
      (many items placed in one call: a task id as --task, batch as --batch, fixed:<sha> as --commit. All or
-      nothing: an unknown item or task, or an item the target does not allow, changes nothing)
+      nothing: an unknown item or task, or an item the target does not allow, changes nothing. It takes no
+      --fixed-elsewhere: a refused fixed:<sha> prints the single command that does)
