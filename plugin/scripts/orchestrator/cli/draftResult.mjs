@@ -19,22 +19,82 @@
 //        suspicious, append) and this builds track-result.md from it and the facts above, then prints the RESULT line and any
 //        warnings, so the track needs no Read or Edit of the file. A draft or an earlier judgement report is rebuilt;
 //        a hand-written one is copied to track-result.hand.md first, then replaced. Rules: lib/draftResult.js buildReport.
+// DRAFT-OWN-1: from a track's worktree only the worktree's own task is accepted, and --out only in that task's own work
+// folder (<id>/ or <id>-r<N>/); a linked worktree on no task's branch is refused. The main checkout and a hand run (pick)
+// have no such limit. The caller is read from git where the command runs: a rule for agents, not a sandbox.
+// Known limit: a track that runs `cd <main checkout> && ravenseat draft-result <other id>` counts as the main checkout and
+// is not refused, here or by the push guard (which lets a cd stand before this command). The owner kept it so (2026-12-25).
 // The rules (what counts as proven, the format) are in lib/draftResult.js.
 //
-// Used by: queue.mjs (dispatch). Tested in: lib/__tests__/draftResult.test.ts.
+// Used by: queue.mjs (dispatch). Tested in: lib/__tests__/draftResult.test.ts and __tests__/receiveClaimsFlow.test.ts.
 // =============================================================
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 import { a, BASE, branchFor, CLI, die, git, MIGR, PREFIX, positional, read, require, TIME_LOG, val, values } from './context.mjs';
 import { trackBranchHere } from './taskEdit.mjs';
-import { keepResult, namedScratch, scratchpadFor, workRootFor } from './tracks.mjs';
+import { DEFAULT_SCRATCH, keepResult, namedScratch, scratchpadFor, workRootFor } from './tracks.mjs';
 
 const DR = require('./lib/draftResult.js');
 
-/** The newest track folder for id under root: <id>-r<N> with the highest N, else <id>. */
-function trackFolder(root, id) {
+/** `git rev-parse <args>` in `cwd` as lines, or null when git fails. GIT_DIR and friends are left out: they name another repo. */
+function revParse(cwd, args) {
+  const moved = require('./lib/gitHead.js').GIT_ENV;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !moved.includes(k.toUpperCase())));
+  try {
+    return lines(execFileSync('git', ['-C', cwd, 'rev-parse', ...args], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 30_000 }));
+  } catch {
+    return null; // error-ignored: callerTask refuses inside a repository
+  }
+}
+
+/**
+ * The task draft-result is limited to: { any: true } for the main checkout, a folder in no repository and a hand run
+ * (picked); { id } for a track's worktree; { id: null } for a linked worktree on no task's branch, or when git gives no
+ * answer inside a repository (fail closed).
+ */
+export function callerTask(tasks, { cwd = process.cwd(), ask = revParse, inRepo = require('./lib/projectRoot.js').gitTree } = {}) {
+  const [own, common, head] = ask(cwd, ['--git-dir', '--git-common-dir', '--symbolic-full-name', 'HEAD']) ?? [];
+  if (!own || !common) return inRepo(cwd) ? { id: null } : { any: true };
+  if (require('./lib/projectRoot.js').samePath(path.resolve(cwd, own), path.resolve(cwd, common))) return { any: true };
+  const task = tasks.find((t) => `refs/heads/${t.branch ?? branchFor(t.id)}` === head);
+  return task?.picked_by ? { any: true } : { id: task?.id ?? null };
+}
+
+/** Where a write to `file` ends up, links followed; null when that is not known (a link to nowhere, no access). */
+function realTarget(file) {
+  const rest = [];
+  for (let dir = path.resolve(file); ; dir = path.dirname(dir)) {
+    try {
+      return path.join(fs.realpathSync.native(dir), ...rest);
+    } catch {
+      // error-ignored: not there yet, so its parent decides; there but unreadable is null below
+    }
+    try {
+      if (fs.lstatSync(dir, { throwIfNoEntry: false })) return null;
+    } catch {
+      return null; // error-ignored: not known, so the caller refuses
+    }
+    if (dir === path.dirname(dir)) return null;
+    rest.unshift(path.basename(dir));
+  }
+}
+
+/** Is `file` inside task `id`'s own folder (<id>/ or a fix round's <id>-r<N>/) under one of `roots`? */
+export function inOwnFolder(file, roots, id, isTask) {
+  const real = realTarget(file);
+  return roots.some((r) => {
+    const root = realTarget(r);
+    if (!real || !root) return false;
+    const [folder, ...rest] = path.relative(root, real).split(path.sep);
+    return rest.length > 0 && DR.resolveTaskId(folder, isTask).id === id;
+  });
+}
+
+/** The newest track folder for id under root: <id>-r<N> with the highest N (never another task's own id), else <id>. */
+export function trackFolder(root, id, isTask) {
   let best = { round: 0, name: id };
   let names = [];
   try {
@@ -44,7 +104,7 @@ function trackFolder(root, id) {
   }
   for (const n of names) {
     const m = n.startsWith(`${id}-r`) ? /^(\d+)$/.exec(n.slice(id.length + 2)) : null;
-    if (m && Number(m[1]) > best.round) best = { round: Number(m[1]), name: n };
+    if (m && Number(m[1]) > best.round && !isTask(n)) best = { round: Number(m[1]), name: n };
   }
   return path.join(root, best.name);
 }
@@ -57,14 +117,20 @@ function lines(text) {
 
 export function cmdDraftResult() {
   const withValue = ['--scratchpad', '--out', '--log', '--judgement'];
-  const fromBranch = trackBranchHere();
-  const given = positional(1, withValue)[0] ?? (fromBranch ? fromBranch.slice(PREFIX.length) : null);
-  if (!given) die(DR.ADVICE.usage(CLI));
   const queue = read();
+  const isTask = (x) => queue.tasks.some((t) => t.id === x);
+  const caller = callerTask(queue.tasks);
+  if (!caller.any && !caller.id)
+    die(`Nothing written: this worktree is on no queue task's branch, so its task is not known. Run: git switch ${branchFor('<id>')} (your task's branch), then ${CLI} draft-result <id> again.`);
+  const fromBranch = trackBranchHere();
+  const given = positional(1, withValue)[0] ?? caller.id ?? (fromBranch ? fromBranch.slice(PREFIX.length) : null);
+  if (!given) die(DR.ADVICE.usage(CLI));
   // DRAFT-RESULT-FIX-1: a fix round's mission names the track <id>-r<N>; the queue task is <id>.
-  const resolved = DR.resolveTaskId(given, (x) => queue.tasks.some((t) => t.id === x));
+  const resolved = DR.resolveTaskId(given, isTask);
   if (!resolved.id) die(DR.ADVICE.noTask(given));
   const id = resolved.id;
+  if (!caller.any && id !== caller.id)
+    die(`Nothing written: this worktree belongs to ${caller.id}, so it cannot write the result of ${id}. Run: ${CLI} draft-result ${caller.id}`);
   if (resolved.note) console.log(resolved.note);
   const o = queue.tasks.find((t) => t.id === id);
 
@@ -93,8 +159,12 @@ export function cmdDraftResult() {
   // SCRATCH-OUT-TEMP: with no root named, a task in the data folder default has its work folder in the temp folder.
   const root = outArg ? null : namedScratch() != null ? scratchpadFor() : workRootFor(scratchpadFor(o.scratchpad ?? null));
   if (!outArg && !root) die('No scratchpad root: pass --scratchpad <root> (the one in your mission) or --out <file>.');
-  const file = path.resolve(outArg ?? path.join(trackFolder(root, id), 'track-result.md'));
+  const file = path.resolve(outArg ?? path.join(trackFolder(root, id, isTask), 'track-result.md'));
   const folder = path.dirname(file);
+  // --out is held against the folder saved on the task, never a --scratchpad the caller names next to it.
+  const saved = o.scratchpad || DEFAULT_SCRATCH;
+  if (!caller.any && !inOwnFolder(file, outArg ? [saved, workRootFor(saved)] : [root], id, isTask))
+    die(`Nothing written: ${file} is outside the work folder of ${id}. Run: ${CLI} draft-result ${id} without --out, or name a file in ${path.join(workRootFor(saved), id)}`);
 
   const logs = values('--log').length ? values('--log') : [path.join(folder, 'gates.log')];
   let tests = null;
