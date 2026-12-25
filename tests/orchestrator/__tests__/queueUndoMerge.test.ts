@@ -247,6 +247,20 @@ describe('ravenseat undo <id>: the refusals change nothing', () => {
     expect(p.find('A-1').status).toBe('done');
   });
 
+  it('a git status that fails is not a clean tree (FAULT-MERGE-1)', () => {
+    const p = project();
+    p.merged('A-1', { 'lib/a.js': "exports.name = () => 'A';\n" });
+    // The user's own change: only git status would tell undo about it.
+    fs.writeFileSync(path.join(p.repo, 'check.js'), `${CHECK_JS}// my change\n`);
+    // A value git status cannot read: it exits 128, and git log, rev-parse and revert still work.
+    p.g(['config', 'status.branch', 'notabool']);
+    const r = refused(p, ['undo', 'A-1', '--yes'], /git status --porcelain --untracked-files=no failed/);
+    expect(r.out).toContain('Nothing was done.');
+    expect(p.find('A-1').status).toBe('done');
+    expect(fs.readFileSync(path.join(p.repo, 'lib', 'a.js'), 'utf8')).toBe("exports.name = () => 'A';\n");
+    expect(fs.readFileSync(path.join(p.repo, 'check.js'), 'utf8')).toContain('// my change');
+  });
+
   it('the main checkout on another branch', () => {
     const p = project();
     p.merged('A-1', { 'lib/a.js': "exports.name = () => 'A';\n" });

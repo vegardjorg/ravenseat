@@ -1326,7 +1326,10 @@ export function redOnBaseCheck(o, { branch, pin = null }) {
   if (!cwd || !fs.existsSync(cwd)) return fail(`no worktree has ${branch} checked out`);
   const g = (args) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', maxBuffer: 1 << 26 });
   if ((g(['rev-parse', 'HEAD']).stdout ?? '').trim() !== tip) return fail(`${cwd} is not at the tip of ${branch}`);
-  if ((g(['status', '--porcelain', '--untracked-files=no']).stdout ?? '').trim()) return fail(`${cwd} has uncommitted changes`);
+  // The check below ends in reset --hard, so a status that failed is never read as clean (FAULT-MERGE-1).
+  const status = g(['status', '--porcelain', '--untracked-files=no']);
+  if (status.status !== 0) return fail(`git status --porcelain --untracked-files=no failed in ${cwd}, so nothing was run or reset there`);
+  if ((status.stdout ?? '').trim()) return fail(`${cwd} has uncommitted changes`);
   const mb = (pin?.mergeBase ?? git(['merge-base', BASE, tip]) ?? '').trim();
   if (!mb) return fail(`no merge base between ${BASE} and ${branch}`);
   const { tests, code, unsafe } = RB.split(gitLarge(['diff', '--name-status', '--no-renames', `${mb}..${tip}`]), CONFIG.testWeakening?.testPaths ?? []);

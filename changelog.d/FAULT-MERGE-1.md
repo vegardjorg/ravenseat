@@ -1,0 +1,1 @@
+Fixed: a merge keeps added lines that start with `++` when both sides changed the file, and `receive`, `merge` and `undo` stop with a plain message when git fails, instead of going on as if nothing had changed

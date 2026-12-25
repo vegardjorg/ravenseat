@@ -984,9 +984,15 @@ export async function mergeChecks() {
     {
       const QS = require('./lib/queueShare.js');
       const RV = require('./lib/repoVisibility.js');
-      const changed = (git(['diff', '--name-only', '--diff-filter=ACMR', `refs/heads/${BASE}...${trackTip}`, '--']) ?? '')
-        .split(/\r?\n/)
-        .filter(Boolean);
+      const nameArgs = ['diff', '--name-only', '--diff-filter=ACMR', `refs/heads/${BASE}...${trackTip}`, '--'];
+      const names = git(nameArgs);
+      // null is a git call that failed, never "no changed files" (FAULT-MERGE-1).
+      if (names === null)
+        die(
+          `STOP: ${id} is not merged. git ${nameArgs.join(' ')} failed, so its files cannot be checked for what must stay ` +
+            `out of git. Nothing was done. Run ${CLI} merge ${id} again.`,
+        );
+      const changed = names.split(/\r?\n/).filter(Boolean);
       let cache = null;
       if (QS.shareOf(CONFIG).on && changed.some((f) => QS.sharedFile(f, CONFIG))) {
         try {
@@ -1026,7 +1032,14 @@ export async function mergeChecks() {
     // were green while most tests never ran. The one test-weakening finding that stops; testWeakening.focusStop false = off.
     if (CONFIG.testWeakening?.enabled !== false && CONFIG.testWeakening?.focusStop !== false) {
       const TW = require('./lib/testWeakening.js');
-      const focus = TW.focusHits(TW.assess(gitLarge(['diff', `${BASE}...${trackTip}`]) ?? '', CONFIG.testWeakening));
+      const focusDiff = gitLarge(['diff', `${BASE}...${trackTip}`]);
+      // A failed diff stops, also with --allow-focus: that flag is for markers someone has seen (FAULT-MERGE-1).
+      if (focusDiff === null)
+        die(
+          `STOP: ${id} is not merged. git diff ${BASE}...${trackTip} failed, so its tests cannot be checked for focus markers. ` +
+            `Nothing was done. Run ${CLI} merge ${id} again.`,
+        );
+      const focus = TW.focusHits(TW.assess(focusDiff, CONFIG.testWeakening));
       if (focus.length && !a.includes('--allow-focus'))
         ownerStop(
           id,

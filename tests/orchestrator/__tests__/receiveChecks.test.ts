@@ -6,7 +6,8 @@
 // (.claude/worktrees/queue-<id>), runs prepare-track --continue there, says so in one line, and the quick gates and the
 // done command run in it on the delivered tip; (2) a taken folder gets a free -<n> suffix; (3) a branch that does not
 // exist still stops with the same message, and no worktree is added; (4) RUN-STOP-1: a receive on a moved tip stops the
-// stale run, on the same tip it still refuses; `ravenseat run stop <run-id>` ends a real runner's tree.
+// stale run, on the same tip it still refuses; `ravenseat run stop <run-id>` ends a real runner's tree; (5) FAULT-MERGE-1:
+// a git diff or git status that fails stops receive, merge and red on base, and is never read as "nothing changed".
 // Runs queue.mjs against a temporary queue (QUEUE_FOLDER) and a temporary git repo (QUEUE_GIT), as
 // queueGateEvidence.test.ts. Never the main repo or the real queue. The gates are tiny `node -e` scripts.
 // =============================================================
@@ -562,6 +563,120 @@ describe("receive's gate run outlives its caller and runs once per tip (FIXUSER-
     const entries = GE.readStore(GE.storeFile(p.folder)).entries.filter((e: { sha?: string }) => e.sha === tip);
     expect(entries.map((e: { ok?: boolean }) => e.ok)).toEqual([true]);
   }, 90_000);
+});
+
+// FAULT-MERGE-1: a git call that failed was read as an empty answer, so receive and merge went on as if the track had
+// changed nothing, and red on base reset a worktree it had not seen to be clean.
+describe('a failed git call is never read as no changes (FAULT-MERGE-1)', () => {
+  /**
+   * The CLI's git calls whose arguments match `args` (and, with `from`, that are made inside that function) fail; the
+   * real git answers all others. Returns every git argument line the CLI ran, the failed ones too.
+   */
+  const failGit = (p: ReturnType<typeof project>, args: RegExp, from = '') => {
+    const log = path.join(p.folder, 'git-calls.log');
+    const preload = path.join(p.folder, 'fail-git.cjs');
+    fs.writeFileSync(log, '');
+    fs.writeFileSync(
+      preload,
+      [
+        "const cp = require('node:child_process');",
+        "const fs = require('node:fs');",
+        'const { spawnSync, execFileSync } = cp;',
+        'Error.stackTraceLimit = 50;',
+        'const fails = (cmd, args) => {',
+        "  if (cmd !== 'git' || !Array.isArray(args)) return false;",
+        "  const line = args.join(' ');",
+        `  fs.appendFileSync(${JSON.stringify(log)}, line + '\\n');`,
+        `  return ${args}.test(line) && new Error().stack.includes(${JSON.stringify(from)});`,
+        '};',
+        "const bad = { pid: 1, status: 128, signal: null, stdout: '', stderr: 'fatal: made to fail', output: [null, '', 'fatal: made to fail'] };",
+        'cp.spawnSync = (cmd, args, ...rest) => (fails(cmd, args) ? bad : spawnSync(cmd, args, ...rest));',
+        'cp.execFileSync = (cmd, args, ...rest) => {',
+        "  if (fails(cmd, args)) throw Object.assign(new Error('git: made to fail'), bad);",
+        '  return execFileSync(cmd, args, ...rest);',
+        '};',
+        "require('node:module').syncBuiltinESMExports();",
+        '',
+      ].join('\n'),
+    );
+    p.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --require "${preload.replace(/\\/g, '/')}"`.trim();
+    return () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean);
+  };
+
+  it('receive stops on each failed whole-track diff, with no gate run and the last package kept; the next receive works', () => {
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    const last = path.join(p.scratch, 'rev-A', 'last.md');
+    fs.mkdirSync(path.dirname(last), { recursive: true });
+    fs.writeFileSync(last, 'the last package\n');
+    for (const [args, named] of [
+      [/ diff --stat \w+\.\.\.\w+$/, 'git diff --stat '],
+      [/ diff \w+\.\.\.\w+$/, 'git diff '],
+      [/ diff --name-status --no-renames \w+\.\.\.\w+$/, 'git diff --name-status --no-renames '],
+      [/ diff --numstat --no-renames \w+\.\.\.\w+$/, 'git diff --numstat --no-renames '],
+    ] as [RegExp, string][]) {
+      failGit(p, args);
+      const r = p.run('receive', 'A');
+      expect(r.error, r.out).toContain(`A is not received: ${named}`);
+      expect(r.error).toContain('Nothing was done.');
+      expect(r.code).toBe(1);
+      expect(r.out).not.toMatch(/GATES \(receive\)/);
+      expect(p.find().status).toBe('running');
+      expect(p.find().gate_check).toBeUndefined();
+      expect(fs.readFileSync(last, 'utf8')).toBe('the last package\n');
+    }
+    p.env.NODE_OPTIONS = process.env.NODE_OPTIONS ?? '';
+    const ok = p.run('receive', 'A');
+    expect(ok.code, ok.error + ok.out).toBe(0);
+    expect(fs.existsSync(last)).toBe(false);
+  }, 120_000);
+
+  it.each([
+    ['the files that must stay out of git', / diff --name-only --diff-filter=ACMR refs\/heads\/develop\.\.\.\w+ --$/, 'git diff --name-only ', []],
+    ['the focus markers', / diff develop\.\.\.\w+$/, 'git diff develop...', []],
+    ['the focus markers, also with --allow-focus', / diff develop\.\.\.\w+$/, 'git diff develop...', ['--allow-focus']],
+  ] as [string, RegExp, string, string[]][])('merge stops before git merge when the diff fails: %s', (_what, args, named, flags) => {
+    const p = project({ status: 'review' }, { gates: { quick: [OK_GATE] } });
+    const before = p.g(['rev-parse', 'develop']);
+    const calls = failGit(p, args, 'mergeChecks');
+    const r = p.run('merge', 'A', '--without-fill', ...flags);
+    expect(r.error, r.out).toContain(`STOP: A is not merged. ${named}`);
+    expect(r.error).toContain('Nothing was done.');
+    expect(r.code).toBe(1);
+    expect(calls().filter((l) => /(^| )merge /.test(l))).toEqual([]);
+    expect(p.g(['rev-parse', 'develop'])).toBe(before);
+    expect(p.find().status).toBe('review');
+  }, 60_000);
+
+  const redOnBase = () => {
+    const p = project({}, { gates: { quick: [GATE], redOnBase: `node -e "require('fs').appendFileSync('../red-on-base-ran','x')" {files}` } });
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.test.ts'), '// a test\n');
+    p.g(['add', 'lib/A.test.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'test: A'], p.worktree);
+    p.report(`${RES}\n\n# Report A\n`);
+    return { p, ran: () => fs.existsSync(path.join(p.folder, 'red-on-base-ran')) };
+  };
+  const resets = (lines: string[]) => lines.filter((l) => l.includes('reset -q --hard'));
+
+  it('red on base: a failed git status is an error verdict; no test runs and nothing is reset', () => {
+    const { p, ran } = redOnBase();
+    const calls = failGit(p, / status --porcelain --untracked-files=no$/, 'redOnBaseCheck');
+    const r = p.run('receive', 'A');
+    expect(p.find().red_on_base, r.error + r.out).toMatchObject({ verdict: 'error', reason: expect.stringContaining('git status --porcelain') });
+    expect(resets(calls())).toEqual([]);
+    expect(ran()).toBe(false);
+    // The check is a warning only: the delivery itself is received.
+    expect(r.code, r.error + r.out).toBe(0);
+  }, 60_000);
+
+  it('red on base: a clean worktree (an empty git status) is checked as before', () => {
+    const { p, ran } = redOnBase();
+    const calls = failGit(p, /^no call$/);
+    const r = p.run('receive', 'A');
+    expect(p.find().red_on_base, r.error + r.out).toMatchObject({ verdict: 'unproven' });
+    expect(ran()).toBe(true);
+    expect(resets(calls())).toHaveLength(1);
+  }, 60_000);
 });
 
 describe('SSD runaway-log watchdog in waitRunner.js (TIMELOG-READER-SSD-1)', () => {
