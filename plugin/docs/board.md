@@ -899,11 +899,11 @@ recommendations, and review, merge and push. Install, common problems and bug re
 - A step can open a view and put a ring around what it talks about. When that is not on the page, the card says where to
   find it.
 - A lesson on the demo board has **Open the demo board**. The lesson and the step are still there after the switch.
-- A lesson ends with one question. It says at once whether you were right, and why; you can finish without an answer.
 - The lessons you have done and your place in the last one are kept in this browser only.
 
 The lessons are `LEARN` in `board/learn.js`: per step the `text` (plain, apart from `<code>`, `<strong>` and
-`<term tip="…">`), and optionally `target` (a CSS selector), `view`, `doc` (a link) and `check` (a question).
+`<term tip="…">`), and optionally `target` (a CSS selector), `view`, `card` (open a question's card first where
+Decisions shows only the list) and `doc` (a link).
 
 ## Stale data
 

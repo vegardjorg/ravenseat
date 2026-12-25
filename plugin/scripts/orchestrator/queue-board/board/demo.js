@@ -104,6 +104,19 @@ function demoOfferCard() {
   );
 }
 
+/**
+ * The banner's height as --demo-height on <html>, so the side panel and the Learn card start below it (board.css). It
+ * wraps to more lines in a narrow window, so it is measured again whenever its size changes.
+ */
+function demoHeight() {
+  const box = $('demo-banner');
+  const height = box && !box.hidden ? Math.ceil(box.getBoundingClientRect().height) : 0;
+  const { style } = document.documentElement;
+  if (height) style.setProperty('--demo-height', `${height}px`);
+  else style.removeProperty('--demo-height');
+}
+const demoSize = window.ResizeObserver ? new ResizeObserver(demoHeight) : null;
+
 /** The banner at the top of the page (#demo-banner in index.html), drawn with every new state. */
 function drawDemoBanner() {
   const box = $('demo-banner');
@@ -114,6 +127,7 @@ function drawDemoBanner() {
   if (!on) {
     if (!box.hidden) box.replaceChildren();
     box.hidden = true;
+    demoHeight();
     return;
   }
   if (!box.hidden && box.childElementCount) return; // already drawn: keep focus and the buttons where they are
@@ -143,6 +157,8 @@ function drawDemoBanner() {
     ),
   );
   box.hidden = false;
+  demoHeight();
+  demoSize?.observe(box);
 }
 
 /** The last row in Settings: "Show demo board" (or, in the demo, the way back), with its info line. */
