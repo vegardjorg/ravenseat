@@ -1339,7 +1339,7 @@ function detectRunner(root) {
 async function writeContextPack(o) {
   const t0 = o.started ?? Date.now();
   const limit = o.timeLimitMs ?? DEFAULT_TIME_LIMIT_MS;
-  // The two git calls run side by side (a git start alone can take 200 ms on a busy Windows machine).
+  // Only this git grep is awaited; the later git calls run one at a time in writePack.
   const git = (args) =>
     new Promise((resolve) => {
       let out = '';
@@ -1362,43 +1362,57 @@ async function writeContextPack(o) {
         finish(null);
       }
     });
-  const owned = [...new Set((o.owned ?? []).map(posix).filter(Boolean))];
-  const codeStems = searchStems(owned.filter((p) => !isPattern(p)));
   // CTX-MAP-FIX-1: only the candidate search starts here; git history no longer runs beside it (it ate the time
   // limit, which counts from the start, before importers and tests were read).
-  const grepArgs = ['grep', '-l', '-F', ...codeStems.flatMap((s) => ['-e', s])];
-  grepArgs.push('--', ...CODE_GLOBS);
+  const { args } = ownedSearch(o.owned);
   const tGrep = Date.now();
-  const g = codeStems.length ? await git(grepArgs) : { status: 1, out: '' };
+  const g = args ? await git(args) : { status: 1, out: '' };
   const grepMs = Date.now() - tGrep;
+  return writePack(o, { t0, limit, g, grepMs, history: o.history ?? historyWanted(o.track, o.mission), withStart: true });
+}
+
+/** The cleaned owned list, and the git grep arguments that find the files naming one of them (null: nothing to find). */
+function ownedSearch(list) {
+  const owned = [...new Set((list ?? []).map(posix).filter(Boolean))];
+  const stems = searchStems(owned.filter((p) => !isPattern(p)));
+  return { owned, args: stems.length ? ['grep', '-l', '-F', ...stems.flatMap((s) => ['-e', s]), '--', ...CODE_GLOBS] : null };
+}
+
+/** One git call that waits: { status, out }, or null when it could not run or took too long. */
+function gitSync(root, args, ms) {
+  // core.quotepath=off: the ls-files and log --name-only lists print a non-ASCII path plainly (GATE-23).
+  const r = spawnSync('git', ['-c', 'core.quotepath=off', ...args], {
+    cwd: root,
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: Math.max(1, Math.round(ms)),
+    stdio: ['ignore', 'pipe', 'ignore'],
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  return r.error ? null : { status: r.status, out: r.stdout ?? '' };
+}
+
+/**
+ * The body both forms share, after their own git grep (`g`): builds the pack and writes it. `withStart` adds the start
+ * block and the phases to the answer.
+ */
+function writePack(o, { t0, limit, g, grepMs, history, withStart }) {
   const stopAt = t0 + limit;
-  // Later git calls run inside buildPack, after the importer scan, on what is left of the time limit.
-  const gitSync = (args, ms) => {
-    // core.quotepath=off: the ls-files and log --name-only lists print a non-ASCII path plainly (GATE-23).
-    const r = spawnSync('git', ['-c', 'core.quotepath=off', ...args], {
-      cwd: o.root,
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: Math.max(1, Math.round(ms)),
-      stdio: ['ignore', 'pipe', 'ignore'],
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    return r.error || r.status !== 0 ? null : r.stdout;
-  };
+  // These git calls run inside buildPack, after the importer scan, on what is left of the time limit.
   const listTests = (stems) => {
     const left = stopAt - Date.now();
     if (left < 50) return null;
-    const out = gitSync(['ls-files', '--', ...testNamePatterns(stems)], left);
-    return out === null ? null : out.split(/\r?\n/).filter(Boolean);
+    const r = gitSync(o.root, ['ls-files', '--', ...testNamePatterns(stems)], left);
+    return r?.status === 0 ? r.out.split(/\r?\n/).filter(Boolean) : null;
   };
-  const history = o.history ?? historyWanted(o.track, o.mission);
   const log = (fs0) => {
-    const out = gitSync(
+    const r = gitSync(
+      o.root,
       ['log', '-n', '5', '--format=%x1e%h %ad %s', '--date=short', '--name-only', '--', ...fs0],
       Math.max(300, stopAt - Date.now()),
     );
-    if (out === null) throw new Error('git log failed or took too long');
-    return out;
+    if (r?.status !== 0) throw new Error('git log failed or took too long');
+    return r.out;
   };
   const { read, status } = fileReader(o.root);
   const existsCache = new Map();
@@ -1448,6 +1462,7 @@ async function writeContextPack(o) {
     fs.mkdirSync(o.folder, { recursive: true });
     const file = path.join(o.folder, 'context-pack.md');
     fs.writeFileSync(file, text);
+    if (!withStart) return { file, ms, cut: pack.cut };
     let start = [];
     try {
       start = readyStartBlock({
@@ -1479,81 +1494,16 @@ async function writeContextPack(o) {
 function writeContextPackSync(o) {
   const t0 = o.started ?? Date.now();
   const limit = o.timeLimitMs ?? DEFAULT_TIME_LIMIT_MS;
-  const stopAt = t0 + limit;
-  const gitSync = (args, ms) => {
-    const r = spawnSync('git', ['-c', 'core.quotepath=off', ...args], {
-      cwd: o.root,
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: Math.max(1, Math.round(ms)),
-      stdio: ['ignore', 'pipe', 'ignore'],
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    return r.error || (r.status !== 0 && r.status !== 1) ? null : { status: r.status, out: r.stdout ?? '' };
-  };
   try {
     const outFile = path.join(o.folder, 'context-pack.md');
     if (o.skipExisting && fs.existsSync(outFile)) return { file: outFile, ms: 0, cut: [] };
-    const owned = [...new Set((o.owned ?? []).map(posix).filter(Boolean))];
+    const { owned, args } = ownedSearch(o.owned);
     if (!owned.length) return { ms: 0, cut: [] };
-    const codeStems = searchStems(owned.filter((p) => !isPattern(p)));
     const tGrep = Date.now();
-    const g = codeStems.length
-      ? gitSync(['grep', '-l', '-F', ...codeStems.flatMap((s) => ['-e', s]), '--', ...CODE_GLOBS], Math.max(300, stopAt - Date.now()))
-      : { status: 1, out: '' };
+    const g = args ? gitSync(o.root, args, Math.max(300, t0 + limit - Date.now())) : { status: 1, out: '' };
     const grepMs = Date.now() - tGrep;
-    const { read, status } = fileReader(o.root);
-    const existsCache = new Map();
-    const exists = (p) => {
-      if (!existsCache.has(p)) {
-        let ok = false;
-        try {
-          ok = fs.statSync(path.join(o.root, p)).isFile();
-        } catch {
-          ok = false;
-        }
-        existsCache.set(p, ok);
-      }
-      return existsCache.get(p);
-    };
-    const listTests = (stems) => {
-      const left = stopAt - Date.now();
-      if (left < 50) return null;
-      const r = gitSync(['ls-files', '--', ...testNamePatterns(stems)], left);
-      return r && r.status === 0 ? r.out.split(/\r?\n/).filter(Boolean) : null;
-    };
-    const runner = detectRunner(o.root);
-    const pack = buildPack({
-      track: o.track,
-      owned,
-      reads: o.reads,
-      mission: o.mission,
-      read,
-      status,
-      exists,
-      scan: null,
-      scanner: 'a regex',
-      navOnly: o.navOnly,
-      runner,
-      runFiles: o.runFiles ?? null,
-      maxChars: o.maxChars,
-      deadline: t0 + Math.round(limit * 0.7),
-      stopAt,
-      grep: () => {
-        if (!g) throw new Error('git grep failed or took too long');
-        return g.out.split(/\r?\n/).filter(Boolean);
-      },
-      listTests,
-      maxCommits: 1,
-    });
-    const ms = Date.now() - t0;
-    const t = pack.times ?? {};
-    const phases = `grep ${grepMs} ms, scan ${t.scan ?? 0} ms, test names ${t.names ?? 0} ms`;
-    const text = pack.text.replace(/^(# Context pack: .*)$/m, `$1 (made in ${ms} ms: ${phases})`);
-    fs.mkdirSync(o.folder, { recursive: true });
-    const file = path.join(o.folder, 'context-pack.md');
-    fs.writeFileSync(file, text);
-    return { file, ms, cut: pack.cut };
+    // Always the regex scan, no history and no start block.
+    return writePack({ ...o, owned, scan: null }, { t0, limit, g, grepMs, history: false, withStart: false });
   } catch (e) {
     return { ms: Date.now() - t0, cut: [], error: String(e?.message ?? e) };
   }
