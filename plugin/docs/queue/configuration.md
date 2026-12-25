@@ -243,7 +243,8 @@ mission text longer than 16000 characters out of queue.json (fixed; see the `mis
   `ravenseat info` and `explain` show an archived task read-only with an ARCHIVED line, `undo` says a change to one
   cannot be undone, plans, the findings, `ravenseat cost` and the board's statistics count them, and the board's
   `/api/task` and `/api/archive?q=` find them. A new task (or an edit) that depends on, fixes or is the QA fix of an
-  archived task brings it back into queue.json first. The archive is written before queue.json lets go of a task, so a
+  archived task brings it back into queue.json first. Its month file keeps the old copy until the task is archived again,
+  so a queue.json from a backup still finds it; while both exist the one in queue.json counts. The archive is written before queue.json lets go of a task, so a
   crash between the two leaves it in both, and the next write settles it. Before this the whole archive was one file,
   `queue-archive.json`. The first write that archives something splits it into months and keeps it unchanged as
   `queue-archive-before-months.json`; `queue-archive.json` then only says where the tasks are, and an older plugin

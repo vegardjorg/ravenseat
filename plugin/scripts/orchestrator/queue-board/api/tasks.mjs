@@ -30,6 +30,7 @@ const MP = require('../../lib/modelPresets.js');
 const MR = require('../../lib/modelRouting.js');
 const QARCH = require('../../lib/queueArchive.js');
 const QT = require('../../lib/queueTimeline.js');
+const SF = require('../../lib/stateFile.js');
 const T = require('../../lib/queueBoard.js');
 const TE = require('../../lib/queueTaskEdit.js');
 const TL = require('../../lib/trackLauncher.js');
@@ -398,11 +399,17 @@ function xreviewFor(o) {
 }
 
 // The archived tasks (lib/queueArchive.js) for the board's history and search: ?q= matches id, title, project and
-// feature (case blind), newest first, at most 50. Read-only.
+// feature (case blind), newest first, at most 50. Read-only. A restored task is the queue's, so it is not listed here.
 function getArchive(ctx, req, res, url) {
   const { json } = ctx;
   const q = String(url.searchParams.get('q') ?? '').trim().toLowerCase().slice(0, 100);
-  const all = QARCH.load(ctx.FOLDER).tasks;
+  let queue = null;
+  try {
+    queue = SF.readQueueOrEmpty(ctx.FILE);
+  } catch {
+    // error-ignored: a queue.json that cannot be read (the board shows that itself) hides nothing in the archive
+  }
+  const all = QARCH.notInQueue(queue, ctx.FOLDER);
   const hit = (o) => !q || [o.id, o.title, o.project, o.feature].some((v) => String(v ?? '').toLowerCase().includes(q));
   const tasks = all
     .filter(hit)

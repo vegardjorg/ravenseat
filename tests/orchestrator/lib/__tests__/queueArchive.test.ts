@@ -735,7 +735,6 @@ describe('the archive is one file per month (ARCHIVE-SHARDS-1)', () => {
     expect(step(q)).toMatchObject({ moved: [], error: expect.stringContaining(`${file} does not parse`) });
     expect(ids(q)).toEqual(['NEXT']);
     expect(fs.readFileSync(file, 'utf8')).toBe('{ broken');
-    expect(QA.leaveMonths(folder, ['OCT']).map((f: any) => f.id)).toEqual(['2026-10.json']); // the broken one is left alone
     // Another month: this month's step goes on, and the broken file is still named.
     expect(step(queueOf([task('NEXT')]), { now: NOW + 30 * DAY }).moved).toEqual(['NEXT']);
     expect(fs.readFileSync(file, 'utf8')).toBe('{ broken');
@@ -766,20 +765,82 @@ describe('the archive is one file per month (ARCHIVE-SHARDS-1)', () => {
     expect(fs.existsSync(path.join(folder, 'queue-archive'))).toBe(false);
   });
 
-  it('restore of a task from an old month: it leaves that month file only, and archived again it is there once', () => {
+  /** Split, then OCT restored from 2026-10 and changed since; its next archive step (LATER) is due. */
+  const LATER = NOW + 30 * DAY; // 2026-12
+  const restored = () => {
     putOld();
     const q: any = live();
     step(q);
     expect(QA.restore(q, folder, ['OCT']).restored).toEqual(['OCT']);
-    const out = QA.leaveMonths(folder, ['OCT']);
-    expect(out.map((f: any) => [f.family, f.id])).toEqual([['archive-months', '2026-10.json']]);
-    expect(JSON.parse(out[0].text)).toMatchObject({ version: 1, tasks: [{ id: 'OCT2' }], questions: { Q1: {} } });
-    // Not written (a stop in between): the copy stays, and the newest one counts when the task is archived again.
     q.terminal_since = { OCT: ago(58) };
     q.tasks[0].title = 'Changed since';
-    expect(step(q, { now: NOW + 1000 }).moved).toEqual(['OCT']);
+    return q;
+  };
+  const oct = () => QA.load(folder).tasks.filter((t: any) => t.id === 'OCT');
+
+  it('a restored task stays in its month file; the readers take the queue\'s copy, and a queue.json from before finds it', async () => {
+    const q = restored();
     expect(month('2026-10').tasks.map((t: any) => t.id)).toEqual(['OCT', 'OCT2']);
-    expect(QA.load(folder).tasks.filter((t: any) => t.id === 'OCT')).toEqual([expect.objectContaining({ title: 'Changed since' })]);
+    expect(QA.withArchive(q, folder).tasks.filter((t: any) => t.id === 'OCT')).toEqual([expect.objectContaining({ title: 'Changed since' })]);
+    expect(QA.notInQueue(q, folder).map((t: any) => t.id)).toEqual(['NODATE', 'SEP', 'OCT2', 'NEW']);
+    expect(QA.lookup(folder, 'OCT')).toMatchObject({ title: 'OCT', archived_at: '2026-10-01T00:00:00.000Z' });
+    // The board's archive list: the task is in the queue, so it is not listed as archived too.
+    const { taskRoutes } = await import('../../../../plugin/scripts/orchestrator/queue-board/api/tasks.mjs');
+    const FILE = path.join(folder, 'queue.json');
+    const list = (queue: object) => {
+      fs.writeFileSync(FILE, JSON.stringify(queue));
+      let body: any = null;
+      taskRoutes({ FILE, FOLDER: folder, json: (_res: unknown, _code: number, b: unknown) => (body = b) } as any).getArchive({}, {}, new URL('http://x/api/archive'));
+      return { total: body.total, ids: body.tasks.map((t: any) => t.id).sort() };
+    };
+    expect(list(q)).toEqual({ total: 4, ids: ['NEW', 'NODATE', 'OCT2', 'SEP'] });
+    expect(list({ tasks: [] })).toEqual({ total: 5, ids: ['NEW', 'NODATE', 'OCT', 'OCT2', 'SEP'] });
+  });
+
+  it('archived again in a later month: it stands once, in the new month, with the newest content', () => {
+    const q = restored();
+    const before = files();
+    expect(step(q, { now: LATER }).moved).toEqual(['OCT']);
+    expect(month('2026-12').tasks).toEqual([expect.objectContaining({ id: 'OCT', title: 'Changed since', archived_at: new Date(LATER).toISOString() })]);
+    expect(month('2026-10')).toEqual({ version: 1, tasks: [oldArchive().tasks[3]], questions: oldArchive().questions });
+    expect(oct()).toEqual([expect.objectContaining({ title: 'Changed since' })]);
+    // Only the two months it moved between were written.
+    const after = files();
+    const changed = Object.keys(after).filter((n) => after[n] !== before[n] && !n.endsWith('.prev'));
+    expect(changed.sort()).toEqual(['queue-archive/2026-10.json', 'queue-archive/2026-12.json']);
+  });
+
+  it('archived again, cut off at any write: never lost or doubled, and the next step finishes it', () => {
+    let stops = 0;
+    for (let n = 1; n < 20; n++) {
+      fs.rmSync(folder, { recursive: true, force: true });
+      fs.mkdirSync(folder);
+      const q = restored();
+      const r = step(q, { now: LATER, fsImpl: stopAt(n) });
+      if (!r.error) break;
+      stops += 1;
+      expect(ids(q)).toEqual(['OCT']);
+      expect(oct()).toHaveLength(1);
+      expect(QA.withArchive(q, folder).tasks.filter((t: any) => t.id === 'OCT')).toHaveLength(1);
+      expect(step(q, { now: LATER + 1000 }).moved).toEqual(['OCT']);
+      expect(month('2026-10').tasks.map((t: any) => t.id)).toEqual(['OCT2']);
+      expect(month('2026-12').tasks.map((t: any) => [t.id, t.title])).toEqual([['OCT', 'Changed since']]);
+    }
+    expect(stops).toBeGreaterThanOrEqual(2); // the new month, the old month
+  });
+
+  it('archived again while its old month file is broken or newer: that file is left alone, and the newest copy counts once', () => {
+    for (const text of ['{ broken "OCT"', JSON.stringify({ version: 2, tasks: [task('OCT', { archived_at: '2026-10-01T00:00:00.000Z' })] })]) {
+      fs.rmSync(folder, { recursive: true, force: true });
+      fs.mkdirSync(folder);
+      const q = restored();
+      const file = path.join(folder, 'queue-archive', '2026-10.json');
+      fs.writeFileSync(file, text);
+      expect(step(q, { now: LATER }).moved).toEqual(['OCT']);
+      expect(fs.readFileSync(file, 'utf8')).toBe(text);
+      expect(month('2026-12').tasks.map((t: any) => t.id)).toEqual(['OCT']);
+    }
+    expect(oct()).toEqual([expect.objectContaining({ title: 'Changed since' })]);
   });
 
   it('the split undone by hand: nothing archived after it is lost, and the next step splits again', () => {

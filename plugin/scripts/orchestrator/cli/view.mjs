@@ -408,7 +408,7 @@ export function cmdDiagnose() {
 const qa = () => require('./lib/queueArchive.js');
 /** The line that says a task is archived and where (info, explain). */
 const archivedLine = (o) =>
-  `ARCHIVED (read-only): ${o.id} is ${o.status}, moved ${o.archived_at ?? '(time unknown)'} to ${qa().archiveFile(FOLDER)} ` +
+  `ARCHIVED (read-only): ${o.id} is ${o.status}, moved ${o.archived_at ?? '(time unknown)'} to ${qa().fileOf(FOLDER, o)} ` +
   '(history.archiveDoneAfterDays). A new task that depends on it brings it back.';
 
 /** OUTPUT-REPEAT-1: `info --json` without --full keeps this many of the newest remarks. */

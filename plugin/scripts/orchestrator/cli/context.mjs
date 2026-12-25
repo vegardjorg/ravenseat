@@ -587,7 +587,6 @@ export function write(queue) {
   // A restored task's owner rows are not new (they were recorded when they were written, and the owner log keeps them):
   // they count as on disk, so a row put into the archive file by hand is still missing at a check.
   if (before) for (const id of restoredNow) for (const r of OL.rowsOf(queue, id)) before.add(r.key);
-  const cameBack = [...restoredNow];
   restoredNow.clear();
   // PERF (11.12): an ended task no longer carries its start fingerprints (read only by receive; about 450 KB).
   for (const o of queue.tasks ?? []) {
@@ -623,28 +622,11 @@ export function write(queue) {
   } finally {
     keysAtRead.delete(queue); // the file on disk is no longer the one read
   }
-  leaveArchive(queue, cameBack);
   writeCounts(queue);
 }
-/** Stages the files of an archive step (lib/queueArchive.js stepFiles, leaveMonths). */
+/** Stages the files of an archive step (lib/queueArchive.js stepFiles). */
 function putArchive(tx, files) {
   for (const x of files ?? []) x.id === undefined ? tx.put(x.family, x.text) : tx.put(x.family, x.id, x.text);
-}
-/**
- * The tasks this write took back from the archive leave their month files (ARCHIVE-SHARDS-1), in a commit of their own
- * after the queue has them, so a stop in between leaves a task in both (the queue's copy wins), never in neither. Not from
- * a track's worktree, as every archive write. A failure never stops the write: the copy stays in the month file.
- */
-function leaveArchive(queue, ids) {
-  const inQueue = new Set(ids.length ? (queue.tasks ?? []).map((o) => String(o?.id)) : []);
-  const back = ids.filter((id) => inQueue.has(id));
-  if (!back.length || queueBranchId() !== null) return;
-  try {
-    const files = QA.leaveMonths(FOLDER, back);
-    if (files.length) QUEUE_STORE.transaction(['archive-months'], (tx) => putArchive(tx, files), { pending: 'refuse' });
-  } catch (e) {
-    console.error(`WARNING: ${back.join(', ')} came back to the queue, but the archive keeps a copy too (${e?.message ?? e}). The queue's copy counts.`);
-  }
 }
 /**
  * Saves the owner log on its own (owner-log accept, the first check's baseline: lib/ownerLog.js check and accept take
@@ -668,8 +650,8 @@ const OL = lazy(() => require('./lib/ownerLog.js'));
 //   1. an archived task an open task now names (depends_on, fixes, qa_original: an edit, the board) comes back, so
 //      nothing waits on a task the queue cannot see;
 //   2. a task in queue.tasks whose id is also in queue.archived (a hand edit put it back) is the queue's again: the id
-//      leaves queue.archived, and the archive keeps its copy until the next pass replaces it (a task that comes back
-//      through step 1 or restoreArchived leaves its month file: leaveArchive);
+//      leaves queue.archived, and the archive keeps its copy until the next pass replaces it (as after step 1 and
+//      restoreArchived), so a queue.json from before the restore still finds the task in the archive;
 //   3. the done and cancelled tasks older than N days move to the archive (the archive is written first). Not from a
 //      track's worktree.
 // A failure never stops the write: the tasks stay in queue.json and the warning says why.

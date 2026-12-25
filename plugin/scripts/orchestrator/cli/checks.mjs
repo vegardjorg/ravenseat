@@ -271,7 +271,8 @@ function makeReport(queue) {
   };
   const packs = packFacts({ exists, read: readFile, list });
   const catalog = CATALOG.loadCatalog({ builtin: BUILTIN, own: OWN });
-  const archivedTasks = queue ? (require('./lib/queueArchive.js').load(FOLDER).tasks ?? []) : [];
+  // Without a restored task: it is in the queue and still in the archive, and counts once.
+  const archivedTasks = queue ? require('./lib/queueArchive.js').notInQueue(queue, FOLDER) : [];
   const precision = precisionFacts(queue, catalog, archivedTasks);
   // Doctor's runnable check (cli/doctorBaseline.mjs unrunnableGates): a gate that cannot run is never "In place" (#16).
   const g = CONFIG.gates ?? {};
@@ -363,7 +364,7 @@ function precisionFacts(queue, catalog, archivedTasks = null) {
   if (!queue) return null;
   try {
     const RPR = require('./lib/recipePrecision.js');
-    const archived = Array.isArray(archivedTasks) ? archivedTasks : (require('./lib/queueArchive.js').load(FOLDER).tasks ?? []);
+    const archived = Array.isArray(archivedTasks) ? archivedTasks : require('./lib/queueArchive.js').notInQueue(queue, FOLDER);
     return RPR.facts({
       tasks: [...(queue.tasks ?? []), ...archived],
       setup: require('./lib/findingRepeats.js').setupOf(CONFIG),
