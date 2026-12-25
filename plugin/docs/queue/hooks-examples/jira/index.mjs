@@ -36,6 +36,7 @@ const REQUEST_MS = 10_000;
 const COMMAND_MS = 30_000;
 const BUDGET_MS = 80_000; // nothing new is started after this; the run is stopped at 120 s (timeoutSec)
 const ALL_MS = 55 * 60_000; // all labelled issues once an hour, with a look every 5 minutes
+const WAIT_MAX_MS = 60 * 60_000; // the longest wait a rate limit can ask for
 const OVERLAP_MIN = 5; // Jira's search can lag behind by minutes
 const PAGE = 100;
 const IMPORT_MAX = 10; // issues per look
@@ -49,12 +50,13 @@ const ENDED = ['done', 'cancelled'];
 
 /**
  * A failure whose message is safe to print. stop: other work would fail too; one: when the call was for one issue, the next
- * issue may still work; wait: no failure, only the limit of this run; status: the HTTP answer that a caller may act on.
+ * issue may still work; wait: no failure, only the limit of this run; status: the HTTP answer that a caller may act on;
+ * fields: the keys of the fields Jira names in a refused change.
  */
 class Quiet extends Error {
-  constructor(message, { stop = false, one = false, wait = false, status = null } = {}) {
+  constructor(message, { stop = false, one = false, wait = false, status = null, fields = [] } = {}) {
     super(message);
-    Object.assign(this, { stop, one, wait, status });
+    Object.assign(this, { stop, one, wait, status, fields });
   }
 }
 const reason = (e) => (e instanceof Quiet ? e.message : `it failed (${e?.code ?? e?.name ?? 'error'})`);
@@ -161,24 +163,43 @@ const madeBySync = (issue) => {
 
 // ---- Jira ----
 
-/** If this login was refused within the hour. refusal: { at, login }. */
+/** If this login was refused within the hour. refusal: { at, login, captcha }. */
 function isRefused(refusal, ctx) {
   const since = refusal?.login === ctx.cfg.login ? ctx.now() - refusal.at : NaN;
   return since >= 0 && since < ALL_MS;
+}
+
+/** When the wait ends that an answer asks for with Retry-After (seconds or a date), at most an hour from now, or null. */
+function waitEnd(res, now) {
+  const v = String(res.headers?.get?.('retry-after') ?? '').trim();
+  if (/^\d+(\.\d+)?$/.test(v)) return now + Math.min(Math.ceil(Number(v) * 1000), WAIT_MAX_MS);
+  const at = Date.parse(v);
+  return Number.isFinite(at) ? Math.min(at, now + WAIT_MAX_MS) : null;
+}
+
+/** The keys of the fields a refused change names, at most 3. Never their texts: those can hold anything. */
+async function fieldsOf(res) {
+  const errors = (await res.json().catch(() => null))?.errors;
+  return isMap(errors) ? Object.keys(errors).filter((k) => /^[A-Za-z0-9_]{1,40}$/.test(k)).slice(0, 3) : [];
 }
 
 /**
  * One REST call: the JSON answer, or null for one without content. Not tried again here: the next look does that. After a
  * refused login nobody is asked for an hour, unless the login is another one: Jira can lock an account that keeps failing.
  * A 401 on a change is not that: Jira answers so too when the token lacks a scope, and reading still works. Never gives the
- * token or the answer's text in an error.
+ * token or the answer's text in an error. Before a rate limit ends nothing is sent either.
  */
 async function call(ctx, method, apiPath, body) {
   const { base, auth, login } = ctx.cfg;
+  const CAPTCHA_LINE = 'Jira asks for a CAPTCHA after failed logins: log in to Jira once in your browser. It is tried again within the hour';
   const loginLine =
     `Jira refused the login (HTTP 401): the token may have ended (it lasts at most a year), or ${ENV_EMAIL}, ${ENV_TOKEN}, its scopes or the ` +
     `form of ${ENV_URL} is wrong. It is tried again within the hour, or at once with another token`;
-  if (isRefused(ctx.data.refused, ctx)) throw new Quiet(loginLine, { stop: true });
+  if (isRefused(ctx.data.refused, ctx)) throw new Quiet(ctx.data.refused.captcha ? CAPTCHA_LINE : loginLine, { stop: true });
+  const limitLine = () => `Jira's rate limit is reached: nothing is sent before ${new Date(ctx.data.notBefore).toISOString()}`;
+  const wait = ctx.data.notBefore - ctx.now();
+  if (wait > 0 && wait <= WAIT_MAX_MS) throw new Quiet(limitLine(), { stop: true });
+  delete ctx.data.notBefore; // over, or this computer's clock was set back
   let res;
   let data = null;
   try {
@@ -195,17 +216,28 @@ async function call(ctx, method, apiPath, body) {
         return null; // no JSON: judged below
       });
   } catch (e) {
-    throw new Quiet(`no answer from Jira (${e?.name ?? 'error'})`, { stop: true, one: true });
+    // fetch says "TypeError" for every fault of the network. Its cause has the code, such as ECONNREFUSED.
+    const code = e?.cause?.code;
+    throw new Quiet(`no answer from Jira (${/^[A-Z_]{3,40}$/.test(code) ? code : (e?.name ?? 'error')})`, { stop: true, one: true });
   }
   const { status } = res;
+  // Whatever the HTTP code: the page of Atlassian does not name it.
+  if (/\bAUTHENTICATION_DENIED\b/.test(res.headers?.get?.('x-seraph-loginreason') ?? '')) {
+    ctx.data.refused = { at: ctx.now(), login, captcha: true };
+    throw new Quiet(CAPTCHA_LINE, { stop: true, status });
+  }
   if (status === 401 && method !== 'GET') throw new Quiet('Jira refused the change (HTTP 401)', { status });
   if (status === 401) {
     ctx.data.refused = { at: ctx.now(), login };
     throw new Quiet(loginLine, { stop: true });
   }
   if (status === 403) throw new Quiet('Jira refused this (HTTP 403): the account or the token may not do it', { stop: true, one: true, status });
-  if (status === 429) throw new Quiet("Jira's rate limit is reached", { stop: true, status });
-  if (!res.ok) throw new Quiet(`Jira answered HTTP ${status}`, { stop: status >= 500, one: true, status });
+  if (status === 429) {
+    const until = waitEnd(res, ctx.now());
+    if (until > ctx.now()) ctx.data.notBefore = until;
+    throw new Quiet(ctx.data.notBefore ? limitLine() : "Jira's rate limit is reached", { stop: true, status });
+  }
+  if (!res.ok) throw new Quiet(`Jira answered HTTP ${status}`, { stop: status >= 500, one: true, status, fields: status === 400 && method !== 'GET' ? await fieldsOf(res) : [] });
   if (method === 'GET' && !isMap(data)) throw new Quiet('Jira answered something other than JSON data', { stop: true });
   delete ctx.data.refused;
   if (method !== 'GET') delete ctx.data.noWrite;
@@ -217,7 +249,7 @@ async function callOr(ctx, lines, ...args) {
   try {
     return await call(ctx, ...args);
   } catch (e) {
-    if (lines[e?.status]) throw new Quiet(`${e.message}: ${lines[e.status]}`, e);
+    if (lines[e?.status] && !e.stop) throw new Quiet(`${e.message}: ${lines[e.status]}${e.fields.length ? ` (Jira names: ${e.fields.join(', ')})` : ''}`, e);
     throw e;
   }
 }
@@ -269,7 +301,8 @@ const needsField = (step) => Object.values(step.fields ?? {}).some((f) => f?.req
  * not end as "Won't do" because "Done" was refused. To in progress it is the first one that asks for nothing, else the first,
  * and after a 400 the next one, since Jira does not list every field a workflow checks. When there is no step, it gives one
  * line, and nothing is guessed. An issue that someone else ended is left alone. link.doneSent: a step to done was sent and
- * its answer is not known, so an issue found done was ended here.
+ * its answer is not known, so an issue found done was ended here. When there was a choice, one line per issue and category
+ * names the status that was chosen (link.told): the issue may have ended as "Won't do".
  */
 async function move(id, link, ctx) {
   if (link.want === 'cancelled') {
@@ -295,12 +328,19 @@ async function move(id, link, ctx) {
         await ctx.save(); // before the step is sent: the run can be stopped while it waits for the answer
       }
       const refused = { 400: 'the account may not take this step, or the step needs a field filled in' };
+      const chose = (step) => {
+        if (open.length < 2 || link.told?.[link.want]) return;
+        link.told = { ...link.told, [link.want]: true };
+        ctx.tell(`${link.issue}: ${open.length} open steps lead to the category "${link.want}", and the plugin chose the status "${clean(step.to.name, 40) || 'without a name'}"`);
+      };
       for (const [i, step] of steps.entries()) {
         try {
           await callOr(ctx, { ...GONE, ...refused }, 'POST', `issue/${id}/transitions`, { transition: { id: String(step.id) } });
+          chose(step);
           break;
         } catch (e) {
           if (e?.status >= 400 && e.status < 500) delete link.doneSent; // Jira said no, so the step was not taken
+          else if (e?.one) chose(step); // no answer: Jira may have taken it, and then the next look finds it there
           if (e?.status !== 400 || i === steps.length - 1 || ctx.left() <= 0) throw e;
         }
       }
@@ -421,7 +461,7 @@ async function follow(ctx, place) {
       await move(id, link, ctx);
       failed = 0;
     } catch (e) {
-      if (e?.status === 401) {
+      if (e?.status === 401 && !e.stop) {
         // Not a problem of the look: the import goes on at its pace. The line is said once for each token.
         const { login } = ctx.cfg;
         if (ctx.data.noWrite?.login !== login)
@@ -623,8 +663,9 @@ export async function main({
     kept = true;
     if (ctx.data.site !== cfg.site)
       throw new Quiet(
-        `${ENV_URL} is now ${cfg.site}, but the issues in .ravenseat/${NAME}/${NAME}.json are from ${clean(ctx.data.site) || 'an unknown address'}. If this is the same Jira site, ` +
-          `change "site" in that file to ${cfg.site}; if not, move the file away. Until then nothing is imported or moved`,
+        // hooks.log keeps 300 characters, so what to do comes first and each address once.
+        `${ENV_URL} has changed, so nothing is imported or moved. For another Jira site, move .ravenseat/${NAME}/${NAME}.json away. ` +
+          `For the same one, set "site" in it to ${cfg.site} (now ${clean(ctx.data.site, 90) || 'unknown'})`,
       );
     ctx.synced = syncedIssues(dir);
     // The import first: it takes at most 20 of the commands, and many open tasks to look up could take them all.

@@ -21,7 +21,9 @@ const PM = require('../../../../plugin/scripts/orchestrator/lib/pluginManifest.j
 
 const TOKEN = 'fake-jira-token-789';
 const EMAIL = 'me@example.com';
-const AUTH = `Basic ${Buffer.from(`${EMAIL}:${TOKEN}`).toString('base64')}`;
+const NEW_TOKEN = 'fake-jira-token-new';
+const basic = (token: string) => `Basic ${Buffer.from(`${EMAIL}:${token}`).toString('base64')}`;
+const AUTH = basic(TOKEN);
 const SITE = 'https://acme.atlassian.net';
 const SCOPED = 'https://api.atlassian.com/ex/jira/11111111-2222-4333-8444-555555555555';
 const START = Date.parse('2026-12-24T09:00:00.000Z');
@@ -33,9 +35,10 @@ afterAll(() => {
   for (const d of temps) fs.rmSync(d, { recursive: true, force: true });
 });
 
-type Issue = { id: string; key: string; summary: string; labels: string[]; updated: number; category: string };
+type Issue = { id: string; key: string; summary: string; labels: string[]; updated: number; category: string; /** The search finds it from then on: it lags behind. */ seenFrom?: number };
 type Task = { id: string; status: string; title?: string; added_by?: string; source?: string; remarks?: string[]; merged_from?: string[]; folded_into?: string } & Record<string, unknown>;
-type Step = { id: string; name: string; to: string; fields?: object };
+/** status: the name of the status it leads to. from: the categories it is open from, any when left out. */
+type Step = { id: string; name: string; to: string; status?: string; from?: string[]; fields?: Record<string, { required: boolean; hasDefaultValue: boolean }> };
 type Req = { method: string; url: URL; init: { headers: Record<string, string>; redirect: string; body?: string } };
 
 const num = (n: number) => String(10_000 + n);
@@ -53,19 +56,27 @@ function setup() {
     t: START,
     issues: [] as Issue[],
     tasks: [] as Task[],
-    /** The open steps of the workflow, from any status. */
+    /** The steps of the workflow. */
     steps: [
-      { id: '11', name: 'Back to the list', to: 'new' },
-      { id: '21', name: 'Done looking, start it', to: 'indeterminate' },
-      { id: '22', name: 'In review', to: 'indeterminate' },
-      { id: '31', name: 'Close', to: 'done' },
+      { id: '11', name: 'Back to the list', to: 'new', from: ['indeterminate', 'done'] },
+      { id: '21', name: 'Done looking, start it', to: 'indeterminate', from: ['new'] },
+      { id: '24', name: 'Not done after all', to: 'indeterminate', from: ['done'] },
+      { id: '31', name: 'Close', to: 'done', from: ['new', 'indeterminate'] },
     ] as Step[],
     may: { BROWSE_PROJECTS: true, TRANSITION_ISSUES: true } as Record<string, boolean>,
+    /** Jira answers 404 about a project the account may not see, not a list of permissions it lacks. */
+    hidden: false,
+    /** The scopes of each login Jira knows. */
+    logins: { [AUTH]: ['read:jira-work', 'write:jira-work'], [basic(NEW_TOKEN)]: ['read:jira-work', 'write:jira-work'] } as Record<string, string[]>,
+    /** Headers of every answer that is not 2xx. */
+    headers: {} as Record<string, string>,
     pageSize: 100,
     /** Issues that also come on the next page, as when they change between two pages. */
     repeat: 0,
-    down: null as null | 'timeout' | number,
+    down: null as null | 'timeout' | number | Error,
     refuseStep: null as number | null,
+    /** What a refused step says about its fields. */
+    fieldErrors: {} as Record<string, string>,
     /** The steps that answer 400, as when a workflow checks a field that Jira did not list. */
     badSteps: [] as string[],
     /** Jira takes the step, but its answer does not come in time. */
@@ -88,48 +99,69 @@ function setup() {
     s.issues.push(x);
     return x;
   };
-  const status = (category: string) => ({ id: '1', name: `a name for ${category}`, statusCategory: { key: category } });
-  const reply = (code: number, body: unknown = {}) => ({
+  const status = (category: string, name = `a name for ${category}`) => ({ id: '1', name, statusCategory: { key: category } });
+  const reply = (code: number, body: unknown = {}, headers = code < 300 ? {} : s.headers) => ({
     ok: code >= 200 && code < 300,
     status: code,
-    headers: { get: () => null },
+    headers: new Headers(headers),
     json: async () => {
       if (code === 204) throw new SyntaxError('Unexpected end of JSON input');
       return body;
     },
   });
+  /** The form of every error of Jira. */
+  const no = (code: number, message = '', errors: Record<string, string> = {}) => reply(code, { errorMessages: message ? [message] : [], errors });
+  // An opaque text, with the characters that must be encoded in an address.
+  const pageToken = (n: number) => `+${Buffer.from(`page ${n}`).toString('base64')}==`;
   const send = async (address: string, init: Req['init'] & { method: string }) => {
     const url = new URL(address);
     s.requests.push({ method: init.method, url, init });
     if (s.down === 'timeout') throw Object.assign(new Error(`timed out with ${TOKEN}`), { name: 'TimeoutError' });
-    if (s.down) return reply(s.down, { errorMessages: [`no, ${TOKEN}`] });
+    if (s.down instanceof Error) throw s.down;
+    if (s.down) return reply(s.down, { errorMessages: [`no, ${TOKEN}`], errors: {} }, s.headers);
+    const scopes = s.logins[init.headers.Authorization];
+    if (!scopes) return no(401, 'Client must be authenticated to access this resource.');
+    if (!scopes.includes(init.method === 'GET' ? 'read:jira-work' : 'write:jira-work')) return no(401, 'Unauthorized; scope does not match');
+    if (init.method !== 'GET' && init.headers['Content-Type'] !== 'application/json') return no(415);
     const at = url.pathname.replace(/^.*\/rest\/api\/3\//, '');
+    const hidden = s.hidden && !s.may.BROWSE_PROJECTS;
+    if (at === 'mypermissions' && (hidden || url.searchParams.get('projectKey') !== 'ENG')) return no(404, 'No project could be found with key');
+    if (at === 'mypermissions' && !url.searchParams.get('permissions')!.split(',').every((p) => p in s.may)) return no(400, 'Unrecognized permission');
     if (at === 'mypermissions') return reply(200, { permissions: Object.fromEntries(url.searchParams.get('permissions')!.split(',').map((p) => [p, { key: p, havePermission: s.may[p] }])) });
     if (at === 'search/jql') {
       if (!s.may.BROWSE_PROJECTS) return reply(200, { issues: [], isLast: true });
       const m = /^project = "ENG" AND labels = "([^"]+)"(?: AND updated >= "-(\d+)m")? ORDER BY updated ASC$/.exec(url.searchParams.get('jql')!);
-      if (!m) return reply(400, { errorMessages: ['bad query'] });
-      const rows = s.issues.filter((i) => i.labels.includes(m[1]) && (!m[2] || i.updated >= s.t - Number(m[2]) * MIN)).sort((a, b) => a.updated - b.updated);
-      const from = Number(url.searchParams.get('nextPageToken') ?? 0);
+      if (!m) return no(400, 'bad query');
+      const rows = s.issues.filter((i) => i.labels.includes(m[1]) && s.t >= (i.seenFrom ?? 0) && (!m[2] || i.updated >= s.t - Number(m[2]) * MIN)).sort((a, b) => a.updated - b.updated);
+      const token = url.searchParams.get('nextPageToken');
+      const from = token === null ? 0 : rows.findIndex((_, i) => pageToken(i) === token);
+      if (from < 0) return no(400, 'The provided next page token is invalid');
       const end = from + s.pageSize;
       // As Jira does: only the fields that were asked for.
       const asked = url.searchParams.get('fields')!.split(',');
       const all = (i: Issue) => ({ summary: i.summary, labels: i.labels, status: status(i.category), description: 'the body' });
       const nodes = rows.slice(Math.max(0, from - s.repeat), end).map((i) => ({ id: i.id, key: i.key, fields: Object.fromEntries(Object.entries(all(i)).filter(([k]) => asked.includes(k))) }));
-      return reply(200, { issues: nodes, ...(end < rows.length ? { nextPageToken: String(end), isLast: false } : { isLast: true }) });
+      return reply(200, { issues: nodes, ...(end < rows.length ? { nextPageToken: pageToken(end), isLast: false } : { isLast: true }) });
     }
     const [, id, what] = /^issue\/(\d+)(\/transitions)?$/.exec(at) ?? [];
+    if (!id || (init.method !== 'GET' && !what)) return no(404, 'null for uri');
     const x = s.issues.find((i) => i.id === id);
-    if (!x) return reply(404, { errorMessages: ['Issue does not exist'] });
+    if (!x) return no(404, 'Issue does not exist or you do not have permission to see it.');
     const broken = s.broken[x.key];
     if (broken === 'timeout') throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
-    if (broken) return reply(broken);
+    if (broken) return no(broken);
     if (!what) return reply(200, { id, key: x.key, fields: { status: status(x.category) } });
+    const open = s.may.TRANSITION_ISSUES ? s.steps.filter((st) => !st.from || st.from.includes(x.category)) : [];
+    const withFields = url.searchParams.get('expand') === 'transitions.fields';
     if (init.method === 'GET')
-      return reply(200, { transitions: s.may.TRANSITION_ISSUES ? s.steps.map((st) => ({ id: st.id, name: st.name, to: status(st.to), ...(st.fields ? { fields: st.fields } : {}) })) : [] });
-    if (s.refuseStep) return reply(s.refuseStep);
-    const step = s.steps.find((st) => st.id === JSON.parse(init.body!).transition.id)!;
-    if (s.badSteps.includes(step.id)) return reply(400);
+      return reply(200, { transitions: open.map((st) => ({ id: st.id, name: st.name, to: status(st.to, st.status), ...(withFields ? { fields: st.fields ?? {} } : {}) })) });
+    if (s.refuseStep) return no(s.refuseStep, `no, ${TOKEN}`, s.fieldErrors);
+    const sent = JSON.parse(init.body!);
+    const step = open.find((st) => st.id === sent.transition.id);
+    if (!step) return no(400, 'It seems that you have tried to perform an illegal workflow operation.');
+    if (s.badSteps.includes(step.id)) return no(400, 'A workflow check failed');
+    const lacks = Object.entries(step.fields ?? {}).filter(([k, f]) => f.required && !f.hasDefaultValue && !(k in (sent.fields ?? {})));
+    if (lacks.length) return no(400, '', Object.fromEntries(lacks.map(([k]) => [k, `${k} is required.`])));
     s.moves.push([x.key, step.id]);
     x.category = step.to;
     // The run can be stopped here, so what it needs later must be on disk already.
@@ -166,9 +198,12 @@ function setup() {
     /** One look, `min` minutes after the last. */
     look: (min = 5) => ((s.t += min * MIN), run()),
     changed: (...ids: string[]) => run(ids.map((id, i) => ({ id: `e${i}`, name: 'task.status-changed', task: id, data: {} }))),
+    pageToken,
     links: () => JSON.parse(fs.readFileSync(s.file, 'utf8')).links,
     adds: () => s.commands.filter((c) => c[0] === 'add'),
     task: (id: string) => s.tasks.find((t) => t.id === id)!,
+    /** The steps that were sent. */
+    posts: () => s.requests.filter((r) => r.method === 'POST').map((r) => JSON.parse(r.init.body!).transition.id as string),
     /** The paths asked for, without the query. */
     asked: () => s.requests.map((r) => `${r.method} ${r.url.pathname}`),
     jql: () => s.requests.filter((r) => r.url.pathname.endsWith('/search/jql')).map((r) => r.url.searchParams.get('jql')!),
@@ -233,7 +268,7 @@ describe('one labelled issue gives exactly one proposal', () => {
     Object.assign(s, { pageSize: 4, repeat: 1 });
     for (let n = 1; n <= 13; n++) s.issue(n);
     await s.look();
-    expect(s.requests.filter((r) => r.url.searchParams.has('nextPageToken')).map((r) => r.url.searchParams.get('nextPageToken'))).toEqual(['4', '8', '12']);
+    expect(s.requests.filter((r) => r.url.searchParams.has('nextPageToken')).map((r) => r.url.searchParams.get('nextPageToken'))).toEqual([4, 8, 12].map(s.pageToken));
     expect(s.tasks).toHaveLength(10);
     await s.look();
     expect(s.tasks).toHaveLength(13);
@@ -250,6 +285,17 @@ describe('one labelled issue gives exactly one proposal', () => {
     expect(s.tasks).toHaveLength(0);
     await s.look(60);
     expect(s.jql()).toEqual(['', ' AND updated >= "-10m"', ' AND updated >= "-12m"', ''].map((more) => `project = "ENG" AND labels = "ravenseat-import"${more} ORDER BY updated ASC`));
+    expect(s.tasks.map((t) => t.id)).toEqual(['JIRA-ENG-1']);
+  });
+
+  it('an issue the search finds only minutes after it changed is still imported by the next look', async () => {
+    const s = setup();
+    await s.look();
+    s.issue(1, { updated: s.t + 4 * MIN, seenFrom: s.t + 8 * MIN });
+    await s.look();
+    expect(s.tasks).toEqual([]);
+    await s.look();
+    expect(s.jql().at(-1)).toContain('updated >= "-10m"');
     expect(s.tasks.map((t) => t.id)).toEqual(['JIRA-ENG-1']);
   });
 
@@ -361,17 +407,55 @@ describe('the issue follows the task by the category of a status', () => {
   it('to in progress it takes a step that asks for nothing before one with a field that must be filled in, to done always the first', async () => {
     const need = { resolution: { required: true, hasDefaultValue: false } };
     const free = { x: { required: true, hasDefaultValue: true } };
-    for (const [status, to, second, took] of [
-      ['done', 'done', free, '41'],
-      ['done', 'done', need, '41'],
-      ['running', 'indeterminate', free, '42'],
-      ['running', 'indeterminate', need, '41'],
+    for (const [status, to, second, sent, moved] of [
+      ['done', 'done', free, ['41'], []],
+      ['done', 'done', need, ['41'], []],
+      ['running', 'indeterminate', free, ['42'], [['ENG-1', '42']]],
+      ['running', 'indeterminate', need, ['41', '42'], []],
     ] as const) {
       const s = await imported();
       s.steps = [{ id: '41', name: 'a', to, fields: need }, { id: '42', name: 'b', to, fields: second }];
       s.task('JIRA-ENG-1').status = status;
       await s.changed('JIRA-ENG-1');
-      expect(s.moves).toEqual([['ENG-1', took]]);
+      expect(s.posts()).toEqual(sent);
+      expect(s.moves).toEqual(moved);
+    }
+  });
+
+  it('several open steps to the same category: one line per issue names the chosen status, also when the answer comes too late', async () => {
+    for (const late of [false, true]) {
+      const s = await imported();
+      s.steps = [
+        { id: '20', name: 'Go', to: 'indeterminate' },
+        { id: '31', name: 'Drop it', to: 'done', status: `Won't\n do ${'x'.repeat(60)}`, from: ['new', 'indeterminate'] },
+        { id: '32', name: 'Finish', to: 'done', status: 'Done', from: ['new', 'indeterminate'] },
+      ];
+      s.lateAnswer = late;
+      const said = [];
+      for (const status of ['done', 'running', 'done']) {
+        s.task('JIRA-ENG-1').status = status;
+        await s.changed('JIRA-ENG-1');
+        s.lateAnswer = false;
+        for (let i = 0; i < 2; i++) said.push((await s.look()).err);
+      }
+      expect(s.moves).toEqual([['ENG-1', '31'], ['ENG-1', '20'], ['ENG-1', '31']]);
+      expect(said.filter(Boolean)).toEqual([`jira: ENG-1: 2 open steps lead to the category "done", and the plugin chose the status "Won't do ${'x'.repeat(31)}"`]);
+    }
+  });
+
+  it('in progress and done have a line each, and a step that Jira refused is not named as the chosen one', async () => {
+    const s = await imported();
+    s.steps = [
+      { id: '20', name: 'a', to: 'indeterminate', status: 'Blocked', from: ['new'] },
+      { id: '21', name: 'b', to: 'indeterminate', status: 'Working', from: ['new'] },
+      { id: '31', name: 'c', to: 'done', status: 'Done', from: ['indeterminate'] },
+      { id: '32', name: 'd', to: 'done', status: "Won't do", from: ['indeterminate'] },
+    ];
+    s.badSteps = ['20'];
+    for (const [status, chosen] of [['running', 'Working'], ['done', 'Done']]) {
+      s.task('JIRA-ENG-1').status = status;
+      await s.changed('JIRA-ENG-1');
+      expect((await s.look()).err).toMatch(new RegExp(`^jira: ENG-1: 2 open steps .* chose the status "${chosen}"$`));
     }
   });
 
@@ -443,7 +527,7 @@ describe('the issue follows the task by the category of a status', () => {
       c.task('JIRA-ENG-1').status = status;
       await c.changed('JIRA-ENG-1');
     }
-    expect(c.moves).toEqual([['ENG-1', '31'], ['ENG-1', '21']]);
+    expect(c.moves).toEqual([['ENG-1', '31'], ['ENG-1', '24']]);
   });
 
   it('a change while the plugin was off is found within the hour, and an event for another task asks nobody', async () => {
@@ -551,8 +635,47 @@ describe('the address and the login', () => {
     s.down = 401;
     await s.look();
     s.down = null;
-    s.env.JIRA_API_TOKEN = 'fake-jira-token-new';
+    s.env.JIRA_API_TOKEN = NEW_TOKEN;
     expect((await s.look()).code).toBe(0);
+  });
+
+  it.each([401, 403, 200])('a login that asks for a CAPTCHA (HTTP %s): one line says what to do, and nothing is sent for an hour', async (code) => {
+    const s = await imported();
+    s.task('JIRA-ENG-1').status = 'running';
+    s.down = code;
+    s.headers = { 'X-Seraph-LoginReason': 'AUTHENTICATION_DENIED' };
+    const first = await s.look();
+    expect(first.code).toBe(1);
+    expect(first.err).toBe('jira: Jira asks for a CAPTCHA after failed logins: log in to Jira once in your browser. It is tried again within the hour');
+    expect(s.requests).toHaveLength(1);
+    expect((await s.changed('JIRA-ENG-1')).code).toBe(0);
+    expect((await s.look()).err).toBe(first.err);
+    expect(s.requests).toHaveLength(1);
+    Object.assign(s, { down: null, headers: {} });
+    await s.look(60);
+    expect(s.moves).toEqual([['ENG-1', '21']]);
+  });
+
+  it('a CAPTCHA on a move is not taken for a missing scope', async () => {
+    const s = await imported();
+    s.refuseStep = 401;
+    s.headers = { 'X-Seraph-LoginReason': 'AUTHENTICATION_DENIED' };
+    s.task('JIRA-ENG-1').status = 'done';
+    await s.changed('JIRA-ENG-1');
+    const r = await s.look();
+    expect(r.err).toMatch(/^jira: Jira asks for a CAPTCHA/);
+    expect(s.posts()).toHaveLength(1);
+    expect(s.links()[num(1)].doneSent).toBeUndefined();
+  });
+
+  it('the line about another address is never cut in hooks.log, which keeps 300 characters', async () => {
+    const s = await imported();
+    Object.assign(s.env, { JIRA_BASE_URL: SCOPED });
+    const file = JSON.parse(fs.readFileSync(s.file, 'utf8'));
+    fs.writeFileSync(s.file, JSON.stringify({ ...file, site: `${SCOPED.slice(8, -1)}6` }));
+    const { err } = await s.look();
+    expect(err.length).toBeLessThanOrEqual(300);
+    for (const part of ['move .ravenseat/jira/jira.json away', `set "site" in it to ${SCOPED.slice(8)}`, `(now ${SCOPED.slice(8, -1)}6)`]) expect(err).toContain(part);
   });
 
   it('another address: nothing is done until the owner says if it is the same site, and no change is lost', async () => {
@@ -563,7 +686,7 @@ describe('the address and the login', () => {
     expect((await s.changed('JIRA-ENG-1')).code).toBe(0);
     const r = await s.look();
     expect(r.code).toBe(1);
-    expect(r.err).toContain(`change "site" in that file to ${SCOPED.slice(8)}`);
+    expect(r.err).toContain(`set "site" in it to ${SCOPED.slice(8)}`);
     expect(s.requests).toEqual([]);
     expect(s.tasks).toHaveLength(1);
     fs.writeFileSync(s.file, JSON.stringify({ ...JSON.parse(fs.readFileSync(s.file, 'utf8')), site: SCOPED.slice(8) }));
@@ -574,13 +697,17 @@ describe('the address and the login', () => {
 });
 
 describe('a missing permission is never read as nothing to do', () => {
-  it('the account may not see the project: one line, and not an empty list', async () => {
+  it.each([
+    ['a permission it lacks', false, 'the account may not see the project ENG (the permission Browse projects), so nothing is imported or moved'],
+    ['HTTP 404', true, 'Jira answered HTTP 404: JIRA_BASE_URL or JIRA_PROJECT is wrong, or the account may not see the project ENG'],
+  ])('the account may not see the project (Jira answers with %s): one line, and not an empty list', async (_name, hidden, line) => {
     const s = setup();
     s.issue(1);
+    s.hidden = hidden;
     s.may.BROWSE_PROJECTS = false;
     const r = await s.look();
     expect([r.code, r.out]).toEqual([1, '']);
-    expect(r.err).toBe('jira: the account may not see the project ENG (the permission Browse projects), so nothing is imported or moved');
+    expect(r.err).toBe(`jira: ${line}`);
     s.may.BROWSE_PROJECTS = true;
     await s.look();
     expect(s.tasks).toHaveLength(1);
@@ -613,8 +740,8 @@ describe('a missing permission is never read as nothing to do', () => {
 
   it('a project Jira does not know: one line that names the settings', async () => {
     const s = setup();
-    s.down = 404;
-    expect((await s.look()).err).toBe('jira: Jira answered HTTP 404: JIRA_BASE_URL or JIRA_PROJECT is wrong, or the account may not see the project ENG');
+    s.env.JIRA_PROJECT = 'NOPE';
+    expect((await s.look()).err).toBe('jira: Jira answered HTTP 404: JIRA_BASE_URL or JIRA_PROJECT is wrong, or the account may not see the project NOPE');
   });
 });
 
@@ -623,6 +750,8 @@ describe('when Jira does not do what is asked', () => {
     ['a time-out', 'timeout' as const, /no answer from Jira \(TimeoutError\)/],
     ['HTTP 503', 503, /HTTP 503/],
     ['the rate limit', 429, /rate limit/],
+    ['no network', Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error(`to ${TOKEN}`), { code: 'ECONNREFUSED' }) }), /^jira: no answer from Jira \(ECONNREFUSED\)$/],
+    ['a cause that is not a code', Object.assign(new TypeError('fetch failed'), { cause: { code: `x ${TOKEN}` } }), /^jira: no answer from Jira \(TypeError\)$/],
     ['HTTP 403', 403, /HTTP 403/],
   ])('Jira is down when a task changes state (%s): the change is kept and sent later, newest state only', async (_name, down, why) => {
     const s = await imported();
@@ -681,6 +810,49 @@ describe('when Jira does not do what is asked', () => {
     expect(s.moves).toEqual([['ENG-2', '21'], ['ENG-1', '21']]);
   });
 
+  it.each([
+    ['600', 10],
+    ['999999', 60],
+    ['Thu, 24 Dec 2026 09:25:00 GMT', 15],
+  ])('the rate limit with Retry-After %s: nothing is sent before it, at most one hour', async (after, min) => {
+    const s = await imported();
+    s.t = START + 10 * MIN;
+    s.down = 429;
+    s.headers = { 'Retry-After': after };
+    s.task('JIRA-ENG-1').status = 'running';
+    expect((await s.changed('JIRA-ENG-1')).code).toBe(0);
+    expect(s.requests).toHaveLength(1);
+    Object.assign(s, { down: null, headers: {} });
+    s.t += min * MIN - 1;
+    expect((await s.changed('JIRA-ENG-1')).code).toBe(0);
+    const look = await s.run();
+    expect([look.code, look.err]).toEqual([1, `jira: Jira's rate limit is reached: nothing is sent before ${new Date(START + (10 + min) * MIN).toISOString()}`]);
+    expect(s.requests).toHaveLength(1);
+    s.t += 1;
+    expect((await s.run()).code).toBe(0);
+    expect(s.moves).toEqual([['ENG-1', '21']]);
+    expect(JSON.parse(fs.readFileSync(s.file, 'utf8')).notBefore).toBeUndefined();
+  });
+
+  it('a wait that this computer\'s clock made longer than an hour is not kept', async () => {
+    const s = await imported();
+    fs.writeFileSync(s.file, JSON.stringify({ ...JSON.parse(fs.readFileSync(s.file, 'utf8')), notBefore: s.t + 24 * 60 * MIN }));
+    expect((await s.look()).code).toBe(0);
+  });
+
+  it('a refused step (400) names at most three fields by their key, and never a text of Jira', async () => {
+    const s = await imported();
+    s.refuseStep = 400;
+    s.fieldErrors = { 'a name with spaces': TOKEN, ['x'.repeat(41)]: TOKEN, resolution: `Set it, ${TOKEN}`, customfield_10010: TOKEN, fixVersions: TOKEN, assignee: TOKEN };
+    s.task('JIRA-ENG-1').status = 'done';
+    const said = [await s.changed('JIRA-ENG-1')];
+    for (let i = 0; i < 6; i++) said.push(await s.look());
+    expect(said.map((r) => r.err).filter(Boolean)).toEqual([
+      'jira: ENG-1 was not moved after 5 tries, and is tried again once an hour: Jira answered HTTP 400: the account may not take this step, or the step needs a field filled in (Jira names: resolution, customfield_10010, fixVersions)',
+    ]);
+    expect(fs.readFileSync(s.file, 'utf8')).not.toContain(TOKEN);
+  });
+
   it('two issues in a row that fail end the round, and the ones behind them come first at the next look', async () => {
     const s = setup();
     for (let n = 1; n <= 4; n++) s.issue(n);
@@ -707,7 +879,7 @@ describe('when Jira does not do what is asked', () => {
 
   it('401 on a move only: one line that names the scope, the import goes on at its pace, and another token is tried at once', async () => {
     const s = await imported();
-    s.refuseStep = 401;
+    s.logins[AUTH] = ['read:jira-work'];
     s.task('JIRA-ENG-1').status = 'running';
     expect((await s.changed('JIRA-ENG-1')).code).toBe(0);
     s.issue(2);
@@ -718,13 +890,11 @@ describe('when Jira does not do what is asked', () => {
     s.issue(3);
     expect(await s.look()).toMatchObject({ code: 0, err: '' });
     expect(s.tasks).toHaveLength(3);
-    const posts = () => s.requests.filter((r) => r.method === 'POST').length;
-    expect(posts()).toBe(1);
+    expect(s.posts()).toHaveLength(1);
     expect((await s.look(60)).err, 'tried again within the hour, and the line is said once').toBe('');
-    expect(posts()).toBe(2);
-    s.refuseStep = null;
+    expect(s.posts()).toHaveLength(2);
     s.task('JIRA-ENG-1').status = 'done';
-    s.env.JIRA_API_TOKEN = 'fake-jira-token-new';
+    s.env.JIRA_API_TOKEN = NEW_TOKEN;
     await s.changed('JIRA-ENG-1');
     expect(s.moves).toEqual([['ENG-1', '31']]);
   });
@@ -738,7 +908,7 @@ describe('when Jira does not do what is asked', () => {
     const said = [];
     for (let i = 0; i < 6; i++) said.push(await s.look());
     await s.look(60);
-    expect([...new Set(s.requests.filter((r) => r.method === 'POST').map((r) => JSON.parse(r.init.body!).transition.id))]).toEqual(['31']);
+    expect([...new Set(s.posts())]).toEqual(['31']);
     expect([s.moves, s.issues[0].category]).toEqual([[], 'new']);
     expect(said.map((r) => r.err).filter(Boolean)).toEqual([expect.stringMatching(/^jira: ENG-1 was not moved after 5 tries, and is tried again once an hour: Jira answered HTTP 400/)]);
   });
@@ -758,7 +928,7 @@ describe('when Jira does not do what is asked', () => {
     if (look) await s.look();
     s.task('JIRA-ENG-1').status = 'running';
     await s.changed('JIRA-ENG-1');
-    expect(s.moves).toEqual([['ENG-1', '21'], ['ENG-1', '31'], ['ENG-1', '21']]);
+    expect(s.moves).toEqual([['ENG-1', '21'], ['ENG-1', '31'], ['ENG-1', '24']]);
     expect(s.links()[num(1)].doneSent).toBeUndefined();
   });
 
@@ -778,6 +948,7 @@ describe('when Jira does not do what is asked', () => {
 
   it('a step to in progress that is refused (400): the next one to the same category is taken in the same run, never one to another', async () => {
     const s = await imported();
+    s.steps.push({ id: '22', name: 'In review', to: 'indeterminate' });
     s.badSteps = ['21'];
     s.task('JIRA-ENG-1').status = 'running';
     await s.changed('JIRA-ENG-1');
@@ -839,7 +1010,12 @@ describe('jira and jira-sync leave each other alone', () => {
     const file = path.join(root, '.ravenseat', 'jira', 'jira.json');
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const calls: string[] = [];
-    const send = async (url: string) => (calls.push(url), { ok: true, status: 201, json: async () => ({ key: 'ENG-7' }) });
+    const send = async (url: string, init: { method: string; headers: Record<string, string> }) => {
+      calls.push(url);
+      expect([init.method, new URL(url).pathname]).toEqual(['POST', '/rest/api/3/issue']);
+      expect(init.headers).toMatchObject({ Authorization: AUTH, 'Content-Type': 'application/json' });
+      return new Response(JSON.stringify({ id: num(7), key: 'ENG-7' }), { status: 201 });
+    };
     const env = { JIRA_BASE_URL: SITE, JIRA_EMAIL: EMAIL, JIRA_API_TOKEN: TOKEN, JIRA_PROJECT: 'ENG' };
     const added = (id: string, title = 'Do it') => JS.run({ schema: 'ravenseat.hook.v1', event: 'task.added', projectRoot: root, task: { id, title, class: 'K' } }, { env, send, root });
     fs.writeFileSync(file, JSON.stringify({ links: { [num(9)]: { issue: 'ENG-9', task: 'JIRA-ENG-9' } } }));

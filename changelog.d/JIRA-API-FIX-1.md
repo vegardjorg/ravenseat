@@ -1,0 +1,1 @@
+Changed: The Jira plugin says more clearly why it could not reach Jira or move an issue, names the status it chose when there were several, waits as long as Jira's rate limit asks, and its setup steps have no gaps.
