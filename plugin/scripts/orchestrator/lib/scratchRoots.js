@@ -82,18 +82,29 @@ function moved(file, from, to) {
   return rel && rel.split(path.sep)[0] !== '..' && !path.isAbsolute(rel) ? path.join(to, rel) : null;
 }
 
+/** The files keepCopies copies. The names match exactly, so no other file in the default scratchpad is written over. */
+const RESULT_FILES = ['track-result.md', 'handover.md'];
+
+/** Is `file` a result file inside task `id`'s own folder under `from`: <id>/ or a fix round's <id>-r<N>/? */
+function ownResult(file, from, id) {
+  const [folder, ...rest] = path.relative(path.resolve(from), path.resolve(file)).split(path.sep);
+  const own = folder === id || (folder.startsWith(`${id}-r`) && /^\d+$/.test(folder.slice(id.length + 2)));
+  return own && RESULT_FILES.includes(rest.at(-1));
+}
+
 /**
- * Copies a track's result files from its work folder to the same place in the default scratchpad. The copy gets the
+ * Copies a track's result files from its work folder to the same place in the default scratchpad. The track chooses the
+ * path (draft-result --out), so only ownResult is copied: never over another track's prompt or result. The copy gets the
  * original's time, rounded down, so the original stays the newest while it is there. Agent text, so it is stored through
  * lib/storeText.js; no link is followed. A copy that fails is one line, never a stop.
- * @param {(string|null|undefined)[]} files @param {{ from: string|null, to: string, fsImpl?: typeof fs }} o
+ * @param {(string|null|undefined)[]} files @param {{ id: string, from: string|null, to: string, fsImpl?: typeof fs }} o
  * @returns {string[]} the warning lines
  */
-function keepCopies(files, { from, to, fsImpl = fs }) {
+function keepCopies(files, { id, from, to, fsImpl = fs }) {
   const warnings = [];
   for (const file of files) {
     const kept = moved(file, from, to);
-    if (!kept) continue;
+    if (!kept || !ownResult(file, from, id)) continue;
     try {
       const st = fsImpl.lstatSync(file, { throwIfNoEntry: false });
       if (!st) continue;

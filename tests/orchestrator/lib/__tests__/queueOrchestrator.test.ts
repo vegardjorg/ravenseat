@@ -566,7 +566,7 @@ describe('queue.mjs show, fill, receive, set done and cost (against a copy)', ()
     expect(run('show', '--full').out).toMatch(/Q1/);
 
     // fill: starts A (D, migration block), creates the prompt file and the JSON with agent type and message.
-    expect(run('fill').code).toBe(1); // without scratchpad
+    expect(run('fill', '--scratchpad', '').code).toBe(1); // an empty name; with none named the default folder is used (SCRATCH-OUT-TEMP)
     const f = run('fill', '--scratchpad', scratch);
     expect(f.error).toBe('');
     expect(f.code).toBe(0);
@@ -1280,17 +1280,19 @@ describe('queue.mjs merge, info, activeOnes, edit --bonus and next-migr (against
       MERGE_TEST_CALL: callFile,
       MERGE_TEST_SCENARIO: scenarioFile,
     };
-    const run = (...args: string[]) => {
+    delete (env as NodeJS.ProcessEnv).QUEUE_SCRATCHPAD;
+    const run2 = (extra: object, ...args: string[]) => {
       const r = spawnSync(
         process.execPath,
         [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args],
         {
           encoding: 'utf8',
-          env,
+          env: { ...env, ...extra },
         },
       );
       return { code: r.status, out: r.stdout, error: r.stderr };
     };
+    const run = (...args: string[]) => run2({}, ...args);
     const call = () => {
       const t = fs.existsSync(callFile) ? fs.readFileSync(callFile, 'utf8') : '';
       fs.rmSync(callFile, { force: true });
@@ -1355,7 +1357,18 @@ describe('queue.mjs merge, info, activeOnes, edit --bonus and next-migr (against
     // The task id for the gate row in the time log.
     expect(k1[2].args.slice(7, 9)).toEqual(['--track', 'M']);
     expect(k1[3].args.slice(1, 4)).toEqual(['set', 'M', 'done']);
-    expect(k1[4].args.slice(1)).toEqual(['fill', '--scratchpad', scratch]);
+    // SCRATCH-OUT-TEMP: M's saved folder is not named to fill, which would move every task it starts to that folder.
+    expect(k1[4].args.slice(1)).toEqual(['fill']);
+
+    // A folder named on merge goes on to fill, from the flag and from the variable.
+    const named = path.join(folder, 'named');
+    for (const [args, extra] of [[['--scratchpad', named], {}], [[], { QUEUE_SCRATCHPAD: named }]] as [string[], object][]) {
+      const n = run2(extra, 'merge', 'K', ...args);
+      expect(n.code, n.error).toBe(0);
+      expect(call().find((x) => x.step === 'fill')?.args.slice(1)).toEqual(['fill', '--scratchpad', named]);
+      g(['reset', '-q', '--hard', head]);
+      g(['branch', '-f', 'queue/K', tipK]);
+    }
 
     // Without migrations: no push, and the environment plays no role; --without-fill skips fill.
     setEnvironment('production');

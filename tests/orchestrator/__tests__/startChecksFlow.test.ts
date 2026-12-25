@@ -69,7 +69,9 @@ function setup(config: Record<string, unknown> = {}, { dataInRepo = false } = {}
     return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
   };
   const tasks = () => (JSON.parse(fs.readFileSync(queueFile, 'utf8')) as { tasks: Record<string, unknown>[] }).tasks;
-  return { run, tasks, repo, tmp, g };
+  const prepare = (cwd: string, ...args: string[]) =>
+    spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'prepare-track.mjs'), ...args], { encoding: 'utf8', env, cwd }).stdout ?? '';
+  return { run, tasks, repo, tmp, g, prepare };
 }
 
 const dTask = (extra: Record<string, unknown> = {}) => ({
@@ -239,6 +241,46 @@ describe('the checks before a task starts, at add and start', () => {
     expect(fs.readdirSync(root).filter((f) => f.startsWith('prompt-'))).toEqual(['prompt-S4.md']);
     const filled = JSON.parse(fs.readFileSync(path.join(root, 'queue-fill.json'), 'utf8'));
     expect(filled.track.map((x: { id: string }) => x.id).sort()).toEqual(['S3', 'S4']);
+  }, 120_000);
+
+  // e2e-ok: draft-result, prepare-track and receive each choose the folder themselves, and prepare-track needs a real worktree
+  it('with the default folder: --out never reaches another task\'s prompt, a fix round\'s context pack reads its prompt, and receive finds the plans in temp (SCRATCH-OUT-TEMP)', () => {
+    const p = setup({}, { dataInRepo: true });
+    const root = path.join(p.repo, 'scripts', '.queue', 'mission', 'tracks');
+    const task = { ...dTask({ id: 'U1', class: 'U', domain: 'docs', content_min: 90, mission: `Look at src/widgets/a.ts.${FP_NONE}`, owned_files: ['src/widgets/a.ts'] }) };
+    expect(p.run('add', '--approved', '--json', JSON.stringify(task)).code).toBe(0);
+    const s = p.run('start', 'U1', '--force');
+    expect(s.code, s.error).toBe(0);
+    const work = /--scratchpad "([^"]+)"/.exec(fs.readFileSync(path.join(root, 'prompt-U1.md'), 'utf8'))?.[1] ?? '';
+    const wt = path.join(p.tmp, 'wt');
+    p.g(['worktree', 'add', '-q', '-b', 'queue/U1', wt]);
+    fs.writeFileSync(path.join(wt, 'src', 'widgets', 'b.ts'), 'export {};\n\nexport function widgetName() {}\n'); // not owned: only the findings name it
+    p.g(['-C', wt, 'add', '--', 'src/widgets/b.ts']);
+    p.g(['-C', wt, 'commit', '-q', '-m', 'U1']);
+
+    // The path mirrors another task's prompt in the data folder.
+    fs.writeFileSync(path.join(root, 'prompt-V.md'), 'theirs\n');
+    fs.mkdirSync(path.join(work, 'U1', 'plans'), { recursive: true });
+    const judgement = path.join(work, 'U1', 'judgement.json');
+    fs.writeFileSync(judgement, JSON.stringify({ status: 'PARTIAL', summary: 'half of it' }));
+    const d = p.run('draft-result', 'U1', '--out', path.join(work, 'prompt-V.md'), '--judgement', judgement);
+    expect(d.code, d.error).toBe(0);
+    expect.soft(fs.readFileSync(path.join(root, 'prompt-V.md'), 'utf8')).toBe('theirs\n'); // soft: the three findings are independent
+
+    // The round's prompt is in the data folder, not next to the work folder; the file it names is in the pack.
+    const findings = path.join(p.tmp, 'findings.md');
+    fs.writeFileSync(findings, '- src/widgets/b.ts:1 widgetName is wrong\n');
+    fs.writeFileSync(path.join(root, 'prompt-U1-r1.md'), `The findings to fix: "${findings}"\n`);
+    const prepared = p.prepare(wt, 'U1-r1', '--branch', 'queue/U1', '--continue', '--scratchpad', work);
+    expect(prepared).toMatch(/^READY U1-r1:/);
+    expect.soft(prepared).toContain('Moved src/widgets/b.ts:1 widgetName -> :3');
+
+    // No report: the plan the track wrote in its work folder is still copied to the main tree.
+    fs.mkdirSync(path.join(p.repo, 'plans'));
+    fs.writeFileSync(path.join(work, 'U1', 'plans', 'next.md'), 'the plan\n');
+    const r = p.run('receive', 'U1');
+    expect(r.out, r.error).toContain('PLAN: copied next.md');
+    expect(fs.readFileSync(path.join(p.repo, 'plans', 'next.md'), 'utf8')).toBe('the plan\n');
   }, 120_000);
 
   it('start.uncommittedCheck: an owned file uncommitted in the main tree refuses start by default; false starts it (off switch)', () => {

@@ -405,11 +405,12 @@ export const withWorkRoot = (roots, o = {}) => SCR.withWorkRoot(roots, { ...SCR_
 const workRootNow = () => SCR.tempRunFolder({ ...SCR_AT, make: false });
 /**
  * Keeps a copy of a track's result files (the report, the handover) in the data folder, so a reboot that clears the temp
- * folder takes neither. Only for a task whose saved scratchpad is the default; a file outside the work root is skipped.
+ * folder takes neither. Only for a task whose saved scratchpad is the default, and only track-result.md and handover.md
+ * in the task's own folder under the work root (scratchRoots.js ownResult); any other file is skipped.
  */
 export function keepResult(o, files) {
   if (!isDefaultScratch(o?.scratchpad)) return;
-  for (const l of SCR.keepCopies(files, { from: workRootNow(), to: DEFAULT_SCRATCH })) console.error(l);
+  for (const l of SCR.keepCopies(files, { id: o.id, from: workRootNow(), to: DEFAULT_SCRATCH })) console.error(l);
 }
 /** The work folder a report's folder stands for: the copy in the data folder means the same place under the work root. */
 export const workFolderOf = (folder) => SCR.moved(folder, DEFAULT_SCRATCH, workRootFor(DEFAULT_SCRATCH)) ?? folder;

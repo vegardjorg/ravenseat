@@ -108,7 +108,7 @@ describe('the copy of a result in the data folder', () => {
 
   it('holds the result and the handover in the same place, for a task, a fix round and an attempt of a hand run', () => {
     const files = [written('A/track-result.md', 'RESULT 1\n'), written('A/handover.md', 'left\n'), written('A-r2/track-result.md', 'RESULT 2\n'), written('A/a1/track-result.md', 'RESULT 3\n')];
-    expect(SCR.keepCopies([...files, null, path.join(from, 'A-r2', 'handover.md')], { from, to: kept })).toEqual([]);
+    expect(SCR.keepCopies([...files, null, path.join(from, 'A-r2', 'handover.md')], { id: 'A', from, to: kept })).toEqual([]);
     expect(read('A/track-result.md')).toBe('RESULT 1\n');
     expect(read('A/handover.md')).toBe('left\n');
     expect(read('A-r2/track-result.md')).toBe('RESULT 2\n');
@@ -118,7 +118,7 @@ describe('the copy of a result in the data folder', () => {
 
   it('is never newer than the original, so the track\'s own folder still wins', () => {
     const file = written('T/track-result.md', 'RESULT\n');
-    SCR.keepCopies([file], { from, to: kept });
+    SCR.keepCopies([file], { id: 'T', from, to: kept });
     expect(fs.statSync(path.join(kept, 'T', 'track-result.md')).mtimeMs).toBeLessThanOrEqual(fs.statSync(file).mtimeMs);
     expect(RS.findTrackReport('T', [from, kept]).report.path).toBe(file);
     fs.rmSync(path.join(from, 'T'), { recursive: true });
@@ -128,14 +128,27 @@ describe('the copy of a result in the data folder', () => {
   it('is not made of a file outside the work root or with no work root, and a failed copy is one line', () => {
     const outside = path.join(tmp, 'track-result.md');
     fs.writeFileSync(outside, 'RESULT\n');
-    expect(SCR.keepCopies([outside], { from, to: path.join(tmp, 'none') })).toEqual([]);
-    expect(SCR.keepCopies([written('B/track-result.md', 'x')], { from: null, to: path.join(tmp, 'none') })).toEqual([]);
+    expect(SCR.keepCopies([outside], { id: 'B', from, to: path.join(tmp, 'none') })).toEqual([]);
+    expect(SCR.keepCopies([written('B/track-result.md', 'x')], { id: 'B', from: null, to: path.join(tmp, 'none') })).toEqual([]);
     expect(fs.existsSync(path.join(tmp, 'none'))).toBe(false);
     const fsImpl = { ...fs, mkdirSync: () => { throw Object.assign(new Error('no'), { code: 'EACCES' }); } };
-    expect(SCR.keepCopies([written('B/track-result.md', 'x')], { from, to: kept, fsImpl })).toEqual([expect.stringMatching(/^Warning: no copy of .*track-result\.md in .*: EACCES$/)]);
+    expect(SCR.keepCopies([written('B/track-result.md', 'x')], { id: 'B', from, to: kept, fsImpl })).toEqual([expect.stringMatching(/^Warning: no copy of .*track-result\.md in .*: EACCES$/)]);
     // A folder (or a link) in the file's place is not followed.
     fs.mkdirSync(path.join(from, 'C', 'track-result.md'), { recursive: true });
-    expect(SCR.keepCopies([path.join(from, 'C', 'track-result.md')], { from, to: kept })[0]).toContain('not a plain file');
+    expect(SCR.keepCopies([path.join(from, 'C', 'track-result.md')], { id: 'C', from, to: kept })[0]).toContain('not a plain file');
+  });
+
+  it('is made only of the two result files in the task\'s own folder: a path a track names is never copied over another file there', () => {
+    const others = ['prompt-V.md', 'track-result.md', 'V/track-result.md', 'V/handover.md', 'rev-V/track-result.md', 'W/prompt-V.md', 'W/judgement.json', 'W2/track-result.md', 'W-r/track-result.md', 'W-r1x/track-result.md', 'W-rest/handover.md'];
+    for (const rel of others) {
+      fs.mkdirSync(path.dirname(path.join(kept, ...rel.split('/'))), { recursive: true });
+      fs.writeFileSync(path.join(kept, ...rel.split('/')), 'theirs\n');
+    }
+    const files = others.map((rel) => written(rel, 'mine\n'));
+    expect(SCR.keepCopies([...files, `${from}/W/../V/track-result.md`], { id: 'W', from, to: kept })).toEqual([]);
+    expect(others.filter((rel) => read(rel) !== 'theirs\n')).toEqual([]);
+    expect(SCR.keepCopies([written('W/track-result.md', 'mine\n'), written('W-r12/handover.md', 'mine\n')], { id: 'W', from, to: kept })).toEqual([]);
+    expect([read('W/track-result.md'), read('W-r12/handover.md')]).toEqual(['mine\n', 'mine\n']);
   });
 });
 

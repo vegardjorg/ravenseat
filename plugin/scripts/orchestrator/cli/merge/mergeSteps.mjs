@@ -21,7 +21,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { a, BASE, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, HERE, L, MAIN_TREE, MIGR, read, require, TK, uncommittedPaths } from '../context.mjs';
-import { logTime, reviewerFindingsLines, scratchpadFor, trackReport } from '../tracks.mjs';
+import { logTime, namedScratch, reviewerFindingsLines, scratchpadFor, trackReport } from '../tracks.mjs';
 import { logEvent } from '../events.mjs';
 import {
   BASE_SETUP, BH, flakyRecheck, gateRowsNow, HEALTH_FILE, recordVerdict, redLines, runCheckNow, treeOf, unverifiedLine, writeReport,
@@ -269,7 +269,8 @@ export async function mergeSteps({
           ...reviewerFindingsLines(o).flatMap((l) => ['--findings', l]),
         ],
       ];
-    if (step === 'fill') return [process.execPath, [queueMjs, 'fill', '--scratchpad', scratch]];
+    // Only a folder named on this merge: this task's saved one would be read as named, for every task fill starts.
+    if (step === 'fill') return [process.execPath, [queueMjs, 'fill', ...(namedScratch() ? ['--scratchpad', scratch] : [])]];
     throw new Error(`unknown step ${step}`);
   };
   /**

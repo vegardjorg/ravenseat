@@ -296,8 +296,11 @@ async function loadCodeScanner(file) {
     return null; // error-ignored: no scanner, the pack uses its regex
   }
 }
-/** The round's prompt (<scratchpad root>/prompt-<TRACK>.md) and the findings file it names, as reference text, or ''. */
-function roundRefText(track) {
+/**
+ * The round's prompt (prompt-<TRACK>.md) and the findings file it names, as reference text, or ''. The prompt is in the
+ * scratchpad root, or in the default scratchpad when the root is only the work folders' (lib/scratchRoots.js).
+ */
+function roundRefText(track, dataDir) {
   const readOrNull = (p) => {
     try {
       return fs.readFileSync(p, 'utf8');
@@ -305,7 +308,8 @@ function roundRefText(track) {
       return null; // error-ignored: no prompt or findings file, so no extra references
     }
   };
-  const prompt = readOrNull(path.join(path.dirname(SCRATCH), `prompt-${track}.md`));
+  const roots = [path.dirname(SCRATCH), require('./lib/scratchRoots.js').defaultScratch(dataDir)];
+  const prompt = roots.reduce((found, root) => found ?? readOrNull(path.join(root, `prompt-${track}.md`)), null);
   return require('./lib/contextPack.js').roundRefText(prompt, readOrNull);
 }
 {
@@ -349,7 +353,7 @@ function roundRefText(track) {
         scan,
         started: t0,
         // A fix round's prompt and findings file hold the review references (file:line name): resolved like the mission's.
-        mission: /-r\d+$/i.test(TRACK) ? [missionText, roundRefText(TRACK)].filter(Boolean).join('\n') : missionText,
+        mission: /-r\d+$/i.test(TRACK) ? [missionText, roundRefText(TRACK, dataFolder())].filter(Boolean).join('\n') : missionText,
         mainOnly,
         mainTree: MAIN,
         runFiles: K.tests?.runFiles ?? null,
