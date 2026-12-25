@@ -25,7 +25,7 @@
 //
 // THE TOKEN comes from SLACK_BOT_TOKEN. It is sent only in a header to slack.com, and no redirect is followed. No error of a request is
 // ever printed: only the texts in LINES are, with an error code or a scope from Slack when it has the shape of one.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -119,7 +119,7 @@ export function plain(v) {
 // ---- The state file -------------------------------------------------------------------------------------------------------
 
 /**
- * to: SLACK_CHANNEL as it was when the messages were sent. me: the bot's own user id. user: the paired user's id, or null.
+ * to: SLACK_CHANNEL as it was when the messages were sent. app: a short hash of the token the last batch had, never the token. me: the bot's own user id. user: the paired user's id, or null.
  * pairing: the message to reply to with a pair code, or null. items: code -> a question shown or to be shown: { id, text, how, choices, note,
  * closed, dirty, tries, at }; dirty: Slack has not got it as it is now; at: it is not sent before this time. An item that was sent, and pairing, is a thread: { channel, ts, oldest, readAt,
  * bad }; oldest: read up to here; bad: the line of the failure it has now, or null, also of a question Slack refuses to post. notes: messages to send: { text, about?, channel?, ts?,
@@ -129,7 +129,7 @@ export function plain(v) {
  * each. unchanged: the line of the last chat.update when it was refused. limited: the row of 429s: { n, why, long, said }; long: the seconds of a long one, or null; said: it was logged.
  */
 const EMPTY = {
-  to: null, me: null, user: null, pairing: null, items: {}, notes: [], asked: {}, pending: null, taken: [], notBefore: 0, trouble: null,
+  to: null, app: null, me: null, user: null, pairing: null, items: {}, notes: [], asked: {}, pending: null, taken: [], notBefore: 0, trouble: null,
   check: false, tell: [], unchanged: null, limited: null,
 };
 
@@ -152,6 +152,7 @@ function readState(file) {
   const list = (v) => (Array.isArray(v) ? v : []);
   return {
     to: word(s?.to),
+    app: word(s?.app),
     me: word(s?.me),
     user: word(s?.user),
     pairing: map(s?.pairing),
@@ -278,10 +279,14 @@ function startAgain(state) {
 }
 
 /** Takes in what a batch says. The replies first: what the queue itself says about a question then has the last word. */
-function takeBatch(state, { events, inbox, to }) {
+function takeBatch(state, { events, inbox, to, app }) {
   if (to && state.to !== to) {
     startAgain(state);
     Object.assign(state, { to, notBefore: 0, limited: null }); // the wait was for the other place
+  }
+  if (app && state.app !== app) {
+    if (state.app) Object.assign(state, { notBefore: 0, limited: null }); // the wait was for the other token
+    state.app = app;
   }
   if (inbox) {
     if (state.pending && state.pending.cursor === inbox.cursor) for (const [key, ts] of Object.entries(state.pending.marks)) if (threadOf(state, key)) threadOf(state, key).oldest = ts;
@@ -309,12 +314,12 @@ class Trouble extends Error {
   }
 }
 
-/** The address of the service and the token, or null without a token. The test server must be on this machine. */
+/** The address of the service, the token and its hash for the state file, or null without a token. The test server must be on this machine. */
 export function placeOf(env) {
   const token = String(env[ENV_TOKEN] ?? '').trim();
   if (!/^xoxb-[\w-]+$/.test(token)) return null;
   const test = /^http:\/\/127\.0\.0\.1:\d+$/.test(env[TEST_SERVER] ?? '') ? env[TEST_SERVER] : null;
-  return { api: `${test ?? API}/api/`, token };
+  return { api: `${test ?? API}/api/`, token, app: createHash('sha256').update(token).digest('hex').slice(0, 16) };
 }
 
 const channelOf = (env) => /^[CGDUW][A-Z0-9]{2,40}$/.exec(String(env[ENV_CHANNEL] ?? '').trim())?.[0] ?? null;
@@ -678,7 +683,8 @@ async function idle(e, ctx, to, file) {
   } catch {
     // It only says if a wait is running: without it the message is sent.
   }
-  if (state.to === to && ctx.now() < state.notBefore) return late(Math.ceil((state.notBefore - ctx.now()) / 1000));
+  const waited = state.to === to && (!state.app || state.app === ctx.place.app); // the wait is for this place and this token
+  if (waited && ctx.now() < state.notBefore) return late(Math.ceil((state.notBefore - ctx.now()) / 1000));
   for (let again = false; ; again = true) {
     try {
       await post(ctx, to, idleText(e));
@@ -720,7 +726,7 @@ export async function run(batch, { env = process.env, dir = env.RAVENSEAT_PLUGIN
       if (text !== saved) await writeState(file, s, { rename, sleep });
       saved = text;
     };
-    takeBatch(state, { events: batch.events, inbox, to });
+    takeBatch(state, { events: batch.events, inbox, to, app: place?.app });
     await ctx.save(state);
     if (!looks) return { code: 0 };
     if (!place) return bad('noToken');
