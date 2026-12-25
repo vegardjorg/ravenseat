@@ -110,7 +110,7 @@ export function statPart(data, name) {
   switch (name) {
     case 'summary':
       return {
-        ...pick(d, ['windowDays', 'keyFigures', 'forecast', 'timeLogError']),
+        ...pick(d, ['windowDays', 'keyFigures', 'forecast', 'timeLogError', 'archiveUnread']),
         flow: d.flow ? { rightFirstTime: d.flow.rightFirstTime } : (d.flow ?? null),
         sections:
           sec == null
@@ -1103,7 +1103,9 @@ export function statisticsData(ctx) {
       const log = timeLogRows();
       // With the archived tasks, so no figure changes when a task moves to the archive. ST-DATA-1: joined with the
       // archived changelog (a copy, never written), and without the unmeasured clients' tasks for the cost figures.
-      const qs = statisticsQueues(QARCH.withArchive(SF.readQueueOrEmpty(ctx.FILE), ctx.FOLDER), {
+      const live = SF.readQueueOrEmpty(ctx.FILE);
+      const withOld = QARCH.withArchive(live, ctx.FOLDER);
+      const qs = statisticsQueues(withOld, {
         folder: ctx.FOLDER,
         read: (folder, q, o) => CA.statisticsQueue(folder, q, { ...o, read: cachedReadSince }),
       });
@@ -1123,6 +1125,7 @@ export function statisticsData(ctx) {
         // AUTO-3b: dialog minutes per night of limits.nightWindow (lib/dialogNights.js); an error leaves the card out.
         dialogNights: boardDialogNights(queue, log.dialogs, g.win), // M19: one bar per night of the chosen window
         timeLogError: log.error,
+        archiveUnread: FC.archiveUnread(live, withOld, ctx.FOLDER), // the figures are then without the archived tasks
         forecast: boardForecast(queue),
         // PERM-1B: permission prompts per hour of main-session work, over the same window as the other figures.
         prompts: boardPromptsOrNull([...(log.prompts ?? []), ...(log.events ?? [])], g.win),
@@ -1153,6 +1156,7 @@ export function statisticsData(ctx) {
       stuckWeeks: cards.stuckWeeks,
       dialogNights: cards.dialogNights,
       timeLogError: cards.timeLogError,
+      ...(cards.archiveUnread ? { archiveUnread: true } : {}),
       forecast: cards.forecast,
       flow: g.flow,
       prompts: cards.prompts,

@@ -79,10 +79,55 @@ describe('ownerMessages', () => {
       user([{ type: 'tool_result', tool_use_id: 't2', content: 'x' }, image, text('BESIDE A RESULT')]),
       user([image, text('<system-reminder>hook text</system-reminder>')]),
       user([text('a third'), image, text('<system-reminder>LATE HOOK</system-reminder>')]),
+      user([text('<system-reminder>hook text</system-reminder>'), text('Another session sent a message: UNTAGGED')]),
+      user([image, text('<system-reminder>hook text</system-reminder>'), text('UNTAGGED AFTER AN IMAGE')]),
       user([image, text('META')], { isMeta: true }),
       user([{ type: 'unknown_block' }, text('OTHER')]),
     ].join('\n');
     expect(CR.ownerMessages(rows, { fromStart: true, max: 20 })).toEqual(['this button is wrong', 'and this one', 'a third']);
+  });
+
+  it("a row that starts with an IDE tag keeps the owner's own text after it", () => {
+    const text = (t: string) => ({ type: 'text', text: t });
+    const rows = [
+      user([text('<ide_opened_file>The user opened a.ts</ide_opened_file>'), text('fix this file')]),
+      user([text('<ide_selection>line 3</ide_selection>'), text('and this line'), text('<system-reminder>LATE HOOK</system-reminder>')]),
+      user([text('<ide_opened_file>The user opened b.ts</ide_opened_file>')]),
+    ].join('\n');
+    expect(CR.ownerMessages(rows, { fromStart: true })).toEqual(['fix this file', 'and this line']);
+  });
+
+  // SMALL-2512-6 reviewer-security#2:M1: the row's origin decides who wrote it; the tags only when it has none.
+  describe('the origin of a row', () => {
+    const text = (t: string) => ({ type: 'text', text: t });
+    const reminder = '<system-reminder>hook text</system-reminder>';
+    const read = (rows: string[]) => CR.ownerMessages(rows.join('\n'), { fromStart: true, max: 20 });
+
+    it("a human row that starts with a system-reminder keeps the owner's text, in its own block or the same one", () => {
+      const human = { origin: { kind: 'human' } };
+      expect(
+        read([
+          user([text(reminder), text('own block')], human),
+          user(`${reminder}\nsame block`, human),
+          user([text('<ide_opened_file>a.ts</ide_opened_file>'), text('after an IDE tag')], human),
+          user('why does <system-reminder> show up here', human),
+          user(reminder, human),
+          user('<system-reminder>never closed', human),
+        ]),
+      ).toEqual(['own block', 'same block', 'after an IDE tag', 'why does <system-reminder> show up here']);
+    });
+
+    it.each(['ide_opened_file', 'teammate-message', 'command-name', 'system-reminder'])("a peer row that starts with <%s> is never the owner's", (tag) => {
+      expect(read([user([text(`<${tag}>x</${tag}>`), text('PEER TEXT')], { origin: { kind: 'peer' } })])).toEqual([]);
+    });
+
+    it("an untagged peer row, or an origin without a kind, is never the owner's", () => {
+      expect(read([user('PEER TEXT', { origin: { kind: 'peer' } }), user('NO KIND', { origin: {} })])).toEqual([]);
+    });
+
+    it('a row with no origin follows the tag rule', () => {
+      expect(read([user('plain'), user([text('<ide_selection>x</ide_selection>'), text('after a tag')]), user([text(reminder), text('UNTAGGED')])])).toEqual(['plain', 'after a tag']);
+    });
   });
 
   it('keeps the total under the cap (newest kept first) and the block about 250 tokens at most', () => {

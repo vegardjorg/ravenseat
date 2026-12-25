@@ -70,13 +70,17 @@ a default.
 | `direnv-allow` | `worktree.created` | runs `direnv allow` in a new worktree with an `.envrc`, when direnv is installed | none | no |
 | `sqlite-test-clone` | `worktree.created` | copies a SQLite test database into the new worktree | `SQLITE_TEST_DB` | no |
 | `standup-note` | `after.merge` | adds each merged task's id and title to a daily Markdown note | `STANDUP_DIR` (optional) | no |
+| `ntfy` | `owner.needed`, `question.opened`, `question.answered` | a phone ping through ntfy: how many questions wait on you, or, when you turn that on, each question with its choices, see [below](#ntfy) | `NTFY_TOPIC`, `NTFY_QUESTION_TEXT` (optional) | no |
 | `ntfy-owner-needed` | `owner.needed` | a phone ping through ntfy: how many questions wait on you | `NTFY_TOPIC` | no |
+| `discord` | `queue.idle`, `question.opened`, `question.answered` | sends you each owner question as a Discord direct message, takes your reply to it as your answer, and says when the queue is idle. Needs the power `owner-answer`, see [below](#discord) | `DISCORD_BOT_TOKEN`, `DISCORD_USER_ID` | no |
 | `notify-discord` | `owner.needed`, `queue.idle` | a Discord message: how many questions wait on you, or that the queue is idle | `DISCORD_WEBHOOK_URL` | no |
 | `notify-sound` | `owner.needed`, `queue.idle` | a short sound when questions wait or the queue is idle. No network | none | no |
 | `slack-queue-idle` | `queue.idle`, `owner.needed` | a Slack message: the queue has nothing active or startable, or how many questions wait on you | `SLACK_WEBHOOK_URL` | no |
+| `jira` | `task.status-changed` | turns a Jira Cloud issue with a label into a proposed task, and the issue follows the task, see [below](#jira-issues-as-proposals) | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_LABEL` (optional) | no |
 | `linear` | `task.status-changed` | turns a Linear issue with a label into a proposed task, and the issue follows the task, see [below](#linear-issues-as-proposals) | `LINEAR_API_KEY`, `LINEAR_LABEL` (optional), `LINEAR_TEAM_ID` (optional) | no |
 | `linear-sync` | `task.added`, `after.merge`, `after.push` | makes or links a Linear issue per task, moves it to done on merge and comments the pushed commit | `LINEAR_API_KEY`, `LINEAR_TEAM_ID` (optional) | no |
 | `jira-sync` | `task.added`, `after.merge`, `after.push` | the same for Jira | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_ISSUE_TYPE` (optional) | no |
+| `slack` | `queue.idle`, `question.opened`, `question.answered` | sends each owner question to Slack, takes your reply in its thread as your answer, and says when the queue is idle. Needs the power `owner-answer`, see [below](#slack) | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL` | no |
 | `telegram` | `question.opened`, `question.answered`, `task.created`, `task.status-changed` | sends each owner question and proposed task to your private Telegram chat, and takes a tap or a reply as your answer. Needs the power `owner-answer`, see [below](#telegram) | `TELEGRAM_BOT_TOKEN` | no |
 
 One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead. The note is one
@@ -141,12 +145,72 @@ label, and `LINEAR_TEAM_ID` reads one team only. Two projects that use the same 
   webhook needs a public address, which your computer does not have.
 - When Linear does not answer, the newest state is kept and sent at a later look. An issue that cannot be imported 5 times gives
   one line in `hooks.log`, and is then tried again about once an hour.
+- An issue that always fails to move does not stop the others. After 5 failed looks (about 25 minutes) one line in `hooks.log` names it,
+  and it is then tried once an hour. When Linear itself says no to the move, it is not tried again until the task gets another status.
 - Not yet tried against the real Linear. Only that can show if its filters and states work as Linear's published schema says,
   and how it reports a wrong key and its rate limit. If your first look fails, `hooks.log` says why.
 - **Use `linear` or `linear-sync`, not both.** `linear` makes tasks from issues, `linear-sync` makes issues from tasks. With both
   on, `ravenseat plugins` and the board warn you. `linear` leaves an issue that `linear-sync` made or linked alone, and from
   version 1.2.0 `linear-sync` makes no issue for an imported task.
 - What is imported is in `.ravenseat/linear/linear.json`, which git ignores. It is kept when you turn the plugin off.
+
+### Jira issues as proposals
+
+`jira` reads the issues with the label `ravenseat-import` in one Jira Cloud project every 5 minutes. Each one becomes a proposed
+task, such as `JIRA-ENG-12`. Everyone makes their own token, for their own site:
+
+1. Open `https://id.atlassian.com/manage-profile/security/api-tokens` and choose **Create API token with scopes**. Atlassian may first
+   ask for a code it sends you by email. Give the token a name and an end date, 1 to 365 days ahead. Pick Jira and the scopes
+   `read:jira-work` and `write:jira-work`: the scopes of a token cannot be changed later. Copy the token at once: it is shown only
+   once. Note the end date and make a new one before it. Atlassian also revokes a token that is not used for 90 days, and at a
+   company an administrator can block tokens. `write:jira-work` can also edit and delete issues; the plugin only moves them.
+2. Open `https://<site>.atlassian.net/_edge/tenant_info` in your browser. It shows `{"cloudId":"..."}`: copy only the value, without
+   the quotes.
+3. Set these as environment variables for your user, never in a file in the project: `JIRA_BASE_URL` to
+   `https://api.atlassian.com/ex/jira/<cloudId>`, `JIRA_EMAIL` to the email of your account, `JIRA_API_TOKEN` to the token and
+   `JIRA_PROJECT` to the project key, such as `ENG`. Then open a new terminal: one that was open does not see them. The background
+   process that runs the plugins keeps the variables it was started with, so one that already runs does not see them either.
+   For a token without scopes, `JIRA_BASE_URL` is `https://<site>.atlassian.net` instead. Such a token can do all that you can do.
+4. Run `ravenseat plugins enable jira` in the new terminal. The first look comes within seconds, and it is the test of your setup.
+   `ravenseat plugins test jira` only finds a setting that is missing or badly written: it asks Jira nothing, so it also passes with
+   a wrong token.
+5. Put the label `ravenseat-import` on an issue. Within 5 minutes it is a proposal on the board. A look that works writes nothing
+   in `hooks.log`, or only that the service answers again. When something is wrong, the reason is there. The file is in the queue's data
+   folder (`dataFolder` in `queue.config.json`, `scripts/.queue` when it is not set).
+
+`JIRA_LABEL` sets another label. Two queues that read the same Jira project need a label each, or both import the issue.
+
+- **Nothing starts before you accept the proposal.** Automatic acceptance never takes it, whatever your rules say.
+- The task gets the issue's title, marked as reporter text: anyone who can write in the project can write it. The description is
+  not copied. Comments are never read, so a comment never answers a question to you.
+- **The issue moves to in progress and to done with the task.** The plugin reads which steps your workflow has open for the issue, and
+  takes the first one that leads to a status of the right category. It never looks at names. So if several statuses count as
+  done, such as "Done" and "Won't do", it takes the one Jira lists first. When there was a choice, one
+  line per issue in `hooks.log` names the status it chose, for in progress and for done. With no such step, one line says so.
+  Jira can refuse a step, for example because a field must be filled in. To done the plugin tries no other step, so a finished
+  task does not end as "Won't do" for that reason: the issue stays, and you move it by hand. To in progress it tries the next one.
+  The line about a refused step names up to three fields that Jira complained about, by their key.
+- **A cancelled task leaves its issue where it is**, because Jira has no category for cancelled. One line in `hooks.log` says so, unless
+  it was a proposal you turned down. An issue that someone else moved to done is left alone too.
+- When the task is packed into a batch or folded into another task, the issue follows that one.
+- An issue is imported once. Taking the label off keeps the task, and setting it again gives no second one. An issue that is
+  already done is not imported. Issues that had the label before you turned the plugin on are taken too, at most 10 at each look.
+- Jira answers with an empty list when the account lacks a permission. So once an hour the plugin asks if the account may see
+  the project (Browse projects) and move its issues (Transition issues), and `hooks.log` says when it may not.
+- When Jira does not answer, the newest state is kept and sent at a later look. When Jira refuses the login, one line says that
+  the token may have ended, and the plugin waits up to an hour before it tries the same token again. It waits as long when Jira
+  asks for a CAPTCHA after failed logins: log in to Jira once in your browser. At a rate limit it sends nothing before the time
+  Jira names, at most one hour.
+- An issue that cannot be moved does not stop the others. After 5 tries one line in `hooks.log` names it, and it is tried again once
+  an hour. A token that lacks `write:jira-work` still imports issues, and one line says that they do not follow their tasks.
+- The token is sent only to the two addresses above. Any other one is refused, also one that is not https.
+- **When you change `JIRA_BASE_URL`**, nothing is imported or moved until you say if it is the same Jira site. The line in `hooks.log`
+  tells how. Two sites can use the same numbers for their issues.
+- **Use `jira` or `jira-sync`, not both.** `jira` makes tasks from issues, `jira-sync` makes issues from tasks. With both on,
+  `ravenseat plugins` and the board warn you. `jira` leaves an issue that `jira-sync` made or linked alone, and from version 1.2.0
+  `jira-sync` makes no issue for an imported task.
+- Not yet tried against the real Jira. If your first look fails, `hooks.log` says why.
+- What is imported is in `.ravenseat/jira/jira.json`, which git ignores. It is kept when you turn the plugin off.
 
 ### Before and after pictures
 
@@ -210,6 +274,118 @@ marked. Tap a choice, or reply to the message with your own words. A proposed ta
   `.ravenseat/telegram/`, which git ignores. The plugin never writes the token to a file, a log or an error.
   `ravenseat plugins remove telegram` leaves that folder, so delete it yourself when you no longer want it.
 - Do not set `NODE_DEBUG` to `fetch` or `undici` where the queue runs: Node itself can then print the address with the token.
+
+### Slack
+
+`slack` sends each owner question to Slack as a message of its own, with its choices as a numbered list. Reply **in the thread** of the
+message, with a number or your own words, and that is your answer. Make your own app, in your own workspace:
+
+1. Open `https://api.slack.com/apps?new_app=1`, choose to make the app from a manifest, pick your workspace and paste the text below.
+2. Under **OAuth & Permissions**, click **Install to Workspace**, then **Allow**. A workspace can ask an administrator first.
+3. Copy the bot token there (`xoxb-...`) and set `SLACK_BOT_TOKEN` to it where the queue runs, never in a file in the project.
+4. In Slack, open your own profile and its menu, choose **Copy member ID**, and set `SLACK_CHANNEL` to that id (`U...`).
+5. Run `ravenseat plugins enable slack`, then `ravenseat plugins test slack`: the app writes to you that the queue is idle.
+6. In `queue.config.json`, add `"may": ["owner-answer"]` to the plugin's entry under `hooks`, `question.opened`.
+7. The app now writes a message about pairing, when the queue or the board next runs a command.
+8. Run `ravenseat plugins pair slack` in your own terminal, and reply in the thread of that message with the code within 10 minutes.
+
+```json
+{
+  "_metadata": { "major_version": 1, "minor_version": 1 },
+  "display_information": { "name": "Ravenseat", "description": "Sends the queue's questions and reads your replies." },
+  "features": {
+    "app_home": { "home_tab_enabled": false, "messages_tab_enabled": true, "messages_tab_read_only_enabled": false },
+    "bot_user": { "display_name": "ravenseat", "always_online": false }
+  },
+  "oauth_config": { "scopes": { "bot": ["chat:write", "groups:history", "im:history"] } },
+  "settings": { "org_deploy_enabled": false, "socket_mode_enabled": false, "token_rotation_enabled": false }
+}
+```
+
+- **Use a direct message or a private channel.** The question texts are sent there, and everyone in a channel can read them. A
+  private channel has its id (`C...` or `G...`) at the end of its address in the browser. Set `SLACK_CHANNEL` to it, and type
+  `/invite @ravenseat` there. A public channel is not advised, and the app then needs the scope `channels:history` too.
+- **Everyone makes their own app.** To read replies and history, Slack gives an app 50 calls a minute or more in the workspace it
+  was made in, but only 1 call a minute and 15 messages in any other. So do not share yours. Two projects with one app share the
+  limit: make one each. When you change to the token of another app, which cannot read the old messages, the open
+  questions are sent again: reply to the newest.
+- **Only you.** Replies from others in the channel change nothing and get no answer. What an app writes, also this one, is never read
+  as an answer. What an answer from a chat can do, and what is left for the board: see [Answers from a chat](#answers-from-a-chat).
+- Only the threads of open questions are read, and the pairing message while nobody is paired. A message you write outside a thread
+  is not seen. A proposed task is not sent here: approve it on the board.
+- A reply is read within about 15 seconds. With more than 7 open questions the threads take turns, so that Slack's limit holds: with
+  20 it can take 45 seconds.
+- A reply with a file is not read, and neither is a bare `1` on a question without choices. The thread then says what to write.
+- When you answer on the board, the message in Slack shows the answer.
+- **It replaces `slack-queue-idle`**, which still works. With both on you get two messages when the queue is idle, and
+  `ravenseat plugins` warns you. That message holds counts only, and it is not tried again later when Slack is down.
+- While Slack is down, the questions wait and come when it answers again. If Slack took a message but its answer was lost on the way,
+  that message comes twice: reply to the newest.
+- When a scope is missing, the token is wrong or the bot is not in the channel, one line in `hooks.log` says which. So it does when
+  Slack will not change a message, or keeps telling the app to wait. One thread that cannot be read does not stop the others.
+- To pair another user, run `ravenseat plugins unpair slack` first, then pair again.
+- Slack user and message ids and the shown texts are kept in `.ravenseat/slack/`, which git ignores. The plugin never writes the token to a
+  file, a log or an error. `ravenseat plugins remove slack` leaves that folder, so delete it yourself when you no longer want it.
+- Not yet tried against the real Slack. If your first look fails, `hooks.log` says why.
+
+### Discord
+
+`discord` sends you each owner question as a direct message of its own, with its choices as a numbered list. **Reply to that message**
+(hold or right-click it and choose Reply) with a number or your own words, and that is your answer. Make your own bot:
+
+1. Make a private Discord server, or use one you own. The bot can only write to someone it shares a server with.
+2. Open `https://discord.com/developers/applications` and make a new application.
+3. On its **Bot** page, click **Reset Token** and copy the token. Set `DISCORD_BOT_TOKEN` to it where the queue runs, never in a file in
+   the project. Leave Message Content Intent off.
+4. On its **Installation** page, choose **Discord Provided Link** as the install link, and turn on **Guild Install** with the scope `bot`. It
+   needs no permissions. Open the link and add the bot to your server.
+5. In that server's privacy settings, allow direct messages from its members.
+6. In Discord's settings, turn on Developer Mode. Then right-click your own name (on a phone: the three dots on your profile), copy your
+   user ID and set `DISCORD_USER_ID` to it.
+7. Run `ravenseat plugins enable discord`, then `ravenseat plugins test discord`: the bot writes to you that the queue is idle. If you see
+   no message, look in Message Requests.
+8. In `queue.config.json`, add `"may": ["owner-answer"]` to the plugin's entry under `hooks`, `question.opened`.
+9. The bot now writes a message about pairing, when the queue or the board next runs a command.
+10. Run `ravenseat plugins pair discord` in your own terminal, and send the bot the code within 10 minutes.
+
+- **Only you.** Another user's messages change nothing and get no answer. What a bot writes, also this one, is never read as an answer, and
+  no message can mention anyone. What an answer from a chat can do, and what is left for the board: see [Answers from a chat](#answers-from-a-chat).
+- **A message that is not a reply answers nothing**, since it does not say which question it is for. The bot then tells you how to reply.
+  While no question is open, your messages are not read. A proposed task is not sent here: approve it on the board.
+- A bare number on a question without choices is not taken, and neither is a message with a file. The bot says what to write. A reply you edit
+  is not read again.
+- The bot reads new messages about every 15 seconds. It is not shown as online, since it has no program that always runs.
+- When you answer on the board, the bot replies to the question's message with the answer.
+- A long question is cut, and says so. The choices are always shown whole.
+- **It replaces `notify-discord`**, which still works. With both on you get two messages when the queue is idle, and `ravenseat plugins`
+  warns you. The idle message holds counts only, and it is not tried again later when Discord is down.
+- While Discord is down, the questions wait and come when it answers again. If a message still comes twice, reply to the newest.
+- When the bot cannot write to you, the token is wrong or Discord will not take a message, one line in `hooks.log` says what to do.
+  One message that fails does not stop the others. A wait of 10 minutes or more that Discord asks for is also logged.
+- Use one bot per project: two projects with the same bot would write in the same chat, and each reads the other's messages. To pair another
+  user, run `ravenseat plugins unpair discord` first, change `DISCORD_USER_ID`, then pair again. With another bot, the open questions are sent again.
+- Discord ids and the texts of open questions are kept in `.ravenseat/discord/`, which git ignores. The plugin never writes the token to a
+  file, a log or an error. `ravenseat plugins remove discord` leaves that folder, so delete it yourself when you no longer want it.
+- **Not yet tried against the real Discord.** Its pages say that a bot gets the text of direct messages without Message Content Intent, but
+  no page says it in so many words for messages that are fetched, as they are here. If `hooks.log` says that a message came without its
+  text, turn that intent on, on the Bot page.
+
+### ntfy
+
+`ntfy` sends a ping to your phone when a question waits on you. Install the ntfy app, subscribe to a topic with a long random name, and set
+`NTFY_TOPIC` to that name, or to the https URL of a topic on your own server. Then run `ravenseat plugins enable ntfy`.
+
+- **One way.** An ntfy message does not say who sent it, so nothing is read from the topic. Answer on the board.
+- **The ping only says how many questions wait**, at most once an hour. That is all that is sent unless you ask for more.
+- `NTFY_QUESTION_TEXT=on` sends each new question as a ping of its own instead: its text, its choices and the recommendation. **Anyone who
+  knows the name of a public topic can read it**, and send false messages to it. On ntfy.sh a topic is public unless you reserve it with a paid plan, and a message is kept for about 12 hours.
+- A long question is cut, and says so. The choices are always shown whole.
+- When ntfy is down or asks to wait, the text comes with the next new question, unless you have answered it by then. `hooks.log` gets one line.
+  When a text still waits after three tries, a count is sent. Until then the texts are in `.ravenseat/ntfy/`, which git ignores. The topic's
+  name is never written there, only a hash of its address.
+- **It replaces `ntfy-owner-needed`**, which still works. With both on, `ravenseat plugins` warns you.
+- `ravenseat plugins test ntfy` sends a real ping. With the text on, use `--event question.opened`.
+- Not yet tried against the real ntfy.
 
 ## The folder
 

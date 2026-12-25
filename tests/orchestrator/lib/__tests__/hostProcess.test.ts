@@ -160,6 +160,35 @@ describe('which program is a client', () => {
     expect(HP.programLines(chain({ ...BASH, started: 2000 }, { ...DESKTOP, started: 5000 }), { pid: 100 })).toEqual(['100 bash.exe']);
   });
 
+  it('orchestrator programs says in one line that no program is above it, and is silent only on a list it cannot read', async () => {
+    const { programsOutput } = (await import('../../../../plugin/scripts/orchestrator/cli/orchestrator.mjs')) as unknown as { programsOutput: (list: object[] | null, o?: object) => string[] | null };
+    // As inside agy's sandbox: the list was read, but does not hold the command's own parent.
+    for (const list of [[], chain(PWSH, DESKTOP)]) {
+      const lines = programsOutput(list, { pid: 7 })!;
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/^No program is found above this command: .*sandbox/);
+    }
+    expect(programsOutput(chain(BASH, WT), { pid: 100 })).toEqual(['100 bash.exe', '101 WindowsTerminal.exe']);
+    expect(programsOutput(null)).toBeNull();
+  });
+
+  it('the owner\'s terminal and Claude Code are never refused for an empty chain: it is accepted as before', () => {
+    const empty = HP.programsAbove([], { pid: 7 });
+    expect(CL.cursorHost({ env: {}, previous: null, above: () => empty, marker: () => null })).toBe('claude');
+    expect(CL.cursorHost({ flag: 'claude', env: {}, previous: { session: 'x', host: 'claude' }, above: () => empty, marker: () => null })).toBe('claude');
+  });
+
+  // The Antigravity hook lets the queue commands pass on this (policyAntigravity.js claimsOtherHost). A command that another one
+  // starts, as the receive of wait --pulse or of the stuck sweep, has no --host, and its own chain is empty in the sandbox.
+  it('a recorded antigravity never becomes claude from an empty chain: by flag, by RAVENSEAT_HOST or by a started command', () => {
+    const o = { env: {}, previous: { session: 'x', host: 'antigravity' }, above: () => HP.programsAbove([], { pid: 7 }), marker: () => null };
+    const claims = [{ flag: 'claude' }, { env: { RAVENSEAT_HOST: 'claude' } }, {}]; // {}: a started command, in a new or expired session
+    for (const claim of claims) expect(() => CL.cursorHost({ ...o, ...claim }), JSON.stringify(claim)).toThrow('The recorded host is "antigravity"');
+    expect(() => CL.cursorHost({ ...o, flag: 'claude', sameSession: true })).toThrow('The recorded host is "antigravity"');
+    // In the live session a started command keeps the recorded host, which the CLI does not let host yet, so nothing is written.
+    for (const env of [{}, { RAVENSEAT_HOST: 'claude' }]) expect(() => CL.cursorHost({ ...o, env, sameSession: true })).toThrow('Client "antigravity" cannot host');
+  });
+
   it('macOS and Linux: the chain always ends at pid 1, so it must hold a terminal', () => {
     const INIT = { name: 'systemd', cmd: '/sbin/init' };
     expect(above({ name: 'bash' }, { name: 'gnome-terminal-' }, INIT)).toEqual({ clients: [], complete: true });

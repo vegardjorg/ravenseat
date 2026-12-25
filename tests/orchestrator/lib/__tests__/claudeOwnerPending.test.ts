@@ -10,7 +10,12 @@ import path from 'node:path';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 
 const require = createRequire(import.meta.url);
-const { ownerPending, isQueueStep, isQueueAgent, ackReason, ackMode, ACK_REMIND_LINE } = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending.js');
+const { ownerPending, midTurnOwnerMessages, isQueueStep, isQueueAgent, ackReason, ackMode, ACK_REMIND_LINE } = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending.js');
+// The loop's own prompt, as `ravenseat rescue on` prints it.
+const LOOP: string = require('../../../../plugin/scripts/orchestrator/lib/rescuePulse.js').loopLines({ cli: 'ravenseat' }).prompt;
+const AWAY_LOOP = 'Run `ravenseat pulse-check --agent --until 07:30`';
+// Owner messages that only quote the loop's command.
+const QUOTES = ['Stop, I saw pulse-check --until 18:00 run', 'Why does it run `ravenseat pulse-check --agent --until 07:30`?', `${AWAY_LOOP}\nand hold T-1`];
 // hook-env-ok: cleanEnvNoGit keeps VITEST and sets no log, so lib/guardLog.js testRunWithoutLog writes no row
 const HOOK = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-owner-first.mjs');
 
@@ -131,11 +136,31 @@ describe('ownerPending', () => {
     });
 
     it('H12: a loop prompt that runs pulse-check --until never holds, also with no CronCreate row in the tail', () => {
-      const P = 'Rescue pulse: go through docs/pulse-checklist.md in order. Run `ravenseat pulse-check --include-owner --until 2026-12-11T20:00Z` and act on its lines.';
-      expect(ownerPending([...base, q('2026-12-11T10:01:00Z', 'enqueue', P)].join('\n'), { now }).pending).toBe(false);
-      // Its dequeue takes nothing else when the enqueue row was cut off.
-      const t = [...base, q('2026-12-11T10:01:00Z', 'enqueue', 'Stopp')];
-      expect(ownerPending([...t, q('2026-12-11T10:01:20Z', 'dequeue', P)].join('\n'), { now })).toMatchObject({ pending: true, waiting: true, text: 'Stopp' });
+      for (const P of [LOOP, AWAY_LOOP]) {
+        expect(ownerPending([...base, q('2026-12-11T10:01:00Z', 'enqueue', P)].join('\n'), { now }).pending, P).toBe(false);
+        // Its dequeue takes nothing else when the enqueue row was cut off.
+        const t = [...base, q('2026-12-11T10:01:00Z', 'enqueue', 'Stopp')];
+        expect(ownerPending([...t, q('2026-12-11T10:01:20Z', 'dequeue', P)].join('\n'), { now })).toMatchObject({ pending: true, waiting: true, text: 'Stopp' });
+      }
+    });
+
+    it('a queued owner message that quotes the loop command holds, and it is not taken for the loop prompt', () => {
+      for (const text of QUOTES)
+        expect(ownerPending([...base, q('2026-12-11T10:01:00Z', 'enqueue', text)].join('\n'), { now }), text).toMatchObject({ pending: true, waiting: true, text });
+    });
+
+    it('a loop prompt in free words holds without its CronCreate row, since only the loop\'s own text is known, and not with it', () => {
+      const P = 'Run `ravenseat pulse-check --until 07:00` and act on it.';
+      const t = [...base, q('2026-12-11T10:01:00Z', 'enqueue', P)];
+      expect(ownerPending(t.join('\n'), { now })).toMatchObject({ pending: true, waiting: true, text: P });
+      const cron = J({ type: 'assistant', timestamp: '2026-12-11T09:00:00Z', message: { role: 'assistant', content: [{ type: 'tool_use', name: 'CronCreate', input: { cron: '*/5 * * * *', prompt: P } }] } });
+      expect(ownerPending([cron, ...t].join('\n'), { now }).pending).toBe(false);
+    });
+
+    it('a mid-turn owner message that quotes the loop command gets its receipt; the loop prompt gets none', () => {
+      const t = [tool('2026-12-11T10:00:00Z'), q('2026-12-11T10:01:00Z', 'enqueue')].join('\n');
+      for (const prompt of QUOTES) expect(midTurnOwnerMessages(t, { prompt, now }), prompt).toEqual([Date.parse('2026-12-11T10:01:00Z')]);
+      for (const prompt of [LOOP, AWAY_LOOP]) expect(midTurnOwnerMessages(t, { prompt, now }), prompt).toEqual([]);
     });
   });
 
@@ -225,10 +250,10 @@ describe('ownerPending', () => {
     });
 
     it('a queued_command attachment with a system or loop prompt never becomes the owner message', () => {
-      const P = 'Rescue pulse: go through docs/pulse-checklist.md in order. Run `ravenseat pulse-check --include-owner --until 2026-12-11T20:00Z` and act on its lines.';
       const sys = (prompt: string) => J({ type: 'attachment', timestamp: '2026-12-11T10:01:00Z', attachment: { type: 'queued_command', prompt, humanTurn: true } });
       const base = [owner('2026-12-11T10:00:00Z', 'go'), said('2026-12-11T10:00:10Z', 'ok')];
-      expect(ownerPending([...base, sys(P), tool('2026-12-11T10:02:00Z')].join('\n')).pending).toBe(false);
+      for (const P of [LOOP, AWAY_LOOP]) expect(ownerPending([...base, sys(P), tool('2026-12-11T10:02:00Z')].join('\n')).pending, P).toBe(false);
+      for (const text of QUOTES) expect(ownerPending([...base, sys(text), tool('2026-12-11T10:02:00Z')].join('\n')), text).toMatchObject({ pending: true, text });
       expect(ownerPending([...base, sys('<task-notification>\n<status>completed</status>\n</task-notification>')].join('\n')).pending).toBe(false);
       expect(ownerPending([...base, sys('Hva nå?')].join('\n'))).toMatchObject({ pending: true, text: 'Hva nå?' });
     });

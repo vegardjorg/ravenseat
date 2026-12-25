@@ -13,7 +13,7 @@
 //   - a fetch asked while one runs is kept and runs once after it (coalesced, as statRefetch did), also when the key
 //     changed meanwhile;
 //   - a part that fails keeps only its own error (the other parts draw as usual); o.done(failed) ends a round.
-// lazyPending(text) is the shared placeholder of a part on its way: a moving bar and the text (role status, busy); with
+// lazyPending(text) is the shared placeholder of a part on its way: a moving bar and the text (role status); with
 // prefers-reduced-motion a still bar and "Loading: ". Styled from the theme tokens through the element's own style and
 // the Web Animations API (the page's CSP allows no inline <style>, board.css is not needed).
 // stateAnswer(ask, have, query) is the polled state's side: it asks for what changed and puts it on the state the page has.
@@ -63,7 +63,7 @@ function lazyParts(o) {
     if (!answer?.unchanged) {
       entries[name] = { key, version: answer?.version ?? null, data: read(answer), updating, stale, error: null };
       o.draw(name, entries[name]);
-    } else if (have && (have.updating !== updating || have.stale?.error !== stale?.error || have.error)) {
+    } else if (have && (have.updating !== updating || have.stale?.error !== stale?.error || have.stale?.since !== stale?.since || have.error)) {
       have.updating = updating;
       have.stale = stale;
       have.error = null;
@@ -147,7 +147,7 @@ function lazyStill() {
 
 /**
  * The placeholder of a part on its way: a thin bar that moves (an indeterminate progress line) above `text`, role
- * status and aria-busy. With reduced motion the bar stands still and the text starts with "Loading: ". o.class: an
+ * status (no aria-busy: a screen reader may hold back a busy live region's text). With reduced motion the bar stands still and the text starts with "Loading: ". o.class: an
  * extra class on the block (Statistics keeps its stat-state line).
  */
 function lazyPending(text, o = {}) {
@@ -158,7 +158,7 @@ function lazyPending(text, o = {}) {
   if (track.style && bar.style) lazyLook(track, bar, still);
   return el(
     'div',
-    { class: o.class ? `lazy-pending ${o.class}` : 'lazy-pending', role: 'status', 'aria-busy': 'true' },
+    { class: o.class ? `lazy-pending ${o.class}` : 'lazy-pending', role: 'status' },
     track,
     el('p', { class: 'empty', text: still ? `Loading: ${text}` : text }),
   );

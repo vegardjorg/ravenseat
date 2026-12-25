@@ -109,6 +109,10 @@ export function tracksData(ctx) {
   /** The branch a task is built on: `branch` in the queue, otherwise <branchPrefix><id>. */
   const branchFor = (o) => o.branch ?? `${BRANCH_PREFIX}${o.id}`;
 
+  /** Where a task's work folder and result can be: its scratchpad, and the temp work root for the default one (SCRATCH-OUT-TEMP). */
+  const rootsOf = (o) => require('../../lib/scratchRoots.js').withWorkRoot([o.scratchpad], { folder: ctx.FOLDER, gitRoot: REAL.GIT_ROOT });
+  const reportOf = (o) => L.findTrackReport(o.id, rootsOf(o)).report;
+
   /** Commits ahead of baseBranch on the branch and the time of the last one (the same question queue.mjs asks). */
   function branchInfo(branch) {
     if (!BRANCH_PATTERN.test(branch)) return { exists: false, commits: 0, lastCommit: null };
@@ -158,7 +162,7 @@ export function tracksData(ctx) {
     try {
       list = L.noAgentTracks(queue, {
         worktreeBranches: new Set(G.readWorktrees(gitRead).map((w) => w.branch).filter(Boolean)),
-        reportOf: (o) => L.findTrackReport(o.id, o.scratchpad ? [o.scratchpad] : []).report,
+        reportOf,
         rows: () => {
           try {
             return agentRowsFor(queue.tasks).rows;
@@ -369,7 +373,7 @@ export function tracksData(ctx) {
             lastActivity[o.id] = ACT.lastActivity({
               branch: o.branch,
               worktree: worktrees.find((w) => w.branch === o.branch)?.path ?? null,
-              trackDirs: o.scratchpad ? [path.join(o.scratchpad, o.id)] : [],
+              trackDirs: rootsOf(o).map((r) => path.join(r, o.id)),
               agents: agents.get(o.id) ?? null,
               findTranscript,
               git: gitRead,
@@ -378,7 +382,7 @@ export function tracksData(ctx) {
           list = L.silentTracks(queue, {
             worktreeBranches,
             lastActivity,
-            hasReport: (o) => L.reportSinceStart(o, L.findTrackReport(o.id, o.scratchpad ? [o.scratchpad] : []).report),
+            hasReport: (o) => L.reportSinceStart(o, reportOf(o)),
             now,
             limitMin,
             sleptMs: (from, to) => require('../../lib/sleepGap.js').sleptIn(require('../../lib/stuckSweep.js').readMemory(ctx.FOLDER), from, to),
@@ -417,7 +421,7 @@ export function tracksData(ctx) {
         const measures = {};
         const lastCommit = {};
         for (const o of candidates) {
-          if (skip.has(o.id) || L.reportSinceStart(o, L.findTrackReport(o.id, o.scratchpad ? [o.scratchpad] : []).report)) continue;
+          if (skip.has(o.id) || L.reportSinceStart(o, reportOf(o))) continue;
           const a = agents.get(o.id);
           const newest = [...(a?.agents ?? [])]
             .map((id) => findTranscript(id, { client: a?.clients?.get(id) ?? null }))

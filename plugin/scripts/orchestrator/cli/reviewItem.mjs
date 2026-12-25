@@ -98,7 +98,8 @@ const FIXED_LINE = new RegExp(`^(?:[-*]\\s+)?FIXED:\\s*(${KEY}(?:\\s*,\\s*${KEY}
 /**
  * FR-157: the item keys a reviewer's answer names as fixed, from its `FIXED: <key>, <key>` lines (lib/deltaReview.js asks
  * for them). A line with anything else on it ("partly", "all of them", a range) names nothing, and a line inside a code
- * fence is a quote, not the reviewer's word. Pure.
+ * fence is a quote, not the reviewer's word. A key another FIXED line names with an unclear note (fixedNames) is not named
+ * as fixed: the reviewer said both. Pure.
  * @param {string|null|undefined} answer @returns {string[]} lower case
  */
 export function fixedKeys(answer) {
@@ -107,6 +108,7 @@ export function fixedKeys(answer) {
     const m = FIXED_LINE.exec(line);
     if (m) for (const k of m[1].split(',')) out.add(k.trim().toLowerCase());
   }
+  for (const { name, clear } of fixedNames(answer)) if (!clear) out.delete(name);
   return [...out];
 }
 
@@ -174,15 +176,21 @@ export function withShortNames(o, reports) {
     const keysOf = (x) => [x.key, ...(x.also ?? [])].map((k) => String(k).toLowerCase());
     const own = (k) => k.startsWith(`${type}#`);
     const codeOf = (k) => k.slice(k.indexOf(':') + 1);
-    const fixed = [];
-    for (const { name, clear } of r.report.names) {
+    const asked = r.report.names.map(({ name, clear }) => {
       const whole = name.includes('#');
       const isIt = (k) => (whole ? k === name : own(k) && codeOf(k) === name);
       // Another client's or a repeated run's L1 has a prefix in its code (codex-L1): it only makes the short name unclear.
       const near = (k) => isIt(k) || (!whole && own(k) && codeOf(k).endsWith(`-${name}`));
-      const hits = (o.review_items ?? []).filter((x) => keysOf(x).some(near));
+      return { name, clear, whole, isIt, hits: (o.review_items ?? []).filter((x) => keysOf(x).some(near)) };
+    });
+    // Every key a doubt can mean, collected first: the order and the spelling (short or whole) of the names do not matter.
+    const doubted = new Set(asked.filter((n) => !n.clear).flatMap((n) => n.hits.flatMap(keysOf)));
+    const fixed = new Set((r.report.fixed ?? []).filter((k) => !doubted.has(k)));
+    const notFixed = [];
+    for (const { name, clear, whole, isIt, hits } of asked) {
       if (!hits.some((y) => y.status === 'open')) continue;
       const [x] = hits;
+      if (clear && hits.length === 1 && keysOf(x).some((k) => doubted.has(k))) continue; // the doubt's own line says it
       const why =
         hits.length > 1
           ? `it can mean ${hits.map((y) => `${y.key}${y.status === 'open' ? '' : ' (closed)'}`).join(' or ')}`
@@ -198,10 +206,13 @@ export function withShortNames(o, reports) {
                   : x.late
                     ? `${x.key} came after that review began`
                     : null;
-      if (why) left.push({ type: r.type, name, why });
-      else fixed.push(x.key.toLowerCase());
+      if (why) notFixed.push({ name, why, hits });
+      else fixed.add(x.key.toLowerCase());
     }
-    if (fixed.length) named.set(r, { ...r, report: { ...r.report, fixed: [...(r.report.fixed ?? []), ...fixed] } });
+    // A line only for a name with an open item that no other name says is fixed.
+    const open = (y) => y.status === 'open' && !keysOf(y).some((k) => fixed.has(k));
+    for (const { name, why, hits } of notFixed) if (hits.some(open)) left.push({ type: r.type, name, why });
+    named.set(r, { ...r, report: { ...r.report, fixed: [...fixed] } });
   }
   return { reports: (reports ?? []).map((r) => named.get(r) ?? r), left };
 }
@@ -972,11 +983,11 @@ function toBatch(id, keys) {
       const items = keys.map((k) => RI.findItem(o, k).item);
       // FR-150: the rest task may have been packed (cancelled) or started since it was picked; never defer into it then.
       const err =
-        restTaskRefusal(t) ??
+        restTaskRefusal(t, items.length) ??
         (RI.addRestSource(t, id, items).inMission
           ? null
           : L.addToBonus(t, RI.bonusText(id, items), new Date().toISOString(), bonusFacts(items)));
-      if (err) die(`Not closed: could not add to ${target} (${err}).`);
+      if (err) die(`Not closed: could not add to ${target} (${err}). The findings stay open on ${id}; run the step again.`);
       if (fromRest) RI.markRestOfRest(t);
     } else {
       // `add` takes no remarks from its caller, so the review-grants of a new rest task are recorded here.
@@ -1005,12 +1016,13 @@ function toBatch(id, keys) {
 /**
  * FR-150: why a picked rest task can no longer take deferred items, or null when it can. Only a rest task still waiting
  * or proposed takes them; one packed, cancelled, started or done since it was picked is refused, so its items are never
- * lost in a batch that already ran or never runs. Pure.
- * @param {{ status?: string }|null|undefined} t @returns {string|null}
+ * lost in a batch that already ran or never runs. One held, parked or filled since then has no room for `incoming` more
+ * (lib/reviewItems.js restClosed, the rule of the pick). Pure.
+ * @param {{ status?: string }|null|undefined} t @param {number} [incoming] @returns {string|null}
  */
-export function restTaskRefusal(t) {
+export function restTaskRefusal(t, incoming = 0) {
   if (!t) return 'gone';
-  return ['waiting', 'proposed'].includes(t.status) ? null : `it is ${t.status} now; run the step again for a new rest task`;
+  return ['waiting', 'proposed'].includes(t.status) ? RI.restClosed(t, incoming) : `it is ${t.status} now; run the step again for a new rest task`;
 }
 
 /**

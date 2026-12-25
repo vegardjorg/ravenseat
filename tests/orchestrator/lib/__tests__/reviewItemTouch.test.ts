@@ -128,6 +128,11 @@ describe('restTaskRefusal (FR-150 defer guard)', () => {
     const R = await load();
     expect(R.restTaskRefusal({ status: 'waiting' })).toBeNull();
     expect(R.restTaskRefusal({ status: 'proposed' })).toBeNull();
+    // The room, park and hold rules of the pick (lib/reviewItems.js restClosed) are asked again, for the findings that come.
+    const mission = Array.from({ length: 14 }, (_, i) => `- reviewer#1:L${i + 1} x.ts:1 item`).join('\n');
+    expect(R.restTaskRefusal({ status: 'waiting', mission }, 1)).toBeNull();
+    expect(R.restTaskRefusal({ status: 'waiting', mission }, 2)).toBe('it holds 14 of at most 15 findings');
+    expect(R.restTaskRefusal({ status: 'waiting', hold: { from: '2026-12-01T00:00:00.000Z', reason: 'leave it' } }, 1)).toBe('it is held (leave it)');
   });
 });
 

@@ -241,6 +241,7 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
       at('BOTH', { code: 'owner-question' }, { waiting_on: ['Q-OLD', 'Q1'] }),
       at('TRACK', { code: 'track-question', registered: ['Q-OLD', 'Q2'] }),
       at('FREE', { code: 'track-question', registered: ['Q-OLD'], unfilled: 1 }),
+      at('HAND', { code: 'owner-question' }), // set by hand, no question: resume would leave it open
       at('SECRET', { code: 'secret-found', note: 'lib/a.ts:3' }, { waiting_on: ['Q1'] }),
       at('RED', { code: 'gate-red' }, { waiting_on: ['Q1'] }),
     ];
@@ -249,6 +250,7 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
       expect.stringMatching(/^open blocker owner-question; .* resolve Q1 --answer "\.\.\."$/),
       expect.stringMatching(/^open blocker track-question; .* resolve Q2 --answer "\.\.\."$/),
       expect.stringMatching(/^open blocker track-question; .* resume FREE --reason context --answer "\.\.\."$/),
+      expect.stringMatching(/^open blocker owner-question; .* unblock HAND$/),
       expect.stringMatching(/^open blocker secret-found \(lib\/a\.ts:3\); .* resume SECRET --reason fix$/),
       expect.stringMatching(/^open blocker gate-red; .* unblock RED$/),
     ]);
@@ -280,7 +282,10 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
  * Not covered (AM-1 review L2): the `launcher.command` setting and `supervise --auto-merge` on the parked
  * feat/extension-seams branch; autoMergeRefusal reads only tracks.launch, so that branch needs its own refusal.
  */
-function tick(tracks: object, { args: argsFor = null, drain = null, more = [], extra = {} }: { args?: string[] | null; drain?: object | null; more?: object[]; extra?: object } = {}) {
+function tick(
+  tracks: object,
+  { args: argsFor = null, drain = null, more = [], extra = {}, scratch = true, branch = null }: { args?: string[] | null; drain?: object | null; more?: object[]; extra?: object; scratch?: boolean; branch?: string | null } = {},
+) {
   const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-runonce-am-')));
   temps.push(folder);
   const repo = path.join(folder, 'repo');
@@ -291,6 +296,14 @@ function tick(tracks: object, { args: argsFor = null, drain = null, more = [], e
   fs.writeFileSync(path.join(repo, 'README.md'), 'init\n');
   git(['add', 'README.md']);
   git(['commit', '-q', '-m', 'init']);
+  if (branch) {
+    // A delivered branch: one commit with a.txt.
+    git(['switch', '-q', '-c', branch]);
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+    git(['add', 'a.txt']);
+    git(['commit', '-q', '-m', 'feat: a']);
+    git(['switch', '-q', 'main']);
+  }
   const queue = {
     tasks: [{ id: 'LAUNCHED-K', title: 'Launched', domain: 'core', class: 'K', status: 'review', branch: 'queue/LAUNCHED-K', waiting_on: [], attempts: [{ id: 'a1', launched: { mode: 'local' } }] }, ...more],
     question: {},
@@ -312,7 +325,7 @@ function tick(tracks: object, { args: argsFor = null, drain = null, more = [], e
     QUEUE_WAIT: 'off',
     TZ: 'UTC',
   });
-  const args = [QUEUE_MJS, 'run', '--once', ...(argsFor ?? ['--auto-merge', '--dry-run', '--json']), '--scratchpad', path.join(folder, 'scratch')];
+  const args = [QUEUE_MJS, 'run', '--once', ...(argsFor ?? ['--auto-merge', '--dry-run', '--json']), ...(scratch ? ['--scratchpad', path.join(folder, 'scratch')] : [])];
   return new Promise<{ code: number | null; out: string; folder: string }>((resolve) => {
     execFile(process.execPath, args, { cwd: repo, env, timeout: 90_000, encoding: 'utf8' }, (error, stdout, stderr) => {
       const code = error ? (typeof error.code === 'number' ? error.code : null) : 0;
@@ -443,6 +456,41 @@ describe('run --once --auto-merge --dry-run through the CLI (AM-1b)', { concurre
     };
     expect(await run('waiting')).toEqual({ code: 0, waits: [] });
     expect(await run('done')).toEqual({ code: 14, waits: ['CP-STAGE-K'] });
+  });
+
+  it('RUNONCE-FOLDER-1: without --scratchpad fill gets none, so a restarted task keeps its saved folder; a named one is passed on', async () => {
+    const own = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-runonce-own-')));
+    temps.push(own);
+    const task = { id: 'AGAIN-K', title: 'Again', domain: 'other', class: 'K', status: 'waiting', mission: 'Text.', value: 5, waiting_on: [], depends_on: [], owned_files: ['a.txt'], scratchpad: own };
+    const run = async (scratch: boolean) => {
+      const r = await tick({}, { args: ['--no-launch', '--json'], extra: { tasks: [task] }, scratch });
+      const queue = JSON.parse(fs.readFileSync(path.join(r.folder, 'queue.json'), 'utf8'));
+      const again = queue.tasks.find((o: { id: string }) => o.id === 'AGAIN-K');
+      expect(again.status, r.out).toBe('running');
+      return { r, saved: path.resolve(again.scratchpad) };
+    };
+    const plain = await run(false);
+    expect(plain.saved).toBe(own);
+    expect(fs.existsSync(path.join(own, 'prompt-AGAIN-K.md'))).toBe(true);
+    expect(fs.existsSync(path.join(plain.r.folder, 'run-once'))).toBe(false);
+    const named = await run(true);
+    expect(named.saved).toBe(path.join(named.r.folder, 'scratch'));
+    expect(fs.existsSync(path.join(named.r.folder, 'scratch', 'prompt-AGAIN-K.md'))).toBe(true);
+  });
+
+  it('RUNONCE-FOLDER-1: without --scratchpad receive gets none, so the review package goes in the task\'s saved folder', async () => {
+    const own = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-runonce-own-')));
+    temps.push(own);
+    fs.mkdirSync(path.join(own, 'DONE-K'));
+    fs.writeFileSync(path.join(own, 'DONE-K', 'track-result.md'), 'RESULT status=DONE branch=queue/DONE-K head=abc1234 commits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-\n');
+    const task = { id: 'DONE-K', title: 'Done', domain: 'other', class: 'K', status: 'running', mission: 'Text.', value: 5, waiting_on: [], depends_on: [], owned_files: ['a.txt'], started: '2026-01-01T00:00:00.000Z', branch: 'queue/DONE-K', scratchpad: own };
+    const r = await tick({}, { args: ['--no-launch', '--json'], extra: { tasks: [task] }, scratch: false, branch: 'queue/DONE-K' });
+    const summary = JSON.parse(r.out.slice(r.out.indexOf('{'), r.out.lastIndexOf('}') + 1));
+    expect(summary.received, r.out).toEqual([{ id: 'DONE-K', ok: true }]);
+    const queue = JSON.parse(fs.readFileSync(path.join(r.folder, 'queue.json'), 'utf8'));
+    expect(path.resolve(queue.tasks[0].scratchpad)).toBe(own);
+    expect(fs.existsSync(path.join(own, 'rev-DONE-K'))).toBe(true);
+    expect(fs.existsSync(path.join(r.folder, 'run-once'))).toBe(false);
   });
 
   // KS-S7-REST-1 (STALL-1 review L1): run --once itself on a drained queue, not stopped earlier by the stale path.

@@ -13,7 +13,7 @@
 // The real builder on a temporary data folder; no server and no process is started.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
-import { mkdtempSync, writeFileSync, rmSync, appendFileSync, utimesSync } from 'fs';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync, appendFileSync, utimesSync } from 'fs';
 import { dirname, join } from 'path';
 import { tmpdir } from 'os';
 import {
@@ -24,6 +24,9 @@ import {
   STAT_PART_NEEDS,
   STAT_STEPS,
 } from '../../../../plugin/scripts/orchestrator/queue-board/data/statistics.mjs';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const QARCH = require('../../../../plugin/scripts/orchestrator/lib/queueArchive.js') as { archiveFile: (folder: string) => string };
 
 const made: string[] = [];
 afterAll(() => {
@@ -353,6 +356,21 @@ describe('statisticsPart: the last result at once, a fresh one in the background
     expect(got).not.toBe('waited');
     expect(got.data.windowDays).toBe(14);
     st.resetStatistics();
+  });
+
+  it('an archive that cannot be read: the summary has its figures and says so; no archive or a good one says nothing', async () => {
+    const summary = async (prepare: (archive: string) => void) => {
+      const { st, file } = build();
+      prepare(QARCH.archiveFile(dirname(file)));
+      return (await st.statisticsPart(14, 'summary')).data;
+    };
+    for (const prepare of [(f: string) => writeFileSync(f, '{ not json'), (f: string) => mkdirSync(f)]) {
+      const d = await summary(prepare);
+      expect(d.archiveUnread).toBe(true);
+      expect(d.keyFigures).toHaveProperty('inOut');
+    }
+    expect(await summary(() => {})).not.toHaveProperty('archiveUnread');
+    expect(await summary((f) => writeFileSync(f, JSON.stringify({ tasks: [] })))).not.toHaveProperty('archiveUnread');
   });
 
   it('no queue.json at all: the parts are built on an empty queue', async () => {

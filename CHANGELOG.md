@@ -75,6 +75,16 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A message of yours that also holds a loop prompt, or quotes its command, is read before a push, so a stop in it is seen.
 - `run --once --auto-merge` prints a HELD line with the reason also for a review task it skips for a partial delivery, an open blocker or an unanswered question; a heavy-run slot is freed also when its holder file is busy during the release; and a failed time log write after an automatic park or continue is said.
 - A checkpoint question is counted as waiting on you, and tells you, only once its first part is done, and a change to many plans at once is one save with one undo.
+- `tidy --scratch` also removes the old work folders in the temp folder, and the board, `takeover` and the stop hook see a result there before it is copied.
+- The settings reference shows the defaults the code uses (`merge.partialStop`, `wiring.stop` and `locks` were out of date), and a test now names a setting whose default differs.
+- Combined tasks keep the rules of their parts: a folded part's acceptance criteria give the gap review, and a pack is not auto-accepted when it holds an inspection proposal or a task whose auto-accept you undid.
+- Statistics no longer shows the loading bar over figures that are already there, updates the time of figures that could not be refreshed, says so when the archive cannot be read, and its loading text is no longer marked busy for screen readers.
+- A long `ravenseat test` from a track waits in short steps instead of being cut off, a mission's Verify line runs the tests through `ravenseat heavy`, and `ravenseat help plan` names `plan cleanup`.
+- A message from you that quotes the loop command is no longer taken for the loop's own prompt, and `pick` works again after a worktree folder was deleted by hand.
+- A hook that passes its time limit is ended together with everything it started, and on Windows a gate program written as `./name` that cmd cannot start is reported as a gate that cannot start, not as a red gate.
+- With the `slack` plugin, one thread that never loads or one question Slack refuses no longer delays your answers in the other threads.
+- One Linear issue that always fails no longer holds back the ones after it: they are updated in the same round, and `hooks.log` names the one that fails after 5 tries.
+- After a fix round, changes git cannot read give the reviewers the whole diff instead of an empty one; a deferred finding whose rest task was just parked, held or filled stays open with one clear line; a finding a reviewer names as both fixed and doubtful stays open; the owner messages given back after a compaction are only the owner's own, also when Claude Code put a reminder first.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
@@ -107,6 +117,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Receive says earlier what would cost a round later: reviewers are told the track's worktree and never to switch branch in the main folder, an automatic receive starts no reviewers when the branch has moved, and a raised ratchet baseline gets a line before the merge.
 - The Learn lessons only tell what a feature does, without a question at the end, and in a narrow window each step points at something the screen shows; the demo banner no longer covers the top of the help panel.
 - With no `--scratchpad`, mission prompts, review packages and results are kept in the queue data folder, so a reboot or a temp cleanup no longer deletes them.
+- `jira-sync` 1.2.0 makes no issue for a task the plugin `jira` imported, and a warning shows when both are on.
+- The Jira plugin says more clearly why it could not reach Jira or move an issue, names the status it chose when there were several, waits as long as Jira's rate limit asks, and its setup steps have no gaps.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive
@@ -128,6 +140,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A Codex or Antigravity session can no longer give your approval: owner calls, plugin powers and settings that weaken a guard are refused there, and you give them on the board or in your own terminal.
 - A Codex or Antigravity session can no longer share the queue files through a check, let agents read a no-read path again, set a key finding aside or write your name in a command's JSON, and after `orchestrator stop` a program nobody can place does not become the Claude Code host or make your calls.
 - A devil's advocate answer with an objection line that cannot be read is refused instead of losing that objection, and the check of who last ran the orchestrator also looks in the project's own checkout.
+- An Antigravity session can no longer record itself as Claude Code, also when its sandbox hides the process list, and `ravenseat orchestrator programs` says so when it finds no program above it
+- `receive` keeps its record of copied plan files in the queue data folder, where a track's file tools cannot change it, and refuses a link in its place.
 
 ### Added
 - A hook can be a plugin in its own folder with a title, version, events and the environment names it needs; `ravenseat plugins` lists them and turns them on and off, and `ravenseat hooks --help` now answers.
@@ -170,6 +184,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Ask "be critical" or "give me a second opinion" before something is built and get one short look with one recommendation; it runs only when you ask, and a devil's advocate may now answer with one to three objections.
 - Four short lessons on the board (your first task, Decisions, questions, review and push), opened from the help, the empty queue or the demo offer.
 - `ravenseat instructions` names each `@` import whose file is missing or cannot be read, and the guide says when a project needs more setup.
+- The plugin `slack` sends each owner question to Slack and takes your reply in its thread as your answer; it also says when the queue is idle
+- The plugin `jira` turns a Jira Cloud issue with a label into a proposed task that you accept, and moves the issue to in progress and done with the task.
+- The plugin `discord` sends you each owner question as a direct message and takes your reply to it as your answer, and the plugin `ntfy` can send the question with its choices to your phone when you turn that on
 
 ## 0.34.0 (2026-12-22)
 

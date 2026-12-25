@@ -7,7 +7,7 @@
 // =============================================================
 import { describe, expect, it } from 'vitest';
 
-type Run = { command: string; exit: number | null; output: string; timedOut?: boolean };
+type Run = { platform?: string; command: string; exit: number | null; output: string; timedOut?: boolean };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const GB = require('../../../../plugin/scripts/orchestrator/lib/gateBroken.js') as {
   on: (c: unknown) => boolean;
@@ -15,7 +15,7 @@ const GB = require('../../../../plugin/scripts/orchestrator/lib/gateBroken.js') 
   missingPrograms: (t: string) => string[];
   cannotRun: (r: Run) => string | null;
   logSections: (t: string) => { command: string; exit: number | null; output: string }[];
-  candidates: (t: string, commands: string[]) => { command: string; program: string }[];
+  candidates: (t: string, commands: string[], platform?: string) => { command: string; program: string }[];
   questionId: (id: string, hash: string) => string;
   verdict: (x: {
     id: string;
@@ -23,6 +23,7 @@ const GB = require('../../../../plugin/scripts/orchestrator/lib/gateBroken.js') 
     baseRuns: Record<string, { exit: number | null; output: string; timedOut?: boolean }>;
     setupHash: string;
     now?: string;
+    platform?: string;
   }) => null | { commands: string[]; program: string; setup_hash: string; question: string };
 };
 
@@ -64,6 +65,39 @@ describe('gateBroken', () => {
     ).toBeNull();
     expect(GB.cannotRun({ command: 'deno test', exit: 0, output: 'sh: 1: deno: not found' })).toBeNull();
     expect(GB.cannotRun({ command: 'deno test', exit: null, output: 'sh: 1: deno: not found', timedOut: true })).toBeNull();
+  });
+
+  // cmd.exe ends the program's name at the first slash, so for ./check.sh it names only the dots.
+  const cmdSays = (name: string) => `'${name}' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n`;
+
+  it('a ./ gate program that cmd cannot start is a gate that cannot start, on the tip and on the base', () => {
+    expect(GB.cannotRun({ platform: 'win32', command: './check.sh --all', exit: 1, output: cmdSays('.') })).toBe('check.sh');
+    expect(GB.cannotRun({ platform: 'win32', command: './bin/check.sh && npm test', exit: 1, output: cmdSays('.') })).toBe('check.sh');
+    expect(GB.cannotRun({ platform: 'win32', command: '../tools/check.sh', exit: 1, output: cmdSays('..') })).toBe('check.sh');
+    // Written with a backslash, cmd names the whole path.
+    expect(GB.cannotRun({ platform: 'win32', command: '.\\check.cmd', exit: 1, output: cmdSays('.\\check.cmd') })).toBe('check');
+    const log = `===== ./check.sh (exit 1, 0 s) =====\n${cmdSays('.')}\n===== npm test (exit 0, 1 s) =====\nok\n`;
+    const found = GB.candidates(log, ['./check.sh', 'npm test'], 'win32');
+    expect(found).toEqual([{ command: './check.sh', program: 'check.sh' }]);
+    expect(GB.verdict({ id: 'T1', found, baseRuns: { './check.sh': { exit: 1, output: cmdSays('.') } }, setupHash: HASH, platform: 'win32' })).toMatchObject({ program: 'check.sh' });
+  });
+
+  it('a red gate whose output only holds cmd\'s words about a dot is still a red gate', () => {
+    // The program ran and printed the sentence among its own lines (a test of another command).
+    expect(GB.cannotRun({ platform: 'win32', command: './check.sh', exit: 1, output: `1 test failed\n${cmdSays('.')}` })).toBeNull();
+    expect(GB.cannotRun({ platform: 'win32', command: './check.sh', exit: 1, output: `${cmdSays('.')}1 test failed\n` })).toBeNull();
+    // Another first program: the sentence is about something it started.
+    expect(GB.cannotRun({ platform: 'win32', command: 'npm test', exit: 1, output: cmdSays('.') })).toBeNull();
+    expect(GB.cannotRun({ platform: 'win32', command: 'node ./check.js', exit: 1, output: cmdSays('.') })).toBeNull();
+    expect(GB.cannotRun({ platform: 'win32', command: './check.sh', exit: 1, output: cmdSays('..') })).toBeNull();
+    // cmd starts .\check.cmd, and a POSIX shell starts ./check.sh: the words come from the program itself.
+    expect(GB.cannotRun({ platform: 'win32', command: '.\\check.cmd', exit: 1, output: cmdSays('.') })).toBeNull();
+    expect(GB.cannotRun({ platform: 'linux', command: './check.sh', exit: 1, output: cmdSays('.') })).toBeNull();
+    // Another part of the line decides the exit code, and it can be red without a word.
+    for (const command of ['./check.sh & node quiet.js', './check.sh || node quiet.js', './check.sh | node quiet.js'])
+      expect(GB.cannotRun({ platform: 'win32', command, exit: 1, output: cmdSays('.') }), command).toBeNull();
+    expect(GB.cannotRun({ platform: 'win32', command: './check.sh', exit: 0, output: cmdSays('.') })).toBeNull();
+    expect(GB.cannotRun({ platform: 'win32', command: './check.sh', exit: null, output: cmdSays('.'), timedOut: true })).toBeNull();
   });
 
   it('reads the first run of each command from the gate log, not the rerun', () => {

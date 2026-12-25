@@ -1041,23 +1041,27 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
 
     // FIX-REVIEW-1812B-1 (finding 8): the tiles land first; a later part redraws and drops the button again.
     it('in parts: the focus comes back after each part redraw until the last part of the window is in', () => {
-      const part = (days: number) => ({ days, version: 'v', data: { x: 1 }, updating: false });
+      const part = (days: number, updating = false) => ({ days, version: 'v', data: { x: 1 }, updating });
       saved.set('queue-board-stat-days', '14');
       t.stat = { data: { x: 1 }, version: 'v14', error: null, parts: Object.fromEntries(['summary', 'cost', 'flow', 'quality', 'machine'].map((n) => [n, part(14)])) } as any;
       click(all(S.statHead(), (x) => x.attr['data-days'] === '28')[0]);
       const focused: string[] = [];
       const root = { querySelector: (sel: string) => ({ focus: () => focused.push(sel) }) };
       doc.activeElement = body;
-      const land = (name: string) => {
-        (t.stat as any).parts[name] = part(28);
+      const land = (name: string, updating = false) => {
+        (t.stat as any).parts[name] = part(28, updating);
         t.stat.version = 'v28';
         S.refocusWindow(root);
       };
-      for (const n of ['cost', 'summary', 'flow', 'quality', 'machine']) land(n);
-      expect(focused).toEqual(Array(5).fill('.stat-window [data-days="28"]'));
+      // The last one lands as an older answer first (updating): its refresh redraws the page once more.
+      for (const n of ['cost', 'summary', 'flow', 'quality']) land(n);
+      land('machine', true);
+      expect(focused).toHaveLength(5);
+      land('machine');
+      expect(focused).toEqual(Array(6).fill('.stat-window [data-days="28"]'));
       // Every part is in: the pick is let go.
       S.refocusWindow(root);
-      expect(focused).toHaveLength(5);
+      expect(focused).toHaveLength(6);
       t.stat = { data: { x: 1 }, version: 'v1', error: null };
     });
 
@@ -1522,14 +1526,14 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       expect(S.statLoading()).toBeNull();
     });
 
-    it('statLoading: gone in the same render the chosen window part arrives; stays while it is another window or updating', () => {
+    it('statLoading: gone in the same render the chosen window part arrives; stays while it is another window, not while it is refreshed', () => {
       saved.set('queue-board-stat-days', '28');
       const tab = S.statTabNow();
       const part = (days: number, updating = false) => ({ days, version: 'v', data: { x: 1 }, updating });
       t.stat = { data: data(), version: 'v1', error: null, parts: { summary: part(28), [tab]: part(14) } };
       expect(text(S.statLoading())).toBe('Fetching the 28-day figures …');
       t.stat.parts[tab] = part(28, true);
-      expect(S.statLoading()).not.toBeNull();
+      expect(S.statLoading()).toBeNull();
       t.stat.parts[tab] = part(28);
       expect(S.statLoading()).toBeNull();
       // Another tab still on its way holds no bar: only the tiles and the chosen tab count.
@@ -1538,6 +1542,16 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       expect(S.statWaiting(null, 28, tab, null)).toBe(true);
       expect(S.statWaiting(null, 28, tab, 'v1')).toBe(false);
       t.stat = { data: { x: 1 }, version: 'v1', error: null };
+    });
+
+    it('statWaiting: a part that is missing, has no data or is for other days is waited for; one being refreshed is not', () => {
+      const part = (days: number, updating = false) => ({ days, version: 'v', data: { x: 1 }, updating });
+      expect(S.statWaiting({ summary: part(14, true), cost: part(14, true) }, 14, 'cost', 'v')).toBe(false);
+      expect(S.statWaiting({ summary: part(14) }, 14, 'cost', 'v')).toBe(true);
+      expect(S.statWaiting({ summary: part(14), cost: { ...part(14, true), data: null } }, 14, 'cost', 'v')).toBe(true);
+      expect(S.statWaiting({ summary: part(14), cost: part(14) }, 7, 'cost', 'v')).toBe(true);
+      expect(S.statWaiting({ summary: part(7), cost: part(14, true) }, 7, 'cost', 'v')).toBe(true);
+      expect(S.statWaiting({ summary: part(7), cost: part(7) }, 7, 'cost', 'v')).toBe(false);
     });
 
     it('statLoading: a failed fetch or refresh replaces the bar with its error line, never a bar spinning on', () => {

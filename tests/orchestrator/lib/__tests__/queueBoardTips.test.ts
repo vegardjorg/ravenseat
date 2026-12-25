@@ -1762,6 +1762,10 @@ describe('The Statistics chart cards', () => {
         const bare = { windowDays: 14 };
         expect(T.qualitySectionOf(bare).textContent).toContain('No flow figures, findings or gate runs yet.');
         expect(T.machineSectionOf(bare).textContent).toContain('No machine readings in the window yet.');
+        // Still loading: a status without aria-busy, which can silence a screen reader (as lazyPending).
+        const loading = T.efficiencySectionOf(null);
+        expect(loading.querySelector('[role="status"]')!.textContent).toBe('Fetching the cost detail …');
+        expect(loading.outerHTML).not.toContain('aria-busy');
         expect(T.efficiencySectionOf(null, 'boom').textContent).toContain('Could not build the cost detail: boom');
         expect(T.efficiencySectionOf({ sections: { efficiency: { error: 'x' } } }).textContent).toContain('Could not build the cost detail: x');
         expect(T.efficiencySectionOf({ sections: { efficiency: { empty: true, days: 28 } } }).textContent).toContain('No task accepted');
@@ -2004,8 +2008,25 @@ describe('The Statistics chart cards', () => {
         expect(T.statFocusLine(s)?.textContent).toBe(T.statFocusLine(d)?.textContent);
       });
 
-      // STATS-THINKING-BOX-1: a rebuild is the one bar under the window buttons (a status), no second "Updating" line.
-      it('an answer that is being rebuilt shows the one loading bar (a status, not an alert) over the last figures', () => {
+      it('figures for the chosen window that are being rebuilt: no loading bar and no "Updating" line over them', () => {
+        const p = { ...part('summary'), updating: true };
+        const root = draw({ parts: { summary: p, cost: { ...part('cost'), updating: true } }, data: p.data, version: p.version });
+        expect(root.querySelector('.stat-loading')).toBeNull();
+        expect(root.textContent).not.toContain('Updating');
+        expect(root.querySelectorAll('.keyFigures .tile')).toHaveLength(5);
+      });
+
+      it('an archive that could not be read: the figures and one line that says old tasks are missing; else no line', () => {
+        const at = (d: any) => draw({ parts: { summary: part('summary', d), cost: part('cost', d) }, data: statPart(d, 'summary'), version: 'v' });
+        const root = at({ ...data(), archiveUnread: true });
+        expect(root.querySelectorAll('.keyFigures .tile')).toHaveLength(5);
+        expect(root.textContent!.split('The archive could not be read').length - 1).toBe(1);
+        expect(root.textContent).toContain('old tasks are missing');
+        expect(at(data()).textContent).not.toContain('archive could not be read');
+      });
+
+      // STATS-THINKING-BOX-1: a tab still on its way is the one bar under the window buttons (a status), no second line.
+      it('the chosen tab is still missing: the one loading bar (a status, not an alert) over the last figures', () => {
         const p = { ...part('summary'), updating: true };
         const root = draw({ parts: { summary: p }, data: p.data, version: p.version });
         const lines = root.querySelectorAll('.stat-loading');

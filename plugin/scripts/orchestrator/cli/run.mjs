@@ -80,8 +80,8 @@ const MR = require('./lib/modelRouting.js');
 const TL = require('./lib/trackLauncher.js');
 const CLN = require('./lib/clientLaunch.js'); // CLIENT-LAUNCH-1: per-client launch (Codex/Antigravity next to Claude's agents)
 
-/** Builds a branch -> worktree map from `git worktree list --porcelain` once per batch. */
-function existingWorktreeMap() {
+/** Builds a branch -> worktree map from `git worktree list --porcelain` once per batch; `locked` gets the locked branches. */
+function existingWorktreeMap(locked = new Set()) {
   const byBranch = new Map();
   const raw = git(['worktree', 'list', '--porcelain']);
   if (!raw) return byBranch;
@@ -90,6 +90,7 @@ function existingWorktreeMap() {
     const wtLine = /^worktree\s+(.+)$/m.exec(block)?.[1]?.trim();
     const brLine = /^branch\s+refs\/heads\/(.+)$/m.exec(block)?.[1]?.trim();
     if (wtLine && brLine && path.resolve(wtLine) !== mainResolved) byBranch.set(brLine, wtLine);
+    if (brLine && /^locked\b/m.test(block)) locked.add(brLine);
   }
   return byBranch;
 }
@@ -1245,8 +1246,10 @@ function attemptFolderReady(attempt) {
  * OWNER-SHELL-1: where a hand run's worktree is or goes, read before the pick writes anything. A branch or worktree that
  * is already there is reused only at the attempt's base; anything else is `error`, one line, and nothing is picked.
  * A reused worktree with uncommitted changes gives `warn`, one line, never a stop: the old edits would mix into the run.
- * @returns {{ wt: string, add: string[] | null, error: string | null, warn?: string | null }} add: the git arguments that
- *   make it, null = reuse
+ * A worktree folder that was deleted by hand is still in git's list, and `git worktree add` refuses while it is: `clear`
+ * names that one record, removed after the pick. A locked record is an error: someone locked it on purpose.
+ * @returns {{ wt: string, add: string[] | null, clear?: string | null, error: string | null, warn?: string | null }} add: the
+ *   git arguments that make it, null = reuse
  */
 function handWorktree(id, branch, base) {
   const wt = TL.worktreePathFor(GIT_ROOT, id);
@@ -1255,14 +1258,25 @@ function handWorktree(id, branch, base) {
   const at = git(['rev-parse', '-q', '--verify', `refs/heads/${branch}^{commit}`]) || null;
   if (at && at !== base)
     return no(`branch ${branch} is at ${at.slice(0, 8)}, not at the base ${base.slice(0, 8)} (${BASE}); keep its work or remove the branch and its worktree, then pick again`);
-  const has = existingWorktreeMap().get(branch);
+  const locked = new Set();
+  const has = existingWorktreeMap(locked).get(branch);
   if (has && fs.existsSync(has)) {
     const st = spawnSync('git', ['-C', has, 'status', '--porcelain', '-z'], { encoding: 'utf8', timeout: CHILD_TIMEOUT_MS, windowsHide: true, maxBuffer: 1 << 26 });
     const what = st.status !== 0 ? 'could not be checked for uncommitted changes' : st.stdout.trim() ? 'has uncommitted changes, which the new run starts with' : null;
     return { wt: path.resolve(has), add: null, error: null, warn: what && `WARNING: ${id} reuses the worktree ${path.resolve(has)}, which ${what}.` };
   }
+  if (has) {
+    try {
+      fs.lstatSync(has);
+      return no(`the worktree ${has} of ${branch} cannot be read; fix or remove it, then pick again`);
+    } catch (e) {
+      // Only a folder that is truly gone may have its record cleared.
+      if (e?.code !== 'ENOENT' && e?.code !== 'ENOTDIR') return no(`the worktree ${has} of ${branch} cannot be read (${e?.code ?? e})`);
+    }
+    if (locked.has(branch)) return no(`the worktree folder ${has} is gone, but git has its record locked; if it is not coming back, run git worktree unlock "${has}", then pick again`);
+  }
   if (fs.existsSync(wt)) return no(`${wt} exists but is not the worktree of ${branch}; move or remove it, then pick again`);
-  return { wt, add: at ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '-b', branch, wt, base], error: null };
+  return { wt, clear: has ?? null, add: at ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '-b', branch, wt, base], error: null };
 }
 
 /**
@@ -1270,7 +1284,7 @@ function handWorktree(id, branch, base) {
  * pick itself, since `ravenseat` is not on PATH in the owner's own terminal. A step that fails ends pick with its exact
  * error; the task stays picked and what was made is left as it is.
  */
-function runHandSteps(o, { wt, add, scratch, head }) {
+function runHandSteps(o, { wt, add, clear = null, scratch, head }) {
   const run = (what, cmd, args, cwd) => {
     const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: CHILD_TIMEOUT_MS, killSignal: 'SIGKILL', windowsHide: true });
     if (r.status === 0) return r.stdout;
@@ -1280,6 +1294,8 @@ function runHandSteps(o, { wt, add, scratch, head }) {
   };
   if (add) {
     fs.mkdirSync(path.dirname(wt), { recursive: true });
+    // No --force: git itself refuses when the folder is back with changes, or the record was locked since the check.
+    if (clear) run('git worktree remove', 'git', ['worktree', 'remove', clear], GIT_ROOT);
     run('git worktree add', 'git', add, GIT_ROOT);
   }
   const work = workRootFor(scratch); // SCRATCH-OUT-TEMP: the prompt in the scratchpad, the work folder in temp by default
@@ -1394,10 +1410,10 @@ export function cmdPick() {
  * CLI steps are done here (runHandSteps); the adapter's line is the one step left, in the client. No client is started.
  * CLW-1: the line carries the attempt, its base and its own report path; receive refuses a report from another attempt.
  */
-function printHandRun(o, attempt, { wt, add, scratch, head }) {
+function printHandRun(o, attempt, { wt, add, clear, scratch, head }) {
   const adapter = adapterFor(o);
   const route = MR.resolveTaskRouting(o, CONFIG.models);
-  runHandSteps(o, { wt, add, scratch, head });
+  runHandSteps(o, { wt, add, clear, scratch, head });
   attemptFolderReady(attempt);
   const report = attempt.artifacts?.report ?? null;
   const line = adapter.startLine(
@@ -1893,7 +1909,7 @@ export function cmdResume() {
   const ownCauses = EROUTE.resumeCauses(fixTask, { from: fromList, cause: causeFlag });
   // FR-186: a class U round that can only correct a text asks no design question (doneCheck.js textOnlyCauses).
   const ahead = git(['rev-list', '--count', `${BASE}..${branch}`]);
-  const routeCauses = DC.textOnlyCauses(fixTask, queue, CONFIG, ownCauses, /^\d+$/.test(ahead ?? '') ? Number(ahead) : null, fixTask.class === 'U' ? DC.uncommittedFiles(branch, git) : null);
+  const routeCauses = DC.textOnlyCauses(fixTask, queue, CONFIG, ownCauses, /^\d+$/.test(ahead ?? '') ? Number(ahead) : null, fixTask.class === 'U' ? DC.uncommittedFiles(branch, git, queue.tasks) : null);
   const fixed = reason === 'fix' ? fixedByOwnReviewer(fixTask) : [];
   if (reason === 'fix' && !again) {
     const cap = DC.fixCap(fixTask, queue, CONFIG, { causes: routeCauses, fixed });

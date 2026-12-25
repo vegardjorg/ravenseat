@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "name": "slack",
+  "version": "1.0.0",
+  "title": "Answer the queue from a Slack thread",
+  "description": "sends each owner question to Slack as a message of its own, takes your reply in its thread as your answer, and says when the queue is idle (token from SLACK_BOT_TOKEN, place from SLACK_CHANNEL)",
+  "category": "notify",
+  "run": ["node", "index.mjs"],
+  "events": ["queue.idle", "question.opened", "question.answered"],
+  "needs": ["events.all", "poll"],
+  "poll": 15,
+  "timeoutSec": 45,
+  "env": [
+    { "name": "SLACK_BOT_TOKEN", "required": true, "help": "the bot token of your own Slack app (it starts with xoxb-)" },
+    { "name": "SLACK_CHANNEL", "required": true, "help": "your own member ID (U...) for a direct message, or the ID of a private channel (C... or G...)" }
+  ],
+  "wants": [{ "power": "owner-answer", "why": "your reply in the thread of a question counts as your answer" }]
+}

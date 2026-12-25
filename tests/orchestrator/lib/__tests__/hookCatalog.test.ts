@@ -434,6 +434,36 @@ describe('the linear plugin and the sample linear-sync (PLUGIN-LINEAR-1)', () =>
   });
 });
 
+describe('the slack plugin and the sample slack-queue-idle (PLUGIN-SLACK-1)', () => {
+  it('a warning shows on both when both are on, and neither is turned off', () => {
+    const { root, configFile } = project();
+    const env = { SLACK_WEBHOOK_URL: 'https://hooks.example.com/x', SLACK_BOT_TOKEN: 'fake-token', SLACK_CHANNEL: 'U1' };
+    expect(HC.enableSample('slack-queue-idle', { root, configFile, env }).lines.join('\n')).not.toMatch(/Clashes/);
+    const LINE = 'Clashes with slack-queue-idle, which is on too: both write to Slack. Keep one of them: ravenseat plugins disable slack-queue-idle, or ravenseat plugins disable slack.';
+    expect(HC.enableSample('slack', { root, configFile, env }).lines).toContain(LINE);
+    const { plugins } = HC.installedPlugins({ root, hooks: readConfig(configFile).hooks, env });
+    expect(plugins.map((p: { name: string; on: string[]; clash: { other: string } }) => [p.name, p.on, p.clash.other])).toEqual([
+      ['slack', ['queue.idle', 'question.opened', 'question.answered'], 'slack-queue-idle'],
+      ['slack-queue-idle', ['queue.idle', 'owner.needed'], 'slack'],
+    ]);
+  });
+});
+
+describe('the discord and ntfy plugins and their old samples (PLUGIN-DISCORD-1)', () => {
+  it.each([
+    ['discord', 'notify-discord', 'Discord'],
+    ['ntfy', 'ntfy-owner-needed', 'ntfy'],
+  ])('%s and %s: a warning shows on both when both are on, and neither is turned off', (plugin, sample, service) => {
+    const { root, configFile } = project();
+    const env = { NTFY_TOPIC: 'fake-topic', DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/fake', DISCORD_BOT_TOKEN: 'fake-token', DISCORD_USER_ID: '1' };
+    expect(HC.enableSample(sample, { root, configFile, env }).lines.join('\n')).not.toMatch(/Clashes/);
+    const line = `Clashes with ${sample}, which is on too: both write to ${service}. Keep one of them: ravenseat plugins disable ${sample}, or ravenseat plugins disable ${plugin}.`;
+    expect(HC.enableSample(plugin, { root, configFile, env }).lines).toContain(line);
+    const { plugins } = HC.installedPlugins({ root, hooks: readConfig(configFile).hooks, env });
+    expect(plugins.map((p: { name: string; on: string[]; clash: { other: string } }) => [p.name, p.on.length > 0, p.clash.other])).toEqual([[plugin, true, sample], [sample, true, plugin]]);
+  });
+});
+
 describe('the folder of a plugin in the environment of what it runs', () => {
   const UH = require(`${LIB}/userHooks.js`);
   const PP = require(`${LIB}/pluginPump.js`);
@@ -1032,6 +1062,21 @@ describe('team samples: linear-sync and jira-sync in the catalog', () => {
       expect(readConfig(configFile).hooks).toBeUndefined();
       expect(fs.existsSync(path.join(root, ...rel.split('/')))).toBe(true);
     }
+  });
+});
+
+describe('the jira plugin and the sample jira-sync (PLUGIN-JIRA-1)', () => {
+  it.each([['jira', 'jira-sync'], ['jira-sync', 'jira']])('a warning shows on both when both are on: %s first, then %s', (first, second) => {
+    const { root, configFile } = project();
+    const line = (name: string, other: string) => `Clashes with ${other}, which is on too: both write to Jira. Keep one of them: ravenseat plugins disable ${other}, or ravenseat plugins disable ${name}.`;
+    const clashes = (lines: string[]) => lines.filter((l) => l.startsWith('Clashes'));
+    const one = HC.enableSample(first, { root, configFile, env: JIRA_ENV });
+    expect(one.code, one.lines.join('\n')).toBe(0);
+    expect(clashes(one.lines)).toEqual([]);
+    expect(clashes(HC.enableSample(second, { root, configFile, env: JIRA_ENV }).lines)).toEqual([line(second, first)]);
+    const { plugins } = HC.installedPlugins({ root, hooks: readConfig(configFile).hooks, env: JIRA_ENV });
+    const shown = Object.fromEntries(plugins.map((p: { name: string }) => [p.name, clashes(HC.noticeLines(p))]));
+    expect(shown).toEqual({ jira: [line('jira', 'jira-sync')], 'jira-sync': [line('jira-sync', 'jira')] });
   });
 });
 

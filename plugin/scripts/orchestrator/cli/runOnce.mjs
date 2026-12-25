@@ -75,13 +75,15 @@ export function launchedHeld(config, tasks, ids) {
 
 /**
  * The command that ends an open blocker: the answer for an owner block (its first open question; free text the track
- * wrote has no question id, so the answer goes with a new round), a fix round for a possible secret, else unblock.
+ * wrote has no question id, so the answer goes with a new round), a fix round for a possible secret, else unblock. An
+ * owner-question block without an open question (set by hand) is unblocked too: resume closes only a track's own.
  */
 function blockStep(queue, o, block, open) {
   if (block.code === 'secret-found') return `${CLI} resume ${o.id} --reason fix`;
   if (!['track-question', 'owner-question'].includes(block.code)) return `${CLI} unblock ${o.id}`;
   const asked = [...(Array.isArray(block.registered) ? block.registered : []), ...open].find((id) => !(queue.resolved ?? []).includes(id));
-  return asked ? `${CLI} resolve ${asked} --answer "..."` : `${CLI} resume ${o.id} --reason context --answer "..."`;
+  if (asked) return `${CLI} resolve ${asked} --answer "..."`;
+  return block.code === 'track-question' ? `${CLI} resume ${o.id} --reason context --answer "..."` : `${CLI} unblock ${o.id}`;
 }
 
 /**
@@ -156,9 +158,11 @@ export function cmdRunOnce() {
   if (refusal) die(refusal, 1);
   const dryRun = a.includes('--dry-run');
   const noLaunch = a.includes('--no-launch');
-  // The default scratch lives in the queue's own data folder, never a fixed shared folder under the system temp.
-  const scratch = val('--scratchpad') ?? process.env.QUEUE_SCRATCHPAD ?? path.join(FOLDER, 'run-once');
-  fs.mkdirSync(scratch, { recursive: true });
+  // RUNONCE-FOLDER-1: the steps get a scratchpad only when this command was given one: a named one wins over the folder saved
+  // on each task, so a default passed on here moved every task the tick received or started (tests/guards/gate-42.test.mjs).
+  const scratch = val('--scratchpad') ?? process.env.QUEUE_SCRATCHPAD ?? null;
+  if (scratch != null) fs.mkdirSync(scratch, { recursive: true });
+  const named = scratch != null ? ['--scratchpad', scratch] : [];
 
   const lock = SUP.acquireTickLock(FOLDER);
   if (!lock.ok) {
@@ -218,7 +222,7 @@ export function cmdRunOnce() {
         summary.received.push({ id, dryRun: true });
         continue;
       }
-      const r = runStep(['receive', id, '--scratchpad', scratch], TIMEOUTS.receive);
+      const r = runStep(['receive', id, ...named], TIMEOUTS.receive);
       // A control file changed outside git while the track ran (lib/controlFiles.js): an unattended tick merges and
       // starts nothing more; the owner looks first.
       if (/CONTROL FILES CHANGED/.test(`${r.out} ${r.err}`)) summary.controlChanged.push(id);
@@ -255,7 +259,7 @@ export function cmdRunOnce() {
     // no fill step at all (STALL-1): fill would refuse with exit 15 anyway, and a stopped queue stays stopped.
     summary.drained = Boolean(L.drainOf(read()));
     if (!dryRun && !stopForOwner && !summary.drained) {
-      const fillArgs = ['fill', '--scratchpad', scratch, ...(noLaunch ? ['--no-launch'] : [])];
+      const fillArgs = ['fill', ...named, ...(noLaunch ? ['--no-launch'] : [])];
       const f = runStep(fillArgs, TIMEOUTS.fill);
       const m = /FILLED (\d+) track/.exec(f.out);
       if (m) summary.filled = Number(m[1]);

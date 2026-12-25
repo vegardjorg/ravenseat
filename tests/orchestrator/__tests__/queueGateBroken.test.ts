@@ -158,6 +158,17 @@ describe('ravenseat receive: the gate cannot run', () => {
     expect(r4.out).toContain('RESUME A-r1 (fix)');
   });
 
+  // Only cmd.exe reads ./name as the program '.'; a POSIX shell names the whole path.
+  it.runIf(process.platform === 'win32')('a ./ program cmd cannot start is the same owner question, with gates.mjs\'s own lines after its answer in the log', () => {
+    const p = project({ gates: { quick: ['./ravenseat-test-no-such-tool --check'] } });
+    p.report();
+    const r = p.run('receive', 'A');
+    expect(r.out).toContain('GATE CANNOT RUN');
+    expect(r.out).not.toContain('RESUME A-r1');
+    expect(r.code).toBe(8);
+    expect(p.find().gate_broken).toMatchObject({ program: 'ravenseat-test-no-such-tool' });
+  });
+
   it('"Cannot find module" from the track\'s own code stays a code failure: a fix round', () => {
     const p = project({ gates: { quick: [CODE_RED] } });
     p.report();

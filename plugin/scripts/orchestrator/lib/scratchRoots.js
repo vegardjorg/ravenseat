@@ -7,7 +7,8 @@
 // scratchpad (named, or saved on the task) is its own work root, as before.
 //
 // `at` is { folder: the queue data folder, gitRoot: the main tree } plus ownRunFolder's options.
-// Used by: cli/tracks.mjs, hook-after-compact.mjs. Tested in tests/orchestrator/lib/__tests__/scratchFolder.test.ts.
+// Used by: cli/tracks.mjs, hook-after-compact.mjs, hook-time.mjs, prepare-track.mjs, queue-takeover.mjs, lib/tidy.js,
+// queue-board/data/tracks.mjs. Tested in tests/orchestrator/lib/__tests__/scratchFolder.test.ts.
 // =============================================================
 'use strict';
 
@@ -75,6 +76,18 @@ function withWorkRoot(roots, at) {
   return list.some((r) => isDefaultScratch(r, at.folder)) ? [tempRunFolder({ ...at, make: false }), ...list].filter(Boolean) : list;
 }
 
+/**
+ * The roots where a round's prompt may be, for prepare-track, which is given the work root. With the default scratchpad
+ * (saved on the task, or `root` is the temp work root) only the data folder: every track can write in the work root, so a
+ * prompt there can be another track's. Otherwise the root itself, then the default scratchpad.
+ */
+function promptRoots(root, saved, at) {
+  const kept = defaultScratch(at.folder);
+  const work = tempRunFolder({ ...at, make: false });
+  const ours = isDefaultScratch(saved, at.folder) || (work != null && require('./projectRoot.js').samePath(root, work));
+  return ours ? [kept] : [root, kept];
+}
+
 /** The same path under another root, or null when `file` is not inside `from`. */
 function moved(file, from, to) {
   if (!file || !from || !to) return null;
@@ -82,14 +95,16 @@ function moved(file, from, to) {
   return rel && rel.split(path.sep)[0] !== '..' && !path.isAbsolute(rel) ? path.join(to, rel) : null;
 }
 
-/** The files keepCopies copies. The names match exactly, so no other file in the default scratchpad is written over. */
-const RESULT_FILES = ['track-result.md', 'handover.md'];
+/**
+ * The files keepCopies copies: the ones findTrackReport (lib/logic/resume.js) reads, report.md being the old name. The names
+ * match exactly, so no other file in the default scratchpad is written over.
+ */
+const RESULT_FILES = ['track-result.md', 'report.md', 'handover.md'];
 
 /** Is `file` a result file inside task `id`'s own folder under `from`: <id>/ or a fix round's <id>-r<N>/? */
 function ownResult(file, from, id) {
   const [folder, ...rest] = path.relative(path.resolve(from), path.resolve(file)).split(path.sep);
-  const own = folder === id || (folder.startsWith(`${id}-r`) && /^\d+$/.test(folder.slice(id.length + 2)));
-  return own && RESULT_FILES.includes(rest.at(-1));
+  return require('./logic/resume.js').trackFolderRound(folder, id) != null && RESULT_FILES.includes(rest.at(-1));
 }
 
 /**
@@ -124,4 +139,4 @@ function keepCopies(files, { id, from, to, fsImpl = fs }) {
   return warnings;
 }
 
-module.exports = { defaultScratch, isDefaultScratch, ownRunFolder, tempRunFolder, workRootFor, withWorkRoot, moved, keepCopies };
+module.exports = { defaultScratch, isDefaultScratch, ownRunFolder, tempRunFolder, workRootFor, withWorkRoot, promptRoots, moved, keepCopies };

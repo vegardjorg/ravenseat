@@ -618,7 +618,7 @@ describe('a failed git call is never read as no changes (FAULT-MERGE-1)', () => 
       failGit(p, args);
       const r = p.run('receive', 'A');
       expect(r.error, r.out).toContain(`A is not received: ${named}`);
-      expect(r.error).toContain('Nothing was done.');
+      expect(r.error).toMatch(new RegExp(`Nothing was done\\. Check it with ${named}\\S+, then run .* receive A again\\.`));
       expect(r.code).toBe(1);
       expect(r.out).not.toMatch(/GATES \(receive\)/);
       expect(p.find().status).toBe('running');
@@ -629,6 +629,27 @@ describe('a failed git call is never read as no changes (FAULT-MERGE-1)', () => 
     const ok = p.run('receive', 'A');
     expect(ok.code, ok.error + ok.out).toBe(0);
     expect(fs.existsSync(last)).toBe(false);
+  }, 120_000);
+
+  it('after a fix round, a delta git cannot read gives the reviewers the whole diff, never an empty one', () => {
+    const p = project({ class: 'D' }, { gates: { quick: [OK_GATE] } });
+    p.report(`${RES}\n\n# Report A\n`);
+    const first = p.run('receive', 'A');
+    expect(first.code, first.error + first.out).toBe(0);
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8')) as Queue;
+    expect(q.tasks[0].review_sha).toBe(p.g(['rev-parse', 'queue/A']));
+    Object.assign(q.tasks[0], { status: 'running', resumed: [{ reason: 'fix', round: 2, time: new Date(Date.now() + 1000).toISOString() }] });
+    fs.writeFileSync(file, JSON.stringify(q));
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = 1;\nexport const fixed = 2;\n');
+    p.g(['commit', '-q', '-am', 'fix: A'], p.worktree);
+    failGit(p, / diff [0-9a-f]{40}\.\.[0-9a-f]{40}$/);
+    const r = p.run('receive', 'A');
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).toMatch(/Whole review package: git could not read the changes since the last review/);
+    const folder = String(p.find().review_package);
+    expect(fs.readFileSync(path.join(folder, 'diff.patch'), 'utf8')).toMatch(/\+export const a = 1;\n\+export const fixed = 2;/);
+    expect(fs.existsSync(path.join(folder, 'diff-full.patch'))).toBe(false);
   }, 120_000);
 
   it.each([

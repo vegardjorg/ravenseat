@@ -2,7 +2,7 @@
 // queueBoardLazyParts.test.ts: the one loader for a view in parts (BOARD-LAZY-LOAD-1).
 //   - board/lazyParts.js lazyParts: the waves, a draw per part as it lands, the version sent and "unchanged" drawn
 //     never, a failing part keeps only its own error, an answer for an old key is dropped (no flicker), a call while a
-//     round runs is coalesced; lazyPending: the shared placeholder (status, busy, the text; still with reduced motion);
+//     round runs is coalesced; lazyPending: the shared placeholder (status, the text; still with reduced motion);
 //   - api/parts.mjs: the ?part= parse with a 400 that names the known parts, the part answer and "unchanged", a 503 for
 //     a failing part; the Timeline route (api/views.mjs getSchedule ?part=) through it;
 //   - the Settings tab row carries the shared sticky-tabs class (owner 19.12);
@@ -143,9 +143,24 @@ describe('lazyParts: one view in parts (board/lazyParts.js)', () => {
     expect(h.asked).toHaveLength(2);
   });
 
-  it('lazyPending: a busy status with the text; with reduced motion "Loading: " and no movement', () => {
+  it('a newer stale.since under the same error draws the part again; the same one draws nothing', async () => {
+    const h = harness([['a']]);
+    const ask = async (since: string) => {
+      h.p.fetch();
+      await h.answer('a', { unchanged: true, stale: { error: 'EBUSY', since } });
+    };
+    h.p.fetch();
+    await h.answer('a', { version: 'a1', data: {}, stale: { error: 'EBUSY', since: '10:00' } });
+    await ask('10:00');
+    expect(h.drawn).toHaveLength(1);
+    await ask('10:05');
+    expect(h.drawn).toHaveLength(2);
+    expect(h.drawn[1][1].stale).toEqual({ error: 'EBUSY', since: '10:05' });
+  });
+
+  it('lazyPending: a status with the text and no aria-busy (it can silence a screen reader); with reduced motion "Loading: " and no movement', () => {
     const p = client().lazyPending('Working …', { class: 'stat-state' });
-    expect(p.attr).toMatchObject({ role: 'status', 'aria-busy': 'true', class: 'lazy-pending stat-state' });
+    expect(p.attr).toEqual({ role: 'status', class: 'lazy-pending stat-state' });
     expect(textOf(p)).toBe('Working …');
     expect(textOf(client(true).lazyPending('Working …'))).toBe('Loading: Working …');
     const node = { attr: {} };

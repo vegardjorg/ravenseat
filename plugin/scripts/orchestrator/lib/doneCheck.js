@@ -484,14 +484,14 @@ const ARGV_STDOUT_MAX = 1024 * 1024;
 /**
  * The argv form of runDoneWhen (HOOKS-1, owner 17.12: user hooks run with this runner, no new one): `argv` is an
  * argument array run WITHOUT a shell (execFile semantics: no quoting, no expansion), `input` goes to its stdin, `env`
- * replaces the environment when given. Hidden window (windowsHide), the budget as spawnSync's timeout with SIGKILL: with
- * no shell in between, the process the budget ends is the command itself. Returns runDoneWhen's shape plus `stdout`
+ * replaces the environment when given. Hidden window (windowsHide). At the budget the program is ended with everything it
+ * started (lib/treeRun.js spawnTreeSync), as in the shell form. Returns runDoneWhen's shape plus `stdout`
  * (the raw answer, at most ARGV_STDOUT_MAX; the caller reads and caps it) and the tail of stderr only.
  * @returns {{ ok: boolean, exit: number|null, timedOut: boolean, durationSec: number, tail: string[], stdout: string }}
  */
 function runArgv({ argv, input, env, cwd, timeoutSec, tailLines, spawn }) {
   const t0 = Date.now();
-  const run = spawn ?? require('node:child_process').spawnSync;
+  const run = spawn ?? require('./treeRun.js').spawnTreeSync;
   let s;
   try {
     s = run(String(argv[0]), argv.slice(1).map(String), {
@@ -1367,16 +1367,19 @@ function recordedAnswerLines(o, queue, used, mark) {
 
 /**
  * The changed and new files not committed in the worktree(s) that have `branch` checked out; [] when none has it, null
- * when git could not tell, or when none has it and a worktree beside the main one is detached or on a branch that is no
- * other task's (one with the same prefix, queue/): that may be the track's own (IN-16, trackWorktree), with work this
- * cannot see. Names only, not `git status`: cli/context.mjs git() trims, which cuts a status line's first path.
+ * when git could not tell, or when none has it and a worktree beside the main one is detached or on a branch that is not
+ * another task's in the queue: that may be the track's own (IN-16, trackWorktree), with work this cannot see. The name
+ * alone says nothing: a track can make its own queue/T-1-wip. Names only, not `git status`: cli/context.mjs git() trims, which cuts a status line's first path.
+ * @param {string} branch @param {(args: string[]) => string|null} git
+ * @param {{ id: string, branch?: string|null }[]} [tasks] the queue's tasks
  */
-function uncommittedFiles(branch, git) {
+function uncommittedFiles(branch, git, tasks = []) {
   const list = git(['worktree', 'list', '--porcelain']);
   if (list == null) return null;
   const holders = require('./logic/attempt.js').branchHolders(list, branch);
   const prefix = branch.slice(0, branch.lastIndexOf('/') + 1);
-  const otherTask = (b) => !!prefix && b.split(/\r?\n/).some((l) => l.startsWith(`branch refs/heads/${prefix}`));
+  const others = new Set((tasks ?? []).map((o) => `branch refs/heads/${o?.branch ?? `${prefix}${o?.id}`}`));
+  const otherTask = (b) => b.split(/\r?\n/).some((l) => others.has(l));
   // A prunable worktree's folder is gone, so it holds nothing.
   const unknown = (b) => !!b.trim() && !/^prunable\b/m.test(b) && !otherTask(b);
   if (!holders.length && list.split(/\r?\n\r?\n/).slice(1).some(unknown)) return null;
@@ -1504,5 +1507,6 @@ module.exports = {
   lockStarted,
   doneLockError,
   acceptanceBlock,
+  partCriteria,
   gapCriteriaBlock,
 };
