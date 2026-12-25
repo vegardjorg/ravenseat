@@ -951,8 +951,8 @@ const STANDARD = Object.freeze({
   // Where the history lives (owner decision B5). rotateTimeLog: 'monthly' moves the time log to one archive per UTC month
   // next to it on the first write of a new month (times.jsonl -> times-2026-10.jsonl, lib/timeLogArchive.js); every reader
   // that needs older rows reads the archives too. 'off' keeps one file. archiveDoneAfterDays: done and cancelled tasks
-  // untouched for that many days move from queue.json to <dataFolder>/queue-archive.json (lib/queueArchive.js), where
-  // info, explain, undo, plans, statistics and the board still find them read-only. null = never.
+  // untouched for that many days move from queue.json to <dataFolder>/queue-archive/ (a file per month,
+  // lib/queueArchive.js), where info, explain, undo, plans, statistics and the board still find them read-only. null = never.
   history: { rotateTimeLog: 'monthly', archiveDoneAfterDays: 30 },
   // The queue file itself (roadmap 2c3): add and edit move an inline mission longer than 16000 characters to
   // <dataFolder>/mission/<id>.md (lib/missionInline.js INLINE_MAX); fixed since SETTINGS-CUT-B1R (RETIRED_SETTINGS).

@@ -92,6 +92,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The pulse says when a task was handed in with `ravenseat deliver` instead of naming a report that may not exist, and the help for `finding` and `draft-result` each shows its own text.
 - The Telegram plugin says to restart the background reader after a new token, and the `ntfy-owner-needed` sample sends nothing and says why when its address has no topic
 - On a slow or busy PC the board waits up to 200 seconds for a change to be saved (was 30), and when it stops waiting it says that the change may or may not be saved
+- Doctor now warns when a file of the task archive is missing, and a task archived again after the computer's clock was set back keeps its newest version
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
