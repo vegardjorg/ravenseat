@@ -473,6 +473,17 @@ describe('acceptance 5: the token is nowhere', () => {
       expect(p.errs.at(-1), JSON.stringify(fail)).toBe(line);
       p.outs.push(await p.plugin({ schema: 'ravenseat.hook.v1', event: 'queue.idle', counts: {} }));
     }
+    // The lines of a message Slack will not change, and of a limit that lasts.
+    const looks = { schema: 'ravenseat.events.v1', events: [], inbox: { paired: true, cursor: 1_000, replies: [] } };
+    const state = p.state();
+    const [code] = Object.keys(state.items);
+    fs.writeFileSync(p.stateFile, JSON.stringify({ ...state, trouble: null, tell: [], items: { [code]: { ...state.items[code], dirty: true } } }));
+    p.slack.fail = (m: string) => (m === 'chat.update' ? { status: 400, body: { error: `bad ${TOKEN}` } } : null);
+    await p.run(looks);
+    expect(p.errs.at(-1)).toBe(SL.LINES.update('HTTP 400'));
+    p.slack.fail = { status: 429, body: { error: `bad ${TOKEN}` }, headers: { 'retry-after': '0' } };
+    for (let i = 0; i < 4; i += 1) await p.run(looks);
+    expect(p.errs.at(-1)).toBe(SL.LINES.limit('HTTP 429'));
     await p.look(10 * MIN); // the reader logs it too
     expect(p.said().length).toBeGreaterThan(0);
     const files = fs.readdirSync(p.root, { recursive: true, withFileTypes: true }).filter((d) => d.isFile()).map((d) => fs.readFileSync(path.join(d.parentPath, d.name), 'utf8'));
@@ -602,6 +613,57 @@ describe('the failure paths', () => {
     p.slack.reply(p.slack.question('Q-1'), '2');
     await p.look();
     expect(p.queue.resolved).toEqual(['Q-2', 'Q-1']);
+  });
+
+  it.each([['no answer', 'down'], ['a 503', { status: 503 }], ['internal_error', { body: { error: 'internal_error' } }]])('a thread that always ends in %s does not stop the others, and is said once', async (_what, fail) => {
+    const p = await project();
+    for (const id of ['Q-1', 'Q-2', 'Q-3', 'Q-4']) p.ask(id);
+    await p.look();
+    const bad = ['Q-1', 'Q-2'].map((id) => p.slack.question(id).ts); // two, and they are first in the turn
+    p.slack.fail = (m: string, a: Any) => (m === 'conversations.replies' && bad.includes(a.ts) ? fail : null);
+    p.slack.reply(p.slack.question('Q-3'), '1');
+    await p.look(3 * MIN);
+    expect(p.queue.resolved).toEqual(['Q-3']);
+    p.slack.calls.length = 0;
+    await p.look(2 * MIN);
+    expect(p.slack.of('conversations.replies').filter((c: Any) => c.args.ts === p.slack.question('Q-4').ts).length).toBeGreaterThanOrEqual(6); // not slowed down
+    expect(p.said()).toEqual([expect.stringContaining(SL.LINES.down())]);
+    p.slack.fail = null;
+    p.slack.reply(p.slack.question('Q-1'), '2');
+    await p.look();
+    expect(p.queue.resolved).toEqual(['Q-3', 'Q-1']);
+  });
+
+  it('when Slack is down for all threads, a look stops after two of them', async () => {
+    const p = await project();
+    for (let i = 1; i <= 5; i += 1) p.ask(`Q-${i}`);
+    await p.look();
+    p.slack.fail = (m: string) => (m === 'conversations.replies' ? 'down' : null);
+    p.slack.calls.length = 0;
+    const looks = { schema: 'ravenseat.events.v1', events: [], inbox: { paired: true, cursor: 1_000, replies: [] } };
+    expect(await p.plugin(looks)).toEqual({ code: 1, err: SL.LINES.down() });
+    expect(p.slack.of('conversations.replies')).toHaveLength(2);
+  });
+
+  it('a question Slack refuses is said once, and the threads of the others are read as often as before', async () => {
+    const p = await project();
+    p.ask('Q-1');
+    await p.look();
+    p.slack.fail = (_m: string, a: Any) => (/^Question Q-[23] /.test(a.text) ? { body: { error: a.text.startsWith('Question Q-2') ? 'msg_blocked' : 'restricted_action' } } : null);
+    p.ask('Q-2');
+    p.ask('Q-3');
+    await p.look(3 * MIN);
+    p.slack.calls.length = 0;
+    await p.look(2 * MIN);
+    expect(p.slack.of('conversations.replies').length).toBeGreaterThanOrEqual(6);
+    // Each refusal has its own line, whichever was tried first.
+    expect(p.said().map((l: string) => /\((\w+)\)/.exec(l)?.[1]).sort()).toEqual(['msg_blocked', 'restricted_action']);
+    p.slack.reply(p.slack.question('Q-1'), '1');
+    await p.look();
+    expect(p.queue.resolved).toEqual(['Q-1']);
+    p.slack.fail = null;
+    await p.look(6 * MIN);
+    for (const id of ['Q-2', 'Q-3']) expect(p.slack.find(`Question ${id} `), id).toHaveLength(1);
   });
 
   it.each([false, true])('the token of another bot: the pairing message and the open questions are sent again (the old token was refused first: %s)', async (refused) => {

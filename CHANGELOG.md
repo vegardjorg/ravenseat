@@ -81,6 +81,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Statistics no longer shows the loading bar over figures that are already there, updates the time of figures that could not be refreshed, says so when the archive cannot be read, and its loading text is no longer marked busy for screen readers.
 - A long `ravenseat test` from a track waits in short steps instead of being cut off, a mission's Verify line runs the tests through `ravenseat heavy`, and `ravenseat help plan` names `plan cleanup`.
 - A message from you that quotes the loop command is no longer taken for the loop's own prompt, and `pick` works again after a worktree folder was deleted by hand.
+- A hook that passes its time limit is ended together with everything it started, and on Windows a gate program written as `./name` that cmd cannot start is reported as a gate that cannot start, not as a red gate.
+- With the `slack` plugin, one thread that never loads or one question Slack refuses no longer delays your answers in the other threads.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
@@ -113,6 +115,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Receive says earlier what would cost a round later: reviewers are told the track's worktree and never to switch branch in the main folder, an automatic receive starts no reviewers when the branch has moved, and a raised ratchet baseline gets a line before the merge.
 - The Learn lessons only tell what a feature does, without a question at the end, and in a narrow window each step points at something the screen shows; the demo banner no longer covers the top of the help panel.
 - With no `--scratchpad`, mission prompts, review packages and results are kept in the queue data folder, so a reboot or a temp cleanup no longer deletes them.
+- `jira-sync` 1.2.0 makes no issue for a task the plugin `jira` imported, and a warning shows when both are on.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive
@@ -179,6 +182,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Four short lessons on the board (your first task, Decisions, questions, review and push), opened from the help, the empty queue or the demo offer.
 - `ravenseat instructions` names each `@` import whose file is missing or cannot be read, and the guide says when a project needs more setup.
 - The plugin `slack` sends each owner question to Slack and takes your reply in its thread as your answer; it also says when the queue is idle
+- The plugin `jira` turns a Jira Cloud issue with a label into a proposed task that you accept, and moves the issue to in progress and done with the task.
 
 ## 0.34.0 (2026-12-22)
 

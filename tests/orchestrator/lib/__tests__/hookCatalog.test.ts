@@ -1065,6 +1065,21 @@ describe('team samples: linear-sync and jira-sync in the catalog', () => {
   });
 });
 
+describe('the jira plugin and the sample jira-sync (PLUGIN-JIRA-1)', () => {
+  it.each([['jira', 'jira-sync'], ['jira-sync', 'jira']])('a warning shows on both when both are on: %s first, then %s', (first, second) => {
+    const { root, configFile } = project();
+    const line = (name: string, other: string) => `Clashes with ${other}, which is on too: both write to Jira. Keep one of them: ravenseat plugins disable ${other}, or ravenseat plugins disable ${name}.`;
+    const clashes = (lines: string[]) => lines.filter((l) => l.startsWith('Clashes'));
+    const one = HC.enableSample(first, { root, configFile, env: JIRA_ENV });
+    expect(one.code, one.lines.join('\n')).toBe(0);
+    expect(clashes(one.lines)).toEqual([]);
+    expect(clashes(HC.enableSample(second, { root, configFile, env: JIRA_ENV }).lines)).toEqual([line(second, first)]);
+    const { plugins } = HC.installedPlugins({ root, hooks: readConfig(configFile).hooks, env: JIRA_ENV });
+    const shown = Object.fromEntries(plugins.map((p: { name: string }) => [p.name, clashes(HC.noticeLines(p))]));
+    expect(shown).toEqual({ jira: [line('jira', 'jira-sync')], 'jira-sync': [line('jira-sync', 'jira')] });
+  });
+});
+
 describe('team samples: linear-sync', () => {
   it('without LINEAR_API_KEY: one note per event, no network call, nothing written', async () => {
     const LS = await import(`${EX}/linear-sync.mjs`);

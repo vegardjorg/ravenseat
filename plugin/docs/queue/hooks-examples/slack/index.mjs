@@ -41,6 +41,7 @@ const SEND_MS = 12_000; // of that, for sending what waits
 const REQUEST_MS = 5_000;
 const GAP_MS = 1_000; // Slack asks for at most one message a second in a channel, and one call a second of a method
 const READS_MAX = 7; // calls for replies in one look: 4 looks a minute give 28
+const DOWN_MAX = 2; // so many threads without an answer, and none with one: Slack is down
 const PAGE = 200;
 const WAIT_UNKNOWN_SEC = 60; // a 429 that names no time; Slack counts in minutes
 const WAITS_QUIET = 2; // so many in a row are normal; the next one is logged, once
@@ -111,7 +112,7 @@ export function plain(v) {
  * to: SLACK_CHANNEL as it was when the messages were sent. me: the bot's own user id. user: the paired user's id, or null.
  * pairing: the message to reply to with a pair code, or null. items: code -> a question shown or to be shown: { id, text, how, choices, note,
  * closed, dirty, tries }; dirty: Slack has not got it as it is now. An item that was sent, and pairing, is a thread: { channel, ts, oldest, readAt,
- * bad }; oldest: read up to here; bad: the line of the failure it has now, or null. notes: messages to send: { text, about?, channel?, ts? },
+ * bad }; oldest: read up to here; bad: the line of the failure it has now, or null, also of a question Slack refuses to post. notes: messages to send: { text, about?, channel?, ts? },
  * with channel and ts in that thread. asked: message id -> { user, code, channel, ts } of a reply Ravenseat has not answered yet. pending: { cursor, marks } of the last answer, marks: the new `oldest`
  * of each thread. taken: the replies of the last batch, as text: after a look that failed they come again. notBefore: when a 429 ends.
  * trouble: the failure that was printed last. check: ask Slack again which bot this is, the token may be another one's. tell: lines to print once
@@ -393,13 +394,16 @@ async function sendItem(ctx, state, item) {
   item.dirty = false;
 }
 
-/** Sends what waits, one message a second, for at most SEND_MS. Each is saved as sent at once. */
+/**
+ * Sends what waits, one message a second, for at most SEND_MS. Each is saved as sent at once. It ends at a question Slack refuses for
+ * good, and returns that failure: its line is logged once, and the question is tried again behind the others.
+ */
 async function sendWaiting(ctx, state, paired) {
   for (let first = true; ; first = false) {
     const [note] = state.notes;
     const greet = !note && !paired && !state.pairing;
     const item = Object.values(state.items).filter((x) => x.dirty).sort((a, b) => a.tries - b.tries)[0];
-    if ((!note && !greet && !item) || ctx.now() - ctx.began >= SEND_MS) return;
+    if ((!note && !greet && !item) || ctx.now() - ctx.began >= SEND_MS) return null;
     if (!first) await ctx.sleep(GAP_MS);
     if (note) {
       await post(ctx, note.channel ?? state.to, note.text, note.ts).catch((e) => {
@@ -407,7 +411,17 @@ async function sendWaiting(ctx, state, paired) {
       });
       state.notes.shift();
     } else if (greet) state.pairing = await post(ctx, state.to, GREETING);
-    else await sendItem(ctx, state, item);
+    else {
+      try {
+        await sendItem(ctx, state, item);
+      } catch (e) {
+        if (!FOR_GOOD.includes(e.kind)) throw e;
+        const line = lineOf(e);
+        if (!Object.values(state.items).some((x) => x.bad === line)) tell(state, line);
+        item.bad = line;
+        return e;
+      }
+    }
     await ctx.save(state);
   }
 }
@@ -505,21 +519,42 @@ async function checkBot(ctx, state) {
   Object.assign(state, { me, check: false });
 }
 
-/** Reads the threads, as many as the limit lets it. Fails when none of them can be read. */
+/**
+ * Reads the threads, as many as the limit lets it. Fails when none of them can be read. Returns true when one was read.
+ * A thread without an answer is one that fails when Slack answered about another in the same look. Else Slack is down, and the look
+ * ends after DOWN_MAX of them; one that is known to fail does not count.
+ */
 async function readThreads(ctx, state, got, paired) {
-  if (!threadsOf(state, paired).length) return;
+  if (!threadsOf(state, paired).length) return false;
   if (!state.me || state.check) await checkBot(ctx, state);
   let failed = null;
+  let answered = false;
+  let anyRead = false;
+  let fresh = 0;
+  const down = [];
+  /** The thread cannot be read: its line is logged once, also when more threads have it, or when the look before this one failed with it. */
+  const markBad = (thread, line) => {
+    if (state.trouble !== line && !threadsOf(state, paired).some((k) => threadOf(state, k).bad === line)) tell(state, line);
+    thread.bad = line;
+  };
   for (const key of threadsOf(state, paired)) {
     const thread = threadOf(state, key);
     const read = await readThread(ctx, thread);
     if (!read) break;
     const e = read.failure;
     // Also one that failed for good has had its turn. One that Slack had no time for has not.
-    if (!e || read.pages || FOR_GOOD.includes(e.kind)) thread.readAt = ctx.now();
+    if (!e || read.pages || e.kind === 'down' || FOR_GOOD.includes(e.kind)) thread.readAt = ctx.now();
     takeMessages(state, key, read.messages, got, paired);
-    if (!e) thread.bad = null;
-    else if (e.kind === 'gone') {
+    answered ||= !e || read.pages > 0 || e.kind === 'gone' || FOR_GOOD.includes(e.kind);
+    if (!e) {
+      thread.bad = null;
+      anyRead = true;
+    } else if (e.kind === 'down') {
+      failed = e;
+      down.push(thread);
+      if (thread.bad !== lineOf(e)) fresh += 1;
+      if (!answered && fresh === DOWN_MAX) throw e;
+    } else if (e.kind === 'gone') {
       // You deleted the message, so nobody can reply to it.
       if (key === PAIR) state.pairing = null;
       else {
@@ -528,13 +563,14 @@ async function readThreads(ctx, state, got, paired) {
       }
     } else if (FOR_GOOD.includes(e.kind)) {
       failed = e;
-      const line = lineOf(e);
-      if (!threadsOf(state, paired).some((k) => threadOf(state, k).bad === line)) tell(state, line);
-      thread.bad = line;
+      markBad(thread, lineOf(e));
       state.check = true;
     } else throw e;
   }
+  if (down.length && !answered) throw failed;
+  for (const thread of down) markBad(thread, LINES.down());
   if (failed && threadsOf(state, paired).every((k) => threadOf(state, k).bad)) throw failed;
+  return anyRead;
 }
 
 // ---- One run ---------------------------------------------------------------------------------------------------------------
@@ -556,9 +592,11 @@ async function look(ctx, state, { paired, cursor }) {
     if (e.kind === 'token') state.check = true; // the next token may be another bot's
     trouble ??= e;
   };
-  await sendWaiting(ctx, state, paired).catch(failed);
+  const refused = await sendWaiting(ctx, state, paired).catch(failed);
   // One that may not write may still read. In the other cases the next call would fail too.
-  if (!['wait', 'down', 'token'].includes(trouble?.kind)) await readThreads(ctx, state, got, paired).catch(failed);
+  const read = ['wait', 'down', 'token'].includes(trouble?.kind) ? false : await readThreads(ctx, state, got, paired).catch(failed);
+  // A refused question fails the look only when no thread was read, since after a failed look the next one comes later.
+  if (refused && !read) trouble ??= refused;
   trim(state);
   // What was read counts first. A failure is said by the next look, if it is still there.
   if (!Object.keys(got.marks).length) {

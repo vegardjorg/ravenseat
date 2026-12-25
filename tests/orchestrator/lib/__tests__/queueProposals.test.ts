@@ -432,6 +432,88 @@ describe('queue.mjs proposals, add and orchestrator pulse (against a temporary r
     expect(JSON.parse(fs.readFileSync(world, 'utf8')).moves).toEqual([{ id: issue.id, input: { stateId: 'state-1' } }]);
     expect(tasks()).toHaveLength(1);
   });
+
+  // PLUGIN-JIRA-1: the same for Jira. The answers are real Response objects, so a 204 has no body to read.
+  it('the Jira plugin imports one issue as one proposal with auto-accept on, and the issue follows the task after Jira was down', () => {
+    const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-jira-')));
+    temporary.push(folder);
+    const repo = path.join(folder, 'repo');
+    copyRepo(repo);
+    const extra = { proposals: { autoAccept: { enabled: true, classes: ['K'], maxEstimateMin: 600 } } };
+    const { file: queueFile } = seedQueue(folder, { extra });
+    fs.writeFileSync(path.join(folder, 'queue.config.json'), '{}');
+    const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
+    const dir = path.join(repo, '.ravenseat', 'hooks', 'jira');
+    fs.cpSync(path.join(PLUGIN, 'docs', 'queue', 'hooks-examples', 'jira'), dir, { recursive: true });
+    const world = path.join(folder, 'jira-world.json');
+    const setWorld = (w: object) => fs.writeFileSync(world, JSON.stringify(w));
+    const fake = path.join(folder, 'fake-jira.mjs');
+    fs.writeFileSync(
+      fake,
+      [
+        "import fs from 'node:fs';",
+        `const file = ${JSON.stringify(world)};`,
+        'globalThis.fetch = async (url, init) => {',
+        "  const w = JSON.parse(fs.readFileSync(file, 'utf8'));",
+        '  const reply = (status, body) => new Response(status === 204 ? null : JSON.stringify(body), { status });',
+        '  if (w.down) return reply(503, {});',
+        "  const at = new URL(url).pathname.replace('/rest/api/3/', '');",
+        "  const status = { statusCategory: { key: 'new' } };",
+        "  if (at === 'mypermissions') return reply(200, { permissions: { BROWSE_PROJECTS: { havePermission: true }, TRANSITION_ISSUES: { havePermission: true } } });",
+        "  if (at === 'search/jql') return reply(200, { issues: [{ id: '10012', key: 'ENG-12', fields: { summary: 'Totals are wrong', labels: ['ravenseat-import'], status } }], isLast: true });",
+        "  if (init.method === 'POST') {",
+        '    fs.writeFileSync(file, JSON.stringify({ ...w, moves: [...(w.moves ?? []), [at, JSON.parse(init.body)]] }));',
+        '    return reply(204);',
+        '  }',
+        "  if (at.endsWith('/transitions')) return reply(200, { transitions: [{ id: '21', to: { statusCategory: { key: 'indeterminate' } } }] });",
+        '  return reply(200, { fields: { status } });',
+        '};',
+      ].join('\n'),
+    );
+    const childEnv = cleanGitEnv({
+      QUEUE_FOLDER: folder,
+      QUEUE_CONFIG: path.join(folder, 'queue.config.json'),
+      QUEUE_ROOT: folder,
+      QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+      QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+      RAVENSEAT_PLUGIN: 'jira',
+      RAVENSEAT_PLUGIN_DIR: dir,
+      RAVENSEAT_CLI: path.join(PLUGIN, 'scripts', 'orchestrator', 'ravenseat.mjs'),
+      JIRA_BASE_URL: 'https://acme.atlassian.net',
+      JIRA_EMAIL: 'me@example.com',
+      JIRA_API_TOKEN: 'fake-jira-token-1',
+      JIRA_PROJECT: 'ENG',
+      JIRA_LABEL: '',
+    });
+    const plugin = (events: object[]) => {
+      const input = JSON.stringify({ schema: 'ravenseat.events.v1', plugin: 'jira', dropped: 0, events, poll: { cursor: null } });
+      const r = spawnSync(process.execPath, ['--import', pathToFileURL(fake).href, path.join(dir, 'index.mjs')], { encoding: 'utf8', cwd: repo, env: childEnv, input, windowsHide: true });
+      return { code: r.status, error: r.stderr ?? '' };
+    };
+    const tasks = () => JSON.parse(fs.readFileSync(queueFile, 'utf8')).tasks as Task[];
+
+    setWorld({});
+    for (let i = 0; i < 2; i++) {
+      const r = plugin([]);
+      expect(r.code, r.error).toBe(0);
+    }
+    expect(tasks().map((t) => [t.id, t.status, t.added_by, t.class])).toEqual([['JIRA-ENG-12', 'proposed', 'hook:jira', 'K']]);
+    const seen = execFileSync('git', ['-C', repo, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8', env: childEnv, windowsHide: true });
+    expect(seen).toContain('.ravenseat/hooks/jira/index.mjs');
+    expect(seen).not.toContain('.ravenseat/jira/');
+
+    const [task] = tasks();
+    seedQueue(folder, { extra, after: (q) => void (q.tasks = [{ ...task, status: 'running' }]) });
+    setWorld({ down: true });
+    const down = plugin([{ id: 'e1', name: 'task.status-changed', task: 'JIRA-ENG-12', data: { from: 'proposed', to: 'running' } }]);
+    expect(down.code, down.error).toBe(0);
+    setWorld({});
+    const back = plugin([]);
+    expect(back.code, back.error).toBe(0);
+    expect(JSON.parse(fs.readFileSync(world, 'utf8')).moves).toEqual([['issue/10012/transitions', { transition: { id: '21' } }]]);
+    expect(tasks()).toHaveLength(1);
+  });
 });
 
 describe('a mission that names a protected path the task does not own (test round 2: M22)', () => {

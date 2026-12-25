@@ -25,7 +25,7 @@ const DC = require('../../../../plugin/scripts/orchestrator/lib/doneCheck.js') a
   doneWhenErrors: (o: object) => string[];
   doneCheckSetup: (cfg?: object) => { timeoutSec: number; tailLines: number };
   tailOf: (t: string, n?: number) => string[];
-  runDoneWhen: (x: { command: string; cwd: string; timeoutSec?: number; tailLines?: number }) => Run;
+  runDoneWhen: (x: { command?: string; argv?: string[]; input?: string; env?: object; cwd: string; timeoutSec?: number; tailLines?: number }) => Run & { stdout?: string };
   doneCheckReport: (x: object) => string;
   maxFixRoundsFor: (o: object, cfg?: object) => number;
   fixRoundsUsed: (o: object) => number;
@@ -145,6 +145,51 @@ describe('runDoneWhen: the command in the worktree, green on exit 0', () => {
     expect(leaked, 'the node the command started outlived the time budget').toBe(false);
   }, 30_000);
 
+  it('a hook (argv form) past its time limit is ended with the child it started, and the timeout is reported', async () => {
+    const dir = tmp();
+    const pidFile = path.join(dir, 'pids');
+    const note = `require('fs').appendFileSync(${JSON.stringify(pidFile)}, JSON.stringify({ pid: process.pid, started: Date.now() - Math.round(process.uptime() * 1000) }) + '\\n');\n`;
+    // Both end themselves after a cap, so a failing run of this test leaks nothing for long.
+    const hang = 'setInterval(() => {}, 1000);\nsetTimeout(() => process.exit(0), 60000);\n';
+    fs.writeFileSync(path.join(dir, 'child.cjs'), note + hang);
+    // Through a shell: on Windows a node ends with the node that started it, but not when a cmd.exe stands between them.
+    fs.writeFileSync(
+      path.join(dir, 'hook.cjs'),
+      `${note}require('child_process').spawn('node child.cjs && node -e "0"', { shell: true, stdio: 'ignore', windowsHide: true });\n${hang}`,
+    );
+    const r = DC.runDoneWhen({ argv: [process.execPath, 'hook.cjs'], input: '{}\n', cwd: dir, timeoutSec: 4 });
+    const holders = fs.readFileSync(pidFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { pid: number; started: number });
+    const until = Date.now() + 5000;
+    while (holders.some((h) => PI.holderAlive(h)) && Date.now() < until) await new Promise((res) => setTimeout(res, 100));
+    const leaked = holders.filter((h) => PI.holderAlive(h));
+    for (const h of leaked) {
+      try {
+        process.kill(h.pid, 'SIGKILL'); // clean up after a red run
+      } catch {
+        // error-ignored: it ended between the check and the kill
+      }
+    }
+    expect(holders, 'the hook and its child had started').toHaveLength(2);
+    expect(leaked, 'a process of the hook outlived its time limit').toEqual([]);
+    expect(r).toMatchObject({ ok: false, exit: null, timedOut: true });
+    expect(r.tail.at(-1)).toBe('(stopped at the time limit (timeout) of 4 s)');
+  }, 60_000);
+
+  it('a hook (argv form) gets its input on stdin and its arguments as they are, and gives its own exit code and output', () => {
+    const dir = tmp();
+    fs.writeFileSync(
+      path.join(dir, 'hook.cjs'),
+      "const text = require('fs').readFileSync(0, 'utf8');\nconsole.log(JSON.stringify({ text, args: process.argv.slice(2), own: process.env.OWN }));\nconsole.error('warned');\nprocess.exit(3);\n",
+    );
+    const args = ['a b', '"q"', '%PATH%', '&', ''];
+    const r = DC.runDoneWhen({ argv: [process.execPath, 'hook.cjs', ...args], input: 'line æ\n', env: { ...process.env, OWN: 'x' }, cwd: dir, timeoutSec: 20 });
+    expect(r).toMatchObject({ ok: false, exit: 3, timedOut: false, tail: ['warned'] });
+    expect(JSON.parse(r.stdout ?? '')).toEqual({ text: 'line æ\n', args, own: 'x' });
+    const missing = DC.runDoneWhen({ argv: ['no-such-program-here'], cwd: dir, timeoutSec: 20 });
+    expect(missing).toMatchObject({ ok: false, timedOut: false });
+    expect(missing.tail.join('\n')).toContain('no-such-program-here ENOENT');
+  }, 30_000);
+
   it('tailOf: the last lines, CRLF folded, trailing blank lines dropped, long lines cut', () => {
     expect(DC.tailOf('a\r\nb\r\nc\r\n\r\n', 2)).toEqual(['b', 'c']);
     expect(DC.tailOf('', 5)).toEqual([]);
@@ -166,6 +211,97 @@ describe('runDoneWhen: the command in the worktree, green on exit 0', () => {
     });
     expect(text).toContain('# Done command for A: RED (exit 2)');
     expect(text.split('~~~~')[1].trim()).toBe('one\ntwo');
+  });
+});
+
+describe('a hook past its time limit on Windows: whose process is whose, with fixed process lists', () => {
+  type P = { pid: number; ppid: number; started: number };
+  const TR = require('../../../../plugin/scripts/orchestrator/lib/treeRun.js') as {
+    follow: (known: object[], list: P[], at: number) => { pid: number; gone?: number }[];
+    endProgramFirst: (guardPid: number, done: (clean: boolean, left: number[]) => void, o: object) => boolean;
+  };
+  const p = (pid: number, ppid: number, started: number): P => ({ pid, ppid, started });
+  const [guard, hook, child] = [p(10, 1, 1000), p(20, 10, 1100), p(30, 20, 1200)];
+
+  /** Runs the end of a hook over the lists, one per read (null: unreadable; the last one repeats): what it ended. */
+  async function run(lists: (P[] | null | (() => P[]))[], living: number[] | ((pid: number) => boolean), cleanupMs = 0) {
+    const killed: number[] = [];
+    let reads = 0;
+    let left: number[] = [];
+    const clean = await new Promise<boolean | 'refused'>((resolve) => {
+      const started = TR.endProgramFirst(10, (ok, pids) => {
+        left = pids;
+        resolve(ok);
+      }, {
+        read: () => {
+          const list = lists[Math.min(reads++, lists.length - 1)];
+          return typeof list === 'function' ? list() : list;
+        },
+        kill: (pid: number) => killed.push(pid),
+        isAlive: (pid: number) => (typeof living === 'function' ? living(pid) : living.includes(pid)),
+        cleanupMs,
+        everyMs: 1,
+      });
+      if (!started) resolve('refused');
+    });
+    return { killed, clean, reads, left };
+  }
+
+  it('a child the hook started while the first list was read is ended, also when no process known before lives', async () => {
+    const late = p(40, 20, 1900);
+    expect(await run([[guard, hook], [late], [late], []], [40])).toEqual({ killed: [20, 40], clean: true, reads: 4, left: [] });
+    // Started by the late one right before that was ended: the list after the kill shows it.
+    const later = p(50, 40, 1950);
+    expect(await run([[guard, hook], [late], [late], [later], []], [40, 50])).toMatchObject({ killed: [20, 40, 50], clean: true });
+  });
+
+  it('what the hook started gets its moment to clean up, and is not ended when it ends by itself', async () => {
+    expect(await run([[guard, hook, child], [child], []], [], 60_000)).toEqual({ killed: [20], clean: true, reads: 3, left: [] });
+  });
+
+  it('an older process whose dead parent had the number of the guard or the hook is never ended', async () => {
+    const old = [p(60, 10, 500), p(61, 20, 600), p(62, 61, 1500)];
+    expect(await run([[guard, hook, child, ...old], [child, ...old], [child, ...old], old], [30])).toEqual({ killed: [20, 30], clean: true, reads: 4, left: [] });
+  });
+
+  it('a number that went to another process: neither that process nor its children are ended', async () => {
+    const other = [p(30, 1, 5000), p(70, 30, 5100)];
+    const orphan = p(31, 30, 1300); // of the child that had the number before
+    expect(await run([[guard, hook, child], [orphan, ...other], [orphan, ...other], other], [30, 31, 70])).toMatchObject({ killed: [20, 31], clean: true });
+    // The other process came and went between two lists: its child started after ours was seen gone.
+    const known = TR.follow([guard, hook, child], [], 2000);
+    expect(known.map((k) => k.gone)).toEqual([2000, 2000, 2000]);
+    expect(TR.follow(known, [p(71, 30, 2500), p(72, 30, 1999)], 3000).map((k) => k.pid)).toEqual([10, 20, 30, 72]);
+  });
+
+  it('a child that ends early in the cleanup is marked gone at once, so a later process with its number has no children of ours', async () => {
+    const sibling = p(31, 20, 1300);
+    let polls = 0;
+    let after = 0; // a moment after the poll that found 30 dead
+    const isAlive = (pid: number) => {
+      if (pid === 71) return true;
+      if (pid !== 31) return false;
+      polls += 1;
+      if (polls === 2) {
+        const t = Date.now();
+        while (Date.now() <= t); // the next millisecond, so the order of the two times is sure
+        after = Date.now();
+      }
+      return polls < 3;
+    };
+    // 30 went to another process, which started 71 and ended too, all while 31 still cleaned up.
+    const r = await run([[guard, hook, child, sibling], [child, sibling], () => [p(71, 30, after)]], isAlive, 2000);
+    expect(after).toBeGreaterThan(0);
+    expect(r).toEqual({ killed: [20], clean: true, reads: 3, left: [] });
+  });
+
+  it('a list that cannot be read ends nothing: not the first, and not a later one', async () => {
+    expect(await run([null], [])).toEqual({ killed: [], clean: 'refused', reads: 1, left: [] });
+    expect(await run([[p(20, 10, 1100)]], [])).toMatchObject({ killed: [], clean: 'refused' }); // the guard is not in it
+    const r = await run([[guard, hook, child], null], [30]);
+    expect(r).toMatchObject({ killed: [20], clean: false, left: [30] }); // named, not ended
+    // One that can be read again after that is used.
+    expect(await run([[guard, hook, child], null, null, [child], []], [30])).toMatchObject({ killed: [20, 30], clean: true });
   });
 });
 
