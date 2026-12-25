@@ -73,6 +73,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A plan that grows past its size asks you also when its finished tasks are archived, and a new overrun after an archived answer gets its own question.
 - A chat line that only mentions a task, or asks about it, no longer counts as your answer to it, and the plan text a corrected report replaces is kept in the track's folder.
 - A message of yours that also holds a loop prompt, or quotes its command, is read before a push, so a stop in it is seen.
+- `run --once --auto-merge` prints a HELD line with the reason also for a review task it skips for a partial delivery, an open blocker or an unanswered question; a heavy-run slot is freed also when its holder file is busy during the release; and a failed time log write after an automatic park or continue is said.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.

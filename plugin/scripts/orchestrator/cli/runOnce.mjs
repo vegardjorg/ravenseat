@@ -22,7 +22,8 @@ import { a, CLI, CONFIG, die, FOLDER, HERE, L, MAIN_TREE, read, readCursor, requ
 import { logEvent } from './events.mjs';
 import { taskMergeHold } from './projects.mjs';
 
-const { holdOf, utcText } = require('./lib/logic/base.js');
+const { cutText, holdOf, openBlockOf, openQuestion, utcText } = require('./lib/logic/base.js');
+const { mergeWaitingOn } = require('./lib/logic/conflicts.js');
 const SUP = require('./lib/supervisor.js');
 const RH = require('./lib/logic/reviewHold.js');
 const SW = require('./lib/stallWatch.js');
@@ -73,14 +74,34 @@ export function launchedHeld(config, tasks, ids) {
 }
 
 /**
+ * The command that ends an open blocker: the answer for an owner block (its first open question; free text the track
+ * wrote has no question id, so the answer goes with a new round), a fix round for a possible secret, else unblock.
+ */
+function blockStep(queue, o, block, open) {
+  if (block.code === 'secret-found') return `${CLI} resume ${o.id} --reason fix`;
+  if (!['track-question', 'owner-question'].includes(block.code)) return `${CLI} unblock ${o.id}`;
+  const asked = [...(Array.isArray(block.registered) ? block.registered : []), ...open].find((id) => !(queue.resolved ?? []).includes(id));
+  return asked ? `${CLI} resolve ${asked} --answer "..."` : `${CLI} resume ${o.id} --reason context --answer "..."`;
+}
+
+/**
  * Why a tick leaves one task alone, or null: the owner's hold (pulse-check --hold), a park, also one the queue made itself
- * (FAULT-HOLD-1), or `pause --merges --task` (MERGE-HOLD-TASK-1, cli/projects.mjs taskMergeHold). The first that applies.
+ * (FAULT-HOLD-1), `pause --merges --task` (MERGE-HOLD-TASK-1, cli/projects.mjs taskMergeHold), a partial delivery, an open
+ * blocker or an open owner question. The first that applies. Every task lib/supervisor.js findReadyToMerge leaves out has
+ * a reason here (tested), so none is skipped without a line.
  */
 function holdReason(queue, o) {
   const h = holdOf(o);
   if (h) return `held by the owner${h.from ? ` since ${utcText(h.from)}` : ''}: ${h.reason}; skipped by auto-merge until ${CLI} pulse-check --unhold ${o.id}`;
   if (RH.heldInReview(o)) return `${RH.holdText(o)}; skipped by auto-merge until ${CLI} continue ${o.id}`;
-  return taskMergeHold(queue, o);
+  const asked = taskMergeHold(queue, o);
+  if (asked) return asked;
+  if (o.delivered_partial) return `delivered PARTIAL; skipped by auto-merge until ${CLI} resume ${o.id} has brought the rest`;
+  const block = openBlockOf(o);
+  const open = [...new Set([...openQuestion(o, queue.resolved), ...mergeWaitingOn(o, queue.resolved)])];
+  if (block) return `open blocker ${block.code}${block.note ? ` (${cutText(block.note, 120)})` : ''}; skipped by auto-merge until ${blockStep(queue, o, block, open)}`;
+  if (open.length) return `waits for the owner's answer to ${open.join(', ')}; skipped by auto-merge until ${CLI} resolve ${open[0]} --answer "..."`;
+  return null;
 }
 
 /** The held ones of `ids`, each { id, reason }: one per task (holdReason). */

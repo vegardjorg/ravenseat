@@ -949,6 +949,36 @@ describe('items closed with commits: a round, a fix in another file, a map (IN-1
     expect(ok.all).toMatch(/no open review items/);
     expect(p.findingRows().length - rowsBefore).toBe(4);
   });
+
+  it('FRIC-FIXED-1: the command a refused --map entry prints exits 0 when it is run as printed', () => {
+    // M8 on a file the commit does not change, M9 on one it changes without naming the finding.
+    reopenAs(p, 'reviewer#1:M1', ['reviewer#1:M8'], { file: 'lib/c.ts' });
+    reopenAs(p, 'reviewer#1:M1', ['reviewer#1:M9']);
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = Number(9);\n');
+    p.g(['commit', '-q', '-am', 'fix: no finding named'], p.worktree);
+    const sha = p.g(['rev-parse', 'queue/A']);
+    const refused = p.run(['review-item', 'A', '--map', `reviewer#1:M8=fixed:${sha},reviewer#1:M9=fixed:${sha.slice(0, 12)}`]);
+    expect(refused.code).not.toBe(0);
+    const commands = [...refused.all.matchAll(/close it alone: .*? (review-item .*)$/gm)].map((m) => m[1].trim());
+    expect(commands, refused.all).toHaveLength(2);
+    for (const c of commands) {
+      const args = [...c.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => m[1] ?? m[2]);
+      const r = p.run(args);
+      expect(r.code, `${c}\n${r.all}`).toBe(0);
+    }
+    for (const key of ['reviewer#1:M8', 'reviewer#1:M9'])
+      expect(p.find().review_items?.find((x) => x.key === key)?.disposition).toMatchObject({ kind: 'fixed', ref: sha });
+    // A commit no reason can make right gets no command.
+    reopenAs(p, 'reviewer#1:M1', ['reviewer#1:M10']);
+    const none = p.run(['review-item', 'A', '--map', 'reviewer#1:M10=fixed:abcdef12']);
+    expect(none.code).not.toBe(0);
+    expect(none.all).not.toContain('close it alone');
+    // Nor does an item that is closed already: the command would exit non-zero.
+    const shut = p.run(['review-item', 'A', '--map', `reviewer#1:M8=fixed:${sha}`]);
+    expect(shut.code).not.toBe(0);
+    expect(shut.all).toContain('reviewer#1:M8');
+    expect(shut.all).not.toContain('close it alone');
+  });
 });
 
 describe('--defer-all-L on a review-rest task (WEEKEND-REVIEW-1 D5)', () => {
@@ -1028,6 +1058,29 @@ describe('a fix round after the review (IN-10 #45, #41)', () => {
     expect(m1?.disposition).toMatchObject({ kind: 'fixed', ref: fix });
     // The LOWs are not the delta review's to judge: they stay open.
     expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:L1')?.status).toBe('open');
+  });
+
+  // Which names count is unit tests in lib/__tests__/fixedNames.test.ts.
+  it('FRIC-FIXED-1: a round 2 report with FIXED: M1 (...). L1 (...). L2 (...) closes all three; an unclear name stays open and is printed', () => {
+    const p = reviewed();
+    expect(p.run(['review-item', 'A']).code).toBe(0);
+    expect(p.run(['resume', 'A', '--reason', 'fix']).code).toBe(0);
+    p.g(['switch', '-q', 'queue/A'], p.worktree);
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = Number(1);\n');
+    p.g(['commit', '-q', '-am', 'fix: A'], p.worktree);
+    const fix = p.g(['rev-parse', 'queue/A']);
+    p.report(`${RES}\n\n# Report A, fix round\n`);
+    const r2 = p.run(['receive', 'A']);
+    expect(r2.code, r2.all).toBe(0);
+    reopenAs(p, 'reviewer#1:L1', ['reviewer#1:L9'], { line: 40, text: 'another low' });
+    const line = 'FIXED: M1 (lib/A.ts:1). L1 (lib/A.ts:1). L2 (docs/settings.md:4).';
+    p.reviewer('rev2', 'reviewer', `FINDINGS H=0 M=0 L=0\n${line}\nFIXED: L9 (partly)`, after(p.find().review_at, 1));
+    const l = p.run(['review-item', 'A', '--json']);
+    expect(l.code, l.all).toBe(0);
+    const at = (code: string) => p.find().review_items?.find((x) => x.key === `reviewer#1:${code}`);
+    for (const code of ['M1', 'L1', 'L2']) expect(at(code), code).toMatchObject({ status: 'closed', disposition: { kind: 'fixed', ref: fix } });
+    expect(at('L9')).toMatchObject({ status: 'open', disposition: null });
+    expect(l.error).toContain('reviewer lists L9 as FIXED, but it stays open');
   });
 });
 

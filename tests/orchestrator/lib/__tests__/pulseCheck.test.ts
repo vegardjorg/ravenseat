@@ -496,6 +496,14 @@ describe('PULSE-WIRING-TEST-1: autoUnblockStep (cli/pulseCheck.mjs) hands the pu
       expect(pulse(over).said).toEqual([]);
     });
 
+    it('red first: a log writer that answers false (the real logEvent never throws) is said too, once', () => {
+      const over = { logEvent: () => false };
+      const { r, said } = pulse(over);
+      expect(r).toEqual({ lines: ['AUTO-PARK A: x'], items: [], changed: true });
+      expect(said).toEqual([expect.stringMatching(/^AUTO SKIP auto-park \(unblock\): the queue was changed, but its time log row or event could not be written/)]);
+      expect(pulse(over).said).toEqual([]);
+    });
+
     it('red first: an error before the edit gives changed=false and one line, not one per pulse; a new cause gives its own', () => {
       const broken = (message: string, code?: string) => ({ lib: { dryStep: fail(message, code), step: () => done } });
       const first = pulse(broken('fake-broken at 101'));

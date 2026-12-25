@@ -103,17 +103,107 @@ const FIXED_LINE = new RegExp(`^(?:[-*]\\s+)?FIXED:\\s*(${KEY}(?:\\s*,\\s*${KEY}
  */
 export function fixedKeys(answer) {
   const out = new Set();
-  let fenced = false;
-  for (const raw of String(answer ?? '').split(/\r?\n/)) {
-    const line = raw.trim();
-    if (/^(?:```|~~~)/.test(line)) {
-      fenced = !fenced;
-      continue;
-    }
-    const m = fenced ? null : FIXED_LINE.exec(line.replace(/`|\*\*/g, ''));
+  for (const line of answerLines(answer)) {
+    const m = FIXED_LINE.exec(line);
     if (m) for (const k of m[1].split(',')) out.add(k.trim().toLowerCase());
   }
   return [...out];
+}
+
+/** The lines of an answer outside its code fences, trimmed and without backticks and bold marks. Pure. */
+function answerLines(answer) {
+  const out = [];
+  let fenced = false;
+  for (const raw of String(answer ?? '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (/^(?:```|~~~)/.test(line)) fenced = !fenced;
+    else if (!fenced) out.push(line.replace(/`|\*\*/g, ''));
+  }
+  return out;
+}
+
+/** One name on a FIXED line: a whole key or a short code (L1), with or without a note in brackets after it. */
+const FIXED_NAME = `(?:${KEY}|[HML]\\d+)(?:\\s*\\((?:[^()]|\\([^()]*\\))*\\))?`;
+const EACH_NAME = new RegExp(FIXED_NAME, 'gi');
+const NAMES_LINE = new RegExp(`^(?:[-*]\\s+)?FIXED:\\s*(${FIXED_NAME}(?:(?:\\s*[.,;]\\s*|\\s+and\\s+)${FIXED_NAME})*)\\.?$`, 'i');
+/**
+ * A clear note: empty, or places only (`demo.js:90`, `demo.js line 90`, several with a comma or "and"). A closed rule, not
+ * a list of doubting words: any other word can be a doubt ("I assume"), so it leaves the item open.
+ */
+const PLACE = '[\\w@./\\\\-]+\\.[a-z][a-z0-9]*(?::|\\s+line\\s+)\\d+';
+const CLEAR_NOTE = new RegExp(`^\\(\\s*(?:${PLACE}(?:(?:\\s*,\\s*(?:and\\s+)?|\\s+and\\s+)${PLACE})*)?\\s*\\)$`, 'i');
+
+/**
+ * FRIC-FIXED-1 (FR-192): the names on FIXED lines in the form reviewers write by themselves, `FIXED: M1 (a.js:3). L1
+ * (b.js:9).`, which fixedKeys does not read. `clear` is false when a note holds more than places (CLEAR_NOTE); a name written twice is clear only when both are. A line with anything else on it names nothing. What a
+ * name means is decided by withShortNames. Pure.
+ * @param {string|null|undefined} answer @returns {{ name: string, clear: boolean }[]} lower case
+ */
+export function fixedNames(answer) {
+  const out = new Map();
+  for (const line of answerLines(answer)) {
+    const m = NAMES_LINE.exec(line);
+    if (!m || FIXED_LINE.test(line)) continue;
+    for (const [entry] of m[1].matchAll(EACH_NAME)) {
+      const at = entry.indexOf('(');
+      const name = (at < 0 ? entry : entry.slice(0, at)).trim().toLowerCase();
+      const note = at < 0 ? null : entry.slice(at);
+      const clear = note === null || CLEAR_NOTE.test(note.trim());
+      out.set(name, clear && out.get(name) !== false);
+    }
+  }
+  return [...out].map(([name, clear]) => ({ name, clear }));
+}
+
+/**
+ * FRIC-FIXED-1: the reports with the names of fixedNames that mean exactly one item, an open one, put in `report.fixed`
+ * as its key, for namedDeltaCloses, whose rules all stand (the recorded review, a later round, green). Such a name speaks
+ * only for the reviewer's own type. Fail closed: a name that is unclear, can mean two items of any round, open or closed
+ * (the reviewer may mean the newer L1 that is closed, not the older open one), is also a finding of that
+ * report, or means an item another reviewer shares or that came after the review began stays open and is in `left`,
+ * with why; a name that means no open item says nothing. Call it with the report's own findings already on the task. Pure.
+ * @param {object} o the task @param {object[]} reports deltaReports' answer
+ * @returns {{ reports: object[], left: { type: string, name: string, why: string }[] }}
+ */
+export function withShortNames(o, reports) {
+  const left = [];
+  const named = new Map();
+  for (const r of closingReports(o, reports)) {
+    if (!(r.bound.round > 1) || !r.report.names?.length) continue;
+    const type = r.type.toLowerCase();
+    const keysOf = (x) => [x.key, ...(x.also ?? [])].map((k) => String(k).toLowerCase());
+    const own = (k) => k.startsWith(`${type}#`);
+    const codeOf = (k) => k.slice(k.indexOf(':') + 1);
+    const fixed = [];
+    for (const { name, clear } of r.report.names) {
+      const whole = name.includes('#');
+      const isIt = (k) => (whole ? k === name : own(k) && codeOf(k) === name);
+      // Another client's or a repeated run's L1 has a prefix in its code (codex-L1): it only makes the short name unclear.
+      const near = (k) => isIt(k) || (!whole && own(k) && codeOf(k).endsWith(`-${name}`));
+      const hits = (o.review_items ?? []).filter((x) => keysOf(x).some(near));
+      if (!hits.some((y) => y.status === 'open')) continue;
+      const [x] = hits;
+      const why =
+        hits.length > 1
+          ? `it can mean ${hits.map((y) => `${y.key}${y.status === 'open' ? '' : ' (closed)'}`).join(' or ')}`
+          : !clear
+            ? 'its note holds more than places (file:line)'
+            : (!whole && (r.report.items ?? []).some((f) => String(f.code).toLowerCase() === name)) ||
+                keysOf(x).some((k) => Number(/#(\d+):/.exec(k)?.[1]) >= r.bound.round) // a finding of this round joined it
+              ? 'the same report lists it as a finding'
+              : !keysOf(x).every(own)
+                ? `${x.key} is another reviewer's finding too`
+                : !keysOf(x).some(isIt)
+                  ? `${x.key} is not that name`
+                  : x.late
+                    ? `${x.key} came after that review began`
+                    : null;
+      if (why) left.push({ type: r.type, name, why });
+      else fixed.push(x.key.toLowerCase());
+    }
+    if (fixed.length) named.set(r, { ...r, report: { ...r.report, fixed: [...(r.report.fixed ?? []), ...fixed] } });
+  }
+  return { reports: (reports ?? []).map((r) => named.get(r) ?? r), left };
 }
 
 /** The task's reviewer reports with the keys each answer names as fixed; read only when one is a later round's. */
@@ -124,7 +214,7 @@ function deltaReports(id, reports) {
     ...L,
     reportFindings: (answer) => {
       const report = L.reportFindings(answer);
-      return report && { ...report, fixed: fixedKeys(answer) };
+      return report && { ...report, fixed: fixedKeys(answer), names: fixedNames(answer) };
     },
   };
   return [
@@ -292,6 +382,7 @@ export function registerReviewItems(id, reports) {
   if (!withReport.length) return [];
   const named = deltaReports(id, withReport);
   let deltaClosed = [];
+  let notNamed = [];
   let task = null;
   const added = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
@@ -311,7 +402,9 @@ export function registerReviewItems(id, reports) {
       const closeAll = (list) =>
         list.map((c) => RI.closeItem(o, c.key, { kind: 'fixed', ref: c.ref, note: c.note, now, by: 'ravenseat' }).item);
       deltaClosed = closeAll(greenCloses(o, withReport));
-      deltaClosed = [...deltaClosed, ...closeAll(namedDeltaCloses(o, named))].filter(Boolean).map((x) => ({ ...x }));
+      const short = withShortNames(o, named);
+      notNamed = short.left;
+      deltaClosed = [...deltaClosed, ...closeAll(namedDeltaCloses(o, short.reports))].filter(Boolean).map((x) => ({ ...x }));
     }
     task = { ...o };
     return m.added;
@@ -322,6 +415,8 @@ export function registerReviewItems(id, reports) {
       `${id}: ${deltaClosed.length} review item(s) closed by a green delta review: ${deltaClosed.map((x) => `${x.key} fixed ${String(x.disposition?.ref).slice(0, 12)}`).join(', ')}.`,
     );
   }
+  // On stderr, so `review-item --json` stays JSON.
+  for (const x of notNamed) console.error(`${id}: ${x.type} lists ${x.name.includes('#') ? x.name : x.name.toUpperCase()} as FIXED, but it stays open: ${x.why}.`);
   const stray = task && RI.strayLine(task, { cli: CLI });
   if (stray) console.error(stray);
   // GF-3: with review.catchableBy on, one warning line for new H/M items without catchable_by. Never a stop.
@@ -1222,7 +1317,7 @@ function placeInTask(queue, t, sourceId, items) {
  * nothing changed. Why: placing the findings of one review took a command each. Friction: none (no stop, no tokens).
  * No setting: the checks are the ones the single commands make. FR-149: an unparsed item may be closed here as
  * fixed:<sha> with the usual evidence rules (its key in the commit message; --fixed-elsewhere is one finding's and
- * not taken by --map); only --round refuses an unparsed item (roundSplit).
+ * not taken by --map, so a refused entry prints the single command that takes it); only --round refuses an unparsed item (roundSplit).
  */
 function closeMap(id) {
   const spec = String(val('--map') ?? '');
@@ -1262,9 +1357,13 @@ function closeMap(id) {
     let step;
     if (e.target === 'batch') step = { key: x.key, kind: 'batch', ref: 'batch' };
     else if (e.target.startsWith('fixed:')) {
-      const c = checkCommit(o0, x, e.target.slice('fixed:'.length), null, { alone: true });
+      const sha = e.target.slice('fixed:'.length);
+      const c = checkCommit(o0, x, sha, null, { alone: true });
       if (c.error) {
-        errors.push(`${x.key}: ${c.error}`);
+        // FRIC-FIXED-1: the error advises --fixed-elsewhere, which --map refuses: name the command that takes it, when it would close.
+        const alone = checkCommit(o0, x, sha, 'a reason', { alone: true });
+        const next = x.status !== 'open' || alone.error ? '' : `; --map takes no --fixed-elsewhere, so close it alone: ${CLI} review-item ${id} ${x.key} --commit ${alone.full} --fixed-elsewhere "<one line why>"`;
+        errors.push(`${x.key}: ${c.error}${next}`);
         continue;
       }
       step = { key: x.key, kind: 'fixed', ref: c.full, note: c.note };

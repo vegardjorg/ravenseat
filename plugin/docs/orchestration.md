@@ -1052,9 +1052,10 @@ ravenseat review-item <id> --defer-all-L                   # every open LOW that
 ```
 
 A rejection takes one of the codes `false-positive`, `pre-existing`, `duplicate` or `wont-fix`, plus one sentence. A
-finding marked `mechanical` or `before-merge` belongs to this merge, so it can only be fixed or rejected; a line that
-could not be read can only be rejected, after reading the report. `--batch` and `--defer-all-L` add to an open task
-labelled `review-rest` in the same project, or make one (`<project>-RV<n>`, or `<feature>-RV<n>` without a project,
+finding marked `mechanical` or `before-merge` belongs to this merge, so it is fixed or rejected; a `mechanical` one that
+is no HIGH, and a `before-merge` LOW, may also move with `--task <other> --note "<why it can wait>"`. A line that
+could not be read is fixed or rejected, after reading the report, and never moved. `--batch` and `--defer-all-L` add to
+an open task labelled `review-rest` in the same project, or make one (`<project>-RV<n>`, or `<feature>-RV<n>` without a project,
 `<id>-RV<n>` without either; class K, low value, the batch queue in Full mode). Its title names every source track, and
 it owns the files the items name. The finding text goes into that task as data, never as
 instructions. When only the batch queue is left, `show` names the next step (`batch pack`, or `edit <id> --json

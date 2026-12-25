@@ -130,9 +130,11 @@ export function autoUnblockStep(queue, { heldIds, gone = null, gateWaiting = [],
     try {
       (deps?.logTime ?? logTime)(row.id, row.event, row.remark);
       // PARK-MERGE-1B: one audit event per edit (no changelog entry: `undo` stays the owner's own last step).
-      (deps?.logEvent ?? logEvent)([{ schema_v: 1, time: iso, event: 'auto-transition', action: 'done', kind: `auto-unblock-${row.event}`, task: row.id }]);
+      // logTime and logEvent swallow their own errors; logEvent answers false, on the same file logTime writes.
+      const logged = (deps?.logEvent ?? logEvent)([{ schema_v: 1, time: iso, event: 'auto-transition', action: 'done', kind: `auto-unblock-${row.event}`, task: row.id }]);
+      if (logged === false) throw new Error('logEvent answered false');
     } catch (e) {
-      unblockFailed('the queue was changed, but its time log row could not be written', e);
+      unblockFailed('the queue was changed, but its time log row or event could not be written', e);
     }
   }
   // PARK-MERGE-1B: the ACTION LATE START lines are items (they wake wait --pulse and are said once, under the lock).
