@@ -476,12 +476,51 @@ describe('watched events (PLUGIN-EVENTS-1)', () => {
   });
 });
 
+const COMMAND = { name: 'report', run: ['node', 'report.mjs'] };
+
+describe('a plugin with no events', () => {
+  const PANEL = { name: 'merges', title: 'Merges', run: ['node', 'panel.mjs'] };
+  const PAGE = { name: 'week', title: 'Week', file: 'week.html' };
+  const NONE = [undefined, []];
+
+  it.each([
+    ['command', { commands: [COMMAND] }],
+    ['panel', { board: { panels: [PANEL] } }],
+    ['page', { board: { pages: [PAGE] } }],
+  ])('with only a %s is accepted and has an empty list of events', (_kind, part) => {
+    for (const events of NONE) expect(check({ ...part, events })).toMatchObject({ error: null, plugin: { events: [], laterEvents: [] } });
+  });
+
+  it('with no command, panel or page is refused with one sentence', () => {
+    const error = 'the plugin needs at least one event ("after.merge"), group ("gate.*") or "*" in events, or a command, panel or page';
+    for (const events of NONE)
+      for (const part of [{}, { commands: [] }, { board: {} }, { board: { panels: [], pages: [] } }]) expect(check({ ...part, events }).error).toBe(error);
+  });
+
+  it('with a broken command names only the command', () => {
+    expect(check({ events: [], commands: [{ name: 'report', run: ['node'] }] }).error).toMatch(/^command report: run must be a list[^;]*$/);
+  });
+
+  it('with poll is refused: poll needs an event to watch', () => {
+    for (const events of NONE) expect(check({ events, commands: [COMMAND], needs: ['poll'], poll: 5 }).error).toBe('poll needs an event to watch in events, such as "question.opened"');
+  });
+
+  it('is read from its folder', () => {
+    const p = project();
+    plugin(p.root, 'slack-merged', { ...base, events: undefined, needs: ['commands'], commands: [COMMAND] });
+    expect(PM.readPlugins(p.root)).toMatchObject({ plugins: [{ name: 'slack-merged', events: [] }], problems: [] });
+  });
+});
+
 describe('open for later', () => {
   it('an event this version does not know is valid and shown as needing a newer Ravenseat', () => {
     const r = check({ events: ['after.merge', 'task.nope', 'gate.*', '*'] });
     expect(r.error).toBeNull();
     expect(r.plugin).toMatchObject({ events: ['after.merge', 'gate.*', '*'], laterEvents: ['task.nope'] });
-    for (const bad of [[], [''], ['a b'], ['*.merge'], [1], 'after.merge']) expect(check({ events: bad }).error).toMatch(/events/);
+    for (const bad of [[''], ['a b'], ['*.merge'], [1], 'after.merge', null]) {
+      expect(check({ events: bad }).error, JSON.stringify(bad)).toMatch(/events must be a list/);
+      expect(check({ events: bad, commands: [COMMAND] }).error, JSON.stringify(bad)).toMatch(/events must be a list/);
+    }
     const p = project();
     plugin(p.root, 'slack-merged', { ...base, events: ['task.nope'] });
     expect(cli(p, [])).toMatchObject({ code: 0 });

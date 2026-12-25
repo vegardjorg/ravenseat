@@ -156,7 +156,7 @@ function checkBoard(board) {
  * @param {unknown} m the parsed file
  * @returns {{ plugin: object|null, error: string|null }} plugin: { name, version, title, description, author, homepage,
  *   category, run, script, events, laterEvents, needs, unknownNeeds, timeoutSec, poll, env, canBlock, wants, panels, pages, boardParts, commands }.
- *   poll: the seconds between two looks for answers, or null; events: the ones this version delivers, direct and watched; laterEvents: the rest; panels: [{ name, title, run, script }],
+ *   poll: the seconds between two looks for answers, or null; events: the ones this version delivers, direct and watched (empty for a plugin with only commands, panels or pages); laterEvents: the rest; panels: [{ name, title, run, script }],
  *   run by lib/pluginPanels.js; pages: [{ name, title, file }]; boardParts: it has board parts this version does not know (never run); commands: [{ name, run, script, help }], run by cli/pluginCommand.mjs
  */
 function checkManifest(m) {
@@ -177,11 +177,12 @@ function checkManifest(m) {
   say(m.canBlock === undefined || typeof m.canBlock === 'boolean', 'canBlock must be true or false');
   say(m.timeoutSec === undefined || (Number.isFinite(m.timeoutSec) && m.timeoutSec > 0), 'timeoutSec must be a number of seconds above 0');
   const words = (v, re) => Array.isArray(v) && v.every((x) => typeof x === 'string' && re.test(x));
-  say(words(m.events, EVENT) && m.events.length > 0, 'events must be a list with at least one event name ("after.merge"), group ("gate.*") or "*"');
+  const events = m.events === undefined ? [] : m.events;
+  say(words(events, EVENT), 'events must be a list of event names ("after.merge"), groups ("gate.*") or "*"');
   say(m.needs === undefined || words(m.needs, WORD), 'needs must be a list of feature words');
   say(m.poll === undefined || (Number.isFinite(m.poll) && m.poll >= POLL_MIN_SEC), `poll must be a number of seconds, ${POLL_MIN_SEC} or more`);
   // The reader runs only the plugins that watch, so with direct events alone the timer would never start.
-  if (m.poll !== undefined && words(m.events, EVENT)) say(!m.events.every((e) => EVENTS.includes(e)), 'poll needs an event to watch in events, such as "question.opened"');
+  if (m.poll !== undefined && words(events, EVENT)) say(!events.every((e) => EVENTS.includes(e)), 'poll needs an event to watch in events, such as "question.opened"');
   // Without the word an older Ravenseat turns the plugin on without its timer and says nothing.
   if (m.poll !== undefined && (m.needs === undefined || words(m.needs, WORD))) say(Boolean(m.needs?.includes('poll')), 'poll needs the word "poll" in needs: add "needs": ["events.all", "poll"]');
   const run = checkRun(m.run);
@@ -190,6 +191,9 @@ function checkManifest(m) {
   const board = checkBoard(m.board);
   const commands = checkCommands(m.commands);
   for (const part of [run, env, wants, board, commands]) if (part.error) errors.push(part.error);
+  // Without an event it still has something to do when it has a command, panel or page. A part with an error has its own line.
+  if (Array.isArray(events) && !events.length && !board.error && !commands.error)
+    say(commands.commands.length + board.panels.length + board.pages.length > 0, 'the plugin needs at least one event ("after.merge"), group ("gate.*") or "*" in events, or a command, panel or page');
   if (errors.length) return no(errors.join('; '));
   return {
     error: null,
@@ -203,8 +207,8 @@ function checkManifest(m) {
       category: m.category ?? 'other',
       run: [...m.run],
       script: run.script,
-      events: [...new Set(m.events)].filter((e) => EVENTS.includes(e) || isWatch(e)),
-      laterEvents: [...new Set(m.events)].filter((e) => !EVENTS.includes(e) && !isWatch(e)),
+      events: [...new Set(events)].filter((e) => EVENTS.includes(e) || isWatch(e)),
+      laterEvents: [...new Set(events)].filter((e) => !EVENTS.includes(e) && !isWatch(e)),
       needs: [...(m.needs ?? [])],
       unknownNeeds: (m.needs ?? []).filter((w) => !FEATURES.includes(w)),
       timeoutSec: m.timeoutSec === undefined ? null : Math.min(Math.ceil(m.timeoutSec), MAX_TIMEOUT_SEC),
