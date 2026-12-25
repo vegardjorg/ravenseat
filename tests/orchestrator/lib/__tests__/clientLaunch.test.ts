@@ -327,6 +327,8 @@ describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
     expect(CLN.setupProblems(cfg.clients)).toEqual([expect.stringContaining('clients.codex.launch')]);
     expect(CLN.setupProblems({ codex: { autoLaunch: 'yes' } })).toEqual(['clients.codex.autoLaunch must be true or false']);
     expect(CLN.setupProblems({ codex: { autoLaunch: false, launch: null } })).toEqual([]);
+    expect(CLN.setupProblems({ hostSetup: true, codex: { autoLaunch: false } })).toEqual([]);
+    expect(CLN.setupProblems({ hostSetup: 'true' })).toEqual(['clients.hostSetup must be true or false']);
     expect(CLN.setupProblems(null)).toEqual([]);
     expect(CLN.setupProblems([])).toEqual(['clients must be an object']);
   });

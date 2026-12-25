@@ -3,7 +3,7 @@
   "name": "ntfy",
   "version": "1.0.0",
   "title": "Phone ping with the question",
-  "description": "a phone ping through ntfy when owner questions wait: how many, or with NTFY_QUESTION_TEXT on the question, its choices and the recommendation (the topic from NTFY_TOPIC). One way: you answer on the board",
+  "description": "a phone ping through ntfy when owner questions wait: how many, or with NTFY_QUESTION_TEXT on the question, its choices and the recommendation (the topic from NTFY_TOPIC). One way: you answer on the board; not tried live yet",
   "category": "notify",
   "run": ["node", "index.mjs"],
   "events": ["owner.needed", "question.opened", "question.answered"],

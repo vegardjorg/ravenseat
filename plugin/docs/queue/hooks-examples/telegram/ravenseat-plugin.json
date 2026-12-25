@@ -3,7 +3,7 @@
   "name": "telegram",
   "version": "1.0.0",
   "title": "Answer the queue from Telegram",
-  "description": "sends each owner question and proposed task to your private Telegram chat, takes a tap or a reply as your answer, and reads /status, /pause, /resume and /add (token from TELEGRAM_BOT_TOKEN)",
+  "description": "sends each owner question and proposed task to your private Telegram chat, takes a tap or a reply as your answer, and reads /status, /pause, /resume and /add (token from TELEGRAM_BOT_TOKEN); not tried live yet",
   "category": "notify",
   "run": ["node", "index.mjs"],
   "events": ["question.opened", "question.answered", "task.created", "task.status-changed"],

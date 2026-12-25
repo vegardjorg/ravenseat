@@ -3,7 +3,7 @@
   "name": "jira",
   "version": "1.0.0",
   "title": "Jira issues as proposals",
-  "description": "turns a Jira Cloud issue with a label into a proposed task, and moves the issue to in progress and done with the task (JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN, JIRA_PROJECT)",
+  "description": "turns a Jira Cloud issue with a label into a proposed task, and moves the issue to in progress and done with the task (JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN, JIRA_PROJECT); not tried live yet",
   "category": "issues",
   "run": ["node", "index.mjs"],
   "events": ["task.status-changed"],

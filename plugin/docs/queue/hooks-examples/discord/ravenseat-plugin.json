@@ -3,7 +3,7 @@
   "name": "discord",
   "version": "1.0.0",
   "title": "Answer the queue from a Discord direct message",
-  "description": "sends you each owner question as a Discord direct message, takes your reply to that message as your answer, and says when the queue is idle (token from DISCORD_BOT_TOKEN, you from DISCORD_USER_ID)",
+  "description": "sends you each owner question as a Discord direct message, takes your reply to that message as your answer, and says when the queue is idle (token from DISCORD_BOT_TOKEN, you from DISCORD_USER_ID); not tried live yet",
   "category": "notify",
   "run": ["node", "index.mjs"],
   "events": ["queue.idle", "question.opened", "question.answered"],

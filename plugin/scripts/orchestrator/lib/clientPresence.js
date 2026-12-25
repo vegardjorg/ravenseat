@@ -10,7 +10,7 @@
 // its hooks, its open tasks, what its adapter says it can do (factsOf), the setup commands as text, and why a launch
 // cannot work yet. presenceStates adds installed, restart, missing or unknown without blocking the server.
 //
-// Used by: cli/doctor.mjs (row `clients`), queue-board/api/settings.mjs.
+// Used by: cli/doctor.mjs (row `clients`), queue-board/api/settings.mjs, setup.mjs clientSetup (hostSetupHold).
 // Tested in: tests/orchestrator/lib/__tests__/clientPresence.test.ts and boardClients.test.ts.
 // =============================================================
 'use strict';
@@ -203,9 +203,28 @@ function hooksSetUp(client, { env = process.env, home = os.homedir(), projectRoo
   }
 }
 
+/** clients.hostSetup: may Codex or Antigravity be set up as the orchestrator? Only an explicit true, as for autoLaunch. */
+const hostSetupOn = (config) => config?.clients?.hostSetup === true;
+
+/**
+ * HOST-SETUP-OFF-1: what `ravenseat setup --client <id>` says while clients.hostSetup is off, and whether it stops there.
+ * Null when the setting is on, for an undo (it always works) and for a client that is not one of these (a usage error).
+ * @param {string[]} args  the setup arguments
+ * @returns {{ line: string, stop: boolean } | null} stop: an --apply that must write nothing
+ */
+function hostSetupHold(args, config) {
+  const client = args[args.indexOf('--client') + 1];
+  if (hostSetupOn(config) || args.includes('--undo') || !Object.hasOwn(PROGRAMS, client ?? '')) return null;
+  return {
+    line: `setup --client ${client}: ${PROGRAMS[client].name} as the orchestrator is not finished and has not been tried in a real run yet, so --apply writes nothing. To turn it on, set clients.hostSetup to true in queue.config.json.`,
+    stop: args.includes('--apply') && !args.includes('--dry'),
+  };
+}
+
 /**
  * The board's rows, one per client. Reads a few small files and starts nothing; `states` (presenceStates) adds whether
- * each one is installed. The commands are text to copy: nothing here or on the board runs them.
+ * each one is installed. The commands are text to copy: nothing here or on the board runs them. While clients.hostSetup
+ * is off only the undo is sent.
  * @param {{ tasks: object[], config: object, projectRoot: string, cli: string, configFile: string, states?: object|null,
  *   env?: NodeJS.ProcessEnv, home?: string }} o
  */
@@ -229,9 +248,10 @@ function clientRows({ tasks, config, projectRoot, cli, configFile, states = null
       // Asked as if the switch were on, with the class a read-only client takes: what is left is the launcher.
       launchBlock: require('./clientLaunch.js').launchable({ client: id, class: 'U' }, on).why,
       configFile,
-      commands: { dry: setup, apply: `${setup} --apply`, undo: `${setup} --undo <id> --apply` },
+      hostSetup: hostSetupOn(config),
+      commands: { ...(hostSetupOn(config) ? { dry: setup, apply: `${setup} --apply` } : {}), undo: `${setup} --undo <id> --apply` },
     };
   });
 }
 
-module.exports = { presence, savedUserPath, readSavedPath, parseSavedPath, doctorRow, clientsInUse, presenceStates, factsOf, clientRows };
+module.exports = { presence, savedUserPath, readSavedPath, parseSavedPath, doctorRow, clientsInUse, presenceStates, factsOf, hostSetupHold, clientRows };

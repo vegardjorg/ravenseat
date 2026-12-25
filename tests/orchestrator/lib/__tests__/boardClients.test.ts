@@ -18,6 +18,7 @@ import { runView } from '../../../../plugin/scripts/orchestrator/queue-board/api
 /* eslint-disable @typescript-eslint/no-require-imports */
 const PB = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/packageBuild.js') as any;
 const { PLUGIN_LAYOUT } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/facts.js') as any;
+const CP = require('../../../../plugin/scripts/orchestrator/lib/clientPresence.js') as any;
 const DEMO = require('../../../../plugin/scripts/orchestrator/lib/demoMode.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -159,6 +160,57 @@ describe('GET /api/settings and its part clients', () => {
     expect(a.status).toBe(200);
     expect(a.body.clients.list.map((r: any) => [r.id, r.state, r.openTasks])).toEqual([['codex', 'installed', 1], ['antigravity', 'unknown', 0]]);
     expect(await get(() => Promise.reject(new Error('no reg')))).toMatchObject({ status: 503, body: { ok: false } });
+  });
+});
+
+describe('the setup steps of a client (clients.hostSetup)', () => {
+  const src = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/queue-board/board/clients.js'), 'utf8');
+  /** The text clientSteps draws for a row, with a stand-in for el() that joins the texts and marks each command. */
+  const steps = (row: object): string => {
+    const el = (_tag: string, attrs: { text?: string } | null, ...kids: unknown[]) => [attrs?.text ?? '', ...kids.flat().map((k) => k ?? '')].join('');
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    return new Function('el', 'cliChip', `${src}\n;return clientSteps;`)(el, (c: string) => `[${c}]`)(row);
+  };
+  const rows = (hostSetup: unknown, projectRoot: string): any[] =>
+    CP.clientRows({ tasks: [], config: { clients: { hostSetup } }, projectRoot, cli: 'ravenseat', configFile: 'c.json', env: { CODEX_HOME: path.join(home, 'no-codex') }, home: path.join(home, 'no-home') });
+  const bare = path.join(home, 'bare');
+  const withHooks = path.join(home, 'with-hooks');
+  const hookFile = path.join(PB.installBases({ projectRoot: withHooks, home }).workspace, 'ravenseat', PLUGIN_LAYOUT.hooks);
+  fs.mkdirSync(path.dirname(hookFile), { recursive: true });
+  fs.writeFileSync(hookFile, '{}');
+
+  it.each([undefined, false, 'true', 1])('off (%s): one line says it is not ready, and no setup command is sent or shown', (v) => {
+    for (const r of rows(v, bare)) {
+      expect(r.hooks).toBe(false);
+      expect(Object.keys(r.commands)).toEqual(['undo']);
+      expect(steps(r)).toContain('not ready yet');
+      expect(steps(r)).not.toMatch(/setup --client|--apply/);
+    }
+  });
+
+  it('off with the hooks set up, or a hook file that cannot be read: the undo command is shown, and no other', () => {
+    const r = rows(false, withHooks)[1];
+    expect(r.hooks).toBe(true);
+    for (const hooks of [true, null]) {
+      const text = steps({ ...r, hooks });
+      expect(text).toContain('not ready yet');
+      expect(text.match(/\[.*?\]/g)).toEqual(['[ravenseat setup --client antigravity --undo <id> --apply]']);
+    }
+  });
+
+  it('a link to the setting goes to the section, since the board has no switch for it', () => {
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    const idOf = new Function(`${src}\n;return clientControlId;`)();
+    expect(idOf('clients.hostSetup')).toBe('setting-clients');
+    expect(idOf('clients.codex.launch')).toBe('clients-codex-autoLaunch');
+  });
+
+  it('on: the three steps as before', () => {
+    for (const r of rows(true, bare)) {
+      const c = `ravenseat setup --client ${r.id}`;
+      expect(steps(r).match(/\[.*?\]/g)).toEqual([`[${c}]`, `[${c} --apply]`, `[${c} --undo <id> --apply]`]);
+      expect(steps(r)).not.toContain('not ready yet');
+    }
   });
 });
 

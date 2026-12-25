@@ -22,8 +22,11 @@ const CLIENT_STATES = {
 };
 const CLIENT_DEMO_TEXT = 'Off in demo mode: settings are view only on the demo board.';
 
-/** The id of a client's switch, also for its launcher key: a link to either goes to the client's block. */
-const clientControlId = (key) => `clients-${String(key).split('.')[1]}-autoLaunch`;
+/**
+ * The id of a client's switch, also for its launcher key: a link to either goes to the client's block. clients.hostSetup
+ * has no switch on the board, so a link to it goes to the section.
+ */
+const clientControlId = (key) => (key === 'clients.hostSetup' ? 'setting-clients' : `clients-${String(key).split('.')[1]}-autoLaunch`);
 
 /** The state to show for a row: a part that failed, or a row it did not name, is unknown and never "not installed". */
 function clientState(row, clients) {
@@ -131,8 +134,18 @@ function clientLauncher(r, d) {
   );
 }
 
-/** Three steps with commands to copy. */
+/**
+ * Three steps with commands to copy. While clients.hostSetup is off: one line that it is not ready, and the undo when
+ * the hooks are set up already (or their file could not be read, so they may be).
+ */
 function clientSteps(r) {
+  if (!r.hostSetup)
+    return el(
+      'div',
+      { class: 'setting-explanation' },
+      el('p', { text: `${r.name} as the orchestrator is not ready yet: it has not been tried in a real run. You can still give ${r.name} a task.` }),
+      r.hooks === false ? null : el('p', null, 'To undo an earlier setup, put the id it printed in place of <id>: ', cliChip(r.commands.undo)),
+    );
   return el(
     'ol',
     { class: 'setting-explanation' },

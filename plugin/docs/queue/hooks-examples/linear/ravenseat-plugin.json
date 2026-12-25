@@ -3,7 +3,7 @@
   "name": "linear",
   "version": "1.0.0",
   "title": "Linear issues as proposals",
-  "description": "turns a Linear issue with a label into a proposed task, and moves the issue to in progress, done or cancelled with the task (key from LINEAR_API_KEY)",
+  "description": "turns a Linear issue with a label into a proposed task, and moves the issue to in progress, done or cancelled with the task (key from LINEAR_API_KEY); not tried live yet",
   "category": "issues",
   "run": ["node", "index.mjs"],
   "events": ["task.status-changed"],
