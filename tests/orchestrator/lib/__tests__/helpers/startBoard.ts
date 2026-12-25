@@ -45,7 +45,7 @@ export async function startBoard(cwd: string, env: NodeJS.ProcessEnv, { args = [
   let ended = ''; // set on close, not on exit: all the output is read then
   proc.once('error', (e) => (ended ||= e.message)).once('close', (code, signal) => (ended ||= `exit code ${code ?? signal}`));
   const stop = () => stopProcess(proc);
-  const late =Date.now() + timeoutMs;
+  const late = Date.now() + timeoutMs;
   try {
     for (;;) {
       const open = kf ? boardOpen(all, kf.file) : /Queue: /.test(all) ? START_LINE.exec(all) : null;

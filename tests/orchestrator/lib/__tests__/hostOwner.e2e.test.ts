@@ -13,7 +13,7 @@ import path from 'node:path';
 import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
-import { boardOrigin } from './boardKey';
+import { boardOpen, boardOrigin, START_LINE } from './boardKey';
 import { startBoard } from './helpers/startBoard';
 
 const SCRIPTS = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
@@ -192,6 +192,8 @@ M._extensions['.js'] = function (module, filename) {
     env.NODE_OPTIONS = `${env.NODE_OPTIONS} --require "${closed.replace(/\\/g, '/')}"`;
     const board = await startBoard(root, env); // fails with the output, the key hidden, when the board does not start
     try {
+      expect(START_LINE.test(board.output())).toBe(true);
+      expect(boardOpen(board.output(), board.keyFile), board.output().replace(/#key=\S+/g, '#key=...')).not.toBeNull();
       recordHost('codex'); // Codex takes the queue over while the owner's board runs
       const r = await fetch(`${board.base}/api/setting`, {
         method: 'POST',
