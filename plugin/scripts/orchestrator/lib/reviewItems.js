@@ -1411,7 +1411,7 @@ const restCount = (t) =>
  * left alone ({ inMission: false }): the caller adds the bonus line instead, as before. Mutates t.
  * The caller picked the task before it took the queue lock, so new items are checked again here, inside the edit: a rest
  * task held, parked or filled since then throws (restClosed). The edit then writes nothing, and the findings stay open
- * on their source.
+ * on their source. cli/reviewItem.mjs restTaskRefusal asks first and says it in one line; this is the backstop.
  * @returns {{ inMission: boolean }}
  */
 function addRestSource(t, sourceId, items = []) {
@@ -1594,4 +1594,5 @@ module.exports = {
   nextBatchId,
   addRestSource,
   openRestTask,
+  restClosed,
 };

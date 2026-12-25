@@ -98,7 +98,8 @@ const FIXED_LINE = new RegExp(`^(?:[-*]\\s+)?FIXED:\\s*(${KEY}(?:\\s*,\\s*${KEY}
 /**
  * FR-157: the item keys a reviewer's answer names as fixed, from its `FIXED: <key>, <key>` lines (lib/deltaReview.js asks
  * for them). A line with anything else on it ("partly", "all of them", a range) names nothing, and a line inside a code
- * fence is a quote, not the reviewer's word. Pure.
+ * fence is a quote, not the reviewer's word. A key another FIXED line names with an unclear note (fixedNames) is not named
+ * as fixed: the reviewer said both. Pure.
  * @param {string|null|undefined} answer @returns {string[]} lower case
  */
 export function fixedKeys(answer) {
@@ -107,6 +108,7 @@ export function fixedKeys(answer) {
     const m = FIXED_LINE.exec(line);
     if (m) for (const k of m[1].split(',')) out.add(k.trim().toLowerCase());
   }
+  for (const { name, clear } of fixedNames(answer)) if (!clear) out.delete(name);
   return [...out];
 }
 
@@ -175,6 +177,9 @@ export function withShortNames(o, reports) {
     const own = (k) => k.startsWith(`${type}#`);
     const codeOf = (k) => k.slice(k.indexOf(':') + 1);
     const fixed = [];
+    // The keys the report names exactly (fixedKeys). A short name with a doubt takes its item's key out again, and a clear
+    // name for an item that is in here says nothing new, so what is printed as open is open.
+    const exact = new Set(r.report.fixed ?? []);
     for (const { name, clear } of r.report.names) {
       const whole = name.includes('#');
       const isIt = (k) => (whole ? k === name : own(k) && codeOf(k) === name);
@@ -183,6 +188,8 @@ export function withShortNames(o, reports) {
       const hits = (o.review_items ?? []).filter((x) => keysOf(x).some(near));
       if (!hits.some((y) => y.status === 'open')) continue;
       const [x] = hits;
+      if (!clear) for (const k of hits.flatMap(keysOf)) exact.delete(k);
+      else if (hits.length === 1 && keysOf(x).some((k) => exact.has(k))) continue;
       const why =
         hits.length > 1
           ? `it can mean ${hits.map((y) => `${y.key}${y.status === 'open' ? '' : ' (closed)'}`).join(' or ')}`
@@ -201,7 +208,7 @@ export function withShortNames(o, reports) {
       if (why) left.push({ type: r.type, name, why });
       else fixed.push(x.key.toLowerCase());
     }
-    if (fixed.length) named.set(r, { ...r, report: { ...r.report, fixed: [...(r.report.fixed ?? []), ...fixed] } });
+    named.set(r, { ...r, report: { ...r.report, fixed: [...exact, ...fixed] } });
   }
   return { reports: (reports ?? []).map((r) => named.get(r) ?? r), left };
 }
@@ -972,11 +979,11 @@ function toBatch(id, keys) {
       const items = keys.map((k) => RI.findItem(o, k).item);
       // FR-150: the rest task may have been packed (cancelled) or started since it was picked; never defer into it then.
       const err =
-        restTaskRefusal(t) ??
+        restTaskRefusal(t, items.length) ??
         (RI.addRestSource(t, id, items).inMission
           ? null
           : L.addToBonus(t, RI.bonusText(id, items), new Date().toISOString(), bonusFacts(items)));
-      if (err) die(`Not closed: could not add to ${target} (${err}).`);
+      if (err) die(`Not closed: could not add to ${target} (${err}). The findings stay open on ${id}; run the step again.`);
       if (fromRest) RI.markRestOfRest(t);
     } else {
       // `add` takes no remarks from its caller, so the review-grants of a new rest task are recorded here.
@@ -1005,12 +1012,13 @@ function toBatch(id, keys) {
 /**
  * FR-150: why a picked rest task can no longer take deferred items, or null when it can. Only a rest task still waiting
  * or proposed takes them; one packed, cancelled, started or done since it was picked is refused, so its items are never
- * lost in a batch that already ran or never runs. Pure.
- * @param {{ status?: string }|null|undefined} t @returns {string|null}
+ * lost in a batch that already ran or never runs. One held, parked or filled since then has no room for `incoming` more
+ * (lib/reviewItems.js restClosed, the rule of the pick). Pure.
+ * @param {{ status?: string }|null|undefined} t @param {number} [incoming] @returns {string|null}
  */
-export function restTaskRefusal(t) {
+export function restTaskRefusal(t, incoming = 0) {
   if (!t) return 'gone';
-  return ['waiting', 'proposed'].includes(t.status) ? null : `it is ${t.status} now; run the step again for a new rest task`;
+  return ['waiting', 'proposed'].includes(t.status) ? RI.restClosed(t, incoming) : `it is ${t.status} now; run the step again for a new rest task`;
 }
 
 /**

@@ -25,6 +25,11 @@ describe('a regression test in the delivery covers the GATE place (IN-10b #54)',
     );
   });
 
+  it('an added line that starts with ++ counts, and the file header does not', () => {
+    expect(G.coveringTest('src/errors.ts:72', block('src/other.test.ts', ['++errors.count;']), isTest)).toBe('src/other.test.ts');
+    expect(G.coveringTest('src/errors.ts:72', block('errors/other.test.ts', ['other()']), isTest)).toBeNull();
+  });
+
   it('no test, a test about another file, a gate without a place or a too short name is not covered', () => {
     expect(G.coveringTest('src/errors.ts:72', block('src/errors.ts', ['x']), isTest)).toBeNull();
     expect(G.coveringTest('src/errors.ts:72', block('src/other.test.ts', ['other()']), isTest)).toBeNull();

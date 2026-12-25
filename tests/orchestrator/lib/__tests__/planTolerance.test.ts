@@ -264,16 +264,35 @@ describe('the answer, through the checkpoint path', () => {
     expect(T.check(entry('PX'), queue)).toMatchObject({ id: 'TOL-PX.3', used: 31, tracks: 15 });
   });
 
-  /** Plan PX (L) with `n` tasks, over its cost (30.5 of 30) and answered with Cut scope; o(cost) = the options of a check. */
-  const costCut = (n: number) => {
+  /**
+   * Plan PX (L) with `n` tasks that cost `first` (30.5 of 30: over its cost), asked about and answered with Cut scope;
+   * o(cost) = the options of a check.
+   */
+  const costCut = (n: number, first = 30.5) => {
     const tasks = [...planTasks('D1', 1, 1), ...planTasks('D2', 1, 1), ...planTasks('D3', 1, 1), ...planTasks('PX', n, 1)];
     const entries = [entry('D1'), entry('D2'), entry('D3'), entry('PX')];
     const o = (cost: number) => ({ entries, now: NOW, usd: new Map([['D1-1', 20], ['D2-1', 20], ['D3-1', 20], ['PX-1', cost]]) });
     const queue: any = { tasks };
-    expect(T.apply(queue, entry('PX'), o(30.5)).fired).toBe(true);
+    expect(T.apply(queue, entry('PX'), o(first)).fired).toBe(true);
     answer(queue, 'Cut scope');
     return { queue, o };
   };
+
+  // askedLimits reads the question's own context: a reworded template would move both limits, and these two go red.
+  it('a question about the tracks alone does not move the cost limit', () => {
+    const { queue, o } = costCut(11, 10);
+    expect(T.check(entry('PX'), queue, o(29))).toBe(null);
+    expect(T.check(entry('PX'), queue, o(30))).toMatchObject({ id: 'TOL-PX.2', cost: 30, costLimit: 30 });
+  });
+
+  it('a question about both the tracks and the cost moves both limits by one margin', () => {
+    const { queue, o } = costCut(11);
+    grow(queue, 12, 14);
+    expect(T.check(entry('PX'), queue, o(40))).toBe(null);
+    expect(T.check(entry('PX'), queue, o(40.5)).why).toMatch(/^the cost /);
+    grow(queue, 15, 15);
+    expect(T.check(entry('PX'), queue, o(40)).why).toMatch(/^15 tracks \(tasks plus fix rounds\) reach (?!.*the cost)/);
+  });
 
   it('a question about the cost alone does not move the track limit', () => {
     const { queue, o } = costCut(9);

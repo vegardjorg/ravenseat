@@ -371,7 +371,7 @@ export function receiveIntake() {
     const args = ['diff', ...flags, scope];
     const out = gitLarge(args);
     if (out === null)
-      die(`${id} is not received: git ${args.join(' ')} failed, so what the track changed cannot be read. Nothing was done. Run ${CLI} receive ${id} again.`);
+      die(`${id} is not received: git ${args.join(' ')} failed, so what the track changed cannot be read. Nothing was done. Check it with git ${args.join(' ')}, then run ${CLI} receive ${id} again.`);
     return out;
   };
   const stat = wholeDiff('--stat');
@@ -1119,7 +1119,7 @@ export function receivePackage({
   const reviewChoice = PD.settleChoice(pluginChoice, reviewers);
   const reviewTip = pin?.tip ?? git(['rev-parse', '--verify', `refs/heads/${branch}`]);
   const reviewBase = (pin ? pin.mergeBase : git(['merge-base', `refs/heads/${BASE}`, `refs/heads/${branch}`])) || null;
-  const picked = DR.deltaScope({
+  let picked = DR.deltaScope({
     o: o0,
     tip: reviewTip,
     mergeBase: reviewBase,
@@ -1131,16 +1131,15 @@ export function receivePackage({
     // only when it decides (no fix round since the review): the reviewer transcripts are not read on every receive.
     reviewed: () => RI.reviewComplete(o0, reviewReportsFor(o0)),
   });
+  // A delta git could not read (null) is never an empty one: the reviewers get the whole diff, which was read above.
+  const deltaRange = picked.delta ? `${picked.delta.from}..${picked.delta.to}` : null;
+  const deltaTexts = deltaRange ? [['--name-status', '--no-renames'], ['--numstat', '--no-renames'], ['--stat'], []].map((flags) => gitLarge(['diff', ...flags, deltaRange])) : [];
+  if (deltaTexts.includes(null)) picked = { delta: null, why: `git could not read the changes since the last review (git diff ${deltaRange})` };
   const delta = picked.delta;
-  const range = delta ? `${delta.from}..${delta.to}` : scope;
-  const shown = delta
-    ? L.packageFiles(
-        gitLarge(['diff', '--name-status', '--no-renames', range]),
-        gitLarge(['diff', '--numstat', '--no-renames', range]),
-      )
-    : { copy, skipped };
-  const packageStat = delta ? (gitLarge(['diff', '--stat', range]) ?? '') : stat;
-  const packageDiff = require('./lib/worktreeSetup.js').stripCopiedFromDiff(delta ? (gitLarge(['diff', range]) ?? '') : diff); // ECO-3: copied local files never in the package
+  const [deltaNames, deltaCounts, deltaStat, deltaDiff] = deltaTexts;
+  const shown = delta ? L.packageFiles(deltaNames, deltaCounts) : { copy, skipped };
+  const packageStat = delta ? deltaStat : stat;
+  const packageDiff = require('./lib/worktreeSetup.js').stripCopiedFromDiff(delta ? deltaDiff : diff); // ECO-3: copied local files never in the package
   fs.writeFileSync(path.join(folder, 'diff.patch'), packageDiff);
   // REVIEW-INDEX: the same diff split per file (diffs/) with diff-index.md (file, lines changed, risk hint), so a
   // reviewer reads the index first and opens only the files it needs. diff.patch stays whole beside it.

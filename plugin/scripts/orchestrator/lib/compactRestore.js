@@ -134,6 +134,8 @@ function ownerMessages(text, { fromStart = false, max = OWNER_MAX, each = OWNER_
     if (e.parts && e.parts.some((p) => p.kind !== 'text' && !(p.kind === 'other' && p.type === 'image'))) continue;
     // Block by block: a hook text after the owner's own (behind an image, say) is dropped, not taken as the message's end.
     const own = e.parts ? e.parts.filter((p) => p.kind === 'text').map((p) => String(p.text ?? '')) : [String(e.text ?? '')];
+    // A row whose first text is tagged is the client's own, its untagged blocks too (a reminder, then another session's message).
+    if (NOT_OWNER.test(own[0] ?? '')) continue;
     const t = oneLine(own.filter((x) => !NOT_OWNER.test(x)).join(' '));
     if (!t) continue;
     found.push(cutMiddle(redacted(t), each));

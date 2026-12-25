@@ -79,6 +79,8 @@ describe('ownerMessages', () => {
       user([{ type: 'tool_result', tool_use_id: 't2', content: 'x' }, image, text('BESIDE A RESULT')]),
       user([image, text('<system-reminder>hook text</system-reminder>')]),
       user([text('a third'), image, text('<system-reminder>LATE HOOK</system-reminder>')]),
+      user([text('<system-reminder>hook text</system-reminder>'), text('Another session sent a message: UNTAGGED')]),
+      user([image, text('<system-reminder>hook text</system-reminder>'), text('UNTAGGED AFTER AN IMAGE')]),
       user([image, text('META')], { isMeta: true }),
       user([{ type: 'unknown_block' }, text('OTHER')]),
     ].join('\n');
