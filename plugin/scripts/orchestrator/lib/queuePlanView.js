@@ -338,7 +338,7 @@
     return {
       room: q.get('room') === 'plans' ? 'plans' : 'queue',
       surface: SURFACES.some((x) => x.id === surface) ? surface : 'entries',
-      // the filters, the search and the selection on the Legal and Decisions surfaces.
+      // the filters, the search and the selection on the Legal surface.
       ...jbReadUrl(q),
       filter,
       search: String(q.get('q') ?? '').slice(0, 120),
@@ -2431,12 +2431,12 @@
     return ['plan', 'edit', String(id), '--set', JSON.stringify({ sources }), ...writeTail(option)];
   }
 
-  // ---- the Legal, Decisions and Launch surfaces ---------------------------------
+  // ---- the Legal and Launch surfaces ---------------------------------
   //
   // Same three-cell pattern as the plan entries and documents: facets with counts on the left, a foldable list split into
-  // groups in the middle and the detail panel on the right. Legal has the facets status, blocks and module; Decisions has
-  // status, type, deadline, how much is blocked, and module. Closed points and answered questions are hidden until
-  // the status filter includes them (like Drop for entries). Launch is one overview without its own filters.
+  // groups in the middle and the detail panel on the right. Legal has the facets status, blocks and module. Closed points
+  // are hidden until the status filter includes them (like Drop for entries). Launch is one overview without its own
+  // filters. An old link with surface=decision falls back to the overview (plans.js REMOVED_SURFACES).
 
   const JB_SURFACES = ['jur', 'decision', 'launch'];
   /** Status of a legal point with symbol (color is never the only carrier). The order is the work order. */
@@ -2459,7 +2459,6 @@
     'not-relevant': 'DPIA not relevant',
     unassessed: 'DPIA not assessed',
   };
-  const DEC_STATUS = { open: 'Open', answered: 'Answered' };
   /**
    * The types in the queue (queueLogic.QUESTION_TYPES) by the names in the one word table for owner questions
    * (lib/queueDecisions.js QUESTION_WORDS, B24), so Plans and the Decisions room call a type the same.
@@ -2469,22 +2468,7 @@
   const DEC_TYPE = Object.fromEntries(
     Object.entries(DECISION_RULES?.QUESTION_WORDS ?? {}).map(([type, w]) => [type, w.name]),
   );
-  const DEC_AMOUNT = {
-    many: 'Two or more plan entries',
-    one: 'One plan entry',
-    tasks: 'Only queue tasks',
-    none: 'Nothing',
-  };
-  /** This many open decisions sit in the group "Answer this first". */
-  const DEC_FIRST = 5;
   const LEGAL_POINT = /^[A-Za-z\u00C6\u00D8\u00C5\u00E6\u00F8\u00E5][A-Za-z0-9\u00C6\u00D8\u00C5\u00E6\u00F8\u00E5._-]{0,39}$/;
-
-  function decAmount(x) {
-    const n = (x.blocked_entries ?? []).length;
-    if (n >= 2) return 'many';
-    if (n === 1) return 'one';
-    return (x.tasks ?? []).length ? 'tasks' : 'none';
-  }
 
   const LEGAL_FACETS = [
     { id: 'status', title: 'Status', param: 'jst', values: LEGAL_STATUS, by: (x) => [x.status] },
@@ -2503,154 +2487,86 @@
       by: (x) => [x.module ?? WITHOUT_MODULE],
     },
   ];
-  const DEC_FACETS = [
-    {
-      id: 'status',
-      title: 'Status',
-      param: 'bst',
-      values: DEC_STATUS,
-      by: (x) => [x.resolved ? 'answered' : 'open'],
-    },
-    { id: 'type', title: 'Type', param: 'bty', values: DEC_TYPE, by: (x) => [x.type] },
-    {
-      id: 'deadline',
-      title: 'Deadline',
-      param: 'bfr',
-      values: DEADLINE,
-      by: (x, now) => [deadlineBand(x.deadline, now)],
-    },
-    {
-      id: 'block',
-      title: 'Blocks',
-      param: 'bbl',
-      values: DEC_AMOUNT,
-      by: (x) => [decAmount(x)],
-    },
-    {
-      id: 'module',
-      title: 'Area',
-      param: 'bmod',
-      values: null,
-      by: (x) => (x.modules?.length ? x.modules : [WITHOUT_MODULE]),
-    },
-  ];
 
-  const jbFacets = (surface) => (surface === 'jur' ? LEGAL_FACETS : DEC_FACETS);
-
-  /** Empty filters for the surface (one list per facet). */
-  function emptyJbFilter(surface) {
+  /** Empty filters for Legal (one list per facet). */
+  function emptyJbFilter() {
     const f = {};
-    for (const x of jbFacets(surface)) f[x.id] = [];
+    for (const x of LEGAL_FACETS) f[x.id] = [];
     return f;
   }
 
-  /** The filters, the search and the selection for Legal and Decisions from the url (invalid values are dropped silently). */
+  /** The filters, the search and the selection for Legal from the url (invalid values are dropped silently). */
   function jbReadUrl(q) {
-    const read = (surface) => {
-      const f = emptyJbFilter(surface);
-      for (const x of jbFacets(surface)) {
-        const out = [];
-        for (const chunk of (q.get(x.param) ?? '').split(',')) {
-          const v = chunk.trim();
-          if (validValue(x, v) && !out.includes(v)) out.push(v);
-        }
-        f[x.id] = out.slice(0, 40);
+    const jfilter = emptyJbFilter();
+    for (const x of LEGAL_FACETS) {
+      const out = [];
+      for (const chunk of (q.get(x.param) ?? '').split(',')) {
+        const v = chunk.trim();
+        if (validValue(x, v) && !out.includes(v)) out.push(v);
       }
-      return f;
-    };
+      jfilter[x.id] = out.slice(0, 40);
+    }
     const jur = q.get('jur');
-    const sp = q.get('sp');
     return {
-      jfilter: read('jur'),
+      jfilter,
       jsearch: String(q.get('jq') ?? '').slice(0, 120),
       jur: jur && LEGAL_POINT.test(jur) ? jur : null,
-      bfilter: read('decision'),
-      bsearch: String(q.get('bq') ?? '').slice(0, 120),
-      sp:
-        typeof sp === 'string' && sp && sp.length <= 120 && !/[\u0000-\u001f\u007f]/.test(sp)
-          ? sp
-          : null,
     };
   }
 
-  /** Writes the filters, the search and the selection for Legal and Decisions into the search part. */
+  /** Writes the filters, the search and the selection for Legal into the search part. */
   function jbWriteUrl(q, t) {
-    for (const [surface, key] of [
-      ['jur', 'jfilter'],
-      ['decision', 'bfilter'],
-    ])
-      for (const x of jbFacets(surface)) {
-        const v = t?.[key]?.[x.id] ?? [];
-        if (v.length) q.set(x.param, v.join(','));
-      }
+    for (const x of LEGAL_FACETS) {
+      const v = t?.jfilter?.[x.id] ?? [];
+      if (v.length) q.set(x.param, v.join(','));
+    }
     if (t?.jsearch) q.set('jq', t.jsearch);
     if (t?.jur) q.set('jur', t.jur);
-    if (t?.bsearch) q.set('bq', t.bsearch);
-    if (t?.sp) q.set('sp', t.sp);
   }
 
-  function jbSearchMatch(surface, x, search) {
+  function jbSearchMatch(x, search) {
     const s = String(search ?? '')
       .trim()
       .toLowerCase();
     if (!s) return true;
-    const field =
-      surface === 'jur'
-        ? [
-            x.id,
-            x.question,
-            x.entry,
-            x.entry_title,
-            x.project,
-            x.ai_assessment,
-            ...(x.affects ?? []),
-          ]
-        : [
-            x.id,
-            x.text,
-            x.recommendation,
-            x.source,
-            x.answer,
-            ...(x.entries ?? []),
-            ...(x.projects ?? []),
-          ];
+    const field = [
+      x.id,
+      x.question,
+      x.entry,
+      x.entry_title,
+      x.project,
+      x.ai_assessment,
+      ...(x.affects ?? []),
+    ];
     return field.filter(Boolean).join('\n').toLowerCase().includes(s);
   }
 
-  /** Is the element hidden by default (closed point, answered question) with these filters? */
-  function jbHidden(surface, x, filter, except) {
+  /** Is the point hidden by default (a closed one) with these filters? */
+  function jbHidden(x, filter, except) {
     if (except === 'status') return false;
-    const st = filter?.status ?? [];
-    if (surface === 'jur') return !LEGAL_OPEN.has(x.status) && !st.includes(x.status);
-    return x.resolved === true && !st.includes('answered');
+    return !LEGAL_OPEN.has(x.status) && !(filter?.status ?? []).includes(x.status);
   }
 
-  /** The elements on the surface that fit the filters and the search. `except` is a facet that is not counted. */
-  function jbFilter(
-    surface,
-    list,
-    filter = {},
-    search = '',
-    { now = new Date(), except = null } = {},
-  ) {
+  /** The legal points that fit the filters and the search. `except` is a facet that is not counted. */
+  function jbFilter(list, filter = {}, search = '', { except = null } = {}) {
     return (list ?? []).filter((x) => {
-      if (jbHidden(surface, x, filter, except)) return false;
-      for (const f of jbFacets(surface)) {
+      if (jbHidden(x, filter, except)) return false;
+      for (const f of LEGAL_FACETS) {
         if (f.id === except) continue;
         const selected = filter?.[f.id];
-        if (selected?.length && !f.by(x, now).some((v) => selected.includes(v))) return false;
+        if (selected?.length && !f.by(x).some((v) => selected.includes(v))) return false;
       }
-      return jbSearchMatch(surface, x, search);
+      return jbSearchMatch(x, search);
     });
   }
 
-  /** The facets for the surface with match counts per value (same rule as facetNumber). */
-  function jbFacetNumber(surface, list, filter, search, { now = new Date(), modules = [] } = {}) {
-    return jbFacets(surface).map((f) => {
-      const basis = jbFilter(surface, list, filter, search, { now, except: f.id });
+  /** The Legal facets with match counts per value (same rule as facetNumber). */
+  function jbFacetNumber(list, filter, search, { modules = [] } = {}) {
+    return LEGAL_FACETS.map((f) => {
+      const basis = jbFilter(list, filter, search, { except: f.id });
       const counts = new Map();
       for (const x of basis)
-        for (const v of new Set(f.by(x, now))) counts.set(v, (counts.get(v) ?? 0) + 1);
+        for (const v of new Set(f.by(x))) counts.set(v, (counts.get(v) ?? 0) + 1);
       const name =
         f.id === 'module'
           ? new Map([...modules.map((m) => [m.oid, m.title]), [WITHOUT_MODULE, 'Without area']])
@@ -2670,10 +2586,10 @@
   }
 
   /** The chips above the list: one per active filter. */
-  function jbChips(surface, filter, { modules = [] } = {}) {
+  function jbChips(filter, { modules = [] } = {}) {
     const modName = new Map(modules.map((m) => [m.oid, m.title]));
     const out = [];
-    for (const f of jbFacets(surface))
+    for (const f of LEGAL_FACETS)
       for (const v of filter?.[f.id] ?? []) {
         const text =
           f.id === 'module'
@@ -2686,43 +2602,26 @@
     return out;
   }
 
-  function countJbFilters(surface, filter) {
-    return jbFacets(surface).reduce((n, f) => n + (filter?.[f.id]?.length ?? 0), 0);
-  }
-
-  /** All the elements on the surface (Decisions: open in the sorting from queuePlan, then the answered ones). */
-  function jbList(surface, data) {
-    if (surface === 'jur') return data?.jur_points ?? [];
-    if (surface === 'decision')
-      return [...(data?.decisions?.openOnes ?? []), ...(data?.decisions?.answered ?? [])];
-    return [];
+  function countJbFilters(filter) {
+    return LEGAL_FACETS.reduce((n, f) => n + (filter?.[f.id]?.length ?? 0), 0);
   }
 
   /**
-   * The groups in the middle. Legal: one group per status in work order. Decisions: "Answer this first" (the
-   * DEC_FIRST top open ones), "Other open" and "Answered" (the history, newest first).
-   * @returns {{ id: string, title: string, elements: object[] }[]}
+   * The groups in the middle: one group per status in work order.
+   * @returns {{ id: string, title: string, symbol: string, elements: object[] }[]}
    */
-  function jbGroups(surface, match) {
-    if (surface === 'jur')
-      return Object.keys(LEGAL_STATUS)
-        .map((s) => ({
-          id: s,
-          title: LEGAL_STATUS[s].text,
-          symbol: LEGAL_STATUS[s].symbol,
-          elements: (match ?? []).filter((x) => x.status === s),
-        }))
-        .filter((g) => g.elements.length);
-    const openOnes = (match ?? []).filter((x) => !x.resolved);
-    const out = [
-      { id: 'first', title: 'Answer this first', elements: openOnes.slice(0, DEC_FIRST) },
-      { id: 'openOnes', title: 'Other open', elements: openOnes.slice(DEC_FIRST) },
-      { id: 'answered', title: 'Answered', elements: (match ?? []).filter((x) => x.resolved) },
-    ];
-    return out.filter((g) => g.elements.length);
+  function jbGroups(match) {
+    return Object.keys(LEGAL_STATUS)
+      .map((s) => ({
+        id: s,
+        title: LEGAL_STATUS[s].text,
+        symbol: LEGAL_STATUS[s].symbol,
+        elements: (match ?? []).filter((x) => x.status === s),
+      }))
+      .filter((g) => g.elements.length);
   }
 
-  /** The module and project titles above a point or question (only titles, for the copy line). */
+  /** The module and project titles above a point (only titles, for the copy line). */
   function jbOver(modName, project, data) {
     const m = (data?.modules ?? []).find((x) => x.oid === modName);
     const p = project ? data?.projects?.[project] : null;
@@ -2734,21 +2633,7 @@
     return copyLine('jur', x.id, [...jbOver(x.module, x.project, data), x.entry]);
   }
 
-  /** Copy line for an owner question: /plans owner SP-X (Module › Project › PL-X). Instruction: */
-  function ownerLine(x, data) {
-    const entry = (x.entries ?? [])[0] ?? null;
-    const pd = entry ? (data?.entries ?? []).find((p) => p.id === entry) : null;
-    return copyLine('owner', x.id, [
-      ...jbOver(
-        pd?.module ?? x.modules?.[0] ?? null,
-        pd?.project ?? x.projects?.[0] ?? null,
-        data,
-      ),
-      entry,
-    ]);
-  }
-
-  /** Path for the surfaces: Plans › Legal › Status › point, Plans › Decisions › id, Plans › Launch. */
+  /** Path for the surfaces: Plans › Legal › Status › point, Plans › Launch. */
   function jbBreadcrumbs(t, data) {
     const surface = t.surface;
     const name = SURFACES.find((x) => x.id === surface)?.text ?? surface;
@@ -2771,17 +2656,15 @@
         entry: null,
         state:
           surface === 'jur'
-            ? { surface, jfilter: emptyJbFilter('jur'), jsearch: '', jur: null }
-            : surface === 'decision'
-              ? { surface, bfilter: emptyJbFilter('decision'), bsearch: '', sp: null }
-              : { surface },
+            ? { surface, jfilter: emptyJbFilter(), jsearch: '', jur: null }
+            : { surface },
       },
     ];
     if (surface === 'jur') {
       const x = t.jur ? (data?.jur_points ?? []).find((p) => p.id === t.jur) : null;
       const st = x ? x.status : t.jfilter?.status?.length === 1 ? t.jfilter.status[0] : null;
       if (st && LEGAL_STATUS[st]) {
-        const f = emptyJbFilter('jur');
+        const f = emptyJbFilter();
         f.status = [st];
         out.push({
           level: 'status',
@@ -2802,19 +2685,6 @@
           filter: null,
           entry: null,
           state: { surface, jur: x.id },
-        });
-    }
-    if (surface === 'decision' && t.sp) {
-      const x = jbList('decision', data).find((s) => s.id === t.sp);
-      if (x)
-        out.push({
-          level: 'question',
-          sortKey: x.id,
-          text: x.id,
-          copy: ownerLine(x, data),
-          filter: null,
-          entry: null,
-          state: { surface, sp: x.id },
         });
     }
     return out;
@@ -2848,16 +2718,6 @@
       jur: (d?.jur_points ?? []).filter((x) => LEGAL_OPEN.has(x.status)).length,
       decision: (d?.decisions?.openOnes ?? []).length,
       launch: d?.launch?.remaining ?? 0,
-    };
-  }
-
-  /** The body of POST /api/action when the owner answers a question (same cell as "Waiting on you"). */
-  function resolveBody(sp, answer, { confirm = false } = {}) {
-    const s = String(answer ?? '').trim();
-    if (!s) return { error: 'Write an answer first.' };
-    if (s.length > 4000) return { error: 'The answer is over 4000 characters.' };
-    return {
-      body: { type: 'resolve', sp: String(sp), answer: s, ...(confirm ? { confirm: true } : {}) },
     };
   }
 
@@ -4567,25 +4427,18 @@
     LEGAL_STATUS,
     LEGAL_BLOCK,
     DPIA_TEXT,
-    DEC_STATUS,
     DEC_TYPE,
-    DEC_AMOUNT,
-    DEC_FIRST,
     LEGAL_FACETS,
-    DEC_FACETS,
     emptyJbFilter,
     jbFilter,
     jbFacetNumber,
     jbChips,
     countJbFilters,
-    jbList,
     jbGroups,
     legalLine,
-    ownerLine,
     jbBreadcrumbs,
     jbData,
     surfaceCount,
-    resolveBody,
     MATURITY_MANUAL,
     MATURITY_GROUPS,
     PRIORITY_KEY,

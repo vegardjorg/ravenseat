@@ -32,8 +32,8 @@
 // entries surface with "New entry" and "Add as source" (preview first). Both are drawn by plans/read.js
 // (window.QueuePlanRead) with helpers from here.
 //
-// The Legal, Decisions and Launch surfaces are drawn by plans/legal.js
-// (window.QueuePlanLegal), which also does its own two write calls (answer via resolve and the lawyer package).
+// The Legal and Launch surfaces are drawn by plans/legal.js
+// (window.QueuePlanLegal), which also does its own write call (the lawyer package).
 //
 // The Overview surface (the start page when you enter Plans) is drawn by plans/overview.js
 // (window.QueuePlanOverview). The keyboard (j, k, Enter, /, 1 to 4, c, x), Ctrl+K, multi select with the action bar,
@@ -550,7 +550,7 @@
     }
     // the document surface is drawn by documents.js; the plan entries as before.
     const docSurface = t.surface === 'doc' && !!window.QueuePlanDoc;
-    // Legal, Decisions and Launch are drawn by legal.js.
+    // Legal and Launch are drawn by legal.js.
     const jbSurface = V.JB_SURFACES.includes(t.surface) && !!window.QueuePlanLegal;
     if (jbSurface) {
       room.classList.toggle('has-selected', window.QueuePlanLegal.hasSelected(legalHelp, d));
@@ -1184,8 +1184,8 @@
           const n =
             fl === 'doc'
               ? V.countDocFilters(s.state.dfilter)
-              : fl === 'jur' || fl === 'decision'
-                ? V.countJbFilters(fl, fl === 'jur' ? s.state.jfilter : s.state.bfilter)
+              : fl === 'jur'
+                ? V.countJbFilters(s.state.jfilter)
                 : V.countFilters(s.state.filter);
           return `Filters${n ? ` (${n})` : ''}`;
         })(),

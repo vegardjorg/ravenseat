@@ -1978,7 +1978,7 @@ body.room-plans .top.figure-mascot .mascot {
   }
 }
 
-/* ---- The Legal, Decisions and Launch surfaces ----
+/* ---- The Legal and Launch surfaces ----
    Same building blocks as the plan entries and documents (plans-grid, plans-facet, doc-group, plans-detail).
    Status and blocking always have symbol and text; the color is only an extra carrier. */
 .jb-list {
@@ -2055,8 +2055,7 @@ body.room-plans .top.figure-mascot .mascot {
   font-size: var(--text-sm);
 }
 
-.jb-entry,
-.jb-age {
+.jb-entry {
   color: var(--color-on-surface-variant);
   font-size: var(--text-xs);
 }
@@ -2077,7 +2076,6 @@ body.room-plans .top.figure-mascot .mascot {
 
 .jb-badge.jst-resolved,
 .jb-facet-symbol.jst-resolved,
-.jb-answered,
 .jb-check {
   color: var(--color-primary);
 }
@@ -2115,17 +2113,6 @@ body.room-plans .top.figure-mascot .mascot {
   color: var(--color-on-surface);
   font-size: var(--text-xs);
   white-space: pre-wrap;
-}
-
-.jb-answer {
-  width: 100%;
-  box-sizing: border-box;
-  min-height: 6rem;
-  padding: var(--distance-xs);
-  border: 1px solid var(--color-outline);
-  background: var(--color-surface);
-  color: var(--color-on-surface);
-  font: inherit;
 }
 
 .jb-launch {

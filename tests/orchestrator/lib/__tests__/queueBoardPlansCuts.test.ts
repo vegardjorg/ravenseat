@@ -270,6 +270,58 @@ describe('2. no Decisions tab of its own; 1 to 4 do the same kind of thing every
     expect(r.querySelector('.jb-row, [aria-label*="Decisions" i].plans-surface')).toBeNull();
   });
 
+  it('an old link with surface=decision, a question id and decision filters opens the overview, and drops those words', async () => {
+    const on = { 'plans.legal': true, 'plans.launch': true };
+    const old = '?room=plans&surface=decision&sp=SP-1&bst=answered&bty=owner-task&bfr=overdue,30&bbl=many&bmod=core&bq=export';
+    const decisions = { ...(PAYLOAD.decisions ?? {}), openOnes: [{ id: 'SP-1', text: 'Which export?', entries: ['PL-HEALTH'] }] };
+    const r = await room(old, on, { ...PAYLOAD, decisions });
+    expect(r.querySelector('.plans-overview')).not.toBeNull();
+    expect(r.querySelector('[data-focus="answer:owner:SP-1"]')).not.toBeNull();
+    expect(r.querySelector('.jb-grid, .plans-detail')).toBeNull();
+    expect(V.writeUrl(V.readUrl(old))).toBe('?room=plans&surface=decision');
+  });
+
+  it('Legal and Launch with every module on: the rows, filters, chips and details', async () => {
+    const on = { 'plans.legal': true, 'plans.launch': true };
+    const point = (id: string, status: string, blocks: string) => ({ id, question: `Question ${id}?`, status, blocks });
+    const points = [point('J-OPEN', 'open', 'prod'), point('J-LAW', 'to-lawyer', 'nothing'), point('J-DONE', 'resolved', 'prod')];
+    const [health, now] = REGISTER.entries as Any[];
+    const register = { ...REGISTER, entries: [health, { ...now, legal: { ...health.legal, points } }] };
+    const payload = { ...V.plansData(register, { tasks: [], projects: {} }, { now: new Date('2026-12-17T10:00:00Z') }), exists: true };
+    const rows = (r: HTMLElement) => [...r.querySelectorAll('.jb-row .plans-entry-id')].map((x) => x.textContent);
+
+    const all = await room('?room=plans&surface=jur&jur=J-LAW', on, payload);
+    expect(rows(all)).toEqual(['J-ART9', 'J-OPEN', 'J-LAW']);
+    expect([...all.querySelectorAll('.jb-group .plans-group-title')].map((x) => x.textContent)).toEqual(['Open', 'To lawyer']);
+    expect([...all.querySelectorAll('.plans-facet-title')].map((x) => x.textContent)).toEqual(['Status (3)', 'Blocks (2)', 'Area (1)']);
+    expect(all.querySelector('.plans-match')?.textContent).toBe('3 of 4 legal points');
+    expect(all.querySelector('.plans-detail-title')?.textContent).toBe('Question J-LAW?');
+    expect(all.querySelector('.jb-row.selected .plans-entry-id')?.textContent).toBe('J-LAW');
+    expect(all.querySelector('.jb-package button')?.textContent).toBe('Preview lawyer package');
+
+    const picked = await room('?room=plans&surface=jur&jst=resolved,open&jbl=prod&jq=j-', on, payload);
+    expect(rows(picked)).toEqual(['J-ART9', 'J-OPEN', 'J-DONE']);
+    expect([...picked.querySelectorAll('.plans-chip')].map((x) => x.firstChild?.textContent)).toEqual([
+      'Status: Resolved',
+      'Status: Open',
+      'Blocks: Prod',
+      'Search: j-',
+    ]);
+    (picked.querySelector('[data-focus="jur-reset"]') as HTMLButtonElement).click();
+    expect(rows(picked)).toEqual(['J-ART9', 'J-OPEN', 'J-LAW']);
+    expect(location.search).toBe('?room=plans&surface=jur');
+
+    const launch = await room('?room=plans&surface=launch', on, payload);
+    expect([...launch.querySelectorAll('.jb-launch-del h3')].map((x) => x.textContent)).toEqual([
+      'Entries before prod (1)',
+      'Legal points that block prod (2)',
+      'Owner tasks (0)',
+      'Owner questions on entries before prod (0)',
+      'Documents before prod that need something done (0)',
+    ]);
+    expect(launch.querySelector('[data-focus="launch-legal:J-OPEN"]')?.textContent).toBe('J-OPEN Question J-OPEN?');
+  });
+
   it('the open owner questions link to the Decisions room', async () => {
     const r = await room('?room=plans&surface=entries&entry=PL-HEALTH', OFF);
     // the payload has no open owner questions, so no link; the link opens the board's Decisions tab

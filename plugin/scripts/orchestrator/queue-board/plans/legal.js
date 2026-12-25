@@ -1,18 +1,15 @@
 // =============================================================
-// legal.js: the Legal, Decisions and Launch surfaces in the Plans room (see docs/plan-register.md).
+// legal.js: the Legal and Launch surfaces in the Plans room (see docs/plan-register.md).
 // Vanilla JS, no build step, no CDN.
 //
-// Legal and Decisions have the same three-pane pattern as the plan entries and documents: facets with count
+// Legal has the same three-pane pattern as the plan entries and documents: facets with count
 // on the left, a foldable list in groups in the middle and the detail panel on the right. Launch is one overview
 // ("what stands between us and the first paying customer?"), with the deadline band above (drawn by map.js).
 //
 // Everything is views over data that already exists: the legal field on the plan entries and the owner questions in
-// queue.json. The surfaces write only two things:
-//   - an answer to an owner question: POST /api/action { type: 'resolve' } (= `queue.mjs resolve <id> --answer … --by owner`,
-//     same route and guard rules as Decisions, drawn by the same renderer, board/question.js; the plan entry is
-//     unblocked by itself),
-//   - the lawyer package: POST /api/lawyerPackage saves a draft in <dataFolder>/lawyerPackages/lawyerPackage-<date>.md
-//     locally. It is never sent anywhere.
+// queue.json (answered in the board's Decisions room, board/decide.js). The surfaces write only one thing, the lawyer
+// package: POST /api/lawyerPackage saves a draft in <dataFolder>/lawyerPackages/lawyerPackage-<date>.md locally. It is
+// never sent anywhere.
 // Legal points are changed with `queue.mjs plan edit <entry> --set '{"legal":…}'` (the copy line takes it on in
 // Claude Code). The rules (the filters, the facet counts, the groups, path and the copy lines) are the pure functions
 // in scripts/lib/queuePlanView.js; the data is computed by queuePlan.js on the server. All text is set with
@@ -23,9 +20,8 @@
 (function () {
   const V = window.QueuePlanView;
 
-  // State that does not belong in the url: the lawyer package preview, the answer drafts (so an
-  // update from the server does not wipe what you type), the open text field and an answer waiting for "Answer anyway".
-  const u = { package: null, packageFetching: false, draft: new Map(), form: null, confirm: null, sender: false };
+  // State that does not belong in the url: the lawyer package preview.
+  const u = { package: null, packageFetching: false };
 
   /**
    * The shared write (board/start.js planWrite) as { status, answer }: an error answer from the server is returned, not
@@ -64,19 +60,12 @@
     return (d.modules ?? []).find((m) => m.oid === oid)?.title ?? oid;
   }
 
-  const filterKey = (surface) => (surface === 'jur' ? 'jfilter' : 'bfilter');
-  const searchKey = (surface) => (surface === 'jur' ? 'jsearch' : 'bsearch');
-  const optionKey = (surface) => (surface === 'jur' ? 'jur' : 'sp');
-
   function selectedFor(h, d) {
     const t = h.state();
-    if (t.surface === 'jur') return t.jur ? (d.jur_points ?? []).find((x) => x.id === t.jur) : null;
-    if (t.surface === 'decision')
-      return t.sp ? V.jbList('decision', d).find((x) => x.id === t.sp) : null;
-    return null;
+    return t.surface === 'jur' && t.jur ? (d.jur_points ?? []).find((x) => x.id === t.jur) : null;
   }
 
-  /** Is a point or question selected (narrow screen: the panel covers the list)? */
+  /** Is a point selected (narrow screen: the panel covers the list)? */
   function hasSelected(h, d) {
     return !!selectedFor(h, d);
   }
@@ -89,17 +78,15 @@
   function cells(h, d) {
     const t = h.state();
     if (t.surface === 'launch') return launchEl(h, d);
-    const surface = t.surface;
-    const all = V.jbList(surface, d);
-    const filter = t[filterKey(surface)];
-    const match = V.jbFilter(surface, all, filter, t[searchKey(surface)]);
+    const all = d.jur_points ?? [];
+    const match = V.jbFilter(all, t.jfilter, t.jsearch);
     const selected = selectedFor(h, d);
     return h.el(
       'div',
-      { class: `plans-grid jb-grid jb-${surface}` },
-      filtersEl(h, d, surface, all, match),
-      middleEl(h, d, surface, all, match, selected),
-      surface === 'jur' ? legalDetailEl(h, d, selected) : decDetailEl(h, d, selected),
+      { class: 'plans-grid jb-grid jb-jur' },
+      filtersEl(h, d, all, match),
+      middleEl(h, d, all, match, selected),
+      legalDetailEl(h, d, selected),
     );
   }
 
@@ -144,63 +131,43 @@
     });
   }
 
-  function select(h, surface, id) {
-    h.use({ surface, [optionKey(surface)]: id }, { push: true, scroll: true });
-  }
-
   // ---- Left: search, shortcuts and facets ----
-  const SHORTCUTS = {
-    jur: [
-      { name: 'Prod gate', search: '?jbl=prod' },
-      { name: 'Open (AI first)', search: '?jst=open' },
-      { name: 'To lawyer', search: '?jst=to-lawyer' },
-      { name: 'Resolved', search: '?jst=resolved,not-relevant' },
-    ],
-    decision: [
-      { name: 'Urgent', search: '?bfr=overdue,30' },
-      { name: 'Blocks the most', search: '?bbl=many' },
-      { name: 'Owner tasks', search: '?bty=owner-task' },
-      { name: 'History (answered)', search: '?bst=answered' },
-    ],
-  };
+  const SHORTCUTS = [
+    { name: 'Prod gate', search: '?jbl=prod' },
+    { name: 'Open (AI first)', search: '?jst=open' },
+    { name: 'To lawyer', search: '?jst=to-lawyer' },
+    { name: 'Resolved', search: '?jst=resolved,not-relevant' },
+  ];
   let searchTime = null;
 
-  function filtersEl(h, d, surface, all, match) {
+  function filtersEl(h, d, all, match) {
     const t = h.state();
-    const fn = filterKey(surface);
-    const sn = searchKey(surface);
-    const facets = V.jbFacetNumber(surface, all, t[fn], t[sn], { modules: d.modules ?? [] });
-    const nowSearch = JSON.stringify(t[fn]);
-    const newEntry = (filter, extra = {}) =>
-      h.use({ [fn]: filter, [optionKey(surface)]: null, ...extra });
+    const facets = V.jbFacetNumber(all, t.jfilter, t.jsearch, { modules: d.modules ?? [] });
+    const nowSearch = JSON.stringify(t.jfilter);
+    const newEntry = (filter, extra = {}) => h.use({ jfilter: filter, jur: null, ...extra });
     return h.el(
       'aside',
       {
         id: 'plans-filters',
         class: 'plans-filters',
-        'aria-label':
-          surface === 'jur' ? 'Filters for the legal points' : 'Filters for the decisions',
-        'data-scroll': `${surface}-filters`,
+        'aria-label': 'Filters for the legal points',
+        'data-scroll': 'jur-filters',
       },
       h.el(
         'label',
         { class: 'plans-search-label' },
-        h.el('span', {
-          class: 'hidden-for-eye',
-          text: surface === 'jur' ? 'Search in the legal points' : 'Search in the decisions',
-        }),
+        h.el('span', { class: 'hidden-for-eye', text: 'Search in the legal points' }),
         h.el('input', {
           type: 'search',
           class: 'search plans-search',
-          placeholder:
-            surface === 'jur' ? 'Search in id, question, plan, law' : 'Search in id, text, answer, plan',
+          placeholder: 'Search in id, question, plan, law',
           autocomplete: 'off',
-          value: t[sn],
-          'data-focus': `${surface}-search`,
+          value: t.jsearch,
+          'data-focus': 'jur-search',
           oninput: (e) => {
             clearTimeout(searchTime);
             const v = e.target.value.slice(0, 120);
-            searchTime = setTimeout(() => h.use({ [sn]: v.trim() }, { push: false }), 200);
+            searchTime = setTimeout(() => h.use({ jsearch: v.trim() }, { push: false }), 200);
           },
         }),
       ),
@@ -211,8 +178,8 @@
         h.el(
           'ul',
           { class: 'plans-view-list' },
-          ...SHORTCUTS[surface].map((v) => {
-            const f = V.readUrl(v.search)[fn];
+          ...SHORTCUTS.map((v) => {
+            const f = V.readUrl(v.search).jfilter;
             return h.el(
               'li',
               { class: 'plans-view' },
@@ -221,8 +188,8 @@
                 class: 'link-button',
                 text: v.name,
                 'aria-pressed': JSON.stringify(f) === nowSearch ? 'true' : 'false',
-                'data-focus': `${surface}-show:${v.name}`,
-                onclick: () => newEntry(f, { [sn]: '' }),
+                'data-focus': `jur-show:${v.name}`,
+                onclick: () => newEntry(f, { jsearch: '' }),
               }),
             );
           }),
@@ -231,10 +198,9 @@
       ...facets
         .filter((f) => f.option.length)
         .map((f) => {
-          const key = `${surface}-${f.id}`;
+          const key = `jur-${f.id}`;
           const open =
-            h.facetIsOpen(key, [`${surface}-status`, `${surface}-block`]) ||
-            f.option.some((v) => v.selected);
+            h.facetIsOpen(key, ['jur-status', 'jur-block']) || f.option.some((v) => v.selected);
           return h.el(
             'details',
             {
@@ -244,7 +210,7 @@
             },
             h.el(
               'summary',
-              { class: 'plans-facet-title', 'data-focus': `${surface}-facet:${f.id}` },
+              { class: 'plans-facet-title', 'data-focus': `jur-facet:${f.id}` },
               h.el('span', { class: 'fold-chevron', 'aria-hidden': 'true' }),
               `${f.title} (${f.option.length})`,
             ),
@@ -261,9 +227,9 @@
                     h.el('input', {
                       type: 'checkbox',
                       checked: v.selected,
-                      'data-focus': `${surface}-f:${f.id}:${v.val}`,
+                      'data-focus': `jur-f:${f.id}:${v.val}`,
                       onchange: (e) => {
-                        const fresh = { ...h.state()[fn] };
+                        const fresh = { ...h.state().jfilter };
                         const list = new Set(fresh[f.id]);
                         if (e.target.checked) list.add(v.val);
                         else list.delete(v.val);
@@ -293,23 +259,17 @@
       h.el('p', {
         class: 'plans-match',
         role: 'status',
-        text:
-          surface === 'jur'
-            ? `${match.length} of ${all.length} legal points`
-            : `${match.length} of ${all.length} owner questions`,
+        text: `${match.length} of ${all.length} legal points`,
       }),
     );
   }
 
   // ---- Middle: chips, the extra boxes and the groups ----
-  function middleEl(h, d, surface, all, match, selected) {
+  function middleEl(h, d, all, match, selected) {
     const t = h.state();
-    const fn = filterKey(surface);
-    const sn = searchKey(surface);
-    const chips = V.jbChips(surface, t[fn], { modules: d.modules ?? [] });
-    const actively = chips.length > 0 || !!t[sn];
-    const reset = () =>
-      h.use({ [fn]: V.emptyJbFilter(surface), [sn]: '', [optionKey(surface)]: null });
+    const chips = V.jbChips(t.jfilter, { modules: d.modules ?? [] });
+    const actively = chips.length > 0 || !!t.jsearch;
+    const reset = () => h.use({ jfilter: V.emptyJbFilter(), jsearch: '', jur: null });
     const header = h.el(
       'div',
       { class: 'plans-chips', 'aria-label': 'Active filters' },
@@ -323,21 +283,21 @@
             class: 'plans-chip-remove',
             text: '✕',
             'aria-label': `Remove the filter ${b.text}`,
-            'data-focus': `${surface}-chip:${b.facet}:${b.val}`,
+            'data-focus': `jur-chip:${b.facet}:${b.val}`,
             onclick: () =>
               h.use({
-                [fn]: { ...t[fn], [b.facet]: t[fn][b.facet].filter((x) => x !== b.val) },
+                jfilter: { ...t.jfilter, [b.facet]: t.jfilter[b.facet].filter((x) => x !== b.val) },
               }),
           }),
         ),
       ),
-      t[sn] ? h.el('span', { class: 'badge plans-chip', text: `Search: ${t[sn]}` }) : null,
+      t.jsearch ? h.el('span', { class: 'badge plans-chip', text: `Search: ${t.jsearch}` }) : null,
       actively
         ? h.el('button', {
             type: 'button',
             class: 'button-small button-outline',
             text: 'Reset',
-            'data-focus': `${surface}-reset`,
+            'data-focus': 'jur-reset',
             onclick: reset,
           })
         : null,
@@ -348,30 +308,20 @@
       content = h.el(
         'div',
         { class: 'empty empty-state' },
-        h.el('p', {
-          text:
-            surface === 'jur'
-              ? 'No plan entries have legal points yet.'
-              : 'The queue has no owner questions.',
-        }),
-        surface === 'jur'
-          ? h.el(
-              'p',
-              { class: 'plans-help' },
-              'Legal points are added to the plan entry (the fields are listed in docs/plan-register.md). ',
-              h.cliChip('ravenseat plan edit <PL-id> --set \'{"legal":{…}}\''),
-            )
-          : null,
+        h.el('p', { text: 'No plan entries have legal points yet.' }),
+        h.el(
+          'p',
+          { class: 'plans-help' },
+          'Legal points are added to the plan entry (the fields are listed in docs/plan-register.md). ',
+          h.cliChip('ravenseat plan edit <PL-id> --set \'{"legal":{…}}\''),
+        ),
       );
     else if (!match.length)
       content = h.el(
         'div',
         { class: 'empty empty-state' },
         h.el('p', {
-          text:
-            surface === 'jur'
-              ? 'No points match the filters and the search. Closed points show when the status filter includes them.'
-              : 'No questions match the filters and the search. Answered ones show when the status filter includes Answered.',
+          text: 'No points match the filters and the search. Closed points show when the status filter includes them.',
         }),
         h.el('button', {
           type: 'button',
@@ -384,31 +334,25 @@
       content = h.el(
         'div',
         {},
-        ...V.jbGroups(surface, match).map((g) => groupEl(h, d, surface, g, selected, actively)),
+        ...V.jbGroups(match).map((g) => groupEl(h, g, selected, actively)),
       );
 
     return h.el(
       'section',
-      {
-        class: 'plans-middle jb-middle',
-        'aria-label': surface === 'jur' ? 'The legal points' : 'Owner decisions',
-        'data-scroll': `${surface}-list`,
-      },
+      { class: 'plans-middle jb-middle', 'aria-label': 'The legal points', 'data-scroll': 'jur-list' },
       header,
-      surface === 'jur' ? privacyEl(h, d) : null,
-      surface === 'jur' ? lawyerPackageEl(h, d) : null,
+      privacyEl(h, d),
+      lawyerPackageEl(h, d),
       content,
     );
   }
 
   /** One group: a foldable heading and the rows. Open by default; what you close is remembered. */
-  function groupEl(h, d, surface, g, selected, actively) {
-    const key = `${surface}g:${g.id}`;
+  function groupEl(h, g, selected, actively) {
+    const key = `jurg:${g.id}`;
     const hasChosen = selected && g.elements.some((x) => x.id === selected.id);
-    const closedDefault = surface === 'decision' && g.id === 'answered';
-    const closed = closedDefault ? !h.isClosed(key) : h.isClosed(key);
-    const open = actively || hasChosen || !closed;
-    const id = `jb-g-${surface}-${g.id}`;
+    const open = actively || hasChosen || !h.isClosed(key);
+    const id = `jb-g-jur-${g.id}`;
     return h.el(
       'section',
       { class: 'doc-group jb-group', 'aria-labelledby': `${id}-t` },
@@ -423,7 +367,7 @@
             id: `${id}-t`,
             'aria-expanded': open ? 'true' : 'false',
             'aria-controls': id,
-            'data-focus': `${surface}g:${g.id}`,
+            'data-focus': key,
             onclick: () => h.toggleClosed(key),
           },
           // The shared chevron (board.css .fold-chevron), turned by aria-expanded on the button.
@@ -447,38 +391,26 @@
         ? h.el(
             'ul',
             { class: 'jb-list', id },
-            ...g.elements.map((x) =>
-              surface === 'jur' ? legalRowEl(h, d, x, selected) : decRowEl(h, d, x, selected),
-            ),
+            ...g.elements.map((x) => legalRowEl(h, x, selected)),
           )
         : null,
     );
   }
 
-  function rowButton(h, surface, x, isSelected, ...content) {
-    return h.el(
-      'button',
-      {
-        type: 'button',
-        class: 'jb-select',
-        'aria-current': isSelected ? 'true' : null,
-        'data-focus': `${surface}:${x.id}`,
-        onclick: () => select(h, surface, x.id),
-      },
-      ...content,
-    );
-  }
-
-  function legalRowEl(h, d, x, selected) {
+  function legalRowEl(h, x, selected) {
     const isSelected = selected?.id === x.id;
     return h.el(
       'li',
       { class: `jb-row${isSelected ? ' selected' : ''}` },
-      rowButton(
-        h,
-        'jur',
-        x,
-        isSelected,
+      h.el(
+        'button',
+        {
+          type: 'button',
+          class: 'jb-select',
+          'aria-current': isSelected ? 'true' : null,
+          'data-focus': `jur:${x.id}`,
+          onclick: () => h.use({ surface: 'jur', jur: x.id }, { push: true, scroll: true }),
+        },
         h.el('span', { class: 'plans-entry-id', text: x.id }),
         h.el('span', { class: 'jb-text', text: x.question }),
       ),
@@ -495,58 +427,6 @@
         h.el('span', { class: 'jb-entry', text: x.entry }),
       ),
       // UXD-6: no Copy per row; the detail panel copies the start line.
-    );
-  }
-
-  /**
-   * What answering a question unlocks in the queue, in the Decisions room's words: "unlocks 2 tasks (1 h 30 min)",
-   * or the time in the queue alone when no task is counted.
-   */
-  function unlocksText(x) {
-    const D = window.QueueDecisions;
-    const time = D ? D.minutesText(x.minutes) : `${x.minutes} min`;
-    const n = x.tasks?.length ?? 0;
-    return n ? `unlocks ${n} ${n === 1 ? 'task' : 'tasks'} (${time})` : `◷ ${time} in queue`;
-  }
-
-  function decRowEl(h, d, x, selected) {
-    const isSelected = selected?.id === x.id;
-    const block = x.blocked_entries.length;
-    return h.el(
-      'li',
-      { class: `jb-row${isSelected ? ' selected' : ''}${x.resolved ? ' resolved' : ''}` },
-      rowButton(
-        h,
-        'decision',
-        x,
-        isSelected,
-        h.el('span', { class: 'plans-entry-id', text: x.id }),
-        h.el('span', { class: 'jb-text', text: x.text ?? '(the question has no text in the queue)' }),
-      ),
-      h.el(
-        'span',
-        { class: 'jb-meta' },
-        h.el('span', { class: 'badge', text: V.DEC_TYPE[x.type] ?? x.type }),
-        x.resolved
-          ? h.el('span', { class: 'badge jb-answered', text: `✓ Answered ${summaryDate(x.answer_time)}` })
-          : null,
-        !x.resolved && x.urgent
-          ? h.el('span', {
-              class: 'badge jb-overdue',
-              text: `! ${deadlineText(x.deadline, x.deadline_days)}`,
-            })
-          : null,
-        !x.resolved && block
-          ? h.el('span', { class: 'badge', text: `▣ ${block} ${block === 1 ? 'entry' : 'entries'}` })
-          : null,
-        // The same words as Decisions (lib/queueDecisions.js): "unlocks 1 task (1 h 30 min)", "opened today".
-        !x.resolved && x.minutes
-          ? h.el('span', { class: 'badge', text: unlocksText(x) })
-          : null,
-        !x.resolved && x.days_open != null
-          ? h.el('span', { class: 'jb-age', text: window.QueueDecisions?.daysOpenText(x.days_open) ?? '' })
-          : null,
-      ),
     );
   }
 
@@ -740,12 +620,12 @@
     );
   }
 
-  function back(h, surface) {
+  function back(h) {
     return h.el('button', {
       type: 'button',
       class: 'button-small button-outline plans-back',
       text: 'Back to the list',
-      onclick: () => h.use({ [optionKey(surface)]: null }),
+      onclick: () => h.use({ jur: null }),
     });
   }
 
@@ -761,7 +641,7 @@
     return h.el(
       'aside',
       { class: 'plans-detail', 'aria-label': `Details for ${x.id}`, 'data-scroll': 'legal-detail' },
-      back(h, 'jur'),
+      back(h),
       h.el(
         'header',
         { class: 'plans-detail-header' },
@@ -849,239 +729,6 @@
         'Change the whole field with the start line above, or with ',
         h.cliChip(`ravenseat plan edit ${x.entry} --set '{"legal":…}'`),
       ),
-    );
-  }
-
-  /**
-   * Sends one answer (the body /api/action takes: a choice, or a text answer). A 409 from the guard asks first: the
-   * warning stands with "Answer anyway", which sends the same body with confirm.
-   */
-  async function sendAnswer(h, x, body, confirm = false) {
-    if (!body) return;
-    u.sender = true;
-    h.draw();
-    try {
-      const r = await postJson('/api/action', confirm ? { ...body, confirm: true } : body);
-      if (r.status === 409 && r.answer?.confirm) {
-        u.confirm = { sp: x.id, message: r.answer.message, body };
-      } else if (r.status !== 200 || !r.answer?.ok) {
-        throw new Error(r.answer?.message ?? `HTTP ${r.status}`);
-      } else {
-        u.draft.delete(x.id);
-        u.confirm = null;
-        u.form = null;
-        h.message(`The answer to ${x.id} is saved.`);
-        await h.get(true);
-      }
-    } catch (e) {
-      h.message(`Could not save the answer: ${e.message}`, true);
-    } finally {
-      u.sender = false;
-    }
-    h.draw({ focus: "dec-copy" });
-  }
-
-  /** The text answer: the same check as before (an answer, at most 4000 characters), then the same body. */
-  function sendText(h, x, text) {
-    const r0 = V.resolveBody(x.id, text);
-    if (r0.error) return h.message(r0.error, true);
-    sendAnswer(h, x, r0.body);
-  }
-
-  function decDetailEl(h, d, x) {
-    const t = h.state();
-    if (!x)
-      return emptyDetail(
-        h,
-        t.sp
-          ? `Did not find the question ${t.sp}.`
-          : 'Select an owner question to see the details and answer.',
-      );
-    const line = V.ownerLine(x, d);
-    const entryTitle = (id) => (d.entries ?? []).find((p) => p.id === id)?.title ?? null;
-    const indirect = x.blocked_entries.filter((id) => !x.entries.includes(id));
-    return h.el(
-      'aside',
-      { class: 'plans-detail', 'aria-label': `Details for ${x.id}`, 'data-scroll': 'dec-detail' },
-      back(h, 'decision'),
-      h.el(
-        'header',
-        { class: 'plans-detail-header' },
-        h.el('p', { class: 'plans-detail-id', text: x.id }),
-        h.el('h2', { class: 'plans-detail-title', text: x.text ?? '(no text in the queue)' }),
-        h.el(
-          'p',
-          { class: 'plans-detail-badges' },
-          h.el('span', { class: 'badge', text: V.DEC_TYPE[x.type] ?? x.type }),
-          h.el('span', {
-            class: `badge${x.resolved ? ' jb-answered' : ''}`,
-            text: x.resolved ? '✓ Answered' : '○ Open',
-          }),
-          x.deadline
-            ? h.el('span', {
-                class: `badge${x.urgent ? ' jb-overdue' : ''}`,
-                text: deadlineText(x.deadline, x.deadline_days),
-              })
-            : null,
-        ),
-        h.el(
-          'div',
-          { class: 'plans-actions' },
-          h.el('button', {
-            type: 'button',
-            class: 'button button-outline',
-            text: 'Copy start line',
-            title: line,
-            'data-focus': 'dec-copy',
-            onclick: () => h.copy(line),
-          }),
-        ),
-      ),
-      ...(window.QueueQuestion?.fromPlan(x)
-        ? window.QueueQuestion.body(window.QueueQuestion.fromPlan(x), { title: false, meta: false })
-        : []),
-      h.el(
-        'dl',
-        { class: 'plans-field' },
-        h.field('Source', x.source),
-        h.field(
-          'Added',
-          x.added_at ? `${summaryDate(x.added_at)} (${x.days_open} days ago)` : null,
-        ),
-        h.field('Areas', x.modules.map((m) => moduleName(d, m)).join(', ')),
-        h.field('Projects', x.projects.join(', ')),
-      ),
-      section(
-        h,
-        'Blocks',
-        h.list(
-          [
-            ...x.entries.map((id) =>
-              h.el('li', {}, entryButton(h, id, entryTitle(id), `dec-entry:${id}`)),
-            ),
-            ...indirect.map((id) =>
-              h.el(
-                'li',
-                {},
-                entryButton(h, id, entryTitle(id), `dec-entry:${id}`),
-                h.el('span', { class: 'plans-help', text: ' (depended on by an entry above)' }),
-              ),
-            ),
-            ...x.tasks.map((id) =>
-              h.el(
-                'li',
-                {},
-                h.el('button', {
-                  type: 'button',
-                  class: 'link-button',
-                  text: `Queue task ${id}`,
-                  onclick: () => {
-                    h.use({ room: 'queue' });
-                    window.QueueBoard?.showTask?.(id);
-                  },
-                }),
-              ),
-            ),
-          ],
-          'No plan entries or queue tasks are waiting on this.',
-        ),
-        x.minutes
-          ? h.el('p', { class: 'plans-help', text: `${x.minutes} minutes of queue work waiting.` })
-          : null,
-      ),
-      x.resolved ? answerHistory(h, x) : answerForm(h, x),
-    );
-  }
-
-  function answerHistory(h, x) {
-    return section(
-      h,
-      'Answer',
-      h.el('p', { text: x.answer ?? '(the answer is not in the queue)' }),
-      h.el('p', {
-        class: 'plans-help',
-        text: [x.answer_time ? summaryDate(x.answer_time) : null, x.answer_by ? `by ${x.answer_by}` : null]
-          .filter(Boolean)
-          .join(' '),
-      }),
-    );
-  }
-
-  /**
-   * Answering here is the same as in Decisions (board/question.js): the choices in their written order with the
-   * recommended one filled ("As recommended: ..."), then the free answer with the type's verb ("Other decision",
-   * "Mark done"). A choice is sent at once; the free answer opens the same text field. Here a click writes straight
-   * away (no undo window, as before in Plans), and the number keys belong to the Decisions room.
-   */
-  function answerForm(h, x) {
-    const Q = window.QueueQuestion;
-    const D = window.QueueDecisions;
-    const item = Q?.fromPlan(x);
-    if (!item || !D) return section(h, 'Answer', h.el('p', { class: 'plans-help', text: 'Answer it in Decisions.' }));
-    const waiting = u.confirm?.sp === x.id ? u.confirm : null;
-    const formOpen = u.form?.sp === x.id;
-    const option = formOpen && u.form.option !== 'free' ? item.options[u.form.option] : null;
-    const pick = (i) => {
-      const o = item.options[i];
-      if (!o) return;
-      if (o.needsText) {
-        u.form = { sp: x.id, option: i };
-        return h.draw({ focus: `decide:${item.key}:text` });
-      }
-      sendAnswer(h, x, D.boardCall(o.action)?.body);
-    };
-    const answers = formOpen
-      ? Q.form(item, {
-          option,
-          id: `dec-answer-${x.id.replace(/[^A-Za-z0-9_-]/g, '_')}`,
-          value: u.draft.get(x.id) ?? '',
-          busy: u.sender,
-          onInput: (v) => {
-            u.draft.set(x.id, v);
-            if (u.confirm?.sp === x.id) u.confirm = null;
-          },
-          onSave: (text) =>
-            option
-              ? sendAnswer(h, x, D.boardCall({ ...option.action, answer: text ?? undefined })?.body)
-              : sendText(h, x, text),
-          onOptionWithText: (i, text) =>
-            sendAnswer(h, x, D.boardCall({ ...item.options[i].action, ...(text ? { answer: text } : {}) })?.body),
-          onCancel: () => {
-            u.form = null;
-            h.draw({ focus: `decide:${item.key}:free` });
-          },
-          onError: (m) => h.message(m, true),
-        })
-      : Q.answers(item, {
-          onOption: pick,
-          onFree: () => {
-            u.form = { sp: x.id, option: 'free' };
-            h.draw({ focus: `decide:${item.key}:text` });
-          },
-        });
-    return section(
-      h,
-      'Answer',
-      h.el('p', {
-        class: 'plans-help',
-        text: 'The answer is saved in the queue and logged in the decision log.',
-      }),
-      answers,
-      waiting
-        ? h.el(
-            'div',
-            { class: 'plans-control', role: 'alert' },
-            h.el('p', { text: waiting.message }),
-            h.el('button', {
-              type: 'button',
-              class: 'button button-filled',
-              text: 'Answer anyway',
-              disabled: u.sender,
-              'data-focus': `dec-anyway:${x.id}`,
-              onclick: () => sendAnswer(h, x, waiting.body, true),
-            }),
-          )
-        : null,
     );
   }
 
