@@ -23,8 +23,9 @@ const ROWS = Object.freeze([
   // Friction: each fix runs once per stuck instance and is a time-log row (stuck-fixed); a second find asks. Off: the
   // line stays, the fix is the orchestrator's.
   row('stuck.delivered', 'load', 'onoff', 'Stuck sweep: receive a waiting delivery',
-    'A track-result.md with a RESULT line that nobody received for stuck.receiveAfterMin minutes: the sweep starts ' +
-      'ravenseat receive for it in the background, once. Off: only the line.'),
+    'A track-result.md with a RESULT line, or a task handed in with ravenseat deliver, that nobody received for ' +
+      'stuck.receiveAfterMin minutes: the sweep starts ravenseat receive for it in the background, once. With no commits ' +
+      'on the branch it only gives the line. Off: only the line.'),
   // Friction: one full gate run in the gate queue, once per base tip; it never makes a fix round.
   row('stuck.unverified', 'load', 'onoff', 'Stuck sweep: rerun a base gate that ran out of time',
     'The base gate stopped only by its time budget (unverified): the pulse reruns the full gate once with no budget, in ' +

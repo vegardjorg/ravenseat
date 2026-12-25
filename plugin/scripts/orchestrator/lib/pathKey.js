@@ -91,17 +91,24 @@ function readings(p, roots = [], { platform = process.platform } = {}) {
   return opened.every((x, i) => x === written[i]) ? [written] : [written, opened];
 }
 
-/** The real path of the longest part of `a` (abs form) that exists, with the rest appended as written. */
+/** A drive alone, as abs writes its root ("C:"). Read as a path it is the process's own folder on that drive. */
+const DRIVE = /^[A-Za-z]:$/;
+
+/**
+ * The real path of the longest part of `a` (abs form) that exists, with the rest appended as written. A drive alone is
+ * read as its root, and nothing is above it (its dirname is ".", the folder of the process).
+ */
 function realOf(a) {
   const parts = [];
   let cur = a;
   for (let i = 0; i < 256; i++) {
+    const drive = DRIVE.test(cur);
     try {
-      const r = fs.realpathSync.native(cur).replace(/\\/g, '/').replace(/(.)\/+$/, '$1');
+      const r = fs.realpathSync.native(drive ? `${cur}/` : cur).replace(/\\/g, '/').replace(/(.)\/+$/, '$1');
       return parts.length ? `${r}/${parts.reverse().join('/')}` : r;
     } catch {
       const up = path.posix.dirname(cur);
-      if (up === cur || !up) return a; // nothing of it exists: as written
+      if (drive || up === cur || !up) return a; // nothing of it exists: as written
       parts.push(path.posix.basename(cur));
       cur = up;
     }
@@ -129,7 +136,7 @@ function keys(p, { platform = process.platform, real = true } = {}) {
   const out = new Set();
   const add = (x) => {
     const parent = path.posix.dirname(x);
-    const leafAsWritten = parent === x ? realOf(x) : `${realOf(parent).replace(/\/$/, '')}/${path.posix.basename(x)}`;
+    const leafAsWritten = parent === x || DRIVE.test(x) ? realOf(x) : `${realOf(parent).replace(/\/$/, '')}/${path.posix.basename(x)}`;
     for (const form of [leafAsWritten, realOf(x)]) {
       if (out.has(form)) continue;
       out.add(form);

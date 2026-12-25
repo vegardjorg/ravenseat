@@ -23,7 +23,11 @@ import { pinHardLocks } from './hardLocks';
 // The blocked states below come from file collisions: the hard lock (LOCK-SOFT-2).
 pinHardLocks();
 import { execFileSync } from 'child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
+// @ts-expect-error: a plain .mjs module without types
+import { stateData } from '../../../../plugin/scripts/orchestrator/queue-board/data/state.mjs';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const B = require('../../../../plugin/scripts/orchestrator/lib/queueBoard.js') as { board: (queue: unknown, option?: unknown) => any };
@@ -118,6 +122,48 @@ describe('board(queue) with the whole queue', () => {
     // The JSON round makes the answer inside the test runner comparable with what came over stdout.
     expect(out).toEqual(JSON.parse(JSON.stringify(B.board(queue, { now: queue.now }))));
     expect(out.columns.queue.length).toBe(120);
+  });
+});
+
+describe('the state version (queue-board/data/state.mjs)', () => {
+  it('a change in only the Not building list gives a new version', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'board-state-version-'));
+    const config = join(folder, 'queue.config.json');
+    writeFileSync(config, '{}');
+    // Put back in the finally below: nothing in this test is awaited.
+    const env = ['QUEUE_CONFIG', 'QUEUE_ROOT'].map((k) => [k, process.env[k]] as const);
+    try {
+      process.env.QUEUE_CONFIG = config;
+      process.env.QUEUE_ROOT = folder;
+      const known: Record<string, unknown> = {
+        CONFIG: {}, FEATURES: {}, MAIN_TREE: folder, ROOT: folder, GIT_ROOT: folder, FOLDER: folder, FILE: join(folder, 'queue.json'), BASE: 'main', TITLE: 'test', MASCOT_MODE: 'off',
+        MASCOT_FILE: join(folder, 'none.json'), demoOn: false, BRANCH_PREFIX: 'queue/', isFile: () => false, usage: () => [], now: () => Date.parse('2026-12-25T12:00:00Z'),
+        uncommitted: () => ({ time: 1, uncommitted: [], sincePush: [], pushedHead: null, error: false }), timeLogRows: () => ({ events: [], gates: [] }), branchFor: () => 'queue/x',
+        ...Object.fromEntries(['silentNow', 'spinningNow', 'reviewsNow', 'withoutAgentNow', 'approvalNow', 'toolTroubleNow'].map((k) => [k, () => []])),
+        queueMjs: () => Promise.resolve({ ok: false, out: '' }),
+      };
+      const s = stateData(new Proxy(known, { get: (o, k: string) => (k in o ? o[k] : () => null) }));
+      const first = s.state();
+      expect(first.data.notBuilding).toEqual([]);
+      s.clearQuick();
+      expect(s.state().version).toBe(first.version); // built again with nothing changed: the same version
+
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const decisions = join(require('../../../../plugin/scripts/orchestrator/lib/catalog.js').dirIn(folder), 'decisions');
+      mkdirSync(decisions, { recursive: true });
+      writeFileSync(join(decisions, 'D-0005-e.md'), ['---', 'id: D-0005', 'title: No keepalive', 'status: proposed', 'kind: not-building', 'keywords: ["keepalive"]', '---', 'Why.', ''].join('\n'));
+      const next = s.state();
+      expect(next.data.notBuilding).toHaveLength(1);
+      // Only this field differs, so the new version comes from it.
+      expect({ ...next.data, notBuilding: [] }).toEqual(first.data);
+      expect(next.version).not.toBe(first.version);
+    } finally {
+      for (const [k, v] of env) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 });
 

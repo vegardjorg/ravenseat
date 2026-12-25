@@ -297,6 +297,9 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
     const age = now - Number(d.mtimeMs ?? now);
     if (age < setup.receiveAfterMin * 60_000) continue;
     if (merging.has(d.id)) continue;
+    // A picked task handed in with `ravenseat deliver` (cli/tracks.mjs findDeliveries); 'handed in' = with no new report.
+    const picker = tasks.find((o) => o?.id === d.id)?.picked_by ?? null;
+    const what = d.status === 'handed in' ? 'handed in,' : `track-result.md ${d.status ?? '?'}`;
     if (receiving.has(d.id)) {
       // GUARD-FOLD-B2 (from the rescue offer, B-2): a receive runs, yet the delivery is still not received after twice
       // the limit. A line only (never a second receive); a quiet receive run says it in its stuckRun line instead.
@@ -307,8 +310,21 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
         task: d.id,
         key: `deliveredSlow:${d.id}:${d.mtimeMs}`,
         slow: true,
-        text: `track-result.md ${d.status ?? '?'} not received for ${ageText(age)}, though a receive runs for it`,
+        text: `${what} not received for ${ageText(age)}, though a receive runs for it`,
         next: run ? `${cli} receive --wait ${run}` : `${cli} explain ${d.id} (its receive waits for the receive lane)`,
+        action: null,
+      });
+      continue;
+    }
+    // A hand-in with nothing committed: the work can be anywhere (another branch, not committed), so only the one who
+    // picked it knows. Never "already on main" or "set done" below, which would close a task whose work is not in.
+    if (d.ahead === 0 && (picker || d.status === 'handed in')) {
+      out.push({
+        state: 'delivered',
+        task: d.id,
+        key: `delivered:${d.id}:${d.mtimeMs}`,
+        text: `handed in${picker ? ` by ${picker}` : ''} and not received for ${ageText(age)}, but its branch has no commits over the base`,
+        next: `ask ${picker ?? 'the one who picked it'} where the work is; when it is on the branch: ${cli} receive ${d.id}`,
         action: null,
       });
       continue;
@@ -342,7 +358,7 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
       state: 'delivered',
       task: d.id,
       key: `delivered:${d.id}:${d.mtimeMs}`,
-      text: `track-result.md ${d.status ?? '?'} not received for ${ageText(age)}`,
+      text: `${what} not received for ${ageText(age)}`,
       next: `${cli} receive ${d.id}${scratch ? ` --scratchpad ${scratch}` : ''}`,
       action: { kind: 'run', command: 'receive', args: [d.id, ...withScratch] },
     });

@@ -345,16 +345,24 @@ const GATE_STATUS = /\b(?:GREEN|TIMEOUT|TIMED OUT|NOT COMPLETED|PASS(?:ED)?|OK)\
 const gateResultLine = (head) => GATE_STATUS.test(head) && !/\bRED\b/.test(head);
 
 /**
- * The first GATE line in a report, old or new form. Upper case only, so a heading "Gate: ..." is not one.
- *   new  `GATE <class id> @ <place> | <sentence>`: the title is the class title.
+ * The first GATE line in a report that names a known bug, old or new form: a gate result (gateResultLine), "none" and a
+ * line without a title are passed over, so a real line below them counts. Upper case only, so a heading "Gate: ..." is
+ * not one. Null when no line is left.
+ *   new `GATE <class id> @ <place> | <sentence>`: the title is the class title.
  *   old  `GATE <words> [@ <file:line>]` or `GATE: <words>`: the words are the title, the class is other.
  * Free text with the new tail (`GATE <words> @ <place> | <sentence>`) is read the same way: words as title, class other.
  * @returns {null | { title: string, where: string|null, class: string, text: string|null, form: 'old'|'new' }}
  */
 function parseGateLine(text, { classes = FC.coreClasses() } = {}) {
-  const m = /^[ \t]*(?:[-*][ \t]+)?`?GATE(?::|[ \t])[ \t]*([^\n`]*)`?[ \t]*$/m.exec(String(text ?? ''));
-  if (!m) return null;
-  const body = m[1];
+  for (const m of String(text ?? '').matchAll(/^[ \t]*(?:[-*][ \t]+)?`?GATE(?::|[ \t])[ \t]*([^\n`]*)`?[ \t]*$/gm)) {
+    const found = gateBody(m[1], classes);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** What one GATE line says after the word GATE (parseGateLine), or null when it names no known bug. */
+function gateBody(body, classes) {
   const bar = body.indexOf('|');
   const tail = bar >= 0 ? sentence(body.slice(bar + 1)) || null : null;
   const before = bar >= 0 ? body.slice(0, bar) : body;

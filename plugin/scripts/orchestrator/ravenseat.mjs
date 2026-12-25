@@ -13,6 +13,7 @@
 //   ravenseat help                       the key commands in groups (lib/cliHelp.js); in lite mode only the core loop
 //   ravenseat help all                   every command
 //   ravenseat help <command>             one queue command in full (usage/<command>.txt), or a script's header
+//   ravenseat <command> --help           the same; nothing is started (the board prints its own help)
 //   ravenseat help <topic>               a note that belongs to no single command (usage/topics/<topic>.txt)
 //   ravenseat --version                  the plugin's version ("unknown" in a vendored copy without the plugin manifest)
 //
@@ -68,17 +69,22 @@ if (first === '--version' || first === '-v') {
   process.exit(0);
 }
 // `ravenseat decide --help` asks about decide; running the command instead would answer something else, or change something.
-// A script (ravenseat board, ravenseat setup) has its own --help, so it still goes there. `ravenseat queue decide --help`
-// is the same question about decide: `queue` is unwrapped first (B8-4). FRIC-CARDS-1: as the last word too (`ravenseat plan
-// cleanup --help`), but only for a queue command, and never where the words belong to something else: heavy's command,
-// relay's chat line, and anything after `--`.
+// `ravenseat queue decide --help` is the same question about decide: `queue` is unwrapped first (B8-4). FRIC-CARDS-1: as
+// the last word too (`ravenseat plan cleanup --help`), but only for a queue command, and never where the words belong to
+// something else: heavy's command, relay's chat line, and anything after `--`.
+// A script (prepush, takeover, setup) does not know --help and would do its work, so --help or -h anywhere before `--`
+// prints its header, as `ravenseat help <script>` does. The ones in ANSWERS_HELP answer it themselves.
+const ANSWERS_HELP = ['queue', 'queue-board'];
+const scriptOf = (word) => ALIASES[word] ?? (scripts().includes(word) ? word : null);
 const PASSES_WORDS_ON = ['heavy', 'relay'];
 const isHelp = (word) => word === '--help' || word === '-h';
 const asksHelp = (command, words) =>
   isHelp(words[0]) || (HELP.QUEUE_COMMANDS.includes(command) && !PASSES_WORDS_ON.includes(command) && !words.includes('--') && isHelp(words.at(-1)));
 if (first === 'queue' && rest.length >= 2 && asksHelp(rest[0], rest.slice(1))) [first, ...rest] = rest;
-if (first && first !== 'help' && !HELP.ALIASES[first] && !scripts().includes(first) && asksHelp(first, rest)) {
-  [first, rest] = ['help', [first]];
+if (first && first !== 'help') {
+  const script = scriptOf(first);
+  const own = rest.includes('--') ? rest.slice(0, rest.indexOf('--')) : rest;
+  if (script ? !ANSWERS_HELP.includes(script) && own.some(isHelp) : asksHelp(first, rest)) [first, rest] = ['help', [first]];
 }
 
 if (!first || first === 'help' || first === '--help' || first === '-h') {
@@ -94,8 +100,11 @@ if (!first || first === 'help' || first === '--help' || first === '-h') {
     lines = HELP.fullHelp(USAGE.usageSource(), scripts(), 'ravenseat', { plugins: (await pluginCommands()).pluginsForHelp() });
     // The topics go before the last line (the internal scripts).
     lines.splice(lines.length - 1, 0, `Topics (ravenseat help <topic>): ${USAGE.topics().join(', ')}`, '');
-  } else if (HELP.ALIASES[what] || scripts().includes(what)) {
-    lines = HELP.scriptHeader(fs.readFileSync(path.join(HERE, `${HELP.ALIASES[what] ?? what}.mjs`), 'utf8'));
+  } else if (scriptOf(what)) {
+    const source = fs.readFileSync(path.join(HERE, `${scriptOf(what)}.mjs`), 'utf8');
+    lines = HELP.scriptHeader(source);
+    // A header without the `// ===` line (cloud-go) is the comment at the top of the file.
+    if (!lines.length) lines = HELP.scriptHeader(`// =\n${source.replace(/^#!.*\r?\n/, '')}`);
   } else lines = USAGE.commandLines(what) ?? USAGE.topicLines(what);
   if (!lines) {
     const code = (await pluginCommands()).pluginHelp(what);
@@ -108,7 +117,7 @@ if (!first || first === 'help' || first === '--help' || first === '-h') {
 }
 
 // A script name (or alias) runs that script; everything else is a queue.mjs command.
-const name = ALIASES[first] ?? (scripts().includes(first) ? first : null);
+const name = scriptOf(first);
 const file = path.join(HERE, `${name ?? 'queue'}.mjs`);
 const args = name ? rest : [first, ...rest];
 

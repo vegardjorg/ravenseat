@@ -843,11 +843,12 @@ export function stateData(ctx) {
     data.advReview = advReview;
     data.securityAudit = securityAudit;
     data.otherProjects = otherProjects;
-    const version = crypto.createHash('sha1').update(JSON.stringify(data)).digest('hex').slice(0, 16);
     // The "Not building" entries for Decisions (board/decide.js notBuildingPart): drafts first, then decided ones.
     data.notBuilding = notBuilding.list;
     // The other catalog entries grouped by kind (board/decide.js catalogPart, roadmap 0å KD-0); the same cache key.
     data.catalogGroups = notBuilding.groups ?? [];
+    // Last: a field put on after this line would change without a new version, and an open board would keep the old one.
+    const version = crypto.createHash('sha1').update(JSON.stringify(data)).digest('hex').slice(0, 16);
     quick = {
       seenStamp,
       awayKey,

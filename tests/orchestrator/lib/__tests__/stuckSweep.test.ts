@@ -96,6 +96,36 @@ describe('delivered: receive started once', () => {
     expect(callsFor(39)).toEqual([['run', 'receive', 'A']]);
   });
 
+  // cli/tracks.mjs findDeliveries: a picked task handed in with `ravenseat deliver`, status 'handed in' when it has no report.
+  const handedIn = (ahead: number | null, status = 'handed in') => ({
+    deliveries: [{ id: 'A', status, mtimeMs: NOW - 30 * MIN, ahead }],
+    tasks: [{ id: 'A', status: 'review', picked_by: 'Kim' }],
+  });
+
+  it('handed in with no commits on the branch: ask who picked it, never "set done" or a receive', () => {
+    for (const status of ['handed in', 'DONE']) {
+      const { f, first, second } = twice(handedIn(0, status));
+      expect(f.calls, status).toEqual([]);
+      for (const r of [first, second]) {
+        expect(r.items, status).toHaveLength(1);
+        expect(r.items[0]).toMatch(/^STUCK delivered A: handed in by Kim .*30 min.* no commits.*Next: ask Kim /);
+        expect(r.items[0]).not.toMatch(/set A done|set done|already on main/);
+      }
+    }
+    // The task is not in the facts: still no "set done".
+    const r = sweep({ ...handedIn(0), tasks: [] });
+    expect(r.items[0]).toMatch(/Next: ask the one who picked it /);
+    // A track's own delivery keeps its line.
+    expect(sweep({ ...handedIn(0, 'DONE'), tasks: [{ id: 'A', status: 'review' }] }).items[0]).toMatch(/already on main.*set done\?/);
+  });
+
+  it('handed in with commits: receive is started once, as for any delivery', () => {
+    const { f, first, second } = twice(handedIn(2));
+    expect(f.calls).toEqual([['run', 'receive', 'A']]);
+    expect(first.lines[0]).toMatch(/^FIXED delivered A: handed in, not received for 30 min.*started ravenseat receive A as run receive-abc123/);
+    expect(second.items[0]).toMatch(/^STUCK delivered A: .*acted once already.*Next: ravenseat receive A/);
+  });
+
   it('a fresh delivery is left to the orchestrator', () => {
     expect(sweep({ deliveries: [{ id: 'A', status: 'DONE', mtimeMs: NOW - 2 * MIN }] }).planned).toEqual([]);
   });

@@ -423,6 +423,13 @@ describe('queuePlan: derived maturity', () => {
       'built',
     );
   });
+  it('an ASK- task is a check, not work: it never changes the maturity or the fraction', () => {
+    for (const status of ['waiting', 'running', 'done'])
+      expect(P.derivedMaturity(p, [o('ASK-1', status)], { now }), status).toMatchObject({ maturity: 'ready', total: 0, finished: 0 });
+    expect(P.derivedMaturity(p, [o('ASK-1', 'done'), o('B', 'waiting')], { now }).maturity).toBe('in-queue');
+    expect(P.derivedMaturity(p, [o('A', 'done'), o('ASK-1', 'waiting')], { now }).maturity).toBe('built');
+    expect(P.derivedMaturity(p, [o('A', 'done'), o('B', 'waiting'), o('ASK-1', 'done')], { now }).fraction).toBe('1/2');
+  });
   it('verified when the verification is after the last finished task and not stale', () => {
     const v = { ...p, verified: { date: '2026-10-10', by: 'agent', findings: 'ok' } };
     expect(

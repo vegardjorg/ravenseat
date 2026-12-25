@@ -319,6 +319,41 @@ describe('the fingerprint', () => {
     ]);
   });
 
+  it('the link files of the Linear and Jira samples are not a change; every other file in .ravenseat/hooks/ is', () => {
+    const { root, at } = tree();
+    const hooks = path.join(root, '.ravenseat', 'hooks');
+    fs.mkdirSync(path.join(hooks, 'sub'), { recursive: true });
+    const before = CF.fingerprint(at);
+    const own = ['linear-sync.json', 'linear-sync.json.lock', 'jira-sync.json', 'jira-sync.json.lock'];
+    for (const f of own) fs.writeFileSync(path.join(hooks, f), '{}');
+    expect(CF.compare(before, CF.fingerprint(at))).toEqual([]);
+
+    const others = ['linear-sync.json.mjs', 'jira-sync.mjs', 'linear-sync.mjs', 'jira-sync.json.lock.mjs', 'x-jira-sync.json', 'sub/linear-sync.json', 'sub/jira-sync.json.lock'];
+    for (const f of others) fs.writeFileSync(path.join(hooks, f), 'x');
+    const added = CF.fingerprint(at);
+    const names = others.map((f) => `.ravenseat/hooks/${f}`).sort();
+    expect(CF.compare(before, added)).toEqual(names.map((name) => ({ name, change: 'added' })));
+    for (const f of others) fs.writeFileSync(path.join(hooks, f), 'changed');
+    const changes = CF.compare(added, CF.fingerprint(at));
+    expect(changes).toEqual(names.map((name) => ({ name, change: 'changed' })));
+    expect(CF.warningLines('A', changes, { root })[0]).toMatch(/^CONTROL FILES CHANGED A: .*linear-sync\.json\.mjs \(changed\)/);
+
+    // Only the fingerprint: a queue agent's own write of a link file is denied as before.
+    for (const f of own) expect(CF.controlKind(path.join(hooks, f), { mainTree: root }), f).toBe(CF.KIND.ravenseat);
+  });
+
+  it('a hooks folder with more than MAX_FILES files (one hash): the link files still change nothing', () => {
+    const { root, at } = tree();
+    const hooks = path.join(root, '.ravenseat', 'hooks');
+    fs.mkdirSync(hooks, { recursive: true });
+    for (let i = 0; i <= CF.MAX_FILES; i++) fs.writeFileSync(path.join(hooks, `h${i}.mjs`), 'x');
+    const before = CF.fingerprint(at);
+    fs.writeFileSync(path.join(hooks, 'jira-sync.json'), '{}');
+    expect(CF.compare(before, CF.fingerprint(at))).toEqual([]);
+    fs.writeFileSync(path.join(hooks, 'h1.mjs'), 'changed');
+    expect(CF.compare(before, CF.fingerprint(at))).toEqual([{ name: '.ravenseat/hooks/', change: 'changed' }]);
+  });
+
   it('a new branch section in .git/config is not a change; a new remote url is', () => {
     const { root, at } = tree();
     const before = CF.fingerprint(at);

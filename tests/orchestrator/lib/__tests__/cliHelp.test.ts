@@ -2,6 +2,8 @@
 // cliHelp.test.ts: TOKEN-7, a guessed command that is no command gets an intent hint (the exact command for a read,
 // the real choices for something that could stop or change work) instead of the nearest spelling. Pure logic, no process.
 // =============================================================
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const H = require('../../../../plugin/scripts/orchestrator/lib/cliHelp') as {
@@ -96,5 +98,17 @@ describe('PLUGIN-CMD-1 the help lists the plugin commands under Plugins', () => 
 
   it('no plugin commands: no Plugins heading', () => {
     for (const lines of [P.shortHelp(), P.fullHelp('', [])]) expect(lines).not.toContain('Plugins:');
+  });
+});
+
+// What `ravenseat prepush --help` prints. That it starts nothing is in __tests__/queueDispatch.test.ts (a real process).
+describe('the help text of a script is its header', () => {
+  const S = require('../../../../plugin/scripts/orchestrator/lib/cliHelp') as { ALIASES: Record<string, string>; scriptHeader: (s: string) => string[] };
+  const dir = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator');
+  it.each(['prepush', 'takeover'])('%s: how to use it, with no comment marks and no code', (word) => {
+    const lines = S.scriptHeader(fs.readFileSync(path.join(dir, `${S.ALIASES[word] ?? word}.mjs`), 'utf8'));
+    expect(lines.length).toBeGreaterThan(2);
+    expect(lines[0]).toContain(`${S.ALIASES[word] ?? word}.mjs`);
+    expect(lines.join('\n')).not.toMatch(/^(?:#!|import |\/\/)/m);
   });
 });

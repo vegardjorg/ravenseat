@@ -982,11 +982,13 @@ function isStale(entry, { now = new Date() } = {}) {
  * - some done and some open: partial (a fraction, e.g. 3/7),
  * - all done: built; verified when the entry is verified the same day as or after the last finished task
  *   and the verification is not stale.
+ * An Ask an agent check (an ASK- task, planCleanup.isAskTask) is no work on the entry and counts nowhere here.
  * @returns {{ maturity: string, finished: number, total: number, fraction: string|null, queue_tasks: string[],
  *   stale: boolean }}
  */
 function derivedMaturity(entry, tasks, { now = new Date() } = {}) {
-  const list = queueTasksFor(entry, tasks);
+  const { isAskTask } = require('./planCleanup.js'); // here, not at the top: planCleanup.js loads this file
+  const list = queueTasksFor(entry, tasks).filter((o) => !isAskTask(o));
   const total = list.length;
   const finished = list.filter((o) => o.status === 'done').length;
   const stale = isStale(entry, { now });
