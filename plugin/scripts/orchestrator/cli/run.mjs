@@ -1893,7 +1893,7 @@ export function cmdResume() {
   const ownCauses = EROUTE.resumeCauses(fixTask, { from: fromList, cause: causeFlag });
   // FR-186: a class U round that can only correct a text asks no design question (doneCheck.js textOnlyCauses).
   const ahead = git(['rev-list', '--count', `${BASE}..${branch}`]);
-  const routeCauses = DC.textOnlyCauses(fixTask, queue, CONFIG, ownCauses, /^\d+$/.test(ahead ?? '') ? Number(ahead) : null, fixTask.class === 'U' ? DC.uncommittedFiles(branch, git) : null);
+  const routeCauses = DC.textOnlyCauses(fixTask, queue, CONFIG, ownCauses, /^\d+$/.test(ahead ?? '') ? Number(ahead) : null, fixTask.class === 'U' ? DC.uncommittedFiles(branch, git, queue.tasks) : null);
   const fixed = reason === 'fix' ? fixedByOwnReviewer(fixTask) : [];
   if (reason === 'fix' && !again) {
     const cap = DC.fixCap(fixTask, queue, CONFIG, { causes: routeCauses, fixed });

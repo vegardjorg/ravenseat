@@ -1367,16 +1367,19 @@ function recordedAnswerLines(o, queue, used, mark) {
 
 /**
  * The changed and new files not committed in the worktree(s) that have `branch` checked out; [] when none has it, null
- * when git could not tell, or when none has it and a worktree beside the main one is detached or on a branch that is no
- * other task's (one with the same prefix, queue/): that may be the track's own (IN-16, trackWorktree), with work this
- * cannot see. Names only, not `git status`: cli/context.mjs git() trims, which cuts a status line's first path.
+ * when git could not tell, or when none has it and a worktree beside the main one is detached or on a branch that is not
+ * another task's in the queue: that may be the track's own (IN-16, trackWorktree), with work this cannot see. The name
+ * alone says nothing: a track can make its own queue/T-1-wip. Names only, not `git status`: cli/context.mjs git() trims, which cuts a status line's first path.
+ * @param {string} branch @param {(args: string[]) => string|null} git
+ * @param {{ id: string, branch?: string|null }[]} [tasks] the queue's tasks
  */
-function uncommittedFiles(branch, git) {
+function uncommittedFiles(branch, git, tasks = []) {
   const list = git(['worktree', 'list', '--porcelain']);
   if (list == null) return null;
   const holders = require('./logic/attempt.js').branchHolders(list, branch);
   const prefix = branch.slice(0, branch.lastIndexOf('/') + 1);
-  const otherTask = (b) => !!prefix && b.split(/\r?\n/).some((l) => l.startsWith(`branch refs/heads/${prefix}`));
+  const others = new Set((tasks ?? []).map((o) => `branch refs/heads/${o?.branch ?? `${prefix}${o?.id}`}`));
+  const otherTask = (b) => b.split(/\r?\n/).some((l) => others.has(l));
   // A prunable worktree's folder is gone, so it holds nothing.
   const unknown = (b) => !!b.trim() && !/^prunable\b/m.test(b) && !otherTask(b);
   if (!holders.length && list.split(/\r?\n\r?\n/).slice(1).some(unknown)) return null;

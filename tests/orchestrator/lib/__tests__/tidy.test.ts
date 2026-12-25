@@ -1166,6 +1166,28 @@ describe('ravenseat tidy --scratch: recorded scratch entries of tasks finished o
     expect(fs.existsSync(s.root)).toBe(true);
   });
 
+  it('a task in the default scratchpad: its folder in the temp work root goes too, by the same rules, and only then', () => {
+    const s = plantScratch();
+    const at = { folder: path.join(s.top, 'data'), gitRoot: path.join(s.top, 'repo'), tmpdir: s.top, uid: null };
+    const SCR = require('../../../../plugin/scripts/orchestrator/lib/scratchRoots.js');
+    const main = SCR.defaultScratch(at.folder);
+    const work = SCR.tempRunFolder(at);
+    for (const r of [main, work]) for (const n of ['OLD-1', 'OLD-1-r2', 'NEW-1', 'RUN-1', 'STRAY-1', 'OLD-1-r9']) fs.mkdirSync(path.join(r, n), { recursive: true });
+    fs.writeFileSync(path.join(work, 'OLD-1', 'gates.log'), 'x\n');
+    link(path.join(work, 'OLD-1-r1'), s.shared);
+    const paths = (scratchpad: string) =>
+      T.scratchCandidates({ tasks: s.tasks.map((o) => ({ ...o, scratchpad })), terminalSince: s.terminalSince, now: s.now, at }).map((x: { path: string }) => x.path).sort();
+    const own = [main, work].flatMap((r) => ['OLD-1', 'OLD-1-r2'].map((n) => path.join(r, n))).sort();
+    expect(paths(main)).toEqual(own);
+    // Another scratchpad is its own work root: nothing in the temp one is this task's.
+    expect(paths(s.other)).toEqual([path.join(s.other, 'OLD-1')]);
+    const r = T.removeScratch(T.scratchCandidates({ tasks: s.tasks.map((o) => ({ ...o, scratchpad: main })), terminalSince: s.terminalSince, now: s.now, at }));
+    expect(r.skipped).toEqual([]);
+    for (const p of own) expect(fs.existsSync(p), p).toBe(false);
+    for (const n of ['NEW-1', 'RUN-1', 'STRAY-1', 'OLD-1-r9', 'OLD-1-r1']) expect(fs.existsSync(path.join(work, n)), n).toBe(true);
+    expect(fs.existsSync(path.join(s.shared, 'sentinel.txt'))).toBe(true);
+  });
+
   it('a folder that got a link inside since the scan is skipped, named, and its target survives', () => {
     const s = plantScratch();
     const found = T.scratchCandidates({ tasks: s.tasks, terminalSince: s.terminalSince, now: s.now });

@@ -116,12 +116,15 @@ if (environmentFile) {
 const allowedEnvironment = Array.isArray(K.migrations?.allowedEnvironment) ? K.migrations.allowedEnvironment : [];
 
 // ---- 3. Active tasks ----
+// SCRATCH-OUT-TEMP: a task in the default scratchpad has its result in the temp work root until it is copied.
+const reportOf = (o) =>
+  L.findTrackReport(o.id, require('./lib/scratchRoots.js').withWorkRoot([process.env.QUEUE_SCRATCHPAD, o.scratchpad], { folder: QUEUE_FOLDER, gitRoot: GIT_ROOT })).report;
 const wt = worktreePerBranch();
 // The tracks no agent works on: the same rule as ravenseat show.
 const noAgent = new Map(
   L.noAgentTracks(queue, {
     worktreeBranches: new Set(wt.keys()),
-    reportOf: (o) => L.findTrackReport(o.id, [process.env.QUEUE_SCRATCHPAD, o.scratchpad]).report,
+    reportOf,
     rows: () => {
       try {
         return TK.readRows(require('./lib/timeLogArchive.js').readText(timeLog()));
@@ -198,10 +201,7 @@ const activeOnes = tasks
     const startedMs = o.started ? NOW - Date.parse(o.started) : null;
     // Adoption: the safe signal first (track-result.md with the RESULT line on top, newer than the start and the last receive,
     // in the task's or the QUEUE_SCRATCHPAD scratchpad); the heuristic (a live run, commits, clean worktree) is the fallback.
-    const delivery = L.assessDelivery(
-      o,
-      L.findTrackReport(o.id, [process.env.QUEUE_SCRATCHPAD, o.scratchpad]).report,
-    );
+    const delivery = L.assessDelivery(o, reportOf(o));
     const assessment = L.assessActive({
       status: o.status,
       commits,

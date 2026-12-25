@@ -49,7 +49,7 @@ const SINKS = Object.freeze([
   row('lib/silentSnapshot.js', 'own', 'redactText(', 'the SILENT snapshot: transcript tail, jobs, process command lines (Y4)'),
   row('lib/reportJoin.js', 'storeText', 'storeText(', "the FINDINGS and FINDING lines of a held reviewer report (report-join.json, REPORT-JOIN-1)"),
   row('lib/advReview.js', 'storeText', 'forStore(', 'the adversarial review (ADV-REVIEW-1): the diff in its packages, the answers of its agents and the joint list made from them'),
-  row('lib/scratchRoots.js', 'storeText', 'forStore(', 'the copy of a track-result.md and handover.md in the data folder (mission/tracks/<id>/, SCRATCH-OUT-TEMP)'),
+  row('lib/scratchRoots.js', 'storeText', 'forStore(', 'the copy of a track-result.md (or the old report.md) and handover.md in the data folder (mission/tracks/<id>/, SCRATCH-OUT-TEMP)'),
   // Reads agent text, but what it writes is metadata.
   row('lib/approvalWait.js', 'metadata', null, 'agent id, tool name and time of a permission wait'),
   row('lib/trackGuard.js', 'metadata', null, 'the compaction count cache: transcript positions and counts'),

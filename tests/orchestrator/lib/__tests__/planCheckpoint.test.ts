@@ -245,6 +245,24 @@ describe('FAULT-PLAN-1 a hidden checkpoint is in no count of what waits on the o
     expect(QD.openQuestionIds({ tasks: [] })).toEqual([]);
     expect(QD.openQuestionIds(null)).toEqual([]);
   });
+
+  it('hiddenQuestionIds: a registered question that is neither answered nor open, and never an id nobody registered', () => {
+    const before = staged('waiting');
+    expect([...QD.hiddenQuestionIds(before.queue)]).toEqual([before.sp]);
+    const after = staged('done');
+    expect([...QD.hiddenQuestionIds(after.queue)]).toEqual([]);
+    const queue = makeQueue([task('EX-1', 'waiting', { waiting_on: ['Q-LOOSE'] })], { 'Q-1': { type: 'question', text: 'Which?' }, 'Q-2': { type: 'question', text: 'Answered' } });
+    queue.resolved.push('Q-2');
+    expect([...QD.hiddenQuestionIds(queue)]).toEqual([]);
+    // An entry that is not an object cannot be asked: not open, so hidden, until it is answered.
+    for (const broken of [null, 'text', ['a']]) {
+      const q = { tasks: [], question: { 'Q-1': broken }, resolved: [] as string[] };
+      expect(QD.openQuestionIds(q), String(broken)).toEqual([]);
+      expect([...QD.hiddenQuestionIds(q)], String(broken)).toEqual(['Q-1']);
+      expect([...QD.hiddenQuestionIds({ ...q, resolved: ['Q-1'] })]).toEqual([]);
+    }
+    for (const none of [null, {}, { question: [] }]) expect([...QD.hiddenQuestionIds(none)]).toEqual([]);
+  });
 });
 
 describe('PG-4 the answer', () => {
