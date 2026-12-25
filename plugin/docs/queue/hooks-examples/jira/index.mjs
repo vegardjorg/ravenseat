@@ -43,6 +43,7 @@ const IMPORT_MAX = 10; // issues per look
 const COMMANDS_MAX = 40; // per minute: Ravenseat pauses a plugin at more than 60
 const TRIES = 5;
 const TITLE_MAX = 160;
+const TELL_MAX = 40; // lines for the user per look: Ravenseat reads at most 100 lines of a run
 
 /** The category of Jira status for a task's status. Any other status moves nothing. Jira has none for a cancelled task. */
 const CATEGORIES = { picked: 'indeterminate', running: 'indeterminate', review: 'indeterminate', done: 'done', cancelled: 'cancelled' };
@@ -67,6 +68,17 @@ const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 export function clean(v, max = 200) {
   const line = String(v ?? '').replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\s]+/gu, ' ').trim();
   return Array.from(line).slice(0, max).join('').trim();
+}
+
+/**
+ * Text of another program as it may stand in a line for the user: without the token, a login in an address, and the words of
+ * the issue's title. Cut last, so half a secret never stays.
+ */
+function quote(text, { secret, title = '' }) {
+  let line = clean(String(text ?? '').slice(0, 5000), Infinity).replaceAll(secret, '…').replace(/[^\s/@]+@(?=\S)/g, '…@');
+  const words = title.split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')).filter((w) => w.length > 3);
+  for (const w of words.sort((a, b) => b.length - a.length)) line = line.replaceAll(w, '…');
+  return clean(line);
 }
 
 // ---- the settings ----
@@ -99,7 +111,7 @@ export function configFrom(env = process.env) {
   if (!/^[\p{L}\p{N}_.:/-]{1,100}$/u.test(label)) return { skip: `${ENV_LABEL} may only have letters, digits and _ . : / -, so nothing was read or sent` };
   const auth = `Basic ${Buffer.from(`${get(ENV_EMAIL)}:${get(ENV_TOKEN)}`, 'utf8').toString('base64')}`;
   const login = createHash('sha256').update(`${base} ${auth}`).digest('hex').slice(0, 12); // to know another login, never the token
-  return { base, site: base.slice('https://'.length), auth, login, project, label };
+  return { base, site: base.slice('https://'.length), auth, secret: get(ENV_TOKEN), login, project, label };
 }
 
 // ---- the files ----
@@ -378,7 +390,7 @@ async function taskOf(id, ctx) {
   const r = await ctx.ask(['info', id, '--json']);
   if (r.code !== 0) {
     if (/unknown task/i.test(`${r.err}${r.out}`)) return null;
-    throw new Quiet(`ravenseat info ${id} failed: ${clean(r.err || r.out)}`);
+    throw new Quiet(`ravenseat info ${id} failed: ${quote(r.err, ctx.cfg) || 'it gave no reason'}`); // never r.out: the task is in it
   }
   try {
     return JSON.parse(r.out);
@@ -515,10 +527,12 @@ async function importOne(issue, ctx) {
   const { links } = ctx.data;
   const link = (links[issue.id] ??= { issue: issue.key, task: `JIRA-${issue.key}`, pending: true });
   await ctx.save();
-  const r = await ctx.ask(['add', '--json', JSON.stringify(taskFor(issue, link.task, ctx.cfg.site)), '--proposed']);
+  const task = taskFor(issue, link.task, ctx.cfg.site);
+  const r = await ctx.ask(['add', '--json', JSON.stringify(task), '--proposed']);
   if (r.code !== 0) {
     const there = await taskOf(link.task, ctx);
-    if (!isOurs(there, issue.id, ctx)) throw new Quiet(there ? `${link.task} is another task` : clean(r.err || r.out) || 'ravenseat add refused it');
+    const why = () => quote(r.err || r.out, { secret: ctx.cfg.secret, title: task.title }) || 'ravenseat add refused it';
+    if (!isOurs(there, issue.id, ctx)) throw new Quiet(there ? `${link.task} is another task` : why());
     link.check = true; // it was added earlier, so it may have moved on
   }
   delete link.pending;
@@ -661,11 +675,12 @@ export async function main({
     if (!links.length) ctx.data.site = cfg.site;
     await ctx.save();
     kept = true;
+    const known = clean(ctx.data.site, 90);
     if (ctx.data.site !== cfg.site)
       throw new Quiet(
         // hooks.log keeps 300 characters, so what to do comes first and each address once.
         `${ENV_URL} has changed, so nothing is imported or moved. For another Jira site, move .ravenseat/${NAME}/${NAME}.json away. ` +
-          `For the same one, set "site" in it to ${cfg.site} (now ${clean(ctx.data.site, 90) || 'unknown'})`,
+          `For the same one, set "site" in it to ${cfg.site} (now ${/^[\w./-]+$/.test(known) ? known : 'unknown'})`,
       );
     ctx.synced = syncedIssues(dir);
     // The import first: it takes at most 20 of the commands, and many open tasks to look up could take them all.
@@ -686,15 +701,14 @@ export async function main({
     problems.push(reason(e));
   }
 
-  // The reader logs a look only when it is the first that fails, so a line for the user waits until one has worked.
+  // The reader logs each line that the last failed look did not have. What does not fit in one look comes at the next.
   let told = [];
   if (isLook) {
-    if (problems.length) ctx.data.down = true;
-    else if (ctx.data.down) delete ctx.data.down;
-    else {
-      told = ctx.data.tell ?? [];
-      delete ctx.data.tell;
-    }
+    delete ctx.data.down; // of an older version
+    told = (ctx.data.tell ?? []).slice(0, TELL_MAX);
+    const rest = (ctx.data.tell ?? []).slice(TELL_MAX);
+    if (rest.length) ctx.data.tell = rest;
+    else delete ctx.data.tell;
   }
   try {
     await ctx.save();

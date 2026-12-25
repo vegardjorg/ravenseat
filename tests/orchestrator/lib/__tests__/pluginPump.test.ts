@@ -392,6 +392,15 @@ describe('when the reader ends', () => {
     expect(PP.readerRuns(p.folder)).toBe(false);
   });
 
+  it('runProgram keeps all of 90 long lines on stderr, as many as a plugin can have at one look', async () => {
+    const child: Any = Object.assign(new EventEmitter(), { pid: 4244, stderr: Object.assign(new EventEmitter(), { destroy() {} }), stdin: Object.assign(new EventEmitter(), { end() {} }) });
+    const run = PP.runProgram({ argv: ['node', 'x.mjs'], input: '{}', cwd: '.', env: {}, timeoutMs: 60_000, spawn: () => child, kill: () => {} });
+    const lines = Array.from({ length: 90 }, (_, i) => `x: ${i} ${'y'.repeat(300)}`);
+    child.stderr.emit('data', Buffer.from(`${lines.join('\n')}\n`));
+    child.emit('close', 1);
+    expect((await run).tail).toEqual(lines);
+  });
+
   it('runProgram ends the whole process tree when it is told to stop, and never after the program ended', async () => {
     const child: Any = Object.assign(new EventEmitter(), { pid: 4243, stderr: Object.assign(new EventEmitter(), { destroy() {} }), stdin: Object.assign(new EventEmitter(), { end() {} }) });
     const killed: number[] = [];

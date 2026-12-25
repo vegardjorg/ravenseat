@@ -36,6 +36,7 @@ const IMPORT_MAX = 10; // issues per look
 const COMMANDS_MAX = 40; // per minute: Ravenseat pauses a plugin at more than 60
 const TRIES = 5;
 const TITLE_MAX = 160;
+const TELL_MAX = 40; // lines for the user per look: Ravenseat reads at most 100 lines of a run
 
 /** The type of Linear state for a task's status. Any other status moves nothing. */
 const TYPES = { picked: 'started', running: 'started', review: 'started', done: 'completed', cancelled: 'canceled' };
@@ -59,6 +60,17 @@ const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 export function clean(v, max = 200) {
   const line = String(v ?? '').replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\s]+/gu, ' ').trim();
   return Array.from(line).slice(0, max).join('').trim();
+}
+
+/**
+ * Text of another program as it may stand in a line for the user: without the key, a login in an address, and the words of
+ * the issue's title. Cut last, so half a secret never stays.
+ */
+function quote(text, { secret, title = '' }) {
+  let line = clean(String(text ?? '').slice(0, 5000), Infinity).replaceAll(secret, '…').replace(/[^\s/@]+@(?=\S)/g, '…@');
+  const words = title.split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')).filter((w) => w.length > 3);
+  for (const w of words.sort((a, b) => b.length - a.length)) line = line.replaceAll(w, '…');
+  return clean(line);
 }
 
 // ---- the files ----
@@ -217,7 +229,7 @@ async function taskOf(id, ctx) {
   const r = await ctx.ask(['info', id, '--json']);
   if (r.code !== 0) {
     if (/unknown task/i.test(`${r.err}${r.out}`)) return null;
-    throw new Quiet(`ravenseat info ${id} failed: ${clean(r.err || r.out)}`);
+    throw new Quiet(`ravenseat info ${id} failed: ${quote(r.err, { secret: ctx.key }) || 'it gave no reason'}`); // never r.out: the task is in it
   }
   try {
     return JSON.parse(r.out);
@@ -343,10 +355,12 @@ async function importOne(issue, ctx) {
   const { links } = ctx.data;
   const link = (links[issue.id] ??= { issue: issue.identifier, task: `LIN-${issue.identifier}`, pending: true });
   await ctx.save();
-  const r = await ctx.ask(['add', '--json', JSON.stringify(taskFor(issue, link.task)), '--proposed']);
+  const task = taskFor(issue, link.task);
+  const r = await ctx.ask(['add', '--json', JSON.stringify(task), '--proposed']);
   if (r.code !== 0) {
     const there = await taskOf(link.task, ctx);
-    if (!isOurs(there, issue.id)) throw new Quiet(there ? `${link.task} is another task` : clean(r.err || r.out) || 'ravenseat add refused it');
+    const why = () => quote(r.err || r.out, { secret: ctx.key, title: task.title }) || 'ravenseat add refused it';
+    if (!isOurs(there, issue.id)) throw new Quiet(there ? `${link.task} is another task` : why());
     link.check = true; // it was added earlier, so it may have moved on
   }
   delete link.pending;
@@ -517,15 +531,14 @@ export async function main({
     problems.push(reason(e));
   }
 
-  // The reader logs a look only when it is the first that fails, so a line for the user waits until one has worked.
+  // The reader logs each line that the last failed look did not have. What does not fit in one look comes at the next.
   let told = [];
   if (isLook) {
-    if (problems.length) ctx.data.down = true;
-    else if (ctx.data.down) delete ctx.data.down;
-    else {
-      told = ctx.data.tell ?? [];
-      delete ctx.data.tell;
-    }
+    delete ctx.data.down; // of an older version
+    told = (ctx.data.tell ?? []).slice(0, TELL_MAX);
+    const rest = (ctx.data.tell ?? []).slice(TELL_MAX);
+    if (rest.length) ctx.data.tell = rest;
+    else delete ctx.data.tell;
   }
   try {
     await ctx.save();

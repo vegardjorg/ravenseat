@@ -18,6 +18,8 @@ const EX = '../../../../plugin/docs/queue/hooks-examples';
 const JP = await import(`${EX}/jira/index.mjs`);
 /* eslint-disable @typescript-eslint/no-require-imports */
 const PM = require('../../../../plugin/scripts/orchestrator/lib/pluginManifest.js');
+const PP = require('../../../../plugin/scripts/orchestrator/lib/pluginPump.js');
+const UH = require('../../../../plugin/scripts/orchestrator/lib/userHooks.js');
 
 const TOKEN = 'fake-jira-token-789';
 const EMAIL = 'me@example.com';
@@ -183,17 +185,21 @@ function setup() {
     if (s.dieAfterAdd) throw new Error('killed');
     return { code: 0, out: '', err: '' };
   };
-  const run = async (events: object[] = []) => {
+  const give = async (batch: object) => {
     const out: string[] = [];
     const err: string[] = [];
-    const input = JSON.stringify({ schema: 'ravenseat.events.v1', plugin: 'jira', dropped: 0, events, poll: { cursor: s.cursor } });
-    const code = await JP.main({ input, env: s.env, send, ask, dir, now: () => s.t, out: (l: string) => out.push(l), err: (l: string) => err.push(l) });
-    // As the reader does: the cursor is only kept after exit 0.
-    if (code === 0 && out.length) s.cursor = JSON.parse(out[0]).cursor;
+    const code = await JP.main({ input: JSON.stringify(batch), env: s.env, send, ask, dir, now: () => s.t, out: (l: string) => out.push(l), err: (l: string) => err.push(l) });
     return { code, out: out.join('\n'), err: err.join('\n') };
+  };
+  const run = async (events: object[] = []) => {
+    const r = await give({ schema: 'ravenseat.events.v1', plugin: 'jira', dropped: 0, events, poll: { cursor: s.cursor } });
+    // As the reader does: the cursor is only kept after exit 0.
+    if (r.code === 0 && r.out) s.cursor = JSON.parse(r.out).cursor;
+    return r;
   };
   return Object.assign(s, {
     issue,
+    give,
     run,
     /** One look, `min` minutes after the last. */
     look: (min = 5) => ((s.t += min * MIN), run()),
@@ -742,6 +748,144 @@ describe('a missing permission is never read as nothing to do', () => {
     const s = setup();
     s.env.JIRA_PROJECT = 'NOPE';
     expect((await s.look()).err).toBe('jira: Jira answered HTTP 404: JIRA_BASE_URL or JIRA_PROJECT is wrong, or the account may not see the project NOPE');
+  });
+});
+
+describe('every line reaches hooks.log once, through the real reader', () => {
+  /** The plugin under the reader of lib/pluginPump.js, with `n` imported issues. */
+  async function read(n: number) {
+    const s = setup();
+    fs.cpSync(path.join(__dirname, EX, 'jira'), path.join(s.root, '.ravenseat', 'hooks', 'jira'), { recursive: true });
+    const folder = path.join(s.root, 'q');
+    fs.mkdirSync(folder);
+    const log = path.join(folder, 'times.jsonl');
+    fs.writeFileSync(log, '');
+    const hooks = { 'task.status-changed': [{ plugin: 'jira', cmd: ['node', '.ravenseat/hooks/jira/index.mjs'], timeoutSec: 120, required: false }] };
+    const runOne = async (_w: unknown, batch: object) => {
+      const r = await s.give(batch);
+      return { exit: r.code, timedOut: false, durationSec: 0, refused: null, tail: r.err.split('\n').filter(Boolean), stdout: r.out };
+    };
+    const start = () => PP.makePump({ root: s.root, folder, log, hooks: () => hooks, now: () => s.t, runOne });
+    let pump = start();
+    const rows = () => {
+      const file = path.join(folder, UH.LOG_FILE);
+      return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+    };
+    const p = Object.assign(s, {
+      rows,
+      /** The lines of the plugin in the log. */
+      lines: () => rows().map((r) => r.stderr).filter(Boolean) as string[],
+      /** `times` looks, 5 minutes apart. */
+      looks: async (times = 1) => {
+        for (let i = 0; i < times; i++) {
+          s.t += 5 * MIN;
+          pump.tick();
+          await pump.settle();
+        }
+      },
+      /** Another reader takes over; the one before it was killed. */
+      restart: () => (pump = start()),
+      /** Cancels tasks that were accepted: one line for each. */
+      cancel: async (...ids: number[]) => {
+        for (const i of ids) Object.assign(s.task(`JIRA-ENG-${i}`), { status: 'cancelled', approved: APPROVED });
+        await s.changed(...ids.map((i) => `JIRA-ENG-${i}`));
+      },
+    });
+    for (let i = 1; i <= n; i++) s.issue(i);
+    await p.looks(Math.ceil(n / 10));
+    expect([s.tasks.length, p.rows()]).toEqual([n, []]);
+    return p;
+  }
+  const about = (lines: string[]) => lines.map((l) => /^jira: (ENG-\d+) stays where it is/.exec(l)?.[1]);
+
+  it('two cancelled tasks give two rows, and the next looks and a new reader do not repeat them', async () => {
+    const p = await read(2);
+    await p.cancel(1, 2);
+    await p.looks();
+    expect(about(p.lines())).toEqual(['ENG-1', 'ENG-2']);
+    p.restart();
+    await p.looks(3);
+    expect(p.lines()).toHaveLength(2);
+    expect(p.rows().slice(2)).toMatchObject([{ result: 'ok', note: expect.stringMatching(/answers again/) }]);
+  });
+
+  it('also when the second one is cancelled one look later', async () => {
+    const p = await read(2);
+    await p.cancel(1);
+    await p.looks();
+    await p.cancel(2);
+    await p.looks(3);
+    expect(about(p.lines())).toEqual(['ENG-1', 'ENG-2']);
+  });
+
+  it('more lines than one look says: the rest comes at the next look', async () => {
+    const p = await read(45);
+    const ids = Array.from({ length: 45 }, (_, i) => i + 1);
+    for (const some of [ids.slice(0, 23), ids.slice(23)]) {
+      await p.cancel(...some);
+      p.t += MIN; // the plugin runs at most 40 commands a minute
+    }
+    await p.looks();
+    expect(p.lines()).toHaveLength(40);
+    await p.looks(3);
+    expect(about(p.lines())).toEqual(ids.map((i) => `ENG-${i}`));
+  });
+
+  it('no network, then an ended token: one row for each cause, also when a new reader takes over', async () => {
+    const p = await read(1);
+    p.down = 'timeout';
+    await p.looks(3);
+    p.down = 401;
+    await p.looks(2);
+    p.restart();
+    await p.looks(3);
+    expect(p.lines()).toEqual(['jira: no answer from Jira (TimeoutError)', expect.stringMatching(/^jira: Jira refused the login \(HTTP 401\)/)]);
+  });
+
+  it('an ended token right after a line about an issue gives its own row', async () => {
+    const p = await read(1);
+    await p.cancel(1);
+    await p.looks();
+    p.down = 401;
+    await p.looks(2);
+    expect(p.lines()).toEqual([expect.stringMatching(/^jira: ENG-1 stays/), expect.stringMatching(/^jira: Jira refused the login/)]);
+  });
+
+  it('a line for the user does not wait while another issue keeps failing', async () => {
+    const p = await read(1);
+    p.issue(2);
+    p.addFails = () => ({ code: 1, err: 'the queue is busy' });
+    await p.looks();
+    await p.cancel(1);
+    await p.looks(2);
+    expect(p.lines()).toEqual(['jira: ENG-2 was not imported: the queue is busy', expect.stringMatching(/^jira: ENG-1 stays/)]);
+  });
+
+  it('a rate limit that is given again at each look gives one row, though its time moves', async () => {
+    const p = await read(1);
+    Object.assign(p, { down: 429, headers: { 'Retry-After': '60' } });
+    await p.looks(5);
+    expect(p.lines()).toEqual([expect.stringMatching(/rate limit is reached: nothing is sent before 2026-12-24T/)]);
+  });
+
+  it('no line holds the token, an address with a login in it, or the text of an issue', async () => {
+    const p = await read(1);
+    p.issue(2, { summary: 'Payroll totals wrong in src/pay.js, says Kari' });
+    const login = ['https://kari', 'fake-pass-1@git.example.com/x'].join(':');
+    // The queue's answer can quote the task it refuses. The cut at 200 characters must not leave half a login.
+    p.addFails = () => ({ code: 1, err: `Nothing added: "Payroll totals wrong in src/pay.js, says Kari" names src/pay.js, ${TOKEN} ${login} ${'y '.repeat(20)}${login}` });
+    await p.looks(7);
+    expect(p.lines()).toHaveLength(2);
+    const text = fs.readFileSync(path.join(p.root, 'q', UH.LOG_FILE), 'utf8') + fs.readFileSync(p.file, 'utf8');
+    expect(text).toContain('ENG-2 was not imported: Nothing added:');
+    for (const secret of [TOKEN, 'fake-pass', 'kari', 'Kari', 'Payroll', 'totals', 'pay.js']) expect(text, secret).not.toContain(secret);
+  });
+
+  it('an address in the link file that has a login in it is not shown', async () => {
+    const p = await read(1);
+    fs.writeFileSync(p.file, JSON.stringify({ ...JSON.parse(fs.readFileSync(p.file, 'utf8')), site: ['me', 'fake-pass-2@acme.atlassian.net'].join(':') }));
+    await p.looks();
+    expect(p.lines()).toEqual([expect.stringMatching(/JIRA_BASE_URL has changed.*\(now unknown\)$/)]);
   });
 });
 

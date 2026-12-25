@@ -323,15 +323,14 @@ function runHook(event, payload, { entry, root, run = null, env = process.env })
   }
 }
 
-/** The stderr line a log row keeps: the first that names an error (a stack's head), else the last; at most NOTE_MAX. */
+const trimmed = (tail) => (tail ?? []).map((l) => String(l).trim()).filter(Boolean);
+/** The head of a stack. */
+const isCrash = (line) => /^[\w.]*(Error|Exception)\b:?/.test(line);
+
+/** The stderr line a log row keeps: the first that names an error (a stack's head), else the last. logRow cuts it. */
 function errorLine(tail) {
-  const lines = tail.map((l) => String(l).trim()).filter(Boolean);
-  const hit =
-    lines.find((l) => /^[\w.]*(Error|Exception)\b:?/.test(l)) ??
-    lines.find((l) => /\b(error|exception|fatal|traceback)\b/i.test(l) && !/^at\s/.test(l)) ??
-    lines[lines.length - 1] ??
-    '';
-  return hit.slice(0, NOTE_MAX);
+  const lines = trimmed(tail);
+  return lines.find(isCrash) ?? lines.find((l) => /\b(error|exception|fatal|traceback)\b/i.test(l) && !/^at\s/.test(l)) ?? lines[lines.length - 1] ?? '';
 }
 
 /** The one log row for a hook run: what happened, in short words. Never the payload, never stdout beyond the note. */
@@ -355,8 +354,20 @@ function logRow(result, now = Date.now()) {
     ...(result.note ? { note: `"${result.note}"` } : {}),
     ...(result.ignored?.length ? { ignoredKeys: result.ignored.slice(0, 10) } : {}),
     ...(result.refused ? { reason: result.refused } : {}),
-    ...(why === 'crashed' && result.tail?.length ? { stderr: errorLine(result.tail) } : {}),
+    ...(why === 'crashed' && result.tail?.length ? { stderr: cleanNote(errorLine(result.tail)) } : {}),
   };
+}
+
+/**
+ * The log rows of a plugin's run: one for each different line it wrote with its name in front ("jira: ..."), and one for a
+ * crash beside them. Without such lines, or when the run did not end by itself, it is the one row of logRow.
+ */
+function logRows(result, name, now = Date.now()) {
+  const row = logRow(result, now);
+  const lines = trimmed(result.tail);
+  const own = lines.filter((l) => l.startsWith(`${name}: `));
+  if (row.result !== 'crashed' || !own.length) return [row];
+  return [...new Set([...own, ...lines.filter(isCrash).slice(0, 1)])].map((l) => ({ ...row, stderr: cleanNote(l) }));
 }
 
 /**
@@ -604,6 +615,7 @@ module.exports = {
   parseAnswer,
   runHook,
   logRow,
+  logRows,
   appendLog,
   runAll,
   fireAndForget,

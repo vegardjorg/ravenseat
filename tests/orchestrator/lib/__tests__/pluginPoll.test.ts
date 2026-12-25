@@ -5,7 +5,7 @@
 // Locks: (1) an answer after 20 quiet minutes is picked up; (2) without `poll` the reader ends after 15 quiet minutes and the
 // state is as before; (3) the cursor is kept over a restart and no answer is used twice; (4) a failing look pauses nobody, waits
 // at most 5 minutes and gives one log line down and one back; (5) off ends it at the next look, and there is one reader; (6) sleep,
-// a hung look and a damaged state file; (7) what the board says.
+// a hung look and a damaged state file; (7) what the board says; (8) each new line of a look is logged once.
 // Unit level: temp folders, the test's own clock and a stub for the plugin's run; no process.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
@@ -260,6 +260,54 @@ describe('acceptance 4: a failing look', () => {
   });
 });
 
+describe('which lines of a failing look are logged', () => {
+  const failing = (...tail: string[]) => ({ ...OK, exit: 1, tail });
+  /** What the log says after these answers, one look each. */
+  const logged = async (answers: Any[], may?: string[]) => {
+    const p = project({ chat: { poll: 300, ...(may ? { may } : {}) } });
+    const pump = p.pump();
+    for (const a of answers) {
+      p.answer = () => a;
+      p.now += 5 * MIN;
+      pump.tick();
+      await pump.settle();
+    }
+    expect(p.runs).toHaveLength(answers.length);
+    return p.rows().map((r: Any) => r.stderr ?? r.note ?? r.result);
+  };
+
+  it('each line of the plugin that the look before did not have, once', async () => {
+    const [a, b, c] = ['chat: a', 'chat: b', 'chat: c'];
+    expect(await logged([failing(a, b, b), failing(b, c), failing(c), failing(c)])).toEqual([a, b, c]);
+  });
+
+  it('after a look that worked the same line is logged again', async () => {
+    expect(await logged([failing('chat: a'), OK, failing('chat: a')])).toEqual(['chat: a', '"the service answers again"', 'chat: a']);
+  });
+
+  it('a stack gives its first line only, and a warning of Node gives none beside the lines of the plugin', async () => {
+    expect(await logged([failing('Error: boom', '    at x (y.mjs:1:1)', 'Node.js v22')])).toEqual(['Error: boom']);
+    expect(await logged([failing('(node:12) Warning: old', 'chat: a', 'TypeError: boom', '    at x')])).toEqual(['chat: a', 'TypeError: boom']);
+  });
+
+  it('another cause gives a row, also a time limit; the same cause with another time in it gives none', async () => {
+    const hung = { ...OK, exit: null, timedOut: true };
+    expect(await logged([DOWN, hung, hung, failing('Error: refused')])).toEqual([DOWN.tail[0], 'timeout', 'Error: refused']);
+    expect(await logged([failing('chat: wait to 2026-12-24T10:00:00.000Z'), failing('chat: wait to 2026-12-24T10:05:00.000Z')])).toHaveLength(1);
+  });
+
+  it('a plugin that takes messages from a chat is logged as before: the first failure of a row only', async () => {
+    expect(await logged([failing('chat: a'), failing('chat: b'), failing('chat: a')], ['owner-answer'])).toEqual(['chat: a']);
+  });
+
+  it('a secret in a line is taken out before the line is cut', async () => {
+    const key = ['sk', 'ant', 'api03', 'f4K3'.repeat(24)].join('-');
+    const [line] = await logged([failing(`chat: ${'x '.repeat(140)}${key}`)]);
+    expect(line.length).toBeLessThanOrEqual(UH.NOTE_MAX);
+    expect(line).not.toContain('sk-ant');
+  });
+});
+
 describe('acceptance 5: turned off, and one reader', () => {
   it('the looks end at the next look, and the others go on', async () => {
     const p = project({ chat: { poll: 5 }, other: { poll: 5 } });
@@ -341,7 +389,7 @@ describe('the failure paths', () => {
     const pipe = () => Object.assign(new EventEmitter(), { end() {}, destroy() {} });
     Object.assign(child, { pid: 4242, stdin: pipe(), stdout: pipe(), stderr: pipe() });
     const kill = (pid: number) => (killed.push(pid), child.emit('close', null));
-    const program = (o: Any) => (expect(o.timeoutMs).toBe(5_000), PP.runProgram({ ...o, timeoutMs: 40, spawn: () => child, kill }));
+    const program = (o: Any) => (expect(o.timeoutMs).toBe(5_000), PP.runProgram({ ...o, timeoutMs: 1_500, spawn: () => child, kill })); // real time: longer than the six looks take on a busy machine
     const pump = p.pump({
       runOne: (w: Any, batch: Any, via: string, onStop: Any) => {
         p.runs.push({ to: w.name, at: p.now });
