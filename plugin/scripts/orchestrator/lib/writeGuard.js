@@ -166,6 +166,12 @@ const PROTECTED = Object.freeze([
     re: /(?!)/, dir: /^codex$/i, anywhere: false, what: 'part of the Codex setup (a backup of the Codex hook file or its apply record)', how: 'only ravenseat setup --client codex --apply writes it, in the main session (lib/clients/codex/setupApply.js)',
     next: 'put the change you propose to the Codex hook setup in track-result.md; the orchestrator runs ravenseat setup --client codex',
   },
+  // PLAN-COPY-1: the record of copied plans directly under the data folder: a forged one would make receive replace a plan
+  // the task never copied. A folder entry only.
+  {
+    re: /(?!)/, dir: /^plans-copied$/i, anywhere: false, what: 'part of the record of copied plans', how: 'only ravenseat receive writes it (lib/planCopy.js)',
+    next: 'nothing to write: put your plan files in <folder>/plans/ in your scratchpad; ravenseat receive copies them',
+  },
 ]);
 
 /** Always guarded, whatever the config says. */
