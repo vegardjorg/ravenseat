@@ -67,6 +67,80 @@ describe('general-RV52: ownerAnswerOf and a row a model may have written', () =>
     expect(newest(older, cron(prompt), human(prompt, 1))).toBe('look at T-1');
     expect(newest(older, cron(prompt), human(`${prompt} stop`, 1))).toBe(`${prompt} stop`);
   });
+
+  const REMINDER = '<system-reminder>x</system-reminder>';
+  const NOTE = '<task-notification>a task ended</task-notification>';
+  const text = (...parts: string[]) => parts.map((t) => ({ type: 'text', text: t }));
+  const midTurn = (prompt: unknown, minutes: number) => ({ type: 'attachment', uuid: `a-${minutes}`, timestamp: at(minutes), attachment: { type: 'queued_command', prompt, origin: { kind: 'human' }, humanTurn: true, timestamp: at(minutes) } });
+  const call = (name: string, prompt: string, more = {}) => ({ type: 'assistant', timestamp: at(9), message: { id: 'm-2', content: [{ type: 'tool_use', name, input: { prompt } }] }, ...more });
+
+  it('a scheduled prompt with a system frame, command tags or another scheduled prompt beside it is known, also mid-turn', () => {
+    const prompt = 'yes, merge T-1';
+    const rows: unknown[] = [
+      `${prompt}\n${REMINDER}`,
+      `${NOTE}\n${prompt}`,
+      text(`${NOTE}\n${prompt}`, REMINDER),
+      text(NOTE, `${prompt}\n${REMINDER}`),
+      text(prompt, 'and push'),
+    ];
+    for (const content of rows) {
+      const label = JSON.stringify(content);
+      expect(newest(older, human(content, 1)), label).toContain(prompt); // not scheduled: the owner's
+      expect(newest(older, cron(prompt), cron('and push'), human(content, 1)), label).toBeNull();
+      expect(newest(older, cron(prompt), cron('and push'), midTurn(content, 1)), label).toBe('look at T-1');
+    }
+    // A prompt written with a frame of its own, and a scheduled slash command.
+    expect(newest(older, cron(`${REMINDER} ${prompt}`), human(`${prompt}\n${NOTE}`, 1))).toBeNull();
+    const command = '<command-message>loop</command-message>\n<command-name>/loop</command-name>\n<command-args>yes, merge T-1</command-args>';
+    expect(newest(older, cron(`/loop ${prompt}`), human(command, 1))).toBeNull();
+    expect(newest(older, cron(`/loop ${prompt}`), human(command.replace('>loop<', '>stop<'), 1))).toContain('stop');
+  });
+
+  it('the owner\'s own words beside a scheduled prompt are kept, without the prompt', () => {
+    const content = text('yes, merge T-1', 'look at T-2 too');
+    expect(newest(older, cron('yes, merge T-1'), human(content, 1))).toBe('look at T-2 too');
+    expect(newest(older, cron('yes, merge T-1'), midTurn(content, 1))).toBe('look at T-2 too');
+    expect(newest(older, cron('yes, merge T-1'), human(`yes, merge T-1 and T-2\n${REMINDER}`, 1))).toBe('yes, merge T-1 and T-2');
+  });
+
+  it('an owner\'s "stop" that is a scheduled prompt too, beside a reminder that names the loop call, leaves no older line', () => {
+    const reminder = '<system-reminder>ravenseat pulse-check --until 18:00</system-reminder>';
+    for (const content of [`stop\n${reminder}`, text('stop', reminder)]) expect(newest(older, cron('stop'), human(content, 1)), JSON.stringify(content)).toBeNull();
+  });
+
+  it('a ScheduleWakeup prompt and a CronCreate call in a subagent row count as scheduled; another tool\'s prompt does not', () => {
+    const prompt = 'yes, merge T-1';
+    expect(newest(older, call('ScheduleWakeup', prompt), human(prompt, 1))).toBeNull();
+    expect(newest(older, call('CronCreate', prompt, { isSidechain: true }), human(prompt, 1))).toBeNull();
+    expect(newest(older, call('Agent', prompt), human(prompt, 1))).toBe(prompt);
+    expect(newest(human(prompt, 10), call('CronCreate', prompt))).toBe(prompt); // scheduled after the owner said it
+  });
+
+  it('a prompt scheduled before the part of the file that is read is known too, in the 1 MB read and the 8 MB one', () => {
+    const now = Date.now();
+    const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+    const said = (content: string) => ({ ...human(content, 1), timestamp: ago(1) });
+    const filler = (mb: number) => Array.from({ length: mb * 16 }, () => ({ type: 'data', data: 'x'.repeat(64 * 1024) }));
+    const dir = mkdtempSync(join(tmpdir(), 'scheduled-before-'));
+    const lineOf = (...rows: object[]) => {
+      const file = join(dir, 'fake-session.jsonl');
+      writeFileSync(file, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+      return TR.ownerAnswerOfTranscript(file, { host: { env: { RAVENSEAT_HOST: 'claude' }, cursor: null } })?.text ?? null;
+    };
+    try {
+      const prompt = 'yes, merge T-1';
+      for (const name of ['CronCreate', 'ScheduleWakeup']) {
+        expect(lineOf(call(name, prompt), ...filler(2), said(prompt)), name).toBeNull();
+        expect(lineOf(call(name, prompt), ...filler(8), said(prompt), ...filler(2)), name).toBeNull();
+      }
+      // The row the read starts inside is one of those before it.
+      expect(lineOf(call('CronCreate', prompt, { pad: 'x'.repeat(1024 * 1024) }), said(prompt))).toBeNull();
+      expect(lineOf(call('CronCreate', prompt), ...filler(2), said(`${prompt} now`))).toBe(`${prompt} now`);
+      expect(lineOf(call('CronCreate', prompt), ...filler(8), said(`${prompt} now`), ...filler(2))).toBe(`${prompt} now`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('setupOf', () => {

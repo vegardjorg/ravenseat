@@ -143,6 +143,15 @@ function blockList(content) {
 }
 
 /**
+ * A content's blocks without Claude Code's own (r4 M1: each block on its own, a whole reminder or a whole system block;
+ * the greedy whole match never spans two blocks), each as its words outside the system frames; null when one is BLIND.
+ */
+function ownBlocks(content) {
+  const own = blockList(content).filter((b) => !WHOLE_REMINDER.test(b) && !WHOLE_SYSTEM.test(b)).map(outsideFrames);
+  return own.includes(BLIND) ? null : own;
+}
+
+/**
  * r3: the owner's words of a row's content: null when the row is Claude Code's own (only reminder blocks, one system
  * block as a whole, or a loop prompt as a whole); BLIND when a block's system tags leave no owner words outside the
  * frames (H1: text between system tags is never salvaged, a hand-back body can forge close tags; OWNER-LINE-LLM-1:
@@ -150,13 +159,9 @@ function blockList(content) {
  * the row's owner words without its whole reminder and system blocks.
  */
 function rowWords(content) {
-  const blocks = blockList(content);
-  // r4 (M1): each block on its own: a whole reminder or a whole system block is Claude Code's; any other block is the
-  // owner's, or BLIND when it also holds a system tag. The greedy whole match never spans two blocks.
-  const kept = blocks.filter((b) => !WHOLE_REMINDER.test(b) && !WHOLE_SYSTEM.test(b));
-  if (blocks.length && !kept.length) return null; // only system reminders and system blocks
-  const own = kept.map(outsideFrames);
-  if (own.some((b) => b === BLIND)) return BLIND;
+  const own = ownBlocks(content);
+  if (own === null) return BLIND;
+  if (!own.length && blockList(content).length) return null; // only system reminders and system blocks
   const text = own.join(' ');
   if (isLoopRow(text)) return null;
   if (HANDBACK_TEXT.test(text)) return BLIND;
@@ -169,33 +174,67 @@ function ownerWords(e, content) {
   return rowWords(content);
 }
 
+/** The names a tool call that schedules a prompt, or a scheduled turn, leaves in its row (scheduledTexts). */
+const SCHEDULE_MARKS = ['CronCreate', 'ScheduleWakeup', '"scheduled"'];
+
+/** The scheduled prompts a row shows (trimmed): clients/claude/entries.js scheduledPrompts, and a ScheduleWakeup call's. */
+function scheduledTexts(e) {
+  const calls = e?.type === 'assistant' && Array.isArray(e.message?.content) ? e.message.content : [];
+  const wakeups = calls.filter((c) => c?.type === 'tool_use' && c.name === 'ScheduleWakeup').map((c) => c.input?.prompt);
+  return [...require('../clients/claude/entries.js').scheduledPrompts(e), ...wakeups].filter((p) => typeof p === 'string').map((p) => p.trim());
+}
+
+/** A slash command as Claude Code stores it (its name, message and arguments in command tags, nothing outside them). */
+const COMMAND_ROW =
+  /^\s*(?:<command-message>([^<]*)<\/command-message>\s*)?<command-name>\/([^<]*)<\/command-name>\s*(?:<command-message>([^<]*)<\/command-message>\s*)?(?:<command-args>([^<]*)<\/command-args>)?\s*$/;
+/** The line a stored slash command was given as ("/name args"), or null; other words in its message tag are the owner's. */
+function commandLine(text) {
+  const [, before, name, after, args] = COMMAND_ROW.exec(text) ?? [];
+  if (!name || [before, after].some((m) => m !== undefined && m !== name)) return null;
+  return `/${name} ${args ?? ''}`.trim();
+}
+
+/** A test for one text: is it word for word one of the `scheduled` prompts, as it stands or outside its system frames? */
+function scheduledTest(scheduled) {
+  const framed = [...scheduled].filter((p) => p.includes('<')).map((p) => ownBlocks(p)?.join(' ').trim());
+  const has = (t) => !!t && (scheduled.has(t) || framed.includes(t));
+  return (text) => has(text.trim()) || has(commandLine(text));
+}
+
 /**
- * OWNER-LINE-AGE-1: is a mid-turn row's text word for word one of the `scheduled` prompts seen so far (trimmed, from
- * clients/claude/entries.js scheduledPrompts)? Then it is Claude Code's own turn, also when the row is marked human
- * (the rule of clients/claude/ownerPending.js). A reminder block Claude Code added to the row does not hide it. A row with
- * no text (an owner message's enqueue row) never matches, not even a blank prompt.
+ * OWNER-LINE-AGE-1: is a row's text word for word one of the `scheduled` prompts seen so far (trimmed, scheduledTexts)?
+ * Then it is Claude Code's own turn, also when the row is marked human (the rule of clients/claude/ownerPending.js). What
+ * Claude Code added to the row does not hide it: a reminder block, a system frame beside the prompt (the text rowWords
+ * reads is compared too), the command tags of a slash command, or a second scheduled prompt. A row with no text (an owner
+ * message's enqueue row) never matches, not even a blank prompt.
  */
 function isScheduledText(content, scheduled) {
   if (!scheduled.size) return false;
+  const known = scheduledTest(scheduled);
   const blocks = blockList(content);
-  const known = (list) => {
-    const text = list.join(' ').trim();
-    return text !== '' && scheduled.has(text);
-  };
-  return known(blocks) || known(blocks.filter((b) => !WHOLE_REMINDER.test(b)));
+  if (known(blocks.join(' ')) || known(blocks.filter((b) => !WHOLE_REMINDER.test(b)).join(' '))) return true;
+  const own = (ownBlocks(content) ?? []).filter((b) => b.trim());
+  return own.length > 0 && (known(own.join(' ')) || own.every(known));
+}
+
+/** A row's content without the text blocks that are a scheduled prompt: beside one, only the other blocks are the owner's. */
+function withoutScheduled(content, scheduled) {
+  if (!scheduled.size || !Array.isArray(content)) return content;
+  return content.filter((c) => !blockList([c]).length || !isScheduledText([c], scheduled));
 }
 
 /**
  * general-RV52: the owner's words of a plain human row. One that is word for word a scheduled prompt can be a model's text
- * (its CronCreate call), so it is never an answer: null, Claude Code's own row, when it names the loop call (the push
- * reader's rule, lib/pushBatch.js), else BLIND, since the owner can have typed a short prompt's words ("stop") too and an
- * older line must not stand in its place.
+ * (its CronCreate call), so it is never an answer: null, Claude Code's own row, when its words outside the system frames
+ * name the loop call (the push reader's rule, lib/pushBatch.js namesLoopCall), else BLIND, since the owner can have typed a
+ * short prompt's words ("stop") too and an older line must not stand in its place.
  */
 function plainRowWords(e, scheduled) {
   const content = e.message?.content;
   const words = ownerWords(e, content);
-  if (words === null || !isScheduledText(content, scheduled)) return words;
-  return blockList(content).some(require('../clients/claude/entries.js').isLoopPrompt) ? null : BLIND;
+  if (words === null) return null;
+  if (!isScheduledText(content, scheduled)) return ownerWords(e, withoutScheduled(content, scheduled)) ?? BLIND;
+  return ownBlocks(content)?.some(require('../clients/claude/entries.js').isLoopPrompt) ? null : BLIND;
 }
 
 /** HF-FLOW-C: a user row that holds only tool results (the main session's own tool calls coming back). */
@@ -235,10 +274,10 @@ function askedOf(list) {
  * compaction, an API error row, a non-owner turn), and a mid-turn queued owner message never has one.
  * OWNER-LINE-MIDTURN-1: with `maxAgeMs`, a line older than that, or with no time, is no line.
  * OWNER-LINE-AGE-1: `at` is the line's time whenever its row has one that parses, also across a compaction.
+ * general-RV52: `before` holds the scheduled prompts of the rows before the text (scheduledBefore).
  */
-function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
+function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null, before = [] } = {}) {
   const { QUEUED_MAX_MS, takeQueued } = require('../clients/claude/ownerPending.js');
-  const { scheduledPrompts } = require('../clients/claude/entries.js');
   let last = null;
   let lastAt = NaN;
   let key = null;
@@ -272,9 +311,9 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
   // OWNER-LINE-MIDTURN-1: Claude Code's own entries are kept too, marked `system` (never waiting), and ownerPending's
   // takeQueued picks the one a row takes: a dequeue has no text, so it took the owner's entry for a hand-back's.
   const queued = [];
-  const scheduled = new Set(); // the scheduled prompts seen so far: their enqueue row has only the text
+  const scheduled = new Set(before); // the scheduled prompts seen so far: their enqueue row has only the text
   // r2 (S2-M1): only a text that is wholly Claude Code's own is system; owner words in it count as waiting.
-  const isSystem = (text) => rowWords(text) === null || scheduled.has(text.trim());
+  const isSystem = (text) => rowWords(text) === null || isScheduledText(text, scheduled);
   let taken = 0; // owner entries a dequeue or remove took, whose message has not come in yet
   /** Takes out the owner's entries enqueued at or before `at` (a time that does not parse stays), never a system one. */
   const dropOwnerUpTo = (at) => {
@@ -288,7 +327,9 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
     } catch {
       continue; // the first line of a tail read is usually cut
     }
-    if (!e || typeof e !== 'object' || e.isSidechain === true) continue;
+    if (!e || typeof e !== 'object') continue;
+    for (const p of scheduledTexts(e)) scheduled.add(p); // a subagent's row (isSidechain) can schedule one too
+    if (e.isSidechain === true) continue;
     if (e.type === 'queue-operation') {
       if (e.operation === 'enqueue') {
         const known = typeof e.content === 'string'; // an owner message's enqueue row has no text
@@ -300,7 +341,6 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
       } else if (e.operation === 'popAll') dropOwnerUpTo(Infinity); // the owner took the waiting messages back to edit them
       continue;
     }
-    for (const p of scheduledPrompts(e)) scheduled.add(p.trim());
     if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
       const words = plainRowWords(e, scheduled);
       if (words == null) {
@@ -320,9 +360,10 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
       e.attachment?.type === 'queued_command' &&
       (e.attachment.origin?.kind === 'human' || e.attachment.humanTurn === true)
     ) {
-      const words = ownerWords(e.attachment, e.attachment.prompt);
+      const own = !isScheduledText(e.attachment.prompt, scheduled);
+      const words = own ? ownerWords(e.attachment, withoutScheduled(e.attachment.prompt, scheduled)) : null;
       clear(); // HF-FLOW-C: a mid-turn message answers no finished question
-      if (words == null || isScheduledText(e.attachment.prompt, scheduled)) continue;
+      if (words == null) continue;
       last = words;
       lastAt = Date.parse(e.attachment.timestamp ?? e.timestamp ?? ''); // node-safety-ok: as for a user row above
       key = keyOf(e, line);
@@ -383,6 +424,37 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
 }
 
 /**
+ * general-RV52: the scheduled prompts in the rows of a transcript that start before byte `to`, where a tail read starts:
+ * a prompt scheduled long ago would else read as the owner's once its CronCreate row is out of the tail (the push reader's
+ * scheduledBefore, lib/pushBatch.js). The file is streamed and only a row with a mark is parsed. A failed read throws.
+ */
+function scheduledBefore(reader, file, to) {
+  const found = new Set();
+  let at = 0;
+  for (const line of reader.readLines(file, { chunkBytes: OWNER_LINE_TAIL, strict: true })) {
+    if (at >= to) break;
+    at += Buffer.byteLength(line) + 1;
+    if (!SCHEDULE_MARKS.some((m) => line.includes(m))) continue;
+    try {
+      for (const p of scheduledTexts(JSON.parse(line))) found.add(p);
+    } catch {
+      // error-ignored: a row that is not JSON holds no prompt, as in ownerAnswerOf
+    }
+  }
+  return found;
+}
+
+/** ownerAnswerOf the last `bytes` of the file; the rows before them are read only when there is an answer they could change. */
+function answerInTail(reader, file, bytes, o = {}) {
+  const tail = reader?.readTail(file, bytes) ?? null;
+  if (!tail) return { answer: null, whole: true };
+  const answer = ownerAnswerOf(tail.text, o);
+  if (!answer || tail.fromStart) return { answer, whole: tail.fromStart };
+  const before = scheduledBefore(reader, file, tail.size - bytes);
+  return { answer: before.size ? ownerAnswerOf(tail.text, { ...o, before }) : answer, whole: false };
+}
+
+/**
  * The owner's latest chat message from the end of the transcript file (transcript_path), or null. Never throws.
  * `host` is currentHost's { env, cursor } (default: this process; HN-3b).
  */
@@ -396,14 +468,11 @@ function ownerAnswerOfTranscript(file, { host } = {}) {
   try {
     // The owner's session is the host's (lib/hostSession.js, HN-3b); a host without transcripts knows no owner line.
     const reader = require('../hostSession.js').hostPart('transcripts', host);
-    const tail = reader?.readTail(file, OWNER_LINE_TAIL) ?? null;
-    if (!tail) return null;
-    const answer = ownerAnswerOf(tail.text);
-    if (answer || tail.fromStart) return answer;
+    const { answer, whole } = answerInTail(reader, file, OWNER_LINE_TAIL);
+    if (answer || whole) return answer;
     // OWNER-LINE-MIDTURN-1: no line in the tail: look further back, for a line of the last 30 minutes only. The longer
     // text ends with the same rows, so a waiting message or a BLIND newest row there still gives no line.
-    const far = reader.readTail(file, OWNER_LINE_FAR);
-    return far ? ownerAnswerOf(far.text, { maxAgeMs: ASSENT_KEEP_MS }) : null;
+    return answerInTail(reader, file, OWNER_LINE_FAR, { maxAgeMs: ASSENT_KEEP_MS }).answer;
   } catch {
     return null; // error-ignored: no owner line known; the question stays (fail closed)
   }
