@@ -1286,66 +1286,29 @@ function capQuestion(o, cap, { lastFailure = null, files = false } = {}) {
 /** An owner line nobody could check: the guard did not find it in the chat, or a bracketed text stands in for one. */
 const lineUnknown = (r) => !!r?.owner_said_unverified || /^\s*\[/.test(String(r?.owner_said ?? ''));
 
-/** The words of an owner line and the marks that end or join its parts; other marks (a bullet, a quote, bold) are dropped. */
-const LINE_WORDS = /[\p{L}\p{N}_](?:[\p{L}\p{N}_.-]*[\p{L}\p{N}_])?|[:&+/,;\n]|\.(?=\s|$)/gu;
-/** What may stand before the command word of an order ("ok, now start T-1"), beside ids and other command words. */
-const BEFORE_ORDER = /^(?:yes|yep|yeah|ok|okay|sure|agreed|go|ahead|please|now|then|so|also|just|and|og|but|do|don|t|not|never|[&+/])$/;
-/** A clause that is over ("once T-2 is merged start T-1"): it opens with the first and its last word is the second. */
-const CLAUSE_OPENS = /^(?:once|after|when|if|as|since)$/;
-const CLAUSE_OVER = /^(?:done|in|ready|green|[a-z]+ed)$/;
-/** What may follow the id in an order ("start T-1 with the cache"); any other word can be the verb of a statement. */
-const AFTER_ORDER = /^(?:and|og|then|now|with|without|first|again|to|on|as|but|when|after|once|until|instead|too|please|later|today|in|for|from|at|by|because|if|before|next|using|since|so)$/;
-
 /**
  * Does some part of an owner line speak to a task, and not only mention it? `named` gives the word of a text that names
- * the task. Two forms do: an address, where the id leads its part and a colon or an answer follows ("T-1: use the cache",
- * "T-1 yes", "T-2 and T-1: yes", "ok T-1"), and an order, where a command word stands before it ("start T-1", "approve T-2
- * and T-1"). In "T-1 is done, park T-2", "after we merge T-1" and "the merge T-1 had" T-1 is only mentioned. An id has a
- * digit or no lower case letter, so a hyphenated word (follow-up) is none. When in doubt the answer is no: the text is
- * then the orchestrator's, and a --reading that quotes the line settles it.
+ * the task. It speaks to the task when the id leads its part ("T-1: yes", "ok T-1", "follow-up: T-1 yes") or follows a
+ * command word ("start T-1"); the ids of a list before it are passed over ("approve T-2 and T-1"). In "T-2: do it as T-1
+ * did" and "once T-1 is merged start T-2" T-1 is only mentioned. Another id has a digit or no lower case letter, so a
+ * hyphenated word (follow-up) is none. When in doubt the answer is no: the text is then the orchestrator's.
  */
 function speaksTo(line, named) {
   const { escapeRe } = require('./escapeRe.js');
   const { BARE_ASSENTS } = require('./approval/ownerLine.js');
   const { OWNER_ANSWER_COMMANDS } = require('./approval/calls.js');
   const isId = (w) => /\d/.test(w) || !/[a-z]/.test(w);
-  const listed = (w) => /[-\d]/.test(w ?? '') && isId(w); // "I" and "YES" are no ids in running text
-  const ends = (w) => w == null || /^[:,;.\n]$/.test(w);
-  const assent = (list) => [1, 2, 3].some((n) => BARE_ASSENTS.has(list.slice(0, n).join(' ').toLowerCase()));
-  /** Is the last of these words a command given to the queue, and not a word of a clause or a noun? */
-  const ordered = (words) => {
-    const lead = words.slice(words.lastIndexOf(':') + 1, -1);
-    if (lead.every((w) => BEFORE_ORDER.test(w.toLowerCase()) || listed(w) || OWNER_ANSWER_COMMANDS.has(w.toLowerCase()))) return true;
-    const low = lead.map((w) => w.toLowerCase());
-    if (low.at(-1) === 'then') low.pop();
-    return CLAUSE_OPENS.test(low[0]) && CLAUSE_OVER.test(low.at(-1));
-  };
-  /** Does the text after a leading id answer: a colon, a yes or a no, or a command about it ("T-1 start it")? */
-  const answers = (rest) => {
-    let i = 0;
-    while (/^[&+/,\n]$|^(?:and|og)$/i.test(rest[i] ?? '') || listed(rest[i])) i += 1;
-    const [first, second] = [rest[i]?.toLowerCase(), rest[i + 1]?.toLowerCase()];
-    if (first === ':' || assent(rest.slice(i))) return true;
-    if (/^(?:no|nope)$/.test(first ?? '')) return ends(second);
-    return OWNER_ANSWER_COMMANDS.has(first) && (ends(second) || /^(?:it|now|please|again)$/.test(second));
-  };
-  const pieces = line.split(/([,;\n]|\.\s)/); // the parts, with the mark after each
-  return pieces.some((part, i) => {
-    const word = i % 2 ? null : named(part);
+  return line.split(/[,;\n]|\.\s/).some((part) => {
+    const word = named(part);
     if (!word) return false;
     const at = part.toLowerCase().search(new RegExp(`(?<![a-z0-9_])${escapeRe(word)}(?![a-z0-9_-])`));
     if (at < 0) return false;
-    const words = part.slice(0, at).match(LINE_WORDS) ?? [];
-    const rest = [part.slice(at + word.length), ...pieces.slice(i + 1)].join('').match(LINE_WORDS) ?? [];
+    // The words before the id, without marks (a bullet, a quote, bold) but with a colon and the signs of a list.
+    const words = part.slice(0, at).match(/[\p{L}\p{N}_](?:[\p{L}\p{N}_.-]*[\p{L}\p{N}_])?|[:&+/]/gu) ?? [];
     while (words.length > 1 && /^(?:[&+/]|and|og)$/i.test(words.at(-1)) && isId(words.at(-2))) words.splice(-2);
     const last = words.at(-1)?.toLowerCase();
-    if (OWNER_ANSWER_COMMANDS.has(last)) {
-      let next = 0;
-      while (/^(?:[&+/]|and|og)$/i.test(rest[next] ?? '') && listed(rest[next + 1])) next += 2;
-      return ordered(words) && (ends(rest[next]) || AFTER_ORDER.test(rest[next].toLowerCase()));
-    }
-    if (last && BARE_ASSENTS.has(words.join(' ').toLowerCase())) return ends(rest[0]) || answers(rest);
-    return (!last || (last === ':' && !words.some((w) => w.includes('-') && isId(w)))) && answers(rest);
+    if (!last || OWNER_ANSWER_COMMANDS.has(last) || BARE_ASSENTS.has(words.join(' ').toLowerCase())) return true;
+    return last === ':' && !words.some((w) => w.includes('-') && isId(w));
   });
 }
 
