@@ -12,16 +12,12 @@
 //   - merge-track protects the custom helper's file even when protectedPaths is empty
 // =============================================================
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { boardOpen, keyFileArgs } from './boardKey';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { startBoard } from './helpers/startBoard';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-
-// The board never prints its key (0l bolk 5): it writes the link to this file.
-const KF = keyFileArgs();
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const H = require('../../../../plugin/scripts/orchestrator/lib/queueHelpers.js');
@@ -342,44 +338,14 @@ describe('ravenseat helpers add, approve, a changed file and remove', () => {
 });
 
 describe('the board server', () => {
-  let board: ChildProcess | null = null;
   let base = '';
   let key = '';
+  let stop = async () => {};
   beforeAll(async () => {
     // db-check is registered and approved for an earlier version of the file (changed above), so it is locked.
-    // A free port: let the OS pick one, then give it to the board.
-    const port = await new Promise<number>((done) => {
-      const s = net.createServer().listen(0, '127.0.0.1', () => {
-        const p = (s.address() as net.AddressInfo).port;
-        s.close(() => done(p));
-      });
-    });
-    board = spawn(process.execPath, [path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue-board.mjs'), '--port', String(port), ...KF.args], { cwd: root, env });
-    await new Promise<void>((done, fail) => {
-      let out = '';
-      let err = '';
-      board!.stderr!.on('data', (d) => (err += String(d)));
-      const t = setTimeout(() => fail(new Error(`no start line: ${out} ${err}`)), 20_000);
-      board!.stdout!.on('data', (d) => {
-        out += String(d);
-        const m = boardOpen(out, KF.file);
-        if (m) {
-          clearTimeout(t);
-          base = m[1];
-          key = m[2];
-          done();
-        }
-      });
-    });
+    ({ base, key, stop } = await startBoard(root, env, { timeoutMs: 20_000 }));
   }, 30_000);
-  afterAll(async () => {
-    // Wait for the process to end: Windows will not delete the folder it runs in before that.
-    if (board && board.exitCode == null) {
-      const gone = new Promise((done) => board!.once('exit', done));
-      board.kill();
-      await gone;
-    }
-  });
+  afterAll(() => stop());
 
   const post = async (p: string, body: object) => {
     const r = await fetch(`${base}${p}`, {

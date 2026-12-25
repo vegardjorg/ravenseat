@@ -6,16 +6,15 @@
 // that started it is closed. So the answers are the same when the suite runs under Codex or Antigravity.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
-import { boardOpen,boardOrigin, keyFileArgs } from './boardKey';
+import { boardOpen, boardOrigin, START_LINE } from './boardKey';
+import { startBoard } from './helpers/startBoard';
 
 const SCRIPTS = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 const load = createRequire(import.meta.url);
@@ -44,14 +43,6 @@ const envOf = (above: string, set: Record<string, string> = {}) =>
   cleanEnv({ QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: config, QUEUE_GIT: root, QUEUE_TIME_LOG: path.join(root, 'times.jsonl'), DISABLE_UPDATES: '1', TEST_PROGRAMS_ABOVE: above, ...set });
 const run = (script: string, args: string[], above: string, set: Record<string, string> = {}) => runNode(path.join(SCRIPTS, script), args, { cwd: root, env: envOf(above, set) });
 const state = () => fs.readFileSync(path.join(folder, 'queue.json'), 'utf8') + fs.readFileSync(config, 'utf8');
-
-const freePort = () =>
-  new Promise<number>((done) => {
-    const s = net.createServer().listen(0, '127.0.0.1', () => {
-      const p = (s.address() as net.AddressInfo).port;
-      s.close(() => done(p));
-    });
-  });
 
 describe('owner calls at the real entries', { timeout: 180_000 }, () => {
   it('queue.mjs refuses them under Codex before the command runs, and changes nothing', () => {
@@ -199,28 +190,21 @@ M._extensions['.js'] = function (module, filename) {
     );
     const env = envOf('real');
     env.NODE_OPTIONS = `${env.NODE_OPTIONS} --require "${closed.replace(/\\/g, '/')}"`;
-    const key = keyFileArgs();
-    const board: ChildProcess = spawn(process.execPath, [path.join(SCRIPTS, 'queue-board.mjs'), '--port', String(await freePort()), ...key.args], { cwd: root, env, windowsHide: true });
-    const exited = new Promise((done) => board.once('exit', done));
+    const board = await startBoard(root, env); // fails with the output, the key hidden, when the board does not start
     try {
-      let out = '';
-      board.stdout!.on('data', (d) => (out += String(d)));
-      board.stderr!.on('data', (d) => (out += String(d)));
-      await expect.poll(() => boardOpen(out, key.file) !== null || board.exitCode !== null, { timeout: 60_000, interval: 100 }).toBe(true);
-      const open = boardOpen(out, key.file);
-      expect(open, out.replace(/#key=\S+/g, '#key=...')).not.toBeNull();
+      expect(START_LINE.test(board.output())).toBe(true);
+      expect(boardOpen(board.output(), board.keyFile), board.output().replace(/#key=\S+/g, '#key=...')).not.toBeNull();
       recordHost('codex'); // Codex takes the queue over while the owner's board runs
-      const r = await fetch(`${open![1]}/api/setting`, {
+      const r = await fetch(`${board.base}/api/setting`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-queue-key': open![2], ...boardOrigin(open![1]) },
+        headers: { 'content-type': 'application/json', 'x-queue-key': board.key, ...boardOrigin(board.base) },
         body: JSON.stringify({ key: 'secretScan.enabled', value: 'off', confirm: 'weaken' }),
       });
       const text = await r.text();
       expect(r.status, text).toBe(200);
       expect(JSON.parse(fs.readFileSync(config, 'utf8')).secretScan.enabled, text).toBe(false);
     } finally {
-      board.kill();
-      await exited;
+      await board.stop();
     }
   });
 });

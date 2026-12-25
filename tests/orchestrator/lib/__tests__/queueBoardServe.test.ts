@@ -14,17 +14,13 @@
 //     confirm: 'weaken' (422 with the warning texts, nothing written), then writes and logs it with that confirm.
 // =============================================================
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { boardOpen, keyFileArgs } from './boardKey';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { CLIENT, boardScripts, boardSource } from './boardClient';
+import { startBoard } from './helpers/startBoard';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
-
-// The board never prints its key (0l bolk 5): it writes the link to this file.
-const KF = keyFileArgs();
 
 // The policy is written out in full on purpose: a change to it must be a change to this test too.
 const CSP =
@@ -33,9 +29,9 @@ const CSP =
 
 let root = '';
 let env: NodeJS.ProcessEnv = {};
-let board: ChildProcess | null = null;
 let base = '';
 let key = '';
+let stop = async () => {};
 
 /** Runs queue.mjs async (spawnSync blocks the test worker; see helperCustom.test.ts). */
 const ravenseat = (env: NodeJS.ProcessEnv, ...args: string[]) =>
@@ -59,43 +55,22 @@ beforeAll(async () => {
     DISABLE_UPDATES: '1',
   };
   expect(await ravenseat(env, 'init')).toBe(0);
-  const port = await new Promise<number>((done) => {
-    const s = net.createServer().listen(0, '127.0.0.1', () => {
-      const p = (s.address() as net.AddressInfo).port;
-      s.close(() => done(p));
-    });
-  });
-  board = spawn(process.execPath, [path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue-board.mjs'), '--port', String(port), ...KF.args], {
-    cwd: root,
-    env,
-  });
-  await new Promise<void>((done, fail) => {
-    let out = '';
-    let err = '';
-    board!.stderr!.on('data', (d) => (err += String(d)));
-    const t = setTimeout(() => fail(new Error(`no start line: ${out} ${err}`)), 60_000);
-    board!.stdout!.on('data', (d) => {
-      out += String(d);
-      const m = boardOpen(out, KF.file);
-      if (m) {
-        clearTimeout(t);
-        base = m[1];
-        key = m[2];
-        done();
-      }
-    });
-  });
+  ({ base, key, stop } = await startBoard(root, env));
 }, 120_000);
 
 afterAll(async () => {
-  // Wait for the process to end: Windows will not delete the folder it runs in before that.
-  if (board && board.exitCode == null) {
-    const gone = new Promise((done) => board!.once('exit', done));
-    board.kill();
-    await gone;
-  }
+  await stop();
   if (root) fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
+
+it('startBoard fails at once with the output, the key hidden, when the board ends before its start line', async () => {
+  const early = path.join(root, 'early.cjs');
+  fs.writeFileSync(early, "require('node:fs').writeSync(2, 'no luck http://x/#key=fake-board-key end\\n'); process.exit(3);\n");
+  // The helper's own limit (60 s) is longer than this test's, so a helper that waits for it fails here.
+  const e: Error = await startBoard(root, { ...env, NODE_OPTIONS: `--require "${early.replace(/\\/g, '/')}"` }).then(() => new Error('it started'), (x) => x);
+  expect(e.message.includes('fake-board-key'), 'the error text carries the key').toBe(false);
+  expect(e.message).toMatch(/^the board ended \(exit code 3\) before its start line: no luck http:\/\/x\/#key=\.\.\. end/);
+}, 30_000);
 
 describe('the board server and the client scripts', () => {
   it('index.html loads every file in queue-board/board/, and nothing else from there', () => {

@@ -9,25 +9,18 @@
 // The key is never put into an assertion message or a log line here: a failing check says only that it was found.
 // =============================================================
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { boardOpen, keyFileArgs } from './boardKey';
+import { keyFileArgs } from './boardKey';
+import { type Board, freePort, startBoard, stopProcess } from './helpers/startBoard';
 
 const SCRIPTS = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 /** The board's gap between two opens here (QUEUE_BOARD_OPEN_GAP_MS; 2000 by default). */
 const OPEN_GAP_MS = 200;
-
-const freePort = () =>
-  new Promise<number>((done) => {
-    const s = net.createServer().listen(0, '127.0.0.1', () => {
-      const p = (s.address() as net.AddressInfo).port;
-      s.close(() => done(p));
-    });
-  });
 
 /** Runs a script to its end; resolves with the exit code and everything it wrote. */
 const run = (env: NodeJS.ProcessEnv, cwd: string, script: string, ...args: string[]) =>
@@ -40,39 +33,7 @@ const run = (env: NodeJS.ProcessEnv, cwd: string, script: string, ...args: strin
     p.on('close', (code) => resolve({ code, out }));
   });
 
-type Board = { proc: ChildProcess; port: number; base: string; key: string | null; output: () => string; keyFile: string | null };
-
-/** Starts the board and waits for the start line; with a key file also for the key. */
-async function startBoard(env: NodeJS.ProcessEnv, cwd: string, { keyFile = true } = {}): Promise<Board> {
-  const port = await freePort();
-  const kf = keyFile ? keyFileArgs() : null;
-  const proc = spawn(process.execPath, [path.join(SCRIPTS, 'queue-board.mjs'), '--port', String(port), ...(kf?.args ?? [])], { cwd, env });
-  let all = '';
-  proc.stdout!.on('data', (d) => (all += String(d)));
-  proc.stderr!.on('data', (d) => (all += String(d)));
-  const found = await new Promise<{ base: string; key: string | null }>((done, fail) => {
-    const t = setTimeout(() => fail(new Error('the board printed no start line')), 60_000);
-    const check = () => {
-      if (kf) {
-        const m = boardOpen(all, kf.file);
-        if (m) return (clearTimeout(t), done({ base: m[1], key: m[2] }));
-      } else {
-        const m = /Open: (http:\/\/[^/\s]+)\//.exec(all);
-        if (m && /Queue: /.test(all)) return (clearTimeout(t), done({ base: m[1], key: null }));
-      }
-      setTimeout(check, 50);
-    };
-    check();
-  });
-  return { proc, port, ...found, output: () => all, keyFile: kf?.file ?? null };
-}
-
-async function stop(b: Board | null) {
-  if (!b || b.proc.exitCode != null) return;
-  const gone = new Promise((done) => b.proc.once('exit', done));
-  b.proc.kill();
-  await gone;
-}
+const stop = async (b: Board | null) => b?.stop();
 
 let root = '';
 let env: NodeJS.ProcessEnv = {};
@@ -105,7 +66,7 @@ afterAll(() => {
 describe('board.hideKey on (the default)', () => {
   let b: Board | null = null;
   beforeAll(async () => {
-    b = await startBoard(env, root);
+    b = await startBoard(root, env);
   }, 90_000);
   afterAll(() => stop(b));
 
@@ -177,7 +138,7 @@ describe('board open --task <id> (the J2 deep link)', () => {
     const q = JSON.parse(fs.readFileSync(file, 'utf8'));
     q.tasks = [{ id: 'EX-1', title: 'A task', class: 'K', value: 5, content_min: 60, status: 'waiting', depends_on: [], waiting_on: [], owned_files: [] }];
     fs.writeFileSync(file, JSON.stringify(q, null, 2));
-    b = await startBoard(env, root);
+    b = await startBoard(root, env);
   }, 90_000);
   afterAll(() => stop(b));
 
@@ -215,7 +176,7 @@ describe('board open --task <id> (the J2 deep link)', () => {
 
 describe('without --key-file (the way Claude starts it)', () => {
   it('prints no key at all, and says the board opens in the browser (no browser under the test runner)', async () => {
-    const b = await startBoard(env, root, { keyFile: false });
+    const b = await startBoard(root, env, { keyFile: false });
     try {
       const out = b.output();
       expect(out).not.toMatch(/key=/);
@@ -249,18 +210,14 @@ describe('a taken board.port (U4, audit P1-2)', () => {
       expect(all).toContain(`board open --port ${used} opens it again`);
       expect((await fetch(`http://127.0.0.1:${used}/mascot`)).status).toBe(200);
     } finally {
-      if (proc.exitCode == null) {
-        const gone = new Promise((done) => proc.once('exit', done));
-        proc.kill();
-        await gone;
-      }
+      await stopProcess(proc);
       held.close();
       fs.writeFileSync(configFile(), '{}\n');
     }
   }, 90_000);
 
   it('a board already on the configured port: no second board, the old answer', async () => {
-    const b = await startBoard(env, root, { keyFile: false });
+    const b = await startBoard(root, env, { keyFile: false });
     try {
       fs.writeFileSync(configFile(), JSON.stringify({ board: { port: b.port } }));
       const r = await run(env, root, 'queue-board.mjs', '--no-open');
@@ -296,7 +253,7 @@ describe('a taken board.port (U4, audit P1-2)', () => {
         const check = () => (/Queue: /.test(all) || proc.exitCode != null ? done() : setTimeout(check, 50));
         check();
       });
-      b = { proc, port: x + 1, base: '', key: null, output: () => all, keyFile: null };
+      b = { port: x + 1, base: '', key: '', output: () => all, keyFile: '', stop: () => stopProcess(proc) };
     }
     expect(b, 'found no two free ports in a row').not.toBeNull();
     try {
@@ -334,9 +291,9 @@ describe('a taken board.port (U4, audit P1-2)', () => {
 // BOARD-KEY-1: board.key through the real board; the unit side is queueBoardKey.test.ts.
 describe('board.key', () => {
   it('persistent (default): a restarted board takes the key an open tab already has', async () => {
-    const first = await startBoard(env, root);
+    const first = await startBoard(root, env);
     await stop(first);
-    const b = await startBoard(env, root);
+    const b = await startBoard(root, env);
     try {
       const state = await fetch(`${b.base}/api/state`, { headers: { 'x-queue-key': first.key! } });
       expect(state.status).toBe(200);
@@ -349,7 +306,7 @@ describe('board.key', () => {
 
   it('off: the page and the API need no key, and a wrong Host or Origin is still refused', async () => {
     fs.writeFileSync(configFile(), JSON.stringify({ board: { key: 'off' } }));
-    const b = await startBoard(env, root, { keyFile: false });
+    const b = await startBoard(root, env, { keyFile: false });
     try {
       const page = await (await fetch(`${b.base}/`)).text();
       expect(page.includes('<html data-board-key="off" '), 'the page is marked').toBe(true);
@@ -419,11 +376,7 @@ describe('board.key off: board open --task', () => {
       expect(link).toContain('#view=flat&task=EX-1');
       expect(link).not.toContain('key=');
     } finally {
-      if (proc.exitCode == null) {
-        const gone = new Promise((done) => proc.once('exit', done));
-        proc.kill();
-        await gone;
-      }
+      await stopProcess(proc);
       fs.writeFileSync(configFile(), '{}\n');
     }
   }, 90_000);
@@ -432,7 +385,7 @@ describe('board.key off: board open --task', () => {
 describe('board.hideKey false (a weakened guard): the old start line', () => {
   it('prints the link with the key, so this test would see a printed key', async () => {
     fs.writeFileSync(configFile(), JSON.stringify({ board: { hideKey: false } }));
-    const b = await startBoard(env, root);
+    const b = await startBoard(root, env);
     try {
       expect(b.output().includes(`#key=${b.key}`), 'the key is not in the start line').toBe(true);
     } finally {
@@ -444,7 +397,7 @@ describe('board.hideKey false (a weakened guard): the old start line', () => {
   // Review reviewer-security#5 L3: with no key either, the Origin is the only check left on a write.
   it('with board.key off too, a write without the Origin of the board is still refused (403)', async () => {
     fs.writeFileSync(configFile(), JSON.stringify({ board: { hideKey: false, key: 'off' } }));
-    const b = await startBoard(env, root, { keyFile: false });
+    const b = await startBoard(root, env, { keyFile: false });
     try {
       const write = (origin: Record<string, string>) =>
         fetch(`${b.base}/api/guidance`, {
