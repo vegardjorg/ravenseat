@@ -54,8 +54,9 @@
 // ITS PLACE is `poll` in the state file: { cursor, at, downAt, fails }. The cursor is saved before anything the answer asks for
 // is done, and an answer whose cursor cannot be saved counts as failed (keepCursor), so none is used twice. With owner-answer
 // the cursor is the pairing's (lib/pluginInbox.js). A damaged place: cursor null, which means from now, and one log line.
-// A LOOK THAT FAILS never pauses the plugin. The wait doubles, to at most POLL_MAX_MS, with one log line when the service goes down
-// and one when it is back, also when another reader took over between them (looked).
+// A LOOK THAT FAILS never pauses the plugin. The wait doubles, to at most POLL_MAX_MS, with one log line when the service is back and
+// one for each line of the plugin that the last failed look did not have, also when another reader took over between them (looked).
+// Its place then has `said` too: short hashes of those lines. With owner-answer only the first failure in a row is logged.
 //
 // Used by: queue.mjs, queue-board.mjs, lib/hookCatalog.js. Tested in tests/orchestrator/lib/__tests__/pluginPump.test.ts,
 // pluginPoll.test.ts (the timer), queueDiff.test.ts (the queue) and tests/orchestrator/__tests__/statusCli.test.ts.
@@ -95,7 +96,9 @@ const PAUSE_AFTER = 5;
 const SAVE_MS = 30_000;
 const READ_BYTES = 1024 * 1024;
 const HEAD_BYTES = 64 * 1024;
-const STDERR_BYTES = 8 * 1024;
+/** Of stderr, the end is kept: room for every line a plugin may have at one look. */
+const STDERR_BYTES = 64 * 1024;
+const STDERR_LINES = 100;
 /** After the tree of a hung plugin was ended: how long its exit is waited for. */
 const END_MS = 3_000;
 
@@ -283,15 +286,19 @@ const isPos = (p) => p !== null && typeof p === 'object' && (p.head === null || 
 /** A cursor is what lib/pluginInbox.js takes as one: null, a whole number or a short text. */
 const okCursor = (cursor) => cursor !== undefined && IB.readInbox({ inbox: [], cursor }).problem === null;
 
+/** What a log row says went wrong, as a short hash. A time in it does not count: a wait that is asked for again has a new one. */
+const causeOf = (row) => sha(`${row.result} ${row.exit} ${(row.stderr ?? row.reason ?? '').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '')}`).slice(0, 12);
+
 /**
  * The saved place of a plugin on a timer: { cursor, at, downAt, fails }. at: its last look; downAt: since when its service does not
- * answer, or null; lost: the cursor cannot be read, so the plugin starts from now.
+ * answer, or null; said: causeOf each row of the last failed look; lost: the cursor cannot be read, so the plugin starts from now.
  */
 function placeOf(v) {
   const o = v !== null && typeof v === 'object' ? v : {};
   const lost = !okCursor(o.cursor);
   const time = (t) => (Number.isFinite(t) && Number.isFinite(new Date(t).getTime()) ? t : null); // 1e20 is a number but no date
-  return { cursor: lost ? null : o.cursor, at: time(o.at), downAt: time(o.downAt), fails: Number.isInteger(o.fails) && o.fails > 0 ? o.fails : 0, ...(lost ? { lost } : {}) };
+  const said = Array.isArray(o.said) ? o.said.filter((h) => /^[0-9a-f]{12}$/.test(h)) : [];
+  return { cursor: lost ? null : o.cursor, at: time(o.at), downAt: time(o.downAt), fails: Number.isInteger(o.fails) && o.fails > 0 ? o.fails : 0, ...(said.length ? { said } : {}), ...(lost ? { lost } : {}) };
 }
 
 /** A plugin's saved state, or null when there is none (or it is broken: the plugin then starts from now). */
@@ -416,7 +423,7 @@ function runProgram({ argv, input, cwd, env, timeoutMs, onStop = null, keepOut =
       clearTimeout(last);
       child?.stderr?.destroy(); // a program it left behind may hold the pipe
       child?.stdout?.destroy();
-      resolve({ exit, timedOut, refused, durationSec: (Date.now() - began) / 1000, tail: err.toString('utf8').split(/\r?\n/).filter(Boolean).slice(-20), ...(keepOut ? { stdout: out.toString('utf8'), stderr: err.toString('utf8') } : {}) });
+      resolve({ exit, timedOut, refused, durationSec: (Date.now() - began) / 1000, tail: err.toString('utf8').split(/\r?\n/).filter(Boolean).slice(-STDERR_LINES), ...(keepOut ? { stdout: out.toString('utf8'), stderr: err.toString('utf8') } : {}) });
     };
     try {
       // POSIX: its own process group, so killTree reaches what it started. Windows: taskkill /T finds that by itself.
@@ -535,7 +542,7 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
     // pos and copy: what the plugin has got; read and copyRead: what is in its waiting list.
     // gone: turned off, or given a new start by enable; it is loaded again when its run has ended.
     // poll: the seconds between two looks, or null; place: placeOf, with its fails in polls.
-    const place = s.poll ? { cursor: s.poll.cursor, at: s.poll.at, downAt: s.poll.downAt } : null;
+    const place = s.poll ? { cursor: s.poll.cursor, at: s.poll.at, downAt: s.poll.downAt, ...(s.poll.said ? { said: s.poll.said } : {}) } : null;
     const p = { watcher, ...s, copy, savedCopy: copy, read: s.pos, copyRead: copy, waiting: [], over: 0, cut: false, batch: null, tries: 0, sentAt: -Infinity, retryAt: 0, polls: s.poll?.fails ?? 0, poll: null, place, pollReadAt: -Infinity, noFile: false, lookedAt: -Infinity, lookedLast: false, running: false, stop: null, gone: false, fresh: true, unsaved: false, savedAt: now() };
     readPoll(p);
     if (p.poll !== null && (broken || s.poll?.lost)) tell(p, 'place-lost', 'its saved place could not be read, so it starts from now');
@@ -668,18 +675,32 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
     return 'its cursor could not be saved, so its answer was not used';
   };
 
-  /** A look is over: the wait to the next one, what the board shows, and a log line when the service went down or is back. */
+  /**
+   * The log rows of a failed look. A plugin on a timer: each line the last failed look did not have, so nothing it says is lost
+   * and nothing is said at every look. A plugin that takes messages from a chat makes its own turns (it ends a look well before
+   * it says another line), so for that one it is the first failure of a row only.
+   */
+  const failedRows = (p, result) => {
+    const { name, may } = p.watcher;
+    if (!p.place || hasPower(may, IB.WORD)) return p.polls === 0 ? [UH.logRow(result, now())] : [];
+    const rows = UH.logRows(result, name, now());
+    const before = p.place.said ?? [];
+    p.place.said = rows.map(causeOf);
+    return rows.filter((row) => !before.includes(causeOf(row)));
+  };
+
+  /** A look is over: the wait to the next one, what the board shows, and log lines when the service is down or is back. */
   const looked = (p, r, good) => {
-    const turned = good ? p.polls > 0 && p.poll !== null : p.polls === 0;
+    const result = { event: 'events', hook: p.watcher.name, exit: r.exit, timedOut: r.timedOut, durationSec: r.durationSec, refused: r.refused, tail: r.tail };
+    const back = good && p.polls > 0 && p.poll !== null;
+    const rows = good ? (back ? [UH.logRow({ ...result, note: 'the service answers again' }, now())] : []) : failedRows(p, result);
+    if (good && p.place) delete p.place.said;
     p.polls = good ? 0 : p.polls + 1;
-    if (turned) {
-      const note = good ? 'the service answers again' : null;
-      UH.appendLog(folder, UH.logRow({ event: 'events', hook: p.watcher.name, exit: r.exit, timedOut: r.timedOut, durationSec: r.durationSec, refused: r.refused, tail: r.tail, note }, now()));
-    }
+    for (const row of rows) UH.appendLog(folder, row);
     if (p.poll === null) return;
     p.place.at = now();
     p.place.downAt = good ? null : (p.place.downAt ?? now());
-    if (turned) save(p);
+    if (rows.length) save(p);
     else p.unsaved = true; // saved within SAVE_MS
   };
 

@@ -1,0 +1,1 @@
+Fixed: `hooks.log` gets every line the Jira and Linear plugins have for you, once each, also when several come at one look or the cause changes while the service is down, and no line quotes an issue's text or a login.

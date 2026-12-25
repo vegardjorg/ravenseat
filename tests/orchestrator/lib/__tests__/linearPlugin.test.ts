@@ -17,6 +17,8 @@ const EX = '../../../../plugin/docs/queue/hooks-examples';
 const LP = await import(`${EX}/linear/index.mjs`);
 /* eslint-disable @typescript-eslint/no-require-imports */
 const PM = require('../../../../plugin/scripts/orchestrator/lib/pluginManifest.js');
+const PP = require('../../../../plugin/scripts/orchestrator/lib/pluginPump.js');
+const UH = require('../../../../plugin/scripts/orchestrator/lib/userHooks.js');
 
 const KEY = 'fake-lin-api-key-123';
 const START = Date.parse('2026-12-24T09:00:00.000Z');
@@ -109,17 +111,22 @@ function setup() {
     if (s.dieAfterAdd) throw new Error('killed');
     return { code: 0, out: '', err: '' };
   };
-  const run = async (events: object[] = []) => {
+  const give = async (batch: object) => {
     const out: string[] = [];
     const err: string[] = [];
-    const input = JSON.stringify({ schema: 'ravenseat.events.v1', plugin: 'linear', dropped: 0, events, poll: { cursor: s.cursor } });
-    const code = await LP.main({ input, env: s.env, send, ask, dir, now: () => s.t, out: (l: string) => out.push(l), err: (l: string) => err.push(l) });
-    // As the reader does: the cursor is only kept after exit 0.
-    if (code === 0 && out.length) s.cursor = JSON.parse(out[0]).cursor;
+    const code = await LP.main({ input: JSON.stringify(batch), env: s.env, send, ask, dir, now: () => s.t, out: (l: string) => out.push(l), err: (l: string) => err.push(l) });
     return { code, out: out.join('\n'), err: err.join('\n') };
   };
+  const run = async (events: object[] = []) => {
+    const r = await give({ schema: 'ravenseat.events.v1', plugin: 'linear', dropped: 0, events, poll: { cursor: s.cursor } });
+    // As the reader does: the cursor is only kept after exit 0.
+    if (r.code === 0 && r.out) s.cursor = JSON.parse(r.out).cursor;
+    return r;
+  };
   return Object.assign(s, {
+    root,
     issue,
+    give,
     run,
     /** One look, `min` minutes after the last. */
     look: (min = 5) => ((s.t += min * MIN), run()),
@@ -235,11 +242,12 @@ describe('one labelled issue gives exactly one proposal', () => {
     expect(first.code).toBe(1);
     expect(first.err).toContain('ENG-1 was not imported: Nothing added: the queue is busy');
     expect(s.tasks.map((t) => t.id)).toEqual(['LIN-ENG-2']);
-    for (let i = 0; i < 4; i++) await s.look();
-    const said = [await s.look(), await s.look(), await s.look()];
+    for (let i = 0; i < 3; i++) await s.look();
+    const said = [await s.look(), await s.look(), await s.look(), await s.look()];
     expect(said.filter((r) => r.err.includes('ENG-1 is given up')).length).toBe(1);
     expect(said.at(-1)!.code).toBe(0);
-    expect(s.adds().filter((c) => c[2].includes('LIN-ENG-1'))).toHaveLength(5);
+    // The look that says the line ends with 1, so its cursor is not kept, and the next one is still a first look that tries all.
+    expect(s.adds().filter((c) => c[2].includes('LIN-ENG-1'))).toHaveLength(6);
   });
 
   it('a given-up issue is tried again at the hourly look, without a second line, and is imported when the cause is gone', async () => {
@@ -443,6 +451,94 @@ describe('the issue follows the task', () => {
     expect(s.commands.length).toBe(40);
     await s.look();
     expect(s.moves).toHaveLength(50);
+  });
+});
+
+describe('every line reaches hooks.log once, through the real reader', () => {
+  /** The plugin under the reader of lib/pluginPump.js, with `n` imported issues in a team without a cancelled state. */
+  async function read(n: number) {
+    const s = setup();
+    s.states = s.states.filter((x) => x.type !== 'canceled');
+    fs.cpSync(path.join(__dirname, EX, 'linear'), path.join(s.root, '.ravenseat', 'hooks', 'linear'), { recursive: true });
+    const folder = path.join(s.root, 'q');
+    fs.mkdirSync(folder);
+    const log = path.join(folder, 'times.jsonl');
+    fs.writeFileSync(log, '');
+    const hooks = { 'task.status-changed': [{ plugin: 'linear', cmd: ['node', '.ravenseat/hooks/linear/index.mjs'], timeoutSec: 120, required: false }] };
+    const runOne = async (_w: unknown, batch: object) => {
+      const r = await s.give(batch);
+      return { exit: r.code, timedOut: false, durationSec: 0, refused: null, tail: r.err.split('\n').filter(Boolean), stdout: r.out };
+    };
+    const pump = PP.makePump({ root: s.root, folder, log, hooks: () => hooks, now: () => s.t, runOne });
+    const text = () => (fs.existsSync(path.join(folder, UH.LOG_FILE)) ? fs.readFileSync(path.join(folder, UH.LOG_FILE), 'utf8') : '');
+    const p = Object.assign(s, {
+      text,
+      /** The lines of the plugin in the log. */
+      lines: () => text().split('\n').filter(Boolean).map((l) => JSON.parse(l).stderr).filter(Boolean) as string[],
+      /** `times` looks, 5 minutes apart. */
+      looks: async (times = 1) => {
+        for (let i = 0; i < times; i++) {
+          s.t += 5 * MIN;
+          pump.tick();
+          await pump.settle();
+        }
+      },
+      /** Cancels tasks that were accepted: one line for each. */
+      cancel: async (...ids: number[]) => {
+        for (const i of ids) Object.assign(s.task(`LIN-ENG-${i}`), { status: 'cancelled', approved: '2026-12-24T09:06:00.000Z' });
+        await s.changed(...ids.map((i) => `LIN-ENG-${i}`));
+      },
+    });
+    for (let i = 1; i <= n; i++) s.issue(i);
+    await p.looks();
+    expect([s.tasks.length, text()]).toEqual([n, '']);
+    return p;
+  }
+  const about = (lines: string[]) => lines.map((l) => /^linear: (ENG-\d+) was not moved: its team has no state/.exec(l)?.[1]).sort();
+
+  it('two cancelled tasks give two rows, at one look or at two, and no look repeats them', async () => {
+    const one = await read(2);
+    await one.cancel(1, 2);
+    await one.looks(3);
+    expect(about(one.lines())).toEqual(['ENG-1', 'ENG-2']);
+    const two = await read(2);
+    await two.cancel(1);
+    await two.looks();
+    await two.cancel(2);
+    await two.looks(3);
+    expect(about(two.lines())).toEqual(['ENG-1', 'ENG-2']);
+  });
+
+  it('no network, then a refused key: one row for each cause', async () => {
+    const p = await read(1);
+    p.down = 'timeout';
+    await p.looks(3);
+    p.down = { status: 401, body: {} };
+    await p.looks(3);
+    expect(p.lines()).toEqual(['linear: no answer from Linear (TimeoutError)', expect.stringMatching(/^linear: Linear refused the key/)]);
+  });
+
+  it('a line for the user does not wait while another issue keeps failing', async () => {
+    const p = await read(1);
+    p.issue(2);
+    p.addFails = () => ({ code: 1, err: 'the queue is busy' });
+    await p.looks();
+    await p.cancel(1);
+    await p.looks(2);
+    expect(p.lines()).toEqual(['linear: ENG-2 was not imported: the queue is busy', expect.stringMatching(/^linear: ENG-1 was not moved/)]);
+  });
+
+  it('no line holds the key, an address with a login in it, or the text of an issue', async () => {
+    const p = await read(1);
+    p.issue(2, { title: 'Payroll totals wrong in src/pay.js, says Kari' });
+    const login = ['https://kari', 'fake-pass-1@git.example.com/x'].join(':');
+    // The queue's answer can quote the task it refuses. The cut at 200 characters must not leave half a login.
+    p.addFails = () => ({ code: 1, err: `Nothing added: "Payroll totals wrong in src/pay.js, says Kari" names src/pay.js, ${KEY} ${login} ${'y '.repeat(20)}${login}` });
+    await p.looks(7);
+    expect(p.lines()).toHaveLength(2);
+    const text = p.text() + fs.readFileSync(p.file, 'utf8');
+    expect(text).toContain('ENG-2 was not imported: Nothing added:');
+    for (const secret of [KEY, 'fake-pass', 'kari', 'Kari', 'Payroll', 'totals', 'pay.js']) expect(text, secret).not.toContain(secret);
   });
 });
 
