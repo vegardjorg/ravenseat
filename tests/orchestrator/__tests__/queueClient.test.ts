@@ -346,6 +346,55 @@ describe('a codex task is never started as a Claude agent', () => {
     expect(p.g(['rev-parse', 'queue/CX1'])).toBe(work);
   }, 120_000);
 
+  /** Runs pick with a preload that changes what lstat says about `at`: `body` is the code that runs instead of it. */
+  const pickWithLstat = (p: ReturnType<typeof setup>, at: string, body: string) => {
+    const preload = path.join(p.folder, 'preload.cjs');
+    fs.writeFileSync(
+      preload,
+      `const fs = require('fs');
+const path = require('path');
+const real = fs.lstatSync;
+fs.lstatSync = function (f, ...rest) {
+  if (typeof f === 'string' && path.resolve(f) === ${JSON.stringify(path.resolve(at))}) { ${body} }
+  return real.call(this, f, ...rest);
+};
+require('module').syncBuiltinESMExports();
+`,
+    );
+    const NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --require "${preload.replace(/\\/g, '/')}"`.trim();
+    return p.runEnv({ NODE_OPTIONS }, 'pick', 'CX1', '--by', 'owner', '--scratchpad', p.scratch);
+  };
+
+  // e2e-ok: the refusal must come before the queue file and git's own records are touched
+  it('a worktree folder that cannot be looked at (EACCES) stops the pick, and its record is not cleared', () => {
+    const p = twoTasks();
+    const wt = worktreeOf(p, 'CX1');
+    p.g(['worktree', 'add', '-q', '-b', 'queue/CX1', wt]);
+    fs.rmSync(wt, { recursive: true, force: true });
+    const r = pickWithLstat(p, wt, "throw Object.assign(new Error('EACCES: no'), { code: 'EACCES' });");
+    expect(r.code).not.toBe(0);
+    expect((r.error + r.out).trim()).toMatch(/^CX1 is not picked: the worktree .*queue-CX1 of queue\/CX1 cannot be read \(EACCES\)$/);
+    expect(p.taskOf('CX1').status).toBe('waiting');
+    expect(p.g(['worktree', 'list', '--porcelain'])).toContain('branch refs/heads/queue/CX1');
+  });
+
+  // e2e-ok: git itself must refuse to remove a folder that came back with edits after the check
+  it('a worktree folder that is back with edits after the check: git worktree remove fails, and the edits stay', () => {
+    const p = twoTasks();
+    const old = path.join(p.folder, 'elsewhere');
+    const away = `${old}-away`;
+    p.g(['worktree', 'add', '-q', '-b', 'queue/CX1', old]);
+    fs.writeFileSync(path.join(old, 'left-over.txt'), 'old edits\n');
+    fs.renameSync(old, away);
+    // The folder is gone when pick looks, and moved back right after.
+    const r = pickWithLstat(p, old, `if (fs.existsSync(${JSON.stringify(away)})) { fs.renameSync(${JSON.stringify(away)}, f); throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }`);
+    expect(r.code).not.toBe(0);
+    expect(r.error).toMatch(/CX1 is picked, but git worktree remove failed:/);
+    expect(r.error).toContain('ravenseat release CX1, then pick it again.');
+    expect(fs.readFileSync(path.join(old, 'left-over.txt'), 'utf8')).toBe('old edits\n');
+    expect(fs.existsSync(worktreeOf(p, 'CX1'))).toBe(false);
+  });
+
   // e2e-ok: REVIEW-SMALL-PACK-1 (M3): the warning comes from git's real status of a real worktree, and pick must still finish
   it('a reused worktree with uncommitted changes gives one warning line and the pick goes on', () => {
     const p = twoTasks();

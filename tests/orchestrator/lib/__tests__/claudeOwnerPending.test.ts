@@ -149,6 +149,14 @@ describe('ownerPending', () => {
         expect(ownerPending([...base, q('2026-12-11T10:01:00Z', 'enqueue', text)].join('\n'), { now }), text).toMatchObject({ pending: true, waiting: true, text });
     });
 
+    it('a loop prompt in free words holds without its CronCreate row, since only the loop\'s own text is known, and not with it', () => {
+      const P = 'Run `ravenseat pulse-check --until 07:00` and act on it.';
+      const t = [...base, q('2026-12-11T10:01:00Z', 'enqueue', P)];
+      expect(ownerPending(t.join('\n'), { now })).toMatchObject({ pending: true, waiting: true, text: P });
+      const cron = J({ type: 'assistant', timestamp: '2026-12-11T09:00:00Z', message: { role: 'assistant', content: [{ type: 'tool_use', name: 'CronCreate', input: { cron: '*/5 * * * *', prompt: P } }] } });
+      expect(ownerPending([cron, ...t].join('\n'), { now }).pending).toBe(false);
+    });
+
     it('a mid-turn owner message that quotes the loop command gets its receipt; the loop prompt gets none', () => {
       const t = [tool('2026-12-11T10:00:00Z'), q('2026-12-11T10:01:00Z', 'enqueue')].join('\n');
       for (const prompt of QUOTES) expect(midTurnOwnerMessages(t, { prompt, now }), prompt).toEqual([Date.parse('2026-12-11T10:01:00Z')]);
