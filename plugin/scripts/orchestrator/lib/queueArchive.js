@@ -22,7 +22,7 @@
 //
 // THE FILES (ARCHIVE-SHARDS-1): one file per month of archived_at (UTC), <dataFolder>/queue-archive/<YYYY-MM>.json, each
 // { version: 1, tasks: [...], questions? }, each task as it was in queue.json plus archived_at. A task without a readable
-// archived_at is in undated.json. An archive step writes the current month's file only (READING has the one exception).
+// archived_at is in undated.json. After the split an archive step writes the current month's file only.
 // queue-archive.json stays as the format marker { version: 2, layout: "months", ... } with no tasks in it: an older plugin
 // stops there with "written by a newer Ravenseat: update the plugin" (lib/formatVersion.js) and neither writes nor empties
 // anything. queue.json keeps `archived`: { <id>: <status> } for every moved task, so an id is never given out again (the
@@ -46,8 +46,10 @@
 // marked archived: true (read-only: the queue's own copy wins on an id in both). restore(queue, folder, ids) puts tasks
 // back in the queue (a new task depends on one, or names it in fixes). The row stays in its month file, so a queue.json put
 // back from before the restore still finds the task; a reader that lists or counts the archive next to the queue takes
-// withArchive or notInQueue, so the task counts once. When it is archived again, the step writes it to that month's file and
-// takes the older row out of the other month file (olderRows).
+// withArchive or notInQueue, so the task counts once. When it is archived again in a later month, the older row stays where
+// it is: the store commit picks its own write order, so a step that also took that row out could stop with the task in
+// neither month. A task can thus have a row in several months, and the files are only read joined (join: each id once, the
+// newest archived_at wins), which is the row that is shown, counted and restored.
 //
 // THE OWNER LOG (lib/ownerLog.js): it is keyed per task in the queue. A moved task's rows simply leave the set the log
 // is compared with; a pass adds no row and removes none from the log, so nothing that moved can make receive or merge
@@ -484,15 +486,15 @@ const markerText = () =>
 
 /**
  * The files one archive step writes, for `tasks` and `questions` archived at `at`: once the archive is split the current
- * month's file, then only a month file with an older row of one of the tasks (olderRows); before that every month, the
- * old file under its new name and the marker (THE SPLIT).
+ * month's file and no other (an older row of a task in another month stays, READING); before that every month, the old
+ * file under its new name and the marker (THE SPLIT).
  * @returns {{ files?: { family: string, id?: string, text: string }[], error?: string }}
  */
 function stepFiles(folder, { tasks, questions, at }, f = fs) {
   const ids = new Set(tasks.map((o) => String(o.id)));
   const monthFile = (name, content) => ({ family: 'archive-months', id: name, text: archiveText(content) });
-  // By id: a task already there (a crash between the two writes, or an id restored and archived again) is replaced, and a
-  // question already there keeps the part the queue no longer has (a question whose answer was logged later).
+  // By id: a task already in that file (a crash between the two writes, or archived again in the same month) is replaced,
+  // and a question already there keeps the part the queue no longer has (a question whose answer was logged later).
   const add = (cur) => {
     const q = { ...cur.questions };
     for (const [id, x] of Object.entries(questions)) q[id] = { ...(isObject(q[id]) ? q[id] : {}), ...x };
@@ -507,8 +509,7 @@ function stepFiles(folder, { tasks, questions, at }, f = fs) {
     const name = `${monthOf({ archived_at: at })}.json`;
     const cur = readFile(folder, `${MONTHS_DIR}/${name}`, f);
     if (stop(cur)) return { error: stop(cur) };
-    const older = olderRows(folder, list.names.filter((n) => n !== name), ids, f);
-    return { files: [monthFile(name, add(cur)), ...older.map((m) => monthFile(m.name, m.content))] };
+    return { files: [monthFile(name, add(cur))] };
   }
   const found = readFiles(folder, f);
   const all = answerOf(found);
@@ -529,30 +530,6 @@ function stepFiles(folder, { tasks, questions, at }, f = fs) {
       { family: 'queue-archive', text: markerText() },
     ],
   };
-}
-
-/**
- * The month files in `names` that hold an older row of a task in `ids` (restored, and archived again now), each with its
- * content without those rows. A file that cannot be read, or that a newer Ravenseat wrote, is left alone: readers take the
- * newest archived_at. Only a file that names an id is parsed.
- * @returns {{ name: string, content: { tasks: object[], questions: object } }[]}
- */
-function olderRows(folder, names, ids, f) {
-  const quoted = [...ids].map((id) => JSON.stringify(id));
-  const out = [];
-  for (const name of quoted.length ? names : []) {
-    let text;
-    try {
-      text = f.readFileSync(path.join(folder, MONTHS_DIR, name), 'utf8');
-    } catch {
-      continue; // error-ignored: left alone, see above
-    }
-    if (!quoted.some((q) => text.includes(q))) continue;
-    const m = readFile(folder, `${MONTHS_DIR}/${name}`, f);
-    const tasks = m.tasks.filter((o) => !ids.has(String(o.id)));
-    if (m.state === 'ok' && !m.newer && tasks.length < m.tasks.length) out.push({ name, content: { tasks, questions: m.questions } });
-  }
-  return out;
 }
 
 /**
@@ -719,7 +696,7 @@ function withArchivedQuestions(queue, folder) {
 
 /**
  * Puts archived tasks back in `queue` (changed in place) and takes them off queue.archived. The archive keeps its copy
- * until the task is archived again (READING in the header).
+ * (READING in the header).
  * @returns {{ restored: string[], missing: string[] }}
  */
 function restore(queue, folder, ids) {

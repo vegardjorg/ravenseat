@@ -176,14 +176,16 @@ describe('the archive of done tasks through the CLI', () => {
     expect(info.out).toMatch(/^ARCHIVED \(read-only\): FAR is done/);
     expect(archive()).toEqual(files);
 
-    // Archived again: once, in this month's file, with the newest content.
+    // Archived again: this month's file has the newest content; the older month keeps its row, and the task counts once.
     seed([{ ...now.tasks.find((t: { id: string }) => t.id === 'FAR'), title: 'Changed since' }], { archived: now.archived });
     const again = await ravenseat(['archive']);
     expect(again.out).toContain('Archive moved 1 task(s) to the archive (queue-archive/): FAR');
-    expect(tasksIn(monthOf(ago(70)))).toEqual([]);
-    expect(tasksIn(monthOf(ago(35)))).toEqual(['NEAR']);
+    expect(archive().slice(0, 2)).toEqual(files.slice(0, 2));
     expect(tasksIn(monthOf(ago(0)))).toEqual(['OLD', 'FAR']);
-    expect((await ravenseat(['info', 'FAR'])).out).toContain('Changed since');
+    const newest = (await ravenseat(['info', 'FAR'])).out;
+    expect(newest).toContain('Changed since');
+    expect(newest).toContain(` to ${monthOf(ago(0))} (history.`);
+    expect(await gates()).toBe(1);
   }, 60_000);
 
   it('an archived id is never given out again, and an explicit one is refused', async () => {

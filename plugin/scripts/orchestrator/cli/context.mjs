@@ -650,8 +650,8 @@ const OL = lazy(() => require('./lib/ownerLog.js'));
 //   1. an archived task an open task now names (depends_on, fixes, qa_original: an edit, the board) comes back, so
 //      nothing waits on a task the queue cannot see;
 //   2. a task in queue.tasks whose id is also in queue.archived (a hand edit put it back) is the queue's again: the id
-//      leaves queue.archived, and the archive keeps its copy until the next pass replaces it (as after step 1 and
-//      restoreArchived), so a queue.json from before the restore still finds the task in the archive;
+//      leaves queue.archived, and the archive keeps its copy (as after step 1 and restoreArchived), so a queue.json from
+//      before the restore still finds the task in the archive; archived again, its newest row counts;
 //   3. the done and cancelled tasks older than N days move to the archive (the archive is written first). Not from a
 //      track's worktree.
 // A failure never stops the write: the tasks stay in queue.json and the warning says why.

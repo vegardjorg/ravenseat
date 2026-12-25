@@ -27,6 +27,7 @@ const S = require('../../../../plugin/scripts/orchestrator/lib/queueStatistics.j
 const RC = require('../../../../plugin/scripts/orchestrator/lib/roundCause.js') as any;
 const CAT = require('../../../../plugin/scripts/orchestrator/lib/catalog.js') as any;
 const RPR = require('../../../../plugin/scripts/orchestrator/lib/recipePrecision.js') as any;
+const ST = require('../../../../plugin/scripts/orchestrator/lib/store/index.js') as any;
 const INSP = require('../../../../plugin/scripts/orchestrator/lib/inspection.js') as any;
 const KBG = require('../../../../plugin/scripts/orchestrator/lib/knownBugGate.js') as any;
 const KS = require('../../../../plugin/scripts/orchestrator/lib/kickstart.js') as any;
@@ -767,16 +768,62 @@ describe('the archive is one file per month (ARCHIVE-SHARDS-1)', () => {
 
   /** Split, then OCT restored from 2026-10 and changed since; its next archive step (LATER) is due. */
   const LATER = NOW + 30 * DAY; // 2026-12
+  /** queue.json as restored() had it right before the restore. */
+  let beforeRestore = '';
   const restored = () => {
     putOld();
     const q: any = live();
     step(q);
+    beforeRestore = JSON.stringify(q);
     expect(QA.restore(q, folder, ['OCT']).restored).toEqual(['OCT']);
     q.terminal_since = { OCT: ago(58) };
     q.tasks[0].title = 'Changed since';
     return q;
   };
   const oct = () => QA.load(folder).tasks.filter((t: any) => t.id === 'OCT');
+  /** The board's archive list (/api/archive) for a queue. */
+  const boardList = async (queue: object) => {
+    const { taskRoutes } = await import('../../../../plugin/scripts/orchestrator/queue-board/api/tasks.mjs');
+    const FILE = path.join(folder, 'queue.json');
+    fs.writeFileSync(FILE, JSON.stringify(queue));
+    let body: any = null;
+    taskRoutes({ FILE, FOLDER: folder, json: (_res: unknown, _code: number, b: unknown) => (body = b) } as any).getArchive({}, {}, new URL('http://x/api/archive'));
+    return { total: body.total, ids: body.tasks.map((t: any) => t.id).sort(), titles: body.tasks.map((t: any) => t.title) };
+  };
+  /** An archive step and queue.json in one real store commit, as cli/context.mjs write does it: the store picks the write order. */
+  const commitStep = (q: any, now: number, f: object) => {
+    let staged: any[] = [];
+    expect(step(q, { now, save: (x: any[]) => (staged = x) }).moved).toEqual(['OCT']);
+    ST.openStore({ folder, lockWaitMs: 0, io: { fs: f } }).transaction(['archive-months', 'archive-old', 'queue', 'queue-archive'], (tx: any) => {
+      for (const x of staged) {
+        if (x.id === undefined) tx.put(x.family, x.text);
+        else tx.put(x.family, x.id, x.text);
+      }
+      tx.put('queue', JSON.stringify(q));
+    });
+  };
+  /** The real fs of a process that is gone right before its n-th change on disk. */
+  const crashAt = (n: number) => {
+    let left = n;
+    let dead = false;
+    const writes = new Set(['writeFileSync', 'appendFileSync', 'renameSync', 'copyFileSync', 'rmSync', 'unlinkSync', 'mkdirSync', 'rmdirSync']);
+    const gone = () => Object.assign(new Error('ECRASH'), { code: 'ECRASH' });
+    const f = new Proxy(fs, {
+      get: (target: any, key: string) => {
+        if (typeof target[key] !== 'function') return target[key];
+        return (...args: any[]) => {
+          if (dead) throw gone();
+          if (writes.has(key)) left -= 1;
+          if (left <= 0) {
+            dead = true;
+            throw gone();
+          }
+          return target[key](...args);
+        };
+      },
+    });
+    return { fs: f, crashed: () => dead };
+  };
 
   it('a restored task stays in its month file; the readers take the queue\'s copy, and a queue.json from before finds it', async () => {
     const q = restored();
@@ -785,63 +832,85 @@ describe('the archive is one file per month (ARCHIVE-SHARDS-1)', () => {
     expect(QA.notInQueue(q, folder).map((t: any) => t.id)).toEqual(['NODATE', 'SEP', 'OCT2', 'NEW']);
     expect(QA.lookup(folder, 'OCT')).toMatchObject({ title: 'OCT', archived_at: '2026-10-01T00:00:00.000Z' });
     // The board's archive list: the task is in the queue, so it is not listed as archived too.
-    const { taskRoutes } = await import('../../../../plugin/scripts/orchestrator/queue-board/api/tasks.mjs');
-    const FILE = path.join(folder, 'queue.json');
-    const list = (queue: object) => {
-      fs.writeFileSync(FILE, JSON.stringify(queue));
-      let body: any = null;
-      taskRoutes({ FILE, FOLDER: folder, json: (_res: unknown, _code: number, b: unknown) => (body = b) } as any).getArchive({}, {}, new URL('http://x/api/archive'));
-      return { total: body.total, ids: body.tasks.map((t: any) => t.id).sort() };
-    };
-    expect(list(q)).toEqual({ total: 4, ids: ['NEW', 'NODATE', 'OCT2', 'SEP'] });
-    expect(list({ tasks: [] })).toEqual({ total: 5, ids: ['NEW', 'NODATE', 'OCT', 'OCT2', 'SEP'] });
+    expect(await boardList(q)).toMatchObject({ total: 4, ids: ['NEW', 'NODATE', 'OCT2', 'SEP'] });
+    expect(await boardList({ tasks: [] })).toMatchObject({ total: 5, ids: ['NEW', 'NODATE', 'OCT', 'OCT2', 'SEP'] });
   });
 
-  it('archived again in a later month: it stands once, in the new month, with the newest content', () => {
+  it('archived again in a later month: only that month is written, the older row stays, and every reader counts the newest once', async () => {
     const q = restored();
     const before = files();
     expect(step(q, { now: LATER }).moved).toEqual(['OCT']);
-    expect(month('2026-12').tasks).toEqual([expect.objectContaining({ id: 'OCT', title: 'Changed since', archived_at: new Date(LATER).toISOString() })]);
-    expect(month('2026-10')).toEqual({ version: 1, tasks: [oldArchive().tasks[3]], questions: oldArchive().questions });
-    expect(oct()).toEqual([expect.objectContaining({ title: 'Changed since' })]);
-    // Only the two months it moved between were written.
     const after = files();
-    const changed = Object.keys(after).filter((n) => after[n] !== before[n] && !n.endsWith('.prev'));
-    expect(changed.sort()).toEqual(['queue-archive/2026-10.json', 'queue-archive/2026-12.json']);
+    expect(Object.keys(after).filter((n) => after[n] !== before[n])).toEqual(['queue-archive/2026-12.json']);
+    expect(month('2026-10').tasks.map((t: any) => [t.id, t.title])).toEqual([['OCT', 'OCT'], ['OCT2', 'OCT2']]);
+    expect(month('2026-12').tasks).toEqual([expect.objectContaining({ id: 'OCT', title: 'Changed since', archived_at: new Date(LATER).toISOString() })]);
+
+    const newest = [expect.objectContaining({ title: 'Changed since', archived_at: new Date(LATER).toISOString() })];
+    expect(oct()).toEqual(newest);
+    expect(QA.readFresh(folder).tasks.filter((t: any) => t.id === 'OCT')).toEqual(newest);
+    expect(QA.withArchive(q, folder).tasks.filter((t: any) => t.id === 'OCT')).toEqual(newest);
+    expect(QA.notInQueue(q, folder).filter((t: any) => t.id === 'OCT')).toEqual(newest);
+    expect(QA.stats(folder)).toMatchObject({ state: 'ok', tasks: 5 });
+    expect(QA.fileOf(folder, QA.lookup(folder, 'OCT'))).toBe(path.join(folder, 'queue-archive', '2026-12.json'));
+    const board = await boardList(q);
+    expect(board).toMatchObject({ total: 5, ids: ['NEW', 'NODATE', 'OCT', 'OCT2', 'SEP'] });
+    expect(board.titles).toContain('Changed since');
+    expect(board.titles).not.toContain('OCT');
+    const { queueTexts } = await import('../../../../scripts/friction-open.mjs');
+    expect(queueTexts(folder).filter((t: string) => /^(OCT|Changed since)\n/.test(t))).toEqual(['Changed since\n']);
   });
 
-  it('archived again, cut off at any write: never lost or doubled, and the next step finishes it', () => {
+  it('restored again and archived a third time, and once more in the same month: the newest row is shown and restored', () => {
+    const q = restored();
+    step(q, { now: LATER });
+    const again = (title: string, now: number) => {
+      expect(QA.restore(q, folder, ['OCT'])).toEqual({ restored: ['OCT'], missing: [] });
+      const from = q.tasks[0].title;
+      q.tasks[0].title = title;
+      q.terminal_since = { OCT: ago(58) };
+      expect(step(q, { now }).moved).toEqual(['OCT']);
+      expect(oct()).toEqual([expect.objectContaining({ title, archived_at: new Date(now).toISOString() })]);
+      expect(QA.stats(folder).tasks).toBe(5);
+      return from;
+    };
+    const FEB = NOW + 95 * DAY;
+    expect(again('Third', FEB)).toBe('Changed since');
+    expect(again('Fourth', FEB + DAY)).toBe('Third');
+    expect(month('2027-02').tasks.map((t: any) => t.title)).toEqual(['Fourth']);
+    expect(month('2026-12').tasks.map((t: any) => t.title)).toEqual(['Changed since']);
+    expect(month('2026-10').tasks.map((t: any) => t.title)).toEqual(['OCT', 'OCT2']);
+  });
+
+  it('archived again, the store commit cut off at any write, then a queue.json from before the restore: the task is found', () => {
+    const FILE = path.join(folder, 'queue.json');
     let stops = 0;
-    for (let n = 1; n < 20; n++) {
+    let n = 1;
+    for (; n < 100; n++) {
       fs.rmSync(folder, { recursive: true, force: true });
       fs.mkdirSync(folder);
       const q = restored();
-      const r = step(q, { now: LATER, fsImpl: stopAt(n) });
-      if (!r.error) break;
+      fs.writeFileSync(FILE, JSON.stringify(q));
+      const c = crashAt(n);
+      try {
+        commitStep(q, LATER, c.fs);
+      } catch (e) {
+        expect(c.crashed(), String(e)).toBe(true); // a crash while it takes the lock says it got no lock
+      }
+      if (!c.crashed()) break;
       stops += 1;
-      expect(ids(q)).toEqual(['OCT']);
-      expect(oct()).toHaveLength(1);
-      expect(QA.withArchive(q, folder).tasks.filter((t: any) => t.id === 'OCT')).toHaveLength(1);
-      expect(step(q, { now: LATER + 1000 }).moved).toEqual(['OCT']);
-      expect(month('2026-10').tasks.map((t: any) => t.id)).toEqual(['OCT2']);
-      expect(month('2026-12').tasks.map((t: any) => [t.id, t.title])).toEqual([['OCT', 'Changed since']]);
+      // The crashed process is this one (alive): its locks go the way a dead holder's would.
+      for (const d of [ST.LOCK_DIR, '.lockState']) fs.rmSync(path.join(folder, d), { recursive: true, force: true });
+      const found = () => QA.withArchive(JSON.parse(fs.readFileSync(FILE, 'utf8')), folder).tasks.filter((t: any) => t.id === 'OCT').length;
+      expect(found(), `cut off at write ${n}`).toBe(1);
+      fs.writeFileSync(FILE, beforeRestore);
+      expect(found(), `cut off at write ${n}, the older queue.json put back`).toBe(1);
+      ST.openStore({ folder, lockWaitMs: 0 }).recover();
+      expect(found(), `cut off at write ${n}, after the recovery`).toBe(1);
     }
-    expect(stops).toBeGreaterThanOrEqual(2); // the new month, the old month
-  });
-
-  it('archived again while its old month file is broken or newer: that file is left alone, and the newest copy counts once', () => {
-    for (const text of ['{ broken "OCT"', JSON.stringify({ version: 2, tasks: [task('OCT', { archived_at: '2026-10-01T00:00:00.000Z' })] })]) {
-      fs.rmSync(folder, { recursive: true, force: true });
-      fs.mkdirSync(folder);
-      const q = restored();
-      const file = path.join(folder, 'queue-archive', '2026-10.json');
-      fs.writeFileSync(file, text);
-      expect(step(q, { now: LATER }).moved).toEqual(['OCT']);
-      expect(fs.readFileSync(file, 'utf8')).toBe(text);
-      expect(month('2026-12').tasks.map((t: any) => t.id)).toEqual(['OCT']);
-    }
+    expect(n).toBeLessThan(100); // the last round ran to its end
+    expect(stops).toBeGreaterThanOrEqual(5); // at least two new files, the journal and two renames
     expect(oct()).toEqual([expect.objectContaining({ title: 'Changed since' })]);
-  });
+  }, 60_000);
 
   it('the split undone by hand: nothing archived after it is lost, and the next step splits again', () => {
     const text = putOld();
