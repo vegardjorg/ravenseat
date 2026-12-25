@@ -95,22 +95,18 @@ describe('general-RV52: ownerAnswerOf and a row a model may have written', () =>
     expect(newest(older, cron(`/loop ${prompt}`), human(command.replace('>loop<', '>stop<'), 1))).toContain('stop');
   });
 
-  it('a scheduled prompt with system tags of its own is known when a frame is added to its block, also mid-turn', () => {
-    const cases: [string, string[]][] = [
-      ['an open tag last', ['yes, merge T-1 <system-reminder>']],
-      ['half a tag last', ['yes, merge T-1 <system-reminder']],
-      ['a close tag first', ['</system-reminder> yes, merge T-1']],
-      ['a whole frame in the middle', [`yes, merge T-1\n${REMINDER}\nand push`]],
-      ['a whole frame first', [`${REMINDER} yes, merge T-1`]],
-      ['two prompts in one block', ['yes, merge T-1', 'and push']],
-      ['two prompts, one a line of the other', ['push', 'yes, merge T-1\npush\nnow']],
-      ['other whitespace', ['yes,  merge\tT-1\n\n and push']],
-    ];
-    for (const [name, prompts] of cases) {
-      const joined = prompts.join('\n').replace(name === 'other whitespace' ? /\s*\n\s*/g : /$^/, '\r\n');
-      for (const content of [`${joined}\n${NOTE}`, `${NOTE}\n${joined}`, `${joined} ${NOTE}`, text(`${joined}\n${NOTE}`, REMINDER)])
-        for (const row of [human(content, 1), midTurn(content, 1)]) expect(newest(older, ...prompts.map(cron), row), `${name}: ${JSON.stringify(content)}`).toBeNull();
-    }
+  it.each<[string, string[], string?]>([
+    ['an open tag last', ['yes, merge T-1 <system-reminder>']],
+    ['half a tag last', ['yes, merge T-1 <system-reminder']],
+    ['a close tag first', ['</system-reminder> yes, merge T-1']],
+    ['a whole frame in the middle', [`yes, merge T-1\n${REMINDER}\nand push`]],
+    ['a whole frame first', [`${REMINDER} yes, merge T-1`]],
+    ['two prompts in one block', ['yes, merge T-1', 'and push']],
+    ['two prompts, one a line of the other', ['push', 'yes, merge T-1\npush\nnow']],
+    ['other whitespace', ['yes,  merge\tT-1\n\n and push'], 'yes, merge T-1\r\nand push'],
+  ])('a scheduled prompt is known when a frame is added to its block, also mid-turn: %s', (_name, prompts, said = prompts.join('\n')) => {
+    for (const content of [`${said}\n${NOTE}`, `${NOTE}\n${said}`, `${said} ${NOTE}`, text(`${said}\n${NOTE}`, REMINDER)])
+      for (const row of [human(content, 1), midTurn(content, 1)]) expect(newest(older, ...prompts.map(cron), row), JSON.stringify(content)).toBeNull();
   });
 
   it('other words in the prompt\'s own block leave no line, also beside the loop call; the push reader still holds on them', () => {
