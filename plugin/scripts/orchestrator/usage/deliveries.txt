@@ -1,5 +1,6 @@
 node scripts/orchestrator/queue.mjs deliveries [--json]
      (adoption: active tasks with a track-result.md that has not been received: first line RESULT status=DONE|PARTIAL and
-      newer than the start, the delivery and the last receive. `orchestrator pulse` prints the new ones every round (and
+      newer than the start, the delivery and the last receive. Also a picked task handed in with `deliver` and not
+      received yet, with or without a report ("handed in"). `orchestrator pulse` prints the new ones every round (and
       remembers them in report_seen), so a new session that has adopted the tracks sees the delivery without
       <task-notification>.)

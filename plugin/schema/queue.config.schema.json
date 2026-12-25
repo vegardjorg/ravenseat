@@ -3081,7 +3081,7 @@
           "type": "boolean"
         },
         "delivered": {
-          "description": "Stuck sweep: receive a waiting delivery. A track-result.md with a RESULT line that nobody received for stuck.receiveAfterMin minutes: the sweep starts ravenseat receive for it in the background, once. Off: only the line.",
+          "description": "Stuck sweep: receive a waiting delivery. A track-result.md with a RESULT line, or a task handed in with ravenseat deliver, that nobody received for stuck.receiveAfterMin minutes: the sweep starts ravenseat receive for it in the background, once. With no commits on the branch it only gives the line. Off: only the line.",
           "default": true,
           "type": "boolean"
         },
