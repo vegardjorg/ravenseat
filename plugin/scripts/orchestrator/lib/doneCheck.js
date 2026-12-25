@@ -1287,18 +1287,39 @@ function capQuestion(o, cap, { lastFailure = null, files = false } = {}) {
 const lineUnknown = (r) => !!r?.owner_said_unverified || /^\s*\[/.test(String(r?.owner_said ?? ''));
 
 /**
- * Is the stored owner line about `id` (a task or a question)? The line names it, or its --reading names it and quotes the
- * line (approval/ownerSaid.js readingBindsLine). The push guard logs the owner's newest chat line for a call that line
- * does not answer too, so a real line alone does not say who wrote the answer. A question is named by its task's id, and
- * a task by the id of one of its questions; another question of the task does not name this one.
+ * Does some part of an owner line speak to a task, and not only mention it? `named` gives the word of a text that names
+ * the task. In "T-2: do it as T-1 did" and "park T-2 until T-1 is done" T-1 is only mentioned: another id stands before it
+ * in the same part, and the two are no list ("T-2 and T-1: yes"). Another id has a digit or no lower case letter, so a
+ * hyphenated word (follow-up) is none. When in doubt the answer is no: the text is then the orchestrator's.
+ */
+function speaksTo(line, named) {
+  const { escapeRe } = require('./escapeRe.js');
+  return line.split(/[,;\n]|\.\s/).some((part) => {
+    const word = named(part);
+    if (!word) return false;
+    const at = part.toLowerCase().search(new RegExp(`(?<![a-z0-9_])${escapeRe(word)}(?![a-z0-9_-])`));
+    if (at < 0) return false;
+    const before = part.slice(0, at);
+    const other = (before.match(/[A-Za-z]\w*(?:-\w+)+/g) ?? []).some((w) => /\d/.test(w) || !/[a-z]/.test(w));
+    return !other || /(?:[&+/]|\b(?:and|og))\s*$/i.test(before);
+  });
+}
+
+/**
+ * Is the stored owner line about `id` (a task or a question)? The line speaks to it (speaksTo), or its --reading names it
+ * and quotes the line (approval/ownerSaid.js readingBindsLine); a question from the owner answers nothing. The push guard
+ * logs the owner's newest chat line for a call that line does not answer too, so a real line alone does not say who wrote
+ * the answer. A question is named by its task's id, and a task by the id of one of its questions; another question of the
+ * task does not name this one.
  */
 function lineAbout(said, id) {
-  const { lineTokens, namesId } = require('./approval/ownerLine.js');
+  const { lineTokens, namesId, asksQuestion } = require('./approval/ownerLine.js');
   const want = String(id).toLowerCase();
   const named = (text) =>
     [...lineTokens(text, { knownId: () => true }, [want])].find((w) => namesId(new Set([w]), want) || (!want.includes('.') && w.startsWith(`${want}.`)));
   const [, line, reading] = /^(.*) \[read as: (.*)\]$/s.exec(said) ?? [null, said, null];
-  if (named(line)) return true;
+  if (asksQuestion(line)) return false;
+  if (speaksTo(line, named)) return true;
   const word = named(reading);
   return !!word && require('./approval/ownerSaid.js').readingBindsLine(reading, line, [word]);
 }
@@ -1338,13 +1359,19 @@ function recordedAnswerLines(o, queue, used, mark) {
 
 /**
  * The changed and new files not committed in the worktree(s) that have `branch` checked out; [] when none has it, null
- * when git could not tell. Names only, not `git status`: cli/context.mjs git() trims, which cuts a status line's first path.
+ * when git could not tell, or when none has it and a worktree beside the main one is detached: that may be the track's own
+ * (IN-16, trackWorktree), with work this cannot see. Names only, not `git status`: cli/context.mjs git() trims, which cuts
+ * a status line's first path.
  */
 function uncommittedFiles(branch, git) {
   const list = git(['worktree', 'list', '--porcelain']);
   if (list == null) return null;
+  const holders = require('./logic/attempt.js').branchHolders(list, branch);
+  // A prunable worktree's folder is gone, so it holds nothing.
+  const detached = (b) => /^detached\r?$/m.test(b) && !/^prunable\b/m.test(b);
+  if (!holders.length && list.split(/\r?\n\r?\n/).slice(1).some(detached)) return null;
   const out = [];
-  for (const { dir } of require('./logic/attempt.js').branchHolders(list, branch)) {
+  for (const { dir } of holders) {
     for (const args of [['diff', '--name-only', '--no-renames', '-z', 'HEAD'], ['ls-files', '--others', '--exclude-standard', '-z']]) {
       const names = git(['-C', dir, ...args]);
       if (names == null) return null;

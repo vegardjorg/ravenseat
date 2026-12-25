@@ -51,8 +51,14 @@ describe('receivePlans', () => {
     p.plan('a.md', 'first\n');
     receivePlans({ cls: 'U', dir: p.dir, root: p.root });
     p.plan('a.md', 'second\n');
-    expect(receivePlans({ cls: 'U', dir: p.dir, root: p.root })).toEqual([`PLAN: replaced ${p.inMain('a.md')} with the corrected a.md (it was this task's own copy, unchanged).`]);
+    const [line, ...rest] = receivePlans({ cls: 'U', dir: p.dir, root: p.root });
+    expect(rest).toEqual([]);
+    expect(line.startsWith(`PLAN: replaced ${p.inMain('a.md')} with the corrected a.md (it was this task's own copy, unchanged; the earlier text is in `)).toBe(true);
     expect(fs.readFileSync(p.inMain('a.md'), 'utf8')).toBe('second\n');
+    // The record is in a folder the track can write, so the text it lets go is kept, in the file the line names.
+    const kept = /the earlier text is in (.+?)\)\.$/.exec(line)![1];
+    expect(path.dirname(kept)).toBe(path.join(p.dir, 'plans-replaced'));
+    expect(fs.readFileSync(kept, 'utf8')).toBe('first\n');
     const round = `${p.dir}-r2`;
     fs.mkdirSync(path.join(round, 'plans'), { recursive: true });
     fs.writeFileSync(path.join(round, 'plans', 'a.md'), 'third\n');
@@ -95,6 +101,18 @@ describe('receivePlans', () => {
     expect(receivePlans({ cls: 'U', dir: p.dir, root: p.root, fsImpl })[0]).toMatch(/^PLAN NOT COPIED: a\.md \(EIO\)/);
     expect(fs.readFileSync(p.inMain('a.md'), 'utf8')).toBe('first\n');
     expect(fs.readdirSync(path.join(p.root, 'plans'))).toEqual(['a.md']);
+  });
+
+  it('an earlier text that cannot be kept is not replaced', () => {
+    const p = setup();
+    p.plan('a.md', 'first\n');
+    receivePlans({ cls: 'U', dir: p.dir, root: p.root });
+    p.plan('a.md', 'second\n');
+    fs.writeFileSync(path.join(p.dir, 'plans-replaced'), 'a file where the folder goes\n');
+    const lines = receivePlans({ cls: 'U', dir: p.dir, root: p.root });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^PLAN NOT COPIED: a\.md /);
+    expect(fs.readFileSync(p.inMain('a.md'), 'utf8')).toBe('first\n');
   });
 
   it('another class, or no plans folder in the scratchpad: nothing', () => {

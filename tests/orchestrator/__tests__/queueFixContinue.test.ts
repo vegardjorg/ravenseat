@@ -20,7 +20,7 @@ import path from 'node:path';
 import { cleanGitEnv, copyRepoWithWorktree } from './fixtures/gitTemplate';
 import { seedQueue } from './helpers/seedQueue';
 
-type Task =Record<string, unknown> & { id: string; status: string };
+type Task = Record<string, unknown> & { id: string; status: string };
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];

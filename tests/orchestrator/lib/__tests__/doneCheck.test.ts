@@ -1434,6 +1434,15 @@ describe('who speaks in a fix round (FRIC-RESUME-1)', () => {
       expect(spoke(line), line).toBe(false);
   });
 
+  it('a line that only mentions the task is not about it: a question, or an order about another task', () => {
+    const spoke = (line: string, id = 'T-1') => D.ownerSpoke('owner', { id, logged: line });
+    for (const line of ['How is T-1 going?', "T-1 now? [read as: T-1: yes because 'T-1 now?']", 'T-2: do it as T-1 did', 'Park T-2 until T-1 is done'])
+      expect(spoke(line), line).toBe(false);
+    for (const line of ['T-2 and T-1: yes', 'T-2: yes, T-1: no', 'approve T-2 and T-1', 'Go on with T-1', 'follow-up: T-1 yes']) expect(spoke(line), line).toBe(true);
+    // The other task's name does not stop the line for that task.
+    expect(spoke('T-2: do it as T-1 did', 'T-2')).toBe(true);
+  });
+
   it('the line in the fix file names the speaker', () => {
     expect(D.answerLine('Use the cache.', false)).toBe('**From the orchestrator:** Use the cache.');
     expect(D.answerLine('Use the cache.', true)).toBe("**The owner answers the track's question:** Use the cache.");
@@ -1498,6 +1507,10 @@ describe('who speaks in a fix round (FRIC-RESUME-1)', () => {
       expect(D.uncommittedFiles('queue/A', git(null, ''))).toBeNull();
       expect(D.uncommittedFiles('queue/A', git('', null))).toBeNull();
       expect(D.uncommittedFiles('queue/A', () => null)).toBeNull();
+      // No worktree has the branch, but one is detached and may be the track's: unknown. A folder that is gone holds nothing.
+      const alone = (more: string) => () => `worktree C:/main\nHEAD 1\ndetached\n\nworktree C:/wt\nHEAD 2\ndetached\n${more}`;
+      expect(D.uncommittedFiles('queue/A', alone(''))).toBeNull();
+      expect(D.uncommittedFiles('queue/A', alone('prunable gitdir file points to non-existent location\n'))).toEqual([]);
     });
 
     it('asks as today: an architecture finding beside it, a refusal by the owner, and the hard ceiling', () => {
