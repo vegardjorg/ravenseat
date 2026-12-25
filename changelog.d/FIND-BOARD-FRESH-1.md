@@ -1,0 +1,1 @@
+Fixed: Statistics no longer shows the loading bar over figures that are already there, updates the time of figures that could not be refreshed, says so when the archive cannot be read, and its loading text is no longer marked busy for screen readers.
