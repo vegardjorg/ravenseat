@@ -36,6 +36,7 @@ function setup(env: Any = {}) {
   const p: Any = { root, now: START, env: { NTFY_TOPIC: TOPIC, ...env }, sent: [], calls: [], fail: null };
   p.send = async (url: string, init: Any) => {
     expect(init).toMatchObject({ method: 'POST', redirect: 'error' });
+    expect(new URL(url).pathname).toMatch(/^\/[A-Za-z0-9_-]{1,64}$/); // ntfy answers 404 or 400 to another path
     expect(Buffer.byteLength(init.body, 'utf8')).toBeLessThanOrEqual(4_096);
     for (const v of Object.values(init.headers)) expect(v).toMatch(/^[ -~]+$/); // a header takes no other characters
     p.calls.push({ url, body: init.body, at: p.now });
@@ -61,10 +62,28 @@ describe('acceptance 3: only counts are sent until the text setting is on', () =
     expect(fs.existsSync(p.stateFile)).toBe(false); // the text is not kept either
   });
 
+  it('DISCORD-API-FIX-1: the text on in the command and off in the background reader: one question gives one count, whichever runs first', async () => {
+    for (const readerFirst of [true, false]) {
+      const p = setup({ NTFY_QUESTION_TEXT: 'on' });
+      const reader = () => p.run(batch(opened('Q-1')), { env: { NTFY_TOPIC: TOPIC } });
+      if (readerFirst) await reader();
+      expect((await p.run(needed(1))).out.note).toBe('ntfy: ping sent');
+      if (!readerFirst) await reader();
+      expect(p.sent).toEqual(['Ravenseat: 1 question waits on you']);
+    }
+    // The reader had it on before, and was started again without it.
+    const p = setup({ NTFY_QUESTION_TEXT: 'on' });
+    await p.run(batch(opened('Q-1')));
+    expect((await p.run(needed(1))).out.note).toMatch(/no count sent/);
+    await p.run(batch(opened('Q-2')), { env: { NTFY_TOPIC: TOPIC } });
+    expect((await p.run(needed(2))).out.note).toBe('ntfy: ping sent');
+    expect(p.sent).toHaveLength(2);
+  });
+
   it('on: the question, its choices and the recommendation, one ping each, and no count', async () => {
     const p = setup({ NTFY_QUESTION_TEXT: 'on' });
-    expect((await p.run(needed(2))).out.note).toMatch(/NTFY_QUESTION_TEXT is on.*no count sent/);
     expect(await p.run(batch(opened('Q-1'), opened('Q-2', { choices: [], recommendation: 'Raven Ø' })))).toEqual({ code: 0 });
+    expect((await p.run(needed(2))).out.note).toMatch(/NTFY_QUESTION_TEXT is on.*no count sent/);
     expect(p.sent).toEqual([
       'Question Q-1 (A-1)\nThe text of Q-1?\n\n1. Blue\n2. Red (recommended)\n\nAnswer it on the board.',
       'Question Q-2 (A-1)\nThe text of Q-2?\n\nRecommended: Raven Ø\n\nAnswer it on the board.',
@@ -228,6 +247,17 @@ describe('the failure paths', () => {
       '{"note":"ntfy: the ping was not sent (ntfy does not answer)"}',
     ]);
     expect(said.join() + fs.readFileSync(p.stateFile, 'utf8')).not.toContain(TOPIC);
+  });
+
+  it('an address without a topic is refused, and one with ?auth= is used and never printed or written', async () => {
+    for (const url of ['https://ntfy.sh/', 'https://ntfy.sh', 'https://ntfy.sh/?auth=fake-auth', 'https://ntfy.sh//']) expect(N.topicUrl(url), url).toBeNull();
+    const p = setup({ NTFY_TOPIC: 'https://ntfy.sh/' });
+    expect((await p.run(needed(1))).out.note).toBe('ntfy: NTFY_TOPIC is not a topic name or an https URL, nothing sent');
+    p.env = { NTFY_TOPIC: 'https://ntfy.example.org/t?auth=fake-auth', NTFY_QUESTION_TEXT: 'on' };
+    p.fail = () => ({ status: 403 });
+    const said = [await p.run(batch(opened('Q-1'))), await p.run(needed(1))];
+    expect(p.calls[0].url).toBe(p.env.NTFY_TOPIC);
+    expect(JSON.stringify(said) + fs.readFileSync(p.stateFile, 'utf8')).not.toMatch(/fake-auth|example/);
   });
 
   it('a state file that cannot be saved gives one line, and leaves no tmp file', async () => {

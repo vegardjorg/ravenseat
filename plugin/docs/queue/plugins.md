@@ -247,16 +247,38 @@ PAGE_SHOTS_WIDTHS=1440,390
   It leads to your real `node_modules`, and a forced removal can empty that folder.
 - The app gets the same cleaned environment as the Playwright tests above. `PAGE_SHOTS_ENV` names the secrets it needs.
 
+### Run ravenseat in your own terminal
+
+`ravenseat` is found only inside Claude Code. Where a step below says your own terminal, open one in the project folder and write
+`node "<plugin folder>/scripts/orchestrator/ravenseat.mjs"` instead of `ravenseat`. In Claude Code, the `terminal` row of
+`ravenseat doctor` shows that line with the right folder.
+
+### Restart the background reader
+
+One background process in each project, the reader, runs the plugins that watch events: all the chat plugins, and others such as `jira`.
+It keeps the environment variables it was started with, also when it renews itself after some hours. So **a new or changed variable, such as
+a token, reaches a plugin only after the reader is restarted**. That holds for the first setup too, when another such plugin is on already:
+
+1. Set the variable for your user, in the settings window of the system, not on a command line.
+2. Run `ravenseat plugins disable <name>` for every plugin that watches events. `ravenseat plugins` shows which are on.
+3. Wait 1 minute, so that the old reader has ended.
+4. Restart the board and Claude Code, and VS Code if you use its terminal. Each of them can start a reader with its own old variables.
+5. Open a new terminal in the project and run `ravenseat plugins enable <name>` for the same plugins.
+6. `disable` took the power away: for a chat plugin that brings answers, add `"may": ["owner-answer"]` in `queue.config.json` again.
+
+The pairing stays. A question that was asked while the plugin was off is not sent: answer it on the board.
+
 ### Telegram
 
 `telegram` sends each owner question to your private chat with the bot, with its choices as buttons and the recommended one
 marked. Tap a choice, or reply to the message with your own words. A proposed task comes with an Approve button. Set it up:
 
 1. In Telegram, open **@BotFather**, send `/newbot` and choose a name. It gives you a token.
-2. Set `TELEGRAM_BOT_TOKEN` to that token where the queue runs, never in a file in the project.
+2. Set `TELEGRAM_BOT_TOKEN` to that token as an environment variable for your user, never in a file in the project. Open a new terminal.
+   A new or changed token counts only after you [restart the background reader](#restart-the-background-reader).
 3. Run `ravenseat plugins enable telegram`.
 4. In `queue.config.json`, add `"may": ["owner-answer"]` to the plugin's entry under `hooks`, `question.opened`.
-5. Run `ravenseat plugins pair telegram` in your own terminal. It shows a code.
+5. Run `ravenseat plugins pair telegram` in [your own terminal](#run-ravenseat-in-your-own-terminal). It shows a code.
 6. Open the chat with your bot, tap Start and send the code within 10 minutes. The bot says that you are paired.
 
 - **Commands:** `/status`, `/pause` (no new starts), `/resume` and `/add <title>`, a proposal with the mission on the lines after
@@ -281,13 +303,17 @@ marked. Tap a choice, or reply to the message with your own words. A proposed ta
 message, with a number or your own words, and that is your answer. Make your own app, in your own workspace:
 
 1. Open `https://api.slack.com/apps?new_app=1`, choose to make the app from a manifest, pick your workspace and paste the text below.
+   Then click **Next** and **Create**.
 2. Under **OAuth & Permissions**, click **Install to Workspace**, then **Allow**. A workspace can ask an administrator first.
-3. Copy the bot token there (`xoxb-...`) and set `SLACK_BOT_TOKEN` to it where the queue runs, never in a file in the project.
-4. In Slack, open your own profile and its menu, choose **Copy member ID**, and set `SLACK_CHANNEL` to that id (`U...`).
+3. Copy the bot token there (`xoxb-...`) and set `SLACK_BOT_TOKEN` to it as an environment variable for your user, never in a file in the
+   project. A new or changed one counts only after you [restart the background reader](#restart-the-background-reader).
+4. In Slack, open your own profile and its menu, choose **Copy member ID**, and set `SLACK_CHANNEL` to that id (`U...`) in the same way.
+   Open a new terminal.
 5. Run `ravenseat plugins enable slack`, then `ravenseat plugins test slack`: the app writes to you that the queue is idle.
 6. In `queue.config.json`, add `"may": ["owner-answer"]` to the plugin's entry under `hooks`, `question.opened`.
 7. The app now writes a message about pairing, when the queue or the board next runs a command.
-8. Run `ravenseat plugins pair slack` in your own terminal, and reply in the thread of that message with the code within 10 minutes.
+8. Run `ravenseat plugins pair slack` in [your own terminal](#run-ravenseat-in-your-own-terminal), and reply in the thread of that message
+   with the code within 10 minutes. From then on each new question is sent. Those already open are on the board.
 
 ```json
 {
@@ -297,14 +323,15 @@ message, with a number or your own words, and that is your answer. Make your own
     "app_home": { "home_tab_enabled": false, "messages_tab_enabled": true, "messages_tab_read_only_enabled": false },
     "bot_user": { "display_name": "ravenseat", "always_online": false }
   },
-  "oauth_config": { "scopes": { "bot": ["chat:write", "groups:history", "im:history"] } },
+  "oauth_config": { "scopes": { "bot": ["chat:write", "im:history"] } },
   "settings": { "org_deploy_enabled": false, "socket_mode_enabled": false, "token_rotation_enabled": false }
 }
 ```
 
 - **Use a direct message or a private channel.** The question texts are sent there, and everyone in a channel can read them. A
   private channel has its id (`C...` or `G...`) at the end of its address in the browser. Set `SLACK_CHANNEL` to it, and type
-  `/invite @ravenseat` there. A public channel is not advised, and the app then needs the scope `channels:history` too.
+  `/invite @ravenseat` there. The app then needs the scope `groups:history` too: add it under **OAuth & Permissions** and install the app
+  again. A public channel is not advised, and needs `channels:history` instead.
 - **Everyone makes their own app.** To read replies and history, Slack gives an app 50 calls a minute or more in the workspace it
   was made in, but only 1 call a minute and 15 messages in any other. So do not share yours. Two projects with one app share the
   limit: make one each. When you change to the token of another app, which cannot read the old messages, the open
@@ -322,7 +349,7 @@ message, with a number or your own words, and that is your answer. Make your own
 - While Slack is down, the questions wait and come when it answers again. If Slack took a message but its answer was lost on the way,
   that message comes twice: reply to the newest.
 - When a scope is missing, the token is wrong or the bot is not in the channel, one line in `hooks.log` says which. So it does when
-  Slack will not change a message, or keeps telling the app to wait. One thread that cannot be read does not stop the others.
+  Slack will not change a message, or keeps telling the app to wait, or asks once for more than 10 minutes. One thread or message that fails does not stop the others.
 - To pair another user, run `ravenseat plugins unpair slack` first, then pair again.
 - Slack user and message ids and the shown texts are kept in `.ravenseat/slack/`, which git ignores. The plugin never writes the token to a
   file, a log or an error. `ravenseat plugins remove slack` leaves that folder, so delete it yourself when you no longer want it.
@@ -335,18 +362,21 @@ message, with a number or your own words, and that is your answer. Make your own
 
 1. Make a private Discord server, or use one you own. The bot can only write to someone it shares a server with.
 2. Open `https://discord.com/developers/applications` and make a new application.
-3. On its **Bot** page, click **Reset Token** and copy the token. Set `DISCORD_BOT_TOKEN` to it where the queue runs, never in a file in
-   the project. Leave Message Content Intent off.
+3. On its **Bot** page, click **Reset Token** and copy the token. Set `DISCORD_BOT_TOKEN` to it as an environment variable for your user,
+   never in a file in the project. Leave Message Content Intent off. You can turn **Public Bot** off, so that only you can add the bot.
+   A new or changed token counts only after you [restart the background reader](#restart-the-background-reader).
 4. On its **Installation** page, choose **Discord Provided Link** as the install link, and turn on **Guild Install** with the scope `bot`. It
    needs no permissions. Open the link and add the bot to your server.
 5. In that server's privacy settings, allow direct messages from its members.
 6. In Discord's settings, turn on Developer Mode. Then right-click your own name (on a phone: the three dots on your profile), copy your
-   user ID and set `DISCORD_USER_ID` to it.
+   user ID and set `DISCORD_USER_ID` to it in the same way. Open a new terminal.
 7. Run `ravenseat plugins enable discord`, then `ravenseat plugins test discord`: the bot writes to you that the queue is idle. If you see
-   no message, look in Message Requests.
-8. In `queue.config.json`, add `"may": ["owner-answer"]` to the plugin's entry under `hooks`, `question.opened`.
-9. The bot now writes a message about pairing, when the queue or the board next runs a command.
-10. Run `ravenseat plugins pair discord` in your own terminal, and send the bot the code within 10 minutes.
+   no message, look in Message Requests. If none is there either, turn on **User Install** in step 4 too, and add the bot to your account.
+8. In `queue.config.json`, add `"may": ["owner-answer"]` to the plugin's entry under `hooks`, `question.opened`. Until then, a line in
+   `hooks.log` that says this power is missing is right.
+9. The bot now writes a message about pairing. Wait for this message, it can take up to 5 minutes. A code you send before it is not read.
+10. Run `ravenseat plugins pair discord` in [your own terminal](#run-ravenseat-in-your-own-terminal), and send the bot the code within
+    10 minutes. From then on each new question is sent. Those already open are on the board.
 
 - **Only you.** Another user's messages change nothing and get no answer. What a bot writes, also this one, is never read as an answer, and
   no message can mention anyone. What an answer from a chat can do, and what is left for the board: see [Answers from a chat](#answers-from-a-chat).
@@ -358,7 +388,8 @@ message, with a number or your own words, and that is your answer. Make your own
 - When you answer on the board, the bot replies to the question's message with the answer.
 - A long question is cut, and says so. The choices are always shown whole.
 - **It replaces `notify-discord`**, which still works. With both on you get two messages when the queue is idle, and `ravenseat plugins`
-  warns you. The idle message holds counts only, and it is not tried again later when Discord is down.
+  warns you. The idle message holds counts only, and it is not tried again later when Discord is down. In a wait that Discord asked for it is
+  left out.
 - While Discord is down, the questions wait and come when it answers again. If a message still comes twice, reply to the newest.
 - When the bot cannot write to you, the token is wrong or Discord will not take a message, one line in `hooks.log` says what to do.
   One message that fails does not stop the others. A wait of 10 minutes or more that Discord asks for is also logged.
@@ -373,18 +404,25 @@ message, with a number or your own words, and that is your answer. Make your own
 ### ntfy
 
 `ntfy` sends a ping to your phone when a question waits on you. Install the ntfy app, subscribe to a topic with a long random name, and set
-`NTFY_TOPIC` to that name, or to the https URL of a topic on your own server. Then run `ravenseat plugins enable ntfy`.
+`NTFY_TOPIC` to that name, or to the https URL of a topic on your own server, as an environment variable for your user. Open a new terminal
+and run `ravenseat plugins enable ntfy`. A password manager can make the name: 30 letters and numbers, no other signs.
 
 - **One way.** An ntfy message does not say who sent it, so nothing is read from the topic. Answer on the board.
 - **The ping only says how many questions wait**, at most once an hour. That is all that is sent unless you ask for more.
 - `NTFY_QUESTION_TEXT=on` sends each new question as a ping of its own instead: its text, its choices and the recommendation. **Anyone who
-  knows the name of a public topic can read it**, and send false messages to it. On ntfy.sh a topic is public unless you reserve it with a paid plan, and a message is kept for about 12 hours.
+  knows the name of a public topic can read it**, and send false messages to it. On ntfy.sh a topic is public unless you reserve it with a
+  paid plan, a message is kept for about 12 hours, and it also passes through Google's Firebase on its way to the phone.
+- **`NTFY_QUESTION_TEXT` on or off counts only after you [restart the background reader](#restart-the-background-reader)**, which sends the
+  texts. Turned on, you get counts until then, and the first question can give both a count and its text. Turned off, the texts still come
+  until then, and the first count can be missing. To stop the texts at once, run `ravenseat plugins disable ntfy`.
+- For a topic with a password, add ntfy's `?auth=` to the URL. The log of that server can then hold the whole address, so use a token that
+  can only write to this topic. With your own server, an iPhone gets quick pings only when `upstream-base-url` is set on it.
 - A long question is cut, and says so. The choices are always shown whole.
 - When ntfy is down or asks to wait, the text comes with the next new question, unless you have answered it by then. `hooks.log` gets one line.
   When a text still waits after three tries, a count is sent. Until then the texts are in `.ravenseat/ntfy/`, which git ignores. The topic's
   name is never written there, only a hash of its address.
 - **It replaces `ntfy-owner-needed`**, which still works. With both on, `ravenseat plugins` warns you.
-- `ravenseat plugins test ntfy` sends a real ping. With the text on, use `--event question.opened`.
+- `ravenseat plugins test ntfy` sends a real ping with a count. With the texts on it sends nothing: let the queue ask you a question instead.
 - Not yet tried against the real ntfy.
 
 ## The folder

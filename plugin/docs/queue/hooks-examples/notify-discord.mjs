@@ -14,6 +14,7 @@ import { pathToFileURL } from 'node:url';
 const ENV = 'DISCORD_WEBHOOK_URL';
 const HOSTS = ['discord.com', 'discordapp.com', 'canary.discord.com', 'ptb.discord.com'];
 const EVENTS = ['owner.needed', 'queue.idle'];
+const AGENT = 'DiscordBot (https://github.com/vegardjorg/ravenseat, 1.1.0)'; // Discord asks for this form, and may block a request without it
 const TIMEOUT_MS = 10_000; // both tries and the wait between them
 
 /** The webhook URL from the environment value, or null: https on a Discord host, no user or password in it. */
@@ -53,7 +54,7 @@ export function requestFor(e, env = process.env) {
     url,
     init: {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'User-Agent': AGENT },
       // allowed_mentions empty: the text can never ping @everyone or a role.
       body: JSON.stringify({ content: messageFor(e), allowed_mentions: { parse: [] } }),
       redirect: 'error',

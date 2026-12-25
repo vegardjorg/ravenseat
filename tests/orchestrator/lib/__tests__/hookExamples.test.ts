@@ -183,6 +183,12 @@ describe('the sample specifics', () => {
     }
   });
 
+  it('discord: the request says who sends it, in the form Discord asks for', async () => {
+    const D = await import(`${EX}/notify-discord.mjs`);
+    const { init } = D.requestFor(payload('queue.idle'), { DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/fake-secret' });
+    expect(init.headers).toEqual({ 'Content-Type': 'application/json', 'User-Agent': expect.stringMatching(/^DiscordBot \(https:\S+, [\d.]+\)$/) });
+  });
+
   it('slack: the body is {text} JSON with counts only', async () => {
     const S = await import(`${EX}/slack-queue-idle.mjs`);
     const r = S.requestFor(payload('queue.idle', 0), { SLACK_WEBHOOK_URL: SECRET_SLACK });

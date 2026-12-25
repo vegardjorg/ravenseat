@@ -56,11 +56,12 @@ function fakeDiscord(clock: { now: number }) {
     const args = body ?? Object.fromEntries(u.searchParams);
     const route = where === '/users/@me/channels' ? 'open' : init.method === 'POST' ? 'send' : 'read';
     s.calls.push({ route, args, at: clock.now });
+    expect(init.headers['content-type']).toBe(body ? 'application/json' : undefined);
     const f = typeof s.fail === 'function' ? s.fail(route, args) : s.fail;
     if (f === 'down') throw new TypeError(`fetch failed with ${init.headers.authorization}`);
     if (f) return json(f.status, f.body, f.headers);
     if (init.headers.authorization !== `Bot ${s.token}`) return json(401, { message: '401: Unauthorized', code: 0 });
-    const headers = s.headers?.(route) ?? {};
+    const headers = { 'x-ratelimit-limit': '5', 'x-ratelimit-remaining': '4', 'x-ratelimit-reset-after': '1', ...s.headers?.(route) };
     if (route === 'open') return json(200, { id: channelOf(args.recipient_id), type: 1, last_message_id: null, recipients: [{ id: args.recipient_id }] }, headers);
     const channel = where.split('/')[2];
     if (![OWNER, OTHER].map(channelOf).includes(channel)) return json(403, { message: 'Missing Access', code: 50001 });
@@ -70,12 +71,19 @@ function fakeDiscord(clock: { now: number }) {
       expect(args.allowed_mentions).toEqual({ parse: [], replied_user: false });
       expect(String(args.nonce).length).toBeLessThanOrEqual(25);
       expect(args.enforce_nonce).toBe(true);
-      const same = s.messages.find((m: Any) => m.nonce === args.nonce && m.author.id === s.bot);
-      const m = same ?? put({ channel, author: { id: s.bot, bot: true }, content: args.content, nonce: args.nonce, flags: args.flags, ...(args.message_reference ? { type: 19, message_reference: { type: 0, ...args.message_reference } } : {}) });
+      // A nonce counts for a few minutes. A reply to a message that is gone becomes a normal message.
+      const same = s.messages.find((m: Any) => m.nonce === args.nonce && m.author.id === s.bot && clock.now - m.at < 5 * MIN);
+      const ref = args.message_reference;
+      if (ref) expect(ref).toEqual({ message_id: expect.stringMatching(/^\d+$/), fail_if_not_exists: false });
+      const reply = ref && s.messages.some((m: Any) => m.id === ref.message_id) ? { type: 19, message_reference: { type: 0, channel_id: channel, message_id: ref.message_id } } : {};
+      const m = same ?? put({ channel, at: clock.now, author: { id: s.bot, bot: true }, content: args.content, nonce: args.nonce, flags: args.flags, ...reply });
       if (s.lost) return json(502, undefined); // it took the message, and its answer was lost
       return json(200, m, headers);
     }
     const all = s.messages.filter((m: Any) => m.channel === channel);
+    expect(Number(args.limit)).toBeGreaterThanOrEqual(1);
+    expect(Number(args.limit)).toBeLessThanOrEqual(100);
+    expect(args.after !== undefined && args.before !== undefined).toBe(false);
     const size = Math.min(Number(args.limit), s.size);
     let list = all;
     if (args.after) {
@@ -170,7 +178,7 @@ describe('acceptance 1: a reply from the paired id answers the question once; an
     p.discord.write('1', { to: m }); // before the first was read
     await p.look();
     expect(p.ran).toEqual([['resolve', 'Q-1', '--choice', '2', '--by', 'owner']]);
-    expect(p.discord.find('Answered Q-1.').map((x: Any) => x.message_reference)).toEqual([{ type: 0, message_id: reply.id, fail_if_not_exists: false }]);
+    expect(p.discord.find('Answered Q-1.').map((x: Any) => x.message_reference)).toEqual([{ type: 0, channel_id: m.channel, message_id: reply.id }]);
     expect(p.discord.find('That was answered already.')).toHaveLength(1);
     await p.look(3 * MIN);
     expect(p.discord.find('Answered')).toHaveLength(1); // the queue's own event about it says nothing more
@@ -252,10 +260,11 @@ describe('acceptance 1: a reply from the paired id answers the question once; an
     p.discord.write('see', { to: m, attachments: [{ id: '1' }] });
     p.discord.write('x'.repeat(2_001), { to: m });
     p.discord.write('', { type: 6 }); // a pinned message
+    p.discord.write('', { to: m, poll: { question: { text: 'Which?' } } });
     await p.look();
     expect(p.ran).toEqual([]);
     expect(p.discord.find('That is not a reply to an open question.')).toHaveLength(2);
-    expect(p.discord.find('Only plain text')).toHaveLength(1);
+    expect(p.discord.find('Only plain text')).toHaveLength(2);
     expect(p.discord.find('longer than 2000 characters')).toHaveLength(1);
     expect(p.errs).toEqual([]);
   });
@@ -560,6 +569,18 @@ describe('the failure paths', () => {
     expect(p.discord.question('Q-2')).toBeDefined();
   });
 
+  it('autonomi-RV36: a question that was blocked (40333) and is later refused itself is still named in the log', async () => {
+    const p = await project();
+    p.ask('Q-9'); // stays open, so the chat is read all the time
+    await p.look();
+    p.discord.fail = (route: string) => (route === 'send' ? { status: 403, body: { code: 40333 } } : null);
+    p.ask('Q-1');
+    await p.look();
+    p.discord.fail = (route: string) => (route === 'send' ? { status: 400, body: { code: 50068 } } : null);
+    await p.look(3 * MIN);
+    expect(p.said()).toEqual([expect.stringContaining('(40333)'), expect.stringContaining(DC.LINES.item('question Q-1', '50068'))]);
+  });
+
   it('what is written is shown as it is, not as formatting: signs get a backslash, an address stays whole, and it fits', async () => {
     const q = DC.questionText('A_1', { question: 'Q-1', text: 'Is `__init__.py` for *.ts? See https://example.com/a_b_c.', choices: ['||x_y||', '[a](https://example.com/b_c)'], recommendation: '~~no~~ # <b>', context: '```\\```' });
     expect(q.text).toBe(
@@ -593,7 +614,7 @@ describe('the failure paths', () => {
   it.each([
     [50007, /cannot write to you \(50007\)\. Be in one server together with the bot, allow direct messages from its members.*do not block the bot\./],
     [50278, /cannot write to you \(50278\)\. Be in one server/],
-    [50033, /DISCORD_USER_ID is not a user the bot can write to \(50033\)\. Copy your own user ID again\./],
+    [50033, /DISCORD_USER_ID is not a user the bot can write to \(50033\)\. Copy your own user ID again, and restart/],
   ])('the bot cannot write to the owner (%s): one clear line with what to do, and the question comes when it can', async (code, line) => {
     const p = await project();
     p.discord.fail = (route: string) => (route === 'send' ? { status: 403, body: { message: 'Cannot send messages to this user', code } } : null);
@@ -603,6 +624,67 @@ describe('the failure paths', () => {
     p.discord.fail = null;
     await p.look(6 * MIN);
     expect(p.discord.find('Question Q-1')).toHaveLength(1);
+  });
+
+  it.each([
+    [50033, /DISCORD_USER_ID is not a user the bot can write to \(50033\)/],
+    [10013, /DISCORD_USER_ID is not a user the bot can write to \(10013\)/],
+    [50007, /cannot write to you \(50007\)/],
+    [50278, /cannot write to you \(50278\)/],
+  ])('the same when Discord refuses to open the channel (%s)', async (code, line) => {
+    const p = await project();
+    p.put({ channel: null });
+    p.discord.fail = (route: string) => (route === 'open' ? { status: 400, body: { code } } : null);
+    p.ask('Q-1');
+    await p.look(12 * MIN);
+    expect(p.said()).toEqual([expect.stringMatching(line)]);
+    p.discord.fail = null;
+    await p.look(6 * MIN);
+    expect(p.discord.find('Question Q-1')).toHaveLength(1);
+  });
+
+  it('a channel that does not exist any more (10003) is opened again, and the question comes', async () => {
+    const p = await project();
+    p.discord.fail = (route: string, a: Any) => (route === 'send' && !p.discord.of('open').length && a.content.startsWith('Question') ? { status: 404, body: { code: 10003 } } : null);
+    p.discord.calls.length = 0;
+    p.ask('Q-1');
+    await p.look();
+    expect(p.discord.of('open')).toHaveLength(1);
+    expect(p.discord.find('Question Q-1')).toHaveLength(1);
+    expect(p.errs).toEqual([]);
+  });
+
+  it.each([
+    [{ status: 503, body: { message: TOKEN } }, 'HTTP 503'],
+    [{ status: 400, body: { code: 40003, message: TOKEN } }, 'direct messages are opened too fast, 40003'],
+    [{ status: 503, body: { code: 130000, message: TOKEN } }, 'it is overloaded, 130000'],
+    [{ status: 403, body: { code: 20028 } }, 'its limit for writing is reached, 20028'],
+    [{ status: 400, body: { code: 40004 } }, 'sending is turned off for now, 40004'],
+    ['down', 'no answer'],
+  ])('DISCORD-API-FIX-1: %j is named with its cause in the log line, and the line never holds the token', async (fail, why) => {
+    const p = await project();
+    p.discord.fail = fail;
+    p.ask('Q-1');
+    await p.look(3 * MIN);
+    expect(p.said()).toEqual([expect.stringContaining(`Discord does not answer as it should (${why}). It is tried again by itself.`)]);
+    expect(p.said().join()).not.toContain(TOKEN);
+  });
+
+  it('a wall that answers 429 without JSON stops sending and reading', async () => {
+    const p = await project();
+    p.ask('Q-1');
+    await p.look();
+    p.discord.fail = { status: 429, body: undefined, headers: { 'retry-after': '300' } };
+    p.ask('Q-2');
+    p.discord.calls.length = 0;
+    await p.look(4 * MIN);
+    expect(p.discord.calls).toHaveLength(1);
+    expect(p.state().wait.read).toBe(p.state().wait.send);
+  });
+
+  it('the lines about a setting say that the background reader must be restarted, and fit in hooks.log', () => {
+    for (const kind of ['token', 'noToken', 'noUser', 'who']) expect(DC.LINES[kind]('50033')).toMatch(/restart the background reader \(see plugins\.md\)\.$/);
+    for (const line of Object.values(DC.LINES) as Any[]) expect(line('50033', 'x').length).toBeLessThan(300);
   });
 
   it('it cannot write, but what you wrote to an open question still counts', async () => {
@@ -647,7 +729,7 @@ describe('the failure paths', () => {
     await p.look(7 * MIN);
     for (let i = 1; i <= 5; i += 1) expect(p.discord.find(`Question Q-${i} `), `Q-${i}`).toHaveLength(1);
     expect(p.queue.resolved).toEqual(['Q-0']);
-    expect(p.rows().filter((r: Any) => r.event === 'events').map((r: Any) => r.stderr ?? r.note)).toEqual([expect.stringContaining(DC.LINES.down()), expect.stringContaining('the service answers again')]);
+    expect(p.rows().filter((r: Any) => r.event === 'events').map((r: Any) => r.stderr ?? r.note)).toEqual([expect.stringContaining(DC.LINES.down('no answer')), expect.stringContaining('the service answers again')]);
     expect(PP.pausedBy(p.folder, 'discord')).toBeNull();
   });
 
@@ -663,6 +745,33 @@ describe('the failure paths', () => {
     p.discord.write('1', { to: p.discord.question('Q-1') });
     await p.look();
     expect(p.queue.resolved).toEqual(['Q-1']);
+  });
+
+  it('an answer lost for longer than a nonce counts: the message comes twice, and a reply to the second one is the answer', async () => {
+    const p = await project();
+    p.discord.lost = true;
+    p.ask('Q-1');
+    await p.look(8 * MIN);
+    p.discord.lost = false;
+    await p.look(6 * MIN);
+    const all = p.discord.find('Question Q-1');
+    expect(all.length).toBeGreaterThanOrEqual(2);
+    p.discord.write('1', { to: all.at(-1) });
+    await p.look();
+    expect(p.queue.resolved).toEqual(['Q-1']);
+  });
+
+  it('a note about a message you deleted comes as a message of its own', async () => {
+    const p = await project();
+    p.ask('Q-1');
+    await p.look();
+    const mine = p.discord.write('hello');
+    p.lose = true;
+    for (let i = 0; i < 20 && !p.state().notes.length; i += 1) await p.look(2_000);
+    p.lose = false;
+    p.discord.messages.splice(p.discord.messages.indexOf(mine), 1);
+    await p.look();
+    expect(p.discord.find('That is not a reply').map((m: Any) => m.message_reference)).toEqual([undefined]);
   });
 
   it.each([
@@ -807,6 +916,24 @@ describe('acceptance 4: the idle message, and notify-discord beside it', () => {
       expect.stringMatching(/asks to wait 90 s.*was not sent/),
       `! ${DC.LINES.noBatch()}`,
     ]);
+    expect(fs.readFileSync(p.stateFile, 'utf8')).toBe(before);
+  });
+
+  it('while a wait or a refused token holds, the idle message calls nothing and says why; another token does not wait', async () => {
+    const p = await project();
+    p.ask('Q-1');
+    p.discord.fail = { status: 429, body: { retry_after: 900, global: true } };
+    await p.look();
+    const calls = p.discord.calls.length;
+    const before = fs.readFileSync(p.stateFile, 'utf8');
+    expect((await p.plugin(idle(0))).out.note).toMatch(/asks to wait \d+ s.*was not sent/);
+    p.put({ wait: { send: 0, read: 0 }, refused: { mark: p.state().mark, at: p.now } });
+    expect((await p.plugin(idle(0))).out.note).toBe(DC.LINES.token());
+    expect(p.discord.calls).toHaveLength(calls);
+    fs.writeFileSync(p.stateFile, before);
+    p.discord.fail = null;
+    p.discord.token = 'fake-discord-token.is.new';
+    expect((await p.plugin(idle(0), { env: { ...p.env, DISCORD_BOT_TOKEN: p.discord.token } })).out.note).toBe('discord: message sent');
     expect(fs.readFileSync(p.stateFile, 'utf8')).toBe(before);
   });
 

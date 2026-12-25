@@ -6,7 +6,8 @@
 //   a batch without       a look: sends what waits, then reads the new direct messages and prints the replies as { inbox, cursor }.
 //                         Ravenseat decides what they do: it knows the paired user, the codes and the ids used. What came of them is in
 //                         the next batch, as `replies`.
-//   queue.idle            one message with counts only. It does not touch the state file, since a look may be running.
+//   queue.idle            one message with counts only. It reads the state file, so it keeps quiet in a wait that Discord asked for, but
+//                         never writes it, since a look may be running.
 // It prints nothing but that, so it can answer as you within the list in plugins.md, and never push or run a command.
 //
 // NO GATEWAY: that needs a process that always runs. The channel is read with `after`, the last message that was handled.
@@ -57,12 +58,15 @@ const ASKED_MAX = 200;
 const NO_EMBEDS = 1 << 2;
 const SILENT = 1 << 12;
 
-/** Everything that can be printed about a failure. */
+/** A plugin keeps the variables the background reader was started with. */
+const RESTART = 'restart the background reader (see plugins.md).';
+
+/** Everything that can be printed about a failure. hooks.log keeps 300 characters of a line. */
 export const LINES = {
-  down: () => 'discord: Discord does not answer. It is tried again by itself.',
-  token: () => `discord: Discord refuses the bot token. Reset it on the Bot page of your application and set ${ENV_TOKEN} to the new one.`,
+  down: (why) => `discord: Discord does not answer as it should (${why}). It is tried again by itself.`,
+  token: () => `discord: Discord refuses the bot token. Reset it on the Bot page of your application, set ${ENV_TOKEN} to the new one, and ${RESTART}`,
   user: (why) => `discord: the bot cannot write to you (${why}). Be in one server together with the bot, allow direct messages from its members in the privacy settings of that server, and do not block the bot.`,
-  who: (why) => `discord: ${ENV_USER} is not a user the bot can write to (${why}). Copy your own user ID again.`,
+  who: (why) => `discord: ${ENV_USER} is not a user the bot can write to (${why}). Copy your own user ID again, and ${RESTART}`,
   other: () => `discord: ${ENV_USER} is not the user you paired, so nothing is sent. Run ravenseat plugins unpair discord, then pair again.`,
   refused: (why) => `discord: Discord refuses a request (${why}).`,
   item: (about, why) => `discord: Discord does not take the message about ${about} (${why}). Answer it on the board.`,
@@ -72,8 +76,8 @@ export const LINES = {
   busy: () => 'discord: Discord asks to wait, and does not say how long. It is tried again by itself.',
   many: () => 'discord: more than 1,000 direct messages came at once, and the oldest of them were not read. If an answer is missing, reply again.',
   empty: () => 'discord: a direct message came without its text. If it had one, turn on Message Content Intent on the Bot page of your application.',
-  noToken: () => `discord: ${ENV_TOKEN} is not set where the queue runs, or it is not a bot token.`,
-  noUser: () => `discord: ${ENV_USER} is not set where the queue runs, or it is not a user ID (a long number).`,
+  noToken: () => `discord: ${ENV_TOKEN} is not set where the queue runs, or it is not a bot token. Set it, and ${RESTART}`,
+  noUser: () => `discord: ${ENV_USER} is not set where the queue runs, or it is not a user ID (a long number). Set it, and ${RESTART}`,
   noPower: () => 'discord: it does not have the power owner-answer, so it can take no answer. Add "may": ["owner-answer"] to its entry in queue.config.json.',
   noBatch: () => 'discord: the input is not a batch of events or a queue.idle event.',
   state: () => 'discord: its state file could not be read or saved.',
@@ -82,7 +86,7 @@ const lineOf = (e) => (LINES[e.kind] ?? LINES.refused)(e.why);
 const HOW_CHOICE = 'Reply to this message with a number, or with your own words.';
 const HOW_ADVICE = 'Reply to this message with your answer, or with ok to take the recommendation.';
 const HOW_TEXT = 'Reply to this message with your answer.';
-const HELP = 'Each open question comes as a message of its own. To answer, reply to that message.';
+const HELP = 'Each new question comes as a message of its own. To answer, reply to that message. Those already open are on the board.';
 const GREETING = 'Ravenseat: to pair, run "ravenseat plugins pair discord" in your own terminal, and send the code it shows here.';
 const NOT_A_REPLY = 'That is not a reply to an open question. Hold or right-click the message of the question, choose Reply, and write your answer.';
 const ON_BOARD = 'Answer it on the board.';
@@ -115,7 +119,8 @@ const plain = (v) => String(v ?? '').trim().replace(/https?:\/\/[^\s<>|`*\\[\]]+
  * after: the channel is read up to here. user: the paired user's id, or null. greeted: the message about pairing is sent or in notes.
  * items: code -> an open question: { about, text, how, choices, msg, nonce, tries, bad, at, told }, msg: its message, or null before it is sent.
  * notes: other messages to send: { text, re?, about?, greet?, nonce, tries, bad, at, told }, re: the message it replies to. at: not before this time.
- * tries: how often it failed; bad: in how many looks where Discord answered another call; told: it was named in the log.
+ * tries: how often it failed; bad: in how many looks where Discord answered another call; told: it was named in the log;
+ * walled: the log said that Discord's network blocked it, which says nothing about the message itself.
  * asked: message id -> { user, code } of a message Ravenseat has not answered yet. pending: { cursor, after } of the last answer. noted: the
  * newest message that got a note. taken: the replies of the last batch, as text: after a look that failed they come again.
  * wait: { send, read }: when a 429 ends. limited: the row of 429s: { n, at, line }, line: what the log says about it, or null. mark: a hash of
@@ -200,7 +205,7 @@ function trim(state) {
 // ---- What is shown --------------------------------------------------------------------------------------------------------
 
 /** The part every message to send has. The nonce lets Discord drop the second of two tries when the answer to the first was lost. */
-const unsent = () => ({ nonce: randomUUID().replace(/-/g, '').slice(0, 24), tries: 0, bad: 0, at: 0, told: false });
+const unsent = () => ({ nonce: randomUUID().replace(/-/g, '').slice(0, 24), tries: 0, bad: 0, at: 0, told: false, walled: false });
 const addNote = (state, note) => void state.notes.push({ ...note, text: cut(note.text, NOTE_MAX), ...unsent() });
 
 /** The message of a question. The text is cut to what is left beside the choices, which are shown whole or not at all. */
@@ -327,6 +332,11 @@ const KINDS = {
   40333: 'blocked', // by Cloudflare: it is about the client, not about the message
   20028: 'down', 40003: 'down', 40004: 'down', 130000: 'down',
 };
+/** The cause of a 'down' that has a code of its own, in words for the log. */
+const CAUSES = {
+  20028: 'its limit for writing is reached', 40003: 'direct messages are opened too fast',
+  40004: 'sending is turned off for now', 130000: 'it is overloaded',
+};
 /** The codes that say that the text itself is not taken: moderation, a link, a form error, an empty message. The same text is not sent again. */
 const TEXT_REFUSED = [200000, 240000, 50035, 50006];
 
@@ -379,7 +389,7 @@ async function call(ctx, route, address, body = null) {
     return answer;
   }
   const code = Number.isSafeInteger(answer?.code) && answer.code > 0 ? answer.code : null;
-  const why = code ? String(code) : `HTTP ${status}`;
+  const why = CAUSES[code] ? `${CAUSES[code]}, ${code}` : code ? String(code) : `HTTP ${status}`;
   if (status === 401) throw new Trouble('token');
   if (code && KINDS[code]) throw new Trouble(KINDS[code], { why, code });
   if (status >= 500 || status < 300) throw new Trouble('down', { why });
@@ -500,7 +510,7 @@ export function readMessage(m, state, paired) {
   const text = String(m.content ?? '').trim();
   const has = (v) => Array.isArray(v) && v.length > 0;
   const message = { messageId: m.id, from };
-  const empty = !text && !has(m.attachments) && !has(m.sticker_items) && m.message_reference?.type !== 1;
+  const empty = !text && !has(m.attachments) && !has(m.sticker_items) && !m.poll && m.message_reference?.type !== 1;
   const known = state.user !== null;
   if (!paired || (known && from !== state.user)) return maybePairCode(text) ? { message: { ...message, text } } : !paired && empty ? { empty } : null;
   // Paired, but the state was lost: Ravenseat compares the sender, and its reply says that this is the one.
@@ -595,8 +605,8 @@ async function look(ctx, state, { paired, cursor }) {
     // Discord answered another call in this look, so it may be the message. After an outage it is not: one look says nothing.
     for (const [x, e] of ctx.failed) {
       if (e.kind === 'blocked') {
-        if (!x.told) tell(state, lineOf(e)); // it keeps its turn, and no message is blamed
-        x.told = true;
+        if (!x.walled) tell(state, lineOf(e)); // it keeps its turn, and no message is blamed
+        x.walled = true;
         continue;
       }
       x.bad += 1;
@@ -621,9 +631,22 @@ export function idleText(e) {
   return `Ravenseat: the queue is idle, nothing active or startable.${Number.isInteger(n) && n > 0 ? ` ${n} question${n === 1 ? ' waits' : 's wait'} on you.` : ''}`;
 }
 
-/** The queue.idle event. As notify-discord it always ends well: a message that failed is one note in hooks.log. */
-async function idle(e, ctx, to) {
+/** Does Discord refuse this token? It is not used again before TOKEN_MS is over. */
+const isRefused = (state, mark, now) => state.refused?.mark === mark && now - state.refused.at < TOKEN_MS;
+
+/** The queue.idle event. As notify-discord it always ends well: a message that failed is one note in hooks.log. The state is only read. */
+async function idle(e, ctx, to, file) {
   const note = (text) => ({ code: 0, out: { note: text } });
+  const waits = (secs) => note(`discord: Discord asks to wait ${Math.ceil(secs)} s, so the message that the queue is idle was not sent.`);
+  let state = EMPTY;
+  try {
+    state = readState(file);
+  } catch {
+    // It says nothing about a wait, so the message is tried.
+  }
+  const mark = markOf(ctx.token);
+  if (isRefused(state, mark, ctx.now())) return note(LINES.token());
+  if (state.mark === mark && ctx.now() < state.wait.send) return waits((state.wait.send - ctx.now()) / 1000);
   const nonce = unsent().nonce;
   for (let again = false; ; again = true) {
     try {
@@ -632,7 +655,7 @@ async function idle(e, ctx, to) {
     } catch (err) {
       if (!(err instanceof Trouble)) throw err;
       if (err.kind !== 'wait') return note(lineOf(err));
-      if (again || ctx.now() - ctx.began + err.after * 1000 >= RUN_MS) return note(`discord: Discord asks to wait ${err.after} s, so the message that the queue is idle was not sent.`);
+      if (again || ctx.now() - ctx.began + err.after * 1000 >= RUN_MS) return waits(err.after);
       await ctx.sleep(err.after * 1000);
     }
   }
@@ -649,15 +672,15 @@ export async function run(batch, { env = process.env, dir = env.RAVENSEAT_PLUGIN
   const token = /^[\w.-]{20,200}$/.exec(String(env[ENV_TOKEN] ?? '').trim())?.[0] ?? null;
   const to = /^\d{15,20}$/.exec(String(env[ENV_USER] ?? '').trim())?.[0] ?? null;
   const ctx = { token, send, now, sleep, began: now(), free: {}, worked: false, failed: [] };
+  const file = path.resolve(dir, '..', '..', 'discord', 'state.json'); // dir is .ravenseat/hooks/discord
   if (batch?.schema === 'ravenseat.hook.v1' && batch.event === 'queue.idle') {
     if (!token || !to) return { code: 0, out: { note: LINES[token ? 'noUser' : 'noToken']() } };
-    return idle(batch, ctx, to);
+    return idle(batch, ctx, to, file);
   }
   if (batch?.schema !== 'ravenseat.events.v1' || !Array.isArray(batch.events)) return bad('noBatch');
   const inbox = isMap(batch.inbox) ? batch.inbox : null;
   const looks = !batch.events.length;
   if (looks && !inbox) return bad('noPower');
-  const file = path.resolve(dir, '..', '..', 'discord', 'state.json'); // dir is .ravenseat/hooks/discord
   try {
     const state = readState(file);
     let saved = JSON.stringify(state);
@@ -688,7 +711,7 @@ export async function run(batch, { env = process.env, dir = env.RAVENSEAT_PLUGIN
     // A limit is for the bot it was given to, so another token starts without one.
     const mark = markOf(token);
     if (state.mark !== mark) Object.assign(state, { mark, wait: { send: 0, read: 0 }, tell: state.tell.filter((l) => l !== state.limited?.line), limited: null });
-    if (state.refused?.mark === mark && now() - state.refused.at < TOKEN_MS) return await say(LINES.token());
+    if (isRefused(state, mark, now())) return await say(LINES.token());
     state.refused = null;
     try {
       const out = await look(ctx, state, inbox);

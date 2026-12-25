@@ -36,10 +36,18 @@ const OTHER = 'U0OTHER';
 const BOT = 'U0BOT';
 const ROOM = 'C0ROOM';
 const manifest = JSON.parse(fs.readFileSync(path.join(HC.SAMPLE_DIR, 'slack', PM.MANIFEST_FILE), 'utf8'));
+/** The scopes of the app manifest that plugins.md tells you to paste. */
+const SCOPES: string[] = JSON.parse(/"oauth_config": (.*),\r?\n/.exec(fs.readFileSync(path.join(HC.SAMPLE_DIR, '..', 'plugins.md'), 'utf8'))![1]).scopes.bot;
 
 /** A Slack in memory, as its pages describe it: messages in threads, pages of replies, and refusals with status 200. */
 function fakeSlack(clock: { now: number }) {
-  const s: Any = { messages: [], calls: [], tooFast: 0, fail: null, page: 1_000, n: 0, lastPost: -Infinity, token: TOKEN, bot: BOT };
+  // scopes: the app's, from the manifest in plugins.md; members: the channels the bot is in.
+  const s: Any = { messages: [], calls: [], tooFast: 0, fail: null, page: 1_000, n: 0, lastPost: -Infinity, token: TOKEN, bot: BOT, scopes: [...SCOPES], members: [ROOM] };
+  /** The refusal for a call in this channel, or null. */
+  const refusal = (channel: string, scope: string) => {
+    if (!s.scopes.includes(scope)) return { error: 'missing_scope', needed: scope };
+    return /^[UD]/.test(channel) || s.members.includes(channel) ? null : { error: 'not_in_channel' };
+  };
   const json = (status: number, body: Any, headers: Record<string, string> = {}) => ({ status, headers: { get: (h: string) => headers[h.toLowerCase()] ?? null }, json: async () => body });
   const stamp = () => `${Math.floor(clock.now / 1000)}.${String(++s.n).padStart(6, '0')}`;
   const put = (m: Any) => (s.messages.push({ type: 'message', ts: stamp(), ...m }), s.messages.at(-1));
@@ -47,8 +55,10 @@ function fakeSlack(clock: { now: number }) {
     'auth.test': () => ({ user_id: s.bot, bot_id: 'B0BOT' }),
     'chat.postMessage': (a) => {
       expect(a.text.length).toBeLessThan(4_000);
-      expect(a).toMatchObject({ parse: 'none', unfurl_links: false, unfurl_media: false });
+      expect(a).toMatchObject({ parse: 'none', mrkdwn: false, unfurl_links: false, unfurl_media: false });
       expect(a).not.toHaveProperty('link_names');
+      const no = refusal(a.channel, 'chat:write');
+      if (no) return no;
       if (clock.now - s.lastPost < 1_000) s.tooFast += 1;
       s.lastPost = clock.now;
       const channel = a.channel.startsWith('U') ? `D${a.channel.slice(1)}` : a.channel;
@@ -59,16 +69,19 @@ function fakeSlack(clock: { now: number }) {
       expect(a.text.length).toBeLessThan(4_000);
       const m = s.messages.find((x: Any) => x.ts === a.ts && x.channel === a.channel);
       if (!m) return { error: 'message_not_found' };
+      if (m.user !== s.bot) return { error: 'cant_update_message' };
       m.text = a.text;
       return {};
     },
     'conversations.replies': (a) => {
+      const no = refusal(a.channel, a.channel.startsWith('D') ? 'im:history' : 'groups:history');
+      if (no) return no;
       const inThread = s.messages.filter((m: Any) => m.channel === a.channel && (m.ts === a.ts || m.thread_ts === a.ts));
       if (!inThread.some((m: Any) => m.ts === a.ts)) return { error: 'thread_not_found' };
       const list = inThread.filter((m: Any) => m.ts === a.ts || m.ts > a.oldest); // the parent always, as on Slack's own page
-      const from = Number(a.cursor ?? 0);
+      const from = Number(/^next:(\d+)=$/.exec(a.cursor ?? 'next:0=')![1]);
       const size = Math.min(Number(a.limit), s.page);
-      return { messages: list.slice(from, from + size).map(({ channel: _c, ...m }: Any) => m), ...(from + size < list.length ? { response_metadata: { next_cursor: `${from + size}` } } : {}) };
+      return { messages: list.slice(from, from + size).map(({ channel: _c, ...m }: Any) => m), ...(from + size < list.length ? { response_metadata: { next_cursor: `next:${from + size}=` } } : {}) };
     },
   };
   s.send = async (url: string, init: Any) => {
@@ -79,6 +92,7 @@ function fakeSlack(clock: { now: number }) {
     expect(init.redirect).toBe('error');
     const method = u.pathname.replace('/api/', '');
     if (method === 'conversations.replies') expect([init.method, init.body]).toEqual(['GET', undefined]);
+    else expect([init.method, init.headers['content-type']]).toEqual(['POST', 'application/json; charset=utf-8']);
     const args = init.body ? JSON.parse(init.body) : Object.fromEntries(u.searchParams);
     s.calls.push({ method, args, at: clock.now });
     const f = typeof s.fail === 'function' ? s.fail(method, args) : s.fail;
@@ -113,6 +127,7 @@ async function project({ paired = true, channel = OWNER } = {}) {
   const p: Any = { root, folder, now: START, env: { SLACK_BOT_TOKEN: TOKEN, SLACK_CHANNEL: channel }, ran: [], outs: [], errs: [], batches: [], queue: { tasks: [{ id: 'A-1', status: 'running', title: 'One' }], question: {}, resolved: [], resolutions: {} } };
   const slack = fakeSlack(p);
   p.slack = slack;
+  if (channel === ROOM) slack.scopes.push('groups:history'); // as plugins.md says for a private channel
   /** The queue command of a message, done on the queue in memory. */
   const command = (args: string[]) => {
     p.ran.push(args);
@@ -139,10 +154,11 @@ async function project({ paired = true, channel = OWNER } = {}) {
     return { exit: r.code, timedOut: false, durationSec: 0, tail: r.err ? [r.err] : [], refused: null, stdout: '' };
   };
   const pump = PP.makePump({ root, folder, log: path.join(folder, 'times.jsonl'), hooks: () => hooks, now: () => p.now, readQueue, runOne: (_w: Any, batch: Any) => p.run(batch) });
-  /** Looks as the reader does, for `ms`. */
+  /** Looks as the reader does, for `ms`. A long time goes in longer steps, at most one poll, so the test is quick. */
   p.look = async (ms = 60_000) => {
+    const step = ms > 5 * MIN ? 15_000 : PP.LOOK_MS;
     for (const end = p.now + ms; p.now < end; ) {
-      p.now += PP.LOOK_MS;
+      p.now += step;
       expect(pump.tick()).toBeNull();
       await pump.settle();
     }
@@ -397,6 +413,7 @@ describe('acceptance 3: only the threads of open questions are read', () => {
     p.ask('Q-1');
     await p.look();
     p.env.SLACK_CHANNEL = ROOM;
+    p.slack.scopes.push('groups:history');
     await p.look();
     const [, there] = p.slack.find('Question Q-1');
     expect(there.channel).toBe(ROOM);
@@ -461,7 +478,7 @@ describe('acceptance 5: the token is nowhere', () => {
     const failures: [Any, string][] = [
       ['down', SL.LINES.down()],
       [{ status: 503 }, SL.LINES.down()],
-      [{ body: { error: 'missing_scope', needed: TOKEN } }, SL.LINES.scope('im:history')],
+      [{ body: { error: 'missing_scope', needed: TOKEN } }, SL.LINES.scope('a history scope for this kind of channel')],
       [{ body: { error: `bad ${TOKEN}` } }, SL.LINES.down()],
       [{ body: { error: 'invalid_auth' } }, SL.LINES.token('invalid_auth')],
       [{ status: 404 }, SL.LINES.refused('HTTP 404')],
@@ -547,7 +564,7 @@ describe('the failure paths', () => {
   it.each([
     ['chat.postMessage', { error: 'missing_scope', needed: 'chat:write' }, /lacks the scope chat:write\. Add it/],
     ['chat.postMessage', { error: 'missing_scope' }, /lacks the scope chat:write\./],
-    ['conversations.replies', { error: 'missing_scope' }, /lacks the scope groups:history\./],
+    ['conversations.replies', { error: 'missing_scope' }, /lacks a history scope for this kind of channel\. Add it/],
     ['conversations.replies', { error: 'missing_scope', needed: 'channels:history' }, /lacks the scope channels:history\./],
     ['chat.postMessage', { error: 'not_in_channel' }, /the bot is not in the channel, or SLACK_CHANNEL is wrong \(not_in_channel\).*\/invite/],
     ['conversations.replies', { error: 'channel_not_found' }, /the bot is not in the channel.*\(channel_not_found\)/],
@@ -724,6 +741,110 @@ describe('the failure paths', () => {
     expect(p.queue.resolved).toEqual(['Q-1']);
   });
 
+  it.each([['no answer', 'down'], ['a 503', { status: 503 }], ['internal_error', { body: { error: 'internal_error' } }]])('SLACK-API-FIX-1: a new question whose post always ends in %s does not stop the reading of the other threads, and is said once', async (_what, fail) => {
+    const p = await project();
+    p.ask('Q-1');
+    p.ask('Q-2');
+    await p.look();
+    p.slack.fail = (_m: string, a: Any) => (/^Question Q-[34] /.test(a.text) ? fail : null);
+    p.ask('Q-3');
+    p.ask('Q-4');
+    p.slack.reply(p.slack.question('Q-1'), '1');
+    await p.look();
+    expect(p.queue.resolved).toEqual(['Q-1']);
+    p.ask('Q-5'); // and a newer question is still sent
+    await p.look(3 * MIN);
+    expect(p.slack.question('Q-5')).toBeDefined();
+    p.slack.calls.length = 0;
+    await p.look(5 * MIN);
+    expect(p.slack.of('conversations.replies').filter((c: Any) => c.args.ts === p.slack.question('Q-2').ts).length).toBeGreaterThanOrEqual(15); // not slowed down
+    expect(p.slack.of('chat.postMessage').length).toBeLessThanOrEqual(6); // Slack may have taken it each time: not every 15 seconds
+    expect(p.said()).toEqual([expect.stringContaining(SL.LINES.down())]);
+    p.slack.fail = null;
+    await p.look(6 * MIN);
+    for (const id of ['Q-3', 'Q-4']) expect(p.slack.find(`Question ${id} `), id).toHaveLength(1);
+  });
+
+  it('a note or a change of a message that always ends in a 503 stops nothing either', async () => {
+    const p = await project();
+    for (const id of ['Q-1', 'Q-2', 'Q-3']) p.ask(id);
+    await p.look();
+    p.slack.fail = (m: string, a: Any) => (m === 'chat.update' || /Only plain text/.test(a.text) ? { status: 503 } : null);
+    p.slack.reply(p.slack.question('Q-1'), '', { subtype: 'file_share' });
+    p.answer('Q-2', 'Red');
+    await p.look();
+    p.slack.reply(p.slack.question('Q-3'), '1');
+    await p.look();
+    expect(p.queue.resolved).toEqual(['Q-2', 'Q-3']);
+    await p.look(20 * MIN);
+    expect(p.state().notes).toEqual([]); // given up
+    p.slack.fail = null;
+    await p.look(6 * MIN);
+    expect(p.slack.question('Q-2').text).toMatch(/Answered: Red$/);
+  });
+
+  it('SLACK-API-FIX-1: one 429 with a long Retry-After is said at once, and nothing is sent before it ends', async () => {
+    const p = await project();
+    p.ask('Q-1');
+    await p.look();
+    p.slack.fail = { status: 429, headers: { 'retry-after': '3600' } };
+    p.slack.calls.length = 0;
+    await p.look();
+    expect(p.said()).toEqual([expect.stringContaining('Slack asks this app to wait 60 minutes')]);
+    const from = p.slack.calls[0].at;
+    p.slack.fail = null;
+    p.ask('Q-2');
+    const idle = { schema: 'ravenseat.hook.v1', event: 'queue.idle', counts: {} };
+    expect((await p.plugin(idle)).out.note).toMatch(/asks to wait.*was not sent/);
+    await p.look(55 * MIN);
+    expect(p.slack.calls).toHaveLength(1);
+    await p.look(12 * MIN);
+    expect(p.slack.calls[1].at - from).toBeGreaterThanOrEqual(3_600_000);
+    expect(p.slack.question('Q-2')).toBeDefined();
+    expect(p.said()).toHaveLength(1);
+  });
+
+  it('a long wait after some short ones is said too, and another SLACK_CHANNEL does not wait for it', async () => {
+    const p = await project();
+    p.ask('Q-1');
+    await p.look();
+    p.slack.fail = { status: 429, headers: { 'retry-after': '30' } };
+    await p.look(5 * MIN);
+    p.slack.fail = { status: 429, headers: { 'retry-after': '7200' } };
+    await p.look(15 * MIN);
+    expect(p.said()).toEqual([expect.stringContaining('keeps telling this app to wait'), expect.stringContaining('to wait 120 minutes')]);
+    p.slack.fail = null;
+    p.slack.scopes.push('groups:history');
+    p.env.SLACK_CHANNEL = ROOM;
+    await p.look(6 * MIN);
+    expect(p.slack.question('Q-1')).toBeDefined();
+    expect(p.slack.find('Question Q-1').at(-1).channel).toBe(ROOM);
+  });
+
+  it('SLACK-API-FIX-1: the line about a wrong token says that the background reader must be restarted, and never holds the token', async () => {
+    const p = await project();
+    p.slack.fail = { body: { error: 'invalid_auth', needed: TOKEN } };
+    p.ask('Q-1');
+    await p.look();
+    expect(p.said()).toEqual([expect.stringMatching(/refuses the bot token \(invalid_auth\).*restart the background reader \(see plugins\.md\)\.$/)]);
+    expect(p.said().join()).not.toContain(SECRET);
+    for (const kind of ['noToken', 'noChannel', 'channel']) expect(SL.LINES[kind]('x')).toContain('restart the background reader');
+    for (const line of Object.values(SL.LINES) as Any[]) expect(line('message_limit_exceeded').length).toBeLessThan(300); // hooks.log cuts there
+  });
+
+  it('the scopes of the manifest in plugins.md are enough for a direct message; a private channel says which one it needs', async () => {
+    const p = await project();
+    expect(p.slack.scopes).toEqual(['chat:write', 'im:history']);
+    p.env.SLACK_CHANNEL = ROOM;
+    p.ask('Q-1');
+    await p.look();
+    expect(p.said()).toEqual([expect.stringContaining('the app lacks the scope groups:history.')]);
+    p.slack.members = [];
+    p.slack.scopes.push('groups:history');
+    await p.look(6 * MIN);
+    expect(p.said().at(-1)).toContain('the bot is not in the channel');
+  });
+
   it('a thread of more pages than one look reads is read on from where it stopped, and the others get their turn', async () => {
     const p = await project();
     p.ask('Q-1');
@@ -763,16 +884,16 @@ describe('the failure paths', () => {
   });
 
   it.each([
-    [{ status: 429, headers: { 'retry-after': '30' } }, 'HTTP 429'],
-    [{ body: { error: 'message_limit_exceeded' } }, 'message_limit_exceeded'],
-  ])('a limit that lasts (%j) is said once, and the work goes on after it', async (fail, why) => {
+    [{ status: 429, headers: { 'retry-after': '30' } }, 'Slack keeps telling this app to wait (HTTP 429)'],
+    [{ body: { error: 'message_limit_exceeded' } }, 'the workspace sends too many messages (message_limit_exceeded). It is tried again by itself.'],
+  ])('a limit that lasts (%j) is said once, and the work goes on after it', async (fail, line) => {
     const p = await project();
     p.ask('Q-1');
     await p.look();
     p.slack.reply(p.slack.question('Q-1'), '1');
     p.slack.fail = fail;
     await p.look(20 * MIN);
-    expect(p.said()).toEqual([expect.stringContaining(`Slack keeps telling this app to wait (${why})`)]);
+    expect(p.said()).toEqual([expect.stringContaining(line)]);
     p.slack.fail = null;
     await p.look(6 * MIN);
     expect(p.queue.resolved).toEqual(['Q-1']);

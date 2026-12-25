@@ -6,7 +6,8 @@
 // WHAT IS SENT:
 //   owner.needed           a count only: no text, task id, title, file name or path.
 //   with NTFY_QUESTION_TEXT=on, each new question as a ping of its own instead: its text, its choices and the recommendation.
-//                          A count then comes only when a text could not be sent.
+//                          A count then comes only when a text could not be sent. The background reader sends the texts, with the
+//                          variables it was started with, so it says in the state file (textOn) that it does. Without that the count is sent.
 // It is off unless you turn it on, since anyone who knows the name of a public topic can read it, and the server keeps it for hours.
 //
 // A TEXT THAT WAS NOT SENT is kept in .ravenseat/ntfy/state.json (git ignores the folder) and comes with the next question. It is dropped
@@ -49,7 +50,7 @@ export function topicUrl(value) {
     return null;
   }
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
-  if (u.username || u.password) return null;
+  if (u.username || u.password || !u.pathname.replace(/\//g, '')) return null; // without a path there is no topic
   return u.protocol === 'https:' || (u.protocol === 'http:' && local) ? u.href : null;
 }
 
@@ -140,7 +141,7 @@ async function sendCount(ctx, e) {
 /**
  * waiting: the texts that are not sent: { about, text, tries }. seen: the ids of the events that were taken, since a batch that failed comes
  * again. until: nothing is sent before this time. fails: the runs in a row that left a text. mark: a hash of the topic's address that until,
- * fails and tries are for: with another address they start again.
+ * fails and tries are for: with another address they start again. textOn: the background reader sends the texts.
  */
 function readState(file, url) {
   let s = null;
@@ -151,7 +152,7 @@ function readState(file, url) {
   }
   const list = (v) => (Array.isArray(v) ? v : []);
   const waiting = list(s?.waiting).filter((x) => isMap(x) && typeof x.text === 'string');
-  const state = { waiting, seen: list(s?.seen), until: Number(s?.until) || 0, fails: Number(s?.fails) || 0, mark: s?.mark ?? null };
+  const state = { waiting, seen: list(s?.seen), until: Number(s?.until) || 0, fails: Number(s?.fails) || 0, mark: s?.mark ?? null, textOn: s?.textOn === true };
   const mark = url && createHash('sha256').update(url).digest('hex').slice(0, 16);
   if (!mark || mark === state.mark) return state;
   return { ...state, waiting: waiting.map((x) => ({ ...x, tries: 0 })), until: 0, fails: 0, mark };
@@ -243,14 +244,15 @@ async function takeBatch(ctx, events, on, { file, rename, sleep }) {
     saved = text;
   };
   if (!on) {
-    Object.assign(state, { waiting: [], fails: 0 }); // the setting was turned off: what waits is not sent either
+    Object.assign(state, { waiting: [], fails: 0, textOn: false }); // the setting was turned off: what waits is not sent either
     await ctx.save(state);
     return { code: 0 };
   }
+  state.textOn = true;
   takeEvents(state, events);
   await ctx.save(state);
   let line = null;
-  if (state.waiting.length && !ctx.url) line = `ntfy: ${ENV_TOPIC} is not set where the queue runs, or it is not a topic name or an https URL. Nothing was sent.`;
+  if (state.waiting.length && !ctx.url) line = `ntfy: ${ENV_TOPIC} is not set where the queue runs, or it is not a topic name or an https URL. Set it, and restart the background reader (see plugins.md).`;
   else if (state.waiting.length && ctx.now() < state.until) line = 'ntfy: ntfy asked to wait, so the text of a question is not sent yet. It comes with the first new question after that.';
   else {
     const f = await sendTexts(ctx, state);
@@ -286,7 +288,7 @@ export async function run(e, { env = process.env, dir = env.RAVENSEAT_PLUGIN_DIR
         state = null; // it says nothing about the texts, so the count is sent
       }
       if (state && now() < state.until) return note('ntfy asked to wait, so no count sent');
-      const left = !state || (state.waiting.length > 0 && state.fails >= TRIES);
+      const left = !state?.textOn || (state.waiting.length > 0 && state.fails >= TRIES);
       if (!left) return note(`${ENV_TEXT} is on, so each question comes as a ping of its own; no count sent`);
     }
     return sendCount(ctx, e);
