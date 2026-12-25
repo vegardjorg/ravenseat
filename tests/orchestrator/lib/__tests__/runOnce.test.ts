@@ -241,6 +241,7 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
       at('BOTH', { code: 'owner-question' }, { waiting_on: ['Q-OLD', 'Q1'] }),
       at('TRACK', { code: 'track-question', registered: ['Q-OLD', 'Q2'] }),
       at('FREE', { code: 'track-question', registered: ['Q-OLD'], unfilled: 1 }),
+      at('HAND', { code: 'owner-question' }), // set by hand, no question: resume would leave it open
       at('SECRET', { code: 'secret-found', note: 'lib/a.ts:3' }, { waiting_on: ['Q1'] }),
       at('RED', { code: 'gate-red' }, { waiting_on: ['Q1'] }),
     ];
@@ -249,6 +250,7 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
       expect.stringMatching(/^open blocker owner-question; .* resolve Q1 --answer "\.\.\."$/),
       expect.stringMatching(/^open blocker track-question; .* resolve Q2 --answer "\.\.\."$/),
       expect.stringMatching(/^open blocker track-question; .* resume FREE --reason context --answer "\.\.\."$/),
+      expect.stringMatching(/^open blocker owner-question; .* unblock HAND$/),
       expect.stringMatching(/^open blocker secret-found \(lib\/a\.ts:3\); .* resume SECRET --reason fix$/),
       expect.stringMatching(/^open blocker gate-red; .* unblock RED$/),
     ]);

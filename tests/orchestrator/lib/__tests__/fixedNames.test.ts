@@ -86,6 +86,21 @@ describe('short names on a FIXED line (FRIC-FIXED-1)', () => {
       expect(await closes(o, `${GREEN}\n${line}`), line).toEqual({ closed: [], left: [] });
   });
 
+  it('a key named once as fixed and once with a doubt stays open, as the printed line says; a clear note beside it changes nothing', async () => {
+    const { fixedKeys } = await cli();
+    const why = 'its note holds more than places (file:line)';
+    const key = D('L1');
+    const exact = `${GREEN}\nFIXED: ${key}`;
+    expect(await closes(task(item(key)), `${exact}\nFIXED: ${key} (partly)`)).toEqual({ closed: [], left: [`${key.toLowerCase()}: ${why}`] });
+    expect(await closes(task(item(key)), `${exact}\nFIXED: L1 (partly)`)).toEqual({ closed: [], left: [`l1: ${why}`] });
+    // The owner is not told it is answered either (ownFixedKeys reads the same list).
+    expect(fixedKeys(`${exact}, ${D('L2')}\nFIXED: ${key} (partly)`)).toEqual([D('L2').toLowerCase()]);
+    expect(await closes(task(item(key)), `${exact}\nFIXED: ${key} (demo.js:90)`)).toEqual({ closed: [key], left: [] });
+    // Another reviewer's item: the exact key closes it, so no line says that it stays open.
+    const other = 'reviewer#1:L1';
+    expect(await closes(task(item(other)), `${GREEN}\nFIXED: ${other}\nFIXED: ${other} (demo.js:90)`)).toEqual({ closed: [other], left: [] });
+  });
+
   it('a report of an older commit, of round 1 or that is not green closes nothing, nor does a name for a late finding', async () => {
     const o = task(item(D('L1')));
     const line = 'FIXED: L1 (demo.js:90)';
