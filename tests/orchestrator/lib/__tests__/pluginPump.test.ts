@@ -486,6 +486,50 @@ describe('a push a plugin asked for is part of its run', () => {
   });
 });
 
+describe('a refusal at each look of a plugin on a timer (JIRA-LINES-REST-1)', () => {
+  /** The lines in hooks.log after one failed look for each of these lines. */
+  const logged = async (lines: string[]) => {
+    const p = project({ jira: ['gate.*'] });
+    const dir = path.join(p.root, '.ravenseat', 'hooks', 'jira');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'index.mjs'), '');
+    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'jira', version: '1.0.0', title: 'jira', run: ['node', 'index.mjs'], events: ['gate.*'], needs: ['poll'], poll: 300 }));
+    fs.writeFileSync(p.log, '');
+    const pump = p.pump();
+    for (const line of lines) {
+      p.answer = () => ({ ...FAIL, tail: [`jira: ${line}`] });
+      p.now += 5 * 60_000;
+      pump.tick();
+      await pump.settle();
+    }
+    expect(p.sent).toHaveLength(lines.length);
+    return fs.readFileSync(path.join(p.folder, 'hooks.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).stderr.replace(/^jira: /, ''));
+  };
+  /** The real refusal of a held lock. */
+  const held = (pid: number, ageMs: number, waitedMs: number) =>
+    QL.heldMessage({ folder: '/q', waitedMs, verdict: { holderAlive: true }, state: { ageMs, tokens: [{ owner: { pid, hostname: 'box', started: new Date(START + ageMs).toISOString(), nonce: 'n' } }] } });
+
+  it('one that differs only in a wait time or a process number is logged once', async () => {
+    const locks = [held(4242, 12_000, 10_000), held(4242, 312_000, 11_000), held(977, 5_000, 10_000)];
+    expect(locks[0]).toMatch(/tried for 10 s.*pid 4242 on box.*for 12 s now/);
+    // Longer than hooks.log keeps (300), and as a plugin quotes it (200): the numbers move the end of the line.
+    expect(Math.min(...locks.map((l) => l.length))).toBeGreaterThan(300);
+    expect(await logged(locks)).toHaveLength(1);
+    expect(await logged(locks.map((l) => `ENG-1 failed: ${l.slice(0, 200)}`))).toHaveLength(1);
+    const waits = ['30 s', '5 seconds', '1.5 min', '2 minutes', '250ms', '1 hour'].map((t) => `it asks to wait ${t}, then again`);
+    expect(await logged(waits)).toEqual([waits[0]]);
+  });
+
+  it('one with another issue key, status code or count is logged as new', async () => {
+    const lines = ['ENG-1 was refused: HTTP 500', 'ENG-2 was refused: HTTP 500', 'ENG-2 was refused: HTTP 503', '3 issues wait', '4 issues wait', 'ENG-3 s was refused', 'ENG-4 s was refused'];
+    expect(await logged(lines)).toEqual(lines);
+    const lock = held(4242, 12_000, 10_000);
+    expect(await logged([`ENG-1: ${lock}`, `ENG-2: ${lock}`, `ENG-2: HTTP 500 ${lock}`, `ENG-2: HTTP 503 ${lock}`])).toHaveLength(4);
+    const long = 'x '.repeat(110); // without a part that changes a long line counts whole
+    expect(await logged([`${long}HTTP 500`, `${long}HTTP 503`])).toHaveLength(2);
+  });
+});
+
 describe('failure paths', () => {
   it('five failed batches in a row pause only that plugin, with the reason in the list', async () => {
     const p = project({ bad: ['*'], good: ['*'] });
