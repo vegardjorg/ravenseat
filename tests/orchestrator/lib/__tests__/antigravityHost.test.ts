@@ -559,6 +559,25 @@ describe('an Antigravity session records no other client as the host', () => {
     ]);
   });
 
+  it('a cd to a folder named ravenseat, and a variable before a word that is also a queue command, pass while no host is recorded', async () => {
+    record(null);
+    await passes([
+      'cd C:/x/ravenseat && npm test', 'cd C:/x/ravenseat', 'cd "C:/my work/ravenseat" && git status', 'cd C:\\x\\ravenseat; npm test', 'cd /d C:\\x\\ravenseat && npm test', 'Set-Location ../ravenseat; git status', 'cd C:/x/ravenseat && ravenseat show',
+      'eslint $dir test', 'python "$file" test',
+    ]);
+    // The push guard asks about a write to a target it cannot read, in every session; that answer is not this rule's.
+    for (const line of ['cp "$src" test', 'mv $a run', 'mkdir -p $dir test', 'Copy-Item $src test']) expect((await top(line)).reason ?? '', line).not.toMatch(/host-guard/);
+  });
+
+  it('a cd to that folder opens nothing else on the line, and a program that starts another is still asked', async () => {
+    record(null);
+    await refused([
+      'cd C:/x/ravenseat && ravenseat fill', 'cd C:/x/ravenseat; ./ravenseat fill', 'cd C:/x/ravenseat && node queue.mjs fill', 'cd C:/x/ravenseat && $cli fill', 'cd "$(ravenseat fill)"', 'cd (ravenseat fill)', 'cd `ravenseat fill`', 'cd ravenseat ravenseat fill',
+      'echo ";cd " && ravenseat fill && echo " "', 'cp "$src" test; $cli fill', 'cp "$src" test && ravenseat fill',
+      'sudo $cli fill', 'timeout 60 $cli fill', 'time $cli fill', 'if true; then $cli fill; fi', 'pnpm dlx $cli fill', 'find . -exec $cli fill {} +', 'cross-env A=1 $cli fill', 'corepack pnpm exec $cli fill', 'call %CLI% fill', 'case a in a) $cli fill;; esac', 'bash $dir fill', '$run x $cli fill',
+    ]);
+  });
+
   it('a claim with a word the shell builds is refused', async () => {
     for (const line of [`${PULSE} --host $h`, 'ravenseat orchestrator $p --host claude', 'ravenseat orchestrator $p', 'ravenseat $c --host claude', 'ravenseat $c', 'ravenseat orchestrator "pu"lse --host claude', 'ravenseat @a', "ravenseat orchestrator ('pul'+'se')"]) {
       expect((await top(line)).decision, line).toBe('deny');
@@ -589,7 +608,7 @@ describe('an Antigravity session records no other client as the host', () => {
 
   it('they are refused beside a claim, another session name or another queue, also with this session recorded', async () => {
     await refused(RECORDS.flatMap((line) => [`${line} --host claude`, `${line} --host=claude`, `${line} --session new`, `RAVENSEAT_HOST=claude ${line}`, `QUEUE_SESSION=new ${line}`]));
-    await refused(['cd ../other && ravenseat fill', 'cd C:/other && ravenseat fill', 'cd src/../.. && ravenseat fill', 'ravenseat fill --ho"st" claude','Set-Location ..; ravenseat fill', 'QUEUE_FOLDER=x ravenseat fill', '$env:QUEUE_ROOT = "x"; ravenseat fill', 'ravenseat orchestrator stop; ravenseat fill', 'env -C ../other ravenseat fill']);
+    await refused(['cd ../other && ravenseat fill', 'cd C:/other && ravenseat fill', 'cd src/../.. && ravenseat fill', 'ravenseat fill --ho"st" claude','Set-Location ..; ravenseat fill', 'QUEUE_FOLDER=x ravenseat fill', '$env:QUEUE_ROOT = "x"; ravenseat fill', 'ravenseat orchestrator stop; ravenseat fill', 'ravenseat orchestrator --json stop; ravenseat fill', 'env -C ../other ravenseat fill']);
     await refused(['ravenseat fill'], hostWith({}, { env: { QUEUE_SESSION: 'new' } }));
     await passes(['ravenseat fill'], hostWith({}, { env: { QUEUE_SESSION: 'prove' } }));
   });
