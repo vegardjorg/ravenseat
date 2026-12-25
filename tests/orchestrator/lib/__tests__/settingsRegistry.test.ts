@@ -8,6 +8,7 @@
 // explanation, a full-only row without its reason, or a row that weakens a guard without the three warning texts.
 // =============================================================
 import { describe, it, expect } from 'vitest';
+import * as GEN from '../../../../scripts/gen-config-docs.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
@@ -693,6 +694,139 @@ describe('the config table in queue.md follows the registry (step 11)', () => {
   it('guide.md and full-mode.md link the table', () => {
     for (const f of ['guide.md', 'full-mode.md'])
       expect(fs.readFileSync(path.join(docs, f), 'utf8'), f).toMatch(/\]\(queue\.md#configuration\)/);
+  });
+});
+
+// The tables are written by scripts/gen-config-docs.mjs. Each case starts from the real doc and the real settings, so it is
+// also red when the doc is out of step (scripts/__tests__/precheckRegisters.test.mjs asks that of every case here).
+describe('the settings tables in configuration.md are generated (scripts/gen-config-docs.mjs)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const fs = require('node:fs');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const path = require('node:path');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any
+  const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js') as any;
+  const doc = fs
+    .readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'docs', 'queue', 'configuration.md'), 'utf8')
+    .replace(/\r\n/g, '\n') as string;
+  const model = (settings = ROWS, standard = QC.STANDARD) =>
+    GEN.modelFrom({ R: { ...R, SETTINGS: settings }, QC: { ...QC, STANDARD: standard }, SV });
+  const START = '<!-- settings-table:public-project:start -->';
+  /** `text` with its one `from` replaced, so a sample that no longer fits the doc fails here. */
+  const swap = (text: string, from: string, to: string) => {
+    expect(text.split(from), from).toHaveLength(2);
+    return text.replace(from, () => to);
+  };
+  /** The command on a doc in memory: its exit code, what it said and what it wrote. */
+  const run = (text: string, args: string[] = []) => {
+    const said: string[] = [];
+    const wrote: string[] = [];
+    const fsImpl = { readFileSync: () => text, writeFileSync: (_f: unknown, t: string) => wrote.push(t) };
+    const say = (l: string) => said.push(l);
+    const code = GEN.main(args, { fsImpl, model, say, fail: say });
+    return { code, said: said.join('\n'), wrote };
+  };
+
+  it('configuration.md is in step with the code (else run: node scripts/gen-config-docs.mjs)', () => {
+    expect(GEN.problems(doc, model())).toEqual([]);
+    // On macOS two load defaults are empty in the code; the doc keeps the value of the other systems.
+    const loadGuard = { ...QC.STANDARD.loadGuard, minFreeMemoryPct: null, allSlotsFreeMemoryPct: null };
+    const mac = GEN.modelFrom({ R, QC: { ...QC, STANDARD: { ...QC.STANDARD, loadGuard } }, SV, platform: 'darwin' });
+    expect(GEN.problems(doc, mac)).toEqual([]);
+    expect(GEN.updated(doc, mac).text).toBe(doc);
+  });
+
+  it('running it twice changes nothing the second time', () => {
+    const first = run(swap(doc, '| `largeFileMb` | `5` |', '| `largeFileMb` | about `4` |'));
+    expect(first.code).toBe(0);
+    expect(first.wrote).toHaveLength(1);
+    // The odd text in the cell is kept as a note.
+    expect(first.wrote[0]).toContain('| `largeFileMb` | `5` (about `4`) |');
+    expect(run(first.wrote[0])).toMatchObject({ code: 0, wrote: [] });
+    expect(run(doc)).toMatchObject({ code: 0, wrote: [] });
+  });
+
+  it('the check fails and names the setting when a default differs, in the table or in the code, and writes nothing', () => {
+    expect(run(doc, ['--check']).code).toBe(0);
+    const old = run(swap(doc, '| `largeFileMb` | `5` |', '| `largeFileMb` | `4` |'), ['--check']);
+    expect(old).toMatchObject({ code: 1, wrote: [] });
+    expect(old.said).toContain('- largeFileMb: the default is `5` in the code, `4` in the table');
+    // In a row with more settings only the one that differs is named; the lite default counts too.
+    const code = { ...QC.STANDARD, issues: { ...QC.STANDARD.issues, onPush: 'close' }, gateQueue: { ...QC.STANDARD.gateQueue, agingMin: 11 } };
+    expect(GEN.problems(doc, model(ROWS, code))).toEqual([
+      'issues.onPush: the default is `close` in the code, `off` in the table',
+      'gateQueue.agingMin: the default is `11` in the code, `10` in the table',
+    ]);
+    const lite = ROWS.map((r) => (r.key === 'dependencyFiles' ? { ...r, defaultByMode: { lite: 'off', full: 'stop' } } : r));
+    expect(GEN.problems(doc, model(lite))).toEqual([
+      'dependencyFiles: the default is `stop` (Lite mode: `off`) in the code, `stop` (Lite mode: `warn`) in the table',
+    ]);
+  });
+
+  it('text outside the markers is never changed, and the tables come back as they were', () => {
+    const mark = /(<!-- settings-table:\S+:start -->)[^]*?(<!-- settings-table:\S+:end -->)/g;
+    const outside = (t: string) => t.replace(mark, '$1$2');
+    const text = `| \`mode\` | \`x\` | outside | Basic |\n${doc}\n  odd   text | \`a\` |  \n`;
+    const next = GEN.updated(swap(text, '| `largeFileMb` | `5` |', '| `largeFileMb` | `4` |'), model()).text;
+    expect(outside(next)).toBe(outside(text));
+    expect(next).toBe(text);
+  });
+
+  it('a marker that is missing, doubled, out of order or for no table: it stops and writes nothing', () => {
+    expect(run(doc).code).toBe(0);
+    const end = START.replace(':start', ':end');
+    const broken: [string, RegExp][] = [
+      [swap(doc, START, ''), /public-project:start --> is missing/],
+      [swap(doc, end, ''), /public-project:end --> is missing/],
+      [swap(doc, START, `${START}\n${START}`), /public-project:start --> is doubled/],
+      [swap(swap(doc, START, 'x'), end, `${end}${START}`), /markers of public-project are out of order/],
+      [`${doc}\n${START.replace('project', 'gone')}`, /public-gone:start --> is for a table with no settings/],
+      [swap(doc, START, `${START}\nA line of text.`), /no settings row with four cells: A line of text/],
+      [swap(doc, START, `${START}\n| \`mode\` | \`full\` | twice | Basic |`), /mode: in the tables twice/],
+    ];
+    for (const [text, why] of broken) {
+      for (const args of [[], ['--check']]) {
+        const r = run(text, args);
+        expect(r, String(why)).toMatchObject({ code: 1, wrote: [] });
+        expect(r.said).toMatch(why);
+      }
+    }
+    expect(run(doc, ['--chek'])).toMatchObject({ code: 1, wrote: [] });
+  });
+
+  it('a setting without a description: the check names it, and the text comes from the registry or it stops', () => {
+    const line = doc.split('\n').find((l) => l.startsWith('| `largeFileMb` |')) as string;
+    const row = ROWS.find((r) => r.key === 'largeFileMb') as Row;
+    const empty = swap(doc, line, '| `largeFileMb` | `5` |  | Advanced |');
+    expect(GEN.problems(empty, model())).toEqual(['largeFileMb: no description in the table']);
+    expect(GEN.updated(empty, model()).text).toBe(swap(doc, line, `| \`largeFileMb\` | \`5\` | ${row.explanation} | Advanced |`));
+    const bare = model(ROWS.map((r) => (r.key === 'largeFileMb' ? { ...r, explanation: '' } : r)));
+    const without = swap(doc, `${line}\n`, '');
+    expect(GEN.problems(without, bare)).toEqual(['largeFileMb: no row in the table internal-project, and no description in the registry']);
+    expect(() => GEN.updated(without, bare)).toThrow(/^largeFileMb: no description/);
+  });
+
+  it('a new setting gets a row, a setting that is gone loses its row and its text is printed, a moved one keeps its text', () => {
+    const line = doc.split('\n').find((l) => l.startsWith('| `largeFileMb` |')) as string;
+    const text = line.split(' | ')[2];
+    const added = GEN.updated(swap(doc, `${line}\n`, ''), model()).text;
+    expect(added).toMatch(/\| `largeFileMb` \| `5` \| .+ \| Advanced \|\n\n<!-- settings-table:internal-project:end -->/);
+    const gone = model(ROWS.filter((r) => r.key !== 'largeFileMb'));
+    expect(GEN.problems(doc, gone)).toEqual(['largeFileMb: in the table, but no setting in the registry']);
+    expect(GEN.updated(doc, gone)).toEqual({ text: swap(doc, `${line}\n`, ''), removed: [`largeFileMb: ${text}`] });
+    const moved = model(ROWS.map((r) => (r.key === 'largeFileMb' ? { ...r, category: 'load' } : r)));
+    expect(GEN.problems(doc, moved)).toEqual(['largeFileMb: belongs in the table internal-load, is in internal-project']);
+    const next = GEN.updated(doc, moved).text;
+    expect(next).toContain(`${line}\n`);
+    expect(GEN.problems(next, moved)).toEqual([]);
+  });
+
+  it('Windows line endings: no false difference, and they are kept', () => {
+    const crlf = doc.replace(/\n/g, '\r\n');
+    expect(run(crlf, ['--check'])).toMatchObject({ code: 0, wrote: [] });
+    expect(run(crlf)).toMatchObject({ code: 0, wrote: [] });
+    const fixed = run(swap(crlf, '| `largeFileMb` | `5` |', '| `largeFileMb` | `4` |'));
+    expect(fixed.wrote).toEqual([crlf]);
   });
 });
 
