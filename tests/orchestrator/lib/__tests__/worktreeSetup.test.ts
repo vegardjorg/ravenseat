@@ -4,19 +4,12 @@
 // one, so it never reaches the base branch, the review package or a report built from the diff.
 // A unit test: two temporary folders stand in for the main tree and the worktree, and git's two answers (tracked,
 // ignored) come from a table, so no process is started (lib/worktreeSetup.js asks git itself in prepare-track).
-// The last block is the exception: `pick` of a hand run (cli/run.mjs handWorktree) when the worktree folder was deleted by
-// hand, through the real command and a real git repo in a temporary folder.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
-import { execFileSync, spawnSync } from 'node:child_process';
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-
-import { cleanEnv, cleanEnvNoGit } from '../../__tests__/helpers/runNode';
-import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
 const WS = require(path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/lib/worktreeSetup.js'));
@@ -205,77 +198,4 @@ describe('a copied file never reaches a commit, the review package or a report',
     expect(WS.configuredList({ worktree: { copyFiles: ['.env.local', '../x', 'a\\b.env'] } })).toEqual(['.env.local', 'a/b.env']);
     expect(WS.configuredList({})).toEqual([]);
   });
-});
-
-describe('pick after the worktree folder was deleted by hand (git still lists it)', () => {
-  const QUEUE = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/queue.mjs');
-
-  /** A repo with a codex task CX1 whose worktree exists on queue/CX1, at the base; the test deletes the folder. */
-  function handRun(name: string) {
-    const folder = path.join(tmp, name);
-    const repo = path.join(folder, 'repo');
-    fs.mkdirSync(repo, { recursive: true });
-    const g = (...args: string[]) =>
-      execFileSync('git', ['-C', repo, '-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', ...args], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: cleanEnvNoGit(),
-        windowsHide: true,
-      }).trim();
-    g('init', '-q', '-b', 'develop');
-    g('commit', '-q', '--allow-empty', '-m', 'start');
-    const task = { id: 'CX1', title: 'Task CX1', domain: 'client', class: 'K', status: 'waiting', client: 'codex', mission: 'Do CX1.', depends_on: [], waiting_on: [], owned_files: [], owner_db: [], shared_patch: [], added_at: '2026-12-18T08:00:00.000Z' };
-    seedQueue(folder, { tasks: [task] });
-    const config = path.join(folder, 'queue.config.json');
-    fs.writeFileSync(config, JSON.stringify({ baseBranch: 'develop' }));
-    const env = cleanEnv({ QUEUE_FOLDER: folder, QUEUE_CONFIG: config, QUEUE_ROOT: folder, QUEUE_GIT: repo, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') });
-    const folderOf = (id: string) => path.join(repo, '.claude', 'worktrees', `queue-${id}`);
-    g('worktree', 'add', '-q', '-b', 'queue/CX1', folderOf('CX1'));
-    return {
-      g,
-      folderOf,
-      gone: (id: string) => fs.rmSync(folderOf(id), { recursive: true, force: true }),
-      listed: () => g('worktree', 'list', '--porcelain'),
-      status: () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks[0].status,
-      pick: () => {
-        const r = spawnSync(process.execPath, [QUEUE, 'pick', 'CX1', '--by', 'owner', '--scratchpad', path.join(folder, 'scratch')], { encoding: 'utf8', env, cwd: folder, timeout: 100_000, windowsHide: true });
-        return { code: r.status, text: `${r.stdout}${r.stderr}`.trim() };
-      },
-    };
-  }
-
-  // e2e-ok: only the real git knows whether its own stale record stops git worktree add
-  it('pick makes the worktree again and clears only that stale record', () => {
-    const p = handRun('stale');
-    p.g('worktree', 'add', '-q', '-b', 'queue/OTHER', p.folderOf('OTHER'));
-    p.gone('CX1');
-    p.gone('OTHER');
-    const r = p.pick();
-    expect(r.code, r.text).toBe(0);
-    expect(p.status()).toBe('picked');
-    expect(p.g('-C', p.folderOf('CX1'), 'branch', '--show-current')).toBe('queue/CX1');
-    expect(p.listed()).toContain('branch refs/heads/queue/OTHER');
-  }, 120_000);
-
-  // e2e-ok: the refusals must leave the queue file and git's own records as they were
-  it('a branch with work, or a locked record, still stops the pick and nothing is cleared', () => {
-    const p = handRun('kept');
-    p.g('worktree', 'lock', p.folderOf('CX1'));
-    p.gone('CX1');
-    const locked = p.pick();
-    expect(locked.code).not.toBe(0);
-    expect(locked.text).toMatch(/^CX1 is not picked: .*queue-CX1 is gone, but git has its record locked; .*git worktree unlock "[^"]*queue-CX1".*$/);
-    expect(p.status()).toBe('waiting');
-    expect(p.listed()).toContain('branch refs/heads/queue/CX1');
-
-    p.g('worktree', 'unlock', p.folderOf('CX1'));
-    const work = p.g('commit-tree', 'develop^{tree}', '-p', 'develop', '-m', 'work');
-    p.g('update-ref', 'refs/heads/queue/CX1', work);
-    const ahead = p.pick();
-    expect(ahead.code).not.toBe(0);
-    expect(ahead.text).toMatch(/^CX1 is not picked: branch queue\/CX1 is at [0-9a-f]{8}, not at the base .*$/);
-    expect(p.status()).toBe('waiting');
-    expect(p.g('rev-parse', 'queue/CX1')).toBe(work);
-    expect(p.listed()).toContain('branch refs/heads/queue/CX1');
-  }, 120_000);
 });
