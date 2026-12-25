@@ -6,7 +6,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { autoReceiveArgs, autoReceiveFromStop, autoReceiveIdOf, receiveLockHeld, startAutoReceive, stopReceiveDecision, RECEIVE_SOURCE } from '../../../../plugin/scripts/orchestrator/hook-time.mjs';
+import { autoReceiveArgs, autoReceiveFromStop, autoReceiveIdOf, receiveLockHeld, startAutoReceive, stopReceiveDecision, stopReceiveDeps, RECEIVE_SOURCE } from '../../../../plugin/scripts/orchestrator/hook-time.mjs';
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+const SCR = require('../../../../plugin/scripts/orchestrator/lib/scratchRoots.js');
+const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
+/* eslint-enable @typescript-eslint/no-require-imports */
 
 const DONE = 'RESULT status=DONE branch=queue/T1 head=abc1234 commits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-';
 
@@ -30,6 +35,33 @@ function deps(o: Over = {}) {
 }
 
 const track = { agent: { type: 'ravenseat:track' }, cwd: '/main' };
+
+describe('the report the stop hook reads (SCRATCH-OUT-TEMP)', () => {
+  const TEMP = ['TEMP', 'TMP', 'TMPDIR', 'QUEUE_SCRATCHPAD'] as const;
+  const saved = TEMP.map((k) => process.env[k]);
+  let dir = '';
+  afterEach(() => {
+    TEMP.forEach((k, i) => {
+      if (saved[i] === undefined) delete process.env[k];
+      else process.env[k] = saved[i];
+    });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('a result only in the temp work root is found for a task in the default scratchpad, and the receive gets the scratchpad', () => {
+    dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'stop-report-')));
+    for (const k of ['TEMP', 'TMP', 'TMPDIR'] as const) process.env[k] = dir;
+    delete process.env.QUEUE_SCRATCHPAD;
+    const kept = SCR.defaultScratch(KK.dataFolder());
+    const work = SCR.tempRunFolder({ gitRoot: process.env.QUEUE_GIT ?? KK.config().root });
+    const id = 'STOP-REPORT-1';
+    fs.mkdirSync(path.join(work, id), { recursive: true });
+    fs.writeFileSync(path.join(work, id, 'track-result.md'), DONE);
+    const { report } = stopReceiveDeps() as unknown as { report: (t: object) => { text: string; folder: string } | null };
+    expect(report({ id, scratchpad: kept })).toMatchObject({ text: DONE, folder: path.join(kept, id) });
+    expect(report({ id, scratchpad: path.join(dir, 'named') })).toBeNull();
+  });
+});
 
 describe('autoReceiveFromStop (RECEIVE-STOP-1)', () => {
   it('a track ending with status=DONE under autonomy safe starts one detached receive', () => {

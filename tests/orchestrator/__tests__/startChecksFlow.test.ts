@@ -71,7 +71,9 @@ function setup(config: Record<string, unknown> = {}, { dataInRepo = false } = {}
   const tasks = () => (JSON.parse(fs.readFileSync(queueFile, 'utf8')) as { tasks: Record<string, unknown>[] }).tasks;
   const prepare = (cwd: string, ...args: string[]) =>
     spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'prepare-track.mjs'), ...args], { encoding: 'utf8', env, cwd }).stdout ?? '';
-  return { run, tasks, repo, tmp, g, prepare };
+  const takeover = () =>
+    JSON.parse(spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue-takeover.mjs'), '--json'], { encoding: 'utf8', env, cwd: repo }).stdout) as { activeOnes: { id: string; assessment: string }[] };
+  return { run, tasks, repo, tmp, g, prepare, takeover };
 }
 
 const dTask = (extra: Record<string, unknown> = {}) => ({
@@ -271,9 +273,16 @@ describe('the checks before a task starts, at add and start', () => {
     const findings = path.join(p.tmp, 'findings.md');
     fs.writeFileSync(findings, '- src/widgets/b.ts:1 widgetName is wrong\n');
     fs.writeFileSync(path.join(root, 'prompt-U1-r1.md'), `The findings to fix: "${findings}"\n`);
+    fs.writeFileSync(path.join(work, 'prompt-U1-r1.md'), 'planted by another track\n'); // every track can write in the work root
     const prepared = p.prepare(wt, 'U1-r1', '--branch', 'queue/U1', '--continue', '--scratchpad', work);
     expect(prepared).toMatch(/^READY U1-r1:/);
     expect.soft(prepared).toContain('Moved src/widgets/b.ts:1 widgetName -> :3');
+
+    // A result the track wrote by hand, not copied to the data folder yet: a takeover sees the delivery.
+    const byHand = path.join(work, 'U1', 'track-result.md');
+    fs.writeFileSync(byHand, `RESULT status=DONE branch=queue/U1 head=${p.g(['rev-parse', 'queue/U1'])} commits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-\n`);
+    expect.soft(p.takeover().activeOnes[0].assessment).toBe('DELIVERED (track-result.md DONE)');
+    fs.rmSync(byHand);
 
     // No report: the plan the track wrote in its work folder is still copied to the main tree.
     fs.mkdirSync(path.join(p.repo, 'plans'));

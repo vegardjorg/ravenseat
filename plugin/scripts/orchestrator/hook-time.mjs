@@ -232,16 +232,24 @@ export function startAutoReceive({ id, scratchpad = null, cwd }, { runs, spawnFn
   return logPath;
 }
 
-/** The real facts and the detached start; a test passes its own. */
-function stopReceiveDeps() {
+/** The real facts and the detached start; a test passes its own. Exported for the test of `report`. */
+export function stopReceiveDeps() {
   return {
     // AUTORECEIVE-CWD-1: the child runs in the main checkout. From a track worktree the pulse's receive step returns
     // early (act.mjs fromTrackWorktree), so a SubagentStop whose cwd is a worktree would receive nothing.
     main: () => require('./lib/projectRoot.js').roots().main,
     mode: () => require('./lib/autonomy.js').modeOf(config()),
     queue: () => require('./lib/hookQueueRead.js').queueOf(dataFolder()),
-    report: (task) =>
-      require('./lib/logic/resume.js').findTrackReport(task.id, [task.scratchpad, process.env.QUEUE_SCRATCHPAD].filter(Boolean)).report,
+    // SCRATCH-OUT-TEMP: a task in the default scratchpad has its result in the temp work root until it is copied.
+    report: (task) => {
+      const SCR = require('./lib/scratchRoots.js');
+      const at = { folder: dataFolder(), gitRoot: process.env.QUEUE_GIT ?? config().root };
+      const roots = SCR.withWorkRoot([task.scratchpad, process.env.QUEUE_SCRATCHPAD], at);
+      const { report } = require('./lib/logic/resume.js').findTrackReport(task.id, roots);
+      // The receive gets the scratchpad itself (--scratchpad is the folder's parent), never the work root.
+      const work = SCR.tempRunFolder({ ...at, make: false });
+      return report && { ...report, folder: SCR.moved(report.folder, work, SCR.defaultScratch(at.folder)) ?? report.folder };
+    },
     lockHeld: () => receiveLockHeld(dataFolder()),
     receiving: () => require('./lib/stuckSweep.js').receiveClaimIds(dataFolder()),
     held: (task) => Boolean(require('./lib/logic/base.js').holdOf(task)),

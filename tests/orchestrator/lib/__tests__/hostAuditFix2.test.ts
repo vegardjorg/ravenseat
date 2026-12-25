@@ -85,6 +85,30 @@ describe('clientsByAgent: the client each agent\'s rows name', () => {
   });
 });
 
+describe('the board finds a result in the temp work root (SCRATCH-OUT-TEMP)', () => {
+  const SCR = require('../../../../plugin/scripts/orchestrator/lib/scratchRoots.js');
+  const KEYS = ['TEMP', 'TMP', 'TMPDIR'] as const;
+  const saved = KEYS.map((k) => process.env[k]);
+  afterEach(() => KEYS.forEach((k, i) => {
+    if (saved[i] === undefined) delete process.env[k];
+    else process.env[k] = saved[i];
+  }));
+
+  it('a silent track in the default scratchpad with its result still only in temp is not called silent', () => {
+    for (const k of KEYS) process.env[k] = dir;
+    writeLog([]);
+    const queue = { limits: { silentMin: 20 }, tasks: [task({ scratchpad: SCR.defaultScratch(dir) })] };
+    expect(board().silentNow(queue).map((x: { id: string }) => x.id)).toEqual(['T-1']);
+    const own = path.join(SCR.tempRunFolder({ gitRoot: dir }), 'T-1');
+    fs.mkdirSync(own, { recursive: true });
+    const file = path.join(own, 'track-result.md');
+    fs.writeFileSync(file, 'RESULT status=DONE\n');
+    // Written 40 minutes ago: past the silence limit, so only the result itself can stop the line.
+    for (const f of [file, own]) fs.utimesSync(f, new Date(NOW - 40 * MIN), new Date(NOW - 40 * MIN));
+    expect(board().silentNow(queue)).toEqual([]);
+  });
+});
+
 describe('the board reads a transcript with its row\'s client', () => {
   const denied = (id: string) => ({ [id]: { denied: [{ at: iso(1), tool: 'Bash' }], failed: [] } });
   const setClient = (client: string) => {

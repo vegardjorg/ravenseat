@@ -1495,8 +1495,8 @@ function tidyWorktree(target, o) {
 /**
  * TIDY-SCRATCH-1 (17.12 disk report, owner-approved rule): `ravenseat tidy --scratch` removes old per-task scratch entries.
  * Only entries the queue recorded for a task: inside that task's own recorded scratchpad root (task.scratchpad, the root
- * prepare-track gets), the names <id>/, <id>-r<N>/, rev-<id>/ (folders) and prompt-<id>.md, prompt-<id>-r<N>.md,
- * fix-<id>-r<N>.md (files). Never the root itself (other tasks share it), never a name another known task id owns
+ * prepare-track gets) and, when that is the default one, the temp work root (lib/scratchRoots.js), the
+ * names <id>/, <id>-r<N>/, rev-<id>/ (folders) and prompt-<id>.md, prompt-<id>-r<N>.md, fix-<id>-r<N>.md (files). Never the root itself (other tasks share it), never a name another known task id owns
  * better (the longest matching id wins: prompt-KS-S3-1.md is KS-S3-1's, not KS-S3's), never a link, never an entry of a
  * task with any open record, and only when the task is done or cancelled since more than SCRATCH_MIN_AGE_DAYS: the
  * latest of queue.terminal_since[id], o.done and o.archived_at (no known time keeps it).
@@ -1526,10 +1526,10 @@ function finishedAtMs(o, terminalSince = {}) {
 
 /**
  * The scratch entries tidy --scratch would remove (read only). o: { tasks (the queue with its archive), terminalSince
- * (queue.terminal_since), now, minAgeDays = 7, sizes = true }. Returns [{ task, status, finishedAt, root, path, name,
- * kind, bytes, capped }].
+ * (queue.terminal_since), now, minAgeDays = 7, sizes = true, at (lib/scratchRoots.js; default: this
+ * project's) }. Returns [{ task, status, finishedAt, root, path, name, kind, bytes, capped }].
  */
-function scratchCandidates({ tasks = [], terminalSince = {}, now = Date.now(), minAgeDays = SCRATCH_MIN_AGE_DAYS, sizes = true } = {}) {
+function scratchCandidates({ tasks = [], terminalSince = {}, now = Date.now(), minAgeDays = SCRATCH_MIN_AGE_DAYS, sizes = true, at: scratchAt = null } = {}) {
   const byId = new Map();
   const open = new Set();
   for (const o of Array.isArray(tasks) ? tasks : []) {
@@ -1544,6 +1544,14 @@ function scratchCandidates({ tasks = [], terminalSince = {}, now = Date.now(), m
     if (!patterns.has(id)) patterns.set(id, scratchPatterns(id));
     return patterns.get(id);
   };
+  let where = scratchAt;
+  const rootsOf = (scratch) => {
+    if (!where) {
+      const KK = require('./queueConfig.js');
+      where = { folder: KK.dataFolder(), gitRoot: process.env.QUEUE_GIT ?? KK.config().root };
+    }
+    return require('./scratchRoots.js').withWorkRoot([scratch], where).map((r) => path.resolve(r));
+  };
   const listing = new Map();
   const seen = new Set();
   const out = [];
@@ -1553,35 +1561,36 @@ function scratchCandidates({ tasks = [], terminalSince = {}, now = Date.now(), m
     if (typeof o.scratchpad !== 'string' || !o.scratchpad.trim()) continue;
     const at = finishedAtMs(o, terminalSince);
     if (at == null || now - at <= days * DAY_MS) continue;
-    const root = path.resolve(o.scratchpad.trim());
-    if (path.parse(root).root === root) continue; // a drive root is never a scratchpad root
-    if (!listing.has(root)) {
-      try {
-        listing.set(root, fs.readdirSync(root));
-      } catch {
-        listing.set(root, []); // error-ignored: the root is gone, so nothing of it is left to remove
-      }
-    }
     const longer = ids.filter((y) => y.length > id.length && y.startsWith(id));
-    for (const name of listing.get(root)) {
-      const hit = patternsOf(id).find(([re]) => re.test(name));
-      if (!hit) continue;
-      if (longer.some((y) => patternsOf(y).some(([re]) => re.test(name)))) continue;
-      const p = path.join(root, name);
-      if (linkType(p) !== hit[1] || seen.has(p.toLowerCase())) continue;
-      seen.add(p.toLowerCase());
-      let size = { bytes: 0, capped: false };
-      if (sizes) {
-        if (hit[1] === 'folder') size = folderSize(p);
-        else {
-          try {
-            size = { bytes: fs.lstatSync(p).size, capped: false };
-          } catch {
-            // error-ignored: a file that vanished counts as 0 B
-          }
+    for (const root of rootsOf(o.scratchpad.trim())) {
+      if (path.parse(root).root === root) continue; // a drive root is never a scratchpad root
+      if (!listing.has(root)) {
+        try {
+          listing.set(root, fs.readdirSync(root));
+        } catch {
+          listing.set(root, []); // error-ignored: the root is gone, so nothing of it is left to remove
         }
       }
-      out.push({ task: id, status: o.status, finishedAt: new Date(at).toISOString(), root, path: p, name, kind: hit[1], ...size });
+      for (const name of listing.get(root)) {
+        const hit = patternsOf(id).find(([re]) => re.test(name));
+        if (!hit) continue;
+        if (longer.some((y) => patternsOf(y).some(([re]) => re.test(name)))) continue;
+        const p = path.join(root, name);
+        if (linkType(p) !== hit[1] || seen.has(p.toLowerCase())) continue;
+        seen.add(p.toLowerCase());
+        let size = { bytes: 0, capped: false };
+        if (sizes) {
+          if (hit[1] === 'folder') size = folderSize(p);
+          else {
+            try {
+              size = { bytes: fs.lstatSync(p).size, capped: false };
+            } catch {
+              // error-ignored: a file that vanished counts as 0 B
+            }
+          }
+        }
+        out.push({ task: id, status: o.status, finishedAt: new Date(at).toISOString(), root, path: p, name, kind: hit[1], ...size });
+      }
     }
   }
   return out;

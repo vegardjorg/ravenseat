@@ -95,6 +95,25 @@ describe('the work folders of the tracks', () => {
   });
 });
 
+describe('where the prompt of a round is read', () => {
+  const data = path.join(tmp, 'data');
+  const at = { folder: data, gitRoot: path.join(tmp, 'repo'), tmpdir: tmp, uid: null };
+  const main = path.join(data, 'mission', 'tracks');
+
+  it('only the data folder when the root is the temp work root, where every track can write', () => {
+    expect(SCR.promptRoots(SCR.tempRunFolder(at), null, at)).toEqual([main]);
+  });
+
+  it('only the data folder when the task has the default scratchpad saved, also for a work root with a random name', () => {
+    expect(SCR.promptRoots(path.join(tmp, 'queue-track-Ab12'), main, at)).toEqual([main]);
+  });
+
+  it('a named scratchpad first, as before', () => {
+    expect(SCR.promptRoots(TEMP_SCRATCH, TEMP_SCRATCH, at)).toEqual([TEMP_SCRATCH, main]);
+    expect(SCR.promptRoots(TEMP_SCRATCH, undefined, at)).toEqual([TEMP_SCRATCH, main]);
+  });
+});
+
 describe('the copy of a result in the data folder', () => {
   const kept = path.join(tmp, 'kept');
   const from = path.join(tmp, 'work');
@@ -138,8 +157,15 @@ describe('the copy of a result in the data folder', () => {
     expect(SCR.keepCopies([path.join(from, 'C', 'track-result.md')], { id: 'C', from, to: kept })[0]).toContain('not a plain file');
   });
 
-  it('is made only of the two result files in the task\'s own folder: a path a track names is never copied over another file there', () => {
-    const others = ['prompt-V.md', 'track-result.md', 'V/track-result.md', 'V/handover.md', 'rev-V/track-result.md', 'W/prompt-V.md', 'W/judgement.json', 'W2/track-result.md', 'W-r/track-result.md', 'W-r1x/track-result.md', 'W-rest/handover.md'];
+  it('is made of a report under its old name too, which the readers still accept', () => {
+    const file = written('O/report.md', 'RESULT old\n');
+    expect(SCR.keepCopies([file], { id: 'O', from, to: kept })).toEqual([]);
+    expect(read('O/report.md')).toBe('RESULT old\n');
+    expect(RS.findTrackReport('O', [kept]).report.text).toBe('RESULT old\n');
+  });
+
+  it('is made only of the result files in the task\'s own folder: a path a track names is never copied over another file there', () => {
+    const others = ['prompt-V.md', 'track-result.md', 'V/track-result.md', 'V/handover.md', 'rev-V/track-result.md', 'W/prompt-V.md', 'W/judgement.json', 'W2/track-result.md', 'W-r/track-result.md', 'W-r1x/track-result.md', 'W-rest/handover.md', 'V/report.md'];
     for (const rel of others) {
       fs.mkdirSync(path.dirname(path.join(kept, ...rel.split('/'))), { recursive: true });
       fs.writeFileSync(path.join(kept, ...rel.split('/')), 'theirs\n');
