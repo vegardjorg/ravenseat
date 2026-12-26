@@ -199,6 +199,10 @@ describe('errorLines and precheckLines', () => {
   });
   it('a line with a pass mark and a fail mark is kept; passing titles in every form are not', () => {
     for (const mixed of ['✓ 5 passed ✗ 1 failed', '✔ 5 passed ✖ 1 failed', '✓ a × b failed', '✓ 5 passed, 1 failed', 'ok 3 - 12 passed, 10 failed', 'PASS a.test.js, FAIL b.test.js']) expect(errorLines(`${mixed}\nthe end`)).toEqual([mixed]);
+    const counts = ['✓ 5 passed, 1 test failed', 'PASS a.test.js failed: 1', 'PASS a.test.js 3 errors', 'ok 3 - suite, Errors: 2', '▶ suite, 1 error', '✔ done, 2 test files failed', '✓ lint, 2 failures', 'PASS a.test.js failed tests = 10'];
+    expect(counts.filter((l) => errorLines(`${l}\nthe end`).join('\n') !== l)).toEqual([]);
+    const zero = ['✓ 5 passed, 0 tests failed', 'PASS a.test.js failed: 0', 'PASS a.test.js 0 errors', '✔ no error (1.2ms)', '✓ exits 1 on error', '✓ a 404 error is shown', 'ok 3 errors are listed'];
+    expect(errorLines([...zero, 'not ok 4 - the failed one'].join('\n'))).toEqual(['not ok 4 - the failed one']);
     const green = ['ok 3 - a failed read is said', '    ok 1 - expected error', 'PASS src/failed.test.js', '▶ a failing file', '✓ no error', '✔ no error', '✓ 5 passed, 0 failed'];
     expect(errorLines([...green, 'not ok 4 - the failed one'].join('\n'))).toEqual(['not ok 4 - the failed one']);
   });
