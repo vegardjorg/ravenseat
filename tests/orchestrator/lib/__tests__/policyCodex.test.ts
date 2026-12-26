@@ -125,8 +125,11 @@ describe('AC1, AC2: with documented payloads each of these is a deny, never an a
     await denied('Bash', { command: 'echo x > hooks.json', workdir: codexHome() }, /Hook guard/);
     await denied('mcp__fs__write_file', { path: '.codex/hooks.json', content: 'x' }, /Hook guard/);
     await lines(['ravenseat setup --client codex --undo x --apply', 'ravenseat setup --client codex --apply', 'ravenseat heavy -- ravenseat setup --client codex --apply', 'ravenseat setup --client codex --ap"ply"'], /setup|own terminal/);
+    // By the rule both clients share (policyAntigravity.js changesSetup, HOST-UNDO-1).
+    await lines(['ravenseat setup --settings', 'ravenseat setup --claude-md', 'ravenseat setup --overwrite', 'ravenseat setup --update', 'ravenseat setup --upgrade', 'node scripts/orchestrator/setup.mjs --update'], /setup-guard: .*Codex session|a queue agent only/);
     await passes('Bash', { command: 'cat .codex/config.toml' });
     await passes('Bash', { command: 'ravenseat setup --client codex' });
+    await passes('Bash', { command: 'ravenseat setup --update --dry' });
   });
 
   it('a read of the board key, also with guards.secretReads off', async () => {

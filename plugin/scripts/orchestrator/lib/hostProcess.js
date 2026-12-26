@@ -64,20 +64,25 @@ const MAX_CHAIN = 64;
 
 const baseName = (p) => String(p ?? '').replace(/\\/g, '/').split('/').pop();
 
+/**
+ * The PowerShell script of readProcesses on Windows: one process query, then only the chain above `pid` goes back (the whole
+ * list's JSON is large). A program is taken once: a reused process number can make the chain a loop. Measured 26.12: about
+ * 0.7 s, 0.25 s of it PowerShell's own start; a query per step in the same PowerShell, by key or filtered, is slower.
+ */
+const windowsScript = (pid) =>
+  '[Console]::OutputEncoding = [Text.Encoding]::UTF8; $p = ' +
+  Number(pid) +
+  '; $all = @{}; foreach ($x in (Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate)) { $all[[int]$x.ProcessId] = $x }; ' +
+  `$out = @(); for ($i = 0; $i -lt ${MAX_CHAIN} -and $p; $i++) { $o = $all[[int]$p]; ` +
+  'if (-not $o) { break }; $all.Remove([int]$p); $s = $null; if ($o.CreationDate) { $s = ([DateTimeOffset]$o.CreationDate).ToUnixTimeMilliseconds() }; ' +
+  '$out += [pscustomobject]@{ pid = $o.ProcessId; ppid = $o.ParentProcessId; name = $o.Name; cmd = $o.CommandLine; started = $s }; ' +
+  '$p = $o.ParentProcessId }; ConvertTo-Json -InputObject $out -Compress';
+
 /** The process list for the walk ({ pid, ppid, name, cmd, started? }), or null when it cannot be read. */
 function readProcesses() {
   try {
     if (process.platform === 'win32') {
-      // One process query, then only the chain above this process goes back (the whole list's JSON is large).
-      const script =
-        '[Console]::OutputEncoding = [Text.Encoding]::UTF8; $p = ' +
-        Number(process.ppid) +
-        '; $all = @{}; foreach ($x in (Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate)) { $all[[int]$x.ProcessId] = $x }; ' +
-        '$out = @(); for ($i = 0; $i -lt 64 -and $p; $i++) { $o = $all[[int]$p]; ' +
-        'if (-not $o) { break }; $s = $null; if ($o.CreationDate) { $s = ([DateTimeOffset]$o.CreationDate).ToUnixTimeMilliseconds() }; ' +
-        '$out += [pscustomobject]@{ pid = $o.ProcessId; ppid = $o.ParentProcessId; name = $o.Name; cmd = $o.CommandLine; started = $s }; ' +
-        'if ($o.ParentProcessId -eq $p) { break }; $p = $o.ParentProcessId }; ConvertTo-Json -InputObject $out -Compress';
-      const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', windowsScript(process.ppid)], {
         encoding: 'utf8',
         timeout: 45_000,
         windowsHide: true,
@@ -181,4 +186,4 @@ function programsAbove(list, { pid = process.ppid } = {}) {
   };
 }
 
-module.exports = { PROGRAMS, readProcesses, parsePs, chainAbove, clientOfProcess, programLines, programsAbove };
+module.exports = { PROGRAMS, readProcesses, windowsScript, parsePs, chainAbove, clientOfProcess, programLines, programsAbove };

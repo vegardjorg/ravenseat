@@ -25,6 +25,12 @@
 // After "orchestrator stop" no host is recorded. An unclear chain is then refused while the marker in the git folder says that
 // another client was the last host (clients/index.js otherHostMarker, with its limit); without it nothing changes.
 //
+// A `setup` that installs, undoes or replaces what guards a session (SETUP_FLAGS) is the owner's too. The hooks of both clients
+// refuse it by its text as well (policyAntigravity.js changesSetup), since a sandbox can hide the programs above the command.
+//
+// Every owner call reads the process list itself, also the child a `decide` or `apply` starts: an answer handed over by the
+// parent (a variable, a file, a pipe) is one any caller could write.
+//
 // Routine work, so it passes: a plain `add --approved`, `resume --answer`, `secrets unignore`, every other `private add` and
 // `checks turn-on`. JSON that names the owner as the one who did it makes any command an owner call.
 //
@@ -102,6 +108,17 @@ function liftsNoRead(args, config) {
   return target != null && PP.entries(config).some((e) => !e.read && e.path === target);
 }
 
+/**
+ * The flags of `ravenseat setup` that install, undo or replace what guards a session: the hooks, the rules and the project's
+ * copies of them. A plain setup only adds missing files, --record notes the version, and --undo without --apply is a preview.
+ */
+const SETUP_FLAGS = Object.freeze(['--apply', '--settings', '--claude-md', '--overwrite', '--update', '--upgrade']);
+/** The SETUP_FLAGS of a setup call that writes, with --undo beside its --apply; none with --dry, which writes nothing. */
+function setupChanges(args) {
+  const found = args.includes('--dry') ? [] : SETUP_FLAGS.filter((flag) => args.includes(flag));
+  return found.includes('--apply') && args.includes('--undo') ? ['--undo', ...found] : found;
+}
+
 /** The owner named in the JSON of a call (pluginActions.js ownerInJson), as words for the refusal, or null. */
 function namesOwner(name, args) {
   let field = '--file';
@@ -123,6 +140,8 @@ function namesOwner(name, args) {
 function ownerCallOf({ name = '', args = [], config = {}, queue, interactive = false }) {
   const o = overrideOf({ name, args });
   if (o) return [name, ...o.flags].join(' ');
+  const setup = name === 'setup' ? setupChanges(args) : [];
+  if (setup.length) return [name, ...setup].join(' ');
   // Always recorded as the owner's, with no --by (pluginActions.js). `secrets clean --dry-run` only lists.
   const { OWNER_HARM } = require('../pluginActions.js');
   if (Object.hasOwn(OWNER_HARM, name) && OWNER_HARM[name].includes(args[0]) && !(name === 'secrets' && args.includes('--dry-run'))) return `${name} ${args[0]}`;
@@ -181,11 +200,14 @@ function whyRefused(list, { host, claim, board = () => null, last = () => null, 
   return `the recorded host is "${host}" and the programs above this command are neither your own terminal nor the running board`;
 }
 
-/** whyRefused with this machine's process list, the recorded or last host and the running board; each can be passed in (tests). */
-function whyNow({ folder, list = HP.readProcesses, host = null, last = null, board = null, pid } = {}) {
+/**
+ * whyRefused with this machine's process list, the recorded or last host and the running board; each can be passed in (tests).
+ * folder, cwd: the data folder and the checkout of another project than the one this command stands in.
+ */
+function whyNow({ folder, cwd, list = HP.readProcesses, host = null, last = null, board = null, pid } = {}) {
   const CL = require('../clients/index.js');
   const dir = () => folder ?? require('../queueConfig.js').dataFolder();
-  const lastNow = () => (host || CL.recordedHost(folder) ? null : CL.otherHostMarker({ folder }));
+  const lastNow = () => (host || CL.recordedHost(folder) ? null : CL.otherHostMarker({ folder, cwd }));
   return whyRefused(list(), { host: host ?? CL.currentHost({ folder }), claim: CL.clientIds()[0], last: last ?? lastNow, board: board ?? (() => boardNow(dir())), pid });
 }
 
@@ -198,10 +220,25 @@ function check(call, o = {}) {
   return why ? `Refused: "${what}" is the owner's to say, and ${why}. The owner does it on the board or in ${OWN_TERMINAL}. Nothing was changed.` : null;
 }
 
+/**
+ * check for `ravenseat setup`: the project it stands in and the one --target names each have a recorded host, and either one
+ * refuses. target: { folder, cwd } of the second, or null. One process list serves both.
+ */
+function checkSetup(args, target = null, { list = HP.readProcesses, ...o } = {}) {
+  let read = null;
+  const once = () => (read ??= { list: list() }).list;
+  for (const project of [{}, target])
+    if (project) {
+      const refused = check({ name: 'setup', args }, { ...o, ...project, list: once });
+      if (refused) return refused;
+    }
+  return null;
+}
+
 /** The refusal of a board start, or null: a board an agent started would make the agent's clicks the owner's. */
 function startRefusal(o = {}) {
   const why = whyNow({ ...o, board: () => null });
   return why ? `The board was not started: ${why}, and a click on the board counts as the owner's. The owner starts it in ${OWN_TERMINAL}.` : null;
 }
 
-module.exports = { ownerCallOf, whyRefused, check, startRefusal, boardNow };
+module.exports = { SETUP_FLAGS, setupChanges, ownerCallOf, whyRefused, check, checkSetup, startRefusal, boardNow };

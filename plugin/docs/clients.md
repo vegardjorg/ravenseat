@@ -3,7 +3,8 @@
 Ravenseat is a Claude Code plugin, and the orchestrator is a Claude Code session. Codex or Antigravity as the orchestrator
 is not finished and has not been tried in a real run yet, so it is off: `ravenseat setup --client codex` or `antigravity`
 shows its plan, and `--apply` writes nothing until `clients.hostSetup` is `true` (default `false`). An `--undo` of an
-earlier setup always works. Other coding clients run tracks or reviews, by hand, through the same pick, deliver and
+earlier setup always works. Both are the owner's: from inside a Codex or Antigravity session, `--apply` (also with
+`--undo`), `--settings`, `--claude-md`, `--overwrite`, `--update` and `--upgrade` are refused. Other coding clients run tracks or reviews, by hand, through the same pick, deliver and
 receive path as any task. Each client is an adapter in `scripts/orchestrator/lib/clients/<client>/`, registered in `lib/clients/index.js`.
 
 | Client | Id | How a task runs | Status |

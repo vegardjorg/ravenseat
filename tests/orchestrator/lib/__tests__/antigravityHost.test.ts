@@ -487,6 +487,47 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
   });
 });
 
+// HOST-UNDO-1: the CLI's own check goes by the programs above the command, which agy's sandbox hides.
+describe('an Antigravity session does not install, undo or replace its own setup', () => {
+  const SETUP = 'ravenseat setup --client antigravity';
+  const answers = async (line: string) => {
+    const all = [];
+    for (const [who, ids] of CALLERS) all.push({ who, answer: await shell(ids, line) });
+    return all;
+  };
+
+  it('each form is refused for the orchestrator and for a subagent, whatever host is recorded', async () => {
+    const lines = [
+      `${SETUP} --undo x --apply`, `${SETUP} --apply`, 'ravenseat setup --client codex --undo x --apply', 'ravenseat setup --settings', 'ravenseat setup --settings local', 'ravenseat setup --claude-md', 'ravenseat setup --overwrite', 'ravenseat setup --update', 'ravenseat setup --upgrade',
+      'node scripts/orchestrator/setup.mjs --client antigravity --undo x --apply', 'node C:\\x\\orchestrator\\setup.mjs --update', 'node C:\\x\\orchestrator\\ravenseat.mjs setup --update', `npx ${SETUP} --apply`, 'cd C:/x/orchestrator && node setup.mjs --overwrite',
+      `bash -c "${SETUP} --undo x --apply"`, `powershell -Command "${SETUP} --apply"`, `cmd /c ${SETUP} --apply`, `ravenseat heavy -- ${SETUP} --undo x --apply`, `ravenseat bisect --cmd "${SETUP} --apply"`, `echo "${SETUP} --apply" | sh`, `echo --apply | xargs ${SETUP} --undo x`,
+      `${SETUP} --undo x 2>&1 --apply`, `${SETUP} --ap"ply"`, `${SETUP} --ap^ply`, 'ravenseat set"up" --update', `${SETUP} \`\n--apply`, `${SETUP}\\\n --apply`, '$cli setup --update', '& $cli setup --update', `git commit -m "$(${SETUP} --apply)"`, `git commit -m (${SETUP} --apply)`,
+      'ravenseat setup {--client,codex,--apply}', 'ravenseat setup --up{date,}', 'f=--update; ravenseat setup $f', 'ravenseat setup $UPDATE', 'ravenseat setup @("--update")', `python -c "import os; os.system('${SETUP} --apply')"`, 'ravenseat queue setup --update', 'RAVENSEAT.CMD setup --update',
+      // --dry in a comment, in a file name or for another program is not the setup's.
+      `${SETUP} --apply # --dry`, `${SETUP} --apply > --dry`, `${SETUP} --apply; echo --dry`, `bash -c "${SETUP} --apply" --dry`,
+    ];
+    for (const cursor of [{ host: 'antigravity' }, { host: 'claude' }, null]) {
+      record(cursor);
+      const passed: string[] = [];
+      for (const line of lines) for (const { who, answer } of await answers(line)) if (answer.decision !== 'deny') passed.push(`${who}: ${line}`);
+      expect(passed).toEqual([]);
+    }
+  });
+
+  it('the orchestrator is told whose it is, and no agentGuard setting opens it for a subagent', async () => {
+    settings.agentGuard = { enabled: false, except: [], queueRules: false };
+    for (const { who, answer } of await answers(`${SETUP} --undo x --apply`)) expect(answer.reason, who).toMatch(/^setup-guard: .*the owner does it from their own terminal/);
+  });
+
+  it('a plan, a preview, a plain setup and the words as text pass', async () => {
+    for (const line of [
+      'ravenseat setup --dry', SETUP, `${SETUP} --undo x`, `${SETUP} --apply --dry`, 'ravenseat setup --update --dry', 'ravenseat setup', 'ravenseat setup --record',
+      'grep -n "ravenseat setup --update" README.md', `git commit -m "docs: ${SETUP} --apply"`, 'ravenseat add X-1 --title "ravenseat setup --update"', 'npm run setup -- --update', 'npm install --settings x', 'node tools/build-setup.js --update',
+    ])
+      expect(await shell({ conversationId: TOP }, line), line).toEqual({});
+  });
+});
+
 // HOST-CLAIM-1: agy's sandbox hides the programs above a command, so the CLI cannot see who claims to be Claude Code; the hook can.
 describe('an Antigravity session records no other client as the host', () => {
   const PULSE = 'ravenseat orchestrator pulse --session prove';
@@ -588,6 +629,9 @@ describe('an Antigravity session records no other client as the host', () => {
     for (const cursor of [null, { host: 'claude' }, { host: 'antigravity' }, '{broken']) {
       record(cursor);
       await passes([`${PULSE} --host antigravity`, 'ravenseat orchestrator pulse --session "my work" --host antigravity', 'ravenseat orchestrator pulse --host antigravity --session new', 'node "C:/x/orchestrator/ravenseat.mjs" orchestrator pulse --session prove --host antigravity']);
+      // With the error stream beside the output, and by an unquoted Windows path (HOST-UNDO-1).
+      await passes([`${PULSE} --host antigravity 2>&1`, `${PULSE} --host antigravity 2>&1 | tail -5`, 'node C:\\x\\orchestrator\\ravenseat.mjs orchestrator pulse --host antigravity', 'node C:\\x\\orchestrator\\ravenseat.mjs show']);
+      await refused([`${PULSE} --host claude 2>&1`, `${PULSE} 2>&1`, 'node C:\\x\\orchestrator\\ravenseat.mjs orchestrator pulse --host claude', 'node C:\\x\\orchestrator\\queue.mjs orchestrator pulse --host antigravity']);
     }
   });
 

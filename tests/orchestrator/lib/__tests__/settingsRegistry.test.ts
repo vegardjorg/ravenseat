@@ -485,6 +485,7 @@ describe('the weakening rows from the design', () => {
     ['mode', 'lite'],
     ['cloud.collect', 'auto'],
     ['tracks.autoMerge', true],
+    ['clients.hostSetup', true],
   ];
 
   it.each(WEAKER)('%s = %j weakens', (key, value) => {

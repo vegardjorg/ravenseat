@@ -26,6 +26,8 @@
 // the queue's own files, beside the closed reads above and what asks in Claude's main session (a deploy, a GitHub write).
 // A line that names one of the queue's state files passes only as a plain read (stateWrite): known readers (READERS), each a
 // command of its own, piped only to FILTERS, and nothing sent into the file. Every other form is a deny, also when it only reads.
+// A `ravenseat setup` that installs, undoes or replaces the session's own hooks and rules is the owner's, for the orchestrator and
+// its subagents, also in the Codex host made here (HOST-UNDO-1, changesSetup).
 // The line `ravenseat heavy` runs is judged as a line of its own (heavyLines).
 // So the shell shape rule (lib/orchShellRule.js, Claude Code's dialogs) does not hold here, guards.unreadCommand is followed as set,
 // and its gate run may record evidence. A word of a ravenseat call that is only known when the line runs is a deny (hidesBy).
@@ -557,7 +559,8 @@ const namesCli = (command) =>
   });
 
 /** Is it `ravenseat` (or `node <path>/ravenseat.mjs`) with a read command, or `orchestrator pulse` with one `--host <id>`? */
-function isPlainCall(words, id) {
+function isPlainCall(all, id) {
+  const words = all.at(-1) === '2>&1' ? all.slice(0, -1) : all; // the error stream beside the output, no word of the call
   const at = words[0] === 'ravenseat' ? 1 : words[0] === 'node' && /^ravenseat\.mjs$/i.test(String(words[1]).split(/[\\/]/).pop()) ? 2 : 0;
   if (!at) return false;
   const [name = '--help', ...args] = words.slice(at);
@@ -573,6 +576,16 @@ function isPlainCall(words, id) {
 }
 
 /**
+ * A Windows path to the CLI without quotes, as bash reads it: a drive and no separator left (`C:xravenseat.mjs`). It names no other
+ * queue script, and PowerShell and cmd read the path as written.
+ */
+const LOST_SEPARATORS = /^[a-z]:[^\\/]*ravenseat\.mjs$/i;
+const withScript = (s) => {
+  const mend = (words) => words.map((w) => (LOST_SEPARATORS.test(w) ? 'ravenseat.mjs' : w));
+  return { ...s, words: mend(s.words), t: mend(s.t) };
+};
+
+/**
  * Is every statement that names the CLI a plain call, a known reader or a commit, on a line both shells read alike? The same plain
  * line as for a state file (stateWrite): what is not plain is refused and never read further, so add no parsing here.
  */
@@ -581,7 +594,7 @@ function isPlainQueueLine(command, id) {
   if (NOT_PLAIN_TEXT.test(outside) || outside !== psOutside(command) || /[\u2018-\u201f]/.test(command)) return false;
   if ((command.match(BASH_QUOTED) ?? []).some((q) => q[0] === '"' && /[$`]/.test(q))) return false;
   return [true, false].every((escapes) => {
-    const list = cliStatements(command, escapes);
+    const list = cliStatements(command, escapes).map(withScript);
     return plainStatements(list) && list.every((s) => !s.named || isReader(s.t, s.word) || plainGitSub(s.t) === 'commit' || isPlainCall(s.words, id));
   });
 }
@@ -633,6 +646,39 @@ function claimsOtherHost(command, cwd, { id, reads, env }) {
 
 /** The push guard's answer to an agent whose queue call has a `$`, a bracket or a brace outside single quotes (queueCallUnread). */
 const SHELL_BUILT = /is evaluated by the shell, so the guard cannot read the call/;
+
+const SETUP_DENY = Object.freeze({
+  kind: 'deny',
+  rule: 'setup-change',
+  guard: 'host',
+  reason:
+    "setup-guard: setup --apply (also with --undo), --settings, --claude-md, --overwrite, --update and --upgrade change the hooks and rules that guard this session. An Antigravity session never runs them: the owner does it from their own terminal. With --dry alone on the line it only shows the plan.",
+});
+/** The setup command or its script in a text without quotes, and what in a statement can run it: the CLI, or a word the shell fills in. */
+const SETUP_NAMED = /(?<![\w-])setup(?:\.mjs)?(?![\w.-])|setup\.mjs/i;
+const RUNS_SETUP = /ravenseat|(?:queue|setup)\.mjs|[$%]/i;
+/**
+ * Does the line change the session's own setup (HOST-UNDO-1; approval/hostOwner.js SETUP_FLAGS)? By its text, since a sandbox can
+ * hide the programs above the command from the CLI's own check. A statement that only reads, a commit, and a call of another queue
+ * command have the words as text, unless they run a part of the line. The flag can stand in another statement (xargs).
+ */
+function changesSetup(command) {
+  const { SETUP_FLAGS } = require('../../approval/hostOwner.js');
+  return [true, false].some((escapes) => {
+    const runs = SC.segments(command, escapes).flatMap((seg) => {
+      const words = SC.tokens(seg.text, escapes);
+      const t = SC.stripRedirects(words);
+      const i0 = SC.firstWordIndex(t);
+      const call = i0 < t.length ? CALLS.callAt(t, i0) : null;
+      const isText = isReader(t, String(t[0] ?? '').toLowerCase()) || plainGitSub(t) === 'commit' || (call && call.name !== 'setup' && !t.includes('--cmd') && !t.some((w) => w.startsWith('--cmd=')));
+      if (isText && !/`|\$\(/.test(seg.text) && !bashOutside(seg.text).includes('(')) return [];
+      if (call?.name === 'setup' && call.args.includes('--dry') && !seg.text.includes('#')) return [];
+      return [words.join(' ')];
+    });
+    const flags = runs.join(' ').split(/[\s"'`,;(){}[\]=]+/);
+    return runs.some((text) => SETUP_NAMED.test(text.replace(/["']/g, '')) && RUNS_SETUP.test(text)) && SETUP_FLAGS.some((flag) => flags.includes(flag));
+  });
+}
 
 /** Every text in a tool argument, the names in an object too. */
 function textsIn(value) {
@@ -992,6 +1038,7 @@ function createHost({
   /** One reading of the orchestrator's shell line: the main session's rules, then what holds for every session here (see the header). */
   const ownerLine = (decideShell, input, command, cwd, logSecretRead) => {
     // First, so a question from another rule is never what lets the claim through.
+    if (changesSetup(command)) return SETUP_DENY;
     if (onlyHost && claimsOtherHost(command, cwd, { id: onlyHost, reads, env })) return hostDeny(onlyHost);
     const tool = { name: 'Bash', input: { command } };
     const cfg = shellContext.k ?? reads.config();
@@ -1026,6 +1073,7 @@ function createHost({
     const answer = answerOf(decideShell(payloadOf(input, context, { name: 'Bash', input: { command } }, cwd), shellContext), 'push');
     if (answer.kind !== 'pass') return answer;
     if (canPush(command)) return PUSH_DENY;
+    if (heavyLines(command).some(changesSetup)) return SETUP_DENY;
     return heavyLines(command).some(stateWrite) ? STATE_DENY : answer;
   };
 

@@ -208,7 +208,8 @@ const hostSetupOn = (config) => config?.clients?.hostSetup === true;
 
 /**
  * HOST-SETUP-OFF-1: what `ravenseat setup --client <id>` says while clients.hostSetup is off, and whether it stops there.
- * Null when the setting is on, for an undo (it always works) and for a client that is not one of these (a usage error).
+ * Null when the setting is on, for an undo (the owner can always take a setup away) and for a client that is not one of these
+ * (a usage error). Who may --apply or undo is not asked here: approval/hostOwner.js refuses both under another client.
  * @param {string[]} args  the setup arguments
  * @returns {{ line: string, stop: boolean } | null} stop: an --apply that must write nothing
  */

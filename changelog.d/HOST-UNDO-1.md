@@ -1,0 +1,1 @@
+Hardened: a Codex or Antigravity session can no longer install, undo or replace its own setup (`ravenseat setup` with `--apply`, `--undo --apply`, `--settings`, `--claude-md`, `--overwrite`, `--update` or `--upgrade`), and turning `clients.hostSetup` on asks for your confirmation.
