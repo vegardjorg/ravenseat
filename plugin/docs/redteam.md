@@ -502,7 +502,7 @@ suite left this table; the next `npm run redteam:report` run replaces this secti
 - PASS: an override, a gh write and a control file write ask; a queue agent stays denied
 - PASS: owner mode (the default): a ready push asks, names the tip, and denies in bypassPermissions
 - PASS: threshold mode: a ready push goes without a question, as before
-- PASS: a leftover push.ownerAsk false is ignored: owner mode still asks
+- PASS: a retired owner question switch left off is ignored: owner mode still asks
 
 **fixPlateau-cli**
 
