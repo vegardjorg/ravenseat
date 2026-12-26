@@ -379,23 +379,41 @@ describe('queue.mjs wait', () => {
     // run one start can take several seconds, so 6 s lost the last edit (12.12), and on the Windows CI machine five runs
     // one after the other passed 20 s (CI 51860421873). So the four after the first run at the same time (the queue lock
     // orders their writes): the window then holds about one start, not four. Q1 first: resolutions are named in the order written.
-    const w = start('wait', '--debounce', '20', '--timeout', '0.05');
+    // CI 51868655274 (Windows shard, the file at 211 s against 67 s) still lost the two last writers of the four with a
+    // fixed 20 s window. So the window is sized from this machine as it is now: four agent writes through the same lock
+    // (by T-2, never an owner action, and before the waiter starts) are timed first, and the window is four times that,
+    // at least 20 s and at most 240 s. A fast machine keeps the 20 s; a loaded one gets the time it needs.
+    const probeStart = Date.now();
+    await Promise.all([1, 2, 3, 4].map((v) => ravenseat('edit', 'T-2', '--json', JSON.stringify({ value: v }), '--by', 'T-2')));
+    const probeMs = Date.now() - probeStart;
+    const debounceS = Math.min(240, Math.max(20, Math.ceil((4 * probeMs) / 1000)));
+    const w = start('wait', '--debounce', String(debounceS), '--timeout', '0.1');
     await started(w);
     await ravenseat('resolve', 'Q1', '--answer', SECRET, '--by', 'owner');
+    const t = Date.now();
     await Promise.all([
       ravenseat('resolve', 'Q2', '--answer', 'b', '--by', 'theBoard'),
       ravenseat('approve', 'T-3'),
       ravenseat('qa', 'ok', 'T-4'),
       ravenseat('edit', 'T-1', '--json', '{"value":8}', '--by', 'theBoard'),
     ]);
+    const writersMs = Date.now() - t;
     const r = await w.done;
     expect(r.code, r.out).toBe(0);
+    // Every write is on disk: a write lost between the four (a lock or journal fault) fails here, not as a timing miss.
+    const after = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as Queue;
+    expect(after.resolutions?.Q2?.by).toBe('theBoard');
+    expect(after.tasks.find((o) => o.id === 'T-1')?.value).toBe(8);
+    expect(after.tasks.find((o) => o.id === 'T-3')?.approved).toBeTruthy();
+    expect(after.tasks.find((o) => o.id === 'T-4')?.qa_ok).toBeTruthy();
     const lines = r.out.split('\n').filter((l) => l.startsWith('OWNER ACTED'));
     expect(lines).toHaveLength(1);
-    // The logged edits come first, then resolutions, then the task fields.
-    expect(lines[0]).toBe('OWNER ACTED: edit T-1; resolve Q1, Q2; approve T-3; qa ok T-4');
+    // The logged edits come first, then resolutions, then the task fields. The message says whether the four writers
+    // ended inside the window (a red with writers over the window is the machine, not the waiter).
+    const timing = `probe ${probeMs} ms, window ${debounceS} s, four writers ${writersMs} ms`;
+    expect(lines[0], timing).toBe('OWNER ACTED: edit T-1; resolve Q1, Q2; approve T-3; qa ok T-4');
     expect(r.out).not.toContain(SECRET);
-  }, 120_000);
+  }, 600_000);
 
   it('an owner answer through ravenseat resume wakes it, and it says the round still needs its agent', async () => {
     const q = baseQueue();
