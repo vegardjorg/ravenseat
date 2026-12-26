@@ -442,7 +442,7 @@ function textReport() {
     }
     out.push('');
     out.push(
-      'Ask the owner before pushing (AskUserQuestion): "Include everything" / "Push only the queue part" (only with a cut point) / "Wait".',
+      'Before pushing, ask the owner one numbered question in chat: "Include everything" / "Push only the queue part" (only with a cut point) / "Wait".',
     );
   }
   out.push('');

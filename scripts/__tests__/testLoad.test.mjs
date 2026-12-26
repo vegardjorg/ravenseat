@@ -433,9 +433,20 @@ describe('TEST-START-SMALL-1: a run that names exact test files reads only those
       [['run', UNIT, RED], true],
       [['run', '--root=.', UNIT, `./${RED}`], true],
       [['run', UNIT, 'mergeTipLock.test.ts'], true],
+      // Every other filter vitest matches with the file: a line, a part of the name, another letter case, an absolute path.
+      [['run', UNIT, `${RED}:12`], true],
+      [['run', UNIT, 'mergeTipLock'], true],
+      [['run', UNIT, 'MERGETIPLOCK.test'], true],
+      [['run', UNIT, 'redteam/mergeTip'], true],
+      [['run', UNIT, path.join(ROOT, RED)], true],
+      [['run', '--globals', 'mergeTipLock', UNIT], true], // --globals takes no value
+      [['run', 'mergeTipLock'], true],
       [['run', RED], false],
       [['run', UNIT, 'tests/orchestrator/__tests__'], false], // a folder names no file
+      [['run', UNIT, 'redteam'], false],
+      [['run', UNIT, '-t', 'mergeTipLock'], false], // a test name, not a file
       [['run', UNIT, '--exclude', RED], false],
+      [['run', UNIT, 'mergeTipLock', '--exclude', '**/redteam/**'], false],
       [['related', '--run', UNIT, RED], false], // changed files, not tests to run
     ];
     const code = [

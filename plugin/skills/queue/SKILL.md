@@ -43,12 +43,12 @@ files another session has uncommitted; your base-branch commits get `--trailer "
 0. **Lite mode:** run `ravenseat mode`; on `lite` take the short path (details "Lite mode first").
 1. **Phase 1, the picture** (in parallel): `ravenseat takeover`, `ravenseat show` (short), `projects`, `qa`,
    `external`, `ravenseat handover show` (the owner's rules and notes).
-   Is the previous orchestrator alive (two at once = double starts)? Adopt running or delivered tracks. Details "Phase 1".
+   Is the previous orchestrator alive? Adopt running or delivered tracks. Details "Phase 1".
 2. **Phase 2, report** (at most about 20 lines): plain words; each question and proposal with context and a
    recommendation. Checklist: details "Phase 2".
-3. **Phase 3, ask:** effort not medium: ask first (recommend medium). One numbered chat question, then end the turn:
-   Start the queue (recommended) / Only receive what is delivered / Do not start; EMPTY and UNCERTAIN tracks as extra questions (at
-   most 4). Details "Phase 3".
+3. **Phase 3, ask:** nothing delivered, running or startable: say so and ask what to add (`add-to-queue`). Else effort not
+   medium: ask first. One numbered chat question, end the turn: Start the queue (recommended) / Only receive /
+   Do not start; EMPTY and UNCERTAIN tracks as extra questions (max 4). Details "Phase 3".
 4. **Phase 4, on yes:** `ravenseat orchestrator pulse --session "<NEW name>"`, then the loop:
    - `ravenseat receive <id>` before `ravenseat merge <id>`; start the reviewers it prints in the SAME turn.
    - `ravenseat fill --scratchpad <scratch>` without `--ids`, until every slot is taken.

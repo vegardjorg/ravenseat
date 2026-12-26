@@ -90,7 +90,7 @@ describe('the skills Claude Code re-injects after compaction keep a short core',
 
   // B8-5 review (tests L2): CLAUDE.queue.md points at a heading in parallel-wave/SKILL.md, which must exist.
   it('CLAUDE.queue.md points at "Plain language first", a heading parallel-wave/SKILL.md has', () => {
-    expect(read('CLAUDE.queue.md')).toMatch(/"Plain language first" in\s+`?\$\{CLAUDE_PLUGIN_ROOT\}\/skills\/parallel-wave\/SKILL\.md/);
+    expect(read('CLAUDE.queue.md')).toMatch(/"Plain language first" in the\s+`\/ravenseat:parallel-wave` skill/);
     expect(read('skills/parallel-wave/SKILL.md')).toMatch(/^## Plain language first$/m);
   });
 

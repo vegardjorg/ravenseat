@@ -92,22 +92,25 @@ language (what it is, why it came up, what yes and no mean) and a recommendation
 If `queue-takeover` shows that the effort level is not medium, ask first whether to continue at that level (recommend
 medium). Tracks of class D/D+ run on `track-d` (high) regardless.
 
-Use `AskUserQuestion` with one question and these options:
+Nothing delivered, running or ready to start: say so in one line and ask what to add (`/ravenseat:add-to-queue`), in
+place of the question below.
+
+Otherwise ask one numbered question in chat with these choices, then end the turn (a plain yes = 1):
 1. **Start the queue (recommended):** receive the delivered tracks in the proposed order, then fill free slots.
 2. **Only receive what is delivered:** review and merge, but start no new tracks.
 3. **Do not start:** report only.
 
-EMPTY/UNCERTAIN tracks go into the same call as extra questions (at most 4), recommendation first. Owner-only
+EMPTY/UNCERTAIN tracks go into the same message as extra questions (at most 4), recommendation first. Owner-only
 questions go in only when nothing can run without the answer; otherwise they stay in the report (Phase 4 rule).
 
 ## Phase 4: When the owner has said yes
 
 Follow `parallel-wave` ("The loop") unchanged. Specific to taking over:
 
-- **Owner questions never block:** never ask one as a blocking dialog (AskUserQuestion) while anything else can run.
+- **Owner questions never block:** ask in chat, never with AskUserQuestion (a popup only with `ownerQuestions.popup` on).
   Name each in one chat line (id, question, recommendation) and remind at the end of every round; when the owner
   answers freely in the chat, record it with `ravenseat resolve <id> --answer "…" --by owner` (or `--choice <n>`).
-  The dialog (`/ravenseat:decide`) only when the owner asks for it, or when nothing can run without the answer.
+  `/ravenseat:decide` only when the owner asks for it, or when nothing can run without the answer.
 - **Receive first:** `ravenseat receive <id> --scratchpad <scratch>` for DELIVERED tracks (sets review, builds the review
   package and reviewer prompts, prints the merge command). Start the reviewers `receive` prints (fixed for D and D+, plus the helper agents that hit) in the SAME turn.
   Then `ravenseat merge <id>` from Bash with a long timeout: merge with the right `--wave-base`, optional migration push,

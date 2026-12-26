@@ -26,7 +26,8 @@ section (Grep the heading, Read with `offset`/`limit`).
 
 ## 1. One question
 
-Name the checks the dry run found (`gates.quick`/`gates.full`), then ASK ONE question with three answers:
+Name the checks the dry run found (`gates.quick`/`gates.full`), then ASK ONE short question with three answers
+(a plain yes = Recommended):
 - **Recommended:** shared files (`@CLAUDE.queue.md` in `CLAUDE.md`, settings in `.claude/settings.json`), lite, the
   found checks, guided, 3 tracks.
 - **Local:** the same in `CLAUDE.local.md` and `.claude/settings.local.json`.
@@ -42,13 +43,13 @@ nothing. Another choice: run the command it prints after step 2, with the user's
 a plainly wrong `projectName`, `baseBranch` or check, without a question. Full mode: the rest of details "2.".
 `ravenseat doctor`: act now only on a `secrets` FAIL (a key in git is changed, not only removed).
 
-## 3. Create the queue, smoke test it, commit and record
+## 3. Create the queue, smoke test it and commit
 
-Lite: `ravenseat init --lite`, `ravenseat limit maxConcurrent 3`, `ravenseat add "Demo task" --mission "…"`,
-`ravenseat show`, `ravenseat set T-001 cancelled`.
-Full: Write `<dataFolder>/demo-task.json` (never a quoted `--json`), then `ravenseat init --full`, `ravenseat limit
-maxConcurrent 3`, `ravenseat plan areas`, `ravenseat add --file <dataFolder>/demo-task.json`, `ravenseat show`,
-`ravenseat next`, `ravenseat set EX-1 cancelled`; before `ravenseat project example --delete` ASK whether to keep it
+Lite: `ravenseat init --lite` (sets 3 tracks), `ravenseat add "Demo task" --mission "…"`, `ravenseat show`,
+`ravenseat set T-001 cancelled`.
+Full: Write `<dataFolder>/demo-task.json` (never a quoted `--json`), then `ravenseat init --full`, `ravenseat plan
+areas`, `ravenseat add --file <dataFolder>/demo-task.json`, `ravenseat show`, `ravenseat next`,
+`ravenseat set EX-1 cancelled`; before `ravenseat project example --delete` ASK whether to keep it
 (`ravenseat project example --rename <id>`).
 MACHINE IS FULL from `next` is the load limit, not a failure. `ravenseat guidance quiet` only on request. Board:
 `/ravenseat:board`; never kill node by name. Details "3.".
@@ -56,7 +57,8 @@ MACHINE IS FULL from `next` is the load limit, not a failure. `ravenseat guidanc
 Then, in order:
 - Commit: `git add`, then `git commit -m "chore: set up the Ravenseat work queue" -- queue.config.json docs/queue
   CLAUDE.queue.md .gitignore` (plus step 2's files, never `local` ones). No push. Details "5. Commit".
-- Record: `ravenseat setup --record` (else a chat setup is not recorded).
+- Only when step 2 ran without `--settings`: `ravenseat setup --record`.
+- Tell the user, in one line: start a new session so the queue's rules load, then `/ravenseat:queue`.
 - Tell the user how to start: the skills, `ravenseat help`, `ravenseat doctor`, the three chat lines ("as
   recommended", "stop new tasks", "push"), one sentence on what waits. Details "7. Tell the user how to start".
 

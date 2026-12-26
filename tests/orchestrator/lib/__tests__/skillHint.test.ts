@@ -28,4 +28,14 @@ describe('skillHint TABLE', () => {
     for (const t of ['legg dette i køen', 'kjør parallelt', 'hva venter på meg', 'gjennomgå lib/merge for sikkerhet', 'åpne tavla'])
       expect(SH.matches(t), t).toEqual([]);
   });
+
+  // ONBOARD-FIX-1: the three messages docs/start-here.md tells a new user to send.
+  it('the start-here messages name the queue and add-to-queue skills; other messages give none', () => {
+    for (const t of ['Start the queue.', 'please start the queue', 'Take over the queue.', 'Good morning. Take over the queue', 'ok\nStart the queue', 'START THE QUEUE'])
+      expect(SH.matches(t), t).toEqual(['queue']);
+    for (const t of ['Add one task to the queue. Fix the trial banner.', 'add a task to the queue'])
+      expect(SH.matches(t), t).toEqual(['add-to-queue']);
+    for (const t of ["don't start the queue yet", 'when did you start the queue?', 'start the queue board', 'Start the queue-board',"What's in the queue?", 'Stop the queue', 'fix the task in the queue'])
+      expect(SH.matches(t), t).toEqual([]);
+  });
 });
