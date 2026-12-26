@@ -7,7 +7,8 @@ earlier setup always works. Both are the owner's: from inside a Codex or Antigra
 `--undo`), `--settings`, `--claude-md`, `--overwrite`, `--update` and `--upgrade` are refused. Two checks do that, and both have a
 gap, so they stop mistakes, not a session that tries to get round them:
 
-- The hook reads the text of a command. Unusual shell spelling, a script file, or text a program builds can pass it.
+- The hook reads the text of a command. Unusual shell spelling, a script file, or text a program builds can pass it. It also lets
+  `node scripts/install.mjs <project>` without a flag through, so only the check in setup itself can stop that one.
 - The check in setup itself looks at the program that started the command. When a sandbox hides that program, it cannot refuse,
   unless the queue has recorded Codex or Antigravity as its host.
 
