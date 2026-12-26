@@ -432,7 +432,7 @@ base check that tested only a part (narrowed to a base as above, or with a gate 
 none of its `paths`) can clear an older red quick run without running the test that failed. A red full, delta or CI run
 is not cleared this way. `ravenseat gates --quick` in the main checkout, on the base branch, tests everything. The verdict is for the base branch as it is before the line runs, so there is none (the same ask or deny) when the push sends a source other than the base by name
 (only `main`, `refs/heads/main`, and `HEAD` or `@` while on main count; `HEAD:main` from another branch, `feat:main`
-or `main~0:main` do not), when an earlier command in the same line moves a ref (`git commit`, `merge`, `reset`,
+or `main~0:main` do not; a proven commit by its full sha does, see the CI proof below), when an earlier command in the same line moves a ref (`git commit`, `merge`, `reset`,
 `checkout` and the like, or `ravenseat merge`), or when an agent pushes without the remote tracking ref. An agent's
 base push also needs to stand alone in its line or follow only git's reading commands and `ravenseat push-check`
 (`npm run release && git push origin main` is denied). With
@@ -462,6 +462,14 @@ the tip of a branch you pushed, not a fresh local commit: push the branch, let C
 workflow must run on `push` for that branch; one that runs only on `pull_request` there gives no proof. Pushing the base first and waiting for CI afterwards (the CI watch) is the other way round, and leaves the remote
 base red until CI is done if the run fails. Name only workflows that run at least what `gates.full` runs: the proof is
 only as good as the workflow. In the push guard the call has a 4 second limit; a slow `gh` is no proof, so the push asks.
+
+A merge can move `main` past the commit CI ran on. That commit can still go out: for
+`git push origin <full sha>:refs/heads/main` from the main session, the push guard reads the verdict of that commit, as
+`ravenseat push-check --to <sha>` does. The commit must be on the local `main`, be ahead of the remote one with a
+fast-forward, and have a green proof of its own (CI, or a green full or delta run on it), also in a project where a missing
+proof does not hold the tip. Your push word, the secret scan and the check for private files are the same, and they read
+that commit; it needs the word "push", a plain yes to a question does not count here. A short sha, a branch or tag name, another remote or a commit that is not on `main` is held as before.
+With no `gates.full` set up there is no proof to read, so such a push is held.
 
 The ordinary commands never ask: `merge` without an override, `receive`, `settings set` without `--i-understand`,
 `resolve` without `--by owner`, and a push in `threshold` mode. If you told the orchestrator in chat to use the flag,

@@ -2235,14 +2235,23 @@ function assess(command, context = {}) {
   // Fix round 1: the hook reads the verdict before the line runs, so it gets what the push sends (M1: sources, each
   // base target's refspec source) and the first command before the push that moves a ref (M2: movesRef); either one
   // that is not the base's own tip as it is now gives no verdict.
-  if (basePush && noDeny() && typeof context.pushVerdict === 'function') {
+  // PUSH-PROVEN-SHA-1: `sent` also goes to the push questions below, so each reads the commit that goes out when the hook
+  // accepts the source as one on the base (hook-push-guard.mjs baseCommit). remotes: the remote each base target names.
+  const sent = () => {
     // Fix round 2: a source is the base by name only (git push resolves a name its own way, refs/heads and refs/tags
     // first, so a rev-parse of it can name another ref), and an agent pushes the base alone or after reads only.
     const branch = context.branch || null;
     const isBase = (s) => s === baseBranch || s === `refs/heads/${baseBranch}` || (branch === baseBranch && (s === 'HEAD' || s === '@'));
-    const why = context.pushVerdict({
+    return {
       sources: [...baseSources],
       otherSource: [...baseSources].find((s) => !isBase(s)) ?? null,
+      remotes: [...new Set(baseSpecs.map((s) => s.remote))],
+    };
+  };
+  if (basePush && noDeny() && typeof context.pushVerdict === 'function') {
+    const branch = context.branch || null;
+    const why = context.pushVerdict({
+      ...sent(),
       movesRef: firstBeforeBasePush(read, branch, baseBranch, refMover),
       runsFirst: main ? null : firstBeforeBasePush(read, branch, baseBranch, (c) => (prePushRead(c) ? null : callWords(c))),
     });
@@ -2257,7 +2266,7 @@ function assess(command, context = {}) {
   // permission mode rule applies to it (lib/approvalAsk.js forMode).
   // The main-session flag, not "no agent_type" (AUD-B3-1): `claude --agent x` is a main session with an agent_type.
   if (basePush && noDeny() && main) {
-    const owner = typeof context.ownerPushQuestion === 'function' ? context.ownerPushQuestion() : null;
+    const owner = typeof context.ownerPushQuestion === 'function' ? context.ownerPushQuestion(sent()) : null;
     // HF2-PUSH A1: the secret precheck reads what each base target sends (`feat:main` sends feat).
     const secret =
       typeof context.secretQuestion === 'function'
@@ -2267,7 +2276,7 @@ function assess(command, context = {}) {
             return shown.length ? shown.join(' Also: ') : null;
           }
         : null;
-    const questions = [owner, ...[secret, context.controlsQuestion, context.batchQuestion].map((f) => (typeof f === 'function' ? f() : null))]
+    const questions = [owner, ...[secret, context.controlsQuestion, context.batchQuestion].map((f) => (typeof f === 'function' ? f(sent()) : null))]
       .filter(Boolean);
     if (questions.length)
       findings.push({ decision: 'ask', rule: 'push-questions', reason: questions.join(' Also: '), ...(owner ? { approval: true } : {}) });
@@ -2373,15 +2382,16 @@ function firstBeforeBasePush(read, branch, baseBranch, pick) {
  * lib/pushBatch.js batchVerdict gives for the same inputs push-check reads (the batch, the base health, the full gate
  * or the delta proof, the blocked texts); null means the guard could not read one (`why` says what). BLOCKED and no
  * verdict give a reason with the push-check command; READY, LARGE, NOT YET (the batch question's matter) and NOTHING
- * give none. Pure.
- * @param {{ verdict: { verdict: string, reason: string } | null, tip?: string|null, base: string, cli?: string, why?: string|null }} x
+ * give none. `to` (PUSH-PROVEN-SHA-1): the push sends this commit, not the base's tip, so the command names it. Pure.
+ * @param {{ verdict: { verdict: string, reason: string } | null, tip?: string|null, base: string, cli?: string, why?: string|null, to?: string|null }} x
  */
-function pushVerdictReason({ verdict, tip = null, base, cli = NAMES.CLI_NAME, why = null }) {
+function pushVerdictReason({ verdict, tip = null, base, cli = NAMES.CLI_NAME, why = null, to = null }) {
   const at = tip ? ` at ${String(tip).slice(0, 7)}` : '';
+  const check = `${cli} push-check${to ? ` --to ${to}` : ''}`;
   if (!verdict)
-    return `push-check has no verdict for ${base}${at} (${why ?? 'the guard could not read it'}). Run \`${cli} push-check\` first to see the state; a push stays the owner's word.`;
+    return `push-check has no verdict for ${base}${at} (${why ?? 'the guard could not read it'}). Run \`${check}\` first to see the state; a push stays the owner's word.`;
   if (verdict.verdict !== 'BLOCKED') return null;
-  return `push-check says BLOCKED for ${base}${at}: ${verdict.reason}. Run \`${cli} push-check\` to see it; a push stays the owner's word.`;
+  return `push-check says BLOCKED for ${base}${at}: ${verdict.reason}. Run \`${check}\` to see it; a push stays the owner's word.`;
 }
 
 /**
