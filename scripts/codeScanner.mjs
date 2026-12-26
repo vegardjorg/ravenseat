@@ -278,10 +278,10 @@ function packageLoad(tokens, open) {
     from += 2;
     to -= 3;
   }
-  // <req> . resolve ( 'name' )
-  const [dot, word, paren, name, end] = tokens.slice(to - 5, to);
-  if (to - 5 <= from ||!isP(dot, '.') || word.v !== 'resolve' || !isP(paren, '(') || !literal(name) || !isP(end, ')')) return false;
-  return isPackageName(name.v) && packageResolver(tokens, from, to - 5);
+  const dot = to - 5; // <req> . resolve ( 'name' )
+  if (dot <= from || !isP(tokens[dot], '.') || tokens[dot + 1].v !== 'resolve' || !isP(tokens[dot + 2], '(') || !isP(tokens[dot + 4], ')')) return false;
+  const name = tokens[dot + 3];
+  return literal(name) && isPackageName(name.v) && packageResolver(tokens, from, dot);
 }
 
 /** Do the tokens [from, to) give a require: `require`, a call of createRequire or of a local arrow that returns one, or a const of it? */
