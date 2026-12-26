@@ -54,7 +54,7 @@ const TEXTS = Object.freeze({
   'remote-ahead': 'remote is ahead: the next push syncs with it first',
   'remote-rewritten': 'the remote branch was rewritten (a forced push there): look at it by hand',
   'sync-conflict': 'the remote moved and conflicts with the base',
-  'sync-gate': 'the quick gate is red after the sync with the remote: fix the base, the next merge tries again',
+  'sync-gate': 'the quick gate is red after the sync with the remote: fix the base (it ran in a clean copy: name ignored files it needs in gates.clean.include), the next merge tries again',
   rejected: 'the remote rejected the push',
   'nothing-to-push': 'nothing to push',
   'external-commits': 'commits not from the queue: push by hand',

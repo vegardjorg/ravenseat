@@ -421,7 +421,7 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
       const QUICK = { gates: { quick: ['npm test'] } };
       const COPY = `CLEAN COPY: ${SYNCED.slice(0, 12)} in /copy (git worktree, dependencies linked); the gate commands run there.\n`;
       /** `clean`: the answer of gates --quick --clean; `verdict`: what base --recheck records (null: nothing). */
-      function gate(cfg: object, { clean = {}, verdict = null as string | null, history = [] as object[] } = {}) {
+      function gate(cfg: object, { clean = {}, verdict = null as string | null, history = [] as object[], on = 'refs/heads/main', at = SYNCED } = {}) {
         const folder = folderOf();
         const file = path.join(folder, 'base-health.json');
         fs.writeFileSync(file, JSON.stringify({ current: null, history }));
@@ -432,8 +432,9 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
           if (verdict) fs.writeFileSync(file, JSON.stringify({ current: { tip: SYNCED, status: verdict }, history }));
           return { status: verdict === 'red' ? 9 : 0, out: '', err: verdict ? '' : 'a merge is running' };
         };
-        const git = () => ({ ok: true, status: 0, out: '', err: '', timedOut: false });
-        return { answer: gateBase({ root: '/repo', folder, cfg, head: SYNCED, run: runIt, git }), ran };
+        // The main checkout stands on the branch `on`, at the commit `at`.
+        const git = (_root: string, args: string[]) => ({ ok: true, status: 0, out: args[0] === 'symbolic-ref' ? on : args[0] === 'rev-parse' ? at : '', err: '', timedOut: false });
+        return { answer: gateBase({ root: '/repo', folder, cfg, base: 'main', head: SYNCED, run: runIt, git }), ran };
       }
       const CLEAN_RUN = 'gates.mjs --quick --clean';
       const RECHECK = 'queue.mjs base --recheck';
@@ -448,6 +449,24 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
       it('another commit, or none named, is never green', () => {
         expect(gate(QUICK, { clean: { out: COPY.replace(SYNCED.slice(0, 12), HEAD.slice(0, 12)) } }).answer).toEqual({ ok: false, moved: true });
         expect(gate(QUICK, { clean: { out: 'no gates set up' } }).answer).toEqual({ ok: false, error: expect.stringContaining('did not say') });
+      });
+
+      it('the main checkout on another branch or commit: no gate runs there at all', () => {
+        expect(gate(QUICK, { on: 'refs/heads/other' })).toEqual({ answer: { ok: false, error: 'the main checkout is not on main; check it out there' }, ran: [] });
+        expect(gate(QUICK, { on: '' }).ran).toEqual([]);
+        expect(gate(QUICK, { at: HEAD })).toEqual({ answer: { ok: false, moved: true }, ran: [] });
+      });
+
+      it('a base gate with other commands than the quick gates: both must be green', () => {
+        const both = { ...QUICK, baseGate: { commands: ['npm run check'] } };
+        const ran = [CLEAN_RUN, RECHECK];
+        const syncGate = { ok: false, reason: 'sync-gate', error: AP.TEXTS['sync-gate'] };
+        expect(gate(both, { verdict: 'green' })).toEqual({ answer: { ok: true }, ran });
+        expect(gate(both, { verdict: 'red' })).toEqual({ answer: { ok: false, reason: 'base-red', error: AP.TEXTS['base-red'] }, ran });
+        expect(gate(both)).toEqual({ answer: { ok: false, error: 'a merge is running' }, ran });
+        // Its green says nothing about the quick gates.
+        expect(gate(both, { clean: { status: 1 }, verdict: 'green' })).toEqual({ answer: syncGate, ran });
+        expect(gate(both, { clean: { status: 1, out: 'CLEAN COPY SETUP RED: no disk\n' }, verdict: 'green' }).answer).toEqual({ ok: false, error: 'CLEAN COPY SETUP RED: no disk' });
       });
 
       it('a gate that did not finish (exit 3, 4 or a time-out) has no reason to block: it is tried again', () => {

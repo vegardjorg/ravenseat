@@ -349,32 +349,40 @@ export function syncBase({ root, base, remote, run = runScript, git = gitIn }) {
  * merge lock, so merges go on meanwhile; the copy's own line says which commit it checked, and another one than `head`
  * is `moved`. Not green there: `ravenseat base --recheck`, the check the merges use, decides in the main checkout. It
  * holds the merge lock, records the verdict and adds the fix task on red; only its green verdict on exactly this tip is
- * ok (a gate that timed out proves nothing). With baseGate off the copy's red stands. With no gate set up there is none
- * to run, as for a merge. `reason`: the block it gives when red; without one the gate did not finish and is tried again.
- * `run` and `git`: a test's own.
+ * ok (a gate that timed out proves nothing). A base gate with other commands than the quick gates always runs too, as
+ * after a merge, and says nothing about the quick gates: both must be green. With baseGate off the copy's red stands.
+ * With no gate set up there is none to run, as for a merge. `reason`: the block it gives when red; without one the gate
+ * did not finish and is tried again. `run` and `git`: a test's own.
  * @returns {{ ok: boolean, moved?: boolean, reason?: string, error?: string }}
  */
-export function gateBase({ root, folder, cfg, head, run = runScript, git = gitIn }) {
+export function gateBase({ root, folder, cfg, base, head, run = runScript, git = gitIn }) {
   const BH = require('../lib/baseHealth.js');
   const health = () => BH.readState(path.join(folder, 'base-health.json'));
-  const recheck = BH.baseGateSetup(cfg).enabled;
+  const { enabled: recheck, sameAsQuick } = BH.baseGateSetup(cfg);
+  let quickNo = null;
   if (cfg.gates?.quick?.length) {
+    // The clean copy is made from what the main checkout stands on: never a long gate on another commit.
+    if (git(root, ['symbolic-ref', '-q', 'HEAD']).out !== `refs/heads/${base}`) return { ok: false, error: `the main checkout is not on ${base}; check it out there` };
+    if (shaOf(root, 'HEAD', git) !== head) return { ok: false, moved: true };
     // A gate that picks its tests by the diff gets the base the recheck would give it; without one it runs them all.
     const green = BH.greenBase(health(), head, (a, b) => git(root, ['merge-base', '--is-ancestor', a, b]).ok);
     const r = run(root, 'gates.mjs', ['--quick', '--clean', ...(green ? ['--track-base', green.tip] : [])], GATE_TIMEOUT_MS);
     if (r.status !== 0 && r.status !== 1) return { ok: false, error: cleanError(r.err || r.out) };
     const checked = /^CLEAN COPY: ([0-9a-f]{12}) in /m.exec(r.out)?.[1] ?? null;
     if (checked && !head.startsWith(checked)) return { ok: false, moved: true };
-    if (r.status === 0) return checked ? { ok: true } : { ok: false, error: 'the quick gate did not say which commit it checked' };
-    if (!recheck) {
+    if (r.status === 0) {
+      if (!checked) return { ok: false, error: 'the quick gate did not say which commit it checked' };
+      if (!recheck || sameAsQuick) return { ok: true };
+    } else {
       const setup = r.out.split(/\r?\n/).find((l) => l.startsWith(require('../lib/gateClean.js').SETUP_RED));
-      return setup ? { ok: false, error: cleanError(setup) } : { ok: false, reason: 'sync-gate', error: AP.TEXTS['sync-gate'] };
+      quickNo = setup ? { ok: false, error: cleanError(setup) } : { ok: false, reason: 'sync-gate', error: AP.TEXTS['sync-gate'] };
+      if (!recheck) return quickNo;
     }
   }
   if (!recheck) return { ok: true };
   const r = run(root, 'queue.mjs', ['base', '--recheck'], GATE_TIMEOUT_MS);
   const verdict = BH.verdict(health(), head);
-  if (verdict === 'green') return { ok: true };
+  if (verdict === 'green') return quickNo && !sameAsQuick ? quickNo : { ok: true };
   if (verdict === 'red') return { ok: false, reason: 'base-red', error: AP.TEXTS['base-red'] };
   return { ok: false, error: cleanError(r.err || r.out) };
 }
@@ -547,7 +555,7 @@ function pushRound({ root, folder, cfg, base, remote, scan, now, io, tries = 1, 
   // Nothing to push is a pushed state; every other no is a block with its reason (push-check and the board say it).
   if (!d.push) return d.reason === 'nothing-to-push' ? pushed(d.reason) : blocked(d.reason, d.text);
   if (gated !== head && syncNeedsGate({ root, from: x.remoteSha, head, health: x.baseHealth, io })) {
-    const gate = io.gate({ root, folder, cfg, head });
+    const gate = io.gate({ root, folder, cfg, base, head });
     const passed = gate.ok || gate.moved;
     if (passed && tries < AP.MAX_TRIES) return again(gate.ok ? { gated: head } : {});
     if (gate.reason) return blocked(gate.reason, gate.error);
