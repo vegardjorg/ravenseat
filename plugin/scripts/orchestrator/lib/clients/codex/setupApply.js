@@ -534,4 +534,4 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, hom
   }
 }
 
-module.exports = { CODEX_DIR, RECORD_FILE, UNVERIFIED, codexHome, backupRootOf, mergeHooks, applyHooks, undoApply, handles, cli };
+module.exports = { CODEX_DIR, RECORD_FILE, UNVERIFIED, INSTRUCTIONS, BLOCK, RULES, codexHome, backupRootOf, mergeHooks, applyHooks, undoApply, handles, cli };

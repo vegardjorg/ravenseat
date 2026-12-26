@@ -176,7 +176,8 @@ function unionField(parts, field) {
  * the register's order (like `show --grouped`), the classes K, D, U (D+ last, marked invalid), tasks by feature
  * and id. `ready` = `batch pack --auto` makes at least one package of it (batchSuggestion under the same file cap), never on the
  * sum alone; `why` = why not, for a group whose sum has reached the lower target (K 90, D 30, U 45). `common_files` = owned
- * files that several in the group own.
+ * files that several in the group own. The cap is the default one: `pack --auto --max-files N` can pack other groups than the
+ * ready ones. A package of one task (the proposal to take it out of the batch queue) makes its group ready too.
  * @returns {{ pid, title, class, measure, sum, count, ready, why?, over, invalid, tasks, features, common_files }[]}
  */
 function batchGroups(queue) {

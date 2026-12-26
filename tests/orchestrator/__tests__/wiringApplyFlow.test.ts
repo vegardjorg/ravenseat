@@ -118,6 +118,12 @@ describe('wiring --apply on the base branch', () => {
     expect(p.g(['status', '--porcelain', '--', 'src'])).toBe('');
     expect(p.items().map((x) => x.status)).toEqual(['open', 'open']);
 
+    // An eslint that could not run found no error in the line, so the refusal does not say lint is not clean.
+    put('eslint.config.js', "throw new Error('no such plugin');\n");
+    const broken = p.run(['wiring', 'A', '--apply']);
+    expect(broken.code).toBe(1);
+    expect(broken.all).toContain('Nothing committed: the lint check did not finish with the wiring in; the files are back as they were.');
+
     config({ A: 'readonly' });
     const ok = p.run(['wiring', 'A', '--apply']);
     expect(ok.code, ok.all).toBe(0);

@@ -867,6 +867,30 @@ describe('decideLine and inTrackSession: the decide-list reminder both hooks sha
     const [open, oneWay] = [head(qa('two-way')), head(qa('one-way'))];
     expect(open).toContain('1 waiting on you: T1, I recommend "as recommended"');
     expect(oneWay).toBe('1 waiting on you: T1, answer by id');
+    // Nor when only a reviewer calls the door one-way; a reviewer who agrees, or differs on the blast radius, changes nothing.
+    const reviewed = (r: Record<string, string>) => {
+      const q = qa('two-way');
+      Object.assign(q.tasks[0].merge_danger as object, { reviewers: [{ type: 'reviewer', ...r }] });
+      return head(q);
+    };
+    expect(reviewed({ door: 'one-way' })).toBe('1 waiting on you: T1, answer by id');
+    for (const r of [{ door: 'two-way' }, { blast: 'users' }]) expect(reviewed(r)).toContain('as recommended');
+    // A file grant named by the question's text alone.
+    expect(head(asks({ text: 'Grant src/a.js to T1?', recommendation: 'Grant the file', choices: ['Grant the file', 'Leave it'] }))).toBe('1 waiting on you: Q-1, answer by id');
+  });
+
+  it('bulkOk: a recommended option with a text to fill in, or a card that shares its id with another, is answered by id', () => {
+    const { bulkOk } = require('../../../../plugin/scripts/orchestrator/lib/ownerWait.js') as { bulkOk: (x: unknown, items: unknown[], q: Queue) => boolean };
+    const card = (verb: string, option: Record<string, unknown>) => ({ id: 'T1', verb, options: [{ label: 'Do it', recommended: true, ...option }] });
+    const ok = (x: unknown, others: unknown[] = []) => bulkOk(x, [...others, x], { tasks: [] });
+    const answer = { type: 'track-answer', id: 'T1' };
+    expect(ok(card('answer', { action: answer }))).toBe(true);
+    expect(ok(card('answer', { action: answer, needsText: true }))).toBe(false);
+    expect(ok(card('answer', { action: answer, needsText: true, optionalText: true }))).toBe(true);
+    // An option that only marks the card as read is taken by "as recommended" too.
+    expect(ok(card('look', { action: { type: 'keep' } }))).toBe(true);
+    // Two cards on one id: only the first of them would be answered.
+    expect(ok(card('answer', { action: answer }), [card('approve', { action: { type: 'approve', id: 'T1' } })])).toBe(false);
   });
 
   it('an id too long for the reminder: the count and the command, never a text the hook drops', () => {
