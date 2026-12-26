@@ -399,7 +399,8 @@ describe('the time budget of a track gate (gates.timeoutSec)', () => {
 
   it('red first, then stopped at the time budget on the rerun: the verdict names the stop, and the run counts as red', () => {
     const SLOW = gate('slow', 'flakyhang');
-    const p = project({ gates: { quick: [SLOW], full: [], timeoutSec: 2 } });
+    // 10 s: on a busy machine the first run must have time to start node and end red (the hang is 120 s).
+    const p = project({ gates: { quick: [SLOW], full: [], timeoutSec: 10 } });
     const r = p.gates();
     expect(r.code, r.out).toBe(1);
     expect(r.out).toMatch(/slow flakyhang\s+RED \d+ s/);
@@ -414,10 +415,10 @@ describe('the time budget of a track gate (gates.timeoutSec)', () => {
   }, 60_000);
 
   it('a red command beside a time-out: the closing line names both', () => {
-    const p = project({ gates: { quick: [gate('test', 'red'), HANG], full: [], timeoutSec: 2 } });
+    const p = project({ gates: { quick: [gate('test', 'red'), HANG], full: [], timeoutSec: 10 } });
     const r = p.gates();
     expect(r.code, r.out).toBe(1);
-    expect(r.out).toContain('RED: 1 of 2 gate(s) --quick failed and 1 stopped at the time budget (2 s');
+    expect(r.out).toContain('RED: 1 of 2 gate(s) --quick failed and 1 stopped at the time budget (10 s');
   }, 60_000);
 
   it('without gates.timeoutSec the budget is baseGate.timeoutSec', () => {

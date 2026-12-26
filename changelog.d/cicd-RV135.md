@@ -1,0 +1,1 @@
+Fixed: The precheck shows the line that failed, never half a secret, and guard tests that stood still are no verdict (STALLED, exit 3), not red; a CI rollup job no longer counts as a failure of its own.

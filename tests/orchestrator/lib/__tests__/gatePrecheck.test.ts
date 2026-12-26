@@ -14,7 +14,7 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { checksFrom, errorLines, planCheck, precheckLines, runPrecheck, standardChecks } from '../../../../plugin/scripts/orchestrator/lib/gatePrecheck';
+import { checksFrom, errorLines, planCheck, precheckLines, rowErrors, runPrecheck, standardChecks } from '../../../../plugin/scripts/orchestrator/lib/gatePrecheck';
 
 type Run = { status: number | null; out: string; timedOut?: boolean };
 
@@ -182,6 +182,25 @@ describe('errorLines and precheckLines', () => {
     const out = '\u001b[31m FAIL \u001b[39m C:/repo/src/a.test.ts > adds\nAssertionError: expected 1 to be 2\nsome noise';
     expect(errorLines(out, root)).toEqual([' FAIL  src/a.test.ts > adds', 'AssertionError: expected 1 to be 2']);
     expect(errorLines('one\ntwo\nthree', undefined, 2)).toEqual(['two', 'three']);
+  });
+  it('a secret across the 200 character cut is redacted before the cut, so no part of it is kept', () => {
+    const token = `ghp_${'a1'.repeat(20)}`;
+    const text = errorLines(`error: ${'x '.repeat(86)}${token} end`).join('\n');
+    expect(text).not.toContain('ghp_');
+    expect(text).toContain('[REDACTED');
+  });
+  it('the file with the red test comes first, also after more error lines than are shown', () => {
+    const red = 'test:guards: red test in: tests/guards/a.test.mjs';
+    const noise = Array.from({ length: 15 }, (_, i) => `error: expected noise ${i}`);
+    const lines = errorLines([...noise, red, 'test:guards: red test in: tests/guards/b.test.mjs'].join('\n'));
+    expect(lines).toHaveLength(12);
+    expect(lines.slice(0, 2)).toEqual([red, noise[0]]);
+    expect(rowErrors([{ name: 'g', status: 'RED', errors: lines }])).toEqual({ g: red });
+  });
+  it('a line with a pass mark and a fail mark is kept; passing titles in every form are not', () => {
+    for (const mixed of ['✓ 5 passed ✗ 1 failed', '✔ 5 passed ✖ 1 failed', '✓ a × b failed', '✓ 5 passed, 1 failed', 'ok 3 - 12 passed, 10 failed', 'PASS a.test.js, FAIL b.test.js']) expect(errorLines(`${mixed}\nthe end`)).toEqual([mixed]);
+    const green = ['ok 3 - a failed read is said', '    ok 1 - expected error', 'PASS src/failed.test.js', '▶ a failing file', '✓ no error', '✔ no error', '✓ 5 passed, 0 failed'];
+    expect(errorLines([...green, 'not ok 4 - the failed one'].join('\n'))).toEqual(['not ok 4 - the failed one']);
   });
   it('one line per check with time and status, the error lines under a red one, and the final line', async () => {
     const checks = checksFrom({ precheck: [{ name: 'a', command: 'x {changed}', files: ['*.ts'] }, 'y', 'z'] }, nothing);

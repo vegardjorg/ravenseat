@@ -424,6 +424,16 @@ describe('test:guards: a step that stands still (GUARDS-STALL-1)', () => {
     expect(await f.result).toMatchObject({ redIn: 'tests/a.test.mjs' });
   });
 
+  it('runStep: a file that starts or is done after text without a newline is seen, so the stall names the right one', async () => {
+    const f = fakeStep();
+    for (const [what, file] of [['started', 'tests/a.test.mjs'], ['done', 'tests/a.test.mjs'], ['started', 'tests/b.test.mjs']]) {
+      f.child.stdout.emit('data', 'no newline');
+      f.child.stdout.emit('data', fileText(what, file));
+    }
+    f.silence();
+    expect((await f.result).stalled.where).toBe('still running: tests/b.test.mjs');
+  });
+
   it('runStep: a step that ends by itself gives its exit code, and one that cannot start is red', async () => {
     const f = fakeStep();
     f.child.emit('close', 7);

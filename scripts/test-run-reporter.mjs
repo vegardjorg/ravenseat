@@ -57,8 +57,8 @@ export function countTests(testModules) {
  */
 const FILE_WORDS = { started: 'file started', done: 'file done', red: 'red test in' };
 export const fileLine = (what, file) => `test:guards: ${FILE_WORDS[what]}: ${file}`;
-/** Such a line as it is printed. The red one starts on a line of its own: text without a newline before it must never hide it. */
-export const fileText = (what, file) => `${what === 'red' ? '\n' : ''}${fileLine(what, file)}\n`;
+/** Such a line as it is printed, on a line of its own: text without a newline before it must never hide it. */
+export const fileText = (what, file) => `\n${fileLine(what, file)}\n`;
 /** The { what, file } of such a line, or null. Pure. */
 export function fileLineOf(line) {
   const m = /^test:guards: (file started|file done|red test in): (.+)$/.exec(line);

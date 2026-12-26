@@ -76,7 +76,9 @@ const NO_START = [/is not recognized as an internal or external command/i, /comm
 // KS-S35 (example-RV33 L2): the shared stripAnsi (lib/outputTrim.js) also drops OSC and other escape sequences, not only
 // colour codes. clip and norm stay here: contextGuard.js's clip keeps line breaks and its one-line shortLine is not
 // exported, and queueHelpers.js's norm is private (and strips "./"); neither matches what this module needs.
-const { stripAnsi } = require('./outputTrim.js');
+const { LABEL, stripAnsi } = require('./outputTrim.js');
+/** vitest's FAIL line of one test, `FAIL  file > suite > test`, with or without a project label before the file (LABEL). */
+const FAIL_TEST = new RegExp(String.raw`^FAIL\s+${LABEL}\S+\s+>\s+(.+)$`);
 /** Control characters (C0 but tab, DEL, C1) and the bidi overrides: output of track-controlled code never carries them on. */
 const CONTROL = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f‪-‮⁦-⁩]/g;
 /** One line of at most `n` characters, control characters folded to a space (KS-S35, example-RV33 security L2). */
@@ -225,8 +227,7 @@ function failuresOf(output, max = 5) {
   };
   lines.forEach((raw, i) => {
     const t = raw.trim();
-    // With test projects vitest puts the project's name before the file.
-    let m = /^FAIL\s+(?:\S+\s+)?\S+\s+>\s+(.+)$/.exec(t);
+    let m = FAIL_TEST.exec(t);
     if (m) return add(m[1].replace(/\s+>\s+/g, ' > '), i);
     m = /^[×✖✕]\s+(.+?)(?:\s+\(?\d+(?:\.\d+)?\s*ms\)?)?$/.exec(t);
     if (m) return add(m[1], i);

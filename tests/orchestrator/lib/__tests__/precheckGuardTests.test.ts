@@ -40,8 +40,9 @@ describe('precheckMode with the guard tests', () => {
   /** precheckMode in a temp folder with these changed files; gives the shell commands it ran. */
   async function run(
     files: string[],
-    { touched, baseScripts = SCRIPTS, ownScripts = SCRIPTS, status = 0 }: { touched?: string[]; baseScripts?: object | null; ownScripts?: object; status?: number } = {},
+    { touched, baseScripts = SCRIPTS, ownScripts = SCRIPTS, status = 0, out = '' }: { touched?: string[]; baseScripts?: object | null; ownScripts?: object; status?: number; out?: string } = {},
   ) {
+    const rows: object[] = [];
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'precheck-guards-'));
     dirs.push(cwd);
     fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts: ownScripts }));
@@ -64,15 +65,15 @@ describe('precheckMode with the guard tests', () => {
       readScripts: readBase,
       runShell: async (command: string) => {
         ran.push(command);
-        return { status, out: '' };
+        return { status, out };
       },
       writeGateLog: () => null,
-      logRun: () => {},
+      logRun: (row: object) => void rows.push(row),
       logCommand: () => {},
     }).finally(() => {
       console.log = log;
     });
-    return { exit, ran, lines };
+    return { exit, ran, lines, rows };
   }
 
   it('runs the guard tests when the branch changed a guard file', async () => {
@@ -111,6 +112,21 @@ describe('precheckMode with the guard tests', () => {
     const plain = await run([], { touched: ['plugin/scripts/orchestrator/lib/catalog.js'] });
     expect(plain.ran).toEqual([]);
     expect(plain.exit).toBe(0);
+  });
+
+  it('guard tests that stood still twice give no verdict: STALLED with exit 3, never RED; any doubt is RED', async () => {
+    const touched = ['plugin/scripts/orchestrator/lib/mergeGuard.js'];
+    const said = 'test:guards: STALLED: the guard tests stood still twice, no output for 120 s (still running: a). No verdict: not green and not a failed test, so run it again';
+    const r = await run([], { touched, status: 3, out: `test:guards: file started: a\n${said}\nnpm error code 3` });
+    expect(r.exit).toBe(3);
+    expect(r.lines.join('\n')).not.toMatch(/\bRED\b|fix it/);
+    expect(r.lines.join('\n')).toContain('STALLED 0 s: the guard tests stood still twice, no output for 120 s (still running: a)');
+    expect(r.lines.at(-1)).toMatch(/^PRECHECK STALLED at .*no verdict.*run the precheck again/);
+    expect(r.rows).toMatchObject([{ exit: 3, timedOut: true, errors: null }]);
+    expect(r.rows).toMatchObject([{ ran: [expect.stringContaining('guard tests')], failed: [expect.stringContaining('guard tests')] }]);
+    // Another exit code, or a line after it that is the script's own: a test printed the text, so the run is red.
+    expect((await run([], { touched, status: 1, out: said })).exit).toBe(1);
+    expect((await run([], { touched, status: 3, out: `${said}\ntest:guards: red test in: a` })).exit).toBe(1);
   });
 
   it('autonomi-RV12 (sec L1): the decision reads the base scripts, so a branch that drops its own script still runs it', async () => {

@@ -26,6 +26,7 @@
 const crypto = require('node:crypto');
 const { redact } = require('./askBundle.js');
 const { firstErrorLine, gateType } = require('./orchestratorHelp.js');
+const { LABEL } = require('./outputTrim.js');
 
 /** The longest excerpt kept. */
 const EXCERPT_MAX = 200;
@@ -37,7 +38,16 @@ const GREEN = new Set(['success', 'skipped', 'neutral', '']);
 /** A color code: the escape character, or the two characters "^[" that gh run view --log-failed writes for it. */
 const ANSI = /(?:\u001b|\^\[)\[[0-9;]*[A-Za-z]/g;
 
-const STOP = `\\s'"()<>\\[\\],;`;
+/** A FAIL line that names a test file, with or without a project label (lib/outputTrim.js LABEL). */
+const FAIL_FILE = new RegExp(String.raw`^FAIL\s+${LABEL}\S+\.(?:test|spec)\.[cm]?[jt]sx?\b`);
+
+/**
+ * A rollup job, one a branch rule can require: it only repeats the other jobs' results (ci-ok, "all green", ci-success).
+ * Known by its whole name, since the jobs GitHub gives do not say what they need.
+ */
+const ROLLUP = /^(?:ci|all|checks?|required)[-_ ]?(?:ok|green|pass(?:ed)?|success|complete)$/i;
+
+const STOP =`\\s'"()<>\\[\\],;`;
 
 /** The normalized form of one line (see the header). Normalizing twice gives the same text. */
 function normalize(line, { roots = [] } = {}) {
@@ -97,7 +107,7 @@ function ciExcerpt(log) {
   // A test runner's ##[error] line is often only the assertion ("expected false to be true"), the same for many tests,
   // so the first FAIL line naming the test file goes in front of it when the log has one.
   const plain = (l) => l.replace(ANSI, '').trim();
-  const fail = lines.map(plain).find((l) => /^FAIL\s+\S+\.(?:test|spec)\.[cm]?[jt]sx?\b/.test(l));
+  const fail = lines.map(plain).find((l) => FAIL_FILE.test(l));
   if (marked && fail) return normalize(`${fail}: ${plain(marked).replace(/^##\[error\]/, '')}`);
   return normalize(marked ?? firstErrorLine('test', lines.join('\n'), null));
 }
@@ -109,13 +119,16 @@ function jobBase(name) {
 
 /**
  * The failures of one red CI run that failed on a check: one per failed job, named "ci: <workflow> / <job> / <step>"
- * (the first failed step), with the excerpt of that job's lines in the failed log. Without the jobs, one for the run.
+ * (the first failed step), with the excerpt of that job's lines in the failed log. Without the jobs, one for the run. A
+ * rollup job (ROLLUP) counts only when no other job is red.
  * @param {{ run: object, jobs?: object[]|null, log?: string }} x
  * @returns {{ name: string, excerpt: string }[]}
  */
 function ciFailures({ run, jobs = null, log = '' }) {
   const workflow = String(run?.workflowName ?? run?.name ?? 'workflow').trim();
-  const failed = (Array.isArray(jobs) ? jobs : []).filter((j) => j && !GREEN.has(String(j.conclusion ?? '')));
+  const red = (Array.isArray(jobs) ? jobs : []).filter((j) => j && !GREEN.has(String(j.conclusion ?? '')));
+  const causes = red.filter((j) => !ROLLUP.test(String(j.name ?? '').trim()));
+  const failed = causes.length ? causes : red;
   if (!failed.length) return [{ name: `ci: ${workflow}`, excerpt: ciExcerpt(log) }];
   const lines = String(log ?? '').split(/\r?\n/);
   const out = new Map();

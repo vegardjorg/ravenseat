@@ -101,7 +101,13 @@ async function openBrowser() {
     browser.once('exit', done);
     browser.once('error', done); // it did not start
   });
-  const clear = () => fs.rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  const clear = () => {
+    try {
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+    } catch {
+      // error-ignored: Windows can hold a profile file longer than the retries; the folder is in the temp folder
+    }
+  };
   let said = '';
   browser.stderr!.on('data', (d) => (said += String(d)));
   let ws: WebSocket;

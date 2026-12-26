@@ -100,8 +100,8 @@ const LONG = Array.from({ length: 201 }, (_, i) => `- rule ${i}`).join('\n') + '
 const OPT_IN = ['allowlist-scan', 'gitignore-own-rules', 'secret-scan-receive'];
 const SECRET = 'PRIVATE-CONTENT-do-not-leak';
 const TURN = { type: 'assistant', version: '2.1.400', message: { id: 'm1', model: 'x', content: [], usage: { input_tokens: 1 } } };
-/** A chain test runs many CLI processes in one project: room for a loaded machine (the default is 60 s). */
-const CHAIN_MS = 120_000;
+/** A chain test runs many CLI processes in one project: room for a loaded machine (277 s measured; the default is 60 s). */
+const CHAIN_MS = 400_000;
 const BUSY = { type: 'system', subtype: 'api_error', version: '2.1.400', error: { status: 500, message: SECRET } };
 
 describe('ravenseat checks: read-only views', () => {

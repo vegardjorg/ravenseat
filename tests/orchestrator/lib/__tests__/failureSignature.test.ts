@@ -122,6 +122,21 @@ describe('different failures give different signatures', () => {
     expect(b).toContain('FAIL src/b.test.ts > paths > works');
     expect(b).not.toContain('^[');
     expect(a).toContain('AssertionError');
+    // With test projects the project's name stands before the file, coloured (two spaces on each side) or between bars.
+    for (const label of [' unit ', ' my unit ', '|unit|']) {
+      const c = FS.ciFailures({ run: { workflowName: 'CI' }, jobs, log: log(`${label} src/c.test.ts`) })[0].excerpt;
+      expect(c, label).toContain('src/c.test.ts > paths > works: AssertionError');
+    }
+  });
+
+  it('a rollup job (ci-ok) beside another red job is no failure of its own; alone it still is', () => {
+    const job = (name: string) => ({ name, conclusion: 'failure', steps: [{ name: 'Run', conclusion: 'failure' }] });
+    const log = ['lint\tRun\t2026-11-03T10:00:00.1Z ##[error]no-unused-vars', 'ci-ok\tRun\t2026-11-03T10:01:00.1Z lint did not pass'].join('\n');
+    const names = (...jobs: object[]) => FS.ciFailures({ run: { workflowName: 'CI' }, jobs, log }).map((f: { name: string }) => f.name);
+    expect(names(job('lint'), job('ci-ok'))).toEqual(['ci: CI / lint / Run']);
+    expect(names(job('ci-ok'))).toEqual(['ci: CI / ci-ok / Run']);
+    // A job that only has the letters in its name is a job of its own.
+    expect(names(job('lint'), job('ci-okta-login'))).toHaveLength(2);
   });
 });
 
