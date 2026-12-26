@@ -508,34 +508,43 @@ function answeredSecret(cwd, k, question, result, source, chat, readGit) {
   if (!question || !chat) return question;
   try {
     const tip = readGit(cwd, ['rev-parse', '-q', '--verify', `${source}^{commit}`]);
-    if (!tip) return question;
+    if (!tip) return heldAgain(k, question, chat);
     const SS = require('./lib/secretScan.js');
     const PB = require('./lib/pushBatch.js');
-    // An answer kept earlier for this tip does not outlive a new hold: the owner may have taken it back since.
-    const heldAgain = () =>
-      PB.dropSecretYes({ folderOf: chat.folderOf, tip }) || k.push?.mode !== 'per-merge'
-        ? question
-        : `${question} (The answer kept for the background push could not be removed, so it may still push: tell the owner.)`;
     const found = SS.holdFound(result);
     if (found === null) {
       chat.held?.({ code: null, found: null, named: null, answered: false });
-      return heldAgain();
+      return heldAgain(k, question, chat, tip);
     }
     const code = SS.holdCode(result, tip);
     const yes = PB.secretYesCheck({ transcript: chat.transcript ?? null, code, reading: chat.reading ?? null });
     if (!yes.ok) {
       chat.held?.({ code, found, named: yes.named, answered: yes.answered, waiting: yes.waiting === true });
-      return heldAgain();
+      return heldAgain(k, question, chat, tip);
     }
-    // PUSH-AUTO-SECRET-1: in push mode per-merge the accepted yes is kept, so the background push can read it.
-    const kept = PB.recordSecretYes({ cfg: k, folderOf: chat.folderOf, result, tip })
-      ? ' The answer is kept for the background push; if the owner takes it back, run the same push without the reading, which removes it.'
-      : '';
-    chat.passed?.(`The secret check held commit ${tip.slice(0, 7)} (${code}), and this push goes on by the owner's own chat line after that hold: ${yes.said}. What it had found: ${found}.${kept}`, yes.named);
+    // PUSH-AUTO-SECRET-1: in push mode per-merge the accepted yes is kept, so the background push can read it. Only the
+    // yes to the push that one makes: the base branch, on its remote named on the line (chat.autoPush).
+    if (chat.autoPush && PB.recordSecretYes({ cfg: k, folderOf: chat.folderOf, result, tip }))
+      chat.kept?.('The answer is kept for the background push; if the owner takes it back, run the same push without the reading, which removes it.');
+    chat.passed?.(`The secret check held commit ${tip.slice(0, 7)} (${code}), and this push goes on by the owner's own chat line after that hold: ${yes.said}. What it had found: ${found}.`, yes.named);
     return null;
   } catch {
-    return question; // error-ignored: the yes could not be read, so the question stands (fail closed)
+    return heldAgain(k, question, chat); // error-ignored: the yes could not be read, so the question stands (fail closed)
   }
+}
+
+/**
+ * PUSH-AUTO-SECRET-1: the question of a push the secret check holds. An answer kept earlier for this tip does not outlive
+ * the hold, since the owner may have taken it back; with no tip (git cannot read the commit) every kept answer goes. One
+ * that stays is said first: a held line is cut at its end.
+ */
+function heldAgain(k, question, chat, tip = null) {
+  try {
+    if (!chat || require('./lib/pushBatch.js').dropSecretYes({ folderOf: chat.folderOf, tip }) || k.push?.mode !== 'per-merge') return question;
+  } catch {
+    // error-ignored: nothing was removed, which the line below says; the question stands
+  }
+  return `The answer kept for the background push could not be removed, so it may still push: tell the owner. ${question}`;
 }
 
 /**
@@ -549,7 +558,7 @@ export function secretQuestion(cwd, k, branch = k.baseBranch, src = null, chat =
     // HF2-PUSH A1: the scan reads what the push sends (its refspec source); a source git cannot read is an unfinished
     // scan, so the push asks, as for any scan that could not run.
     const source = pushedRef(cwd, branch, src);
-    if (!source) return SS.question({ hits: [], scanner: 'none', incomplete: `git cannot read ${src}, the commit this push sends` });
+    if (!source) return heldAgain(k, SS.question({ hits: [], scanner: 'none', incomplete: `git cannot read ${src}, the commit this push sends` }), chat);
     // HOLE-1: the scan's own deadline (DEADLINE_MS) and never more than is left of the hook's budget.
     const result = (scan ?? SS.scanPush)({ cwd, remote: k.remote, branch, source, setup: k.secretScan, deadlineMs: Math.max(0, budgetLeft()) });
     if (result?.incomplete && budgetLeft() <= 0) spent('the secret scan');
@@ -1051,11 +1060,14 @@ export function decideShell(p, ctx = {}) {
   const named = [];
   const secretsHeld = [];
   const secretsPassed = new Set();
-  const secretChat = () =>
+  let answerKept = null;
+  const secretChat = (autoPush = false) =>
     mainSession
       ? {
           transcript: p.transcript,
           reading,
+          autoPush,
+          kept: (line) => (answerKept = line),
           folderOf: () => c.dataFolder(),
           held: (s) => {
             if (!secretsHeld.some((x) => x.code === s.code)) secretsHeld.push(s);
@@ -1142,7 +1154,7 @@ export function decideShell(p, ctx = {}) {
     tagWord: mainSession ? (tag, sha) => chatYes('tag', tag, sha, `a push of tag ${tag} needs your word, and the use of your answer could not be recorded`) : undefined,
     // Q-U2 (push.otherBranches, "ask" by default): the main session's plain push of another branch asks; "deny" denies.
     otherBranches: k.push?.otherBranches === 'deny' ? 'deny' : 'ask',
-    secretQuestion: (src) => Q.secretQuestion(cwd, k, k.baseBranch, src, secretChat()),
+    secretQuestion: (src, remote) => Q.secretQuestion(cwd, k, k.baseBranch, src, secretChat(remote === (k.remote || 'origin'))),
     controlsQuestion: () => Q.controlsQuestion(cwd, k),
     trackingDeny: (name, src, remote) => Q.trackingDeny(cwd, k, name, src, remote),
     mainSession,
@@ -1210,6 +1222,7 @@ export function decideShell(p, ctx = {}) {
     }
   }
   if (secretsPassed.size && !refused && (!answer || answer.decision === 'allow')) note = [note, ...secretsPassed].filter(Boolean).join(' ');
+  if (answerKept) note = [note, answerKept].filter(Boolean).join(' '); // also when something else holds the push: the answer is kept either way
   if (!answer) return quiet();
   // PUSH-WORD-HOLD-1: what the held line says instead of "wait for the word" (lib/noDialog.js held). An owner message
   // still in the input queue is for this session to read, never a question or a dialog for the owner, whatever

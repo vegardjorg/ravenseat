@@ -313,6 +313,13 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
       expect(go(folder, FOUND)).toMatchObject({ last: { status: 'ok', sha: HEAD }, pushed: true });
     });
 
+    it('r2 M1: the same findings in another order are the same answer', () => {
+      const folder = folderOf();
+      const two = [hit('src/a.ts'), hit('src/b.ts')];
+      expect(record(folder, { ...FOUND, hits: two })).toBe(true);
+      expect(go(folder, { ...FOUND, hits: [...two].reverse() })).toMatchObject({ last: { status: 'ok', sha: HEAD }, pushed: true });
+    });
+
     it('acceptance 1: no record, an unreadable or non-matching one, another finding or tip, too many findings, an unfinished scan: held', () => {
       const code = SS.holdCode(FOUND, HEAD);
       const found = SS.holdFound(FOUND);
@@ -325,7 +332,6 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
         ['a folder in its place', FOUND, (f) => fs.mkdirSync(fileOf(f, FOUND), { recursive: true })],
         ['another code in it', FOUND, (f) => forge(f, FOUND, JSON.stringify({ code: 'secret 000000000000', tip: HEAD, found }))],
         ['another tip in it', FOUND, (f) => forge(f, FOUND, JSON.stringify({ code, tip: REMOTE, found }))],
-        ['other findings in it', FOUND, (f) => forge(f, FOUND, JSON.stringify({ code, tip: HEAD, found: 'src/b.ts:2' }))],
         ['a yes to another tip', FOUND, (f) => void record(f, FOUND, REMOTE)],
         ['one more finding', { ...FOUND, hits: [hit('src/a.ts'), hit('src/b.ts')] }, (f) => void record(f, FOUND)],
         ['another line', { ...FOUND, hits: [{ ...hit('src/a.ts'), line: 3 }] }, (f) => void record(f, FOUND)],

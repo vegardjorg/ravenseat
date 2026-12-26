@@ -1483,11 +1483,13 @@ function recordSecretYes({ cfg, folderOf, result, tip, now = Date.now() }) {
 /**
  * Takes back every recorded yes on `tip` (the push guard only, when its secret check holds a push of that tip: the owner's
  * answer does not stand there, so the background push must hold too). By tip, not by code: a scan that did not finish
- * this time gives another code for the same findings. One that cannot be read goes too. A file that cannot be removed is
- * emptied, which reads as no yes. False when that failed too, or the folder cannot be read.
+ * this time gives another code for the same findings. A null `tip` (git cannot read the commit) takes back all of them,
+ * and one that cannot be read goes too. A file that cannot be removed is emptied, which reads as no yes. False when that
+ * failed too, or the folder cannot be read.
  */
 function dropSecretYes({ folderOf, tip, fsImpl = require('node:fs') }) {
   const otherTip = (file) => {
+    if (tip === null) return false;
     try {
       const yes = require('./stateFile.js').parseJson(fsImpl.readFileSync(file, 'utf8'));
       return isObject(yes) && yes.tip !== tip;
@@ -1529,10 +1531,13 @@ function readSecretYes({ folder, code, tip }) {
   }
 }
 
-/** Has the owner answered exactly this scan result on exactly this tip? */
+/**
+ * Has the owner answered exactly this scan result on exactly this tip? The code is made from the findings in a fixed
+ * order (lib/secretScan.js holdCode), so it alone says they are the same; `found` is text in the scanner's own order.
+ */
 function secretYesRecorded({ folder, result, tip }) {
   const want = secretYesOf(result, tip);
-  return want !== null && readSecretYes({ folder, code: want.code, tip })?.found === want.found;
+  return want !== null && readSecretYes({ folder, code: want.code, tip }) !== null;
 }
 
 // ---- PUSH-WORD-ONLY-1: only the owner's "push" starts a push, the batch/ CI proof push included -------------------

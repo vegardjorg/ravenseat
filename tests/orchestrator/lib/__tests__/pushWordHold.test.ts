@@ -58,11 +58,15 @@ function chat(...rows: object[]) {
   const transcript = path.join(dir, 'session.jsonl');
   const add = (...more: object[]) => fs.appendFileSync(transcript, more.map((r) => `${JSON.stringify(r)}\n`).join(''));
   add(...rows);
-  const push = async (command: string, o: { tip?: string; scan?: Scan; agent?: object; mode?: string; batch?: string | null; dialog?: boolean; proof?: boolean } = {}) => {
+  const push = async (command: string, o: { tip?: string; scan?: Scan; agent?: object; mode?: string; batch?: string | null; dialog?: boolean; proof?: boolean; unread?: 'null' | 'throws' } = {}) => {
     const hook = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor().hooks;
-    const git = (_cwd: string, args: string[]) => (args.includes('--abbrev-ref') ? 'main' : args[0] === 'rev-parse' ? (o.tip ?? TIP1) : null);
+    const git = (_cwd: string, args: string[]) => {
+      if (args.includes('--abbrev-ref')) return 'main';
+      if (o.unread === 'throws') throw new Error('git broke');
+      return args[0] === 'rev-parse' && !o.unread ? (o.tip ?? TIP1) : null;
+    };
     const k = { baseBranch: 'main', branchPrefix: 'queue/', remote: 'origin', root: dir, approvals: { dialog: o.dialog === true }, push: { mode: o.mode ?? 'owner', ...(o.proof ? { ciProof: true, ciProofWorkflows: ['ci'] } : {}) } };
     const p = HK.read({ tool_name: 'Bash', tool_input: { command }, cwd: dir, session_id: 's', transcript_path: transcript, ...o.agent });
     const r = hook.decideShell(p, {
@@ -508,6 +512,47 @@ describe('PUSH-AUTO-SECRET-1: the accepted yes is kept for the background push (
       expect(kept(c)).toEqual([]);
       expect((await worker(c)).pushed).toEqual([]);
     }
+  });
+  it('r2 M1: a stop when git cannot read the commit: every way out of the check removes the answer, or says that it could not', async () => {
+    // The tip of the base, the source of another refspec, and a git that throws.
+    for (const [command, unread] of [[DRY, 'null'], ['git push --dry-run origin feat:main', 'null'], [DRY, 'throws']] as const) {
+      const c = chat(owner('hello', 20));
+      await c.heldPush(DRY, o);
+      c.add(owner('false alarm', 1));
+      await c.push(yes, o);
+      expect(kept(c)).toHaveLength(1);
+      c.add(owner('stop, it is real', 0.5));
+      const r = await c.push(command, { ...o, unread });
+      expect(r.decision, `${command} ${unread}`).toBe('deny');
+      expect(r.reason).not.toContain('could not be removed');
+      expect(kept(c), `${command} ${unread}`).toEqual([]);
+      expect((await worker(c)).pushed).toEqual([]);
+      fs.rmSync(path.join(c.dir, PB.CHAT_WORD_MARK_DIR), { recursive: true });
+      fs.writeFileSync(path.join(c.dir, PB.CHAT_WORD_MARK_DIR), '');
+      expect((await c.push(command, { ...o, unread })).reason, `${command} ${unread}`).toContain('could not be removed');
+    }
+  });
+  it('r2 L1: a yes to a push of another remote or another branch is not kept for the background push', async () => {
+    for (const command of ['git push --dry-run backup main', 'git push origin batch/b1']) {
+      const c = chat(owner('push', 20));
+      const other = { ...o, proof: true };
+      await c.heldPush(command, other);
+      c.add(owner('false alarm', 1));
+      const r = await c.push(`${command} # reading: ${code} / false alarm`, other);
+      expect(r.note, `${command} ${r.reason}`).toContain(`(${code}), and this push goes on`);
+      expect(r.note).not.toContain('The answer is kept');
+      expect(kept(c), command).toEqual([]);
+    }
+  });
+  it('r2 L2: the note on the kept answer also comes when another question holds the push', async () => {
+    const c = chat(owner('hello', 20));
+    await c.heldPush(DRY, o);
+    c.add(owner('false alarm', 1));
+    const r = await c.push(yes, { ...o, batch: 'base is red at abc1234; push anyway?' });
+    expect(r.decision).toBe('deny');
+    expect(kept(c)).toHaveLength(1);
+    expect(r.note).toMatch(/^The answer is kept for the background push; if the owner takes it back, run the same push without the reading/);
+    expect(r.note).not.toContain('this push goes on');
   });
   it('acceptance 1: the code from the worker, the pulse or an agent is no hold and no yes: nothing recorded, nothing pushed', async () => {
     const pulse = `Push: blocked: secret found: src/config.ts:2 (${code})`;
