@@ -69,6 +69,9 @@ describe('capToAsk: when the next fix round needs the owner', () => {
     // The round has started: the task is still in review until its agent runs.
     expect(capOf(task({ resumed: [{ round: 1, reason: 'fix', time: '2026-12-26T01:47:00.000Z' }] }))).toBeNull();
     expect(capOf(task({ attempts: [{ state: 'reserved', round: 1 }] }))).toBeNull();
+    // The owner holds the task, and at the hard limit a review with nothing left to fix (reviewer-tests#3:L1).
+    expect(capOf(task({ hold: { reason: 'wait for me' } }))).toBeNull();
+    expect(capOf(task({ review_items: [] }), { cfg: { maxFixRounds: 0, errorRoute: { mode: 'ask' } } })).toBeNull();
   });
 
   it('at the hard limit code findings ask too, as resume does', () => {

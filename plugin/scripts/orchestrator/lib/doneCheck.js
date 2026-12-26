@@ -1493,7 +1493,7 @@ const answerLine = (text, byOwner) => (byOwner ? `**The owner answers the track'
  */
 function recordedAnswerLines(o, queue, used, mark) {
   const out = [];
-  for (let part = 1, id = capQuestionId(o?.id, used); (queue?.resolved ?? []).includes(id); id = capQuestionId(o.id, used, ++part)) {
+  for (let n = 1, id = capQuestionAt(o, used); (queue?.resolved ?? []).includes(id); id = capQuestionAt(o, used, ++n)) {
     const r = queue.resolutions?.[id];
     if (!r?.answer || r.by === SYSTEM_BY) continue;
     out.push(

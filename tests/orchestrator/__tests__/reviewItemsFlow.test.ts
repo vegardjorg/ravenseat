@@ -1596,7 +1596,7 @@ describe('resume --reason fix with open review items and no findings file', () =
     expect(queue().question ?? {}).toEqual({});
     expect(p.find().review_items ?? []).toEqual([]);
 
-    p.reviewer('rev1', 'reviewer', 'FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round security-design @ lib/A.ts:1 | the check refuses more than it must', after(p.find().review_at, 1));
+    p.reviewer('rev1', 'reviewer', 'FINDINGS H=0 M=1 L=1\nFINDING M1 M fix-round security-design @ lib/A.ts:1 | the check refuses more than it must\nFINDING L1 L defer naming @ lib/A.ts:1 | the name is unclear', after(p.find().review_at, 1));
     expect(p.reviewerStopped()).toContain('A.fixcap0 is registered');
     // Fix round 1 (reviewer#1:L2): closed with --json, or before a plain list, the question stayed open and held the merge.
     const file = path.join(p.folder, 'queue.json');
@@ -1611,6 +1611,10 @@ describe('resume --reason fix with open review items and no findings file', () =
     fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(open), question: {}, tasks: [{ ...JSON.parse(open).tasks[0], waiting_on: [], blocks: [], withdrawn_questions: ['A.fixcap0'] }] }));
     // Printed for the owner (reviewer-security#2:L1): the orchestrator's own --reject no longer takes it away.
     expect(p.run(['review-item', 'A']).out).toContain('OWNER QUESTION A.fixcap0.2');
+    // Closing another finding does not print it again (reviewer-tests#3:L2).
+    const other = p.run(['review-item', 'A', 'L1', '--reject', 'false-positive', '--note', 'the name is clear as it is']);
+    expect(other.code, other.all).toBe(0);
+    expect(other.all).not.toContain('OWNER QUESTION');
     expect(p.run(['review-item', 'A', 'M1', '--reject', 'false-positive', '--note', 'the check is right as it is']).code).toBe(0);
     expect(Object.keys(queue().question)).toEqual(['A.fixcap0.2']);
     fs.writeFileSync(file, open);
@@ -1621,6 +1625,32 @@ describe('resume --reason fix with open review items and no findings file', () =
     expect(queue().question ?? {}).toEqual({});
     expect(p.find().waiting_on).toEqual([]);
     expect(((p.find().blocks ?? []) as { to?: string }[]).filter((b) => !b.to)).toEqual([]);
+  });
+
+  // reviewer-tests#3:M1: which rounds count as text only is a unit test in lib/__tests__/doneCheck.test.ts (FR-186).
+  // e2e-ok: the class, the owned files and git's own commit count decide, in the stop hook's child and in resume alike
+  it('FIXCAP-EARLY-1: a class U round that can only correct a text asks nothing at the last report, and resume starts it', () => {
+    const p = reviewed({}, 'FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round security-design @ track-result.md:1 | the report names the wrong guard line');
+    p.g(['reset', '-q', '--hard', 'develop'], p.worktree); // a read-only track: no commit on its branch
+    const file = path.join(p.folder, 'queue.json');
+    const questions = () => Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).question ?? {});
+    const as = (more: Partial<Task>) => {
+      const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+      Object.assign(q.tasks[0], { owned_files: ['plans/a.md'] }, more);
+      fs.writeFileSync(file, JSON.stringify(q));
+    };
+    as({ class: 'U' });
+    expect(p.reviewerStopped()).toContain('no fix round question now');
+    expect(questions()).toEqual([]);
+    // The same report on a class K task asks the owner, so the class is what lets the round through.
+    const silent = fs.readFileSync(file, 'utf8');
+    as({ class: 'K' });
+    expect(p.reviewerStopped()).toContain('A.fixcap0 is registered');
+    fs.writeFileSync(file, silent);
+    const next = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(next.code, next.all).toBe(0);
+    expect(questions()).toEqual([]);
+    expect(p.find().resumed).toMatchObject([{ round: 1, reason: 'fix' }]);
   });
 
   // ASK-LESS-1: which reports count and which files are named are unit tests in lib/__tests__/doneCheck.test.ts.
