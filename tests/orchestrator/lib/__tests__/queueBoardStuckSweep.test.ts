@@ -4,7 +4,7 @@
 //   queue-board/data/state.mjs stuckPulse and board/api.js stuckPulseText) for a started rescue or away loop, and nothing
 //   while the pulse runs or when no loop was started;
 // - the line reads the real <dataFolder>/stuck-sweep.json and the loops' files, cheaply (well under 200 ms).
-// That `orchestrator pulse` runs the full sweep is tested through the command: __tests__/pulseSelf.e2e.test.ts.
+// That `orchestrator pulse` runs the full sweep is tested through the command: __tests__/pulseHungFlow.test.ts.
 // =============================================================
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import fs from 'fs';
