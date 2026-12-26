@@ -864,7 +864,7 @@ minutes instead of after a long full run. Only a green precheck goes on to the f
   180 s). Over the budget the check and its child processes are ended, the line says TIMEOUT with the reason, and the
   precheck stops with exit 3. That is a slow check, not a code error: the track goes on to the full gate.
 - Output: one line per check (GREEN, RED, SKIP, TIMEOUT or NOT RUN, with the time); under a red one the command and its
-  first error lines; then a final line. Exit 0 green, 1 red, 3 timeout, 2 setup error (for example the base branch was
+  first error lines; then a final line. Exit 0 green, 1 red, 3 no verdict (TIMEOUT, or STALLED when the guard tests stood still: run it again), 2 setup error (for example the base branch was
   not found; `--base <ref>` picks another ref). `--json` gives the same as one JSON object (`ok`, `status`,
   `stoppedAt`, `base`, `changed`, `totalSec`, `checks`). The logic lives in `lib/gatePrecheck.js`.
 
