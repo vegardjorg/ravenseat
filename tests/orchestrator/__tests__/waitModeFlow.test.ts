@@ -551,10 +551,11 @@ describe('wait --pulse: the event pulse', () => {
     const p = pulseProject([], { question: { Q1: { text: 'Which?', added_at: new Date().toISOString() } } });
     const hold = path.join(p.folder, 'hold.cjs');
     const lock = path.join(p.folder, 'auto-transitions.lock');
-    // Only the pulse step: it holds the lock for 8 s (more than the waiter's 5 s) and then gives it back.
+    // Only the pulse step: it holds the lock for 8 s (more than the waiter's 5 s) and then gives it back. .woke comes
+    // first: once the lock is gone the waiter may end the step at any moment.
     fs.writeFileSync(
       hold,
-      `if (process.argv.includes('--pulse-step')) { const fs = require('fs'); const lock = ${JSON.stringify(lock)}; fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString(), token: 'x' })); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 8_000); fs.rmSync(lock); fs.writeFileSync(lock + '.woke', 'x'); }\n`,
+      `if (process.argv.includes('--pulse-step')) { const fs = require('fs'); const lock = ${JSON.stringify(lock)}; fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString(), token: 'x' })); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 8_000); fs.writeFileSync(lock + '.woke', 'x'); fs.rmSync(lock); }\n`,
     );
     const env = { ...p.env, NODE_OPTIONS: `--require "${hold.replace(/\\/g, '/')}"` };
     let acted = 0;

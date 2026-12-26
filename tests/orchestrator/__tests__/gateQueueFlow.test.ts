@@ -103,6 +103,28 @@ async function until(what: string, ok: () => boolean, ms = 30_000) {
 
 const holderFile = (p: ReturnType<typeof project>) => path.join(p.queueRoot, 'slot-0', 'holder.json');
 
+/** Slot-0's holder pid, or null while holder.json is missing or not written out yet (the file exists before its text). */
+function holderPid(p: ReturnType<typeof project>): number | null {
+  try {
+    return JSON.parse(fs.readFileSync(holderFile(p), 'utf8')).pid;
+  } catch {
+    return null;
+  }
+}
+
+/** The run's end. Past `ms` it is stopped, and the error shows what it printed and what slot-0 holds. */
+async function ended(p: ReturnType<typeof project>, run: ReturnType<typeof start>, ms = 40_000): Promise<Run> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      run.child.kill('SIGKILL');
+      const holder = fs.existsSync(holderFile(p)) ? JSON.stringify(fs.readFileSync(holderFile(p), 'utf8')) : 'none';
+      reject(new Error(`the run did not end in ${ms} ms; holder.json: ${holder}; its output:\n${run.output()}`));
+    }, ms);
+  });
+  return Promise.race([run.done, late]).finally(() => clearTimeout(timer));
+}
+
 describe('two concurrent heavy runs', () => {
   it('a signal that never comes fails the wait within its limit and says what it waited for', async () => {
     await expect(until('a slot nobody frees', () => false, 100)).rejects.toThrow('timed out waiting for: a slot nobody frees');
@@ -112,9 +134,8 @@ describe('two concurrent heavy runs', () => {
     // The gate ends when the test makes ../go (at most 60 s), so the first run holds the slot until the second one waits.
     const p = project({ quick: [`node -e "const t=Date.now();const i=setInterval(()=>{if(require('fs').existsSync('../go')||Date.now()-t>60000)clearInterval(i)},50)"`] });
     const first = start(p, '--quick', '--track', 'FIRST');
-    await until('the first run holds the slot', () => fs.existsSync(holderFile(p)));
-    const firstPid = JSON.parse(fs.readFileSync(holderFile(p), 'utf8')).pid;
-    expect(firstPid).toBe(first.child.pid);
+    const firstPid = first.child.pid;
+    await until('the first run holds the slot', () => holderPid(p) === firstPid);
 
     const second = start(p, '--quick', '--track', 'SECOND');
     await until('the second run says it waits', () => second.output().includes('GATE QUEUE'));
@@ -208,14 +229,16 @@ describe('the slot', () => {
   it('is taken over from a holder that was killed (the pid check is the safety net)', async () => {
     const p = project({ quick: [sleepGate(6000)] });
     const first = start(p, '--quick');
-    await until('the first run holds the slot', () => fs.existsSync(holderFile(p)));
+    // Not only that the file exists: a run killed before its text is written leaves a slot nobody can name, which the next
+    // run counts as one being created for a minute (gateQueue.js CREATING_MS), as long as this test's whole limit.
+    await until('the first run holds the slot', () => holderPid(p) === first.child.pid);
     first.child.kill('SIGKILL');
-    await first.done;
-    expect(fs.existsSync(holderFile(p))).toBe(true); // it had no chance to clean up
+    await ended(p, first);
+    expect(holderPid(p)).toBe(first.child.pid); // it had no chance to clean up
     // Lighter gate for the next run, so the test does not wait for the first run's sleeping child.
     fs.writeFileSync(p.env.QUEUE_CONFIG as string, JSON.stringify({ gates: { quick: [sleepGate(10)] } }));
-    const r = await start(p, '--quick').done;
-    expect(r.status).toBe(0);
+    const r = await ended(p, start(p, '--quick'));
+    expect(r.status, r.out).toBe(0);
     expect(fs.existsSync(path.join(p.queueRoot, 'slot-0'))).toBe(false);
   }, 60_000);
 
