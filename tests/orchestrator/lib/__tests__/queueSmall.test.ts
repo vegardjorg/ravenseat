@@ -22,7 +22,13 @@ const SC = require('../../../../plugin/scripts/orchestrator/lib/startChecks') as
   sharedOwnerLine: (t: object, tasks: object[]) => string | null;
   tempPathLine: (t: object) => string | null;
   ownershipProseLine: (t: object) => string | null;
+  ownsProtectedLine: (id: string, file: string) => string;
+  namesProtectedLine: (id: string, file: string) => string;
+  namedProtectedLine: (id: string, files: string[]) => string;
 };
+const V = require('../../../../plugin/scripts/orchestrator/lib/logic/validate') as { parkedDependencyWarnings: (t: object, tasks: object[]) => string[] };
+const Z = require('../../../../plugin/scripts/orchestrator/lib/catalogZones') as { noteLine: (id: string, hits: object[]) => string | null };
+const CL = require('../../../../plugin/scripts/orchestrator/lib/criteriaLint') as { lintLine: (t: object, findings: object[]) => string | null };
 const HS = require('../../../../plugin/scripts/orchestrator/lib/helperScan') as { hiddenCharWarning: (id: string, text: string) => string | null };
 const OH = require('../../../../plugin/scripts/orchestrator/lib/ownershipHints') as { hintLines: (t: object, tasks: object[]) => string[] };
 const TL = require('../../../../plugin/scripts/orchestrator/lib/taskLinks') as { warningLine: (rows: object[]) => string | null };
@@ -201,12 +207,12 @@ describe('foldWarnings: one line per task after an add', () => {
     ['hidden characters', HS.hiddenCharWarning('A', `a\nb${String.fromCodePoint(0x202e)}c${String.fromCodePoint(0x200b)}`), ['invisible or control characters', 'U+202E (bidi, line 2)', 'U+200B (line 2)']],
     ['files changed together before', OH.hintLines(task(), ['B', 'C', 'D', 'E'].map((id) => ({ id, status: 'done', changed_files: ['src/a.js', `${deep}x`, 'src/z.js'] })))[0], [`${deep}x`, 'src/z.js']],
     ['task links', TL.warningLine([{ id: 'A', plan: 'PL-9', problems: [{ kind: 'plan', id: 'PL-9' }, { kind: 'plan', id: 'PL-8' }] }]), ['plan PL-9', 'plan PL-8']],
-    // Built in cli/tasks.mjs and lib/logic/validate.js; the texts as they are there.
-    ['a protected path, owned', `WARNING: A owns the protected path ${deep}, so the merge guard will not stop its changes there. Remove it.`, [deep]],
-    ['a protected path, named', `WARNING: A names the protected path ${deep} without owning it. If the task is to change it, add it with --files (ravenseat edit A --files <files>): the agent will otherwise refuse.`, [deep]],
-    ['protected files, named', `NOTE: A names protected file(s) it does not own: .github/workflows/ci.yml, ${deep} (recorded as named_protected). No question now: receive asks.`, ['.github/workflows/ci.yml', deep]],
-    ['a parked dependency', 'WARNING: A depends on B-1, which waits on the parked task P-2 (through B-1 and C-3, held on the word of the owner) (parked for the release); it cannot start.', ['B-1', 'P-2', 'C-3']],
-    ['a sensitive zone', `NOTE: A is in sensitive zone D-0001 Sign-in (files: ${deep}): session code. A change here is expensive to undo: the plan review covers it.`, ['D-0001', deep]],
+    ['a protected path, owned', SC.ownsProtectedLine('A', deep), [deep]],
+    ['a protected path, named', SC.namesProtectedLine('A', deep), [deep]],
+    ['protected files, named', SC.namedProtectedLine('A', ['.github/workflows/ci.yml', deep]), ['.github/workflows/ci.yml', deep]],
+    ['a parked dependency', V.parkedDependencyWarnings(up({ depends_on: ['B-1'] }), [up({ id: 'B-1', depends_on: ['C-3'] }), up({ id: 'C-3', depends_on: ['P-2'] }), up({ id: 'P-2', parked: { at: '2026-12-01T00:00:00.000Z', by: 'owner', reason: 'after the release' } })])[0], ['B-1', 'P-2', 'C-3']],
+    ['a sensitive zone', Z.noteLine('A', [{ id: 'D-0001', title: 'Sign-in', why: 'files', detail: deep, reason: 'session code.' }]), ['D-0001', deep]],
+    ['acceptance criteria', CL.lintLine(task(), [{ rule: 'AC3', items: [1], detail: '10 parts, split it' }, { rule: 'AC2', items: [1, 3], detail: 'end with (test) or (cmd: <command>)' }]), ['acceptance criteria: A1 fails AC3; A1, A3 fail AC2; ']],
   ];
   it.each(kinds)('the folded line keeps what the warning names: %s', (_kind, line, facts) => {
     // The link problems are a line several tasks can share, so it comes in as one.

@@ -852,6 +852,12 @@ function estimateText(task, minutes) {
 }
 
 /**
+ * The usual names of files without an extension (Makefile, Dockerfile, LICENSE), in their own case, so "license" or
+ * "Profile" in a sentence is still a word. missionPaths has checked that the name exists.
+ */
+const BARE_FILE = /^(?:(?!Profile$)[A-Z]\w*file|makefile|justfile|LICEN[CS]E|COPYING|NOTICE|AUTHORS|CODEOWNERS|README|CHANGELOG|VERSION|gradlew|mvnw)$/;
+
+/**
  * The checks for one task at add or start, as lines (nothing when every check is quiet or off).
  * @param {object} task the mission as text
  * @param {{ config?: object, exists?: (p: string) => boolean, ignored?: (p: string) => boolean, skip?: string[], ravenseat?: string, lite?: boolean }} o
@@ -867,8 +873,9 @@ function warningLines(task, { config = {}, exists = () => false, ignored = () =>
   if (prose) lines.push(ownershipProseLine(task, { ravenseat }));
   if (!lite)
     lines.push(
-      // A bare word ("Docs", "tests") is a word, also when a folder has that name: a path has a slash or an extension.
-      missionPathLine(task, missionPaths(task, { exists, ignored, skip, withoutOwnership: prose }).filter((p) => /[/.]/.test(p)), { ravenseat }),
+      // A bare word ("Docs", "tests") is a word, also when a folder has that name: a path has a slash, an extension or
+      // the name of a file that has none (BARE_FILE).
+      missionPathLine(task, missionPaths(task, { exists, ignored, skip, withoutOwnership: prose }).filter((p) => /[/.]/.test(p) || BARE_FILE.test(p)), { ravenseat }),
     );
   // OWN-ADDQ printed the ready ownership question here at start and fill. GRANT-TIER-1 (owner 14.12): a protected file
   // the mission only names is no question any more; receive asks only for one the branch changes (after the text-edit
@@ -1607,6 +1614,18 @@ function clauseEnd(text, chars, from = 0) {
   return text.length;
 }
 
+/** The text without what stands in parentheses, also nested ones. */
+function withoutParens(text) {
+  let depth = 0;
+  let out = '';
+  for (const c of text) {
+    if (c === '(') depth += 1;
+    else if (c === ')') depth = Math.max(0, depth - 1);
+    else if (!depth) out += c;
+  }
+  return out.replace(/ +(?=[;,]|$)/g, '');
+}
+
 /** The added task a warning, note or hint line is about (its id right after the head), or null. */
 function lineTask(line, ids) {
   const head = FOLD_HEAD.exec(line);
@@ -1626,6 +1645,8 @@ function shortWarning(line, id) {
   const said = own.replaceAll(` ${id}: `, ' ').replaceAll(`: ${id}; `, ', ').trim();
   const first = said.slice(0, clauseEnd(said, '.'));
   const sentence = first.endsWith(`: ${id}`) ? first.slice(0, -id.length - 2) : first;
+  // The criteria lint (lib/criteriaLint.js): each criterion and the rule it fails; what the rule asks is in the full text.
+  if (sentence.startsWith('acceptance criteria: ')) return withoutParens(sentence);
   // From 12 characters on, so a short label such as "task links: ..." keeps what follows it.
   const end = clauseEnd(sentence, ':;', 12);
   const rest = sentence.slice(end + 1).trim();
@@ -1655,6 +1676,17 @@ function filesToAdd(lines, id, owned, isProtected) {
   }
   return { files: all.filter((f) => !isProtected(f)), guarded: all.filter((f) => isProtected(f)), only, none: !owned.length };
 }
+
+/** The WARNING at add for a task that owns a protected path. */
+const ownsProtectedLine = (id, file) =>
+  `WARNING: ${id} owns the protected path ${file}, so the merge guard will not stop its changes there. Remove it from the task's files unless that is what you want.`;
+/** The WARNING at add for a protected path the mission names and the task does not own. */
+const namesProtectedLine = (id, file, { ravenseat = 'ravenseat' } = {}) =>
+  `WARNING: ${id} names the protected path ${file} without owning it. If the task is to change it, add it with --files (${ravenseat} edit ${id} --files <files>): the agent will otherwise refuse, or the merge guard stops the change.`;
+/** The NOTE at add for the protected files recorded as named_protected (GRANT-TIER-1). */
+const namedProtectedLine = (id, files) =>
+  `NOTE: ${id} names protected file(s) it does not own: ${files.join(', ')} (recorded as named_protected). ` +
+  'No question now: receive asks the owner only if the branch changes one (a small text edit to an instruction file the mission names is granted by rule).';
 
 /**
  * ADD-ONE-LINE-1: the lines after an add with at most one warning line per task. A task with one warning keeps it whole;
@@ -1702,7 +1734,7 @@ function foldWarnings(ids, lines, { shared = [], ownedOf = () => [], isProtected
 
 /**
  * A fingerprint of what the start checks read (warningLines): the task's fields and its mission's text. `add` keeps it,
- * so fill says their warnings again when one of them changed.
+ * so fill says all their warnings again when one of them changed.
  */
 function startKey(t, missionText) {
   const parts = [t.title, t.class, t.content_min, t.owned_files, t.reads, t.shared_patch, t.hotspot_patch, t.labels, t.acceptance, t.done_when, t.no_criteria_reason, missionText];
@@ -1712,6 +1744,9 @@ function startKey(t, missionText) {
 module.exports = {
   addRulesText,
   foldWarnings,
+  ownsProtectedLine,
+  namesProtectedLine,
+  namedProtectedLine,
   startKey,
   MAX_NAMED,
   SIZE_NOT_SET,

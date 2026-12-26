@@ -788,15 +788,18 @@ function writeWarned(all, entries) {
 
 /**
  * ADD-ONE-LINE-1: what `add` said about its tasks, in the same record: `add` holds the full text of the warnings it said
- * on one line (add --warnings <id>), and `start` the task as it was then (startKey), so fill does not say them again.
+ * on one line (add --warnings <id>), `start` the task as it was then (startKey) and `startLines` the start checks' lines
+ * for it, so fill does not say those again.
  * @param {object[]} tasks the tasks as stored
  * @param {Record<string, string[]>} full lib/startChecks.js foldWarnings
- * @param {{ startSaid: (t: object) => boolean }} o startSaid: did the orchestrator read the start checks' lines for the task?
+ * @param {{ startLines: (t: object) => string[] | null }} o startLines: the start checks' lines for the task, or null when
+ *   the orchestrator did not read them at the add
  */
-export function rememberAdd(tasks, full, { startSaid }) {
+export function rememberAdd(tasks, full, { startLines }) {
   const entries = {};
   for (const t of tasks) {
-    const entry = { ...(full[t.id] ? { add: full[t.id] } : {}), ...(startSaid(t) ? { start: startKey(t) } : {}) };
+    const said = startLines(t);
+    const entry = { ...(full[t.id] ? { add: full[t.id] } : {}), ...(said ? { start: startKey(t), startLines: said } : {}) };
     if (Object.keys(entry).length) entries[t.id] = entry;
   }
   if (Object.keys(entries).length) writeWarned(readWarned(), entries);
@@ -809,10 +812,19 @@ export function warningsAtAdd(id) {
   return Array.isArray(lines) ? lines.map(String) : [];
 }
 
-/** Has `add` said the start checks' warnings for the task as it is now? False when it changed since, or is unknown. */
-export function startWarningsSaid(task) {
+/**
+ * The start checks' lines for the task that `add` has not said: all of them when the task changed since or is unknown, and
+ * only the new ones when it did not (a folder the mission names may have come to the disk after the add).
+ * @param {object} task
+ * @param {string[]} lines cli/context.mjs startCheckLines
+ * @returns {string[]}
+ */
+export function newStartLines(task, lines) {
+  if (!lines.length) return lines;
   const all = readWarned();
-  return Object.hasOwn(all, task.id) && all[task.id]?.start === startKey(task);
+  const r = Object.hasOwn(all, task.id) ? all[task.id] : null;
+  if (!Array.isArray(r?.startLines) || r.start !== startKey(task)) return lines;
+  return lines.filter((l) => !r.startLines.includes(l));
 }
 
 /** lib/startChecks.js startKey, with the mission read from its file when it is one. */

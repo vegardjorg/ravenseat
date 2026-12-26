@@ -150,6 +150,65 @@ describe('the checks before a task starts, at add and start', () => {
     expect(r.out).toContain('WARNING: D2: class D with no owned_files');
   });
 
+  // e2e-ok: the record is written by add and read by fill, two real commands with a change on disk between them
+  it('fill says only what is new when a folder the mission names came after the add', () => {
+    const p = setup();
+    expect(p.run('add', '--json', JSON.stringify(dTask({ mission: `Change lib/store.js and src/gadgets/.${FP_NONE}` }))).code).toBe(0);
+    fs.mkdirSync(path.join(p.repo, 'src', 'gadgets'));
+    const r = p.run('fill', '--ids', 'D1', '--force', '--scratchpad', p.tmp);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('WARNING: D1: the mission names paths the task does not own, share or read: lib/store.js, src/gadgets/.');
+    expect(r.out).not.toContain('WARNING: D1: class D');
+  });
+
+  it("fill says the start warnings of a proposal the owner's rules accepted at the add", () => {
+    const p = setup({ helpers: { triage: { enabled: false } }, proposals: { autoAccept: { enabled: true, classes: ['K'], maxEstimateMin: 1000 } } });
+    const k = { id: 'K1', title: 'A task', domain: 'docs', class: 'K', value: 5, content_min: 90, feature: 'f', mission: `Change lib/store.js.${FP_NONE}`, owned_files: ['src/widgets/a.ts'] };
+    const add = p.run('add', '--proposed', '--json', JSON.stringify(k));
+    expect(add.out, add.error).toContain('Auto-accepted K1');
+    const r = p.run('fill', '--ids', 'K1', '--force', '--scratchpad', p.tmp);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('WARNING: K1: the mission names a path');
+  });
+
+  it('add --warnings: an unknown id says none are kept, no id is refused, and only the newest 200 tasks are kept', () => {
+    const p = setup();
+    const record = path.join(path.dirname(p.repo), 'edit-warned.json');
+    fs.writeFileSync(record, JSON.stringify(Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`X${i}`, { add: [`WARNING: X${i}: old`] }]))));
+    expect(p.run('add', '--json', JSON.stringify(dTask())).code).toBe(0);
+    for (const id of ['X0', 'NOPE']) {
+      const none = p.run('add', '--warnings', id);
+      expect(none.code, none.error).toBe(0);
+      expect(none.out).toContain(`${id}: no warnings kept from an add`);
+    }
+    expect(p.run('add', '--warnings', 'X1').out).toContain('WARNING: X1: old');
+    for (const args of [['--warnings'], ['--warnings', '--json']]) {
+      const bad = p.run('add', ...args);
+      expect(bad.code).not.toBe(0);
+      expect(bad.error + bad.out).toContain('add --warnings requires a task id');
+    }
+  });
+
+  it('an unreadable record of the warnings makes fill say them all, and add --warnings say none are kept', () => {
+    const p = setup();
+    expect(p.run('add', '--json', JSON.stringify(dTask())).code).toBe(0);
+    fs.writeFileSync(path.join(path.dirname(p.repo), 'edit-warned.json'), '{ broken');
+    expect(p.run('add', '--warnings', 'D1').out).toContain('D1: no warnings kept from an add');
+    const r = p.run('fill', '--ids', 'D1', '--force', '--scratchpad', p.tmp);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('WARNING: D1: class D with no owned_files');
+  });
+
+  it('planChecks.addChecks false turns the numbered points off at the add too', () => {
+    const mission = `${Array.from({ length: 6 }, (_, i) => `${i + 1}. Point ${i + 1} in README.md`).join('\n')}${FP_NONE}`;
+    const k = { id: 'K1', title: 'A task', domain: 'docs', class: 'K', value: 5, content_min: 100, feature: 'f', mission, owned_files: ['README.md'] };
+    for (const [config, said] of [[{}, true], [{ planChecks: { addChecks: false } }, false]] as const) {
+      const r = setup(config).run('add', '--json', JSON.stringify(k));
+      expect(r.code, r.error).toBe(0);
+      expect(r.out.includes('6 numbered content points'), r.out).toBe(said);
+    }
+  });
+
   it('a protected file the mission names is said as protected on the line, never in its edit command', () => {
     const p = setup();
     const r = p.run('add', '--json', JSON.stringify(dTask({ mission: 'Change .claude/settings.json and src/widgets/a.ts.' })));

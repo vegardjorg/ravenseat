@@ -1,0 +1,1 @@
+Fixed: `add` and `fill` warn again about a named file without an extension (Makefile, Dockerfile), `fill` says a path warning that is new since the add, and the one-line warning keeps which acceptance criteria fail.

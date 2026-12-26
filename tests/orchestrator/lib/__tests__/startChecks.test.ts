@@ -43,6 +43,13 @@ describe('PS-1: paths the mission names outside the task files', () => {
     expect(SC.missionPaths(t, { exists: (p: string) => p === 'README.md' })).toEqual(['README.md']);
   });
 
+  it('the warning names a file without an extension, and stays quiet on a folder or a word written without a slash', () => {
+    const exists = () => true; // as on a disk that ignores case
+    const lines = (mission: string) => SC.warningLines(task({ mission, owned_files: ['lib/a.js'] }), { exists }).join('\n');
+    for (const name of ['Makefile', 'Dockerfile', 'Jenkinsfile', 'LICENSE']) expect(lines(`Change ${name} too.`), name).toContain(`share or read: ${name}.`);
+    for (const word of ['Docs', 'tests', 'src', 'license', 'Profile', 'file']) expect(lines(`Change ${word} too.`), word).not.toContain('the mission names');
+  });
+
   it('an owned folder covers a path under it, and an owned file under a named folder covers the folder', () => {
     const t = task({ mission: 'Work in lib/x/y.js and in docs/ only.', owned_files: ['lib/', 'docs/queue.md'] });
     expect(SC.missionPaths(t, { exists: (p: string) => p === 'docs' })).toEqual([]);
