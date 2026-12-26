@@ -9,6 +9,7 @@
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -129,12 +130,47 @@ describe('acceptance 2: a protected-file grant on the owner line', () => {
   });
 
   // Review L2: the hook reads both rows from the merged configuration (a project file over the shipped defaults).
-  it('hook-push-guard passes approvals.ownerLine and protectedGrantDialog from the merged config to overrideFinding', () => {
-    const hook = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/hook-push-guard.mjs'), 'utf8');
-    expect(hook).toContain('ownerLineMode: k.approvals?.ownerLine,');
-    expect(hook).toContain('protectedGrantDialog: k.approvals?.protectedGrantDialog,');
-    expect(hook).toMatch(/const k = [^\n]*config\(\)/);
-    // A project file that sets only one of them keeps the shipped default for the other.
+  // The hook's own decision function (decideShell, no process) with the owner line in a transcript and config() reading a
+  // project file: each row must change the decision, so a row the hook no longer passes on goes red.
+  it('hook-push-guard decides by approvals.ownerLine and protectedGrantDialog of the project file', async () => {
+    (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
+    const { decideShell } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor().hooks;
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'sec-ease-')));
+    const KEYS = ['QUEUE_CONFIG', 'QUEUE_ROOT'] as const;
+    const before = KEYS.map((key) => process.env[key]);
+    const transcript = path.join(root, 'chat.jsonl');
+    const row = { type: 'user', uuid: 'u-1', timestamp: new Date().toISOString(), origin: { kind: 'human' }, message: { role: 'user', content: LINE } };
+    fs.writeFileSync(transcript, `${JSON.stringify(row)}\n`);
+    let n = 0;
+    const decide = (command: string, approvals: object) => {
+      // A new file name each time: config() keeps its answer per QUEUE_CONFIG.
+      const file = path.join(root, `config-${(n += 1)}.json`);
+      fs.writeFileSync(file, JSON.stringify({ approvals, permissions: { enabled: true, queueWork: true } }));
+      process.env.QUEUE_CONFIG = file;
+      process.env.QUEUE_ROOT = root;
+      const p = HK.read({ tool_name: 'Bash', tool_input: { command }, cwd: root, transcript_path: transcript });
+      const r = decideShell(p, { git: () => null, dataFolder: () => root, configFile: () => file, env: {}, logSecretRead: () => undefined });
+      AA.takeOwnerLineNotes();
+      return r.decision ?? null;
+    };
+    const unsaid = `${R} resolve Q-1 --answer yes --by owner --owner-said "something the owner never wrote"`;
+    try {
+      expect(decide(grant, {})).not.toBe('ask');
+      expect(decide(grant, { protectedGrantDialog: 'on' })).toBe('ask');
+      expect(decide(unsaid, {})).not.toBe('ask');
+      expect(decide(unsaid, { ownerLine: 'ask' })).toBe('ask');
+    } finally {
+      KEYS.forEach((key, i) => {
+        if (before[i] === undefined) delete process.env[key];
+        else process.env[key] = before[i];
+      });
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  });
+
+  it('a project file that sets only one of the two rows keeps the shipped default for the other', () => {
     const k = QC.merge(QC.STANDARD, { approvals: { ownerLine: 'strict' } });
     expect(k.approvals).toMatchObject({ ownerLine: 'strict', protectedGrantDialog: 'off', ask: false });
     expect(QC.merge(QC.STANDARD, { approvals: { protectedGrantDialog: 'on' } }).approvals).toMatchObject({ ownerLine: 'log', protectedGrantDialog: 'on' });

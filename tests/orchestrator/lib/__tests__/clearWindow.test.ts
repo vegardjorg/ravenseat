@@ -202,9 +202,9 @@ describe('afterPushClearWindow (CLEAR-WINDOW-2: every push form records, the off
     const dir = folder();
     const answer = KV.afterPushClearWindow({ command: 'git -C /work/repo push', output: out, base: 'main', session: 's1', bytes: 151 * MB, queue: empty, folder: dir, now: 7000 });
     const line = CW.offerClear({ transcriptBytes: 151 * MB, active: 0, review: 0 });
-    expect(answer.systemMessage).toBe(line);
+    // The whole answer: the plugin only offers, so no field (initialUserMessage) sends /clear by itself.
+    expect(answer).toEqual({ systemMessage: line, hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: line } });
     expect(answer.systemMessage.split('\n')).toHaveLength(1);
-    expect(answer.hookSpecificOutput).toEqual({ hookEventName: 'PostToolUse', additionalContext: line });
     expect(CW.readState(dir)).toMatchObject({ pushAt: 7000, offeredAt: 7000 });
   });
 
@@ -302,10 +302,5 @@ describe('the hook registration (nothing runs /clear by itself)', () => {
     expect(exits({ hook_event_name: 'SessionStart', tool_input: { command: 'npm test' } })).toBeNull();
     expect(exits({ hook_event_name: 'PreCompact' })).toBeNull();
     expect(exits({})).toBeNull();
-  });
-
-  it('the plugin only offers: no hook or the module sends /clear', () => {
-    const src = fs.readFileSync(path.join(PLUGIN, 'scripts', 'orchestrator', 'lib', 'clearWindow.js'), 'utf8');
-    expect(src).not.toMatch(/initialUserMessage|execFile|spawn/);
   });
 });

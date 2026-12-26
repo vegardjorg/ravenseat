@@ -141,11 +141,11 @@ describe('RECEIVE-SNAPSHOT-1: receive binds the package to the tip it started wi
   // commit and the review binding of another. A base that moves during the gate leaves the package at the pinned base.
   // The pure pin check is in lib/__tests__/receivePin.test.ts.
   /**
-   * A command that makes one commit (on the branch in its worktree, or on the base in the main repo) the first time and
-   * exits with `exit` then; once the file is there it makes none and exits 0.
+   * A command that makes one commit (on the branch in its worktree, or on the base in the main repo) the first time;
+   * once the file is there it makes none. It exits 0.
    */
-  const committing = (p: ReturnType<typeof project>, where: 'branch' | 'base', exit = 0): string => {
-    const script = path.join(p.folder, `commit-${where}-${exit}.js`);
+  const committing = (p: ReturnType<typeof project>, where: 'branch' | 'base'): string => {
+    const script = path.join(p.folder, `commit-${where}.js`);
     const repo = where === 'base' ? p.repo.split(path.sep).join('/') : null;
     fs.writeFileSync(
       script,
@@ -161,7 +161,6 @@ describe('RECEIVE-SNAPSHOT-1: receive binds the package to the tip it started wi
         "  const id = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];",
         "  execFileSync('git', ['-C', dir, ...id, 'add', '--', file]);",
         "  execFileSync('git', ['-C', dir, ...id, 'commit', '-q', '-m', 'during the gate']);",
-        `  process.exit(${exit});`,
         '}',
         'process.exit(0);',
       ].join('\n'),
@@ -171,13 +170,14 @@ describe('RECEIVE-SNAPSHOT-1: receive binds the package to the tip it started wi
   const config = (p: ReturnType<typeof project>, quick: string[]) =>
     fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', maxFixRounds: 3, gates: { quick } }));
 
+  // No row for a red gate: cli/merge/evidence.mjs receiveGates checks the pin right after the gate run, before it reads
+  // the run's exit code, so green and red stop at the same line.
   it.each([
-    ['a green gate', 0, false],
-    ['a red gate', 1, false],
-    ['the done command', 0, true],
-  ] as const)('RECEIVE-SNAPSHOT-1: a commit during %s gives a superseded receive; receive again packages the new tip', (_what, exit, done) => {
+    ['the gate', false],
+    ['the done command', true],
+  ] as const)('RECEIVE-SNAPSHOT-1: a commit during %s gives a superseded receive; receive again packages the new tip', (_what, done) => {
     const p = project({});
-    const command = committing(p, 'branch', exit);
+    const command = committing(p, 'branch');
     config(p, done ? ['node -e "process.exit(0)"'] : [command]);
     if (done) setTask(p, { done_when: command });
     const tipA = p.tip();

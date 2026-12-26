@@ -1214,15 +1214,39 @@ describe('queuePlan: prioritizeMany', () => {
     ).toContain('set by the owner');
   });
 
-  it('the board saves priorityMap with one prioritize-many call, without an undo loop', () => {
-    // Normalize CRLF so the test also passes on a Windows checkout (core.autocrlf=true).
-    // planPrioritize lives in queue-board/api/plans.mjs since SPLIT-1.
-    const board = readFileSync(join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue-board', 'api', 'plans.mjs'), 'utf8').replace(/\r\n/g, '\n');
-    const body = board.slice(board.indexOf('async function planPrioritize'));
-    const fn = body.slice(0, body.indexOf('\n}\n'));
-    expect(fn).toContain("'prioritize-many'");
-    expect(fn).not.toContain("'undo'");
-    expect(fn.match(/await queueJson\(/g)).toHaveLength(1);
+  it('the board saves priorityMap with one prioritize-many call, without an undo loop, also when the save fails', async () => {
+    const { planRoutes } = await import('../../../../plugin/scripts/orchestrator/queue-board/api/plans.mjs');
+    const dir = mkdtempSync(join(tmpdir(), 'plan-map-'));
+    const groups = [
+      { priority: 'now', category: ['important'], reason: 'Rule 5: error.', ids: ['PL-PM-1'] },
+      { priority: 'later', ids: ['PL-PM-2', 'PL-PM-3'] },
+    ];
+    try {
+      for (const ok of [true, false]) {
+        const calls: string[][] = [];
+        const lists: unknown[] = [];
+        const queueJson = async (args: string[]) => {
+          calls.push(args);
+          lists.push(JSON.parse(readFileSync(args[args.indexOf('--file') + 1], 'utf8')));
+          return ok ? { ok, code: 0, data: { ok, log: 7 } } : { ok, code: 6, data: { ok, outdated: true } };
+        };
+        const { planPrioritize } = planRoutes({ queueJson, tmpDir: () => dir } as never) as unknown as {
+          planPrioritize: (b: object) => Promise<{ status: number; answer: Record<string, unknown> }>;
+        };
+        const r = await planPrioritize({ groups });
+        expect(r).toMatchObject(ok ? { status: 200, answer: { ok, log: [7] } } : { status: 409, answer: { ok, outdated: true } });
+        expect(calls.map((c) => c.slice(0, 2))).toEqual([['plan', 'prioritize-many']]);
+        expect(lists).toEqual([
+          [
+            { id: 'PL-PM-1', priority: 'now', category: ['important'], reason: 'Rule 5: error.' },
+            { id: 'PL-PM-2', priority: 'later' },
+            { id: 'PL-PM-3', priority: 'later' },
+          ],
+        ]);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
