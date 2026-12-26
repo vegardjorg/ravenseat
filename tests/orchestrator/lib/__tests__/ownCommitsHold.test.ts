@@ -5,7 +5,7 @@
 // The rule is lib/autoPush.js heldExternal; its other cases are in autoPush.test.ts, and the push-check run itself is in
 // __tests__/settingsCli.test.ts.
 // COUNT-FAIL-1: a commit count git could not give is null and said, never 0: the board's push verdict is BLOCKED on it,
-// and diff and the branch list say it. The push-check run itself is in __tests__/countFail.test.ts.
+// and diff and the branch list say it. The push-check run itself is in settingsCli.test.ts too.
 // =============================================================
 import fs from 'node:fs';
 import os from 'node:os';

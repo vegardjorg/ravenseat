@@ -698,8 +698,8 @@ describe('push-check in push mode per-merge (general-RV62)', () => {
     const own = cleanGitEnv({ QUEUE_ROOT: work, QUEUE_FOLDER: data, QUEUE_CONFIG: configFile(), QUEUE_GIT: work, QUEUE_TIME_LOG: timeLog(), QUEUE_TRANSCRIPTS: path.join(root, 'transcripts') });
     const g = (...args: string[]) =>
       execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: work, encoding: 'utf8', stdio: 'pipe', env: cleanGitEnv(), windowsHide: true }).trim();
-    const pushCheck = () => {
-      const r = spawnSync(process.execPath, [path.join(path.dirname(QUEUE), 'push-check.mjs')], { encoding: 'utf8', env: own, cwd: work, windowsHide: true });
+    const pushCheck = (node: string[] = [], ...args: string[]) => {
+      const r = spawnSync(process.execPath, [...node, path.join(path.dirname(QUEUE), 'push-check.mjs'), ...args], { encoding: 'utf8', env: own, cwd: work, windowsHide: true });
       return { code: r.status, out: `${r.stdout}${r.stderr}` };
     };
 
@@ -720,6 +720,21 @@ describe('push-check in push mode per-merge (general-RV62)', () => {
     expect(free.out).toContain('they go out with it');
     expect(free.out).not.toMatch(/not from the queue|ask the owner/i);
     expect(free.code, free.out).toBe(0);
+    expect(free.out).toContain('Verdict: READY');
+
+    // COUNT-FAIL-1: the same state, but `git rev-list --count` fails: said and BLOCKED, never READY or 0.
+    const preload = path.join(root, 'no-count.cjs');
+    fs.writeFileSync(
+      preload,
+      "const cp = require('node:child_process');\nconst real = cp.execFileSync;\n" +
+        "cp.execFileSync = (file, args, o) => {\n  if (Array.isArray(args) && args.includes('rev-list') && args.includes('--count')) throw new Error('no count');\n  return real(file, args, o);\n};\n",
+    );
+    const failed = pushCheck(['--require', preload]).out;
+    expect(failed).toMatch(/Verdict: BLOCKED \(.*could not count the commits origin\/main has that are not in main/);
+    expect(failed).toContain('NB: could not count');
+    expect(failed).toContain('/ could not count the commits unpushed');
+    expect(failed).not.toMatch(/READY|\b0 (?:in total|commit\(s\))/);
+    expect(JSON.parse(pushCheck(['--require', preload], '--json').out)).toMatchObject({ commits_total: null, back_origin: null, batch: { commits: null, verdict: 'BLOCKED' } });
   }, 120_000);
 });
 
