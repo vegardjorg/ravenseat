@@ -1,7 +1,8 @@
 // =============================================================
 // stuckPiggyback.test.ts: the stuck sweep's throttled run on the back of other commands (JAM-9 1b,
-// lib/stuckPiggyback.js): the throttle, the cheap fixes, heavy ones left for the pulse unless it stopped, the watchdog
-// line, the off switch, and an error that is one line and never a throw.
+// lib/stuckPiggyback.js): the throttle, the cheap fixes, heavy ones left for the pulse unless it stopped, the off switch,
+// and an error that is one line and never a throw. PULSE-SELF-1: the full sweep under the lock, and the board's line for
+// a started loop that stopped.
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
@@ -20,6 +21,7 @@ type Any = any;
 
 const NOW = Date.parse('2026-12-09T12:00:00Z');
 const MIN = 60_000;
+const HOUR = 60 * MIN;
 const ago = (ms: number) => new Date(NOW - ms).toISOString();
 
 /** An in-memory memory file and deps that record. */
@@ -74,12 +76,11 @@ describe('stuck piggyback', () => {
     expect(r.lines).toEqual(['STUCK SWEEP: 1 stuck state(s) need a look (ravenseat pulse-check).']);
   });
 
-  it('the pulse stopped: the watchdog line, and the heavy fix runs here', () => {
-    const { calls, o } = rig({ heartbeat: ago(2 * 3_600_000) });
-    const r = PB.run({ ...o, gather: () => unverified });
+  it('PULSE-SELF-1 criterion 1: a heartbeat 5 h old gives no PULSE STOPPED line, and the heavy fix still runs here', () => {
+    const { calls, o } = rig({ heartbeat: ago(5 * HOUR) });
+    expect(PB.run({ ...o, gather: () => unverified }).lines).toEqual(['STUCK SWEEP: fixed 1 (unverified).']);
     expect(calls).toEqual([['gates', '--full', '--evidence', '--timeout-sec', '0']]);
-    expect(r.lines[0]).toMatch(/^PULSE STOPPED: the pulse has not run for 2 h; this command ran the safe fixes itself\. Next: start the recurring check again/);
-    expect(r.lines[1]).toMatch(/^STUCK SWEEP: fixed 1 \(unverified\)/);
+    expect(PB.run({ ...rig({ heartbeat: ago(5 * HOUR) }).o, gather: () => ({}) }).lines).toEqual([]);
   });
 
   it('nothing stuck: no line', () => {
@@ -101,14 +102,205 @@ describe('stuck piggyback', () => {
     expect(store.memory.piggyback_at).toBeTruthy();
   });
 
-  it('the board line: only when the pulse has stopped', () => {
-    expect(PB.boardLine('/x', { now: NOW, read: () => ({ heartbeat: ago(2 * 3_600_000) }) })).toBe(
-      'Pulse stopped: the pulse has not run for 2 h; start the recurring check again (ravenseat pulse-check)',
-    );
-    // No heartbeat yet (no full sweep has ever run) is not a stopped pulse.
-    expect(PB.boardLine('/x', { now: NOW, read: () => ({}) })).toBe(null);
-    expect(PB.boardLine('/x', { now: NOW, read: () => ({ heartbeat: ago(MIN) }) })).toBe(null);
-    expect(PB.boardLine('/x', { now: NOW, read: () => { throw new Error('x'); } })).toBe(null);
+});
+
+// PULSE-SELF-1: the board names a stopped pulse only for a loop somebody started (rescue on, pulse-check --until).
+describe('the board line: a started loop that stopped', () => {
+  /** The line when the loops last ticked at `ticked`; the orchestrator's own pulse keeps the heartbeat fresh. */
+  const line = (ticked: string | undefined, loops: Any[], more: Any = {}) =>
+    PB.boardLine('/x', { now: NOW, read: () => ({ heartbeat: ago(MIN) }), loops: () => loops.map((l) => ({ ticked, ...l })), ...more });
+  const loop = (more: Any = {}) => ({ name: 'rescue', started: ago(6 * HOUR), until: ago(-4 * HOUR), everyMin: 5, ...more });
+  const STOPPED = expect.stringMatching(/^Pulse stopped: the rescue loop has not run for 5 h; /);
+
+  it('no loop was started: no line, however old the heartbeat is', () => {
+    expect(line(undefined, [], { read: () => ({ heartbeat: ago(5 * HOUR) }) })).toBe(null);
+  });
+
+  it('a started loop whose pulse stopped is named, also after its end time; one that runs or ran to its end is not', () => {
+    expect(line(ago(5 * HOUR), [loop()])).toEqual(STOPPED);
+    expect(line(ago(5 * HOUR), [loop({ until: ago(HOUR) })])).toEqual(STOPPED);
+    expect(line(ago(MIN), [loop()])).toBe(null);
+    expect(line(ago(HOUR + 4 * MIN), [loop({ until: ago(HOUR) })])).toBe(null);
+    expect(line(ago(5 * HOUR), [loop({ until: 'x' })])).toEqual(STOPPED);
+  });
+
+  it('a loop that was started and never ticked counts from its start, not from an older tick', () => {
+    expect(line(undefined, [loop({ started: ago(3 * HOUR) })])).toMatch(/has not run for 3 h/);
+    expect(line(ago(5 * HOUR), [loop({ started: ago(MIN) })])).toBe(null);
+  });
+
+  it('a loop with a longer interval than the setting is late only after twice its own', () => {
+    expect(line(ago(3 * HOUR), [loop({ everyMin: 120 })])).toBe(null);
+    expect(line(ago(5 * HOUR), [loop({ everyMin: 120 })])).toEqual(STOPPED);
+  });
+
+  it('stuck.pulseStale off, or a file that cannot be read: no line', () => {
+    expect(line(ago(5 * HOUR), [loop()], { cfg: { stuck: { pulseStale: false } } })).toBe(null);
+    expect(line(ago(5 * HOUR), [], { loops: () => { throw new Error('x'); } })).toBe(null);
+  });
+});
+
+// PULSE-SELF-1: the full sweep under the lock, for `orchestrator pulse` (beat) and pulse-check.
+describe('the full sweep', () => {
+  /** The rig with the arguments of a full sweep that always writes the heartbeat. */
+  const pulse = (memory: Any = {}) => {
+    const r = rig(memory);
+    return { ...r, o: { ...r.o, beat: true, lock: null } };
+  };
+
+  it('writes the heartbeat and does the safe fix once', () => {
+    const { store, calls, o } = pulse({ heartbeat: ago(5 * HOUR) });
+    const r = PB.full({ ...o, gather: () => delivered });
+    expect(calls).toEqual([['receive', 'A']]);
+    expect(r.lines.concat(r.items).join('\n')).toMatch(/FIXED delivered A/);
+    expect(store.memory.heartbeat).toBe(new Date(NOW).toISOString());
+    PB.full({ ...o, now: NOW + MIN, gather: () => delivered });
+    expect(calls).toHaveLength(1);
+    expect(store.memory.heartbeat).toBe(new Date(NOW + MIN).toISOString());
+  });
+
+  it('nothing stuck: the heartbeat only with beat, or when the memory file is there', () => {
+    const none = pulse();
+    PB.full({ ...none.o, gather: () => ({}) });
+    expect(none.store.memory.heartbeat).toBe(new Date(NOW).toISOString());
+    const manual = pulse();
+    PB.full({ ...manual.o, beat: false, gather: () => ({}) });
+    expect(manual.store.memory).toEqual({});
+  });
+
+  it('two pulses at once: the second waits for the lock, gets it, and repeats no fix', () => {
+    const { calls, o } = pulse();
+    const first = { ...o, gather: () => delivered };
+    // The lock waits up to 1500 ms: the first pulse ends inside that wait, and then the second goes through.
+    const second = PB.full({ ...first, lock: { take: () => (PB.full(first), true), give: () => undefined } });
+    expect(calls).toEqual([['receive', 'A']]);
+    expect(second.acted).toEqual([]);
+  });
+
+  it('two pulses at once: a lock still held after the wait is said, and nothing is read or fixed', () => {
+    const { store, calls, o } = pulse({ heartbeat: ago(5 * HOUR) });
+    let gathered = false;
+    const r = PB.full({ ...o, lock: { take: () => false, give: () => undefined }, gather: () => ((gathered = true), delivered) });
+    expect(r.lines).toEqual(['(stuck sweep: another command holds stuck-sweep.json; skipped this pulse)']);
+    expect([gathered, calls, store.memory.heartbeat]).toEqual([false, [], ago(5 * HOUR)]);
+  });
+
+  it('the sweep fails: the line says what was not done, and it is no success: another command then takes the heavy fix', () => {
+    const { store, calls, o } = pulse({ heartbeat: ago(5 * HOUR), done: { 'delivered:B:1': ago(MIN) } });
+    let given = 0;
+    const r = PB.full({ ...o, lock: { take: () => true, give: () => (given += 1) }, gather: () => { throw new Error('git broke\nstack'); } });
+    expect(r.lines).toEqual(['(stuck sweep: git broke; the stuck states were not checked or fixed this pulse)']);
+    expect(store.memory).toEqual({ done: { 'delivered:B:1': ago(MIN) }, heartbeat: ago(5 * HOUR) });
+    expect(given).toBe(1);
+    PB.run({ ...o, gather: () => unverified });
+    expect(calls.map((c) => c[0])).toEqual(['gates']);
+  });
+
+  it('a sweep over its time starts no more fixes, names them, and the next pulse does them', () => {
+    const { store, calls, o } = pulse();
+    let t = NOW;
+    const two = { ...delivered, base: { status: 'unverified', tip: 'abc1234' } };
+    const slow = { ...o.deps, startRun: (command: string, args: string[]) => ((t += 60_000), o.deps.startRun(command, args)) };
+    const r = PB.full({ ...o, deps: slow, clock: () => t, gather: () => two });
+    expect(calls).toEqual([['receive', 'A']]);
+    expect(r.items.join('\n')).toMatch(/^STUCK unverified: .*\(not done: the sweep ran out of time, the next pulse does it\)/m);
+    expect(store.memory.heartbeat).toBe(new Date(NOW).toISOString());
+    PB.full({ ...o, now: NOW + MIN, gather: () => two });
+    expect(calls.map((c) => c[0])).toEqual(['receive', 'gates']);
+  });
+
+  it('the pulse names each state left and its next command in one line, never pulse-check, and a second pulse prints no more', () => {
+    const { o } = pulse();
+    const two = { ...delivered, base: { status: 'unverified', tip: 'abc1234' } };
+    const off = { stuck: { unverified: false } };
+    const first = PB.pulseLines(PB.full({ ...o, cfg: off, gather: () => two }));
+    expect(first).toEqual([
+      expect.stringMatching(/^FIXED delivered A: /),
+      expect.stringMatching(/^STUCK SWEEP: 1 stuck state\(s\) need a look: \(1\) unverified: .*\. Next: \S/),
+    ]);
+    const second = PB.pulseLines(PB.full({ ...o, cfg: off, now: NOW + MIN, gather: () => two }));
+    expect(second).toEqual([expect.stringMatching(/^STUCK SWEEP: 2 stuck state\(s\) need a look: \(1\) .*; \(2\) /)]);
+    expect([...first, ...second].join('\n')).not.toMatch(/pulse-check/);
+    expect(PB.pulseLines({ items: [], lines: ['STUCK cancelledDep W: settled before the sweep acted.'] })).toEqual([]);
+  });
+
+  it('a memory that cannot be written is said', () => {
+    const { o } = pulse();
+    expect(PB.full({ ...o, write: () => false, gather: () => ({}) }).lines).toEqual([
+      '(stuck sweep: stuck-sweep.json could not be written; the next pulse may repeat a fix)',
+    ]);
+  });
+});
+
+// PULSE-SELF-1: what `orchestrator pulse` hands the sweep and prints around it, in this process with the reads passed in.
+describe('the sweep of orchestrator pulse (cli/pulse/act.mjs pulseSweep)', () => {
+  const queue = { tasks: ['OK', 'HELD', 'REPORT', 'GATE'].map((id) => ({ id, status: 'running', ...(id === 'HELD' ? { hold: { reason: 'the owner looks' } } : {}) })) };
+  const list = (q: Any) => q.tasks.map((t: Any) => ({ id: t.id }));
+
+  /** pulseSweep with every read faked; `seen` is what the sweep was given. */
+  const sweep = async (more: Any = {}) => {
+    const seen: Any = {};
+    const { pulseSweep } = (await import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs')) as Any;
+    const r = pulseSweep({
+      env: {},
+      inTrack: false,
+      sleepLine: () => 'SLEEP: the machine slept',
+      readQueue: () => queue,
+      silent: list,
+      gone: () => [],
+      gateNow: () => ({ waiters: [{ track: 'GATE', position: 2 }] }),
+      reports: (_q: Any, ids: string[]) => new Map(ids.filter((id) => id === 'REPORT').map((id) => [id, 'x'])),
+      deliveries: () => [],
+      run: (facts: () => Any, opts: Any) => {
+        Object.assign(seen, facts(), opts);
+        return { items: ['FIXED silent OK: x'], lines: [], drop: new Set(['OK', 'GATE']) };
+      },
+      ...more,
+    });
+    return { r, seen };
+  };
+
+  it('a held task is no fact, and a track whose report is no delivery is not handed over to be resumed', async () => {
+    const { seen } = await sweep();
+    expect(list(seen.queue).map((x: Any) => x.id)).toEqual(['OK', 'REPORT', 'GATE']);
+    expect(seen.silentAll.map((x: Any) => x.id)).toEqual(['OK', 'GATE']);
+    expect(seen.beat).toBe(true);
+    const gone = await sweep({ silent: () => [], gone: list });
+    expect(gone.seen.goneList.map((x: Any) => x.id)).toEqual(['OK', 'GATE']);
+  });
+
+  it('the sleep line comes first, then the sweep, then a WAITING line for a track in the gate queue', async () => {
+    const { r } = await sweep();
+    expect(r.lines).toEqual(['SLEEP: the machine slept', 'FIXED silent OK: x', 'WAITING GATE: waiting for a gate slot (place 2); not silent']);
+    expect([...r.drop]).toEqual(['OK', 'GATE']);
+  });
+
+  it('QUEUE_STUCK_PIGGYBACK=off: nothing is read and nothing printed', async () => {
+    const { r, seen } = await sweep({ env: { QUEUE_STUCK_PIGGYBACK: 'off' }, readQueue: () => { throw new Error('read'); } });
+    expect([r.lines, r.drop.size, seen]).toEqual([[], 0, {}]);
+  });
+
+  it('from a track worktree: one line, and nothing is read or fixed', async () => {
+    const { r, seen } = await sweep({ inTrack: true, readQueue: () => { throw new Error('read'); } });
+    expect(r.lines).toEqual(['(stuck sweep: orchestrator pulse runs in a track worktree; nothing is fixed from there)']);
+    expect([r.drop.size, seen]).toEqual([0, {}]);
+  });
+
+  it('a read that throws is one line, never a throw', async () => {
+    const { r } = await sweep({ readQueue: () => { throw new Error('broken\nstack'); } });
+    expect(r.lines).toEqual(['(stuck sweep: broken; not done this pulse)']);
+  });
+
+  it('the pulse prints no SILENT line for a track the sweep has a line for, and the spin check still leaves it out', async () => {
+    let given: string[] = [];
+    const { silentAndSpinLines } = (await import('../../../../plugin/scripts/orchestrator/cli/orchestrator.mjs')) as Any;
+    const lines = silentAndSpinLines(queue, new Set(['OK', 'GATE']), {
+      silent: () => [{ id: 'OK', branch: 'queue/OK', silent_ms: HOUR }, { id: 'REPORT', branch: 'queue/REPORT', silent_ms: HOUR }],
+      spinning: (_q: Any, o: Any) => ((given = o.silent.map((x: Any) => x.id)), []),
+    });
+    expect(lines[0]).toMatch(/^SILENT \(1\)/);
+    expect(lines.slice(1)).toEqual([expect.stringContaining('queue/REPORT')]);
+    expect(given).toEqual(['OK', 'REPORT']);
   });
 });
 

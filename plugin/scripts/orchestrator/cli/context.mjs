@@ -541,6 +541,24 @@ export function measureLoadNow() {
   }
   return LS.measure({ cpu });
 }
+/**
+ * STATUS-CHANGE-1: should a repeated status line of this kind be printed now? True when `state` (texts; empty = nothing
+ * to say) differs from the one last printed in this orchestrator session: the quiet state of lib/ownerWait.js quietSays,
+ * which a compaction clears and which answers true when it is missing or unreadable. The `show` inside the after-compact
+ * hook (QUEUE_HOOK) leaves the line to the pulse that follows, since the hook cuts its text. A track's own worktree
+ * prints it and records nothing, so an agent never uses up the orchestrator's line.
+ */
+export function saysNow(kind, state) {
+  if (process.env.QUEUE_HOOK) return false;
+  if (queueBranchId()) return true;
+  return require('./lib/ownerWait.js').quietSays(state, { folder: FOLDER, kind });
+}
+/** The line for a focus that has ended while the queue continues: only on a change. Every other focus line: always. */
+export function saysFocusEnd(kind, queue, end = L.focusEnd(queue)) {
+  const goesOn = end?.state === 'continuing';
+  const says = saysNow(kind, goesOn ? [`${end.reason} ${queue.focus?.from ?? ''} ${queue.focus?.name ?? ''}`] : []);
+  return !goesOn || says;
+}
 // Finding #34: `fill` always reports; pulse and receive stay quiet in an orchestrator loop that has not filled yet (the
 // cursor's `filled`, lib/logic/commits.js newCursor), since a loop before its first fill is low by definition. Outside a
 // loop (no active cursor) nothing changes. The load is measured so the paragraph can name the load guard as the limit.
@@ -556,7 +574,8 @@ export function parallelWarning({ fill = false } = {}) {
     } catch {
       load = null; // no measurement: the paragraph without the load line
     }
-    for (const l of D.diagnoseLines(D.parallelDiagnose(read(), { load }))) console.log(l);
+    const says = (state) => saysNow('parked', state);
+    for (const l of D.diagnoseLines(D.parallelDiagnose(read(), { load }), { says })) console.log(l);
   } catch (e) {
     console.log(`(The queue diagnosis failed: ${e?.message ?? e}. Run ravenseat diagnose.)`);
   }
@@ -796,9 +815,11 @@ export const editLogged = (action, fn) =>
 // the stages that are done (queueLogic.cleanFocus: history + changelog, so queue.mjs undo works). An error here never
 // stops the command; the lines are printed afterwards with focusCleanOut.
 let focusClean = null;
+let focusCleaned = null; // the queue it ran on, for the focus in saysFocusEnd
 export function autoCleanFocus(queue, action) {
   try {
     focusClean = L.cleanFocus(queue, { by: `ravenseat ${action} (auto)` });
+    focusCleaned = queue;
   } catch (e) {
     focusClean = { error: e?.message ?? String(e) };
   }
@@ -807,7 +828,10 @@ export function focusCleanOut() {
   if (!focusClean) return;
   if (focusClean.error)
     console.log(`WARNING: the focus cleaning failed (${focusClean.error}); see ravenseat focus evaluate.`);
-  else for (const l of L.focusCleanLines(focusClean)) console.log(l);
+  else {
+    const says = saysFocusEnd('focus', focusCleaned, focusClean.end);
+    for (const l of L.focusCleanLines(focusClean)) if (says || l !== focusClean.end_line) console.log(l);
+  }
 }
 /** "(undo: queue.mjs undo)" after a logged write. */
 export const undoHint = () =>

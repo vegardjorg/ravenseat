@@ -56,9 +56,12 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
    - **U** (investigation), weight 0.6: about 60 min.
    - Keep apart: K and D; tasks with different owner questions; unrelated hotspot files. Parallelism before cohesion.
    - **Small-task guard (`add` enforces it):** 10 min or less: not in the queue; ask the owner "fix now
-     (recommended) or batch queue?". Over 10 min but under the lower target for the class and value 7 or less:
-     batch queue (`"batched": true`). Unsure value: ask with a recommended value. Deliberate own track:
+     (recommended) or batch queue?". Over 10 min but under the lower target for the class, at any
+     value: batch queue (`"batched": true`). Unsure value: ask with a recommended value. Deliberate own track:
      `"own_track": "<reason>"`. Not for D+, for tasks others depend on, or for tasks with open owner questions.
+   - **Too large (`add` says so, never refuses):** over the upper target for the class (K 120, D 50, D+ 30, U 75), or
+     7 owned files or more: split it.
+   - **Warnings:** `add` gives one line per task, the files to add first. `ravenseat add --warnings <id>` prints each in full.
    `content_min` = the time the content would take as a K track (estimate = content_min × weight).
 2. **Write one self-contained track description per track** to `<dataFolder>/mission/<id>.md`: what and why, "Read
    also" (exact repo-relative paths, one per line, with `:line`, `:a-b` or `§ N` when only part matters; no globs or
@@ -74,7 +77,7 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
    it finds it needs one by one (`ravenseat edit <id> --add-files a,b`: files only, not a hotspot, not owned by another
    active task; secrets, settings, CI, migrations, tool config and the grant rules wait for the owner), and the merge stops on every protected path the branch changes that the task does not own. So never write
    "find the files and list them; ravenseat edit adds them" in a mission: list the expected files or folders now
-   ("folder/" allowed), and use the ready `--files` suggestion `add` prints for protected paths the mission names.
+   ("folder/" allowed), and check the protected paths `add` names: its line keeps them out of the ready edit command.
    **One ownership source: the field.** Do not restate ownership in the mission ("Owned files: ..., and their tests"):
    the track gets only `owned_files`, and `add` warns (or refuses, `planChecks.ownershipProse`) on a statement that
    names a path the field lacks or words that are no path.

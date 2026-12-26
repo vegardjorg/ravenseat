@@ -1,8 +1,8 @@
 // =============================================================
 // controlsFlow.test.ts: a project with no gates or no CI, through the real hook and real receive and merge.
 //
-// Three CLI smoke tests (TEST-TRIM-1): (1) the push guard asks on a first push, with what is missing and the commit
-// count, never softens a forced push, and goes quiet with the setting off or with both controls there; a red quick gate
+// Three CLI smoke tests (TEST-TRIM-1): (1) the push guard asks on a first push with no gates, with the commit
+// count, never softens a forced push, and goes quiet with the setting off or with gates there; a red quick gate
 // at receive starts no light review; (2) receive with no checks says so, writes the light review's prompt and turns a
 // GATE line into one proposed gate task, and a reviewer's FINDINGS line makes the merge audited, on the board row too;
 // (3) CI and a quick gate with real tests: no light review, a GATE line whose place the delivery tests is a
@@ -171,19 +171,25 @@ const lightPrompt = (p: { folder: string }) => path.join(p.folder, 'scratch', 'r
 
 describe('the push guard with a missing control', () => {
   // One project, the config written again between the hook calls (each hook run reads it fresh).
-  it('asks with what is missing and the commit count, never softens a forced push, goes quiet with the setting off or both controls there; a red quick gate at receive starts no light review', () => {
+  it('asks with no gates and the commit count, never about CI, never softens a forced push, goes quiet with the setting off or gates there; a red quick gate at receive starts no light review', () => {
     const p = project();
     const a = p.push();
     expect(a?.decision).toBe('ask');
-    expect(a?.reason).toContain('1 commit(s) with no CI config and no gates');
+    expect(a?.reason).toContain('1 commit(s) with no gates');
+    expect(a?.reason).not.toContain('no CI config');
     expect(a?.reason).toContain('/ravenseat:kickstart');
     expect(p.push('git push --force origin develop')?.decision).toBe('deny');
     // push.ownerAsk off: owner mode asks every push of the base (approvalAsk.test.ts); this locks the controls warning alone.
     p.setConfig({ push: { controlsWarning: false, ownerAsk: false } });
     expect(p.push()).toBeNull();
-    // Names only what is missing.
+    // PUSH-HOLDS-CUT-1: no CI config is no question of its own; owner mode still needs the owner's word, and only that.
+    p.setConfig({ gates: { quick: [OK_GATE] }, push: { ownerAsk: false } });
+    expect(p.push()).toBeNull();
     p.setConfig({ gates: { quick: [OK_GATE] } });
-    expect(p.push()?.reason).toContain('with no CI config, so');
+    const word = p.push();
+    expect(word?.decision).toBe('ask');
+    expect(word?.reason).toMatch(/^push-guard: push\.mode is owner: /);
+    expect(word?.reason).not.toContain(' Also: ');
     p.addCi();
     p.setConfig({});
     expect(p.push()?.reason).toContain('with no gates, so');

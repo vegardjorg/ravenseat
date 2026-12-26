@@ -1,3 +1,3 @@
-node scripts/orchestrator/queue.mjs controls [dismiss|restore]  (no CI config or no gates: dismiss stops the push question
-                                                               for this project until something else goes missing; restore
-                                                               brings it back; push-check and doctor keep the fact)
+node scripts/orchestrator/queue.mjs controls [dismiss|restore]  (no gates or no CI config: dismiss stops the push question
+                                                               about gates and leaves one quiet line in push-check and
+                                                               doctor until something else goes missing; restore undoes it)

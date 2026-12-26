@@ -134,7 +134,9 @@ describe('ravenseat add from a track', () => {
     const n = p.task('N-1');
     for (const f of Object.keys(owned)) expect(n, f).not.toHaveProperty(f);
     expect(n).toMatchObject({ waiting_on: ['Q-OLD'], depends_on: ['B-1'], zzqx: 1 });
-    const lines = r.out.split('\n').filter((l) => l.includes('only the queue sets'));
+    // Several warnings are one line at the add (ADD-ONE-LINE-1); the track reads each in full with --warnings.
+    expect(r.out.split('\n').filter((l) => l.startsWith('WARNING')), r.out).toHaveLength(1);
+    const lines = p.fromTrack('add', '--warnings', 'N-1').out.split('\n').filter((l) => l.includes('only the queue sets'));
     expect(lines).toHaveLength(1);
     for (const f of Object.keys(owned)) expect(lines[0]).toContain(f);
     expect(r.out).toContain('unknown field "zzqx"');

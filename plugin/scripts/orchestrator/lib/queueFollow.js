@@ -275,8 +275,47 @@ function reportText(p, { now }) {
 }
 
 // ---- Views -------------------------------------------------------------------------------------------------------
-/** The lines for queue.mjs show and orchestrator pulse: one line with the active ones, plus TO REPORT and pending decisions. */
-function shortLines(reg, today, { pulse = false } = {}) {
+/** The follow-up entries as numbers, for countLine: active, due (with the first id) and waiting on the owner's decision. */
+function followCounts(reg, today) {
+  const open = reg.entries.filter((p) => !isClosed(p));
+  const due = open.filter((p) => effectiveStatus(p, today) === 'to-report');
+  return {
+    active: open.filter((p) => effectiveStatus(p, today) === 'active').length,
+    due: due.length,
+    first: due[0]?.id ?? null,
+    decision: open.filter((p) => p.status === 'reported').length,
+  };
+}
+
+/**
+ * STATUS-CHANGE-1: the one count line of `orchestrator pulse` and `show`, in place of the FOLLOW UP, TO REPORT, FINDINGS
+ * and INBOX lines (show --full has those). `state` is every number that is not 0: the caller prints the line when it
+ * differs from the last one printed (cli/context.mjs saysNow). Pure.
+ * @param {{ follow: object, findings: { new: number }, inbox: { new: number, proposals?: number, triage?: string } }} x
+ * @returns {{ line: string|null, state: string[] }}
+ */
+function countLine({ follow, findings, inbox }, cli = 'ravenseat') {
+  const proposals = inbox.proposals ?? 0;
+  const numbers = { active: follow.active, due: follow.due, decision: follow.decision, findings: findings.new, inbox: inbox.new, proposals };
+  const parts = [];
+  if (follow.active) parts.push(`${follow.active} follow-up active (${cli} follow)`);
+  if (follow.due) parts.push(`${follow.due} TO REPORT (${cli} follow report ${follow.first})`);
+  if (follow.decision) parts.push(`${follow.decision} follow-up waiting on an owner decision (${cli} follow)`);
+  if (findings.new) parts.push(`${findings.new} new finding${findings.new === 1 ? '' : 's'} (${cli} finding list)`);
+  if (inbox.new)
+    parts.push(
+      `${inbox.new} captured plan${inbox.new === 1 ? '' : 's'} not sorted (${cli} plan inbox)` +
+        (proposals ? `, ${proposals} with a proposal waiting on the owner` : '') +
+        (inbox.triage === 'idle' && inbox.new > proposals ? ', sort them when a slot is free (/plans inbox)' : ''),
+    );
+  return {
+    line: parts.length ? `COUNTS: ${parts.join(' · ')}` : null,
+    state: Object.entries(numbers).filter(([, n]) => n > 0).map(([name, n]) => `${name} ${n}`),
+  };
+}
+
+/** The full lines for show --full and the board: one line with the active ones, plus TO REPORT and pending decisions. */
+function shortLines(reg, today) {
   const open = reg.entries.filter((p) => !isClosed(p));
   const active = open.filter((p) => effectiveStatus(p, today) === 'active');
   const due = open.filter((p) => effectiveStatus(p, today) === 'to-report');
@@ -293,10 +332,7 @@ function shortLines(reg, today, { pulse = false } = {}) {
   if (due.length)
     out.push(
       `TO REPORT: ${due.map((p) => `${p.id} (end ${p.end})`).join(', ')}. ` +
-        `Run ravenseat follow report ${due[0].id}` +
-        (pulse
-          ? ', assess it and present it to the owner (repeated at every pulse until the report is written).'
-          : '.'),
+        `Run ravenseat follow report ${due[0].id}, assess it and present it to the owner.`,
     );
   if (decision.length)
     out.push(
@@ -377,6 +413,8 @@ module.exports = {
   markReported,
   close,
   reportText,
+  followCounts,
+  countLine,
   shortLines,
   listLines,
   showLines,

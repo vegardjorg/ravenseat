@@ -305,6 +305,9 @@ describe('OWNER-FIRST-SOFT-1: routine steps run with a note, owner-affecting ste
     expect(stepOf('git push origin main', OP.isQueueStep)).toEqual({ name: 'push', hard: true });
     expect(stepOf('ravenseat merge --resume', OP.isQueueStep)).toEqual({ name: 'merge', hard: false });
     expect(stepOf('ravenseat pulse-check --agent', OP.isQueueStep)).toEqual({ name: 'pulse-check', hard: false });
+    // PULSE-SELF-1: the orchestrator pulse starts fixes too; its other subcommands are no step.
+    expect(stepOf('ravenseat orchestrator  pulse --session "a"', OP.isQueueStep)).toEqual({ name: 'orchestrator pulse', hard: false });
+    expect(stepOf('ravenseat orchestrator programs', OP.isQueueStep)).toBeNull();
     expect(stepOf('ravenseat settings show', OP.isQueueStep)).toBeNull();
     expect(stepOf('ravenseat edit A --add-files x', OP.isQueueStep)).toBeNull();
     expect(stepOf('git status', OP.isQueueStep)).toBeNull();

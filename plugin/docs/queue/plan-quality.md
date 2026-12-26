@@ -71,7 +71,9 @@ tests" (`planChecks.ownershipProse`: `"warn"`, or `"refuse"`, where `add` stops 
 paths in `owned_files` and keep ownership out of the prose), a K, D or D+ task with no
 `owned_files`, and a D or D+ task without `content_min`. Such a task is stored with `content_min: null`: the estimate
 still counts 30 minutes for planning, and `show`, `info`, `start`, `fill` and the board say "size not set". A task
-whose `content_min` is over 180 minutes gets one line suggesting it be split. A D or D+ task with no `acceptance` and no
+whose `content_min` is over 180 minutes gets one line suggesting it be split; `add` says it already over the upper target
+for the class (K 120, D 50, D+ 30, U 75). `add` gives a task with several warnings one line (`ravenseat add --warnings
+<id>` prints each in full), and `fill` does not repeat them unless the task has changed since. A D or D+ task with no `acceptance` and no
 `done_when` gets one line, unless it says why it has none: `ravenseat add ... --no-criteria-reason "<why>"` or `ravenseat
 edit <id> --no-criteria-reason "<why>"` stores `no_criteria_reason` on the task (`""` removes it). At
 `receive`, an `ownerQuestions=<n>` on the RESULT line that does not match the items under the report's owner question

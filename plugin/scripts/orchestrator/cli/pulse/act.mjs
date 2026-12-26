@@ -24,10 +24,10 @@ import { readStallState, writeStallState } from '../idleOk.mjs';
 import { evidenceReader } from '../merge.mjs';
 import { autoThreshold, batchDecision } from '../merge/batchSlotLine.mjs';
 import { taskMergeHold } from '../projects.mjs';
-import { findDeliveries, findWithoutAgent, logTime, reviewReportsFor } from '../tracks.mjs';
+import { findDeliveries, findGone, findSilent, findWithoutAgent, logTime, reviewReportsFor } from '../tracks.mjs';
 import {
-  autoReady, autoReadyFacts, baseFact, baseHead, branchTip, busyIds, taskTip, fromTrackWorktree, gateSnapshot, mergeLockWait, mergingIds, redOutput, resumableGone, runFacts, runTips, scratchText,
-  slotsNow, stuckFacts, unmergedFiles,
+  autoReady, autoReadyFacts, baseFact, baseHead, beginPulseRound, branchTip, busyIds, endPulseRound, taskTip, fromTrackWorktree, gateSnapshot, gateWaiting, mergeLockWait, mergingIds,
+  notDeliveredReports, pulseLog, redOutput, resumableGone, runFacts, runTips, scratchText, slotsNow, stuckFacts, unmergedFiles,
 } from './collect.mjs';
 import { EXIT_USAGE, sweepDrop } from './format.mjs';
 
@@ -38,6 +38,7 @@ const OW = require('./lib/ownerWait.js');
 const BM = require('./lib/batchMerge.js');
 const RH = require('./lib/logic/reviewHold.js');
 const HW = require('./lib/hideWindows.cjs');
+const LB = require('./lib/logic/base.js');
 
 /** `--hold <id> --reason` / `--unhold <id>`: sets or clears the task's hold under the queue lock; the line to print. */
 export function setHold(args) {
@@ -263,25 +264,75 @@ export function sweepDeps() {
  * gate queue; sweepDrop). Never throws.
  */
 export function stuckSweep(queue, { scratch = null, found = null, silentAll = [], goneList = [], gate = gateSnapshot(), args = {}, deps = null, now = Date.now() } = {}) {
-  // The same lock as the piggyback run (JAM-9d): before, the pulse read and wrote stuck-sweep.json without it, so a
-  // fill's piggyback and the pulse could both act on one state (audit P0-11, 11.12). Busy: this pulse skips the sweep.
-  const lock = require('./lib/stuckPiggyback.js').lockFor(FOLDER);
-  const held = lock ? lock.take() : true;
-  if (!held) return { items: [], lines: ['(stuck sweep: another command holds stuck-sweep.json; skipped this pulse)'], drop: new Set() };
+  return sweepUnderLock(() => ({ queue, scratch, found, silentAll, goneList, gate }), { beat: args.until != null, deps, now });
+}
+
+/**
+ * PULSE-SELF-1: the full sweep of `orchestrator pulse`, with the same facts as pulse-check's (cli/pulseCheck.mjs
+ * automaticSteps): no held task, and no resume of a track whose report says why it stopped. The queue and the tracks are
+ * read under the lock, so a second pulse sees what the first one fixed. A sweep that succeeds writes the heartbeat.
+ * Returns { lines, drop }: the lines to print (lib/stuckPiggyback.js pulseLines) and stuckSweep's drop. pulse-check's
+ * receive results and queue sweep (AUTO RECEIVE, SWEEP) are not part of it. QUEUE_STUCK_PIGGYBACK=off: nothing; from a
+ * track worktree: one line, no fix and no heartbeat. Never throws. The arguments are its reads and the sweep itself, for
+ * the tests.
+ */
+export function pulseSweep({
+  inTrack,
+  env = process.env, readQueue = read, silent = findSilent, gone = findGone, gateNow = gateSnapshot, reports = notDeliveredReports, deliveries = findDeliveries, run = sweepUnderLock,
+  sleepLine = (tasks) => require('./lib/stuckPiggyback.js').noteSleep({ folder: FOLDER, cfg: CONFIG, tasks }),
+} = {}) {
+  const PB = require('./lib/stuckPiggyback.js');
+  if (PB.isOff(env)) return { lines: [], drop: new Set() };
+  if (inTrack ?? fromTrackWorktree()) return { lines: ['(stuck sweep: orchestrator pulse runs in a track worktree; nothing is fixed from there)'], drop: new Set() };
+  const before = [];
+  const after = [];
+  beginPulseRound(); // WINHIDE-2: one git read of the branch heads for the whole sweep
   try {
-    const setup = SW.setupFrom(CONFIG);
-    const memory = SW.readMemory(FOLDER);
+    // SLEEP-GAP-1: before the silence is measured, so the time the machine slept is no silence here either.
+    const slept = sleepLine(readQueue().tasks);
+    if (slept) before.push(slept);
+    const facts = () => {
+      const all = readQueue();
+      const heldIds = new Set(LB.heldTasks(all).map((h) => h.id));
+      const queue = heldIds.size ? { ...all, tasks: all.tasks.filter((o) => !heldIds.has(o.id)) } : all;
+      const log = pulseLog(queue);
+      const silentAll = silent(queue, { rows: log.rows });
+      const goneList = gone(queue, queue.tasks ?? [], log.goneRows());
+      const ids = [...silentAll, ...goneList].map((x) => x.id);
+      const gate = gateNow();
+      after.push(...gateWaiting(ids, gate).lines);
+      const bad = reports(queue, ids);
+      const scratch = scratchText(null);
+      return {
+        queue, gate, found: deliveries(queue), scratch: scratch === '<scratchpad>' ? null : scratch,
+        silentAll: silentAll.filter((x) => !bad.has(x.id)), goneList: goneList.filter((x) => !bad.has(x.id)),
+      };
+    };
+    const r = run(facts, { beat: true });
+    return { lines: [...before, ...PB.pulseLines(r), ...after], drop: r.drop };
+  } catch (e) {
+    return { lines: [`(stuck sweep: ${String(e?.message ?? e).split('\n')[0]}; not done this pulse)`], drop: new Set() };
+  } finally {
+    endPulseRound();
+  }
+}
+
+/** The sweep itself (lib/stuckPiggyback.js full); `readFacts` gives what the caller found, and is called with the lock held. */
+function sweepUnderLock(readFacts, { beat, deps = null, now = Date.now() }) {
+  let waitingIds = [];
+  const gather = () => {
+    const { queue, scratch, found, silentAll, goneList, gate } = readFacts();
     const hasScratch = (id) => {
       if (scratch) return true;
       const o = (queue.tasks ?? []).find((t) => t.id === id);
       return typeof o?.scratchpad === 'string' && o.scratchpad.length > 0;
     };
     // The WAITING lines themselves come from gateWaiting in cmdPulseCheck (FR-58), which also covers a GONE track.
-    const waitingIds = [...silentAll, ...goneList].filter((s) => SW.waitingForGate(s.id, gate)).map((s) => s.id);
+    waitingIds = [...silentAll, ...goneList].filter((s) => SW.waitingForGate(s.id, gate)).map((s) => s.id);
     // WEEKEND-REVIEW-1: only a GONE track findSilent's filters allow too; one held back is not resumed as silent either.
     const resumable = resumableGone(queue, goneList, { found: found ?? findDeliveries(queue) });
     const heldBack = new Set(goneList.filter((g) => !resumable.includes(g)).map((g) => g.id));
-    const facts = stuckFacts(queue, {
+    return stuckFacts(queue, {
       scratch,
       found,
       silent: silentAll.filter((s) => hasScratch(s.id) && !heldBack.has(s.id)),
@@ -289,23 +340,14 @@ export function stuckSweep(queue, { scratch = null, found = null, silentAll = []
       gate,
       now,
     });
-    const planned = SW.plan(SW.detect(facts, { cli: CLI, setup }), { setup, memory, mode: 'pulse' });
-    const r = SW.act(planned, { deps: deps ?? sweepDeps(), memory, now, cli: CLI, liveReceives: SW.liveReceiveCount(facts.runs, facts.receiveClaims) });
-    const changed = JSON.stringify(r.memory.done ?? {}) !== JSON.stringify(memory.done ?? {});
-    if (changed || args.until != null || SW.hasMemory(FOLDER))
-      SW.writeMemory(FOLDER, { ...r.memory, heartbeat: new Date(now).toISOString() }, { now, setup });
-    const drop = sweepDrop(waitingIds, r.acted);
-    return { items: r.items, lines: r.lines, drop };
-  } catch (e) {
-    return { items: [], lines: [`(stuck sweep: ${String(e?.message ?? e).split('\n')[0]})`], drop: new Set() };
-  } finally {
-    if (lock && held) lock.give();
-  }
+  };
+  const r = require('./lib/stuckPiggyback.js').full({ folder: FOLDER, cfg: CONFIG, cli: CLI, gather, deps: deps ?? sweepDeps(), beat, now });
+  return { items: r.items, lines: r.lines, drop: sweepDrop(waitingIds, r.acted) };
 }
 
 /**
  * The piggyback run (JAM-9 1b, lib/stuckPiggyback.js): the cheap detectors and safe fixes, at most once per
- * stuck.everyMin, for the commands that touch the queue and the main-session hooks. Prints at most two lines on stderr,
+ * stuck.everyMin, for the commands that touch the queue and the main-session hooks. Prints its lines on stderr,
  * so no command's own output (or --json) changes. Never throws, never sets the exit code.
  */
 /** JAM-9d: the piggyback for show and merge --plan: report only, never a receive or a queue edit. */

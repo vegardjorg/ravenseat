@@ -374,6 +374,45 @@ function ciProofOn(cfg) {
 }
 
 /**
+ * PPM-1: in mode per-merge remote CI runs the full suite, so a missing local full gate stops nothing, unless the setup
+ * asks for a local gate (pushSetup localGate: push.prepushRequired with push.prepush set). Only a missing one: a red one
+ * still does. The verdict and the guard's question share it (PUSH-HOLDS-CUT-1).
+ */
+const missingGateIsFine = (setup, fullGate) => setup?.mode === 'per-merge' && setup.localGate !== true && fullGate === 'missing';
+
+/**
+ * PUSH-HOLDS-CUT-1: the first check record in the data folder that is there but cannot be read, or null: the evidence
+ * store, its sealed list, a run file that list names (gateEvidence.js brokenSealed), the base health or the CI file. Its
+ * readers take a broken record as an empty one, so a red run in it looks like a missing one: guardQuestion then keeps
+ * the question for the missing gate. A record that does not exist is not broken, but a sealed run file that is gone is.
+ * Read once more after a short pause before it says so: a gate run that ends folds the run files into the store and
+ * removes them one by one, so a reader in the middle sees a list whose files are gone.
+ */
+function unreadState(folder, fsImpl = require('node:fs'), pause = () => require('./gateEvidence.js').pauseSync(100)) {
+  const path = require('node:path');
+  const GE = require('./gateEvidence.js');
+  const store = GE.storeFile(folder);
+  const list = path.join(GE.runDir(store), GE.SEALED_NAME);
+  const files = [store, list, path.join(folder, 'base-health.json'), path.join(folder, require('./baseHealth.js').CI_FILE)];
+  const look = () => {
+    for (const file of files) {
+      try {
+        const s = JSON.parse(fsImpl.readFileSync(file, 'utf8')); // node-safety-ok: a BOM breaks these records' readers too, so it counts as broken here
+        if (!isObject(s) || (file === store && !Array.isArray(s.entries))) return path.basename(file);
+        const run = file === list ? GE.brokenSealed(s, (name) => fsImpl.readFileSync(path.join(path.dirname(list), path.basename(name)), 'utf8')) : null;
+        if (run) return path.basename(run);
+      } catch (e) {
+        if (e?.code !== 'ENOENT') return path.basename(file);
+      }
+    }
+    return null;
+  };
+  if (!look()) return null;
+  pause();
+  return look();
+}
+
+/**
  * The verdict for the batch.
  * PPM-1, mode per-merge: a missing full gate is not BLOCKED unless setup.localGate, and no minTasks (READY at once).
  * @param {{ batch: ReturnType<typeof summarize>|null, setup: ReturnType<typeof pushSetup>, health?: 'green'|'red'|'unknown',
@@ -386,10 +425,7 @@ function ciProofOn(cfg) {
 function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', blocked = [], deltaBase = null, failing = null, ciProof = false }) {
   const n = batch?.taskCount ?? 0;
   if (!batch || batch.firstParent === 0) return { verdict: 'NOTHING', reason: 'nothing to push' };
-  // PPM-1: in mode per-merge remote CI runs the full suite, so a missing local full gate blocks nothing (a red one still
-  // does), unless the setup asks for a local gate (pushSetup localGate: push.prepushRequired with push.prepush set).
-  const perMergeSkip = setup?.mode === 'per-merge' && setup.localGate !== true && fullGate === 'missing';
-  const gateText = perMergeSkip ? null : fullGateText(fullGate, batch.tip, deltaBase, failing, ciProof);
+  const gateText = missingGateIsFine(setup, fullGate) ? null : fullGateText(fullGate, batch.tip, deltaBase, failing, ciProof);
   const why = [
     ...(health === 'red' ? [`base is red at ${String(batch.tip ?? '').slice(0, 7)}`] : []),
     ...(gateText ? [gateText] : []),
@@ -485,15 +521,21 @@ const verdictWord = (v) => (v === 'NOT_YET' ? 'NOT YET' : v);
  * lib/gateEvidence.js pushProof) is what a delta proof proved; a question asked anyway names it, so the owner sees that
  * the tip itself had no full run.
  * `deltaBase` (dp1 r1 #9): only the delta run is missing, so the hint names `gates --delta`.
+ * PUSH-HOLDS-CUT-1: in mode per-merge a missing full gate asks nothing (missingGateIsFine), unless something red is known
+ * all the same (`redSignals`, words: pushProof's, and the base recorded red at another tip) or `stateUnread`
+ * (unreadState) names a check record that could not be read, since a red one may be in it.
  * @param {{ batch: object|null, setup: object, health?: string, fullGate?: string, now?: number, proofText?: string|null,
- *   deltaBase?: string|null, ciProof?: boolean }} x
+ *   deltaBase?: string|null, ciProof?: boolean, redSignals?: string[], stateUnread?: string|null }} x
  */
-function guardQuestion({ batch, setup, health = 'unknown', fullGate = 'off', fullGateAsk = true, now = Date.now(), proofText = null, deltaBase = null, ciProof = false }) {
+function guardQuestion({ batch, setup, health = 'unknown', fullGate = 'off', fullGateAsk = true, now = Date.now(), proofText = null, deltaBase = null, ciProof = false, redSignals = [], stateUnread = null }) {
   if (!batch || batch.firstParent === 0) return null;
   if (health === 'red') return `base is red at ${String(batch.tip ?? '').slice(0, 7)}; push anyway?`;
   // push.fullGateAsk false (fullGateAskOn): no question for a missing or red full gate; the red base and count stay.
-  const gateText = fullGateAsk === false ? null : fullGateText(fullGate, batch.tip, deltaBase, null, ciProof);
-  if (gateText) return `${gateText}; push anyway?`;
+  const fine = missingGateIsFine(setup, fullGate);
+  // What is red or unread although the gate is only missing: it keeps the question in per-merge, and leads it.
+  const still = fine ? [...redSignals, ...(stateUnread ? [`${stateUnread} could not be read, so a red check may be hidden`] : [])] : [];
+  const gateText = fullGateAsk === false || (fine && !still.length) ? null : fullGateText(fullGate, batch.tip, deltaBase, null, ciProof);
+  if (gateText) return `${[...still, gateText].join('; ')}; push anyway?`;
   if (setup.minTasks === 0) return null;
   const v = batchVerdict({ batch, setup, health, now });
   if (v.verdict !== 'NOT_YET') return null;
@@ -1804,6 +1846,7 @@ module.exports = {
   summarize,
   parseRows,
   readBatch,
+  unreadState,
   batchVerdict,
   nextStep,
   proofStep,

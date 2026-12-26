@@ -55,9 +55,14 @@ describe('shouldAutoPush', () => {
     for (const external of [null, undefined, -1, 1.5, 'x'])
       expect(AP.shouldAutoPush({ ...READY, external }), String(external)).toMatchObject({ push: false, reason: 'external-unknown' });
   });
-  it('AUTOPUSH-SAFE-1 (H5): one commit the queue did not merge holds the push with the one held line', () => {
-    expect(AP.shouldAutoPush({ ...READY, external: 1 })).toEqual({ push: false, reason: 'external-commits', text: '1 commit not from the queue: push by hand' });
-    expect(AP.shouldAutoPush({ ...READY, external: 3 }).text).toBe('3 commits not from the queue: push by hand');
+  it('one held commit the queue did not merge holds the push, and the line says what it waits for', () => {
+    expect(AP.shouldAutoPush({ ...READY, external: 1, externalWhy: 'on-top' })).toEqual({
+      push: false, reason: 'external-commits',
+      text: '1 commit not from the queue on top of the last gated merge: it goes out with the next merge that passes its gate, or push by hand',
+    });
+    expect(AP.shouldAutoPush({ ...READY, external: 3, externalWhy: 'no-green' }).text).toBe('3 commits not from the queue: the merge after them has no green gate result, so they wait for the next merge that passes its gate, or push by hand');
+    expect(AP.shouldAutoPush({ ...READY, external: 2, externalWhy: 'gate-off' }).text).toBe('2 commits not from the queue: the base gate is off, so no merge can take them along; push by hand');
+    expect(AP.shouldAutoPush({ ...READY, external: 2 }).text).toBe('2 commits not from the queue: push by hand');
     // Nothing ahead is nothing to push, whatever the count says; a remote ahead is still said first.
     expect(AP.shouldAutoPush({ ...READY, ahead: 0, external: 3 }).reason).toBe('nothing-to-push');
     expect(AP.shouldAutoPush({ ...READY, behind: 1, external: 3 }).reason).toBe('remote-ahead');
@@ -70,6 +75,41 @@ describe('shouldAutoPush', () => {
     expect(AP.shouldAutoPush({ ...READY, baseHealth: 'red', secretHits: 2, behind: 1 }).reason).toBe('base-red');
     expect(AP.shouldAutoPush({ ...READY, secretHits: 2, behind: 1 }).reason).toBe('secret-found');
     expect(AP.shouldAutoPush({ ...READY, behind: 1, ahead: 0 }).reason).toBe('remote-ahead');
+  });
+});
+
+describe('heldExternal: which own commits hold the push', () => {
+  /** The commits to push, newest first, from "own merge wire": the sha is the name. */
+  const line = (...names: string[]) => names.map((sha) => ({ sha, source: sha.startsWith('own') ? 'external' : sha.startsWith('wire') ? 'orchestrator' : 'queue' }));
+  const seen = (...rows: [string, string][]) => {
+    const history = rows.map(([tip, status]) => ({ tip, status }));
+    return { current: history.at(-1) ?? null, history };
+  };
+
+  it('acceptance 1: every own commit under a green merge goes along, whatever the queue put on top of it', () => {
+    expect(AP.heldExternal(line('m1', 'own2', 'own1'), seen(['m1', 'green']))).toEqual({ held: 0, why: null });
+    // Not the tip itself: a wiring commit, or a later merge without a green, holds nothing the queue pushed before.
+    expect(AP.heldExternal(line('m2', 'wire', 'm1', 'own1'), seen(['m1', 'green'], ['m2', 'unverified']))).toEqual({ held: 0, why: null });
+    expect(AP.heldExternal(line('m1', 'wire'), seen())).toEqual({ held: 0, why: null });
+  });
+
+  it('acceptance 2: an own commit on top of the last gated tip waits, and only that one is counted', () => {
+    expect(AP.heldExternal(line('own2', 'm1', 'own1'), seen(['m1', 'green']))).toEqual({ held: 1, why: 'on-top' });
+    expect(AP.heldExternal(line('wire', 'own1'), seen())).toEqual({ held: 1, why: 'on-top' });
+    expect(AP.heldExternal(line('own3', 'm2', 'own2', 'm1'), seen(['m1', 'green']))).toEqual({ held: 2, why: 'on-top' });
+  });
+
+  it('only the green of a queue merge counts, and only its newest result', () => {
+    const under = line('m1', 'own1');
+    const none = { held: 1, why: 'no-green' };
+    expect(AP.heldExternal(under, seen(['own1', 'green']))).toEqual(none);
+    expect(AP.heldExternal(under, seen(['other', 'green']))).toEqual(none);
+    expect(AP.heldExternal(line('wire', 'm1', 'own1'), seen(['wire', 'green']))).toEqual(none);
+    expect(AP.heldExternal(under, seen(['m1', 'green'], ['m1', 'red']))).toEqual(none);
+    expect(AP.heldExternal(under, seen(['m1', 'red'], ['m1', 'green'])).held).toBe(0);
+    // The current record without a history (an older file) counts; a file that does not read holds.
+    expect(AP.heldExternal(under, { current: { tip: 'm1', status: 'green' } }).held).toBe(0);
+    for (const broken of [null, {}, { current: 'x', history: 'x' }, { history: [null, 1, { status: 'green' }] }]) expect(AP.heldExternal(under, broken), JSON.stringify(broken)).toEqual(none);
   });
 });
 
@@ -213,7 +253,7 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
   }
   const open = () => ({ pre: { mode: 'per-merge', mergeHold: false, baseHealth: 'green' }, stop: null });
   const run = (io: Record<string, unknown>) =>
-    runAutoPush({ root: '/repo', folder: folderOf(), cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false, io: { stops: open, external: () => 0, surface: () => null, ...io } });
+    runAutoPush({ root: '/repo', folder: folderOf(), cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false, io: { stops: open, external: () => ({ held: 0 }), surface: () => null, ...io } });
 
   it('all clear: fetch, then exactly git push origin main', () => {
     const g = fakeGit();
@@ -228,7 +268,7 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
     const folder = folderOf();
     const r = runAutoPush({
       root: '/repo', folder, cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false,
-      io: { git: g.git, stops: open, external: () => 0, surface: () => ({ reason: 'hook added: pre-push' }) },
+      io: { git: g.git, stops: open, external: () => ({ held: 0 }), surface: () => ({ reason: 'hook added: pre-push' }) },
     });
     expect(g.ran('fetch')).toBe(false);
     expect(g.ran('push')).toBe(false);
@@ -261,12 +301,12 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
     const folder = folderOf();
     const r = runAutoPush({
       root: '/repo', folder, cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false,
-      io: { git: g.git, stops: open, surface: () => null, external: (x: unknown) => { seen.push(x); return 2; } },
+      io: { git: g.git, stops: open, surface: () => null, external: (x: unknown) => { seen.push(x); return { held: 2, why: 'on-top' }; } },
     });
-    expect(seen).toEqual([{ root: '/repo', from: REMOTE, to: HEAD }]);
+    expect(seen).toEqual([{ root: '/repo', folder, cfg: CFG, from: REMOTE, to: HEAD }]);
     expect(g.ran('push')).toBe(false);
     expect(r).toMatchObject({ action: 'done', last: { status: 'blocked', reason: 'external-commits' } });
-    expect(AP.statusLine(readStatus(folder))).toBe('Push: held: 2 commits not from the queue: push by hand');
+    expect(AP.statusLine(readStatus(folder))).toBe(`Push: held: ${AP.externalText(2, 'on-top')}`);
   });
 
   it('acceptance 1: commits that could not be read, or a reader that throws, hold the push', () => {
@@ -283,7 +323,7 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
     // Reads: round start, the check before the push (moved), the second start, its check (same), the coalesce reads.
     const g = fakeGit({ heads: (n) => (n === 1 ? HEAD : NEW) });
     const ext: unknown[] = [];
-    const r = run({ git: g.git, external: (x: { to: string }) => { ext.push(x.to); return 0; } });
+    const r = run({ git: g.git, external: (x: { to: string }) => { ext.push(x.to); return { held: 0 }; } });
     expect(ext).toEqual([HEAD, NEW]);
     expect(r.last).toMatchObject({ status: 'ok', sha: NEW });
     expect(g.calls.filter((c) => c[0] === 'push')).toHaveLength(1);
@@ -362,7 +402,7 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
     function rounds(cfg: object = CFG) {
       const folder = folderOf();
       const go = (io: object, own: object = cfg) =>
-        runAutoPush({ root: '/repo', folder, cfg: own, scan: () => ({ hits: [] }), ciWatch: () => false, io: { external: () => 0, surface: () => null, stops: healthIs('green'), ...io } }).last;
+        runAutoPush({ root: '/repo', folder, cfg: own, scan: () => ({ hits: [] }), ciWatch: () => false, io: { external: () => ({ held: 0 }), surface: () => null, stops: healthIs('green'), ...io } }).last;
       return { folder, go };
     }
     const healthIs = (baseHealth: string) => () => ({ pre: { mode: 'per-merge', mergeHold: false, baseHealth }, stop: null });
@@ -622,14 +662,14 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
       const red = () => ({ pre: {}, stop: { push: false, reason: 'base-red', text: 'the base is red' } });
       const cases: [string, object, object][] = [
         ['base-red', { stops: red }, {}],
-        ['external-commits', { external: () => 1 }, {}],
+        ['external-commits', { external: () => ({ held: 1, why: 'on-top' }) }, {}],
         ['secret-found', {}, { scan: () => ({ hits: [{ file: 'a.js' }] }) }],
       ];
       for (const [reason, io, more] of cases) {
         const g = movedGit();
         const r = runAutoPush({
           root: '/repo', folder: folderOf(), cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false, ...more,
-          io: { git: g.git, stops: open, external: () => 0, surface: () => null, sync: g.sync, ...io },
+          io: { git: g.git, stops: open, external: () => ({ held: 0 }), surface: () => null, sync: g.sync, ...io },
         });
         expect(r.last, reason).toMatchObject({ status: 'blocked', reason });
         expect(g.seen, reason).toEqual([]);
@@ -694,7 +734,7 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
     process.env.QUEUE_LOCK_WAIT_MS = '0';
     try {
       const g = fakeGit();
-      runAutoPush({ root: '/repo', folder, cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false, io: { git: g.git, stops: open, external: () => 0, surface: () => null } });
+      runAutoPush({ root: '/repo', folder, cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false, io: { git: g.git, stops: open, external: () => ({ held: 0 }), surface: () => null } });
       // A write without the lock would have left a state; under the lock it waits (0 ms here) and writes nothing.
       expect(fs.existsSync(path.join(folder, AP.STATUS_FILE))).toBe(false);
     } finally {
@@ -703,7 +743,7 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
       QL.release(lockDir, held.me);
     }
     // The lock free again: the same run writes its state.
-    runAutoPush({ root: '/repo', folder, cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false, io: { git: fakeGit().git, stops: open, external: () => 0, surface: () => null } });
+    runAutoPush({ root: '/repo', folder, cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false, io: { git: fakeGit().git, stops: open, external: () => ({ held: 0 }), surface: () => null } });
     expect(readStatus(folder)).toMatchObject({ status: 'ok', sha: HEAD });
   });
 
@@ -729,7 +769,7 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
     const folder = folderOf();
     const r = runAutoPush({
       root: '/repo', folder, cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false,
-      io: { git, stops: open, external: () => 0, surface: () => null },
+      io: { git, stops: open, external: () => ({ held: 0 }), surface: () => null },
     });
     expect(calls.some((c) => c[0] === 'push')).toBe(false);
     const log = calls.find((c) => c.includes('log'));

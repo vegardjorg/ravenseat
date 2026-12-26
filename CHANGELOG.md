@@ -29,6 +29,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - After a plugin update, the first queue command brings the project's setup up to date by itself and says so in one line; a file where your edit conflicts is left unchanged and named.
 - A plain yes to one question that names the push (a tag, `batch/` or the base branch), or a clear order such as "update the tag on github", lets that one push through once, without the word "push".
 - A new orchestrator session gets the core of the loop from the queue skill itself, and the line after an automatic upgrade says when to run /ravenseat:queue again
+- No command asks you to restart the pulse any more: `ravenseat orchestrator pulse` runs the full stuck sweep itself, and the board says the pulse has stopped only when a rescue or away loop you started has stopped.
+- With automatic push after each merge, your own commits on the base branch now go out with the next merge that passes its gate on top of them, instead of holding every push until you push by hand.
+- Follow-ups, new findings and captured plans are now one count line in the pulse and `show`, printed when a number changes and once after a compaction; "Focus is done" and waits on parked tasks are repeated only on a change too. `show --full` has the full lines.
+- Adding tasks gives at most one warning line per task (`add --warnings <id>` prints them in full), `fill` does not repeat them, and a task below its class size goes to the batch queue or needs `own_track` at any value.
 
 ### Hardened
 - `ravenseat setup` with `--apply`, `--undo --apply`, `--settings`, `--claude-md`, `--overwrite`, `--update` or `--upgrade`, and `scripts/install.mjs`, are refused when a Codex or Antigravity session runs them (known gaps: `docs/clients.md`), and turning `clients.hostSetup` on asks for your confirmation.

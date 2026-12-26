@@ -59,23 +59,20 @@ function taskFromBranch(tasks) {
   return id && tasks.some((o) => o.id === id) ? id : null;
 }
 
-/** The new findings line for pulse and show, or null; never throws (an unreadable plans.json is not this view's problem). */
-export function findingsLineNow() {
+/** The { new, ids } summary for the count line, or null when the register cannot be read (not this view's problem). */
+export function findingsCountNow() {
   try {
-    return FI.findingsLine(FI.findingsSummary(readPlans(), readQueueForPlan().tasks ?? []), CLI);
+    return FI.findingsSummary(readPlans(), readQueueForPlan().tasks ?? []);
   } catch {
     return null;
   }
 }
 
+/** The full FINDINGS line for show --full, or null. */
+export const findingsLineNow = () => FI.findingsLine(findingsCountNow(), CLI);
+
 /** The { new, ids } summary for `ravenseat state`; empty when the register cannot be read. */
-export function findingsStateNow() {
-  try {
-    return FI.findingsSummary(readPlans(), readQueueForPlan().tasks ?? []);
-  } catch {
-    return { new: 0, ids: [] };
-  }
-}
+export const findingsStateNow = () => findingsCountNow() ?? { new: 0, ids: [] };
 
 /** `ravenseat finding list [--all] [--json]`. */
 function findingList() {

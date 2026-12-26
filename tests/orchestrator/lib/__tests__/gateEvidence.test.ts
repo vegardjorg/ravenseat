@@ -17,6 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import * as GE from '../../../../plugin/scripts/orchestrator/lib/gateEvidence';
+import * as PB from '../../../../plugin/scripts/orchestrator/lib/pushBatch';
 
 const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);
@@ -1234,6 +1235,52 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
     expect(calls).toEqual([]);
     expect(proof([], ghWith([run()]), { ...cfg, gates: { quick: [], full: [] } })).toMatchObject({ verdict: 'off' });
     expect(proof([], ghWith([run()]), { ...cfg, gateEvidence: { mode: 'off' } })).toMatchObject({ verdict: 'off' });
+  });
+
+  // PUSH-HOLDS-CUT-1: "missing" only says nothing proves the tip. In per-merge a missing gate asks nothing, so each red
+  // signal on the tip must come with the proof and keep the question.
+  it('every red signal on the tip comes with a missing proof, and per-merge asks on each of them', () => {
+    const red = (x: Record<string, unknown>) => e({ sha: B, setupHash: S, exit: 1, ...x });
+    const quick = red({ kind: 'quick', gates: cfg.gates.quick });
+    const fail = { conclusion: 'failure' };
+    const none = ghWith([]);
+    const signals: [string, unknown[], unknown, string][] = [
+      ['a delta run', [red({ kind: 'delta', base: A, gates: cfg.gates.quick })], none, 'the delta run on bbbbbbb is red'],
+      ['a quick run', [quick], none, 'the quick gate run on bbbbbbb is red'],
+      ['a full run under another setup', [red({ kind: 'full', gates: ['npm test'], setupHash: GE.setupHash({ full: ['old'] }) })], none, 'a full gate run (other gates, or uncommitted changes) on bbbbbbb is red'],
+      ['a full run of other commands', [red({ kind: 'full', gates: ['old'] })], none, 'a full gate run (other gates, or uncommitted changes) on bbbbbbb is red'],
+      ['a full run with uncommitted changes', [red({ kind: 'full', gates: ['npm test'], clean: false })], none, 'a full gate run (other gates, or uncommitted changes) on bbbbbbb is red'],
+      ['a done command', [GE.doneEntry({ sha: B, command: 'npm t', ok: false, clean: true, step: 'merge', task: 'T-1' })], none, "a task's done command on bbbbbbb is red"],
+      ['an entry of another writer', [{ ...quick, writer: 'track' }], none, 'the quick gate run on bbbbbbb is red'],
+      ['a green run of fewer commands after it', [quick, e({ kind: 'quick', sha: B, gates: ['other'], setupHash: S })], none, 'the quick gate run on bbbbbbb is red'],
+      ['a CI run', [], ghWith([run(fail)]), 'the CI run CI on bbbbbbb is red'],
+      ['a CI run behind a pending one', [], ghWith([run({ status: 'queued', conclusion: '' }), run({ workflowDatabaseId: 101, ...fail })]), 'the CI run CI on bbbbbbb is red'],
+      ['a CI run on a pull request', [], ghWith([run({ event: 'pull_request', ...fail })]), 'the CI run CI on bbbbbbb is red'],
+    ];
+    const setup = PB.pushSetup({ push: { mode: 'per-merge' } });
+    const ask = (p: { verdict: string; redSignals?: string[]; unread?: string }) =>
+      PB.guardQuestion({ batch: { firstParent: 1, taskCount: 1, tip: B }, setup, fullGate: p.verdict, redSignals: p.redSignals, stateUnread: p.unread ?? null } as never);
+    for (const [name, entries, gh, words] of signals) {
+      const p = proof(entries, gh);
+      expect(p, name).toMatchObject({ verdict: 'missing', redSignals: [words] });
+      expect(ask(p), name).toMatch(/^[^;]+ is red; no green full gate recorded on bbbbbbb.*push anyway\?$/);
+    }
+    // No red signal: no run at all, a red run on another commit, one a rerun cleared, a CI run that was only skipped.
+    const quiet: [string, unknown[], unknown][] = [
+      ['nothing', [], none],
+      ['another commit', [{ ...quick, sha: A }], ghWith([run({ headSha: A, ...fail })])],
+      ['a green rerun', [quick, e({ kind: 'quick', sha: B, gates: cfg.gates.quick, setupHash: S })], none],
+      ['a skipped CI run', [], ghWith([run({ conclusion: 'skipped' })])],
+    ];
+    for (const [name, entries, gh] of quiet) {
+      const p = proof(entries, gh);
+      expect(p.redSignals, name).toBeUndefined();
+      expect(ask(p), name).toBeNull();
+    }
+    // CI was asked and gave no answer: a red run could be hidden.
+    const dark = proof([], ghWith([], { code: 1 }));
+    expect(dark).toMatchObject({ verdict: 'missing', unread: 'the CI runs' });
+    expect(ask(dark)).toMatch(/^the CI runs could not be read, so a red check may be hidden; /);
   });
 
   it('the settings rows: off by default, turning it on weakens the push check and needs the confirmation', () => {

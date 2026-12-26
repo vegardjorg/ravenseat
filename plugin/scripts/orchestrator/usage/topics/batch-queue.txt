@@ -8,6 +8,7 @@ oldest task has waited over 24 hours since it was added or approved (a lone task
 proposed, parked and held tasks, and those with an open owner question, an unmet dependency or a file an active task owns.
 `undo` takes such a pack back, and its tasks then wait until you pack them. `batch pack` packs earlier.
 The small-task guard: `add` rejects a task with an explicit content_min below the class's lower target when it is not D+,
-does not block and is not waiting on the owner: <= 10 min must be fixed now or batched (owner option), over 10 min with
-value <= 7 must be batched, and without value the owner is asked. `"own_track": "<reason>"` overrides. The logic:
-queueLogic.smallTaskError.
+does not block and is not waiting on the owner: <= 10 min must be fixed now or batched (owner option), over 10 min must be
+batched at any value, and without value the owner is asked. `"own_track": "<reason>"` overrides. Tasks the queue writes
+itself (base gate, CI red) pass. A task over the upper size of its class is added and named as too large. The logic:
+queueLogic.smallTaskError, lib/taskSize.js.
