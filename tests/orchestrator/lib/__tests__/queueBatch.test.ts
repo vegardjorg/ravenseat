@@ -1291,6 +1291,10 @@ describe('queue.mjs batch (against a copy of the queue)', () => {
     const none = run(['batch', 'pack', '--auto']);
     expect(none.out).toContain('No groups in the batch queue are ready for packing.');
     expect(none.out).toMatch(why);
+    // BATCH-READY-1: the group line agrees with pack --auto.
+    const list = run(['batch']).out;
+    expect(list).toMatch(/K +95 \/ 90–120 min .*NOT READY {2}\(2 task\(s\)\): VA-1: 50 min is under the 90 min floor/);
+    expect(list).not.toMatch(/READY FOR PACKING|Suggested packages/);
     expect(JSON.parse(run(['batch', 'pack', '--auto', '--json']).out).left.map((x: { parts: string[] }) => x.parts)).toEqual([['VA-1'], ['VA-2']]);
     seedQueue(folder, { projects: REGISTER, tasks: [...two, third] });
     const some = run(['batch', 'pack', '--auto']);

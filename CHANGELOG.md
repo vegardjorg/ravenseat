@@ -17,6 +17,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The session that runs the queue keeps its role, and gets the full resume text, when it is compacted after a pause of more than 2 hours.
 - Fill no longer warns about low parallelism when merges take the remaining slots, says a full queue in one line, and the owner reminder gives a recommendation for each question it names.
 - The automatic push after each merge keeps going by itself: it retries after a network outage of any length, syncs and gates when the remote moved, and makes the first push of a new branch. With `baseGate.commands` of your own, merges wait while those commands run after such a sync.
+- Small tasks no longer wait forever behind the cap of 6 files: the largest package under it is packed, and `ravenseat batch` says ready only when a package can be made, or why not.
 
 ### Changed
 - Push-check shows what the secret check found (file, line, rule) before you push, and your one "push" now carries through a held secret check and through agent reports in the chat; a held secret check still passes only on your own answer that it is a false alarm.

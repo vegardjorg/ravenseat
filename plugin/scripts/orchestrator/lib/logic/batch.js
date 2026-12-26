@@ -174,10 +174,26 @@ function unionField(parts, field) {
 /**
  * The batch queue grouped project → class, with the sum of content minutes against the target for the class. Deterministic: projects in
  * the register's order (like `show --grouped`), the classes K, D, U (D+ last, marked invalid), tasks by feature
- * and id. `ready` = the sum has reached the lower target (K 90, D 30, U 45). `common_files` = owned files that several in the group own.
- * @returns {{ pid, title, class, measure, sum, count, ready, over, invalid, tasks, features, common_files }[]}
+ * and id. `ready` = `batch pack --auto` makes at least one package of it (batchSuggestion under the same file cap), never on the
+ * sum alone; `why` = why not, for a group whose sum has reached the lower target (K 90, D 30, U 45). `common_files` = owned
+ * files that several in the group own.
+ * @returns {{ pid, title, class, measure, sum, count, ready, why?, over, invalid, tasks, features, common_files }[]}
  */
 function batchGroups(queue) {
+  const groups = groupsBySum(queue);
+  if (!groups.some((g) => g.ready)) return groups;
+  const left = [];
+  const packed = new Set(batchSuggestion(queue, { maxFiles: AUTO_PACK_MAX_FILES, checkCycles: true, left }).flatMap((p) => p.parts));
+  return groups.map((g) => {
+    if (!g.ready || g.tasks.some((r) => packed.has(r.id))) return g;
+    const ids = new Set(g.tasks.map((r) => r.id));
+    const why = left.filter((x) => x.parts.some((id) => ids.has(id))).map((x) => `${x.parts.join(', ')}: ${x.why}`).join('; ');
+    return { ...g, ready: false, why };
+  });
+}
+
+/** The groups of batchGroups with `ready` from the sum alone: what batchSuggestion starts from. */
+function groupsBySum(queue) {
   const register = queue.projects ?? {};
   const perGroup = new Map();
   for (const o of (queue.tasks ?? []).filter(inBatchQueue)) {
@@ -315,7 +331,8 @@ function batchOnlyLine(queue, { pid = null, cli = 'ravenseat' } = {}) {
   if (live) return null;
   if (groups.some((g) => g.ready))
     return `NEXT: only the batch queue is left: ${cli} batch pack --auto --execute packs the ready group(s) into tracks.`;
-  const packable = groups.find((g) => !g.invalid && g.count >= 2);
+  // A group with `why` reached its target and still gives no package, so all of it in one pack is no advice.
+  const packable = groups.find((g) => !g.invalid && !g.why && g.count >= 2);
   const first = groups[0].tasks[0].id;
   const pack = packable ? `${cli} batch pack ${packable.tasks.map((t) => t.id).join(' ')} --id <new-id> packs them into one track, or ` : '';
   return `NEXT: only the batch queue is left, and it does not start alone: ${pack}${cli} edit ${first} --json '{"batched":false}' starts ${first} alone.`;
@@ -339,6 +356,8 @@ function batchId(pid, register, used, taken = () => false) {
  * Deterministic; changes nothing.
  * FILL-MSG-1: `taken(id)` says an id is taken outside the queue file (the caller: a mission file <dataFolder>/mission/<id>.md
  * already exists), so --auto --execute never proposes an id it would then refuse as "mission file already exists".
+ * BATCH-READY-1: when the file cap alone keeps the rest of a group from the lower target, its largest package of two or
+ * more tasks under the cap is proposed below that target; a lone task stays.
  * `left`: an array that gets each rest of a ready group that is not proposed, { pid, class, parts, sum, why }.
  * What only the automatic packing sets (autoPackPlan): `only(task)` leaves out the other tasks; `agedBefore` (ms) also
  * proposes a package under the lower target when a task in it has waited since before that time; `neverOver` splits
@@ -359,22 +378,58 @@ function batchSuggestion(queue, { taken = () => false, maxFiles = null, checkCyc
     const task = perId.get(id);
     return [...new Set((task?.owned_files ?? []).map((p) => String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean))];
   };
-  const leave = (g, b) =>
-    left?.push({
-      pid: g.pid,
-      class: g.class,
-      parts: b.parts,
-      sum: b.sum,
-      why: `${b.sum} min is under the ${g.measure.min} min floor${b.capped ? `, and more would pass the file cap of ${fileCap}` : ''}`,
-    });
+  const leave = (g, b) => {
+    const files = b.files.size;
+    const cap =
+      fileCap != null && files > fileCap
+        ? `, and it alone owns ${files} files, over the file cap of ${fileCap}`
+        : b.capped
+          ? `, and more would pass the file cap of ${fileCap}`
+          : '';
+    left?.push({ pid: g.pid, class: g.class, parts: b.parts, sum: b.sum, why: `${b.sum} min is under the ${g.measure.min} min floor${cap}` });
+  };
   // FR-150: a task that holds review items of a task not yet done is left out (batchPack would refuse it anyway); it
   // is proposed again once its sources are done.
-  const held = (r) => heldOpenItems(queue.tasks, r.id).length > 0 || notPackable(perId.get(r.id), now) != null || (only != null && !only(perId.get(r.id)));
+  const heldWhy = (r) => notPackable(perId.get(r.id), now) ?? (heldOpenItems(queue.tasks, r.id).length ? `${r.id} holds review item(s) from a task not yet done` : null);
+  const held = (r) => heldWhy(r) != null || (only != null && !only(perId.get(r.id)));
   const aged = (id) => agedBefore != null && (waitingSince(perId.get(id)) ?? Infinity) < agedBefore;
   const minutes = (r) => r.content_min + (neverOver ? bonusOf([perId.get(r.id)]).findings * BONUS_FINDING_MIN : 0);
-  for (const g0 of batchGroups(queue)) {
+  /** Hard bin-packing: no package of two or more tasks owns more than `cap` files. */
+  const fillBins = (g, rows, cap) => {
+    // As without a cap, a package under the lower target may pass the upper one (two 70 min K tasks), never the file cap.
+    const open = [];
+    for (const r of rows) {
+      const rFiles = filesOf(r.id);
+      const roomy = open.filter((b) => new Set([...b.files, ...rFiles]).size <= cap);
+      const fit =
+        roomy.find((b) => b.load + minutes(r) <= g.measure.max) ?? (neverOver ? undefined : roomy.find((b) => b.sum < g.measure.min));
+      if (fit) {
+        fit.parts.push(r.id);
+        fit.sum += r.content_min;
+        fit.load += minutes(r);
+        for (const f of rFiles) fit.files.add(f);
+      } else {
+        // The open packages still under the lower target that refused this task for its files.
+        const short = open.filter((b) => b.sum < g.measure.min && !roomy.includes(b));
+        for (const b of short) b.capped = true;
+        open.push({ parts: [r.id], sum: r.content_min, load: minutes(r), files: new Set(rFiles), capped: short.length > 0 });
+      }
+    }
+    return open;
+  };
+  for (const g0 of groupsBySum(queue)) {
     const g = g0.tasks.some(held) ? regroup(g0, g0.tasks.filter((r) => !held(r))) : g0;
-    if (g.invalid || !(g.ready || g.tasks.some((r) => aged(r.id)))) continue;
+    if (g.invalid || !(g.ready || g.tasks.some((r) => aged(r.id)))) {
+      if (g0.ready && only == null)
+        left?.push({
+          pid: g.pid,
+          class: g.class,
+          parts: g0.tasks.map((r) => r.id),
+          sum: g.sum,
+          why: `${g.sum} min is under the ${g.measure.min} min floor without ${g0.tasks.filter(held).map((r) => `${r.id} (${heldWhy(r)})`).join(', ')}`,
+        });
+      continue;
+    }
     // Split on open owner questions (normally none: the batch queue does not accept such) and on packKind, in order of
     // first occurrence.
     const perSp = new Map();
@@ -398,30 +453,20 @@ function batchSuggestion(queue, { taken = () => false, maxFiles = null, checkCyc
         if (cur.parts.length && cur.sum >= g.measure.min) packages.push(cur);
         else leave(g, cur);
       } else {
-        // Hard fileCap bin-packing: never emit a multi-part package whose unique owned files exceed fileCap.
-        // As above, a package under the lower target may pass the upper one (two 70 min K tasks), never the file cap.
-        const open = [];
-        for (const r of rows) {
-          const rFiles = filesOf(r.id);
-          const roomy = open.filter((b) => new Set([...b.files, ...rFiles]).size <= fileCap);
-          const fit =
-            roomy.find((b) => b.load + minutes(r) <= g.measure.max) ?? (neverOver ? undefined : roomy.find((b) => b.sum < g.measure.min));
-          if (fit) {
-            fit.parts.push(r.id);
-            fit.sum += r.content_min;
-            fit.load += minutes(r);
-            for (const f of rFiles) fit.files.add(f);
-          } else {
-            // The open packages still under the lower target that refused this task for its files.
-            const short = open.filter((b) => b.sum < g.measure.min && !roomy.includes(b));
-            for (const b of short) b.capped = true;
-            open.push({ parts: [r.id], sum: r.content_min, load: minutes(r), files: new Set(rFiles), capped: short.length > 0 });
-          }
+        let rest = [];
+        for (const b of fillBins(g, rows, fileCap)) (b.sum >= g.measure.min || b.parts.some(aged) ? packages : rest).push(b);
+        // While the tasks left would reach the lower target without the file cap: the largest package goes below it.
+        const capAlone = () => {
+          const ids = new Set(rest.flatMap((b) => b.parts));
+          return fillBins(g, rows.filter((r) => ids.has(r.id)), Infinity).some((b) => b.sum >= g.measure.min);
+        };
+        for (let pairs = rest.filter((b) => b.parts.length > 1); pairs.length && capAlone(); ) {
+          const largest = pairs.reduce((x, y) => (y.sum > x.sum ? y : x));
+          packages.push(largest);
+          rest = rest.filter((b) => b !== largest);
+          pairs = pairs.filter((b) => b !== largest);
         }
-        for (const b of open) {
-          if (b.sum >= g.measure.min || b.parts.some(aged)) packages.push(b);
-          else leave(g, b);
-        }
+        for (const b of rest) leave(g, b);
       }
       for (const p of packages) {
         const alone = p.parts.length === 1;
@@ -433,13 +478,16 @@ function batchSuggestion(queue, { taken = () => false, maxFiles = null, checkCyc
   }
   if (!checkCycles || !out.length) return out;
   const kept = [];
-  let probe = structuredClone(queue);
+  // batchPack only sets fields on the tasks and adds one, so a copy one level deep is enough (batchGroups runs this for
+  // every show, pulse and board read).
+  const copy = (q) => ({ ...q, tasks: (q.tasks ?? []).map((o) => ({ ...o })) });
+  let probe = queue;
   for (const p of out) {
     if (p.out) {
       kept.push(p);
       continue;
     }
-    const trial = structuredClone(probe);
+    const trial = copy(probe);
     const r = batchPack(trial, p.parts, { newId: p.id, title: null, mission: 'probe', by: 'probe' });
     if (!r.error.length) {
       kept.push(p);

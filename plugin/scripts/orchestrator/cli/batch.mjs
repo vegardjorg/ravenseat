@@ -36,10 +36,12 @@ export function batchGroupLine(g) {
       ? g.over
         ? 'READY FOR PACKING (over the upper target: becomes several packages)'
         : 'READY FOR PACKING'
-      : `missing ${g.measure.min - g.sum} min`;
+      : g.why
+        ? 'NOT READY'
+        : `missing ${g.measure.min - g.sum} min`;
   const measure = g.measure ? `${g.measure.min}–${g.measure.max}` : '?';
   // A group for another client says so (CX-0a fix round 1): its pack runs there too, never as an agent here.
-  return `${String(g.class).padEnd(2)} ${`${g.sum} / ${measure} min`.padEnd(17)} ${bar}  ${status}  (${g.count} task(s))${g.client ? `  client ${g.client}` : ''}`;
+  return `${String(g.class).padEnd(2)} ${`${g.sum} / ${measure} min`.padEnd(17)} ${bar}  ${status}  (${g.count} task(s))${g.client ? `  client ${g.client}` : ''}${g.why ? `: ${g.why}` : ''}`;
 }
 /** A package that cannot be packed: nothing is written. The batch command stops on it, autoPack goes on with the others. */
 class PackRefused extends Error {}
@@ -411,7 +413,7 @@ export function cmdBatch() {
           Object.entries(L.BATCH_MEASURE)
             .map(([k, m]) => `${k} ${m.min}–${m.max} min`)
             .join(', ') +
-          '. Ready for packing from the lower target.',
+          '. Ready when batch pack --auto makes a package.',
       );
       let previousPid = null;
       for (const g of gr) {

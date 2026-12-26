@@ -212,6 +212,90 @@ describe('batch pack owns what its parts own', () => {
   });
 });
 
+describe('BATCH-READY-1: READY and pack --auto agree, and the file cap does not keep small tasks waiting', () => {
+  type Pack = { parts: string[]; sum: number; files: number; out: boolean };
+  type Left = { parts: string[]; why: string };
+  type Row = { ready: boolean; over: boolean; why?: string; sum: number };
+  const B = require('../../../../plugin/scripts/orchestrator/lib/logic/batch.js') as {
+    batchGroups: (q: object) => Row[];
+    batchSuggestion: (q: object, o: object) => Pack[];
+    autoPackPlan: (q: object, o: object) => Pack[];
+    batchOnlyLine: (q: object) => string | null;
+  };
+  const added_at = new Date(NOW - 3_600_000).toISOString();
+  const k = (id: string, content_min: number, files: number, x: object = {}) => ({
+    id, title: id, status: 'waiting', class: 'K', domain: 'core', value: 2, source: 'test', mission: 'm.md', batched: true, content_min, added_at,
+    owned_files: Array.from({ length: files }, (_, i) => `${id}-${i}.js`), ...x,
+  });
+  const queue = (...tasks: object[]) => ({ projects: { app: { title: 'App', prefixes: ['A-'] } }, tasks });
+  /** What `batch pack --auto` proposes, and the group as `batch` shows it. */
+  const see = (q: object) => {
+    const left: Left[] = [];
+    const packs = B.batchSuggestion(q, { maxFiles: 6, checkCycles: true, left });
+    return { packs, left, group: B.batchGroups(q)[0] };
+  };
+
+  it('criterion 1: a group where the file cap stops the floor is packed under the cap, never over it', () => {
+    const q = queue(k('A-1', 40, 3), k('A-2', 30, 3), k('A-3', 30, 4));
+    const { packs, left, group } = see(q);
+    expect(packs).toMatchObject([{ parts: ['A-1', 'A-2'], sum: 70, files: 6, out: false }]);
+    expect(left).toEqual([expect.objectContaining({ parts: ['A-3'], why: '30 min is under the 90 min floor, and more would pass the file cap of 6' })]);
+    expect(group).toMatchObject({ ready: true, sum: 100 });
+    // The pulse and fill pack it too.
+    expect(B.autoPackPlan(q, { now: NOW })).toMatchObject([{ parts: ['A-1', 'A-2'], files: 6 }]);
+  });
+
+  it('the largest package goes first, and the rest only while the rest alone would still reach the floor', () => {
+    // Pairs of 40, 60 and 50 min that own 6 files each: 60 first, the 90 left still reach the floor (50), then 40 do not.
+    const pair = (n: number, min: number) => [k(`A-${n}`, min, 3), k(`A-${n + 1}`, min, 3)];
+    const { packs, left } = see(queue(...pair(1, 20), ...pair(3, 30), ...pair(5, 25)));
+    expect(packs.map((p) => p.sum)).toEqual([60, 50]);
+    expect(packs.every((p) => p.files <= 6)).toBe(true);
+    expect(left.map((x) => x.parts)).toEqual([['A-1', 'A-2']]);
+  });
+
+  it('failure path: a group under the target with no file cap in the way is not packed', () => {
+    const { packs, group } = see(queue(k('A-1', 40, 1), k('A-2', 30, 1)));
+    expect(packs).toEqual([]);
+    expect(group.ready).toBe(false);
+    expect(group).not.toHaveProperty('why');
+    // The upper target, not the file cap, keeps the automatic packing from the floor here: it waits as before.
+    expect(B.autoPackPlan(queue(k('A-1', 40, 1), k('A-2', 40, 1), k('A-3', 70, 1)), { now: NOW })).toEqual([]);
+  });
+
+  it('failure path: a task that alone owns more files than the cap is not packed, and the reason is said', () => {
+    const { packs, left, group } = see(queue(k('A-1', 50, 8), k('A-2', 45, 1)));
+    expect(packs).toEqual([]);
+    expect(left[0]).toMatchObject({ parts: ['A-1'], why: '50 min is under the 90 min floor, and it alone owns 8 files, over the file cap of 6' });
+    expect(group.ready).toBe(false);
+    expect(group.why).toContain(`A-1: ${left[0].why}`);
+  });
+
+  it('criterion 2: a group is ready only when pack --auto makes a package, else it says why not', () => {
+    const cases: [string, object, RegExp | null][] = [
+      ['one package', queue(k('A-1', 50, 1), k('A-2', 45, 1)), null],
+      ['two that never fit together', queue(k('A-1', 50, 4), k('A-2', 45, 4)), /A-1: 50 min is under .*file cap of 6; A-2: 45 min/],
+      ['a parked task', queue(k('A-1', 50, 1, { parked: { from: added_at, reason: 'later' } }), k('A-2', 45, 1)), /45 min is under the 90 min floor without A-1 \(A-1 is parked/],
+      ['two kinds', queue(k('A-1', 50, 1), k('A-2', 45, 1, { model: 'opus' })), /A-1: 50 min is under the 90 min floor; A-2/],
+      ['a cycle', queue(k('A-1', 50, 1), { ...k('A-9', 50, 1, { depends_on: ['A-1'] }), batched: false }, k('A-2', 50, 1, { depends_on: ['A-9'] })), /cycle/],
+    ];
+    for (const [name, q, why] of cases) {
+      const before = JSON.stringify(q);
+      const { packs, group } = see(q);
+      expect(group.ready, name).toBe(packs.length > 0);
+      if (why) expect(group.why, name).toMatch(why);
+      else expect(group.ready, name).toBe(true);
+      expect(JSON.stringify(q), name).toBe(before);
+    }
+  });
+
+  it('show never sends the owner to pack --auto for a group it packs nothing of', () => {
+    const line = B.batchOnlyLine(queue(k('A-1', 50, 4), k('A-2', 45, 4)));
+    expect(line).not.toContain('batch pack');
+    expect(line).toContain('edit A-1');
+  });
+});
+
 describe('failure path: a receive lock that appeared before the landing', () => {
   it('only that task is left out, and the rest is gated once more in the same run', async () => {
     const M = (await import('../../../../plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs')) as unknown as Checks;
