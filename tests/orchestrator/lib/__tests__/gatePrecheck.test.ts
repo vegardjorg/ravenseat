@@ -203,7 +203,7 @@ describe('errorLines and precheckLines', () => {
     expect(counts.filter((l) => errorLines(`${l}\nthe end`).join('\n') !== l)).toEqual([]);
     const zero = ['✓ 5 passed, 0 tests failed', 'PASS a.test.js failed: 0', 'PASS a.test.js 0 errors', '✔ no error (1.2ms)', '✓ exits 1 on error', '✓ a 404 error is shown', 'ok 3 errors are listed'];
     expect(errorLines([...zero, 'not ok 4 - the failed one'].join('\n'))).toEqual(['not ok 4 - the failed one']);
-    const green = ['ok 3 - a failed read is said', '    ok 1 - expected error', 'PASS src/failed.test.js', '▶ a failing file', '✓ no error', '✔ no error', '✓ 5 passed, 0 failed'];
+    const green = ['ok 3 - a failed read is said', '    ok 1 - expected error', 'PASS src/failed.test.js', '▶ a failing file', '✓ no error', '✔ no error', '√ no error', '✓ 5 passed, 0 failed'];
     expect(errorLines([...green, 'not ok 4 - the failed one'].join('\n'))).toEqual(['not ok 4 - the failed one']);
   });
   it('one line per check with time and status, the error lines under a red one, and the final line', async () => {

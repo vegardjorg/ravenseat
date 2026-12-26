@@ -300,8 +300,10 @@ function executeMerge({
         lines.push(`fill: no new ones (exit ${r.code}): ${lastLine(r.out)}`);
         continue;
       }
-      if (r.code !== 0)
+      if (r.code !== 0) {
+        lines.push(...parkedLines(r.out));
         return stop(step, `fill failed (exit ${r.code}). ${o.id} is ${plan.keepReview ? 'merged and stays in review' : 'done'}.`, r.out);
+      }
       lines.push(...fillExcerpt(r.out));
       filled = filledSummary(r.out);
     }
@@ -310,8 +312,15 @@ function executeMerge({
 }
 
 /**
+ * The lines about a parked dependency in the `fill` output (lib/queueDiagnose.js diagnoseLines, with its "+N more
+ * findings" line). fill records them as said (cli/context.mjs parallelWarning), so merge must show them: no later pulse
+ * says them again.
+ */
+const parkedLines = (out) => String(out ?? '').split(/\r?\n/).filter((l) => /^ {2}(?:\[\w+\] depends-on-parked |\+\d+ more findings )/.test(l));
+
+/**
  * From the `fill` output: the FILLED line, one line per track and the agent list "Start these in the SAME turn:"; otherwise the last line
- * (e.g. "Nothing can be started now").
+ * (e.g. "Nothing can be started now") and the parkedLines.
  */
 function fillExcerpt(out) {
   const lines = String(out ?? '')
@@ -325,7 +334,7 @@ function fillExcerpt(out) {
       ...lines.slice(i + 1),
       `NOTE: the tracks above are only marked running. Start the agents now; ${FILL_NOTE}`,
     ];
-  return [`fill: ${lines[lines.length - 1] ?? 'no output'}`];
+  return [`fill: ${lines[lines.length - 1] ?? 'no output'}`, ...parkedLines(out)];
 }
 
 /**

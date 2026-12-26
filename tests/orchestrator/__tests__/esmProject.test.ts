@@ -105,6 +105,18 @@ describe('the vendored install into an ESM project', () => {
     expect(copied(d)).toBe(copied(r));
   });
 
+  it('the installed skills name CLAUDE.queue.md and the skills where the install put them; a doc it does not install keeps its plugin path', () => {
+    const skill = (name: string) => fs.readFileSync(path.join(project, '.claude', 'skills', name, 'SKILL.md'), 'utf8');
+    for (const name of ['queue', 'parallel-wave']) {
+      expect(skill(name)).toContain('"Shell shape" in `CLAUDE.queue.md`');
+      expect(skill(name)).not.toMatch(/\$\{CLAUDE_PLUGIN_ROOT\}\/(?:CLAUDE\.queue\.md|skills\/)/);
+    }
+    expect(skill('queue')).toContain('`.claude/skills/parallel-wave/SKILL.md`');
+    expect(fs.existsSync(path.join(project, 'CLAUDE.queue.md'))).toBe(true);
+    expect(fs.existsSync(path.join(project, 'docs', 'queue', 'skill-queue-details.md'))).toBe(false);
+    expect(skill('queue')).toContain('${CLAUDE_PLUGIN_ROOT}/docs/queue/skill-queue-details.md');
+  });
+
   it('the installed write guard and a ravenseat command run', () => {
     const scripts = path.join(project, 'scripts', 'orchestrator');
     const hook = run(project, path.join(scripts, 'hook-write-guard.mjs'), [], WRITE);

@@ -82,12 +82,12 @@ if (command === 'show' || (command === 'merge' && process.argv.includes('--plan'
 }
 
 // UPGRADE-AUTO-1 (cli/update.mjs): after a plugin update, the first of these commands runs setup --upgrade itself, when the
-// command is done and worked. A plan, a dry run, add --rules and fill --only-rounds only read, so they do not either, and
-// nobody reads the pulse's background merge.
+// command is done and worked. A plan, a dry run, add --rules, add --warnings and fill --only-rounds only read, so they do
+// not either, and nobody reads the pulse's background merge.
 if (
   (['fill', 'add', 'receive', 'merge'].includes(command) || (command === 'orchestrator' && a[1] === 'pulse')) &&
   !a.includes('--dry') &&
-  !(command === 'add' && a.includes('--rules')) &&
+  !(command === 'add' && (a.includes('--rules') || a.includes('--warnings'))) &&
   !(command === 'fill' && a.includes('--only-rounds')) &&
   !(command === 'merge' && (a.includes('--plan') || a.includes('--auto-batch-run')))
 )

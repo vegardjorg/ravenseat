@@ -128,6 +128,7 @@ describe('setup --upgrade by itself after an update', () => {
       ['a failed add', ['add', '--json', '{'], {}, 1],
       ['a refused merge', ['merge', 'A-1'], {}, 1],
       ['add --rules', ['add', '--rules'], {}, 0],
+      ['add --warnings', ['add', '--warnings', 'A-1'], {}, 0],
       ['fill --only-rounds', rounds, {}, 0],
       ['a plugin', add('B-1'), { RAVENSEAT_PLUGIN: 'demo' }, 0],
       ['a run a plugin led to', add('B-2'), { RAVENSEAT_PLUGIN_CHAIN: 'demo' }, 0],
