@@ -1,0 +1,1 @@
+Changed: The pages about plugins, hooks, other clients, headless use and work accounts now say what each one needs, what it can send or change, how far it has been tried, how to check it and how to turn it off.

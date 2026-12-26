@@ -1,5 +1,37 @@
 # Clients
 
+**Claude Code does everything here: it leads the queue, writes code and reviews.** Codex and Antigravity can take a task that ends
+in a report, such as an investigation, and only read. Codex can also review. Neither can write code or lead the queue in Ravenseat today.
+
+| | Claude Code | Codex CLI | Antigravity |
+|---|---|---|---|
+| Lead the queue | yes | off: written, not tried in a real run | off: written, not tried in a real run |
+| Do a task that ends in a report (class U) | yes | yes, read-only | yes, read-only |
+| Write code (class K, D or D+) | yes | no | no |
+| Review with `ravenseat xreview` (runs only when asked, unless `adversarialReview.enabled` is on) | yes | yes | refused until it has been tried in a real session |
+| What has been tried | used day to day on Windows; the test suite runs on Windows and Ubuntu | the flags, against the help of codex-cli 0.179.0; one recorded read-only turn that went well. No failed run is recorded | the flags and the list of tools, against agy 1.6.1. Its hooks and sandbox are not tried |
+
+macOS is not tested. We have no record of a whole queue task, from `pick` to delivery, done in Codex or Antigravity. An adapter in the
+code is no promise that a client works for you: start with one small task.
+
+## Before you use another client
+
+| | Codex CLI | Antigravity |
+|---|---|---|
+| Needs | the `codex` program, signed in | Antigravity, signed in |
+| What is sent | the mission, and what the agent reads in the worktree, go to OpenAI. The read-only sandbox can also read other files on your machine | the same, to Google. Without its hooks installed, no file is closed to it |
+| What it can change | nothing in the project; Codex itself writes the report file | nothing: write tools are off. You save its last reply as the report |
+| First check | give one class U task the client, run `ravenseat doctor` (its `clients` row then says if the program is found), and `ravenseat pick <id>`: it prints the step to do | the same |
+| Turn it off | leave `client` out of your tasks, or set it back: `ravenseat edit <id> --json '{"client":"claude"}'`. Keep `clients.codex.autoLaunch` off (the default) | the same, with `clients.antigravity.autoLaunch` |
+
+By default you run each such task by hand. With `clients.<id>.autoLaunch` on and a launcher of your own set (`clients.<id>.launch` or
+[`tracks.launch`](headless.md#start-tracks-with-your-own-program-trackslaunch)), `fill` starts them in the background: still read-only,
+and only tasks that end in a report.
+
+What was sent to a provider cannot be called back. Read its terms, and keep private files out of reach first.
+
+## Codex or Antigravity as the orchestrator
+
 Ravenseat is a Claude Code plugin, and the orchestrator is a Claude Code session. Codex or Antigravity as the orchestrator
 is not finished and has not been tried in a real run yet, so it is off: `ravenseat setup --client codex` or `antigravity`
 shows its plan, and `--apply` writes nothing until `clients.hostSetup` is `true` (default `false`). An `--undo` of an
@@ -12,12 +44,17 @@ gap, so they stop mistakes, not a session that tries to get round them:
 - The check in setup itself looks at the program that started the command. When a sandbox hides that program, it cannot refuse,
   unless the queue has recorded Codex or Antigravity as its host.
 
+The first check is the plan itself: `ravenseat setup --client codex` or `antigravity` without `--apply` writes nothing. What an
+`--apply` would write, and the `--undo` that takes it back, is under [Codex](#codex) and [Antigravity](#antigravity).
+
+## How a task reaches another client
+
 Other coding clients run tracks or reviews, by hand, through the same pick, deliver and receive path as any task. Each client is an adapter in `scripts/orchestrator/lib/clients/<client>/`, registered in `lib/clients/index.js`.
 
 | Client | Id | How a task runs | Status |
 |---|---|---|---|
 | Claude Code | `claude` (the default) | as an agent of the orchestrator (`fill`, `start`) | in use |
-| Codex CLI | `codex` | by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `codex exec` command | read-only first (CX-0b) |
+| Codex CLI | `codex` | by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `codex exec` command | read-only |
 | Antigravity | `antigravity` | by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `invoke_subagent` instruction | read-only until its hooks are verified |
 
 A task names its client with `"client"` (or `"runner"`, the same field); see
@@ -67,7 +104,7 @@ The adapter (`lib/clients/codex/`) is pure: it builds text and an argument list 
   A path with a backslash is always quoted, since bash drops an unquoted one (`C:\x\y.md` would become `C:xy.md`).
 - Run it in bash or PowerShell, not cmd: cmd takes single quotes as text and `<scratch>` as a redirect. The printed
   line says so.
-- Writing work: only the read-only form exists, so `add` and `edit` warn when a Codex task has class K, D or D+
+- Writing work: only the read-only form exists (`CX-0b` in the code), so `add` and `edit` warn when a Codex task has class K, D or D+
   (the task is stored as given). Class U (investigations and reviews) fits.
 - Why the report is the final message: in a read-only sandbox the agent cannot write `track-result.md`, so the codex
   process writes the final message there (`--output-last-message`).
