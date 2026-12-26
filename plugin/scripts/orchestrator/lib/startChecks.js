@@ -1684,7 +1684,7 @@ const ownsProtectedLine = (id, file) =>
 const namesProtectedLine = (id, file, { ravenseat = 'ravenseat' } = {}) =>
   `WARNING: ${id} names the protected path ${file} without owning it. If the task is to change it, add it with --files (${ravenseat} edit ${id} --files <files>): the agent will otherwise refuse, or the merge guard stops the change.`;
 /** The NOTE at add for the protected files recorded as named_protected (GRANT-TIER-1). */
-const namedProtectedLine = (id, files) =>
+const namedProtectedNote =(id, files) =>
   `NOTE: ${id} names protected file(s) it does not own: ${files.join(', ')} (recorded as named_protected). ` +
   'No question now: receive asks the owner only if the branch changes one (a small text edit to an instruction file the mission names is granted by rule).';
 
@@ -1746,7 +1746,7 @@ module.exports = {
   foldWarnings,
   ownsProtectedLine,
   namesProtectedLine,
-  namedProtectedLine,
+  namedProtectedNote,
   startKey,
   MAX_NAMED,
   SIZE_NOT_SET,
