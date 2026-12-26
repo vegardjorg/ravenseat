@@ -1746,6 +1746,61 @@ function ordersTag(line, target, inQuestion) {
   return seen.includes(target.name) && seen.every((v) => sameVersion(v, target.name)) ? { shas: named.shas } : null;
 }
 
+/**
+ * TAG-GUARD-EASE-1 (FR-224, owner 26.12): the owner's own "push" and nothing that names a target, a condition or a stop
+ * ("Push", "ok, push it now", "push the tag"). It lets one tag through with no question before it: the guard asks here only
+ * about a tag whose commit is on the remote base already, so the tag is all that goes out. An allow-list, as above.
+ */
+const BARE_PUSH = /^(?:(?:yes|yep|ok|okay|sure|please|ja|jepp|greit|and|then|og|så|now|nå) )*push(?: (?:it|den|det|please|thanks|takk|now|nå|the tag|tag|taggen))*$/;
+
+/**
+ * Is a bare "push" (`answer`) the answer to a question about something else than this tag? Only when the text it answers
+ * asks something and not every question in it names this push and nothing else (pushQuestionOf). Then it is, when the text
+ * names another of the repo's own tags anywhere, or when a question in it names another version or commit, or a push of the
+ * base or batch/ while neither it nor the answer says tag ("push the tag" picks the tag). A question in quotes or code
+ * counts as any other: the marks are taken off first. Tags git cannot list: true.
+ */
+function asksOther(asked, answer, target, git) {
+  const text = String(asked ?? '').replace(/^[ \t>]+|["“”`~]/gm, '');
+  if (!require('./approval/ownerLine.js').asksQuestion(text)) return false;
+  const questions = require('./approval/ownerCall.js').askedQuestions(text);
+  if (questions.split('\n').every((q) => pushQuestionOf(q, target))) return false;
+  const { name, base, remote, tip } = target;
+  const plainName = (w) => (VERSION_NAME.test(w) ? w.replace(/^v/i, '').toLowerCase() : w);
+  const listed = git(['for-each-ref', '--format=%(refname)', 'refs/tags/']);
+  if (typeof listed !== 'string') return true;
+  const tags = new Set(listed.split(/\r?\n/).filter(Boolean).map((r) => plainName(r.replace(/^refs\/tags\//, ''))));
+  if (askWords(text).some((w) => plainName(w) !== plainName(name) && tags.has(plainName(w)))) return true;
+  const words = askWords(questions);
+  const branch = words.some((w) => [base, `${remote}/${base}`].includes(w) || w.replace(`${remote}/`, '').startsWith('batch/'));
+  const saysTag = [...words, ...askWords(answer)].some((w) => w === name || TAG_WORDS.has(w.toLowerCase()));
+  return (
+    (branch && words.some((w) => PUSH_ORDER.has(w.toLowerCase())) && !saysTag) ||
+    words.some((w) => (VERSION_NAME.test(w) ? !sameVersion(w, name) : COMMIT_NAME.test(w) && !String(tip ?? '').startsWith(w.toLowerCase())))
+  );
+}
+
+/**
+ * TAG-GUARD-EASE-1: the push of `cd <main folder> && <push>`, else the command as it is (which pushAlone then refuses). The
+ * main folder is the one whose .git is the shared git folder of the repo the guard read the tag in, so the push sends what
+ * was read. One absolute path as written, with nothing the shell would change in it (a backslash without quotes only in
+ * PowerShell: Bash drops it); only &&, so a cd that fails pushes nothing.
+ */
+function afterMainCd(command, git, powershell) {
+  const m = /^cd[ \t]+(?:"(?![^"]*\\\\)([^"$`\r\n]+)"|'([^'\r\n]+)'|([\p{L}\p{N}_./:@+\\-]+))[ \t]*&&[ \t]*(git[ \t][^\r\n]*)$/u.exec(String(command ?? '').trim());
+  if (!powershell && m?.[3]?.includes('\\')) return command;
+  const common = m && gitCommonDir(git);
+  if (!common) return command;
+  const path = require('node:path');
+  const PK = require('./pathKey.js');
+  const folder = m[1] ?? m[2] ?? m[3];
+  // On Windows with its drive: Git Bash reads /tmp/x and the like as a folder of its own.
+  if (!(process.platform === 'win32' ? /^[a-z]:[\\/]/i.test(PK.localPath(folder)) : path.isAbsolute(folder))) return command;
+  // On Windows /c/x can also be the folder c on this drive (PowerShell reads it so): when both are there, neither counts.
+  const at = PK.localPaths(folder, common).filter((p) => require('node:fs').existsSync(p));
+  return at.length === 1 && PK.key(path.join(at[0], '.git')) === PK.key(common) ? m[4] : command;
+}
+
 /** The remote and the source of a command that is one plain push of one named target and nothing else (no option, second refspec or command), else null. */
 function pushAlone(command) {
   const m = /^git[ \t]+push[ \t]+([\w.-]+)[ \t]+(?:tag[ \t]+)?(\w[\w./+@-]*)(?::\w[\w./+@-]*)?(?:[ \t]+2>&1)?$/.exec(String(command ?? '').trim());
@@ -1839,19 +1894,23 @@ function spendChatWord(folder, answerKey, now) {
  * question or order names the commit, or the base or tag has not moved since the question (for an order: since the order).
  * A line lets one push through, once: `commit` records the use (false: not recorded, so the push asks). Only a plain push
  * of that one target alone on its line. The other checks of the push are not touched. Never throws (fail closed).
+ * TAG-GUARD-EASE-1: for a tag (the hook asks only about one whose commit is on the remote base) the bare word "push" counts
+ * with no question before it (BARE_PUSH), for as long as the word does for the base and for the tag as it is now, since it
+ * names neither tag nor commit; and a cd into the main folder may stand in front of the push (afterMainCd).
  * `ask`: a yes to a question can let this push through, so the held line may say how to ask (lib/noDialog.js).
- * @param {{ cfg?: object, transcript?: string|null, folderOf?: () => string|null, command?: string, kind: 'tag'|'batch'|'base',
- *   name: string, tip?: string|null, git?: (args: string[]) => string|null, now?: number }} x  tip: the commit that goes out
+ * @param {{ cfg?: object, transcript?: string|null, folderOf?: () => string|null, command?: string, powershell?: boolean,
+ *   kind: 'tag'|'batch'|'base', name: string, tip?: string|null, git?: (args: string[]) => string|null, now?: number }} x
+ *   tip: the commit that goes out; powershell: the line is for the PowerShell tool
  * @returns {{ ok: true, line: string, commit: () => boolean } | { ok: false, why: string|null, ask: boolean }}  why null: no such line
  */
-function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = '', kind, name, tip = null, git = () => null, now = Date.now() }) {
+function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = '', powershell = false, kind, name, tip = null, git = () => null, now = Date.now() }) {
   let ask = false;
   const no = (why = null) => ({ ok: false, why, ask });
   try {
     if (!chatWordOn(cfg)) return no();
     const base = cfg.baseBranch || 'main';
     const remote = cfg.remote || 'origin';
-    const alone = pushAlone(command);
+    const alone = pushAlone(kind === 'tag' ? afterMainCd(command, git, powershell) : command);
     const fits = alone !== null && alone.remote === remote && (kind !== 'base' || alone.src.replace(/^refs\/heads\//, '') === base);
     const { assentMode, ASSENT_KEEP_MS } = require('./approval/assent.js');
     const answer = require('./approval/transcript.js').ownerAnswerOfTranscript(transcript);
@@ -1865,11 +1924,14 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
     const saysYes = YES_LINE.test(askWords(answer.text).filter((w) => kind !== 'tag' || w !== name).join(' ').toLowerCase());
     const question = saysYes ? pushQuestionOf(asked, target) : null;
     const lately = loose ? [asked, ...(answer.loose?.earlier ?? []).map((l) => l.looseAsked)].filter(Boolean) : [asked].filter(Boolean);
-    const named = question ?? (kind === 'tag' ? ordersTag(answer.text, target, lately) : null);
+    const bare = kind === 'tag' && BARE_PUSH.test(askWords(answer.text).join(' ').toLowerCase());
+    if (bare && asksOther(asked, answer.text, target, git)) return no(`the question your "push" answers is about another tag or commit, or about a push of ${base}`);
+    const named = question ?? (bare ? { shas: false } : kind === 'tag' ? ordersTag(answer.text, target, lately) : null);
     if (!named) return no(saysYes ? 'your yes was not to one question that names this push and nothing else, alone in its message, or last in it on a line of its own after a full sentence' : null);
-    if (!(Math.abs(now - answer.at) <= ASSENT_KEEP_MS)) return no('that line is over 30 minutes old');
-    if (!fits) return no('a yes counts only for a plain push of that one target, alone on its line');
-    if (!named.shas) {
+    if (!(Math.abs(now - answer.at) <= (bare ? CHAT_WORD_MAX_MS : ASSENT_KEEP_MS))) return no(`that line is over ${bare ? '24 hours' : '30 minutes'} old`);
+    if (!fits)
+      return no(kind === 'tag' ? "your line counts only for a plain push of that one tag, alone on its line or right after `cd <the project's main folder> &&`" : 'a yes counts only for a plain push of that one target, alone on its line');
+    if (!named.shas && !bare) {
       const at = question ? askedAt(transcript, question.text, answer.at) : answer.at;
       if (!(kind === 'tag' ? tagStoodAt(git, name, at) : baseStoodAt(git, base, tip, at)))
         return no('it named no commit, and what goes out may have moved since; ask again with the commit named');

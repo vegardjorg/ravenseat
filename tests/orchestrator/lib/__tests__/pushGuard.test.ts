@@ -2112,6 +2112,8 @@ describe('pcv fix round 1: what the push sends and what the line does before it'
     expect(assess('git push origin v1', { ...STD, ...tag, tagWord })).toBeNull();
     expect(seen).toEqual(['v1 9909e7e']);
     expect(assess('git push origin v1', { ...STD, ...tag, tagWord: () => ({ ok: false, why: 'it is spent' }) })).toMatchObject({ rule: 'push-tag', reason: expect.stringContaining('it is spent') });
+    // TAG-GUARD-EASE-1: what lets it through is said only where such a line can count (ask).
+    for (const ask of [true, false]) expect(String(assess('git push origin v1', { ...STD, ...tag, tagWord: () => ({ ok: false, why: null, ask }) })?.reason).includes('own "push" as the newest chat line')).toBe(ask);
     for (const c of ['git push origin v1 v2', 'git push --tags origin']) expect(assess(c, { ...STD, ...tag, tagWord })?.decision, c).toBe('ask');
     for (const c of ['git push origin +v1', 'git push origin :v1', 'git push origin v1 main:x']) expect(assess(c, { ...STD, ...tag, tagWord }), c).not.toBeNull();
     expect(assess('git push origin v1', { ...STD, ...tag, tagWord, agentType: 'track' })?.decision).toBe('deny');

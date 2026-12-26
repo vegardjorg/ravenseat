@@ -2536,7 +2536,7 @@
           "type": "integer"
         },
         "tagAsk": {
-          "description": "Ask on a tag push. On (default): the main session's git push <remote> <tag> (the tag's commit already on the remote base) and git push --tags ask first; with push.chatWord on, your yes to the one question that names the tag push, or your clear order of it, lets that tag through once. Off: both are denied (push them from your own terminal). Agents stay denied.",
+          "description": "Ask on a tag push. On (default): the main session's git push <remote> <tag> (the tag's commit already on the remote base) and git push --tags ask first; with push.chatWord on, your own \"push\" as the newest chat line, your yes to the one question that names the tag push, or your clear order of it, lets that tag through once. Off: both are denied (push them from your own terminal). Agents stay denied.",
           "default": true,
           "type": "boolean"
         },
