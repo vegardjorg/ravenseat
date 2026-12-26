@@ -1,10 +1,35 @@
 # Architecture
 
-This document explains why Ravenseat is built the way it is, what each choice costs, and where its guarantees stop. The
-README says what it does. This is for a reader who wants to judge the engineering.
+This document explains why Ravenseat is built the way it is, what each choice costs, and where its guarantees stop. It is
+for a reader who wants to judge the engineering. The README says what it does,
+[orchestration](plugin/docs/orchestration.md) says how a round runs and what to do when it is cut off, and the
+[guide](plugin/docs/guide.md#guarantees-and-limits) lists what is guaranteed.
 
 Every claim about behaviour names the file that backs it. Paths are relative to `plugin/scripts/orchestrator/` unless they
 start with `plugin/` or are at the repo root.
+
+**The map.** One task, from your decision to the base branch. Every row is a file or a commit on disk, so a new chat can
+read it.
+
+| Step | Where it is kept | Section |
+| --- | --- | --- |
+| Your decision | `queue.json`, with the task it belongs to | 1, 2 |
+| The mission, and the work in a worktree | `prompt-<ID>.md`, and commits on the track's own branch | 3 |
+| Evidence for one commit | `gate-evidence.json`, bound to the sha | 4 |
+| The review | The review package files; its findings are on the task in `queue.json` | 3 |
+| The local merge | The merge commit, with each step in `merge-state-<id>.json` | 3 |
+
+What a new chat does not have is the old conversation and its running agents. The hooks in section 5 are specific to
+Claude Code. A [plugin](plugin/docs/queue/plugins.md) is outside this map: it is a script that runs on your machine with
+your rights, so its limits are the ones you give your own user.
+
+**One claim, followed to the code.** "A track cannot make its own work green by saying so."
+
+1. The rule: `latest` in `lib/gateEvidence.js` takes only an entry the orchestrator's side wrote for exactly that sha.
+2. Its use: `receive` reuses such an entry or runs the gates itself (`cli/merge.mjs`).
+3. The test: `__tests__/queueGateEvidence.test.ts` gives `receive` a self-reported green and forged rows.
+4. What it does not guarantee: that the code is right, or that a hostile process with your user account cannot write the
+   file. Section 4 says why.
 
 ## 1. A file-based queue
 

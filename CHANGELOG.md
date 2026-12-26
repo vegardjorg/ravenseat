@@ -21,6 +21,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The pages about plugins, hooks, other clients, headless use and work accounts now say what each one needs, what it can send or change, how far it has been tried, how to check it and how to turn it off.
 - Parallel work is the stated standard: `set <id> waiting` and `fill --ids` say when free slots are left empty while tasks are ready, and the quota line names a number of tracks only when a cap applies.
 - The pages on plans, the project catalog, tasks and full mode open with where an idea, a decision and a task are kept and how to find each one again.
+- The technical reference pages open with what they answer and a short map: where work stands when it stops, which board action is which command, and how to add up the event log
 
 ### Hardened
 - `ravenseat setup` with `--apply`, `--undo --apply`, `--settings`, `--claude-md`, `--overwrite`, `--update` or `--upgrade`, and `scripts/install.mjs`, are refused when a Codex or Antigravity session runs them (known gaps: `docs/clients.md`), and turning `clients.hostSetup` on asks for your confirmation.
