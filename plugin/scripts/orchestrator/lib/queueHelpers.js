@@ -292,6 +292,8 @@ const RAISE_SECURITY_PATTERNS = Object.freeze([
   'migrations/**',
 ]);
 const LARGE_BATCH_FILES = 8;
+/** A picture is no code: its name is no security path, and it is nothing to review in a large batch. An SVG can hold a script. */
+const PICTURE = /\.(?:png|jpe?g|gif|webp|avif|bmp|ico)$/i;
 const AUDIT_SECURITY_ID = /(?:^|[-_])(?:aud|audits?|sec|security|guards?|hooks?|perms?|permissions?)(?:[-_]|$)/i;
 /** The ids of everything packed or folded into the task (merged_from), also in a packed pack the queue still has. */
 function packedIds(o, queue) {
@@ -383,14 +385,15 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
   if (o?.class === 'K' || o?.class === 'U') {
     const RS = require('./reviewSignals.js');
     const prodPaths = list(changedPaths).filter((p) => !RS.isTestPath(p));
-    const secHit = prodPaths.find((p) => matchesAny(p, RAISE_SECURITY_PATTERNS));
-    const largeBatch = Array.isArray(o?.merged_from) && o.merged_from.length >= 2 && prodPaths.length >= LARGE_BATCH_FILES;
+    const readPaths = prodPaths.filter((p) => !PICTURE.test(p));
+    const secHit = readPaths.find((p) => matchesAny(p, RAISE_SECURITY_PATTERNS));
+    const largeBatch = Array.isArray(o?.merged_from) && o.merged_from.length >= 2 && readPaths.length >= LARGE_BATCH_FILES;
     const auditFix =
       prodPaths.length > 0 &&
       (AUDIT_SECURITY_ID.test(String(o?.id ?? '')) ||
         packedIds(o, queue).some((id) => AUDIT_SECURITY_ID.test(id)) ||
         (Array.isArray(o?.labels) && o.labels.some((l) => /^(?:security|audit)$/i.test(String(l)))));
-    const batchReasons = largeBatch ? [`large batch (${o.merged_from.length} tasks, ${prodPaths.length} files)`] : [];
+    const batchReasons = largeBatch ? [`large batch (${o.merged_from.length} tasks, ${readPaths.length} files)`] : [];
     const securityReasons = [...(secHit ? [`security path ${norm(secHit)}`] : []), ...(auditFix ? ['audit/security fix'] : [])];
     needsSecurity = securityReasons.length > 0;
     for (const [type, reasons] of [

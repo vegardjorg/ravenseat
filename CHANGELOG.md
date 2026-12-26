@@ -40,6 +40,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - When git cannot count a branch's commits, the queue says so and still warns that work may be lost on release, and `wiring --apply` says to run it again when eslint could not run.
 - The precheck shows the line that failed, never half a secret, and guard tests that stood still are reported as stalled, not red.
 - The lines a merge prints after a fill show each parked task once.
+- A flaky test after a merge that passes on its rerun no longer holds the push, and a review finding tagged for the owner is asked about at delivery also when it is marked mechanical.
+- Pictures no longer bring in extra reviewers on a small task: a screenshot with "guard" in its name is no security path, and pictures do not count toward a large batch.
 
 ### Changed
 - Push-check shows what the secret check found (file, line, rule) before you push, and your one "push" now carries through a held secret check and through agent reports in the chat; a held secret check still passes only on your own answer that it is a false alarm.
@@ -62,6 +64,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A push stops only on something red or unreadable, in every push mode: a full gate that never ran no longer holds it (unless you require a pre-push run), the batch size asks only in push mode threshold, and owner mode still needs your word; `push.ownerAsk`, `push.fullGateAsk` and `push.verdictAsk` are retired and ignored in an old config.
 - A MEDIUM architecture or security-design finding the reviewer marked mechanical no longer asks you before a fix round; a tagged or HIGH one still does.
 - Reviews cost less: when the main reviewer runs, it answers the acceptance criteria on every class and no gap reviewer starts for them, and reviewers leave out small findings nobody will really meet.
+- The main reviewer and the security reviewer read the change first and then only the code around it, and whole files only when something is still unclear.
 - Fewer push questions: a missing CI config is only mentioned by push-check, and with push mode per-merge a missing full gate no longer asks; a red check still does.
 - `ravenseat takeover` no longer calls a closed session active, `handover show` marks notes whose tasks are done, and push-check names the next free `batch/` branch when the CI proof is missing.
 

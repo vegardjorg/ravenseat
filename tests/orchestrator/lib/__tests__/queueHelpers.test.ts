@@ -535,6 +535,18 @@ describe('REVIEW-RAISEPATHS-1: narrow security/batch/audit lifts for class K', (
     expect(types(pack('AUDIT-FIX-1'), blocked, { changedPaths: many })).toEqual(['reviewer']);
   });
 
+  it('a picture lifts nothing by its name or its number; an SVG, a guard next to it and a security id still do', () => {
+    const both = ['reviewer', 'reviewer-security'];
+    const shot = 'assets/screenshots/light-21-checks-guards.jpg';
+    const shots = Array.from({ length: 42 }, (_, i) => `assets/screenshots/${i}.PNG`);
+    const pack = { id: 'KS-S99', class: 'K', merged_from: ['A', 'B'] };
+    expect(types({ id: 'SHOTS-1', class: 'K' }, c, { changedPaths: [shot, ...shots, 'docs/board.md'] })).toEqual([]);
+    expect(types(pack, c, { changedPaths: [shot, ...shots, 'docs/board.md'] })).toEqual([]);
+    expect(types({ id: 'SHOTS-1', class: 'K' }, c, { changedPaths: [shot, 'lib/writeGuard.js'] })).toEqual(both);
+    expect(types({ id: 'SHOTS-1', class: 'K' }, c, { changedPaths: ['assets/guards.svg'] })).toEqual(both);
+    expect(types({ id: 'AUDIT-FIX-1', class: 'K' }, c, { changedPaths: [shot] })).toEqual(both);
+  });
+
   it('lifts audit/security fix tasks on class K, and leaves a small batch alone', () => {
     expect(types({ id: 'KS-S98', class: 'K', merged_from: ['A', 'B'] }, c, { changedPaths: many.slice(0, 4) })).toEqual([]);
     expect(types({ id: 'AUDIT-FIX-1', class: 'K' }, c, { changedPaths: ['src/app.ts'] })).toEqual(['reviewer', 'reviewer-security']);
