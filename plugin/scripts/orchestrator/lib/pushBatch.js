@@ -284,8 +284,8 @@ function readRemoteHeads(remote, { exec, cwd, env = process.env } = {}) {
 }
 
 /**
- * cicd-RV47: is the next step the CI proof push? The one rule push-check (PROOF_DUE: it reads the remote only then) and
- * proofStep share: the CI proof on, the full run missing or red, and not the case where only the delta run is missing.
+ * cicd-RV47: is the next step the CI proof push? The one rule push-check and proofStep share (push-check reads the remote
+ * at PROOF_NEXT, before the owner's word, and prints the command only at PROOF_DUE): the CI proof on, the full run missing or red, and not the case where only the delta run is missing.
  * Pure.
  */
 function ciProofDue({ fullGate = 'off', deltaBase = null, ciProof = false } = {}) {
@@ -1725,8 +1725,13 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
     if (spend.ownerLineUnspentWhy(folderOf?.() ?? null, key, { atOf: () => answer.at, now }) !== true) return no('that line has already let one push through, or its record cannot be read');
     const what = kind === 'tag' ? `tag ${name}` : name;
     const said = String(answer.text).replace(/\s+/g, ' ').trim().slice(0, 60);
-    // "push main and tag v1" names the base itself, so there the word still counts for it.
-    const wordToo = kind === 'tag' && isPushWord(answer.text) && !askWords(answer.text).some((w) => w === base || w === `${remote}/${base}`);
+    // "push main and tag v1" names the base itself, so there the word still counts for it. So does a bare "push" to a
+    // question that names both; "push the tag" to it picks the tag alone, and the tag uses the word.
+    const namesBase = (words) => words.some((w) => w === base || w === `${remote}/${base}`);
+    const answerWords = askWords(answer.text);
+    const onlyTag = answerWords.some((w) => w === name || TAG_WORDS.has(w.toLowerCase()));
+    const forBase = namesBase(answerWords) || (question !== null && !onlyTag && namesBase(askWords(question.text)));
+    const wordToo = kind === 'tag' && isPushWord(answer.text) && !forBase;
     return {
       ok: true,
       line: `I pushed ${what} (${String(tip ?? '').slice(0, 7)}) on your chat line "${said}"${question ? `, your answer to "${question.text.replace(/\s+/g, ' ').slice(0, 160)}"` : ''}. It counts for this one push only.`,

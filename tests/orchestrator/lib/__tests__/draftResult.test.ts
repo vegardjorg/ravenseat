@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { callerTask, inOwnFolder, ownRoots, trackFolder } from '../../../../plugin/scripts/orchestrator/cli/draftResult.mjs';
+import { callerTask, inOwnFolder, ownRoots, trackFolder, workRootOf } from '../../../../plugin/scripts/orchestrator/cli/draftResult.mjs';
 
 const DR = require('../../../../plugin/scripts/orchestrator/lib/draftResult.js');
 
@@ -477,6 +477,9 @@ describe('callerTask and inOwnFolder', () => {
       expect(made).toEqual([]);
       expect(ownRoots({ id: 'W', scratchpad: at('saved') }, random)).toEqual([at('saved'), at('new')]);
       expect(made).toEqual(['x']);
+      expect(workRootOf({ id: 'W' }, at('saved'), (saved: string) => saved)).toBe(at('saved'));
+      expect(workRootOf({ id: 'W', attempts: [{ id: 'a1', work_root: at('round') }] }, at('saved'), random)).toBe(at('round'));
+      expect(workRootOf({ id: 'W' }, at('saved'), random)).toBe(at('new'));
     });
 
     it('the default folder is the newest fix round, never the folder of another task named <id>-r<N>', () => {

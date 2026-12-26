@@ -211,6 +211,22 @@ describe('acceptance 3: a yes to one question that names a push of main or batch
     expect(await both.push(TAG)).toMatchObject(goesOn);
     expect(await both.push(MAIN)).toMatchObject(goesOn);
   });
+  it('"push" to a question that names main and the tag covers both, in either order; one that names only the tag is used', async () => {
+    const both = 'Shall I push main and tag v0.35.0?';
+    for (const answer of ['push', 'ja, push']) {
+      for (const order of [[TAG, MAIN], [MAIN, TAG, MAIN]]) {
+        const c = chat(says(both), owner(answer));
+        for (const command of order) expect(await c.push(command), `${answer}: ${order.join(', ')}: ${command}`).toMatchObject(goesOn);
+        expect((await c.push(TAG)).decision, 'the tag goes once').toBe('deny');
+      }
+    }
+    // An answer that picks the tag out of the two, or a question about the tag alone, is used by the tag.
+    for (const [question, answer] of [[both, 'push the tag'], [both, 'yes push v0.35.0'], ['Shall I push tag v0.35.0?', 'push']]) {
+      const c = chat(says(question), owner(answer));
+      expect(await c.push(TAG), answer).toMatchObject(goesOn);
+      expect(await c.push(MAIN), `${question} ${answer}`).toMatchObject({ decision: 'deny', reason: expect.stringContaining('let a tag through') });
+    }
+  });
   it('a yes for one target never covers another', async () => {
     const pairs: [string, string][] = [['Push batch/ to prove main?', MAIN], ['Did you mean push of main?', BATCH], ['Did you mean push of main?', TAG], [ASKED, MAIN], ['Push main and tag v0.35.0?', MAIN], ['Did you mean push of batch/other?', BATCH], ['Should I push feature/x to main?', MAIN]];
     for (const [question, command] of pairs) expect((await chat(says(question), owner('yes')).push(command)).decision, `${question} ${command}`).toBe('deny');
