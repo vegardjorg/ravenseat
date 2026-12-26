@@ -1,0 +1,1 @@
+Changed: Parallel work is the stated standard: `set <id> waiting` and `fill --ids` say when free slots are left empty while tasks are ready, and the quota line names a number of tracks only when a cap applies.
