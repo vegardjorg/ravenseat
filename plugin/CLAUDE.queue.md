@@ -47,6 +47,8 @@ Other shapes match no allow rule (an owner click); the guard cannot read them.
 - Queue data via `ravenseat info <id> --json` (`--full`: all fields), `ravenseat state`; no `node -e`. Why: it runs any code.
 - `ravenseat merge`, never a hand `git merge`. Why: a hand merge skips gates.
 - `ravenseat`, never `node …/queue.mjs`. Why: rules match the command name.
+- From a script (the REPL tool, Code Mode): never cut or filter what `show`, `fill`, `receive`, `add` and `merge` print. Why: it holds the next step.
+- Never `add` and `fill` in the same script: read what `add` prints first. Why: `fill` starts the task at once.
 
 ## Plain language and skills
 The owner need not type commands: read requests in any language as queue actions, run the `ravenseat` commands

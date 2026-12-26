@@ -449,7 +449,7 @@ function reviewRowsNow({ now = Date.now(), file = null } = {}) {
  * @param {{ now?: number, busy?: Set<string>|null }} [opt] busy null: none is busy (no reading)
  * @returns {{ limits: object, agents: number, available: number, dPlus: number, db: number, perDomain: Map<string, number>,
  *   review: number, maxReview: number|null, reviewIds: string[], reviewFull: boolean, reviewLine: string|null,
- *   reviewSlots: number, setAside: { id: string, why: string }[], setAsideLines: string[] }}
+ *   reviewSlots: number, usedSlots: number, countUnsure: boolean, setAside: { id: string, why: string }[], setAsideLines: string[] }}
  */
 function spaceUse(queue, { now = Date.now(), busy } = {}) {
   const tasks = queue.tasks ?? [];
@@ -502,6 +502,9 @@ function spaceUse(queue, { now = Date.now(), busy } = {}) {
     // waits is set aside by itself (SLOT-FREE-1, owner 12.12: something that waits must never hold a slot).
     available: g.maxConcurrent - agents.length - reviewSlots,
     reviewSlots,
+    // SLOT-COUNT-1: the count used above (agents and merges), and true when what runs could not be read (BUSY CHECK).
+    usedSlots,
+    countUnsure: busyNote != null,
     // The tasks that take a run slot now (fix round 3, external review 3): agents, and review work not set aside.
     slotHolderIds: [
       ...agents.map((o) => o.id),

@@ -200,6 +200,42 @@ describe('setup --upgrade (runUpgrade)', () => {
       expect(fs.existsSync(path.join(dataDir(), UF.AUTO_LOCK))).toBe(false);
     });
 
+    // START-RULES-1: a running session keeps the skill text it loaded, so the line says how to load the new one.
+    describe('the running session and the old skill text', () => {
+      const KEEPS = 'A session already running keeps the old skill text until /ravenseat:queue is run again.';
+      /** A plugin cache with this version and, when `old` is given, 0.0.1 beside it; returns this version's root. */
+      const cache = (old: string | null) => {
+        const root = path.join(home, 'cache', VERSION);
+        const skill = (dir: string, text: string) => {
+          fs.mkdirSync(path.join(dir, 'skills', 'queue'), { recursive: true });
+          fs.writeFileSync(path.join(dir, 'skills', 'queue', 'SKILL.md'), text);
+        };
+        skill(root, 'new text\n');
+        if (old !== null) skill(path.join(home, 'cache', '0.0.1'), old);
+        fs.mkdirSync(path.join(root, '.claude-plugin'));
+        fs.writeFileSync(path.join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ version: VERSION }));
+        return root;
+      };
+
+      it('START-RULES-1 acceptance 3: changed skills give the sentence, before the commit command', () => {
+        const line = auto({ pluginRoot: cache('old text\n') }) as string;
+        expect(line).toContain(KEEPS);
+        expect(line.indexOf(KEEPS)).toBeLessThan(line.indexOf('Commit: '));
+      });
+
+      it('failure path: the old skills cannot be read, so the line still comes, with the sentence', () => {
+        const line = auto({ pluginRoot: cache(null) }) as string;
+        expect(line).toMatch(/^Setup upgraded to ravenseat /);
+        expect(line).toContain(KEEPS);
+      });
+
+      it('the same skills in both versions: no sentence', () => {
+        const line = auto({ pluginRoot: cache('new text\n') }) as string;
+        expect(line).toMatch(/^Setup upgraded to ravenseat /);
+        expect(line).not.toContain('old skill text');
+      });
+    });
+
     // Only the words: that the real merge leaves the copy unchanged is in queueUpdateNotice.test.ts (acceptance 2).
     it('a conflict setup reports is named with the next step', () => {
       const line = auto({ steps: kept('conflicts') }) as string;

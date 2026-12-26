@@ -61,7 +61,7 @@
 // (<dataFolder>/instruction-size.json). The rules and the text: lib/instructionNotice.js, with tests.
 //
 // OWNER REMINDER (REMIND-HOOK): in a main-session message (also <task-notification> and <agent-message>) while
-// something waits on the owner, one context line "N waiting on you: <ids>, I recommend: <first recommendation>", from
+// something waits on the owner, "N waiting on you: <ids>, answer by id" and one recommendation line per named id, from
 // the queue itself (the `ravenseat decide` list). Since U3 only when the set of waiting ids changed in the session
 // (OQ-QUIET), again after compaction; ownerQuestions.reminder "full" gives it every turn. Never in a track (subagent or a linked worktree), none when nothing
 // waits, none with ownerQuestions.reminder off. See waitingReminder below; tested in lib/__tests__/contextGuard.test.ts.
@@ -221,14 +221,14 @@ export function receiveRunsAdvice(input, queueJson, { folder = QUEUE_FOLDER, now
 }
 
 /**
- * The owner reminder (REMIND-HOOK): "N waiting on you: <ids>, I recommend: <first recommendation>" in every main-session
+ * The owner reminder (REMIND-HOOK): "N waiting on you: <ids>" with one recommendation per named id, in every main-session
  * turn while anything waits on the owner, read from the queue itself, so neither filtered pulse/receive output nor a
  * skipped pulse can hide it (plans/reports/owner-flow-vs-hms-2026-12-09.md, sections 3 and 5.4).
  * The list is the one `ravenseat decide` shows (cli/decide.mjs currentInbox: queueBoard.board's inbox on the queue with
  * done focus stages taken out, sorted by lib/queueDecisions.js, most impact first), without the git and transcript
  * inputs (branch state, silent or spinning tracks, a red base): those cost a git call per turn, and decide shows them.
  * Never in a track: a subagent (agent_id in the hook input) or a session whose cwd is a linked git worktree.
- * ownerQuestions.reminder off gives no line. Friction: one line only while something waits; it stops nothing.
+ * ownerQuestions.reminder off gives no line. Friction: a few lines only while something waits; it stops nothing.
  * Null when nothing waits, in a track, with the reminder off or on any error (advice only, the hook fails open).
  * The line itself is lib/ownerWait.js decideLine (REMIND-LIB), shared with hook-after-compact.mjs so the two never drift.
  */

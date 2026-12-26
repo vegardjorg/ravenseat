@@ -902,7 +902,7 @@ export async function cmdFill() {
   if (quotaMessage) console.log(quotaMessage);
   for (const l of decidedLines) console.log(l);
   if (loadMessage) console.log(loadMessage);
-  for (const l of roundHintLines({ queue: after, printed: loadMessage })) console.log(l); // LG-1: ceilings and how to change them, once per round
+  const roundHints = roundHintLines({ queue: after, printed: loadMessage }); if (!selected.length) for (const l of roundHints) console.log(l); // LG-1: ceilings and how to change them, once per round
   { const su = L.spaceUse(after); if (su.reviewLine) console.log(su.reviewLine); for (const l of su.setAsideLines ?? []) console.log(l); } // SLOT-FREE-1
   if (reclaimed.length) console.log(`CLAIMED AGAIN (continue asked, files free now; off hold): ${reclaimed.join(', ')}`); // PARK-RELEASE-1
   // PARK-REENTRY-1: each reclaimed task's branch is brought up to date (clean) or gets its conflict recorded, now; so is
@@ -957,6 +957,7 @@ export async function cmdFill() {
   for (const v of selected) for (const l of overlapLines(queue.tasks.find((x) => x.id === v.id), queue.tasks)) console.log(l);
   pulseCursor(`fill ${selected.map((v) => v.id).join(' ')}`);
   const descriptors = writeMissionFiles(queue, selected, { scratch, head });
+  for (const l of roundHints) console.log(l); // SLOT-COUNT-1: after the FILLED lines
   // The checks before a task starts (PS-1..3, lib/startChecks.js) for the new starts: warnings only, as at add. After
   // the FILLED line and the track lines, so merge's fill excerpt (lib/logic/merge.js fillExcerpt) still shows them.
   for (const v of selected.filter((x) => x.new)) for (const l of startCheckLines(queue.tasks.find((x) => x.id === v.id))) console.log(l);

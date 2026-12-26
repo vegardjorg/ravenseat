@@ -392,10 +392,27 @@ describe('decideLine: a changed recommendation gives the line again with the sam
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token17-rec-'));
     expect(W.quietFile(dir)).toBeTruthy();
     const quiet = { folder: dir, session: 'hook|s1' };
-    expect(W.decideLine(queueWith('Option A'), { now: NOW, quiet })).toMatch(/^1 waiting on you: Q-1, I recommend: Option A$/);
+    expect(W.decideLine(queueWith('Option A'), { now: NOW, quiet })).toBe(
+      '1 waiting on you: Q-1, I recommend "as recommended", or answer by id\n  - Q-1: Recommend: Option A',
+    );
     expect(W.decideLine(queueWith('Option A'), { now: NOW, quiet })).toBeNull();
-    expect(W.decideLine(queueWith('Option B'), { now: NOW, quiet })).toMatch(/I recommend: Option B$/);
+    expect(W.decideLine(queueWith('Option B'), { now: NOW, quiet })).toMatch(/Q-1: Recommend: Option B$/);
     expect(W.decideLine(queueWith('Option B'), { now: NOW, quiet })).toBeNull();
     expect(W.decideLine(queueWith('Option B'), { now: NOW, quiet, reminder: 'full' })).toMatch(/Option B$/);
+  });
+
+  it('SLOT-COUNT-1: a full reminder (many long ids and recommendations) still fits the after-compact cap', () => {
+    const ids = Array.from({ length: 9 }, (_, i) => `Q-A-RATHER-LONG-QUESTION-ID-${i}`);
+    const q = {
+      tasks: ids.map((id, i) => ({ id: `T${i}`, title: 't', domain: 'client', class: 'K', status: 'waiting', mission: 'x', waiting_on: [id] })),
+      question: Object.fromEntries(ids.map((id) => [id, { text: 'Pick?', recommendation: 'word '.repeat(40), added_at: new Date(NOW - 60_000).toISOString() }])),
+    };
+    const text = W.decideLine(q, { now: NOW }) ?? '';
+    expect(text.length).toBeGreaterThan(0);
+    expect(text.length).toBeLessThanOrEqual(KV.AFTER_COMPACT_CAPS.decide);
+    const [head, ...items] = text.split('\n');
+    const named = head.replace(/ \+\d+ more.*$/, '').replace('9 waiting on you: ', '').split(', ');
+    expect(items).toHaveLength(named.length);
+    named.forEach((id, i) => expect(items[i]).toMatch(new RegExp(`^ {2}- ${id}: Recommend: word`)));
   });
 });
