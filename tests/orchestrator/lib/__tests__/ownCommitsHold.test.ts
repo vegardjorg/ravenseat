@@ -4,6 +4,7 @@
 // Locks: an own commit below a gated merge goes out with it and is no block; one on top is, with the text of the push
 // itself (never "ask the owner first", nobody is asked in that mode). The rule is lib/autoPush.js heldExternal; its other
 // cases are in autoPush.test.ts.
+// /* e2e-ok: one smoke run of push-check.mjs in a temporary repo with a local bare remote (exit code and text together) */
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
