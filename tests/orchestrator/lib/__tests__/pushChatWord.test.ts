@@ -51,10 +51,15 @@ const BIG = 5 * 1024 * 1024;
 
 describe('guardQuestion (the batch question): PUSH-FRICTION-1 P0-1, the count part off', () => {
   const batch = { firstParent: 3, taskCount: 3, tip: TIP1, tasks: ['T-1', 'T-2', 'T-3'] };
-  it('minTasks 0 (a chat push) asks nothing for the count; the red base still asks', () => {
-    expect(PB.guardQuestion({ batch, setup: { minTasks: 10, maxAgeHours: 0 }, health: 'green', now: NOW })).toMatch(/3 of 10 merged tasks/);
-    expect(PB.guardQuestion({ batch, setup: { minTasks: 0, maxAgeHours: 0 }, health: 'green', now: NOW })).toBeNull();
-    expect(PB.guardQuestion({ batch, setup: { minTasks: 0 }, health: 'red', now: NOW })).toMatch(/base is red/);
+  // PUSH-HOLDS-CUT-2: the count asks only in mode threshold; a red base is the verdict's BLOCKED, whatever the count.
+  it('the count asks only in mode threshold and never with minTasks 0; a red base is BLOCKED in every mode', () => {
+    const setup = (mode: string, minTasks: number) => PB.pushSetup({ push: { mode, minTasks } });
+    expect(PB.guardQuestion({ batch, setup: setup('threshold', 10), now: NOW } as never)).toMatch(/3 of 10 merged tasks/);
+    expect(PB.guardQuestion({ batch, setup: setup('threshold', 0), now: NOW } as never)).toBeNull();
+    for (const mode of ['owner', 'threshold', 'per-merge']) {
+      if (mode !== 'threshold') expect(PB.guardQuestion({ batch, setup: setup(mode, 10), now: NOW } as never), mode).toBeNull();
+      expect(PB.batchVerdict({ batch, setup: setup(mode, 0), health: 'red', now: NOW } as never), mode).toMatchObject({ verdict: 'BLOCKED', reason: expect.stringMatching(/base is red/) });
+    }
   });
 });
 
@@ -1008,8 +1013,8 @@ describe('chatWordCheck (the transcript and state files)', () => {
 
 describe('PUSH-FRICTION-1: the push guard on a chat push (hook-push-guard.mjs decideShell, in process)', () => {
   // GT-M1: the hook's own decision function, imported as a library (no stdin, no exit). The questions are the test's:
-  // the owner's chat word counts (ownerPushQuestion calls `said`), and the batch question asks the minTasks count
-  // unless the chat word was passed on (P0-1).
+  // the owner's chat word counts (ownerPushQuestion calls `said`), and the batch question asks the minTasks count only
+  // in mode threshold (P0-1, PUSH-HOLDS-CUT-2).
   (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
   const temporary: string[] = [];
   afterAll(() => {
@@ -1019,7 +1024,7 @@ describe('PUSH-FRICTION-1: the push guard on a chat push (hook-push-guard.mjs de
   // decideShell asks with the question chat.said was handed, not a text the test double made up to look real. The real
   // question and its suffix are ownerPushQuestion's (hook-push-guard.mjs), run with a fake git in the test after the ask test.
   const STUB_FALLBACK = 'stub-fallback-question: the stub handed this to chat.said';
-  const run = async (o: { word: boolean; denies?: object[]; used?: unknown }) => {
+  const run = async (o: { word: boolean; denies?: object[]; used?: unknown; mode?: string }) => {
     const { decideShell } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor().hooks;
@@ -1027,7 +1032,7 @@ describe('PUSH-FRICTION-1: the push guard on a chat push (hook-push-guard.mjs de
     temporary.push(dir);
     const commits: string[] = [];
     const batchCalls: unknown[] = [];
-    const k = { baseBranch: 'main', branchPrefix: 'queue/', root: dir, push: { mode: 'owner', minTasks: 10 } };
+    const k = { baseBranch: 'main', branchPrefix: 'queue/', root: dir, push: { mode: o.mode ?? 'owner', minTasks: 10 } };
     const p = HK.read({ tool_name: 'Bash', tool_input: { command: 'git push origin main' }, cwd: dir, session_id: 's', transcript_path: path.join(dir, 't.jsonl') });
     const r = decideShell(p, {
       k,
@@ -1041,14 +1046,16 @@ describe('PUSH-FRICTION-1: the push guard on a chat push (hook-push-guard.mjs de
       ...(o.denies ? { denies: o.denies } : {}),
       questions: {
         ownerPushQuestion: (_cwd: string, _k: object, chat: { said: (l: string, c: () => unknown, q: string) => void }) => {
-          if (!o.word) return 'push.mode is owner: push?';
+          if (!o.word) return (o.mode ?? 'owner') === 'owner' ? 'push.mode is owner: push?' : null;
           const used = 'used' in o ? o.used : true;
           chat.said('I pushed on your chat word "push".', () => (commits.push('used'), used), STUB_FALLBACK);
           return null;
         },
-        batchQuestion: (_cwd: string, _k: object, opts?: { chatWord?: boolean }) => {
-          batchCalls.push(opts ?? null);
-          return opts?.chatWord ? null : '3 of 10 merged tasks since the last push; push anyway?';
+        // The hook's own rule on a fixed batch of 3 (PUSH-HOLDS-CUT-2: guardQuestion asks only in mode threshold).
+        batchQuestion: (_cwd: string, cfg: object) => {
+          const q = PB.guardQuestion({ batch: { firstParent: 3, taskCount: 3, tip: TIP1 }, setup: PB.pushSetup(cfg) } as never);
+          batchCalls.push(q);
+          return q;
         },
         pushVerdict: () => null,
         tagOnBase: () => null,
@@ -1063,15 +1070,19 @@ describe('PUSH-FRICTION-1: the push guard on a chat push (hook-push-guard.mjs de
     const { r, commits, batchCalls } = await run({ word: true });
     expect(r.decision).not.toBe('ask');
     expect(r.decision).not.toBe('deny');
-    expect(batchCalls).toEqual([{ chatWord: true }]);
+    expect(batchCalls).toEqual([null]);
     expect(commits).toEqual(['used']);
     expect(r.note).toContain('I pushed on your chat word');
   });
-  it('without the chat word the owner question and the count still ask', async () => {
+  it('without the chat word owner mode still asks for the word, without the count; threshold mode asks the count', async () => {
     const { r, commits } = await run({ word: false });
-    expect(r).toMatchObject({ decision: 'ask' });
-    expect(r.reason).toContain('3 of 10 merged tasks');
+    expect(r).toMatchObject({ decision: 'ask', rule: 'push-questions' });
+    expect(r.reason).toContain('push.mode is owner: push?');
+    expect(r.reason).not.toContain('merged tasks');
     expect(commits).toEqual([]);
+    const t = await run({ word: false, mode: 'threshold' });
+    expect(t.r).toMatchObject({ decision: 'ask', rule: 'push-questions' });
+    expect(t.r.reason).toContain('3 of 10 merged tasks');
   });
   // KS-S41 (HOOK-CHATWORD-1 review tests L1): the hook's two commit branches after a failed record.
   it('KS-S41: a use recorded by its marker alone (CHAT_WORD_UNRECORDED) goes on and prints that line once', async () => {

@@ -1287,9 +1287,9 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
     expect(proof([], ghWith([run()]), { ...cfg, gateEvidence: { mode: 'off' } })).toMatchObject({ verdict: 'off' });
   });
 
-  // PUSH-HOLDS-CUT-1: "missing" only says nothing proves the tip. In per-merge a missing gate asks nothing, so each red
-  // signal on the tip must come with the proof and keep the question.
-  it('every red signal on the tip comes with a missing proof, and per-merge asks on each of them', () => {
+  // PUSH-HOLDS-CUT-1: "missing" only says nothing proves the tip. A missing gate alone holds nothing (PUSH-HOLDS-CUT-2: in
+  // no mode), so each red signal on the tip must come with the proof and hold the push.
+  it('every red signal on the tip comes with a missing proof, and each of them is BLOCKED in every mode', () => {
     const red = (x: Record<string, unknown>) => e({ sha: B, setupHash: S, exit: 1, ...x });
     const quick = red({ kind: 'quick', gates: cfg.gates.quick });
     // Entries as gates.mjs records them: `failed` names every command that is not green, also the stopped ones, and a
@@ -1316,13 +1316,23 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
       ['a CI run behind a pending one', [], ghWith([run({ status: 'queued', conclusion: '' }), run({ workflowDatabaseId: 101, ...fail })]), 'the CI run CI on bbbbbbb is red'],
       ['a CI run on a pull request', [], ghWith([run({ event: 'pull_request', ...fail })]), 'the CI run CI on bbbbbbb is red'],
     ];
-    const setup = PB.pushSetup({ push: { mode: 'per-merge' } });
-    const ask = (p: { verdict: string; redSignals?: string[]; unread?: string }) =>
-      PB.guardQuestion({ batch: { firstParent: 1, taskCount: 1, tip: B }, setup, fullGate: p.verdict, redSignals: p.redSignals, stateUnread: p.unread ?? null } as never);
+    // What holds the push (the reason of BLOCKED), or null: the same in every mode. No record in the data folder itself.
+    const folder = path.join(os.tmpdir(), 'ravenseat-gate-evidence-none');
+    const holds = (p: { verdict: string; redSignals?: string[]; unread?: string }) => {
+      const said = ['owner', 'threshold', 'per-merge'].map((mode) => {
+        const c = { push: { mode, minTasks: 0 } };
+        const blocked = PB.pushHolds({ cfg: c, folder, tip: B, proof: p } as never);
+        const v = PB.batchVerdict({ batch: { firstParent: 1, taskCount: 1, tip: B }, setup: PB.pushSetup(c), fullGate: p.verdict, blocked } as never);
+        return v.verdict === 'BLOCKED' ? v.reason : v.verdict === 'READY' ? null : v.verdict;
+      });
+      expect(new Set(said).size, said.join(' | ')).toBe(1);
+      return said[0];
+    };
+    const CLEARS = ' (cleared by a green run of the same kind, or a green full or delta run, on the tip)';
     for (const [name, entries, gh, words] of signals) {
       const p = proof(entries, gh);
       expect(p, name).toMatchObject({ verdict: 'missing', redSignals: [words] });
-      expect(ask(p), name).toMatch(/^[^;]+ is red; no green full gate recorded on bbbbbbb.*push anyway\?$/);
+      expect(holds(p), name).toBe(words + CLEARS);
     }
     // No red signal: no run at all, a red run on another commit, one a rerun cleared, a CI run that was only skipped.
     const quiet: [string, unknown[], unknown][] = [
@@ -1340,25 +1350,25 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
     for (const [name, entries, gh] of quiet) {
       const p = proof(entries, gh);
       expect(p.redSignals, name).toBeUndefined();
-      expect(ask(p), name).toBeNull();
+      expect(holds(p), name).toBeNull();
     }
     // CI was asked and gave no answer: a red run could be hidden.
     const dark = proof([], ghWith([], { code: 1 }));
     expect(dark).toMatchObject({ verdict: 'missing', unread: 'the CI runs' });
-    expect(ask(dark)).toMatch(/^the CI runs could not be read, so a red check may be hidden; /);
+    expect(holds(dark)).toBe('the CI runs could not be read, so a red check may be hidden');
     expect(proof([], ghWith('<html>'))).toMatchObject({ verdict: 'missing', unread: 'the CI runs' });
     // PUSH-RED-1: no full gate set up means none is required, not that a red run is fine. The verdict stays "off".
     const noFull = { ...cfg, gates: { quick: cfg.gates.quick, full: [] } };
     const local = proof([quick], none, noFull);
     expect(local).toMatchObject({ verdict: 'off', redSignals: ['the quick gate run on bbbbbbb is red'] });
-    expect(ask(local)).toBe('the quick gate run on bbbbbbb is red; push anyway?');
+    expect(holds(local)).toBe(`the quick gate run on bbbbbbb is red${CLEARS}`);
     expect(proof([], ghWith([run(fail)]), noFull)).toMatchObject({ verdict: 'off', redSignals: ['the CI run CI on bbbbbbb is red'] });
     const darkOff = proof([], ghWith([], { code: 1 }), noFull);
     expect(darkOff).toMatchObject({ verdict: 'off', unread: 'the CI runs' });
-    expect(ask(darkOff)).toBe('the CI runs could not be read, so a red check may be hidden; push anyway?');
+    expect(holds(darkOff)).toBe('the CI runs could not be read, so a red check may be hidden');
     const quietOff = proof([], none, noFull);
     expect(quietOff.redSignals).toBeUndefined();
-    expect(ask(quietOff)).toBeNull();
+    expect(holds(quietOff)).toBeNull();
   });
 
   it('the settings rows: off by default, turning it on weakens the push check and needs the confirmation', () => {
