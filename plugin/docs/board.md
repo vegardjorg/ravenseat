@@ -86,9 +86,8 @@ files, cost and the actions for its status (see [task detail](guide.md#task-deta
 
 <p align="center"><img src="../../assets/screenshots/light-06-waiting-on-you.jpg" alt="One question in Decisions: the recommendation, what each choice leads to and the answer buttons" width="800"></p>
 
-**Waiting on you.** The button at the top opens **Decisions**, where everything only you can decide is answered:
-questions from agents (with their recommendation), owner tasks and conditions. It carries the board's only count of
-what waits. Each question reads like a question in a chat: the question first, the recommendation in its own
+**What waits on you.** The **Decisions** tab at the top is where everything only you can decide is answered:
+questions from agents (with their recommendation), owner tasks and conditions. Its red badge counts what waits. Each question reads like a question in a chat: the question first, the recommendation in its own
 highlighted block right under it, then why it is asked and one muted line with what the answer unlocks, the waiting
 tasks and the source, and last the answers: **As recommended** (one click) or **Other / Comment** (a text field). An
 owner task is done, not answered: **Mark done**, with an optional note. Answer on the board, and the orchestrator picks
@@ -168,7 +167,7 @@ The switch at the top left changes between two workspaces, **Queue** and **Plans
 
 **The top bar** has two rows of fixed height (40 px each) and looks the same in every room, so nothing in it moves
 when you switch rooms or views. The Ravenseat logo sits in the left corner of row 1, as tall as the row. Row 1 is
-then the room tabs (Plans, Queue, Decisions, Checks, Plugins, each with an icon), then **Waiting on you**,
+then the room tabs (Plans, Queue, Decisions, Checks, Plugins, each with an icon; Decisions has a red badge with the count of what waits on you), then
 the project title, the status ("Updated at ...", the checks count or an error) and the gear. The status comes last
 and is cut short with an ellipsis when it is long; hover it for the full text. Row 2 starts at the left edge with the view tabs, then the search,
 Filter and the grouping; in Plans it stays empty. Nothing in row 2 appears or changes width with a search or a
@@ -205,8 +204,8 @@ everyone, so it is not in Filter: **Pause** and **Continue** sit in each project
 the same warning as before when something is in progress, and the line under Projects in Filter has **Show project
 lanes**, which switches the view and puts focus on the first Pause. A paused project still says "paused" in Filter.
 Arrow up and down move between the preset views, the saved filters and the checkboxes, Esc closes the menu with
-focus back on Filter (Esc in the name field closes only the field). What waits on you is the **Waiting on you**
-button at the top, not a filter. The word "selection" on the board means the ticked cards only.
+focus back on Filter (Esc in the name field closes only the field). What waits on you is in the **Decisions**
+tab at the top, not a filter. The word "selection" on the board means the ticked cards only.
 
 <p align="center"><img src="../../assets/screenshots/light-19-filter-menu.jpg" alt="The Filter menu: preset views with a line each, saved filters, and the Show and Projects sections" width="800"></p>
 
@@ -402,7 +401,7 @@ cards around it): the count and the summed estimate (and how many are hidden by 
 packing cannot be undone), **Label** and **Clear selection**. Shift+F10 on a card moves focus into the bar. Every
 action shows what changes before it is saved, and **Undo** stands for 30 seconds afterwards.
 
-**Decisions** (the tab next to Plans and Queue; the count is on **Waiting on you**, which opens it) is the owner's main view: everything that waits on
+**Decisions** (the tab next to Plans and Queue, with the count on it) is the owner's main view: everything that waits on
 the owner as one list, one card per decision, most impact first (minutes unlocked in focus step 1 first, then what
 the answer unlocks), grouped as **Decide** (owner questions), **Check** (QA), **Approve** (proposals) and **Unstick**
 (an old pick, or work running long). Each card has an impact line, the recommendation as the filled button, and the
@@ -429,7 +428,7 @@ their written order with the recommended one filled, and the same button words. 
 `lib/queueDecisions.js`, the same file `ravenseat decide` and `/ravenseat:decide` use, so the writes are the same commands (see
 [CLI parity](cli-parity.md)). "Flag for the orchestrator" on running work is `ravenseat block <id> other` with a fixed note.
 
-**Waiting on you** (the button at the top, which opens Decisions) counts what needs the owner: owner questions, proposals to approve,
+**The count on the Decisions tab** is what needs the owner: owner questions, proposals to approve,
 QA (done tasks with the label `visual` that wait for a manual check, `qa ok` / `qa deviation`) and what is stuck.
 A track whose agent stands still on a permission prompt gets a **NEEDS APPROVAL** card with the tool's name: answer the
 prompt in the Claude Code session that started the agent, and the card goes once the agent moves on. The Notification
@@ -882,7 +881,7 @@ tab it can, but there it gets no data from the board. The plugin's own script st
 
 When the queue has no task that is not done or cancelled, Flat and Project lanes show a first-run card instead of
 empty columns: 1. add work (say "add to the queue" in Claude Code, or `ravenseat add --file`), 2. start the queue with
-`/ravenseat:queue`, 3. answer questions in **Decisions** (**Waiting on you** at the top), plus a link to the help.
+`/ravenseat:queue`, 3. answer questions in **Decisions** (the tab at the top with the count), plus a link to the help.
 A queue that has never had a task also offers the demo board above it (see Demo mode).
 
 ## Demo mode
@@ -1084,7 +1083,7 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
   toggletips, see below), `api.js` (key, API calls, fetching, the warning dialog), `lazyParts.js` (a view in parts), `longlist.js` (above),
   `cards.js` (filters, search, the card), `draw.js` (the columns, the chain, the strip), `views.js` (Focus wiring,
   grouping, saved views), `menus.js` (help, project lanes, the Filter menu), `statistics.js`, `statsPrint.js` (Print report), `settings.js` (the
-  gear), `projectsGlance.js` (the Other projects list), `clients.js` (Settings > Other clients and the client choice on a task), `advReview.js` (the adversarial review: its section in Settings, the counter at the top and the last results under Checks), `securityAudit.js` (the last security audit on the Checks tab), `hooks.js` with `plugins.css` (the Plugins tab), `pluginPanels.js` (the panels of plugins in Statistics and on top of Flat), `pluginPages.js` (the plugins' own pages: menu, frame and message channel), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and the "Waiting on you" button), `checks.js` (the Checks tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
+  gear), `projectsGlance.js` (the Other projects list), `clients.js` (Settings > Other clients and the client choice on a task), `advReview.js` (the adversarial review: its section in Settings, the counter at the top and the last results under Checks), `securityAudit.js` (the last security audit on the Checks tab), `hooks.js` with `plugins.css` (the Plugins tab), `pluginPanels.js` (the panels of plugins in Statistics and on top of Flat), `pluginPages.js` (the plugins' own pages: menu, frame and message channel), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and its count), `checks.js` (the Checks tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
   `select.js` (multi-select and the selection bar), `bulk.js` (bulk dialog and undo), `interact.js` (writing, drag, keyboard), `top.js`
   (theme, gear sections, modules, view tabs), `cloud.js` (the Cloud view), `timeline.js` (the Timeline tab), `timelinemove.js` (the Timeline's drag for order), `route.js` (deep links and the count in the
   tab title), `keys.js` (the shortcuts and the `?` overview), `palette.js` (the Ctrl+K palette), `search.js` (the structured search's suggestions and hint), `learn.js` (the Learn coach) and `start.js` (update banner, logo and

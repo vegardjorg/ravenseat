@@ -1,0 +1,1 @@
+Fixed: the docs now say what the code does: six safety guards are always on, a green CI run on the tip counts over a red local run when the CI proof is on, a red quick run also reruns only its failing test files, and what waits on you is counted on the board's Decisions tab.

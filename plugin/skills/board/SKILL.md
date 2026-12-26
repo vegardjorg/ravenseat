@@ -21,8 +21,8 @@ key, and prints the link without it. Never look for the key, never pass `--key-f
 
    Add `--port <n>` only if the user asks for another port (default: `board.port` in `queue.config.json`, else 2000).
 3. Wait for the line `Opened the board in your browser.` and tell the user the board is open in their browser. If it
-   says it could not open a browser, pass that line on as it is. The key changes on every start; a tab with an old key
-   says "The key is old".
+   says it could not open a browser, pass that line on as it is. The key stays the same after a restart, unless `board.key` is
+   `session` or the key file was deleted; a tab with an old key says "The key is old".
 4. Tell the user in two short lines:
    - `ravenseat board open` opens the running board again (a closed tab, or another browser window), and `--task <id>` opens it on that card; the board runs
      while this Claude Code session runs; ask again, or run `/ravenseat:board`, to restart it;
