@@ -550,8 +550,11 @@ describe('RT-24, the printed state (RESUME-PROOF-1): a new session goes on from 
     // The new session takes the role with its first pulse (hook-context binds the session that ran it); from then on the
     // SessionStart hook injects the state. Before that it gives the owner's rules only.
     const file = path.join(p.folder, 'new-session.jsonl');
-    const call = { type: 'tool_use', name: 'Bash', input: { command: 'ravenseat orchestrator pulse' } };
-    fs.writeFileSync(file, jsonl([{ type: 'assistant', timestamp: at(), message: { content: [call] } }]));
+    // A session whose own transcript has the newest pulse is bound at a compaction too (BIND-KEEP-1), so the unbound one has
+    // run something else.
+    const ran = (command: string) =>
+      fs.writeFileSync(file, jsonl([{ type: 'assistant', timestamp: at(), message: { content: [{ type: 'tool_use', name: 'Bash', input: { command } }] } }]));
+    ran('git status');
     const session = { session_id: 'new-session', transcript_path: file, cwd: p.repo };
     const injected = async () => {
       const r = await script('hook-after-compact.mjs', JSON.stringify({ ...session, hook_event_name: 'SessionStart', source: 'compact' }));
@@ -561,6 +564,7 @@ describe('RT-24, the printed state (RESUME-PROOF-1): a new session goes on from 
     const unbound = await injected();
     expect(unbound).toContain('Not the bound orchestrator');
     expect(unbound).toContain(RULE);
+    ran('ravenseat orchestrator pulse');
     await ok('orchestrator', 'pulse', '--session', `new ${RUN_MARK}`);
     expect((await script('hook-context.mjs', JSON.stringify({ ...session, hook_event_name: 'UserPromptSubmit', prompt: 'go on' }))).code).toBe(0);
     const text = await injected();
