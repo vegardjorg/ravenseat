@@ -2398,6 +2398,26 @@ describe('FRICTION-2612: a constant PowerShell assignment without spaces on a tr
     for (const c of [`& ${D}env:CI=1`, `&${D}env:CI=1`, `. ${D}env:CI=1`, `${D}env:CI=1 a b`, `bash -c '${PUSHES}'`, `${D}env:CI=1; ${D}x status`]) expect(rule(c), c).toBe('deny unread-command');
     for (const c of [PUSHES, `${D}env:CI=1; ${RUN}`]) expect(rule(c, { tool: 'Bash' }), `Bash: ${c}`).toBe('deny unread-command');
   });
+  // Fix round 1 (M1): only constants that start the line count, so no operator, quote or runner can stand before one.
+  const HEAVY = 'raven' + 'seat heavy --now --';
+  it.each([
+    `&&&${D}x=1`, `&& &${D}x=1`, `echo a &&&${D}x=1`, `&\n${D}x=1`, `.\n${D}x=1`, `echo a | ${D}x=1`, `${D}x=1; &&&${D}x=1`, `${D}x=1 | more`, `${D}x=1 &`,
+  ])('fix round 1: %j is refused', (c) => {
+    expect(rule(c)).toBe('deny unread-command');
+  });
+  // With the queue rules on, unread-queue refuses these first; with them off only the unread-command rule is left.
+  const RELAXED = { agentGuard: { queueRules: false } };
+  it.each([`${HEAVY} ${D}x=1`, `${HEAVY} "${D}x=1"`, `${HEAVY} '${D}x'=1`, `${HEAVY} 'echo a; ${D}x=1; echo b'`, `${D}x=1; ${HEAVY} ${D}x=1`])(
+    'fix round 1: %j hands the value to a shell, so it is refused',
+    (c) => {
+      expect(rule(c)).toBe('deny unread-queue');
+      expect(rule(c, RELAXED)).toBe('deny unread-command');
+    },
+  );
+  it('fix round 1: constants at the start of the line pass, on lines of their own and before a heavy run', () => {
+    expect(rule(`${D}env:CI=1\r\n${D}x=2;\n${RUN}`)).toBe(null);
+    expect(rule(`${D}env:CI=1; ${HEAVY} ${RUN}`, RELAXED)).toBe(null);
+  });
   it('a push after the constant is held as before, on a track and in the main session', () => {
     const push = `${D}env:CI=1; git pu${'sh'} origin main`;
     expect(rule(push)).toBe('deny agent-push');
