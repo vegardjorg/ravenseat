@@ -181,14 +181,19 @@ function ghProblem(r) {
   return null;
 }
 
-/** The runs from `gh run list --json`, as a list (anything else: none). */
-function parseRuns(text) {
+/** The runs from `gh run list --json`, or null when the answer is not a list of runs (PUSH-RED-1: unread, never "no run"). */
+function readRuns(text) {
   try {
     const v = JSON.parse(String(text ?? ''));
-    return Array.isArray(v) ? v.filter(isObject) : [];
+    return Array.isArray(v) && v.every(isObject) ? v : null;
   } catch {
-    return [];
+    return null;
   }
+}
+
+/** readRuns for the watch, which asks again anyway: an answer it cannot read is no run yet. */
+function parseRuns(text) {
+  return readRuns(text) ?? [];
 }
 
 /**
@@ -417,6 +422,7 @@ module.exports = {
   runListArgs,
   repoOf,
   ghProblem,
+  readRuns,
   parseRuns,
   summarize,
   classify,

@@ -64,6 +64,8 @@ export function pushVerdict({ batch, cfg, folder, queue: given, health = 'unknow
     ...PB.blockedTexts({ external, behind, from: `${remote}/${base}`, to: base, mode: setup.mode, mergeHolds: PB.openMergeHolds(queue) }),
     ...(ciBlock ? [ciBlock.text] : []),
     ...(prepush.blocked ? [prepush.text] : []),
+    // PUSH-RED-1: in per-merge a known red run or an unreadable check record holds here as in push-check.
+    ...PB.pushHolds({ cfg, folder, tip: batch.tip, proof }),
   ];
   const fullGate = proof?.verdict ?? 'off';
   const deltaBase = proof?.deltaBase ?? null;
@@ -118,9 +120,9 @@ export function tracksData(ctx) {
     if (!BRANCH_PATTERN.test(branch)) return { exists: false, commits: 0, lastCommit: null };
     if (gitRead(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) == null)
       return { exists: false, commits: 0, lastCommit: null };
-    const commits = Number(String(gitRead(['rev-list', '--count', `${BASE}..${branch}`]) ?? '0').trim());
+    const commits = Number(String(gitRead(['rev-list', '--count', `${BASE}..${branch}`]) ?? 'NaN').trim());
     const last = commits > 0 ? String(gitRead(['log', '-1', '--format=%cI', branch]) ?? '').trim() : '';
-    return { exists: true, commits: commits || 0, lastCommit: last || null };
+    return { exists: true, commits: Number.isFinite(commits) ? commits : null, lastCommit: last || null };
   }
 
   // git status in a large repo takes time: read it again at most every minute.
@@ -480,24 +482,28 @@ export function tracksData(ctx) {
   function pushBatchNow() {
     try {
       const cfg = KK.config({ fresh: true });
-      if (Date.now() - pushBatchCache.time > 60_000) {
-        const from = `refs/remotes/${REMOTE}/${BASE}`;
-        const to = `refs/heads/${BASE}`;
-        const batch = PB.readBatch(gitRead, { from, to, prefix: BRANCH_PREFIX, withCommits: false });
-        pushBatchCache = { time: Date.now(), batch, ...pushFacts(from, to, batch, cfg) };
-      }
-      const { batch, external, behind, proof } = pushBatchCache;
-      // The state is asked for on every poll: the files are only read again when one of them, the push setup, the git
-      // facts or the minute (a merge hold ends by itself) changed.
       const folder = ctx.FOLDER;
       const stamp = (f) => {
         try {
-          return fs.statSync(path.join(folder, f)).mtimeMs;
+          return fs.statSync(path.resolve(folder, f)).mtimeMs;
         } catch {
           return 0; // error-ignored: a missing file has no time
         }
       };
-      const key = JSON.stringify([folder, pushBatchCache.time, cfg.push ?? null, Math.floor(Date.now() / 60_000), ...['queue.json', BH.CI_FILE, PE.FILE, 'base-health.json'].map(stamp)]);
+      // PUSH-RED-1: a new gate run (the evidence store or its run folder) is read at once, so a red one never waits a minute.
+      const GE = require('../../lib/gateEvidence.js');
+      const store = GE.storeFile(folder);
+      const evidence = [store, GE.runDir(store)].map(stamp).join();
+      if (Date.now() - pushBatchCache.time > 60_000 || pushBatchCache.evidence !== evidence) {
+        const from = `refs/remotes/${REMOTE}/${BASE}`;
+        const to = `refs/heads/${BASE}`;
+        const batch = PB.readBatch(gitRead, { from, to, prefix: BRANCH_PREFIX, withCommits: false });
+        pushBatchCache = { time: Date.now(), evidence, batch, ...pushFacts(from, to, batch, cfg) };
+      }
+      const { batch, external, behind, proof } = pushBatchCache;
+      // The state is asked for on every poll: the files are only read again when one of them, the push setup, the git
+      // facts or the minute (a merge hold ends by itself) changed.
+      const key = JSON.stringify([folder, pushBatchCache.time, evidence, cfg.push ?? null, Math.floor(Date.now() / 60_000), ...['queue.json', BH.CI_FILE, PE.FILE, 'base-health.json'].map(stamp)]);
       if (verdictCache.key === key) return verdictCache.value;
       // The health as push-check reads it: base-health.json's verdict for exactly the tip (red blocks).
       const health = batch?.tip ? BH.verdict(BH.readState(path.join(folder, 'base-health.json')), batch.tip) : 'unknown';

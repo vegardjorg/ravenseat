@@ -1050,6 +1050,55 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
     expect(proof([full(), delta()], git, { gates: { quick: cfg.gates.quick, full: [] } })).toMatchObject({ verdict: 'off' });
     expect(GE.deltaProofOn({})).toBe(true);
   });
+
+  // PUSH-RED-1: the parent's red full run is no run on the tip, but nothing has shown it fixed.
+  it('a red full run on a parent is a red signal until a full or delta run on top of it is green', () => {
+    const line = [B, M, A];
+    const git = gitWith([`M\t${T}`], { line });
+    const words = `the full gate run at ${A.slice(0, 7)}, 2 commit(s) before the tip, is red with no green full or delta run on top`;
+    const red = full({ exit: 1, failingFiles: [T] });
+    expect(proof([red], git)).toMatchObject({ verdict: 'missing', redSignals: [words] });
+    // A later quick green on the tip, a red delta run, or a delta run that did not run the failing file: still red.
+    const open: [string, unknown[]][] = [
+      ['a green quick run on the tip', [e({ sha: B, gates: cfg.gates.quick, setupHash: S })]],
+      ['a red delta run between', [delta({ sha: M, exit: 1 })]],
+      ['a delta run without the failing file', [delta({ sha: M, ranFiles: ['x/other.test.ts'] })]],
+      ['a green full run before the red one', []],
+    ];
+    for (const [name, more] of open) expect(proof([full({ sha: 'd'.repeat(40) }), red, ...more], git).redSignals, name).toEqual([words]);
+    // Green on top: a full run or a repairing delta run on the commit between, or on the tip.
+    const done: [string, unknown[]][] = [
+      ['a full run between', [full({ sha: M })]],
+      ['a delta run between', [delta({ sha: M })]],
+      ['a delta run on the tip', [delta()]],
+      ['a full run on the tip', [full({ sha: B })]],
+      ['a rerun of the red one', [full()]],
+    ];
+    for (const [name, more] of done) expect(proof([red, ...more], git).redSignals, name).toBeUndefined();
+    // A full run stopped by its time budget holds as a red one: only a quick run is excused (JAM-1).
+    expect(proof([full({ exit: 1, failed: cfg.gates.full, timedOut: true, timedOutGates: cfg.gates.full })], git).redSignals).toEqual([words]);
+    // With no red full run there is nothing to look for, and no check at all stays quiet.
+    for (const entries of [[], [full()]]) {
+      const p = proof(entries, gitWith([`M\t${T}`], { line: [] }));
+      expect(p.redSignals).toBeUndefined();
+      expect(p.unread).toBeUndefined();
+    }
+    // git cannot list the commits: the red run may be on one of them.
+    expect(proof([red], gitWith([], { line: [] }))).toMatchObject({ verdict: 'missing', unread: 'the commits before bbbbbbb' });
+    expect(proof([red], null)).toMatchObject({ verdict: 'missing', unread: 'the commits before bbbbbbb' });
+  });
+
+  it('a red run recorded after the green proof of the tip is a red signal; one the proof came after is not', () => {
+    const git = gitWith([`M\t${T}`]);
+    const quick = e({ sha: B, gates: cfg.gates.quick, setupHash: S, exit: 1 });
+    const words = ['the quick gate run on bbbbbbb is red'];
+    expect(proof([full({ sha: B }), quick], git)).toMatchObject({ verdict: 'green', proof: 'full', redSignals: words });
+    expect(proof([full(), delta(), quick], git)).toMatchObject({ verdict: 'green', proof: 'delta', redSignals: words });
+    // Only docs since: the green full run is on the parent, so the red run on the tip is the newer word.
+    expect(proof([full(), quick], gitWith(['M\tREADME.md']))).toMatchObject({ verdict: 'green', proof: 'delta', redSignals: words });
+    expect(proof([quick, full({ sha: B })], git).redSignals).toBeUndefined();
+    expect(proof([full(), quick, delta()], git).redSignals).toBeUndefined();
+  });
 });
 
 describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, push.ciProof)', () => {
@@ -1119,7 +1168,8 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
     expect(why(ghWith([run(), run({ databaseId: 9, conclusion: 'failure' })]))).toMatch(/is failure/);
     // A run of another workflow whose run name (a run-name can hold a commit title) equals the configured name: not it.
     expect(why(ghWith([run({ workflowName: 'Deploy', name: 'CI' })]))).toMatch(/no push run of CI/);
-    expect(why(ghWith('not json'))).toMatch(/no push run of CI/);
+    // PUSH-RED-1: an answer that is no list of runs says nothing, so it is not "no run".
+    for (const text of ['not json', '', '{}', 'null', '[1]']) expect(why(ghWith(text)), text).toBe('gh run list gave an answer that is not a list of runs');
     expect(why(ghWith([], { missing: true, code: null }))).toMatch(/gh \(the GitHub CLI\) was not found/);
     expect(why(ghWith([], { code: 4 }))).toMatch(/gh is not logged in/);
     expect(why(ghWith([], { code: 1 }))).toMatch(/gh run list failed \(exit 1\)/);
@@ -1242,9 +1292,18 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
   it('every red signal on the tip comes with a missing proof, and per-merge asks on each of them', () => {
     const red = (x: Record<string, unknown>) => e({ sha: B, setupHash: S, exit: 1, ...x });
     const quick = red({ kind: 'quick', gates: cfg.gates.quick });
+    // Entries as gates.mjs records them: `failed` names every command that is not green, also the stopped ones, and a
+    // command not started after a stall; exit 1, or 3 when nothing but a stall failed.
+    const [LINT, UNIT] = ['npm run lint', 'npm run test:quick'];
+    const stop = (x: Record<string, unknown> = {}) =>
+      red({ kind: 'quick', gates: [LINT, UNIT], failed: [UNIT], timedOut: true, timedOutGates: [UNIT], ...x });
     const fail = { conclusion: 'failure' };
     const none = ghWith([]);
     const signals: [string, unknown[], unknown, string][] = [
+      ['a red quick run, then one stopped at the time budget', [red({ kind: 'quick', gates: [LINT, UNIT], failed: [UNIT] }), stop()], none, 'the quick gate run on bbbbbbb is red'],
+      ['a quick run red before the time budget stopped it', [stop({ failed: [LINT, UNIT] })], none, 'the quick gate run on bbbbbbb is red'],
+      ['a delta run stopped at the time budget', [stop({ kind: 'delta', base: A })], none, 'the delta run on bbbbbbb is red'],
+      ['a full run of other commands stopped at the time budget', [stop({ kind: 'full' })], none, 'a full gate run (other gates, or uncommitted changes) on bbbbbbb is red'],
       ['a delta run', [red({ kind: 'delta', base: A, gates: cfg.gates.quick })], none, 'the delta run on bbbbbbb is red'],
       ['a quick run', [quick], none, 'the quick gate run on bbbbbbb is red'],
       ['a full run under another setup', [red({ kind: 'full', gates: ['npm test'], setupHash: GE.setupHash({ full: ['old'] }) })], none, 'a full gate run (other gates, or uncommitted changes) on bbbbbbb is red'],
@@ -1271,6 +1330,12 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
       ['another commit', [{ ...quick, sha: A }], ghWith([run({ headSha: A, ...fail })])],
       ['a green rerun', [quick, e({ kind: 'quick', sha: B, gates: cfg.gates.quick, setupHash: S })], none],
       ['a skipped CI run', [], ghWith([run({ conclusion: 'skipped' })])],
+      // JAM-1: a quick run stopped only by its time budget is unverified, not red (a staged merge lands on such a run).
+      ['a quick run stopped only by its time budget', [stop()], none],
+      ['a stalled quick run', [stop({ exit: 3, failed: [LINT, UNIT], timedOutGates: [LINT], notStarted: [UNIT] })], none],
+      // PUSH-RED-1: what receive writes for a gate that never ran (cli/merge/receiveChecks.mjs) is no red run.
+      ['a deferred gate', [{ id: 'def-1', writer: GE.WRITER, sha: B, kind: 'deferred', state: 'deferred', ok: null, ran: false }], none],
+      ['a gate wait that gave up', [{ id: 'wgu-1', writer: GE.WRITER, sha: B, kind: 'wait-gave-up', state: 'timeout', ok: null, ran: false }], none],
     ];
     for (const [name, entries, gh] of quiet) {
       const p = proof(entries, gh);
@@ -1281,6 +1346,19 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
     const dark = proof([], ghWith([], { code: 1 }));
     expect(dark).toMatchObject({ verdict: 'missing', unread: 'the CI runs' });
     expect(ask(dark)).toMatch(/^the CI runs could not be read, so a red check may be hidden; /);
+    expect(proof([], ghWith('<html>'))).toMatchObject({ verdict: 'missing', unread: 'the CI runs' });
+    // PUSH-RED-1: no full gate set up means none is required, not that a red run is fine. The verdict stays "off".
+    const noFull = { ...cfg, gates: { quick: cfg.gates.quick, full: [] } };
+    const local = proof([quick], none, noFull);
+    expect(local).toMatchObject({ verdict: 'off', redSignals: ['the quick gate run on bbbbbbb is red'] });
+    expect(ask(local)).toBe('the quick gate run on bbbbbbb is red; push anyway?');
+    expect(proof([], ghWith([run(fail)]), noFull)).toMatchObject({ verdict: 'off', redSignals: ['the CI run CI on bbbbbbb is red'] });
+    const darkOff = proof([], ghWith([], { code: 1 }), noFull);
+    expect(darkOff).toMatchObject({ verdict: 'off', unread: 'the CI runs' });
+    expect(ask(darkOff)).toBe('the CI runs could not be read, so a red check may be hidden; push anyway?');
+    const quietOff = proof([], none, noFull);
+    expect(quietOff.redSignals).toBeUndefined();
+    expect(ask(quietOff)).toBeNull();
   });
 
   it('the settings rows: off by default, turning it on weakens the push check and needs the confirmation', () => {

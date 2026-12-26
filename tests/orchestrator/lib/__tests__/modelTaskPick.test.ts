@@ -292,6 +292,7 @@ describe('the open card follows the task (board/panel.js, api.js and edit.js tog
     const server = {
       version: 'v1',
       run: { model: null as string | null, effort: null as string | null },
+      branch: undefined as { name: string; exists: boolean; commits: number | null } | undefined,
       down: false,
       stateDown: false,
       hold: null as Promise<void> | null,
@@ -299,7 +300,7 @@ describe('the open card follows the task (board/panel.js, api.js and edit.js tog
     const fetched: string[] = [];
     const sent: any[] = [];
     const answer = () => ({
-      mission: { text: 'Do it.' }, description: null,
+      mission: { text: 'Do it.' }, description: null, branch: server.branch,
       run: { ...server.run, models: ['opus', 'sonnet'], efforts: ['low', 'medium', 'high', 'max'], text: `Model ${server.run.model}, effort ${server.run.effort}` },
     });
     const api = async (url: string, body: any) => {
@@ -356,6 +357,8 @@ describe('the open card follows the task (board/panel.js, api.js and edit.js tog
         byId(id).fire(byId(id).tag === 'select' ? 'change' : 'input');
       },
       save: () => (panel.find((n: Node) => n.tag === 'form').fire('submit'), settle()),
+      /** All the text of the drawn card. */
+      drawn: () => String(panel.textContent),
       /** The text next to "Runs with" in the drawn card, or null when the line is not there. */
       runsWith: () => {
         const list = panel.find((n: Node) => n.className === 'facts panel-finish')?.kids ?? [];
@@ -379,6 +382,18 @@ describe('the open card follows the task (board/panel.js, api.js and edit.js tog
     await p.open();
     expect(p.fetched).toHaveLength(2);
     expect(p.runsWith()).toBe('Model haiku, effort null');
+  });
+
+  it('the Branch line gives the commit count, or says "commits not counted" when git could not count', async () => {
+    const p = page();
+    p.server.branch = { name: 'queue/A', exists: true, commits: 2 };
+    await p.update();
+    await p.open();
+    expect(p.drawn()).toContain('queue/A: 2 commit(s) ahead main');
+    p.server.branch.commits = null;
+    await p.open();
+    expect(p.drawn()).toContain('queue/A: commits not counted');
+    expect(p.drawn()).not.toContain('null commit');
   });
 
   it('after Save the open card has the new line, and the form opens with the saved choice', async () => {

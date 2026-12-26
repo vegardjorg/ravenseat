@@ -858,6 +858,10 @@ describe('assess: actions', () => {
     expect(
       V.assess(queue, { type: 'release', id: 'P' }, { branches: { 'queue/P': { commits: 0 } } }),
     ).toEqual([]);
+    // A count git could not make (null) is no "no commits".
+    expect(
+      V.assess(queue, { type: 'release', id: 'P' }, { branches: { 'queue/P': { commits: null } } } as never),
+    ).toEqual([{ level: 'warning', text: 'Branch queue/P: commits not counted. Any it has will be left behind.' }]);
   });
 
   it('8. pick: info when an orchestrator is active and when the task has migrations', () => {

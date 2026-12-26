@@ -187,10 +187,20 @@ const LINT_FILES = /\.[cm]?[jt]sx?$/i;
 const LINT_TIMEOUT_MS = 120_000;
 const LINT_LINES = 12;
 
-/** The project's own eslint on `files`, without a shell: spawnSync's { status, stdout, stderr, error }. */
-function runEslint(files) {
+/** The last line of a stop where a WIRE line is at fault. */
+const FIX_LINE = 'Fix the line, apply by hand and close with --commit.';
+
+/** A spawnSync with the scrubbed environment of track code, as the gates have (lib/gateEnv.js): no token, no evidence store. */
+const scrubbedSpawn = (env, spawn) =>
+  require('./lib/gateEnv.js').trackCodeSpawn(env, { storeFile: require('./lib/gateEvidence.js').storeFile(FOLDER), root: CONFIG.root, spawn });
+
+/**
+ * The project's own eslint on `files`, without a shell: spawnSync's { status, stdout, stderr, error }. It reads text a
+ * track wrote, so it runs scrubbed.
+ */
+export function runEslint(files, { env = process.env, spawn = spawnSync } = {}) {
   const bin = path.join(GIT_ROOT, 'node_modules', 'eslint', 'bin', 'eslint.js');
-  return spawnSync(process.execPath, [bin, '--format', 'json', '--', ...files], {
+  return scrubbedSpawn(env, spawn)(process.execPath, [bin, '--format', 'json', '--', ...files], {
     cwd: GIT_ROOT, encoding: 'utf8', timeout: LINT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, windowsHide: true,
   });
 }
@@ -198,7 +208,8 @@ function runEslint(files) {
 /**
  * WIRING-LINT-1 (FR-153): eslint on the files a wiring apply just wrote, before the commit. Null when it is clean, when no
  * file is one eslint reads, or when the project has no eslint; else the text to print, each error with the W ids on its
- * file. An eslint that could not run or finish is a problem too (fail closed: nothing unchecked is committed).
+ * file, and what to do as its last line. An eslint that could not run or finish is a problem too (fail closed: nothing
+ * unchecked is committed), but then the text says to run it again, not to fix a line.
  * @param {{ items: { id: string, file: string }[], files: string[], exists?: (rel: string) => boolean, run?: (files: string[]) => object }} x
  * @returns {string|null}
  */
@@ -219,21 +230,17 @@ export function lintProblem({ items, files, exists = (rel) => fs.existsSync(path
   } catch {
     lines = []; // error-ignored: no report to read, said below with eslint's own words
   }
-  if (lines.length) return [...lines.slice(0, LINT_LINES), ...(lines.length > LINT_LINES ? [`and ${lines.length - LINT_LINES} more`] : [])].join('\n');
+  if (lines.length) return [...lines.slice(0, LINT_LINES), ...(lines.length > LINT_LINES ? [`and ${lines.length - LINT_LINES} more`] : []), FIX_LINE].join('\n');
   const why = r.error?.message || String(r.stderr ?? '').trim().split(/\r?\n/).slice(0, 3).join(' ') || `exit ${r.status}`;
-  return `${items.map((x) => x.id).join(',')}: eslint could not check ${code.join(', ')}: ${why}`;
+  return `${items.map((x) => x.id).join(',')}: eslint could not check ${code.join(', ')}: ${why}\nSettle what stops eslint, then run --apply again.`;
 }
-
-/** The last line of a stop where a WIRE line is at fault. */
-const FIX_LINE = 'Fix the line, apply by hand and close with --commit.';
 
 /**
  * One precheck command through a shell in the repo, its whole tree ended at the time limit (lib/treeRun.js). It reads
- * text a track wrote, so it gets the scrubbed environment of track code, as the gates do (lib/gateEnv.js).
+ * text a track wrote, so it runs scrubbed, as eslint above.
  */
-export function runPrecheck(command, { timeoutMs, env = process.env, spawn }) {
-  const scrubbed = require('./lib/gateEnv.js').trackCodeSpawn(env, { storeFile: require('./lib/gateEvidence.js').storeFile(FOLDER), root: CONFIG.root, spawn });
-  return require('./lib/treeRun.js').runBounded(command, { cwd: GIT_ROOT, timeoutMs, spawn: scrubbed });
+export function runPrecheckCommand(command, { timeoutMs, env = process.env, spawn }) {
+  return require('./lib/treeRun.js').runBounded(command, { cwd: GIT_ROOT, timeoutMs, spawn: scrubbedSpawn(env, spawn) });
 }
 
 /**
@@ -244,7 +251,7 @@ export function runPrecheck(command, { timeoutMs, env = process.env, spawn }) {
  * @param {{ items: { id: string }[], files: string[], gates?: object, run?: (command: string, o: { timeoutMs: number }) => object, now?: () => number }} x
  * @returns {string|null}
  */
-export function precheckProblem({ items, files, gates = CONFIG.gates, run = runPrecheck, now = Date.now }) {
+export function precheckProblem({ items, files, gates = CONFIG.gates, run = runPrecheckCommand, now = Date.now }) {
   if (!Array.isArray(gates?.precheck)) return null;
   const PC = require('./lib/gatePrecheck.js');
   const ids = items.map((x) => x.id).join(',');
@@ -314,7 +321,7 @@ function apply(id, itemIds) {
   let failed = 'lint is not clean';
   const check = () => {
     const lint = lintProblem({ items: applied, files });
-    if (lint) return `${lint}\n${FIX_LINE}`;
+    if (lint) return lint;
     failed = 'the precheck is not green';
     return precheckProblem({ items: applied, files });
   };

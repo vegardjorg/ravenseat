@@ -24,7 +24,7 @@ const SC = require('../../../../plugin/scripts/orchestrator/lib/startChecks') as
   ownershipProseLine: (t: object) => string | null;
   ownsProtectedLine: (id: string, file: string) => string;
   namesProtectedLine: (id: string, file: string) => string;
-  namedProtectedLine: (id: string, files: string[]) => string;
+  namedProtectedNote: (id: string, files: string[]) => string;
 };
 const V = require('../../../../plugin/scripts/orchestrator/lib/logic/validate') as { parkedDependencyWarnings: (t: object, tasks: object[]) => string[] };
 const Z = require('../../../../plugin/scripts/orchestrator/lib/catalogZones') as { noteLine: (id: string, hits: object[]) => string | null };
@@ -209,7 +209,7 @@ describe('foldWarnings: one line per task after an add', () => {
     ['task links', TL.warningLine([{ id: 'A', plan: 'PL-9', problems: [{ kind: 'plan', id: 'PL-9' }, { kind: 'plan', id: 'PL-8' }] }]), ['plan PL-9', 'plan PL-8']],
     ['a protected path, owned', SC.ownsProtectedLine('A', deep), [deep]],
     ['a protected path, named', SC.namesProtectedLine('A', deep), [deep]],
-    ['protected files, named', SC.namedProtectedLine('A', ['.github/workflows/ci.yml', deep]), ['.github/workflows/ci.yml', deep]],
+    ['protected files, named', SC.namedProtectedNote('A', ['.github/workflows/ci.yml', deep]), ['.github/workflows/ci.yml', deep]],
     ['a parked dependency', V.parkedDependencyWarnings(up({ depends_on: ['B-1'] }), [up({ id: 'B-1', depends_on: ['C-3'] }), up({ id: 'C-3', depends_on: ['P-2'] }), up({ id: 'P-2', parked: { at: '2026-12-01T00:00:00.000Z', by: 'owner', reason: 'after the release' } })])[0], ['B-1', 'P-2', 'C-3']],
     ['a sensitive zone', Z.noteLine('A', [{ id: 'D-0001', title: 'Sign-in', why: 'files', detail: deep, reason: 'session code.' }]), ['D-0001', deep]],
     ['acceptance criteria', CL.lintLine(task(), [{ rule: 'AC3', items: [1], detail: '10 parts, split it' }, { rule: 'AC2', items: [1, 3], detail: 'end with (test) or (cmd: <command>)' }]), ['acceptance criteria: A1 fails AC3; A1, A3 fail AC2; ']],

@@ -14,7 +14,8 @@
 // or DP-5's CI proof with push.ciProof on: every workflow in push.ciProofWorkflows already finished green on exactly the tip,
 // read with one `gh run list`, never waited for; QUEUE_CI_GH replaces gh in the tests, as for --watch-ci)
 // and a verdict line: READY, NOT YET (n of minTasks), BLOCKED (base red, no green full gate on the tip while gates.full
-// is set up, external commits, or the remote is ahead), LARGE (over warnTasks: the state only)
+// is set up, external commits, or the remote is ahead; in push mode per-merge a missing full gate is fine, but a red run
+// known on the tip or a full run red before it, or a check record that cannot be read, is not), LARGE (over warnTasks: the state only)
 // or NOTHING. In push mode "threshold" the orchestrator may push on READY or LARGE by itself, never on BLOCKED; in mode
 // "owner" (the default) only on the owner's word. The verdict does not change the exit code.
 //
@@ -222,7 +223,8 @@ const AUTO_PUSH_STATE = AUTO_PUSH.readStatus(dataFolder());
 const AUTO_PUSH_LINE = AUTO_PUSH.statusLineOf(AUTO_PUSH_STATE);
 const blocked = [
   ...PB.blockedTexts({ external: plan.externalOnes.length, behind: back, from: FROM, to: TO, mode: SETUP.mode, mergeHolds }),
-  // JAM-2: a red CI stops the push (not the merges) until its fix task is merged or a newer run is green.
+  // JAM-2: a red CI stops the push (not the merges) until its fix task is merged or a newer run is green. PUSH-RED-1: so
+  // does every other known red run in mode per-merge.
   ...STOPS.texts,
 ];
 // dp1 r1 #9: when only the delta run is missing, BLOCKED names `gates --delta` (PROOF.deltaBase).

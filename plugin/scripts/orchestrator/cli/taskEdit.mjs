@@ -328,16 +328,19 @@ export function cmdSet() {
   if (reviewOff) console.error(reviewOff);
   if (unproven) {
     const info = branchInfo(unproven.branch);
-    const why = info.exists && info.commits
-      ? `branch ${unproven.branch} has ${info.commits} commit(s) that are not in ${CONFIG.baseBranch}: nothing of it was merged`
-      : !unproven.started
-        ? 'the queue never started it and no branch holds work for it'
-        : null;
+    const uncounted = info.exists && info.commits === null; // git could not count: the branch may hold work
+    const why = uncounted
+      ? `commits not counted on branch ${unproven.branch} (git could not count them), so some may not be in ${CONFIG.baseBranch}`
+      : info.exists && info.commits
+        ? `branch ${unproven.branch} has ${info.commits} commit(s) that are not in ${CONFIG.baseBranch}: nothing of it was merged`
+        : !unproven.started
+          ? 'the queue never started it and no branch holds work for it'
+          : null;
     if (why) {
       const freed = unproven.freed.length ? ` ${unproven.freed.join(', ')} wait(s) on it and can start now.` : '';
       console.error(
         `WARNING: ${id} is set done by hand, but ${why}.${freed} ` +
-          `If the work is not really done: ${CLI} set ${id} ${info.exists && info.commits ? 'review, then ' + CLI + ' merge ' + id : 'waiting'}.`,
+          `If the work is not really done: ${CLI} set ${id} ${uncounted || (info.exists && info.commits) ? 'review, then ' + CLI + ' merge ' + id : 'waiting'}.`,
       );
     }
   }
@@ -361,9 +364,12 @@ export function cmdSet() {
       const worktrees = G.readWorktrees(git);
       const holders = G.worktreesOfBranch(worktrees, (x, y) => git(['merge-base', '--is-ancestor', x, y]) != null, branch, CONFIG.baseBranch);
       const holder = holders.length ? holders.map((w) => w.path).join(', ') : null;
+      const uncounted = info.commits === null; // git could not count: said, never read as no commits
+      const has = uncounted ? ', commits not counted (some may not be merged)' : info.commits ? ` with ${info.commits} commit(s) that are not merged` : '';
+      const goes = uncounted ? ' (any commits on it go with it)' : info.commits ? ' (the commits go with it)' : '';
       console.log(
-        `Left behind: branch ${branch}${info.commits ? ` with ${info.commits} commit(s) that are not merged` : ''}${holder ? `, worktree ${holder}` : ''}. ` +
-          `To drop it: ${holder ? `${CLI} cleanup-worktree ${branch} --abandon --execute (the branch stays), then ` : ''}git branch -D ${branch}${info.commits ? ' (the commits go with it)' : ''}.`,
+        `Left behind: branch ${branch}${has}${holder ? `, worktree ${holder}` : ''}. ` +
+          `To drop it: ${holder ? `${CLI} cleanup-worktree ${branch} --abandon --execute (the branch stays), then ` : ''}git branch -D ${branch}${goes}.`,
       );
     }
   }

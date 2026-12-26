@@ -796,7 +796,7 @@ export function cmdAdd() {
     const named = fq ? null : PR.missionNamesProtected(n, protectedPaths);
     if (named) warned.push(sc().namesProtectedLine(n.id, named));
     // The checks before a task starts (PS-1..3, lib/startChecks.js): named paths it does not own, empty ownership on
-    // K/D/D+, a D/D+ without a size. Warnings only; start and fill say them again. The protected path has its own line.
+    // K/D/D+, a D/D+ without a size. Warnings only; start says them again. The protected path has its own line.
     // Not for a track's proposal: a track needs only id, title and mission, and the owner decides the rest on approval;
     // the lines come at the start, where the orchestrator reads them.
     // OF-1 (FR-40): a task with no owned_files gets ONE line with what happens later and the fix; it replaces the
@@ -1014,7 +1014,7 @@ function filesGrantLines(fq) {
   for (const r of fq.refused ?? []) out.push(`NOT GRANTED: ${fq.id} names ${r.path} (${r.reason}).`);
   // GRANT-TIER-1: no question at add. A word that is no file, and a protected file the mission only names.
   for (const w of fq.words ?? []) out.push(`NOTE: ${fq.id} mentions ${w}; not a file, no question.`);
-  if (fq.namedProtected?.length) out.push(sc().namedProtectedLine(fq.id, fq.namedProtected));
+  if (fq.namedProtected?.length) out.push(sc().namedProtectedNote(fq.id, fq.namedProtected));
   return out;
 }
 

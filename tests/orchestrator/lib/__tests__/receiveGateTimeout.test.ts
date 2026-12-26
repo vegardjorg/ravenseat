@@ -67,6 +67,10 @@ describe('commitCount: a count git could not make is null, never 0', () => {
     expect(commitCount('12\n')).toBe(12);
     for (const bad of [null, undefined, '', ' ', 'fatal: bad object', '-1', '1.5']) expect(commitCount(bad), String(bad)).toBeNull();
   });
+  it('commitsText: the count, or "commits not counted" for null, never "null commit(s)"', async () => {
+    const { commitsText } = await import('../../../../plugin/scripts/orchestrator/cli/context.mjs');
+    expect([0, 3, null].map(commitsText)).toEqual(['0 commit(s)', '3 commit(s)', 'commits not counted']);
+  });
 });
 
 // The probe's pick line is scripts/test-changed.mjs's own (this repository's, next to these tests): a change to its
