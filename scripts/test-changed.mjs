@@ -2476,9 +2476,11 @@ export function commandMap(queueText) {
   const unmapped = new Set();
   const start = queueText.search(/\bif \(command === /);
   if (start < 0) return { map, unmapped, ok: false };
-  const branches = queueText.slice(start).split(/\}\s*else\s+if\s*\(|\}\s*else\s*\{/);
+  // A top-level `if (` starts a new chain: the step before the command branches (UPGRADE-AUTO-1) is no part of the first.
+  const branches = queueText.slice(start).split(/\}\s*else\s+if\s*\(|\}\s*else\s*\{|^if\s*\(/m);
   for (const b of branches) {
-    const words = [...b.matchAll(/command\s*===\s*'([\w-]+)'/g)].map((m) => m[1]);
+    const lists = [...b.matchAll(/\[([^\]]*)\]\.includes\(command\)/g)].flatMap((m) => [...m[1].matchAll(/'([\w-]+)'/g)]);
+    const words = [...b.matchAll(/command\s*===\s*'([\w-]+)'/g), ...lists].map((m) => m[1]);
     const mods = [...b.matchAll(/import\(\s*'\.\/(cli\/[\w-]+\.mjs)'\s*\)/g)].map((m) => `${ORCH}/${m[1]}`);
     for (const mod of mods) {
       if (!words.length) unmapped.add(mod);

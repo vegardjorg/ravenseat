@@ -2522,7 +2522,7 @@
           "default": null
         },
         "prepushRequired": {
-          "description": "Require a proof run on the tip before a push. With push.prepush set, a plain push of the base is BLOCKED until the tip has a green full gate; a delta proof or, with CI proof on, a green CI run counts too. With CI proof on and no gates.full, a green `ravenseat prepush` on the tip is what is needed. Off, or with no push.prepush: a missing full gate or pre-push run blocks nothing, in any push mode. A red full gate still does.",
+          "description": "Require a proof run on the tip before a push. With push.prepush set, a plain push of the base is BLOCKED until the tip has a green full gate; a delta proof or, with CI proof on, a green CI run counts too. With CI proof on and no gates.full, a green `ravenseat prepush` on the tip is what is needed. Off: a missing full gate or pre-push run blocks nothing, in any push mode (the same with no push.prepush). A red full gate still does.",
           "default": true,
           "type": "boolean"
         },

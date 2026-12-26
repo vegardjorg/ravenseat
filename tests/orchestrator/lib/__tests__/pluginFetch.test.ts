@@ -1126,10 +1126,10 @@ describe('private files in a source folder', () => {
     for (const f of PRIVATE) expect(line, f).toContain(f);
   });
 
-  it('are the ones a track may not add to its task, the password files of git and PostgreSQL, and x.env', () => {
+  it('are the ones a track may not add to its task, and x.env', () => {
     const task = { id: 'A-1', status: 'running', owned_files: [] };
     const refused = (f: string) => addFilesPlan(task, [f], { tasks: [task], protectedPaths: [] }).refused.some((x: Any) => /secrets, env or key file/.test(x.reason));
-    expect(PRIVATE.filter((f) => !refused(f))).toEqual(['.git-credentials', '.pgpass', 'prod.env']);
+    expect(PRIVATE.filter((f) => !refused(f))).toEqual(['prod.env']);
     expect(PLAIN.filter(refused)).toEqual([]);
   });
 });

@@ -533,7 +533,8 @@ describe('the parts', () => {
     expect([...unmapped]).toEqual([`${O}/cli/pluginCommand.mjs`]);
     // merge also loads cli/pulseCheck.mjs: the JAM-9d stuck-sweep piggyback branch (merge --plan) comes before the
     // command branches since HOTFIX-1211, and it is a real dependency of the merge command.
-    expect([...map.get('merge')].sort()).toEqual([`${O}/cli/merge.mjs`, `${O}/cli/pulseCheck.mjs`]);
+    // cli/update.mjs too: UPGRADE-AUTO-1 runs setup --upgrade after the first merge that follows a plugin update.
+    expect([...map.get('merge')].sort()).toEqual([`${O}/cli/merge.mjs`, `${O}/cli/pulseCheck.mjs`, `${O}/cli/update.mjs`]);
     expect([...map.get('wiring')]).toEqual([`${O}/cli/wiring.mjs`]);
     // every import('./cli/x.mjs') in the file is in the map, or is the catch-all above
     const imported = new Set([...text.matchAll(/import\('\.\/(cli\/[\w-]+\.mjs)'\)/g)].map((m) => `${O}/${m[1]}`));

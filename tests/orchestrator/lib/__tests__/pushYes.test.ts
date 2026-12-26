@@ -378,11 +378,12 @@ describe('acceptance 4: a yes that answers no push question is still held', () =
         if (!broken) fs.writeFileSync(spent, 'a file where the folder goes');
         broken = true;
       };
-      // A tag push has no later check to hook into: the folder breaks when it is asked for the second time, to record.
+      // A tag push has no later check to hook into: the folder breaks when it is asked for the third time, to record (the
+      // first two read: the owner record rule and the yes itself).
       let asked = 0;
       const dataFolder = () => {
         asked += 1;
-        if (asked === 2) beforeRecord();
+        if (asked === 3) beforeRecord();
         return c.dir;
       };
       const r = await c.push(command, command === TAG ? { dataFolder } : { beforeRecord });

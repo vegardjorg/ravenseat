@@ -1368,7 +1368,8 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
         JSON.stringify({
           session_id: sessionId,
           source,
-          transcript_path: transcript(120_000, true, compactions),
+          // BIND-KEEP-1: a session whose own transcript has the newest pulse takes the role, so only s1 has run one.
+          transcript_path: transcript(120_000, sessionId === 's1', compactions),
           ...extra,
         }),
       );

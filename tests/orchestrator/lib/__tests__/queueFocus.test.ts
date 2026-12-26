@@ -978,7 +978,7 @@ describe('queue.mjs: a dependency on a parked task at add, edit and park (PARK-D
     expect(taskIn('EX-4')?.depends_on).toEqual(['EX-1']);
     const lines = warningLines(added.out);
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/EX-4 depends on EX-1, which waits on the parked task EX-1 \(parked: blocked 3 tasks\)/);
+    expect(lines[0]).toMatch(/^WARNING: EX-4: .*depends on EX-1, which waits on the parked task EX-1 \(parked: blocked 3 tasks\)/);
     expect(lines[0]).toMatch(/ravenseat continue EX-1/);
   });
 
