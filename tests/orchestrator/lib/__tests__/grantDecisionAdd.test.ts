@@ -96,7 +96,7 @@ describe('call site: add (cli/tasks.mjs registerFilesQuestions, queue.mjs)', () 
   it('GRANT-TIER-1: a mission word that is no file (docs, Plugin, Gemfile) never becomes an owner question', () => {
     const q = setup();
     const out = q.add({ id: 'GF-6', owned_files: ['src/a.js'], mission: 'Update docs and the Plugin notes, and mention the Gemfile.' });
-    expect(out).toMatch(/NOTE: GF-6 mentions Gemfile; not a file, no question\./);
+    expect(out).toMatch(/^WARNING: GF-6: 2 warnings: mentions Gemfile;/m);
     expect(out).not.toMatch(/OWNER QUESTION/);
     expect(q.queue().question?.['Q-GF-6-FILES']).toBeUndefined();
     const t = q.queue().tasks.find((x: Task) => x.id === 'GF-6');

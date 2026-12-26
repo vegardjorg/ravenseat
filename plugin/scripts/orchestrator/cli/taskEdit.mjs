@@ -758,25 +758,67 @@ function shortShared(line) {
 
 /** newWarnings against <data folder>/edit-warned.json, which then holds this edit. No or unreadable record: all shown. */
 function rememberWarnings(id, warned) {
-  const file = path.join(FOLDER, EDIT_WARNED_FILE);
-  let all = {};
-  try {
-    const j = require('./lib/stateFile.js').parseJson(fs.readFileSync(file, 'utf8'));
-    if (j && typeof j === 'object' && !Array.isArray(j)) all = j;
-  } catch {
-    all = {}; // error-ignored: no memory, so every warning is shown
-  }
+  const all = readWarned();
   const before = Object.hasOwn(all, id) && all[id] && typeof all[id] === 'object' ? all[id] : {};
   const r = newWarnings(warned, before);
-  if (!Object.keys(warned).length) return r;
-  try {
-    delete all[id];
-    const next = Object.fromEntries([...Object.entries(all), [id, r.keep]].slice(-EDIT_WARNED_TASKS));
-    require('./lib/store/fileBackend.js').writeText(file, `${JSON.stringify(next)}\n`);
-  } catch {
-    // error-ignored: the warnings are shown again at the next edit
-  }
+  if (Object.keys(warned).length) writeWarned(all, { [id]: r.keep });
   return r;
+}
+
+/** The whole record in <data folder>/edit-warned.json; {} when there is none or it cannot be read. */
+function readWarned() {
+  try {
+    const j = require('./lib/stateFile.js').parseJson(fs.readFileSync(path.join(FOLDER, EDIT_WARNED_FILE), 'utf8'));
+    return j && typeof j === 'object' && !Array.isArray(j) ? j : {};
+  } catch {
+    return {}; // error-ignored: no memory, so every warning is shown
+  }
+}
+
+/** Writes the record with these tasks' entries replaced and put last (the newest EDIT_WARNED_TASKS are kept). */
+function writeWarned(all, entries) {
+  try {
+    const old = Object.entries(all).filter(([id]) => !Object.hasOwn(entries, id));
+    const next = Object.fromEntries([...old, ...Object.entries(entries)].slice(-EDIT_WARNED_TASKS));
+    require('./lib/store/fileBackend.js').writeText(path.join(FOLDER, EDIT_WARNED_FILE), `${JSON.stringify(next)}\n`);
+  } catch {
+    // error-ignored: the warnings are shown again at the next edit or fill
+  }
+}
+
+/**
+ * ADD-ONE-LINE-1: what `add` said about its tasks, in the same record: `add` holds the full text of the warnings it said
+ * on one line (add --warnings <id>), and `start` the task as it was then (startKey), so fill does not say them again.
+ * @param {object[]} tasks the tasks as stored
+ * @param {Record<string, string[]>} full lib/startChecks.js foldWarnings
+ * @param {{ startSaid: (t: object) => boolean }} o startSaid: did the orchestrator read the start checks' lines for the task?
+ */
+export function rememberAdd(tasks, full, { startSaid }) {
+  const entries = {};
+  for (const t of tasks) {
+    const entry = { ...(full[t.id] ? { add: full[t.id] } : {}), ...(startSaid(t) ? { start: startKey(t) } : {}) };
+    if (Object.keys(entry).length) entries[t.id] = entry;
+  }
+  if (Object.keys(entries).length) writeWarned(readWarned(), entries);
+}
+
+/** The full text of the warnings `add` said on one line for the task. */
+export function warningsAtAdd(id) {
+  const all = readWarned();
+  const lines = Object.hasOwn(all, id) ? all[id]?.add : null;
+  return Array.isArray(lines) ? lines.map(String) : [];
+}
+
+/** Has `add` said the start checks' warnings for the task as it is now? False when it changed since, or is unknown. */
+export function startWarningsSaid(task) {
+  const all = readWarned();
+  return Object.hasOwn(all, task.id) && all[task.id]?.start === startKey(task);
+}
+
+/** lib/startChecks.js startKey, with the mission read from its file when it is one. */
+function startKey(t) {
+  const m = t.mission == null ? {} : readMission(t);
+  return require('./lib/startChecks.js').startKey(t, m.text ?? m.error);
 }
 
 /**

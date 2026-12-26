@@ -810,13 +810,13 @@ describe('TASKQ-ADD-1: strict add for orchestrator-written tasks', () => {
 
 describe('TASKQ-HINTS-1: the split warning and the edit checks', () => {
   const points = (n: number) => Array.from({ length: n }, (_, i) => `${i + 1}. Point ${i + 1}.`).join('\n');
-  it('warns once for a K task over 5 numbered content points or 8 owned files, never refuses', () => {
+  it('warns once for a K task over 5 numbered content points or with 7 owned files, never refuses', () => {
     const mission = `# X\n\n## Content\n${points(6)}\n   1. a sub point\n\n## Tests\n1. one\n2. two`;
     expect(SC.contentPoints(mission)).toBe(6);
     expect(SC.contentPoints(points(4))).toBe(4);
     const t = task({ id: 'S1', mission, owned_files: Array.from({ length: 9 }, (_, i) => `lib/f${i}.js`) });
     expect(SC.splitLine(t)).toBe(
-      'WARNING: S1: a K task with 6 numbered content points (over 5) and 9 owned files (over 8): large tasks take more fix ' +
+      'WARNING: S1: a K task with 6 numbered content points (over 5) and 9 owned files (7 or more): large tasks take more fix ' +
         'rounds. Consider splitting it into two tasks with a depends_on. Added anyway.',
     );
     const r = SC.addCheckLines(t, { ravenseat: 'rs' });
@@ -829,7 +829,8 @@ describe('TASKQ-HINTS-1: the split warning and the edit checks', () => {
     expect(SC.contentPoints(`## Testimony page\n${points(3)}`)).toBe(3);
   });
   it('stays quiet at the limits, for another class and for a mechanical add', () => {
-    expect(SC.splitLine(task({ mission: points(5), owned_files: Array.from({ length: 8 }, (_, i) => `f${i}.js`) }))).toBeNull();
+    expect(SC.splitLine(task({ mission: points(5), owned_files: Array.from({ length: 6 }, (_, i) => `f${i}.js`) }))).toBeNull();
+    expect(SC.splitLine(task({ owned_files: Array.from({ length: 7 }, (_, i) => `f${i}.js`) }))).toContain('7 owned files (7 or more)');
     expect(SC.splitLine(task({ class: 'D', mission: points(9) }))).toBeNull();
     expect(SC.splitLine(task({ mission: points(9), added_by: 'base gate' }))).toBeNull();
   });

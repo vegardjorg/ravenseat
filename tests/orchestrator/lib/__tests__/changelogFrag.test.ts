@@ -283,7 +283,7 @@ describe('CHANGELOG-FRAG-1: fragments, folded at merge', { timeout: 240_000 }, (
     const r = spawnSync(process.execPath, [path.join(ORCH, 'queue.mjs'), 'add', '--file', file], { cwd: p.repo, env, encoding: 'utf8', timeout: 120_000 });
     const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
     expect(r.status, out).toBe(0);
-    expect(out).toContain('WARNING: N: CHANGELOG.md dropped from owned_files');
+    expect(out).toMatch(/^WARNING: N: .*CHANGELOG\.md dropped from owned_files/m);
     const q = JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8'));
     expect(q.tasks.find((x: { id: string }) => x.id === 'N').owned_files).toEqual(['README.md']);
     expect(fs.existsSync(path.join(p.folder, 'changelog-frag-migrated'))).toBe(true);

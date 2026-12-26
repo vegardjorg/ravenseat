@@ -399,7 +399,9 @@ describe('TASKQ-HINTS-1: add and edit print the mirror hint and the guard warnin
     const r = inFolder(p)('add', '--file', file);
     expect(r.code, r.err).toBe(0);
     expect(p.tasks().map((t) => t.id)).toEqual(['G1']);
-    const lines = r.out.split(/\r?\n/);
+    // One line at the add (ADD-ONE-LINE-1), and each warning in full with --warnings.
+    expect(r.out.split(/\r?\n/).filter((l) => /^(WARNING|NOTE|MIRROR HINT)/.test(l)), r.out).toHaveLength(1);
+    const lines = inFolder(p)('add', '--warnings', 'G1').out.split(/\r?\n/);
     expect(lines.filter((l) => l.startsWith('WARNING: G1: a guard task ('))).toHaveLength(1);
     const mirror = lines.filter((l) => l.startsWith('MIRROR HINT G1: '));
     expect(mirror).toHaveLength(1);
@@ -442,7 +444,7 @@ describe('TASKQ-HINTS-1: add and edit print the mirror hint and the guard warnin
     expect(add.code, add.err).toBe(0);
     expect(p.tasks().map((t) => t.id)).toEqual(['D1']);
     const guardLines = (out: string) => out.split(/\r?\n/).filter((l) => l.startsWith('WARNING: D1: a guard task (class D+)'));
-    expect(guardLines(add.out)).toHaveLength(1);
+    expect(guardLines(inFolder(p)('add', '--warnings', 'D1').out)).toHaveLength(1);
     const edit = inFolder(p)('edit', 'D1', '--json', JSON.stringify({ mission: 'Tighten the check, second take.' }));
     expect(edit.code, edit.err).toBe(0);
     expect(p.get('D1').mission).toBe('Tighten the check, second take.');
@@ -466,7 +468,7 @@ describe('TASKQ-HINTS-1: add and edit print the mirror hint and the guard warnin
     fs.writeFileSync(file, JSON.stringify([{ ...p.task('W1', 'Change the widget size.'), owned_files: ['lib/widgetCore.js'] }]));
     const r = inFolder(p)('add', '--file', file);
     expect(r.code, r.err).toBe(0);
-    const notes = r.out.split(/\r?\n/).filter((l) => l.startsWith('NOTE: W1: test files that import'));
+    const notes = inFolder(p)('add', '--warnings', 'W1').out.split(/\r?\n/).filter((l) => l.startsWith('NOTE: W1: test files that import'));
     expect(notes).toEqual([
       'NOTE: W1: test files that import its owned source files directly and the task does not own: tests/panel.test.ts. ' +
         'If the change breaks what they test: ravenseat edit W1 --add-files tests/panel.test.ts',

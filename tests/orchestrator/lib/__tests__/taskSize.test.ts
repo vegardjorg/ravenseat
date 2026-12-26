@@ -2,7 +2,7 @@
 // taskSize.test.ts: task size calibration at add (SIZE-CAL-1, lib/taskSize.js).
 //
 // Locks: (1) the floor is max(owned files x 8, planned lines / 10); (2) a content_min below it gives one WARNING line,
-// at or above it none; (3) 7+ owned files give a split hint, 6 do not; (4) planned lines come from `planned_lines` or
+// at or above it none; (3) 7+ owned files give the split advice, 6 do not, and never both lines; (4) planned lines come from `planned_lines` or
 // "<n> lines" in the title/mission; (5) external rows are skipped; (6) lines per content_min at merge.
 // Pure.
 // =============================================================
@@ -52,7 +52,7 @@ describe('addWarnings', () => {
   it('warns when content_min is below the floor, never otherwise', () => {
     const lines = S.addWarnings([{ id: 'A', content_min: 20, owned_files: files(4) }]);
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/^WARNING A: content_min 20 is below the size floor 32 \(max of 4 owned files x 8\); consider content_min 32\./);
+    expect(lines[0]).toMatch(/^WARNING: A: content_min 20 is below the size floor 32 \(max of 4 owned files x 8\); consider content_min 32\./);
     expect(S.addWarnings([{ id: 'B', content_min: 32, owned_files: files(4) }])).toEqual([]);
   });
 
@@ -64,12 +64,12 @@ describe('addWarnings', () => {
 
   it('suggests a split at 7 owned files, not at 6', () => {
     const seven = S.addWarnings([{ id: 'D', content_min: 120, owned_files: files(7) }]);
-    expect(seven).toEqual([expect.stringMatching(/^WARNING D: 7 owned files \(7 or more\); consider splitting/)]);
+    expect(seven).toEqual([expect.stringMatching(/^WARNING: D: too large \(7 owned files, 7 or more\)\. Split it/)]);
     expect(S.addWarnings([{ id: 'E', content_min: 120, owned_files: files(6) }])).toEqual([]);
   });
 
-  it('gives both lines for a large under-sized task, and skips external rows and junk', () => {
-    expect(S.addWarnings([{ id: 'F', content_min: 30, owned_files: files(8) }])).toHaveLength(2);
+  it('gives one advice for a large under-sized task, and skips external rows and junk', () => {
+    expect(S.addWarnings([{ id: 'F', content_min: 30, owned_files: files(8) }])).toEqual([expect.stringMatching(/too large.*Split it/)]);
     expect(S.addWarnings([{ id: 'G', status: 'external', content_min: 0, owned_files: files(9) }, null, 'x'])).toEqual([]);
     expect(S.addWarnings(undefined)).toEqual([]);
   });

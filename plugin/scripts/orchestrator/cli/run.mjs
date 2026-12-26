@@ -30,6 +30,7 @@ import {
 export { ownRunFolder } from './tracks.mjs';
 import { autoPack } from './batch.mjs';
 import { printFreeSlots } from './freeSlots.mjs';
+import { startWarningsSaid } from './taskEdit.mjs';
 import { askedLine, recordCodeVerdicts, triageReason, triageState, writeTriageSteps } from './triage.mjs';
 import { detectPushes, logEvent, logLoad, logQueueSession } from './events.mjs';
 import { roundHintLines } from './events.mjs';
@@ -960,7 +961,11 @@ export async function cmdFill() {
   for (const l of roundHints) console.log(l); // SLOT-COUNT-1: after the FILLED lines
   // The checks before a task starts (PS-1..3, lib/startChecks.js) for the new starts: warnings only, as at add. After
   // the FILLED line and the track lines, so merge's fill excerpt (lib/logic/merge.js fillExcerpt) still shows them.
-  for (const v of selected.filter((x) => x.new)) for (const l of startCheckLines(queue.tasks.find((x) => x.id === v.id))) console.log(l);
+  // ADD-ONE-LINE-1: not again for a task add said them for, unless it changed since.
+  for (const v of selected.filter((x) => x.new)) {
+    const t = queue.tasks.find((x) => x.id === v.id);
+    if (!startWarningsSaid(t)) for (const l of startCheckLines(t)) console.log(l);
+  }
   for (const l of triageOut.lines) console.log(l);
   if (waitLine) console.log(waitLine);
   for (const l of clientLines) console.log(l);

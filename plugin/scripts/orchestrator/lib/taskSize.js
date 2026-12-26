@@ -8,7 +8,9 @@
 //
 //   floor = max(owned files x FILE_MIN, planned lines / LINES_PER_MIN)
 //
-// and a split hint when it owns SPLIT_AT files or more. The factors are estimates from that review; change them here.
+// and a hint to split when it is too large: over the upper size of its class (lib/logic/batch.js CLASS_MAX), SPLIT_AT
+// owned files or more, or more numbered points than a K task should have. One advice per task (ADD-ONE-LINE-1): a task
+// that should be split is never also told to raise content_min. The factors are estimates from that review; change them here.
 // At merge the actual lines per content minute (diff_lines / content_min) are recorded on the task, so the factors can
 // be checked against real outcomes later.
 //
@@ -29,6 +31,8 @@ const SPLIT_AT = 7;
 const DEFAULT_CONTENT_MIN = 30;
 /** Actual lines per content minute at or above this went to a fix round in 58% of tasks (fix-round review 10.12). */
 const ROUND_RISK_RATE = 10;
+
+const { CLASS_MAX } = require('./logic/batch.js');
 
 const posNum = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
 
@@ -66,7 +70,8 @@ function contentFloor(task) {
 }
 
 /**
- * The size check of one task.
+ * The size check of one task. A D+ task has no file part in its floor: at 8 minutes a file, four files would be over its
+ * class, so only SPLIT_AT counts its files.
  * @returns {{ id: string, contentMin: number, estimated: boolean, floor: number, files: number,
  *   plannedLines: number|null, under: boolean, split: boolean }}
  */
@@ -74,37 +79,63 @@ function sizeCheck(task) {
   const f = contentFloor(task);
   const estimated = !posNum(task?.content_min);
   const contentMin = estimated ? DEFAULT_CONTENT_MIN : task.content_min;
+  const floor = task?.class === 'D+' ? f.byLines : f.floor;
   return {
     id: String(task?.id ?? '(new task)'),
     contentMin,
     estimated,
-    floor: f.floor,
+    floor,
     files: f.files,
     plannedLines: f.plannedLines,
-    under: contentMin < f.floor,
+    under: contentMin < floor,
     split: f.files >= SPLIT_AT,
   };
 }
 
+/** Why the task is too large for one track, as a list of reasons (empty: it is not). No class sizes in lite mode. */
+function tooLargeReasons(task, c, { lite = false, proposal = false, addChecks = true, missionOf = (t) => t.mission } = {}) {
+  const out = [];
+  const max = lite ? undefined : CLASS_MAX[task.class];
+  if (max && c.contentMin > max) out.push(`content_min ${c.contentMin}, the class takes up to ${max}`);
+  else if (max && c.floor > max) out.push(`about ${c.floor} min by its ${task.class === 'D+' ? '' : 'files and '}lines, the class takes up to ${max}`);
+  if (c.split) out.push(`${c.files} owned files, ${SPLIT_AT} or more`);
+  if (!lite && !proposal && addChecks && task.class === 'K' && !require('./ownershipHints.js').mechanicalAdd(task)) {
+    const SC = require('./startChecks.js');
+    const text = missionOf(task);
+    const points = SC.contentPoints(typeof text === 'string' ? text : '');
+    if (points > SC.SPLIT_MAX_POINTS) out.push(`${points} numbered content points, over ${SC.SPLIT_MAX_POINTS}`);
+  }
+  return out;
+}
+
 /**
- * The warning lines for the tasks of one add: a content_min below the floor and a split hint at SPLIT_AT+ owned files.
- * Never a refusal. External rows (a record, content_min 0 on purpose) are skipped.
+ * The size advice for the tasks of one add, at most one line per task: too large (split it), else a D or D+ without a
+ * size, else a content_min below the floor. Never a refusal. External rows (a record, content_min 0 on purpose) are skipped.
  * @param {object[]} tasks
+ * @param {{ lite?: boolean, proposal?: boolean, addChecks?: boolean, missionOf?: (t: object) => string, ravenseat?: string }} o
+ *   proposal: a track's own proposal, whose missing size and numbered points are for the owner at approval.
+ *   addChecks: the setting planChecks.addChecks; false leaves the numbered points out.
+ *   missionOf: the mission as text, for the numbered points (default the field).
  * @returns {string[]}
  */
-function addWarnings(tasks) {
+function addWarnings(tasks, { lite = false, proposal = false, addChecks = true, missionOf, ravenseat = 'ravenseat' } = {}) {
   const out = [];
   for (const t of Array.isArray(tasks) ? tasks : []) {
     if (!t || typeof t !== 'object' || t.status === 'external') continue;
     const c = sizeCheck(t);
+    const large = tooLargeReasons(t, c, { lite, proposal, addChecks, missionOf });
+    if (large.length) {
+      out.push(`WARNING: ${c.id}: too large${t.class ? ` for ${t.class}` : ''} (${large.join(' and ')}). Split it into smaller tasks (with depends_on where the order matters): large tasks take more fix rounds. A hint, not a refusal.`);
+      continue;
+    }
+    const unset = c.under || proposal ? null : require('./startChecks.js').sizeNotSetLine(t, { ravenseat });
+    if (unset) out.push(unset);
     if (c.under) {
-      const parts = [`${c.files} owned file${c.files === 1 ? '' : 's'} x ${FILE_MIN}`];
+      const parts = t.class === 'D+' ? [] : [`${c.files} owned file${c.files === 1 ? '' : 's'} x ${FILE_MIN}`];
       if (c.plannedLines != null) parts.push(`${c.plannedLines} planned lines / ${LINES_PER_MIN}`);
       const cm = c.estimated ? `content_min ${c.contentMin} (default)` : `content_min ${c.contentMin}`;
-      out.push(`WARNING ${c.id}: ${cm} is below the size floor ${c.floor} (max of ${parts.join(', ')}); consider content_min ${c.floor}. An estimate, not a refusal.`);
+      out.push(`WARNING: ${c.id}: ${cm} is below the size floor ${c.floor} (max of ${parts.join(', ')}); consider content_min ${c.floor}. An estimate, not a refusal.`);
     }
-    if (c.split)
-      out.push(`WARNING ${c.id}: ${c.files} owned files (${SPLIT_AT} or more); consider splitting it into smaller tasks, as fix rounds grow with the file count.`);
   }
   return out;
 }

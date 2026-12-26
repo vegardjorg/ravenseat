@@ -64,6 +64,11 @@ const BATCH_MEASURE = {
   D: { min: 30, measure: 40, max: 50 },
   U: { min: 45, measure: 60, max: 75 },
 };
+/**
+ * The upper size per class in content minutes: over it, add says the task is too large (lib/taskSize.js, a hint). Not in
+ * BATCH_MEASURE for D+, which is never packed.
+ */
+const CLASS_MAX = { K: BATCH_MEASURE.K.max, D: BATCH_MEASURE.D.max, U: BATCH_MEASURE.U.max, 'D+': 30 };
 /** The order the classes are shown in. */
 const BATCH_CLASSES = ['K', 'D', 'U'];
 const contentMin = (o) => Number(o?.content_min ?? 30) || 0;
@@ -113,16 +118,17 @@ function batchedError(o, tasks = [], resolved = []) {
  * The small task guard: a small task should not become its own track, because the fixed
  * cost per track (startup, worktree, gates, merge) is larger than the content. Called on `add`, and only kicks in
  * when `content_min` is set explicitly and is below the lower target for the class (BATCH_MEASURE.min). Exceptions: D+ (never
- * combined), tasks that wait on an owner question, tasks that other open tasks depend on, and
- * `own_track: "<reason>"` (deliberately its own track, e.g. on the owner's word).
+ * combined), tasks that wait on an owner question, tasks that other open tasks depend on, and `own_track: "<reason>"`
+ * (deliberately its own track, e.g. on the owner's word). The base gate and the CI watch write their fix tasks without
+ * this check; the queue's other writers (review rest, gates, checks) bring `batched` or `own_track`. `added_by` is text
+ * from the task's JSON, so it lets nothing through.
  *   - Without `value` the priority is uncertain: ask the owner (with a recommendation) before the task is added.
  *   - content_min <= SMALL_FIX_MIN: not in the queue. The owner chooses "fix now" (recommended) or the batch queue (`batched: true`).
- *   - Otherwise, with low priority (value <= SMALL_LOW_VALUE): the batch queue (`batched: true`), which packages it into a track of
- *     sensible size (`queue.mjs batch`). High priority can be its own track.
+ *   - Otherwise, at any value: the batch queue (`batched: true`), which packages it into a track of sensible size
+ *     (`queue.mjs batch`). A high value is no reason for its own track; `own_track` is.
  * @returns {string[]} errors (empty = valid)
  */
 const SMALL_FIX_MIN = 10;
-const SMALL_LOW_VALUE = 7;
 function smallTaskError(o, tasks = [], resolved = []) {
   if (!o || typeof o !== 'object') return [];
   const error = [];
@@ -145,9 +151,9 @@ function smallTaskError(o, tasks = [], resolved = []) {
     error.push(
       `small task (${min} min, the limit is ${SMALL_FIX_MIN}): do not add it to the queue. Ask the owner: fix now (recommended) or batch queue ("batched": true). Deliberately its own track: "own_track": "<reason>"`,
     );
-  } else if (min > SMALL_FIX_MIN && o.value <= SMALL_LOW_VALUE && o.batched !== true) {
+  } else if (o.batched !== true) {
     error.push(
-      `small task with low priority (${min} min, below ${BATCH_MEASURE[o.class].min} for ${o.class}, value ${o.value}): add it to the batch queue with "batched": true. Deliberately its own track: "own_track": "<reason>"`,
+      `small task (${min} min, below ${BATCH_MEASURE[o.class].min} for ${o.class}): add it to the batch queue with "batched": true. Deliberately its own track: "own_track": "<reason>"`,
     );
   }
   return error;
@@ -814,9 +820,9 @@ function batchMissionText(fresh, parts, texts, now = new Date().toISOString()) {
 
 module.exports = {
   BATCH_MEASURE,
+  CLASS_MAX,
   batchedError,
   SMALL_FIX_MIN,
-  SMALL_LOW_VALUE,
   smallTaskError,
   batchGroups,
   batchOnlyLine,
