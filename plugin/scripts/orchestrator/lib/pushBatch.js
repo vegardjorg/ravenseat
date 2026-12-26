@@ -389,10 +389,10 @@ function unreadState(folder, fsImpl = require('node:fs')) {
   const path = require('node:path');
   const GE = require('./gateEvidence.js');
   const store = GE.storeFile(folder);
-  const files = [store, path.join(GE.runDir(store), 'sealed.json'), path.join(folder, 'base-health.json'), path.join(folder, require('./baseHealth.js').CI_FILE)];
+  const files = [store, path.join(GE.runDir(store), GE.SEALED_NAME), path.join(folder, 'base-health.json'), path.join(folder, require('./baseHealth.js').CI_FILE)];
   const broken = files.find((file) => {
     try {
-      const s = JSON.parse(fsImpl.readFileSync(file, 'utf8'));
+      const s = JSON.parse(fsImpl.readFileSync(file, 'utf8')); // node-safety-ok: a BOM breaks these records' readers too, so it counts as broken here
       return !isObject(s) || (file === store && !Array.isArray(s.entries));
     } catch (e) {
       return e?.code !== 'ENOENT';

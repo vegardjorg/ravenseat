@@ -2291,6 +2291,7 @@ module.exports = {
   lockToken,
   lockHeldByParent,
   parseStore,
+  SEALED_NAME,
   readStoreText,
   readStore,
   writeStore,
