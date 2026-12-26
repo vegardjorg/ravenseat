@@ -271,6 +271,7 @@ const TIPS = Object.freeze({
   'gates.byClass': 'Quick gate commands per task class (U, K, D, D+); a class without an entry runs gates.quick. Empty: every class runs gates.quick. Default: none.',
   'gates.raisePaths': 'Paths whose change runs a track on the D+ gate list whatever its class. Empty: the protected paths do that. Default: none.',
   helpers: 'Optional reviewers on top of the fixed ones. Switch each one on or off in the Helper agents tab or with ravenseat helpers on|off.',
+  'review.classK': 'On: small tasks (class K) get reviewers as before. Off: when the quick gate ran tests green they merge with no reviewer; security changes still get one. Default: on.',
   'planReview.classes': 'The task classes that get a plan review. A task in an accepted sensitive zone gets it whatever its class. Default: D+.',
   guidance: 'guided: advice about CI, gates and checks. quiet: no advice; guards and facts stay. Only for you. Default: guided.',
   'ownerQuestions.mode': 'remind: questions are listed in the chat with a waiting count, never a blocking dialog while work can run. dialog: a dialog as soon as one appears. Default: remind.',
@@ -400,7 +401,7 @@ const CORE = Object.freeze([
   // Push: what is checked before data leaves the machine, and the database.
   'push.mode', 'push.pr', 'push.ciWatch', 'push.ciProof', 'push.ciProofWorkflows', 'push.prepushRequired', 'migrations.folder',
   // Review: who reviews, and which classes get the plan review.
-  'helpers', 'planReview.classes',
+  'helpers', 'planReview.classes', 'review.classK',
   // Board and talk.
   'ownerQuestions.mode', 'guidance', 'history.archiveDoneAfterDays',
   // ISSUES-POLL-1 (owner 18.12: "a setting, open and reachable on the board"): the issue timer's switch and interval.

@@ -2792,6 +2792,11 @@
           "default": false,
           "type": "boolean"
         },
+        "classK": {
+          "description": "Reviewers on small tasks (class K). On: small tasks get reviewers as their conditions say. Off: a class K delivery whose quick gate really ran tests, all green, goes to merge with no reviewer. Without a CI config or a test count the reviewers still come, and the security reviewer always comes on a review signal, a security path or a file granted without you.",
+          "default": true,
+          "type": "boolean"
+        },
         "packs": {
           "description": "Review signal packs for your stack. Stack packs that add the risky calls of your stack to the review signals (lib/reviewPacks.js). The Checks tab suggests them from your manifests; `ravenseat checks packs --apply` writes them. The built-in ones follow plugin updates.",
           "default": [],

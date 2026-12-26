@@ -54,6 +54,7 @@ const ROWS = Object.freeze([
       whyNot: 'D and D+ tasks are the changes that are hardest to undo once merged.',
       changes: 'The classes with fewer reviewers are merged with less review. Doctor will report it.',
     }),
+  row('review.classK', 'review', 'onoff', 'Reviewers on small tasks (class K)', 'On: small tasks get reviewers as their conditions say. Off: a class K delivery whose quick gate really ran tests, all green, goes to merge with no reviewer. Without a CI config or a test count the reviewers still come, and the security reviewer always comes on a review signal, a security path or a file granted without you.'), // REVIEW-K-OPTION-1. Friction: none; on is the default, and off is a normal choice, so no weakens
   row('review.signals', 'review', 'object', 'Review signals',
     'What a diff adds can lift a reviewer in on top of the class: sign-in and session changes, secrets, a request URL ' +
     'built from data, raw HTML (lib/reviewSignals.js). Add paths and words per signal, add your own, or switch one off. ' +

@@ -499,7 +499,7 @@ const STANDARD = Object.freeze({
   // or when one reports H>0. The owner overrides with `merge --allow-unreviewed` (logged as unreviewed-overridden).
   // catchableBy (GF-3): the reviewer prompts get one line asking for `catchable_by` on each H and M finding. Off: it
   // costs a few tokens per finding in every reviewer answer, so the owner opts in (it feeds learning.proposals, XR-3).
-  review: { signals: { loosening: { enabled: true } }, packs: [], requireFindings: true, catchableBy: false },
+  review: { signals: { loosening: { enabled: true } }, packs: [], requireFindings: true, catchableBy: false, classK: true },
   // Model per agent: agent name (track, track-d, reviewer, reviewer-docs, a helper ...) -> "opus", "sonnet", "haiku"
   // or "fable". Empty (default) = the model in each agent's own file. A set model is printed on the start lines
   // (fill, start, resume, receive) as `model=<m>`, and the orchestrator passes it to the Agent tool, which overrides

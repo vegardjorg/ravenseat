@@ -14,7 +14,7 @@ No. `done_when` is optional, and most of the page below applies only to tasks th
 |---|---|---|
 | On the task | `acceptance`: "Paying customers never see the trial banner"; `done_when`: `npm test -- src/banner.test.ts` | `acceptance`: "The help page explains the 14-day trial"; no `done_when` |
 | At delivery | The command runs in the task's worktree, then the project's quick gates | The project's quick gates, when it has any |
-| The criterion | `reviewer-gap`, and on class D and D+ also `reviewer`, answers it: MET, NOT MET or UNCLEAR | The same |
+| The criterion | `reviewer-gap`, or on class D and D+ `reviewer`, answers it (nobody on a class K task that skips review with `review.classK` off): MET, NOT MET or UNCLEAR | The same |
 | Red | A fix round with the command and its last output lines. After 3 rounds (the default) the queue can stop and ask you | The same for a red quick gate |
 
 Use one when a single command can show that this task is done. Ask Claude "Which command would prove this is finished?"

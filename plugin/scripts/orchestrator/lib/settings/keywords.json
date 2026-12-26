@@ -207,6 +207,7 @@
   "reviewers": ["code review","task classes","which reviewers run","code reviewer agents","review per task type"],
   "review.signals": ["security review","auth","login","xss","sql injection","risky code"],
   "review.packs": ["framework","react","django","security review","language"],
+  "review.classK": ["small tasks","no reviewer","skip review","lint only","class K"],
   "planReview.mode": ["design review","architecture review","risky change","check plan"],
   "planReview.classes": ["big tasks","risky tasks","design review","which tasks"],
   "decisionSignals.enabled": ["new package","new library","schema change","deleted files","unasked decisions"],
