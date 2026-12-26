@@ -293,6 +293,23 @@ describe('a MEDIUM the reviewer marked mechanical is no owner call', () => {
     }
   });
 
+  // FLAKE-PUSH-1: a delivery dropped every mechanical one before it was classified, so the owner was asked first at resume.
+  it('one that still goes to the owner routes its delivery there, alone too; one without a tag gives null, also in mode ask', () => {
+    const ask = { cfg: { errorRoute: { mode: 'ask' } } };
+    const deliver = (items: object[], x: object = {}) => ER.deliveryRoute({ id: 'A', review_items: items }, x);
+    for (const more of [{ text: 'One path is open [security-design]' }, { also: ['s#1:M1'] }])
+      for (const items of [[mech(more)], [mech(), mech(more)]])
+        expect(deliver(items), JSON.stringify(more)).toEqual({ route: 'owner', classes: ['security-design'], action: null });
+    expect(deliver([mech({ class: 'correctness', text: '[architecture] Moves the lock.' })])).toMatchObject({ route: 'owner', classes: ['architecture'] });
+    expect(deliver([code, mech({ text: '[security-design] x' })])).toMatchObject({ route: 'owner', classes: ['code', 'security-design'] });
+    for (const x of [{}, ask]) {
+      expect(deliver([mech()], x)).toBeNull();
+      expect(deliver([mech({ class: 'correctness', also: ['s#1:M1'] })], x)).toBeNull();
+      expect(deliver([mech({ text: '[security-design] x', status: 'closed' })], x)).toBeNull();
+    }
+    expect(deliver([code, mech()])).toMatchObject({ route: 'fix-round', classes: ['code'] });
+  });
+
   it('a FINDING line of the other kinds, and a cause without mark or severity, ask as before', () => {
     for (const line of ['H1 H mechanical security-design @ a.js:3 | x', 'M1 M fix-round security-design @ a.js:3 | x', 'M1 M mechanical security-design @ a.js:3 | x [security-design]'])
       expect(ER.classify(`FINDING ${line}`), line).toBe('security-design');
@@ -326,6 +343,9 @@ describe('deliveryRouteLine', () => {
     expect(arch).toContain('resume A --reason fix registers the owner question and starts no round, unless the owner has answered the finding: then it starts the round.');
     const tagged = FL.deliveryRouteLine(task([item({ text: '[security-design] Lets the guard allow a push.' })]));
     expect(tagged).toContain('(security-design)');
+    // FLAKE-PUSH-1: also when the reviewer marked it mechanical and it is the only one.
+    expect(FL.deliveryRouteLine(task([item({ mark: 'mechanical', text: '[security-design] Lets the guard allow a push.' })]))).toBe(tagged);
+    expect(FL.deliveryRouteLine(task([item({ mark: 'mechanical' })]))).toBeNull();
   });
 
   it("mode 'ask': the owner call, even for code findings", () => {

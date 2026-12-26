@@ -5,7 +5,8 @@
 // Locks: (1) a post-merge quick gate red once and green on the rerun: flakyRecheck reruns only the failed command (the
 // green one runs once), in a gate queue slot of its own (kind base, "base check after A"), prints the FLAKY line, records
 // the base green with `flaky`, and the merge goes on to done; (2) a tampered evidence entry for the merge commit makes
-// flakyRecheck return null: no rerun, no FLAKY line, the base is red as before.
+// flakyRecheck return null: no rerun, no FLAKY line, the base is red as before; (3) FLAKE-PUSH-1: a red run recorded
+// without a base gets a rerun without one, so its green leaves no red run for push-check.
 // Runs queue.mjs against a temporary queue (QUEUE_FOLDER) and git repo (QUEUE_GIT) with an injected merge runner
 // (QUEUE_MERGE_RUNNING) that merges with plain git and runs the other steps (the real gates.mjs) as ravenseat merge would.
 // Never the main repo or the real queue.
@@ -53,7 +54,7 @@ const FLAKY = 'node flaky.js';
 type Call = { cmd: string; red?: boolean; holders?: Array<Record<string, unknown>>; mark?: string | null };
 
 /** A temporary project: develop with the two gate scripts, queue/A (lib/A.ts) in review, the runner and the env. */
-function project({ tamper = false } = {}) {
+function project({ tamper = false, noBase = false } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-flaky-recheck-'));
   temporary.push(folder);
   const repo = path.join(folder, 'repo');
@@ -111,7 +112,8 @@ function project({ tamper = false } = {}) {
   );
   // The merge runner: a real merge with plain git, every other step as ravenseat merge runs it. With TAMPER_AFTER_GATES
   // it adds, after the gates step, a tampered copy of the merge commit's quick entry under another track (so the merge
-  // step's own tamper check for A does not see it, and only flakyRecheck reads it).
+  // step's own tamper check for A does not see it, and only flakyRecheck reads it). With GATES_WITHOUT_BASE the gates step
+  // gets no --track-base: gates.mjs on the base head then has nothing to diff against and records the run without a base.
   const runner = path.join(folder, 'runner.mjs');
   fs.writeFileSync(
     runner,
@@ -125,6 +127,8 @@ function project({ tamper = false } = {}) {
       'export default ({ step, cmd, args }) => {',
       "  fs.appendFileSync(STEPS, step + '\\n');",
       '  const repo = process.env.QUEUE_GIT;',
+      "  if (step === 'gates' && process.env.GATES_WITHOUT_BASE === '1')",
+      "    args = args.filter((a, i) => !['--track-base', '--track-tip'].some((o) => o === a || o === args[i - 1]));",
       "  const r = step === 'merge'",
       "    ? spawnSync('git', ['-C', repo, ...ID, 'merge', '--no-ff', '--no-edit', args[1]], { encoding: 'utf8' })",
       "    : spawnSync(cmd, args, { cwd: repo, encoding: 'utf8', env: process.env });",
@@ -158,6 +162,7 @@ function project({ tamper = false } = {}) {
     FLAKY_FILE: path.join(folder, 'flaky.marker'),
     CALLS_FILE: calls,
     TAMPER_AFTER_GATES: tamper ? '1' : undefined,
+    GATES_WITHOUT_BASE: noBase ? '1' : undefined,
   });
   const run = (...args: string[]) => {
     const r = runNode(QUEUE, args, { env, cwd: repo, timeoutMs: 200_000 });
@@ -167,7 +172,7 @@ function project({ tamper = false } = {}) {
     fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Call) : [];
   const stepsRun = () => (fs.existsSync(steps) ? fs.readFileSync(steps, 'utf8').split('\n').filter(Boolean) : []);
   const queue = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: Array<Record<string, unknown>> };
-  const health = () => JSON.parse(fs.readFileSync(path.join(folder, 'base-health.json'), 'utf8')) as { current: Record<string, unknown> };
+  const health = () => JSON.parse(fs.readFileSync(path.join(folder, 'base-health.json'), 'utf8')) as { current: Record<string, unknown>; history: Array<Record<string, unknown>> };
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', env }).trim();
   return { folder, repo, run, callsRun, stepsRun, queue, health, git };
 }
@@ -204,6 +209,24 @@ describe('flakyRecheck after a red post-merge quick gate (FLAKY-RECHECK-TEST-1)'
     expect(red).toMatchObject([{ kind: 'quick', ok: false, base: fork }]);
     expect(GE.pushProof({ folder: p.folder, sha: tip, cfg: { gates: { quick: [STABLE, FLAKY] } } }).redSignals).toBeUndefined();
     expect(p.queue().tasks.find((t) => t.id === 'A')?.status).toBe('done');
+  }, 240_000);
+
+  it('a red run without a base (it ran everything): the rerun gets none either, so its green leaves no red run for push-check', () => {
+    const p = project({ noBase: true });
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.timedOut).toBe(false);
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(m.out).toContain(`FLAKY: \`${FLAKY}\` was red, then green on a rerun on the same sha`);
+    const tip = p.git('rev-parse', 'HEAD');
+    const red = GE.readStore(GE.storeFile(p.folder)).entries.filter((e: { sha: string }) => e.sha === tip);
+    expect(red).toMatchObject([{ kind: 'quick', ok: false }]);
+    expect(red[0].base ?? null).toBeNull();
+    // A green ancestor is on record, so the check plan has a base to give: only the red run's own (none) is right.
+    const { current, history } = p.health();
+    expect(history.some((c) => c.status === 'green' && c.tip !== tip)).toBe(true);
+    expect(GE.pushProof({ folder: p.folder, sha: tip, cfg: { gates: { quick: [STABLE, FLAKY] } } }).redSignals).toBeUndefined();
+    expect(current).toMatchObject({ status: 'green', tip, flaky: [FLAKY] });
+    expect(current.gate_base ?? null).toBeNull();
   }, 240_000);
 
   it('a tampered quick entry for the merge commit: flakyRecheck returns null, no rerun and no FLAKY line, the base is red', () => {

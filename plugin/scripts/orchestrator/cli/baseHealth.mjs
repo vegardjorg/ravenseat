@@ -705,6 +705,15 @@ export function recheckBase(tip, plan = checkPlanNow) {
   }
 }
 
+/**
+ * The gate base of the flaky recheck: the recorded red run's own (`entry`), so the rerun tests the same change and its
+ * green covers that red (PUSH-HOLDS-CUT-2). None when it had none: it ran everything, and a rerun with a base would leave
+ * the red run open for push-check (gateEvidence.js reaches). recheckBase only without a recorded run.
+ */
+export function rerunBase(entry, tip, plan = checkPlanNow) {
+  return entry ? (entry.base ?? null) : recheckBase(tip, plan);
+}
+
 /** The lines after a flaky check, and on green the finding and the flakyGate row (fileFlaky). */
 function flakyLines({ tip, run, causeId, source }) {
   if (!run.ok) {
@@ -800,8 +809,7 @@ export function flakyRecheck({ tip, causeId = null }) {
   let base = null;
   try {
     if (!slotHold.notCompleted) {
-      // PUSH-HOLDS-CUT-2: the red run's own base first, so the rerun tests the same change and its green covers that red.
-      base = entry?.base ?? recheckBase(tip);
+      base = rerunBase(entry, tip);
       again = rerunFailed({ tip, commands: failed, spawn: gateBaseSpawn(base, slotHold.mark ?? null), base });
     }
   } finally {

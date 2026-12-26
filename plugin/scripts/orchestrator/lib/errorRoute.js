@@ -240,7 +240,13 @@ function plateauRoute(causes, { used, cfg = {} }) {
  */
 function deliveryRoute(o, { cfg = {}, cli = 'ravenseat' } = {}) {
   // Only the findings that call for a fix round: a mechanical M or a before-merge L is the orchestrator's, not a round's.
-  const items = openFindings(o).filter((x) => x.mark === 'fix-round' || (x.mark == null && (x.severity === 'H' || x.severity === 'M')));
+  // A mechanical one that still goes to the owner (a tag, mechanicalFix) counts: else the question first comes at resume.
+  const items = openFindings(o).filter(
+    (x) =>
+      x.mark === 'fix-round' ||
+      (x.mark == null && (x.severity === 'H' || x.severity === 'M')) ||
+      (x.mark === 'mechanical' && route(classifyFinding(x)) === 'owner'),
+  );
   if (!items.length) return null;
   const classes = sorted(new Set(items.map(classifyFinding)));
   const fix = setup(cfg).mode === 'auto' && classes.every((c) => route(c) === 'fix-round');
