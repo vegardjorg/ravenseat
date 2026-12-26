@@ -291,7 +291,7 @@ const RAISE_SECURITY_PATTERNS = Object.freeze([
   'migrations/**',
 ]);
 const LARGE_BATCH_FILES = 8;
-const AUDIT_SECURITY_ID = /(?:^|[-_])(?:audit|sec|security|guard|hook)(?:[-_]|$)/i;
+const AUDIT_SECURITY_ID = /(?:^|[-_])(?:aud|audits?|sec|security|guards?|hooks?|perms?|permissions?)(?:[-_]|$)/i;
 /** The ids of everything packed or folded into the task (merged_from), also in a packed pack the queue still has. */
 function packedIds(o, queue) {
   const tasks = Array.isArray(queue?.tasks) ? queue.tasks : [];
@@ -390,7 +390,8 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
   // REVIEW-RAISEPATHS-1: narrow security/contract paths or audit/security fixes lift class K/U to reviewer +
   // reviewer-security (avoids broad recoil on plain scripts/ or package.json; tests are excluded). REVIEW-MIX-1: a large
   // packed batch alone lifts reviewer only. The pack's own id does not say what is in it, so an audit or security fix
-  // among its parts still lifts both (the parts' labels are on the pack already, logic/batch.js and foldParts.js).
+  // among its parts still lifts both, in a small pack too (the parts' labels are on the pack already, logic/batch.js and
+  // foldParts.js).
   if (o?.class === 'K' || o?.class === 'U') {
     const RS = require('./reviewSignals.js');
     const prodPaths = list(changedPaths).filter((p) => !RS.isTestPath(p));
@@ -399,7 +400,7 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
     const auditFix =
       prodPaths.length > 0 &&
       (AUDIT_SECURITY_ID.test(String(o?.id ?? '')) ||
-        (largeBatch && packedIds(o, queue).some((id) => AUDIT_SECURITY_ID.test(id))) ||
+        packedIds(o, queue).some((id) => AUDIT_SECURITY_ID.test(id)) ||
         (Array.isArray(o?.labels) && o.labels.some((l) => /^(?:security|audit)$/i.test(String(l)))));
     const batchReasons = largeBatch ? [`large batch (${o.merged_from.length} tasks, ${prodPaths.length} files)`] : [];
     const securityReasons = [...(secHit ? [`security path ${norm(secHit)}`] : []), ...(auditFix ? ['audit/security fix'] : [])];

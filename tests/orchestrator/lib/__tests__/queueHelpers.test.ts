@@ -501,6 +501,19 @@ describe('REVIEW-RAISEPATHS-1: narrow security/batch/audit lifts for class K', (
     expect(types(pack, c, { changedPaths: many, diff })).toEqual(both);
   });
 
+  it('a packed audit, guard, hook or permission part lifts reviewer-security, also in a small pack or a fold of one, on K and U', () => {
+    const both = ['reviewer', 'reviewer-security'];
+    const pack = (part: string, more: object = {}) => ({ id: 'KS-S99', class: 'K', merged_from: ['A', part], ...more });
+    for (const part of ['AUD-B6-1', 'HOOKS-1', 'GUARDS-STALL-1', 'PERM-12', 'AUDITS-2', 'PERMISSIONS-1']) expect(types(pack(part), c, { changedPaths: many }), part).toEqual(both);
+    for (const part of ['AUDIO-1', 'PERMALINK-2', 'SECTION-3']) expect(types(pack(part), c, { changedPaths: many }), part).toEqual(['reviewer']);
+    expect(types(pack('AUDIT-FIX-1'), c, { changedPaths: ['src/app.ts'] })).toEqual(both);
+    expect(types(pack('A', { merged_from: ['AUDIT-FIX-1'] }), c, { changedPaths: ['src/app.ts'] })).toEqual(both);
+    expect(types(pack('AUDIT-FIX-1', { class: 'U' }), c, { changedPaths: many })).toEqual(['reviewer-challenger', ...both]);
+    // A reviewer-security of the project's own that is not approved is never chosen; reviewer still is.
+    const blocked = conf({ helpers: { 'reviewer-security': { source: 'custom', path: 'agents/security.md' } } });
+    expect(types(pack('AUDIT-FIX-1'), blocked, { changedPaths: many })).toEqual(['reviewer']);
+  });
+
   it('lifts audit/security fix tasks on class K, and leaves a small batch alone', () => {
     expect(types({ id: 'KS-S98', class: 'K', merged_from: ['A', 'B'] }, c, { changedPaths: many.slice(0, 4) })).toEqual([]);
     expect(types({ id: 'AUDIT-FIX-1', class: 'K' }, c, { changedPaths: ['src/app.ts'] })).toEqual(['reviewer', 'reviewer-security']);
