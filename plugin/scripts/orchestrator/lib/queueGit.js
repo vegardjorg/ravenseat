@@ -182,10 +182,16 @@ function mergedAgentBranches(git, base) {
     .map(([b]) => b);
 }
 
-/** Number of commits, changed files (against the merge base) and last commit for a ref not merged into `base`. */
+/** The number of commits in a range, or null when git could not count them: never 0, which reads as "none". */
+const countCommits = (git, range) => require('./gitSync.js').parseCount(git(['rev-list', '--count', range]));
+
+/** What push-check and the board say, and block on, when they could not count the commits only the remote has. */
+const behindUncounted = (from, to) => `could not count the commits ${from} has that are not in ${to} (git rev-list failed): run push-check again`;
+
+/** Number of commits (null: not counted), changed files (against the merge base) and last commit for a ref not merged into `base`. */
 function refInfo(git, ref, base) {
   return {
-    count: Number(String(git(['rev-list', '--count', `${base}..${ref}`]) ?? '0').trim()) || 0,
+    count: countCommits(git, `${base}..${ref}`),
     files: lines(git(['diff', '--name-only', `${base}...${ref}`, '--'])),
     last: String(git(['log', '-1', '--format=%cI', ref, '--']) ?? '').trim() || null,
   };
@@ -194,7 +200,7 @@ function refInfo(git, ref, base) {
 /**
  * Local branches outside the queue's branchPrefix (and not baseBranch or `exclude`) with commits not in `base`, plus
  * detached worktrees with such commits (except those on the queue's work, e.g. a PARTIAL track after
- * `git switch --detach`). [{ name, count, files, last, worktree }], or null when git fails.
+ * `git switch --detach`). [{ name, count (null: not counted), files, last, worktree }], or null when git fails.
  * @param {{ base?: string, prefix?: string, exclude?: string[] }} [option] default from the config
  */
 function readOtherBranches(
@@ -215,11 +221,12 @@ function readOtherBranches(
   for (const name of lines(out)) {
     if (excluded(name)) continue;
     const info = refInfo(git, name, base);
-    if (info.count > 0) branches.push({ name, ...info, worktree: wtPerBranch.get(name) ?? null });
+    // Not counted: listed, since git said it is not merged.
+    if (info.count !== 0) branches.push({ name, ...info, worktree: wtPerBranch.get(name) ?? null });
   }
   for (const w of wts.filter((x) => x.detached && x.head)) {
     const info = refInfo(git, w.head, base);
-    if (!info.count) continue;
+    if (info.count === 0) continue;
     const onQueue = lines(
       git(['branch', '--list', `${prefix}*`, '--contains', w.head, '--format=%(refname:short)']),
     );
@@ -334,6 +341,8 @@ function externalForTasks(
 }
 
 module.exports = {
+  countCommits,
+  behindUncounted,
   mergedAgentBranches,
   worktreesOfBranch,
   baseBranch,

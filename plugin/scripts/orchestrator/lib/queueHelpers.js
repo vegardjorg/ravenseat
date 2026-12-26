@@ -359,10 +359,12 @@ function helperReasons(h, o, { changedPaths = [], missionText = null, ignoreEnab
  * @param {object} o the task
  * @param {{ config: object, queue?: object|null, changedPaths?: string[], missionText?: string|null,
  *   hashes?: Record<string, string|null>|null, missingControls?: string[], tested?: boolean }} c tested: this delivery's
- *   quick gate really ran tests green (controls.js lightReviewReasons gave an empty list), for review.classK
+ *   quick gate really ran tests green (controls.js lightReviewReasons gave an empty list), for review.classK;
+ *   blockedAsked: a list this fills with { type, reason } for each reviewer a security path, a signal or the drift check
+ *   asked for that is never chosen (blockedReviewerLine names them)
  * @returns {{ type: string, fixed: boolean, reasons: string[], custom?: boolean }[]}
  */
-function reviewersForTask(o, { config, queue = null, changedPaths = [], missionText = null, hashes = null, missingControls = [], diff = null, tested = false }) {
+function reviewersForTask(o, { config, queue = null, changedPaths = [], missionText = null, hashes = null, missingControls = [], diff = null, tested = false, blockedAsked = [] }) {
   const setup = helperSetup(config, queue, { hashes });
   const blocked = (type) => neverChosen(setup, type);
   const out = fixedFor(config, o?.class)
@@ -400,6 +402,7 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
       ['reviewer', [...securityReasons, ...batchReasons]],
       ['reviewer-security', securityReasons],
     ]) {
+      if (blocked(type)) blockedAsked.push(...reasons.map((reason) => ({ type, reason })));
       if (!reasons.length || blocked(type)) continue;
       const there = out.find((x) => x.type === type);
       if (there) there.reasons.push(...reasons.filter((r) => !there.reasons.includes(r)));
@@ -412,7 +415,10 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
   if (diff != null) {
     for (const hit of require('./reviewSignals.js').signalHits({ config, changedPaths, diff })) {
       asked.add(hit.reviewer);
-      if (blocked(hit.reviewer)) continue;
+      if (blocked(hit.reviewer)) {
+        blockedAsked.push({ type: hit.reviewer, reason: hit.reason });
+        continue;
+      }
       const there = out.find((x) => x.type === hit.reviewer);
       if (there) {
         there.signal = true;
@@ -426,7 +432,8 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
     const reason = setupSN.driftGap
       ? SN.driftGapReason(SN.driftFacts(changedPaths, o, { migrations: config?.migrations ?? null, added: SN.addedPaths?.(diff) }), setupSN)
       : null;
-    if (reason && !blocked('reviewer-gap')) {
+    if (reason && blocked('reviewer-gap')) blockedAsked.push({ type: 'reviewer-gap', reason });
+    else if (reason) {
       const there = out.find((x) => x.type === 'reviewer-gap');
       if (there) {
         if (!there.reasons.includes(reason)) there.reasons.push(reason);
@@ -446,6 +453,19 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
 
 /** The line receive prints when review.classK off let a tested K delivery go without a reviewer. */
 const noReviewerLine = (tests) => `No reviewer: class K, lint and ${tests} test${tests === 1 ? '' : 's'} passed (review.classK off).`;
+
+/**
+ * The line receive prints for reviewers that were asked for but cannot run (reviewersForTask blockedAsked), or null: each
+ * one with what asked for it, then why it is blocked and what to do. Never "no reviewer", which reads as none needed.
+ * @param {{ type: string, reason: string }[]} blockedAsked @param {object} setup helperSetup
+ */
+function blockedReviewerLine(blockedAsked, setup) {
+  const names = [...new Set(blockedAsked.map((x) => x.type))];
+  if (!names.length) return null;
+  const reasons = (type) => [...new Set(blockedAsked.filter((x) => x.type === type).map((x) => x.reason))].join(', ');
+  const why = (type) => enableBlock(type, setup?.[type]) ?? `${type} works at intake, never as a reviewer.`;
+  return `REVIEWER BLOCKED: asked for but not started: ${names.map((t) => `${t} (${reasons(t)})`).join('; ')}. ${names.map(why).join(' ')}`;
+}
 
 /**
  * DR-3: acceptance criteria lift a helper with `acceptance` in (reviewer-gap by default, helpers.reviewer-gap.acceptance),
@@ -893,6 +913,7 @@ module.exports = {
   addCriteriaReviewer,
   keepCriteriaAnswered,
   noReviewerLine,
+  blockedReviewerLine,
   allReviewerTypes,
   fixedClasses,
   conditionText,

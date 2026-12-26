@@ -474,6 +474,20 @@ describe('REVIEW-K-KEEP-1: review.classK off keeps only the asked reviewers when
     expect(types(task, off('reviewer-security'), x)).toEqual(['reviewer-security']);
     expect(types(task, off('reviewer-tests'), { ...x, changedPaths: ['src/a.ts'], diff: '' })).toEqual([]);
   });
+  it('COUNT-FAIL-1: a blocked reviewer that a signal or the security path asked for is named, with why; nothing blocked gives no line', () => {
+    const line = (config: object, o: object = task, more: object = x) => {
+      const blockedAsked: object[] = [];
+      const list = types(o, config, { ...more, blockedAsked });
+      return { list, line: H.blockedReviewerLine(blockedAsked, H.helperSetup(config)) };
+    };
+    const plain = 'src/Login.tsx';
+    // Nobody else on the list: the case receive said "No reviewer" for.
+    const alone = line(off('mine', blocked('mine')), { id: 'T-2', class: 'K' }, { ...x, changedPaths: [plain], diff: diff.split(file).join(plain) });
+    expect(alone.list).toEqual([]);
+    expect(alone.line).toMatch(/^REVIEWER BLOCKED: asked for but not started: mine \(signal auth.*\)\. mine: the agent file could not be checked/);
+    expect(line(off('reviewer-tests', blocked('reviewer-security'))).line).toContain(`reviewer-security (security path ${file})`);
+    expect(line(off('reviewer-tests')).line).toBeNull();
+  });
 });
 
 describe('REVIEW-RAISEPATHS-1: narrow security/batch/audit lifts for class K', () => {

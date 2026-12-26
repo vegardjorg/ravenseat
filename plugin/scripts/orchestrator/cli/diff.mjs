@@ -12,18 +12,22 @@
 // =============================================================
 import { spawnSync } from 'node:child_process';
 
-import { a, BASE, branchFor, FOLDER, GIT_ROOT, positional, read, require } from './context.mjs';
+import { a, BASE, branchFor, commitCount, FOLDER, GIT_ROOT, positional, read, require } from './context.mjs';
 import { gitLarge } from './tracks.mjs';
 
 /**
  * The git ranges of a task's work, or null when there is none (no branch ahead of base, no merge commit).
  * `git(args)` returns git's stdout or null on a failure (cli/tracks.mjs gitLarge).
- * @returns {{ kind: 'branch'|'merge', log: string, diff: string, how: string, merge?: string } | null}
+ * `uncounted`: the branch exists, but git could not count its commits, so whether it is ahead of base is not known; `how`
+ * says so (ask prints it), and it is never read as a branch without work.
+ * @returns {{ kind: 'branch'|'merge', log: string, diff: string, how: string, merge?: string, uncounted?: true } | null}
  */
 export function taskRange(branch, { git = gitLarge, base = BASE } = {}) {
   const exists = git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) != null;
-  if (exists && Number(String(git(['rev-list', '--count', `${base}..${branch}`]) ?? '0').trim()) > 0) {
-    return { kind: 'branch', log: `${base}..${branch}`, diff: `${base}...${branch}`, how: `branch ${branch}, ${base}..${branch}` };
+  const ahead = exists ? commitCount(git(['rev-list', '--count', `${base}..${branch}`])) : 0;
+  if (ahead !== 0) {
+    const range = { kind: 'branch', log: `${base}..${branch}`, diff: `${base}...${branch}`, how: `branch ${branch}, ${base}..${branch}` };
+    return ahead === null ? { ...range, how: `${range.how} (could not count its commits)`, uncounted: true } : range;
   }
   const merge = String(git(['log', base, '--merges', '-F', `--grep=Merge branch '${branch}'`, '-n', '1', '--format=%H']) ?? '').trim();
   if (!merge) return null;
@@ -50,6 +54,7 @@ export function cmdDiff() {
   const branch = o.branch ?? branchFor(id);
   const range = taskRange(branch);
   if (!range) fail(`${id} has no work to show: no branch ${branch} ahead of ${BASE} and no merge commit (never started?)`);
+  if (range.uncounted) fail(`${id}: could not count the commits of ${branch} ahead of ${BASE} (git rev-list failed), so nothing is shown. Run it again.`);
   // The only flags passed on; the call below turns core.quotepath off, so --name-only prints plain UTF-8 paths.
   const PASSED = ['--stat', '--name-only'];
   const flags = PASSED.filter((f) => a.includes(f));

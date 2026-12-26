@@ -62,6 +62,9 @@ export function pushVerdict({ batch, cfg, folder, queue: given, health = 'unknow
   const prepush = PE.check({ cfg, folder, sha: batch.tip, proof });
   const blocked = [
     ...PB.blockedTexts({ external, externalWhy, behind, from: `${remote}/${base}`, to: base, mode: setup.mode, mergeHolds: PB.openMergeHolds(queue) }),
+    // null: git could not read or count them, which is never 0 (push-check stops on it too).
+    ...(external === null && setup.mode !== 'owner' ? [`could not count the commits outside the queue in ${remote}/${base}..${base}: run push-check again`] : []),
+    ...(behind === null ? [G.behindUncounted(`${remote}/${base}`, base)] : []),
     ...(ciBlock ? [ciBlock.text] : []),
     ...(prepush.blocked ? [prepush.text] : []),
     // PUSH-RED-1: a known red run or an unreadable check record holds here as in push-check, in every mode.
@@ -467,17 +470,17 @@ export function tracksData(ctx) {
   /** The git facts push-check stops on besides the base: external commits, a remote ahead of us, the proof on the tip. */
   function pushFacts(from, to, batch, cfg) {
     if (!batch) return { external: 0, behind: 0, proof: null };
-    const raw = G.readFirstParents(gitRead, { from, to }) ?? [];
-    const commits = G.classify(gitRead, raw, { from });
+    const raw = G.readFirstParents(gitRead, { from, to });
+    const commits = G.classify(gitRead, raw ?? [], { from });
     // PL-FINDING-480: in per-merge only the own commits no gated merge on top takes along, as push-check counts them.
     const outside =
       PB.pushSetup(cfg).mode === 'per-merge'
         ? require('../../lib/autoPush.js').heldExternal(commits, BH.readState(path.join(ctx.FOLDER, 'base-health.json')), cfg)
         : { held: commits.filter((c) => c.source === 'external').length, why: null };
-    const behind = Number(String(gitRead(['rev-list', '--count', `${to}..${from}`]) ?? '0').trim()) || 0;
+    const behind = G.countCommits(gitRead, `${to}..${from}`);
     // dp1 r1 #10: the push proof push-check reads (a full run on the tip, or a delta proof), so the board agrees.
     const proof = require('../../lib/gateEvidence.js').pushProof({ folder: ctx.FOLDER, sha: batch.tip, cfg, git: gitRead });
-    return { external: outside.held, externalWhy: outside.why, behind, proof };
+    return { external: raw === null ? null : outside.held, externalWhy: outside.why, behind, proof };
   }
   /**
    * The Push: line (pushVerdict) or null (no remote ref yet and no merge hold, or git failed). git is read at most once a
