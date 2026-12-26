@@ -16,8 +16,8 @@
 //                    as merge and the push hook; review 18.12 H4), run exactly `git push <remote> <base>` (60 s cap),
 //                    write push-async.json, one more round while the base moved (at most MAX_ROUNDS), release the lock,
 //                    and with push.ciWatch github start the existing CI watch.
-//                    The remote moved: `ravenseat sync` (a clean merge or nothing), then the quick gate on the result
-//                    (`ravenseat base --recheck`), and only a green gate goes out; a conflict becomes one task. A
+//                    The remote moved: `ravenseat sync` (a clean merge or nothing), then the quick gate on the result in
+//                    a clean copy (merges go on), and only a green gate goes out; a conflict becomes one task. A
 //                    remote without the branch gets its first push. A remote that rejects the push stops the retries
 //                    and its own message is the reason.
 //   pulseAutoPush    the pulse's decision (pure): retry a failed push once its backoff is due, a 'pushing' left by a
@@ -50,6 +50,9 @@ const SELF = fileURLToPath(import.meta.url);
 export const PUSH_TIMEOUT_MS = 60_000;
 /** Local git reads (rev-parse, rev-list): they end, but never without a cap. */
 const LOCAL_TIMEOUT_MS = 30_000;
+/** A first push lists every file of the whole history: far over Node's 1 MB default, and slow in a large repo. */
+const GIT_BUFFER = 256 * 1024 * 1024;
+const HISTORY_TIMEOUT_MS = 10 * 60_000;
 /** The cap on `ravenseat sync` (it may wait for a running batch merge) and on the quick gate after it (with its slot wait). */
 const SYNC_TIMEOUT_MS = 10 * 60_000;
 const GATE_TIMEOUT_MS = 2 * 60 * 60_000;
@@ -92,18 +95,20 @@ export function cleanError(text) {
   return lines.slice(-3).join(' | ').slice(0, 400);
 }
 
-/** git in `root`, with a cap; { ok, out, err, timedOut }. */
+/** git in `root`, with a cap; { ok, status, out, err, timedOut }. */
 function gitIn(root, args, timeout = LOCAL_TIMEOUT_MS) {
   const r = spawnSync('git', ['-C', root, ...args], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
     timeout,
+    maxBuffer: GIT_BUFFER,
     // git never asks for a login in the background (a stored one still works). LANGUAGE: its "[rejected]" words are read.
     env: { ...require('../lib/gitSync.js').quietGitEnv(process.env), LANGUAGE: 'en' },
   });
   return {
     ok: !r.error && r.status === 0,
+    status: r.error ? null : r.status,
     out: String(r.stdout ?? '').trim(),
     err: r.error ? String(r.error.message ?? r.error) : String(r.stderr ?? '').trim(),
     timedOut: r.error?.code === 'ETIMEDOUT',
@@ -301,7 +306,7 @@ export function shareDetail({ root, folder, cfg, from, to, git = gitIn }) {
   const range = from ? [`${from}..${to}`] : [to, '--not', `--remotes=${cfg.remote || 'origin'}`];
   // --diff-merges=first-parent (fix round 1, reviewer-security L1): a merge commit lists what it brings in against its
   // first parent, so a file added in a merge's conflict resolution is seen too (plain git log shows no merge diff).
-  const r = git(root, ['-c', 'core.quotepath=off', 'log', '-z', '--format=', '--name-only', '--diff-merges=first-parent', '--diff-filter=ACMR', ...range, '--']);
+  const r = git(root, ['-c', 'core.quotepath=off', 'log', '-z', '--format=', '--name-only', '--diff-merges=first-parent', '--diff-filter=ACMR', ...range, '--'], from ? LOCAL_TIMEOUT_MS : HISTORY_TIMEOUT_MS);
   if (!r?.ok) return `The background push could not read the files the commits carry (${cleanError(r?.err || 'git failed')}), so it cannot rule out a private path or a queue data file.`;
   const files = [...new Set(String(r.out ?? '').split('\0').map((f) => f.replace(/^\n+/, '')).filter(Boolean))];
   const cache = require('../lib/repoVisibility.js').readCache(folder, { any: true });
@@ -324,45 +329,61 @@ function runScript(root, file, args, timeout) {
 
 /**
  * `ravenseat sync` (cli/sync.mjs): under the merge lock, a clean merge of the remote into the base or nothing at all.
- * ok; or conflicts: the paths of its trial merge (exit 2, the base unchanged); or its error.
+ * ok; or conflicts (exit 2, the base unchanged): every path, from the same trial merge again, since sync prints only the
+ * first 30; or its error. `run` and `git`: a test's own.
  * @returns {{ ok: boolean, conflicts?: string[], error?: string }}
  */
-function syncBase({ root }) {
-  const r = runScript(root, 'queue.mjs', ['sync'], SYNC_TIMEOUT_MS);
+export function syncBase({ root, base, remote, run = runScript, git = gitIn }) {
+  const GS = require('../lib/gitSync.js');
+  const r = run(root, 'queue.mjs', ['sync'], SYNC_TIMEOUT_MS);
   if (r.status === 0) return { ok: true };
-  if (r.status !== require('../lib/gitSync.js').EXIT_CONFLICT) return { ok: false, error: cleanError(r.err || r.out) };
-  const lines = r.out.split(/\r?\n/);
-  const paths = lines.slice(lines.findIndex((l) => l.startsWith('STOP:')) + 1);
-  const end = paths.findIndex((l) => !l.startsWith('  ') || l.startsWith('  ... and '));
-  return { ok: false, conflicts: paths.slice(0, end < 0 ? paths.length : end).map((l) => l.trim()) };
+  if (r.status !== GS.EXIT_CONFLICT) return { ok: false, error: cleanError(r.err || r.out) };
+  const t = git(root, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', `refs/heads/${base}`, `refs/remotes/${remote}/${base}`]);
+  const trial = GS.parseMergeTree(t.out, t.status);
+  if (trial.ok && trial.conflicts.length) return { ok: false, conflicts: trial.conflicts };
+  return { ok: false, error: trial.ok ? 'it found conflicts, and a new trial merge finds none' : trial.error };
 }
 
 /**
- * The quick gate on the base after a sync, by the check the merges use: `ravenseat base --recheck` records the verdict
- * and adds the fix task on red, and only a green verdict on exactly this tip is ok (a gate that timed out proves
- * nothing). With baseGate off, the quick gate itself; with no quick gate set up there is none to run, as for a merge.
- * `reason`: the block it gives when red; without one the gate did not finish and is tried again.
- * @returns {{ ok: boolean, reason?: string, error?: string }}
+ * The quick gate on the base after a sync. It runs in a clean copy of the commit (`gates --quick --clean`), without the
+ * merge lock, so merges go on meanwhile; the copy's own line says which commit it checked, and another one than `head`
+ * is `moved`. Not green there: `ravenseat base --recheck`, the check the merges use, decides in the main checkout. It
+ * holds the merge lock, records the verdict and adds the fix task on red; only its green verdict on exactly this tip is
+ * ok (a gate that timed out proves nothing). With baseGate off the copy's red stands. With no gate set up there is none
+ * to run, as for a merge. `reason`: the block it gives when red; without one the gate did not finish and is tried again.
+ * `run` and `git`: a test's own.
+ * @returns {{ ok: boolean, moved?: boolean, reason?: string, error?: string }}
  */
-function gateBase({ root, folder, cfg, head }) {
+export function gateBase({ root, folder, cfg, head, run = runScript, git = gitIn }) {
   const BH = require('../lib/baseHealth.js');
-  if (BH.baseGateSetup(cfg).enabled) {
-    const r = runScript(root, 'queue.mjs', ['base', '--recheck'], GATE_TIMEOUT_MS);
-    const verdict = BH.verdict(BH.readState(path.join(folder, 'base-health.json')), head);
-    if (verdict === 'green') return { ok: true };
-    if (verdict === 'red') return { ok: false, reason: 'base-red', error: AP.TEXTS['base-red'] };
-    return { ok: false, error: cleanError(r.err || r.out) };
+  const health = () => BH.readState(path.join(folder, 'base-health.json'));
+  const recheck = BH.baseGateSetup(cfg).enabled;
+  if (cfg.gates?.quick?.length) {
+    // A gate that picks its tests by the diff gets the base the recheck would give it; without one it runs them all.
+    const green = BH.greenBase(health(), head, (a, b) => git(root, ['merge-base', '--is-ancestor', a, b]).ok);
+    const r = run(root, 'gates.mjs', ['--quick', '--clean', ...(green ? ['--track-base', green.tip] : [])], GATE_TIMEOUT_MS);
+    if (r.status !== 0 && r.status !== 1) return { ok: false, error: cleanError(r.err || r.out) };
+    const checked = /^CLEAN COPY: ([0-9a-f]{12}) in /m.exec(r.out)?.[1] ?? null;
+    if (checked && !head.startsWith(checked)) return { ok: false, moved: true };
+    if (r.status === 0) return checked ? { ok: true } : { ok: false, error: 'the quick gate did not say which commit it checked' };
+    if (!recheck) {
+      const setup = r.out.split(/\r?\n/).find((l) => l.startsWith(require('../lib/gateClean.js').SETUP_RED));
+      return setup ? { ok: false, error: cleanError(setup) } : { ok: false, reason: 'sync-gate', error: AP.TEXTS['sync-gate'] };
+    }
   }
-  if (!cfg.gates?.quick?.length) return { ok: true };
-  const r = runScript(root, 'gates.mjs', ['--quick'], GATE_TIMEOUT_MS);
-  if (r.status === 0) return { ok: true };
-  return { ok: false, ...(r.status === 1 ? { reason: 'sync-gate' } : {}), error: r.status === 1 ? AP.TEXTS['sync-gate'] : cleanError(r.err || r.out) };
+  if (!recheck) return { ok: true };
+  const r = run(root, 'queue.mjs', ['base', '--recheck'], GATE_TIMEOUT_MS);
+  const verdict = BH.verdict(health(), head);
+  if (verdict === 'green') return { ok: true };
+  if (verdict === 'red') return { ok: false, reason: 'base-red', error: AP.TEXTS['base-red'] };
+  return { ok: false, error: cleanError(r.err || r.out) };
 }
 
 /**
  * Adds the conflict task (lib/autoPush.js conflictTask) once per remote tip: an open one from an earlier tip is kept,
- * and a task of this tip that was cancelled is not added again. `edit`: cli/context.mjs, the queue write under its lock.
- * @returns {{ id: string|null, error?: string }}
+ * and a task of this tip that was cancelled is not added again (`closed` says so: nothing resolves the conflict now).
+ * `edit`: cli/context.mjs, the queue write under its lock.
+ * @returns {{ id: string|null, closed?: string, error?: string }}
  */
 export function addConflictTask({ edit, L, remote, base, remoteSha, files }) {
   const exit = process.exit;
@@ -375,8 +396,10 @@ export function addConflictTask({ edit, L, remote, base, remoteSha, files }) {
       const tasks = queue.tasks ?? (queue.tasks = []);
       const projects = Object.keys(queue.projects ?? {});
       const task = AP.conflictTask({ remote, base, remoteSha, files, project: projects.length === 1 ? projects[0] : null });
-      const open = tasks.find((t) => t.id === task.id || (t.added_by === task.added_by && !['done', 'cancelled'].includes(t.status)));
-      if (open) return { id: open.id };
+      const isClosed = (t) => ['done', 'cancelled'].includes(t.status);
+      const open = tasks.find((t) => t.added_by === task.added_by && !isClosed(t));
+      const had = open ?? tasks.find((t) => t.id === task.id);
+      if (had) return { id: had.id, ...(isClosed(had) ? { closed: had.status } : {}) };
       const errors = L.validate(task, tasks);
       if (errors.length) return { id: null, error: errors.join('; ') };
       task.status = L.statusAtAdd(task, tasks);
@@ -423,8 +446,8 @@ function readInputs({ root, folder, cfg, base, remote, head, scan, io }) {
   // A first push always has something to send: the branch itself.
   const behind = first ? 0 : remoteSha ? countOf(root, `${head}..${tracking}`, io.git) : null;
   const ahead = first ? 1 : remoteSha ? countOf(root, `${tracking}..${head}`, io.git) : null;
-  // Only the queue's own commits go out (H5): one the queue did not merge holds the push for a push by hand. A first
-  // push carries the whole history, also from before the queue, so there is no such commit to tell apart.
+  // Only the queue's own commits go out (H5): one the queue did not merge holds the push for a push by hand. Not on a
+  // first push: it carries the branch's own history from before the queue too, and a hold on that would stop every one.
   let external = first ? 0 : null;
   if ((remoteSha || first) && ahead > 0) {
     try {
@@ -460,15 +483,13 @@ const defaultScan = (o) => require('../lib/secretScan.js').scanPush(o);
 
 /**
  * Does the tip still need the quick gate because of a sync? A sync merge (lib/gitSync.js mergeMessage) joins two sides
- * no gate has seen together, so a push that carries one needs a green verdict on its tip. A later queue merge whose own
- * check only timed out goes out as any merge does. Git that cannot say: the gate runs (fail closed).
+ * no gate has seen together, so a push that carries one needs a green verdict on its tip, also under later merges whose
+ * own check only timed out. Git that cannot say: the gate runs (fail closed).
  */
 function syncNeedsGate({ root, from, head, health, io }) {
   if (health === 'green' || !from) return false;
   const r = io.git(root, ['log', '--first-parent', '--format=%P%x09%s', `${from}..${head}`, '--']);
-  if (!r.ok) return true;
-  const synced = r.out.split(/\r?\n/).map((l) => /^\S+ \S+.*\(ravenseat sync\)$/.test(l.trim()));
-  return synced[0] || (health !== 'unverified' && synced.includes(true));
+  return !r.ok || r.out.split(/\r?\n/).some((l) => /^\S+ \S+.*\(ravenseat sync\)$/.test(l.trim()));
 }
 
 /**
@@ -512,13 +533,14 @@ function pushRound({ root, folder, cfg, base, remote, scan, now, io, tries = 1, 
     if (d.push && rewritten({ root, was: prev.remote_sha, remoteSha: x.remoteSha, head, io })) return blocked('remote-rewritten', AP.TEXTS['remote-rewritten']);
     if (d.push) {
       if (tries >= AP.MAX_TRIES) return failed('sync', `${remote}/${base} kept moving during the sync; nothing was pushed`);
-      const sync = io.sync({ root, folder, cfg });
+      const sync = io.sync({ root, base, remote });
       if (sync.ok) return again();
       if (!sync.conflicts) return failed('sync', `the sync with ${remote}/${base} did not run: ${sync.error}`);
       const files = sync.conflicts;
       const task = io.addTask({ remote, base, remoteSha: x.remoteSha, files });
       const some = `${files.slice(0, 3).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''}`;
-      const next = task.id ? `task ${task.id} resolves it` : `no task could be added (${task.error}): run ravenseat sync and merge by hand`;
+      const byHand = `merge ${remote}/${base} into ${base} by hand`;
+      const next = !task.id ? `no task could be added (${task.error}): ${byHand}` : task.closed ? `task ${task.id} is ${task.closed}: ${byHand}` : `task ${task.id} resolves it`;
       return blocked('sync-conflict', `${remote}/${base} moved and conflicts with ${base} in ${some}; ${next}`);
     }
   }
@@ -526,9 +548,10 @@ function pushRound({ root, folder, cfg, base, remote, scan, now, io, tries = 1, 
   if (!d.push) return d.reason === 'nothing-to-push' ? pushed(d.reason) : blocked(d.reason, d.text);
   if (gated !== head && syncNeedsGate({ root, from: x.remoteSha, head, health: x.baseHealth, io })) {
     const gate = io.gate({ root, folder, cfg, head });
-    if (gate.ok && tries < AP.MAX_TRIES) return again({ gated: head });
+    const passed = gate.ok || gate.moved;
+    if (passed && tries < AP.MAX_TRIES) return again(gate.ok ? { gated: head } : {});
     if (gate.reason) return blocked(gate.reason, gate.error);
-    return failed('gate', gate.ok ? `${base} or ${remote}/${base} kept moving; nothing was pushed` : `the quick gate after the sync gave no green answer: ${gate.error}`);
+    return failed('gate', passed ?`${base} or ${remote}/${base} kept moving; nothing was pushed` : `the quick gate after the sync gave no green answer: ${gate.error}`);
   }
   const argv = AP.pushArgs({ remote, base });
   const v = AP.verifyPushArgs(argv, { base });
@@ -639,8 +662,10 @@ export function pulseAutoPush({ mode, state, lockBusy: busy = false, lifted = fa
   const pending = typeof state.pending_tip === 'string' && state.pending_tip !== state.sha;
   if (state.status === 'failed') {
     const b = AP.backoffDue({ attempts: state.attempts ?? 0, lastAt: state.at, now });
-    if (b.due) return { retry: true, line: `Push: failed (${state.attempts ?? 1} in a row), retrying now.` };
-    return { retry: false, line: `${AP.statusLine(state)} in ${Math.ceil(b.waitMs / 60_000)} min.` };
+    // With the cause (push-check adds it to its own line): a lasting one is retried without end, so it must be seen here.
+    const why = typeof state.error === 'string' && state.error ? `: ${state.error.replace(/\.$/, '')}` : '';
+    if (b.due) return { retry: true, line: `Push: failed (${state.attempts ?? 1} in a row), retrying now${why}.` };
+    return { retry: false, line: `${AP.statusLine(state)} in ${Math.ceil(b.waitMs / 60_000)} min${why}.` };
   }
   if (state.status === 'blocked') {
     if (lifted === true && LIFTABLE.has(state.reason)) return { retry: true, line: `Push: the block (${state.reason}) is lifted, retrying now.` };

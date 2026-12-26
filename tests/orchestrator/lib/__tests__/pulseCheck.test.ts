@@ -806,6 +806,10 @@ describe('PPM-2: the pulse retries a failed background push once its backoff is 
     const state = { status: 'failed', attempts: 12, at: ago(APL.MAX_BACKOFF_MS) };
     expect(pulseAutoPush({ mode, state, now })).toEqual({ retry: true, line: 'Push: failed (12 in a row), retrying now.' });
     expect(pulseAutoPush({ mode, state, now: now - 60_000 })).toEqual({ retry: false, line: 'Push: failed, will retry in 1 min.' });
+    // With the cause: a lasting one (a deleted branch, uncommitted changes) is retried without end, so it must be seen.
+    const why = { ...state, error: 'the main checkout has uncommitted tracked changes.' };
+    expect(pulseAutoPush({ mode, state: why, now }).line).toBe('Push: failed (12 in a row), retrying now: the main checkout has uncommitted tracked changes.');
+    expect(pulseAutoPush({ mode, state: why, now: now - 60_000 }).line).toBe('Push: failed, will retry in 1 min: the main checkout has uncommitted tracked changes.');
   });
 
   it('a block (secret, red base, hold) is a line and no retry; a running push (lock held) is quiet', () => {

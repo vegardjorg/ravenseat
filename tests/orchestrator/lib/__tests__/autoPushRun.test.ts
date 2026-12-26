@@ -22,7 +22,7 @@ import { GATE, ORCH, project, registerTempCleanup, temporary } from '../../__tes
 import { copyRepoWithOrigin } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnv, cleanEnvNoGit, runNode } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
-import { externalAhead, localStops, pulseAutoPush, readStatus, runAutoPush, SHARE, statusLineOf, triggerAutoPush, WAITS } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
+import { externalAhead, localStops, pulseAutoPush, readStatus, runAutoPush, SHARE, shareDetail, statusLineOf, triggerAutoPush, WAITS } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLock.js') as any;
@@ -373,10 +373,10 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
   }
   /**
    * The real worker (`node autoPush.mjs --run`) with the real sync and quick gate. The gate, gate.cjs on develop, is red
-   * when bad.txt is there. `script` runs any other queue script with the same environment.
+   * when bad.txt is there, or `redIf` (an absolute path). `script` runs any other queue script with the same environment.
    */
-  function worker(p: ReturnType<typeof setup>) {
-    fs.writeFileSync(path.join(p.repo, 'gate.cjs'), "process.exit(require('node:fs').existsSync('bad.txt') ? 1 : 0);\n");
+  function worker(p: ReturnType<typeof setup>, { redIf = 'bad.txt' } = {}) {
+    fs.writeFileSync(path.join(p.repo, 'gate.cjs'), `process.exit(['bad.txt', ${JSON.stringify(redIf)}].some(require('node:fs').existsSync) ? 1 : 0);\n`);
     p.commit('gate.cjs', false);
     git(p.repo, ['push', '-q', 'origin', 'develop']);
     const config = path.join(p.folder, 'queue.config.json');
@@ -394,7 +394,8 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
 
   it('acceptance 2: a remote that moved is synced, gated and pushed by the worker, without a human word', () => {
     const p = setup();
-    const w = worker(p);
+    // Red while anyone holds the merge lock: the gate after a sync must let other merges go on.
+    const w = worker(p, { redIf: path.join(p.folder, '.mergeLock') });
     const theirs = outside(p, { 'x.txt': 'x\n' });
     const ours = p.commit();
     const r = w.run();
@@ -402,7 +403,10 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     expect(p.remoteHead()).toBe(p.head());
     // A merge of both sides, no forced push; and the gate ran on exactly that tip.
     expect(git(p.repo, ['rev-parse', 'develop^1', 'develop^2']).split(/\r?\n/)).toEqual([ours, theirs]);
-    expect(JSON.parse(fs.readFileSync(path.join(p.folder, 'base-health.json'), 'utf8')).current).toMatchObject({ tip: p.head(), status: 'green' });
+    const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
+    expect(GE.readStore(GE.storeFile(p.folder)).entries).toMatchObject([{ sha: p.head(), kind: 'quick', exit: 0 }]);
+    // The clean copy it ran in is gone.
+    expect(git(p.repo, ['worktree', 'list', '--porcelain']).match(/^worktree /gm)).toHaveLength(1);
   }, 120_000);
 
   it('acceptance 3: a red gate after the sync is never pushed: the fix task is added, and the push follows the fix', () => {
@@ -488,6 +492,18 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     git(p.repo, ['update-ref', '-d', 'refs/remotes/origin/develop']);
     expect(run({ ...p.cfg, privatePaths: ['note.txt'] })).toMatchObject({ status: 'blocked', reason: SHARE });
     expect(gone()).toBe('');
+  }, 60_000);
+
+  it('a first push of a history whose file list is over 1 MB is still read', () => {
+    const p = setup();
+    const feed = (args: string[], input: string) => execFileSync('git', ['-C', p.repo, '-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', ...args], { input, encoding: 'utf8', timeout: 60_000, windowsHide: true, env: GIT_ENV }).trim();
+    const blob = feed(['hash-object', '-w', '--stdin'], 'x\n');
+    // A tree made without files on disk: 8000 names of 150 characters.
+    const tree = feed(['mktree'], Array.from({ length: 8000 }, (_, i) => `100644 blob ${blob}\t${String(i).padStart(150, 'n')}\n`).join(''));
+    const to = feed(['commit-tree', tree, '-m', 'large'], '');
+    const share = (cfg: Cfg) => shareDetail({ root: p.repo, folder: p.folder, cfg, from: null, to });
+    expect(share(p.cfg)).toBeNull();
+    expect(share({ ...p.cfg, privatePaths: [String(7999).padStart(150, 'n')] })).toBeTruthy();
   }, 60_000);
 
   it('a remote that rejects the push (a protected branch): its own message, and no retry', () => {

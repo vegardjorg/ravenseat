@@ -193,7 +193,7 @@ function conflictTask({ remote, base, remoteSha, files = [], project = null }) {
     ...(project ? { project } : {}),
     mission:
       `${ref} moved to ${remoteSha} while ${base} had merges that were not pushed, and the two conflict in: ` +
-      `${files.join(', ') || 'files git did not name'}. The automatic push of ${base} waits for this; ${base} is unchanged.\n\n` +
+      `${files.slice(0, 30).join(', ')}${files.length > 30 ? ` and ${files.length - 30} more (all in owned_files)` : ''}. The automatic push of ${base} waits for this; ${base} is unchanged.\n\n` +
       `In your own branch, run \`git merge ${remoteSha}\`, resolve the conflicts so the intent of both sides stays, and commit ` +
       'the merge as a merge commit (no squash, no rebase). It also brings in the other files of the remote as they are: ' +
       'do not change them. When both sides cannot be kept, ask the owner which one counts.',
