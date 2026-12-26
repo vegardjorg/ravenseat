@@ -19,8 +19,8 @@
 // agentGuard.except names it) it also assesses network calls (curl, iwr, | sh, an unknown npx package); see lib/pushGuard.js.
 // The orchestrator (the main session, no agent_type) is not affected.
 //
-// The batch threshold (config().push, lib/pushBatch.js): a plain push of baseBranch by the orchestrator gets "ask" when
-// the base is red at the tip or fewer than push.minTasks merged tasks are unpushed. Counting costs ONE git call, made
+// The batch size (config().push, lib/pushBatch.js guardQuestion): in push mode threshold a plain push of baseBranch by the
+// orchestrator gets "ask" when fewer than push.minTasks merged tasks are unpushed. Counting costs ONE git call, made
 // only when such a push is found: `git log --first-parent <remote>/<baseBranch>..refs/heads/<baseBranch>` with parents
 // and subject; a merge commit "Merge branch '<branchPrefix><id>' ..." (what ravenseat merge writes) is one merged task, and the
 // newest row is the tip whose health base-health.json records. The local remote ref (as of the last fetch) is the
