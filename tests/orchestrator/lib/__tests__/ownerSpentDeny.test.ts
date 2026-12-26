@@ -175,7 +175,7 @@ describe('OWNER-SPENT-DENY-1 r1 (gap M1): the FR-90 shape through the guard', ()
     expect(f?.decision).toBe('deny');
     expect(f.rule).toBe('owner-line-one-pass');
     expect(f.reason).not.toMatch(/decide --apply-recommended/);
-    expect(f.reason).toMatch(/"May Q-8 change plugin\/hooks\/hooks\.json\?"/);
+    expect(f.reason).toMatch(/"May Q-8 change plugin\/hooks\/hooks\.json with choice 1\?"/);
     // The decide over the same question on the same spent line is spent too (one pass per line and ids).
     const again = AA.overrideFinding(decide('Q-8', "Q-8: choice 1, adds plugin/hooks/hooks.json, because 'As recommend'"), o);
     expect(again?.decision).toBe('deny');
@@ -187,7 +187,7 @@ describe('OWNER-SPENT-DENY-1 r1 (gap M1): the FR-90 shape through the guard', ()
     const f = AA.overrideFinding(`${resolve('Q-8')} && ${resolve('Q-8')}`, o);
     expect(f?.decision).toBe('deny');
     expect(f.rule).toBe('owner-line-one-pass');
-    expect(f.reason).toMatch(/"May Q-8 change plugin\/hooks\/hooks\.json\?"/);
+    expect(f.reason).toMatch(/"May Q-8 change plugin\/hooks\/hooks\.json with choice 1\?"/);
   });
 
   it('H4: a decide over FILE GRANT questions with no line or reading naming the ids and files is no pass', () => {
