@@ -249,7 +249,6 @@ export function programsOutput(list, o) {
   return lines?.length === 0 ? ['No program is found above this command: the one that started it has exited, or a sandbox or container hides it.'] : lines;
 }
 
-/** `ravenseat orchestrator` (the usage is at the top of queue.mjs). */
 /**
  * The pulse's SILENT and SPINNING lines. SILENT: tracks with an agent worktree but no sign of life for limits.silentMin
  * minutes, less those the sweep has a line for (`drop`: resumed, or waiting in the gate queue). SPINNING: busy without
@@ -263,6 +262,7 @@ export function silentAndSpinLines(queue, drop, { silent = findSilent, spinning 
   ];
 }
 
+/** `ravenseat orchestrator` (the usage is at the top of queue.mjs). */
 export function cmdOrchestrator() {
   // ---- Orchestrator cursor ----
   const [under] = positional(1, ['--session', '--event', '--host']);

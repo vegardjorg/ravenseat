@@ -243,6 +243,7 @@ describe('the sweep of orchestrator pulse (cli/pulse/act.mjs pulseSweep)', () =>
     const { pulseSweep } = (await import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs')) as Any;
     const r = pulseSweep({
       env: {},
+      inTrack: false,
       sleepLine: () => 'SLEEP: the machine slept',
       readQueue: () => queue,
       silent: list,
@@ -277,6 +278,12 @@ describe('the sweep of orchestrator pulse (cli/pulse/act.mjs pulseSweep)', () =>
   it('QUEUE_STUCK_PIGGYBACK=off: nothing is read and nothing printed', async () => {
     const { r, seen } = await sweep({ env: { QUEUE_STUCK_PIGGYBACK: 'off' }, readQueue: () => { throw new Error('read'); } });
     expect([r.lines, r.drop.size, seen]).toEqual([[], 0, {}]);
+  });
+
+  it('from a track worktree: one line, and nothing is read or fixed', async () => {
+    const { r, seen } = await sweep({ inTrack: true, readQueue: () => { throw new Error('read'); } });
+    expect(r.lines).toEqual(['(stuck sweep: orchestrator pulse runs in a track worktree; nothing is fixed from there)']);
+    expect([r.drop.size, seen]).toEqual([0, {}]);
   });
 
   it('a read that throws is one line, never a throw', async () => {

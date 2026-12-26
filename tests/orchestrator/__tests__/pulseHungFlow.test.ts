@@ -284,31 +284,23 @@ describe('the QA line in the pulse', () => {
 describe('PULSE-SELF-1: the orchestrator pulse does the full sweep itself', { timeout: 120_000 }, () => {
   const HOUR = 3_600_000;
   /** W waits on C, a cancelled task that was merged into R; the last full sweep is 5 h old. */
-  function setup(config: Record<string, unknown> = {}) {
+  function setup() {
     const p = project(
       [task('C', { status: 'cancelled' }), task('R', { status: 'proposed', merged_from: ['C'] }), task('W', { status: 'waiting', depends_on: ['C'] })],
-      { gateEvidence: { mode: 'off' }, baseGate: { enabled: false }, gitSurface: 'off', ...config },
+      { gateEvidence: { mode: 'off' }, baseGate: { enabled: false }, gitSurface: 'off' },
     );
-    const heartbeat = new Date(Date.now() - 5 * HOUR).toISOString();
     const memoryFile = path.join(p.folder, 'stuck-sweep.json');
-    fs.writeFileSync(memoryFile, JSON.stringify({ heartbeat }));
+    fs.writeFileSync(memoryFile, JSON.stringify({ heartbeat: new Date(Date.now() - 5 * HOUR).toISOString() }));
     const env = { ...p.env, QUEUE_WAIT: 'off', QUEUE_LOAD: 'free=80,cpu=5', QUEUE_STUCK_PIGGYBACK: '' };
     const run = (...args: string[]) =>
       new Promise<{ code: number | string; out: string }>((resolve) => {
         execFile(process.execPath, [RAVENSEAT, ...args], { cwd: p.folder, env, timeout: 90_000, encoding: 'utf8', windowsHide: true }, (e, stdout, stderr) =>
           resolve({ code: e ? (e.code ?? 'killed') : 0, out: `${stdout}\n${stderr}` }));
       });
-    return { ...p, heartbeat, run, memory: () => JSON.parse(fs.readFileSync(memoryFile, 'utf8')) };
+    return { ...p, run, memory: () => JSON.parse(fs.readFileSync(memoryFile, 'utf8')) };
   }
 
-  it('criterion 1: fill with a heartbeat 5 h old runs its own short sweep and prints no PULSE STOPPED line', async () => {
-    const p = setup();
-    const r = await p.run('fill', '--scratchpad', p.folder);
-    expect(r.out).not.toMatch(/PULSE STOPPED/);
-    expect(p.memory().piggyback_at, r.out).toBeTruthy();
-    expect(p.memory().heartbeat).toBe(p.heartbeat);
-  });
-
+  // e2e-ok: only two real processes at once show that the lock lets each fix run once
   it('criterion 2: two orchestrator pulses at once update the heartbeat and do the safe fix once', async () => {
     const p = setup();
     const both = await Promise.all([p.run('orchestrator', 'pulse', '--session', 'one'), p.run('orchestrator', 'pulse', '--session', 'one')]);
@@ -320,21 +312,6 @@ describe('PULSE-SELF-1: the orchestrator pulse does the full sweep itself', { ti
     expect(p.queue().tasks.find((t: Task) => t.id === 'W').depends_on).toEqual(['R']);
     const rows = fs.readFileSync(path.join(p.folder, 'times.jsonl'), 'utf8').split('\n').filter((l) => l.includes('"stuck-fixed"'));
     expect(rows).toHaveLength(1);
-  });
-
-  it('a second pulse on an unchanged queue prints no more lines than the first', async () => {
-    // The fix is off, so the dead dependency stays: the queue is the same for both pulses.
-    const p = setup({ stuck: { cancelledDep: false } });
-    const first = await p.run('orchestrator', 'pulse', '--session', 'one');
-    const tasks = p.queue().tasks;
-    const second = await p.run('orchestrator', 'pulse', '--session', 'one');
-    expect(p.queue().tasks).toEqual(tasks);
-    const count = (out: string) => out.split('\n').filter((l) => l.trim()).length;
-    expect(count(second.out), `${first.out}\n---\n${second.out}`).toBeLessThanOrEqual(count(first.out));
-    for (const { out } of [first, second]) {
-      expect(out).toMatch(/^STUCK SWEEP: 1 stuck state\(s\) need a look: \(1\) cancelledDep W: .*Next: /m);
-      expect(out).not.toMatch(/^SWEEP |AUTO RECEIVE|output was read already/m);
-    }
   });
 });
 

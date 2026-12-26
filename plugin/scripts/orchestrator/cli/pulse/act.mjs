@@ -272,15 +272,18 @@ export function stuckSweep(queue, { scratch = null, found = null, silentAll = []
  * automaticSteps): no held task, and no resume of a track whose report says why it stopped. The queue and the tracks are
  * read under the lock, so a second pulse sees what the first one fixed. A sweep that succeeds writes the heartbeat.
  * Returns { lines, drop }: the lines to print (lib/stuckPiggyback.js pulseLines) and stuckSweep's drop. pulse-check's
- * receive results and queue sweep (AUTO RECEIVE, SWEEP) are not part of it. QUEUE_STUCK_PIGGYBACK=off: nothing. Never
- * throws. The arguments are its reads and the sweep itself, for the tests.
+ * receive results and queue sweep (AUTO RECEIVE, SWEEP) are not part of it. QUEUE_STUCK_PIGGYBACK=off: nothing; from a
+ * track worktree: one line, no fix and no heartbeat. Never throws. The arguments are its reads and the sweep itself, for
+ * the tests.
  */
 export function pulseSweep({
+  inTrack,
   env = process.env, readQueue = read, silent = findSilent, gone = findGone, gateNow = gateSnapshot, reports = notDeliveredReports, deliveries = findDeliveries, run = sweepUnderLock,
   sleepLine = (tasks) => require('./lib/stuckPiggyback.js').noteSleep({ folder: FOLDER, cfg: CONFIG, tasks }),
 } = {}) {
   const PB = require('./lib/stuckPiggyback.js');
   if (PB.isOff(env)) return { lines: [], drop: new Set() };
+  if (inTrack ?? fromTrackWorktree()) return { lines: ['(stuck sweep: orchestrator pulse runs in a track worktree; nothing is fixed from there)'], drop: new Set() };
   const before = [];
   const after = [];
   beginPulseRound(); // WINHIDE-2: one git read of the branch heads for the whole sweep

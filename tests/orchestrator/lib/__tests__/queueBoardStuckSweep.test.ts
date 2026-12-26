@@ -92,6 +92,27 @@ describe('the board status line: a started loop that stopped', () => {
     expect(line()).toBe(null);
   });
 
+  it('a rescue loop that ended is no stopped loop after an away loop with another end took over the tick file', () => {
+    rescueOn(NOW - 2 * HOUR);
+    tick(3 * HOUR, NOW - 2 * HOUR);
+    expect(tick(HOUR, NOW - 2 * HOUR).ended).toBeTruthy();
+    expect(tick(5 * MIN).ended).toBeFalsy();
+    heartbeat(MIN);
+    expect(line()).toBe(null);
+  });
+
+  // The two loops share one tick file, so the rescue loop's own ticks are lost while the away loop writes it.
+  it('both loops running with different ends: the rescue loop counts from its start, and only until its end', () => {
+    rescueOn();
+    tick(2 * MIN);
+    tick(MIN, END + HOUR);
+    heartbeat(MIN);
+    expect(line()).toMatch(/^Pulse stopped: the rescue loop has not run for 6 h/);
+    tick(NOW - END, END + HOUR);
+    heartbeat(NOW - END);
+    expect(line({ now: END + MIN })).toBe(null);
+  });
+
   it('an away loop that stopped is reported with a fresh heartbeat, and not once it has ended', () => {
     const state = tick(3 * HOUR);
     heartbeat(MIN);

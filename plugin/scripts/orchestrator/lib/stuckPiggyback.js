@@ -249,6 +249,9 @@ function loopStopped(loop, memory, { now, setup, cli }) {
   const until = Date.parse(loop.until ?? '');
   // A loop that ran to its end is not late afterwards.
   const atEnd = Number.isFinite(until) ? Math.min(now, until) : now;
+  // No tick of its own is known (it never ticked, or the other loop took over the tick file): after its end it can have
+  // ended as planned, so it is named only while the end is ahead.
+  if (!loop.ticked && until <= now) return null;
   /** pulseStale's text when the loop's start and `at` are both too old, else null. */
   const late = (at) => {
     const times = [Date.parse(at ?? ''), Date.parse(loop.started ?? '')].filter(Number.isFinite);
