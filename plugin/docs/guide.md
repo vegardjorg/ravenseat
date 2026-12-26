@@ -1,9 +1,19 @@
 # Guide
 
-Install options, lite mode in detail, the first run in full mode, daily use, how the loop works, cloud sessions, the
-board's detail panel and settings, the full safety baseline, guarantees and limits, and what is not included. The
-[README](https://github.com/vegardjorg/ravenseat/blob/main/README.md) has the short version and links here. What full mode adds and why: [full mode](full-mode.md). New to Ravenseat?
-[Start here](start-here.md): the one-minute version, a setup checklist, the top 10 stuck points and how to report a bug.
+Pick one bug you can reproduce. Tell Claude what should change and what should stay the same. When the work comes back,
+ask which check ran and which commit passed it. [Start here](start-here.md#your-first-task) takes you through that first
+task, one message at a time.
+
+Where are you?
+
+- **Installing in a project of your own:** [Install](#install), then type `/ravenseat:setup` yourself.
+- **In a repository you share with others:** choose who gets the plugin in [Which scope?](#which-scope), and see which files
+  still belong in git in [In git or local?](#in-git-or-local)
+- **Back for another day of work:** [Daily use](#daily-use), and [how a new chat takes over](#pick-it-up-in-a-new-chat).
+
+Looking something up? [How it works](#how-it-works) · [Cloud sessions](#cloud-sessions) ·
+[Guarantees and limits](#guarantees-and-limits) · [Not included](#not-included) · [Full mode](full-mode.md) ·
+[Commands](commands.md) · [README](https://github.com/vegardjorg/ravenseat/blob/main/README.md)
 
 ## What it solves
 
@@ -168,7 +178,14 @@ git repository with at least one commit (the agents work in git worktrees). For 
 
 ### In git or local?
 
-Setup asks nothing about this. `/ravenseat:setup` ends with a local commit of `queue.config.json`, `docs/queue/`,
+Two choices are called Local, and neither keeps every file out of git:
+
+- **`--scope local` when you install** decides who gets the plugin. It writes to `.claude/settings.local.json`.
+- **The Local answer in `/ravenseat:setup`** moves two things to personal files: the `@CLAUDE.queue.md` line goes to
+  `CLAUDE.local.md`, and the recommended settings to `.claude/settings.local.json`. `queue.config.json`,
+  `docs/queue/`, `CLAUDE.queue.md` and `.gitignore` are still project files, and setup commits them.
+
+`/ravenseat:setup` ends with a local commit of `queue.config.json`, `docs/queue/`,
 `CLAUDE.queue.md` and `.gitignore`, plus `CLAUDE.md` and `.claude/settings.json` when it changed them; the command
 `ravenseat setup` on its own writes the files and commits nothing. What you keep in git after that is your choice. The agents work in git worktrees,
 so a git-ignored file is not in a worktree; the table says what then happens.
@@ -270,6 +287,19 @@ Claude offers to queue it. The slash commands below are the explicit way to do t
    `ravenseat push-check` counts the merged tasks since the last push and says READY, NOT YET, BLOCKED or LARGE; with
    `push.mode: "threshold"` the orchestrator pushes by itself when the batch is ready (see
    [Batch push](orchestration.md#batch-push-the-push-threshold)).
+
+### Pick it up in a new chat
+
+Close the old chat, open a new one in the same project and say "Take over the queue" (or run `/ravenseat:queue`). Claude reads
+the queue, the branches and the deliveries from disk, tells you what is delivered, what can start and what waits on you,
+and asks before it starts anything. Tracks that were delivered or left running are taken over, not started again.
+
+To look without starting: "What's in the queue?", "Show me T-002" for one task, or "What changed while I was away?". What
+comes back is what was written down: tasks, questions, plans, saved decisions and the owner's rules
+(`ravenseat handover show`). Something you only said in the old chat is not among them. Let one chat run the queue at a
+time.
+
+### More ways to work
 
 Other skills: `/ravenseat:pick` to take one task and do it yourself in the current chat, `/ravenseat:parallel-wave` for the full
 orchestration rules, and `/ravenseat:start` to open a session cheaply before you paste a task (it only answers "ready";

@@ -1,8 +1,62 @@
 # Start here
 
-New to Ravenseat? This page is the short course for the parts you need before a board exists: what Ravenseat is,
-install and setup, the ten places new users most often get stuck, and how to report a bug. About 10 minutes. The
-[guide](guide.md) has the detail, and the [FAQ](faq.md) answers the "can it break my repo?" questions.
+Let's fix one bug. You tell Claude what should change, start the queue, see which check passed, and find the task again
+in a new chat. You need Ravenseat installed and set up; if it is not, do the
+[checklist](#2-install-and-setup-checklist) first and come back here.
+
+Stuck on the way? Go to [the top 10](#3-stuck-the-top-10-as-symptom-and-fix). The [guide](guide.md) has the detail, and
+the [FAQ](faq.md) answers the "can it break my repo?" questions.
+
+## Your first task
+
+Everything in a quote below is a message you send to Claude. The board is optional: each step works in the chat alone.
+The example is Pebble, a made-up habit tracker with a free trial. Use a bug of your own that you can reproduce.
+
+**1. Add it.** Say what should change, how to prove it, and what to leave alone.
+
+> Add one task to the queue. Fix the trial banner showing up for existing paid subscribers. Add a regression test for a
+> paid subscriber and keep the banner visible for an active trial. Leave billing rules and email reminders alone.
+
+*You should see* the task's id, such as `T-002`. Nothing has started yet. Ask "What's in the queue?" and the task is
+there.
+
+**2. Start it.**
+
+> Start the queue.
+
+*You should see* a short report and a question: Claude asks before it starts anything. Say yes. An agent now works in
+its own copy of the project (a git worktree), so your files stay as they are until the change is merged. If the agent
+needs a decision from you, ask "What's waiting on me?" and answer in the chat.
+
+**3. Check the result.** When the agent is done, Ravenseat runs your checks on the commit it delivered. If they pass, and
+no review holds it back, the change is merged into your local branch. Then ask:
+
+> What changed, what passed, and did anything leave my machine?
+
+- *What changed:* the files and the merge commit.
+- *What passed:* "Show me the history of T-002" lists each check run as green or red, and the merge with its commit. The
+  merge also gets a status: **verified** (your checks passed), **audited** (an agent reviewed it, but no check ran) or
+  **unverified** (neither).
+- *Did anything leave my machine:* the merge is local. Nothing is pushed until you say "push", unless you changed
+  `push.mode`.
+
+Now try to reproduce the bug yourself. A passing check only tells you what that check tests.
+
+**No check ran?** The change can still merge, as audited or unverified. Read the diff, then ask "What checks are missing
+in this project?" or type `/ravenseat:kickstart` yourself for a guided walk. If the change is wrong, ask Claude to undo
+the task: it shows the plan first and reverts the merge with a new local commit.
+
+**4. Find it again in a new chat.** Close this chat, open a new one in the same project, and say:
+
+> Take over the queue.
+
+*You should see* what was delivered, what can start and what waits on you, read from files in your project. Claude asks
+before it starts anything. Just looking? "Show me T-002" finds the task, also after it is done, and "What changed while
+I was away?" sums up the recent work. Let one chat run the queue at a time. A detail you only mentioned in the old chat
+is not in the files, so ask Claude to save the decisions you want to keep.
+
+**5. See it on the board, if you like.** Say "Open the board". It shows the same tasks in your browser;
+[the board page](board.md) starts with a short round. Next: [Daily use](guide.md#daily-use).
 
 ## 1. Ravenseat in one minute
 
@@ -27,10 +81,11 @@ and your answer later clears the blocker without a restart.
 
 ## 2. Install and setup checklist
 
-You need Node.js 20+ and Git 2.38+, on Windows or Linux (macOS is not tested yet). Work through the list in order.
+You need Node.js 20+ and Git 2.38+, on Windows or Linux (macOS is not tested yet), and a git repository with at least one
+commit. Work through the list in order.
 
-- [ ] **Install for this project.** Run the four commands in your project's folder, or paste them to Claude Code and let it
-  run them (it asks first):
+- [ ] **Install for this project.** Paste the four commands into the chat as a message and let Claude Code run them (it
+  asks first), or run them in a terminal in your project's folder:
   ```
   claude plugin marketplace add https://raw.githubusercontent.com/vegardjorg/ravenseat/main/.claude-plugin/marketplace.json --scope project
   claude plugin install ravenseat@ravenseat --scope project
@@ -40,9 +95,10 @@ You need Node.js 20+ and Git 2.38+, on Windows or Linux (macOS is not tested yet
   Project scope is the recommended default. Other scopes: [Which scope?](guide.md#which-scope).
 - [ ] **Check the version.** `claude plugin list` shows `ravenseat` and the version you got.
 - [ ] **Restart.** Restart Claude Code, or in the desktop app start a new session. A running session keeps the old
-  skills.
-- [ ] **Set up the project.** Type `/ravenseat:setup` yourself. Claude cannot start the setup for you. It fills in your
-  checks with you and asks before it changes settings.
+  skills. *You should see* `/ravenseat:setup` when you type `/` in the chat.
+- [ ] **Set up the project.** Type `/ravenseat:setup` yourself. Claude cannot start the setup for you. *You should see* the
+  checks it found in your project and one question with three answers: Recommended, Local or Full mode. It writes
+  nothing before you answer.
 - [ ] **Commit what belongs in git.** `/ravenseat:setup` makes a local commit of its own files: `queue.config.json`,
   `CLAUDE.queue.md`, `docs/queue/` and `.gitignore`, plus `CLAUDE.md` and `.claude/settings.json` when setup changed
   them. Look at that commit, then run `git status`: the install itself also writes `.claude/settings.json`, so commit it
@@ -50,8 +106,8 @@ You need Node.js 20+ and Git 2.38+, on Windows or Linux (macOS is not tested yet
   are never committed. The data folder `scripts/.queue/` stays out of git by default. What else can be local:
   [In git or local?](guide.md#in-git-or-local).
 - [ ] **Health check.** Say *"Run ravenseat doctor."* It reports what it finds and changes nothing.
-- [ ] **First task.** *"Add to the queue: ..."*, then *"Start the queue."* or `/ravenseat:queue`. Answer what waits on
-  you with `/ravenseat:decide`. The rest is in [Daily use](guide.md#daily-use).
+- [ ] **First task.** Go to [Your first task](#your-first-task). The slash commands for the same steps are
+  `/ravenseat:queue` to start and `/ravenseat:decide` to answer what waits on you.
 
 <details>
 <summary>Check yourself: Claude says it installed the plugin. What proves which version you have?</summary>
