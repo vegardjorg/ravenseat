@@ -8,6 +8,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Changed
 - Your own "push" in the chat now also sends a release tag whose commit is already on the remote main, with no question first, and a `cd` into the project's main folder in front of the push no longer holds it.
 
+### Fixed
+- An owner action during `ravenseat wait --pulse` no longer ends an automatic step midway when its lock file cannot be read for a moment.
+
 ## 0.35.1 (2026-12-26)
 
 ### Fixed

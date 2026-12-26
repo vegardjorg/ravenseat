@@ -74,7 +74,8 @@
 // plus a stat every 2 s, because fs.watch is unreliable on Windows and network drives.
 //
 // Used by: queue.mjs (dispatch).
-// Tested in: lib/__tests__/ownerWait.test.ts, __tests__/waitModeFlow.test.ts (the event pulse).
+// Tested in: lib/__tests__/ownerWait.test.ts, lib/__tests__/waitMode.test.ts (heartbeat, stepHoldsLock),
+// __tests__/waitModeFlow.test.ts (the event pulse).
 // =============================================================
 
 import { spawn } from 'node:child_process';
@@ -318,12 +319,16 @@ const FINISH_WAIT_MS = 5_000;
 /** The pulse step that runs now (a child process), so an owner action can end it; null when none runs. */
 let stepChild = null;
 
-/** Does the pulse step that runs now hold <folder>/auto-transitions.lock (lib/autonomy.js takeLock)? */
-function stepHoldsLock() {
+/**
+ * Does the pulse step that runs now hold <folder>/auto-transitions.lock (lib/autonomy.js takeLock)? Only a missing file or
+ * another pid says no. Any other failure (EBUSY or EPERM on Windows, text not written yet) counts as held until the next
+ * look, since a wrong no ends a step that holds it; finish() stops asking after LOCK_STALE_MS. Exported for tests.
+ */
+export function stepHoldsLock({ pid = stepChild?.pid, read = () => fs.readFileSync(path.join(FOLDER, 'auto-transitions.lock'), 'utf8') } = {}) {
   try {
-    return require('./lib/stateFile.js').parseJson(fs.readFileSync(path.join(FOLDER, 'auto-transitions.lock'), 'utf8'))?.pid === stepChild?.pid;
-  } catch {
-    return false; // error-ignored: no lock, or one being written: the step is ended as before
+    return require('./lib/stateFile.js').parseJson(read())?.pid === pid;
+  } catch (e) {
+    return e?.code !== 'ENOENT';
   }
 }
 
