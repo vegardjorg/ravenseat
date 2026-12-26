@@ -1,5 +1,32 @@
 # What it costs in tokens
 
+A shorter conversation costs less to send back to the model. A queue also spends turns coordinating the work. I measured
+the two separately:
+
+- **From a chat that filled up near 1M tokens to compaction at 300k**, in the same project: a turn went from 0.157 to
+  0.065 USD in the main chat, and from 0.109 to 0.056 USD for subagents. Several changes landed close together, so this
+  is the effect of the whole setup, per turn and not per finished task
+  ([the table and its limits](#measured-the-same-project-before-and-after-compaction-at-300k)). The README's number of
+  turns is the four n values in that table added together.
+- **The queue against one plain chat, both compacted at 300k**, in two different projects: per turn the queue was cheaper
+  in every week. Per commit it was cheaper in the last week and about 15 % more expensive over all 19 days
+  ([week by week](#measured-the-queue-against-one-plain-chat)).
+
+## Your own numbers
+
+Ask Claude "What did we spend this week, and on what?", or run one of these. They only read and show:
+
+| Command | Answers |
+|---|---|
+| `ravenseat cost` | What does a merged change cost, and which tasks cost most? Then per class, per agent type and week over week ([how to read a change](#reading-a-change-in-cost)) |
+| `ravenseat cost --reads` | Which files do tracks most often read whole? ([Whole-file reads](#whole-file-reads)) |
+| `ravenseat cost --context` | Which tool results cost most while they stay in one session's context? |
+| `ravenseat cost --polls` | Which agents keep checking a test that is still running? |
+
+The amounts are what the tokens would cost at API list prices. On a subscription they show relative use, not a bill.
+
+## How the numbers on this page were made
+
 Every turn in Claude Code sends the whole conversation again (most of it from the prompt cache, which is cheaper but
 not free). So a turn costs more the larger the context is, and a session costs roughly **number of turns times
 context size**. The system is built around that fact: many short contexts instead of one long one.
