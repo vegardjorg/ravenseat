@@ -126,7 +126,7 @@ function run(o) {
     const r = SW.act(planned, { deps: o.readOnly ? {} : (o.deps ?? {}), memory: marked, now, cli, liveReceives: SW.liveReceiveCount(facts.runs, facts.receiveClaims) });
     if (r.acted.length) write(o.folder, r.memory, { now, setup });
     const sleepLine = slept.line ?? SG.quietLine(slept.quiet, { tasks: gathered.tasks, everyMin: setup.pulseEveryMin });
-    return { lines: [...(sleepLine ? [sleepLine] : []), ...summary(r, { cli })], ran: true, acted: r.acted };
+    return { lines: [...(sleepLine ? [sleepLine] : []), ...summary(r, { cli, planned })], ran: true, acted: r.acted };
   } catch (e) {
     return { lines: [`(stuck sweep: ${String(e?.message ?? e).split('\n')[0]})`], ran: false };
   } finally {
@@ -201,10 +201,17 @@ function lockFor(folder) {
   }
 }
 
-/** At most one line: what was fixed and what needs a look. */
-function summary(r, { cli = 'ravenseat' } = {}) {
+/**
+ * At most one line: what was fixed, what is checked again and what needs a look. A spawned action (`planned`, kind spawn:
+ * only the CI watch) has just started and may still end red, so it is "rechecking", never "fixed" (SWEEP-WORD-1).
+ */
+function summary(r, { cli = 'ravenseat', planned = [] } = {}) {
   const parts = [];
-  if (r.acted.length) parts.push(`fixed ${r.acted.length} (${r.acted.map((x) => `${x.state}${x.task ? ` ${x.task}` : ''}`).join(', ')})`);
+  const spawned = new Set(planned.filter((f) => f.action?.kind === 'spawn').map((f) => f.state));
+  const fixed = r.acted.filter((x) => !spawned.has(x.state));
+  const started = r.acted.filter((x) => spawned.has(x.state));
+  if (fixed.length) parts.push(`fixed ${fixed.length} (${fixed.map((x) => `${x.state}${x.task ? ` ${x.task}` : ''}`).join(', ')})`);
+  if (started.length) parts.push(`rechecking ${started.map((x) => x.task ?? 'CI').join(', ')}`);
   const open = r.items.filter((l) => !l.startsWith('FIXED ')).length + r.lines.filter((l) => l.startsWith('STUCK ')).length;
   if (open) parts.push(`${open} stuck state(s) need a look (${cli} pulse-check)`);
   return parts.length ? [`STUCK SWEEP: ${parts.join('; ')}.`] : [];

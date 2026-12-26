@@ -83,6 +83,21 @@ describe('stuck piggyback', () => {
     expect(PB.run({ ...rig({ heartbeat: ago(5 * HOUR) }).o, gather: () => ({}) }).lines).toEqual([]);
   });
 
+  it('SWEEP-WORD-1: a CI watch that was only started again is "rechecking", never "fixed"; a finished action is still "fixed"', () => {
+    const { o } = rig();
+    const spawned: string[][] = [];
+    const deps = { ...o.deps, spawn: (args: string[]) => spawned.push(args) };
+    const red = { base: { status: 'red', tip: 'abc1234', note: 'ci watch: red', fix_task: 'CI-1' }, ciWatchOn: true };
+    expect(PB.run({ ...o, deps, gather: () => red }).lines).toEqual(['STUCK SWEEP: rechecking CI-1.']);
+    expect(spawned).toEqual([['push-check', '--watch-ci', 'abc1234']]);
+    // A CI red with no fix task has no id to name.
+    expect(PB.run({ ...rig().o, deps, gather: () => ({ ciRed: { sha: 'abc1234' }, ciWatchOn: true }) }).lines).toEqual(['STUCK SWEEP: rechecking CI.']);
+    // The same red with a fix task behind the slots: the queue edit is done when the line prints, the recheck is not.
+    const tasks = [{ id: 'CI-1', status: 'waiting' }];
+    const editQueue = (fn: (q: Any) => unknown) => fn({ tasks: structuredClone(tasks) });
+    expect(PB.run({ ...rig().o, deps: { ...deps, editQueue }, gather: () => ({ ...red, tasks }) }).lines).toEqual(['STUCK SWEEP: fixed 1 (fixFirst CI-1); rechecking CI-1.']);
+  });
+
   it('nothing stuck: no line', () => {
     const { o } = rig();
     expect(PB.run({ ...o, gather: () => ({}) }).lines).toEqual([]);
