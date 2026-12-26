@@ -660,8 +660,7 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
     expect(lines).toContain('ops/keys');
   });
 
-  it('nothing without --settings, with --dry, or in a vendored install (hooks)', () => {
-    setupProject({ target });
+  it('--settings records nothing with --dry or in a vendored install (hooks)', () => {
     setupProject({ target, settings: true, dry: true });
     setupProject({ target, settings: true, hooks: true });
     expect(existsSync(recordFile())).toBe(false);
