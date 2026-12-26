@@ -29,6 +29,7 @@ type Cursor = {
   session_id?: string;
   session_id_time?: number;
   reset_from?: number;
+  replaced?: { session_id: string; at: number }[];
   windDown?: { from: string; context: number | null; session_id: string };
   filled?: string;
 };
@@ -508,6 +509,77 @@ describe('COMPACT: /compact with focus before wind-down', () => {
       expect(bind(taken, 's1', mine).bound).toBe(false);
     });
 
+    // UPGRADE-FIX-1: s1 held the role, and s2 took it over with a new name 1 min ago.
+    describe('a session replaced by an explicit takeover', () => {
+      const live = cursor({ session_id: 's1', session_id_time: NOW - 20 * MIN });
+      const T = NOW - MIN;
+      const taken = L.newCursor(live, { session: 'queue B', event: 'pulse', now: iso(T) });
+      const message = (c: Cursor | null, sessionId: string, tail: string, now = NOW) =>
+        KV.orchestratorBinding({ cursor: c, sessionId, lastCall: KV.lastOrchestratorCall(tail), now });
+      // Matches an orchestrator call and is newer than the marker's last update, but it moved nothing (a refused start).
+      const late = call(NOW - 2 * MIN, 'ravenseat start A-1');
+
+      it('acceptance 3: neither a compaction nor a plain message gives it the role back, and the new session keeps it', () => {
+        expect(taken.replaced).toEqual([{ session_id: 's1', at: T }]);
+        expect(bind(taken, 's1', late)).toEqual({ bound: false, cursor: taken, changed: false });
+        expect(message(taken, 's1', late)).toEqual({ orchestrator: false, cursor: taken, changed: false });
+        // The new session's own pulse is stamped just before the takeover is written, and still binds.
+        const mine = message(taken, 's2', newCall);
+        expect(mine).toMatchObject({ orchestrator: true, changed: true });
+        expect(bind(taken, 's2', newCall).bound).toBe(true);
+        for (const c of [mine.cursor, L.newCursor(mine.cursor, { event: 'fill A-1', now: iso(NOW) })]) {
+          expect(c).toMatchObject({ session_id: 's2', replaced: taken.replaced });
+          expect(message(c, 's1', late).orchestrator).toBe(false);
+          expect(bind(c, 's1', late).bound).toBe(false);
+        }
+      });
+
+      it('it stays refused when the new session pauses over 2 hours, and after a second takeover', () => {
+        const b = message(taken, 's2', newCall).cursor;
+        const later = NOW + 3 * HOUR;
+        const paused = L.newCursor(b, { event: 'fill A-1', now: iso(later) });
+        expect(paused.session_id).toBeUndefined();
+        expect(paused.replaced).toEqual(taken.replaced);
+        expect(message(paused, 's2', call(later - 1000), later).orchestrator).toBe(true);
+        const third = L.newCursor(b, { session: 'queue C', event: 'pulse', now: iso(NOW) });
+        expect(third.replaced).toEqual([{ session_id: 's1', at: T }, { session_id: 's2', at: NOW }]);
+        for (const [id, tail] of [['s1', late], ['s2', newCall]] as const) {
+          expect(message(third, id, tail).orchestrator, id).toBe(false);
+          expect(bind(third, id, tail).bound, id).toBe(false);
+        }
+        expect(message(third, 's3', call(NOW - 1000)).orchestrator).toBe(true);
+      });
+
+      it('its own later orchestrator call is a real takeover, also under a new name', () => {
+        const back = message(L.newCursor(taken, { event: 'fill A-1', now: iso(NOW - 1000) }), 's1', call(NOW - 2000));
+        expect(back).toMatchObject({ orchestrator: true, changed: true });
+        expect(back.cursor).toMatchObject({ session_id: 's1' });
+        expect(back.cursor).not.toHaveProperty('replaced');
+        const b = message(taken, 's2', newCall).cursor;
+        const named = L.newCursor(b, { session: 'queue A2', event: 'pulse', now: iso(NOW - 1000) });
+        expect(bind(named, 's1', call(NOW - 2000)).bound).toBe(true);
+        expect(message(named, 's2', newCall).orchestrator).toBe(false);
+      });
+
+      it('a session that renames itself is refused until its next orchestrator call', () => {
+        expect(message(taken, 's1', newCall).orchestrator).toBe(false);
+        expect(message(taken, 's1', call(NOW - MIN / 2)).orchestrator).toBe(true);
+      });
+
+      it('acceptance 4: a pause over 2 hours records no replaced session, and a marker without the field works as before', () => {
+        expect(revived).not.toHaveProperty('replaced');
+        expect(message(revived, 's1', newCall).orchestrator).toBe(true);
+        expect(bind(revived, 's1', newCall).bound).toBe(true);
+        expect(message({ ...taken, replaced: undefined }, 's1', late).orchestrator).toBe(true);
+      });
+
+      it('keeps the last five replaced sessions', () => {
+        let c: Cursor = live;
+        for (let i = 2; i <= 8; i++) c = { ...L.newCursor(c, { session: `queue ${i}`, event: 'pulse', now: iso(NOW) }), session_id: `s${i}` };
+        expect(c.replaced?.map((r) => r.session_id)).toEqual(['s3', 's4', 's5', 's6', 's7']);
+      });
+    });
+
     it('an expired marker with no command before the compaction: its own session is bound, a replaced one is not', () => {
       expect(bind(idle, 's1', oldCall)).toEqual({ bound: true, cursor: idle, changed: false });
       expect(bind({ ...idle, session_id: 's2' }, 's1', oldCall).bound).toBe(false);
@@ -946,8 +1018,10 @@ describe('orchestratorBinding: who is the orchestrator', () => {
       'node scripts/orchestrator/ravenseat.mjs start A',
     ])
       expect(KV.lastOrchestratorCall(line(at, cmd)), cmd).toBe(Date.parse(at));
-    for (const cmd of ['ravenseat show', 'ravenseat cloud start B', 'echo acq fill'])
+    // UPGRADE-FIX-1: fill --only-rounds and pulse-check --stale never pulse the marker, so they are no takeover.
+    for (const cmd of ['ravenseat show', 'ravenseat cloud start B', 'echo acq fill', 'ravenseat fill --scratchpad s --only-rounds', 'ravenseat pulse-check --stale'])
       expect(KV.lastOrchestratorCall(line(at, cmd)), cmd).toBeNull();
+    expect(KV.lastOrchestratorCall(line(at, 'ravenseat fill --only-rounds; ravenseat fill --scratchpad s'))).toBe(Date.parse(at));
   });
 
   // HANDOVER-PRUNE-1 (verify-A item 1): these four pulse the cursor, so they bind the session too.
@@ -1021,8 +1095,9 @@ describe('queueLogic: wind-down guard and cursor', () => {
     expect(fresh.session_id).toBeUndefined();
     expect(fresh.session_id_time).toBe(NOW + MIN);
     // HANDOVER-PRUNE-1 (verify-A 1b): the reset cursor has no session, so a fresh call binds it even when it is older
-    // than the reset; a session with a newer call then takes it over.
-    const bound = KV.orchestratorBinding({ cursor: fresh, sessionId: 's1', lastCall: NOW - MIN, now: NOW + 2 * MIN });
+    // than the reset; a session with a newer call then takes it over. Not the replaced s1 (UPGRADE-FIX-1).
+    expect(KV.orchestratorBinding({ cursor: fresh, sessionId: 's1', lastCall: NOW - MIN, now: NOW + 2 * MIN }).orchestrator).toBe(false);
+    const bound = KV.orchestratorBinding({ cursor: fresh, sessionId: 's3', lastCall: NOW - MIN, now: NOW + 2 * MIN });
     expect(bound).toMatchObject({ orchestrator: true, changed: true });
     expect(
       KV.orchestratorBinding({ cursor: bound.cursor, sessionId: 's2', lastCall: NOW + MIN, now: NOW + 2 * MIN }).cursor?.session_id,

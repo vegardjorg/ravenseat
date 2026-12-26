@@ -215,18 +215,24 @@ export function upgradeStepLines(inst = installInfo()) {
 
 /** Set for the processes a command starts: only the command the user or the orchestrator ran upgrades the setup. */
 const UPGRADE_ENV = 'QUEUE_SETUP_UPGRADE';
+/**
+ * Set in a process a plugin runs or led to (lib/userHooks.js, lib/pluginEvents.js), a launched task (lib/trackLauncher.js)
+ * and a helper run (lib/ownerWait.js). Not in quietReason: that one also decides the update notice.
+ */
+const NOT_THE_USER = ['RAVENSEAT_PLUGIN', 'RAVENSEAT_PLUGIN_CHAIN', 'RAVENSEAT_TASK_ID', 'RAVENSEAT_HELPER_RUN'];
 
 /**
  * UPGRADE-AUTO-1: the first fill, add, receive, merge or orchestrator pulse in the main tree that finds setup behind the
  * running plugin runs `setup --upgrade` itself and says it in one line (lib/upgradeFlow.js autoUpgrade). Not only at
  * session start: /reload-plugins changes the version inside a running session. An agent (a worktree or a role), CI and
- * hooks never do it; show only reports.
+ * hooks never do it, nor does a plugin, a launched task or a helper run (UPGRADE-FIX-1); show only reports.
  * At exit, so the command is done first: a merge refuses files that are not committed, and the upgrade changes files.
+ * Only after exit code 0: a merge that stopped halfway never gets more files in its tree. The next command that works does it.
  * On stderr, so --json output stays clean. Never throws and never changes the exit code.
  */
 export async function upgradeSetupAtExit() {
   try {
-    if (process.env[UPGRADE_ENV] || U.quietReason({ env: process.env, inWorktree: ROOT !== MAIN_TREE })) return;
+    if (process.env[UPGRADE_ENV] || U.quietReason({ env: process.env, inWorktree: ROOT !== MAIN_TREE }) || NOT_THE_USER.some((n) => process.env[n])) return;
     const inst = installInfo();
     if (!U.setupBehindLine({ mode: inst.mode, installed: inst.version, setupVersion: U.readSetupRecord(fs, path.join(FOLDER, 'setup.json')) })) return;
     process.env[UPGRADE_ENV] = 'parent';
@@ -238,7 +244,8 @@ export async function upgradeSetupAtExit() {
       failed = `setup did not load (${e.message})`;
     }
     const refused = () => failed ?? require('./lib/approval/hostOwner.js').checkSetup(['--upgrade']);
-    process.on('exit', () => {
+    process.on('exit', (code) => {
+      if (code) return;
       try {
         const line = require('./lib/upgradeFlow.js').autoUpgrade({ target: MAIN_TREE, dataDir: FOLDER, pluginRoot: inst.pluginRoot, steps, refused, cli: CLI });
         if (line) fs.writeSync(2, `${line}\n`);

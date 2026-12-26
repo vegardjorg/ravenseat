@@ -1,0 +1,1 @@
+Fixed: the automatic setup upgrade no longer writes files after a failed or read-only command or from a plugin, task or helper run, and a replaced orchestrator session no longer takes the role back by compacting or by a message
