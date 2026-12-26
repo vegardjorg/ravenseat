@@ -132,7 +132,7 @@ const FACTS = Object.freeze(
       id: 'hook.events',
       area: 'hook',
       what: 'the hook events the plugin registers (plugin/hooks/hooks.json)',
-      value: 'PreToolUse (Bash|PowerShell|Monitor, Read, Write|Edit|NotebookEdit), PostToolUse, SessionStart (startup|resume, compact|clear),SubagentStart, SubagentStop, UserPromptSubmit, Notification (permission_prompt), PermissionDenied, PostToolUseFailure, StopFailure, SessionEnd, PreCompact',
+      value: 'PreToolUse (Bash|PowerShell|Monitor, Read, Write|Edit|NotebookEdit), PostToolUse, SessionStart (startup|resume, compact|clear), SubagentStart, SubagentStop, UserPromptSubmit, Notification (permission_prompt), PermissionDenied, PostToolUseFailure, StopFailure, SessionEnd, PreCompact',
       fragility: 'L',
       move: 'W4',
       source: 'hooks',

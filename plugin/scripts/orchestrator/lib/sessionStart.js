@@ -8,7 +8,7 @@
 //   answer(input, o)           { user, claude } or null (silent). The payload as the client's hooks.read gives it.
 //   facts({ queue, ... })      the counts and the other orchestrator, from the queue and the marker (no file, no process)
 //   userLine(f), claudeLines(f, o)   the texts (pure). Only numbers and fixed text: no title or name from a file.
-//   rulesImported(main, o)     does CLAUDE.md or CLAUDE.local.md import the queue rules?
+//   rulesImported(main, o)     does CLAUDE.md, .claude/CLAUDE.md or CLAUDE.local.md import the queue rules?
 //
 // Silent: another source than startup and resume, a subagent, a track or linked worktree, a helper run, quiet guidance,
 // and a queue.json that is missing, unreadable or broken. A `claude -p` run the user starts looks like any session: the
@@ -32,12 +32,22 @@ function readJson(file, f) {
   }
 }
 
+/** The orchestrator marker: null when there is none, undefined when it is there but cannot be read (locked, broken). */
+function readMarker(file, f) {
+  try {
+    return require('./stateFile.js').parseJson(f.readFileSync(file, 'utf8')) ?? undefined;
+  } catch (e) {
+    return e.code === 'ENOENT' ? null : undefined; // error-ignored: undefined leaves out the start hint
+  }
+}
+
 /**
- * The counts, as `ravenseat show` and `ravenseat decide` make them, and the age of another session's live marker.
- * @param {{ queue: object, cursor?: object|null, session?: string|null, now?: number }} o
- * @returns {{ ready: number, running: number, waiting: number, proposed: number, onYou: number, otherMin: number|null }}
+ * The counts, as `ravenseat show` and `ravenseat decide` make them, and who holds the orchestrator marker: `holder` (this
+ * session, at any age), `otherMin` (the age of another session's live marker), `markerUnread` (cursor undefined).
+ * @param {{ queue: object, cursor: object|null|undefined, session?: string|null, now?: number }} o
+ * @returns {{ ready: number, running: number, waiting: number, proposed: number, onYou: number, otherMin: number|null, holder: boolean, markerUnread: boolean }}
  */
-function facts({ queue, cursor = null, session = null, now = Date.now() }) {
+function facts({ queue, cursor, session = null, now = Date.now() }) {
   const L = require('./queueLogic.js');
   const t = L.state(queue, undefined, { now });
   const groups = require('./morningBrief.js').waitingGroups(queue, now) ?? [];
@@ -45,10 +55,13 @@ function facts({ queue, cursor = null, session = null, now = Date.now() }) {
   return {
     ready: t.canStart,
     running: t.activeOnes + t.picked,
-    waiting: Math.max(0, t.waiting - t.canStart) + t.batched,
+    // Not t.batched: that counts proposed ones too, and those are in onYou.
+    waiting: Math.max(0, t.waiting - t.canStart) + queue.tasks.filter((o) => o.status === 'waiting' && L.isBatched(o)).length,
     proposed: t.proposed,
     onYou: groups.reduce((n, g) => n + g.items.length, 0),
     otherMin: live && cursor.session_id !== session ? Math.max(0, Math.round(live.ageMs / 60_000)) : null,
+    holder: Boolean(session) && cursor?.session_id === session,
+    markerUnread: cursor === undefined,
   };
 }
 
@@ -68,7 +81,7 @@ function nextText(f) {
   if (f.otherMin !== null)
     return `Another session ran the queue ${f.otherMin} min ago: go on there, or say 'take over the queue' here if it is closed.`;
   if (isEmpty(f)) return "Say 'add one task to the queue' and describe it.";
-  if (f.ready || f.running || f.proposed) return "Say 'start the queue'.";
+  if ((f.ready || f.running) && !f.markerUnread) return "Say 'start the queue'.";
   return f.onYou ? "Say 'what is waiting on me'." : "Say 'what's in the queue'.";
 }
 
@@ -77,11 +90,15 @@ const userLine = (f) => `Ravenseat: ${countsText(f)}. ${nextText(f)}`;
 
 /** The lines Claude gets, at most MAX_LINES. */
 function claudeLines(f, { cli = 'ravenseat', skill = '/ravenseat:queue', imported = true } = {}) {
+  const role = f.holder
+    ? `This session is the orchestrator (it holds the marker): go on as orchestrator. ${skill} has the steps.`
+    : `${skill} takes over the queue when the user asks for it. Until then start nothing${f.markerUnread ? '.' : ': this session is not the orchestrator.'}`;
   const lines = [
     `Ravenseat work queue in this project: ${countsText(f)}. The user saw this and what to say next.`,
-    `${skill} takes over the queue when the user asks for it. Until then start nothing: this session is not the orchestrator.`,
+    role,
     `Rules the owner saved for the queue, if any: ${cli} handover show`,
   ];
+  if (f.markerUnread) lines.push('orchestrator.json could not be read, so another session may run the queue: check it before you start or take over.');
   if (f.otherMin !== null) lines.push(`Another session ran the queue ${f.otherMin} min ago: ask before you take over from it.`);
   if (!imported)
     lines.push(`CLAUDE.md and CLAUDE.local.md do not import CLAUDE.queue.md, so the queue rules are not loaded. Tell the user; the fix: ${cli} setup --claude-md`);
@@ -89,19 +106,21 @@ function claudeLines(f, { cli = 'ravenseat', skill = '/ravenseat:queue', importe
 }
 
 /**
- * Does CLAUDE.md or CLAUDE.local.md have a line that imports the queue rules? The line setup writes
- * (projectRoot.importLine), or one that names a CLAUDE.queue.md that exists elsewhere (the plugin's own repository).
+ * Does a CLAUDE file of the project have a line that imports the queue rules? The line setup writes
+ * (projectRoot.importLine), or one that names a CLAUDE.queue.md that exists elsewhere in the project (the plugin's own
+ * repository). A path is relative to the file it is in; one outside the project is never looked at.
  */
 function rulesImported(main, { fsImpl = fs } = {}) {
   const own = require('./projectRoot.js').importLine(main, { fs: fsImpl });
-  const loads = (line) => {
-    if (line === own) return true;
+  const loads = (line, dir) => {
+    if (line === own && dir === '.') return true;
     const m = /^@(\S*[\\/]CLAUDE\.queue\.md)$/.exec(line);
-    return Boolean(m) && fsImpl.existsSync(path.resolve(main, m[1]));
+    const file = m && path.resolve(main, dir, m[1]);
+    return Boolean(file) && file.startsWith(path.join(main, path.sep)) && fsImpl.existsSync(file);
   };
-  return ['CLAUDE.md', 'CLAUDE.local.md'].some((name) => {
+  return ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md'].some((name) => {
     try {
-      return fsImpl.readFileSync(path.join(main, name), 'utf8').split(/\r?\n/).some((l) => loads(l.trim()));
+      return fsImpl.readFileSync(path.join(main, name), 'utf8').split(/\r?\n/).some((l) => loads(l.trim(), path.dirname(name)));
     } catch {
       return false; // error-ignored: no such file, so it imports nothing
     }
@@ -119,7 +138,7 @@ function answer(input, { main, folder, env = process.env, now = Date.now(), fsIm
   if (env.RAVENSEAT_TASK_ID || require('./ownerWait.js').inTrackSession(input, env)) return null;
   const queue = readJson(path.join(folder, 'queue.json'), fsImpl);
   if (!Array.isArray(queue?.tasks) || require('./guidance.js').isQuiet(queue)) return null;
-  const f = facts({ queue, cursor: readJson(path.join(folder, 'orchestrator.json'), fsImpl), session: input.session ?? null, now });
+  const f = facts({ queue, cursor: readMarker(path.join(folder, 'orchestrator.json'), fsImpl), session: input.session ?? null, now });
   return { user: userLine(f), claude: claudeLines(f, { cli, skill, imported: rulesImported(main, { fsImpl }) }).join('\n') };
 }
 

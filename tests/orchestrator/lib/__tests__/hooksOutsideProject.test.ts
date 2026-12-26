@@ -118,8 +118,8 @@ it('hook-session-start: one line for the user and the context for Claude; silent
   const file = path.join(data, 'queue.json');
   fs.mkdirSync(data, { recursive: true });
   const inProject = { ...cleanEnv(), QUEUE_ROOT: project, QUEUE_CONFIG: path.join(project, 'queue.config.json'), QUEUE_FOLDER: data };
-  const start = (cwd: string, over: object = {}, env: NodeJS.ProcessEnv = inProject) => {
-    const input = JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', session_id: 's1', cwd, ...over });
+  const start = (cwd: string, over: object = {}, env: NodeJS.ProcessEnv = inProject, raw?: string) => {
+    const input = raw ?? JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', session_id: 's1', cwd, ...over });
     const r = spawnSync(process.execPath, [path.join(SRC, 'hook-session-start.mjs')], { cwd, input, encoding: 'utf8', env, timeout: 20_000, windowsHide: true });
     expect([r.status, r.stderr]).toEqual([0, '']);
     return r.stdout;
@@ -134,6 +134,10 @@ it('hook-session-start: one line for the user and the context for Claude; silent
   expect(out.hookSpecificOutput.additionalContext.split('\n')).toHaveLength(4); // no CLAUDE.md here: the import line too
   expect(fs.readdirSync(data), 'nothing written').toEqual(['queue.json']);
   expect(start(project, { agent_id: 'a1' }), 'a subagent').toBe('');
+  for (const raw of ['', '{"source":']) expect(start(project, {}, inProject, raw), `stdin ${raw}`).toBe('');
+  const badConfig = path.join(base, 'broken.config.json');
+  fs.writeFileSync(badConfig, '{"dataFolder": ');
+  expect(start(project, {}, { ...inProject, QUEUE_CONFIG: badConfig }), 'a broken queue.config.json').toBe('');
   // A linked worktree and a project without a queue config, as plain files (no git process).
   const admin = path.join(base, 'main', '.git', 'worktrees', 'track');
   const track = path.join(base, 'track');

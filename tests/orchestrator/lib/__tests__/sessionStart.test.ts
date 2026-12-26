@@ -19,7 +19,13 @@ const NOW = Date.parse('2026-12-26T12:00:00.000Z');
 const minAgo = (n: number) => new Date(NOW - n * 60_000).toISOString();
 
 const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'session-start-')));
-afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
+const folderBefore = process.env.QUEUE_FOLDER;
+process.env.QUEUE_FOLDER = base; // L.state reads usage-limit.json there: a saved limit in the real folder must not count
+afterAll(() => {
+  if (folderBefore === undefined) delete process.env.QUEUE_FOLDER;
+  else process.env.QUEUE_FOLDER = folderBefore;
+  fs.rmSync(base, { recursive: true, force: true });
+});
 
 const task = (id: string, over: object = {}) => ({
   id, title: `Task ${id}`, mission: 'Do it.', class: 'K', domain: id, project: 'example', status: 'waiting', value: 5, content_min: 30,
@@ -58,6 +64,19 @@ describe('the one line the user sees', () => {
     expect(user).toBe("Ravenseat: 2 ready, 1 running, 1 not ready yet, 1 waiting on you. Say 'start the queue'.");
   });
 
+  it('full slots: 0 ready; a batched task is not ready yet, a proposed batched one only waits on the user', () => {
+    const running = ['EX-1', 'EX-2', 'EX-3'].map((id) => task(id, { status: 'running' }));
+    const tasks = [...running, task('EX-4'), task('EX-5', { batched: true }), task('EX-6', { batched: true, status: 'proposed' })];
+    expect(ask(project({ 'data/queue.json': queueText({ tasks }) })).user).toBe(
+      "Ravenseat: 0 ready, 3 running, 2 not ready yet, 1 waiting on you. Say 'start the queue'.",
+    );
+  });
+
+  it('only a proposed task: nothing can start, so it points to what waits on the user', () => {
+    const main = project({ 'data/queue.json': queueText({ tasks: [task('EX-1', { status: 'proposed' })] }) });
+    expect(ask(main).user).toBe("Ravenseat: 0 ready, 0 running, 1 waiting on you. Say 'what is waiting on me'.");
+  });
+
   it('nothing to start: points to what waits on the user, or to the queue', () => {
     const f = { ready: 0, running: 0, waiting: 2, proposed: 0, onYou: 1, otherMin: null };
     expect(S.userLine(f)).toBe("Ravenseat: 0 ready, 0 running, 2 not ready yet, 1 waiting on you. Say 'what is waiting on me'.");
@@ -81,6 +100,35 @@ describe('another live orchestrator', () => {
     ['the marker is over two hours old', { session_id: 'other', updated: minAgo(121) }],
   ])('%s: "start the queue" as usual', (_name, cursor) => {
     expect(ask(withMarker(cursor)).user).toBe("Ravenseat: 1 ready, 0 running. Say 'start the queue'.");
+  });
+
+  it.each([5, 121])('a resumed session that holds the marker (%i min old) is told to go on as orchestrator', (age) => {
+    const { claude } = ask(withMarker({ session_id: 'me', updated: minAgo(age) }), { source: 'resume' });
+    expect(claude).toContain('This session is the orchestrator');
+    expect(claude).toContain('go on as orchestrator');
+    expect(claude).not.toContain('start nothing');
+    expect(claude).not.toContain('not the orchestrator');
+  });
+
+  const locked = {
+    ...fs,
+    readFileSync: (file: string, enc: 'utf8') => {
+      if (file.endsWith('orchestrator.json')) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return fs.readFileSync(file, enc);
+    },
+  };
+  it.each([
+    ['locked', '{}', { fsImpl: locked }],
+    ['broken', '{"session_id": ', {}],
+    ['not an object', 'null', {}],
+  ])('orchestrator.json %s: no start hint, and Claude is told to check first', (_name, marker, over) => {
+    const main = project({ 'data/queue.json': queueText({ tasks: [task('EX-1')] }), 'data/orchestrator.json': marker });
+    const r = ask(main, {}, over);
+    expect(r.user).toBe("Ravenseat: 1 ready, 0 running. Say 'what's in the queue'.");
+    const lines = r.claude.split('\n');
+    expect(lines).toHaveLength(5); // the import line too
+    expect(lines[1]).not.toContain('not the orchestrator');
+    expect(lines[3]).toContain('orchestrator.json could not be read');
   });
 });
 
@@ -109,6 +157,35 @@ describe('the lines Claude gets', () => {
     fs.mkdirSync(path.join(other, 'plugin'));
     fs.writeFileSync(path.join(other, 'plugin', 'CLAUDE.queue.md'), '');
     expect(S.rulesImported(other)).toBe(true);
+  });
+
+  it('rulesImported: .claude/CLAUDE.md counts, with paths from its own folder', () => {
+    const main = project({ 'CLAUDE.queue.md': '' });
+    fs.mkdirSync(path.join(main, '.claude'));
+    const write = (text: string) => fs.writeFileSync(path.join(main, '.claude', 'CLAUDE.md'), text);
+    write('@../CLAUDE.queue.md\n');
+    expect(S.rulesImported(main)).toBe(true);
+    write('@CLAUDE.queue.md\n'); // names .claude/CLAUDE.queue.md, which is not there
+    expect(S.rulesImported(main)).toBe(false);
+  });
+
+  it('rulesImported: a path outside the project is never looked at', () => {
+    const outside = path.join(base, 'outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'CLAUDE.queue.md'), '');
+    const looked: string[] = [];
+    const fsImpl = { ...fs, existsSync: (p: string) => (looked.push(String(p)), fs.existsSync(p)) };
+    const imports = ['@../outside/CLAUDE.queue.md', `@${outside}/CLAUDE.queue.md`, '@//server.invalid/share/CLAUDE.queue.md'];
+    expect(S.rulesImported(project({ 'CLAUDE.md': imports.join('\n') }), { fsImpl })).toBe(false);
+    expect(looked.filter((p) => /outside|server\.invalid/.test(p))).toEqual([]);
+  });
+
+  it('uses the command and skill names of the install', () => {
+    const { claude } = ask(project({ 'data/queue.json': queueText() }), {}, { cli: 'node q.mjs', skill: '/queue' });
+    expect(claude).toContain('\n/queue takes over');
+    expect(claude).toContain('node q.mjs handover show');
+    expect(claude).toContain('node q.mjs setup --claude-md');
+    expect(claude).not.toContain('ravenseat');
   });
 });
 
