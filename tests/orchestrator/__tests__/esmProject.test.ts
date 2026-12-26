@@ -81,6 +81,26 @@ describe('the vendored install into an ESM project', () => {
   const install = (target: string, ...flags: string[]) =>
     spawnSync(process.execPath, [path.join(REPO, 'scripts', 'install.mjs'), target, ...flags], { encoding: 'utf8', timeout: 60000 });
   const copied = (out: string) => Number(/copied: (\d+)/.exec(out)?.[1]);
+  /** Where install.mjs puts the plugin's docs. */
+  const DOCS = 'scripts/orchestrator/docs';
+  /**
+   * The plugin docs paths in the Markdown under `dir` that lead nowhere, as "file:line: path": a path still written for
+   * the plugin (its root placeholder, or a bare docs/ path of a plugin doc), or one in DOCS without a file.
+   */
+  const missingDocs = (dir: string) => {
+    const bad: string[] = [];
+    for (const rel of (fs.readdirSync(dir, { recursive: true }) as string[]).filter((f) => f.endsWith('.md')).sort()) {
+      fs.readFileSync(path.join(dir, rel), 'utf8').split('\n').forEach((text, i) => {
+        for (const [p, before, doc] of text.matchAll(/((?:\$\{CLAUDE_PLUGIN_ROOT\}|<plugin root>|[\w.-]+)?(?:\/[\w.-]+)*\/|(?<![\w./-]))docs\/([\w./-]*\w)/g)) {
+          const wrong = before === 'scripts/orchestrator/'
+            ? !fs.existsSync(path.join(project, DOCS, doc))
+            : /^[$<]/.test(before) || (before === '' && fs.existsSync(path.join(REPO, 'plugin', 'docs', doc)));
+          if (wrong) bad.push(`${rel.split(path.sep).join('/')}:${i + 1}: ${p}`);
+        }
+      });
+    }
+    return bad;
+  };
   let project = '';
   let dry = '';
   beforeAll(() => {
@@ -105,7 +125,47 @@ describe('the vendored install into an ESM project', () => {
     expect(copied(d)).toBe(copied(r));
   });
 
-  it('the installed skills name CLAUDE.queue.md and the skills where the install put them; a doc it does not install keeps its plugin path', () => {
+  it('every plugin docs path in the installed skills and agents points at a file that exists', () => {
+    const bad = [...missingDocs(path.join(project, '.claude', 'skills')), ...missingDocs(path.join(project, '.claude', 'agents'))];
+    expect(bad).toEqual([]);
+  });
+
+  it('a skill line that points at a doc that was not copied is named', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-skill-'));
+    dirs.push(dir);
+    const root = '${CLAUDE_PLUGIN_ROOT}';
+    fs.writeFileSync(
+      path.join(dir, 'SKILL.md'),
+      `ok: \`${DOCS}/board.md\`\nRead \`${DOCS}/gone.md\`.\nRead ${root}/docs/board.md\nRead \`<plugin root>/docs/queue.md\`\nthe plugin's \`docs/board.md\`\n`,
+    );
+    expect(missingDocs(dir)).toEqual([
+      `SKILL.md:2: ${DOCS}/gone.md`,
+      `SKILL.md:3: ${root}/docs/board.md`,
+      'SKILL.md:4: <plugin root>/docs/queue.md',
+      'SKILL.md:5: docs/board.md',
+    ]);
+  });
+
+  it('the installed docs are the files of the plugin docs folder, nothing else', () => {
+    const files = (dir: string) => (fs.readdirSync(dir, { recursive: true }) as string[]).sort();
+    expect(files(path.join(project, DOCS))).toEqual(files(path.join(REPO, 'plugin', 'docs')));
+  });
+
+  it('an install over an older copied project adds the docs and leaves the project\'s own files alone', () => {
+    const old = esmProject();
+    const own = { 'docs/board.md': 'my board notes\n', 'docs/queue/mission-template.md': 'my template\n', '.claude/skills/queue/SKILL.md': 'my skill\n' };
+    for (const [rel, text] of Object.entries(own)) {
+      fs.mkdirSync(path.dirname(path.join(old, rel)), { recursive: true });
+      fs.writeFileSync(path.join(old, rel), text);
+    }
+    const r = install(old);
+    expect(r.status, r.stderr).toBe(0);
+    for (const [rel, text] of Object.entries(own)) expect(fs.readFileSync(path.join(old, rel), 'utf8')).toBe(text);
+    expect(fs.existsSync(path.join(old, DOCS, 'queue', 'skill-queue-details.md'))).toBe(true);
+    expect(fs.readdirSync(path.join(old, 'docs')).sort()).toEqual(['board.md', 'queue']);
+  });
+
+  it('the installed skills name CLAUDE.queue.md, the skills and the docs where the install put them', () => {
     const skill = (name: string) => fs.readFileSync(path.join(project, '.claude', 'skills', name, 'SKILL.md'), 'utf8');
     for (const name of ['queue', 'parallel-wave']) {
       expect(skill(name)).toContain('"Shell shape" in `CLAUDE.queue.md`');
@@ -114,7 +174,7 @@ describe('the vendored install into an ESM project', () => {
     expect(skill('queue')).toContain('`.claude/skills/parallel-wave/SKILL.md`');
     expect(fs.existsSync(path.join(project, 'CLAUDE.queue.md'))).toBe(true);
     expect(fs.existsSync(path.join(project, 'docs', 'queue', 'skill-queue-details.md'))).toBe(false);
-    expect(skill('queue')).toContain('${CLAUDE_PLUGIN_ROOT}/docs/queue/skill-queue-details.md');
+    expect(skill('queue')).toContain(`\`${DOCS}/queue/skill-queue-details.md\``);
   });
 
   it('the installed write guard and a ravenseat command run', () => {

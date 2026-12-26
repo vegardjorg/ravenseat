@@ -11,7 +11,7 @@
 // The client for the kanban board of the work queue. Vanilla JS, no build step.
 //
 // The board fetches the state from queue-board.mjs (which uses the queue's own rules) and writes only via the server, which
-// runs queue.mjs. Decisions (owner questions, QA, proposed and what is stuck; the "Waiting on you" button opens it), the "Next up" strip,
+// runs queue.mjs. Decisions (owner questions, QA, proposed and what is stuck; the count is on its tab), the "Next up" strip,
 // "unlocks N" and the chain around a selected card (highlighted, the rest muted; Esc resets). The chain, "Next up" and
 // the inbox are computed on the server (queueBoard.js); here is only the view. The "Dependencies" view (circles and
 // strokes) is drawn by graph.js with the layout from queueGraph.js; here is only the wiring (draw and the chain).

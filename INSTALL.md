@@ -46,13 +46,14 @@ It copies:
 | `plugin/scripts/orchestrator/` (without tests) | `scripts/orchestrator/` |
 | `plugin/skills/*` (except setup) | `.claude/skills/` (add-helper, add-to-queue, ask, board, decide, kickstart, parallel-wave, pick, plans, queue, review, start, tune) |
 | `plugin/agents/*` | `.claude/agents/` (track, track-d, the reviewers, ask, triage and researcher) |
-| `plugin/docs/*.md` | `docs/queue/` |
+| `plugin/docs/` | `scripts/orchestrator/docs/` (what the skills and agents point to) |
+| `plugin/docs/mission-template.md` | `docs/queue/` (the project's own copy, yours to edit) |
 | `plugin/CLAUDE.queue.md` | `CLAUDE.queue.md` |
 | `plugin/queue.config.example.json` | `queue.config.json` (only if missing) |
 | `plugin/.claude-plugin/plugin.json` (the version) | `scripts/orchestrator/ravenseat-version.json` (the board's update banner compares it) |
 
 In the copied Markdown, `ravenseat <...>` becomes `node scripts/orchestrator/ravenseat.mjs <...>` (there is no `ravenseat` on PATH without
-the plugin). It merges `plugin/settings.queue.json` into `.claude/settings.json` (adds missing keys and hooks, keeps every
+the plugin), and paths to the plugin's skills and docs become the copied ones. It merges `plugin/settings.queue.json` into `.claude/settings.json` (adds missing keys and hooks, keeps every
 existing value; older shell-form queue hooks are rewritten to exec form, `"command": "node"` with the script in `args`), and adds `scripts/.queue/` and `.claude/worktrees/` to `.gitignore`.
 
 If a skill or agent with the same name already exists in the target, ASK the user whether to keep theirs, rename one,

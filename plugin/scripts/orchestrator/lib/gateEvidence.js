@@ -107,8 +107,8 @@
 // in push.ciProofWorkflows has, per workflow file and per event (push or pull_request only), its newest run on exactly T
 // completed with conclusion success, and at least one push run (ciCheck; dp5b L3: a pull_request run tested T merged
 // into a target branch gh does not name, so it never proves T, but a red one still stops it), read with one `gh run list --commit T --repo <push remote's repo>` (the
-// CI watch's call, lib/ciWatch.js runListArgs) through a runner the caller passes. A red local full or delta run on T
-// stops it first. No gh, not logged in, a remote that is not plainly a GitHub repo, a pending run, another sha, skipped
+// CI watch's call, lib/ciWatch.js runListArgs) through a runner the caller passes. A red local run on T does
+// not stop it (CIPROOF-PREPUSH-1). No gh, not logged in, a remote that is not plainly a GitHub repo, a pending run, another sha, skipped
 // or neutral: no proof, and `ciWhy` says why in one line. It never
 // waits for CI, so it fits a commit CI already ran on a remote branch (a PR branch), not a fresh local commit. Words:
 // "CI GREEN at T (CI), a run that already finished on exactly this commit". Friction: none added (it removes a local
