@@ -142,7 +142,7 @@ const HOLD_WORDS = new Set(
 );
 /** The numbers or ids an answer line starts with ("1:", "2)", "1-3,5", "T-1 og T-2:") and the rest of the line. */
 const NUMBERS_FIRST = /^\(?(\d{1,2}(?:\s*[-–]\s*\d{1,2})?(?:\s*(?:,|&|og|and)\s*\d{1,2}(?:\s*[-–]\s*\d{1,2})?)*)[.):]?\s*[-–:,]?\s*(?=\D)(.+)$/i;
-const IDS_FIRST = /^([a-z]\w*(?:-\w+)+(?:\.\w+)*(?:\s*(?:,|&|og|and)\s*[a-z]\w*(?:-\w+)+(?:\.\w+)*)*)\s*[-–:,]?\s+(.+)$/i;
+const IDS_FIRST = /^([a-z]\w*(?:-\w+)+(?:\.\w+)*(?:(?:\s*[,&]\s*|\s+(?:og|and)\s+)[a-z]\w*(?:-\w+)+(?:\.\w+)*)*)\s*[-–:,]?\s+(.+)$/i;
 
 /** The non-empty lines of an owner message, trimmed. */
 const messageLines = (text) => String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
