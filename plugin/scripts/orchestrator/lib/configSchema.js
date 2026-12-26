@@ -53,25 +53,15 @@ function releasedUrl(pluginDir = PLUGIN_DIR) {
 }
 
 /** Defaults and rows of keys wired by a track but not yet in STANDARD or the registry (the real ones win). */
-const EXTRA_MODULES = ['./worktreeSetup.js'];
-function extras(name, empty) {
-  const out = [];
-  for (const m of EXTRA_MODULES) {
-    try {
-      const v = require(m)[name];
-      if (v) out.push(v);
-    } catch {
-      // error-ignored: a module not in this build adds nothing
-    }
+function extra(name, empty) {
+  try {
+    return require('./worktreeSetup.js')[name] ?? empty; // a literal path: the test pick follows it (TEST-PICK-2612)
+  } catch {
+    return empty; // error-ignored: a module not in this build adds nothing
   }
-  return out.length ? out : [empty];
 }
-function extraDefaults() {
-  return extras('DEFAULTS', {}).reduce((a, b) => ({ ...a, ...b }), {});
-}
-function pendingRows() {
-  return extras('PENDING_ROWS', []).flat();
-}
+const extraDefaults = () => ({ ...extra('DEFAULTS', {}) });
+const pendingRows = () => extra('PENDING_ROWS', []);
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
