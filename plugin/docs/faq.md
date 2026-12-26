@@ -1,12 +1,61 @@
 # FAQ
 
-Each answer names the tests that back it, so you can read them or run them (`npm run redteam`). How the tests are
-built, their status and the full map are on the [red team page](https://github.com/vegardjorg/ravenseat/blob/main/plugin/docs/redteam.md). If you work on Ravenseat itself,
-`npm run test:changed` runs only the tests your change can reach, and `npm test` runs the suite without the red team
-files. CI runs that suite and most of the red team files on a push to `main` or a `batch/` branch and on every pull
-request; the slowest jobs run once a week. This is about Ravenseat's own repository: your project runs the checks you set up.
+Find your question below. Each answer starts with what happens to you and your project, and ends with the tests behind it.
+Nothing done yet? [Start here](start-here.md) takes you through one task, and has the top 10 stuck points as symptom and
+fix.
 
-Stuck on install, setup or a first task? [Start here](start-here.md) has the top 10 stuck points as symptom and fix.
+**Getting started**
+
+- [Do I need git, and what if my project is not under git yet?](#do-i-need-git-and-what-if-my-project-is-not-under-git-yet)
+- [Do I have to learn the commands, and how much of my time does it need?](#do-i-have-to-learn-the-commands-and-how-much-of-my-time-does-it-need)
+- [Can I try it on an existing, large project?](#can-i-try-it-on-an-existing-large-project)
+- [My project has few or no tests. Is it still worth it?](#my-project-has-few-or-no-tests-is-it-still-worth-it)
+- [Why do I get permission prompts?](#why-do-i-get-permission-prompts)
+- [How mature is it?](#how-mature-is-it)
+- [How do I report a bug?](#how-do-i-report-a-bug)
+
+**Control, and losing work**
+
+- [Can Ravenseat break my repo or lose my uncommitted work?](#can-ravenseat-break-my-repo-or-lose-my-uncommitted-work)
+- [Does it merge or push without asking me?](#does-it-merge-or-push-without-asking-me)
+- [What happens if it crashes, or I close the laptop, in the middle of a merge?](#what-happens-if-it-crashes-or-i-close-the-laptop-in-the-middle-of-a-merge)
+- [Can a task disappear, or be marked done without being done?](#can-a-task-disappear-or-be-marked-done-without-being-done)
+- [Can two sessions, or two agents, trip over each other?](#can-two-sessions-or-two-agents-trip-over-each-other)
+- [What happens when the orchestrator itself misses a step?](#what-happens-when-the-orchestrator-itself-misses-a-step)
+- [Can I keep the queue's files in git as a backup?](#can-i-keep-the-queues-files-in-git-as-a-backup)
+- [What can Ravenseat not protect me against?](#what-can-ravenseat-not-protect-me-against)
+
+**Trusting a green result**
+
+- [Can an agent fake a green result?](#can-an-agent-fake-a-green-result)
+- [Can an agent cheat by weakening the tests?](#can-an-agent-cheat-by-weakening-the-tests)
+- [Can my gates be green without checking anything?](#can-my-gates-be-green-without-checking-anything)
+- [Does a risky change get a security review, even in a small task?](#does-a-risky-change-get-a-security-review-even-in-a-small-task)
+- [Does the same failure keep coming back?](#does-the-same-failure-keep-coming-back)
+
+**Keys and access**
+
+- [Can .mcp.json leak a key?](#can-mcpjson-leak-a-key)
+- [Can an approved command leak a key?](#can-an-approved-command-leak-a-key)
+- [Can a web page I visit control my board?](#can-a-web-page-i-visit-control-my-board)
+- [Are cloud sessions safe to turn on?](#are-cloud-sessions-safe-to-turn-on)
+
+**Usage and capacity**
+
+- [What does a task cost, and can I cap it?](#what-does-a-task-cost-and-can-i-cap-it)
+- [Will one stuck task block everything, or retry forever and burn tokens?](#will-one-stuck-task-block-everything-or-retry-forever-and-burn-tokens)
+- [Does it keep working overnight, or while I am away?](#does-it-keep-working-overnight-or-while-i-am-away)
+- [How do I keep a laptop awake for a night run?](#how-do-i-keep-a-laptop-awake-for-a-night-run)
+- [Will several agents at once choke my machine?](#will-several-agents-at-once-choke-my-machine)
+- [Does the plugin slow Claude Code down, or affect my other projects?](#does-the-plugin-slow-claude-code-down-or-affect-my-other-projects)
+
+**Compatibility and updates**
+
+- [Does it work on macOS and Linux?](#does-it-work-on-macos-and-linux)
+- [Does it work in a folder with spaces or non-English letters?](#does-it-work-in-a-folder-with-spaces-or-non-english-letters)
+- [Will an update break my setup?](#will-an-update-break-my-setup)
+
+**About the tests:** [your checks and Ravenseat's own](#your-checks-and-ravenseats-own)
 
 ### Can Ravenseat break my repo or lose my uncommitted work?
 
@@ -24,7 +73,7 @@ or removing `node_modules`, which in a worktree is a link into your own tree), a
 
 ### What happens if it crashes, or I close the laptop, in the middle of a merge?
 
-A merge killed at each step (right after `git merge`, in the gates after it, right after the task is marked done) is
+You pick up where it stopped. A merge killed at each step (right after `git merge`, in the gates after it, right after the task is marked done) is
 finished by `ravenseat merge <id> --resume`: nothing is merged twice and the task is marked done once. A conflict that
 needs a hand fix stops before git touches the checkout (a trial merge with `git merge-tree`), so no merge is left open;
 the fix goes on the track branch, then receive and merge again. A merge you have in progress yourself (`MERGE_HEAD`, or
@@ -71,10 +120,11 @@ back to your old values afterwards (`powercfg /query` shows them before you chan
 
 ### What happens when the orchestrator itself misses a step?
 
-The orchestrator is a model following a protocol, and it can drop a step. The queue looks for what that leaves behind. A
+The queue looks for what a missed step leaves behind and names it, with the command that fixes it. The orchestrator is a
+model following a protocol, so it can drop one. A
 task marked running that no agent took is named `STARTED WITHOUT AGENT` (or `ROUND WITHOUT AGENT` for a fix round) after
 15 minutes (`noAgentMin`), and a track whose agent shows no sign of life is named `SILENT` after 20 minutes
-(`silentMin`). Each line comes with the command that fixes it. A task with no agent is a card on the board's Decisions
+(`silentMin`). A task with no agent is a card on the board's Decisions
 tab at once; a silent track becomes one after 60 minutes, since a short stop is the orchestrator's to handle.
 `ravenseat explain <id>` says why one task stands where it stands, from the same rules the queue starts by. Asking
 Claude "what is stuck?" runs the same checks. A step a track could not take itself (wiring a new module into a shared
@@ -86,7 +136,7 @@ file, say) is written as a wiring item, and the task is not done until each item
 
 ### Can an agent fake a green result?
 
-An agent's own "gates=TARGETED" is not believed. The orchestrator runs the gates itself on the delivered commit and records
+Not by saying so: an agent's own "gates=TARGETED" is not believed. The orchestrator runs the gates itself on the delivered commit and records
 the result bound to that commit; a gate that writes to the evidence store is red as tampered. Two gate runs at the same
 moment once read each other's evidence as tampering; they now take turns.
 
@@ -115,7 +165,7 @@ not named, because it looks like ordinary tidying.
 
 ### Does a risky change get a security review, even in a small task?
 
-The class sets the fixed reviewers, and an ordinary code task has none. Review signals read what the whole diff adds and
+Yes, when the change matches a review signal. The class sets the fixed reviewers, and an ordinary code task has none. Review signals read what the whole diff adds and
 bring in the security reviewer on top, with one line of reason: changes to sign-in and sessions, a secret, a request URL
 built from data, raw HTML. Stack packs add the risky calls of your stack (raw SQL, rules that open access, uploads and
 more); the Checks tab suggests them from your manifests and turns them on only on your yes. The signals are narrow on
@@ -238,7 +288,7 @@ conflicts` predicts the overlap from the running worktrees, and a real merge con
 
 ### Will one stuck task block everything, or retry forever and burn tokens?
 
-A task that is red in every round gets the fix rounds it is allowed (`maxFixRounds`, three by default), then one question to you, or sooner when a round commits nothing or fails exactly as before. Tasks
+No: other tasks go on, and the retries stop with a question to you. A task that is red in every round gets the fix rounds it is allowed (`maxFixRounds`, three by default), then one question to you, or sooner when a round commits nothing or fails exactly as before. Tasks
 that wait on it wait; independent tasks start. A test that hangs is stopped at the time budget, in receive and in the
 merge. `ravenseat cost` shows a task that costs far more than its class usually does. These limits stop endless retries; they do not cap your token bill. The daily
 budget (`ravenseat limit dailyBudget <usd>`) is off by default.
@@ -265,7 +315,7 @@ your machine and holds short masked excerpts, never a secret's value.
 
 ### What does a task cost, and can I cap it?
 
-It drifts, so budget from the latest window. In the author's project, tasks done from 2026-11-04 to 11-11 had a median
+There is no fixed price, and no cap until you set one. The cost drifts, so budget from the latest window. In the author's project, tasks done from 2026-11-04 to 11-11 had a median
 of about 3.8 USD for an ordinary code task, 11.9 for a database task, 11.7 for a high-risk one and 1.7 for an
 investigation, the track and its reviewers included. The orchestrator comes on top: about 1.6 USD and 23 turns per
 finished task. Three weeks earlier the database median was about 5.2; the rise came from a model-side change in thinking
@@ -289,7 +339,7 @@ project ([costs](costs.md)), not tests.
 
 ### Will several agents at once choke my machine?
 
-The queue opens fewer slots than `maxConcurrent` while free memory is low: all slots from 40 % free, one at the hard limit
+It holds back when memory runs low. The queue opens fewer slots than `maxConcurrent` while free memory is low: all slots from 40 % free, one at the hard limit
 of 10 %, linear in between. Below the hard limit it starts nothing new (`THE MACHINE IS FULL`), and running tracks finish.
 The slots are counted when tracks start; long test runs that land later take turns through one shared queue for heavy
 gate runs, across all your projects on the machine. A red run while memory was below the limit says it was probably
@@ -306,7 +356,7 @@ suggestion and asks before it sets `maxConcurrent`.
 
 ### Can a task disappear, or be marked done without being done?
 
-In a test where 20 tasks are changed by competing processes at the same moment, with a merge among them and a crash
+Not in the ways the tests try. In a test where 20 tasks are changed by competing processes at the same moment, with a merge among them and a crash
 injected in the middle of a write, every task stays in the queue exactly once, and only the merged one is done. Two tasks waiting on each other are refused when added. You can
 still set a task done by hand (you may have merged it yourself), but if its branch has unmerged commits or it never
 started, you get a warning with the tasks it frees and the way back.
@@ -325,7 +375,7 @@ origin, the queue folder and the gate script's folder.
 
 ### Does it work on macOS and Linux?
 
-It is built and used day to day on Windows. CI runs the test suite on Ubuntu (Node 20 and 22) and
+Linux is tested in CI, macOS is not tested. It is built and used day to day on Windows. CI runs the test suite on Ubuntu (Node 20 and 22) and
 Windows (Node 22) on a push to `main` or a `batch/` branch and on every pull request, and on Windows with Node 20 once a
 week. A push to `main` skips the test jobs when the same commit already passed on a `batch/` branch. macOS is not in CI. One known difference: on macOS the load guard and the
 load-aware slots are off by default, since macOS counts the page cache as used. Set `loadGuard.minFreeMemoryPct` to turn
@@ -349,7 +399,7 @@ Each git call is a process too (about 35 ms on Windows), so a command asks git w
 
 ### Can my gates be green without checking anything?
 
-`ravenseat doctor` warns when every gate command checks nothing (`exit 0`, `true`, an `echo`, or an npm script that is
+They can, and part of that is caught. `ravenseat doctor` warns when every gate command checks nothing (`exit 0`, `true`, an `echo`, or an npm script that is
 one of them). It cannot tell whether a real test suite is good enough; that is yours to judge.
 
 Two worktree traps no check catches today. Parallel worktrees that share one build output folder outside the worktree
@@ -435,7 +485,8 @@ anything is marked. `ravenseat checks` and the Checks tab show a card with the t
 
 ### Will an update break my setup?
 
-The board shows a banner when a new version is out, with the steps: update the plugin, reload, then
+Your settings, your queue and your edits to the copied docs are kept. The board shows a banner when a new version is out,
+with the steps: update the plugin, reload, then
 `ravenseat setup --settings`. The docs and the mission template in your project are your own copies, so
 `ravenseat setup --update` merges them three ways and keeps your edits; a conflict leaves the copy as it is and saves the
 merge for you. `queue.config.json` and your queue data are not touched. The exception so far was the rename from `cq`,
@@ -485,3 +536,19 @@ Track agents cannot write to GitHub at all, and a GitHub write from the main ses
 **Verified by:** [`ghCliRules`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/ghCliRules.test.ts),
 [`ghCli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/ghCli.test.ts),
 [`clientCanary`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/clientCanary.test.ts).
+
+### Your checks and Ravenseat's own
+
+They are two different things. **Your checks** are the commands you set up in your project; Ravenseat runs those on each
+delivery, and they decide what a green result means for your code. **Ravenseat's own tests** are the ones named under
+"Verified by" on this page. They test Ravenseat, and they run in its repository, not in your project:
+
+| When | What runs there |
+|---|---|
+| On a developer's machine | `npm run test:changed` runs only the tests a change can reach, `npm test` the suite without the red team files, and `npm run redteam` a fast part of the red team |
+| A push to `main` or a `batch/` branch | lint, the suite and most of the red team files. A push to `main` skips the test jobs when the same commit already passed on a `batch/` branch |
+| Every pull request | the same: lint, the suite and most of the red team files |
+| Once a week | the suite on Windows with Node 20, and the slowest red team files |
+
+How the tests are built, their status and the full map are on the
+[red team page](https://github.com/vegardjorg/ravenseat/blob/main/plugin/docs/redteam.md).

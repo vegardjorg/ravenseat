@@ -1,9 +1,17 @@
 # Install instructions (for Claude Code)
 
+**This is the vendored install for Claude Code: every file is copied into the project.** Most people want the plugin
+instead: follow the [Quick start](README.md#quick-start) in the README and stop reading here. Use one of the two, never
+both in the same project: each brings its own hooks, so they would run twice.
+
 These instructions are written TO Claude Code. The user has downloaded this repository and asked you to install it
 into their project. Follow the steps in order, and ask the user where a step says ASK. Do not push anything.
 
-This is the vendored install: everything is copied into the project. The recommended way is the Claude Code plugin at
+A vendored install has no `ravenseat` command on the PATH. Where another page says `ravenseat <...>`, run
+`node scripts/orchestrator/ravenseat.mjs <...>` from the project folder, and where it says `/ravenseat:queue`, type
+`/queue`.
+
+The recommended way is the Claude Code plugin at
 project scope (in a terminal in the project's folder: `claude plugin marketplace add https://raw.githubusercontent.com/vegardjorg/ravenseat/main/.claude-plugin/marketplace.json --scope project`,
 then `claude plugin install ravenseat@ravenseat --scope project`, then `/ravenseat:setup` in Claude Code; this URL
 fetches only the plugin folder, and a fork edits the `url` in `.claude-plugin/marketplace.json` first). The other
@@ -17,6 +25,8 @@ If the user has not chosen, ASK which they want before you copy anything.
   time. `vitest` and `jsdom` are dev dependencies of THIS repository, only for its own unit tests.
 - The target project is a git repository with at least one commit. Note its main integration branch (often `main`,
   sometimes `develop` or `staging`).
+- Run `claude plugin list` in the target project. If it shows `ravenseat` turned on there, stop and ASK: keep the plugin
+  (then this install is not needed), or uninstall it first.
 - Note whether the target has a `.claude/settings.json`, `.claude/skills/` or `.claude/agents/` already. The
   installer never overwrites existing files without `--overwrite`; tell the user about any file it skipped.
 
@@ -34,7 +44,7 @@ It copies:
 | From | To (in the target) |
 |---|---|
 | `plugin/scripts/orchestrator/` (without tests) | `scripts/orchestrator/` |
-| `plugin/skills/*` (except setup) | `.claude/skills/` (queue, add-to-queue, parallel-wave, plans, pick, start) |
+| `plugin/skills/*` (except setup) | `.claude/skills/` (add-helper, add-to-queue, ask, board, decide, kickstart, parallel-wave, pick, plans, queue, review, start, tune) |
 | `plugin/agents/*` | `.claude/agents/` (track, track-d, the reviewers, ask, triage and researcher) |
 | `plugin/docs/*.md` | `docs/queue/` |
 | `plugin/CLAUDE.queue.md` | `CLAUDE.queue.md` |
@@ -143,6 +153,7 @@ Do not push unless the user asks.
 
 - `/start` to open a session cheaply before pasting a task (it only answers "ready"). For the queue state,
   run `node scripts/orchestrator/ravenseat.mjs show`.
-- `/queue` to run this chat as the orchestrator.
+- `/queue` to run this chat as the orchestrator, also to pick the work up again in a new chat.
+- `/decide` to answer what waits on the user.
 - `/add-to-queue` to turn a request into queue tasks, `/plans` for plan work, `/pick` to do one task by hand.
 - The board: `node scripts/orchestrator/ravenseat.mjs board`.
