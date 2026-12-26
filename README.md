@@ -26,16 +26,18 @@ Free and open source (MIT) · No Ravenseat telemetry · [15+ bundled plugins](pl
 
 https://github.com/user-attachments/assets/66301953-d1b1-4ab8-a82e-42ee5a101195
 
-**One delivery, checked.** *The task is made up. The Red on base line uses the wording Ravenseat prints.*
+**An agent says a bug is fixed. Is it?** *The task is made up.*
 
 ```text
-T-014  Hide the trial banner for paid subscribers   (delivered by an agent, commit 3f9c2a1)
-  quick gate on 3f9c2a1   green
-  Red on base T-014: 1 of 1 new or changed test file(s) fail without the change and pass with it.
-  merged locally; nothing pushed
+Task:  Fix streaks that reset when the user changes time zone
+
+1. An agent fixes the bug and adds a test for it.
+2. Ravenseat runs your project's own checks on the fix.      passed
+3. Ravenseat runs the new test again without the fix.        failed, as it should
+4. The fix is merged on your machine. Nothing is pushed.
 ```
 
-The agent reported that the bug was fixed. Ravenseat checked whether the new test could actually detect it. With [Red on base](#what-a-green-check-means) enabled, Ravenseat reran the test with the fix removed.
+Step 3 shows that the test really catches the bug. A test that passes with and without the fix proves nothing. Ravenseat calls this check [Red on base](#what-a-green-check-means), and you can turn it on for your project.
 
 ## What happened while I was away?
 
