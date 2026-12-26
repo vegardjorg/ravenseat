@@ -163,7 +163,7 @@ memory or the handover (`<dataFolder>/follow.json`, the same lock as the queue; 
 - **Along the way:** `ravenseat follow log <id> --text "…" [--value name=x]` when something happens or is measured;
   `ravenseat follow show <id>` and `ravenseat follow` (the list). Need more time: `ravenseat follow extend <id> --to <date>`.
 - **When the end date is reached** (the local calendar day), `ravenseat show` and `ravenseat orchestrator pulse` print "TO REPORT",
-  and the pulse repeats it every round until the report is written. **Never ignore that notice:** run
+  in their count line, once per change (show --full has it every time). **Never ignore that notice:** run
   `ravenseat follow report <id>` (writes `<dataFolder>/follow/<id>-report.md` from the template: Question, Setup,
   Measurements, Findings, Deviations and losses, Recommendation, Owner decision), fill in the assessment, and present
   it to the owner at the end of the round with a recommendation.
