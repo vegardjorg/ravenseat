@@ -9,9 +9,7 @@ Part of the [work queue reference](../queue.md). What the limits and guards do w
 
 ## Configuration
 
-### Which value applies
-
-A setting has the value you wrote, or else the default of the mode you are in. Take this `queue.config.json`:
+**Which value applies.** A setting has the value you wrote, or else the default of the mode you are in. Take this `queue.config.json`:
 
 ```json
 { "mode": "lite", "gates": { "quick": ["npm test"] } }
@@ -27,9 +25,7 @@ The code default and the one setup gives you can differ. A project with no `mode
 `ravenseat init` writes `lite` for a new project. `ravenseat settings <key>` shows the value now, where it comes from and
 both defaults.
 
-### How to read the tables
-
-Project-specific values live in `queue.config.json` at the project root (see `queue.config.example.json`): base branch,
+**How to read the tables.** Project-specific values live in `queue.config.json` at the project root (see `queue.config.example.json`): base branch,
 branch prefix, gate commands, migration folder (optional), areas (`areas`) for the plan register, board port and title,
 reviewer agents per class. Missing values fall back to safe defaults. `ravenseat settings` lists every public setting
 by category with its value and default, and `ravenseat settings set <key> <value>` changes one (see Everyday commands).
