@@ -684,14 +684,20 @@ function withoutMessages(command) {
 /**
  * Does a statement hide what it runs? The word that says it is the first one, or the first after a word that starts another
  * (startsNext), past its flags. Filled in, with a setup flag in the statement (hasFlag), it can be the setup. Written out, it is
- * known, and what is filled in after it matters only when it is the setup itself.
+ * known, and what is filled in after it matters only when it is the setup itself. A `.` is the source command only where a command
+ * starts, and a folder after find or any other program. A lone `{` and the value of xargs -I are no program.
  */
 function hidesSetup(statement, hasFlag) {
   return statement.split('|').some((part) => {
     const words = part.replace(/^[\s({!]+|\d?>\s*\$null/g, ' ').trim().split(/\s+/);
-    const from = [SC.firstWordIndex(words), ...words.flatMap((w, i) => (startsNext(w) ? [i + 1] : []))];
+    const isFolder = (i) => {
+      const before = words.slice(0, i).filter((w) => !w.startsWith('-')).at(-1) ?? '{';
+      return words[i] === '.' && before !== '{' && (!startsNext(before) || SC.commandWord(before) === 'find');
+    };
+    const from = [SC.firstWordIndex(words), ...words.flatMap((w, i) => (startsNext(w) && !isFolder(i) ? [i + 1] : []))];
     return from.some((start) => {
-      const at = words.findIndex((w, i) => i >= start && !/^(?:[-\d]|\/\w$|\w+=|[)}\]]+$)/.test(w) && !/^--(?:import|require|loader)$/.test(words[i - 1]));
+      const isReplaced = (i) => words[i - 1] === '-I' && SC.commandWord(words[start - 1]) === 'xargs';
+      const at = words.findIndex((w, i) => i >= start && !/^(?:[-\d]|\/\w$|\w+=|\{$|[)}\]]+$)/.test(w) && !/^--(?:import|require|loader)$/.test(words[i - 1]) && !isReplaced(i));
       const word = words[at] ?? '';
       if (startsNext(word)) return false;
       return FILLED_IN.test(word) ? hasFlag : SETUP_WORD.test(word) && words.slice(at + 1).some((w) => FILLED_IN.test(w));
@@ -701,8 +707,8 @@ function hidesSetup(statement, hasFlag) {
 /**
  * Can the line change the session's own setup (HOST-UNDO-1; approval/hostOwner.js SETUP_FLAGS)? By its text, since a sandbox can
  * hide the programs above the command from the CLI's own check. On a line where no part runs a command (runsAPart), three kinds of
- * statement are left out while their output goes to nothing but FILTERS: a reader, a commit or a call of another queue command by
- * its written name, and a DRY_CALL. In the rest, a flag, setup and the CLI anywhere are a deny, and so is a statement that hides
+ * statement are left out unless the next step of their pipe is something else than FILTERS (only that step is looked at): a reader,
+ * a commit or a call of another queue command by its written name, and a DRY_CALL. In the rest, a flag, setup and the CLI anywhere are a deny, and so is a statement that hides
  * what it runs (hidesSetup). What it does not see is in the header, and is accepted (owner decision 26.12): add no parsing here.
  */
 function changesSetup(command) {

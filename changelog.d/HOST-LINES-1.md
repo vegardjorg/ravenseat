@@ -1,0 +1,1 @@
+Fixed: a Codex or Antigravity session can run harmless `find . -exec`, `xargs -I {}` and PowerShell `else { ... }` lines with a flag such as `--update`; the setup guard no longer stops them when the program is written out

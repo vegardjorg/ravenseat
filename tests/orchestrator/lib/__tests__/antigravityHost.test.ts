@@ -19,6 +19,8 @@ const { createHost, BUDGET_MS } = require('../../../../plugin/scripts/orchestrat
 const { STATE_FILE, TEXT } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/takeoverReminder.js');
 const bridge = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/bridge.cjs');
 const facts = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/facts.js');
+const codexHooks = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/hooks.js');
+const codexPolicy = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/policyCodex.js');
 const FAM = require('../../../../plugin/scripts/orchestrator/lib/store/families.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -65,9 +67,9 @@ const record = (cursor: Row | string | null) => {
 };
 
 const config = () => ({ root, baseBranch: 'main', branchPrefix: 'queue/', approvals: {}, controlFiles: {}, ...settings });
-const hostWith = (reads: Row = {}, extra: Row = {}) => {
+const hostOptions = (reads: Row = {}, extra: Row = {}) => {
   const files = { config, configFile: () => path.join(root, 'queue.config.json'), dataFolder: () => data };
-  return createHost({
+  return {
     reads: { ...files, queue: () => null, logText: () => '', ...reads },
     // The shipped guards, the folders of the temp project, and no git.
     shellContext: { get k() { return config(); }, git: () => null, readEnvironment: () => null, dataFolder: files.dataFolder, configFile: files.configFile },
@@ -77,8 +79,9 @@ const hostWith = (reads: Row = {}, extra: Row = {}) => {
     record: (row: Row) => recorded.push(row),
     onlyHost: 'antigravity', // as the shipped host has it (antigravityBridge.e2e.test.ts)
     ...extra,
-  });
+  };
 };
+const hostWith = (reads: Row = {}, extra: Row = {}) => createHost(hostOptions(reads, extra));
 const evaluate = async (raw: Row, host = hostWith()) => hooks.evaluate(raw, { policy: host.decide, runContext: await host.resolveContext(raw) });
 const call = (ids: Row, name: string, args: object, host = hostWith()) =>
   evaluate({ hookEventName: 'PreToolUse', ...ids, cwd: root, workspacePaths: [root], transcriptPath: null, toolCall: { id: 't1', name, args } }, host);
@@ -568,6 +571,44 @@ describe('an Antigravity session does not install, undo or replace its own setup
       if (answer.decision) refused.push(`${line}: ${answer.reason}`);
     }
     expect(refused).toEqual([]);
+  });
+
+  // HOST-LINES-1: `.` as a folder, the word after xargs -I and a lone `{` name no program.
+  const NAMED = [
+    'find . -name "*.test.ts" -exec npx vitest run --update {} +', 'find . -name "*.test.ts" | xargs npx vitest run --update', 'ls src/*.ts | xargs -I {} npx vitest run --update {}',
+    'if (Test-Path a) { npx vitest run a } else { npx vitest run --update a }',
+  ];
+  const HIDDEN = [
+    'node {} --update', 'ls src/*.mjs | xargs -I {} node {} --update', 'ls src/*.mjs | xargs -I {} {} --update', 'find . -name "s*p.mjs" -exec node {} --update ";"',
+    'if (Test-Path a) { npx vitest run a } else { node $f --update }', 'if (Test-Path a) { npx vitest run a } else { . $f --update }', '. $f --update', 'for f in a; do . $f --update; done', 'bash -c ". $f --update"',
+  ];
+  const codexAnswer = async (ids: Row, command: string) => {
+    const host = codexPolicy.createHost(hostOptions({}, { env: { CODEX_HOME: path.join(path.dirname(root), 'codex-home') }, onlyHost: undefined }));
+    const raw = { hook_event_name: 'PreToolUse', turn_id: 't1', cwd: root, permission_mode: 'default', session_id: 'thread-top', ...ids, tool_name: 'Bash', tool_input: { command } };
+    return JSON.stringify(await codexHooks.evaluate(raw, { policy: host.decide, runContext: await host.resolveContext(raw) }));
+  };
+  const CODEX_CALLERS: [string, Row][] = [['the Codex orchestrator', {}], ['a Codex agent', { agent_id: 'thread-sub', agent_type: 'worker' }]];
+
+  it('find with a folder, xargs -I and an else block pass for an Antigravity and a Codex session when the program is written out', async () => {
+    settings.guards = { secretReads: 'block', agentPackages: ['vitest'] }; // the temp project has no package.json that names it
+    const stopped: string[] = [];
+    for (const line of NAMED) {
+      for (const { who, answer } of await answers(line)) if (answer.decision) stopped.push(`${who}: ${line}: ${answer.reason}`);
+      for (const [who, ids] of CODEX_CALLERS) {
+        const answer = await codexAnswer(ids, line);
+        if (answer !== '{}') stopped.push(`${who}: ${line}: ${answer}`);
+      }
+    }
+    expect(stopped).toEqual([]);
+  });
+
+  it('the same forms are refused when the program is filled in, and a Codex session is refused the whole list too', async () => {
+    const passed: string[] = [];
+    // An agent can be stopped by its own rules first, so there any refusal counts.
+    for (const line of HIDDEN)
+      for (const { who, answer } of await answers(line)) if (answer.decision !== 'deny' || (who !== 'a subagent' && !/^setup-guard/.test(answer.reason ?? ''))) passed.push(`${who}: ${line}`);
+    for (const line of [...LINES, ...HIDDEN]) for (const [who, ids] of CODEX_CALLERS) if (!(await codexAnswer(ids, line)).includes('"permissionDecision":"deny"')) passed.push(`${who}: ${line}`);
+    expect(passed).toEqual([]);
   });
 
   // The setup rule is asked first (ownerLine), so another guard's refusal shows that it let the line through. That guard, for the
