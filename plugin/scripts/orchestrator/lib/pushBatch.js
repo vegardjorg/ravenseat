@@ -1449,7 +1449,7 @@ function proofWordCheck({ cfg = {}, transcript = null, folder = null, timeLog = 
   if (!wordNeeded(cfg)) return { deny: null };
   const w = chatWordCheck({ cfg: wordCfg(cfg), transcript, folder, tip: null, timeLog, now, cli, fsImpl, reading });
   if (w.skip) return { deny: null, line: w.line, commit: w.commit, ...(w.read ? { read: w.read } : {}) };
-  return { deny: proofWordDenyText(w.why, { reading: w.reading, waiting: w.waiting, said: reading, ask: chatWordOn(cfg) }) };
+  return { deny: proofWordDenyText(w.why, { reading: w.reading, waiting: w.waiting, said: reading, ask: Boolean(transcript) && chatWordOn(cfg) }) };
 }
 
 // ---- TAG-YES-1 (FR-204, owner 26.12): a yes to a question that names the push -----------------------------------------
@@ -1645,7 +1645,7 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
     const remote = cfg.remote || 'origin';
     const alone = pushAlone(command);
     const fits = alone !== null && alone.remote === remote && (kind !== 'base' || alone.src.replace(/^refs\/heads\//, '') === base);
-    ask = fits || alone === null; // another remote or source: no yes can count
+    ask = Boolean(transcript) && (fits || alone === null); // no chat to read, another remote or source: no yes can count
     const { assentMode, ASSENT_KEEP_MS } = require('./approval/assent.js');
     const answer = require('./approval/transcript.js').ownerAnswerOfTranscript(transcript);
     if (!answer || /[?？]/.test(answer.text)) return no();
