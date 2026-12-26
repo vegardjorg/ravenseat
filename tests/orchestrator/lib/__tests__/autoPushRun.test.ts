@@ -192,7 +192,7 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     // Without the merge diff the file is in no listed commit: this is what the first-parent flag is for.
     expect(git(p.repo, ['log', '--format=', '--name-only', 'origin/develop..develop'])).not.toContain('secret/note.txt');
     const cfg = { ...p.cfg, privatePaths: ['secret/'] };
-    const r = runAutoPush({ root: p.repo, folder: p.folder, cfg, scan: clean, ciWatch: () => false, io: { external: () => 0 } });
+    const r = runAutoPush({ root: p.repo, folder: p.folder, cfg, scan: clean, ciWatch: () => false, io: { external: () => ({ held: 0 }) } });
     expect(r.last).toMatchObject({ status: 'blocked', reason: SHARE });
     expect(r.last.error).toContain('secret/note.txt');
     expect(p.remoteHead()).toBe(before);
@@ -229,20 +229,54 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     expect(p.remoteHead()).toBe(before);
   }, 60_000);
 
-  it('AUTOPUSH-SAFE-1 acceptance 1: a commit on the base the queue did not merge is never pushed, with the queue merge after it held too', () => {
+  /** The base health as the merges leave it: one verdict per [tip, status], the newest last. */
+  const health = (p: ReturnType<typeof setup>, ...rows: [string, string][]) => {
+    const history = rows.map(([tip, status]) => ({ tip, status }));
+    fs.writeFileSync(path.join(p.folder, 'base-health.json'), JSON.stringify({ current: history.at(-1), history }));
+  };
+  const GATED: Cfg = { gates: { quick: ['npm test'] } };
+
+  it('acceptance 1: an own commit under a later gated merge is pushed with it; acceptance 2: one on top of the last gated tip waits for the next', () => {
+    const p = setup();
+    const cfg = { ...p.cfg, ...GATED };
+    const run = () => runAutoPush({ root: p.repo, folder: p.folder, cfg, scan: clean, ciWatch: () => false }).last;
+    p.ownCommit('hand.txt');
+    const first = p.commit();
+    health(p, [first, 'green']);
+    expect(run()).toMatchObject({ status: 'ok', sha: first });
+    expect(p.remoteHead()).toBe(first);
+    const second = p.commit();
+    const own = p.ownCommit('hand2.txt');
+    // A push sends the whole branch, so the gated merge below it waits too. A green on the own commit is no merge's green.
+    health(p, [second, 'green'], [own, 'green']);
+    const text = '1 commit not from the queue on top of the last gated merge: it goes out with the next merge that passes its gate, or push by hand';
+    expect(run()).toMatchObject({ status: 'blocked', reason: 'external-commits', error: text });
+    expect(statusLineOf(readStatus(p.folder))).toBe(`Push: held: ${text}`);
+    expect(p.remoteHead()).toBe(first);
+    const third = p.commit();
+    health(p, [second, 'green'], [own, 'green'], [third, 'green']);
+    expect(run()).toMatchObject({ status: 'ok', sha: third });
+    expect(p.remoteHead()).toBe(third);
+  }, 60_000);
+
+  it('a merge on top with no green of its own, or a green for another commit, does not take an own commit along', () => {
     const p = setup();
     const before = p.remoteHead();
-    p.ownCommit('hand.txt');
-    p.commit();
-    const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false });
-    expect(r.last).toMatchObject({ status: 'blocked', reason: 'external-commits', error: '1 commit not from the queue: push by hand' });
+    const own = p.ownCommit('hand.txt');
+    const tip = p.commit();
+    const run = (cfg: Cfg) => runAutoPush({ root: p.repo, folder: p.folder, cfg: { ...p.cfg, ...cfg }, scan: clean, ciWatch: () => false }).last;
+    for (const rows of [[], [[own, 'green']], [['f'.repeat(40), 'green']], [[tip, 'green'], [tip, 'unverified']]] as [string, string][][]) {
+      health(p, ...rows);
+      expect(run(GATED), JSON.stringify(rows)).toMatchObject({ status: 'blocked', reason: 'external-commits', error: expect.stringContaining('the merge after it has no green gate result') });
+    }
+    // Without a base gate no merge ever leaves a green: the line says so.
+    expect(run({}).error).toBe('1 commit not from the queue: the base gate is off, so no merge can take it along; push by hand');
     expect(p.remoteHead()).toBe(before);
-    expect(statusLineOf(readStatus(p.folder))).toBe('Push: held: 1 commit not from the queue: push by hand');
     // The owner pushes by hand; the next merge goes out on its own again.
     git(p.repo, ['push', '-q', 'origin', 'develop']);
-    const tip = p.commit();
-    expect(runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false }).last).toMatchObject({ status: 'ok', sha: tip });
-    expect(p.remoteHead()).toBe(tip);
+    const next = p.commit();
+    expect(run(GATED)).toMatchObject({ status: 'ok', sha: next });
+    expect(p.remoteHead()).toBe(next);
   }, 60_000);
 
   it('externalAhead: an orchestrator commit ("Queue: orchestrator", as wiring --apply makes) is the queue\'s own and goes out', () => {
@@ -252,7 +286,7 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     git(p.repo, ['add', '--', 'wire.txt']);
     git(p.repo, ['commit', '-q', '-m', 'chore(T-1): apply wiring W1', '-m', 'Queue: orchestrator']);
     const tip = p.head();
-    expect(externalAhead({ root: p.repo, from: p.remoteHead(), to: tip })).toBe(0);
+    expect(externalAhead({ root: p.repo, folder: p.folder, cfg: p.cfg, from: p.remoteHead(), to: tip })).toMatchObject({ held: 0 });
     const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false });
     expect(r.last).toMatchObject({ status: 'ok', sha: tip });
     expect(p.remoteHead()).toBe(tip);
@@ -268,11 +302,15 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     git(p.repo, ['commit', '-q', '-m', 'feat: by hand']);
     git(p.repo, ['switch', '-q', 'develop']);
     git(p.repo, ['merge', '-q', '--no-ff', '--no-edit', 'feature']);
-    expect(externalAhead({ root: p.repo, from: before, to: p.head() })).toBe(1);
-    const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false });
-    expect(r.last).toMatchObject({ status: 'blocked', reason: 'external-commits' });
-    expect(r.last.error).toMatch(/not from the queue: push by hand$/);
+    const cfg = { ...p.cfg, ...GATED };
+    expect(externalAhead({ root: p.repo, folder: p.folder, cfg, from: before, to: p.head() })).toEqual({ held: 1, why: 'on-top' });
+    const run = () => runAutoPush({ root: p.repo, folder: p.folder, cfg, scan: clean, ciWatch: () => false }).last;
+    expect(run()).toMatchObject({ status: 'blocked', reason: 'external-commits', error: expect.stringMatching(/^1 commit not from the queue .*or push by hand$/) });
     expect(p.remoteHead()).toBe(before);
+    // It goes along under a gated merge as an own commit does.
+    const tip = p.commit();
+    health(p, [tip, 'green']);
+    expect(run()).toMatchObject({ status: 'ok', sha: tip });
   }, 60_000);
 
   it('review 18.12 M3: a queue.json saved with a BOM is read, not taken for an unreadable queue (merge-hold)', () => {
@@ -544,7 +582,9 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     for (const mode of ['owner', 'threshold', undefined]) {
       const p = setup(mode ? { mode } : {});
       const before = p.remoteHead();
-      p.commit();
+      // Also with an own commit under a gated merge: only per-merge takes one along.
+      p.ownCommit('hand.txt');
+      health(p, [p.commit(), 'green']);
       const spawnImpl = vi.fn();
       const t = triggerAutoPush({ cfg: p.cfg, folder: p.folder, root: p.repo, spawnImpl });
       expect(t).toMatchObject({ spawned: false, reason: 'not-per-merge', line: null });
@@ -599,8 +639,8 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
 
 describe('PPM-2 smoke: ravenseat merge with push mode per-merge', () => {
   /** The gateEvidenceFlow project with a bare remote that has develop, its task A ready to merge. */
-  function mergeProject(remoteUrl?: (bare: string) => string) {
-    const p = project({ gates: { quick: [GATE] }, push: { mode: 'per-merge' }, secretScan: { enabled: false } });
+  function mergeProject(remoteUrl?: (bare: string) => string, config: Cfg = {}) {
+    const p = project({ gates: { quick: [GATE] }, push: { mode: 'per-merge' }, secretScan: { enabled: false }, ...config });
     const bare = path.join(p.folder, 'remote.git');
     git(p.folder, ['init', '-q', '--bare', bare]);
     p.g(['remote', 'add', 'origin', bare]);
@@ -615,8 +655,12 @@ describe('PPM-2 smoke: ravenseat merge with push mode per-merge', () => {
   }
   const state = (folder: string) => readStatus(folder) as Record<string, any> | null;
 
-  it('the merge exits 0 and the detached worker puts the merge commit on the remote', async () => {
-    const p = mergeProject();
+  it('the merge exits 0 and the detached worker puts the merge commit on the remote, with the own commit below it', async () => {
+    // The base gate on (green on every commit): the merge itself records the green that takes the own commit along.
+    const p = mergeProject(undefined, { gates: { quick: ['node -e "process.exit(0)"'] }, baseGate: { enabled: true } });
+    fs.writeFileSync(path.join(p.repo, 'hand.txt'), 'by hand\n');
+    p.g(['add', '--', 'hand.txt']);
+    p.g(['commit', '-q', '-m', 'fix by hand']);
     const m = p.run('merge', 'A', '--without-fill');
     expect(m.code, m.out + m.error).toBe(0);
     expect(m.out).toContain('PUSH: develop goes to origin in the background');
