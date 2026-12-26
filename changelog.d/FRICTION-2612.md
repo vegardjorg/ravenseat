@@ -1,0 +1,1 @@
+Changed: fewer small stops: a held merge override or file grant now says that a plain yes to a question naming it is enough, and a queue agent can set a constant PowerShell variable without spaces (the CI=1 form).

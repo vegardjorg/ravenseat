@@ -74,7 +74,7 @@ describe('OWNER-NUMBERS-READY-1: a numbered owner answer gets a ready next step'
     const f = merge(line);
     expect(f?.decision).toBe('deny');
     expect(f!.reason).not.toContain('--reading');
-    expect(f!.reason).toContain('Ask the owner in chat for a line that names T-1');
+    expect(f!.reason).toContain(`Ask the owner in chat "Merge T-1 with ${'--allow' + '-guard'}?" (a plain yes to it is enough`);
     expect(f!.reason).toContain("If the owner's line is a no to this call, do not run it.");
     expect(ready(line)?.flag ?? '').not.toContain(READY_YES);
   });

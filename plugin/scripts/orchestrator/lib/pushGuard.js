@@ -1462,6 +1462,17 @@ function psLoopHeader(commands, i) {
   const plain = (t.length === 3 && /^\$\w+$/.test(t[2])) || LIST_WORDS.has(list) || READ_WORDS.has(list);
   return plain && !t.slice(2).some((x) => PUSH_WORD.test(x) || /^\$\(|`/.test(x));
 }
+/** A PowerShell variable set to a constant in one word, as PS_CONST_ASSIGN (approval/shellWrites.js). */
+const PS_CONST_ASSIGN = /^\$(?:env:)?[A-Za-z]\w*=(?:\$(?:null|true|false)|-?\d+(?:\.\d+)?)$/i;
+/**
+ * FRICTION-2612: is this built command word only a constant assignment (`$env:CI=1`)? Only in the PowerShell tool and as
+ * the whole statement: bash splits `$x=1` into the words of x, so a Bash line and a nested text (`bash -c '…'`) stay
+ * unread, and so does a line with a call operator (`& $env:CI=1` runs the program the variable names).
+ */
+const psConstant = (c, command, tool) =>
+  tool === 'PowerShell' && !c.nested && !c.afterPipe && c.i0 === 0 && c.t.length === 1 && PS_CONST_ASSIGN.test(c.t[0]) &&
+  !/(?:^|[^&>])&(?!&)/.test(command);
+
 const PUSH_WORD = /(^|[\s"'`=;|&({]|:[-=+?])(push|send-pack)(?=$|[\s"'`;|&)<>\\}])/i;
 /**
  * pg2 R1, the main session only: the line without the text of heredocs that no shell reads, for the hidden program
@@ -2160,7 +2171,8 @@ function assess(command, context = {}) {
   // in the line, so the word push is enough there. rest5 fix round 1: also a command word built in part (`gi$t`, a
   // backtick command, `& (gcm git)`), and the push word counts only as a word of its own (PUSH_WORD), so
   // `$EDITOR push.md` and a path like hook-push-guard.mjs are no push.
-  const hiddenProgram = read.commands.some((c) => c.built);
+  // FRICTION-2612 (finding 466): PowerShell's `$env:CI=1` (psConstant) runs nothing, as the spaced form.
+  const hiddenProgram = read.commands.some((c) => c.built && !psConstant(c, command, context.tool));
   // IN-12 #10: a loop of reads (`for f in …; do wc -l "$f"; grep -c "git push" "$f"; done`) is unread only because of
   // its keyword header. When every command the reading did follow is a read and nothing else is unsure, the push word
   // is in a pattern or a file name, not a push: no question.

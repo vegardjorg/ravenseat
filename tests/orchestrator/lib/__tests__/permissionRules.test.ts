@@ -69,6 +69,14 @@ describe('rulesFor: each group alone gives exactly its rules, in both forms', ()
     expect(r.ask).toEqual([]);
   });
 
+  it('FRICTION-2612: no allow rule is listed that FORBIDDEN always drops, in the lists or written out in rulesFor', () => {
+    const source = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', 'permissionRules.js'), 'utf8');
+    const written = [...source.matchAll(/forms\('([^']+)'\)/g)].map((m) => m[1]);
+    const words = [...GROUPS.queueRead, ...GROUPS.queueWork].flatMap((w) => [`ravenseat ${w}`, `ravenseat ${w} *`]);
+    const listed = [...written, ...words, ...READ_EXACT, ...WORK_EXACT, ...GROUPS.gitLocal].flatMap(both);
+    expect(listed.filter((rule) => !safeAllow(rule))).toEqual([]);
+  });
+
   describe('PERM-QUEUE-1: the commands a queue takeover runs', () => {
     const allowed = (allow: string[], tool: string, cmd: string) => allow.some((r) => matches(r, tool, cmd));
     const READS = ['ravenseat takeover', 'ravenseat takeover --json', 'ravenseat projects', 'ravenseat projects --others', ...READ_EXACT];
