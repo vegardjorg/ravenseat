@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { seedQueue } from './helpers/seedQueue';
-import { cleanGitEnv } from './fixtures/gitTemplate';
+import { cleanGitEnv, copyRepoWithOrigin } from './fixtures/gitTemplate';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const PG = require('../../../plugin/scripts/orchestrator/lib/pushGuard.js');
@@ -620,6 +620,40 @@ describe('ravenseat settings advise (read only)', () => {
     const plain = await ravenseat(['settings', 'set', 'limits.maxConcurrent', '3']);
     expect(plain.code, plain.err).toBe(0);
     expect(logRows().filter((x) => x.event === 'setting-changed')).toHaveLength(1);
+  });
+});
+
+describe('ravenseat setup --push against a real clone (PUSH-AUTO-SETUP-1)', () => {
+  it('suggests from the reflog git push writes, refuses with no owner line, and writes the mode and the CI watch with it', async () => {
+    const work = path.join(root, 'work');
+    copyRepoWithOrigin(work, path.join(root, 'origin.git'), { files: { 'queue.config.json': '{\n  "baseBranch": "main"\n}\n', '.github/workflows/ci.yml': 'on: push\n' } });
+    const g = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: work, encoding: 'utf8', stdio: 'pipe', env: cleanGitEnv(), windowsHide: true });
+    for (let i = 0; i < 4; i += 1) {
+      g('commit', '-q', '--allow-empty', '-m', `c${i}`);
+      g('push', '-q', 'origin', 'main');
+    }
+    for (const k of Object.keys(env)) if (/^(QUEUE|RAVENSEAT)_/.test(k)) delete env[k];
+    const SETUP = path.join(path.dirname(QUEUE), 'ravenseat.mjs');
+    const setup = (...args: string[]) =>
+      new Promise<{ code: number | null; out: string }>((resolve, reject) => {
+        const p = spawn(process.execPath, [SETUP, 'setup', '--push', ...args], { cwd: work, env, windowsHide: true });
+        let out = '';
+        for (const s of [p.stdout, p.stderr]) s.setEncoding('utf8').on('data', (d: string) => (out += d));
+        p.on('error', reject);
+        p.on('close', (code) => resolve({ code, out }));
+      });
+    const push = () => JSON.parse(fs.readFileSync(path.join(work, 'queue.config.json'), 'utf8')).push;
+    const ask = await setup();
+    expect(ask.code, ask.out).toBe(0);
+    expect(ask.out).toContain('Suggested: 3, because the last 4 pushes');
+    const no = await setup('per-merge');
+    expect(no.code, no.out).toBe(1);
+    expect(no.out).toContain('Nothing was changed');
+    expect(push()).toBeUndefined();
+    const yes = await setup('per-merge', '--by', 'owner', '--owner-said', 'push after each merge');
+    expect(yes.code, yes.out).toBe(0);
+    expect(push()).toEqual({ mode: 'per-merge', ciWatch: 'github' });
   });
 });
 

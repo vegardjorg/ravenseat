@@ -33,6 +33,9 @@ Name the checks the dry run found (`gates.quick`/`gates.full`), then ASK ONE que
 - **Full mode:** the recommended files, then the full-mode questions (details "2.").
 No answer: write nothing, stop. Details "1. Write".
 
+In the same message, ask the dry run's `PUSH:` block (how merged work is pushed) as it stands. No answer: `owner`, write
+nothing. Another choice: run the command it prints after step 2, with the user's own line. Details "How you push".
+
 ## 2. Write the project files
 
 `ravenseat setup --claude-md --settings` (local: `--claude-md local --settings local`); nothing is replaced. Fix only

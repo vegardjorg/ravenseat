@@ -122,8 +122,11 @@ Follow `parallel-wave` ("The loop") unchanged. Specific to taking over:
   When they arrive as `review` (after `ravenseat deliver`), receive them like a delivered track.
 - **Register as orchestrator:** `ravenseat orchestrator pulse --session "<session name>"` with a NEW name (date and time). That
   resets the previous session's wind-down; otherwise `fill`/`start` refuse with exit 6.
-- **Push:** always `ravenseat push-check` right before, and read its verdict line. Push mode `owner` (the default in
-  queue.config.json `push.mode`): never `git push` before the owner says "push". Mode `threshold`: push by yourself
+- **Push:** follows `push.mode` in queue.config.json. Mode `per-merge`: the code pushes in the background after each
+  merge; never push, ask or wait for a word, and go on with the queue when a push is held (the line names the reason;
+  what holds one: [The three push modes](configuration.md#the-three-push-modes)). In the other modes, always
+  `ravenseat push-check` right before, and read its verdict line. Mode `owner` (the default): never `git push` before
+  the owner says "push". Mode `threshold`: push by yourself
   when the verdict is READY or LARGE, never when it is BLOCKED (base red, external commits, remote ahead); NOT YET =
   keep collecting. Exit 2 (external commits, mode threshold only) = ask the owner first. In mode owner they are one line; pass it on when the owner says "push". Below `push.minTasks` the push guard shows a
   confirmation dialog; that is a reminder for the owner, never something to work around. Your own commits on the base branch get

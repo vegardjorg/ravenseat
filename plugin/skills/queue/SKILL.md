@@ -7,8 +7,8 @@ description: Take over the work queue (`ravenseat`) as a new orchestrator sessio
 
 You are a NEW orchestrator session (first start, or the previous one hung). The state is in `<dataFolder>/queue.json` in the main tree (`dataFolder`, default `scripts/.queue`). Extra instructions from the owner: **$ARGUMENTS** (empty = none).
 
-**Details:** `${CLAUDE_PLUGIN_ROOT}/docs/queue/skill-queue-details.md` has the full text of each step. Read only the
-section a step names (Grep the heading, Read with `offset`/`limit`).
+**Details:** `${CLAUDE_PLUGIN_ROOT}/docs/queue/skill-queue-details.md` has each step in full. Read only the
+section it names (Grep the heading, Read with `offset`/`limit`).
 
 ## Hard rules
 
@@ -21,8 +21,9 @@ section a step names (Grep the heading, Read with `offset`/`limit`).
   line with no ids ("yes") adds `--reading "<Q-1: choice 1>"`.
 - **A held step** (`Held (<rule>): … Ask the owner in chat: …`): ask that question in chat and wait for the answer;
   never retry it in a way that raises a dialog (`approvals.dialog` off, the default).
-- **Push:** `ravenseat push-check` right before. Mode `owner` (default): never `git push` before the owner says "push".
-  Mode `threshold`, exit 2 and the `push.minTasks` dialog (never work around it): details "Phase 4" (Push).
+- **Push** by `push.mode`. `owner` (default): only on the owner's "push", `ravenseat push-check` first. `per-merge`: the code
+  pushes; never push, ask or wait. `threshold`, exit 2, the `push.minTasks` dialog (never work around it): details
+  "Phase 4".
 - **Never recommend or ask about a push**; a batch/ CI-proof push is a push too. Held commits only when the owner asks.
   Exception: the owner clearly meant a push but left out the word. Ask once, alone: "Did you mean push of
   <main, batch/... or the tag> at <commit>?"; a yes counts once.
@@ -34,7 +35,7 @@ section a step names (Grep the heading, Read with `offset`/`limit`).
 
 ## Shell shape
 
-"Shell shape" in CLAUDE.queue.md holds; why for each line: details "Shell shape". Never touch
+"Shell shape" in CLAUDE.queue.md holds; why: details "Shell shape". Never touch
 files another session has uncommitted; your base-branch commits get `--trailer "Queue: orchestrator"`.
 
 ## Steps

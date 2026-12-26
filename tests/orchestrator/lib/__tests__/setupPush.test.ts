@@ -3,16 +3,14 @@
 // and the owner line a push.mode change towards automatic needs (cli/settings.mjs setSetting).
 //
 // Why: per-merge pushes with no word per push, so the one word that turns it on must be the owner's, and a project that
-// already runs must never be moved to it by setup. The git answers, the writer and the project's state are passed in; the
-// one real git case is a temp clone, for the reflog text git itself writes.
+// already runs must never be moved to it by setup. The git answers and the writer are passed in; the run against a real
+// clone is in tests/orchestrator/__tests__/settingsCli.test.ts.
 // =============================================================
 import { afterEach, describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanGitEnv } from '../../__tests__/fixtures/gitTemplate';
 import { pushArgs, pushQuestionFor, pushRun } from '../../../../plugin/scripts/orchestrator/setup.mjs';
 
 const require = createRequire(import.meta.url);
@@ -63,23 +61,6 @@ describe('the suggestion from the reflog', () => {
   it('no reflog, no remote, only fetches, too few pushes or an unreadable count: no suggestion', () => {
     for (const git of [() => null, () => '', gitOf(0, 9, 6), gitOf(2, 1), gitOf(5, 0), (a: string[]) => (a[0] === 'reflog' ? gitOf(5, 5)(a) : null)])
       expect(SP.suggestPush(SP.pushHistory({ git }))).toBeNull();
-  });
-
-  it('reads the reflog a real git push writes', () => {
-    const dir = tmp();
-    const work = path.join(dir, 'work');
-    const g = (cwd: string, ...args: string[]) =>
-      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, encoding: 'utf8', stdio: 'pipe', env: cleanGitEnv(), windowsHide: true });
-    g(dir, 'init', '-q', '--bare', 'remote.git');
-    g(dir, 'init', '-q', '-b', 'main', 'work');
-    g(work, 'remote', 'add', 'origin', path.join(dir, 'remote.git'));
-    for (let i = 0; i < 4; i += 1) {
-      g(work, 'commit', '-q', '--allow-empty', '-m', `c${i}`);
-      g(work, 'push', '-q', 'origin', 'main');
-    }
-    const lines = pushQuestionFor(work, { always: true }).join('\n');
-    expect(lines).toContain('Suggested: 3');
-    expect(lines).toContain('the last 4 pushes');
   });
 });
 

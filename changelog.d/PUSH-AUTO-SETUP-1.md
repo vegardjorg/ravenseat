@@ -1,0 +1,1 @@
+Added: Setup asks once how you push (when you say so, when a batch is ready, or after each merge), with a suggestion from your push history; switching to an automatic mode takes one line from you, and the docs and skills follow the mode you chose.
