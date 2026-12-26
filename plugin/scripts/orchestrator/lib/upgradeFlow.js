@@ -445,8 +445,25 @@ function runUpgrade(o) {
 /** The lock of autoUpgrade in the data folder (lib/queueLock.js; the family `locks`). */
 const AUTO_LOCK = 'setup-upgrade.lock';
 
+/**
+ * Do the skills differ between version `from` and the copy that runs? The plugin cache keeps each version in its own
+ * folder beside the others. True, false, or null when it cannot be told (another layout, the old folder is gone).
+ */
+function skillsChanged(pluginRoot, from) {
+  const texts = (root) => {
+    const dir = path.join(root, 'skills');
+    const files = fs.readdirSync(dir, { recursive: true }).map(String).filter((f) => fs.statSync(path.join(dir, f)).isFile());
+    return JSON.stringify(files.sort().map((f) => [f, fs.readFileSync(path.join(dir, f), 'utf8')]));
+  };
+  try {
+    return U.parse(from) ? texts(path.join(path.dirname(pluginRoot), String(from))) !== texts(pluginRoot) : null;
+  } catch {
+    return null; // error-ignored: autoLine then says the sentence anyway
+  }
+}
+
 /** The one line about an automatic upgrade that ran: what changed, what needs the user, the commit command. */
-function autoLine(r, { from, to, dataRel, cli }) {
+function autoLine(r, { from, to, dataRel, cli, skills = null }) {
   const parts = [`Setup upgraded to ravenseat ${to} (was ${from}): ${r.changed.length} file(s) changed.`];
   if (r.conflicts.length)
     parts.push(`CONFLICT, left unchanged: ${r.conflicts.join(', ')} (your edit and the plugin's are in the same place; resolve the merge in ${dataRel}/setup-merge/, copy it over your copy, then run ${cli} setup --upgrade).`);
@@ -454,6 +471,8 @@ function autoLine(r, { from, to, dataRel, cli }) {
   // A settings file that does not read or write: runUpgrade says so in its lines and goes on.
   const problems = r.lines.filter((l) => /could not|: not changed/.test(l) && !l.startsWith('setup: ')).map((l) => l.trim().replace(/\.$/, ''));
   if (problems.length) parts.push(`Not done: ${problems.join('; ')}. Fix it, then run ${cli} setup --upgrade.`);
+  // START-RULES-1: Claude Code loads a skill's text once per session, so only skills known to be the same leave this out.
+  if (skills !== false) parts.push('A session already running keeps the old skill text until /ravenseat:queue is run again.');
   const files = r.commitFiles.join(' ');
   if (files) parts.push(`Commit: git add -- ${files} then git commit -m "chore: update the Ravenseat setup" -- ${files}`);
   return parts.join(' ').replace(/\s+/g, ' ');
@@ -491,7 +510,7 @@ function autoUpgrade(o) {
     const r = runUpgrade({ ...o, dry: false });
     if (r.stale) return behind({ reason: r.stale.reason, next: RESTART });
     if (behind()) return behind({ reason: r.lines.find((l) => /could not write/.test(l)) ?? r.lines.at(-1) });
-    return autoLine(r, { from, to, dataRel: path.relative(target, dataDir).split(path.sep).join('/'), cli });
+    return autoLine(r, { from, to, dataRel: path.relative(target, dataDir).split(path.sep).join('/'), cli, skills: skillsChanged(pluginRoot, from) });
   } catch (e) {
     return behind({ reason: e?.message ?? String(e) });
   } finally {

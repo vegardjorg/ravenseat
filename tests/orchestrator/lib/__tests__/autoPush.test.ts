@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pulseAutoPush, readStatus, runAutoPush, SHARE, shareDetail, statusLineOf, surfaceStop } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
+import { addConflictTask, addGateTask, gateBase, pulseAutoPush, readStatus, runAutoPush, SHARE, shareDetail, statusLineOf, surfaceStop, syncBase } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
 
 const AP = require('../../../../plugin/scripts/orchestrator/lib/autoPush.js');
 const F = require('../../../../plugin/scripts/orchestrator/lib/store/families.js');
@@ -109,13 +109,38 @@ describe('coalescePlan', () => {
 
 describe('backoffDue', () => {
   const now = Date.parse('2026-12-17T12:00:00Z');
-  it('due without failures, after five minutes, and paused after three failures in a row', () => {
-    expect(AP.backoffDue({ attempts: 0, now })).toEqual({ due: true, paused: false, waitMs: 0 });
-    expect(AP.backoffDue({ attempts: 1, lastAt: now - 60_000, now })).toEqual({ due: false, paused: false, waitMs: 4 * 60_000 });
-    expect(AP.backoffDue({ attempts: 2, lastAt: new Date(now - 5 * 60_000).toISOString(), now })).toMatchObject({ due: true });
-    expect(AP.backoffDue({ attempts: 3, lastAt: now - 3_600_000, now })).toEqual({ due: false, paused: true, waitMs: 0 });
+  it('due without failures and after five minutes; the wait doubles per failure up to an hour and never becomes a pause', () => {
+    expect(AP.backoffDue({ attempts: 0, now })).toEqual({ due: true, waitMs: 0 });
+    expect(AP.backoffDue({ attempts: 1, lastAt: now - 60_000, now })).toEqual({ due: false, waitMs: 4 * 60_000 });
+    expect(AP.backoffDue({ attempts: 2, lastAt: new Date(now - 10 * 60_000).toISOString(), now })).toEqual({ due: true, waitMs: 0 });
+    const waits = [1, 2, 3, 4, 5, 6, 5000].map((attempts) => AP.backoffDue({ attempts, lastAt: now, now }).waitMs / 60_000);
+    expect(waits).toEqual([5, 10, 20, 40, 60, 60, 60]);
+    expect(AP.backoffDue({ attempts: 5000, lastAt: now - 3_600_000, now }).due).toBe(true);
     expect(AP.backoffDue({ attempts: 1, lastAt: 'not a date', now }).due).toBe(true);
-    expect(AP.BACKOFF_MS).toBe(300_000);
+  });
+});
+
+describe('what the remote answered', () => {
+  const GITHUB = [
+    'remote: error: GH006: Protected branch update failed for refs/heads/main.        ',
+    'remote: ',
+    'remote: error: Changes must be made through a pull request.        ',
+    'To https://example.invalid/x/y.git',
+    ' ! [remote rejected] main -> main (protected branch hook declined)',
+    "error: failed to push some refs to 'https://example.invalid/x/y.git'",
+  ].join('\n');
+  it('rejectionOf: the message of the host for a refusal, null for what passes by itself', () => {
+    expect(AP.rejectionOf(GITHUB)).toBe('GH006: Protected branch update failed for refs/heads/main. | Changes must be made through a pull request. | protected branch hook declined');
+    expect(AP.rejectionOf(' ! [remote rejected] main -> main (pre-receive hook declined)')).toBe('pre-receive hook declined');
+    for (const why of ['cannot lock ref', 'failed to update ref', 'Internal Server Error', 'unpacker error'])
+      expect(AP.rejectionOf(` ! [remote rejected] main -> main (${why})`), why).toBeNull();
+    for (const text of ['fatal: unable to access: Could not resolve host', ' ! [rejected] main -> main (fetch first)', '', null]) expect(AP.rejectionOf(text)).toBeNull();
+  });
+  it('movedOn: only a remote with commits that are not here', () => {
+    expect(AP.movedOn(' ! [rejected]        main -> main (fetch first)')).toBe(true);
+    expect(AP.movedOn(' ! [rejected]        main -> main (non-fast-forward)')).toBe(true);
+    expect(AP.movedOn(GITHUB)).toBe(false);
+    expect(AP.movedOn('fatal: unable to access: timed out')).toBe(false);
   });
 });
 
@@ -125,8 +150,10 @@ describe('statusLine', () => {
     expect(AP.statusLine({ status: 'pushing' })).toBe('Push: pushing');
     expect(AP.statusLine({ status: 'ok', sha: 'abcdef1234' })).toBe('Push: pushed abcdef1');
     expect(AP.statusLine({ status: 'failed', attempts: 1 })).toBe('Push: failed, will retry');
-    expect(AP.statusLine({ status: 'failed', attempts: 3 })).toBe('Push: paused: remote is ahead, pull and push by hand');
-    expect(AP.statusLine({ status: 'blocked', reason: 'remote-ahead' })).toBe('Push: paused: remote is ahead, pull and push by hand');
+    // "remote is ahead" only when it is: not after a network failure, however many.
+    expect(AP.statusLine({ status: 'failed', attempts: 30, reason: 'fetch' })).toBe('Push: failed, will retry');
+    expect(AP.statusLine({ status: 'blocked', reason: 'remote-ahead' })).toBe('Push: blocked: remote is ahead: the next push syncs with it first');
+    expect(AP.statusLine({ status: 'blocked', reason: 'rejected', error: 'origin rejected the push of main: GH006' })).toBe('Push: blocked: origin rejected the push of main: GH006');
     expect(AP.statusLine({ status: 'blocked', reason: 'secret-found' })).toBe('Push: blocked: secret found');
     expect(AP.statusLine({ status: 'blocked', reason: 'merge-hold' })).toMatch(/^Push: blocked: a merge hold/);
     expect(AP.statusLine({ status: 'odd' })).toBeNull();
@@ -268,6 +295,395 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
     expect(b.last).toMatchObject({ status: 'failed', reason: 'base-moved' });
   });
 
+  describe('a remote that moved: sync, gate, push', () => {
+    const SYNCED = 'd'.repeat(40);
+    const THEIRS = 'e'.repeat(40);
+    const SYNC_LINE = `${HEAD} ${THEIRS}\tMerge origin/main into main (ravenseat sync)`;
+    /**
+     * A git where the remote is one commit ahead until sync() ran; then the tip is SYNCED, a sync merge. `pushes`: what
+     * each push answers in turn (default: it goes out). `log`: the first-parent lines instead (false: git log fails).
+     */
+    function movedGit({ behind = true, pushes = [] as string[], log = null as null | string | false } = {}) {
+      const seen: string[] = [];
+      let synced = false;
+      const ok = (out: string) => ({ ok: true, out, err: '', timedOut: false });
+      const git = (_root: string, args: string[]) => {
+        if (args[0] === 'rev-parse' && args[1] === '--git-dir') return ok('.git\n.git');
+        if (args[0] === 'rev-parse' && args.includes('refs/heads/main^{commit}')) return ok(synced ? SYNCED : HEAD);
+        if (args[0] === 'rev-parse') return ok(THEIRS);
+        if (args[0] === 'rev-list') return ok(String(args[2]).startsWith('refs/') ? '1' : behind && !synced ? '1' : '0');
+        if (args[0] === 'log' && args[1] === '--first-parent' && log === false) return { ok: false, out: '', err: 'bad object', timedOut: false };
+        if (args[0] === 'log' && args[1] === '--first-parent') return ok(log ?? (synced ? SYNC_LINE : `${REMOTE}\tmerge T-1`));
+        if (args[0] === 'push') {
+          seen.push('push');
+          const err = pushes.shift();
+          if (err) {
+            behind = AP.movedOn(err);
+            return { ok: false, out: '', err, timedOut: false };
+          }
+        }
+        return ok('');
+      };
+      const sync = () => {
+        seen.push('sync');
+        synced = true;
+        return { ok: true };
+      };
+      return { git, seen, sync };
+    }
+    /** As localStops: the verdict belongs to one tip, so only the tip from before the sync is green. */
+    const stopsByTip = ({ head }: { head: string }) => ({ pre: { mode: 'per-merge', mergeHold: false, baseHealth: head === HEAD ? 'green' : 'unknown' }, stop: null });
+    const gateOf = (seen: string[], answer: object) => () => {
+      seen.push('gate');
+      return answer;
+    };
+
+    it('acceptance 2: sync, then the gate, then one push of the synced tip', () => {
+      const g = movedGit();
+      const r = run({ git: g.git, stops: stopsByTip, sync: g.sync, gate: gateOf(g.seen, { ok: true }) });
+      expect(g.seen).toEqual(['sync', 'gate', 'push']);
+      expect(r.last).toMatchObject({ status: 'ok', sha: SYNCED });
+    });
+
+    it('acceptance 3: a gate that is red, or gave no answer, sends nothing', () => {
+      const cases: [object, object][] = [
+        [{ ok: false, reason: 'base-red', error: 'the base is red' }, { status: 'blocked', reason: 'base-red' }],
+        [{ ok: false, reason: 'sync-gate', error: 'red' }, { status: 'blocked', reason: 'sync-gate' }],
+        [{ ok: false, error: 'the main checkout has uncommitted tracked changes' }, { status: 'failed', reason: 'gate', attempts: 1 }],
+      ];
+      for (const [answer, last] of cases) {
+        const g = movedGit();
+        expect(run({ git: g.git, stops: stopsByTip, sync: g.sync, gate: gateOf(g.seen, answer) }).last).toMatchObject(last);
+        expect(g.seen).toEqual(['sync', 'gate']);
+      }
+    });
+
+    /** The worker again and again on one data folder, as the pulse and later merges start it; each takes its own io. */
+    function rounds(cfg: object = CFG) {
+      const folder = folderOf();
+      const go = (io: object, own: object = cfg) =>
+        runAutoPush({ root: '/repo', folder, cfg: own, scan: () => ({ hits: [] }), ciWatch: () => false, io: { external: () => 0, surface: () => null, stops: healthIs('green'), ...io } }).last;
+      return { folder, go };
+    }
+    const healthIs = (baseHealth: string) => () => ({ pre: { mode: 'per-merge', mergeHold: false, baseHealth }, stop: null });
+
+    it('acceptance 3: a synced tip goes out only on the stored record of its own green gate, whatever the base health says', () => {
+      const g = movedGit({ behind: false, log: SYNC_LINE, pushes: ['fatal: Could not resolve host', 'fatal: Could not resolve host'] });
+      const { folder, go } = rounds();
+      const red = { git: g.git, gate: gateOf(g.seen, { ok: false, reason: 'base-red', error: 'x' }) };
+      const green = { git: g.git, gate: gateOf(g.seen, { ok: true }) };
+      for (const health of ['unknown', 'unverified', 'green']) go({ ...red, stops: healthIs(health) });
+      expect(g.seen.splice(0)).toEqual(['gate', 'gate', 'gate']);
+      // Green, but the network is down: the next worker reads the record and does not gate again.
+      expect(go(green)).toMatchObject({ status: 'failed', reason: 'push' });
+      expect(readStatus(folder)?.sync_gate).toMatchObject({ sha: HEAD });
+      expect(go(red)).toMatchObject({ status: 'failed', reason: 'push' });
+      expect(g.seen.splice(0)).toEqual(['gate', 'push', 'push']);
+      // The record is for the gates it ran: other commands need a run of their own.
+      expect(go(red, { ...CFG, gates: { quick: ['npm run other'] } })).toMatchObject({ status: 'blocked', reason: 'base-red' });
+      expect(g.seen).toEqual(['gate']);
+    });
+
+    it('acceptance 3: own base gate commands: a copy that could not be made is gated again on the same tip, and a red one under a later merge', () => {
+      const cfg = { ...CFG, gates: { quick: ['npm test'] }, baseGate: { commands: ['npm run check'] } };
+      const { folder, go } = rounds(cfg);
+      const g = movedGit({ behind: false, log: SYNC_LINE });
+      let tip = HEAD;
+      const git = (root: string, args: string[]) => (args[0] === 'rev-parse' && args.includes('refs/heads/main^{commit}') ? { ok: true, out: tip, err: '', timedOut: false } : g.git(root, args));
+      const at = (_root: string, args: string[]) => ({ ok: true, status: 0, out: args[0] === 'symbolic-ref' ? 'refs/heads/main' : args[0] === 'rev-parse' ? tip : '', err: '', timedOut: false });
+      /** The real gateBase; `clean`: what the quick gates in the copy answer. The base gate's own commands are green. */
+      const withCopy = (clean: object) => {
+        const ran: string[] = [];
+        const runIt = (_root: string, script: string) => {
+          ran.push(script);
+          if (script === 'gates.mjs') return { status: 0, out: `CLEAN COPY: ${tip.slice(0, 12)} in /copy\n`, err: '', ...clean };
+          fs.writeFileSync(path.join(folder, 'base-health.json'), JSON.stringify({ current: { tip, status: 'green' }, history: [] }));
+          return { status: 0, out: '', err: '' };
+        };
+        const asked: object[] = [];
+        const last = go({ git, gate: (x: object) => gateBase({ ...x, run: runIt, git: at } as Parameters<typeof gateBase>[0]), addGate: (x: { head: string }) => (asked.push({ head: x.head }), { id: 'SYNC-GATE-x' }) });
+        return { last, ran, asked };
+      };
+      const setup = { status: 1, out: 'CLEAN COPY SETUP RED: no disk\n' };
+      for (const round of [1, 2]) expect(withCopy(setup), `round ${round}`).toMatchObject({ last: { status: 'failed', reason: 'gate', error: expect.stringContaining('no disk') }, ran: ['gates.mjs'], asked: [] });
+      expect(withCopy({ status: 1 })).toMatchObject({ last: { status: 'blocked', reason: 'sync-gate', error: expect.stringContaining('task SYNC-GATE-x fixes it') }, ran: ['gates.mjs'], asked: [{ head: HEAD }] });
+      // A merge on top, its own base gate green: the quick gates are still red under it.
+      tip = SYNCED;
+      expect(withCopy({ status: 1 })).toMatchObject({ last: { status: 'blocked', reason: 'sync-gate' }, ran: ['gates.mjs'] });
+      expect(g.seen).toEqual([]);
+      expect(withCopy({})).toMatchObject({ last: { status: 'ok', sha: SYNCED }, ran: ['gates.mjs', 'queue.mjs'] });
+      expect(g.seen).toEqual(['push']);
+    });
+
+    it('acceptance 3: a merge on a sync the base health calls green: the quick gate starts from the last pushed tip, else from none', () => {
+      const S = SYNCED;
+      const M = 'f'.repeat(40);
+      const PUSHED = 'c'.repeat(40);
+      const cfg = { ...CFG, gates: { quick: ['npx vitest run --changed {base}'] }, baseGate: { commands: ['npm run check'] } };
+      const ok = (out: string) => ({ ok: true, status: 0, out, err: '', timedOut: false });
+      const no = { ok: false, status: 1, out: '', err: '', timedOut: false };
+      /** `was`: the last pushed tip in the state; `onRemote`: is it in the remote branch? The arguments of each gate run. */
+      const argsWith = (was: string | null, onRemote = true) => {
+        const { folder, go } = rounds(cfg);
+        fs.writeFileSync(path.join(folder, 'push-async.json'), JSON.stringify({ status: 'ok', sha: was, remote_sha: was }));
+        fs.writeFileSync(path.join(folder, 'base-health.json'), JSON.stringify({ current: { tip: S, status: 'green' }, history: [{ tip: PUSHED, status: 'green' }, { tip: S, status: 'green' }] }));
+        const g = movedGit({ behind: false, log: `${S} ${REMOTE}\tMerge branch 'queue/T-2'\n${SYNC_LINE}` });
+        const git = (root: string, args: string[]) => {
+          if (args[0] === 'symbolic-ref') return ok('refs/heads/main');
+          if (args[0] === 'rev-parse' && /^(HEAD|refs\/heads\/main)\^/.test(args[3])) return ok(M);
+          if (args[0] === 'merge-base') return args[3] === THEIRS && !onRemote ? no : ok('');
+          return g.git(root, args);
+        };
+        const ran: string[] = [];
+        const runIt = (_root: string, script: string, args: string[]) => {
+          ran.push([script, ...args].join(' '));
+          return { status: 1, out: `CLEAN COPY: ${M.slice(0, 12)} in /copy\n`, err: '' };
+        };
+        expect(go({ git, gate: (x: object) => gateBase({ ...x, run: runIt, git } as Parameters<typeof gateBase>[0]), addGate: () => ({ id: 'T' }) })).toMatchObject({ status: 'blocked', reason: 'sync-gate' });
+        expect(g.seen).toEqual([]);
+        return ran;
+      };
+      expect(argsWith(PUSHED)).toEqual([`gates.mjs --quick --clean --track-base ${PUSHED}`]);
+      expect(argsWith(null)).toEqual(['gates.mjs --quick --clean']);
+      expect(argsWith(PUSHED, false)).toEqual(['gates.mjs --quick --clean']);
+    });
+
+    it('acceptance 3: an unpushed sync under later merges still needs a green gate; a tip without one goes out as any merge', () => {
+      const under = `${SYNCED} ${REMOTE}\tMerge branch 'queue/T-2'\n${SYNC_LINE}`;
+      const cases: [string, string | false, string, string[]][] = [
+        ['a merge on top of a sync', under, 'unknown', ['gate']],
+        ['the same, its own check timed out', under, 'unverified', ['gate']],
+        ['the same, the base health green', under, 'green', ['gate']],
+        ['git log fails', false, 'unknown', ['gate']],
+        ['no sync', `${SYNCED} ${REMOTE}\tMerge branch 'queue/T-2'`, 'unknown', ['push']],
+        ['a commit that only names a sync', `${SYNCED}\tdocs (ravenseat sync)`, 'unknown', ['push']],
+      ];
+      for (const [name, log, health, steps] of cases) {
+        const g = movedGit({ behind: false, log });
+        const stops = () => ({ pre: { mode: 'per-merge', mergeHold: false, baseHealth: health }, stop: null });
+        run({ git: g.git, stops, gate: gateOf(g.seen, { ok: false, reason: 'base-red', error: 'x' }) });
+        expect(g.seen, name).toEqual(steps);
+      }
+    });
+
+    it('a remote or a base that never holds still ends after MAX_TRIES as a failure to retry, nothing pushed', () => {
+      const g = movedGit();
+      const syncs: number[] = [];
+      expect(run({ git: g.git, sync: () => (syncs.push(1), { ok: true }) }).last).toMatchObject({ status: 'failed', reason: 'sync', error: expect.stringContaining('kept moving') });
+      expect(syncs).toHaveLength(AP.MAX_TRIES - 1);
+      const m = movedGit({ behind: false, log: SYNC_LINE });
+      const stops = () => ({ pre: { mode: 'per-merge', mergeHold: false, baseHealth: 'unknown' }, stop: null });
+      expect(run({ git: m.git, stops, gate: gateOf(m.seen, { ok: false, moved: true }) }).last).toMatchObject({ status: 'failed', reason: 'gate', error: expect.stringContaining('kept moving') });
+      expect(m.seen).toEqual(Array(AP.MAX_TRIES).fill('gate'));
+      const f = fakeGit();
+      let pushes = 0;
+      const git = (root: string, args: string[]) =>
+        args[0] === 'push' ? (pushes++, { ok: false, out: '', err: ' ! [rejected]        main -> main (fetch first)', timedOut: false }) : f.git(root, args);
+      expect(run({ git }).last).toMatchObject({ status: 'failed', reason: 'push' });
+      expect(pushes).toBe(AP.MAX_TRIES);
+    });
+
+    it('a branch never seen here is a first push only when the remote answers that it has none', () => {
+      for (const [there, pushed] of [[{ ok: false, out: '' }, false], [{ ok: true, out: `${THEIRS}\trefs/heads/main` }, false], [{ ok: true, out: '' }, true]] as [object, boolean][]) {
+        const f = fakeGit();
+        const none = { ok: false, out: '', err: 'fatal: unable to access the remote', timedOut: false };
+        const git = (root: string, args: string[]) => {
+          if (args[0] === 'fetch' || args.some((a) => a.startsWith('refs/remotes/'))) return none;
+          return args[0] === 'ls-remote' ? { ...none, ...there } : f.git(root, args);
+        };
+        expect(run({ git, share: () => null }).last).toMatchObject(pushed ? { status: 'ok' } : { status: 'failed', reason: 'fetch', attempts: 1 });
+        expect(f.ran('push')).toBe(pushed);
+      }
+    });
+
+    describe('gateBase: green only from a gate that finished on exactly this tip', () => {
+      const QUICK = { gates: { quick: ['npm test'] } };
+      const COPY = `CLEAN COPY: ${SYNCED.slice(0, 12)} in /copy (git worktree, dependencies linked); the gate commands run there.\n`;
+      /**
+       * `clean`: the answer of gates --quick --clean; `verdict`: what base --recheck records (null: it did not run);
+       * `current`: the base health from before; `from`: the base the recheck picked its tests from.
+       */
+      function gate(cfg: object, { clean = {}, verdict = null as string | null, history = [] as object[], on = 'refs/heads/main', at = SYNCED, current = null as object | null, since = null as string | null, from = null as string | null, clear = (_tip: string) => false } = {}) {
+        const folder = folderOf();
+        const file = path.join(folder, 'base-health.json');
+        fs.writeFileSync(file, JSON.stringify({ current, history }));
+        const ran: string[] = [];
+        const runIt = (_root: string, script: string, args: string[]) => {
+          ran.push([script, ...args].join(' '));
+          if (script === 'gates.mjs') return { status: 0, out: COPY, err: '', ...clean };
+          if (verdict) fs.writeFileSync(file, JSON.stringify({ current: { tip: SYNCED, status: verdict, ...(from ? { gate_base: from } : {}) }, history }));
+          return { status: verdict === 'red' ? 9 : verdict ? 0 : 1, out: '', err: verdict ? '' : 'a merge is running' };
+        };
+        // The main checkout stands on the branch `on`, at the commit `at`.
+        const git = (_root: string, args: string[]) => ({ ok: true, status: 0, out: args[0] === 'symbolic-ref' ? on : args[0] === 'rev-parse' ? at : '', err: '', timedOut: false });
+        return { answer: gateBase({ root: '/repo', folder, cfg, base: 'main', head: SYNCED, since, clear, run: runIt, git }), ran };
+      }
+      const CLEAN_RUN = 'gates.mjs --quick --clean';
+      const RECHECK = 'queue.mjs base --recheck';
+
+      it('the clean copy green on the tip is enough: the merge lock is never taken', () => {
+        expect(gate(QUICK)).toEqual({ answer: { ok: true }, ran: [CLEAN_RUN] });
+        // A gate that picks its tests by the diff starts from the tip it was given, never from a green in the base health.
+        const tip = 'c'.repeat(40);
+        const history = [{ tip: HEAD, status: 'green' }];
+        expect(gate(QUICK, { history }).ran).toEqual([CLEAN_RUN]);
+        expect(gate(QUICK, { history, since: tip }).ran).toEqual([`${CLEAN_RUN} --track-base ${tip}`]);
+      });
+
+      it('another commit, or none named, is never green', () => {
+        expect(gate(QUICK, { clean: { out: COPY.replace(SYNCED.slice(0, 12), HEAD.slice(0, 12)) } }).answer).toEqual({ ok: false, moved: true });
+        expect(gate(QUICK, { clean: { out: 'no gates set up' } }).answer).toEqual({ ok: false, error: expect.stringContaining('did not say') });
+      });
+
+      it('the main checkout on another branch or commit: no gate runs there at all', () => {
+        expect(gate(QUICK, { on: 'refs/heads/other' })).toEqual({ answer: { ok: false, error: 'the main checkout is not on main; check it out there' }, ran: [] });
+        expect(gate(QUICK, { on: '' }).ran).toEqual([]);
+        expect(gate(QUICK, { at: HEAD })).toEqual({ answer: { ok: false, moved: true }, ran: [] });
+      });
+
+      it('a base gate with other commands than the quick gates: both must be green', () => {
+        const both = { ...QUICK, baseGate: { commands: ['npm run check'] } };
+        const ran = [CLEAN_RUN, RECHECK];
+        const syncGate = { ok: false, reason: 'sync-gate', error: AP.TEXTS['sync-gate'] };
+        expect(gate(both, { verdict: 'green' })).toEqual({ answer: { ok: true }, ran });
+        expect(gate(both, { verdict: 'red' })).toEqual({ answer: { ok: false, reason: 'base-red', error: AP.TEXTS['base-red'] }, ran });
+        expect(gate(both)).toEqual({ answer: { ok: false, error: 'a merge is running' }, ran });
+        // A green verdict from before (a merge that took over its track's run) is no answer of the recheck.
+        expect(gate(both, { current: { tip: SYNCED, status: 'green' } })).toEqual({ answer: { ok: false, error: 'a merge is running' }, ran });
+        // Its green says nothing about the quick gates, so it is not asked when they are not green.
+        expect(gate(both, { clean: { status: 1 }, verdict: 'green' })).toEqual({ answer: syncGate, ran: [CLEAN_RUN] });
+        expect(gate(both, { clean: { status: 1, out: 'CLEAN COPY SETUP RED: no disk\n' }, verdict: 'green' })).toEqual({ answer: { ok: false, error: 'CLEAN COPY SETUP RED: no disk' }, ran: [CLEAN_RUN] });
+      });
+
+      it('a gate that did not finish (exit 3, 4 or a time-out) has no reason to block: it is tried again', () => {
+        for (const status of [3, 4, null]) {
+          const g = gate(QUICK, { clean: { status, err: 'not completed' } });
+          expect(g).toEqual({ answer: { ok: false, error: 'not completed' }, ran: [CLEAN_RUN] });
+        }
+      });
+
+      it('red in the copy: base --recheck decides, and unverified or no verdict is not green', () => {
+        const red = { status: 1 };
+        for (const [verdict, answer] of [
+          ['red', { ok: false, reason: 'base-red', error: AP.TEXTS['base-red'] }],
+          ['green', { ok: true }],
+          ['unverified', { ok: false, error: expect.any(String) }],
+          [null, { ok: false, error: 'a merge is running' }],
+        ] as [string | null, object][])
+          expect(gate(QUICK, { clean: red, verdict }), String(verdict)).toEqual({ answer, ran: [CLEAN_RUN, RECHECK] });
+        // A green that picked its tests from a tip with an ungated sync in it leaves the copy's red.
+        const from = 'c'.repeat(40);
+        expect(gate(QUICK, { clean: red, verdict: 'green', from }).answer).toEqual({ ok: false, reason: 'sync-gate', error: AP.TEXTS['sync-gate'] });
+        expect(gate(QUICK, { clean: red, verdict: 'green', from, clear: (tip) => tip === from }).answer).toEqual({ ok: true });
+      });
+
+      it('baseGate off: a red copy blocks, a copy that could not be made is tried again; no gate at all is no stop', () => {
+        const off = { ...QUICK, baseGate: { enabled: false } };
+        expect(gate(off, { clean: { status: 1 } })).toEqual({ answer: { ok: false, reason: 'sync-gate', error: AP.TEXTS['sync-gate'] }, ran: [CLEAN_RUN] });
+        expect(gate(off, { clean: { status: 1, out: 'CLEAN COPY SETUP RED: no disk\n' } }).answer).toEqual({ ok: false, error: 'CLEAN COPY SETUP RED: no disk' });
+        expect(gate({})).toEqual({ answer: { ok: true }, ran: [] });
+        // Only base gate commands of its own: the recheck is the gate.
+        expect(gate({ baseGate: { commands: ['npm run check'] } }, { verdict: 'green' })).toEqual({ answer: { ok: true }, ran: [RECHECK] });
+      });
+    });
+
+    it('syncBase: every conflicting path, also past the 30 that sync prints', () => {
+      const files = Array.from({ length: 45 }, (_, i) => `src/f${i}.js`);
+      const trial = (status: number, names: string[]) => () => ({ ok: status === 0, status, out: [THEIRS, ...names, ''].join('\0'), err: '', timedOut: false });
+      const sync = (status: number | null, git: unknown) => syncBase({ root: '/repo', base: 'main', remote: 'origin', run: () => ({ status, out: 'STOP: merging', err: status === 1 ? 'a merge is running' : '' }), git });
+      expect(sync(2, trial(1, files))).toEqual({ ok: false, conflicts: files });
+      expect(sync(0, trial(1, files))).toEqual({ ok: true });
+      expect(sync(1, trial(1, files))).toEqual({ ok: false, error: 'a merge is running' });
+      // The trial finds nothing, or cannot run: a failure to retry, never a task without files.
+      expect(sync(2, trial(0, []))).toEqual({ ok: false, error: expect.stringContaining('finds none') });
+      expect(sync(2, trial(128, []))).toEqual({ ok: false, error: expect.stringContaining('git merge-tree exited 128') });
+      const task = AP.conflictTask({ remote: 'origin', base: 'main', remoteSha: THEIRS, files });
+      expect(task.owned_files).toEqual(files);
+      expect(task.mission).toContain('src/f29.js and 15 more (all in owned_files)');
+    });
+
+    it('the remote moves between the fetch and the push: read again, synced and pushed in the same round', () => {
+      const g = movedGit({ behind: false, pushes: [' ! [rejected]        main -> main (fetch first)'] });
+      const r = run({ git: g.git, stops: stopsByTip, sync: g.sync, gate: gateOf(g.seen, { ok: true }) });
+      expect(g.seen).toEqual(['push', 'sync', 'gate', 'push']);
+      expect(r.last).toMatchObject({ status: 'ok', sha: SYNCED });
+    });
+
+    it('a rejected push is tried once and is no failure to retry; a network failure is one', () => {
+      const rejected = movedGit({ behind: false, pushes: [' ! [remote rejected] main -> main (protected branch hook declined)'] });
+      expect(run({ git: rejected.git }).last).toMatchObject({ status: 'blocked', reason: 'rejected', error: expect.stringContaining('protected branch hook declined') });
+      expect(rejected.seen).toEqual(['push']);
+      const down = movedGit({ behind: false, pushes: ['fatal: unable to access: Could not resolve host'] });
+      expect(run({ git: down.git }).last).toMatchObject({ status: 'failed', reason: 'push', attempts: 1 });
+      expect(down.seen).toEqual(['push']);
+    });
+
+    it('nothing is synced for a push that would not go out: a red base, a found secret, a commit from outside the queue', () => {
+      const red = () => ({ pre: {}, stop: { push: false, reason: 'base-red', text: 'the base is red' } });
+      const cases: [string, object, object][] = [
+        ['base-red', { stops: red }, {}],
+        ['external-commits', { external: () => 1 }, {}],
+        ['secret-found', {}, { scan: () => ({ hits: [{ file: 'a.js' }] }) }],
+      ];
+      for (const [reason, io, more] of cases) {
+        const g = movedGit();
+        const r = runAutoPush({
+          root: '/repo', folder: folderOf(), cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false, ...more,
+          io: { git: g.git, stops: open, external: () => 0, surface: () => null, sync: g.sync, ...io },
+        });
+        expect(r.last, reason).toMatchObject({ status: 'blocked', reason });
+        expect(g.seen, reason).toEqual([]);
+      }
+    });
+
+    it('a sync that did not run is a failure to retry; one with conflicts asks for the task and sends nothing', () => {
+      const a = movedGit();
+      expect(run({ git: a.git, sync: () => ({ ok: false, error: 'a merge is running' }) }).last).toMatchObject({ status: 'failed', reason: 'sync', error: expect.stringContaining('a merge is running') });
+      const b = movedGit();
+      const asked: unknown[] = [];
+      const addTask = (x: unknown) => (asked.push(x), { id: 'SYNC-eeeeeee' });
+      const r = run({ git: b.git, sync: () => ({ ok: false, conflicts: ['a.js', 'b.js'] }), addTask });
+      expect(asked).toEqual([{ remote: 'origin', base: 'main', remoteSha: THEIRS, files: ['a.js', 'b.js'] }]);
+      expect(r.last).toMatchObject({ status: 'blocked', reason: 'sync-conflict', error: 'origin/main moved and conflicts with main in a.js, b.js; task SYNC-eeeeeee resolves it' });
+      expect([...a.seen, ...b.seen]).toEqual([]);
+      // A task that is closed resolves nothing: the way by hand is said.
+      const c = run({ git: movedGit().git, sync: () => ({ ok: false, conflicts: ['a.js'] }), addTask: () => ({ id: 'SYNC-eeeeeee', closed: 'cancelled' }) });
+      expect(c.last.error).toBe('origin/main moved and conflicts with main in a.js; task SYNC-eeeeeee is cancelled: merge origin/main into main by hand');
+    });
+
+    it('addGateTask: one valid task per red tip, apart from an open conflict task', () => {
+      const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js');
+      const queue = { tasks: [] as { id: string; mission: string; added_by: string }[] };
+      const at = { edit: (fn: (q: object) => unknown) => fn(queue), L, base: 'main' };
+      addConflictTask({ ...at, remote: 'origin', remoteSha: THEIRS, files: ['a.js'] });
+      const add = (head: string) => addGateTask({ ...at, cfg: { gates: { quick: ['npm test'] }, baseGate: { commands: ['npm run check'] } }, head });
+      expect(add(SYNCED)).toEqual({ id: 'SYNC-GATE-ddddddd' });
+      expect(add(HEAD)).toEqual({ id: 'SYNC-GATE-ddddddd' });
+      expect(queue.tasks.map((t) => t.added_by)).toEqual(['auto push', 'auto push gate']);
+      expect(queue.tasks[1].mission).toContain('`npm test`');
+      const text = 'the quick gate is red; task SYNC-GATE-ddddddd fixes it';
+      expect(AP.statusLine({ status: 'blocked', reason: 'sync-gate', error: text })).toContain(text);
+    });
+
+    it('addConflictTask: one task, kept while it is open and not added again for the same tip once it was cancelled', () => {
+      const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js');
+      const queue: { tasks: { id: string; status: string }[] } = { tasks: [] };
+      const edit = (fn: (q: object) => unknown) => fn(queue);
+      const add = (remoteSha: string, files = ['a.js']) => addConflictTask({ edit, L, remote: 'origin', base: 'main', remoteSha, files });
+      expect(add(THEIRS)).toEqual({ id: 'SYNC-eeeeeee' });
+      expect(queue.tasks).toMatchObject([{ id: 'SYNC-eeeeeee', status: 'waiting', owned_files: ['a.js'], added_by: 'auto push' }]);
+      expect(add('f'.repeat(40))).toEqual({ id: 'SYNC-eeeeeee' });
+      queue.tasks[0].status = 'cancelled';
+      expect(add(THEIRS)).toEqual({ id: 'SYNC-eeeeeee', closed: 'cancelled' });
+      expect(queue.tasks).toHaveLength(1);
+      expect(add('f'.repeat(40))).toEqual({ id: 'SYNC-fffffff' });
+      // A busy queue lock ends a command with process.exit: here it is an error, and the worker goes on.
+      const exit = process.exit;
+      expect(addConflictTask({ edit: () => process.exit(1), L, remote: 'origin', base: 'main', remoteSha: THEIRS, files: [] })).toMatchObject({ id: null, error: expect.any(String) });
+      expect(process.exit).toBe(exit);
+    });
+  });
+
   it('review 18.12 M1: push-async.json is written only under the store lock (a held .storeLock leaves it unwritten)', () => {
     const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLock.js');
     const folder = folderOf();
@@ -342,7 +758,7 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
 
   it('H4: with no remote branch, or nothing ahead, the share check is not asked and nothing is pushed', () => {
     const cases: [string, (args: string[]) => string | null, object][] = [
-      ['no remote branch', (args) => (args[0] === 'rev-parse' && args.some((x) => x.startsWith('refs/remotes/')) ? '' : null), { status: 'blocked', reason: 'remote-unknown' }],
+      ['no remote branch that git can read after the fetch', (args) => (args[0] === 'rev-parse' && args.some((x) => x.startsWith('refs/remotes/')) ? '' : null), { status: 'blocked', reason: 'remote-unknown' }],
       ['nothing ahead', (args) => (args[0] === 'rev-list' ? '0' : null), { status: 'ok', reason: 'nothing-to-push' }],
     ];
     for (const [name, answer, last] of cases) {

@@ -793,18 +793,23 @@ describe('PPM-2: the pulse retries a failed background push once its backoff is 
   it('a failure past its backoff: retry, with the failure line', () => {
     const r = pulseAutoPush({ mode, state: { status: 'failed', attempts: 1, at: ago(APL.BACKOFF_MS + 1000) }, now });
     expect(r.retry).toBe(true);
-    expect(r.line).toBe('Push: failed (failure 1 of 3), retrying now.');
+    expect(r.line).toBe('Push: failed (1 in a row), retrying now.');
   });
 
   it('a failure inside its backoff: no retry, the line says when', () => {
     const r = pulseAutoPush({ mode, state: { status: 'failed', attempts: 2, at: ago(60_000) }, now });
     expect(r.retry).toBe(false);
-    expect(r.line).toBe('Push: failed, will retry in 4 min.');
+    expect(r.line).toBe('Push: failed, will retry in 9 min.');
   });
 
-  it('MAX_FAILURES failures in a row: paused, no retry, the paused line', () => {
-    const r = pulseAutoPush({ mode, state: { status: 'failed', attempts: 3, at: ago(APL.BACKOFF_MS * 10) }, now });
-    expect(r).toEqual({ retry: false, line: 'Push: paused: remote is ahead, pull and push by hand' });
+  it('many failures in a row: still retried, once the longest wait is over', () => {
+    const state = { status: 'failed', attempts: 12, at: ago(APL.MAX_BACKOFF_MS) };
+    expect(pulseAutoPush({ mode, state, now })).toEqual({ retry: true, line: 'Push: failed (12 in a row), retrying now.' });
+    expect(pulseAutoPush({ mode, state, now: now - 60_000 })).toEqual({ retry: false, line: 'Push: failed, will retry in 1 min.' });
+    // With the cause: a lasting one (a deleted branch, uncommitted changes) is retried without end, so it must be seen.
+    const why = { ...state, error: 'the main checkout has uncommitted tracked changes.' };
+    expect(pulseAutoPush({ mode, state: why, now }).line).toBe('Push: failed (12 in a row), retrying now: the main checkout has uncommitted tracked changes.');
+    expect(pulseAutoPush({ mode, state: why, now: now - 60_000 }).line).toBe('Push: failed, will retry in 1 min: the main checkout has uncommitted tracked changes.');
   });
 
   it('a block (secret, red base, hold) is a line and no retry; a running push (lock held) is quiet', () => {
@@ -819,12 +824,12 @@ describe('PPM-2: the pulse retries a failed background push once its backoff is 
     expect(r.line).toMatch(/stopped mid-round/);
   });
 
-  it('PPM-2 r1 L1: a lifted merge-hold, base-red or push-check wait is retried; a secret or a remote ahead never is', () => {
-    for (const reason of ['merge-hold', 'base-red', 'push-check-blocked']) {
+  it('PPM-2 r1 L1: a lifted merge-hold, base-red or push-check wait is retried, and a remote ahead (synced now); a secret or a rejected push never is', () => {
+    for (const reason of ['merge-hold', 'base-red', 'push-check-blocked', 'remote-ahead']) {
       expect(pulseAutoPush({ mode, state: { status: 'blocked', reason }, lifted: true, now }).retry).toBe(true);
       expect(pulseAutoPush({ mode, state: { status: 'blocked', reason }, lifted: false, now }).retry).toBe(false);
     }
-    for (const reason of ['secret-found', 'remote-ahead', 'unsafe-push'])
+    for (const reason of ['secret-found', 'rejected', 'sync-conflict', 'remote-rewritten', 'unsafe-push'])
       expect(pulseAutoPush({ mode, state: { status: 'blocked', reason }, lifted: true, now }).retry).toBe(false);
   });
 
