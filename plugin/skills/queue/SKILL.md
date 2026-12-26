@@ -15,7 +15,7 @@ section a step names (Grep the heading, Read with `offset`/`limit`).
 - **Phase 1 is READ-ONLY:** no `ravenseat start`/`set`, no merge, no agents, no file changes before the owner answers
   in Phase 3.
 - **No setup-type skills here:** the orchestrator session does not invoke setup, kickstart, tune or add-helper itself;
-  it runs the CLI they wrap or hands them to a helper (skill bodies come back after each compaction).
+  it runs the CLI they wrap or hands them to a helper.
 - **Owner questions never block:** ask in chat (see "Chat format"), no AskUserQuestion (popup only with `ownerQuestions.popup` on); `N waiting on you` only when pulse or receive prints it. A chat
   answer: `ravenseat resolve <id> --answer "…" --by owner --owner-said "<owner line>"` (once per call); a
   line with no ids ("yes") adds `--reading "<Q-1: choice 1>"`.
@@ -41,18 +41,21 @@ files another session has uncommitted; your base-branch commits get `--trailer "
 
 0. **Lite mode:** run `ravenseat mode`; on `lite` take the short path (details "Lite mode first").
 1. **Phase 1, the picture** (in parallel): `ravenseat takeover`, `ravenseat show` (short), `projects`, `qa`,
-   `external`, `ravenseat handover show` (the owner's rules and notes in handover.json). Read "The loop" in `${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md`.
+   `external`, `ravenseat handover show` (the owner's rules and notes).
    Is the previous orchestrator alive (two at once = double starts)? Adopt running or delivered tracks. Details "Phase 1: Get the picture".
 2. **Phase 2, report** (at most about 20 lines): plain words; each question and proposal with context and a
    recommendation. The checklist: details "Phase 2".
 3. **Phase 3, ask:** effort not medium: ask first (recommend medium). One numbered chat question, then end the turn:
    Start the queue (recommended) / Only receive what is delivered / Do not start; EMPTY and UNCERTAIN tracks as extra questions (at
    most 4). Details "Phase 3".
-4. **Phase 4, on yes:** follow "The loop" unchanged. `ravenseat orchestrator pulse --session "<NEW name>"`; receive
-   delivered tracks first and start the reviewers it prints in the SAME turn; `ravenseat merge <id>`;
-   `ravenseat fill --scratchpad <scratch>` and start ALL listed agents in the SAME turn. NO AGENT, EMPTY and picked
-   tracks (never touch picked ones): "Phase 4". Save an owner instruction to remember with
-   `ravenseat handover rule "<text>"` (handover.json); queue.json carries the rest.
+4. **Phase 4, on yes:** `ravenseat orchestrator pulse --session "<NEW name>"`, then the loop:
+   - `ravenseat receive <id>` before `ravenseat merge <id>`; start the reviewers it prints in the SAME turn.
+   - `ravenseat fill --scratchpad <scratch>` without `--ids`, until every slot is taken.
+   - Start ALL agents it prints in the SAME turn.
+   - Read the whole output of queue commands; never cut it.
+   - Details: "The loop" in `${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md`; read it first.
+   NO AGENT, EMPTY, picked tracks (never touch them): details "Phase 4". An owner instruction to remember:
+   `ravenseat handover rule "<text>"`.
 5. **Compaction** is the default at about 300k: the owner pastes the `/compact` line (you cannot run it); afterwards
    trust the injected state and resume. Wind-down (about 350k): finish what is started, start nothing. Emergency
    rotation only for a hung session, the old one stopped first. Details "Phase 4".
