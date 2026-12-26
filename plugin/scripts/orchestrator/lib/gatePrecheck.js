@@ -174,20 +174,23 @@ function planCheck(check, changed) {
 
 /**
  * INSP-110: a passing test (✓ ✔, "ok 3", "PASS", node --test's ▶ title) and a line that says which test file starts or is
- * done are no error lines, though a title or a file name in them can hold "fail". A pass line that also holds a fail mark
- * ("✓ 5 passed ✗ 1 failed") is one. RED_FILE names the file with a red test (scripts/test-run-reporter.mjs fileLine).
+ * done are no error lines, though a title or a file name in them can hold "fail". A pass line that also holds a fail mark,
+ * a count of failed tests over 0 or an upper-case FAIL ("✓ 5 passed ✗ 1 failed", "✓ 5 passed, 1 failed") is one.
+ * RED_FILE names the file with a red test (scripts/test-run-reporter.mjs fileLine).
  */
-const NO_ERROR = /^\s*(?:[✓✔▶]|ok \d+\b|PASS\b)(?!.*[✗✖×✕])|^test:guards: file (?:started|done): /;
+const NO_ERROR = /^\s*(?:[✓✔▶]|ok \d+\b|PASS\b)(?!.*(?:[✗✖×✕]|\b[1-9]\d* failed\b|\bFAIL(?:ED)?\b))|^test:guards: file (?:started|done): /;
 const RED_FILE = /^test:guards: red test in: /;
 
 /**
- * Why the guard tests gave no verdict, or null: `npm run test:guards` (scripts/test-phases.mjs runSteps) exits 3 with
- * `test:guards: STALLED: <why>. No verdict ...` as its last own line when it stood still twice. The same rule as gates.mjs
- * guardsStall: both must hold (a test can print a copy of the line), else the check is red. Pure.
+ * GUARDS-STALL-ROW-1: why the guard tests have no verdict, or null: `npm run test:guards`, or the full gate's
+ * `node scripts/test-phases.mjs`, which runs them first. That script (runSteps) stops a silent step itself and exits 3
+ * with `test:guards: STALLED: <why>. No verdict ...` when it stood still twice. Both must hold, the line as its last own
+ * line (a test can print a copy; the real verdict comes after it), else the run is red. gates.mjs uses it too: there a
+ * second time in a row is red for merge, on a new tip, as any stall (lib/baseHealth.js repeatedTimeout). Pure.
  */
 function guardsStall(command, r) {
-  if (r.status !== 3 || r.overflow || !/^npm run (?:-s |--silent )?test:guards$/.test(command.trim())) return null;
-  const last = withoutColors(String(r.out ?? '')).split(/\r?\n/).findLast((l) => l.startsWith('test:guards: '));
+  if (r.status !== 3 || r.timedOut || r.overflow || !/^(?:npm run (?:-s |--silent )?test:guards|node scripts\/test-phases\.mjs)$/.test(command.trim())) return null;
+  const last = require('./outputTrim.js').stripAnsi(String(r.out ?? '')).split(/\r?\n/).findLast((l) => l.startsWith('test:guards: '));
   return /^test:guards: STALLED: (.+?)(?:\. No verdict.*)?$/.exec(last ?? '')?.[1].slice(0, 300) ?? null;
 }
 
@@ -384,6 +387,7 @@ module.exports = {
   checksFrom,
   planCheck,
   errorLines,
+  guardsStall,
   runPrecheck,
   precheckLines,
   rowErrors,

@@ -37,7 +37,7 @@
 // where a command ran nothing on purpose and nothing was red (GT-1 item 4, see "NOT RUN" at the run loop), and 3 (NOT
 // COMPLETED) when the no-progress watchdog stopped a command (STALLED: no output and no child CPU for
 // gates.noProgressMin) and nothing else was red (RV-GWD, see STALL_EXIT), when test:guards said that it stood still twice
-// (STALLED too, guardsStall), or when a test wrapper stopped itself on an
+// (STALLED too, lib/gatePrecheck.js guardsStall), or when a test wrapper stopped itself on an
 // overloaded machine and nothing else was red (OVERLOADED, cli/gates/overload.mjs: no verdict, so no evidence either; the second time in a row on the same code: 1).
 //   --log <file>  writes the whole output of each gate to the file (for debugging without filling the context).
 //   --timeout-sec <n>  (--quick/--full) one time budget for the whole list; a gate over it is red (ravenseat merge passes the
@@ -1947,19 +1947,6 @@ function raiseLease(grantedSec) {
 }
 
 /**
- * GUARDS-STALL-ROW-1: why the guard tests have no verdict, or null: `npm run test:guards`, or the full gate's
- * `node scripts/test-phases.mjs`, which runs them first. That script (runSteps) stops a silent step itself and exits 3
- * with `test:guards: STALLED: <why>. No verdict ...` when it stood still twice. Both must hold, the line as its last own
- * line (a test can print a copy; the real verdict comes after it). A second time in a row is red for merge, on a new tip,
- * as any stall (lib/baseHealth.js repeatedTimeout).
- */
-function guardsStall(command, r) {
-  if (r.status !== 3 || r.timedOut || r.overflow || !/^(?:npm run (?:-s |--silent )?test:guards|node scripts\/test-phases\.mjs)$/.test(command.trim())) return null;
-  const last = require('./lib/outputTrim.js').stripAnsi(String(r.out ?? '')).split(/\r?\n/).findLast((l) => l.startsWith('test:guards: '));
-  return /^test:guards: STALLED: (.+?)(?:\. No verdict.*)?$/.exec(last ?? '')?.[1].slice(0, 300) ?? null;
-}
-
-/**
  * One gate command of the run (FAILFAST-RERUN-1: a function, so the commands a fail-fast run skipped can run the same
  * way after a green file rerun). Not started after a red one (fail-fast) or after a stall, as in the main loop.
  */
@@ -1990,7 +1977,7 @@ async function gateStep(command) {
     ? { status: 1, out: refused, timedOut: false }
     : await runShell(command, { timeoutMs: deadline ? Math.max(1000, deadline - t0) : null, progressMs: PROGRESS_MS, stallMs: STALL_MS, rowOut, onPick: dynamicBudgetFor(t0) });
   const sec = (Date.now() - t0) / 1000;
-  const ownStall = r.stalled ? null : guardsStall(command, r);
+  const ownStall = r.stalled ? null : require('./lib/gatePrecheck.js').guardsStall(command, r);
   if (r.stalled || ownStall) {
     if (rowOut) addFilesToRunRow(rowOut, null, t0);
     durations[command] = sec;

@@ -270,6 +270,14 @@ if (HEAVY_E2E.length && !globalThis[HEAVY_SHOWN] && !CONSISTENCY_PHASE && !named
 // every project adds the run's excludes itself: test-changed's --exclude pairs and test-phases's main phase list
 // (scripts/test-sequencer.mjs runExcludes).
 const RUN_EXCLUDE = runExcludes({ argv: ARGV });
+// PL-FINDING-341: a heavy red-team file named together with other files was left out without a word and the run was green.
+// So the run stops and names it. Not for `related` (its words are changed files), nor for a file the run itself excludes.
+if (!WITH_REDTEAM && !/^(related|list|bench)$/.test(ARGV[0] ?? '')) {
+  const names = namedPaths(ARGV, ROOT_DIR).filter((n) => /\.test\./.test(n) && !RUN_EXCLUDE.includes(n)).map((n) => n.toLowerCase());
+  const left = RED_HEAVY.filter((f) => names.some((n) => `/${f.toLowerCase()}`.endsWith(`/${n}`)));
+  if (left.length)
+    throw new Error(`vitest.config.mjs: stopped, no test ran: a heavy red-team file never runs together with other files: ${left.join(', ')}; run it alone, in a vitest run of its own (PL-FINDING-341).`);
+}
 
 export default defineConfig({
   test: {

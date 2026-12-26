@@ -330,7 +330,7 @@ describe('TEST-START-SMALL-1: a run that names exact test files reads only those
   const E2E = 'tests/orchestrator/__tests__/gateQueueFlow.test.ts';
   const SEVERAL = 'tests/orchestrator/__tests__/queueBaseGate.test.ts'; // vi.setConfig maxConcurrency
   const RED = 'tests/orchestrator/__tests__/redteam/mergeTipLock.test.ts'; // heavy red team
-  const MIXED = [UNIT, SCRIPT, RULE, E2E, SEVERAL, RED];
+  const MIXED = [UNIT, SCRIPT, RULE, E2E, SEVERAL];
 
   const childEnv = () => {
     const env = { ...process.env, RAVENSEAT_TEST_LOAD: 'off', RAVENSEAT_TEST_RUNS: 'off' };
@@ -368,11 +368,14 @@ describe('TEST-START-SMALL-1: a run that names exact test files reads only those
 
   it('exact files: only they are read, each in the same pool as with the full read', () => {
     // --root=. gives a full read of the same named files, to compare with.
-    const [exact, full, red, redFull] = loads([['run', ...MIXED], ['run', '--root=.', ...MIXED], ['run', RED], ['run', '--root=.', RED]], MIXED);
+    const [exact, full, red, redFull] = loads([['run', ...MIXED], ['run', '--root=.', ...MIXED], ['run', RED], ['run', '--root=.', RED]], [...MIXED, RED]);
     expect(exact.reads).toEqual([...MIXED].sort());
     expect(full.reads.length).toBeGreaterThan(500);
-    expect(exact.pools).toEqual(full.pools);
-    expect(exact.pools).toEqual({ [UNIT]: ['unit'], [SCRIPT]: ['unit'], [RULE]: ['unit'], [E2E]: ['e2e'], [SEVERAL]: ['e2e-concurrent'], [RED]: [] });
+    const named = (r) => Object.fromEntries(MIXED.map((f) => [f, r.pools[f]]));
+    expect(named(exact)).toEqual(named(full));
+    expect(named(exact)).toEqual({ [UNIT]: ['unit'], [SCRIPT]: ['unit'], [RULE]: ['unit'], [E2E]: ['e2e'], [SEVERAL]: ['e2e-concurrent'] });
+    // A run that does not name the heavy red-team file leaves it out.
+    expect(full.pools[RED]).toEqual([]);
     // Named alone, a heavy red-team file runs.
     expect(red.reads).toEqual([RED]);
     expect(red.pools[RED]).toEqual(redFull.pools[RED]);
@@ -422,6 +425,34 @@ describe('TEST-START-SMALL-1: a run that names exact test files reads only those
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: ROOT, env: childEnv(), encoding: 'utf8', timeout: 60_000, windowsHide: true });
     expect(r.status, r.stderr).toBe(0);
     expect(JSON.parse(r.stdout.trim().split('\n').at(-1))).toEqual([...cases.map(([, want]) => want), null, null]);
+  }, 90_000);
+
+  // PL-FINDING-341: the heavy file was left out without a word, and the run was green.
+  it('a heavy red-team file named together with another file stops the run and is named', () => {
+    const cases = [
+      [['run', UNIT, RED], true],
+      [['run', '--root=.', UNIT, `./${RED}`], true],
+      [['run', UNIT, 'mergeTipLock.test.ts'], true],
+      [['run', RED], false],
+      [['run', UNIT, 'tests/orchestrator/__tests__'], false], // a folder names no file
+      [['run', UNIT, '--exclude', RED], false],
+      [['related', '--run', UNIT, RED], false], // changed files, not tests to run
+    ];
+    const code = [
+      'const out = [];',
+      `for (const [n, argv] of ${JSON.stringify(cases.map(([argv]) => argv))}.entries()) {`,
+      "  process.argv = [process.argv[0], 'vitest', ...argv];",
+      `  out.push(await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'vitest.config.mjs')).href)} + '?n=' + n).then(() => null, (e) => e.message));`,
+      '}',
+      'console.log(JSON.stringify(out));',
+    ].join('\n');
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: ROOT, env: childEnv(), encoding: 'utf8', timeout: 60_000, windowsHide: true });
+    expect(r.status, r.stderr).toBe(0);
+    const said = JSON.parse(r.stdout.trim().split('\n').at(-1));
+    cases.forEach(([argv, stops], i) => {
+      if (stops) expect(said[i], argv.join(' ')).toMatch(new RegExp(`${RED}.*run it alone`));
+      else expect(said[i], argv.join(' ')).toBeNull();
+    });
   }, 90_000);
 
   it('the real vitest: a named file runs in its pool, and a named file that does not exist gives the usual message', () => {
