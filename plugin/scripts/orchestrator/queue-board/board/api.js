@@ -577,8 +577,8 @@ function limitHintText(h) {
 }
 
 /**
- * JAM-9c: the stuck sweep's pulse watchdog (lib/stuckPiggyback.js boardLine, the server's state), null while the pulse
- * runs: " · Pulse stopped: the pulse has not run for 2 h; start the recurring check again (ravenseat pulse-check)".
+ * JAM-9c: a started rescue or away loop that stopped (lib/stuckPiggyback.js boardLine, the server's state), else null:
+ * " · Pulse stopped: the rescue loop has not run for 2 h; ravenseat orchestrator pulse does its check, and ...".
  */
 function stuckPulseText(p) {
   return typeof p === 'string' && p ? ` · ${p}` : '';

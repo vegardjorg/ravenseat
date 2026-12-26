@@ -75,10 +75,9 @@ describe('a limited round prints the commands (LG-1)', () => {
   });
 
   it('the other ceilings: maxConcurrent and the gate slots name their commands', () => {
-    const full = MH.fullLines(4).join('\n');
-    expect(full).toContain('All 4 slots are taken (limit maxConcurrent).');
-    expect(full).toContain('ravenseat limit maxConcurrent <n>');
-    expect(full).toContain('Review tasks being merged hold a slot; ones being received or that wait (SET ASIDE lines) do not.');
+    // SLOT-COUNT-1: one line with the command; the longer text is for `ravenseat explain`.
+    expect(MH.fullLines(4)).toEqual(['All 4 slots are taken (more: ravenseat limit maxConcurrent <n>).']);
+    expect(MH.ceilingLines('maxConcurrent').join('\n')).toContain('Review tasks being merged hold a slot; ones being received or that wait (SET ASIDE lines) do not.');
     expect(MH.ceilingLines('gateSlots').join('\n')).toContain('ravenseat settings set gateQueue.slots <n>');
     for (const k of ['memory', 'maxConcurrent', 'gateSlots'])
       for (const l of MH.ceilingLines(k)) expect(`  ${l}`.length).toBeLessThanOrEqual(110);
@@ -147,7 +146,9 @@ describe('the over-time hint after K limited rounds, not before (LG-1)', () => {
     expect(MH.overTimeHint([row(3, { full: true }), row(2, { full: true })], { now: NOW })).toBeNull();
     const full = MH.overTimeHint([row(3, { full: true }), row(2, { full: true }), row(1, { full: true })], { now: NOW })!;
     expect(full.parts.map((p) => p.kind)).toEqual(['maxConcurrent']);
-    expect(full.text).toContain('ravenseat limit maxConcurrent <n>');
+    // SLOT-COUNT-1: fill and pulse print no over-time lines for the slots; the board keeps its short form.
+    expect(full.text).toBe('');
+    expect(full.board).toContain('ravenseat limit maxConcurrent <n>');
     const gate = (minAgo: number, wait: number) => ({ time: new Date(NOW - minAgo * 60_000).toISOString(), event: 'gate', wait_sec: wait });
     expect(MH.overTimeHint([gate(3, 120), gate(2, 5), gate(1, 90)], { now: NOW })).toBeNull();
     const g = MH.overTimeHint([gate(4, 120), gate(3, 60), gate(2, 5), gate(1, 90)], { now: NOW })!;

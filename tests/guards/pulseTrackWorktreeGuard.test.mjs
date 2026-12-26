@@ -88,7 +88,8 @@ test('each autonomy step asks fromTrackWorktree() before its lock and its spawn'
 // autoReceiveEndStep ends an auto receive under auto-transitions.lock.
 test('the other track-sensitive writes in cli/pulse/act.mjs ask fromTrackWorktree() before they write', () => {
   // PL-FINDING-211: startAutoRun itself asks too, so the batch path of autoBatchStep (no guard of its own) is held.
-  const cases = { runItems: 'PR.runItems(', autoOneStep: 'startAutoRun(', autoReceiveEndStep: 'AU.takeLock(', startAutoRun: 'BM.writeAutoMemory(', autoPackStep: 'autoPack(', autoPack: 'withLock(' };
+  // PULSE-SELF-1: the sweep of `orchestrator pulse`; its first write is the sleep marker, its fixes come after it.
+  const cases = { pulseSweep: 'sleepLine(readQueue()', runItems: 'PR.runItems(', autoOneStep: 'startAutoRun(', autoReceiveEndStep: 'AU.takeLock(', startAutoRun: 'BM.writeAutoMemory(', autoPackStep: 'autoPack(', autoPack: 'withLock(' };
   for (const [name, write] of Object.entries(cases)) {
     const body = bodyOf(name);
     assert.ok(body, `${name} is in cli/pulse/act.mjs or cli/pulseCheck.mjs`);

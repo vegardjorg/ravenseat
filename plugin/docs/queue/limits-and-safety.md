@@ -71,7 +71,7 @@ Three different things can be taken, and freeing one does not free the others:
   - all slots at or above `loadGuard.allSlotsFreeMemoryPct` free memory (default 15 %, off on macOS; keep it above the hard limit, doctor warns otherwise);
   - `loadGuard.minSlots` (default 1) at the hard limit `minFreeMemoryPct`;
   - linear in between, rounded down. With `maxConcurrent` 5 and the defaults: 15 % free gives 5 slots, 12 % gives 2,
-    10 % gives 1. A limited round prints how to change it (`ravenseat settings set loadGuard.allSlotsFreeMemoryPct <n>`, `ravenseat limit minFreeMemoryPct <n>`); fill, pulse and the board's status line give one over-time hint when a ceiling (memory, maxConcurrent, gate slots) held work back in 3 of the last 6 rounds within an hour (lib/limitHint.js);
+    10 % gives 1. A limited round prints how to change it (`ravenseat settings set loadGuard.allSlotsFreeMemoryPct <n>`, `ravenseat limit minFreeMemoryPct <n>`); fill, pulse and the board's status line give one over-time hint when a ceiling (memory, gate slots; maxConcurrent on the board only) held work back in 3 of the last 6 rounds within an hour (lib/limitHint.js);
   - CPU is optional: set both `allSlotsCpuPct` (all slots at or below, e.g. 60) and `minSlotsCpuPct` (`minSlots` at
     or above, e.g. 95). It costs a ~200 ms CPU sample per command. The lower of memory and CPU wins;
   - new starts = the slots minus the tracks already running. An unknown measurement never limits.

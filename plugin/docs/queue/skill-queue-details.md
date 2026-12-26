@@ -39,14 +39,14 @@ Run these in parallel where possible:
    - branch, HEAD, commits ahead of the remote, and any leftover `index.lock`
    - every active task with commits on `queue/<id>` and an assessment: DELIVERED, WORKING, EMPTY, NO AGENT or UNCERTAIN
    - what can start now, and which owner questions unlock the most tasks
-   - the orchestrator marker (`<dataFolder>/orchestrator.json`): who was orchestrator last, ACTIVE or expired (2 h)
+   - the orchestrator marker (`<dataFolder>/orchestrator.json`): who was orchestrator last, fresh (its session may still have ended) or expired (2 h)
 2. `ravenseat show` (SHORT: active, startable now, counts, about 1-3k characters). The full table
    (`show --full`) only when you need the blockers per waiting task. Also `ravenseat projects`, `ravenseat qa` and
    `ravenseat external` (commits on the base branch from other sessions that are not pushed, branches outside `queue/*`,
    uncommitted files in the main tree, and collisions with owned files).
 3. Read the section "The loop" in `${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md`. It is the protocol you follow.
-4. **Is the previous orchestrator alive?** ACTIVE marker and queue changed less than 15 min ago: probably alive.
-   ACTIVE but no change for a long time: it may have hung. Two orchestrators at the same time give double starts and
+4. **Is the previous orchestrator alive?** Fresh marker and queue changed less than 15 min ago: maybe alive, or closed
+   just now (the marker cannot tell). Fresh but no change for a long time: it may have hung or been closed. Two orchestrators at the same time give double starts and
    double merges. If unclear, say so and recommend that the owner stops the old one first.
 5. **Tracks that run or have delivered to another session (adoption):** tracks live on when the session changes; only
    the `<task-notification>` goes to the session that started them. The new session adopts them like this:

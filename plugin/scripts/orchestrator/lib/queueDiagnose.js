@@ -6,8 +6,8 @@
 // "dragged along" dependency in a paused project, and loose waits (questions the owner does not see, or that are answered
 // but block anyway).
 //
-// The guard: if the number of running agents (queueLogic.counterAsAgent: running and review without picked_by) is below the threshold
-// (default 70 %) of limits.maxConcurrent, `queue.mjs fill`, `receive`, `orchestrator pulse` and `state` (the field
+// The guard: if the number of slots in use (queueLogic.spaceUse usedSlots: running agents and tasks being merged, the count
+// the limit itself uses, SLOT-COUNT-1) is below the threshold (default 70 %) of limits.maxConcurrent, `queue.mjs fill`, `receive`, `orchestrator pulse` and `state` (the field
 // `parallel`) print a short paragraph. `queue.mjs diagnose` always shows the whole diagnosis.
 //
 // The diagnosis never fixes anything itself. It INFORMS, and each finding is classified:
@@ -225,23 +225,33 @@ function bottleneckRecommendation(o, queue) {
  * `empty` = no task is waiting to run; then `low` is always false (an empty queue is not an alarm).
  * `idle` = tasks are waiting, but none can start now and no finding would release one (they wait on running work, a
  * limit or a pause); then `low` is false too.
- * @returns {{ activeOnes: number, max: number, threshold: number, share: number, low: boolean, empty: boolean, idle: boolean,
+ * `usedSlots` = agents and merges (what `low` and `share` count); `activeOnes` = the agents alone. `slotsKnown` false = the
+ * slots could not be counted (spaceUse failed, or what is being merged could not be read); then `low` is false.
+ * `spaceUse` (option) = the slot counter (tests).
+ * @returns {{ activeOnes: number, usedSlots: number, slotsKnown: boolean, max: number, threshold: number, share: number, low: boolean, empty: boolean, idle: boolean,
  *   focus: boolean,
  *   findings: Array<{ type: string, id: string, back: number, class: 'simple'|'complex', text: string,
  *   command?: string, option?: Array<{ text: string, command?: string }>, recommendation?: string, dep?: string,
  *   sp?: string }> }}
  */
-function parallelDiagnose(queue, { now = Date.now(), load = null } = {}) {
+function parallelDiagnose(queue, { now = Date.now(), load = null, spaceUse = L.spaceUse } = {}) {
   const tasks = (queue?.tasks ?? []).filter((o) => !L.isExternalRow(o));
   const register = queue?.projects ?? {};
-  const use = L.spaceUse(queue ?? {});
-  const max = Number(use.limits.maxConcurrent) || 0;
-  const activeOnes = use.agents;
+  let use = null;
+  try {
+    use = spaceUse(queue ?? {});
+  } catch {
+    use = null; // the slots cannot be counted: slotsKnown false, no LOW PARALLELISM, the findings as usual
+  }
+  const max = Number(use?.limits?.maxConcurrent) || 0;
+  const activeOnes = use?.agents ?? 0;
+  const usedSlots = use?.usedSlots ?? 0;
+  const slotsKnown = use != null && Number.isFinite(use.usedSlots) && !use.countUnsure;
   const threshold = thresholdFor(queue);
-  const share = max > 0 ? activeOnes / max : 1;
+  const share = max > 0 ? usedSlots / max : 1;
   // Nothing waiting to run (an empty or finished queue): few tracks is then expected, not an alarm.
   const empty = !tasks.some((o) => o.status === 'waiting');
-  const low = !empty && max > 0 && activeOnes < threshold * max;
+  const low = slotsKnown && !empty && max > 0 && usedSlots < threshold * max;
 
   const all = queue?.tasks ?? [];
   const perId = new Map(all.map((o) => [o.id, o]));
@@ -471,7 +481,7 @@ function parallelDiagnose(queue, { now = Date.now(), load = null } = {}) {
   // 6: ready focus tasks held back by a capacity limit. Without this the diagnosis would show empty blockers and
   // only bottlenecks (e.g. a ready D+ that waits because maxDPlus is used up). Raising a limit is an owner option, so
   // the finding is complex with the limit command as the recommendation.
-  if (use.available > 0) {
+  if (use?.available > 0) {
     const counts = { maxDPlus: use.dPlus, maxDb: use.db };
     for (const g of CAPACITY) {
       const limit = Number(use.limits[g.name]);
@@ -538,6 +548,8 @@ function parallelDiagnose(queue, { now = Date.now(), load = null } = {}) {
   const idle = !empty && !tasks.some(canStart) && !findings.some((f) => RELEASING.has(f.type));
   return {
     activeOnes,
+    usedSlots,
+    slotsKnown,
     max,
     threshold,
     share,
@@ -546,7 +558,7 @@ function parallelDiagnose(queue, { now = Date.now(), load = null } = {}) {
     idle,
     focus: k.applies,
     findings,
-    loadLimit: loadLimitText(queue, load, activeOnes, max),
+    loadLimit: use ? loadLimitText(queue, load, activeOnes, max) : null,
   };
 }
 
@@ -566,12 +578,14 @@ function loadLimitText(queue, load, activeOnes, max) {
 
 const pst = (x) => `${Math.round(x * 100)} %`;
 
-/** The heading: "LOW PARALLELISM: 2 of 6 tracks (33 %, threshold 70 %). Quick diagnosis:". */
+/** The heading: "LOW PARALLELISM: 2 of 6 slots in use (33 %, threshold 70 %). Quick diagnosis:". */
 function heading(d) {
-  if (d.empty) return `Parallelism: ${d.activeOnes} of ${d.max} tracks (nothing waiting to run).`;
-  if (d.idle) return `Parallelism: ${d.activeOnes} of ${d.max} tracks (nothing can start now).`;
+  if (d.slotsKnown === false) return 'Parallelism: the slots in use could not be counted.';
+  const count = `${d.usedSlots} of ${d.max} slots in use`;
+  if (d.empty) return `Parallelism: ${count} (nothing waiting to run).`;
+  if (d.idle) return `Parallelism: ${count} (nothing can start now).`;
   return (
-    `${d.low ? 'LOW PARALLELISM' : 'Parallelism'}: ${d.activeOnes} of ${d.max} tracks ` +
+    `${d.low ? 'LOW PARALLELISM' : 'Parallelism'}: ${count} ` +
     `(${pst(d.share)}, threshold ${pst(d.threshold)}).${d.low ? ' Quick diagnosis:' : ''}`
   );
 }
@@ -620,7 +634,9 @@ function diagnoseLines(d, { max = 12 } = {}) {
 function diagnoseFull(d) {
   const out = [heading(d).replace(' Quick diagnosis:', '')];
   out.push(
-    d.empty
+    d.slotsKnown === false
+      ? 'The paragraph is not shown in fill, receive and pulse until the slots can be counted.'
+      : d.empty
       ? 'Nothing waiting to run: low parallelism is expected, and the paragraph is not shown in fill, receive and pulse.'
       : d.idle
         ? 'Nothing can start now (the waiting tasks wait on running work, a limit or a pause): low parallelism is ' +

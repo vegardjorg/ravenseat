@@ -31,6 +31,7 @@
 //
 // Use: node scripts/orchestrator/push-check.mjs [--from <remote>/<baseBranch>] [--to <baseBranch>] [--json]
 //      node scripts/orchestrator/push-check.mjs --watch-ci <sha> [--interval <sec>] [--timeout <min>]
+//      node scripts/orchestrator/push-check.mjs --help   (prints the usage and runs nothing)
 // --watch-ci is the optional CI watch after a batch push (config().push.ciWatch, off by default; cli/ciWatch.mjs):
 // started in the background, it exits 0 green or infrastructure (an owner question), 9 on a failed check (the fix task
 // CI-<sha7>, the base red), 10 on timeout. When it is on, the verdict below names the command to start.
@@ -47,6 +48,27 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const require = createRequire(import.meta.url);
+// FR-195: the usage, before the config, git, GitHub or any state file is read.
+if (process.argv.includes('--help') || process.argv.includes('-h')) {
+  console.log(
+    [
+      'ravenseat push-check: what the next push of the base branch sends, and whether it is ready. It never pushes.',
+      '',
+      'Usage: ravenseat push-check [--from <remote>/<branch>] [--to <branch>] [--json]',
+      '       ravenseat push-check --watch-ci <sha> [--interval <sec>] [--timeout <min>]',
+      '       ravenseat push-check --ci-recheck',
+      '',
+      '  --from, --to   the range to check (default: the remote base branch to the local one)',
+      '  --json         the same facts as JSON',
+      '  --watch-ci     watch CI on a pushed commit: exit 0 green or an owner question, 9 a failed check, 10 timeout',
+      '  --ci-recheck   only recheck an open CI red',
+      '',
+      'Exit: 0 checked, 1 error, 2 the owner decides first (commits outside the queue in mode threshold, changed git hooks',
+      'or config, or a pre-push stop).',
+    ].join('\n'),
+  );
+  process.exit(0);
+}
 const L = require('./lib/queueLogic.js');
 const G = require('./lib/queueGit.js');
 const { config, dataFolder } = require('./lib/queueConfig.js');
@@ -213,10 +235,17 @@ const verdict = PB.batchVerdict({ batch, setup: SETUP, health, fullGate, blocked
 // `git ls-remote --heads`, only then); an unreadable remote gives the placeholder, never a guessed name.
 const NOW = Date.now();
 // cicd-RV47: the same rule as proofStep's (lib/pushBatch.js ciProofDue), so the remote is read exactly when the step needs it.
-// PUSH-WORD-ONLY-1: the proof push (and the remote read for its name) only after the owner's word.
-const PROOF_DUE = verdict.verdict === 'BLOCKED' && PB.ciProofDue({ fullGate, deltaBase: PROOF.deltaBase ?? null, ciProof: CI_PROOF }) && pushWord();
-const BATCH_NAME = PROOF_DUE ? PB.nextBatchName({ heads: PB.parseRemoteHeads(remoteHeads()), day: new Date(NOW).toISOString().slice(0, 10) }) : null;
+// PUSH-WORD-ONLY-1: the proof push command only after the owner's word. FR-195: before it, the verdict names the next free
+// batch/ branch as a fact (BRANCH_LINE), with no command and no step.
+const PROOF_NEXT = verdict.verdict === 'BLOCKED' && PB.ciProofDue({ fullGate, deltaBase: PROOF.deltaBase ?? null, ciProof: CI_PROOF });
+const PROOF_DUE = PROOF_NEXT && pushWord();
+const BATCH_NAME = PROOF_NEXT ? PB.nextBatchName({ heads: PB.parseRemoteHeads(remoteHeads()), day: new Date(NOW).toISOString().slice(0, 10) }) : null;
 const NEXT = PB.nextStep({ verdict, batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null, ciProof: CI_PROOF, remote: K.remote || 'origin', base: K.baseBranch || 'main', now: NOW, tip: toSha, batchName: BATCH_NAME, pushWord: pushWord() });
+const BRANCH_LINE = !PROOF_NEXT || PROOF_DUE
+  ? null
+  : BATCH_NAME
+    ? `CI proof branch: the next free name is ${BATCH_NAME} (for information; only the owner's word starts a push).`
+    : `CI proof branch: batch/<day>-<n>; the remote could not be read, so the next free <n> is not known (for information; only the owner's word starts a push).`;
 // CI-PROOF-CADENCE-1: many unpushed commits with no full run or CI proof give one note (lib/pushCheck.js), display only.
 const PROOF_NOTE = require('./lib/pushCheck.js').proofNote({
   git, folder: dataFolder(), cfg: K, from: FROM, to: TO, verdict: fullGate,
@@ -331,6 +360,8 @@ if (AS_JSON) {
           ...(AUTO_PUSH_LINE ? { auto_push: { status: AUTO_PUSH_STATE.status ?? null, sha: AUTO_PUSH_STATE.sha ?? null, at: AUTO_PUSH_STATE.at ?? null, attempts: AUTO_PUSH_STATE.attempts ?? 0, reason: AUTO_PUSH_STATE.reason ?? null, error: AUTO_PUSH_STATE.error ?? null, line: AUTO_PUSH_LINE } } : {}),
           // PUSH-PROOF-CMD-1: the CI proof push as data (never run here); free false = the remote was not read.
           ...(PROOF_PUSH ? { proof_push: PROOF_PUSH } : {}),
+          // FR-195: the next free batch/ name before the owner's word (null = the remote was not read).
+          ...(BRANCH_LINE ? { proof_branch: BATCH_NAME } : {}),
         },
         ...(SECRET.json ? { secret_scan: SECRET.json } : {}),
         controls_missing: missingControls,
@@ -367,13 +398,13 @@ function textReport() {
     out.push(
       SETUP.mode === 'threshold'
         ? 'No external commits: everything belongs to the queue and the orchestrator. Push mode threshold: push when the verdict below is READY or LARGE, never BLOCKED.'
-        : 'No external commits: everything belongs to the queue and the orchestrator. Push only when the owner has said "push".',
+        : 'No external commits: everything belongs to the queue and the orchestrator. Push only when the owner has said "push". A plain yes to the one question that names this push counts too.',
     );
   else if (SETUP.mode === 'owner')
     out.push(
       `${plan.externalOnes.length} commit(s) outside the queue go along with the next push (ravenseat external lists them).` +
         (plan.cutPoint && pushWord() ? ` To leave them out: git push ${K.remote} ${plan.cutPoint}:${K.baseBranch}` : '') +
-        ' Push only when the owner has said "push".',
+        ' Push only when the owner has said "push". A plain yes to the one question that names this push counts too.',
     );
   else {
     out.push('');
@@ -470,6 +501,7 @@ function batchLines() {
     ...(SECRET.line ? [SECRET.line] : []),
     ...(AUTO_PUSH_LINE ? [`${AUTO_PUSH_LINE}${AUTO_PUSH_STATE?.error && AUTO_PUSH_STATE.status === 'failed' ? ` (${AUTO_PUSH_STATE.error})` : ''}.`] : []),
     ...(NEXT ? [NEXT] : []),
+    ...(BRANCH_LINE ? [BRANCH_LINE] : []),
     ...(PROOF_NOTE ? [PROOF_NOTE.line] : []),
     ...(missingControls.length && K.push?.controlsWarning !== false && !require('./lib/guidance.js').readQuiet(dataFolder())
       ? [
