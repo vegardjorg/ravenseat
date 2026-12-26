@@ -1063,7 +1063,9 @@ export function receivePackage({
     config: CONFIG, root: MAIN_TREE, gateRecord: gateCheck.record ?? null, packageJson, packageJsonUnreadable,
     packageJsonBase, packageJsonBaseUnreadable, changedPaths: [...copy, ...skipped.map((h) => h.path)],
   });
-  const standardList = L.reviewersForTask(o0, {
+  const standardList = HELP.reviewersForTask(o0, {
+    config: CONFIG,
+    tested: !lightReasons.length, // review.classK off: only a delivery that really ran tests goes without a reviewer
     queue: read(),
     changedPaths: [...copy, ...skipped.map((h) => h.path)],
     missionText,
@@ -1079,6 +1081,8 @@ export function receivePackage({
     config: CONFIG, root: CONFIG.root, folder: FOLDER, queue: read(), files: [...copy, ...skipped.map((h) => h.path)], hashes: checked.hashes,
   });
   for (const l of choiceLines) console.log(l);
+  // The main reviewer answers the criteria on D and D+: taken off by the plugin, the gap reviewer answers them.
+  if (pluginChoice?.removed.includes('reviewer') && require('./lib/logic/results.js').mainChecksCriteria(o0)) HELP.addCriteriaReviewer(reviewerList, o0, { config: CONFIG, queue: read(), hashes: checked.hashes });
   // GRANT-AUTO-3: before the reviewers are listed, so the package, the prompts and the delta choice below know it.
   const ownedProtected = require('./lib/mergeGuard.js').withPaths(CONFIG.protectedPaths);
   const autoGrantOf = () =>
@@ -1095,7 +1099,7 @@ export function receivePackage({
   // MERGE-RECEIVE-RUNNING-1 (FR-165): not printed here. The regression check below can still add a reviewer, and this
   // line mid-run read as the final review decision; cmdReceive prints it when the record is written.
   const light = checked.setup['reviewer-light'];
-  const lightSkipped =
+  let lightSkipped =
     !lightReasons.length && light?.enabled && light.whenControlsMissing?.includes(String(o0.class)) && !reviewers.includes('reviewer-light')
       ? CONTROLS.lightReviewSkippedLine(id, gateCheck.record?.tests_seen, gateCheck.record)
       : null;
@@ -1115,6 +1119,9 @@ export function receivePackage({
   // AUD-B6-5 (verify-B 3.5): the regression check may add reviewer-tests to the lists, so it runs before deltaScope
   // decides the package from them (a reviewer the last review did not have gets the whole diff).
   const regression = ['PARTIAL'].includes(result?.status) ? null : regressionCheck(o0, { branch, pin, report: reportText ?? trackReply, reviewerList, reviewers });
+  // The list is complete now: with review.classK off and nobody on it, this line stands in for the light review's.
+  if (o0.class === 'K' && CONFIG.review?.classK === false && !lightReasons.length && !reviewers.length && !pluginChoice?.removed.length)
+    lightSkipped = HELP.noReviewerLine(gateCheck.record?.tests_seen);
   // PLUGIN-DECIDE-2: the list is complete now, so what the plugin changed in the end is known.
   const putBack = PD.putBackLine(pluginChoice, reviewers);
   if (putBack) console.log(putBack);

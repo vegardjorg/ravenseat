@@ -454,6 +454,7 @@ context size. The system keeps both small:
   `ravenseat compact manual`, turn that off too, or Claude Code still compacts at 300k. When the first call after a
   compaction starts over 110k tokens, one line, at most once a day, names the measured start and the largest parts
   (a large skill, the summary, the kept messages); see [costs](costs.md#measured-what-fills-the-context-right-after-a-compaction).
+- **A new or resumed session says what the queue holds.** hook-session-start.mjs (SessionStart, startup and resume) shows the user one line with the counts and what to say next, and gives Claude at most five lines; it starts nothing. Silent in tracks, subagents and helper runs, with quiet guidance, and without a readable queue.json. The rules: lib/sessionStart.js.
 - **Handover: handover.json and queue.json.** `<dataFolder>/handover.json` holds the owner's rules to remember
   (`ravenseat handover rule "<text>"`) and short-lived notes the queue cannot show (`ravenseat handover note "<text>"
   --until <date>`), pruned in code; `ravenseat handover show` lists them and `drop <n>` removes one. The last round

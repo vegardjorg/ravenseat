@@ -1,5 +1,5 @@
 // =============================================================
-// acceptanceGap.test.ts: a task with acceptance criteria always gets the gap reviewer (DR-3,
+// acceptanceGap.test.ts: a task with acceptance criteria gets the gap reviewer, on D and D+ only without the main one (DR-3,
 // plans/drift-vurdering-2026-11-21.md section 5; lib/queueHelpers.js reviewersForTask, the helper field `acceptance`).
 //
 // Locks: (1) a task with criteria gets reviewer-gap with one reason line ("acceptance: 2 criteria") even while the helper
@@ -36,13 +36,46 @@ describe('acceptance criteria lift the gap reviewer in', () => {
     expect(H.reviewersForTask({ class: 'D' }, { config: conf() }).map((r: any) => r.type)).toEqual(['reviewer']);
   });
 
+  it('on D and D+ criteria alone do not start it: the main reviewer answers them; K and U are unchanged', () => {
+    for (const cls of ['D', 'D+']) {
+      const o = { id: 'H', class: cls, acceptance: ['One', 'Two'] };
+      expect(H.reviewersForTask(o, { config: conf() }).map((r: any) => r.type)).toEqual(KK.STANDARD.reviewers[cls]);
+      const part = { id: 'P', status: 'cancelled', folded_into: 'H', fold: { part: 'H.2' }, acceptance: ['Part'] };
+      expect(H.reviewersForTask(o, { config: conf(), queue: { tasks: [o, part] } }).map((r: any) => r.type)).toEqual(KK.STANDARD.reviewers[cls]);
+    }
+    for (const cls of ['K', 'U']) expect(gap({ class: cls, acceptance: ['One', 'Two'] }, conf()).reasons).toEqual(['acceptance: 2 criteria']);
+  });
+
+  it('on D and D+ it still comes when the main reviewer does not run', () => {
+    const c = conf({ reviewers: { D: [], 'D+': ['reviewer-security'] } });
+    for (const cls of ['D', 'D+']) expect(gap({ class: cls, acceptance: ['One'] }, c)).toMatchObject({ acceptance: true, reasons: ['acceptance: 1 criterion'] });
+  });
+
+  it('on D it comes back when the main reviewer was taken off the list afterwards (a plugin\'s choice), once', () => {
+    const o = { class: 'D', acceptance: ['One'] };
+    const list = [{ type: 'reviewer-security', fixed: false, reasons: ['x'] }];
+    H.addCriteriaReviewer(list, o, { config: conf() });
+    H.addCriteriaReviewer(list, o, { config: conf() });
+    expect(list.map((r) => r.type)).toEqual(['reviewer-security', 'reviewer-gap']);
+    expect(list[1].reasons).toEqual(['acceptance: 1 criterion']);
+  });
+
+  it('on D its other conditions still start it: switched on with a plan or mission points', () => {
+    const c = conf({ helpers: { 'reviewer-gap': { enabled: true } } });
+    const one = { class: 'D', acceptance: ['One'] };
+    expect(gap(one, c)).toBe(undefined);
+    expect(gap({ ...one, plan: 'PL-3' }, c).reasons).toEqual(['plan PL-3', 'acceptance: 1 criterion']);
+    const r = H.reviewersForTask(one, { config: c, missionText: '1. a\n'.repeat(8) }).find((x: any) => x.type === 'reviewer-gap');
+    expect(r.reasons[0]).toBe('8 numbered points in the mission');
+  });
+
   it('the switch off removes it', () => {
     expect(gap({ class: 'K', acceptance: ['One'] }, conf({ helpers: { 'reviewer-gap': { acceptance: false } } }))).toBe(undefined);
   });
 
   it('the helper\'s condition text says it (the Helper agents tab, ravenseat helpers)', () => {
     const h = H.helperSetup(conf())['reviewer-gap'];
-    expect(H.conditionText(h)).toMatch(/Also, even while off: a task with acceptance criteria\.$/);
+    expect(H.conditionText(h)).toMatch(/Also, even while off: a task with acceptance criteria \(on class D and D\+ only when the main reviewer does not run\)\.$/);
     expect(H.conditionText(H.helperSetup(conf())['reviewer-docs'])).not.toMatch(/acceptance/);
   });
 

@@ -53,6 +53,13 @@
       "hook_event_name": "SessionStart",
       "source": "compact"
     },
+    "SessionStart:startup": {
+      "session_id": "s-hook",
+      "transcript_path": "/fixture/home/.claude/projects/-fixture-work/s-hook.jsonl",
+      "cwd": "/fixture/work",
+      "hook_event_name": "SessionStart",
+      "source": "startup"
+    },
     "SessionEnd": {
       "session_id": "s-hook",
       "transcript_path": "/fixture/home/.claude/projects/-fixture-work/s-hook.jsonl",

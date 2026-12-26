@@ -257,6 +257,8 @@ describe('hooks: the payloads in hooks.json', () => {
     },
     StopFailure: { error: 'rate_limit' },
     SessionStart: { source: 'compact' },
+    // A second form of one event has its own key, "<event>:<form>".
+    'SessionStart:startup': { source: 'startup' },
     SessionEnd: { reason: 'clear' },
     Notification: { notification: 'permission_prompt' },
   };
@@ -267,7 +269,7 @@ describe('hooks: the payloads in hooks.json', () => {
 
   it.each(Object.keys(per))('hooks.json %s: read() in the core names', (event) => {
     const h = HK.read(H.payloads[event]);
-    expect(h, event).toMatchObject({ event, ...common, ...per[event] });
+    expect(h, event).toMatchObject({ event: event.split(':')[0], ...common, ...per[event] });
     expect(h.raw).toBe(H.payloads[event]);
   });
 

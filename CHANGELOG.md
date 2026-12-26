@@ -53,6 +53,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Added
 - Setup asks once how you push (when you say so, when a batch is ready, or after each merge), with a suggestion from your push history; switching to an automatic mode takes one line from you, and the docs and skills follow the mode you chose.
+- A new or resumed session shows one line with what the queue holds and what to say next.
+- Small tasks (class K) can be merged on lint and tests alone: set `review.classK` to false, and a delivery whose quick gate ran real tests green gets no reviewer unless it touches something security-sensitive. On D and D+ the main reviewer alone answers the acceptance criteria, so the gap reviewer no longer starts just for them.
 
 ## 0.35.0 (2026-12-25)
 

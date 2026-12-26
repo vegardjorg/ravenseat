@@ -111,6 +111,44 @@ it('hook-skill-guard in a project: refused in the bound session, silent for a su
   expect(ask('{"tool_name":')).toBe('');
 });
 
+// START-STATUS-1: the smoke test of the real SessionStart hook (the texts and rules: sessionStart.test.ts), here because
+// this file already starts the hooks.
+it('hook-session-start: one line for the user and the context for Claude; silent without a queue, in a track and on a broken queue.json', () => {
+  const data = path.join(base, 'start-data');
+  const file = path.join(data, 'queue.json');
+  fs.mkdirSync(data, { recursive: true });
+  const inProject = { ...cleanEnv(), QUEUE_ROOT: project, QUEUE_CONFIG: path.join(project, 'queue.config.json'), QUEUE_FOLDER: data };
+  const start = (cwd: string, over: object = {}, env: NodeJS.ProcessEnv = inProject, raw?: string) => {
+    const input = raw ?? JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', session_id: 's1', cwd, ...over });
+    const r = spawnSync(process.execPath, [path.join(SRC, 'hook-session-start.mjs')], { cwd, input, encoding: 'utf8', env, timeout: 20_000, windowsHide: true });
+    expect([r.status, r.stderr]).toEqual([0, '']);
+    return r.stdout;
+  };
+  expect(start(project), 'no queue.json').toBe('');
+  fs.writeFileSync(file, '{"tasks": [');
+  expect(start(project), 'broken').toBe('');
+  fs.writeFileSync(file, JSON.stringify({ tasks: [] }));
+  const out = JSON.parse(start(project));
+  expect(out.systemMessage).toBe("Ravenseat: the queue is empty. Say 'add one task to the queue' and describe it.");
+  expect(out.hookSpecificOutput.hookEventName).toBe('SessionStart');
+  expect(out.hookSpecificOutput.additionalContext.split('\n')).toHaveLength(4); // no CLAUDE.md here: the import line too
+  expect(fs.readdirSync(data), 'nothing written').toEqual(['queue.json']);
+  expect(start(project, { agent_id: 'a1' }), 'a subagent').toBe('');
+  for (const raw of ['', '{"source":']) expect(start(project, {}, inProject, raw), `stdin ${raw}`).toBe('');
+  const badConfig = path.join(base, 'broken.config.json');
+  fs.writeFileSync(badConfig, '{"dataFolder": ');
+  expect(start(project, {}, { ...inProject, QUEUE_CONFIG: badConfig }), 'a broken queue.config.json').toBe('');
+  // A linked worktree and a project without a queue config, as plain files (no git process).
+  const admin = path.join(base, 'main', '.git', 'worktrees', 'track');
+  const track = path.join(base, 'track');
+  fs.mkdirSync(admin, { recursive: true });
+  fs.mkdirSync(track);
+  fs.writeFileSync(path.join(admin, 'commondir'), '../..\n');
+  fs.writeFileSync(path.join(track, '.git'), `gitdir: ${admin}\n`);
+  expect(start(track), 'a track').toBe('');
+  expect(start(path.join(base, 'main'), {}, cleanEnv()), 'no queue project').toBe('');
+});
+
 describe('outsideProject.outside', () => {
   const noEnv = {};
   const scriptDir = broken;

@@ -34,6 +34,7 @@ const QUEUE_HOOKS = [
     events: ['PostToolUse', 'PreCompact', 'SessionEnd', 'SessionStart'],
     what: 'recovery after compaction and the clear window',
   },
+  { file: 'hook-session-start.mjs', events: ['SessionStart'], what: 'queue status in a new session' },
   { file: 'hook-session-end.mjs', events: ['SessionEnd'], what: 'session cost at session end' },
   // HOOK-MERGE-1: the context hook also records the thinking level (its former own hook is folded in).
   { file: 'hook-context.mjs', events: ['UserPromptSubmit'], what: 'context warning and thinking level' },
