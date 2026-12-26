@@ -319,8 +319,8 @@ function executeMerge({
 const parkedLines = (out) => String(out ?? '').split(/\r?\n/).filter((l) => /^ {2}(?:\[\w+\] depends-on-parked |\+\d+ more findings )/.test(l));
 
 /**
- * From the `fill` output: the FILLED line, one line per track and the agent list "Start these in the SAME turn:"; otherwise the last line
- * (e.g. "Nothing can be started now") and the parkedLines.
+ * From the `fill` output: the FILLED line, one line per track and the agent list "Start these in the SAME turn:"; otherwise
+ * "Nothing can start now" (without it the last line), the parkedLines, each once, and the last other line.
  */
 function fillExcerpt(out) {
   const lines = String(out ?? '')
@@ -334,7 +334,11 @@ function fillExcerpt(out) {
       ...lines.slice(i + 1),
       `NOTE: the tracks above are only marked running. Start the agents now; ${FILL_NOTE}`,
     ];
-  return [`fill: ${lines[lines.length - 1] ?? 'no output'}`, ...parkedLines(out)];
+  const parked = parkedLines(out);
+  const rest = lines.filter((l) => !parked.includes(l));
+  const last = rest.at(-1) ?? 'no output';
+  const first = rest.find((l) => l.startsWith('Nothing can start now')) ?? last;
+  return [`fill: ${first}`, ...parked, ...(last === first ? [] : [last])];
 }
 
 /**
