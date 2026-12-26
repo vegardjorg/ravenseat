@@ -35,6 +35,9 @@
 // tip is BLOCKED or the guard cannot read one. tipState reads it through push-check's own functions on push-check's
 // inputs; a first push (no remote branch) and an empty batch give no question. Two git calls more than the batch
 // question, three or more in push mode threshold (the commits outside the queue).
+// PUSH-PROVEN-SHA-1: `git push <remote> <full sha>:refs/heads/<baseBranch>` from the main session gets the verdict for that
+// commit when it is on the local base and has a green proof of its own (baseCommit), so a merge during a CI run costs no
+// second run. The owner's word, the secret scan and the fast-forward rule are the same, read on that commit.
 // DP-5 (push.ciProof, off by default): a tip with no local full gate or delta proof may be proven by CI, through the
 // same pushProof push-check reads: one `gh run list` with a 4 s limit, only for such a push and only while the setting
 // is on. The one network call in this hook; a gh that is missing, logged out or slow is no proof, so the push asks
@@ -292,24 +295,46 @@ try {
   ciGh = null; // error-ignored: no CI proof, so the push is judged as without the setting
 }
 
-let tipMemo;
+/** Is commit `sha` on the history of `ref`? False on any failure. */
+const isOn = (cwd, sha, ref, readGit = git) => readGit(cwd, ['merge-base', '--is-ancestor', sha, ref]) !== null;
+
+/**
+ * PUSH-PROVEN-SHA-1 (FR-223): the commit a push of the base sends when that is not the base by name: a full commit sha on
+ * the local base, to the configured remote, in a push that is all the line holds. Else null, and the push is judged as
+ * before. A merge can move the base past the commit whose CI proof ran; push-check can judge that commit (`--to <sha>`),
+ * and so can the guard. Only 40 lower-case hex: git push resolves any other name its own way, and it sends a ref named like
+ * the sha before the commit, so such a ref gives null too. That is read before the line runs, so nothing else may run in
+ * it (fix round 1: `git tag <sha> <other> && git push …` made the ref after the read). `sent`: lib/pushGuard.js assess.
+ */
+function baseCommit(cwd, k, sent, readGit = git) {
+  const src = sent?.otherSource;
+  if (typeof src !== 'string' || !/^[0-9a-f]{40}$/.test(src)) return null;
+  if (sent.alone?.src !== src || sent.alone.remote !== (k.remote || 'origin')) return null;
+  if (readGit(cwd, ['for-each-ref', '--format=%(refname)', ...['', 'heads/', 'tags/', 'remotes/'].map((x) => `refs/${x}${src}`)]) !== '') return null;
+  if (readGit(cwd, ['rev-parse', '-q', '--verify', `${src}^{commit}`]) !== src) return null;
+  return isOn(cwd, src, `refs/heads/${k.baseBranch}`, readGit) ? src : null;
+}
+
+const tipMemo = new Map();
 /**
  * The state of the base tip for the push questions, read once per hook run: the batch, the push proof, and push-check's
  * verdict for the tip from push-check's own functions (lib/pushBatch.js batchVerdict, blockedTexts and pushHolds,
  * lib/gateEvidence.js pushProof), on the same inputs push-check reads: the first-parent line of
  * <remote>/<base>..<base>, base-health.json, the gate evidence, the commits the remote has that the base does not, and in push mode threshold and per-merge the commits outside the queue (lib/queueGit.js classify). The source is the local
- * base branch, as in push-check; pushVerdict below gives no verdict to a push that sends anything else.
+ * base branch, as in push-check, or `sha` (baseCommit above), as in `push-check --to <sha>`; pushVerdict below gives no
+ * verdict to a push that sends anything else.
  * { first: true } when the remote branch does not exist (a first push: push-check has nothing to compare with either);
- * { error } when the guard could not read it.
+ * { error } when the guard could not read it. The last argument is the tests' seam: gh, the data folder and the memo.
  */
-function tipState(cwd, k) {
-  if (tipMemo !== undefined) return tipMemo;
-  tipMemo = (() => {
+function tipState(cwd, k, sha = null, { gh = ciGh, folder = dataFolder, memo = tipMemo } = {}) {
+  const key = sha ?? '';
+  if (memo.has(key)) return memo.get(key);
+  const state = (() => {
     try {
       const PB = require('./lib/pushBatch.js');
       const run = (args) => git(cwd, args);
       const fromRef = `refs/remotes/${k.remote}/${k.baseBranch}`;
-      const toRef = `refs/heads/${k.baseBranch}`;
+      const toRef = sha ?? `refs/heads/${k.baseBranch}`;
       if (!git(cwd, ['rev-parse', '-q', '--verify', fromRef])) {
         // No remote branch, or git could not run at all: only the first is a first push.
         return git(cwd, ['rev-parse', '--git-dir']) ? { first: true } : { error: 'git could not run' };
@@ -319,12 +344,12 @@ function tipState(cwd, k) {
       if (!batch) return { error: `git could not read ${k.remote}/${k.baseBranch}..${k.baseBranch}` };
       if (batch.firstParent === 0) return { batch, setup, verdict: { verdict: 'NOTHING', reason: 'nothing to push' } };
       const BH = require('./lib/baseHealth.js');
-      const checks = BH.readState(path.join(dataFolder(), 'base-health.json'));
-      const health = BH.ciPushBlockIn(dataFolder()) ? 'red' : BH.verdict(checks, batch.tip);
+      const checks = BH.readState(path.join(folder(), 'base-health.json'));
+      const health = BH.ciPushBlockIn(folder()) ? 'red' : BH.verdict(checks, batch.tip);
       // The full gate on exactly the tip being pushed, from the trusted gate evidence (lib/gateEvidence.js), or DP-1's
       // delta proof (pushProof, the same verdict push-check reads; git only when the tip has no full entry), or DP-5's
       // CI proof (push.ciProof; gh only when neither holds).
-      const proof = require('./lib/gateEvidence.js').pushProof({ folder: dataFolder(), sha: batch.tip, cfg: k, git: run, gh: ciGh });
+      const proof = require('./lib/gateEvidence.js').pushProof({ folder: folder(), sha: batch.tip, cfg: k, git: run, gh });
       const back = git(cwd, ['rev-list', '--count', `${toRef}..${fromRef}`]);
       const behind = back == null || back === '' ? NaN : Number(back);
       if (!Number.isFinite(behind)) return { error: `git could not count ${k.baseBranch}..${k.remote}/${k.baseBranch}` };
@@ -340,7 +365,7 @@ function tipState(cwd, k) {
         if (setup.mode === 'per-merge') ({ held: external, why: externalWhy } = require('./lib/autoPush.js').heldExternal(commits, checks, k));
         else external = commits.filter((c) => c.source === 'external').length;
       }
-      const blocked = [...PB.blockedTexts({ external, externalWhy, behind, from: `${k.remote}/${k.baseBranch}`, to: k.baseBranch, mode: setup.mode }), ...require('./lib/prepushEvidence.js').blockedTexts({ cfg: k, folder: dataFolder(), sha: batch.tip, proof }), ...PB.pushHolds({ cfg: k, folder: dataFolder(), tip: batch.tip, proof })];
+      const blocked = [...PB.blockedTexts({ external, externalWhy, behind, from: `${k.remote}/${k.baseBranch}`, to: sha ? sha.slice(0, 7) : k.baseBranch, mode: setup.mode }), ...require('./lib/prepushEvidence.js').blockedTexts({ cfg: k, folder: folder(), sha: batch.tip, proof }), ...PB.pushHolds({ cfg: k, folder: folder(), tip: batch.tip, proof })];
       // rf1: a red full run's failing test files, as push-check names them.
       const verdict = PB.batchVerdict({ batch, setup, health, fullGate: proof.verdict, blocked, deltaBase: proof.deltaBase ?? null, failing: proof.failing ?? null, ciProof: PB.ciProofOn(k) });
       return { batch, setup, proof, verdict };
@@ -348,7 +373,8 @@ function tipState(cwd, k) {
       return { error: `the check failed: ${e?.message ?? e}` };
     }
   })();
-  return tipMemo;
+  memo.set(key, state);
+  return state;
 }
 
 /**
@@ -359,26 +385,35 @@ function tipState(cwd, k) {
  * `info.otherSource` from lib/pushGuard.js assess, by name only, since git push resolves a name its own way), when an
  * agent runs anything but a read before the push (fix round 2: `info.runsFirst`), or, for an agent, when the remote
  * tracking ref is missing, which an agent could have deleted itself (M3).
+ * PUSH-PROVEN-SHA-1: in the main session a commit on the local base named by its full sha (baseCommit) gets the verdict
+ * for that commit. It must have a green proof of its own (a missing one passes for the base's tip, never here) and
+ * something the remote lacks; anything else gives no verdict, as before. `seams`: tipState's, for the tests.
  */
-function pushVerdict(cwd, k, info = {}, main = true) {
+export function pushVerdict(cwd, k, info = {}, main = true, seams = {}) {
   const PG = require('./lib/pushGuard.js');
   const base = k.baseBranch;
   const cli = require('./lib/projectRoot.js').cliCommand();
-  const none = (why) => PG.pushVerdictReason({ verdict: null, base, cli, why });
+  const sha = main ? baseCommit(cwd, k, info) : null;
+  const none = (why) => PG.pushVerdictReason({ verdict: null, tip: sha, base, cli, why, to: sha });
   if (info.movesRef)
     return none(`\`${info.movesRef}\` earlier in the same line moves a ref, so the tip read now is not the one that goes out; run it on its own first`);
   if (info.runsFirst)
     return none(`\`${info.runsFirst}\` runs earlier in the same line, and an agent pushes ${base} only alone or after read-only commands`);
-  if (info.otherSource)
-    return none(`the push sends ${info.otherSource}, not ${base} itself, and push-check reads ${base} only`);
-  const s = tipState(cwd, k);
+  if (info.otherSource && !sha)
+    return none(`the push sends ${info.otherSource}, not ${base} itself; ${main ? `a commit on the local ${base} goes by its full 40-character sha, in a push alone on its line, when it has a green proof` : `an agent pushes ${base} by name only`}`);
+  const s = tipState(cwd, k, sha, seams);
+  if (s.first && sha) return none(`there is no ${k.remote}/${base} tracking ref to compare with`);
   if (s.first) return main ? null : none(`there is no ${k.remote}/${base} tracking ref to compare with, and an agent never makes a first push`);
+  if (sha && s.verdict?.verdict === 'NOTHING') return none(`it has nothing that ${k.remote}/${base} does not have`);
+  if (sha && !s.error && s.verdict?.verdict !== 'BLOCKED' && s.proof?.verdict !== 'green')
+    return none(`a commit pushed by its sha needs a green proof of its own, and it has no green proof${s.proof?.ciWhy ? `: ${s.proof.ciWhy}` : ''}`);
   return PG.pushVerdictReason({
     verdict: s.error ? null : s.verdict,
-    tip: s.batch?.tip ?? null,
+    tip: s.batch?.tip ?? sha,
     base,
     cli,
     why: s.error ?? null,
+    to: sha,
   });
 }
 
@@ -393,17 +428,16 @@ function tagOnBase(cwd, k, name) {
   if (git(cwd, ['rev-parse', '-q', '--verify', `refs/heads/${tag}`])) return null;
   const sha = git(cwd, ['rev-parse', '-q', '--verify', `refs/tags/${tag}^{commit}`]);
   if (!sha) return null;
-  const on = git(cwd, ['merge-base', '--is-ancestor', sha, `refs/remotes/${k.remote}/${k.baseBranch}`]);
-  return on === null ? null : sha;
+  return isOn(cwd, sha, `refs/remotes/${k.remote}/${k.baseBranch}`) ? sha : null;
 }
 
 /**
  * The batch size question for a plain push of baseBranch in mode threshold (lib/pushBatch.js guardQuestion), or null.
- * Any error: null (pushVerdict asks then). A BLOCKED verdict comes alone: it already holds the push.
+ * Any error: null (pushVerdict asks then). A BLOCKED verdict comes alone: it already holds the push. `sent`: baseCommit.
  */
-function batchQuestion(cwd, k) {
+export function batchQuestion(cwd, k, sent = null, seams = {}) {
   try {
-    const { batch, setup, proof, verdict } = tipState(cwd, k);
+    const { batch, setup, proof, verdict } = tipState(cwd, k, baseCommit(cwd, k, sent), seams);
     if (verdict?.verdict !== 'NOT_YET') return null;
     // RP-1 (FR-52): a repair proof (a red full run fixed by a tests/docs-only change) says so in the question's words.
     const proofText = proof.repaired?.line ? `${proof.repaired.line} (${proof.text})` : proof.text;
@@ -426,22 +460,25 @@ function batchQuestion(cwd, k) {
  * for this tip, once (lib/pushBatch.js pushYesCheck).
  * PUSHQ-SEAM-1: `readGit(cwd, args)` is the git seam (default: this hook's memoized git), so a test runs the function
  * with a fake git instead of pinning its source text.
+ * PUSH-PROVEN-SHA-1: with `chat.sent` a commit on the base (baseCommit), the question names that commit and the word's
+ * use is recorded on it, so a green CI there spends the word.
  */
 export function ownerPushQuestion(cwd, k, chat = {}, readGit = git) {
   const PB = require('./lib/pushBatch.js');
   if (!PB.ownerAskOn(k)) return null;
+  const head = baseCommit(cwd, k, chat.sent, readGit) ?? `refs/heads/${k.baseBranch}`;
   let batch = null;
   try {
     batch = PB.readBatch((args) => readGit(cwd, args), {
       from: `refs/remotes/${k.remote}/${k.baseBranch}`,
-      to: `refs/heads/${k.baseBranch}`,
+      to: head,
       prefix: k.branchPrefix,
       withCommits: false,
     });
   } catch {
     batch = null; // asked without the count
   }
-  const tip = readGit(cwd, ['rev-parse', '-q', '--verify', `refs/heads/${k.baseBranch}`]);
+  const tip = readGit(cwd, ['rev-parse', '-q', '--verify', head]);
   const question = PB.ownerQuestion({ cfg: k, batch, base: k.baseBranch, tip });
   if (!question || !PB.chatWordOn(k)) return question;
   let folder = null;
@@ -622,14 +659,14 @@ function trackingDeny(cwd, k, branch, src = null, pushRemote = null) {
  * The question for a push from a project with no gates (lib/controls.js), or null. Any error: null. No CI config is not
  * asked about here (PUSH-HOLDS-CUT-1): setup, doctor and push-check say it.
  */
-function controlsQuestion(cwd, k) {
+function controlsQuestion(cwd, k, sent = null) {
   try {
     if (k.push?.controlsWarning === false || require('./lib/guidance.js').readQuiet(dataFolder())) return null;
     const C = require('./lib/controls.js');
     if (C.hasGates(k)) return null;
     // Dismissed for this project (`ravenseat controls dismiss`) while the gates were missing: quiet.
     if (C.covers(C.readDismissal(dataFolder()), ['no gates'])) return null;
-    const head = `refs/heads/${k.baseBranch}`;
+    const head = baseCommit(cwd, k, sent) ?? `refs/heads/${k.baseBranch}`;
     const remote = `refs/remotes/${k.remote}/${k.baseBranch}`;
     // A first push has no remote ref: everything on the branch goes.
     const range = git(cwd, ['rev-parse', '-q', '--verify', remote]) ? `${remote}..${head}` : head;
@@ -1143,7 +1180,7 @@ export function decideShell(p, ctx = {}) {
       : undefined,
     // guards.agentPackages (tc1): the owner's extra npx names; lib/pushGuard.js checks each name.
     agentPackages: guarded ? k.guards?.agentPackages : undefined,
-    batchQuestion: () => Q.batchQuestion(cwd, k),
+    batchQuestion: (sent) => Q.batchQuestion(cwd, k, sent),
     pushVerdict: (info) => Q.pushVerdict(cwd, k, info, mainSession),
     // FR-19 (push.tagAsk, on by default since Q-U2, off when exactly false): a tag whose commit the remote base already
     // has, and a plain `git push --tags`, ask instead of the deny.
@@ -1153,7 +1190,7 @@ export function decideShell(p, ctx = {}) {
     // Q-U2 (push.otherBranches, "ask" by default): the main session's plain push of another branch asks; "deny" denies.
     otherBranches: k.push?.otherBranches === 'deny' ? 'deny' : 'ask',
     secretQuestion: (src, remote) => Q.secretQuestion(cwd, k, k.baseBranch, src, secretChat(remote === (k.remote || 'origin'))),
-    controlsQuestion: () => Q.controlsQuestion(cwd, k),
+    controlsQuestion: (sent) => Q.controlsQuestion(cwd, k, sent),
     trackingDeny: (name, src, remote) => Q.trackingDeny(cwd, k, name, src, remote),
     mainSession,
     // pg2 R2: the PowerShell tool's expression statements are no call (main session only, lib/pushGuard.js).
@@ -1186,8 +1223,8 @@ export function decideShell(p, ctx = {}) {
         : null,
     // PUSH-CHAT-1: the owner's chat word may stand in for the owner-mode question; its line goes out with the answer.
     ownerPushQuestion: mainSession
-      ? () => {
-          const asked = Q.ownerPushQuestion(cwd, k, { transcript: p.transcript, reading, command: pushLine, held: (h) => (wordHeld = h), named: (lines) => named.push(lines), folderOf: () => c.dataFolder(), said: (line, commit, question) => ((chatLine = line), (chatCommit = commit), (chatQuestion = question)) });
+      ? (sent) => {
+          const asked = Q.ownerPushQuestion(cwd, k, { sent, transcript: p.transcript, reading, command: pushLine, held: (h) => (wordHeld = h), named: (lines) => named.push(lines), folderOf: () => c.dataFolder(), said: (line, commit, question) => ((chatLine = line), (chatCommit = commit), (chatQuestion = question)) });
           if (asked) wordHeld ??= { reading: null, waiting: false }; // push.chatWord off: only a new answer settles it
           return asked;
         }

@@ -1999,6 +1999,7 @@ module.exports = {
   proofWordCheck,
   proofWordDenyText,
   pushYesCheck,
+  pushAlone,
   newestMainTranscript,
   ownerSaidPush,
   heldLine,
