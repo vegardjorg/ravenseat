@@ -200,9 +200,9 @@ describe('setup --upgrade (runUpgrade)', () => {
       expect(fs.existsSync(path.join(dataDir(), UF.AUTO_LOCK))).toBe(false);
     });
 
-    it('acceptance 2: a conflict leaves the copy unchanged and names it with the next step', () => {
+    // Only the words: that the real merge leaves the copy unchanged is in queueUpdateNotice.test.ts (acceptance 2).
+    it('a conflict setup reports is named with the next step', () => {
       const line = auto({ steps: kept('conflicts') }) as string;
-      expect(fs.readFileSync(rulesCopy(), 'utf8')).toBe('# old rules\n');
       expect(line).toContain('CONFLICT, left unchanged: CLAUDE.queue.md');
       expect(line).toContain('scripts/.queue/setup-merge/');
       expect(line).not.toContain('\n');

@@ -86,8 +86,7 @@ function project() {
   return { root, g, data, cache, run, runAsync, writeCache, readCache, configFile };
 }
 
-// UPGRADE-AUTO-1: through the real entry. Two checks in one project, since each run is a process: the rules are in
-// upgradeFlow.test.ts.
+// UPGRADE-AUTO-1: through the real entry, with setup's real steps. The other rules are in upgradeFlow.test.ts.
 describe('setup --upgrade by itself after an update', () => {
   it('acceptance 4: a track worktree, an agent role and show never run it; the first add does, once, also with --json', () => {
     const p = project();
@@ -112,6 +111,32 @@ describe('setup --upgrade by itself after an update', () => {
     expect(first.out).not.toContain('Setup upgraded');
     expect(version()).toBe(INSTALLED);
     expect(add('A-3').error).not.toContain('Setup ');
+  }, 60_000);
+
+  it('acceptance 2: setup\'s real merge: your edit in the place the plugin changed stays as it is and is named; an unedited copy is updated', () => {
+    const p = project();
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-update-home-'));
+    temporary.push(home);
+    fs.writeFileSync(path.join(p.data, 'setup.json'), JSON.stringify({ pluginVersion: '0.0.1', settings: 'shared' }));
+    /** A project copy and the plugin text an earlier setup wrote there (its merge base, lib/setupMerge.js). */
+    const copy = (rel: string, mine: string, base: string) => {
+      for (const [file, text] of [[path.join(p.root, rel), mine], [path.join(p.data, 'setup-base', rel), base]]) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, text);
+      }
+    };
+    copy('CLAUDE.queue.md', '# my own rule\n', '# old plugin rule\n');
+    copy('docs/queue/mission-template.md', '# old plugin page\n', '# old plugin page\n');
+
+    const r = p.run(['add', '--json', JSON.stringify({ id: 'A-2', title: 'A-2', domain: 'd', mission: 'm', class: 'K' })], { CLAUDE_CONFIG_DIR: home, HOME: home, USERPROFILE: home });
+    expect(r.code).toBe(0);
+    const line = r.error.split('\n').find((l) => l.startsWith('Setup ')) ?? '';
+    expect(line).toContain('CONFLICT, left unchanged: CLAUDE.queue.md (');
+    expect(line).toContain('data/setup-merge/');
+    expect(line.split('Commit: ')[1]).not.toContain('CLAUDE.queue.md');
+    expect(fs.readFileSync(path.join(p.root, 'CLAUDE.queue.md'), 'utf8')).toBe('# my own rule\n');
+    expect(fs.readFileSync(path.join(p.data, 'setup-merge', 'CLAUDE.queue.md'), 'utf8')).toContain('<<<<<<<');
+    expect(fs.readFileSync(path.join(p.root, 'docs', 'queue', 'mission-template.md'), 'utf8')).toBe(fs.readFileSync(path.join(PLUGIN, 'docs', 'mission-template.md'), 'utf8'));
   }, 60_000);
 });
 
