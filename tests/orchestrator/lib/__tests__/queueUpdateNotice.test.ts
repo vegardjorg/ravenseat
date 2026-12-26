@@ -64,6 +64,8 @@ function project() {
   };
   delete env.CI;
   delete env.QUEUE_AGENT_ROLE;
+  // Set inside a launched track, a plugin or a helper run, where the upgrade by itself is off.
+  for (const name of ['RAVENSEAT_PLUGIN', 'RAVENSEAT_PLUGIN_CHAIN', 'RAVENSEAT_TASK_ID', 'RAVENSEAT_HELPER_RUN']) delete env[name];
   delete env.QUEUE_ROLE;
   delete env.QUEUE_HOOK;
   delete env.DISABLE_UPDATES;
@@ -119,8 +121,7 @@ describe('setup --upgrade by itself after an update', () => {
     temporary.push(home);
     const record = path.join(p.data, 'setup.json');
     const behind = () => fs.writeFileSync(record, JSON.stringify({ pluginVersion: '0.0.1', settings: 'shared' }));
-    const own = { RAVENSEAT_PLUGIN: undefined, RAVENSEAT_PLUGIN_CHAIN: undefined, RAVENSEAT_TASK_ID: undefined, RAVENSEAT_HELPER_RUN: undefined };
-    const env = { CLAUDE_CONFIG_DIR: home, HOME: home, USERPROFILE: home, ...own };
+    const env = { CLAUDE_CONFIG_DIR: home, HOME: home, USERPROFILE: home };
     const add = (id: string) => ['add', '--json', JSON.stringify({ id, title: id, domain: 'd', mission: 'm', class: 'K' })];
     const rounds = ['fill', '--only-rounds', '--scratchpad', path.join(p.data, 'scratch')];
     const cases: [string, string[], NodeJS.ProcessEnv, number][] = [

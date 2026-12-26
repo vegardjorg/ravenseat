@@ -1037,7 +1037,9 @@ describe('orchestratorBinding: who is the orchestrator', () => {
       'ravenseat pulse-check',
       'ravenseat receive T-1',
       'node scripts/orchestrator/queue.mjs resume T-2',
-      'ravenseat triage',
+      'ravenseat triage T-3 --verdict ready',
+      'ravenseat triage T-3 --plan ok',
+      'ravenseat triage --auto --execute',
     ]) {
       const call = KV.lastOrchestratorCall(line(cmd));
       expect(call, cmd).toBe(Date.parse(at));
@@ -1045,7 +1047,9 @@ describe('orchestratorBinding: who is the orchestrator', () => {
       expect(r, cmd).toMatchObject({ orchestrator: true, changed: true });
       expect(r.cursor?.session_id, cmd).toBe('s9');
     }
-    for (const cmd of ['ravenseat receives', 'ravenseat show triage']) expect(KV.lastOrchestratorCall(line(cmd)), cmd).toBeNull();
+    // The triage forms that never pulse the marker are no takeover.
+    const readOnly = ['ravenseat triage', 'ravenseat triage --auto', 'ravenseat triage T-3 --prompt --scratchpad s', 'ravenseat triage T-3 --compare'];
+    for (const cmd of ['ravenseat receives', 'ravenseat show triage', ...readOnly]) expect(KV.lastOrchestratorCall(line(cmd)), cmd).toBeNull();
   });
 
   it('a cursor with no bound session binds on any fresh call, even one older than session_id_time', () => {

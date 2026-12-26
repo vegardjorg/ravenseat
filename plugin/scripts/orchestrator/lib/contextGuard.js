@@ -142,10 +142,11 @@ function isOverridden(prompt) {
 /**
  * Commands only the orchestrator runs (they pulse the cursor). `queue.mjs cloud start` and `set` do not count.
  * HANDOVER-PRUNE-1 (verify-A item 1): pulse-check, receive, resume and triage pulse the cursor too, so they bind.
- * UPGRADE-FIX-1: `fill --only-rounds` and `pulse-check --stale` never pulse it, so they do not count.
+ * UPGRADE-FIX-1: `fill --only-rounds` and `pulse-check --stale` never pulse it, so they do not count. Of triage only the
+ * forms that record something do: --verdict, --plan and --auto --execute.
  */
 const ORCHESTRATOR_CALLS = new RegExp(
-  `(?:queue\\.mjs["']?|(?:${CLI_PATTERN})\\.mjs["']?|(?:^|[\\s;&|(])(?:${CLI_PATTERN})(?:\\.cmd)?)\\s+(?:queue\\s+)?(?:orchestrator\\s+pulse|pulse-check(?![^\\n;&|]*\\s--stale\\b)|start|fill(?![^\\n;&|]*\\s--only-rounds\\b)|receive|resume|triage)\\b`,
+  `(?:queue\\.mjs["']?|(?:${CLI_PATTERN})\\.mjs["']?|(?:^|[\\s;&|(])(?:${CLI_PATTERN})(?:\\.cmd)?)\\s+(?:queue\\s+)?(?:orchestrator\\s+pulse|pulse-check(?![^\\n;&|]*\\s--stale\\b)|start|fill(?![^\\n;&|]*\\s--only-rounds\\b)|receive|resume|triage(?=[^\\n;&|]*\\s--(?:verdict|plan|execute)\\b))\\b`,
 );
 const MENTIONS_CLI = new RegExp(`\\b(?:${CLI_PATTERN})\\b`);
 

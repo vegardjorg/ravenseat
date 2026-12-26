@@ -139,6 +139,8 @@ describe('gap_only: the HIGH and MEDIUM faults only the gap reviewer had, per ro
       row(from('reviewer-gap', 1, f('H1', { ...none, text: gapText })), from('reviewer', 1, f('H1', { file: 'src/z.ts', text: mainText }))).gap_only;
     expect(both('[A2] the order is lost', '[A2] rows come unsorted')).toBe(false);
     expect(both('[A2] the order is lost', 'A2 NOT MET: rows come unsorted')).toBe(false);
+    expect(both('[A2] the order is lost', 'A2 is NOT MET: rows come unsorted')).toBe(false);
+    expect(both('[A2] the order is lost', '[a2] rows come unsorted')).toBe(false);
     expect(both('[PHOST-1.2.1] [part HOST-1.2] no list', '[PHOST-1.2.1] missing list')).toBe(false);
     expect(both('[A2] the order is lost', '[A1] the list is missing')).toBe(true);
     expect(both('[PH.2.1] no list', '[PH.3.1] no log')).toBe(true);
