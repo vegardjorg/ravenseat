@@ -1,8 +1,33 @@
 # The work queue (`ravenseat`)
 
-The queue is a JSON file (`scripts/.queue/queue.json`, gitignored) with tasks, owner questions, projects, limits and cost
-data. It survives when the orchestrator's chat is compacted or restarted, because nothing important lives only in
-the chat. Every command is `ravenseat <command>`. `ravenseat help` prints the key commands in four groups (Get started, Daily,
+What do you want to do?
+
+| You want to | Say to Claude | Look it up |
+|---|---|---|
+| Add work | "Add to the queue: fix the trial banner for paid subscribers" | [Tasks](queue/tasks.md#from-your-words-to-the-card) |
+| Find out why something waits | "What is it waiting for?" | [When something stands still](queue/limits-and-safety.md#when-something-stands-still) |
+| Understand a result | "What ran on this change, and did it pass?" | [What green means](queue/checks-and-gates.md#what-green-means) |
+| Change a setting | "Which setting controls this, and what is it now?" | [Configuration](queue/configuration.md#configuration) |
+
+An idea for later is in the [plan register](plan-register.md), and a decision that should last is in the
+[project catalog](catalog.md).
+
+## What survives a new chat
+
+The queue is a JSON file (`scripts/.queue/queue.json`, gitignored), so it is still there when the orchestrator's chat is
+compacted or restarted. A new chat can read back:
+
+- the tasks, with their status, dependencies, files and criteria;
+- the questions to you and the answers you gave;
+- the projects, the limits and the cost data;
+- the plans, from `plans.json` in the same folder, and the design choices, from the catalog in your repo.
+
+What you only said in the chat is not in any of them. Ask Claude to save it as a task, a plan or a decision. The folder
+is on this machine only, since git ignores it.
+
+## Commands and files
+
+Every command is `ravenseat <command>`. `ravenseat help` prints the key commands in four groups (Get started, Daily,
 Owner, Orchestrator), `ravenseat help all` the full usage list (the comment at the top of `queue.mjs`, with the internal
 scripts under their own heading), and `ravenseat help <command>` one command in full (or a script's header). A mistyped
 command gets one line with the closest match: `Unknown command "shwo". Did you mean "show"? See ravenseat help.` (exit 1).

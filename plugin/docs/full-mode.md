@@ -1,8 +1,32 @@
 # Full mode
 
-Lite is the loop. Full mode is the same loop plus answers to the problems that show up once a project and its queue
-grow. Switch with `ravenseat mode full` (`ravenseat mode lite` goes back), and run `/ravenseat:setup` to fill in your checks and areas
-([first run in full mode](guide.md#first-run-in-full-mode)). The [README](https://github.com/vegardjorg/ravenseat/blob/main/README.md) has the short version.
+Is lite still working for you? Then stay there. Full mode runs the same loop and adds answers to problems that show up
+once a project and its queue grow. It is worth switching when you recognise one of these:
+
+- **Too much waits to order by hand.** You want one area finished before the next one starts. That is
+  [Focus](#half-done-features-everywhere).
+- **Some tasks are riskier than others.** A database change should be a smaller task than ordinary code, and always get
+  a reviewer. That is [task classes](#agents-skip-security-and-edge-cases).
+- **You want reviewers with different jobs.** One looks for gaps against your criteria, another at the design. Those are
+  [helper agents](#agents-skip-security-and-edge-cases).
+
+None of them? Lite already has the task queue, isolated worktrees, your checks with fix rounds, your decisions and the
+board. It also has the plan register, and one light reviewer that steps in while the project has no real checks. The
+[README](https://github.com/vegardjorg/ravenseat/blob/main/README.md) has the short version.
+
+## Switching, and going back
+
+| | To full | Back to lite |
+|---|---|---|
+| Run | `ravenseat mode full` | `ravenseat mode lite` prints what gets weaker, and changes nothing until you confirm |
+| What it writes | The `mode` key in `queue.config.json` | The same key |
+| Your tasks, plans and history | Stay | Stay |
+| What you see | The Focus and Timeline tabs, and new tasks ask for a class, a size, a value and a project | Those two tabs are gone unless your config turns them on, and a title is enough for a new task |
+| What gets stricter or softer | A changed git hook or dependency file stops the merge instead of giving a warning. The stops for open review items and wiring items are on (`reviewItems.stop`, `wiring.stop`) | Warnings again for `gitSurface` and `dependencyFiles`, and the two stops are off. A value your own config sets is kept |
+
+Switching does not set up anything else. Run `/ravenseat:setup` to fill in your checks and areas
+([first run in full mode](guide.md#first-run-in-full-mode)), choose a focus, and turn on the helper agents you want.
+Cloud sessions stay off until you turn them on.
 
 ## Lite and full side by side
 
@@ -245,5 +269,6 @@ orchestrator merges. What is left for you is what a machine should not decide al
 `/ravenseat:decide` walks the list one decision at a time, the recommendation first, and tells you what each answer
 unlocks. The board's Decisions tab shows the same list with one-click answers and undo. `ravenseat cost` shows the flow
 numbers behind this: right first time, defects after merge, and how many tasks were verified per owner intervention.
-Every change the board makes to the queue has a command behind it ([CLI parity](cli-parity.md) lists the one
-remaining gap, a draft-file export).
+You can do the same from Claude Code: [CLI parity](cli-parity.md) pairs the board actions mapped so far with their
+commands, and [Not in the tables](cli-parity.md#not-in-the-tables) names the rest, with the one known gap, a draft-file
+export.

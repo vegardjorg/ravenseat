@@ -9,6 +9,51 @@ that can be checked.
 The catalog is hand-written, short, and tracked in git in `docs/queue/catalog/`. Only the owner accepts a design
 choice. A project without the folder loses nothing: every command and check is quiet until it exists.
 
+## One decision, from the chat to the next task
+
+You settle on a 14-day trial. Next month another agent works on billing, in a new chat. This is how it finds out.
+
+1. **Say that it should last.** "Go with 14 days, and keep that as a design choice." An answer to an owner question can be
+   kept in the same step ([from an owner answer](#from-an-owner-answer-to-a-design-choice)). Claude writes a file with
+   status `proposed`:
+
+   ```markdown
+   ---
+   id: D-0001
+   title: New accounts get a 14-day trial
+   status: proposed
+   paths: ["src/billing/**"]
+   invariant: A new account gets a 14-day trial, and an existing subscription keeps its current terms.
+   ---
+   Two full weekly cycles are enough to try the habit tracker. 7 and 30 days were the alternatives.
+   ```
+
+2. **Read it, then accept it.** Is the invariant one sentence someone can check? Do the paths cover the right files?
+   Commit the file and accept it with `ravenseat catalog accept D-0001 --by owner`. Before that it is only a suggestion.
+   The accept writes its own lines in the file, so commit it once more.
+3. **The next task gets it.** A task that owns, patches or reads a file under `src/billing/` has the invariant in its
+   mission, under "Design choices that hold". The reviewer gets the same lines with the delivery
+   ([the excerpt](#the-excerpt-in-the-mission-and-the-review-package)).
+4. **Find it again.** Ask "What did we decide about the trial?", or run `ravenseat catalog find trial`.
+   `ravenseat catalog show D-0001` prints it in full.
+
+**When the decision is out of date**, say "The trial is 30 days now. Replace the old choice." Claude proposes a new entry
+with `--supersedes D-0001`. Your accept of the new one marks the old one `superseded` in the same step, and it no longer
+goes into missions. A wrong word in the title or the body can be corrected in the file. A changed invariant, path or
+check needs a new accept ([the owner lock](#the-owner-lock)).
+
+### Written down, or checked?
+
+An agent that has read a decision can still get it wrong. What you can count on depends on what you wrote:
+
+| You have | What happens | What it does not promise |
+|---|---|---|
+| A Prefer line, or a proposed choice | The agent reads it before it starts | A proposed choice binds nothing. No command checks either of them |
+| An accepted choice | The mission calls it binding, and the reviewer is told to report a break | A reviewer can miss one, and not every task has a reviewer |
+| An accepted choice with a `check` rule | `receive` runs the rule on the lines the delivery adds, and warns | It sees only what the pattern matches, in new lines. It stops a merge only with `mode: stop` and `catalog.checkStop` on ([Check rules](#check-rules)) |
+
+The rest of this page is the format and the commands.
+
 ## The folder
 
 ```
@@ -81,7 +126,7 @@ place for a helper's row.
 
 `catalog check` warns when a file in the table does not exist or does not contain the symbol.
 
-### decisions/D-0001-<slug>.md
+### `decisions/D-0001-<slug>.md`
 
 One design choice per file. The slug is lower-case letters, digits and hyphens.
 

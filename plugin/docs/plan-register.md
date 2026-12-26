@@ -1,7 +1,46 @@
 # The plan register (`ravenseat plan …`)
 
-The queue holds work that is ready to run. The plan register holds everything before that: ideas, plans,
-investigations and decisions, with priority and maturity, and links to the documents where the details live. It is
+> "Give new accounts a 14-day trial. Keep existing subscribers on their current terms. Save reminder emails for later."
+
+You've made a decision, set a boundary for the current task and saved an idea for another day. Here is where to find each
+one after you reopen the project:
+
+| What you said | Where it is kept | Find it again |
+|---|---|---|
+| New accounts get a 14-day trial | A design choice in the [project catalog](catalog.md), a file in your repo | "What did we decide about the trial?" or `ravenseat catalog find trial` |
+| Keep existing subscribers on their current terms | On the [task](queue/tasks.md), in its mission or its acceptance criteria | "What was that task told to leave alone?" or `ravenseat info <id>` |
+| Reminder emails, later | A plan entry in this register | "What did we save for later?" or `ravenseat plan show --search "reminder"` |
+
+**Each one has to be saved.** A long chat is compacted into a summary, and a new chat does not have the old one. If you
+are unsure, ask "Did you save that, and what is its id?" A decision has an id like `D-0001`, a plan one like
+`PL-REMINDER-EMAILS-1`. No id means it is only in the chat.
+
+## One plan, from idea to the next decision
+
+1. **Save the idea.** "Save reminder emails for later." It goes to the [Inbox](#inbox-quick-capture) as an idea with
+   priority `later`. No task is made and no agent starts.
+2. **Work it out when you want to.** `/ravenseat:plans` with the plan's id has Claude read the plan and the code, and tell
+   you what exists, what is missing and what it needs from you. A large plan also gets a
+   [decision section](decision-note.md): is it worth building at all?
+3. **Queue the first part.** When the plan is `ready`, say "Queue the first part of this plan". For a large plan in full
+   mode, Claude offers to start with one or two tasks.
+4. **Decide again when you have seen it.** With that offer, one question opens when the first part is done: Continue,
+   Adjust or Stop.
+
+What happens to the rest is your choice, and the two ways are easy to mix up:
+
+| | "The smallest version first" | "Keep the rest as an idea" |
+|---|---|---|
+| The rest is | Tasks in the queue, waiting on one checkpoint question | A plan entry, with no tasks |
+| When the first part is done | You are asked, and Continue lets the rest start | Nothing happens until you bring it up |
+| Good when | You expect to build it all if the first part works | You may never build it |
+
+With `plans.checkpoint` set to `off`, the smallest version works like the right-hand column.
+
+## What the register is
+
+The queue holds work that is ready to run. The plan register holds everything before that: ideas, plans and
+investigations, with priority and maturity, and links to the documents where the details live. It is
 stored in `scripts/.queue/plans.json` (gitignored) and only written through `ravenseat plan …`, with a change log and
 undo. Each write keeps the previous good copy in `plans.json.prev`; when `plans.json` does not parse, the command and
 `ravenseat doctor` stop and say how to restore that copy, and never restore it by themselves.
@@ -41,43 +80,17 @@ undo. Each write keeps the previous good copy in `plans.json.prev`; when `plans.
 
 <p align="center"><img src="../../assets/screenshots/light-32-plan-entries.jpg" alt="Plan entries on the board, with the details of the selected entry" width="800"></p>
 
-## Commands
-
-| Command | What it does |
-|---|---|
-| `plan show [--module m] [--project p] [--priority …] [--search "…"]` | List entries |
-| `plan get <id\|project\|module>` | Entries with sources, queue status and owner questions |
-| `plan new --file entry.json [--asked-in-chat]` | New entry or list of entries. `--asked-in-chat` records (`asked_in_chat: true`) that the owner questions were asked in the chat, so a priority `owner` entry gets no "owner without a linked owner question" warning and the board does not ask twice |
-| `plan edit <id…> --field name=value` / `--set '{…}'` | Change fields (`sources` is replaced as a whole list). Several ids get the same fields in one save: all or nothing, one undo |
-| `plan prioritize <id…> <now\|owner\|later\|drop>` | Set priority |
-| `plan combine <to-id> <from-id…>` | Merge entries (the others go to the archive) |
-| `plan verify <id…> --findings "…"` | Record that a plan was checked against the code (several ids: one save, all or nothing) |
-| `plan rules` | The priority rules |
-| `plan active <id>` | "Working now" marker shown on the board |
-| `plan check` | Unregistered documents, dead paths, anchors without a heading (the file exists, but the source's `anchor` finds no heading, with the same lookup as the mission; `anchor_misses` in `--json`), stale entries |
-| `plan capture "<title>" [--text "…"]` / `--file f.json` | Quick capture into the Inbox (see Inbox) |
-| `plan inbox` | The captured plans nobody has sorted yet |
-| `plan propose <id> --file f.json` | Claude's proposal for an Inbox item; applies nothing (see Inbox) |
-| `plan accept <id> [--file edits.json] --set-by owner` | The owner accepts the proposal, optionally with edits |
-| `plan decline <id> [--reason "…"] --set-by owner` | The owner drops an Inbox item |
-| `plan merge <id> --into <to-id> --set-by owner` | The owner merges an Inbox item into an existing plan |
-| any `--set-by owner` command above with `--owner-said "<your latest chat message>"` | Keeps your chat line with the change (owner_said). With `approvals.ask` off under the queueRead allow rules, the call passes without the guard's question only when the line is your latest message word for word, and only once per message |
-| `plan undo` | Undo |
-| `plan backup` | Runs the script in `planBackup` (optional; for example a private backup repo) |
-| `plan doc …` | Optional register of controlled documents (versions, revisions, links) |
-| `finding "<title>" [--detail "…"] [--task <id>] [--cause <id>] [--files a,b]` | A track reports something outside its scope as an idea (see Findings); `--cause` names the merged task it is a defect of |
-| `finding list [--all]` | The findings nobody has triaged yet (`--all`: every one) |
-| `plan edit <id> --skip-decision "<reason>"` | Record that a large plan skips its decision section (see Decide before you build) |
-| `plan shape --tasks <n> [--zones D-0001,…]` | The shape-first question for a request of n tasks, or "no question" (read-only) |
-| `plan checkpoint [--plan <id>] [--smallest] [--stage a,b] [--success "…"] [--json]` | The staging offer and the checkpoint question (see Staged queueing; read-only) |
-| `plan postcheck [--json]` | Built plans against their estimates, and the record per size (see Follow-up after building; read-only) |
-| `plan challenge <id> [--answer <file>] [--json]` | The devil's advocate brief for a plan, or with `--answer` the checked objections appended under its decision section (see Devil's advocate) |
-| `plan cleanup [--json]` | One computed verdict per entry that is not dropped, each with one line of evidence (see Cleaning up the register; read-only, queue agents may run it) |
-| `add --file task.json --plan <id> --proposed` | A task linked to a plan entry, added as a proposal that waits for your approve (see Cleaning up the register) |
-
 ## Decide before you build
 
-A light gate that asks WHETHER and HOW MUCH before a large build. None of it stops work by default.
+A light gate that asks WHETHER and HOW MUCH before a large build. None of it stops work by default. Each part has its own
+trigger, so a small plan meets none of them:
+
+| Part | When it applies |
+|---|---|
+| Shape first, one question | The work has no plan entry, and it would be more than 5 tasks or touches a sensitive zone |
+| [Decision section](decision-note.md) | The plan is size L or XL, or in a zone |
+| [Staged queueing](#staged-queueing) | The plan is size L or XL, or in a zone, or you chose "the smallest version first" |
+| [Devil's advocate](#devils-advocate), offered | You turned `plans.devilsAdvocate` on, and the plan is size XL or in a zone |
 
 - **Shape large requests first** (always on). When a request with no plan entry
   would split into more than 5 tasks, or touches an accepted [sensitive zone](catalog.md), `/add-to-queue` asks once:
@@ -211,3 +224,39 @@ and changes nothing else; `plan undo` takes it back.
    `"priority_set_by": "agent"` and a reason, and an owner question (`ravenseat question`).
 3. Plan work and building are separate: the skill `/plans` works on plans only and turns a mature plan into queue
    proposals; the queue builds.
+
+## Commands
+
+Each one starts with `ravenseat`. You can also ask Claude in your own words.
+
+| Command | What it does |
+|---|---|
+| `plan show [--module m] [--project p] [--priority …] [--search "…"]` | List entries |
+| `plan get <id\|project\|module>` | Entries with sources, queue status and owner questions |
+| `plan new --file entry.json [--asked-in-chat]` | New entry or list of entries. `--asked-in-chat` records (`asked_in_chat: true`) that the owner questions were asked in the chat, so a priority `owner` entry gets no "owner without a linked owner question" warning and the board does not ask twice |
+| `plan edit <id…> --field name=value` / `--set '{…}'` | Change fields (`sources` is replaced as a whole list). Several ids get the same fields in one save: all or nothing, one undo |
+| `plan prioritize <id…> <now\|owner\|later\|drop>` | Set priority |
+| `plan combine <to-id> <from-id…>` | Merge entries (the others go to the archive) |
+| `plan verify <id…> --findings "…"` | Record that a plan was checked against the code (several ids: one save, all or nothing) |
+| `plan rules` | The priority rules |
+| `plan active <id>` | "Working now" marker shown on the board |
+| `plan check` | Unregistered documents, dead paths, anchors without a heading (the file exists, but the source's `anchor` finds no heading, with the same lookup as the mission; `anchor_misses` in `--json`), stale entries |
+| `plan capture "<title>" [--text "…"]` / `--file f.json` | Quick capture into the Inbox (see Inbox) |
+| `plan inbox` | The captured plans nobody has sorted yet |
+| `plan propose <id> --file f.json` | Claude's proposal for an Inbox item; applies nothing (see Inbox) |
+| `plan accept <id> [--file edits.json] --set-by owner` | The owner accepts the proposal, optionally with edits |
+| `plan decline <id> [--reason "…"] --set-by owner` | The owner drops an Inbox item |
+| `plan merge <id> --into <to-id> --set-by owner` | The owner merges an Inbox item into an existing plan |
+| any `--set-by owner` command above with `--owner-said "<your latest chat message>"` | Keeps your chat line with the change (owner_said). With `approvals.ask` off under the queueRead allow rules, the call passes without the guard's question only when the line is your latest message word for word, and only once per message |
+| `plan undo` | Undo |
+| `plan backup` | Runs the script in `planBackup` (optional; for example a private backup repo) |
+| `plan doc …` | Optional register of controlled documents (versions, revisions, links) |
+| `finding "<title>" [--detail "…"] [--task <id>] [--cause <id>] [--files a,b]` | A track reports something outside its scope as an idea (see Findings); `--cause` names the merged task it is a defect of |
+| `finding list [--all]` | The findings nobody has triaged yet (`--all`: every one) |
+| `plan edit <id> --skip-decision "<reason>"` | Record that a large plan skips its decision section (see Decide before you build) |
+| `plan shape --tasks <n> [--zones D-0001,…]` | The shape-first question for a request of n tasks, or "no question" (read-only) |
+| `plan checkpoint [--plan <id>] [--smallest] [--stage a,b] [--success "…"] [--json]` | The staging offer and the checkpoint question (see Staged queueing; read-only) |
+| `plan postcheck [--json]` | Built plans against their estimates, and the record per size (see Follow-up after building; read-only) |
+| `plan challenge <id> [--answer <file>] [--json]` | The devil's advocate brief for a plan, or with `--answer` the checked objections appended under its decision section (see Devil's advocate) |
+| `plan cleanup [--json]` | One computed verdict per entry that is not dropped, each with one line of evidence (see Cleaning up the register; read-only, queue agents may run it) |
+| `add --file task.json --plan <id> --proposed` | A task linked to a plan entry, added as a proposal that waits for your approve (see Cleaning up the register) |
