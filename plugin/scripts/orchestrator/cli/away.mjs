@@ -24,6 +24,8 @@ import { spawnSync } from 'node:child_process';
 
 import { a, CLI, CONFIG, die, FOLDER, positional, read, require, val } from './context.mjs';
 
+const { OWNER_SAID } = require('./lib/ownedFilesAdd.js');
+
 const AW = require('./lib/awayMode.js');
 
 function status() {
@@ -35,13 +37,13 @@ function status() {
     const q = r?.status === 'queued' && r?.question !== true ? ' (no owner question yet)' : '';
     console.log(`  ${id.padEnd(8)} ${String(r.status).padEnd(8)} ${r.at?.slice(0, 16) ?? ''}  ${r.rule}  ${r.command}${q}`);
   }
-  if (s.open) console.log(`Answer them (${CLI} decide, or the board), then: ${CLI} away apply --by owner`);
+  if (s.open) console.log(`Answer them (${CLI} decide, or the board), then: ${CLI} away apply --by owner ${OWNER_SAID}`);
 }
 
 function apply() {
   const by = String(val('--by') ?? '').trim();
   if (!AW.isOwnerBy(by))
-    die(`away apply runs the lines the owner approved, so only the owner or the board runs it: ${CLI} away apply [ask-<n> ...] --by owner`);
+    die(`away apply runs the lines the owner approved, so only the owner or the board runs it: ${CLI} away apply [ask-<n> ...] --by owner ${OWNER_SAID}`);
   const only = positional(2, ['--by']);
   const plan = AW.applyPlan(AW.readAsks(FOLDER), read(), only);
   let failed = false;
@@ -89,7 +91,7 @@ export function cmdAway() {
     AW.writeState(FOLDER, { on: sub === 'on', by: val('--by') ?? null });
     const s = AW.summary(CONFIG, FOLDER);
     console.log(`Away ${sub}. ${s.text}.`);
-    if (sub === 'off' && s.open) console.log(`${s.open} line(s) wait for you: ${CLI} decide, then ${CLI} away apply --by owner`);
+    if (sub === 'off' && s.open) console.log(`${s.open} line(s) wait for you: ${CLI} decide, then ${CLI} away apply --by owner ${OWNER_SAID}`);
     return;
   }
   if (sub === 'apply') return apply();

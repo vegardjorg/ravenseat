@@ -1,0 +1,1 @@
+Fixed: you are not asked twice: a short yes ("yes", "as recommended") covers each question just asked once, file grants too, a fix round question goes away when its findings are fixed, and a held step prints the call that passes.

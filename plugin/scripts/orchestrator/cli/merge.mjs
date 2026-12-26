@@ -286,7 +286,7 @@ function ownerRowsStop(id, { write, queue = null }) {
     const labels = r.missing.slice(0, 3).map((x) => x.label).join('; ');
     return (
       `it relies on ${r.missing.length} owner row(s) in queue.json that no ${CLI} write recorded in the owner log (${labels}); ` +
-      `if they are yours: ${CLI} owner-log accept ${id} --by owner`
+      `if they are yours: ${CLI} owner-log accept ${id} --by owner ${require('./lib/ownedFilesAdd.js').OWNER_SAID}`
     );
   } catch (e) {
     return `the owner log could not be checked (${e?.message ?? e})`;

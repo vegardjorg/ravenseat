@@ -91,7 +91,7 @@ export function cmdUnlock() {
   console.log(`The lock on ${FOLDER}:`);
   for (const l of holderLines(state)) console.log(l);
   if (!force) {
-    console.log(`To release it: ${CLI} unlock --force --by owner. A live holder then stops at its next write.`);
+    console.log(`To release it: ${CLI} unlock --force --by owner ${require('./lib/ownedFilesAdd.js').OWNER_SAID}. A live holder then stops at its next write.`);
     return;
   }
   const running = state.tokens.some((t) => runsHere(t));

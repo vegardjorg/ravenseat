@@ -464,6 +464,8 @@ function closeAnsweredBlocks(queue, { now = new Date().toISOString() } = {}) {
     if (['done', 'cancelled', 'external'].includes(o.status)) continue;
     const open = M.openBlockOf(o);
     if (!open || (open.code !== 'track-question' && open.code !== 'owner-question')) continue;
+    // A hold set by hand (`ravenseat block`) waits for the one who set it: no question stands in for it.
+    if (open.by_hand) continue;
     // U2 (audit P0-4.2): free text the track asked beside its registered questions (unfilled) is answered only with the
     // track answer, so the block stays open for it; closed, the free-text question fell out of decide.
     if (open.code === 'track-question' && Number(open.unfilled) > 0) continue;

@@ -169,6 +169,25 @@ describe('capNotNeeded: the question goes away with the finding it asked about',
     }
   });
 
+  // OWNER-ASK-FIX-1 (FR-213): the question held a task whose findings were all fixed.
+  it.each([['resume asked', false], ['printed', true]])('a question %s is withdrawn when every finding it names is fixed, not when one was only rejected or moved', (_name, printed) => {
+    const two = (a: Any, b: Any) => [finding('security-design', a), finding('security-design', { key: 'reviewer#1:M2', code: 'M2', text: 'The refusal is too narrow.', ...b })];
+    const closed = (kind: string) => ({ status: 'closed', disposition: { kind, ref: SHA } });
+    const o = task({ review_items: two({}, {}) }) as Any;
+    const queue = queueOf(o);
+    DC.askCapQuestion(queue, o, capOf(o, { queue }), { early: printed });
+    if (printed) expect(DC.capQuestionSeen(queue, o, 'T-1.fixcap0')).toBe(true);
+    for (const [a, b] of [[closed('fixed'), {}], [closed('fixed'), closed('rejected')], [closed('fixed'), closed('task')], [closed('fixed'), closed('batch')]]) {
+      o.review_items = two(a, b);
+      expect(idle(o, queue), JSON.stringify(b)).toBe(false);
+    }
+    o.review_items = two(closed('fixed'), closed('fixed'));
+    expect(idle(o, queue)).toBe(true);
+    expect(DC.withdrawRoundQuestions(queue, o)).toEqual(['T-1.fixcap0']);
+    expect(o.waiting_on).toEqual([]);
+    expect((o.blocks as Any[]).filter((b) => !b.to)).toEqual([]);
+  });
+
   it('an early question leaves a blocker of another kind open', () => {
     const o = task({ blocks: [{ code: 'gate-red', from: REVIEW_AT }] }) as Any;
     const queue = queueOf(o);
@@ -285,6 +304,18 @@ describe('an owner-question block opened by hand keeps its own hold', () => {
     Q.resolve(queue, ['T-1.fixcap0'], { choice: '1', by: 'owner' });
     expect(openOf(o)).toMatchObject([HAND]);
     Q.resolve(queue, ['Q1'], { answer: '10', by: 'owner' });
+    expect(openOf(o)).toEqual([]);
+  });
+
+  // OWNER-ASK-FIX-1 (459): `ravenseat block` marks the hold, so no question the task waits on stands in for it.
+  it.each([['last report', true], ['resume', false]])('a marked hold stays open when every question is answered, with the round question asked by the %s', (_name, early) => {
+    const { o, queue } = held({ waiting_on: ['Q1'] }, { by_hand: true });
+    expect(Q.closeAnsweredBlocks({ ...queue, resolved: ['Q1'] })).toEqual([]);
+    DC.askCapQuestion(queue, o, DC.fixCap(o, queue, {}, { causes: ER.resumeCauses(o) }), { early });
+    Q.resolve(queue, ['T-1.fixcap0'], { choice: '1', by: 'owner' });
+    Q.resolve(queue, ['Q1'], { answer: '10', by: 'owner' });
+    expect(openOf(o)).toMatchObject([{ ...HAND, by_hand: true }]);
+    expect(M.closeBlock(o)).toMatchObject({ code: 'owner-question' });
     expect(openOf(o)).toEqual([]);
   });
 

@@ -302,7 +302,7 @@ export function fixedByOwnReviewer(o) {
   try {
     return ownFixedKeys(o, deltaReports(o.id, reviewReports(o)));
   } catch (e) {
-    console.log(`NOTE: the FIXED lines of the reviews of ${o.id} could not be read (${e?.message ?? e}); the owner is asked as if there were none.`);
+    console.error(`NOTE: the FIXED lines of the reviews of ${o.id} could not be read (${e?.message ?? e}); the owner is asked as if there were none.`);
     return [];
   }
 }
@@ -441,7 +441,7 @@ export function registerReviewItems(id, reports) {
   });
   if (deltaClosed.length && task) {
     logClosed(task, deltaClosed);
-    console.log(
+    console.error(
       `${id}: ${deltaClosed.length} review item(s) closed by a green delta review: ${deltaClosed.map((x) => `${x.key} fixed ${String(x.disposition?.ref).slice(0, 12)}`).join(', ')}.`,
     );
     dropCapQuestion(id);
@@ -453,7 +453,7 @@ export function registerReviewItems(id, reports) {
   // GF-3: with review.catchableBy on, one warning line for new H/M items without catchable_by. Never a stop.
   const FL = require('./lib/findingLine.js');
   const warn = FL.catchableOn(CONFIG) ? FL.catchableWarning(added) : null;
-  if (warn) console.log(`WARNING: ${id}: ${warn}.`);
+  if (warn) console.error(`WARNING: ${id}: ${warn}.`);
   return added;
 }
 
@@ -480,7 +480,7 @@ export function registerReviewerDanger(o) {
       else delete t.merge_danger.reviewers;
     });
   } catch (e) {
-    console.log(`WARNING: the reviewers' door and blast radius for ${o?.id} were not recorded (${e?.message ?? e}).`);
+    console.error(`WARNING: the reviewers' door and blast radius for ${o?.id} were not recorded (${e?.message ?? e}).`);
   }
 }
 
@@ -490,7 +490,7 @@ export function registerQuietly(o) {
   try {
     return registerReviewItems(o.id, reviewReports(o));
   } catch (e) {
-    console.log(
+    console.error(
       `WARNING: the review findings of ${o.id} could not be recorded as items (${e?.message ?? e}); ${CLI} merge records them again.`,
     );
     return [];
@@ -573,7 +573,7 @@ export function askCapEarly(id, { registered = false } = {}) {
   }
 }
 
-/** Takes away the early question whose findings are closed: its open blocker would hold the merge. Never stops the caller. */
+/** Takes away the question whose findings are closed (doneCheck.js capNotNeeded: one the owner saw only when they are fixed): its open blocker would hold the merge. Never stops the caller. */
 function dropCapQuestion(id) {
   try {
     const ofTask = (q) => q.tasks.find((x) => x.id === id);
@@ -602,7 +602,7 @@ function logClosed(o, items) {
     try {
       FLOG.append(null, RI.logInput(o, x, { signalReviewers }));
     } catch (e) {
-      console.log(`WARNING: ${x.key} is closed, but its finding log row was not written (${e?.message ?? e}).`);
+      console.error(`WARNING: ${x.key} is closed, but its finding log row was not written (${e?.message ?? e}).`);
     }
   }
 }

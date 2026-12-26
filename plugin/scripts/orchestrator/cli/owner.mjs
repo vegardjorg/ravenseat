@@ -332,7 +332,7 @@ function grantPrecheck(queue, sp, choice, before) {
       const q = queue.question?.[id] ?? null;
       const picked = q ? L.pickChoice(q, choice).choice : null;
       if (picked != null && (QACT.actionFor(q, picked) || QACT.grantWithoutAction(q, picked)))
-        return `Nothing resolved: ${id} is a file grant; answer it on its own (${CLI} resolve ${id} --choice ${choice} --by owner), so its files are added in the same call.`;
+        return `Nothing resolved: ${id} is a file grant; answer it on its own (${CLI} resolve ${id} --choice ${choice} --by owner ${require('./lib/ownedFilesAdd.js').OWNER_SAID}), so its files are added in the same call.`;
     }
     return null;
   }
@@ -380,7 +380,7 @@ function applyChoiceAction(queue, sp, before, choice, now) {
   const act = QACT.actionFor(before.q, picked);
   if (!act) return null;
   const by = String(val('--by') ?? '').trim();
-  const manual = `${CLI} edit ${act.task} --add-files ${act.addFiles.join(',')} --by owner`;
+  const manual = `${CLI} edit ${act.task} --add-files ${act.addFiles.join(',')} --by owner ${require('./lib/ownedFilesAdd.js').OWNER_SAID}`;
   if (before.answered)
     return { line: `ACTION ${sp}: not applied: the question was answered before, so its action is not taken (by hand: ${manual}).` };
   // AUD-B3-5 (B11): --by Owner is the owner too (the guards read --by in any case, as awayMode isOwnerBy does).
@@ -476,7 +476,7 @@ function keepAnswers(sp, { keep, answered }) {
       const w = writeProposal(draftFromAnswer(queue, q));
       console.log(
         `KEEP: proposed ${w.id} from the answer to ${q} (${w.file}). Sharpen the invariant and the paths, then ` +
-          `${CLI} catalog accept ${w.id} --by owner. Commit the file yourself.`,
+          `${CLI} catalog accept ${w.id} --by owner ${require('./lib/ownedFilesAdd.js').OWNER_SAID}. Commit the file yourself.`,
       );
       for (const e of w.errors) console.log(`  ERROR  ${e}`);
     } catch (e) {

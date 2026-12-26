@@ -1130,6 +1130,9 @@ describe('a fix round after the review (IN-10 #45, #41)', () => {
     p.reviewer('rev2', 'reviewer', `FINDINGS H=0 M=0 L=0\n${line}\nFIXED: L9 (partly)`, after(p.find().review_at, 1));
     const l = p.run(['review-item', 'A', '--json']);
     expect(l.code, l.all).toBe(0);
+    // OWNER-ASK-FIX-1: this call closes items, and says so on stderr: stdout is the JSON alone.
+    expect(JSON.parse(l.out)).toMatchObject({ id: 'A' });
+    expect(l.error).toContain('closed by a green delta review');
     const at = (code: string) => p.find().review_items?.find((x) => x.key === `reviewer#1:${code}`);
     for (const code of ['M1', 'L1', 'L2']) expect(at(code), code).toMatchObject({ status: 'closed', disposition: { kind: 'fixed', ref: fix } });
     expect(at('L9')).toMatchObject({ status: 'open', disposition: null });

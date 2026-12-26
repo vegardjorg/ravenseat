@@ -69,7 +69,7 @@
       name: 'The track asks you',
       next: (id) =>
         `Next: answer it, and a new agent gets the answer (ravenseat resume ${id} --reason context --answer "<text>"), or ravenseat set ${id} cancelled. ` +
-        `If it needs a file the task does not own: ravenseat edit ${id} --add-files <files> --by owner first (it adds, and keeps the files the task owns). A finished delivery that needs no answer can be merged.`,
+        `If it needs a file the task does not own: ravenseat edit ${id} --add-files <files> --by owner ${require('./ownedFilesAdd.js').OWNER_SAID} first (it adds, and keeps the files the task owns). A finished delivery that needs no answer can be merged.`,
     },
   };
 
@@ -268,7 +268,7 @@
       context: [
         `The branch changes ${plural(files.length, 'protected path', 'protected paths')} the task does not own, so the merge stops on ${files.length === 1 ? 'it' : 'them'}: ${files.join(', ')}.`,
         'Read the diff first. Approve adds exactly these files to the task (it keeps the files it owns); then the merge can go on.',
-        `The same command: ravenseat edit ${m.id} --add-files ${files.join(',')} --by owner`,
+        `The same command: ravenseat edit ${m.id} --add-files ${files.join(',')} --by owner ${require('./ownedFilesAdd.js').OWNER_SAID}`,
       ],
       files,
       recommendation: approve.label,

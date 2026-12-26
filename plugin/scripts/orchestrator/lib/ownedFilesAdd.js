@@ -43,12 +43,12 @@ const GUARD_NAME = /(guard|hook|permission|settings|secret|sandbox)/i;
 /**
  * ADDFILES-SECRET-NARROW-1 (owner 17.12: no new refusals beyond the irreversible): the files a track never adds to its
  * own task, by name: .env and .env.* (not .env.example), .envrc, *.pem, *.key, *.p12, *.pfx, *.jks, *.keystore, ssh keys
- * (id_rsa*, id_dsa*, id_ecdsa*, id_ed25519*), the package-manager and tool credentials files (.npmrc, .netrc, .pypirc,
+ * (id_rsa*, id_dsa*, id_ecdsa*, id_ed25519*), the package-manager and tool credentials files (.npmrc, .netrc, .pypirc, .git-credentials, .pgpass,
  * .yarnrc, .yarnrc.yml, .pnpmfile.cjs), secrets.json and credentials.json. Source and test files about secrets
  * (secret.test.ts, credentials.ts) pass.
  */
 const TRACK_SECRET_FILE =
-  /(^|\/)(\.env(\.(?!example$)[^/]+)?|\.envrc|[^/]+\.(pem|key|p12|pfx|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)[^/]*|\.npmrc|\.netrc|\.pypirc|\.yarnrc(\.yml)?|\.pnpmfile\.cjs|secrets\.json|credentials\.json)$/i;
+  /(^|\/)(\.env(\.(?!example$)[^/]+)?|\.envrc|[^/]+\.(pem|key|p12|pfx|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)[^/]*|\.npmrc|\.netrc|\.pypirc|\.git-credentials|\.pgpass|\.yarnrc(\.yml)?|\.pnpmfile\.cjs|secrets\.json|credentials\.json)$/i;
 /** A folder of hooks or agent setup anywhere in the path stays the owner's. */
 const GUARD_FOLDER = /(^|\/)(hooks|agents|\.claude|\.claude-plugin|\.github|\.husky|\.githooks)\//i;
 

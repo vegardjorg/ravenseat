@@ -279,7 +279,8 @@ describe('queue.mjs block, unblock, blockers and merge (against a temporary repo
     expect(b.code).toBe(0);
     expect(b.out).toContain('W: blocked by owner-question');
     expect(run('block', 'W', 'owner-question').out).toContain('already blocked');
-    expect(blocksOf('W')).toEqual([expect.objectContaining({ code: 'owner-question', note: 'which provider' })]);
+    // by_hand: no answer to a question closes it (OWNER-ASK-FIX-1; the rule is a unit test in fixcapEarly.test.ts).
+    expect(blocksOf('W')).toEqual([expect.objectContaining({ code: 'owner-question', note: 'which provider', by_hand: true })]);
     expect(run('unblock', 'W').out).toContain('owner-question closed');
     expect(blocksOf('W')[0].to).toBeTruthy();
     expect(run('unblock', 'W').out).toContain('no open blocker');
