@@ -1,0 +1,1 @@
+Changed: on class D and D+ the main reviewer also answers each acceptance criterion MET or NOT MET, and a large packed batch alone brings in only the main reviewer; security paths, audit fixes and risky diffs still bring in the security reviewer.

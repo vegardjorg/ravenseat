@@ -26,6 +26,9 @@
 //     word and the whole line checked with secretScan.matchLine), and the text is one line of at most 200 characters.
 //   - `catchable_by` (GF-3, optional, only on rows that name it): gate, probe, test, instruction or no (CATCHABLE),
 //     the older XR-1 words read as the value they mean (catchableOf); an unknown value refuses the row.
+//   - `gap_only` (REVIEW-MIX-1, optional, only on H and M rows from review:reviewer-gap): true when no other reviewer of
+//     the round had the same fault, false when one had. An ESTIMATE from place and criterion (lib/reviewItems.js gapOnly),
+//     kept to decide whether D and D+ still need the gap reviewer; a row without it is from before, or could not be told.
 // The class arrives as an id and is normalized by a function passed in (the taxonomy, lib/failureClasses.js), or by
 // that module when it is there, else by normalizeClassFallback: kebab-case is kept, anything else is `other`.
 //
@@ -324,7 +327,8 @@ function disposition(v) {
 /**
  * Builds and validates one row (see THE ROW in the header). Throws an Error naming the field on anything invalid.
  * @param {object} input  class, caught_by, severity, excerpt (required); stage, commit, files, line, task, round, item, cause_task,
- *   signature, disposition, fixed_by, test_added, fix, guard, class_source, confidence, time, id (optional)
+ *   signature, disposition, fixed_by, test_added, fix, guard, class_source, confidence, catchable_by, gap_only, time, id
+ *   (optional)
  * @param {{ now?: number, seq?: number, normalizeClass?: (id: string) => string,
  *   modules?: { id: string, paths: string[] }[] }} [o]
  */
@@ -382,6 +386,9 @@ function makeRow(input, { now = Date.now(), seq, normalizeClass, modules } = {})
   const fix = oneOf('fix', x.fix, FIX_KINDS, null);
   const catchable = catchableOf(x.catchable_by);
   if (catchable === undefined) throw fail('catchable_by', `must be one of ${CATCHABLE.join(', ')}`);
+  const gapOnly = x.gap_only ?? null;
+  if (gapOnly !== null && typeof gapOnly !== 'boolean') throw fail('gap_only', 'must be true or false');
+  if (gapOnly !== null && caughtBy !== 'review:reviewer-gap') throw fail('gap_only', 'is filled only from review:reviewer-gap');
 
   return {
     id,
@@ -413,6 +420,8 @@ function makeRow(input, { now = Date.now(), seq, normalizeClass, modules } = {})
     counts: x.severity !== 'L' && cls !== 'other',
     // GF-3: only when the source gave one, so a row without it is byte for byte the row from before.
     ...(catchable ? { catchable_by: catchable } : {}),
+    // REVIEW-MIX-1: only when the source could tell.
+    ...(gapOnly == null ? {} : { gap_only: gapOnly }),
   };
 }
 

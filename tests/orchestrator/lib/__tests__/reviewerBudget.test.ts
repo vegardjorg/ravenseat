@@ -66,6 +66,15 @@ describe('reviewPoints', () => {
     expect(R.reviewPoints({ o: { id: 'B' }, type: 'reviewer-gap' })).toEqual({ criteria: 0, checks: 0 });
   });
 
+  it('counts the criteria for the main reviewer on D and D+ only, and for no other reviewer', () => {
+    const points = (cls: string, type: string) => R.reviewPoints({ o: { ...o, class: cls }, type, missionText: mission }).criteria;
+    for (const cls of ['D', 'D+']) {
+      expect(points(cls, 'reviewer')).toBe(3);
+      expect(points(cls, 'reviewer-security')).toBe(0);
+    }
+    for (const cls of ['K', 'U']) expect(points(cls, 'reviewer')).toBe(0);
+  });
+
   it("leaves out the template's own delivery checklist", () => {
     const text = [mission, '## Before you deliver (checklist)', '- [ ] Changed only your owned files', '- [ ] Precheck green'].join('\n');
     expect(R.reviewPoints({ o, type: 'reviewer', missionText: text }).checks).toBe(3);
