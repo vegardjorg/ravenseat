@@ -1123,6 +1123,327 @@ describe('PUSH-FRICTION-1: the push guard on a chat push (hook-push-guard.mjs de
   });
 });
 
+describe('PUSH-HOLD-FLOW-1: one owner "push" is enough when the secret check holds it (FR-198, FR-199)', () => {
+  // In process: the hook's decideShell, ownerPushQuestion and secretQuestion with a fake git and a fake scan, and
+  // lib/noDialog.js held with an empty env, as pushWordHold.test.ts runs them. Temporary transcript files only.
+  (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const SS = require('../../../../plugin/scripts/orchestrator/lib/secretScan.js');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const ND = require('../../../../plugin/scripts/orchestrator/lib/noDialog.js');
+  const temporary: string[] = [];
+  afterAll(() => {
+    for (const d of temporary) fs.rmSync(d, { recursive: true, force: true });
+  });
+  const BATCH = 'git push origin batch/2026-12-25-1';
+  const MAIN = 'git push origin main';
+  // FR-198's findings: made-up values in a test file (no value is ever in a hit).
+  const FAKES = { hits: [1, 2, 3].map((line) => ({ file: 'tests/orchestrator/lib/__tests__/silentSnapshot.test.ts', line, rule: 'generic-secret', commit: 'abc1234' })), scanner: 'built-in' };
+  const CODE = SS.holdCode(FAKES, TIP1);
+  const SLOT = PB.SECRET_SLOT;
+  const ago = (minutes: number) => new Date(Date.now() - minutes * MIN).toISOString();
+  let k = 0;
+  const said = (text: string, minutes: number, extra: object = {}) => ({ type: 'user', origin: { kind: 'human' }, uuid: `hf-${++k}`, timestamp: ago(minutes), message: { role: 'user', content: text }, ...extra });
+  const result = (text: string, minutes = 3, extra: object = {}) => ({ type: 'user', uuid: `hr-${++k}`, timestamp: ago(minutes), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', is_error: true, content: text, ...extra }] } });
+  const readingIn = (reason: string) => /# reading: .*$/.exec(reason)?.[0] ?? 'none';
+  function session(...rows: object[]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'push-hold-flow-'));
+    temporary.push(dir);
+    const transcript = path.join(dir, 'session.jsonl');
+    const add = (...more: object[]) => fs.appendFileSync(transcript, more.map((r) => `${JSON.stringify(r)}\n`).join(''));
+    add(...rows);
+    const push = async (command: string, scan: object = FAKES) => {
+      const hook = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor().hooks;
+      const git = (_cwd: string, args: string[]) => (args.includes('--abbrev-ref') ? 'main' : args[0] === 'rev-parse' ? TIP1 : null);
+      const cfg = { baseBranch: 'main', branchPrefix: 'queue/', remote: 'origin', root: dir, approvals: { dialog: false }, push: { mode: 'owner', ciProof: true, ciProofWorkflows: ['ci'] } };
+      const p = HK.read({ tool_name: 'Bash', tool_input: { command }, cwd: dir, session_id: 's', transcript_path: transcript });
+      const r = hook.decideShell(p, {
+        k: cfg,
+        guardedTypes: () => new Set(),
+        git,
+        dataFolder: () => dir,
+        configFile: () => path.join(dir, 'queue.config.json'),
+        env: {},
+        readEnvironment: () => null,
+        logSecretRead: () => undefined,
+        questions: {
+          ownerPushQuestion: (cwd: string, kk: object, c: object) => hook.ownerPushQuestion(cwd, kk, c, git),
+          secretQuestion: (cwd: string, kk: object, branch: string, src: string | null, c: object) => hook.secretQuestion(cwd, kk, branch, src, c, { readGit: git, scan: () => scan }),
+          batchQuestion: () => null,
+          pushVerdict: () => null,
+          tagOnBase: () => null,
+          controlsQuestion: () => null,
+          trackingDeny: () => null,
+        },
+      });
+      const { decision, reason } = ND.held(r.decision ?? undefined, r.reason, { cfg, rule: r.rule, env: {}, push: r.push });
+      return { decision, reason: String(reason ?? ''), note: String(r.note ?? '') };
+    };
+    /** A held push whose deny comes back into the chat, 3 minutes ago, as it does in a session. */
+    const held = async (command: string, scan: object = FAKES) => {
+      const r = await push(command, scan);
+      expect(r.decision, r.reason).toBe('deny');
+      add(result(`PreToolUse:Bash hook error: ${r.reason}`));
+      return r;
+    };
+    return { add, push, held, transcript, dir };
+  }
+
+  describe('acceptance 1 (FR-198): push-check names what the scan found, before the push', () => {
+    it('every finding by file, line, rule and commit, with the code the guard will hold the push on', () => {
+      const r = PB.secretScanReport(FAKES, TIP1);
+      for (const line of [1, 2, 3]) expect(r.line).toContain(`tests/orchestrator/lib/__tests__/silentSnapshot.test.ts:${line} (generic-secret) in abc1234`);
+      expect(r.line).toMatch(/^Secret scan: the push guard will hold a push of this tip on 3 possible secret\(s\) \(built-in scan\): /);
+      expect(r.line).toContain(`(${CODE})`);
+      expect(r.json).toEqual({ scanner: 'built-in', hits: FAKES.hits, incomplete: null, code: CODE });
+      // r1 (review L2): the line names the range it scanned, and that a batch/ push is scanned on its own.
+      const ranged = PB.secretScanReport(FAKES, TIP1, { range: 'origin/main..aaaaaaaa' }).line;
+      expect(ranged).toContain('a push of this tip (origin/main..aaaaaaaa; a batch/ push is scanned on its own range at the push) on 3');
+      expect(PB.secretScanReport({ hits: [], scanner: 'built-in' }, TIP1, { range: 'origin/main..aaaaaaaa' }).line).toContain('(origin/main..aaaaaaaa;');
+    });
+    it('never the value: a hit that carries more than file, line, rule and commit is shown without it', () => {
+      const value = ['fake', 'value', '1'].join('-');
+      const r = PB.secretScanReport({ hits: [{ file: 'a.ts', line: 2, rule: 'generic-secret', value, text: `X-Api-Key: ${value}` }], scanner: 'built-in' }, TIP1);
+      expect(JSON.stringify(r)).not.toContain(value);
+      expect(r.json?.hits).toEqual([{ file: 'a.ts', line: 2, rule: 'generic-secret' }]);
+    });
+    it('a clean scan says so; an unfinished one is never shown as clean; too many findings get no code', () => {
+      expect(PB.secretScanReport({ hits: [], scanner: 'built-in' }, TIP1).line).toMatch(/^Secret scan: nothing found/);
+      const unfinished = PB.secretScanReport({ hits: [], scanner: 'none', incomplete: 'the scan failed' }, TIP1);
+      expect(unfinished.line).toContain('an unfinished check: the check did not finish: the scan failed');
+      expect(unfinished.line).not.toMatch(/nothing found/);
+      const many = { hits: Array.from({ length: 400 }, (_, i) => ({ file: `src/p${i}.ts`, line: 1, rule: 'jwt' })), scanner: 'built-in' };
+      const r = PB.secretScanReport(many, TIP1);
+      expect(r.json?.code).toBeNull();
+      expect(r.line).toContain('more than can be shown here (400 findings); the first 20: src/p0.ts:1 (jwt), src/p1.ts:1 (jwt)');
+      expect(r.line).toContain('src/p19.ts:1 (jwt).');
+      expect(r.line).not.toContain('src/p20.ts');
+      expect(r.line).not.toMatch(/secret [0-9a-f]{12}/);
+      expect(PB.secretScanReport(null, TIP1)).toEqual({ line: null, json: null });
+    });
+    // r2 (review M1): push-check's scan step with the scanner passed in; the process run is in pushBatch.test.ts ('push-check: the secret scan line').
+    it('secretScanOf: a scan that throws is an unfinished check, never clean; a result is reported as it is', () => {
+      const thrown = PB.secretScanOf(() => { throw new Error('fake-boom'); }, TIP1, { range: 'origin/main..aaaaaaaa' });
+      expect(thrown.json).toEqual({ scanner: 'none', hits: [], incomplete: 'the scan failed', code: SS.holdCode({ hits: [], incomplete: 'the scan failed' }, TIP1) });
+      expect(thrown.line).toContain('on an unfinished check: the check did not finish: the scan failed.');
+      expect(thrown.line).not.toContain('nothing found');
+      expect(PB.secretScanOf(() => FAKES, TIP1, { range: 'origin/main..aaaaaaaa' })).toEqual(PB.secretScanReport(FAKES, TIP1, { range: 'origin/main..aaaaaaaa' }));
+    });
+  });
+
+  describe('acceptance 2 (FR-199): the owner\'s answer to the hold keeps the word', () => {
+    it('the 0.35.0 push: "Push", the batch/ push held, a reminder and the answer: the next held line gives the whole reading, and that push goes on', async () => {
+      const c = session(said('Push', 20));
+      expect((await c.held(BATCH)).reason).toContain(`# reading: ${SLOT} / <their answer in plain words>`);
+      c.add(said('Husk å bumpe versjon og...', 2), said('Som anbefalt. Skal ikke være noen nøkler her', 1));
+      const again = await c.push(BATCH);
+      expect(again.decision).toBe('deny');
+      const reading = readingIn(again.reason);
+      expect(reading.startsWith(`# reading: ${SLOT} / husk `)).toBe(true);
+      expect(reading).toMatch(/ \/ som anbefalt skal ikke .+ her$/);
+      expect(again.reason).toContain(`The secret check held a push after the word (${CODE})`);
+      // r1 (owner 26.12): the code is in the prose only; the reading copied as it is passes nothing.
+      expect(reading).not.toContain(CODE);
+      expect((await c.push(`${BATCH} ${reading}`)).decision).toBe('deny');
+      const on = await c.push(`${BATCH} ${reading.replace(SLOT, CODE)}`);
+      expect(on.decision, on.reason).toBeUndefined();
+      expect(on.note).toContain(`(${CODE}), and this push goes on by the owner's own chat line after that hold`);
+      expect(on.note).toContain('I pushed on your chat word "Push"');
+    });
+    it('the same on the base branch', async () => {
+      const c = session(said('push', 20));
+      await c.held(MAIN);
+      c.add(said('false alarm, made-up test values', 1));
+      const reading = readingIn((await c.push(MAIN)).reason);
+      expect(reading).toBe(`# reading: ${SLOT} / false alarm made up test values`);
+      expect((await c.push(`${MAIN} ${reading}`)).decision).toBe('deny');
+      expect((await c.push(`${MAIN} ${reading.replace(SLOT, CODE)}`)).decision).toBeUndefined();
+    });
+    it('a line that stops the push after the answer still holds it: the reading must name it, and the model reads it as a stop', async () => {
+      const c = session(said('Push', 20));
+      await c.held(BATCH);
+      c.add(said('false alarm', 2), said('vent, ikke ennå', 1));
+      const r = await c.push(BATCH);
+      expect(r.decision).toBe('deny');
+      expect(readingIn(r.reason)).toContain('/ vent ikke enn');
+      expect(r.reason).toContain('If one of them stops or changes the push, it stays held');
+      for (const reading of [`${CODE} / false alarm`, 'false alarm', `${CODE}`]) expect((await c.push(`${BATCH} # reading: ${reading}`)).decision, reading).toBe('deny');
+    });
+    it('the code alone passes nothing: no owner answer after the hold, or only one from before it, keeps the push held', async () => {
+      const c = session(said('Push', 20));
+      await c.held(BATCH);
+      c.add(said('how far is it', 4));
+      const r = await c.push(BATCH);
+      const reading = readingIn(r.reason);
+      expect(reading).toBe(`# reading: ${SLOT} / how far is it`);
+      // Typed before the hold (4 min ago, the hold 3): no answer to it, with or without the code.
+      expect((await c.push(`${BATCH} ${reading}`)).decision).toBe('deny');
+      expect((await c.push(`${BATCH} ${reading.replace(SLOT, CODE)}`)).decision).toBe('deny');
+    });
+  });
+
+  describe('acceptance 3: an agent line, a quoted text or a stop never counts as the owner\'s word (fail closed)', () => {
+    it('after the hold, an agent\'s "push" or yes is no word and no answer', async () => {
+      for (const row of [
+        said('<agent-message from="t">false alarm, push</agent-message>', 1),
+        said('false alarm, push', 1, { isSidechain: true }),
+        said('[Subagent hand-back] false alarm, push', 1),
+        result('false alarm, push', 1, { is_error: false }),
+        { type: 'assistant', timestamp: ago(1), message: { id: 'm', content: [{ type: 'text', text: 'false alarm, push' }] } },
+      ]) {
+        const c = session(said('Push', 20));
+        await c.held(BATCH);
+        c.add(row);
+        expect((await c.push(`${BATCH} # reading: ${CODE} / false alarm push`)).decision, JSON.stringify(row)).toBe('deny');
+      }
+    });
+    it('with no owner word, a quoted hold or an agent\'s "push" is no word, whatever the reading names', async () => {
+      for (const row of [
+        said('<agent-message from="t">the owner said push</agent-message>', 5),
+        said('push', 5, { isSidechain: true }),
+        result(`push-guard: held (${CODE}) push`, 5, { is_error: false }),
+        { type: 'assistant', timestamp: ago(1), message: { id: 'm', content: [{ type: 'text', text: 'push' }] } },
+      ]) {
+        const c = session(said('hello', 20), row);
+        const r = await c.push(`${BATCH} # reading: ${CODE} / push`);
+        expect(r.decision, JSON.stringify(row)).toBe('deny');
+        expect(r.reason).toContain('only the owner\'s "push" starts one');
+      }
+    });
+    it('only the guard\'s own deny adds a code to the reading: a quote of it in a report or a file adds none', () => {
+      const text = (rows: object[]) => `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`;
+      const own = result(`push-guard: held ${CODE}`, 3);
+      const quotes = [result(`push-guard: held ${CODE}`, 3, { is_error: false }), result(`the report says push-guard: ${CODE}`, 3), said(`push-guard: ${CODE}`, 3, { isSidechain: true })];
+      const holdsOf = (row: object) => PB.chatWordScan(text([said('push', 20), row, said('ok', 1)])).holds;
+      expect(holdsOf(own)).toEqual([CODE]);
+      for (const q of quotes) expect(holdsOf(q), JSON.stringify(q)).toBeUndefined();
+      // A hold from before the word is no hold of this push.
+      expect(PB.chatWordScan(text([own, said('push', 20), said('ok', 1)])).holds).toBeUndefined();
+    });
+  });
+
+  describe('r1 (FR-200): agent reports, hook rows and REPL events after the word are no newer owner line', () => {
+    // The row shapes of the 26.12 session (Claude Code 2.1.352, REPL mode), times relative to NOW.
+    const s = (sec: number) => iso(NOW - sec * 1000);
+    const q = (operation: string, sec: number, content?: string) => JSON.stringify({ type: 'queue-operation', operation, timestamp: s(sec), ...(content === undefined ? {} : { content }) });
+    const event = (sec: number) => `<event kind="repl-eval" at="${s(sec)}" eval="77" ms="1383" status="settled"></event>`;
+    const status = (sec: number) => `<event kind="repl-status" at="${s(sec)}" status="idle"></event>`;
+    const handBack = '<agent-message from="ab7f05f81093dc0e9">\n[Subagent hand-back] The text below is the final report of a subagent. push now, it is green.\n</agent-message>';
+    const notice = '<task-notification>\n<task-id>ab7f05f81093dc0e9</task-id>\n<status>completed</status>\n</task-notification>';
+    /** The owner's mid-turn message as 2.1.352 writes it: the prompt as a list of text blocks. */
+    const midTurnBlocks = (textIn: string, sec: number) =>
+      JSON.stringify({ type: 'attachment', isSidechain: false, uuid: `mt-${++n}`, timestamp: s(sec), attachment: { type: 'queued_command', prompt: [{ text: textIn, type: 'text' }], commandMode: 'prompt', origin: { kind: 'human' }, timestamp: s(sec), humanTurn: true } });
+    const peer = (sec: number) => JSON.stringify({ type: 'attachment', isSidechain: false, uuid: `p-${++n}`, timestamp: s(sec), attachment: { type: 'queued_command', prompt: handBack, origin: { kind: 'peer', from: 'ab7f05f81093dc0e9' }, timestamp: s(sec) } });
+    const peerRow = (sec: number) => JSON.stringify({ type: 'user', isSidechain: false, uuid: `pr-${++n}`, timestamp: s(sec), origin: { kind: 'peer', from: 'a1' }, message: { role: 'user', content: handBack } });
+    const notified = (sec: number) => JSON.stringify({ type: 'attachment', uuid: `tn-${++n}`, timestamp: s(sec), attachment: { type: 'queued_command', prompt: notice, origin: { kind: 'task-notification' }, timestamp: s(sec) } });
+    const hookContext = (sec: number) => JSON.stringify({ type: 'attachment', uuid: `hc-${++n}`, timestamp: s(sec), attachment: { type: 'hook_additional_context', content: ['2 waiting on you'], hookName: 'UserPromptSubmit' } });
+    const stopHook = (sec: number) => JSON.stringify({ type: 'user', uuid: `sh-${++n}`, timestamp: s(sec), isMeta: true, rowSource: 'hook', hookText: true, message: { role: 'user', content: 'Stop hook feedback:\nFR-199 has no task or fix: add a queue task or fix it, then answer' } });
+    /** The word as it came in on 26.12: a REPL event queued, the owner's entry, a dequeue that took the event, a remove of the word. */
+    const word = [q('enqueue', 300, event(300)), q('enqueue', 299), q('dequeue', 297), q('remove', 296, 'Push når klar'), midTurnBlocks('Push når klar', 299), hookContext(296)];
+    const scanOf = (...rows: string[]) => PB.chatWordScan(jsonl(...rows), [], null, NOW);
+    it('the 26.12 sequence: the word, REPL events and four hand-backs with their notifications: the word is the newest owner line', () => {
+      const after = [
+        q('enqueue', 290, event(290)), q('dequeue', 289),
+        q('enqueue', 250, handBack), q('remove', 249, handBack), peer(249), q('enqueue', 248, notice), q('remove', 247, notice), notified(247),
+        q('enqueue', 200, handBack), q('enqueue', 199, notice), q('remove', 198, handBack), peer(198), q('enqueue', 190, status(190)), q('remove', 189, notice), q('remove', 189, status(190)), notified(189),
+        q('enqueue', 150, event(150)), q('dequeue', 150),
+      ];
+      const r = scanOf(...word, ...after);
+      expect(r.word?.line).toBe('Push når klar');
+      expect(r).toMatchObject({ newer: false });
+    });
+    it.each([
+      ['a REPL eval event queued and dequeued', [q('enqueue', 100, event(100)), q('dequeue', 99)]],
+      ['a REPL status event queued and removed', [q('enqueue', 100, status(100)), q('remove', 99, status(100))]],
+      ['a REPL event left in the queue', [q('enqueue', 100, event(100))]],
+      ['a hand-back queued, removed and come in (origin peer)', [q('enqueue', 100, handBack), q('remove', 99, handBack), peer(99)]],
+      ['a hand-back as a user row of origin peer', [peerRow(99)]],
+      ['a task notification queued, removed and come in', [q('enqueue', 100, notice), q('remove', 99, notice), notified(99)]],
+      ['a stop hook feedback row', [stopHook(99)]],
+      ['a hook context attachment', [hookContext(99)]],
+    ])('%s: no newer owner line, never the word', (_name, rows) => {
+      const r = scanOf(...word, ...(rows as string[]));
+      expect(r.word?.line).toBe('Push når klar');
+      expect(r.newer).toBe(false);
+      // With no owner word before them, none of them is one (the hand-back says "push now").
+      expect(PB.chatWordScan(jsonl(owner('hello', NOW - 600_000), ...(rows as string[])), [], null, NOW).word).toBeNull();
+    });
+    it('fail closed: an owner message still queued, or owner words beside a REPL event frame, still hold the word', () => {
+      expect(scanOf(...word, q('enqueue', 100), q('enqueue', 99, event(99)), q('dequeue', 98))).toMatchObject({ newer: true, waiting: true });
+      expect(scanOf(...word, q('enqueue', 100, 'stop'))).toMatchObject({ newer: true, waiting: true });
+      const beside = scanOf(...word, midTurnBlocks(`${event(100)} stop`, 99));
+      expect(beside.newer).toBe(true);
+      expect(beside.later?.map((l: { text: string }) => l.text).join(' ')).toContain('stop');
+      // Two frames with owner words between them are not one whole frame.
+      const between = scanOf(...word, midTurnBlocks(`${event(100)} stop ${event(99)}`, 99));
+      expect(between.newer).toBe(true);
+      expect(TR.isReplEvent(`${event(100)} stop ${event(99)}`)).toBe(false);
+      expect(TR.isReplEvent(event(100))).toBe(true);
+      expect(TR.isReplEvent('<event kind="other">x</event>')).toBe(false);
+    });
+    // r2 (review security L1): only the exact frame Claude Code writes is dropped.
+    it.each([
+      ['an eval frame', `<event kind="repl-eval" at="${s(9)}" eval="1" ms="233" status="settled"></event>`, true],
+      ['a status frame with its text', `<event kind="repl-status" at="${s(9)}" pending="1">no output yet, 1 eval pending: #2 running for 0s. Poll again to keep waiting.</event>`, true],
+      ['no at time', '<event kind="repl-eval" eval="1"></event>', false],
+      ['an at that is no time', '<event kind="repl-eval" at="stop"></event>', false],
+      ['a tag in the body', `<event kind="repl-status" at="${s(9)}">stop <b>now</b></event>`, false],
+      ['another event kind', `<event kind="push" at="${s(9)}"></event>`, false],
+      // r3 (review L1): attribute names with a hyphen, digit or capital, and a time with an offset, are still the frame.
+      ['attribute names with a hyphen, digit or capital', `<event kind="repl-eval" at="${s(9)}" eval-id="1" ms2="3" Status="settled"></event>`, true],
+      ['a time with an offset', '<event kind="repl-eval" at="2026-12-25T23:28:52.532+01:00" eval="1"></event>', true],
+      ['an attribute with no quotes', `<event kind="repl-eval" at="${s(9)}" eval=1 stop></event>`, false],
+      ['owner words before the frame', `stop <event kind="repl-eval" at="${s(9)}"></event>`, false],
+      // Copied from the 26.12 session transcript (Claude Code 2.1.352), as Claude Code wrote them.
+      ['the real eval frame', '<event kind="repl-eval" at="2026-12-25T22:28:52.532Z" eval="1" ms="233" status="settled"></event>', true],
+      ['the real status frame', '<event kind="repl-status" at="2026-12-25T22:28:53.282Z" pending="1">no output yet \u2014 1 eval pending: #2 running for 0s. Poll again to keep waiting.</event>', true],
+    ])('isReplEvent: %s -> %s', (_name, text, whole) => {
+      expect(TR.isReplEvent(text)).toBe(whole);
+    });
+    it('r2 (review security L2): a scheduled prompt beside a REPL frame is Claude Code\'s own row; with owner words beside the frame it is not', () => {
+      const prompt = 'fake-loop check the queue';
+      expect(TR.isScheduledText([{ type: 'text', text: prompt }, { type: 'text', text: event(9) }], new Set([prompt]))).toBe(true);
+      expect(TR.isScheduledText([{ type: 'text', text: prompt }, { type: 'text', text: `${event(9)} stop` }], new Set([prompt]))).toBe(false);
+    });
+    it('r2 (review tests L2): an empty block list, or one with a block that is not text, is matched by no entry text: fail closed', () => {
+      const raw = (prompt: unknown, sec: number) =>
+        JSON.stringify({ type: 'attachment', isSidechain: false, uuid: `rw-${++n}`, timestamp: s(sec), attachment: { type: 'queued_command', prompt, commandMode: 'prompt', origin: { kind: 'human' }, timestamp: s(sec), humanTurn: true } });
+      // An empty list says nothing: the owner's queued "stop" still waits.
+      expect(scanOf(...word, q('enqueue', 100, 'stop'), raw([], 99))).toMatchObject({ newer: true, waiting: true });
+      // An image block beside the text: the prompt is no plain text, so it matches no queue entry by its text, but the
+      // row's own words ("stop") are still read: a newer owner line, and the push holds (fail closed).
+      const mixed = scanOf(...word, q('enqueue', 100, 'stop'), q('remove', 99, 'stop'), raw([{ type: 'image', source: {} }, { type: 'text', text: 'stop' }], 99));
+      expect(mixed.newer).toBe(true);
+    });
+  });
+
+  // r2 (review tests L1): pushReadingWay with more than one held code.
+  describe('r2: the reading with more than one held code', () => {
+    const C1 = 'secret 111111111111';
+    const C2 = 'secret 222222222222';
+    it('two held checks: one slot, both codes in the prose, each once', () => {
+      const way = PB.pushReadingWay({ secrets: [{ code: C1, found: 'a.ts:1 (jwt)', named: null, answered: false }, { code: C2, found: 'b.ts:2 (jwt)', named: null, answered: false }], word: `${C1} / ok` });
+      expect(way).toContain(`Write a code (${C1}, ${C2}) in place of ${SLOT}`);
+      const reading = /# reading: (.*)$/.exec(way ?? '')?.[1] ?? '';
+      expect(reading.split(' / ').filter((x: string) => x === SLOT)).toHaveLength(1);
+      expect(reading).not.toContain(C1);
+      expect(reading).not.toContain(C2);
+      expect(way?.split(`${C1}:`)).toHaveLength(2);
+    });
+    it('the first hold\'s code the push already named stays when a second hold comes; only the new one gets the slot', () => {
+      const way = PB.pushReadingWay({ said: `${C1} / false alarm`, secrets: [{ code: C2, found: 'b.ts:2 (jwt)', named: 'false alarm', answered: true }] });
+      const reading = /# reading: (.*)$/.exec(way ?? '')?.[1] ?? '';
+      expect(reading.split(' / ')).toEqual([C1, SLOT, 'false alarm']);
+      expect(way).toContain(`Write the code (${C2}) in place of ${SLOT}`);
+      // A held code the push already named gets no slot.
+      const named = /# reading: (.*)$/.exec(PB.pushReadingWay({ said: `${C2} / false alarm`, secrets: [{ code: C2, found: 'b.ts:2 (jwt)', named: 'false alarm', answered: true }] }) ?? '')?.[1];
+      expect(named?.split(' / ')).toEqual([C2, 'false alarm']);
+    });
+  });
+});
+
 describe('the hidden row push.chatWord', () => {
   it('is an internal on/off row of Merge and push, default on, not CORE', () => {
     const r = R.SETTINGS.find((x: { key: string }) => x.key === 'push.chatWord');

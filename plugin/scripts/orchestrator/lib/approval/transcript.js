@@ -46,6 +46,21 @@ const WHOLE_REMINDER = /^\s*<system-reminder>[\s\S]*<\/system-reminder>\s*$/;
 /** r3 (H1): a row that is one system block from its first tag to its last (lib/clients/claude/entries.js, the tags). */
 const WHOLE_SYSTEM = /^\s*<(task-notification|agent-message|teammate-message)\b[^>]*>[\s\S]*<\/\1\s*>\s*$/i;
 /**
+ * PUSH-HOLD-FLOW-1 r1 (FR-200): a REPL event Claude Code queues by itself (`<event kind="repl-eval" ...>...</event>`,
+ * its enqueue, remove and dequeue rows), as a whole block with no other event tag inside: Claude Code's own, never an
+ * owner line. Read as one, it was an owner entry the input queue never gave back, so a push word "waited" for good.
+ * Owner words before or after the frame keep the block the owner's.
+ * r2 (review security L1): only the exact shape Claude Code writes: kind, then an ISO `at`, then plain name="value"
+ * attributes, and a body with no tag in it. Residual: an owner who pastes such a whole frame by hand has it dropped too;
+ * an agent cannot write an owner row, so it cannot use this to hide one.
+ * r3 (review L1): attribute names may hold a hyphen, digit or capital and the time an offset, so a newer Claude Code
+ * frame is not read as an owner line by its attribute spelling. A shape it still misses (a `<` in the body) stays an
+ * owner line: the push holds (fail closed), never goes on. Pinned on the frames of the 26.12 session (pushChatWord.test.ts).
+ */
+const WHOLE_REPL_EVENT =
+  /^\s*<event kind="repl-[a-z]+(?:-[a-z]+)*" at="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})"(?: [A-Za-z][\w-]*="[^"<>]*")*>[^<]*<\/event>\s*$/;
+const isReplEvent = (text) => typeof text === 'string' && WHOLE_REPL_EVENT.test(text);
+/**
  * r3 (M1): the away loop's prompt, the pulse-check call alone: `[Run] [`][npx] [<cli>] pulse-check --flag [value] ...[`][.]`.
  * Flags and their values only, so no owner word fits in it. FAULT-PUSH-1: the flags of cli/pulseCheck.mjs that a loop
  * can have, each with the value it takes there (a time, a number, a name) or none, so in "--agent stop" the stop is the owner's.
@@ -147,7 +162,7 @@ function blockList(content) {
  * the greedy whole match never spans two blocks), each as its words outside the system frames; null when one is BLIND.
  */
 function ownBlocks(content) {
-  const own = blockList(content).filter((b) => !WHOLE_REMINDER.test(b) && !WHOLE_SYSTEM.test(b)).map(outsideFrames);
+  const own = blockList(content).filter((b) => !WHOLE_REMINDER.test(b) && !WHOLE_SYSTEM.test(b) && !isReplEvent(b)).map(outsideFrames);
   return own.includes(BLIND) ? null : own;
 }
 
@@ -231,7 +246,8 @@ function withoutPrompts(block, scheduled) {
 
 const FRAME = /<(task-notification|agent-message|teammate-message|system-reminder)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
 /** Is a text nothing but system frames? */
-const onlyFrames = (text) => WHOLE_REMINDER.test(text) || WHOLE_SYSTEM.test(text) || !text.replace(FRAME, '').trim();
+// r2 (review security L2): a whole REPL event is a system frame here too, as in ownBlocks and pushBatch chatRowBlocks.
+const onlyFrames = (text) => WHOLE_REMINDER.test(text) || WHOLE_SYSTEM.test(text) || isReplEvent(text) || !text.replace(FRAME, '').trim();
 
 /**
  * OWNER-LINE-AGE-1: is a row nothing but `scheduled` prompts seen so far (scheduledTexts) and system frames? Then it is Claude
@@ -549,6 +565,7 @@ module.exports = {
   ownerLineOf,
   ownerTextOutsideFrames,
   isLoopRow,
+  isReplEvent,
   isScheduledText,
   ownerAnswerOf,
   ownerLineOfTranscript,

@@ -694,7 +694,9 @@ function chatRowBlocks(content) {
       : Array.isArray(content)
         ? content.filter((c) => c && c.type === 'text' && typeof c.text === 'string').map((c) => c.text)
         : [];
-  const kept = blocks.filter((b) => !WHOLE_REMINDER.test(b) && !WHOLE_SYSTEM.test(b));
+  // PUSH-HOLD-FLOW-1 r1 (FR-200): a whole REPL event block is Claude Code's own too (approval/transcript.js isReplEvent).
+  const { isReplEvent } = require('./approval/transcript.js');
+  const kept = blocks.filter((b) => !WHOLE_REMINDER.test(b) && !WHOLE_SYSTEM.test(b) && !isReplEvent(b));
   if (!kept.length) return null;
   // Fix round 7: a pure system row is dropped above (WHOLE_SYSTEM); a system tag plus owner text is an owner line (BLIND
   // below: newer than the word, never a word itself).
@@ -744,6 +746,10 @@ function namesLoopCall(content) {
 
 /** How much of an owner line the reading shows. Every line is named, however many: a count could hide a stop. */
 const READING_CUT = 80;
+/** A held secret check's code as a reading item. */
+const SECRET_CODE_ITEM = /^secret [0-9a-f]{12}$/;
+/** PUSH-HOLD-FLOW-1 r1: where a held check's code goes in the reading; the model writes the code there, never the guard. */
+const SECRET_SLOT = '<the secret code, only if the owner called that hold a false alarm>';
 const shortHash = (s, n) => require('node:crypto').createHash('sha256').update(String(s)).digest('hex').slice(0, n);
 
 /**
@@ -800,9 +806,16 @@ function pushReadingOf(command) {
  */
 function pushReadingWay({ word = null, named = null, said = null, waiting = false, secrets = [] } = {}) {
   const split = (r) => (r ? r.split(' / ') : []);
+  const isCode = (x) => SECRET_CODE_ITEM.test(x);
+  // PUSH-HOLD-FLOW-1 r1 (owner 26.12, a middle way): a held check's code is never in the reading to copy, only in the
+  // prose with its findings; the reading has SECRET_SLOT, which the model replaces with the code only when the owner
+  // called it a false alarm. A code the push's own reading already names (`said`) is the model's call made: it stays.
   // A held check's code goes out only with its findings (not in the waiting line): the row that shows it starts the hold.
-  const codes = [...readingItems(said).filter((x) => /^secret [0-9a-f]{12}$/.test(x)), ...(waiting ? [] : secrets.map((s) => s.code).filter(Boolean))];
-  const items = [...codes, ...split(word), ...split(named), ...secrets.flatMap((s) => split(s.named))];
+  const saidCodes = readingItems(said).filter(isCode);
+  const held = [...new Set([...split(word).filter(isCode), ...(waiting ? [] : secrets.map((s) => s.code).filter(Boolean))])].filter((c) => !saidCodes.includes(c));
+  const slot = waiting || !held.length ? [] : [SECRET_SLOT];
+  const items = [...saidCodes, ...slot, ...[...split(word), ...split(named), ...secrets.flatMap((s) => split(s.named))].filter((x) => !isCode(x))];
+  const replace = slot.length ? ` Write ${held.length > 1 ? 'a code' : 'the code'} (${held.join(', ')}) in place of ${SECRET_SLOT} only if the owner called that hold a false alarm (or the unfinished check fine); with no such answer, leave the slot out and the push stays held.` : '';
   // The reading stands last in the text, so it is copied as it is.
   const again = (more = []) => `run the same push again, alone on its line, ending in: # reading: ${[...new Set([...items, ...more])].join(' / ')}`;
   const read = 'Read the owner\'s lines in the chat (one with ... is longer there)';
@@ -815,13 +828,15 @@ function pushReadingWay({ word = null, named = null, said = null, waiting = fals
     return 'The secret check found more than can be shown here, so no answer in the chat can pass it. Fix the findings, or tell the owner how many there are: they can push from their own terminal.';
   if (!secrets.length) {
     if (!word) return null;
-    return `The owner wrote more after the word "push". ${read}. If one of them stops or changes the push, it stays held. If none does, ${again()}`;
+    // PUSH-HOLD-FLOW-1: a secret check held a push after the word (chatWordDecision gives its code with the lines).
+    const answer = slot.length ? ` The secret check held a push after the word (${held.join(', ')}), so one of those lines may answer it.${replace}` : '';
+    return `The owner wrote more after the word "push". ${read}.${answer} If one of them stops or changes the push, it stays held. If none does, ${again()}`;
   }
   const found = `All that the secret check found (${secrets.map((s) => `${s.code}: ${s.found}`).join('; ')}).`;
   if (secrets.every((s) => s.answered))
-    return `${found} The owner wrote in the chat after this hold. ${read}. If they have not answered it, show them all of it and wait. Only if they say that it is a false alarm (or that the unfinished check is fine), and no line stops the push, ${again()}`;
+    return `${found} The owner wrote in the chat after this hold. ${read}. If they have not answered it, show them all of it and wait.${replace} Only if they say that it is a false alarm (or that the unfinished check is fine), and no line stops the push, ${again()}`;
   return (
-    `${found} Show the owner all of it in the chat; their yes counts for this commit and these findings only. ` +
+    `${found} Show the owner all of it in the chat; their yes counts for this commit and these findings only.${replace} ` +
     `When they have answered there that it is a false alarm (or that the unfinished check is fine), ${again(['<their answer in plain words>'])}`
   );
 }
@@ -832,15 +847,27 @@ const CHAT_SCAN_MARKS = ['human', 'queue-operation', 'queued_command', 'CronCrea
 /** How the push guard's own deny starts when Claude Code writes it back as a refused tool call's result. */
 const GUARD_DENY = /^\s*(?:PreToolUse:[^\n]{0,300}?: )?(?:Held \([^)\n]*\): )?push-guard: /;
 
+/** The texts of the guard's own denies in this main session row; none for a report or a file that quotes one. */
+function guardDenyTexts(e) {
+  if (e.type !== 'user' || e.origin?.kind === 'human' || !Array.isArray(e.message?.content)) return [];
+  const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => (typeof x?.text === 'string' ? x.text : '')).join('\n') : '');
+  return e.message.content.filter((c) => c?.type === 'tool_result' && c.is_error === true).map((c) => textOf(c.content)).filter((t) => GUARD_DENY.test(t));
+}
+
 /** Is this row the guard's own deny in the main session, with `mark` in it? Not a report or a file that quotes one. */
 function showsMark(e, mark) {
-  if (e.type !== 'user' || e.origin?.kind === 'human' || !Array.isArray(e.message?.content)) return false;
-  const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => (typeof x?.text === 'string' ? x.text : '')).join('\n') : '');
-  return e.message.content.some((c) => {
-    if (c?.type !== 'tool_result' || c.is_error !== true) return false;
-    const text = textOf(c.content);
-    return GUARD_DENY.test(text) && text.includes(mark);
-  });
+  return guardDenyTexts(e).some((text) => text.includes(mark));
+}
+
+/** A held secret check's code (lib/secretScan.js holdCode) as the guard's deny shows it. */
+const SECRET_CODE = /\bsecret [0-9a-f]{12}\b/g;
+
+/**
+ * PUSH-HOLD-FLOW-1 (FR-199): the secret check codes this guard's own denies in the row show (the row of a held push).
+ * Only a code, never a grant: secretYesCheck still wants the owner's answer after that hold.
+ */
+function shownCodes(e) {
+  return [...new Set(guardDenyTexts(e).flatMap((t) => t.match(SECRET_CODE) ?? []))];
 }
 
 /**
@@ -864,7 +891,8 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
   const scheduled = new Set(earlier); // OWNER-LINE-AGE-1: the scheduled prompts seen so far; a queued row with one is no owner line
   let word = null;
   let pos = 0;
-  let since = { later: [], blind: false }; // the owner lines after the word
+  // The owner lines after the word, and (PUSH-HOLD-FLOW-1) the secret codes the guard's own denies showed after it.
+  let since = { later: [], blind: false, holds: [] };
   let hold = null; // the same after the row with holdMark
   // The input queue, as lib/approval/transcript.js ownerAnswerOf keeps it: Claude Code's own entries are marked `system`,
   // and `taken` holds the owner's entries a dequeue or remove took whose message has not come in yet.
@@ -894,7 +922,7 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
     if (words !== BLIND && isPushWord(words)) {
       const pushLine = linesOf(words).find((l) => PUSH_RE.test(l)) ?? 'push';
       word = { key: keyOf(e, line), at: String(at ?? ''), line: pushLine.slice(0, 60), pos: start };
-      since = { later: [], blind: false };
+      since = { later: [], blind: false, holds: [] };
     } else add(since, e, line, words, typed);
   };
   // FAULT-PUSH-1 r2: the one rule for a row that names the loop call (namesLoopCall), which a model may have written: it
@@ -925,7 +953,8 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
     // Only rows that can be the owner's are parsed (a long tool output is skipped unread): an owner row names "human",
     // a queued message is a queue-operation or a queued_command. A scheduled prompt's row names CronCreate or "scheduled".
     const marked = holdMark !== null && !hold && line.includes(holdMark);
-    if (!marked && !CHAT_SCAN_MARKS.some((m) => line.includes(m))) continue;
+    const denied = word !== null && line.includes('push-guard: ') && /secret [0-9a-f]{12}/.test(line);
+    if (!marked && !denied && !CHAT_SCAN_MARKS.some((m) => line.includes(m))) continue;
     let e;
     try {
       e = JSON.parse(line);
@@ -950,6 +979,7 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
       continue;
     }
     if (marked && showsMark(e, holdMark)) hold = { later: [], blind: false, at: Date.parse(e.timestamp ?? '') }; // node-safety-ok: NaN means no line counts as an answer to it
+    if (denied) for (const c of shownCodes(e)) if (!since.holds.includes(c)) since.holds.push(c);
     const meta = (x) => x.isMeta === true || x.turnOrigin === 'task_notification' || x.turnOrigin === 'scheduled';
     // A scheduled prompt that names the loop call, by its row's mark or word for word: no owner line, and neither is the
     // entry it was queued as, which may have come before anything showed the prompt as scheduled.
@@ -996,7 +1026,9 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
       // Its own queue entry, then the older ones whose dequeue was lost. A newer one is still waiting (5 ms: Claude Code
       // can stamp the enqueue row just after the message). The attachment's own time is when it was queued, the row's is
       // when it came in, which says nothing about when it was typed.
-      const prompt = typeof e.attachment.prompt === 'string' ? e.attachment.prompt : undefined;
+      // PUSH-HOLD-FLOW-1 r1: Claude Code 2.1.352 writes the prompt as a list of text blocks; its text is the queue entry's.
+      const raw = e.attachment.prompt;
+      const prompt = typeof raw === 'string' ? raw : Array.isArray(raw) && raw.length > 0 && raw.every((c) => c?.type === 'text' && typeof c.text === 'string') ? raw.map((c) => c.text).join('\n') : undefined;
       const dequeued = taken.length > 0;
       const own = takeQueued(dequeued ? taken : queued, prompt, isSystem);
       const queuedAt = Date.parse(e.attachment.timestamp ?? ''); // node-safety-ok: both uses below check it with Number.isFinite
@@ -1021,6 +1053,7 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
     word,
     newer,
     ...(word && newer ? state(since) : {}),
+    ...(word && newer && since.holds.length ? { holds: since.holds } : {}),
     ...(holdMark === null ? {} : { hold: hold ? { ...state(hold), at: hold.at } : null }),
   };
 }
@@ -1055,7 +1088,10 @@ function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), c
     const later = Array.isArray(scan.later) ? scan.later : [];
     if (scan.waiting) return { skip: false, why: 'a newer message of yours came after it that this session has not read yet', reading: pushReadingText(later), waiting: true };
     if (scan.unread || !later.length) return { skip: false, why: 'a newer message of yours came after it that the guard cannot read' };
-    if (!pushReadingCovers(reading, later)) return { skip: false, why: 'a newer message of yours came after it, and the push does not name it as read', reading: pushReadingText(later) };
+    // PUSH-HOLD-FLOW-1 (FR-199): a secret check that held a push after the word goes with the lines, so the held line
+    // names it at once. pushReadingWay shows its code in the prose only, never in the reading to copy (r1, owner 26.12).
+    const holds = Array.isArray(scan.holds) ? scan.holds.filter((c) => SECRET_CODE_ITEM.test(c)) : [];
+    if (!pushReadingCovers(reading, later)) return { skip: false, why: 'a newer message of yours came after it, and the push does not name it as read', reading: [...holds, pushReadingText(later)].join(' / ') };
     return { skip: true, word, repush: false, read: pushReadingText(later) };
   }
   return { skip: true, word, repush: false };
@@ -1451,7 +1487,67 @@ function ownerSaidPush({ cfg = {}, dir = null, transcript = null, folder = null,
   return proofWordCheck({ cfg, transcript: file, folder, timeLog, now, fsImpl }).deny === null;
 }
 
+// ---- PUSH-HOLD-FLOW-1 (FR-198): push-check runs the push guard's secret scan and names what it found ----------------
+//
+// Why (the 0.35.0 push, 2026-12-25): the scan held the batch/ push only after the owner's "push", on made-up test values,
+// so the owner had to answer twice for one push. push-check now runs the same scan (lib/secretScan.js scanPush) on what
+// a push of the base sends and prints every finding (file, line, rule, commit, never the value) with the verdict, so a
+// false alarm is seen, and can be fixed, before the push. Display only: the guard scans again at the push.
+
+/** How many findings the line names when all of them are too many to show (no code then: no yes can pass them). */
+const TOO_MANY_SHOWN = 20;
+
+/**
+ * push-check's secret scan line and JSON for a scanPush result on `tip`, or nulls when there is no result. Never the
+ * value: only file, line, rule and commit (lib/secretScan.js hitText). `range`: what was scanned, as the line names it. Pure.
+ * @returns {{ line: string|null, json: { scanner: string, hits: object[], incomplete: string|null, code: string|null }|null }}
+ */
+function secretScanReport(result, tip = null, { range = null } = {}) {
+  if (!isObject(result)) return { line: null, json: null };
+  // r1 (review L2): the range scanned, named; a batch/ push sends what no remote branch has, which the guard scans then.
+  const of = range ? ` (${range}; a batch/ push is scanned on its own range at the push)` : '';
+  const SS = require('./secretScan.js');
+  const hits = (Array.isArray(result.hits) ? result.hits : []).map((h) => ({
+    file: String(h?.file ?? '?'),
+    line: Number(h?.line) || 0,
+    rule: String(h?.rule ?? '?'),
+    ...(h?.commit ? { commit: String(h.commit) } : {}),
+  }));
+  const incomplete = result.incomplete ? String(result.incomplete) : null;
+  const scanner = String(result.scanner ?? 'none');
+  if (!hits.length && !incomplete) return { line: `Secret scan: nothing found in what a push of this tip sends${of} (${scanner} scan, the push guard's own check).`, json: { scanner, hits, incomplete, code: null } };
+  const found = SS.holdFound(result);
+  const code = found !== null && typeof tip === 'string' && tip ? SS.holdCode(result, tip) : null;
+  const what = hits.length ? `${hits.length} possible secret(s) (${scanner} scan)` : 'an unfinished check';
+  // r1 (review L1): too many for one line still names the first of them, file, line and rule.
+  const first = hits.slice(0, TOO_MANY_SHOWN).map((h) => `${h.file}:${h.line} (${h.rule})${h.commit ? ` in ${h.commit}` : ''}`).join(', ');
+  const shown = found ?? `more than can be shown here (${hits.length} findings); the first ${Math.min(TOO_MANY_SHOWN, hits.length)}: ${first}`;
+  const line =
+    `Secret scan: the push guard will hold a push of this tip${of} on ${what}: ${shown}.` +
+    (code ? ` Show the owner all of it now, with this verdict: a false alarm can be fixed first, or answered in the chat when the guard holds the push (${code}).` : ' Fix the findings first: no answer in the chat can pass this many.');
+  return { line, json: { scanner, hits, incomplete, code } };
+}
+
+/**
+ * r2 (review M1): push-check's scan step, the scanner passed in: `scan()` (push-check: lib/secretScan.js scanPush) and its
+ * report. A scan that throws is an unfinished check, never a clean one.
+ * @param {() => object} scan
+ * @param {string|null} tip
+ * @param {{ range?: string|null }} [opts]
+ */
+function secretScanOf(scan, tip, opts = {}) {
+  let result;
+  try {
+    result = scan();
+  } catch {
+    result = { hits: [], scanner: 'none', incomplete: 'the scan failed' }; // error-ignored: shown as an unfinished check, never as clean
+  }
+  return secretScanReport(result, tip, opts);
+}
+
 module.exports = {
+  secretScanReport,
+  secretScanOf,
   wordNeeded,
   proofWordCheck,
   proofWordDenyText,
@@ -1506,6 +1602,7 @@ module.exports = {
   pushReadingOf,
   pushReadingCovers,
   pushReadingWay,
+  SECRET_SLOT,
   secretYesCheck,
   chatWordDecision,
   chatWordNext,

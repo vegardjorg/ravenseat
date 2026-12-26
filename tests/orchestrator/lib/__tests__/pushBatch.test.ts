@@ -572,6 +572,42 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
   }, 240_000);
 });
 
+// PUSH-HOLD-FLOW-1 r2 (review M1): push-check as a process prints the secret scan line right after the verdict, with the
+// finding's file, line and rule and never its value, and the JSON key secret_scan. The rules: pushChatWord.test.ts.
+describe('push-check: the secret scan line', { concurrent: true, timeout: 240_000 }, () => {
+  const scanned = () => {
+    const p = project({ minTasks: 0 });
+    (p.env as Record<string, string | undefined>).QUEUE_SECRET_SCANNER = 'builtin';
+    return p;
+  };
+  const lineAfterVerdict = (out: string) => {
+    const lines = out.split(/\r?\n/);
+    const at = lines.findIndex((l) => l.startsWith('Verdict: '));
+    return at >= 0 ? lines[at + 1] : `no Verdict line in: ${out}`;
+  };
+  // e2e-ok: acceptance 1 is the line push-check prints after its verdict; only the real process run on a real git range shows it (one repo, both cases)
+  it('nothing found, then a finding: the line after the verdict names file, line, rule and the range scanned, never the value; JSON has secret_scan', async () => {
+    const p = scanned();
+    p.commit('b.txt', 'feat: b');
+    expect(lineAfterVerdict((await p.pushCheck()).out)).toMatch(/^Secret scan: nothing found in what a push of this tip sends \(origin\/main\.\.[0-9a-f]{8}; /);
+    // Built at run time, so this file holds no key the scanners know.
+    const value = ['AKIA', 'IOSFODNN7', 'FAKEKEY'].join('');
+    fs.writeFileSync(path.join(p.dir, 'k.txt'), `one\nkey ${value}\n`);
+    p.g(['add', '--', 'k.txt']);
+    p.g(['commit', '-q', '-m', 'add k.txt']);
+    const tip = p.g(['rev-parse', 'HEAD']);
+    const text = await p.pushCheck();
+    const line = lineAfterVerdict(text.out);
+    expect(line).toMatch(/^Secret scan: the push guard will hold a push of this tip \(origin\/main\.\.[0-9a-f]{8}; a batch\/ push is scanned on its own range at the push\) on 1 possible secret\(s\) \(built-in scan\): k\.txt:2 \(aws-access-key\) in [0-9a-f]{7}\./);
+    expect(line).toMatch(/\(secret [0-9a-f]{12}\)\.$/);
+    expect(text.out).not.toContain(value);
+    const json = JSON.parse((await p.pushCheck('--json')).out);
+    expect(json.secret_scan).toMatchObject({ scanner: 'built-in', incomplete: null, hits: [{ file: 'k.txt', line: 2, rule: 'aws-access-key', commit: tip.slice(0, 7) }] });
+    expect(json.secret_scan.code).toMatch(/^secret [0-9a-f]{12}$/);
+    expect(JSON.stringify(json)).not.toContain(value);
+  }, 240_000);
+});
+
 describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () => {
   it('NOT YET and READY lines, and the batch in --json', async () => {
     // LARGE is at 50 merged tasks (fixed since SETTINGS-CUT-B); the unit test above covers it.
