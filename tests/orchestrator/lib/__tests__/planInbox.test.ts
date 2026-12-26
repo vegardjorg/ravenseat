@@ -8,7 +8,7 @@
 //   - the same title twice while it still waits in the Inbox writes nothing (a double click is not two plans),
 //   - the entry is in the Inbox until it is sorted: a new priority or maturity removes the marker, `plan edit --field
 //     inbox=null` removes it, a queue task that points to it takes it out, and nobody can set the marker by hand,
-//   - the INBOX line for show --full (the count line of pulse and show: statusChange.test.ts), and the rows for `ravenseat plan inbox`,
+//   - the INBOX line for show --full (the count line of pulse and show: queueFollow.test.ts), and the rows for `ravenseat plan inbox`,
 //   - the CLI: `plan capture` on a copy in a temporary folder (creates the project general on first use, --json gives
 //     the changelog number, `plan undo` takes it back), and `plan inbox`.
 // =============================================================
