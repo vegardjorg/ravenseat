@@ -1924,6 +1924,23 @@ describe('review-item: a test commit for a reviewer-tests finding, and a before-
     fs.writeFileSync(file, JSON.stringify(q));
   };
 
+  it('REVIEW-MIX-1: a gap finding closed with --commit gets gap_only in the finding log, read against the other reviewers\' items', () => {
+    const p = project();
+    withItems(p, [
+      item('reviewer-gap#1:M1', { mark: 'fix-round' }),
+      item('reviewer-gap#1:M2', { mark: 'fix-round', line: 40 }),
+      item('reviewer#1:L1', { severity: 'L', mark: 'defer', line: 5 }),
+    ]);
+    for (const key of ['reviewer-gap#1:M1', 'reviewer-gap#1:M2']) {
+      const r = p.run(['review-item', 'A', key, '--commit', p.g(['rev-parse', 'queue/A']), '--fixed-elsewhere', 'the track commit fixes it']);
+      expect(r.code, r.all).toBe(0);
+    }
+    expect(p.findingRows().map((x) => [x.item, x.gap_only])).toEqual([
+      ['reviewer-gap#1:M1', false], // reviewer#1:L1 is 4 lines away
+      ['reviewer-gap#1:M2', true],
+    ]);
+  });
+
   it('--round 1 --commit closes a reviewer-tests finding when the commit adds a test file of the named file (FR-145)', () => {
     const p = project();
     const reviewed = { sha: p.g(['rev-parse', 'queue/A']) }; // the commit the review covered, before the test commit

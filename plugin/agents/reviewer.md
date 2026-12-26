@@ -26,6 +26,7 @@ same folder: `00-package.md` (result line, changed objects, diff stats), `diff.p
   folded parts), answer each listed ID on its own line after the FINDINGS line: `<ID> MET|NOT MET|UNCLEAR <evidence>`,
   with evidence you read yourself (file:line, a test and its assertion). The track's report is a claim, not evidence.
   Every NOT MET, also one met only in part, is a HIGH finding too, its ID first in the sentence (`[A1] ...`).
+  Folded parts follow the part rules in your prompt.
 - Read the "Assumptions" section in `trackReport.md`. An assumption that is really an architecture choice (a new
   module boundary, a pattern other modules will follow, responsibility moved between layers) or another
   hard-to-reverse choice should have been an owner question: a MEDIUM finding, "should have asked: <the choice>".
