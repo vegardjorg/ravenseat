@@ -173,6 +173,13 @@ function planCheck(check, changed) {
 }
 
 /**
+ * INSP-110: a passing test (✓ ✔) and a line that says which test file starts or is done are no error lines, though a title
+ * or a file name in them can hold "fail". RED_FILE names the file with a red test (scripts/test-run-reporter.mjs fileLine).
+ */
+const NO_ERROR = /^\s*[✓✔]|^test:guards: file (?:started|done): /;
+const RED_FILE = /^test:guards: red test in: /;
+
+/**
  * The first relevant error lines of a red check: lines that look like an error or a test failure, or point at a
  * file position (file:line); otherwise the last non-empty lines. Colors removed, paths relative to `root`.
  * @param {string} text
@@ -188,7 +195,7 @@ function errorLines(text, root, max = ERROR_LINES) {
     .filter((l) => l.trim());
   const errorish =
     /error|fail|✗|×|assert|expected|received|cannot find|unexpected|not defined|\b[A-Za-z0-9_./\\-]+\.[a-z]{1,4}[:(]\d+/i;
-  const hit = lines.filter((l) => errorish.test(l));
+  const hit = lines.filter((l) => RED_FILE.test(l) || (errorish.test(l) && !NO_ERROR.test(l)));
   const pick = hit.length ? hit.slice(0, max) : lines.slice(-max);
   return pick.map((l) => (l.length > 200 ? `${l.slice(0, 199)}…` : l));
 }
@@ -332,7 +339,7 @@ function precheckLines(r, { changedCount, base, totalSec }) {
  * inspection queue (lib/failureSignature.js fromGateRow) tells one precheck failure from another. Without it every red
  * of a check had the empty excerpt, and three different ratchets (raw queue seed, hermetic env, raw rename) counted as
  * "test-ratchets failed 5 times the same way". A header line that ends with ":" ("REPO GUARDS RED (...):") names no
- * failure and is skipped; of the rest, the first that says error or fail (node --check prints "file:1" before its
+ * failure and is skipped; of the rest, the file with a red test (RED_FILE) wins, else the first that says error or fail (node --check prints "file:1" before its
  * SyntaxError) wins, else the first of the rest, else the first line.
  * @param {{ name: string, status: string, errors?: string[] }[]} results runPrecheck's results
  * @returns {Record<string, string>|null} null when no red check has an error line
@@ -342,7 +349,7 @@ function rowErrors(results) {
   for (const x of results ?? []) {
     if (x?.status !== 'RED' || !Array.isArray(x.errors) || !x.errors.length) continue;
     const named = x.errors.filter((l) => !/:\s*$/.test(String(l)));
-    const line = named.find((l) => /error|fail|✗|×|assert/i.test(String(l))) ?? named[0] ?? x.errors[0];
+    const line = named.find((l) => RED_FILE.test(String(l))) ?? named.find((l) => /error|fail|✗|×|assert/i.test(String(l))) ?? named[0] ?? x.errors[0];
     // Review M1 (security): the row keeps a short, redacted line only, as the full gate's errors do (gates.mjs,
     // failureSignature.gateExcerpt): normalize redacts secrets first and caps the line at 200 characters.
     out[x.name] = require('./failureSignature.js').normalize(String(line));
