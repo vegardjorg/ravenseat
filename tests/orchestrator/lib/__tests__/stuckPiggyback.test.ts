@@ -276,6 +276,17 @@ describe('the sweep of orchestrator pulse (cli/pulse/act.mjs pulseSweep)', () =>
     expect(gone.seen.goneList.map((x: Any) => x.id)).toEqual(['OK', 'GATE']);
   });
 
+  it('unheld: the held tasks, their ids and the queue without them; a queue with none held is passed on as it is', async () => {
+    const { unheld } = (await import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs')) as Any;
+    const r = unheld({ ...queue, limits: { maxConcurrent: 2 } });
+    expect(r.held.map((h: Any) => h.id)).toEqual(['HELD']);
+    expect([...r.heldIds]).toEqual(['HELD']);
+    expect(list(r.queue).map((x: Any) => x.id)).toEqual(['OK', 'REPORT', 'GATE']);
+    expect(r.queue.limits).toEqual({ maxConcurrent: 2 });
+    const free = { tasks: [{ id: 'OK', status: 'running' }] };
+    expect(unheld(free).queue).toBe(free);
+  });
+
   it('the check on the back of another command (show, fill, receive) leaves a held task out too', async () => {
     const { stuckPiggyback } = (await import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs')) as Any;
     let ids: string[] = [];

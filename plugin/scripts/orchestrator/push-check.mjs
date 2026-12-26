@@ -221,8 +221,11 @@ const ciBlock = STOPS.ciBlock;
 // "push per merge waits: <why>"): one line, display only; the board's Push: line reads this verdict.
 const AUTO_PUSH_STATE = AUTO_PUSH.readStatus(dataFolder());
 const AUTO_PUSH_LINE = AUTO_PUSH.statusLineOf(AUTO_PUSH_STATE);
+// In mode per-merge only the commits no gated merge on top takes along hold the push, as for the background push itself.
+const OWN_AHEAD = SETUP.mode === 'per-merge' ? AUTO_PUSH.externalAhead({ root: K.root, folder: dataFolder(), cfg: K, from: FROM, to: TO, git }) : null;
+const OUTSIDE = OWN_AHEAD ?? { held: plan.externalOnes.length };
 const blocked = [
-  ...PB.blockedTexts({ external: plan.externalOnes.length, behind: back, from: FROM, to: TO, mode: SETUP.mode, mergeHolds }),
+  ...PB.blockedTexts({ external: OUTSIDE.held, externalWhy: OUTSIDE.why, behind: back, from: FROM, to: TO, mode: SETUP.mode, mergeHolds }),
   // JAM-2: a red CI stops the push (not the merges) until its fix task is merged or a newer run is green. PUSH-RED-1: so
   // does every other known red run in mode per-merge.
   ...STOPS.texts,
@@ -378,7 +381,7 @@ if (AS_JSON) {
   console.log(textReport().join('\n'));
 }
 // exitCode (not process.exit), so the output in a pipe is always written in full.
-process.exitCode = (plan.externalOnes.length && SETUP.mode !== 'owner') || PREPUSH.blocked ? 2 : 0;
+process.exitCode = (OUTSIDE.held && SETUP.mode !== 'owner') || PREPUSH.blocked ? 2 : 0;
 
 function textReport() {
   const out = [];
@@ -407,6 +410,11 @@ function textReport() {
       `${plan.externalOnes.length} commit(s) outside the queue go along with the next push (ravenseat external lists them).` +
         (plan.cutPoint && pushWord() ? ` To leave them out: git push ${K.remote} ${plan.cutPoint}:${K.baseBranch}` : '') +
         ' Push only when the owner has said "push". A plain yes to the one question that names this push counts too.',
+    );
+  else if (SETUP.mode === 'per-merge')
+    out.push(
+      `${plan.externalOnes.length} commit(s) outside the queue (ravenseat external lists them); ` +
+        (OUTSIDE.held ? `${OUTSIDE.held} of them hold the push, the verdict below says what for.` : 'a later merge passed its gate with them in, so they go out with it.'),
     );
   else {
     out.push('');

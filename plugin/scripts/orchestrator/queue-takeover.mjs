@@ -69,6 +69,12 @@ function git(args, cwd = GIT_ROOT) {
   }
 }
 
+/** The commits on `branch` that the base does not have, or null when git could not count them (never read as 0). */
+function commitsAhead(branch) {
+  const n = git(['rev-list', '--count', `${BASE}..${branch}`]);
+  return /^\d+$/.test(n ?? '') ? Number(n) : null;
+}
+
 // "3 h 12 min" / "14 min" from milliseconds (shared with queue.mjs).
 const age = L.ageText;
 
@@ -191,7 +197,7 @@ const activeOnes = tasks
   .map((o) => {
     const g = o.branch ?? `${K.branchPrefix}${o.id}`;
     const exists = git(['rev-parse', '-q', '--verify', g]) != null;
-    const commits = exists ? Number(git(['rev-list', '--count', `${BASE}..${g}`]) ?? 0) : 0;
+    const commits = exists ? commitsAhead(g) : 0;
     const lastIso = exists ? git(['log', '-1', '--format=%cI', g]) : null;
     const lastMs = lastIso ? NOW - Date.parse(lastIso) : null;
     const wtPath = wt.get(g);
@@ -255,7 +261,7 @@ const picked = tasks
   .map((o) => {
     const g = o.branch ?? `${K.branchPrefix}${o.id}`;
     const exists = git(['rev-parse', '-q', '--verify', `refs/heads/${g}`]) != null;
-    const commits = exists ? Number(git(['rev-list', '--count', `${BASE}..${g}`]) ?? 0) || 0 : 0;
+    const commits = exists ? commitsAhead(g) : 0;
     const lastCommit = commits > 0 ? git(['log', '-1', '--format=%cI', g]) : null;
     return {
       id: o.id,
@@ -454,7 +460,7 @@ if (AS_JSON) {
   for (const a of activeOnes) {
     out.push(
       `  ${a.id.padEnd(12)} ${a.status.padEnd(7)} ${String(a.class).padEnd(3)} ${a.migr ? 'migr' : '    '} ` +
-        `${String(a.commits).padStart(2)} commits, last ${a.last_commit}, started ${a.started}, ` +
+        `${a.commits === null ? 'commits not counted' : `${String(a.commits).padStart(2)} commits`}, last ${a.last_commit}, started ${a.started}, ` +
         `uncommitted ${a.uncommitted ?? '-'}  → ${a.assessment}`,
     );
     if (a.next_step) out.push(`    ${a.next_step}`);
@@ -467,7 +473,7 @@ if (AS_JSON) {
   for (const p of picked) {
     out.push(
       `  ${p.id.padEnd(12)} ${String(p.class).padEnd(3)} by ${p.by ?? '?'}, picked ${p.picked} ago, ` +
-        `${p.commits} commit(s)${p.last_commit ? `, last ${p.last_commit}` : ''}` +
+        `${p.commits === null ? 'commits not counted' : `${p.commits} commit(s)`}${p.last_commit ? `, last ${p.last_commit}` : ''}` +
         (p.old ? '  → OLD (over 72 h without commits; never released automatically)' : ''),
     );
   }

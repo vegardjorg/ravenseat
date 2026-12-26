@@ -129,6 +129,11 @@ function lines(text) {
     .filter((l) => l.trim());
 }
 
+/** The refusal of a file outside task `id`'s own folder: the way out is its newest root (ownRoots, last). */
+export const outsideText = ({ file, id, roots, out = false }) =>
+  `Nothing written: ${file} is outside the work folder of ${id}. Run: ${CLI} draft-result ${id} ` +
+  (out ? `without --out, or name a file in ${path.join(roots.at(-1), id)}` : `--scratchpad "${roots.at(-1)}"`);
+
 export function cmdDraftResult() {
   const withValue = ['--scratchpad', '--out', '--log', '--judgement'];
   const queue = read();
@@ -178,10 +183,7 @@ export function cmdDraftResult() {
   // --out and --scratchpad (QUEUE_SCRATCHPAD) are both held against the task's own roots, never one against the other.
   const roots = caller.any ? [] : ownRoots(o);
   if (!caller.any && !inOwnFolder(file, roots, id, isTask))
-    die(
-      `Nothing written: ${file} is outside the work folder of ${id}. Run: ${CLI} draft-result ${id} ` +
-        (outArg ? `without --out, or name a file in ${path.join(roots.at(-1), id)}` : `--scratchpad "${roots.at(-1)}"`),
-    );
+    die(outsideText({ file, id, roots, out: Boolean(outArg) }));
 
   const logs = values('--log').length ? values('--log') : [path.join(folder, 'gates.log')];
   let tests = null;

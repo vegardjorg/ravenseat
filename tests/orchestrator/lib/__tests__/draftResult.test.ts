@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { callerTask, inOwnFolder, ownRoots, trackFolder, workRootOf } from '../../../../plugin/scripts/orchestrator/cli/draftResult.mjs';
+import { callerTask, inOwnFolder, outsideText, ownRoots,trackFolder, workRootOf } from '../../../../plugin/scripts/orchestrator/cli/draftResult.mjs';
 
 const DR = require('../../../../plugin/scripts/orchestrator/lib/draftResult.js');
 
@@ -456,6 +456,14 @@ describe('callerTask and inOwnFolder', () => {
       expect(own('W')).toBe(false);
       expect(own('W-r7', 'track-result.md')).toBe(false); // a task of its own, not a fix round of W
       expect(own('W-rx', 'track-result.md')).toBe(false);
+    });
+
+    it('the refusal names the root of the current round, never an older one', () => {
+      const [old, now] = [path.join(root, 'older'), path.join(root, 'round')];
+      const text = (out: boolean) => outsideText({ file: 'x.md', id: 'W', roots: [old, now], out });
+      expect(text(false)).toMatch(/^Nothing written: x\.md is outside the work folder of W\. Run: \S.* draft-result W --scratchpad "/);
+      expect(text(false).endsWith(`--scratchpad "${now}"`)).toBe(true);
+      expect(text(true).endsWith(`without --out, or name a file in ${path.join(now, 'W')}`)).toBe(true);
     });
 
     // REVIEW-2612-REST-1: the roots come from the task, never from the --scratchpad the caller names.

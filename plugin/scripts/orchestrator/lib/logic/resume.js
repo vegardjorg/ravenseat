@@ -215,6 +215,7 @@ function assessActive({
   if (noAgent) return noAgent.prepared ? `NO AGENT (round ${noAgent.round} prepared, never started)` : 'NO AGENT';
   // A new round is prepared or working: the commits are from the earlier one, so they are not a delivery.
   if (status === 'review' && workingRound != null) return `WORKING (round ${workingRound} prepared or running, no report yet)`;
+  if (status === 'review' && commits === null) return 'UNCERTAIN (review, commits not counted)'; // git could not count them
   if (status === 'review') return commits > 0 ? 'DELIVERED (review)' : 'UNCERTAIN (review without commits)';
   if (liveRun) return `WORKING (live run: ${liveRun})`;
   if (commits > 0 && (uncommitted ?? 0) === 0 && (lastMs ?? 0) > 20 * 60_000) return 'UNCERTAIN (no report: commits, clean, quiet for 20 min)';

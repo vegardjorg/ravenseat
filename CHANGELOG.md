@@ -28,6 +28,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - With push mode per-merge, the background push, push-check and the board now hold on every known red run, also a red full run on an earlier commit with no green full or delta run on top, and on a check record that cannot be read; the reason names the run and which green run clears it. A quick run stopped only by its time budget is not red.
 - A first setup is shorter and holds together: fewer steps, a line to start a new session, questions in chat instead of a popup, no plugin paths in the copied `CLAUDE.queue.md`, an empty queue asks what to add, and a plain `ravenseat setup` records its version so later upgrades run by themselves.
 - A red precheck also shows a passing line that counts failures or errors ("1 test failed", "failed: 1", "3 errors")
+- "push tag v1 and main now?" answered with "push" covers both, the reminder offers no "as recommended" when a reviewer calls the door one-way, and push-check in per-merge mode holds only the own commits the push itself holds.
 
 ### Changed
 - Push-check shows what the secret check found (file, line, rule) before you push, and your one "push" now carries through a held secret check and through agent reports in the chat; a held secret check still passes only on your own answer that it is a false alarm.

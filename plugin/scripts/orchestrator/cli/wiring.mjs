@@ -321,6 +321,8 @@ function apply(id, itemIds) {
   let failed = 'lint is not clean';
   const check = () => {
     const lint = lintProblem({ items: applied, files });
+    // Without FIX_LINE eslint found nothing: it timed out or could not run.
+    if (lint && !lint.endsWith(FIX_LINE)) failed = 'the lint check did not finish';
     if (lint) return lint;
     failed = 'the precheck is not green';
     return precheckProblem({ items: applied, files });

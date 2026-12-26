@@ -7,7 +7,7 @@
 // the storage in follow.json and the report file are the real ones.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
+import { copyRepo, copyRepoWithWorktree } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { execFileSync, spawnSync } from 'child_process';
@@ -442,7 +442,7 @@ describe('queue.mjs show, fill and orchestrator pulse: status lines only on a ch
   const OW = require('../../../../plugin/scripts/orchestrator/lib/ownerWait.js') as { forgetQuiet: (folder: string) => boolean };
   const COUNTS = /^COUNTS: .*$/m;
   let folder = '';
-  const run = (args: string[], extra: Record<string, string> = {}) => {
+  const run = (args: string[], extra: Record<string, string | undefined> = {}, cwd = folder) => {
     const env = cleanEnvNoGit({
       QUEUE_FOLDER: folder,
       QUEUE_CONFIG: join(folder, 'queue.config.json'),
@@ -453,7 +453,7 @@ describe('queue.mjs show, fill and orchestrator pulse: status lines only on a ch
       QUEUE_HOOK: undefined,
       ...extra,
     });
-    const r = spawnSync(process.execPath, [QUEUE_MJS, ...args], { encoding: 'utf8', env, cwd: folder });
+    const r = spawnSync(process.execPath, [QUEUE_MJS, ...args], { encoding: 'utf8', env, cwd });
     return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
   };
   const pulse = () => run(['orchestrator', 'pulse', '--session', 'test']).out;
@@ -470,6 +470,40 @@ describe('queue.mjs show, fill and orchestrator pulse: status lines only on a ch
   });
   afterEach(() => rmSync(folder, { recursive: true, force: true }));
 
+  // e2e-ok: which tree a command runs in is read from its own folder at start.
+  it('a show from a track worktree prints the count every time and does not use up the one of the orchestrator', () => {
+    expect(run(['finding', 'No linter', '--project', 'app']).code).toBe(0);
+    const repo = join(folder, 'repo');
+    const tree = join(folder, 'tree');
+    copyRepoWithWorktree(repo, tree, { extraBranch: { name: 'queue/T-1', files: { 'a.txt': 'a\n' }, message: 'feat: T-1' } });
+    const here = { QUEUE_ROOT: undefined, QUEUE_GIT: repo };
+    for (let i = 0; i < 2; i++) expect(run(['show'], here, tree).out).toMatch(COUNTS);
+    expect(run(['show'], here, repo).out).toMatch(COUNTS);
+    expect(run(['show'], here, repo).out).not.toMatch(COUNTS);
+  }, 120_000);
+
+  // e2e-ok: pulse and fill are two processes that share only the file with the last printed lines.
+  it('a wait on a parked task is said by the pulse and not again by the fill after it, until it changes', () => {
+    copyRepo(folder);
+    const file = join(folder, 'queue.json');
+    const q = JSON.parse(readFileSync(file, 'utf8'));
+    const task = (id: string, more: object) => ({ id, title: id, domain: id, class: 'K', project: 'app', status: 'waiting', mission: 'm', content_min: 30, owned_files: [`${id}.js`], depends_on: [], waiting_on: [], ...more });
+    q.tasks.push(task('P-1', { parked: { by: 'owner', at: '2026-10-01T00:00:00.000Z', reason: 'later' } }), task('T-1', { depends_on: ['P-1'] }));
+    writeFileSync(file, JSON.stringify(q));
+    const said = /waits on the parked task P-1/;
+    const fill = () => run(['fill', '--scratchpad', folder]).out;
+    expect(pulse()).not.toMatch(said); // a loop that has not filled yet is low by definition
+    expect(fill()).toMatch(said);
+
+    q.tasks.push(task('T-2', { depends_on: ['P-1'] }));
+    writeFileSync(file, JSON.stringify(q));
+    expect(pulse()).toMatch(said);
+    const quiet = fill();
+    expect(quiet).not.toMatch(said);
+    expect(quiet).toMatch(/LOW PARALLELISM.* See ravenseat diagnose\./);
+  }, 120_000);
+
+  // e2e-ok: the last printed line is kept between processes.
   it('an unchanged count is printed once, a changed count and a compaction print it again; show --full has the full lines', () => {
     expect(run(['finding', 'No linter', '--project', 'app']).code).toBe(0);
     expect(pulse()).toMatch(/^COUNTS: 1 new finding \(ravenseat finding list\)$/m);
@@ -495,6 +529,7 @@ describe('queue.mjs show, fill and orchestrator pulse: status lines only on a ch
     }
   }, 120_000);
 
+  // e2e-ok: a broken file must not stop the command itself.
   it('a last state that cannot be read prints the line, and unreadable plans give no line and no error', () => {
     expect(run(['finding', 'No linter', '--project', 'app']).code).toBe(0);
     rmSync(join(folder, 'waiting-line.json'), { recursive: true, force: true });
@@ -509,6 +544,7 @@ describe('queue.mjs show, fill and orchestrator pulse: status lines only on a ch
     expect(r.out).not.toMatch(COUNTS);
   }, 120_000);
 
+  // e2e-ok: show and fill are two processes, and the start lines come from the real fill.
   it('"Focus is done" is said once by show and once by fill; the lines that start agents come in full every time', () => {
     copyRepo(folder);
     const done = /Focus "Goods" is done/;
