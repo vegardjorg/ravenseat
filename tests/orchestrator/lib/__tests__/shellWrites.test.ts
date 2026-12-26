@@ -404,6 +404,13 @@ describe('PS-READ-HOLD-1: a PowerShell read that shows variables is no write', (
     ['bash, a plain name a backtick splits', "i='rm x'; $i`d=1;`"],
     ['bash, a backtick split with a blank after it', "i='rm x'; $i`d = 1;`"],
     ['bash, a backtick right after the $', '$`env:CI=1;`'],
+    // Fix round 2 (L1): the same pair in a name with no $, in the = of its own, in a plain name and in a lead word
+    ['bash, a plain word a backtick splits', 'r`=1;echo m` f'],
+    ['bash, a backtick before a lone =', '$x `= foo; echo rm` f'],
+    ['bash, a command name a backtick splits', 'r`echo m;` f'],
+    ['bash, a lead word a backtick splits', 'ti`me; echo` f'],
+    ['bash, the same behind find -exec', 'find . -exec r`=1;echo m` f'],
+    ['PowerShell, a call in a called block', '& { $x = 1; & $x=1 file }'],
     // Fix round 1 (L1): PowerShell 7 reads &&& as && and then a call
     ['PowerShell, a call right after &&', 'git status &&&$x=1 file'],
     ['PowerShell, a call after && and a blank', 'git status && &$env:CI=1 file'],
@@ -456,7 +463,18 @@ describe('PS-READ-HOLD-1: a PowerShell read that shows variables is no write', (
   });
 
   it('an assignment after && and a value with an escape still pass', () => {
-    for (const c of ['git status && $x=1', '$x=`1; git status']) expect(finding(c), c).toBeNull();
+    for (const c of ['git status && $x=1', '$x=`1; git status', 'A=`date; echo x` npm test', 'env "A=1" npm test']) expect(finding(c), c).toBeNull();
+  });
+
+  // Fix round 2 (M1): the & calls the block, and the first statement in it is an assignment as anywhere else.
+  it.each([
+    '& { $x = 1; npm test }',
+    '& { $x=1; npm test }',
+    '& { $env:CI=1; npm test }',
+    'git status; & { $x = Get-Process; npm test }',
+    "pwsh -NoProfile -Command '& { $x = 1; npm test }'",
+  ])('an assignment first in a called block passes: %s', (command) => {
+    expect(finding(command), command).toBeNull();
   });
 
   // The hook's own decision function, imported as a library (as guardsUnparsedFlow.test.ts does), so no process starts.

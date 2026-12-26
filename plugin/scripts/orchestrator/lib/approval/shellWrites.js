@@ -157,7 +157,11 @@ function shellCommands(text) {
         }
         word().unread = true;
         // Fix round 1 (M1): bash may pair it with a later backtick, past a ; (`$en`v:CI=1;` runs $en): a split name too.
-        if (!word().text.includes('=')) word().splitName = true;
+        // Fix round 2 (L1): with such a pair the word holds a substitution in bash (r`=1;echo m` f runs rm f).
+        if (!word().text.includes('=')) {
+          word().splitName = true;
+          if (q >= 0) word().paired = true;
+        }
         word().text += text[i + 1] ?? '';
         i += 2;
         continue;
@@ -400,7 +404,7 @@ const namedOneOf = (text, set) => nameForms(text).some((f) => set.has(f));
  * escaped (PowerShell's lone backtick, Set-`Item) keeps no backtick in its text and is read by its name forms instead.
  * A $ the lexer left read ($'\x72m', bash's ANSI-C quote, which runs as rm) counts too.
  */
-const builtAtRunTime = (w) => !!w && (w.unread ? /[$%`]/.test(w.text) : w.text.includes('$'));
+const builtAtRunTime = (w) => !!w && (w.paired ? true : w.unread ? /[$%`]/.test(w.text) : w.text.includes('$'));
 
 /**
  * SHELLWRITES-ESC-CLASS-1: the bodies of the command substitutions on a raw line ($(…), <(…), >(…) and `…`), read as
@@ -645,16 +649,19 @@ function commandHead(cmd, ctx = {}) {
   const words = cmd.words.slice();
   let fed = false;
   let code = false;
+  let called = !!cmd.called;
   while (words.length) {
+    if (words[0].paired) break; // only known at run time (notPlainCommand), so no lead word and no assignment
     const t = words[0].text.toLowerCase();
     const forms = nameForms(words[0].text);
     const lead = forms.find((f) => SHELL_LEAD.has(f));
     if (lead) {
       words.shift();
+      if (lead === '{') called = false; // fix round 2 (M1): `& { $x = 1; … }` calls the block, not $x
       code = skipLeadOptions(words, lead) || code;
     } else if (/^[A-Za-z_]\w*=/.test(words[0].text) && !t.startsWith('-')) words.shift();
-    else if (words[0].text.startsWith('$') && (cmd.called || words[0].splitName)) break; // a command, never an assignment
-    else if (/^\$[\w:]+$/.test(words[0].text) && /^[-+*/]?=$/.test(words[1]?.text ?? '') && psAssigns(words[0].text, ctx)) {
+    else if (words[0].text.startsWith('$') && (called || words[0].splitName)) break; // a command, never an assignment
+    else if (/^\$[\w:]+$/.test(words[0].text) && !words[1]?.paired && /^[-+*/]?=$/.test(words[1]?.text ?? '') && psAssigns(words[0].text, ctx)) {
       words.splice(0, 2); // PowerShell's $x = Cmd …: the command is the word after the =
     } else if (PS_CONST_ASSIGN.test(words[0].text) && psAssigns(words[0].text.split('=')[0], ctx)) {
       // PWSH-ASSIGN-RED-1: PowerShell's `$x=$null` (a constant, no space) is an expression statement and runs nothing.
@@ -921,7 +928,7 @@ const SUBS_MAX = 6;
  * escapes are read (nameForms): it holds a $ (a variable, ${IFS}, $(…)), a backtick (a substitution, or a PowerShell
  * pair across a space), a glob or brace (* ? [ {), or a cmd %X%. The test builtins [ and [[ are plain.
  */
-const notPlainCommand = (w) => !/^\[\[?$/.test(w.text) && (/[$`*?[{]/.test(w.text) || (w.unread && w.text.includes('%')));
+const notPlainCommand = (w) => !!w.paired || !/^\[\[?$/.test(w.text) && (/[$`*?[{]/.test(w.text) || (w.unread && w.text.includes('%')));
 const BUILT_COMMAND = 'from the shell through a command word only known when it runs (a variable, a substitution, a backtick, a glob or a brace), which the guard cannot read';
 const BUILT_CODE = 'from the shell through code built from text (eval, Invoke-Expression, a shell that reads stdin or a script that is not literal, a git ! alias), which the guard cannot read';
 const SHELL_NAME = /^(?:(?:ba|z|da|k|c|tc|fi|a)?sh|cmd|pwsh|powershell)$/;
