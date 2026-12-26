@@ -425,7 +425,7 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
   }, 60_000);
 
   it('PPM-2 r1 M1: a red pre-push run (push.ciProof with push.prepush) sends nothing, as push-check refuses it', () => {
-    const p = setup({ mode: 'per-merge', ciProof: true, prepush: 'npm run lint', fullGateAsk: false });
+    const p = setup({ mode: 'per-merge', ciProof: true, prepush: 'npm run lint' });
     const before = p.remoteHead();
     const tip = p.commit();
     fs.writeFileSync(path.join(p.folder, 'prepush-evidence.json'), JSON.stringify({ v: 1, sha: tip, ok: false, exit: 1, command: 'npm run lint', startedAt: new Date().toISOString(), sec: 3 }));

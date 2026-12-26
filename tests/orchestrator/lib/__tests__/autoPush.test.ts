@@ -929,7 +929,7 @@ describe('Settings: push.mode per-merge', () => {
     expect(SP.pushModeChanges()).toBe(row.changes);
     expect(SP.PRODUCTION_LINE).toMatch(/every merge then goes straight to production/);
     expect(SP.changesFor(row, { productionBranch: 'main', baseBranch: 'main' })).toContain(SP.PRODUCTION_LINE);
-    const other = R.SETTINGS.find((r: { key: string }) => r.key === 'push.ownerAsk');
+    const other = R.SETTINGS.find((r: { key: string }) => r.key === 'push.chatWord');
     expect(SP.changesFor(other, { productionBranch: 'main', baseBranch: 'main' })).toBe(other.changes);
   });
 });
