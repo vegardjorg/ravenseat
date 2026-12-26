@@ -652,7 +652,8 @@ describe('queue.mjs handover, hook-after-compact and statusline.mjs (against a t
     g('commit', '-q', '-m', 'feat: a');
     seedQueue(folder, { projects: {} });
     const config = join(folder, 'queue.config.json');
-    writeFileSync(config, JSON.stringify({ baseBranch: 'main', remote: 'origin', branchPrefix: 'queue/', push: { controlsWarning: false, ciProof: true, ciProofWorkflows: ['CI'] }, gates: { full: ['node -v'] } }));
+    // A required pre-push run, so a missing full gate blocks (PUSH-HOLDS-CUT-2: it does not by itself).
+    writeFileSync(config, JSON.stringify({ baseBranch: 'main', remote: 'origin', branchPrefix: 'queue/', push: { prepush: 'npm t', controlsWarning: false, ciProof: true, ciProofWorkflows: ['CI'] }, gates: { full: ['node -v'] } }));
     const gh = join(folder, 'gh-none.mjs');
     writeFileSync(gh, "export default () => ({ code: 0, out: '[]' });\n");
     const heads = join(folder, 'heads.txt');
