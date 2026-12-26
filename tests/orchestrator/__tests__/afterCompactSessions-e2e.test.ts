@@ -19,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { cleanEnv, cleanEnvNoGit } from './helpers/runNode';
 import { project, registerTempCleanup, SCRIPTS, task } from './helpers/queueAttemptProject';
+import { seedQueue } from './helpers/seedQueue';
 
 registerTempCleanup();
 
@@ -267,7 +268,7 @@ describe('the orchestrator keeps its role after a long pause and a compaction (B
 
   it('an expired marker, a queue command and a compaction before any message: the full resume text; not for a subagent or a replaced session', () => {
     const old = Date.now() - 3 * 3_600_000;
-    fs.writeFileSync(path.join(dir, 'queue.json'), JSON.stringify({ tasks: [], limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 5 }, next_migr: 100 }));
+    seedQueue(dir);
     fs.writeFileSync(CURSOR, JSON.stringify({ session: 'queue A', updated: new Date(old).toISOString(), event: 'receive T1', session_id: 's1', session_id_time: old }));
     const s1 = transcript(true); // the tool call is written before the command runs
     run('queue.mjs', ['orchestrator', 'pulse'], undefined, dir);
