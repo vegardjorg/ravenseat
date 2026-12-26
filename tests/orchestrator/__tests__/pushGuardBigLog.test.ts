@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { copyRepo } from './fixtures/gitTemplate';
 import { cleanEnvNoGit } from './helpers/runNode';
 import { seedQueue } from './helpers/seedQueue';
 
@@ -200,3 +201,46 @@ describe('push guard: a push from a source to a new batch/ branch (HF2-PUSH A1)'
     expect(out?.permissionDecisionReason).not.toContain(AWS);
   }, 90_000);
 });
+
+// TAG-YES-1 through the real hook and real git (the rules are in lib/__tests__/pushYes.test.ts): the owner's yes lets one
+// tag push through once, and a yes about main holds once main has moved (git's own reflog).
+it('push guard: a yes to the tag question passes once; a yes about main passes while main stands, and holds after a commit', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-yes-'));
+  temporary.push(root);
+  const repo = path.join(root, 'repo');
+  const data = path.join(root, 'data');
+  fs.mkdirSync(data);
+  copyRepo(repo);
+  const g = (args: string[], env: Record<string, string> = {}) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', env: { ...cleanEnvNoGit(), ...env } });
+  g(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+  g(['tag', 'v0.35.0']);
+  // The reflog row's time is the committer's: main moved last an hour ago, before the question.
+  g(['commit', '-q', '--allow-empty', '-m', 'next'], { GIT_COMMITTER_DATE: `${Math.floor(Date.now() / 1000) - 3600} +0000` });
+  seedQueue(data, { projects: {} });
+  const configFile = path.join(root, 'queue.config.json');
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', secretScan: { enabled: false }, gates: { full: [] }, push: { controlsWarning: false, minTasks: 0, fullGateAsk: false, verdictAsk: false } }));
+  const transcript = path.join(root, 'session.jsonl');
+  const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+  let n = 0;
+  const says = (text: string, min: number) => ({ type: 'assistant', uuid: `a${++n}`, timestamp: at(min), message: { id: `m${n}`, role: 'assistant', content: [{ type: 'text', text }] } });
+  // The session answers the owner before it pushes (ownerFirst); the yes still counts.
+  const chat = (question: string) => {
+    const yes = { type: 'user', origin: { kind: 'human' }, uuid: `u${++n}`, timestamp: at(5), message: { role: 'user', content: 'Yes' } };
+    fs.appendFileSync(transcript, [says(question, 10), yes, says('I push it now.', 4)].map((r) => `${JSON.stringify(r)}\n`).join(''));
+  };
+  const env = cleanEnvNoGit({ QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: repo, QUEUE_GIT: repo, CQ_TEST_DIALOG: 'off' });
+  const push = (command: string) => {
+    const r = spawnSync(process.execPath, [HOOK], { cwd: repo, env, encoding: 'utf8', timeout: 60_000, input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: repo, session_id: 's', transcript_path: transcript }) });
+    const out = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
+    return { decision: out.permissionDecision, text: `${out.permissionDecisionReason ?? ''}${out.additionalContext ?? ''}${r.stderr}` };
+  };
+
+  chat('Create the tag v0.35.0, push the tag, publish a release?');
+  expect(push('git push origin v0.35.0')).toEqual({ decision: undefined, text: expect.stringContaining('I pushed tag v0.35.0') });
+  expect(push('git push origin v0.35.0')).toEqual({ decision: 'deny', text: expect.stringContaining('already let one push through') });
+  chat('Did you mean push of main?');
+  expect(push('git push origin main')).toEqual({ decision: undefined, text: expect.stringContaining('I pushed main') });
+  chat('Did you mean push of main?');
+  g(['commit', '-q', '--allow-empty', '-m', 'later']);
+  expect(push('git push origin main')).toEqual({ decision: 'deny', text: expect.stringContaining('the question named no commit') });
+}, 90_000);

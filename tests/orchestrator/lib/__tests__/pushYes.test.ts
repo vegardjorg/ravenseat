@@ -3,7 +3,7 @@
 // question that names the push, or a clear order of the one tag in question, lets that one push through, once.
 //
 // In process: the hook's own decideShell and ownerPushQuestion with a fake git, and lib/noDialog.js held with an empty env
-// (what a user's session sees). Temporary transcript files only; the hook process is in pushYesFlow.test.ts.
+// (what a user's session sees). Temporary transcript files only; the hook process is in pushGuardBigLog.test.ts.
 import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
