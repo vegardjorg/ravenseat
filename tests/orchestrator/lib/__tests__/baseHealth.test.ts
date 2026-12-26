@@ -229,6 +229,7 @@ describe('AUD-B2-1: {base} in the base gate commands and the recheck base', () =
   const cli = async () => (await import('../../../../plugin/scripts/orchestrator/cli/baseHealth.mjs')) as unknown as {
     runBaseGateFilled: (opts: object, base?: string | null) => { ok: boolean; failed: string | null; exit: number | null; tail: string[] };
     recheckBase: (tip: string, plan?: (tip: string) => { base?: string | null } | null) => string | null;
+    rerunBase: (entry: { base?: string | null } | undefined, tip: string, plan?: (tip: string) => { base?: string | null } | null) => string | null;
   };
   const seenBy = () => {
     const seen: string[] = [];
@@ -278,6 +279,16 @@ describe('AUD-B2-1: {base} in the base gate commands and the recheck base', () =
         throw new Error('no git');
       }),
     ).toBeNull();
+  });
+
+  // FLAKE-PUSH-1: a base the red run did not have makes the green rerun prove less than the red run tested.
+  it('the rerun has the base of the red run, none when that had none; without a recorded run the check plan base', async () => {
+    const { rerunBase } = await cli();
+    const plan = () => ({ base: T1 });
+    expect(rerunBase({ base: T2 }, T2, plan)).toBe(T2);
+    expect(rerunBase({}, T2, plan)).toBeNull();
+    expect(rerunBase({ base: null }, T2, plan)).toBeNull();
+    expect(rerunBase(undefined, T2, plan)).toBe(T1);
   });
 });
 
