@@ -717,14 +717,31 @@ const CHECKLIST_RE = /^\s*[-*]\s+\[[ xX]\]\s+\S/;
  */
 const GENERIC_CHECKLIST = /^Before you deliver\b/i;
 
+/** Class D and D+: the classes where the main reviewer checks the acceptance criteria too (REVIEW-MIX-1). */
+const mainChecksCriteria = (o) => o?.class === 'D' || o?.class === 'D+';
+/** Does this reviewer answer the acceptance criteria one by one? reviewer-gap always, the main reviewer on D and D+. */
+const checksCriteria = (o, type) => type === 'reviewer-gap' || (type === 'reviewer' && mainChecksCriteria(o));
+
 /**
- * What the reviewer has to answer point by point. criteria: reviewer-gap's acceptance lines (the criteria, the done
- * command and the folded parts' ones, as doneCheck.gapCriteriaBlock lists them); checks: the mission's checklist
- * points, for every reviewer. `missionText` is the mission as the track had it (null = no checklist counted).
+ * The criteria lines of a prompt (doneCheck.gapCriteriaBlock), [] when the reviewer is not asked or there are none.
+ * Where two reviewers answer them, both name the ID in the finding, so the finding log can tell that a NOT MET is the
+ * same one (reviewItems.js gapOnly).
+ */
+function criteriaLines(o, type, queue) {
+  const block = checksCriteria(o, type) ? require('../doneCheck.js').gapCriteriaBlock(o, queue) : null;
+  if (!block) return [];
+  return [block, ...(mainChecksCriteria(o) ? ['Start the sentence of a NOT MET finding with its ID in brackets, for example `[A1] <what is missing>`.'] : [])];
+}
+
+/**
+ * What the reviewer has to answer point by point. criteria: the acceptance lines of a reviewer that checks them
+ * (checksCriteria: the criteria, the done command and the folded parts' ones, as doneCheck.gapCriteriaBlock lists
+ * them); checks: the mission's checklist points, for every reviewer. `missionText` is the mission as the track had it
+ * (null = no checklist counted).
  */
 function reviewPoints({ o, type, queue = null, missionText = null }) {
   let criteria = 0;
-  if (type === 'reviewer-gap') {
+  if (checksCriteria(o, type)) {
     const DC = require('../doneCheck.js');
     const hasDone = (x) => (typeof x?.done_when === 'string' && x.done_when.trim() ? 1 : 0);
     criteria = DC.acceptanceList(o).length + hasDone(o);
@@ -856,8 +873,8 @@ function changedFunctionsLine(list) {
 }
 
 /**
- * The short reviewer prompt. "track <id>" in the text ties the reviewer's cost to the task. reviewer-gap also gets the
- * task's acceptance criteria and done command (doneCheck.gapCriteriaBlock), when it has any. `classes`: the failure
+ * The short reviewer prompt. "track <id>" in the text ties the reviewer's cost to the task. reviewer-gap, and on class D
+ * and D+ the main reviewer, also get the task's acceptance criteria and done command (criteriaLines). `classes`: the failure
  * classes to list (lib/failureClasses.js); by default the project's own (docs/queue/failure-classes.json), else the core.
  * `missionText`: the track's mission, for its checklist points in the answer budget (reviewerBudget). `diff`: on a
  * delta review, the delta's diff, for the functions the round changed (changedFunctions).
@@ -888,9 +905,9 @@ function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = 
     ...(type === 'reviewer-security' ? [`The web security checkpoints file: ${WEB_CHECKPOINTS}`] : []),
     // REVIEW-BUDGET-1: on a delta review, the functions the round's commits changed (from the delta's diff hunks).
     ...(delta ? [changedFunctionsLine(changedFunctions(diff))].filter(Boolean) : []),
-    // reviewer-gap also gets the fixed criteria and the done command (lib/doneCheck.js), one verdict line per criterion.
-    // FOLD-2b: with the queue, the host's folded parts' criteria too (P<part>.n lines).
-    ...(type === 'reviewer-gap' ? [require('../doneCheck.js').gapCriteriaBlock(o, queue)].filter(Boolean) : []),
+    // The fixed criteria and the done command, one verdict line per criterion: reviewer-gap, and the main reviewer on D
+    // and D+ (REVIEW-MIX-1). FOLD-2b: with the queue, the host's folded parts' criteria too (P<part>.n lines).
+    ...criteriaLines(o, type, queue),
     // The main reviewer checks the track's door and blast radius (MS-1) and writes its own call; a difference is shown
     // to the owner, never resolved by code, and it is no finding by itself. door false (mergeDanger.show off,
     // lib/doorShow.js): the sentence is left out and one line says so, since the reviewer agent files ask by default.

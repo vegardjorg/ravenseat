@@ -1253,6 +1253,40 @@ function gateLines(id, gate, { cli = 'ravenseat', step = 'merge' } = {}) {
   ];
 }
 
+/** How far apart (lines, same file) two reviewers' findings of one round may point and still count as the same fault. */
+const NEAR_LINES = 10;
+/**
+ * The criteria a finding's text names: `[A2]`, `[PH.2.1]`, or `A2 NOT MET` (doneCheck.js gapCriteriaBlock has the IDs).
+ * Upper case, so the two reviewers' spelling does not matter.
+ */
+function criteriaNamed(text) {
+  const ids = String(text ?? '').matchAll(/\[(A\d+|D|P[^\]\s]+\.(?:\d+|D))\]|(?:^|[\s(])(A\d+|D|P\S+\.(?:\d+|D)):?\s+(?:is\s+)?NOT MET\b/gi);
+  return new Set([...ids].map((m) => (m[1] ?? m[2]).toUpperCase()));
+}
+
+/**
+ * REVIEW-MIX-1: did only reviewer-gap have this fault in its round? For its H and M items, else null (also when a finding
+ * of the round could not be read, so nothing tells). false when another reviewer type has, in the same round:
+ *   - a finding that joined this item (`also`, mergeItems), or
+ *   - a finding of any severity in the same file at most NEAR_LINES away, or
+ *   - a finding that names the same criterion, wherever it points (a NOT MET both raise).
+ * An ESTIMATE: the same fault described at two places counts as gap-only, and two faults close together do not. It reads
+ * the items on the task, so a reviewer that has not reported yet is not seen.
+ * @param {object} o the task (review_items) @param {object} x the item
+ * @returns {boolean|null}
+ */
+function gapOnly(o, x) {
+  if (x?.reviewer !== 'reviewer-gap' || !['H', 'M'].includes(x.severity) || !Number.isInteger(x.round) || x.invalid) return null;
+  if ((x.also ?? []).some((k) => !String(k).startsWith(`${x.reviewer}#`))) return false;
+  const others = (Array.isArray(o?.review_items) ? o.review_items : []).filter((y) => y?.reviewer !== x.reviewer && y?.round === x.round);
+  const named = criteriaNamed(x.text);
+  const same = (y) =>
+    (x.file && y.file && x.line != null && y.line != null && placeOf(x.file) === placeOf(y.file) && Math.abs(x.line - y.line) <= NEAR_LINES) ||
+    [...criteriaNamed(y.text)].some((id) => named.has(id));
+  if (others.some((y) => !y.invalid && same(y))) return false;
+  return others.some((y) => y.invalid) ? null : true;
+}
+
 /**
  * The finding log input for a closed item (lib/findingLog.js append). Review is the source, so item and round are set;
  * `counts` is derived there (false for L and for other).
@@ -1265,6 +1299,7 @@ function logInput(o, x, { signalReviewers = null } = {}) {
   const hits = Array.isArray(o?.review_signals?.hits) ? o.review_signals.hits : [];
   const map = signalReviewers && typeof signalReviewers === 'object' ? signalReviewers : {};
   const signals = hits.filter((s) => typeof s === 'string' && map[s] === x.reviewer);
+  const onlyGap = gapOnly(o, x);
   return {
     rule_hints: { signals },
     caught_by: `review:${x.reviewer}`,
@@ -1281,6 +1316,7 @@ function logInput(o, x, { signalReviewers = null } = {}) {
     item: x.key,
     disposition: x.disposition,
     ...(x.catchable_by ? { catchable_by: x.catchable_by } : {}),
+    ...(onlyGap === null ? {} : { gap_only: onlyGap }),
   };
 }
 

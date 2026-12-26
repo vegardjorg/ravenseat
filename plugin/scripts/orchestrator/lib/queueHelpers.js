@@ -292,6 +292,19 @@ const RAISE_SECURITY_PATTERNS = Object.freeze([
 ]);
 const LARGE_BATCH_FILES = 8;
 const AUDIT_SECURITY_ID = /(?:^|[-_])(?:audit|sec|security|guard|hook)(?:[-_]|$)/i;
+/** The ids of everything packed or folded into the task (merged_from), also in a packed pack the queue still has. */
+function packedIds(o, queue) {
+  const tasks = Array.isArray(queue?.tasks) ? queue.tasks : [];
+  const ids = new Set();
+  const left = [o];
+  while (left.length)
+    for (const id of list(left.pop()?.merged_from)) {
+      if (ids.has(id)) continue;
+      ids.add(id);
+      left.push(tasks.find((t) => t?.id === id));
+    }
+  return [...ids];
+}
 function fixedSetup(config) {
   const r = config?.reviewers;
   return isObject(r) ? r : DEFAULT_REVIEWERS;
@@ -374,8 +387,10 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
         if (!there.reasons.includes(reason)) there.reasons.push(reason);
       } else out.push({ type, fixed: false, acceptance: true, reasons: [reason], ...(h.source === 'custom' ? { custom: true } : {}) });
     }
-  // REVIEW-RAISEPATHS-1: narrow security/contract paths, large packed batches, or audit/security fixes lift class K/U
-  // to reviewer + reviewer-security (avoids broad recoil on plain scripts/ or package.json; tests are excluded).
+  // REVIEW-RAISEPATHS-1: narrow security/contract paths or audit/security fixes lift class K/U to reviewer +
+  // reviewer-security (avoids broad recoil on plain scripts/ or package.json; tests are excluded). REVIEW-MIX-1: a large
+  // packed batch alone lifts reviewer only. The pack's own id does not say what is in it, so an audit or security fix
+  // among its parts still lifts both (the parts' labels are on the pack already, logic/batch.js and foldParts.js).
   if (o?.class === 'K' || o?.class === 'U') {
     const RS = require('./reviewSignals.js');
     const prodPaths = list(changedPaths).filter((p) => !RS.isTestPath(p));
@@ -383,19 +398,19 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
     const largeBatch = Array.isArray(o?.merged_from) && o.merged_from.length >= 2 && prodPaths.length >= LARGE_BATCH_FILES;
     const auditFix =
       prodPaths.length > 0 &&
-      (AUDIT_SECURITY_ID.test(String(o?.id ?? '')) || (Array.isArray(o?.labels) && o.labels.some((l) => /^(?:security|audit)$/i.test(String(l)))));
-    const liftReasons = [
-      ...(secHit ? [`security path ${norm(secHit)}`] : []),
-      ...(largeBatch ? [`large batch (${o.merged_from.length} tasks, ${prodPaths.length} files)`] : []),
-      ...(auditFix ? ['audit/security fix'] : []),
-    ];
-    if (liftReasons.length) {
-      for (const type of ['reviewer', 'reviewer-security']) {
-        if (blocked(type)) continue;
-        const there = out.find((x) => x.type === type);
-        if (there) there.reasons.push(...liftReasons.filter((r) => !there.reasons.includes(r)));
-        else out.push({ type, fixed: false, raised: true, reasons: [...liftReasons] });
-      }
+      (AUDIT_SECURITY_ID.test(String(o?.id ?? '')) ||
+        (largeBatch && packedIds(o, queue).some((id) => AUDIT_SECURITY_ID.test(id))) ||
+        (Array.isArray(o?.labels) && o.labels.some((l) => /^(?:security|audit)$/i.test(String(l)))));
+    const batchReasons = largeBatch ? [`large batch (${o.merged_from.length} tasks, ${prodPaths.length} files)`] : [];
+    const securityReasons = [...(secHit ? [`security path ${norm(secHit)}`] : []), ...(auditFix ? ['audit/security fix'] : [])];
+    for (const [type, reasons] of [
+      ['reviewer', [...securityReasons, ...batchReasons]],
+      ['reviewer-security', securityReasons],
+    ]) {
+      if (!reasons.length || blocked(type)) continue;
+      const there = out.find((x) => x.type === type);
+      if (there) there.reasons.push(...reasons.filter((r) => !there.reasons.includes(r)));
+      else out.push({ type, fixed: false, raised: true, reasons: [...reasons] });
     }
   }
   // The review signals (lib/reviewSignals.js): what the diff ADDS can lift a reviewer in (sign-in flow, a secret, a URL

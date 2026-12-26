@@ -22,6 +22,10 @@ same folder: `00-package.md` (result line, changed objects, diff stats), `diff.p
 - Check: correctness against the mission, edge cases, data integrity and migrations (if any), contracts between
   layers, error action, tests that prove the rule where it is enforced (not against a test double), and that the
   track stayed inside its ownership.
+- **Fixed acceptance criteria:** when your prompt lists them (`A1`..`An`, `D` for the done command, `P<part>.<n>` for
+  folded parts), answer each listed ID on its own line after the FINDINGS line: `<ID> MET|NOT MET|UNCLEAR <evidence>`,
+  with evidence you read yourself (file:line, a test and its assertion). The track's report is a claim, not evidence.
+  Every NOT MET, also one met only in part, is a HIGH finding too, its ID first in the sentence (`[A1] ...`).
 - Read the "Assumptions" section in `trackReport.md`. An assumption that is really an architecture choice (a new
   module boundary, a pattern other modules will follow, responsibility moved between layers) or another
   hard-to-reverse choice should have been an owner question: a MEDIUM finding, "should have asked: <the choice>".

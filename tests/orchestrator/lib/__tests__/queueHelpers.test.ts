@@ -473,9 +473,35 @@ describe('REVIEW-RAISEPATHS-1: narrow security/batch/audit lifts for class K', (
     expect(types({ id: 'FEAT-3', class: 'K' }, c, { changedPaths: ['tests/guards/gate-1.test.mjs'] })).toEqual([]);
   });
 
-  it('lifts large packed batches (>= 8 product files) and audit/security fix tasks on class K', () => {
-    const many = Array.from({ length: 8 }, (_, i) => `src/m${i}.ts`);
-    expect(types({ id: 'KS-S99', class: 'K', merged_from: ['A', 'B'] }, c, { changedPaths: many })).toEqual(['reviewer', 'reviewer-security']);
+  const many = Array.from({ length: 8 }, (_, i) => `src/m${i}.ts`);
+
+  it('a large batch alone (>= 8 product files) lifts reviewer and not reviewer-security, on K and U', () => {
+    const pack = { id: 'KS-S99', class: 'K', merged_from: ['A', 'B'] };
+    expect(types(pack, c, { changedPaths: many })).toEqual(['reviewer']);
+    expect(types({ ...pack, class: 'U' }, c, { changedPaths: many })).toEqual(['reviewer-challenger', 'reviewer']);
+    const [r] = H.reviewersForTask(pack, { config: c, changedPaths: many });
+    expect(r).toMatchObject({ type: 'reviewer', raised: true, reasons: ['large batch (2 tasks, 8 files)'] });
+  });
+
+  it('a large batch keeps reviewer-security for a security path, an audit or security fix (also a packed one) and a diff signal', () => {
+    const both = ['reviewer', 'reviewer-security'];
+    const pack = { id: 'KS-S99', class: 'K', merged_from: ['A', 'B'] };
+    expect(types(pack, c, { changedPaths: [...many, 'src/auth/session.ts'] })).toEqual(both);
+    expect(types({ ...pack, id: 'AUDIT-FIX-1' }, c, { changedPaths: many })).toEqual(both);
+    // batch pack and fold copy the parts' labels to the pack, but not their ids.
+    expect(types({ ...pack, labels: ['security'] }, c, { changedPaths: many })).toEqual(both);
+    expect(types({ ...pack, merged_from: ['A', 'AUDIT-FIX-2'] }, c, { changedPaths: many })).toEqual(both);
+    const queue = { tasks: [{ id: 'A', merged_from: ['C', 'SEC-4'] }, { id: 'B', merged_from: ['A'] }] };
+    expect(types(pack, c, { changedPaths: many, queue })).toEqual(both);
+    const security = H.reviewersForTask({ ...pack, merged_from: ['A', 'AUDIT-FIX-2'] }, { config: c, changedPaths: many })[1];
+    expect(security.reasons).toEqual(['audit/security fix']);
+
+    const file = 'src/m0.ts';
+    const diff = [`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, '@@ -1,1 +1,2 @@', ' const a = 1;', `+el.${['inner', 'HTML'].join('')} = value;`].join('\n');
+    expect(types(pack, c, { changedPaths: many, diff })).toEqual(both);
+  });
+
+  it('lifts audit/security fix tasks on class K, and leaves a small batch alone', () => {
     expect(types({ id: 'KS-S98', class: 'K', merged_from: ['A', 'B'] }, c, { changedPaths: many.slice(0, 4) })).toEqual([]);
     expect(types({ id: 'AUDIT-FIX-1', class: 'K' }, c, { changedPaths: ['src/app.ts'] })).toEqual(['reviewer', 'reviewer-security']);
     expect(types({ id: 'T-1', class: 'K', labels: ['security'] }, c, { changedPaths: ['src/app.ts'] })).toEqual(['reviewer', 'reviewer-security']);
