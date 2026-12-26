@@ -199,6 +199,30 @@ describe('GATE-STATE-1 (LOG-9, B3): the newest gate decision on the tip wins', (
 });
 
 describe('a commit count git cannot make', () => {
+  it('show, release, pick and set say "commits not counted" and keep the warning, never null', () => {
+    const p = attempt([attemptTask('A'), attemptTask('B', { status: 'running', branch: 'queue/B' })]);
+    p.run(['pick', 'A', '--by', 'Kim']);
+    const first = p.branch('A');
+    const tip = p.g(['commit-tree', 'queue/A^{tree}', '-p', first, '-m', 'more work']);
+    for (const id of ['A', 'B']) p.g(['update-ref', `refs/heads/queue/${id}`, tip]);
+    fs.rmSync(path.join(p.folder, 'repo', '.git', 'objects', first.slice(0, 2), first.slice(2)), { force: true });
+    const said = (...args: string[]) => {
+      const r = p.run(args);
+      expect(r.out + r.error, args.join(' ')).not.toMatch(/null commit|no commits/);
+      return r.out + r.error;
+    };
+    expect(said('show', '--all')).toContain('commits not counted on queue/A');
+    expect(said('release', 'A')).toContain('WARNING: queue/A: commits not counted');
+    expect(p.find('A').status).toBe('waiting');
+    expect(said('pick', 'A', '--by', 'Kim')).toContain('Worktree on the existing branch (commits not counted, base main)');
+    const done = said('set', 'B', 'done');
+    expect(done).toContain('B is set done by hand, but commits not counted on branch queue/B');
+    expect(done).toMatch(/set B review, then \S+ merge B/);
+    const left = said('set', 'A', 'cancelled');
+    expect(left).toContain('Left behind: branch queue/A, commits not counted (some may not be merged)');
+    expect(left).toContain('git branch -D queue/A (any commits on it go with it)');
+  }, 120_000);
+
   it('receive and merge stop with a retry line, never "no commits", and the task is as before', () => {
     const p = attempt([attemptTask('A')]);
     p.run(['start', 'A']);

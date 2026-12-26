@@ -175,7 +175,8 @@ function deliver(queue, id, now = new Date().toISOString()) {
 
 /**
  * Releases a picked task (picked → waiting) and removes the pick fields. The queue branch and the migration block are kept.
- * `commits` (ahead of baseBranch on the queue branch, counted by the caller) gives a warning and a remark on the task.
+ * `commits` (ahead of baseBranch on the queue branch, counted by the caller) gives a warning and a remark on the task;
+ * so does null, a count git could not make: the branch may hold commits.
  */
 function release(queue, id, { commits = 0, now = new Date().toISOString() } = {}) {
   const o = (queue.tasks ?? []).find((x) => x.id === id);
@@ -187,15 +188,18 @@ function release(queue, id, { commits = 0, now = new Date().toISOString() } = {}
   delete o.picked_at;
   delete o.cloud; // a released cloud session has ended
   let warning = null;
-  if (commits > 0) {
+  if (commits === null || commits > 0) {
     const branch = o.branch ?? queueBranch(id);
+    const has = commits === null
+      ? `${branch}: commits not counted, so it may have some that are not on ${baseBranch()}`
+      : `${branch} has ${commits} commit(s) that are not on ${baseBranch()}`;
     warning =
-      `${branch} has ${commits} commit(s) that are not on ${baseBranch()}. Branch kept. NB: when the queue starts ` +
+      `${has}. Branch kept. NB: when the queue starts ` +
       `the task again, prepare-track creates the branch from ${baseBranch()} (checkout -B) and the commits fall out of it; save them ` +
       `first (git branch ${branch}-released ${branch}) or pick the task again and keep building.`;
     o.remarks = [
       ...(o.remarks ?? []),
-      `${now} released by ${by ?? '?'}; ${branch} had ${commits} commit(s) ahead of ${baseBranch()}`,
+      `${now} released by ${by ?? '?'}; ${branch}${commits === null ? ': commits not counted' : ` had ${commits} commit(s) ahead of ${baseBranch()}`}`,
     ];
   }
   return { task: o, by, warning };
@@ -204,11 +208,13 @@ function release(queue, id, { commits = 0, now = new Date().toISOString() } = {}
 /**
  * Is a picked task "old"? Picked more than 72 h ago and without commits in the last 72 h (no commits on
  * the queue branch, or the last commit older than 72 h). Only a marker: it is never released automatically.
- * @param {{ commits?: number, lastCommit?: string|null }} git commits ahead of baseBranch and the time of the last one
+ * @param {{ commits?: number|null, lastCommit?: string|null }} git commits ahead of baseBranch (null: not counted, so
+ *   never called old) and the time of the last one
  */
 function isOldPick(o, { commits = 0, lastCommit = null } = {}, now = Date.now()) {
   if (o?.status !== 'picked' || !o.picked_at) return false;
   if (!(now - Date.parse(o.picked_at) > OLD_PICK_MS)) return false;
+  if (commits === null) return false;
   if (!commits) return true;
   const last = lastCommit ? Date.parse(lastCommit) : NaN;
   return Number.isFinite(last) && now - last > OLD_PICK_MS;

@@ -759,7 +759,7 @@ function drawPanel(fresh) {
   const spText = new Map((t.data.inbox?.question ?? []).map((s) => [s.sp, s.text]));
   const branch = d?.branch
     ? d.branch.exists
-      ? `${d.branch.name}: ${d.branch.commits} commit(s) ahead ${t.data?.baseBranch ?? 'main'}`
+      ? `${d.branch.name}: ${d.branch.commits == null ? 'commits not counted' : `${d.branch.commits} commit(s) ahead ${t.data?.baseBranch ?? 'main'}`}`
       : `${d.branch.name} does not exist yet`
     : d?.error
       ? `could not read (${d.error})`
