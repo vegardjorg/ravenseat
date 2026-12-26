@@ -102,8 +102,8 @@ import { defineConfig } from 'vitest/config';
 // One order for every run (scripts/test-sequencer.mjs sequencerClass, SHARD-BAL; never import a runnable script here:
 // PHASE-RECURSE-1): consistency files first, then last run's
 // failures, then longest first; a --shard run (CI) packs its shards by time instead of vitest's hash split.
-import { BaseSequencer } from 'vitest/node';
-import { e2eCandidates, heavyE2eLine, namedPaths, riskExcludes, runExcludes, sequencerClass } from './scripts/test-sequencer.mjs';
+import { BaseSequencer, parseCLI } from 'vitest/node';
+import { e2eCandidates, globRegExp, heavyE2eLine, namedPaths, riskExcludes, runExcludes, sequencerClass } from './scripts/test-sequencer.mjs';
 import { isUnitFile, LIB_TESTS, RULE_TESTS, SIGN_DIRS } from './scripts/test-pools.mjs';
 // Workers and e2e forks per run: one decision, in scripts/test-load.mjs poolFor (TEST-EFF-1). Locally half the cores as
 // workers (LOCAL_MAX_WORKERS): with one worker per core the tests that spawn git and node starve the machine. The e2e
@@ -272,11 +272,19 @@ if (HEAVY_E2E.length && !globalThis[HEAVY_SHOWN] && !CONSISTENCY_PHASE && !named
 const RUN_EXCLUDE = runExcludes({ argv: ARGV });
 // PL-FINDING-341: a heavy red-team file named together with other files was left out without a word and the run was green.
 // So the run stops and names it. Not for `related` (its words are changed files), nor for a file the run itself excludes.
+// The filters are vitest's own (parseCLI: no flag, no flag's value) and match as in vitest (parseFilter, filterFiles):
+// without a :line, as a part of the path in any letter case, as written or relative to the root. A filter that is
+// already part of the folder's path (redteam, tests/orchestrator) names no file.
 if (!WITH_REDTEAM && !/^(related|list|bench)$/.test(ARGV[0] ?? '')) {
-  const names = namedPaths(ARGV, ROOT_DIR).filter((n) => /\.test\./.test(n) && !RUN_EXCLUDE.includes(n)).map((n) => n.toLowerCase());
-  const left = RED_HEAVY.filter((f) => names.some((n) => `/${f.toLowerCase()}`.endsWith(`/${n}`)));
+  const parts = parseCLI(['vitest', ...ARGV]).filter.flatMap((word) => {
+    const name = String(word).replace(/:\d+$/, '');
+    return [name, path.relative(ROOT_DIR, path.resolve(name))].map((n) => n.replace(/\\/g, '/').toLowerCase());
+  });
+  const folder = `${RED_TESTS}/`.toLowerCase();
+  const names = parts.filter((n) => !folder.includes(n));
+  const left = RED_HEAVY.filter((f) => names.some((n) => f.toLowerCase().includes(n)) && !RUN_EXCLUDE.some((x) => globRegExp(x).test(f)));
   if (left.length)
-    throw new Error(`vitest.config.mjs: stopped, no test ran: a heavy red-team file never runs together with other files: ${left.join(', ')}; run it alone, in a vitest run of its own (PL-FINDING-341).`);
+    throw new Error(`vitest.config.mjs: stopped, no test ran: a heavy red-team file never runs together with other files: ${left.join(', ')}; run it alone by its full path, in a vitest run of its own, or leave it out with --exclude=<file> (PL-FINDING-341).`);
 }
 
 export default defineConfig({

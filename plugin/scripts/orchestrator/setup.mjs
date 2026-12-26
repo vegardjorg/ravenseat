@@ -49,8 +49,8 @@
 //      PERM-5). Only the rules Ravenseat recorded in <dataFolder>/permissions-managed.json are ever removed; the owner's
 //      own rules, deny and ask stay. --dry prints what it would add and remove. Old `Bash(ravenseat <sub>:*)` hand rules
 //      are offered for adoption and taken only with --adopt-permissions. A file that does not parse: exit 1.
-//   7. --settings in a plugin install records the plugin version in <dataFolder>/setup.json, so the board can show
-//      that setup must be run again after an update (lib/queueUpdate.js).
+//   7. A plugin install records the plugin version in <dataFolder>/setup.json, so the board and the automatic upgrade see
+//      that setup is behind after an update (lib/queueUpdate.js). Without --settings an existing record is kept.
 //   8. --ci: writes the GitHub Actions template <plugin>/templates/ci-github.yml to .github/workflows/ravenseat-gates.yml (it
 //      runs the project's own gates.quick, with baseBranch and the config's path filled in, so a .ravenseat/ project
 //      works too). An existing file is NEVER replaced, also not
@@ -568,11 +568,14 @@ export function setupProject(o) {
     log.notes.push(...out.lines);
   }
 
-  // 7: --settings in a plugin install records the plugin version it set up, so the board can tell when setup has not
-  // been run after a plugin update (lib/queueUpdate.js). It lives in the queue's data folder (gitignored). The record
-  // also keeps which settings file was used, so the next plain --settings stays local (settingsChoice).
-  if (settings && !o.hooks) {
-    const note = recordSetupVersion(t, { dry: o.dry, settings: settings === 'local' ? 'local' : 'shared' });
+  // 7: a plugin install records the plugin version it set up, so the board and the automatic upgrade can tell when setup
+  // has not been run after a plugin update (lib/queueUpdate.js). It lives in the queue's data folder (gitignored). With
+  // --settings the record also keeps which settings file was used, so the next plain --settings stays local
+  // (settingsChoice). Without --settings only a missing record is written: an older one stays, since the settings are
+  // still from that version and the upgrade must run; --update leaves it to --upgrade, which records last.
+  if (!o.hooks && (settings || (!o.update && !readSetupRecordObject(t).pluginVersion))) {
+    const used = settings ? { settings: settings === 'local' ? 'local' : 'shared' } : {};
+    const note = recordSetupVersion(t, { dry: o.dry, dataFolder: dataFolder ?? undefined, ...used });
     if (note) log.notes.push(note);
   }
 
@@ -938,7 +941,7 @@ export function writeCiProof(target, o = {}) {
   return [...notes, `push.ciProofWorkflows: set to ["${CI_FULL_NAME}"] (it was empty)`, next];
 }
 
-/** The record setup --settings writes: <dataFolder>/setup.json. QUEUE_FOLDER overrides the folder, as for queue.mjs. */
+/** The setup record, <dataFolder>/setup.json. QUEUE_FOLDER overrides the folder, as for queue.mjs. */
 export function setupRecordFile(target, dataFolder) {
   const KK = require('./lib/queueConfig.js');
   const folder = process.env.QUEUE_FOLDER ?? path.join(target, dataFolder ?? KK.config({ root: target }).dataFolder);
@@ -987,8 +990,9 @@ export function settingsChoice(target) {
 
 /**
  * Writes { pluginVersion, at, settings? } to setupRecordFile(target). Only when the plugin manifest exists (a plugin
- * install). `o.settings` ('local' | 'shared') is the settings file this setup used; without it (`--record`) the
- * earlier value is kept. Returns a note for the log, or null.
+ * install). `o.settings` ('local' | 'shared') is the settings file this setup used; without it (`--record`, a plain
+ * setup) the earlier value is kept. `o.dataFolder`: the data folder of a new config, which --dry has not written yet.
+ * Returns a note for the log, or null.
  */
 export function recordSetupVersion(target, o = {}) {
   let version = null;
@@ -998,7 +1002,7 @@ export function recordSetupVersion(target, o = {}) {
     return null;
   }
   if (!version) return null;
-  const file = setupRecordFile(target);
+  const file = setupRecordFile(target, o.dataFolder);
   const rel = path.relative(target, file).split(path.sep).join('/');
   if (!o.dry) {
     try {
