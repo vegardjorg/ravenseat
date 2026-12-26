@@ -214,7 +214,8 @@ only through pull requests; keep `owner` there.
 **Changing it.** Ask in the chat. Towards automatic (`threshold`, `per-merge`) one line from you where you ask for it is
 required, and it stands in for a word per push: `ravenseat setup --push per-merge --by owner --owner-said "<your line>"`,
 which also turns `push.ciWatch` on when the project has GitHub Actions, or `ravenseat settings set push.mode …` with the
-same flags. Without the line nothing is written. Back to `owner` needs no line. A track can never change it.
+same flags. Your line must name the mode ("push after each merge"); after a short answer such as "3" Claude adds
+`--reading "per-merge: yes because '3'"`. Without the line nothing is written. Back to `owner` needs no line. A track can never change it.
 `ravenseat setup --push` alone shows the question, with a suggestion when this clone has pushed at least 3 times: about
 2 commits per push or fewer suggests `per-merge`, more suggests `owner`.
 

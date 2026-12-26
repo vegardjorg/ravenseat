@@ -3380,6 +3380,94 @@ describe('M6: a shell write to the spent witness asks', () => {
   });
 });
 
+// PUSH-AUTO-SETUP-1 (fix round 1): push.mode towards automatic stands in for a word per push, so Claude changes it only on
+// the owner's own chat line, checked against the chat. The pass is null, never an explicit allow.
+describe('PUSH-AUTO-SETUP-1: push.mode towards automatic runs only on the owner chat line', () => {
+  const R = 'raven' + 'seat';
+  const now = Date.parse('2026-12-26T18:00:00Z');
+  const said = (text: string, minutes = 1) => ({ text, key: 'u-1', at: now - minutes * 60000 });
+  const find = (command: string, ownerLine: object | null = null) => AA.overrideFinding(command, { ask: false, boardPort: 2000, now, ownerLine });
+  const HELD = { decision: 'ask', rule: 'push-mode', approval: true };
+  const MODES = ['threshold', 'per-merge'];
+  const FORMS = MODES.flatMap((mode) => [
+    { mode, call: `${R} settings set push.mode ${mode}` },
+    { mode, call: `${R} setup --push ${mode}` },
+  ]);
+  const line = (text: string) => `--by owner --owner-said "${text}"`;
+  const bound = (mode: string, text: string) => `${line(text)} --reading "${mode}: yes because '${text}'"`;
+
+  it.each(FORMS)('$call is held without the owner line, and the text says what to run', ({ mode, call }) => {
+    const named = `ja, sett ${mode}`;
+    const cases: [string, object | null][] = [
+      [call, said(named)],
+      [`${call} ${line(named)}`, null],
+      [`${call} ${line(named)}`, said('kjør videre')],
+      [`${call} ${line(mode)}`, said(`${mode}, men vent til i morgen`)],
+      [`${call} ${line(named)}`, said(named, 31)],
+      [`${call} --by claude --owner-said "${named}"`, said(named)],
+      [`${R} heavy -- ${call} ${line(named)}`, said(named)],
+      [`${call} ${line('3')}`, said('3')],
+      [`${call} ${line('som anbefalt')}`, said('som anbefalt')],
+      [`${call} ${line('3')} --reading "yes because '3'"`, said('3')],
+    ];
+    for (const [command, owner] of cases) {
+      const f = find(command, owner);
+      expect(f, command).toMatchObject(HELD);
+      expect(f.reason, command).toContain(`--reading "${mode}: yes because '<their line>'"`);
+      expect(f.reason.length, command).toBeLessThan(900);
+    }
+  });
+
+  it.each(FORMS)('$call runs on a line that names the mode, or on a short answer with a bound reading', ({ mode, call }) => {
+    const words = { threshold: ['Automatically when a batch is ready', 'push når bunken er klar'], 'per-merge': ['push after each merge', 'Ja, push etter hver merge'] }[mode] ?? [];
+    for (const text of [mode, `ja, sett ${mode}`, `Yes, ${mode} please`, ...words]) expect(find(`${call} ${line(text)}`, said(text)), text).toBeNull();
+    for (const text of ['3', 'som anbefalt', 'Ja']) expect(find(`${call} ${bound(mode, text)}`, said(text)), text).toBeNull();
+    expect(find(`${call} ${line(mode)} | tail -5`, said(mode))).toBeNull();
+  });
+
+  it.each(FORMS)('$call: a no, a question or another mode is no yes', ({ mode, call }) => {
+    const other = MODES.find((m) => m !== mode) ?? '';
+    for (const text of [`not ${mode}`, `ikke ${mode}`, `hva gjør ${mode}?`, `turn off ${mode}`, other, `${mode} or ${other}`])
+      expect(find(`${call} ${line(text)}`, said(text)), text).toMatchObject(HELD);
+    for (const text of ['nei', `not ${mode}`, `ikke ${mode}`]) expect(find(`${call} ${bound(mode, text)}`, said(text)), text).toMatchObject(HELD);
+  });
+
+  it.each([
+    `M=per-merge; ${R} settings set push.mode $M`,
+    `M=per-merge; ${R} setup --push "$M"`,
+    `K=push.mode; ${R} settings set $K per-merge`,
+    `X="push.mode per-merge"; ${R} settings set $X`,
+    `${R} settings set push.mode per-merg{e,}`,
+    `${R} settings set {push.mode,per-merge}`,
+    `${R} settings set push.mode PER-MERGE`,
+    `echo per-merge | xargs ${R} settings set push.mode`,
+    `bash -c "${R} settings set push.mode per-merge"`,
+  ])('a mode the guard cannot read is held: %s', (command) => {
+    expect(find(command, said('per-merge'))).toMatchObject(HELD);
+  });
+
+  it.each([
+    `${R} settings set push.mode owner`,
+    `${R} settings set push.mode`,
+    `${R} settings set push.mode sometimes`,
+    `${R} settings push.mode`,
+    `${R} setup --push`,
+    `${R} setup --push owner`,
+    `${R} setup --push --dry`,
+    `${R} setup --push per-merge --dry`,
+    `${R} settings set push.minTasks 3`,
+    `${R} settings set secretScan.enabled off --i-understand --by owner`,
+    `git commit -m "docs: ${R} settings set push.mode per-merge"`,
+    `${R} heavy --now -- npx vitest run setupPush.test.ts`,
+  ])('holds nothing else: %s', (command) => {
+    expect(find(command)).toBeNull();
+  });
+
+  it('a built key of another setting keeps the permission check it had, not this one', () => {
+    for (const value of ['on', '$V']) expect(find(`K=board.port; ${R} settings set $K ${value}`)).toMatchObject({ rule: 'permission-grant' });
+  });
+});
+
 // PLUGIN-PUSH-1 (owner 23.12, reviewer-security#1:M2, reviewer#1:M1): Claude gives a plugin push-override, push-force or
 // all only on the owner's yes in chat, also when an update brings the word without --may.
 describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on the owner yes', () => {

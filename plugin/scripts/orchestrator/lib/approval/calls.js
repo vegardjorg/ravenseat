@@ -297,6 +297,33 @@ function pluginPowerOf(words, { line = '', held = () => [] } = {}) {
   return { sub: built(sub) ? '' : sub, ...named, powers: ASKED_POWERS.filter((w) => powers.has(w)), unread };
 }
 
+/**
+ * PUSH-AUTO-SETUP-1: the automatic push mode a `settings set push.mode` or `setup --push` call writes, as { mode }, or null for
+ * any other call, a dry run, `owner` and a value the CLI refuses. mode null: a word known only at run time. A built key counts
+ * only on a line that names push.mode, so it holds no other setting.
+ * @param {string[]} words the words after the CLI's name, without --owner-said and --reading @param {string} [line]
+ */
+function pushModeOf(words, line = '') {
+  const [name = '', sub = '', key = '', typed] = words.map(String);
+  const built = (w) => SC.isBuiltWord(w) || /[*?[\]{}]/.test(w);
+  let value;
+  if (name === 'settings' && sub === 'set') {
+    const builtKey = built(key) && /push\.mode/i.test(line);
+    if (key !== 'push.mode' && !builtKey) return null;
+    if (typed == null) return builtKey ? { mode: null } : null; // one built word can hold the key and the value
+    value = typed;
+  } else if (name === 'setup' && words.includes('--push') && !words.includes('--dry')) {
+    value = String(words[words.indexOf('--push') + 1] ?? '');
+  } else return null;
+  if (built(value)) return { mode: null };
+  try {
+    const { value: mode } = require('../settingsView.js').parseValue(require('../settingsRegistry.js').rowFor('push.mode'), value);
+    return mode == null || mode === 'owner' ? null : { mode };
+  } catch {
+    return { mode: null }; // error-ignored: the value cannot be judged, so the owner is asked
+  }
+}
+
 /** The preview kinds (lib/ghOutbound.js) of the commands that post to GitHub with --post, or null. */
 function outboundKind(name, sub, args) {
   if (!args.some((x) => flagName(x) === '--post')) return null;
@@ -327,5 +354,6 @@ module.exports = {
   builtIn,
   POWER_TOKEN,
   pluginPowerOf,
+  pushModeOf,
   escapeRe,
 };

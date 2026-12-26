@@ -7,8 +7,8 @@
 
 const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
-const { TAIL, MERGE, valueOf, idsOf, callAt, overrideOf, ownerFlagOf, OWNER_ANSWER_COMMANDS, singleQuotedLiteral, byValues, builtIn, POWER_TOKEN, pluginPowerOf } = require('./calls.js');
-const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall, ownerLineKey, splitSaid } = require('./ownerSaid.js');
+const { TAIL, MERGE, valueOf, idsOf, callAt, overrideOf, ownerFlagOf, OWNER_ANSWER_COMMANDS, singleQuotedLiteral, byValues, builtIn, POWER_TOKEN, pluginPowerOf, pushModeOf } = require('./calls.js');
+const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall, ownerLineKey, plainWords, splitSaid } = require('./ownerSaid.js');
 const { groupsOf } = require('./setup.js');
 const { CHAT_PATH_NOTE } = require('./awayBridge.js');
 const { callIds, readingCovers, lineNamesCall, assentNamesCall, applyFileIds, readApplyFile, unnamedFileIds } = require('./ownerLine.js');
@@ -359,6 +359,66 @@ function powerText({ sub, plugin, from, powers, unread }, why) {
       ? `gives new code to ${who}, which has ${what} or gets it now`
       : `gives ${who} ${what}`;
   return `\`${[NAMES.CLI_NAME, 'plugins', sub].filter(Boolean).join(' ')}\` ${does}${powers.length && unread ? ', and maybe more' : ''}, from the main session.${from ? ` Source: ${from}.` : ''} OWNER LINE: ${why}.`;
+}
+
+/** PUSH-AUTO-SETUP-1: the call that sets push.mode to an automatic mode (calls.js pushModeOf), read as powerCallAt reads one, or null. */
+function pushModeCallAt(t, i0, line) {
+  const call = callAt(t, i0);
+  if (!call) return null;
+  const args = t.slice(Math.max(0, t.length - (call.args ?? []).length - 1)).map(String);
+  const words = splitSaid(args).args;
+  const found = pushModeOf(words, line);
+  if (found) return { ...found, inner: false, call: { name: words[0], args, line } };
+  const at = RUNS_WORDS.has(words[0]) ? words.indexOf('--') : -1;
+  const inner = at > 0 ? pushModeCallAt(words.slice(at + 1), 0, line) : null;
+  return inner && { ...inner, inner: true };
+}
+
+/** PUSH-AUTO-SETUP-1: how an owner names each automatic mode, in the plainWords form (per-merge is "per merge"). */
+const MODE_NAMES = {
+  threshold: /(?:^| )(?:threshold|terskel|(?:batch|puljen?|bunken?) (?:is |er |blir )?(?:ready|klar|ferdig))(?= |$)/,
+  'per-merge': /(?:^| )(?:per merge|(?:each|every|hver|kvar) merge)(?= |$)/,
+};
+/** Words that say no to a mode. */
+const MODE_NO = /(?:^| )(?:no|nope|not|never|don|dont|nei|ikke|ikkje|aldri)(?= |$)/;
+/** Words that can turn a named mode around, ask about it or add a condition: the line then needs a --reading. */
+const MODE_UNCLEAR = /(?:^| )(?:off|from|stop|remove|disable|without|but|wait|only|if|unless|why|what|how|av|fra|stopp|fjern|uten|men|vent|bare|kun|hvis|dersom|hvorfor|hva|hvordan)(?= |$)/;
+
+/**
+ * PUSH-AUTO-SETUP-1: null when the owner's chat line asks for this push mode, else the step that is missing. --by owner, a whole
+ * line of the last 30 minutes in --owner-said, and the line names this mode and no other with no doubt in it, or a --reading
+ * bound to it does ("3", "som anbefalt"). A no passes in neither way.
+ */
+function pushModeWhy({ mode, inner, call }, newest, now) {
+  const flags = `--by owner --owner-said "<their line, word for word>" --reading "${mode ?? '<mode>'}: yes because '<their line>'"`;
+  const ask = `ask the owner in chat, and only after their yes run it alone with ${flags}`;
+  if (inner || !mode) return `write the mode out, with nothing around the call; ${ask}`;
+  const { raw } = splitSaid(call.args);
+  const by = byValues(call.args);
+  if (raw == null || !by.length || by.some((v) => v !== 'owner')) return ask;
+  if (builtIn(call, raw)) return `${SINGLE_QUOTES_WHY}: ${SINGLE_QUOTES_FIX}; ${ask}`;
+  const line = [newest, ...(newest?.loose?.earlier ?? [])].find((x) => x && !lineIsOld(x, now) && sameOwnerLine(raw, x.text));
+  if (!line) return `its --owner-said is not one of the owner's whole chat lines of the last 30 minutes: ${ask}`;
+  const said = plainWords(line.text);
+  const named = Object.keys(MODE_NAMES).filter((m) => MODE_NAMES[m].test(said));
+  const no = MODE_NO.test(said);
+  if (named.length === 1 && named[0] === mode && !no && !MODE_UNCLEAR.test(said) && !/[?？]/.test(line.text)) return null;
+  if (!(no && (named.includes(mode) || /^(?:no|nope|nei)(?: |$)/.test(said))) && readingBindsLine(readingOf(call), line.text, [mode])) return null;
+  return `the owner's line does not clearly ask for ${mode}: if it says yes to it, run it again with ${flags}; if it is a no or about something else, do not run it`;
+}
+
+/** PUSH-AUTO-SETUP-1: the question for such a call. */
+const pushModeText = (mode, why) =>
+  `\`push.mode\` ${mode ?? 'towards automatic'}, from the main session: merged work is then pushed without a word from the owner each time. OWNER LINE: ${why}.`;
+
+/** PUSH-AUTO-SETUP-1: such a call in a part the reading cannot see into (`bash -c`, xargs, a brace list), as powerUnread. */
+const PUSH_MODE_TOKEN = /\b(?:settings\s+set\s[^;&\n]*push\.mode|setup\s[^;&\n]*--push(?![-\w]))/i;
+function pushModeUnread(line, lineRead) {
+  if (!/push\.mode|--push/i.test(line) || !/threshold|per-merg/i.test(line)) return false;
+  const { text, read } = withoutDataText(line, lineRead);
+  const bare = text.replace(/["'`\\^]/g, '');
+  if (!POWER_WORDS.cli.test(bare) || !PUSH_MODE_TOKEN.test(bare)) return false;
+  return !(!text.includes('<<') && SC.fullyRead(text, read)) && !onlyLiteralCalls(text, read);
 }
 
 /** A line that names the queue CLI and an override token, for the parts the reading cannot see into. */
@@ -1086,6 +1146,16 @@ function findingOf(
       texts.push(powerText(power, yes.why));
       continue;
     }
+    // PUSH-AUTO-SETUP-1: a pass counts in no `passed`, so it is never an explicit allow. With approvals.ask on, --by owner asks below.
+    const pushMode = inText || !outboundOnly ? null : pushModeCallAt(c.t, c.i0, String(command ?? ''));
+    if (pushMode) {
+      const why = pushModeWhy(pushMode, ownerLineFrom(ownerLine, memo), now);
+      if (why === null) continue;
+      chatAll = false;
+      rule = rule ?? 'push-mode';
+      texts.push(pushModeText(pushMode.mode, why));
+      continue;
+    }
     const call = callAt(c.t, c.i0);
     let o = call ? overrideOf(call) : null;
     if (o?.rule === 'override-by-owner' && !(ownerSeen ??= ownerFlagSeen(read, tool))) o = overrideOf(call, { ownerFlag: false });
@@ -1414,6 +1484,11 @@ function findingOf(
     rule = 'plugin-power';
     chatAll = false;
     texts.push(powerText({ sub: '', plugin: null, powers: [], unread: true }, hidden));
+  }
+  if (!texts.length && outboundOnly && pushModeUnread(text, read)) {
+    rule = 'push-mode';
+    chatAll = false;
+    texts.push(pushModeText(null, pushModeWhy({ mode: null }, null, now)));
   }
   // With a group in force, an unread line asks on any QUEUE_WORK_TOKEN without the queueWorkCovers check the read form
   // makes (PERM-12 review L3): the command the token belongs to is the part the guard could not read, so whether an

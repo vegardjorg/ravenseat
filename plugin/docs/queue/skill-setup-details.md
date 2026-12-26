@@ -99,7 +99,8 @@ ASK one question, and write only what the user says yes to:
 A new project's `ravenseat setup --dry` prints a `PUSH:` block: three choices, a suggestion when this clone's push history
 gives one, and the command. ASK it in the same message as step 1's question, in the user's words. Without a `Suggested:`
 line, give no suggestion of your own. No answer, or "only when I say push": write nothing (`owner`). For the other two, run
-the printed command after step 2 with the user's own line, word for word; never write that line for them. It turns
+the printed command after step 2 with the user's own line, word for word, never one you wrote. Its `--reading` says which
+mode a short answer such as "3" means; leave it out when the line names the mode. The command turns
 `push.ciWatch` on with `per-merge` when the project has GitHub Actions. A base that needs pull requests: keep `owner`. A
 project that already has a queue is not asked; on request, `ravenseat setup --push` shows the question. The modes:
 [The three push modes](configuration.md#the-three-push-modes).

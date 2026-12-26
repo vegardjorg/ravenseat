@@ -177,7 +177,7 @@ function pushQuestion({ suggestion = null, remote = 'origin', base = 'main', pro
     ...PUSH_MODES.map((m, i) => `  ${i + 1}. ${labels[m]} (${m})`),
     ...(suggestion ? [`  Suggested: ${PUSH_MODES.indexOf(suggestion.mode) + 1}, because ${suggestion.why}.`] : []),
     ...(production ? [`  ${base} is also the production branch: 2 and 3 send merged work straight to production.`] : []),
-    `  No answer: 1, and nothing is written. Else: ${cli} setup --push <${PUSH_MODES.join('|')}> --by owner --owner-said "<their line, word for word>"`,
+    `  No answer: 1, and nothing is written. Else: ${cli} setup --push <${PUSH_MODES.join('|')}> --by owner --owner-said "<their line, word for word>" --reading "<mode>: yes because '<their line>'"`,
   ];
 }
 
@@ -186,15 +186,15 @@ const pushModeNeedsLine = (from, to) => PUSH_MODES.indexOf(to) > Math.max(0, PUS
 
 /**
  * The one owner line a push.mode change towards automatic needs: it stands in for a word per push. Returns the refusal
- * text, or null when the change may be written. said: the --owner-said of this very call (a record of what the owner
- * wrote, not a proof). Towards owner, and no change, need none.
+ * text, or null when the change may be written. said: the --owner-said of this very call, which the push
+ * guard checks against the chat (approval/findings.js pushModeWhy). Towards owner, and no change, need none.
  */
 function pushModeRefusal({ from, to, by = null, said = null, cli = 'ravenseat' }) {
   if (!pushModeNeedsLine(from, to)) return null;
   if (by === 'owner' && said) return null;
   return (
     `push.mode ${to} pushes without a word from the owner each time, so the change itself needs one chat line where they ask for it. Nothing was changed. ` +
-    `With their line: ${cli} settings set push.mode ${to} --by owner --owner-said "<their line, word for word>"`
+    `With their line: ${cli} settings set push.mode ${to} --by owner --owner-said "<their line, word for word>" --reading "${to}: yes because '<their line>'"`
   );
 }
 
