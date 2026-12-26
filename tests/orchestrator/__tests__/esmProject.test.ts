@@ -125,9 +125,17 @@ describe('the vendored install into an ESM project', () => {
     expect(copied(d)).toBe(copied(r));
   });
 
-  it('every plugin docs path in the installed skills and agents points at a file that exists', () => {
-    const bad = [...missingDocs(path.join(project, '.claude', 'skills')), ...missingDocs(path.join(project, '.claude', 'agents'))];
+  it('every plugin docs path in the installed skills, agents and docs points at a file that exists', () => {
+    const bad = ['.claude/skills', '.claude/agents', DOCS].flatMap((dir) => missingDocs(path.join(project, dir)));
     expect(bad).toEqual([]);
+  });
+
+  it('the installed docs name the skills in .claude/skills, and a plugin@marketplace name is not taken for the command', () => {
+    const doc = (rel: string) => fs.readFileSync(path.join(project, DOCS, rel), 'utf8');
+    expect(doc('queue/skill-queue-details.md')).toContain('`.claude/skills/parallel-wave/SKILL.md`');
+    expect(doc('queue/skill-queue-details.md')).not.toContain('${CLAUDE_PLUGIN_ROOT}/skills/');
+    expect(doc('guide.md')).toContain('ravenseat@ravenseat --scope project');
+    expect(doc('guide.md')).not.toContain('@node ');
   });
 
   it('a skill line that points at a doc that was not copied is named', () => {
