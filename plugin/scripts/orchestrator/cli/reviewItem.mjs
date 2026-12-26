@@ -29,8 +29,11 @@
 // Every `review-item` call (outside a track worktree) first reads the reviewers' answers in (IN-10 #44), so the items
 // exist before merge and can be closed or deferred there.
 //
+// FIXCAP-EARLY-1: when every chosen reviewer has reported and the next fix round needs the owner, the call ends with that
+// question in full (askCapEarly; `resume` would ask the same one). A close that leaves it nothing to ask about takes it away.
+//
 // Used by: queue.mjs (dispatch), cli/merge.mjs (register, gate), cli/run.mjs (resume --reason fix registers),
-// cli/merge/receive.mjs (registerBeforeReceive, noteGivenReview).
+// cli/merge/receive.mjs (registerBeforeReceive, noteGivenReview), hook-time.mjs (askCapEarly, after a reviewer stops).
 // Tested in: __tests__/reviewItemsFlow.test.ts.
 // =============================================================
 
@@ -60,7 +63,7 @@ import {
   undoHint,
   val,
 } from './context.mjs';
-import { fileReportClients, reviewFiles, reviewReportsFor, taskAgents } from './tracks.mjs';
+import { fileReportClients, readTimeLog, reviewFiles, reviewReportsFor, taskAgents } from './tracks.mjs';
 import { trackBranchHere } from './taskEdit.mjs';
 
 const RI = require('./lib/reviewItems.js');
@@ -72,6 +75,9 @@ const HOT = require('./lib/hotspots.js');
 const CHILD_TIMEOUT_MS = 120_000;
 const FLOG = require('./lib/findingLog.js');
 const LM = require('./lib/liteMode.js');
+const DC = require('./lib/doneCheck.js');
+const ER = require('./lib/errorRoute.js');
+const AU = require('./lib/autonomy.js');
 
 // OUTPUT-REPEAT-1: two lines after an error (the ways to close one item, and the help command that has every form).
 const USE =
@@ -381,6 +387,26 @@ export function registerBeforeReceive(o) {
   return { ...(review_items ? { review_items } : {}), ...(review_rounds ? { review_rounds } : {}) };
 }
 
+/** Closes on `o` what the green delta reviews close (greenCloses, namedDeltaCloses). `left`: withShortNames' names that closed nothing. */
+function closeByDelta(o, withReport, named, now) {
+  const closeAll = (list) => list.map((c) => RI.closeItem(o, c.key, { kind: 'fixed', ref: c.ref, note: c.note, now, by: 'ravenseat' }).item);
+  const green = closeAll(greenCloses(o, withReport));
+  const { reports, left } = withShortNames(o, named);
+  return { closed: [...green, ...closeAll(namedDeltaCloses(o, reports))].filter(Boolean).map((x) => ({ ...x })), left };
+}
+
+/**
+ * FIXCAP-EARLY-1: the task's items as registerReviewItems will leave them, with what a green delta review closes, so the
+ * early question is not judged on a finding that is about to close. The task is not changed. Pure.
+ * @param {object} o the task @param {object[]} reports @param {object[]} named deltaReports' answer
+ */
+export function itemsAfterReview(o, reports, named) {
+  const now = new Date().toISOString();
+  const x = { ...o, review_items: AU.itemsAfterRegistration(o, reports, { now }) };
+  if (RI.deltaCloseOn(CONFIG)) closeByDelta(x, reports.filter((r) => r.report), named, now);
+  return x.review_items;
+}
+
 /**
  * Records every finding in the reports as an item on the task (a key already there is left alone). Returns the items
  * added. Passive: the done step is where open items are named; only a HIGH that does not count as one is named here, on
@@ -409,14 +435,7 @@ export function registerReviewItems(id, reports) {
     // (no stop, no tokens); it closes items the delta review confirmed, so the orchestrator does not run --commit per
     // item. reviewItems.deltaClose false leaves them open, as before.
     // FR-157: then the open items a green delta review names as fixed: any reviewer's from a transcript, its own from a file.
-    if (RI.deltaCloseOn(CONFIG)) {
-      const closeAll = (list) =>
-        list.map((c) => RI.closeItem(o, c.key, { kind: 'fixed', ref: c.ref, note: c.note, now, by: 'ravenseat' }).item);
-      deltaClosed = closeAll(greenCloses(o, withReport));
-      const short = withShortNames(o, named);
-      notNamed = short.left;
-      deltaClosed = [...deltaClosed, ...closeAll(namedDeltaCloses(o, short.reports))].filter(Boolean).map((x) => ({ ...x }));
-    }
+    if (RI.deltaCloseOn(CONFIG)) ({ closed: deltaClosed, left: notNamed } = closeByDelta(o, withReport, named, now));
     task = { ...o };
     return m.added;
   });
@@ -425,6 +444,7 @@ export function registerReviewItems(id, reports) {
     console.log(
       `${id}: ${deltaClosed.length} review item(s) closed by a green delta review: ${deltaClosed.map((x) => `${x.key} fixed ${String(x.disposition?.ref).slice(0, 12)}`).join(', ')}.`,
     );
+    dropCapQuestion(id);
   }
   // On stderr, so `review-item --json` stays JSON.
   for (const x of notNamed) console.error(`${id}: ${x.type} lists ${x.name.includes('#') ? x.name : x.name.toUpperCase()} as FIXED, but it stays open: ${x.why}.`);
@@ -474,6 +494,95 @@ export function registerQuietly(o) {
       `WARNING: the review findings of ${o.id} could not be recorded as items (${e?.message ?? e}); ${CLI} merge records them again.`,
     );
     return [];
+  }
+}
+
+/**
+ * FR-186: the causes a fix round is routed by: a class U round that can only correct a text asks no design question
+ * (doneCheck.js textOnlyCauses). For resume and the early question, so both ask about the same rounds.
+ */
+export function ownerRouteCauses(o, queue, causes) {
+  if (o.class !== 'U') return causes;
+  const branch = o.branch ?? branchFor(o.id);
+  const ahead = git(['rev-list', '--count', `${BASE}..${branch}`]);
+  return DC.textOnlyCauses(o, queue, CONFIG, causes, /^\d+$/.test(ahead ?? '') ? Number(ahead) : null, DC.uncommittedFiles(branch, git, queue.tasks));
+}
+
+/**
+ * FIXCAP-EARLY-1: has every reviewer receive chose ended since the review began, by the time log alone? A done row of the
+ * task with its type (one written for a killed agent does not count), or a report file of its type (a reviewer run by hand
+ * in another client has no row). Only whether the reports may be read now; what they say is capToAsk's to decide. Pure.
+ * @param {object} o the task @param {object[]} rows the time log's rows @param {{ type: string, time: string }[]} [files]
+ */
+export function chosenReviewersDone(o, rows, files = []) {
+  const since = Date.parse(o?.review_at ?? '');
+  if (!Number.isFinite(since)) return false;
+  const later = (time) => {
+    const at = Date.parse(time ?? '');
+    return Number.isFinite(at) && at > since;
+  };
+  const ended = L.agentsForTask((rows ?? []).filter((r) => !r?.killed), o?.id).secure.filter((x) => later(x.row.time));
+  const types = new Set([...ended, ...files.filter((f) => later(f.time))].map((x) => x.type));
+  return !!o?.review_reviewers?.length && o.review_reviewers.every((t) => types.has(t));
+}
+
+/**
+ * FIXCAP-EARLY-1 (FR-203): the last reviewer report of the round is in and the next fix round needs the owner, so the
+ * question is registered now, before anyone asks in the chat; an answer to a question that came later is refused. Run by
+ * the reviewer's stop hook (hook-time.mjs --ask-cap) and by `review-item`. A round that needs no owner changes nothing,
+ * not even the review items: the pulse's REVIEW IN line reads those as "the reports were read". Never stops the caller:
+ * after an error resume asks, as before.
+ * @param {{ registered?: boolean }} [x] registered: the caller has just registered the review items
+ * @returns {string|null} the id of the question, new or still open; null when the round needs none
+ */
+export function askCapEarly(id, { registered = false } = {}) {
+  try {
+    const cur = (q) => q.tasks.find((x) => x.id === id);
+    let queue = read();
+    let o = cur(queue);
+    if (!o) return null;
+    let reports = null;
+    const readOnce = () => (reports ??= reviewReports(o));
+    const capOf = (q, x, fixed) => DC.capToAsk(x, q, CONFIG, { reports: readOnce, causes: ownerRouteCauses(x, q, ER.resumeCauses(x)), fixed });
+    if (!registered) {
+      if (o.status !== 'review' || !o.review_reviewers?.length) return null;
+      // Before the reports: reading them writes a reviewer that is still at work and quiet down as killed.
+      if (!chosenReviewersDone(o, readTimeLog({ from: o.review_at ?? null }), reviewFiles(o))) return null;
+      const all = readOnce() ?? [];
+      if (!capOf(queue, { ...o, review_items: itemsAfterReview(o, all, deltaReports(id, all.filter((r) => r.report))) }, [])) return null;
+      registerQuietly(o);
+      queue = read();
+      o = cur(queue);
+    }
+    if (!o || !capOf(queue, o, [])) return null;
+    const fixed = fixedByOwnReviewer(o);
+    // Already asked: it stays word for word (resume's text also names a red check), and the queue is not written.
+    const open = capOf(queue, o, fixed)?.questionId;
+    if (!open || queue.question?.[open]) return open ?? null;
+    return edit((q) => {
+      const x = cur(q);
+      const cap = x ? capOf(q, x, fixed) : null;
+      if (!cap) return null;
+      const s = DC.askCapQuestion(q, x, cap, { early: true });
+      if (s.error.length) throw new Error(s.error.join('; '));
+      return cap.questionId;
+    });
+  } catch (e) {
+    console.error(`WARNING: the fix round question of ${id} could not be registered now (${e?.message ?? e}); ${CLI} resume ${id} --reason fix registers it.`);
+    return null;
+  }
+}
+
+/** Takes away the early question whose findings are closed: its open blocker would hold the merge. Never stops the caller. */
+function dropCapQuestion(id) {
+  try {
+    const ofTask = (q) => q.tasks.find((x) => x.id === id);
+    const queue = read();
+    if (!DC.capNotNeeded(queue, ofTask(queue))) return;
+    const gone = edit((q) => (DC.capNotNeeded(q, ofTask(q)) ? DC.withdrawRoundQuestions(q, ofTask(q)) : []));
+    if (gone.length) console.error(`${id}: withdrew ${gone.join(', ')} (the findings it asked about are closed, no answer needed).`);
+  } catch (e) {
+    console.error(`WARNING: the fix round question of ${id} could not be withdrawn (${e?.message ?? e}).`);
   }
 }
 
@@ -1562,7 +1671,6 @@ function deferAll(id) {
 export function cmdReviewItem() {
   // Every flag that takes a value: a value read as an item would refuse the whole call.
   const [id, ...refs] = positional(1, ['--commit', '--done', '--task', '--reject', '--note', '--by', '--owner-said', '--fixed-elsewhere', '--round', '--map']);
-  const ref = refs[0];
   if (!id) die(USE);
   if (a.includes('--fixed-elsewhere') && !a.includes('--commit'))
     die(`--fixed-elsewhere "<one line why>" goes with --commit <sha>. ${USE}`);
@@ -1578,6 +1686,32 @@ export function cmdReviewItem() {
     const o = read().tasks.find((x) => x.id === id);
     if (o) registerQuietly(o);
   }
+  listOrClose(id, refs, closing);
+  if (!branch) capQuestionStep(id, closing);
+}
+
+/**
+ * FIXCAP-EARLY-1: `review-item` ends with the fix round question the open findings need, in full, so the orchestrator
+ * asks with its id. A closing call prints it only when it is new. Every call first takes away one the closed findings
+ * left pointless, also with --json (its line is on stderr) and in a list after a close elsewhere; --json asks nothing new.
+ */
+function capQuestionStep(id, closing) {
+  dropCapQuestion(id);
+  if (a.includes('--json')) return;
+  const before = read().question ?? {};
+  const qid = askCapEarly(id, { registered: true });
+  const shown = qid && !(closing && before[qid]) ? qid : null;
+  if (shown) for (const l of DC.capQuestionLines(read(), shown, { cli: CLI })) console.log(l);
+  const seen = (q) => DC.capQuestionSeen(q, q.tasks.find((x) => x.id === id), shown);
+  try {
+    if (seen(read())) edit(seen); // the first is on a copy: the queue is written only when there is something to write
+  } catch (e) {
+    console.error(`WARNING: the question of ${id} still counts as not seen (${e?.message ?? e}); the pulse may name the review once more.`);
+  }
+}
+
+function listOrClose(id, refs, closing) {
+  const ref = refs[0];
   if (a.includes('--defer-all-L')) {
     if (ref) die(`--defer-all-L takes no item. ${USE}`);
     return deferAll(id);

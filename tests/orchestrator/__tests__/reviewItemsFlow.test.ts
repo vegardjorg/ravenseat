@@ -152,6 +152,20 @@ function project(config: object = {}) {
       all: `${r.stdout ?? ''}${r.stderr ?? ''}`,
     };
   };
+  /** FIXCAP-EARLY-1: the detached child the stop hook starts when a reviewer of task A ends, run here and waited for. */
+  const reviewerStopped = () => {
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'hook-time.mjs'), '--ask-cap', 'A'], { encoding: 'utf8', env, cwd: folder, windowsHide: true });
+    return `${r.stdout ?? ''}${r.stderr ?? ''}`;
+  };
+  /** The real SubagentStop hook for a reviewer (after `reviewer`), and the log of the child it started once that has ended. */
+  const reviewerStopEvent = async (agent: string, type: string) => {
+    const payload = { hook_event_name: 'SubagentStop', session_id: 'sess-1', cwd: folder, agent_id: agent, agent_type: `ravenseat:${type}`, agent_transcript_path: path.join(transcripts, 'sess-1', 'subagents', `agent-${agent}.jsonl`) };
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'hook-time.mjs')], { encoding: 'utf8', env, cwd: folder, windowsHide: true, input: JSON.stringify(payload) });
+    const runs = path.join(folder, 'runs');
+    const text = () => (fs.existsSync(runs) ? fs.readdirSync(runs).filter((f) => f.startsWith('cap-check-A-')).map((f) => fs.readFileSync(path.join(runs, f), 'utf8')).join('') : '');
+    for (let i = 0; i < 300 && !text().includes('\n'); i += 1) await new Promise((done) => setTimeout(done, 100));
+    return text() || `no child log; the hook said: ${r.stdout ?? ''}${r.stderr ?? ''}`;
+  };
   const queue = () =>
     JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as {
       tasks: Task[];
@@ -212,6 +226,8 @@ function project(config: object = {}) {
     timeLog,
     g,
     run,
+    reviewerStopped,
+    reviewerStopEvent,
     find,
     report,
     reviewer,
@@ -1533,6 +1549,108 @@ describe('resume --reason fix with open review items and no findings file', () =
     expect(next.all).toContain('the owner answered A.fixcap0 about the findings that need the owner');
     expect(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).question)).toEqual(['A.fixcap0']);
     expect(p.find().resumed).toHaveLength(2);
+  });
+
+  // FIXCAP-EARLY-1 (FR-203): the owner answered in the chat before resume had registered the question, and had to answer
+  // again. When a question is needed is a unit test in lib/__tests__/fixcapEarly.test.ts.
+  // e2e-ok: the question the stop hook's child registers, the answer resolve records and the resume must fit together
+  it('FIXCAP-EARLY-1: the last report registers the question before resume, and resume with it answered asks nothing', async () => {
+    const p = project();
+    const queue = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8'));
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    expect(p.reviewerStopped()).toContain('no fix round question now');
+    expect(queue().question ?? {}).toEqual({});
+
+    p.reviewer('rev1', 'reviewer', 'FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round security-design @ lib/A.ts:1 | the check refuses more than it must', after(p.find().review_at, 1));
+    // The real SubagentStop event (reviewer-gap#1:L1): the hook itself starts the child, whose log says when it is done.
+    expect(await p.reviewerStopEvent('rev1', 'reviewer')).toContain('A.fixcap0 is registered');
+    const asked = queue();
+    expect(Object.keys(asked.question)).toEqual(['A.fixcap0']);
+    expect(asked.tasks[0].waiting_on).toEqual(['A.fixcap0']);
+    expect(asked.tasks[0].blocks).toMatchObject([{ code: 'owner-question', registered: ['A.fixcap0'] }]);
+    const list = p.run(['review-item', 'A']);
+    expect(list.all).toContain('OWNER QUESTION A.fixcap0');
+    expect(list.all).toContain(asked.question['A.fixcap0'].text);
+    // The list is somebody reading the review: from now the blocker counts as acted on (lib/reportJoin.js).
+    expect([asked, queue()].map((q) => q.tasks[0].blocks[0].early)).toEqual([true, undefined]);
+    // Resume before the answer: the same question, not a new one.
+    expect(p.run(['resume', 'A', '--reason', 'fix']).code).toBe(8);
+    const { early, ...same } = asked.question['A.fixcap0'];
+    expect(early).toBe(true);
+    expect(queue().question).toEqual({ 'A.fixcap0': same });
+
+    const answered = p.run(['resolve', 'A.fixcap0', '--choice', '1', '--by', 'owner']);
+    expect(answered.code, answered.all).toBe(0);
+    const next = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(next.code, next.all).toBe(0);
+    expect(p.find().resumed).toMatchObject([{ round: 1, reason: 'fix' }]);
+    expect(Object.keys(queue().question)).toEqual(['A.fixcap0']);
+  });
+
+  // e2e-ok: what the child writes and what a close takes back must fit together in one queue file
+  it('FIXCAP-EARLY-1: a round that needs no owner writes nothing, and closing the finding withdraws its question', () => {
+    const p = reviewed({}, 'FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round correctness @ lib/A.ts:1 | the value is wrong');
+    const queue = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8'));
+    expect(p.reviewerStopped()).toContain('no fix round question now');
+    expect(queue().question ?? {}).toEqual({});
+    expect(p.find().review_items ?? []).toEqual([]);
+
+    p.reviewer('rev1', 'reviewer', 'FINDINGS H=0 M=1 L=1\nFINDING M1 M fix-round security-design @ lib/A.ts:1 | the check refuses more than it must\nFINDING L1 L defer naming @ lib/A.ts:1 | the name is unclear', after(p.find().review_at, 1));
+    expect(p.reviewerStopped()).toContain('A.fixcap0 is registered');
+    // Fix round 1 (reviewer#1:L2): closed with --json, or before a plain list, the question stayed open and held the merge.
+    const file = path.join(p.folder, 'queue.json');
+    const open = fs.readFileSync(file, 'utf8');
+    const closed = JSON.parse(open);
+    closed.tasks[0].review_items[0].status = 'rejected';
+    fs.writeFileSync(file, JSON.stringify(closed));
+    expect(p.run(['review-item', 'A']).error).toContain('withdrew A.fixcap0');
+    expect(queue().question ?? {}).toEqual({});
+    // Fix round 2 (reviewer-security#2:M1): the id is spent, so the next question of the round gets another one.
+    expect(queue().tasks[0].withdrawn_questions).toEqual(['A.fixcap0']);
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(open), question: {}, tasks: [{ ...JSON.parse(open).tasks[0], waiting_on: [], blocks: [], withdrawn_questions: ['A.fixcap0'] }] }));
+    // Printed for the owner (reviewer-security#2:L1): the orchestrator's own --reject no longer takes it away.
+    expect(p.run(['review-item', 'A']).out).toContain('OWNER QUESTION A.fixcap0.2');
+    // Closing another finding does not print it again (reviewer-tests#3:L2).
+    const other = p.run(['review-item', 'A', 'L1', '--reject', 'false-positive', '--note', 'the name is clear as it is']);
+    expect(other.code, other.all).toBe(0);
+    expect(other.all).not.toContain('OWNER QUESTION');
+    expect(p.run(['review-item', 'A', 'M1', '--reject', 'false-positive', '--note', 'the check is right as it is']).code).toBe(0);
+    expect(Object.keys(queue().question)).toEqual(['A.fixcap0.2']);
+    fs.writeFileSync(file, open);
+    const close = p.run(['review-item', 'A', 'M1', '--reject', 'false-positive', '--note', 'the check is right as it is', '--json']);
+    expect(close.code, close.all).toBe(0);
+    expect(close.error).toContain('withdrew A.fixcap0');
+    expect(close.out).not.toContain('A.fixcap0');
+    expect(queue().question ?? {}).toEqual({});
+    expect(p.find().waiting_on).toEqual([]);
+    expect(((p.find().blocks ?? []) as { to?: string }[]).filter((b) => !b.to)).toEqual([]);
+  });
+
+  // reviewer-tests#3:M1: which rounds count as text only is a unit test in lib/__tests__/doneCheck.test.ts (FR-186).
+  // e2e-ok: the class, the owned files and git's own commit count decide, in the stop hook's child and in resume alike
+  it('FIXCAP-EARLY-1: a class U round that can only correct a text asks nothing at the last report, and resume starts it', () => {
+    const p = reviewed({}, 'FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round security-design @ track-result.md:1 | the report names the wrong guard line');
+    p.g(['reset', '-q', '--hard', 'develop'], p.worktree); // a read-only track: no commit on its branch
+    const file = path.join(p.folder, 'queue.json');
+    const questions = () => Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).question ?? {});
+    const as = (more: Partial<Task>) => {
+      const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+      Object.assign(q.tasks[0], { owned_files: ['plans/a.md'] }, more);
+      fs.writeFileSync(file, JSON.stringify(q));
+    };
+    as({ class: 'U' });
+    expect(p.reviewerStopped()).toContain('no fix round question now');
+    expect(questions()).toEqual([]);
+    // The same report on a class K task asks the owner, so the class is what lets the round through.
+    const silent = fs.readFileSync(file, 'utf8');
+    as({ class: 'K' });
+    expect(p.reviewerStopped()).toContain('A.fixcap0 is registered');
+    fs.writeFileSync(file, silent);
+    const next = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(next.code, next.all).toBe(0);
+    expect(questions()).toEqual([]);
+    expect(p.find().resumed).toMatchObject([{ round: 1, reason: 'fix' }]);
   });
 
   // ASK-LESS-1: which reports count and which files are named are unit tests in lib/__tests__/doneCheck.test.ts.

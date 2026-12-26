@@ -39,6 +39,10 @@
 // starts the pulse's auto-receive step in a detached child (`--auto-receive <id>`); see autoReceiveFromStop below.
 // Tested in tests/orchestrator/lib/__tests__/hookTimeAutoReceive.test.ts.
 //
+// FIXCAP-EARLY-1: on SubagentStop of a reviewer the hook starts a detached child (`--ask-cap <id>`) that registers the
+// owner question the next fix round needs; see capQuestionFromStop below. Tested in tests/orchestrator/lib/__tests__/
+// fixcapEarly.test.ts and tests/orchestrator/__tests__/reviewItemsFlow.test.ts.
+//
 // REPORT-JOIN-1: on SubagentStart of a track agent that continues for a fix round, its own task is set running in
 // queue.json (continuedTrackRunning below; lib/reportJoin.js). The one queue write here: under the queue lock, waited for
 // at most 1 s, and only on a certain match. Tested in tests/orchestrator/lib/__tests__/reportJoin.test.ts.
@@ -77,8 +81,10 @@ const TA = require('./lib/timeLogArchive.js');
 const { config, dataFolder, timeLog } = require('./lib/queueConfig.js');
 
 if (IS_ENTRY) {
-  // The detached --auto-receive child (RECEIVE-STOP-1) gets more time: it reads the queue and git before its start.
-  const guard = setTimeout(() => process.exit(0), process.argv.includes('--auto-receive') ? 120000 : 20000);
+  // A detached child (--auto-receive, RECEIVE-STOP-1; --ask-cap, FIXCAP-EARLY-1) gets more time: it reads the queue and
+  // git or the transcripts.
+  const child = ['--auto-receive', '--ask-cap'].some((f) => process.argv.includes(f));
+  const guard = setTimeout(() => process.exit(0), child ? 120000 : 20000);
   guard.unref();
 }
 
@@ -207,19 +213,23 @@ export function autoReceiveIdOf(argv = process.argv) {
  * @param {{ id: string, scratchpad?: string|null, cwd: string }} what
  * @param {{ runs: string, spawnFn?: Function, now?: number }} o
  */
-export function startAutoReceive({ id, scratchpad = null, cwd }, { runs, spawnFn = spawn, now = Date.now() }) {
+export function startAutoReceive({ id, scratchpad = null, cwd }, o) {
+  return startChild({ name: `auto-receive ${id}`, file: `stop-receive-${id}`, args: autoReceiveArgs({ id, scratchpad }), cwd }, o);
+}
+
+/** The one detached start of this hook's children: `name` leads an error line, `file` the log's name in the runs folder. */
+function startChild({ name, file, args, cwd }, { runs, spawnFn = spawn, now = Date.now() }) {
   fs.mkdirSync(runs, { recursive: true });
-  const logPath = path.join(runs, `stop-receive-${id}-${now}.log`);
+  const logPath = path.join(runs, `${file}-${now}.log`);
   const note = (e) => {
     try {
-      fs.appendFileSync(logPath, `auto-receive ${id}: spawn error in ${cwd}: ${String(e?.message ?? e).split('\n')[0]}\n`);
+      fs.appendFileSync(logPath, `${name}: spawn error in ${cwd}: ${String(e?.message ?? e).split('\n')[0]}\n`);
     } catch {
       // error-ignored: the log line is the only report; a hook must never stop on it
     }
   };
   const log = fs.openSync(logPath, 'a');
   try {
-    const args = autoReceiveArgs({ id, scratchpad });
     const HW = require('./lib/hideWindows.cjs');
     const child = spawnFn(process.execPath, args, HW.hiddenStart({ cwd, detached: true, stdio: ['ignore', log, log], env: process.env, windowsHide: true }));
     child?.on?.('error', note);
@@ -320,6 +330,54 @@ async function autoReceiveChild(id) {
   for (const l of act.autonomyLogLines({ session: RECEIVE_SOURCE })) console.log(l);
 }
 
+// ---- FIXCAP-EARLY-1: the fix round question from the last reviewer's SubagentStop -----------------------------------
+// Why: the queue asked "another fix round?" only at `ravenseat resume`, after the orchestrator had asked the owner in the
+// chat, and an answer older than its question is refused, so the owner answered twice (FR-203). The last reviewer's stop
+// is the first moment the queue can know. The hook starts one detached child, which reads the reports and registers the
+// question (cli/reviewItem.mjs askCapEarly) or does nothing. No answer is given and no round is started here.
+
+/** The flag and the log name of the detached child. */
+const ASK_CAP = '--ask-cap';
+
+/** Starts the detached `--ask-cap <id>` child, as startAutoReceive does. Returns the log path. */
+export function startCapCheck({ id, cwd }, o) {
+  return startChild({ name: `cap check ${id}`, file: `cap-check-${id}`, args: [fileURLToPath(import.meta.url), ASK_CAP, String(id)], cwd }, o);
+}
+
+/**
+ * The SubagentStop step for a reviewer: one child when its task is in review and receive chose this reviewer type. Which
+ * reviewer is the last one is the child's to find out, from the reports themselves. Never throws.
+ * @param {{ agent: { type?: string|null }, cwd?: string|null }} input the hook payload (core names)
+ * @param {{ trackId?: string|null, deps?: object }} o
+ * @returns {{ started: boolean, reason: string|null }}
+ */
+export function capQuestionFromStop(input, { trackId = null, deps = null } = {}) {
+  const no = (reason) => ({ started: false, reason });
+  try {
+    const type = require('./lib/projectRoot.js').bareAgentType(input?.agent?.type) ?? null;
+    // A cheap refusal first: every agent stops through here, and only a reviewer of a task needs the queue read.
+    if (!trackId || !type || T.isBuildAgent(type)) return no('not a reviewer of a task');
+    const d = deps ?? {
+      ...stopReceiveDeps(),
+      startCheck: (what) => startCapCheck(what, { runs: require('./lib/waitMode.js').runsFolder(dataFolder()) }),
+    };
+    const task = require('./lib/hookQueueRead.js').taskOf(d.queue(), trackId, { rounds: true });
+    if (task?.status !== 'review') return no('no task in review for this agent');
+    if (!Array.isArray(task.review_reviewers) || !task.review_reviewers.includes(type)) return no('receive did not choose this reviewer');
+    d.startCheck({ id: task.id, cwd: d.main() });
+    return { started: true, reason: null };
+  } catch (e) {
+    return no(`error: ${String(e?.message ?? e).split('\n')[0]}`);
+  }
+}
+
+/** The detached child (`node hook-time.mjs --ask-cap <id>`): registers the question when the round needs the owner. */
+async function capCheckChild(id) {
+  const { askCapEarly } = await import('./cli/reviewItem.mjs');
+  const qid = askCapEarly(id);
+  console.log(qid ? `${id}: ${qid} is registered; the owner's answer is needed before the next fix round.` : `${id}: no fix round question now.`);
+}
+
 /**
  * REPORT-JOIN-1, the SubagentStart step: a track agent whose id is saved on exactly one task with an open fix round has
  * that task set running (lib/reportJoin.js setContinuedRunning: under the queue lock, waited for 1 s at most). Any other
@@ -340,6 +398,11 @@ async function main() {
   if (childId !== null) {
     // An --auto-receive with no id receives nothing (an empty id matches no task).
     if (childId) await autoReceiveChild(childId);
+    return;
+  }
+  const ask = process.argv.indexOf(ASK_CAP);
+  if (ask >= 0) {
+    if (process.argv[ask + 1]) await capCheckChild(process.argv[ask + 1]);
     return;
   }
   // Manual analysis of a transcript (for checking): node hook-time.mjs --analyser <file>. It prints analyzeTranscript's
@@ -421,6 +484,8 @@ async function main() {
   if (event === 'start') continuedTrackRunning(input);
   // RECEIVE-STOP-1: a track that ended with a DONE report under autonomy safe or full starts the detached auto-receive.
   if (event === 'done') autoReceiveFromStop(input, { trackId: stat?.track ?? null });
+  // FIXCAP-EARLY-1: a reviewer that ended may be the round's last one. After the done row above: the child reads it.
+  if (event === 'done') capQuestionFromStop(input, { trackId: stat?.track ?? null });
   // RESILIENCE-CLEANUP-1: close any open dialog wait on this subagent transcript immediately when SubagentStop fires,
   // instead of leaving it open until the parent SessionEnd.
   if (event === 'done' && tp) {

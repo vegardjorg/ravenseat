@@ -70,6 +70,8 @@ const WRITTEN = [
   'plugin_model', 'review_choice',
   // The same task: a launcher ran for it and no launched attempt says so (lib/trackLauncher.js markStarted).
   'launcher_started',
+  // FIXCAP-EARLY-1: the ids of the round questions taken away unanswered (lib/doneCheck.js withdrawRoundQuestions).
+  'withdrawn_questions',
 ];
 
 /**
@@ -105,7 +107,7 @@ const QUEUE_OWNED = Object.freeze({
   ),
   // AUD-B4-3: the owner stamp, the rounds with their owner answers, the review items and the reviews they come from, the
   // wiring, the blockers and the park state are the queue's and the owner's, never the track's (a track could clear its own guards).
-  ...Object.fromEntries(['added_by', 'resumed', 'review_items', 'review_rounds', 'wiring', 'blocks', 'parked', 'auto_park_skip'].map((f) => [f, 'track'])),
+  ...Object.fromEntries(['added_by', 'resumed', 'review_items', 'review_rounds', 'wiring', 'blocks', 'parked', 'auto_park_skip', 'withdrawn_questions'].map((f) => [f, 'track'])),
 });
 /**
  * What a new task may bring of them: its id, who added it (add sets it itself for a track), a status, which add computes,

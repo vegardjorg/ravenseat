@@ -223,12 +223,18 @@ function heldNotice(live) {
   ].join('\n');
 }
 
-/** Has somebody taken the review further since `since` (ms): a round, a block, a park, a pick? */
+/**
+ * FIXCAP-EARLY-1: is the open blocker the one the last report's stop hook opened with its question (lib/doneCheck.js
+ * askCapQuestion)? The hook wrote it and the review items by itself: nobody has read the reports yet.
+ */
+const onlyAsked = (o) => require('./logic/base.js').openBlockOf(o)?.early === true;
+
+/** Has somebody taken the review further since `since` (ms): a round, a block (not onlyAsked), a park, a pick? */
 function actedSince(o, since) {
   const { openBlockOf } = require('./logic/base.js');
   const { parkedNow } = require('./logic/ranking.js');
   const last = listOf(o.resumed)[listOf(o.resumed).length - 1];
-  return Boolean(o.picked_by) || Boolean(openBlockOf(o)) || parkedNow(o) || msOf(last?.time) >= since || require('./logic/attempt.js').hasOpen(o.attempts);
+  return Boolean(o.picked_by) || (Boolean(openBlockOf(o)) && !onlyAsked(o)) || parkedNow(o) || msOf(last?.time) >= since || require('./logic/attempt.js').hasOpen(o.attempts);
 }
 
 /**
@@ -255,8 +261,8 @@ function pulseItems(live, { now = Date.now(), cli = 'ravenseat', exists = fs.exi
           `Missing: ${missing.join(', ')}; start only that one again if its agent is gone. Next: read the held report(s), then ${cli} review-item ${o.id}`);
       continue;
     }
-    // Registered items of the round mean the reports were read (cli/reviewItem.mjs).
-    if (missing.length || min < ALL_IN_MIN || listOf(o.review_items).some((i) => i?.round === r.round)) continue;
+    // Registered items of the round mean the reports were read (cli/reviewItem.mjs), unless the stop hook wrote them.
+    if (missing.length || min < ALL_IN_MIN || (!onlyAsked(o) && listOf(o.review_items).some((i) => i?.round === r.round))) continue;
     // A clean round has only the merge left, and that waits while merges are held.
     const hold = isClean(r) ? holdOf(o) : null;
     if (isClean(r) && !hold && require('./logic/guards.js').mergeHoldOf({ merge_hold: mergeHold }, now)) continue;

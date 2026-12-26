@@ -573,6 +573,20 @@ function capQuestionId(id, used, part = 1) {
 }
 
 /**
+ * The id of the task's `n`th cap question about this round. An id that was withdrawn (withdrawRoundQuestions) is skipped
+ * for good: the next question has another text, and an owner line that names the old id must never answer it.
+ */
+function capQuestionAt(o, used, n = 1) {
+  const gone = new Set(Array.isArray(o?.withdrawn_questions) ? o.withdrawn_questions : []);
+  let left = n;
+  for (let part = 1; ; part += 1) {
+    const id = capQuestionId(o?.id, used, part);
+    if (!gone.has(id)) left -= 1;
+    if (left <= 0) return id;
+  }
+}
+
+/**
  * May the task get one more fix round? `allowed` is true below the cap, and at or above it only when the owner has
  * resolved the question for exactly this round (queue.resolved has capQuestionId).
  * ERR-ROUTE-1 (lib/errorRoute.js), opt-in with `{ route: true }` (the causes the task records) or `{ causes }`: at the
@@ -593,7 +607,7 @@ function capQuestionId(id, used, part = 1) {
 function fixCap(o, queue, cfg = {}, { route = false, causes = null, fixed = [] } = {}) {
   const used = fixRoundsUsed(o);
   const max = maxFixRoundsFor(o, cfg);
-  const questionId = capQuestionId(o?.id, used);
+  const questionId = capQuestionAt(o, used);
   const reached = used >= max;
   if (!route && !Array.isArray(causes)) {
     const yes = reached ? ownerYes(o, queue, cfg, questionId, used, { unknownAsks: true }) : null;
@@ -857,7 +871,7 @@ function earlierAnswers(o, queue, used) {
   for (let round = used; round >= 0; round -= 1) {
     const ids = [];
     // This round's own cap questions are read by ownerCallYes.
-    if (round < used) for (let id = capQuestionId(o?.id, round); answered(id); id = capQuestionId(o?.id, round, ids.length + 1)) ids.push(id);
+    if (round < used) for (let id = capQuestionAt(o, round); answered(id); id = capQuestionAt(o, round, ids.length + 1)) ids.push(id);
     const plateau = require('./fixPlateau.js').plateauQuestionId(o?.id, round);
     if (answered(plateau)) ids.push(plateau);
     const byOwner = ids.filter((id) => OWNER_BY.has(queue.resolutions[id].by));
@@ -895,12 +909,12 @@ function ownerCallYes(o, queue, cfg, used, causes, fixed = []) {
   const byReview = [];
   const covered = new Set();
   const said = [];
-  let questionId = capQuestionId(o?.id, used);
+  let questionId = capQuestionAt(o, used);
   while ((queue?.resolved ?? []).includes(questionId)) {
     if (!answerAllowsRound(queue, questionId)) return { yes: null, questionId, covered: [] };
     for (const name of askedAbout(queue.question?.[questionId])) covered.add(name);
     said.push(questionId);
-    questionId = capQuestionId(o?.id, used, said.length + 1);
+    questionId = capQuestionAt(o, used, said.length + 1);
   }
   // A refusal or a limit given to this round's own question ends the older answers at once, as one in an earlier round does:
   // never an answer that lasts. endsOlder first: it takes a question with no stored answer, answerLasts does not.
@@ -1168,10 +1182,14 @@ function reopenRoundQuestions(queue, o) {
   return ids;
 }
 
+/** The note of a blocker the queue opened for a round question (askCapQuestion, cli/run.mjs plateau). */
+const ROUND_NOTE = /^fix-round (?:cap|plateau) /;
+
 /**
  * The owner allowed the round another way (fixCap byOwner: a file grant, or the answer about the finding), so an open
  * round question of the task asks for nothing any more. It is taken away, not resolved: nobody answered it, and the next
- * round over the cap registers its own. The open block that waited only for it is closed.
+ * round over the cap registers its own, never under an id taken away here (withdrawn_questions, capQuestionAt). The open
+ * block that waited only for it, or beside it only for answered questions, is closed.
  * @returns {string[]} the ids taken away
  */
 function withdrawRoundQuestions(queue, o, { now = new Date().toISOString() } = {}) {
@@ -1179,11 +1197,15 @@ function withdrawRoundQuestions(queue, o, { now = new Date().toISOString() } = {
   if (!ids.length) return ids;
   const rest = (list) => list.filter((id) => !ids.includes(id));
   for (const id of ids) delete queue.question[id];
+  o.withdrawn_questions = [...new Set([...(Array.isArray(o.withdrawn_questions) ? o.withdrawn_questions : []), ...ids])];
   for (const field of ['waiting_on', 'merge_waiting_on']) if (Array.isArray(o[field])) o[field] = rest(o[field]);
   for (const b of o.blocks ?? []) {
     if (!b || b.to || !b.registered?.some((id) => ids.includes(id))) continue;
     b.registered = rest(b.registered);
-    if (!b.registered.length) b.to = now;
+    // A block with another note (`ravenseat block` over this one) is a hold somebody put on by hand: it stays.
+    // Another question it waited on, answered meanwhile, would have closed it (questions.js closeAnsweredBlocks).
+    const over = b.registered.length ? b.registered.every((id) => (queue.resolved ?? []).includes(id)) : !b.note || ROUND_NOTE.test(b.note);
+    if (over) b.to = now;
   }
   return ids;
 }
@@ -1236,6 +1258,124 @@ function registerCapQuestion(queue, o, cap, { lastFailure = null } = {}) {
   const s = require('./logic/questions.js').setQuestion(queue, { [cap.questionId]: card });
   if (!s.error.length && keep) queue.question[cap.questionId].actions = keep;
   return s;
+}
+
+/**
+ * The one way a cap question goes on a task, for resume and for the last reviewer report (`early`, FIXCAP-EARLY-1): the
+ * question, its id in waiting_on and the blocker owner-question. Twice is one question. An early question leaves a
+ * blocker of another kind open (a red gate, a guard stop): it still holds the merge. An owner-question blocker somebody
+ * opened by hand keeps its own hold: the answer or the withdrawal of this question never closes it (`ravenseat unblock`
+ * does), and one that is open for another question keeps its note. Mutates `queue` and `o`, its task.
+ *
+ * `early` on the question: it came from the findings alone, so it goes away with them (capNotNeeded). `early` on the
+ * blocker: nobody has seen it yet, so it is no act of anybody (lib/reportJoin.js actedSince, capQuestionSeen). Resume
+ * asks the owner: both marks go (setQuestion keeps only its own fields).
+ * @returns {{ set: string[], error: string[] }} setQuestion's answer; with an error nothing else is written
+ */
+function askCapQuestion(queue, o, cap, { lastFailure = null, early = false } = {}) {
+  const M = require('./logic/monitor.js');
+  const id = cap.questionId;
+  const before = queue.question?.[id];
+  const open = M.openBlockOf(o);
+  // What closeAnsweredBlocks lets stand in for a blocker with no `registered`: the open questions the task waited on
+  // before this one. Written down now, so this one is never read as what a blocker opened by hand waits for, nor is an
+  // older round question, unless the queue opened the blocker for one (ROUND_NOTE).
+  const rounds = ROUND_NOTE.test(open?.note ?? '') ? [] : roundQuestionIds(queue, o.id);
+  const waited = (o.waiting_on ?? []).filter((q) => q !== id && queue.question?.[q] && !rounds.includes(q) && !(queue.resolved ?? []).includes(q));
+  const s = registerCapQuestion(queue, o, cap, { lastFailure });
+  if (s.error.length) return s;
+  if (early && (!before || before.early)) queue.question[id].early = true;
+  if (!(o.waiting_on ?? []).includes(id)) o.waiting_on = [...(o.waiting_on ?? []), id];
+  if (early && open && open.code !== 'owner-question') return s;
+  const kept = open?.code === 'owner-question' ? open : null;
+  // A blocker from before `registered` that names this question in its note is this question's own.
+  if (kept && !kept.registered?.length && !String(kept.note ?? '').includes(`(${id})`)) {
+    kept.registered = waited;
+    if (!waited.length) return s;
+  }
+  const { block } = M.openBlock(o, 'owner-question', { note: kept?.note ? null : `fix-round cap ${cap.used}/${cap.max} (${id})` });
+  // registered: resolve closes the block when the owner answers (U2, audit P0-4.1); without it the task sat in review.
+  block.registered = [...new Set([...(block.registered ?? []), id])];
+  if (!early) delete block.early;
+  else if (!kept) block.early = true;
+  return s;
+}
+
+/**
+ * Somebody has read the review with the early question open: its blocker is then an ordinary one. `shown`: the id of a
+ * question that was printed for the owner. One about findings is then the owner's to end (capNotNeeded), as after resume:
+ * the orchestrator's own --reject or --task never takes it away. Mutates `queue` and `o`, its task.
+ * @returns {boolean} changed
+ */
+function capQuestionSeen(queue, o, shown = null) {
+  const open = require('./logic/monitor.js').openBlockOf(o);
+  const q = queue.question?.[shown];
+  const asked = !!q?.early && askedAbout(q).length > 0;
+  if (asked) delete q.early;
+  if (!open?.early) return asked;
+  delete open.early;
+  return true;
+}
+
+/**
+ * FIXCAP-EARLY-1: the cap (fixCap) whose question must be asked now, or null. Not null only when the task is in review
+ * with every chosen reviewer's clean report for this commit and round in (autonomy.js reviewersDoubt), a HIGH or MEDIUM
+ * in them (a round with neither starts no fix round by itself, also with an older finding still open), an open finding
+ * calls for a fix round, no round has started since, and that round needs an owner answer nobody has given. Any doubt is
+ * null: resume then asks, as before. Pure.
+ * @param {{ reports?: object[]|null|(() => object[]|null), causes?: unknown[], fixed?: string[] }} x reports: a function
+ *   is called last, so a task that needs no question costs no transcript read
+ */
+function capToAsk(o, queue, cfg = {}, { reports = null, causes = [], fixed = [] } = {}) {
+  if (o?.status !== 'review' || !o.review_reviewers?.length || require('./logic/base.js').holdOf(o)) return null;
+  if (require('./logic/attempt.js').hasOpen(o.attempts)) return null;
+  // roundOf counts the fix rounds before the review, so a higher count means one has started after it.
+  if (require('./reviewItems.js').gateOf(o).round !== fixRoundsUsed(o) + 1) return null;
+  if (!require('./errorRoute.js').deliveryRoute(o, { cfg })) return null;
+  const cap = fixCap(o, queue, cfg, { causes, fixed });
+  if (cap.allowed || (queue?.resolved ?? []).includes(cap.questionId)) return null;
+  const read = typeof reports === 'function' ? reports() : reports;
+  return !require('./autonomy.js').reviewersDoubt(o, read) && roundHasFinding(o, read) ? cap : null;
+}
+
+/** Has the newest report of a chosen reviewer for this commit and round (each client's own) a HIGH or a MEDIUM? Pure. */
+function roundHasFinding(o, reports) {
+  const RI = require('./reviewItems.js');
+  const { sha, round } = RI.gateOf(o);
+  const mine = reports
+    .filter((r) => r?.report && r.bound?.sha === sha && r.bound.round === round && Number.isFinite(Date.parse(r.time ?? '')))
+    .sort((p, q) => Date.parse(p.time) - Date.parse(q.time)); // node-safety-ok: the filter let only readable times through
+  return o.review_reviewers.some((type) => RI.newestPerClient(mine.filter((r) => r.type === type)).some((r) => !RI.isGreen(r)));
+}
+
+/**
+ * FIXCAP-EARLY-1: are the task's open round questions early ones about nothing any more? The findings a question names
+ * are closed or no longer the owner's, or one that names none (the hard limit) is left without any cause. A question
+ * resume asked, one about findings that was printed (capQuestionSeen), a plateau question and an answered one stay: only
+ * the owner's answer ends those. Pure.
+ */
+function capNotNeeded(queue, o) {
+  const ER = require('./errorRoute.js');
+  const ids = roundQuestionIds(queue, o?.id).filter((id) => !(queue.resolved ?? []).includes(id));
+  if (!ids.length || !ids.every((id) => queue.question[id].early)) return false;
+  const open = new Set(ER.ownerCalls(o).map(findingName));
+  return ids.every((id) => {
+    const names = askedAbout(queue.question[id]);
+    return names.length ? !names.some((n) => open.has(n)) : !ER.resumeCauses(o).length;
+  });
+}
+
+/** The whole registered question for the orchestrator to pass on, with the id the owner's answer is tied to. Pure. */
+function capQuestionLines(queue, questionId, { cli = 'ravenseat' } = {}) {
+  const q = queue?.question?.[questionId];
+  if (!q) return [];
+  return [
+    `OWNER QUESTION ${questionId} (the next fix round needs the owner's answer):`,
+    `  ${q.text}`,
+    ...(q.context ? [`  Context: ${q.context}`] : []),
+    ...(q.choices ?? []).map((c, i) => `  ${i + 1}. ${c}${c === q.recommendation ? ' (recommended)' : ''}`),
+    `Ask the owner once, with ${questionId} in the sentence that ends in "?". Then: ${cli} resolve ${questionId} --choice <n> --by owner`,
+  ];
 }
 
 /**
@@ -1353,7 +1493,7 @@ const answerLine = (text, byOwner) => (byOwner ? `**The owner answers the track'
  */
 function recordedAnswerLines(o, queue, used, mark) {
   const out = [];
-  for (let part = 1, id = capQuestionId(o?.id, used); (queue?.resolved ?? []).includes(id); id = capQuestionId(o.id, used, ++part)) {
+  for (let n = 1, id = capQuestionAt(o, used); (queue?.resolved ?? []).includes(id); id = capQuestionAt(o, used, ++n)) {
     const r = queue.resolutions?.[id];
     if (!r?.answer || r.by === SYSTEM_BY) continue;
     out.push(
@@ -1488,6 +1628,11 @@ module.exports = {
   withdrawnRoundLine,
   capQuestion,
   registerCapQuestion,
+  askCapQuestion,
+  capQuestionSeen,
+  capToAsk,
+  capNotNeeded,
+  capQuestionLines,
   ownerSpoke,
   answerLine,
   recordedAnswerLines,

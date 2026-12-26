@@ -1616,6 +1616,16 @@ describe('who speaks in a fix round (FRIC-RESUME-1)', () => {
     expect(D.recordedAnswerLines({ id: 'A' }, {}, 1, mark)).toEqual([]);
   });
 
+  // FIXCAP-EARLY-1 (reviewer#3:M1): a withdrawn id is never resolved, and the walk stopped at it.
+  it.each([
+    ['first', ['A.fixcap1'], ['A.fixcap1.2']],
+    ['middle', ['A.fixcap1.2'], ['A.fixcap1', 'A.fixcap1.3']],
+  ])('the answers beside a withdrawn %s question reach the fix file', (_name, withdrawn_questions, resolved) => {
+    const queue = { resolved, resolutions: Object.fromEntries(resolved.map((id) => [id, { answer: `Yes to ${id}`, by: 'owner' }])) };
+    const lines = D.recordedAnswerLines({ id: 'A', withdrawn_questions }, queue, 1, null);
+    expect(lines.map((l) => l.replace(/^.*"(.*)"$/, '$1'))).toEqual(resolved.map((id) => `Yes to ${id}`));
+  });
+
   describe('a class U task that only corrects a text', () => {
     const finding = (cls: string, text: string) => ({ key: 'reviewer#1:M1', code: 'M1', status: 'open', mark: 'fix-round', class: cls, text });
     const tagged = finding('correctness', '[security-design] The report names the wrong guard line.');
