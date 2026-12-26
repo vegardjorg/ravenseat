@@ -261,6 +261,29 @@ describe('fileOutcome', () => {
     const other = ' ✓ lib/a.test.ts (2 tests) 5ms\n ❯ lib/c.test.ts (1 test | 1 failed) 4ms\n FAIL  lib/c.test.ts > x\n Test Files  1 failed | 1 passed (2)\n';
     expect(TF.fileOutcome({ runs, results: [{ status: 1, out: other }], startSha: SHA, after })).toMatchObject({ accounted: false, passed: [] });
   });
+  // The label forms of vitest 3 (formatProjectName): `|name|` without colour, ` name ` on a background in colour.
+  const E = String.fromCharCode(27);
+  const inColour = (name: string) => `${E}[30m${E}[46m ${name} ${E}[49m${E}[39m`;
+  const labels = ['unit', '@org/pkg', 'my unit'].flatMap((n) => [inColour(n), `|${n}|`]);
+  const okLine = (label: string, file: string) => ` ${E}[32m✓${E}[39m ${label} ${file} ${E}[2m(${E}[22m${E}[2m2 tests${E}[22m${E}[2m)${E}[22m${E}[32m 5${E}[2mms${E}[22m${E}[39m`;
+  const redLine = (label: string, file: string) => ` ${E}[31m❯${E}[39m ${label} ${file} ${E}[2m(${E}[22m${E}[2m2 tests${E}[22m${E}[2m | ${E}[22m${E}[31m1 failed${E}[39m${E}[2m)${E}[22m 5ms`;
+  const failLine = (label: string, file: string) => `${E}[41m${E}[1m FAIL ${E}[22m${E}[49m ${label} ${file}${E}[2m > ${E}[22mx`;
+  it.each(labels)('a green rerun in colour is green with the project label %j', (label) => {
+    const out = [okLine(label, 'lib/a.test.ts'), okLine(label, 'lib/b.test.ts'), ' Test Files  2 passed (2)'].join('\n');
+    expect(TF.passedFiles(out)).toEqual(['lib/a.test.ts', 'lib/b.test.ts']);
+    expect(TF.fileOutcome({ runs, results: [{ status: 0, out }], startSha: SHA, after })).toMatchObject({ ok: true, flaky: ['lib/a.test.ts', 'lib/b.test.ts'] });
+  });
+  it.each(labels)('a red rerun in colour is never green with the project label %j', (label) => {
+    const out = [okLine(label, 'lib/a.test.ts'), redLine(label, 'lib/b.test.ts'), failLine(label, 'lib/b.test.ts'), ' Test Files  1 failed | 1 passed (2)'].join('\n');
+    expect(TF.passedFiles(out)).toEqual(['lib/a.test.ts']);
+    expect(TF.fileOutcome({ runs, results: [{ status: 1, out }], startSha: SHA, after })).toMatchObject({ ok: false, red: ['lib/b.test.ts'], accounted: true, passed: ['lib/a.test.ts'] });
+    // Even with exit 0 the file shown as failed stays red.
+    expect(TF.fileOutcome({ runs, results: [{ status: 0, out }], startSha: SHA, after })).toMatchObject({ ok: false, red: ['lib/b.test.ts'] });
+  });
+  it('a passed test whose name ends in two spaces and a file line is no file line', () => {
+    const out = [redLine(inColour('unit'), 'lib/b.test.ts'), '   ✓ reads  lib/b.test.ts (1 test) 5ms', '   ✓ group > reads  lib/b.test.ts (1 test) 5ms'].join('\n');
+    expect(TF.passedFiles(out)).toEqual([]);
+  });
   it('SEC-M1: a check mark line a test printed (a console block) does not count as passed', () => {
     const fake = [' ✓ lib/a.test.ts (2 tests) 5ms', 'stdout | lib/a.test.ts > prints', ` ${String.fromCharCode(0x2713)} lib/b.test.ts (1 test) 1ms`, ''].join('\n');
     expect(TF.passedFiles(fake)).toEqual(['lib/a.test.ts']);
