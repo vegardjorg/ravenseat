@@ -22,6 +22,7 @@ on this one, and what was not?", or look it up:
 | Whether the new test catches the bug | [Red on base](#red-on-base), once `gates.redOnBase` is set: the test must fail without the fix |
 | Whether any test ran at all | A "no tests ran" note: [Green, but no tests ran](#green-but-no-tests-ran) |
 | Whether it was green at the first try | A `FLAKY` line: [Flaky gate commands](#flaky-gate-commands) |
+| Whether an earlier green run was reused | Not every receive or merge starts a new run: [when an earlier run is reused](../orchestration.md#when-an-earlier-run-is-reused) |
 | Whether CI ran it | The run on GitHub for that commit. A CI file in the repo shows only that CI is set up ([the full gate in CI](#the-full-gate-in-ci)) |
 
 At `ravenseat merge` the task gets a verification status, shown in the output, on the card and in the detail panel:
