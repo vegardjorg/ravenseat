@@ -1,0 +1,1 @@
+Fixed: a track's result is written only in its own work folder and is kept on Linux and macOS too, an old scheduled prompt no longer hides your answer, and a damaged archive month is named without its local path.

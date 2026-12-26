@@ -272,6 +272,8 @@ describe('draft-result writes only the result of the task whose worktree it runs
       ['wt-W', ['V'], /belongs to W/, { GIT_DIR: at('repo', '.git') }],
       ['wt-W', ['W', '--out', prompt], /outside the work folder of W/],
       ['wt-W', ['W', '--out', result('V')], /outside the work folder of W/],
+      ['wt-W', ['W', '--scratchpad', at('elsewhere')], /outside the work folder of W.*--scratchpad ".*scratch"/],
+      ['wt-W', ['W'], /outside the work folder of W/, { QUEUE_SCRATCHPAD: at('elsewhere') }],
       ['wt-other', ['V'], /on no queue task's branch.*git switch/],
       ['wt-detached', ['W'], /on no queue task's branch.*git switch/],
     ];
@@ -285,6 +287,8 @@ describe('draft-result writes only the result of the task whose worktree it runs
       expect.soft(read(prompt), name).toBe('the prompt of V\n');
       expect.soft(read(result('V')), name).toBe('the result of V\n');
       expect.soft(fs.existsSync(result('W')), name).toBe(false);
+      expect.soft(fs.existsSync(at('elsewhere')), name).toBe(false);
+      fs.rmSync(at('elsewhere'), { recursive: true, force: true });
       reset();
     }
   });

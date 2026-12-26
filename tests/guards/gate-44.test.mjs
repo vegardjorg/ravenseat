@@ -37,7 +37,6 @@ const ROOT_FUNCTIONS = ['tempRunFolder', 'workRootFor', 'ownRunFolder'];
 const EXCEPTIONS = new Map([
   ['plugin/scripts/orchestrator/lib/scratchRoots.js|moved(file, now, to)', 'keptCopyOf itself: when this gives null it names the root by the file\'s own place (isTempRunFolder).'],
   ['plugin/scripts/orchestrator/hook-time.mjs|SCR.moved(report.folder, work, SCR.defaultScratch(at.folder))', 'the report was just found under this root, so the folder is there; null leaves the found folder (?? report.folder).'],
-  ['plugin/scripts/orchestrator/cli/tracks.mjs|SCR.keepCopies(files, { id: o.id, from: workRootNow(), to: DEFAULT_SCRATCH })', 'keepResult copies files the track has just written, so the folder is there; null copies nothing and is never a stop.'],
 ]);
 
 const childrenOf = (n) => Object.entries(n).filter(([k]) => k !== 'parent').flatMap(([, v]) => (Array.isArray(v) ? v : [v])).filter((c) => c && typeof c.type === 'string');

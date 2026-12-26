@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { callerTask, inOwnFolder, trackFolder } from '../../../../plugin/scripts/orchestrator/cli/draftResult.mjs';
+import { callerTask, inOwnFolder, ownRoots, trackFolder } from '../../../../plugin/scripts/orchestrator/cli/draftResult.mjs';
 
 const DR = require('../../../../plugin/scripts/orchestrator/lib/draftResult.js');
 
@@ -456,6 +456,17 @@ describe('callerTask and inOwnFolder', () => {
       expect(own('W')).toBe(false);
       expect(own('W-r7', 'track-result.md')).toBe(false); // a task of its own, not a fix round of W
       expect(own('W-rx', 'track-result.md')).toBe(false);
+    });
+
+    // REVIEW-2612-REST-1: the roots come from the task, never from the --scratchpad the caller names.
+    it('its roots are the scratchpad saved on the task, its work root and the root of the current round; any other is outside', () => {
+      const at = (name: string) => path.join(root, name);
+      const task = { id: 'W', scratchpad: at('saved'), attempts: [{ id: 'a1', work_root: at('older') }, { id: 'a2', work_root: at('round') }] };
+      const roots = ownRoots(task, (saved: string) => (saved === at('saved') ? at('work') : saved));
+      const inside = (name: string) => inOwnFolder(path.join(at(name), 'W', 'track-result.md'), roots, 'W', isTask);
+      expect(['saved', 'work', 'round'].map(inside)).toEqual([true, true, true]);
+      expect(['older', 'elsewhere'].map(inside)).toEqual([false, false]);
+      expect(ownRoots({ id: 'W', scratchpad: at('saved') }, (saved: string) => saved)).toEqual([at('saved'), at('saved')]);
     });
 
     it('the default folder is the newest fix round, never the folder of another task named <id>-r<N>', () => {

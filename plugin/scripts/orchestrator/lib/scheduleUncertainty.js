@@ -99,15 +99,15 @@ const backtestRuns = (n) => Math.max(BACKTEST.minRuns, Math.min(BACKTEST.runs, M
 /**
  * The line to show when the archive could not be read, else null (a missing one is no error: nothing archived yet).
  * `joined` is what queueArchive.withArchive made of `queue`: the live queue itself when nothing was joined, and only then
- * the archive is read again for the reason.
+ * the archive is read again for the reason. The board shows the line, so a file in it is named from the data folder on
+ * (queue-archive.json, or a month file in queue-archive), never by its full path.
  */
 function archiveNote(queue, joined, folder) {
   const error = joined === queue && folder ? QARCH.load(folder).error : null;
   if (!error) return null;
-  const file = QARCH.archiveFile(folder);
   return (
     'The archive of finished tasks could not be read, so the dates and the likely range build only on the tasks still ' +
-    `in the queue (${error.replace(file, path.basename(file))}).`
+    `in the queue (${error.replaceAll(path.join(folder, path.sep), '')}).`
   );
 }
 

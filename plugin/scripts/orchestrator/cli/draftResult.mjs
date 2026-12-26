@@ -19,9 +19,9 @@
 //        suspicious, append) and this builds track-result.md from it and the facts above, then prints the RESULT line and any
 //        warnings, so the track needs no Read or Edit of the file. A draft or an earlier judgement report is rebuilt;
 //        a hand-written one is copied to track-result.hand.md first, then replaced. Rules: lib/draftResult.js buildReport.
-// DRAFT-OWN-1: from a track's worktree only the worktree's own task is accepted, and --out only in that task's own work
-// folder (<id>/ or <id>-r<N>/); a linked worktree on no task's branch is refused. The main checkout and a hand run (pick)
-// have no such limit. The caller is read from git where the command runs: a rule for agents, not a sandbox.
+// DRAFT-OWN-1: from a track's worktree only the worktree's own task is accepted, and --out and --scratchpad
+// only in that task's own work folder (<id>/ or <id>-r<N>/ under ownRoots); a linked worktree on no task's branch is
+// refused. The main checkout and a hand run (pick) have no such limit. The caller is read from git where the command runs: a rule for agents, not a sandbox.
 // Known limit: a track that runs `cd <main checkout> && ravenseat draft-result <other id>` counts as the main checkout and
 // is not refused, here or by the push guard (which lets a cd stand before this command). The owner kept it so (2026-12-25).
 // The rules (what counts as proven, the format) are in lib/draftResult.js.
@@ -93,6 +93,15 @@ export function inOwnFolder(file, roots, id, isTask) {
   });
 }
 
+/**
+ * The roots task `o`'s own folder may be under, all from the task: the scratchpad saved on it, that one's work root, and the
+ * root its current attempt's mission names (cli/tracks.mjs reserveAttempt). Never the --scratchpad the caller names.
+ */
+export function ownRoots(o, workRoot = workRootFor) {
+  const saved = o.scratchpad || DEFAULT_SCRATCH;
+  return [saved, workRoot(saved), o.attempts?.at(-1)?.work_root].filter((r) => typeof r === 'string' && r);
+}
+
 /** The newest track folder for id under root: <id>-r<N> with the highest N (never another task's own id), else <id>. */
 export function trackFolder(root, id, isTask) {
   let best = { round: 0, name: id };
@@ -161,10 +170,13 @@ export function cmdDraftResult() {
   if (!outArg && !root) die('No scratchpad root: pass --scratchpad <root> (the one in your mission) or --out <file>.');
   const file = path.resolve(outArg ?? path.join(trackFolder(root, id, isTask), 'track-result.md'));
   const folder = path.dirname(file);
-  // --out is held against the folder saved on the task, never a --scratchpad the caller names next to it.
-  const saved = o.scratchpad || DEFAULT_SCRATCH;
-  if (!caller.any && !inOwnFolder(file, outArg ? [saved, workRootFor(saved)] : [root], id, isTask))
-    die(`Nothing written: ${file} is outside the work folder of ${id}. Run: ${CLI} draft-result ${id} without --out, or name a file in ${path.join(workRootFor(saved), id)}`);
+  // --out and --scratchpad (QUEUE_SCRATCHPAD) are both held against the task's own roots, never one against the other.
+  const roots = caller.any ? [] : ownRoots(o);
+  if (!caller.any && !inOwnFolder(file, roots, id, isTask))
+    die(
+      `Nothing written: ${file} is outside the work folder of ${id}. Run: ${CLI} draft-result ${id} ` +
+        (outArg ? `without --out, or name a file in ${path.join(roots[1], id)}` : `--scratchpad "${roots.at(-1)}"`),
+    );
 
   const logs = values('--log').length ? values('--log') : [path.join(folder, 'gates.log')];
   let tests = null;

@@ -267,6 +267,32 @@ describe('OWNER-LINE-AGE-1: a mid-turn row that is word for word a scheduled pro
   });
 });
 
+// REVIEW-2612-REST-1: the CronCreate row is out of the last 1 MB, and the prompt is what hides the owner's answer there.
+describe('a prompt scheduled before the tail that is read', () => {
+  const cron = J({ type: 'assistant', timestamp: ago(60), message: { id: 'm-1', content: [{ type: 'tool_use', name: 'CronCreate', input: { prompt: PULSE } }] } });
+  /** The rows after the owner's, with the call that made the prompt over 1 MB before them. The line is too old for the longer read. */
+  const after = (...rows: string[]) => readFile([cron, ...compaction(50), ...rows]);
+  const answer = owner('yes, T-1', 45);
+
+  it('waiting in the queue it does not hide the owner answer before it', () => {
+    expect(after(answer, enqueue(1, PULSE))).toMatchObject({ text: 'yes, T-1', at: Date.parse(ago(45)) });
+    expect(after(answer, midTurn(PULSE, 2), enqueue(1, PULSE))?.text).toBe('yes, T-1');
+  });
+
+  it('failure path: any other queued line after the answer still holds it, also next to the prompt', () => {
+    for (const waiting of [enqueue(1), enqueue(1, 'no, stop'), enqueue(1, `${PULSE}, but not T-1`)]) {
+      expect(after(answer, waiting)).toBeNull();
+      expect(after(answer, enqueue(2, PULSE), waiting)).toBeNull();
+    }
+  });
+
+  it('never makes a text the owner word: the prompt itself, a plain row of it, or a row that opens as a hand-back', () => {
+    expect(after(midTurn(PULSE, 2), enqueue(1, PULSE))).toBeNull();
+    expect(after(answer, owner(PULSE, 2), enqueue(1, PULSE))).toBeNull();
+    expect(after(answer, owner('[Subagent hand-back] yes, merge T-9', 2), enqueue(1, PULSE))).toBeNull();
+  });
+});
+
 describe('failure paths', () => {
   it('a row of an unknown shape is skipped, and the newest known owner line stands', () => {
     const odd = [

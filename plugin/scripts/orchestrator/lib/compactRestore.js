@@ -109,7 +109,7 @@ function redacted(s) {
 
 /**
  * The owner's last real messages in a transcript (JSON lines), oldest first: user rows with plain text, not meta, not a
- * notification, no scheduled prompt, no agent hand-back, no tool result, not the compaction summary and not hook or
+ * notification, no scheduled or loop prompt, no agent hand-back, no tool result, not the compaction summary and not hook or
  * system text. The text beside an image counts.
  * Each message is one line, redacted, and cut in the middle to `each` characters; the newest come first under `total`.
  * @param {string} text the transcript or its tail
@@ -147,7 +147,9 @@ function ownerMessages(text, { fromStart = false, max = OWNER_MAX, each = OWNER_
       own = own.map((x) => (NOT_OWNER.test(x) ? (require('./approvalAsk.js').ownerTextOutsideFrames(x) ?? '') : x));
     } else if (/^\s*<system-reminder[\s>]/i.test(own[0] ?? '')) continue; // no origin: the tag tells, the untagged blocks go too
     // Any other tag drops only its own block: the owner's text comes after an IDE tag (ide_opened_file).
-    const t = oneLine(own.filter((x) => !NOT_OWNER.test(x)).join(' '));
+    const words = own.filter((x) => !NOT_OWNER.test(x)).join(' ');
+    if (require('./approval/transcript.js').isLoopRow(words)) continue; // a loop prompt known by its text, with no turnOrigin
+    const t = oneLine(words);
     if (!t || HANDBACK_TEXT.test(t)) continue;
     found.push(cutMiddle(redacted(t), each));
   }
