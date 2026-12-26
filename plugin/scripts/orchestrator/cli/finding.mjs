@@ -9,6 +9,8 @@
 //        merged task(s) the finding is a defect of (a post-merge defect in the right-first-time figure).
 //   ravenseat finding list [--all] [--json]
 //        the findings nobody has triaged yet (--all: every finding)
+//   ravenseat finding show|get <id> [--json]
+//        one entry, as `ravenseat plan get <id>` prints it (cli/plans.mjs); writes nothing
 //   ravenseat finding stages [--apply] [--json]
 //        the one-time stage import (GF-1): a dry run that counts the old finding log rows that can get a stage;
 //        --apply writes them as follow-up rows. Idempotent.
@@ -470,8 +472,22 @@ function refuseInTrack(what) {
   if (branch) die(`${what} cannot run from inside a track worktree (branch ${branch}); the orchestrator or the owner runs it.`);
 }
 
+const SUBCOMMANDS = ['list', 'show', 'get', 'stages', 'stats', 'log', 'lows', 'outcome'];
+
+/**
+ * True for a title that is one single word: a mistyped sub-command or an id, never a description of a problem. A script
+ * that writes no spaces between words (Chinese, Japanese, Thai) is not judged by its spaces.
+ */
+const isOneWord = (title) => !/\s/.test(title.trim()) && !/[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}]/u.test(title);
+
 /** `ravenseat finding` (the usage is at the top of queue.mjs). */
 export function cmdFinding() {
+  if (a[1] === 'show' || a[1] === 'get') {
+    const id = positional(2, ['--project'])[0];
+    if (!id) die(`Use: ${CLI} finding ${a[1]} <id> [--json]`);
+    // Loaded only here: show and state import this file and do not need the plan commands.
+    return import('./plans.mjs').then((m) => m.showPlanEntry(id));
+  }
   const writesLows = a[1] === 'lows' && (a.includes('--brief') || a.includes('--record'));
   if (a[1] === 'log' || a[1] === 'outcome' || writesLows || (a[1] === 'stages' && a.includes('--apply'))) refuseInTrack(`${CLI} finding ${a[1]}`);
   if (a[1] === 'list') return findingList();
@@ -483,6 +499,8 @@ export function cmdFinding() {
   const title = a[1];
   const usage = `${CLI} finding "<title>" [--detail "..."] [--task <id>] [--cause <id>[,<id>]] [--files a,b] [--project <pid>]`;
   if (!title || title.startsWith('--')) die(`Use: ${usage}`);
+  if (isOneWord(title))
+    die(`Nothing written: "${title.trim()}" is one word, and a finding needs a title in several words. Sub-commands: ${SUBCOMMANDS.join(', ')}.\nUse: ${usage}`);
   const queue = readQueueForPlan();
   const tasks = queue.tasks ?? [];
   const task = val('--task') ?? taskFromBranch(tasks);

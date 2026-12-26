@@ -232,7 +232,7 @@ Each one starts with `ravenseat`. You can also ask Claude in your own words.
 | Command | What it does |
 |---|---|
 | `plan show [--module m] [--project p] [--priority …] [--search "…"]` | List entries |
-| `plan get <id\|project\|module>` | Entries with sources, queue status and owner questions |
+| `plan get <id\|project\|module>` | Entries with sources, queue status and owner questions. `plan show <id>`, `finding show <id>`, `finding get <id>` and `info <id>` print the same for an entry |
 | `plan new --file entry.json [--asked-in-chat]` | New entry or list of entries. `--asked-in-chat` records (`asked_in_chat: true`) that the owner questions were asked in the chat, so a priority `owner` entry gets no "owner without a linked owner question" warning and the board does not ask twice |
 | `plan edit <id…> --field name=value` / `--set '{…}'` | Change fields (`sources` is replaced as a whole list). Several ids get the same fields in one save: all or nothing, one undo |
 | `plan prioritize <id…> <now\|owner\|later\|drop>` | Set priority |

@@ -4,6 +4,8 @@ node scripts/orchestrator/queue.mjs finding "<title>" [--detail "..."] [--task <
       deduplicated on the normalized title (the same title again adds the task and files and counts it). New until
       triaged; `orchestrator pulse`, `show` and `state` (the field findings) show how many. lib/queueFindings.js)
 node scripts/orchestrator/queue.mjs finding list [--all] [--json]   (the findings nobody has triaged yet; --all: every one)
+node scripts/orchestrator/queue.mjs finding show|get <id> [--json]   (one entry, the same as plan get <id>; a one-word
+     title is refused, so a mistyped sub-command is never recorded as a finding)
 node scripts/orchestrator/queue.mjs finding stages [--apply] [--json]   (the one-time stage import of old finding log
      rows, GF-1: a dry run by default, --apply writes follow-up rows; idempotent)
 node scripts/orchestrator/queue.mjs finding stats [--days N] [--json]   (the catch report, GF-2: per stage and source,

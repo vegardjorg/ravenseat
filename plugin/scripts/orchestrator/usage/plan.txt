@@ -1,7 +1,7 @@
 node scripts/orchestrator/queue.mjs plan show [--module m] [--project p] [--priority now owner …] [--maturity …]
      [--search "..."] [--all] [--json]          (dropped ones are hidden without --all or --priority drop)
 node scripts/orchestrator/queue.mjs plan get <id|project|module> [--json]   (entries, sources, queue status, owner questions
-                                                                          and copy line)
+                                                                          and copy line; plan show <id> is the same)
 node scripts/orchestrator/queue.mjs plan new --file <json> [--asked-in-chat] (one entry or a list; --asked-in-chat
      records that the owner questions were asked in the chat, so a priority owner entry needs no linked question)
 node scripts/orchestrator/queue.mjs plan edit <id…> [--field name=val ...] [--set '{"field":...}']   (null or name=

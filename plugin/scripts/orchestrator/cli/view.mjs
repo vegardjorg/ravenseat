@@ -447,7 +447,9 @@ export function cmdInfo() {
   // An archived task (lib/queueArchive.js, history.archiveDoneAfterDays) is shown read-only, with a line that says so.
   const infoQueue = qa().withArchive(read(), FOLDER);
   const o = infoQueue.tasks.find((x) => x.id === id);
-  if (!o) die(`Unknown task ${id}`);
+  // No task: a plan entry or a finding is shown as `plan get` shows it, any other id is unknown (cli/plans.mjs, loaded
+  // only here so show and state do not pay for it). The caller need not wait: nothing else runs after it.
+  if (!o) return import('./plans.mjs').then((m) => m.infoPlanEntry(id));
   if (a.includes('--history')) {
     // J5: what happened with the task, oldest first (lib/taskHistory.js); --json gives the steps as data.
     const h = historyOf(o, infoQueue);
