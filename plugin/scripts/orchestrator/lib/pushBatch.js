@@ -1451,8 +1451,9 @@ function secretYesCheck({ transcript = null, code, reading = null, now = Date.no
 // for good. The push guard writes one file per answered hold, only after secretYesCheck said ok, into owner-said-spent/,
 // where neither a track nor the main session may write (approval/spend.js ownerRecordWriteFinding). It is named by the hold
 // code and holds the code, the tip and the findings as shown, never a value or the owner's words. A new commit or another
-// finding is another code, so it is asked again. The guard removes it when its secret check holds a push of
-// that tip again (dropSecretYes): after a newer owner line, for example a stop, that the push does not name as read.
+// finding is another code, so it is asked again. The guard removes every such file at the start of each push
+// line of the main session (dropSecretYes) and writes it again only when that run accepts the yes, so an answer the owner
+// took back is gone after the next push line, for example the dry run without the reading.
 
 /** What a yes to this scan of `tip` stands for; null for a clean or unfinished scan and for too many findings to show. */
 function secretYesOf(result, tip) {
@@ -1481,22 +1482,10 @@ function recordSecretYes({ cfg, folderOf, result, tip, now = Date.now() }) {
 }
 
 /**
- * Takes back every recorded yes on `tip` (the push guard only, when its secret check holds a push of that tip: the owner's
- * answer does not stand there, so the background push must hold too). By tip, not by code: a scan that did not finish
- * this time gives another code for the same findings. A null `tip` (git cannot read the commit) takes back all of them,
- * and one that cannot be read goes too. A file that cannot be removed is emptied, which reads as no yes. False when that
- * failed too, or the folder cannot be read.
+ * Takes back every recorded yes (the push guard only, before it assesses a push line). A file that cannot be removed is
+ * emptied, which reads as no yes. False when that failed too, or the folder cannot be read.
  */
-function dropSecretYes({ folderOf, tip, fsImpl = require('node:fs') }) {
-  const otherTip = (file) => {
-    if (tip === null) return false;
-    try {
-      const yes = require('./stateFile.js').parseJson(fsImpl.readFileSync(file, 'utf8'));
-      return isObject(yes) && yes.tip !== tip;
-    } catch {
-      return false; // error-ignored: unread, so it is removed (fail closed)
-    }
-  };
+function dropSecretYes({ folderOf, fsImpl = require('node:fs') }) {
   const drop = (file) => {
     try {
       fsImpl.rmSync(file, { force: true });
@@ -1508,15 +1497,15 @@ function dropSecretYes({ folderOf, tip, fsImpl = require('node:fs') }) {
       fsImpl.writeFileSync(file, '');
       return true;
     } catch {
-      return false; // error-ignored: the caller says it in the held line
+      return false; // error-ignored: the caller says it
     }
   };
   try {
     const dir = require('node:path').join(folderOf(), CHAT_WORD_MARK_DIR);
     const files = fsImpl.readdirSync(dir).filter((n) => /^secret-[0-9a-f]{12}\.json$/.test(n)).map((n) => require('node:path').join(dir, n));
-    return files.filter((f) => !otherTip(f)).map(drop).every(Boolean);
+    return files.map(drop).every(Boolean);
   } catch (e) {
-    return e?.code === 'ENOENT'; // error-ignored: no folder, so no answer is kept; else the caller says it in the held line
+    return e?.code === 'ENOENT'; // error-ignored: no folder, so no answer is kept; else the caller says it
   }
 }
 

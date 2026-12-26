@@ -3,8 +3,8 @@
 // yes lets one held secret check through (this tip, these findings), and a held line names what holds the push.
 //
 // In process: the hook's own decideShell, ownerPushQuestion and secretQuestion with a fake git and a fake scan, and
-// lib/noDialog.js held with an empty env (what a user's session sees). Temporary transcript files only, no process. The
-// hook process itself is in pushBatch.test.ts, the scan of a large range in secretScan.test.ts.
+// lib/noDialog.js held with an empty env (what a user's session sees). Temporary transcript files only, no process but the
+// git the hook's own trackingDeny starts in one test (r3 M1). The hook process itself is in pushBatch.test.ts, the scan of a large range in secretScan.test.ts.
 import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -58,7 +58,7 @@ function chat(...rows: object[]) {
   const transcript = path.join(dir, 'session.jsonl');
   const add = (...more: object[]) => fs.appendFileSync(transcript, more.map((r) => `${JSON.stringify(r)}\n`).join(''));
   add(...rows);
-  const push = async (command: string, o: { tip?: string; scan?: Scan; agent?: object; mode?: string; batch?: string | null; dialog?: boolean; proof?: boolean; unread?: 'null' | 'throws' } = {}) => {
+  const push = async (command: string, o: { tip?: string; scan?: Scan; agent?: object; mode?: string; batch?: string | null; dialog?: boolean; proof?: boolean; unread?: 'null' | 'throws'; realTracking?: boolean } = {}) => {
     const hook = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor().hooks;
@@ -86,7 +86,7 @@ function chat(...rows: object[]) {
         pushVerdict: () => null,
         tagOnBase: () => null,
         controlsQuestion: () => null,
-        trackingDeny: () => null,
+        ...(o.realTracking ? {} : { trackingDeny: () => null }), // the hook's own: the chat's folder is no git repo, so its git log fails
       },
     });
     const { decision, reason } = ND.held(r.decision ?? undefined, r.reason, { cfg: k, rule: r.rule, env: {}, push: r.push });
@@ -471,33 +471,53 @@ describe('PUSH-AUTO-SECRET-1: the accepted yes is kept for the background push (
       expect((await c.push(yes, o)).note).toContain('if the owner takes it back, run the same push without the reading');
       expect(kept(c)).toEqual([file]);
       c.add(stop);
-      // A held push of a subagent, or of another tip, is another matter.
+      // A held push of a subagent is another matter.
       expect((await c.push(yes, { ...o, agent: { agent_type: 'track', agent_id: 'a1' } })).decision).toBe('deny');
-      expect((await c.push(yes, { ...o, tip: TIP2 })).decision).toBe('deny');
       expect(kept(c)).toEqual([file]);
       expect((await c.push(DRY, o)).decision, JSON.stringify(stop)).toBe('deny');
       expect(kept(c)).toEqual([]);
       expect(await worker(c)).toMatchObject({ last: { status: 'blocked', reason: 'secret-found' }, pushed: [] });
     }
   });
-  it('r1 M1: a record that cannot be removed is emptied, and the held line says so when that fails too', async () => {
+  const ways: [string, string, Parameters<ReturnType<typeof chat>['push']>[1], string | undefined, string][] = [
+    ['the real tracking check with a git that fails', DRY, { ...o, realTracking: true }, 'deny', 'could not check the files'],
+    ['a scan with no hits', DRY, { ...o, scan: CLEAN }, undefined, ''],
+    ['an ordinary hold', DRY, o, 'deny', code],
+    ['a hold of another tip', yes, { ...o, tip: TIP2 }, 'deny', 'src/config.ts:2'],
+    ['a forced push, denied before any check', `git push --${'force'} --dry-run origin main`, o, 'deny', 'Forced push'],
+    ['a push through a git alias', 'git -c alias.p=push p --dry-run origin main', { ...o, realTracking: true }, 'deny', ''],
+  ];
+  it.each(ways)('r3 M1: a stop, then a dry run that ends in %s: the record is gone; before it, the same push with the yes still valid keeps it', async (_name, command, options, decision, text) => {
+    const c = chat(owner('hello', 20));
+    await c.heldPush(DRY, o);
+    c.add(owner('false alarm', 1));
+    await c.push(yes, o);
+    await c.push(yes, o); // the same push again, the yes still valid
+    expect(kept(c)).toHaveLength(1);
+    await c.push('git status', o); // no push
+    expect(kept(c)).toHaveLength(1);
+    c.add(owner('stop, it is real', 0.5));
+    const r = await c.push(command, options);
+    expect(r.decision, r.reason).toBe(decision);
+    expect(r.reason).toContain(text);
+    expect(r.note).not.toContain('could not be removed');
+    expect(kept(c)).toEqual([]);
+    expect((await worker(c)).pushed).toEqual([]);
+  });
+  it('r1 M1: a record that cannot be removed is emptied, and the note says so when that fails too', async () => {
     const c = chat(owner('hello', 20));
     const folderOf = () => c.dir;
     const busy = () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); };
     expect(PB.recordSecretYes({ cfg: { push: { mode: 'per-merge' } }, folderOf, result: FOUND, tip: TIP1 })).toBe(true);
-    expect(PB.dropSecretYes({ folderOf, tip: TIP1, fsImpl: { ...fs, rmSync: busy, writeFileSync: busy } })).toBe(false);
+    expect(PB.dropSecretYes({ folderOf, fsImpl: { ...fs, rmSync: busy, writeFileSync: busy } })).toBe(false);
     expect(PB.readSecretYes({ folder: c.dir, code, tip: TIP1 })).not.toBeNull();
-    expect(PB.dropSecretYes({ folderOf, tip: TIP1, fsImpl: { ...fs, rmSync: busy } })).toBe(true);
+    expect(PB.dropSecretYes({ folderOf, fsImpl: { ...fs, rmSync: busy } })).toBe(true);
     expect(PB.readSecretYes({ folder: c.dir, code, tip: TIP1 })).toBeNull();
-    // A record that cannot be read just now goes too.
-    PB.recordSecretYes({ cfg: { push: { mode: 'per-merge' } }, folderOf, result: FOUND, tip: TIP1 });
-    expect(PB.dropSecretYes({ folderOf, tip: TIP1, fsImpl: { ...fs, readFileSync: busy } })).toBe(true);
-    expect(kept(c)).toEqual([]);
     // The folder cannot be read; with no background push (mode owner) there is nothing to say.
     fs.rmSync(path.join(c.dir, PB.CHAT_WORD_MARK_DIR), { recursive: true });
     fs.writeFileSync(path.join(c.dir, PB.CHAT_WORD_MARK_DIR), '');
-    expect((await c.push(DRY, o)).reason).toContain('could not be removed');
-    expect((await c.push(DRY, { ...o, mode: 'owner' })).reason).not.toContain('could not be removed');
+    for (const scan of [FOUND, CLEAN]) expect((await c.push(DRY, { ...o, scan })).note).toContain('could not be removed'); // held or let through
+    expect((await c.push(DRY, { ...o, mode: 'owner' })).note).not.toContain('could not be removed');
   });
   it('r1 M1: a scan that did not finish, or found too many to show, on the dry run after the stop removes the record too', async () => {
     const many = Array.from({ length: 400 }, (_, i) => ({ ...FINDING, file: `src/part${i}.ts` }));
@@ -524,12 +544,12 @@ describe('PUSH-AUTO-SECRET-1: the accepted yes is kept for the background push (
       c.add(owner('stop, it is real', 0.5));
       const r = await c.push(command, { ...o, unread });
       expect(r.decision, `${command} ${unread}`).toBe('deny');
-      expect(r.reason).not.toContain('could not be removed');
+      expect(r.note).not.toContain('could not be removed');
       expect(kept(c), `${command} ${unread}`).toEqual([]);
       expect((await worker(c)).pushed).toEqual([]);
       fs.rmSync(path.join(c.dir, PB.CHAT_WORD_MARK_DIR), { recursive: true });
       fs.writeFileSync(path.join(c.dir, PB.CHAT_WORD_MARK_DIR), '');
-      expect((await c.push(command, { ...o, unread })).reason, `${command} ${unread}`).toContain('could not be removed');
+      expect((await c.push(command, { ...o, unread })).note, `${command} ${unread}`).toContain('could not be removed');
     }
   });
   it('r2 L1: a yes to a push of another remote or another branch is not kept for the background push', async () => {
@@ -551,7 +571,7 @@ describe('PUSH-AUTO-SECRET-1: the accepted yes is kept for the background push (
     const r = await c.push(yes, { ...o, batch: 'base is red at abc1234; push anyway?' });
     expect(r.decision).toBe('deny');
     expect(kept(c)).toHaveLength(1);
-    expect(r.note).toMatch(/^The answer is kept for the background push; if the owner takes it back, run the same push without the reading/);
+    expect(r.note).toMatch(/^The answer is kept for the background push until the next git push command in this chat; if the owner takes it back, run the same push without the reading/);
     expect(r.note).not.toContain('this push goes on');
   });
   it('acceptance 1: the code from the worker, the pulse or an agent is no hold and no yes: nothing recorded, nothing pushed', async () => {
