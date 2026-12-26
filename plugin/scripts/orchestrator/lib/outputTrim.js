@@ -220,10 +220,14 @@ const PHASE_RED = /^\s*test-phases: RED in the (main suite|consistency phase|gua
 /** The main suite's red counts: `(<n> failed tests<cause>, <sec> s), after a green consistency phase`. */
 const MAIN_RED_COUNTS = /^ \((\d+) failed tests(.*), \d+(?:\.\d+)? s\), after a green consistency phase/;
 /**
- * A FAIL line's name: a project label (`|consistency-phase|`, or in colour ` e2e ` with no pipes once the colours are
- * gone: one word with no path separator, then two spaces) and a suite form's ` [ file ]` tail left out.
+ * FLAKE-LABEL-1: the optional project label between vitest's mark (FAIL, a check mark, ❯) and the file, as regex source
+ * for every reader of those lines (also lib/deltaClass.js and lib/trackFlaky.js). `|unit| ` without colour; in colour
+ * vitest prints ` unit ` on a background, so with the colours gone the name has two spaces on each side (`@org/pkg` and
+ * `my unit` too). A name never holds `|` or `>`, so a test's name (`file > test`) is never taken for a label.
  */
-const FAIL_NAME = /^\s*FAIL\s+(?:\|[^|]*\|\s+|[^\s/\\|>]+\s{2,}(?=\S))?(.+?)(?:\s+\[\s*\S+\s*\])?\s*$/;
+const LABEL = String.raw`(?:\|[^|]*\|\s+|(?<=\s\s)[^\s|>](?:[^|>]*?[^\s|>])?\s{2,}(?=\S))?`;
+/** A FAIL line's name: the project label (LABEL) and a suite form's ` [ file ]` tail left out. */
+const FAIL_NAME = new RegExp(String.raw`^\s*FAIL\s+${LABEL}(.+?)(?:\s+\[\s*\S+\s*\])?\s*$`);
 
 /**
  * The test files of a red test-phases run, or null when its lines do not account for every failure: the last red
@@ -646,4 +650,4 @@ function sink({ verbose = false, stdout = process.stdout, stderr = process.stder
   };
 }
 
-module.exports = { BLOCK_MAX, GENERIC_MAX, GENERIC_TAIL, GENERIC_TAIL_RED, genericSlice, VITEST_RPC_TIMEOUT, stripAnsi, trim, verboseFlag, logFile, prune, sink, kindOf, kindLine, parseKind, isRpcTimeout, phaseFailFiles };
+module.exports = { LABEL, BLOCK_MAX, GENERIC_MAX, GENERIC_TAIL, GENERIC_TAIL_RED, genericSlice, VITEST_RPC_TIMEOUT, stripAnsi, trim, verboseFlag, logFile, prune, sink, kindOf, kindLine, parseKind, isRpcTimeout, phaseFailFiles };

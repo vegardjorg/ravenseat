@@ -2086,6 +2086,18 @@ describe('pcv fix round 1: what the push sends and what the line does before it'
     for (const c of ['git push origin v1:v1', 'git push origin v1:refs/tags/v1', 'git push origin refs/tags/v1:v1'])
       expect(assess(c, { ...STD, ...tag })?.rule, c).toBe('push-branch');
   });
+  it('TAG-YES-1: context.tagWord answers the question for one tag alone, and only with ok true', () => {
+    const tag = { tagOnBase: () => '9909e7e', tagAsk: true };
+    const seen: string[] = [];
+    const tagWord = (name: string, sha: string) => (seen.push(`${name} ${sha}`), { ok: true });
+    expect(assess('git push origin v1', { ...STD, ...tag, tagWord })).toBeNull();
+    expect(seen).toEqual(['v1 9909e7e']);
+    expect(assess('git push origin v1', { ...STD, ...tag, tagWord: () => ({ ok: false, why: 'it is spent' }) })).toMatchObject({ rule: 'push-tag', reason: expect.stringContaining('it is spent') });
+    for (const c of ['git push origin v1 v2', 'git push --tags origin']) expect(assess(c, { ...STD, ...tag, tagWord })?.decision, c).toBe('ask');
+    for (const c of ['git push origin +v1', 'git push origin :v1', 'git push origin v1 main:x']) expect(assess(c, { ...STD, ...tag, tagWord }), c).not.toBeNull();
+    expect(assess('git push origin v1', { ...STD, ...tag, tagWord, agentType: 'track' })?.decision).toBe('deny');
+    expect(seen).toHaveLength(1);
+  });
   it('L5: push.tagAsk is off unless exactly true', () => {
     expect(assess('git push origin v1', { ...STD, tagOnBase: () => '9909e7e' })?.rule).toBe('push-branch');
   });

@@ -1705,6 +1705,8 @@ const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(
  *                                  whose commit is on <remote>/<baseBranch>, else null. Main session only.
  *   tagAsk?: boolean               push.tagAsk: true asks for such a tag push and for a plain `--tags` (Q-U2: the
  *                                  config default is on; absent here = deny),
+ *   tagWord?: (tag, sha) => { ok, why? }  TAG-YES-1: ok true when the owner's newest chat line lets this one tag push
+ *                                  through (lib/pushBatch.js pushYesCheck); else why, for the question. Main session only.
  *   otherBranches?: 'ask'|'deny'   push.otherBranches (Q-U2): 'ask' makes the main session's plain push of a branch
  *                                  outside push.allowBranches an approval ask (config default); absent here = deny,
  *   pushVerdict?: () => string|null  PCV: the reason when push-check's verdict for the tip is BLOCKED or could not be
@@ -1901,12 +1903,16 @@ function assess(command, context = {}) {
           const why = typeof context.proofWord === 'function' ? context.proofWord(s.src, s.name) : null;
           if (why) findings.push({ decision: 'deny', rule: 'push-proof-word', reason: why });
         }
-        if (tagsOnBase.length && !others.length)
+        // TAG-YES-1 (FR-204): the owner's yes to a question that names this one tag, or their order of it, is the answer to
+        // this question (context.tagWord, lib/pushBatch.js pushYesCheck); a push of anything beside the tag still asks.
+        const word = tagsOnBase.length === 1 && template.length === 1 && typeof context.tagWord === 'function' ? context.tagWord(tagsOnBase[0].tag, tagsOnBase[0].sha) : null;
+        if (tagsOnBase.length && !others.length && word?.ok !== true)
           findings.push({
             decision: 'ask', rule: 'push-tag', approval: true,
-            reason: tagsOnBase
-              .map((x) => `\`git push\` of tag ${x.tag}: its commit ${String(x.sha).slice(0, 7)} is already on the remote ${baseBranch}, so only the tag goes out. Say yes only if you asked for this tag (push.tagAsk).`)
-              .join(' Also: '),
+            reason:
+              tagsOnBase
+                .map((x) => `\`git push\` of tag ${x.tag}: its commit ${String(x.sha).slice(0, 7)} is already on the remote ${baseBranch}, so only the tag goes out. Say yes only if you asked for this tag (push.tagAsk).`)
+                .join(' Also: ') + (word?.why ? ` (No line of yours counts for it yet: ${word.why}.)` : ''),
           });
         const withBase = template.includes(baseBranch);
         // Q-U2 (owner 12.12, push.otherBranches "ask", the config default): the main session's plain push of another

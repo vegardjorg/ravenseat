@@ -424,6 +424,25 @@ describe('stripAnsi', () => {
   });
 });
 
+describe('phaseFailFiles with a project label', () => {
+  const run = (fail: string) =>
+    T.phaseFailFiles(
+      [
+        fail,
+        'test-phases: KIND tests-failed 1 | timeout 0 | unhandled 0 () | vitest-rpc 0 | infra no',
+        'test-phases: RED in the main suite (1 failed tests, 9 s), after a green consistency phase',
+        ' Test Files  1 failed | 3 passed (4)',
+      ].join('\n'),
+    );
+  it.each(['unit', '@org/pkg', 'my unit'])('names the file, never the label: %s', (name) => {
+    expect(run(`\u001b[41m FAIL \u001b[49m \u001b[46m ${name} \u001b[49m tests/a.test.ts > s > t`)).toEqual(['tests/a.test.ts']);
+    expect(run(` FAIL  |${name}| tests/a.test.ts > s > t`)).toEqual(['tests/a.test.ts']);
+  });
+  it('two spaces in a test name are no label', () => {
+    expect(run(' FAIL  tests/a.test.ts > s > reads  b.test.ts')).toEqual(['tests/a.test.ts']);
+  });
+});
+
 describe('--verbose (acceptance 2)', () => {
   it('is read only before `--`', () => {
     expect(T.verboseFlag(['--verbose', '--', 'npm', 'test'])).toBe(true);
