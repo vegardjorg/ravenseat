@@ -514,6 +514,7 @@ describe('an Antigravity session does not install, undo or replace its own setup
       `${SETUP} --undo x 2>&1 --apply`, `${SETUP} --ap"ply"`, `${SETUP} --ap^ply`, 'ravenseat set"up" --update', `${SETUP} \`\n--apply`, `${SETUP}\\\n --apply`, '$cli setup --update', '& $cli setup --update', `git commit -m "$(${SETUP} --apply)"`, `git commit -m (${SETUP} --apply)`,
       'ravenseat setup {--client,codex,--apply}', 'ravenseat setup --up{date,}', 'f=--update; ravenseat setup $f', 'ravenseat setup $UPDATE', 'ravenseat setup @("--update")', `python -c "import os; os.system('${SETUP} --apply')"`, 'ravenseat queue setup --update', 'RAVENSEAT.CMD setup --update',
       // --dry in a comment, in a file name or for another program is not the setup's.
+      `${SETUP} --apply <<< --dry`, `${SETUP} --apply << --dry\nx\n--dry`, `node ${DIR}/raven*.mjs setup --update`,
       `${SETUP} --apply # --dry`, `${SETUP} --apply > --dry`, `${SETUP} --apply; echo --dry`, `bash -c "${SETUP} --apply" --dry`,
   ];
 
@@ -546,6 +547,34 @@ describe('an Antigravity session does not install, undo or replace its own setup
       'npx vitest run --update tests/a.test.ts', 'npm update && npx vitest run --update', 'pip install --upgrade "$PKG"', 'python -m pip install --upgrade pip', 'ravenseat decide --apply answers.json', 'git submodule update --init', 'for f in *.md; do npx prettier --check "$f"; done', 'npx eslint setup.mjs', 'rm -rf setup/*.log', 'npx tsc -p tools/setup',
     ])
       expect(await shell({ conversationId: TOP }, line), line).toEqual({});
+  });
+
+  it.each([
+    ['a file named like the setup script, beside a pattern or a variable', [
+      'git add vitest.setup.mjs src/*.test.ts', 'node --check setup.mjs; echo $?', 'Get-Content setup.mjs | Select-Object -First 80', 'node --check setup.mjs 2>$null', 'npx vitest run --update vitest.setup.mjs', 'ravenseat setup; echo $?',
+    ]],
+    ['a flag of the same name for a program known by its name', [
+      'node scripts/backfill.mjs --apply --org $ORG', 'node scripts/backfill.mjs --org $ORG --apply', 'npx vitest --update $FILE', 'npx vitest --update src/*.test.ts', 'npx vitest run src/*.test.ts --update', 'npx vitest run --update "app/[id]/page.test.ts"', 'npx vitest run --update app/[id]/page.test.ts',
+      'npx @scope/tool --apply', 'ls src/*.ts | xargs npx vitest run --update', 'for f in src/*.ts; do npx vitest run --update "$f"; done',
+    ]],
+    ['a variable, a test or a block in another statement', [
+      '$env:CI = 1; npx vitest run --update a.test.ts', 'CI=$X npx vitest run --update a.test.ts', '$out = npx vitest run --update a.test.ts', '[ -f r.txt ] && pip install --upgrade x', 'if [ -f r.txt ]; then pip install --upgrade x; fi', 'if (Test-Path r.txt) { pip install --upgrade x }', '(npx vitest run --update a.test.ts)',
+    ]],
+    ['a literal path with brackets', ['git add app/[id]/page.tsx', 'npx prettier --check app/[id]/page.tsx', 'npx eslint app/[id]/setup.mjs']],
+  ])('ordinary lines pass for the orchestrator: %s', async (_what, all) => {
+    const refused: string[] = [];
+    for (const line of all) {
+      const answer = await shell({ conversationId: TOP }, line);
+      if (answer.decision) refused.push(`${line}: ${answer.reason}`);
+    }
+    expect(refused).toEqual([]);
+  });
+
+  // The setup rule is asked first (ownerLine), so another guard's refusal shows that it let the line through. That guard, for the
+  // owner's records (approval/shellWrites.js), takes these for a program it cannot read, in Claude's main session too.
+  it('leaves a line with an unread program to the guard that also stops it for Claude', async () => {
+    for (const line of ['(Get-Content setup.mjs)[0..80]', '$env:CI=1; npx vitest run --update a.test.ts', 'bash -c "npx vitest --update $FILE"'])
+      expect((await shell({ conversationId: TOP }, line)).reason ?? '', line).not.toMatch(/setup-guard/);
   });
 });
 
