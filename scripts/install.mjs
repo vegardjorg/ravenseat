@@ -17,12 +17,13 @@
 //      WITH the hooks (a plugin brings its own hooks/hooks.json; a vendored install needs them in the settings).
 // The Markdown is written for the plugin: `ravenseat <...>` becomes `node scripts/orchestrator/ravenseat.mjs <...>` and
 // ${CLAUDE_PLUGIN_ROOT}/skills/ becomes .claude/skills/ on the way.
-// --dry shows what would happen, without writing anything.
+// --dry shows what would happen, without writing anything. Without it a Codex or Antigravity session is refused: the owner runs it.
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { setupProject } from '../plugin/scripts/orchestrator/setup.mjs';
+import { createRequire } from 'node:module';
+import { ownerTarget, setupProject } from '../plugin/scripts/orchestrator/setup.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..');
@@ -48,6 +49,16 @@ if (!fs.existsSync(TARGET) || !fs.statSync(TARGET).isDirectory()) {
 if (TARGET === REPO) {
   console.error('The target cannot be the Ravenseat repo itself.');
   process.exit(2);
+}
+
+// It always merges the settings with the hooks, as setup --settings does, so it is the owner's too (lib/approval/hostOwner.js).
+{
+  const { checkSetup } = createRequire(import.meta.url)('../plugin/scripts/orchestrator/lib/approval/hostOwner.js');
+  const refused = checkSetup(['--settings', ...flag], ownerTarget(['--target', TARGET]));
+  if (refused) {
+    console.error(refused);
+    process.exit(1);
+  }
 }
 
 // Counters for the summary at the end.

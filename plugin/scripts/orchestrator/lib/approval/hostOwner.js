@@ -37,7 +37,8 @@
 // A paired chat's answer runs as the owner from a detached reader, so while another client is the recorded host it is refused
 // too: queue.mjs then exits with pluginInbox.js EXIT_REFUSED, so the message is settled once and not tried again.
 //
-// Used by: queue.mjs (every queue command, also from the board), merge-track.mjs, setup.mjs, queue-board.mjs.
+// Used by: queue.mjs (every queue command, also from the board), merge-track.mjs, setup.mjs, queue-board.mjs, and
+// scripts/install.mjs in the Ravenseat repo.
 // Tested in: tests/orchestrator/lib/__tests__/hostOwner.test.ts and hostOwner.e2e.test.ts.
 // =============================================================
 'use strict';
@@ -110,7 +111,9 @@ function liftsNoRead(args, config) {
 
 /**
  * The flags of `ravenseat setup` that install, undo or replace what guards a session: the hooks, the rules and the project's
- * copies of them. A plain setup only adds missing files, --record notes the version, and --undo without --apply is a preview.
+ * copies of them. The others pass: a plain setup adds missing files, and it and --record bring a copy nobody edited up to the
+ * plugin's own text (setup.mjs refreshCopy; --record also notes the version and refreshes the queue's status line). --undo
+ * without --apply is a preview.
  */
 const SETUP_FLAGS = Object.freeze(['--apply', '--settings', '--claude-md', '--overwrite', '--update', '--upgrade']);
 /** The SETUP_FLAGS of a setup call that writes, with --undo beside its --apply; none with --dry, which writes nothing. */

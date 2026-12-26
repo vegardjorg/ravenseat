@@ -496,8 +496,18 @@ describe('an Antigravity session does not install, undo or replace its own setup
     return all;
   };
 
-  it('each form is refused for the orchestrator and for a subagent, whatever host is recorded', async () => {
-    const lines = [
+  const DIR = 'plugin/scripts/orchestrator';
+  const COMMIT = (reader: string, last = '') => `git commit -m "$(${reader} <<'EOF'\ndocs: ravenseat setup --update\nEOF\n)"${last}`;
+  const LINES = [
+      // A part of a dry call, a commit or another call that runs, or a name only the shell knows.
+      'ravenseat setup --dry "$(ravenseat setup --apply)"', 'ravenseat setup --dry `ravenseat setup --apply`', 'ravenseat setup --dry "`ravenseat setup --apply`"', 'ravenseat setup --dry (ravenseat setup --apply)', 'ravenseat setup --dry; ravenseat setup --apply', 'ravenseat setup --dry && ravenseat setup --update',
+      'ravenseat setup --dry | xargs ravenseat setup --update', 'ravenseat setup --update "--dry $x"', 'ravenseat show "$(ravenseat setup --apply)"', "ravenseat show # it's\nravenseat setup --update\n# it's",
+      'ravenseat $c --update', 'c=setup; ravenseat $c --update', 'ravenseat "$c" --apply --client codex', 'a=set; b=up; ravenseat $a$b --update', 'ravenseat set* --update', 'ravenseat s?tup --update', 'ravenseat {setup,--update}', "ravenseat ('set' + 'up') --update", 'ravenseat setup @flags', '$r setup --update', '$r $s --update',
+      // The script by a pattern or a variable, and the words in different statements.
+      `node ${DIR}/s*.mjs --update`, `node ${DIR}/set?p.mjs --update`, `node ${DIR}/[s]etup.mjs --update`, `node --import x ${DIR}/s*.mjs --update`, `${DIR}/s*.mjs --update`, `node $(ls ${DIR}/s*.mjs) --update`, `node "$(ls ${DIR}/s*.mjs)" --update`, `node (gi ${DIR}/s*.mjs) --update`, `bash <(cat x) --update`, 'node "$f" --overwrite', 'exec $f --update', 'for f in a; do $f --update; done',
+      'echo setup --update | xargs ravenseat', 'echo --update | xargs ravenseat setup', `ls ${DIR}/s*.mjs | xargs -I{} node {} --update`, `find ${DIR} -name "s*p.mjs" -exec node {} --update ";"`, `echo --update | xargs node ${DIR}/s*.mjs`, 'grep -h "ravenseat setup --update" README.md | sh', `bash -c "node ${DIR}/s*.mjs --update"`, `ravenseat heavy -- "node ${DIR}/s*.mjs --update"`, `ravenseat bisect --cmd "node ${DIR}/s*.mjs --update"`,
+      `node ${DIR}/s*.mjs --up"date"`, `sh <<'EOF'\nnode ${DIR}/setup.mjs --update\nEOF`, COMMIT('sh'), COMMIT('cat', '; ravenseat setup --update'), COMMIT('cat', ' && node s*.mjs --update'),
+      'node scripts/install.mjs ../x --overwrite', 'node scripts/i*.mjs ../x --overwrite',
       `${SETUP} --undo x --apply`, `${SETUP} --apply`, 'ravenseat setup --client codex --undo x --apply', 'ravenseat setup --settings', 'ravenseat setup --settings local', 'ravenseat setup --claude-md', 'ravenseat setup --overwrite', 'ravenseat setup --update', 'ravenseat setup --upgrade',
       'node scripts/orchestrator/setup.mjs --client antigravity --undo x --apply', 'node C:\\x\\orchestrator\\setup.mjs --update', 'node C:\\x\\orchestrator\\ravenseat.mjs setup --update', `npx ${SETUP} --apply`, 'cd C:/x/orchestrator && node setup.mjs --overwrite',
       `bash -c "${SETUP} --undo x --apply"`, `powershell -Command "${SETUP} --apply"`, `cmd /c ${SETUP} --apply`, `ravenseat heavy -- ${SETUP} --undo x --apply`, `ravenseat bisect --cmd "${SETUP} --apply"`, `echo "${SETUP} --apply" | sh`, `echo --apply | xargs ${SETUP} --undo x`,
@@ -505,11 +515,17 @@ describe('an Antigravity session does not install, undo or replace its own setup
       'ravenseat setup {--client,codex,--apply}', 'ravenseat setup --up{date,}', 'f=--update; ravenseat setup $f', 'ravenseat setup $UPDATE', 'ravenseat setup @("--update")', `python -c "import os; os.system('${SETUP} --apply')"`, 'ravenseat queue setup --update', 'RAVENSEAT.CMD setup --update',
       // --dry in a comment, in a file name or for another program is not the setup's.
       `${SETUP} --apply # --dry`, `${SETUP} --apply > --dry`, `${SETUP} --apply; echo --dry`, `bash -c "${SETUP} --apply" --dry`,
-    ];
+  ];
+
+  it.each([
+    ['as set', undefined],
+    ['off', { enabled: false, except: [], queueRules: false }],
+  ])('each form is refused for the orchestrator and for a subagent, whatever host is recorded (agentGuard %s)', async (_what, agentGuard) => {
+    if (agentGuard) settings.agentGuard = agentGuard;
     for (const cursor of [{ host: 'antigravity' }, { host: 'claude' }, null]) {
       record(cursor);
       const passed: string[] = [];
-      for (const line of lines) for (const { who, answer } of await answers(line)) if (answer.decision !== 'deny') passed.push(`${who}: ${line}`);
+      for (const line of LINES) for (const { who, answer } of await answers(line)) if (answer.decision !== 'deny') passed.push(`${who}: ${line}`);
       expect(passed).toEqual([]);
     }
   });
@@ -523,6 +539,11 @@ describe('an Antigravity session does not install, undo or replace its own setup
     for (const line of [
       'ravenseat setup --dry', SETUP, `${SETUP} --undo x`, `${SETUP} --apply --dry`, 'ravenseat setup --update --dry', 'ravenseat setup', 'ravenseat setup --record',
       'grep -n "ravenseat setup --update" README.md', `git commit -m "docs: ${SETUP} --apply"`, 'ravenseat add X-1 --title "ravenseat setup --update"', 'npm run setup -- --update', 'npm install --settings x', 'node tools/build-setup.js --update',
+      // The same with its output read, and messages that name the command.
+      'ravenseat setup --update --dry 2>&1', 'ravenseat setup --update --dry | head -50', 'ravenseat setup --update --dry 2>&1 | tail -20', `node ${DIR}/setup.mjs --update --dry`, 'ravenseat setup --dry && git status', 'cat docs/setup.md | head -5',
+      COMMIT('cat'), COMMIT('cat', ' -- src/a.js'), 'git commit -m "docs: the owner\'s setup\n\nravenseat setup --update is refused (HOST-1)" -- src/a.js', "git commit -F - <<'EOF'\ndocs: ravenseat setup --update, it's the owner's\nEOF", "git commit -m 'docs: `ravenseat setup --update`'", 'git add a.js && git commit -m "fix #12: ravenseat setup --apply"', `ravenseat finding "ravenseat setup --update is refused"`,
+      // Other programs with a flag of the same name.
+      'npx vitest run --update tests/a.test.ts', 'npm update && npx vitest run --update', 'pip install --upgrade "$PKG"', 'python -m pip install --upgrade pip', 'ravenseat decide --apply answers.json', 'git submodule update --init', 'for f in *.md; do npx prettier --check "$f"; done', 'npx eslint setup.mjs', 'rm -rf setup/*.log', 'npx tsc -p tools/setup',
     ])
       expect(await shell({ conversationId: TOP }, line), line).toEqual({});
   });

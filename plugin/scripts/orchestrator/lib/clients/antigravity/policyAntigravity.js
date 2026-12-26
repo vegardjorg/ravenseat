@@ -652,31 +652,56 @@ const SETUP_DENY = Object.freeze({
   rule: 'setup-change',
   guard: 'host',
   reason:
-    "setup-guard: setup --apply (also with --undo), --settings, --claude-md, --overwrite, --update and --upgrade change the hooks and rules that guard this session. An Antigravity session never runs them: the owner does it from their own terminal. With --dry alone on the line it only shows the plan.",
+    "setup-guard: setup --apply (also with --undo), --settings, --claude-md, --overwrite, --update and --upgrade change the hooks and rules that guard this session. An Antigravity session never runs them: the owner does it from their own terminal. A plain ravenseat setup --dry only shows the plan. Another program with such a flag passes on a line of its own, with no variable or pattern.",
 });
-/** The setup command or its script in a text without quotes, and what in a statement can run it: the CLI, or a word the shell fills in. */
-const SETUP_NAMED = /(?<![\w-])setup(?:\.mjs)?(?![\w.-])|setup\.mjs/i;
-const RUNS_SETUP = /ravenseat|(?:queue|setup)\.mjs|[$%]/i;
+/** The setup command, or a script that sets up (scripts/install.mjs too), and the CLI or such a script: in a text without its quotes. */
+const SETUP_NAMED = /(?<![\w-])setup(?![\w.-])|(?:setup|install)\.mjs/i;
+const CLI_OR_SCRIPT = /ravenseat|(?:queue|setup|install)\.mjs/i;
+/** What the shell fills in, also in quotes, since another shell can read those: a variable, a pattern, a brace list, a splat. */
+const FILLED_IN = /[$%*?[\]{}`\u2018-\u201f]|(?:^|\s)@/;
+/** A plain setup call that only shows its plan: nothing in it is quoted, filled in or sent anywhere. */
+const DRY_CALL = /^[\w\s.:=\\/-]+?(?:\s2>&1)?\s*$/;
+/** Can a part of the text run a command of its own, or end in another place than it seems to? Asked in bash's and PowerShell's reading. */
+const runsAPart = (text) =>
+  /[\u2018-\u201f]/.test(text) ||
+  [BASH_QUOTED, /"[^"]*"|'[^']*'/g].some((quoted) => /["'#(`]/.test(text.replace(quoted, '§')) || /`|\$\(/.test(text.replace(quoted, (m) => (m[0] === "'" ? '§' : m))));
+/** The line without the bodies of its commit messages, when each of its heredocs is one that `cat` or git itself reads. */
+function withoutMessages(command) {
+  const messages = command.match(COMMIT_HEREDOC) ?? [];
+  const isMessage = (m) => !/[$`(]/.test(m.replace(/"\$\(cat\s+(?=<<)/, ''));
+  return messages.length && messages.length === command.match(/<<(?!<)/g).length && messages.every(isMessage) ? SC.withoutHeredocBodies(command) : command;
+}
 /**
- * Does the line change the session's own setup (HOST-UNDO-1; approval/hostOwner.js SETUP_FLAGS)? By its text, since a sandbox can
- * hide the programs above the command from the CLI's own check. A statement that only reads, a commit, and a call of another queue
- * command have the words as text, unless they run a part of the line. The flag can stand in another statement (xargs).
+ * Can the line change the session's own setup (HOST-UNDO-1; approval/hostOwner.js SETUP_FLAGS)? By its text, since a sandbox can
+ * hide the programs above the command from the CLI's own check. On a line where no part runs a command (runsAPart), three kinds of
+ * statement are left out while their output goes to nothing but FILTERS: a reader, a commit or a call of another queue command by
+ * its written name, and a DRY_CALL. The rest is read as one text, never followed: a flag, setup and the CLI in it are a deny, and
+ * what the shell fills in counts as the one that is missing, or as the program. Add no parsing here. A program that builds the
+ * words itself is not seen.
  */
 function changesSetup(command) {
-  const { SETUP_FLAGS } = require('../../approval/hostOwner.js');
+  const flag = new RegExp(`(?:${require('../../approval/hostOwner.js').SETUP_FLAGS.join('|')})(?![\\w-])`, 'i');
+  const line = withoutMessages(command);
+  const isWhole = runsAPart(line);
   return [true, false].some((escapes) => {
-    const runs = SC.segments(command, escapes).flatMap((seg) => {
-      const words = SC.tokens(seg.text, escapes);
-      const t = SC.stripRedirects(words);
-      const i0 = SC.firstWordIndex(t);
-      const call = i0 < t.length ? CALLS.callAt(t, i0) : null;
-      const isText = isReader(t, String(t[0] ?? '').toLowerCase()) || plainGitSub(t) === 'commit' || (call && call.name !== 'setup' && !t.includes('--cmd') && !t.some((w) => w.startsWith('--cmd=')));
-      if (isText && !/`|\$\(/.test(seg.text) && !bashOutside(seg.text).includes('(')) return [];
-      if (call?.name === 'setup' && call.args.includes('--dry') && !seg.text.includes('#')) return [];
-      return [words.join(' ')];
+    const list = SC.segments(line, escapes).map((seg) => ({ ...seg, t: SC.stripRedirects(SC.tokens(seg.text, escapes)) }));
+    const rest = list.filter(({ text, t }, i) => {
+      const next = list[i + 1];
+      if (isWhole || (next?.afterPipe && !(FILTERS.has(String(next.t[0]).toLowerCase()) && onlyReads(next.t, next.t[0])))) return true;
+      const call = t.length && SC.firstWordIndex(t) === 0 ? CALLS.callAt(t, 0) : null;
+      if (call?.name === 'setup') return !(call.args.includes('--dry') && DRY_CALL.test(text));
+      const isOther = call && /^[a-z][a-z-]*$/.test(call.name) && !t.some((w) => /^--cmd(?:=|$)/.test(w));
+      return !isOther && !isReader(t, String(t[0] ?? '').toLowerCase()) && plainGitSub(t) !== 'commit';
     });
-    const flags = runs.join(' ').split(/[\s"'`,;(){}[\]=]+/);
-    return runs.some((text) => SETUP_NAMED.test(text.replace(/["']/g, '')) && RUNS_SETUP.test(text)) && SETUP_FLAGS.some((flag) => flags.includes(flag));
+    const text = isWhole ? line : rest.map((s) => s.text).join('\n');
+    const bare = text.replace(/["'^`]|\\\r?\n/g, '');
+    const has = (re) => re.test(bare) || re.test(bare.replace(/\\/g, '')); // a backslash as a separator, and as an escape
+    const seen = [flag, SETUP_NAMED, CLI_OR_SCRIPT].filter(has).length;
+    if (seen === 3) return true;
+    const isFilledIn = (w) => FILLED_IN.test(String(w ?? ''));
+    if (has(flag) && rest.some(({ t }) => isFilledIn(t[SC.firstWordIndex(t)]) || isFilledIn(t.find((w) => !NOT_PLAIN.has(w) && !/^(?:[&!{(]|\w+=.*)$/s.test(w))))) return true;
+    if (!FILLED_IN.test(text) && !bashOutside(text).includes('(')) return false;
+    return seen === 2 || (has(flag) && bare.split(/[\s;|&,(){}]+/).some((w) => RUNS_LATER.has(SC.commandWord(w)) || PACKAGE_EXEC.includes(w)));
   });
 }
 
