@@ -399,6 +399,14 @@ describe('PS-READ-HOLD-1: a PowerShell read that shows variables is no write', (
     ['bash, a name a quote splits', "en='rm x '; $en\"\"v:CI=1"],
     ['bash, a plain name a quote splits', "i='rm x '; $i''d=1"],
     ['bash, a split name with a blank after it', "i='rm x '; $i\"\"d = 1"],
+    // Fix round 1 (M1): a backtick pair over a ; splits it too; PowerShell reads each backtick as an escape there
+    ['bash, a name a backtick splits', "en='rm x'; $en`v:CI=1;`"],
+    ['bash, a plain name a backtick splits', "i='rm x'; $i`d=1;`"],
+    ['bash, a backtick split with a blank after it', "i='rm x'; $i`d = 1;`"],
+    ['bash, a backtick right after the $', '$`env:CI=1;`'],
+    // Fix round 1 (L1): PowerShell 7 reads &&& as && and then a call
+    ['PowerShell, a call right after &&', 'git status &&&$x=1 file'],
+    ['PowerShell, a call after && and a blank', 'git status && &$env:CI=1 file'],
     ['bash, a variable', '$x file'],
     ['bash, a set variable', 'x=rm; $x file'],
     ['bash, a string', '"$x" file'],
@@ -445,6 +453,40 @@ describe('PS-READ-HOLD-1: a PowerShell read that shows variables is no write', (
     ['more than 2000 characters', `${LOAD}; "${'x'.repeat(2000)} $c"`],
   ])('a line the guard cannot read is held, %s: %s', (_why, command) => {
     expect(finding(command), command).toMatchObject(ASKS);
+  });
+
+  it('an assignment after && and a value with an escape still pass', () => {
+    for (const c of ['git status && $x=1', '$x=`1; git status']) expect(finding(c), c).toBeNull();
+  });
+
+  // The hook's own decision function, imported as a library (as guardsUnparsedFlow.test.ts does), so no process starts.
+  // The passes are the main session's: a queue agent also meets the hook's unread-command rule (lib/pushGuard.js).
+  it('the push guard hook lets the main session read and denies a queue agent the call', async () => {
+    (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
+    const { decideShell } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    const { clientFor } = await import('../../../../plugin/scripts/orchestrator/lib/clients/index.js');
+    const agent = { agent_type: 'ravenseat:track', agent_id: 'a-read' };
+    const hook = (command: string, who = {}) => {
+      const payload = { ...who, tool_name: 'PowerShell', tool_input: { command }, cwd: repo };
+      const { decision, rule } = decideShell(clientFor().hooks.read(payload), {
+        k: { baseBranch: 'main', branchPrefix: 'queue/', root: repo, controlFiles: { guard: true }, guards: {} },
+        guardedTypes: () => new Set(['ravenseat:track']),
+        git: () => null,
+        dataFolder: () => data,
+        configFile: () => join(repo, 'queue.config.json'),
+        env: where.env,
+        readEnvironment: () => null,
+        logSecretRead: () => undefined,
+      });
+      return { decision: decision ?? null, rule: rule ?? null };
+    };
+    const held = { decision: 'deny', rule: 'owner-record-write' };
+    const passes = { decision: null, rule: null };
+    expect(hook('$env:CI=1')).toEqual(passes);
+    // The list counts on Windows only.
+    if (process.platform === 'win32') expect(hook(READ)).toEqual(passes);
+    expect(hook(`${READ}; & $c file`, agent)).toEqual(held);
+    expect(hook('$x = 3; & $x=1 file', agent)).toEqual(held);
   });
 
   // zsh reads `=(…)` and `(…)[…]` in its own way, so where the line may be zsh's it is read word by word, as before.
