@@ -1,1 +1,0 @@
-Changed: `ravenseat takeover` no longer calls a closed orchestrator session ACTIVE, `ravenseat handover show` marks notes whose tasks are all done, `ravenseat push-check --help` prints its usage and runs nothing, and push-check names the next free `batch/` branch when the CI proof is missing.

@@ -5,6 +5,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+## 0.35.1 (2026-12-26)
+
 ### Fixed
 - On Linux and macOS, receive finds a track's report in the data folder after the temp folder was cleared.
 - The board's statistics, timeline, plans and "Since you left" follow a repaired, deleted or damaged month file of the archive at once.
@@ -32,6 +34,12 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A due follow-up is shown also when the plan register cannot be read, waits on a parked task and new counts reach the orchestrator, "Start the queue" inside a started queue skill gives no second hint, `add --warnings` starts no setup upgrade, and a vendored install's skills name the right `CLAUDE.queue.md`.
 - You are not asked twice: a short yes ("yes", "as recommended") covers each question just asked once, file grants too, a fix round question goes away when its findings are fixed, and a held step prints the call that passes.
 - With push mode per-merge, your "false alarm" answer to a held secret check now counts for the automatic push too, for exactly that commit and those findings, until the session's next push command without that answer, such as the dry run it makes when you take the answer back; the held line names the findings and how to answer.
+- The docs now match the product on which safety guards are always on, when a green CI run counts over a red local run, and where to see what waits on you.
+- A flaky test file that passes on its rerun counts as green also when vitest prints project names in colour.
+- With `review.classK` off, all reviewers come when one that a security path or a review signal asks for cannot run.
+- When git cannot count a branch's commits, the queue says so and still warns that work may be lost on release, and `wiring --apply` says to run it again when eslint could not run.
+- The precheck shows the line that failed, never half a secret, and guard tests that stood still are reported as stalled, not red.
+- The lines a merge prints after a fill show each parked task once.
 
 ### Changed
 - Push-check shows what the secret check found (file, line, rule) before you push, and your one "push" now carries through a held secret check and through agent reports in the chat; a held secret check still passes only on your own answer that it is a false alarm.
@@ -54,9 +62,12 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A push stops only on something red or unreadable, in every push mode: a full gate that never ran no longer holds it (unless you require a pre-push run), the batch size asks only in push mode threshold, and owner mode still needs your word; `push.ownerAsk`, `push.fullGateAsk` and `push.verdictAsk` are retired and ignored in an old config.
 - A MEDIUM architecture or security-design finding the reviewer marked mechanical no longer asks you before a fix round; a tagged or HIGH one still does.
 - Reviews cost less: when the main reviewer runs, it answers the acceptance criteria on every class and no gap reviewer starts for them, and reviewers leave out small findings nobody will really meet.
+- Fewer push questions: a missing CI config is only mentioned by push-check, and with push mode per-merge a missing full gate no longer asks; a red check still does.
+- `ravenseat takeover` no longer calls a closed session active, `handover show` marks notes whose tasks are done, and push-check names the next free `batch/` branch when the CI proof is missing.
 
 ### Hardened
 - `ravenseat setup` with `--apply`, `--undo --apply`, `--settings`, `--claude-md`, `--overwrite`, `--update` or `--upgrade`, and `scripts/install.mjs`, are refused when a Codex or Antigravity session runs them (known gaps: `docs/clients.md`), and turning `clients.hostSetup` on asks for your confirmation.
+- A plain yes to a push question counts only when the question stands on a line of its own, a yes to a tag starts no other push, and the sample hook jira-sync sends its token only to Jira Cloud.
 
 ### Added
 - Setup asks once how you push (when you say so, when a batch is ready, or after each merge), with a suggestion from your push history; switching to an automatic mode takes one line from you, and the docs and skills follow the mode you chose.

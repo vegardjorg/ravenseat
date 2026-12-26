@@ -1,1 +1,0 @@
-Fixed: when git cannot count a branch's commits, the queue says "commits not counted" and still warns that work may be lost on release, and `wiring --apply` says to run it again when eslint could not run; eslint there no longer sees tokens from your environment.
