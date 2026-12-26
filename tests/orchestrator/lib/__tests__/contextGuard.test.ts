@@ -1518,7 +1518,7 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     it('an open owner question gives the line with the id and the recommendation', () => {
       withQuestions(1);
       const out = hookWith({});
-      expect(context(out)).toBe('1 waiting on you: Q-1, I recommend: Option A, because it is simpler');
+      expect(context(out)).toBe('1 waiting on you: Q-1, I recommend "as recommended"\n  1. Q-1: Recommend: Option A, because it is simpler');
       // Only the model gets it (it repeats it in the chat); no owner dialog text.
       expect(out.systemMessage).toBeFalsy();
     });
@@ -1570,13 +1570,13 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     it('kept short: at most 5 ids, then +k more', () => {
       withQuestions(7);
       const line = context(hookWith({}));
-      expect(line).toMatch(/^7 waiting on you: (Q-\d, ){4}Q-\d \+2 more, I recommend: Option A/);
-      expect(line.split('\n')).toHaveLength(1);
+      expect(line).toMatch(/^7 waiting on you: (Q-\d, ){4}Q-\d \+2 more, I recommend "as recommended"\n/);
+      expect(line.split('\n')).toHaveLength(6);
     });
 
-    it('no recommendation: ids only', () => {
+    it('no recommendation: the item says so', () => {
       withQuestions(1, null);
-      expect(context(hookWith({}))).toBe('1 waiting on you: Q-1');
+      expect(context(hookWith({}))).toBe('1 waiting on you: Q-1\n  1. Q-1: no recommendation');
     });
 
     it('ownerQuestions.reminder off: no line', () => {

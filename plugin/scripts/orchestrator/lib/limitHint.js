@@ -17,7 +17,7 @@
 //   - overTimeHint(rows): when a ceiling held work back in at least K of the last N rounds within the window (the time
 //     log: `load` rows from fill and pulse, `gate` rows' wait_sec), or the hard stop stopped a round: one hint per
 //     ceiling with the share of rounds and the same commands, with a neutral note on the trade-off. Fill and pulse print
-//     it; the board shows its short form in the status line.
+//     it; the board shows its short form in the status line. The maxConcurrent part is on the board only (SLOT-COUNT-1).
 //   - doctorRows: a WARN when allSlotsFreeMemoryPct is at or below the hard limit (no range where fewer slots open).
 // No new limit and no automatic change: it only reads rows and says what can be set.
 // =============================================================
@@ -120,9 +120,6 @@ const TRADE_OFF = {
   memory:
     'A lower limit gives more parallel tracks at low free memory; the machine can then run short of memory ' +
     '(slow or red gates). Nothing is changed automatically.',
-  maxConcurrent:
-    'More slots start more tracks at once; each costs tokens and machine load, and merges queue up. ' +
-    'Nothing is changed automatically.',
   gateSlots:
     'More gate slots run gates side by side; each run needs memory and CPU, so a loaded machine can time out. ' +
     'Nothing is changed automatically.',
@@ -180,9 +177,7 @@ function overTimeHint(rows, o = {}) {
       kind: 'maxConcurrent',
       rounds: rounds.length,
       limited: full.length,
-      sharePct: Math.round((full.length / rounds.length) * 100),
-      head: `Slot limit over time: every slot was taken (limit maxConcurrent) in ${full.length} of the last ${rounds.length} rounds while a ready task waited.`,
-      board: `Slots: all taken in ${full.length} of the last ${rounds.length} rounds`,
+      sharePct: Math.round((full.length / rounds.length) * 100),      board: `Slots: all taken in ${full.length} of the last ${rounds.length} rounds`,
     });
 
   const gates = lastInWindow(rows, (r) => r.event === 'gate', { now, n, windowMin });
@@ -204,6 +199,8 @@ function overTimeHint(rows, o = {}) {
   if (!parts.length) return null;
   const lines = [];
   for (const p of parts) {
+    // SLOT-COUNT-1: fullLines already says it in the round; the over-time share is for the board only.
+    if (p.kind === 'maxConcurrent') continue;
     lines.push(p.head, `  ${TRADE_OFF[p.kind]}`);
     if (!printed.has(p.kind)) lines.push(...ceilingLines(p.kind, { cli, queueOwn }).map((l) => `  ${l}`));
   }
@@ -233,11 +230,12 @@ function slotsFull(use, queue, blockers) {
 }
 
 /**
- * The lines for a round where every slot is taken while a ready task waits: the reason and the commands.
+ * The one line for a round where every slot is taken while a ready task waits, with the command that changes the limit
+ * (SLOT-COUNT-1: `ravenseat explain` has the longer text, ceilingLines).
  * @param {number} max maxConcurrent
  */
 function fullLines(max, { cli = 'ravenseat' } = {}) {
-  return [`All ${max} slots are taken (limit maxConcurrent).`, ...ceilingLines('maxConcurrent', { cli }).map((l) => `  ${l}`)];
+  return [`All ${max} slots are taken (more: ${command('maxConcurrent', { cli })}).`];
 }
 
 /**

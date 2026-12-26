@@ -29,6 +29,7 @@ const SEL = require('../../../../plugin/scripts/orchestrator/lib/logic/select.js
 const GU = require('../../../../plugin/scripts/orchestrator/lib/logic/guards.js');
 const RH = require('../../../../plugin/scripts/orchestrator/lib/logic/reviewHold.js');
 const LH = require('../../../../plugin/scripts/orchestrator/lib/limitHint.js');
+const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js');
 
 type Task = Record<string, unknown> & { id: string; status: string };
 const MIN = 60_000;
@@ -334,6 +335,34 @@ describe('queue.mjs fill and next print the set-aside lines, and fill starts pas
     expect(after.tasks.find((x) => x.id === 'NEW')?.status).toBe('running');
   }, 180_000);
 
+  it('SLOT-COUNT-1: agents and a merge fill the slots: fill says so in one line, no LOW PARALLELISM, and the agent lines stay', () => {
+    const working = task('RUN', { status: 'running', started: iso(now) });
+    const merged = task('R1', { status: 'review', review_at: iso(now - 120 * MIN) });
+    const { folder, run } = setup(queueOf([working, merged, task('NEW'), task('WAITS')], { maxConcurrent: 3, spinMin: 15 }));
+    const runs = path.join(folder, 'runs');
+    fs.mkdirSync(runs, { recursive: true });
+    fs.writeFileSync(path.join(runs, 'merge-test1.json'), JSON.stringify({ id: 'merge-test1', command: 'merge', args: ['R1'], startedAt: iso(Date.now()), hardSec: 3600 }));
+    fs.writeFileSync(path.join(runs, 'merge-test1.pid'), String(process.pid));
+    const f = run(['fill', '--scratchpad', path.join(folder, 'scratch')]);
+    expect(f.code, f.error).toBe(0);
+    const lines = f.out.split(/\r?\n/);
+    const full = lines.findIndex((l) => l.startsWith('All 3 slots are taken'));
+    const filled = lines.findIndex((l) => l.startsWith('FILLED 1 '));
+    expect(lines.filter((l) => /slots? (are|is|was) taken|hold a slot|Slot limit|limit maxConcurrent/.test(l))).toEqual([
+      'All 3 slots are taken (more: ravenseat limit maxConcurrent <n>).',
+    ]);
+    expect(f.out).not.toContain('LOW PARALLELISM');
+    expect(filled).toBeGreaterThan(-1);
+    expect(full).toBeGreaterThan(-1);
+    // What must be acted on is whole: the agent block, and the START NOW line merge builds from this output.
+    const start = lines.indexOf('Start these in the SAME turn:');
+    expect(start).toBeGreaterThan(filled);
+    expect(lines[start + 1]).toMatch(/subagent_type=\S+.*prompt-NEW\.md/);
+    const summary = QL.filledSummary(f.out);
+    expect(summary).toMatchObject({ count: 1, ids: ['NEW'] });
+    expect(QL.startReminderLine(summary)).toMatch(/^START NOW: fill marked 1 track\(s\) running \(NEW\), but no agent runs until you start it\./);
+  }, 180_000);
+
   it('SLOT-FREE-3: a live merge run keeps the slot; a live receive run does not, and fill starts the next task', () => {
     const old = task('R1', { status: 'review', review_at: iso(now - 120 * MIN) });
     const { folder, run } = setup(queueOf([old, task('NEW')], { maxConcurrent: 1, spinMin: 15 }));
@@ -382,7 +411,7 @@ describe('queue.mjs fill and next print the set-aside lines, and fill starts pas
 
 describe('the fill hint says what is true', () => {
   it('only review work that is being merged holds a slot (SLOT-FREE-3: not one being received)', () => {
-    const text = LH.fullLines(4).join('\n');
+    const text = LH.ceilingLines('maxConcurrent').join('\n');
     expect(text).toContain('Review tasks being merged hold a slot');
     expect(text).not.toContain('being received or merged');
     expect(text).not.toContain('also hold a slot until they are merged');

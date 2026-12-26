@@ -100,7 +100,7 @@ describe('after-compact reminders per session (TOKEN-17)', () => {
     for (const n of [1, 2]) {
       const ctx = compact('s1', n);
       expect(ctx).toMatch(/^\[hook-after-compact\]/);
-      expect(ctx).toContain('Next decision: 1 waiting on you: Q-1, I recommend: Option A');
+      expect(ctx).toContain('Next decision: 1 waiting on you: Q-1, I recommend "as recommended"\n  1. Q-1: Recommend: Option A');
       expect(ctx).toContain('Active tasks (1): R1 (running) Running one');
       expect(ctx.length).toBeLessThanOrEqual(9_500);
       // COMPACT-INJECT-1: the track file lines never reach the orchestrator's text.

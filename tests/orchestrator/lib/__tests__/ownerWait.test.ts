@@ -806,8 +806,28 @@ describe('decideLine and inTrackSession: the decide-list reminder both hooks sha
     return { tasks, question };
   };
 
-  it('an open owner question: the id and the first recommendation', () => {
-    expect(W.decideLine(withQuestions(1), { now: NOW })).toBe('1 waiting on you: Q-1, I recommend: Option A, because it is simpler');
+  it('an open owner question: the id and its recommendation', () => {
+    expect(W.decideLine(withQuestions(1), { now: NOW })).toBe(
+      '1 waiting on you: Q-1, I recommend "as recommended"\n  1. Q-1: Recommend: Option A, because it is simpler',
+    );
+  });
+
+  // SLOT-COUNT-1: the reminder recommended an answer for the first id only.
+  it('each id it names has its own recommendation, or says it has none', () => {
+    const q = withQuestions(3);
+    (q.question as Record<string, { recommendation?: string }>)['Q-2'].recommendation = 'Vendor B';
+    delete (q.question as Record<string, { recommendation?: string }>)['Q-3'].recommendation;
+    const [head, ...items] = (W.decideLine(q, { now: NOW }) ?? '').split('\n');
+    expect(head).toMatch(/^3 waiting on you: /);
+    expect(head).not.toContain('as recommended'); // one of them has none, so the owner must look
+    const ids = head.replace('3 waiting on you: ', '').split(', ');
+    const rec: Record<string, string> = {
+      'Q-1': 'Recommend: Option A, because it is simpler',
+      'Q-2': 'Recommend: Vendor B',
+      'Q-3': 'no recommendation',
+    };
+    expect([...ids].sort()).toEqual(['Q-1', 'Q-2', 'Q-3']);
+    expect(items).toEqual(ids.map((id, i) => `  ${i + 1}. ${id}: ${rec[id]}`));
   });
 
   it('nothing waits, no queue, or the reminder off: null', () => {
@@ -819,19 +839,20 @@ describe('decideLine and inTrackSession: the decide-list reminder both hooks sha
     expect(W.decideLine(withQuestions(1))).toMatch(/^1 waiting on you: Q-1/);
   });
 
-  it('kept to one line: at most 5 ids, then +k more', () => {
+  it('kept short: at most 5 ids with one item each, then +k more', () => {
     const line = W.decideLine(withQuestions(7), { now: NOW }) ?? '';
-    expect(line).toMatch(/^7 waiting on you: (Q-\d, ){4}Q-\d \+2 more, I recommend: Option A/);
-    expect(line.split('\n')).toHaveLength(1);
+    expect(line).toMatch(/^7 waiting on you: (Q-\d, ){4}Q-\d \+2 more, I recommend "as recommended"\n/);
+    expect(line.split('\n')).toHaveLength(6);
+    expect(line.length).toBeLessThanOrEqual(400);
   });
 
-  it('no recommendation: ids only; a long one is cut to 60 characters with an ellipsis', () => {
-    expect(W.decideLine(withQuestions(1, null), { now: NOW })).toBe('1 waiting on you: Q-1');
+  it('no recommendation: it says so; a long one is cut to 60 characters with an ellipsis', () => {
+    expect(W.decideLine(withQuestions(1, null), { now: NOW })).toBe('1 waiting on you: Q-1\n  1. Q-1: no recommendation');
     const line = W.decideLine(withQuestions(1, `x${' y'.repeat(100)}\n`), { now: NOW }) ?? '';
-    const rec = line.split('I recommend: ')[1] ?? '';
+    const rec = line.split('Recommend: ')[1] ?? '';
     expect(rec).toHaveLength(60);
     expect(rec.endsWith('…')).toBe(true);
-    expect(line).not.toMatch(/\n|  /);
+    expect(rec).not.toMatch(/\n|  /);
   });
 
   it('a broken queue never throws: null (the hooks fail open)', () => {
@@ -859,7 +880,7 @@ describe('decideLine and inTrackSession: the decide-list reminder both hooks sha
       const stamp = { mtimeMs: 1000, size: 50 };
       const c = counted(withQuestions(2));
       const first = W.decideLine(c.load, { now: NOW, quiet, stamp, reminder: 'full' });
-      expect(first).toMatch(/^2 waiting on you: Q-1, Q-2, I recommend: Option A/);
+      expect(first).toMatch(/^2 waiting on you: Q-1, Q-2, I recommend "as recommended"\n {2}1\. Q-1: Recommend: Option A/);
       expect(c.loads).toBe(1);
       delete require.cache[BOARD];
       const again = W.decideLine(c.load, { now: NOW + 60_000, quiet, stamp, reminder: 'full' });
