@@ -18,7 +18,7 @@ import { assess } from '../../../../plugin/scripts/orchestrator/lib/pushGuard';
 import { pushVerdict, tracksData } from '../../../../plugin/scripts/orchestrator/queue-board/data/tracks.mjs';
 
 const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
-const C =require('../../../../plugin/scripts/orchestrator/lib/logic/commits.js');
+const C = require('../../../../plugin/scripts/orchestrator/lib/logic/commits.js');
 
 const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 const HOUR = 3_600_000;

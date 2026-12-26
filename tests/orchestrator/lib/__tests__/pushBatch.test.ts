@@ -460,6 +460,13 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     p.g(['add', '--', 'j.txt']);
     p.g(['commit', '-q', '-m', 'add j.txt', '-m', 'Queue: orchestrator']);
     expect((await p.hook('git push origin main'))?.permissionDecisionReason).toContain(`the full gate run at ${tip.slice(0, 7)}, 1 commit(s) before the tip, is red`);
+    // No full gate set up: a red quick run on the tip still asks.
+    const config = fs.readFileSync(p.env.QUEUE_CONFIG, 'utf8');
+    const next = p.g(['rev-parse', 'main']);
+    fs.writeFileSync(p.env.QUEUE_CONFIG, JSON.stringify({ ...JSON.parse(config), gates: {} }));
+    fs.writeFileSync(store, JSON.stringify({ version: 1, entries: [{ sha: next, kind: 'quick', writer: 'orchestrator', ok: false, exit: 1, clean: true, gates: [] }] }));
+    expect((await p.hook('git push origin main'))?.permissionDecisionReason).toContain(`the quick gate run on ${next.slice(0, 7)} is red; push anyway?`);
+    fs.writeFileSync(p.env.QUEUE_CONFIG, config);
     fs.rmSync(store);
     // A key in the next commit: held by the secret scan alone.
     fs.writeFileSync(path.join(p.dir, 'k.txt'), `${['AKIA', 'QWERTYUIOPASDFGH'].join('')}\n`);

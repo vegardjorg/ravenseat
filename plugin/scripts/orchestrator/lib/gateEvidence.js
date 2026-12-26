@@ -1268,25 +1268,25 @@ function firstParents(git, sha, max = 1000) {
 }
 
 /**
- * JAM-1: a gate run stopped only by its time budget is unverified, not red (lib/baseHealth.js timeoutOnly), so it is no
- * red signal for a push and clears none. One that recorded failing test files is red. Pure.
+ * JAM-1: a quick gate run stopped only by its time budget is unverified, not red (lib/baseHealth.js timeoutOnly), so it is
+ * no red signal for a push and clears none. Only a quick run: a merge lands on such a one, and a full or delta run that was
+ * stopped holds. Read from the entry alone, which does not say that a test failed before the stop; the merge step reads
+ * the log for that and does not land on such a run. Pure.
  */
-const stoppedOnly = (e) => !commandList(e.failing_files).length && require('./baseHealth.js').timeoutOnly({ entry: e }).only;
+const stoppedOnly = (e) => e.kind === 'quick' && require('./baseHealth.js').timeoutOnly({ entry: e }).only;
 
 /**
  * PUSH-RED-1: a red full run on a commit before `sha` (newestFullBase) with no green on top of it: no newer full run, and
- * no commit since with a delta run that counts (deltaCheck). A run stopped only by its time budget is passed over
- * (stoppedOnly). `red` is the words, or null. `unread` when git cannot list the commits while the store holds a red full
- * run elsewhere, since it may be on one of them.
+ * no commit since with a delta run that counts (deltaCheck). `red` is the words, or null. `unread` when git cannot list
+ * the commits while the store holds a red full run elsewhere, since it may be on one of them.
  * @returns {{ red: string|null, unread: string|null }}
  */
 function redFullBefore(entries, { sha, cfg, git }) {
   const none = { red: null, unread: null };
-  const fulls = entries.filter((e) => isObject(e) && e.kind === 'full' && !stoppedOnly(e));
-  if (!fulls.some((e) => e.ok !== true && e.sha !== sha)) return none;
+  if (!entries.some((e) => isObject(e) && e.kind === 'full' && e.ok !== true && e.sha !== sha)) return none;
   const line = firstParents(git, sha);
   if (!line.length) return { red: null, unread: `the commits before ${String(sha).slice(0, 7)}` };
-  const found = newestFullBase(fulls, { ancestors: line, cfg });
+  const found = newestFullBase(entries, { ancestors: line, cfg });
   if (found?.verdict !== 'red' || found.back === 0) return none;
   const fixed = line
     .slice(0, found.back)
@@ -1510,7 +1510,7 @@ const RED_WORDS = { quick: 'the quick gate run', delta: 'the delta run', full: '
  * clean flag: those rules say what may PROVE a tip, and a red run that proves nothing is still a red signal. A later
  * clean green run of the same kind that ran all the red one's commands clears it (a rerun after a flake). PUSH-RED-1: an
  * entry with `ran: false` is a gate that never ran (receive's deferral), so it is neither red nor green, and
- * so is a run stopped only by its time budget (stoppedOnly); `after` is the entry that proves the tip green, and only what
+ * so is a quick run stopped only by its time budget (stoppedOnly); `after` is the entry that proves the tip green, and only what
  * came after it counts. Pure.
  */
 function redRuns(entries, sha, after = null) {
