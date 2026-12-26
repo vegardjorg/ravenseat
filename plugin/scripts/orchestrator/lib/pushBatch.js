@@ -1666,7 +1666,7 @@ function spendChatWord(folder, answerKey, now) {
   try {
     let old = null;
     try {
-      old = JSON.parse(fs.readFileSync(file, 'utf8'));
+      old = require('./stateFile.js').parseJson(fs.readFileSync(file, 'utf8'));
     } catch {
       old = null; // error-ignored: no marker, or a broken one, which the spent one replaces
     }
