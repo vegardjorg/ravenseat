@@ -10,7 +10,8 @@
 //                    push-async.json for the running push; else one detached, hidden worker. Never throws.
 //   runAutoPush      the worker: take .pushLock, read the real inputs (fetch, behind/ahead, secret scan of
 //                    <remote>/<base>..<base>, base health, merge holds, and push-check's own verdict through
-//                    localStops: JAM-2 CI red, the full gate, the pre-push run), the git surface check before the fetch
+//                    localStops: JAM-2 CI red, the full gate, the pre-push run, any other known red run and a check
+//                    record it cannot read), the git surface check before the fetch
 //                    and again before the push, only commits the queue merged or that a merge passed its gate on top of
 //                    (any other one holds the push; externalAhead), no file that must stay out of git (lib/queueShare.js denyReason,
 //                    as merge and the push hook; review 18.12 H4), run exactly `git push <remote> <base>` (60 s cap),
@@ -190,15 +191,17 @@ const gitReader = (root) => (args) => {
 
 /**
  * push-check's own blockers beyond the batch texts, in one place so push-check and the per-merge push cannot drift:
- * JAM-2's open CI red (lib/baseHealth.js ciPushBlockIn) and the pre-push run (lib/prepushEvidence.js check, on the same
- * push proof). Reads files only. Used by push-check.mjs and localStops.
+ * JAM-2's open CI red (lib/baseHealth.js ciPushBlockIn), the pre-push run (lib/prepushEvidence.js check, on the same
+ * push proof) and PUSH-RED-1's known red runs and unreadable check records in mode per-merge (lib/pushBatch.js pushHolds).
+ * Reads files only. Used by push-check.mjs and localStops.
  * @returns {{ ciBlock: object|null, prepush: { blocked: boolean, text: string|null }, texts: string[] }}
  */
 export function pushCheckBlocks({ cfg, folder, sha, proof = null, prepush: given = null }) {
   const ciBlock = require('../lib/baseHealth.js').ciPushBlockIn(folder);
   // push-check hands in its own pre-push verdict (GATE-26 reads that call there); everyone else gets the same call here.
   const prepush = given ?? require('../lib/prepushEvidence.js').check({ cfg, folder, sha, proof });
-  return { ciBlock, prepush, texts: [...(ciBlock ? [ciBlock.text] : []), ...(prepush.blocked ? [prepush.text] : [])] };
+  const holds = require('../lib/pushBatch.js').pushHolds({ cfg, folder, tip: sha, proof });
+  return { ciBlock, prepush, texts: [...(ciBlock ? [ciBlock.text] : []), ...(prepush.blocked ? [prepush.text] : []), ...holds] };
 }
 
 /**
