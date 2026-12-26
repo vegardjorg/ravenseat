@@ -44,7 +44,11 @@ function project({ on = true, plugin = manifest(), script = true }: Any = {}) {
   return { root, configFile, folder, turn };
 }
 const ended = (stdout: unknown, more: Any = {}) => ({ exit: 0, timedOut: false, durationSec: 0.1, tail: [], refused: null, stderr: '', stdout: typeof stdout === 'string' ? stdout : JSON.stringify(stdout), ...more });
-const rest = () => new Promise((r) => setTimeout(r, 5));
+/**
+ * Until the runs look() has started are called and settled. look() starts a run in a setImmediate, and immediates run in
+ * order, so one queued now comes after it. A timer does not: one that is due goes first (CI-4aff35e, a slow runner).
+ */
+const rest = () => new Promise((r) => setImmediate(r));
 
 /** The route over a project, with a stand-in for the run and a clock the test moves. */
 function server(p: Any, run: (o: Any) => Promise<Any>, env: Any = {}) {

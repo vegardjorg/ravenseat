@@ -85,9 +85,18 @@ import { startCacheTidy, testEnv } from './scripts/test-env.mjs';
 // every fork, CLI child and detached gates worker a test starts defaults to windowsHide. RAVENSEAT_HIDE_WINDOWS=off turns
 // it off; other platforms are left as they are.
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 {
   const hidden = createRequire(import.meta.url)('./plugin/scripts/orchestrator/lib/hideWindows.cjs').hiddenWindowsEnv(process.env).NODE_OPTIONS;
   if (hidden !== undefined) process.env.NODE_OPTIONS = hidden;
+}
+// CI-4aff35e: every command a test starts reads a made list of the programs above it, not the machine's: on Windows each
+// owner call otherwise starts PowerShell for the whole process list (24.9 s for four calls on a CI runner, which broke
+// ownerWait's time window). TEST_PROGRAMS_ABOVE=real gives a test the machine's list (helpers/programsAbove.cjs).
+{
+  const above = `--require "${fileURLToPath(new URL('./tests/orchestrator/__tests__/helpers/programsAbove.cjs', import.meta.url)).replace(/\\/g, '/')}"`;
+  const now = process.env.NODE_OPTIONS ?? '';
+  if (!now.includes(above)) process.env.NODE_OPTIONS = `${now} ${above}`.trim();
 }
 import { defineConfig } from 'vitest/config';
 // One order for every run (scripts/test-sequencer.mjs sequencerClass, SHARD-BAL; never import a runnable script here:
@@ -297,7 +306,8 @@ export default defineConfig({
     ...(LIMITS.factor > 1 ? { onStackTrace: (_error, frame) => !frame.file.endsWith('/scripts/test-limits.mjs') } : {}),
     // Keeps a file of blocking spawnSync tests from timing out vitest's own progress calls (see the file).
     // scripts/test-limits.mjs: the limits the tests set in their own calls, only when they are to be longer.
-    setupFiles: ['tests/orchestrator/__tests__/yieldBetweenTests.setup.mjs', ...(LIMITS.factor > 1 ? ['scripts/test-limits.mjs'] : [])],
+    // programsAbove.setup.mjs: a child with an environment of its own reads the made list of programs too (CI-4aff35e).
+    setupFiles: ['tests/orchestrator/__tests__/yieldBetweenTests.setup.mjs', 'tests/orchestrator/__tests__/helpers/programsAbove.setup.mjs', ...(LIMITS.factor > 1 ? ['scripts/test-limits.mjs'] : [])],
     globalSetup: ['tests/orchestrator/__tests__/redteam/project.ts'],
     maxWorkers: POOL.maxWorkers,
     // LOAD-2 (owner 11.12) capped the local e2e forks (unit runs in threads and keeps maxWorkers): each e2e file spawns the

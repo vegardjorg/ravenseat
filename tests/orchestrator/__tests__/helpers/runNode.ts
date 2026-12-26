@@ -9,8 +9,8 @@
 // - cleanEnv(): process.env without any QUEUE_* or RAVENSEAT_* variable (RAVENSEAT_HIDE_WINDOWS stays: a user setting, not
 //   run state; RAVENSEAT_TEST_WIDTH too), with QUEUE_GATE_QUEUE=off (a test's gate run never waits for the machine's gate slot a real run holds),
 //   QUEUE_GATE_DETACH carried from the test run (default off: no detached gate worker outlives a test), then the test's
-//   own values on top (undefined deletes). A child with a queue of its own (QUEUE_FOLDER in `set`) also loads
-//   programsAbove.cjs: it sees a made list of the programs above it (TEST_PROGRAMS_ABOVE), never the machine's (HOST-ID-1).
+//   own values on top (undefined deletes). The run's NODE_OPTIONS stays: it loads programsAbove.cjs (vitest.config.mjs), so
+//   a child sees a made list of the programs above it (TEST_PROGRAMS_ABOVE), never the machine's (HOST-ID-1).
 // - runNode(): spawnSync of process.execPath with `timeout` and SIGKILL. The output goes to temporary files, not pipes: a
 //   grandchild that keeps a pipe open would block spawnSync after the child is killed; with files it returns at once.
 //   On a timeout `timedOut` is true and `out` ends with one TIMEOUT line, so the assertion message says what happened.
@@ -26,9 +26,6 @@ import path from 'node:path';
  */
 const KEEP = new Set(['RAVENSEAT_HIDE_WINDOWS', 'RAVENSEAT_TEST_WIDTH']);
 
-/** The --require of programsAbove.cjs (forward slashes: NODE_OPTIONS reads a backslash inside quotes as an escape). */
-const PROGRAMS_ABOVE = `--require "${path.join(__dirname, 'programsAbove.cjs').replace(/\\/g, '/')}"`;
-
 /** process.env without the calling run's QUEUE_* and RAVENSEAT_* variables, QUEUE_GATE_QUEUE=off, QUEUE_GATE_DETACH
  *  carried (default off), then `set` on top. */
 export function cleanEnv(set: Record<string, string | undefined> = {}, from: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -42,7 +39,6 @@ export function cleanEnv(set: Record<string, string | undefined> = {}, from: Nod
   // TESTRAM-2: no detached gate worker from a test's child either (a killed or timed-out test would leave a live gates
   // tree). The value of the test run (vitest.config.mjs sets 'off') is carried; a test that sets 'on' in `set` wins.
   env.QUEUE_GATE_DETACH = from.QUEUE_GATE_DETACH || 'off';
-  if (set.QUEUE_FOLDER && !env.NODE_OPTIONS?.includes(PROGRAMS_ABOVE)) env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ''} ${PROGRAMS_ABOVE}`.trim();
   for (const [k, v] of Object.entries(set)) {
     if (v === undefined) delete env[k];
     else env[k] = v;

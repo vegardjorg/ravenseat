@@ -9,10 +9,12 @@
 // How: a probe process gets planted run variables, loads vitest.config.mjs as vitest does, then spawns a child that prints
 // its environment. The child must see none of the planted values.
 // =============================================================
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { afterAll, describe, expect, it } from 'vitest';
 import { cleanEnv, runNode } from '../../tests/orchestrator/__tests__/helpers/runNode.ts';
 
@@ -95,6 +97,39 @@ describe('vitest.config.mjs: one hermetic environment for the whole test run', (
     expect(path.basename(env.NODE_COMPILE_CACHE ?? '')).toMatch(cached ? /^ravenseat-node-compile-cache-\d{4}-\d{2}-\d{2}$/ : /^$/);
     await expect.poll(() => fs.existsSync(old), { timeout: 30_000, interval: 100 }).toBe(!cached);
     expect(fs.existsSync(near)).toBe(true);
+  });
+
+  // CI-4aff35e: through the real config, so a new test file gets the made list without a helper. The names differ from the
+  // default, so the machine's own list cannot pass for it.
+  it('a command a test starts reads a made list of the programs above it, never the machine’s', () => {
+    const { NODE_OPTIONS } = childEnv({ NODE_OPTIONS: undefined });
+    expect(NODE_OPTIONS.match(/programsAbove\.cjs/g)).toHaveLength(1);
+    const LIST = path.join(DIR, 'list.cjs');
+    fs.writeFileSync(LIST, 'process.stdout.write(require(process.argv[2]).readProcesses().map((p) => p.name).join());\n');
+    const HOST_PROCESS = path.join(REPO, 'plugin', 'scripts', 'orchestrator', 'lib', 'hostProcess.js');
+    const r = runNode(LIST, [HOST_PROCESS], { env: { ...process.env, NODE_OPTIONS, TEST_PROGRAMS_ABOVE: 'made-one,made-two' }, timeoutMs: 60_000 });
+    expect(r.stdout, r.out).toBe('made-one,made-two');
+    // A test that builds its child's environment itself, without NODE_OPTIONS or with its own (programsAbove.setup.mjs).
+    const own = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEST_PROGRAMS_ABOVE: 'made-three' };
+    for (const env of [own, { ...own, NODE_OPTIONS: '--no-warnings' }]) {
+      const opts = { env, encoding: 'utf8', timeout: 60_000, windowsHide: true };
+      expect(spawnSync(process.execPath, [LIST, HOST_PROCESS], opts).stdout).toBe('made-three');
+      expect(execFileSync(process.execPath, [LIST, HOST_PROCESS], opts)).toBe('made-three');
+    }
+  });
+
+  it('the same for a command started without waiting, also through promisify; the test’s own options are not changed', async () => {
+    const LIST = path.join(DIR, 'list-async.cjs');
+    fs.writeFileSync(LIST, 'process.stdout.write(require(process.argv[2]).readProcesses().map((p) => p.name).join());\n');
+    const HOST_PROCESS = path.join(REPO, 'plugin', 'scripts', 'orchestrator', 'lib', 'hostProcess.js');
+    const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEST_PROGRAMS_ABOVE: 'made-four' };
+    const child = spawn(process.execPath, [LIST, HOST_PROCESS], { env, timeout: 60_000, windowsHide: true });
+    let out = '';
+    child.stdout.on('data', (d) => (out += d));
+    await new Promise((r) => child.on('close', r));
+    expect(out).toBe('made-four');
+    expect((await promisify(execFile)(process.execPath, [LIST, HOST_PROCESS], { env, timeout: 60_000, windowsHide: true })).stdout).toBe('made-four');
+    expect(env.NODE_OPTIONS).toBeUndefined();
   });
 
   it('P0-1: the phase cause file name is removed too, so test-phases takes it before vitest loads the config', () => {

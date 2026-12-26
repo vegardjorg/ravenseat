@@ -1,4 +1,4 @@
-// Loaded with --require in the commands tests start (runNode.ts cleanEnv, HOST-ID-1): lib/hostProcess.js then reads a made
+// Loaded with --require in every process of a test run (vitest.config.mjs, HOST-ID-1): lib/hostProcess.js then reads a made
 // list of the programs above the command, not the machine's. So a test gives the same answer when the suite runs under
 // Codex or Antigravity, and starts no process query (seconds on Windows).
 //
