@@ -1,6 +1,47 @@
 # Work queue reference: checks and gates
 
-Part of the [work queue reference](../queue.md). No checks yet, the Checks tab, kickstart, known bugs as gates, red on base, repeats, hand reviews, flaky and empty gates, scope notes.
+A green check says that one command passed on one commit. Before you rely on it, ask which commit it was, what was left
+out and what is still open. This page shows where each answer stands, and what happens when a check is missing, flaky
+or empty.
+
+Part of the [work queue reference](../queue.md). What green means, no checks yet, the Checks tab, kickstart, known bugs as gates, red on base, repeats, hand reviews, flaky and empty gates, scope notes.
+
+## What green means
+
+A **gate** is a command your project uses to check a change, such as lint or a test run. `gates.quick` is for
+each finished delivery. `gates.full` is the longer list, for the proof before a push.
+
+Take a small bug: paying customers still see the trial banner. The agent says it is fixed. Ask Claude "What was checked
+on this one, and what was not?", or look it up:
+
+| You want to know | Where it stands |
+|---|---|
+| Which commit was checked | `ravenseat info <id> --field gate_check`: `tip` is the commit, `ok` the result and `at` the time. `ravenseat receive` ran the gate itself; the agent's own word is only information |
+| Whether the gate ran at receive | `ran` in the same field. `ran: false` with `state: "deferred"` means it was put off to a later gate, only when you have set `receiveChecks.wideProbe` |
+| Whether the whole suite ran | The commands in `gates.quick`. A targeted one (vitest with `--changed`) runs only the tests related to the change; `gates.full` keeps the whole suite |
+| Whether the new test catches the bug | [Red on base](#red-on-base), once `gates.redOnBase` is set: the test must fail without the fix |
+| Whether any test ran at all | A "no tests ran" note: [Green, but no tests ran](#green-but-no-tests-ran) |
+| Whether it was green at the first try | A `FLAKY` line: [Flaky gate commands](#flaky-gate-commands) |
+| Whether CI ran it | The run on GitHub for that commit. A CI file in the repo shows only that CI is set up ([the full gate in CI](#the-full-gate-in-ci)) |
+
+At `ravenseat merge` the task gets a verification status, shown in the output, on the card and in the detail panel:
+
+| Status | Means | On the card |
+|---|---|---|
+| verified | Your gates or done command passed. The code can still be wrong | no badge |
+| audited | An agent reviewed the change, but no check ran | **Audited** |
+| unverified | No gates, no done command and no agent review ran | **Merged, not verified** |
+
+Tasks merged before this came have no status and no badge.
+
+**A check stopped by its time limit is a case of its own.** With no failed test and no red command before the stop, it
+proves nothing either way, and the merge can go on. The merge output then says `UNVERIFIED`, but the card shows no
+badge, since its status is set from the gates the project has. The next full run or CI decides
+([the rule](limits-and-safety.md#long-calls-the-wait-mode)).
+
+**What stops, and what only warns.** A red quick gate or done command stops the merge and gives a fix round. Red on
+base, an empty test run, a commented-out test and the scope notes are warnings for you and the reviewer. Red on base
+can stop a merge only when you turn on `gates.redOnBaseStrict`.
 
 ## When a project has no checks
 
@@ -22,16 +63,9 @@ A project with no gates or no CI config still runs. You are told, and you decide
   a file a quick gate command names, compared from the fork point to the tip (an unreadable package.json counts as
   changed). The count is read from patterns such as `N passed` anywhere in the output tail, so a non-test line like
   `links: 40 passed` from another tool also counts as tests (a known limit). One line says why it was added or skipped. `ravenseat helpers off reviewer-light` turns the review off, the warning stays.
-- **At `ravenseat merge`:** the task gets a verification status, shown in the output, on the card and in the detail panel.
+- **At `ravenseat merge`:** the task is marked audited or unverified ([What green means](#what-green-means)).
 
-| Status | Means | On the card |
-|---|---|---|
-| verified | Your gates or done command passed. The code can still be wrong | no badge |
-| audited | An agent reviewed the change, but no check ran | **Audited** |
-| unverified | No gates, no done command and no agent review ran | **Merged, not verified** |
-
-Tasks merged before this came have no status and no badge. `/ravenseat:setup` sets up gates and offers a CI template,
-and the [Checks tab](../checks.md) shows what the project has and what to add.
+`/ravenseat:setup` sets up gates and offers a CI template, and the [Checks tab](../checks.md) shows what the project has and what to add.
 
 ### The full gate in CI
 
@@ -383,8 +417,8 @@ Two guards build on the drift fact, and both are opt-in. With `scopeNotes.driftG
 `scopeNotes.driftGapFiles` (4) changed files outside the task's files and reads, and over `scopeNotes.driftGapShare`
 (40) percent of them. With `scopeNotes.driftWarn` on, the write guard gives a track one note per file while it writes
 outside its files and reads; the note says not to stop for it alone and to name the file in the report. Neither fires
-for a task that names no files (usual in lite). The Checks tab offers each as a card, and a card turns important (the
-red marker) when the finding log shows scope drift three times in one area within 30 days, never in lite. How often the
+for a task that names no files (usual in lite). The Checks tab offers each as a card, and a card rises from low to
+medium when the finding log shows scope drift three times in one area within 30 days, never in lite. How often the
 gap reviewer pays off shows in `ravenseat helpers` (its runs and findings per run).
 
 The notes say what a delivery did. What the project already has, which helpers to reuse and which design choices
