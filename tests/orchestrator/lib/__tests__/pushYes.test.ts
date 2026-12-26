@@ -86,7 +86,9 @@ function chat(...rows: object[]) {
         tagOnBase: () => (o.onBase === false ? null : tip),
         controlsQuestion: () => null,
         trackingDeny: () => null,
-        ...(o.beforeRecord ? { secretQuestion: () => (o.beforeRecord?.(), null), trackingDeny: () => (o.beforeRecord?.(), null) } : {}),
+        // The secret check runs after the yes is read and before its use is recorded, for the base and for batch/. The tracking
+        // check runs before the read of the base: there Linux (ENOTDIR) words the hold as a record that does not read.
+        ...(o.beforeRecord ? { secretQuestion: () => (o.beforeRecord?.(), null) } : {}),
       },
     });
     const { decision, reason } = ND.held(r.decision ?? undefined, r.reason, { cfg: k, rule: r.rule, env: {}, push: r.push });

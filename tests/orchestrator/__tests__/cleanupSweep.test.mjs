@@ -116,7 +116,7 @@ describe('the worktree rule', () => {
     expect(isLink(path.join(wts, 't2', 'node_modules'))).toBe(true);
     expect(isLink(path.join(wts, 't3', 'node_modules'))).toBe(true);
     expect(Object.keys(k.kept)).toEqual(expect.arrayContaining(['uncommitted changes (n)', 'its task is active (running)']));
-    expect(git(repo, 'worktree', 'list')).not.toMatch(/t1/);
+    expect(git(repo, 'worktree', 'list')).not.toMatch(/worktrees\/t1\b/);
     // One log row per removal, naming the links unlinked before the remove.
     const rows = fs.readFileSync(path.join(data, LOG), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     expect(rows).toHaveLength(1);
@@ -132,7 +132,7 @@ describe('the worktree rule', () => {
     expect(k.remove).toEqual([]);
     expect(k.kept['its task is active (review)']).toBe(1);
     expect(k.kept['its task is active (running)']).toBe(1);
-    expect(git(repo, 'worktree', 'list')).toMatch(/t1/);
+    expect(git(repo, 'worktree', 'list')).toMatch(/worktrees\/t1\b/);
   });
 
   test('a node_modules folder with only tool caches no longer keeps a worktree; one with a package does', () => {
@@ -308,7 +308,7 @@ describe('B7-TIDY-SWEEP-SAFE', () => {
     expect(k.error).toBeNull();
     expect(k.removed.map((r) => path.basename(r.path))).toEqual(['t1']);
     expect(fs.existsSync(path.join(wts, 't1'))).toBe(false);
-    expect(git(repo, 'worktree', 'list')).not.toMatch(/t1/);
+    expect(git(repo, 'worktree', 'list')).not.toMatch(/worktrees\/t1\b/);
     expect(fs.existsSync(path.join(wts, 't6'))).toBe(true);
     expect(fs.existsSync(path.join(wts, 't7'))).toBe(true);
     expect(Object.keys(k.kept).join(' | ')).toMatch(/locked/);
