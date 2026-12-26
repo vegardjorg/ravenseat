@@ -1,1 +1,1 @@
-Fixed: The automatic push after each merge keeps going by itself: it retries after a network outage of any length, syncs and gates when the remote moved, and makes the first push of a new branch.
+Fixed: The automatic push after each merge keeps going by itself: it retries after a network outage of any length, syncs and gates when the remote moved, and makes the first push of a new branch. With `baseGate.commands` of your own, merges wait while those commands run after such a sync.

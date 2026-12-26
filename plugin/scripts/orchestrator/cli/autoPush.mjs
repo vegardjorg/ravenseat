@@ -36,6 +36,7 @@
 
 import { createRequire } from 'node:module';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -347,19 +348,18 @@ export function syncBase({ root, base, remote, run = runScript, git = gitIn }) {
 /**
  * The quick gate on the base after a sync. It runs in a clean copy of the commit (`gates --quick --clean`), without the
  * merge lock, so merges go on meanwhile; the copy's own line says which commit it checked, and another one than `head`
- * is `moved`. Not green there: `ravenseat base --recheck`, the check the merges use, decides in the main checkout. It
- * holds the merge lock, records the verdict and adds the fix task on red; only its green verdict on exactly this tip is
- * ok (a gate that timed out proves nothing). A base gate with other commands than the quick gates always runs too, as
- * after a merge, and says nothing about the quick gates: both must be green. With baseGate off the copy's red stands.
- * With no gate set up there is none to run, as for a merge. `reason`: the block it gives when red; without one the gate
- * did not finish and is tried again. `run` and `git`: a test's own.
+ * is `moved`. Not green there: `ravenseat base --recheck`, the check the merges use, decides in the main checkout when it
+ * runs the same commands. It holds the merge lock, records the verdict and adds the fix task on red; only a green verdict
+ * it gave now on exactly this tip is ok (a gate that timed out, or an older verdict, proves nothing). A base gate with
+ * other commands says nothing about the quick gates: it runs after a green copy, as after a merge, and with a red one, or
+ * with baseGate off, the copy's red stands. With no gate set up there is none to run, as for a merge. `reason`: the block
+ * it gives when red; without one the gate did not finish and is tried again. `run` and `git`: a test's own.
  * @returns {{ ok: boolean, moved?: boolean, reason?: string, error?: string }}
  */
 export function gateBase({ root, folder, cfg, base, head, run = runScript, git = gitIn }) {
   const BH = require('../lib/baseHealth.js');
   const health = () => BH.readState(path.join(folder, 'base-health.json'));
   const { enabled: recheck, sameAsQuick } = BH.baseGateSetup(cfg);
-  let quickNo = null;
   if (cfg.gates?.quick?.length) {
     // The clean copy is made from what the main checkout stands on: never a long gate on another commit.
     if (git(root, ['symbolic-ref', '-q', 'HEAD']).out !== `refs/heads/${base}`) return { ok: false, error: `the main checkout is not on ${base}; check it out there` };
@@ -373,27 +373,34 @@ export function gateBase({ root, folder, cfg, base, head, run = runScript, git =
     if (r.status === 0) {
       if (!checked) return { ok: false, error: 'the quick gate did not say which commit it checked' };
       if (!recheck || sameAsQuick) return { ok: true };
-    } else {
+    } else if (!recheck || !sameAsQuick) {
       const setup = r.out.split(/\r?\n/).find((l) => l.startsWith(require('../lib/gateClean.js').SETUP_RED));
-      quickNo = setup ? { ok: false, error: cleanError(setup) } : { ok: false, reason: 'sync-gate', error: AP.TEXTS['sync-gate'] };
-      if (!recheck) return quickNo;
+      return setup ? { ok: false, error: cleanError(setup) } : { ok: false, reason: 'sync-gate', error: AP.TEXTS['sync-gate'] };
     }
   }
   if (!recheck) return { ok: true };
   const r = run(root, 'queue.mjs', ['base', '--recheck'], GATE_TIMEOUT_MS);
   const verdict = BH.verdict(health(), head);
-  if (verdict === 'green') return quickNo && !sameAsQuick ? quickNo : { ok: true };
+  if (verdict === 'green' && r.status === 0) return { ok: true };
   if (verdict === 'red') return { ok: false, reason: 'base-red', error: AP.TEXTS['base-red'] };
   return { ok: false, error: cleanError(r.err || r.out) };
 }
 
+/** The conflict task (lib/autoPush.js conflictTask), once per remote tip: see addOnce. */
+export const addConflictTask = ({ edit, L, remote, base, remoteSha, files }) =>
+  addOnce({ edit, L, make: (project) => AP.conflictTask({ remote, base, remoteSha, files, project }) });
+
+/** The task for a red quick gate after a sync (lib/autoPush.js gateTask), once per base tip: see addOnce. */
+export const addGateTask = ({ edit, L, cfg, base, head }) =>
+  addOnce({ edit, L, make: (project) => AP.gateTask({ base, head, commands: require('../lib/baseHealth.js').baseGateSetup({ gates: cfg.gates }).commands, project }) });
+
 /**
- * Adds the conflict task (lib/autoPush.js conflictTask) once per remote tip: an open one from an earlier tip is kept,
- * and a task of this tip that was cancelled is not added again (`closed` says so: nothing resolves the conflict now).
+ * Adds a task of the background push once: an open one of the same kind from an earlier tip is kept, and a task of this
+ * tip that was cancelled is not added again (`closed` says so: nothing resolves it now).
  * `edit`: cli/context.mjs, the queue write under its lock.
  * @returns {{ id: string|null, closed?: string, error?: string }}
  */
-export function addConflictTask({ edit, L, remote, base, remoteSha, files }) {
+function addOnce({ edit, L, make }) {
   const exit = process.exit;
   // A busy queue lock ends the command (die): here it is an error in the status, never a worker that stops half way.
   process.exit = () => {
@@ -403,7 +410,7 @@ export function addConflictTask({ edit, L, remote, base, remoteSha, files }) {
     return edit((queue) => {
       const tasks = queue.tasks ?? (queue.tasks = []);
       const projects = Object.keys(queue.projects ?? {});
-      const task = AP.conflictTask({ remote, base, remoteSha, files, project: projects.length === 1 ? projects[0] : null });
+      const task = make(projects.length === 1 ? projects[0] : null);
       const isClosed = (t) => ['done', 'cancelled'].includes(t.status);
       const open = tasks.find((t) => t.added_by === task.added_by && !isClosed(t));
       const had = open ?? tasks.find((t) => t.id === task.id);
@@ -422,10 +429,11 @@ export function addConflictTask({ edit, L, remote, base, remoteSha, files }) {
   }
 }
 
-/** The I/O of a push round; tests hand in their own (no git, no network). main() hands in addTask with the queue write. */
+/** The I/O of a push round; tests hand in their own (no git, no network). main() hands in the two that write the queue. */
 const IO = Object.freeze({
   git: gitIn, surface: surfaceDetail, external: externalAhead, stops: localStops, share: shareDetail, sync: syncBase, gate: gateBase,
   addTask: () => ({ id: null, error: 'no queue to write' }),
+  addGate: () => ({ id: null, error: 'no queue to write' }),
 });
 const ioOf = (io) => ({ ...IO, ...(io ?? {}) });
 
@@ -490,15 +498,20 @@ function readInputs({ root, folder, cfg, base, remote, head, scan, io }) {
 const defaultScan = (o) => require('../lib/secretScan.js').scanPush(o);
 
 /**
- * Does the tip still need the quick gate because of a sync? A sync merge (lib/gitSync.js mergeMessage) joins two sides
- * no gate has seen together, so a push that carries one needs a green verdict on its tip, also under later merges whose
- * own check only timed out. Git that cannot say: the gate runs (fail closed).
+ * Does the push carry a sync merge (lib/gitSync.js mergeMessage), also under later merges? It joins two sides no gate has
+ * seen together, so then one thing alone lets the tip out: the record in push-async.json (sync_gate) that gateBase passed
+ * on exactly this tip with the gates set up now (gatesKey). The base health never counts here: it can be green from the
+ * base gate's own commands alone, or from a track's run. Git that cannot say: the gate runs (fail closed).
  */
-function syncNeedsGate({ root, from, head, health, io }) {
-  if (health === 'green' || !from) return false;
+function carriesSync({ root, from, head, io }) {
+  if (!from) return false;
   const r = io.git(root, ['log', '--first-parent', '--format=%P%x09%s', `${from}..${head}`, '--']);
   return !r.ok || r.out.split(/\r?\n/).some((l) => /^\S+ \S+.*\(ravenseat sync\)$/.test(l.trim()));
 }
+
+/** The gates a sync_gate record stands for: other commands need a new run. */
+const gatesKey = (cfg) =>
+  createHash('sha256').update(JSON.stringify([cfg.gates?.quick ?? null, cfg.baseGate?.commands ?? null, cfg.baseGate?.enabled !== false])).digest('hex').slice(0, 16);
 
 /**
  * Did the remote drop commits it had at the last push (`was`) that the base still has? A forced push there, which a
@@ -511,11 +524,10 @@ function rewritten({ root, was, remoteSha, head, io }) {
 
 /**
  * One push round under the lock: read, decide, push, record. Returns the state written. A remote that moved is synced
- * and gated here, and everything is then read again from the start (at most MAX_TRIES times). `gated`: the tip the quick
- * gate passed on in this round.
+ * and gated here, and everything is then read again from the start (at most MAX_TRIES times).
  * @returns {{ status: 'ok'|'failed'|'blocked', sha: string|null, reason?: string }}
  */
-function pushRound({ root, folder, cfg, base, remote, scan, now, io, tries = 1, gated = null }) {
+function pushRound({ root, folder, cfg, base, remote, scan, now, io, tries = 1 }) {
   const head = shaOf(root, `refs/heads/${base}`, io.git);
   const prev = readStatus(folder) ?? {};
   // `at` is read at each write (a sync and its gate take minutes): the wait for a retry counts from the end of the work.
@@ -528,7 +540,7 @@ function pushRound({ root, folder, cfg, base, remote, scan, now, io, tries = 1, 
   const blocked = (reason, error) => save({ status: 'blocked', reason, error });
   // remote_sha: the last tip known to be on the remote, for the rewritten check.
   const pushed = (reason) => save({ status: 'ok', reason, error: null, attempts: 0, pending_tip: null, remote_sha: head });
-  const again = (more = {}) => pushRound({ root, folder, cfg, base, remote, scan, now, io, gated, ...more, tries: tries + 1 });
+  const again = () => pushRound({ root, folder, cfg, base, remote, scan, now, io, tries: tries + 1 });
   if (!head) return failed('error', `git cannot read ${base}`);
   save({ status: 'pushing' });
   const x = readInputs({ root, folder, cfg, base, remote, head, scan, io });
@@ -554,10 +566,17 @@ function pushRound({ root, folder, cfg, base, remote, scan, now, io, tries = 1, 
   }
   // Nothing to push is a pushed state; every other no is a block with its reason (push-check and the board say it).
   if (!d.push) return d.reason === 'nothing-to-push' ? pushed(d.reason) : blocked(d.reason, d.text);
-  if (gated !== head && syncNeedsGate({ root, from: x.remoteSha, head, health: x.baseHealth, io })) {
+  const passedOn = prev.sync_gate?.gates === gatesKey(cfg) ? prev.sync_gate.sha : null;
+  if (passedOn !== head && carriesSync({ root, from: x.remoteSha, head, io })) {
     const gate = io.gate({ root, folder, cfg, base, head });
+    if (gate.ok && !writeStatus(folder, { sync_gate: { sha: head, gates: gatesKey(cfg) } })) return failed('gate', 'the green gate after the sync could not be stored; nothing was pushed');
     const passed = gate.ok || gate.moved;
-    if (passed && tries < AP.MAX_TRIES) return again(gate.ok ? { gated: head } : {});
+    if (passed && tries < AP.MAX_TRIES) return again();
+    if (gate.reason === 'sync-gate') {
+      const task = io.addGate({ cfg, base, head });
+      const next = !task.id ? `no task could be added (${task.error})` : task.closed ? `task ${task.id} is ${task.closed}` : `task ${task.id} fixes it`;
+      return blocked('sync-gate', `${gate.error}; ${next}`);
+    }
     if (gate.reason) return blocked(gate.reason, gate.error);
     return failed('gate', passed ?`${base} or ${remote}/${base} kept moving; nothing was pushed` : `the quick gate after the sync gave no green answer: ${gate.error}`);
   }
@@ -711,7 +730,7 @@ async function main() {
   const root = process.env.QUEUE_GIT ?? require('../lib/projectRoot.js').roots().main;
   // Imported here only: every importer of this file would load the whole CLI context else.
   const { edit, L } = await import('./context.mjs');
-  runAutoPush({ root, folder: KK.dataFolder(), cfg, io: { addTask: (x) => addConflictTask({ edit, L, ...x }) } });
+  runAutoPush({ root, folder: KK.dataFolder(), cfg, io: { addTask: (x) => addConflictTask({ edit, L, ...x }), addGate: (x) => addGateTask({ edit, L, ...x }) } });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && process.argv.includes('--run')) main();

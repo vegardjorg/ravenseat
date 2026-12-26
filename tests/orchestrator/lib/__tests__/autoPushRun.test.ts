@@ -399,7 +399,7 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     const theirs = outside(p, { 'x.txt': 'x\n' });
     const ours = p.commit();
     const r = w.run();
-    expect(readStatus(p.folder), r.stdout + r.stderr).toMatchObject({ status: 'ok', sha: p.head(), attempts: 0 });
+    expect(readStatus(p.folder), r.stdout + r.stderr).toMatchObject({ status: 'ok', sha: p.head(), attempts: 0, sync_gate: { sha: p.head() } });
     expect(p.remoteHead()).toBe(p.head());
     // A merge of both sides, no forced push; and the gate ran on exactly that tip.
     expect(git(p.repo, ['rev-parse', 'develop^1', 'develop^2']).split(/\r?\n/)).toEqual([ours, theirs]);

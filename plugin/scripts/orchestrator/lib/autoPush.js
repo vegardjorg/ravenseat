@@ -13,6 +13,7 @@
 //   rejectionOf     the remote's own words when it refused the push for good (a protected branch), else null
 //   movedOn         git refused the push because the remote moved: read again, sync, try again
 //   conflictTask    the task that resolves a conflict between the base and a remote that moved
+//   gateTask        the task that fixes a quick gate that is red after a sync, when the base gate does not add one
 //   statusLine      the one line push-check and the board show for push-async.json
 //   pushArgs        the only git argv the background push runs: push <remote> <base>; never --force, --tags, --all,
 //                   a delete or another branch
@@ -66,7 +67,7 @@ const TEXTS = Object.freeze({
 /** Reasons that hold the push for a push by hand (never a stop for the queue: merges go on; owner 18.12). */
 const HELD = new Set(['external-commits', 'external-unknown']);
 /** Blocks whose own text (state.error) says more than TEXTS: the remote's message, the conflict and its task. */
-const OWN_TEXT = new Set(['rejected', 'sync-conflict']);
+const OWN_TEXT = new Set(['rejected', 'sync-conflict', 'sync-gate']);
 
 const count = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
 const no = (reason) => ({ push: false, reason, text: TEXTS[reason] });
@@ -211,6 +212,37 @@ function conflictTask({ remote, base, remoteSha, files = [], project = null }) {
 }
 
 /**
+ * The task for a quick gate that is red on the base after a sync (not yet validated or added), where the base gate has
+ * other commands or is off and so adds no fix task of its own. Merges go on; only the push waits for it.
+ */
+function gateTask({ base, head, commands = [], project = null }) {
+  const sha7 = String(head).slice(0, 7);
+  return {
+    id: `SYNC-GATE-${sha7}`,
+    title: `Make the quick gate green on ${base} at ${sha7} after the sync`,
+    domain: 'general',
+    class: 'K',
+    ...(project ? { project } : {}),
+    mission:
+      `${base} was synced with the remote, and the quick gate is red on the result ${head}: ${commands.map((c) => `\`${c}\``).join(', ')}. ` +
+      `The automatic push of ${base} waits for this; other merges go on.\n\n` +
+      `See it with \`ravenseat gates --quick --clean\` on ${base}. Fix it with the smallest change that keeps the intent of both ` +
+      'sides. When it is red only in the clean copy because an ignored file is missing there, change nothing: say in the ' +
+      'report which file the owner should name in gates.clean.include.',
+    value: 9,
+    content_min: 30,
+    migr_tens: 0,
+    depends_on: [],
+    waiting_on: [],
+    owned_files: [],
+    owner_db: [],
+    shared_patch: [],
+    source: `auto push ${sha7}`,
+    added_by: 'auto push gate',
+  };
+}
+
+/**
  * The one status line for push-async.json, or null when there is no state. status: pushing | ok | failed | blocked.
  * @param {{ status?: string, reason?: string, sha?: string, attempts?: number }|null} state
  */
@@ -287,6 +319,7 @@ module.exports = {
   rejectionOf,
   movedOn,
   conflictTask,
+  gateTask,
   statusLine,
   pushArgs,
   verifyPushArgs,

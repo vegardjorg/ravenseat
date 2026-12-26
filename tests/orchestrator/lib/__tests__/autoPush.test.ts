@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { addConflictTask, gateBase, pulseAutoPush, readStatus, runAutoPush, SHARE, shareDetail, statusLineOf, surfaceStop, syncBase } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
+import { addConflictTask, addGateTask, gateBase, pulseAutoPush, readStatus, runAutoPush, SHARE, shareDetail, statusLineOf, surfaceStop, syncBase } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
 
 const AP = require('../../../../plugin/scripts/orchestrator/lib/autoPush.js');
 const F = require('../../../../plugin/scripts/orchestrator/lib/store/families.js');
@@ -358,15 +358,61 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
       }
     });
 
-    it('acceptance 3: a synced tip left without a green verdict is gated by the next worker too, and a green one is not gated twice', () => {
-      for (const [health, steps] of [['unknown', ['gate']], ['unverified', ['gate']], ['green', ['push']]] as [string, string[]][]) {
-        const g = movedGit();
-        g.sync();
-        g.seen.length = 0;
-        const stops = () => ({ pre: { mode: 'per-merge', mergeHold: false, baseHealth: health }, stop: null });
-        run({ git: g.git, stops, sync: g.sync, gate: gateOf(g.seen, { ok: false, reason: 'base-red', error: 'x' }) });
-        expect(g.seen, health).toEqual(steps);
-      }
+    /** The worker again and again on one data folder, as the pulse and later merges start it; each takes its own io. */
+    function rounds(cfg: object = CFG) {
+      const folder = folderOf();
+      const go = (io: object, own: object = cfg) =>
+        runAutoPush({ root: '/repo', folder, cfg: own, scan: () => ({ hits: [] }), ciWatch: () => false, io: { external: () => 0, surface: () => null, stops: healthIs('green'), ...io } }).last;
+      return { folder, go };
+    }
+    const healthIs = (baseHealth: string) => () => ({ pre: { mode: 'per-merge', mergeHold: false, baseHealth }, stop: null });
+
+    it('acceptance 3: a synced tip goes out only on the stored record of its own green gate, whatever the base health says', () => {
+      const g = movedGit({ behind: false, log: SYNC_LINE, pushes: ['fatal: Could not resolve host', 'fatal: Could not resolve host'] });
+      const { folder, go } = rounds();
+      const red = { git: g.git, gate: gateOf(g.seen, { ok: false, reason: 'base-red', error: 'x' }) };
+      const green = { git: g.git, gate: gateOf(g.seen, { ok: true }) };
+      for (const health of ['unknown', 'unverified', 'green']) go({ ...red, stops: healthIs(health) });
+      expect(g.seen.splice(0)).toEqual(['gate', 'gate', 'gate']);
+      // Green, but the network is down: the next worker reads the record and does not gate again.
+      expect(go(green)).toMatchObject({ status: 'failed', reason: 'push' });
+      expect(readStatus(folder)?.sync_gate).toMatchObject({ sha: HEAD });
+      expect(go(red)).toMatchObject({ status: 'failed', reason: 'push' });
+      expect(g.seen.splice(0)).toEqual(['gate', 'push', 'push']);
+      // The record is for the gates it ran: other commands need a run of their own.
+      expect(go(red, { ...CFG, gates: { quick: ['npm run other'] } })).toMatchObject({ status: 'blocked', reason: 'base-red' });
+      expect(g.seen).toEqual(['gate']);
+    });
+
+    it('acceptance 3: own base gate commands: a copy that could not be made is gated again on the same tip, and a red one under a later merge', () => {
+      const cfg = { ...CFG, gates: { quick: ['npm test'] }, baseGate: { commands: ['npm run check'] } };
+      const { folder, go } = rounds(cfg);
+      const g = movedGit({ behind: false, log: SYNC_LINE });
+      let tip = HEAD;
+      const git = (root: string, args: string[]) => (args[0] === 'rev-parse' && args.includes('refs/heads/main^{commit}') ? { ok: true, out: tip, err: '', timedOut: false } : g.git(root, args));
+      const at = (_root: string, args: string[]) => ({ ok: true, status: 0, out: args[0] === 'symbolic-ref' ? 'refs/heads/main' : args[0] === 'rev-parse' ? tip : '', err: '', timedOut: false });
+      /** The real gateBase; `clean`: what the quick gates in the copy answer. The base gate's own commands are green. */
+      const withCopy = (clean: object) => {
+        const ran: string[] = [];
+        const runIt = (_root: string, script: string) => {
+          ran.push(script);
+          if (script === 'gates.mjs') return { status: 0, out: `CLEAN COPY: ${tip.slice(0, 12)} in /copy\n`, err: '', ...clean };
+          fs.writeFileSync(path.join(folder, 'base-health.json'), JSON.stringify({ current: { tip, status: 'green' }, history: [] }));
+          return { status: 0, out: '', err: '' };
+        };
+        const asked: object[] = [];
+        const last = go({ git, gate: (x: object) => gateBase({ ...x, run: runIt, git: at } as Parameters<typeof gateBase>[0]), addGate: (x: { head: string }) => (asked.push({ head: x.head }), { id: 'SYNC-GATE-x' }) });
+        return { last, ran, asked };
+      };
+      const setup = { status: 1, out: 'CLEAN COPY SETUP RED: no disk\n' };
+      for (const round of [1, 2]) expect(withCopy(setup), `round ${round}`).toMatchObject({ last: { status: 'failed', reason: 'gate', error: expect.stringContaining('no disk') }, ran: ['gates.mjs'], asked: [] });
+      expect(withCopy({ status: 1 })).toMatchObject({ last: { status: 'blocked', reason: 'sync-gate', error: expect.stringContaining('task SYNC-GATE-x fixes it') }, ran: ['gates.mjs'], asked: [{ head: HEAD }] });
+      // A merge on top, its own base gate green: the quick gates are still red under it.
+      tip = SYNCED;
+      expect(withCopy({ status: 1 })).toMatchObject({ last: { status: 'blocked', reason: 'sync-gate' }, ran: ['gates.mjs'] });
+      expect(g.seen).toEqual([]);
+      expect(withCopy({})).toMatchObject({ last: { status: 'ok', sha: SYNCED }, ran: ['gates.mjs', 'queue.mjs'] });
+      expect(g.seen).toEqual(['push']);
     });
 
     it('acceptance 3: an unpushed sync under later merges still needs a green gate; a tip without one goes out as any merge', () => {
@@ -374,7 +420,7 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
       const cases: [string, string | false, string, string[]][] = [
         ['a merge on top of a sync', under, 'unknown', ['gate']],
         ['the same, its own check timed out', under, 'unverified', ['gate']],
-        ['the same, checked green', under, 'green', ['push']],
+        ['the same, the base health green', under, 'green', ['gate']],
         ['git log fails', false, 'unknown', ['gate']],
         ['no sync', `${SYNCED} ${REMOTE}\tMerge branch 'queue/T-2'`, 'unknown', ['push']],
         ['a commit that only names a sync', `${SYNCED}\tdocs (ravenseat sync)`, 'unknown', ['push']],
@@ -420,17 +466,20 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
     describe('gateBase: green only from a gate that finished on exactly this tip', () => {
       const QUICK = { gates: { quick: ['npm test'] } };
       const COPY = `CLEAN COPY: ${SYNCED.slice(0, 12)} in /copy (git worktree, dependencies linked); the gate commands run there.\n`;
-      /** `clean`: the answer of gates --quick --clean; `verdict`: what base --recheck records (null: nothing). */
-      function gate(cfg: object, { clean = {}, verdict = null as string | null, history = [] as object[], on = 'refs/heads/main', at = SYNCED } = {}) {
+      /**
+       * `clean`: the answer of gates --quick --clean; `verdict`: what base --recheck records (null: it did not run);
+       * `current`: the base health from before.
+       */
+      function gate(cfg: object, { clean = {}, verdict = null as string | null, history = [] as object[], on = 'refs/heads/main', at = SYNCED, current = null as object | null } = {}) {
         const folder = folderOf();
         const file = path.join(folder, 'base-health.json');
-        fs.writeFileSync(file, JSON.stringify({ current: null, history }));
+        fs.writeFileSync(file, JSON.stringify({ current, history }));
         const ran: string[] = [];
         const runIt = (_root: string, script: string, args: string[]) => {
           ran.push([script, ...args].join(' '));
           if (script === 'gates.mjs') return { status: 0, out: COPY, err: '', ...clean };
           if (verdict) fs.writeFileSync(file, JSON.stringify({ current: { tip: SYNCED, status: verdict }, history }));
-          return { status: verdict === 'red' ? 9 : 0, out: '', err: verdict ? '' : 'a merge is running' };
+          return { status: verdict === 'red' ? 9 : verdict ? 0 : 1, out: '', err: verdict ? '' : 'a merge is running' };
         };
         // The main checkout stands on the branch `on`, at the commit `at`.
         const git = (_root: string, args: string[]) => ({ ok: true, status: 0, out: args[0] === 'symbolic-ref' ? on : args[0] === 'rev-parse' ? at : '', err: '', timedOut: false });
@@ -464,9 +513,11 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
         expect(gate(both, { verdict: 'green' })).toEqual({ answer: { ok: true }, ran });
         expect(gate(both, { verdict: 'red' })).toEqual({ answer: { ok: false, reason: 'base-red', error: AP.TEXTS['base-red'] }, ran });
         expect(gate(both)).toEqual({ answer: { ok: false, error: 'a merge is running' }, ran });
-        // Its green says nothing about the quick gates.
-        expect(gate(both, { clean: { status: 1 }, verdict: 'green' })).toEqual({ answer: syncGate, ran });
-        expect(gate(both, { clean: { status: 1, out: 'CLEAN COPY SETUP RED: no disk\n' }, verdict: 'green' }).answer).toEqual({ ok: false, error: 'CLEAN COPY SETUP RED: no disk' });
+        // A green verdict from before (a merge that took over its track's run) is no answer of the recheck.
+        expect(gate(both, { current: { tip: SYNCED, status: 'green' } })).toEqual({ answer: { ok: false, error: 'a merge is running' }, ran });
+        // Its green says nothing about the quick gates, so it is not asked when they are not green.
+        expect(gate(both, { clean: { status: 1 }, verdict: 'green' })).toEqual({ answer: syncGate, ran: [CLEAN_RUN] });
+        expect(gate(both, { clean: { status: 1, out: 'CLEAN COPY SETUP RED: no disk\n' }, verdict: 'green' })).toEqual({ answer: { ok: false, error: 'CLEAN COPY SETUP RED: no disk' }, ran: [CLEAN_RUN] });
       });
 
       it('a gate that did not finish (exit 3, 4 or a time-out) has no reason to block: it is tried again', () => {
@@ -559,6 +610,20 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
       // A task that is closed resolves nothing: the way by hand is said.
       const c = run({ git: movedGit().git, sync: () => ({ ok: false, conflicts: ['a.js'] }), addTask: () => ({ id: 'SYNC-eeeeeee', closed: 'cancelled' }) });
       expect(c.last.error).toBe('origin/main moved and conflicts with main in a.js; task SYNC-eeeeeee is cancelled: merge origin/main into main by hand');
+    });
+
+    it('addGateTask: one valid task per red tip, apart from an open conflict task', () => {
+      const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js');
+      const queue = { tasks: [] as { id: string; mission: string; added_by: string }[] };
+      const at = { edit: (fn: (q: object) => unknown) => fn(queue), L, base: 'main' };
+      addConflictTask({ ...at, remote: 'origin', remoteSha: THEIRS, files: ['a.js'] });
+      const add = (head: string) => addGateTask({ ...at, cfg: { gates: { quick: ['npm test'] }, baseGate: { commands: ['npm run check'] } }, head });
+      expect(add(SYNCED)).toEqual({ id: 'SYNC-GATE-ddddddd' });
+      expect(add(HEAD)).toEqual({ id: 'SYNC-GATE-ddddddd' });
+      expect(queue.tasks.map((t) => t.added_by)).toEqual(['auto push', 'auto push gate']);
+      expect(queue.tasks[1].mission).toContain('`npm test`');
+      const text = 'the quick gate is red; task SYNC-GATE-ddddddd fixes it';
+      expect(AP.statusLine({ status: 'blocked', reason: 'sync-gate', error: text })).toContain(text);
     });
 
     it('addConflictTask: one task, kept while it is open and not added again for the same tip once it was cancelled', () => {
