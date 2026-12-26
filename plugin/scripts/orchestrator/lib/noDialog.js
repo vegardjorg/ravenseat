@@ -67,7 +67,7 @@ const PUSH_FAMILY = /push|tag|branch/;
  */
 const PUSH_ASK =
   'Only when the owner clearly meant a push and just the word is missing, ask one short question that names what goes out, ' +
-  'like this: "Did you mean push of <main, batch/... or the tag> at <commit>", with nothing else asked. A plain yes right ' +
+  'like this: "Did you mean push of <main, batch/... or the tag> at <commit>", alone in its message. A plain yes right ' +
   'after it counts for that push, once, alone on its line with no options. Never suggest a push otherwise; go on with other work.';
 const PUSH_WORD = 'A push waits for the owner\'s own word "push"';
 const pushHeld = (push) => (push?.ask === true ? `${PUSH_WORD}. ${PUSH_ASK}` : `${PUSH_WORD}; do not ask about it, go on with other work.`);

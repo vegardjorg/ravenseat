@@ -1487,7 +1487,8 @@ const PUSH_FILLER = new Set(
 const OTHER_SOURCE = new Set(
   'it its this that den det denne new ny nye release releasen github-release github-releasen create make lag lage opprett opprette'.split(' '),
 );
-const BRANCH_WORDS = new Set(['branch', 'branchen', 'grenen']);
+const RELEASE_WORDS = new Set(['release', 'releasen', 'github-release', 'github-releasen']);
+const BRANCH_WORDS =new Set(['branch', 'branchen', 'grenen']);
 const COMMIT_WORDS = new Set(['commit', 'commiten']);
 /** How a question to the owner opens; without one it starts with the step itself ("create the tag v1, push the tag?"). */
 const ASK_OPENING =
@@ -1500,22 +1501,29 @@ const ORDER_OPENING = /^(?:(?:yes|ok|okay|please|ja|takk|and|then|og|så|now|nå
 /**
  * The words of the one question in an assistant text, or null when it asks nothing or more than one thing (askedQuestions
  * and asksQuestion, as for every owner step). A name or a command in inline code is part of the question it stands in.
- * askedQuestions ends a sentence at every line break, so a line that ends none is first joined with the next one: a
- * wrapped "Should I wait for CI or" is part of the question. One that starts in lower case after other text ("vs. push
- * main?", a blank line inside the sentence) may be the end of a longer one: null.
+ * Fix round 2, one rule: the message ends with the question, on one line, and the text before it is empty or ends a
+ * sentence (endsSentence). Anything else may be a condition or another choice that belongs to the question: null.
  */
 function onePushQuestion(text) {
   const { askedQuestions } = require('./approval/ownerCall.js');
   const { asksQuestion, quotesQuestion } = require('./approval/ownerLine.js');
-  const plain = String(text ?? '')
-    .replace(/`([\w ./:@+-]+)`/g, '$1')
-    .replace(/(?<=\S)(?<![.!?…][^\s\p{L}\p{N}]*)[ \t]*\r?\n[ \t]*(?=\S)/gu, ' ');
+  const plain = String(text ?? '').replace(/`([\w ./:@+-]+)`/g, '$1').trim();
   const asked = askedQuestions(plain).trim();
-  if (!asked || asked.includes('\n')) return null;
-  if (/^\P{L}*\p{Ll}/u.test(asked) && plain.slice(0, Math.max(0, plain.indexOf(asked))).trim()) return null;
-  const rest = plain.replace(asked, ' ');
-  if (asksQuestion(rest) || quotesQuestion(rest.replace(/^/gm, '> '))) return null;
+  if (!asked || asked.includes('\n') || !plain.endsWith(asked)) return null;
+  const before = plain.slice(0, plain.length - asked.length).trim();
+  // It opens with a letter (no list marker), a capital one after other text: a lower-case one goes on from that text.
+  if (!(before ? /^[*_]*\p{Lu}/u : /^[*_]*\p{L}/u).test(asked) || (before && !endsSentence(before))) return null;
+  if (asksQuestion(before) || quotesQuestion(before.replace(/^/gm, '> '))) return null;
   return { text: asked, words: askWords(asked) };
+}
+
+/**
+ * Does the text end with "." or "!" after a real word (bold marks around it allowed)? Not after "...", and not after a list
+ * marker or a short form: a number, one letter, a small roman number, "vs.", "e.g.", "f.eks.". Pure.
+ */
+function endsSentence(text) {
+  const word = /(\S+)[.!][*_]*$/u.exec(text)?.[1].replace(/^[^\p{L}\p{N}]+/u, '') ?? '';
+  return /[\p{L}\p{N}]$/u.test(word) && !/^(?:\d+|\p{L}(?:\.\p{L}+)*|[ivx]+|vs)$/iu.test(word);
 }
 
 /**
@@ -1560,7 +1568,8 @@ function pushQuestionOf(text, target) {
 
 /**
  * Is this owner line a clear order to send the tag out ("push tag v0.35.0", "Oppdater tag på github")? It opens with the
- * verb, says push or names the remote, and holds only known words. `inQuestion`: the texts the owner answered lately; a line
+ * verb, says push, or says tag and names the remote with no word of a release (updating the GitHub release pushes no
+ * tag), and holds only known words. `inQuestion`: the texts the owner answered lately; a line
  * that only says "tag" counts when they name this version and no other. { shas } (shas: it names the commit), or null.
  */
 function ordersTag(line, target, inQuestion) {
@@ -1568,7 +1577,8 @@ function ordersTag(line, target, inQuestion) {
   const lead = words.join(' ').toLowerCase().match(ORDER_OPENING);
   const order = words.slice(lead ? lead[0].trim().split(' ').length : 0);
   const low = order.map((w) => w.toLowerCase());
-  if (!SEND_VERBS.has(low[0]) || !low.some((w) => PUSH_ORDER.has(w) || REMOTE_WORDS.has(w))) return null;
+  const says = (set) => low.some((w) => set.has(w));
+  if (!SEND_VERBS.has(low[0]) || !(says(PUSH_ORDER) || (says(TAG_WORDS) && says(REMOTE_WORDS) && !says(RELEASE_WORDS)))) return null;
   const named = namesPush(order.includes(target.name) ? order : [...order, target.name], target);
   if (!named.ok) return null;
   if (order.includes(target.name)) return { shas: named.shas };
@@ -1645,9 +1655,10 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
     const remote = cfg.remote || 'origin';
     const alone = pushAlone(command);
     const fits = alone !== null && alone.remote === remote && (kind !== 'base' || alone.src.replace(/^refs\/heads\//, '') === base);
-    ask = Boolean(transcript) && (fits || alone === null); // no chat to read, another remote or source: no yes can count
     const { assentMode, ASSENT_KEEP_MS } = require('./approval/assent.js');
     const answer = require('./approval/transcript.js').ownerAnswerOfTranscript(transcript);
+    // No owner line to read (none, or a newer message waits: read that one first), another remote or source: no yes can count.
+    ask = Boolean(answer) && (fits || alone === null);
     if (!answer || /[?？]/.test(answer.text)) return no();
     const target = { kind, name, base, remote, tip };
     // As for the other owner steps (approval/assent.js): loose, the default, keeps the question across a hand-back.
@@ -1657,7 +1668,7 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
     const question = saysYes ? pushQuestionOf(asked, target) : null;
     const lately = loose ? [asked, ...(answer.loose?.earlier ?? []).map((l) => l.looseAsked)].filter(Boolean) : [asked].filter(Boolean);
     const named = question ?? (kind === 'tag' ? ordersTag(answer.text, target, lately) : null);
-    if (!named) return no(saysYes ? 'your yes was not to one question that names this push and nothing else' : null);
+    if (!named) return no(saysYes ? 'your yes was not to one question that names this push and nothing else, alone or last in its message after a full sentence' : null);
     if (!(Math.abs(now - answer.at) <= ASSENT_KEEP_MS)) return no('that line is over 30 minutes old');
     if (!fits) return no('a yes counts only for a plain push of that one target, alone on its line');
     if (!named.shas) {

@@ -164,7 +164,16 @@ describe('acceptance 2: a clear order of the one tag in question', () => {
   });
 });
 
-describe('acceptance 3: a yes to one question that names a push of main or batch/', () => {
+describe('an order about the GitHub release is no order to push the tag', () => {
+  it.each(['Update the release v0.35.0 on github', 'update v0.35.0 on github', 'Publish the release for tag v0.35.0 on github', 'Publiser releasen for taggen v0.35.0 på github'])('holds: %s', async (line) => {
+    expect((await chat(says(ASKED), owner(line)).push(TAG)).decision).toBe('deny');
+  });
+  it('one that says push, or updates the tag, still counts', async () => {
+    for (const line of ['push the release tag v0.35.0', 'Update tag v0.35.0 on github']) expect(await chat(owner(line)).push(TAG), line).toMatchObject(goesOn);
+  });
+});
+
+describe('acceptance 3:a yes to one question that names a push of main or batch/', () => {
   it.each([
     ['Did you mean push of main at abc1234?', MAIN, null], ['Did you mean push of main?', MAIN, 60], ['Mente du push av main?', MAIN, 60],
     ['Did you mean push of batch/2026-12-26-1 at abc1234?', BATCH, null], ['Should I push main to batch/ for the CI proof?', BATCH, 60],
@@ -220,8 +229,30 @@ describe('acceptance 4: a yes that answers no push question is still held', () =
   it('reads the whole question when it spans lines: a first half that is an either-or or a condition holds', async () => {
     const half = ['Should I wait for CI or\npush main?', 'Should I wait for CI, or\r\npush main?', 'If CI is green,\n\nshould I push main?', 'Only when CI is green:\nShould I push main?', 'Not before tomorrow -\nPush main?', 'Should I wait vs. push main?', '> Or wait\npush main?'];
     for (const question of half) expect((await chat(says(question), owner('yes')).push(MAIN)).decision, question).toBe('deny');
-    for (const question of ['Did you mean\npush of main\nat abc1234?', 'All is green.\nDid you mean push of main?', '## Status\n\n- T-1 is merged\n\nDid you mean push of main?'])
+  });
+  // Fix round 2 (reviewer-security#2 M1): one rule, the message ends with the question and the text before it ends a sentence.
+  it.each([
+    ['text after it', ['Push main? Only when CI is green.', 'Push main?\n\nOtherwise I wait for CI.', 'Push main?\n\n- or wait', 'Push main? (when CI is green)', 'Push main? \u{1F44D}', 'Push main?\n\n```\ngit push\n```']],
+    ['a colon', ['Only when CI is green:\n\nPush main?', 'One of these:\r\n\r\nPush main?', '**Only when CI is green:**\n\nPush main?']],
+    ['a comma', ['If CI is green,\n\nPush main?']],
+    ['a semicolon', ['Wait for CI;\n\nPush main?']],
+    ['a dash', ['Not before tomorrow -\n\nPush main?', 'Not before tomorrow \u2013\n\nPush main?', 'Not before tomorrow \u2014\n\nPush main?']],
+    ['a list marker', ['1. Wait for CI.\n2. Push main?', '1. Push main?', '1) Push main?', 'a. Wait.\nb. Push main?', 'ii. Push main?', '**2.** Push main?', '* Push main?', '- Push main?', '- Wait for CI.\n- Push main?', '* Wait for CI.\n* Push main?', '\u2022 Push main?']],
+    ['no sentence end', ['If CI is green\n\nPush main?', '## When CI is green\n\nPush main?', '- T-1 is merged\n\nPush main?', 'If CI is green...\n\nPush main?', 'If CI is green\u2026\n\nPush main?', 'Wait for CI vs. Push main?', 'Wait for CI, f.eks. Push main?', '(If CI is green)\n\nPush main?']],
+    ['a wrapped line', ['Did you mean\npush of main\nat abc1234?', 'If CI is green\nPush main?', 'Wait for CI or\r\nPush main?']],
+  ])('holds a yes to a question with %s beside it in the message', async (_what, questions) => {
+    const passed: string[] = [];
+    for (const question of questions) if ((await chat(says(question), owner('yes')).push(MAIN)).decision !== 'deny') passed.push(question);
+    expect(passed).toEqual([]);
+  });
+  it('a question alone, or after text that ends a sentence, counts', async () => {
+    for (const question of ['push main?', '**Push main?**', 'Push main?\n', 'All is green.\nDid you mean push of main?', '## Status\n\n- T-1 is merged.\n\nDid you mean push of main?', 'All green in CI! Push main?', '**The tip is abc1234.** Did you mean push of main at abc1234?'])
       expect(await chat(says(question), owner('yes')).push(MAIN), question).toMatchObject(goesOn);
+  });
+  it('with an owner message that is not read yet, the held line of a tag does not say to ask', async () => {
+    const r = await chat(says(ASKED), owner('hello'), { type: 'queue-operation', operation: 'enqueue', timestamp: at(1) }).push(TAG);
+    expect(r).toMatchObject({ decision: 'deny', rule: 'push-tag' });
+    expect(r.reason).not.toContain('ask one short question');
   });
   it('the held line says how to ask only where a yes can count', async () => {
     const asks = 'ask one short question that names what goes out';
