@@ -112,6 +112,8 @@ function shellCommands(text) {
       i++;
       continue;
     }
+    // PS-READ-HOLD-1: a quote before the = splits the name in bash (`$i""d=1` runs $i), so it is no assignment (commandHead).
+    if ((ch === "'" || ch === '"') && !w?.text.includes('=')) word().quotedName = true;
     if (ch === "'") {
       const q = text.indexOf("'", i + 1);
       word().text += text.slice(i + 1, q < 0 ? n : q);
@@ -224,6 +226,8 @@ function shellCommands(text) {
     }
     if (ch === ';' || ch === '|' || ch === '&' || ch === '(' || ch === ')') {
       end();
+      // PS-READ-HOLD-1: a lone & is PowerShell's call operator: `& $x=1 file` runs $x, it sets nothing (commandHead).
+      if (ch === '&' && text[i + 1] !== '&' && text[i - 1] !== '&') cur.called = true;
       i++;
       continue;
     }
@@ -642,6 +646,7 @@ function commandHead(cmd, ctx = {}) {
       words.shift();
       code = skipLeadOptions(words, lead) || code;
     } else if (/^[A-Za-z_]\w*=/.test(words[0].text) && !t.startsWith('-')) words.shift();
+    else if (words[0].text.startsWith('$') && (cmd.called || words[0].quotedName)) break; // a command, never an assignment
     else if (/^\$[\w:]+$/.test(words[0].text) && /^[-+*/]?=$/.test(words[1]?.text ?? '') && psAssigns(words[0].text, ctx)) {
       words.splice(0, 2); // PowerShell's $x = Cmd …: the command is the word after the =
     } else if (PS_CONST_ASSIGN.test(words[0].text) && psAssigns(words[0].text.split('=')[0], ctx)) {
