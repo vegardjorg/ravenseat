@@ -454,25 +454,12 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     const red = await p.hook('git push origin main');
     expect(red?.permissionDecision).toBe('ask');
     expect(red?.permissionDecisionReason).toContain('the full gate is red');
-    // PUSH-RED-1: the next commit has no gate run of its own, and nothing has shown the red one before it fixed. The hand
-    // push asks and push-check says BLOCKED, with the same run named.
-    const before = `the full gate run at ${tip.slice(0, 7)}, 1 commit(s) before the tip, is red`;
+    // PUSH-RED-1: the next commit has no gate run of its own, and nothing has shown the red one before it fixed. The
+    // other cases are in gateEvidence.test.ts and autoPushRun.test.ts.
     fs.writeFileSync(path.join(p.dir, 'j.txt'), 'j\n');
     p.g(['add', '--', 'j.txt']);
     p.g(['commit', '-q', '-m', 'add j.txt', '-m', 'Queue: orchestrator']);
-    expect((await p.hook('git push origin main'))?.permissionDecisionReason).toContain(before);
-    const held = JSON.parse((await p.pushCheck('--json')).out).batch;
-    expect(held.verdict).toBe('BLOCKED');
-    expect(held.reason).toContain(before);
-    fs.rmSync(store);
-    expect(JSON.parse((await p.pushCheck('--json')).out).batch.verdict).toBe('READY');
-    // No full gate set up: a red quick run on the tip still asks.
-    const config = fs.readFileSync(p.env.QUEUE_CONFIG, 'utf8');
-    const next = p.g(['rev-parse', 'main']);
-    fs.writeFileSync(p.env.QUEUE_CONFIG, JSON.stringify({ ...JSON.parse(config), gates: {} }));
-    fs.writeFileSync(store, JSON.stringify({ version: 1, entries: [{ sha: next, kind: 'quick', writer: 'orchestrator', ok: false, exit: 1, clean: true, gates: [] }] }));
-    expect((await p.hook('git push origin main'))?.permissionDecisionReason).toContain(`the quick gate run on ${next.slice(0, 7)} is red; push anyway?`);
-    fs.writeFileSync(p.env.QUEUE_CONFIG, config);
+    expect((await p.hook('git push origin main'))?.permissionDecisionReason).toContain(`the full gate run at ${tip.slice(0, 7)}, 1 commit(s) before the tip, is red`);
     fs.rmSync(store);
     // A key in the next commit: held by the secret scan alone.
     fs.writeFileSync(path.join(p.dir, 'k.txt'), `${['AKIA', 'QWERTYUIOPASDFGH'].join('')}\n`);

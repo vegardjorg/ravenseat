@@ -1268,17 +1268,25 @@ function firstParents(git, sha, max = 1000) {
 }
 
 /**
+ * JAM-1: a gate run stopped only by its time budget is unverified, not red (lib/baseHealth.js timeoutOnly), so it is no
+ * red signal for a push and clears none. One that recorded failing test files is red. Pure.
+ */
+const stoppedOnly = (e) => !commandList(e.failing_files).length && require('./baseHealth.js').timeoutOnly({ entry: e }).only;
+
+/**
  * PUSH-RED-1: a red full run on a commit before `sha` (newestFullBase) with no green on top of it: no newer full run, and
- * no commit since with a delta run that counts (deltaCheck). `red` is the words, or null. `unread` when git cannot list
- * the commits while the store holds a red full run elsewhere, since it may be on one of them.
+ * no commit since with a delta run that counts (deltaCheck). A run stopped only by its time budget is passed over
+ * (stoppedOnly). `red` is the words, or null. `unread` when git cannot list the commits while the store holds a red full
+ * run elsewhere, since it may be on one of them.
  * @returns {{ red: string|null, unread: string|null }}
  */
 function redFullBefore(entries, { sha, cfg, git }) {
   const none = { red: null, unread: null };
-  if (!entries.some((e) => isObject(e) && e.kind === 'full' && e.ok !== true && e.sha !== sha)) return none;
+  const fulls = entries.filter((e) => isObject(e) && e.kind === 'full' && !stoppedOnly(e));
+  if (!fulls.some((e) => e.ok !== true && e.sha !== sha)) return none;
   const line = firstParents(git, sha);
   if (!line.length) return { red: null, unread: `the commits before ${String(sha).slice(0, 7)}` };
-  const found = newestFullBase(entries, { ancestors: line, cfg });
+  const found = newestFullBase(fulls, { ancestors: line, cfg });
   if (found?.verdict !== 'red' || found.back === 0) return none;
   const fixed = line
     .slice(0, found.back)
@@ -1501,15 +1509,16 @@ const RED_WORDS = { quick: 'the quick gate run', delta: 'the delta run', full: '
  * PUSH-HOLDS-CUT-1: every red run in the store on exactly `sha`, as words, whatever its kind, commands, setup, writer or
  * clean flag: those rules say what may PROVE a tip, and a red run that proves nothing is still a red signal. A later
  * clean green run of the same kind that ran all the red one's commands clears it (a rerun after a flake). PUSH-RED-1: an
- * entry with `ran: false` is a gate that never ran (receive's deferral), so it is neither red nor green; `after` is the
- * entry that proves the tip green, and only what came after it counts. Pure.
+ * entry with `ran: false` is a gate that never ran (receive's deferral), so it is neither red nor green, and
+ * so is a run stopped only by its time budget (stoppedOnly); `after` is the entry that proves the tip green, and only what
+ * came after it counts. Pure.
  */
 function redRuns(entries, sha, after = null) {
   const list = entries ?? [];
   const here = list.slice(after ? list.indexOf(after) + 1 : 0).filter((e) => isObject(e) && !!sha && e.sha === sha && e.ran !== false);
   const clears = (g, r) =>
     g.ok === true && g.clean === true && g.kind === r.kind && (isLegacy(g) || g.writer === WRITER) && g.command_hash === r.command_hash && covers(g, commandList(r.gates));
-  const red = here.filter((r, i) => r.ok !== true && !here.slice(i + 1).some((g) => clears(g, r)));
+  const red = here.filter((r, i) => r.ok !== true && !stoppedOnly(r) && !here.slice(i + 1).some((g) => clears(g, r)));
   return [...new Set(red.map((r) => `${RED_WORDS[r.kind] ?? 'a recorded run'} on ${String(sha).slice(0, 7)} is red`))];
 }
 

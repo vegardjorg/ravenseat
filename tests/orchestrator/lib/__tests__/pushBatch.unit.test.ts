@@ -15,9 +15,10 @@ import path from 'node:path';
 
 import * as PB from '../../../../plugin/scripts/orchestrator/lib/pushBatch';
 import { assess } from '../../../../plugin/scripts/orchestrator/lib/pushGuard';
-import { pushVerdict } from '../../../../plugin/scripts/orchestrator/queue-board/data/tracks.mjs';
+import { pushVerdict, tracksData } from '../../../../plugin/scripts/orchestrator/queue-board/data/tracks.mjs';
 
-const C = require('../../../../plugin/scripts/orchestrator/lib/logic/commits.js');
+const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
+const C =require('../../../../plugin/scripts/orchestrator/lib/logic/commits.js');
 
 const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 const HOUR = 3_600_000;
@@ -474,6 +475,31 @@ describe('the guard question', () => {
     const writing: Record<string, string | Error> = { ...noList, [run]: text };
     expect(read(writing, () => { writing['sealed.json'] = sealed(text)['sealed.json']; }, [run])).toBeNull();
   });
+  it('PUSH-RED-1: the next board poll after a red run is recorded says BLOCKED, without the minute the git facts are kept', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'push-red-poll-'));
+    const saved = process.env.QUEUE_CONFIG;
+    try {
+      const tip = 'b'.repeat(40);
+      const [US, RS] = [0x1f, 0x1e].map((n) => String.fromCharCode(n));
+      process.env.QUEUE_CONFIG = path.join(folder, 'queue.config.json');
+      fs.writeFileSync(process.env.QUEUE_CONFIG, JSON.stringify({ push: { mode: 'per-merge' }, gates: { quick: ['npm run lint'] } }));
+      const gitReader = (args: string[]) => {
+        if (args[0] === 'log') return args.includes('--name-only') ? '' : `${RS}${[tip, 'p q', '1', "Merge branch 'queue/A-1' into main", ''].join(US)}`;
+        return args[0] === 'rev-list' ? (args.includes('--count') ? '0' : tip) : null;
+      };
+      const board = tracksData({
+        CONFIG: {}, MAIN_TREE: folder, BASE: 'main', REMOTE: 'origin', REAL: { GIT_ROOT: folder }, TIME_LOG: path.join(folder, 'times.jsonl'), FOLDER: folder, demoOn: false, gitReader,
+      } as never);
+      expect(board.pushBatchNow()).toMatchObject({ verdict: 'READY' });
+      const entry = GE.entry({ kind: 'quick', sha: tip, clean: true, exit: 1, gates: ['npm run lint'], failed: ['npm run lint'] });
+      fs.writeFileSync(GE.storeFile(folder), JSON.stringify({ version: 1, entries: [entry] }));
+      expect(board.pushBatchNow()).toMatchObject({ verdict: 'BLOCKED', reason: expect.stringContaining('the quick gate run on bbbbbbb is red') });
+    } finally {
+      if (saved === undefined) delete process.env.QUEUE_CONFIG;
+      else process.env.QUEUE_CONFIG = saved;
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
   // PUSH-RED-1: the board's own verdict (queue-board/data/tracks.mjs) holds on what holds push-check and the worker.
   it('per-merge: the board says BLOCKED on a known red signal and on an unreadable record, and READY when no check ever ran', () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'push-red-'));
@@ -488,7 +514,9 @@ describe('the guard question', () => {
       for (const verdict of ['missing', 'off', 'green']) {
         const v = board({ verdict, redSignals: ['the delta run on bbbbbbb is red'] });
         expect(v, verdict).toMatchObject({ verdict: 'BLOCKED' });
-        expect(v.reason, verdict).toContain('the delta run on bbbbbbb is red');
+        expect(v.reason, verdict).toContain(
+          'the delta run on bbbbbbb is red (cleared by a green run of the same kind, or a green full or delta run, on the tip)',
+        );
       }
       expect(board({ ...missing, unread: 'the gate evidence' })).toMatchObject({ verdict: 'BLOCKED', reason: expect.stringContaining('the gate evidence could not be read') });
       // The other modes push on the owner's word or the batch size: unchanged.

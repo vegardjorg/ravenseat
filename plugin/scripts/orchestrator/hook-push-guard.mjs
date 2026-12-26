@@ -424,7 +424,8 @@ function batchQuestion(cwd, k, { chatWord = false } = {}) {
     const proofText = proof.repaired?.line ? `${proof.repaired.line} (${proof.text})` : proof.text;
     // PUSH-HOLDS-CUT-1: per-merge asks nothing about a missing full gate alone, so there what is red all the same (a run on
     // the tip, or the base at another tip, which holds the background push too) or cannot be read must not pass.
-    // PUSH-RED-1: the same when no full gate is set up ("off").
+    // PUSH-RED-1: the same when no full gate is set up ("off"). On a "green" proof it asks nothing, also about a red run
+    // recorded after it; only push-check, the board and the background push hold on that one (pushHolds).
     const alone = setup.mode === 'per-merge' && (proof.verdict === 'missing' || proof.verdict === 'off');
     const redSignals = alone ? [...(proof.redSignals ?? []), ...(s.redBaseAt ? [`the newest base check was red, at ${s.redBaseAt}`] : [])] : [];
     const stateUnread = alone ? (PB.unreadState(dataFolder()) ?? proof.unread ?? null) : null;

@@ -1075,6 +1075,11 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
       ['a rerun of the red one', [full()]],
     ];
     for (const [name, more] of done) expect(proof([red, ...more], git).redSignals, name).toBeUndefined();
+    // JAM-1: a full run stopped only by its time budget is unverified: no red of its own, and it hides no red one.
+    const stop = { exit: 1, failed: cfg.gates.full, timedOut: true, timedOutGates: cfg.gates.full };
+    expect(proof([full(stop)], git).redSignals).toBeUndefined();
+    expect(proof([red, full(stop)], git).redSignals).toEqual([words]);
+    expect(proof([full({ ...stop, failingFiles: [T] })], git).redSignals).toEqual([words]);
     // With no red full run there is nothing to look for, and no check at all stays quiet.
     for (const entries of [[], [full()]]) {
       const p = proof(entries, gitWith([`M\t${T}`], { line: [] }));
@@ -1290,9 +1295,12 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
   it('every red signal on the tip comes with a missing proof, and per-merge asks on each of them', () => {
     const red = (x: Record<string, unknown>) => e({ sha: B, setupHash: S, exit: 1, ...x });
     const quick = red({ kind: 'quick', gates: cfg.gates.quick });
+    const stopped = red({ kind: 'quick', gates: cfg.gates.quick, failed: cfg.gates.quick, timedOut: true, timedOutGates: cfg.gates.quick });
     const fail = { conclusion: 'failure' };
     const none = ghWith([]);
     const signals: [string, unknown[], unknown, string][] = [
+      ['a red quick run whose rerun stopped at the time budget', [quick, stopped], none, 'the quick gate run on bbbbbbb is red'],
+      ['a quick run red before the time budget stopped it', [{ ...stopped, failed: ['npm run x', ...cfg.gates.quick] }], none, 'the quick gate run on bbbbbbb is red'],
       ['a delta run', [red({ kind: 'delta', base: A, gates: cfg.gates.quick })], none, 'the delta run on bbbbbbb is red'],
       ['a quick run', [quick], none, 'the quick gate run on bbbbbbb is red'],
       ['a full run under another setup', [red({ kind: 'full', gates: ['npm test'], setupHash: GE.setupHash({ full: ['old'] }) })], none, 'a full gate run (other gates, or uncommitted changes) on bbbbbbb is red'],
@@ -1319,6 +1327,8 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
       ['another commit', [{ ...quick, sha: A }], ghWith([run({ headSha: A, ...fail })])],
       ['a green rerun', [quick, e({ kind: 'quick', sha: B, gates: cfg.gates.quick, setupHash: S })], none],
       ['a skipped CI run', [], ghWith([run({ conclusion: 'skipped' })])],
+      // JAM-1: stopped only by the time budget is unverified, not red (a staged merge lands on such a run).
+      ['a quick run stopped only by its time budget', [stopped], none],
       // PUSH-RED-1: what receive writes for a gate that never ran (cli/merge/receiveChecks.mjs) is no red run.
       ['a deferred gate', [{ id: 'def-1', writer: GE.WRITER, sha: B, kind: 'deferred', state: 'deferred', ok: null, ran: false }], none],
       ['a gate wait that gave up', [{ id: 'wgu-1', writer: GE.WRITER, sha: B, kind: 'wait-gave-up', state: 'timeout', ok: null, ran: false }], none],

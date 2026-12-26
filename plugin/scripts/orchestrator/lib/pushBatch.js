@@ -427,8 +427,9 @@ const unreadText = (name) => `${name} could not be read, so a red check may be h
  * PUSH-RED-1: what holds a push in mode per-merge although no gate is required, as texts for batchVerdict's `blocked`: the
  * red runs known on the tip or before it (pushProof's redSignals), the newest base check red at another tip (which stops
  * the background push too), and a check record that could not be read. push-check and the background push get them through
- * cli/autoPush.mjs pushCheckBlocks, the board in queue-board/data/tracks.mjs. The push guard asks about the same facts
- * (guardQuestion) and does not take these, since BLOCKED there would be a new stop. The other modes: none.
+ * cli/autoPush.mjs pushCheckBlocks, the board in queue-board/data/tracks.mjs. The push guard does not
+ * take these, since BLOCKED there would be a new stop; it asks about the same facts (guardQuestion), but only when nothing
+ * proves the tip: after a green proof a later red run holds here, while a hand push asks nothing. The other modes: none.
  */
 function pushHolds({ cfg, folder, tip, proof = null }) {
   if (pushSetup(cfg).mode !== 'per-merge') return [];
@@ -437,7 +438,7 @@ function pushHolds({ cfg, folder, tip, proof = null }) {
   const redBase = base.current?.status === 'red' && BH.verdict(base, tip) !== 'red';
   const unread = unreadState(folder) ?? proof?.unread;
   return [
-    ...(proof?.redSignals ?? []).map((s) => `${s} (a green run on the tip clears it)`),
+    ...(proof?.redSignals ?? []).map((s) => `${s} (cleared by a green run of the same kind, or a green full or delta run, on the tip)`),
     ...(redBase ? [`the newest base check was red, at ${String(base.current.tip ?? '').slice(0, 7) || 'an unknown commit'} (the next green one clears it)`] : []),
     ...(unread ? [unreadText(unread)] : []),
   ];
