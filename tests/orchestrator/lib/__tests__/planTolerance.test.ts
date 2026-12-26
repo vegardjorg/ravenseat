@@ -315,6 +315,18 @@ describe('the answer, through the checkpoint path', () => {
     expect(T.check(entry('PX'), queue, o(31))).toMatchObject({ id: 'TOL-PX.2', used: 11, tracks: 7 });
   });
 
+  it.each([
+    [70, 91], // past the raised limit (64.29) already: one margin of the raised size (21.43) more
+    [62, 64.29], // under it: the raised limit
+  ])('Cut scope and then Continue at a cost of %s: not asked again at once, but at %s', (cost, next) => {
+    const { queue, o } = costCut(4, 50);
+    expect(T.apply(queue, entry('PX'), o(cost))).toMatchObject({ id: 'TOL-PX.2', fired: true });
+    expect(L.resolve(queue, ['TOL-PX.2'], { choice: '1', now: NOW }).error).toEqual([]);
+    expect(T.check(entry('PX'), queue, o(cost))).toBe(null);
+    expect(T.check(entry('PX'), queue, o(next - 0.5))).toBe(null);
+    expect(T.check(entry('PX'), queue, o(next + 0.5))).toMatchObject({ id: 'TOL-PX.3' });
+  });
+
   it('a cost question whose context was edited away is not asked again for the same cost', () => {
     const { queue, o } = costCut(4);
     queue.question['TOL-PX'].context = 'Rewritten by hand.';

@@ -80,9 +80,9 @@ export function cut(v, max) {
  * closed, messageId, dirty }; choices: how many a question has; dirty: Telegram has not got it as it is now. notes: plain messages to send: { text, chat?, about? }.
  * asked: update id -> { chat, code, tap } of a message Ravenseat has not answered yet. taken: the replies of the last batch, as text:
  * after a look that failed they come again. notBefore: when a 429 ends. long: it is a long one. app: a short hash of the token the last
- * batch had, never the token. trouble: the failure that was printed last, a key of LINES.
+ * batch had, never the token. bot: the id of the bot it is for. trouble: the failure that was printed last, a key of LINES.
  */
-const EMPTY = { chat: null, items: {}, notes: [], asked: {}, taken: [], notBefore: 0, long: false, app: null, trouble: null };
+const EMPTY = { chat: null, items: {}, notes: [], asked: {}, taken: [], notBefore: 0, long: false, app: null, bot: null, trouble: null };
 
 function readState(file) {
   let text;
@@ -107,6 +107,7 @@ function readState(file) {
     notBefore: Number(s?.notBefore) || 0,
     long: s?.long === true,
     app: typeof s?.app === 'string' ? s.app : null,
+    bot: typeof s?.bot === 'string' ? s.bot : null,
     trouble: typeof s?.trouble === 'string' ? s.trouble : null,
   };
 }
@@ -231,10 +232,14 @@ function takeReply(state, r) {
 }
 
 /** Takes in what a batch says. The replies first: what the queue itself says about a question then has the last word. */
-function takeBatch(state, { events, inbox, app }) {
+function takeBatch(state, { events, inbox, app, bot }) {
+  const changed = app && state.app && state.app !== app;
   // The wait was for the other bot, or for the chat that is unpaired now.
-  if ((app && state.app && state.app !== app) || (inbox && !inbox.paired && state.chat !== null)) Object.assign(state, { notBefore: 0, long: false });
-  if (app) state.app = app;
+  if (changed || (inbox && !inbox.paired && state.chat !== null)) Object.assign(state, { notBefore: 0, long: false });
+  // Another bot counts its messages itself: an old id could be another message there. What is open is sent again; a closed
+  // one goes below. A new token of the same bot changes nothing.
+  if (changed && state.bot !== bot) for (const x of Object.values(state.items)) Object.assign(x, { messageId: null, dirty: true });
+  if (app) Object.assign(state, { app, bot });
   if (inbox && !inbox.paired) Object.assign(state, { chat: null, items: {}, notes: state.notes.filter((n) => n.chat) });
   if (inbox) {
     const replies = Array.isArray(inbox.replies) ? inbox.replies : [];
@@ -266,6 +271,9 @@ export function placeOf(env) {
 
 /** A short hash of an address with its token, for the state file. */
 const appOf = (place) => place && createHash('sha256').update(place).digest('hex').slice(0, 16);
+
+/** The id of the bot: what is before the colon in its token. Not a secret. */
+const botOf = (place) => /\/bot(\d+):/.exec(place ?? '')?.[1] ?? null;
 
 const KINDS = { 401: 'token', 403: 'blocked', 404: 'token', 409: 'taken', 429: 'wait' };
 
@@ -443,7 +451,7 @@ export async function run(batch, { env = process.env, dir = env.RAVENSEAT_PLUGIN
       saved = text;
     };
     const place = placeOf(env);
-    takeBatch(state, { events: batch.events, inbox, app: appOf(place) });
+    takeBatch(state, { events: batch.events, inbox, app: appOf(place), bot: botOf(place) });
     await save(state);
     if (!looks) return { code: 0 };
     if (!place) return bad('noToken');

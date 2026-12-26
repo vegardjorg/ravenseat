@@ -478,6 +478,9 @@ function apply(entry, { list, cursor }, o) {
   };
   const read = () => free(locked(folder, () => partOf(readAll(folder), name), { waitMs: o.waitMs }));
   let user; // the paired user, as this run knows it
+  // The command that was done while its message is not noted yet. The message then comes again: an answer, an approval and an
+  // add are recognised by their own mark in the queue (planOf), while a pause or a resume is done once more.
+  let unnoted = null;
   const one = (raw) => {
     const m = readMessage(raw);
     const refused = (why) => say('power-refused', `a message from ${name} was dropped: ${why}. Nothing was changed`);
@@ -518,7 +521,9 @@ function apply(entry, { list, cursor }, o) {
     const what = plan.args ? plan.args.slice(0, plan.args[0] === 'add' || plan.args[0] === 'resume' ? 1 : 2).join(' ') : (plan.what ?? 'status');
     // A command that was stopped at its time limit may have saved first: then the queue has this message's own change.
     if (r?.status === 0 || (plan.args && planNow().what)) {
+      if (plan.args) unnoted = `${what} was done for the paired user of ${name} (message ${m.id})`;
       done('done', plan.reply);
+      unnoted = null;
       changed += plan.args ? 1 : 0;
       say('power', `${what}: done for the paired user of ${name} (message ${m.id})`);
       return true;
@@ -549,7 +554,11 @@ function apply(entry, { list, cursor }, o) {
       if (settled && cursor !== undefined && cursor !== first.cursor) free(change(folder, name, (q) => void (q.paired === user && (q.cursor = cursor)), { waitMs: o.waitMs }));
     }, { waitMs: o.waitMs, file: `plugin-inbox-${name.replace(/[^\w-]/g, '_')}.lock` }));
   } catch (e) {
-    if (e instanceof Busy) say('power-failed', `the messages of ${name} wait: another process has the inbox`);
+    if (unnoted) {
+      changed += 1;
+      say('power-failed', `${unnoted}, but that could not be noted (${e instanceof Busy ? 'another process has the inbox' : (e?.code ?? 'damaged')}): the message may come again, and a pause or resume is then done again`);
+    }
+    if (e instanceof Busy) say('power-failed', `${unnoted ? 'the other' : 'the'} messages of ${name} wait: another process has the inbox`);
     else say('power-failed', `the messages of ${name} were dropped: ${FILE} could not be read or saved (${e?.code ?? 'damaged'}). Pair again: ravenseat plugins pair ${name}`);
   }
   return { lines, changed };

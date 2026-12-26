@@ -1183,7 +1183,7 @@ describe('team samples: jira-sync', () => {
       'jira-sync: JIRA_BASE_URL, JIRA_EMAIL, JIRA_PROJECT are not set, nothing sent',
     );
     expect(await JS.run(teamPayload(root, 'task.added', { task: { id: 'A-1' } }), { env: { ...JIRA_ENV, JIRA_BASE_URL: 'http://acme.atlassian.net' }, send, root })).toMatch(
-      /not an https URL/,
+      /JIRA_BASE_URL is not https:/,
     );
     expect(sent).toBe(0);
     expect(fs.existsSync(path.join(root, '.ravenseat'))).toBe(false);

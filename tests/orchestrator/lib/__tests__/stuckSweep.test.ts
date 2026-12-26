@@ -471,8 +471,6 @@ describe('the pulse watchdog', () => {
     expect(SW.heartbeatStale(ago(61 * MIN), { now: NOW, setup })?.text).toBe('the pulse has not run for 61 min');
     expect(SW.heartbeatStale(ago(59 * MIN), { now: NOW, setup })).toBe(null);
     expect(SW.heartbeatStale(null, { now: NOW, setup })).toBe(null);
-    const r = sweep({ heartbeat: ago(3 * 3_600_000), checkHeartbeat: true });
-    expect(r.lines[0]).toMatch(/^STUCK pulseStale: the pulse has not run for 3 h/);
   });
 });
 

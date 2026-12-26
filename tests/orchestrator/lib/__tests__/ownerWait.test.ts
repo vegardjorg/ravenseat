@@ -850,6 +850,25 @@ describe('decideLine and inTrackSession: the decide-list reminder both hooks sha
     expect(head(away('Q-1', { choices: ['Run it', 'Leave it'] }))).toBe('1 waiting on you: Q-1, answer by id');
   });
 
+  it('"as recommended" is not offered for what that answer cannot apply, or does more than the reminder says', () => {
+    const head = (q: Queue) => (W.decideLine(q, { now: NOW }) ?? '').split('\n')[0];
+    const old = new Date(NOW - 80 * 3_600_000).toISOString();
+    // A picked task with no commits for 72 h: "Release to the queue" is no owner answer (cli/decide.mjs bulkPlan refuses it).
+    expect(head({ tasks: [task('T1', { status: 'picked', picked_by: 'x', picked_at: old })] })).toBe('1 waiting on you: T1, answer by id');
+    // A question whose answer grants files, by its stored action or by its text.
+    const asks = (extra: Record<string, unknown>): Queue => ({
+      tasks: [task('T1', { waiting_on: ['Q-1'] })],
+      question: { 'Q-1': { text: 'Pick?', recommendation: 'Yes', choices: ['Yes', 'No'], added_at: new Date(NOW - 60_000).toISOString(), ...extra } },
+    });
+    expect(head(asks({}))).toContain('as recommended');
+    expect(head(asks({ actions: { Yes: { task: 'T1', addFiles: ['src/a.js'] } } }))).toBe('1 waiting on you: Q-1, answer by id');
+    // A finished delivery to check: offered, but not behind a one-way door.
+    const qa = (door: string): Queue => ({ tasks: [task('T1', { status: 'done', qa_status: 'waiting', done: old, merge_danger: { door, blast: 'data' } })] });
+    const [open, oneWay] = [head(qa('two-way')), head(qa('one-way'))];
+    expect(open).toContain('1 waiting on you: T1, I recommend "as recommended"');
+    expect(oneWay).toBe('1 waiting on you: T1, answer by id');
+  });
+
   it('an id too long for the reminder: the count and the command, never a text the hook drops', () => {
     const id = `Q-${'x'.repeat(400)}`;
     const q: Queue = { tasks: [task('T1', { waiting_on: [id] })], question: { [id]: { text: 'Pick?', recommendation: 'A' } } };

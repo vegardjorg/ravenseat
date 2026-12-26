@@ -22,8 +22,8 @@
 // project key, such as ENG); JIRA_ISSUE_TYPE is optional (default Task). A token with scopes needs another address in
 // JIRA_BASE_URL: https://api.atlassian.com/ex/jira/<cloudId> (https://<site>.atlassian.net/_edge/tenant_info shows the
 // cloudId). A token lasts at most a year. The token is a secret: keep it out of the
-// script and the config. It is only sent in the Authorization header to JIRA_BASE_URL and never printed or written to a
-// file. With one of the four missing the hook reads and writes nothing, sends nothing and answers one note line. It
+// script and the config. It is only sent in the Authorization header, only to one of these two addresses of Jira Cloud
+// (baseUrl; for a Jira of your own, change that function), and never printed or written to a file. With one of the four missing the hook reads and writes nothing, sends nothing and answers one note line. It
 // never follows a redirect, stops each request after 10 s and always exits 0: a failure is one note in hooks.log, the
 // queue goes on. Plain Node 18+, no imports from Ravenseat: edit it freely.
 import { randomUUID } from 'node:crypto';
@@ -94,7 +94,7 @@ function takenByPlugin(root, job) {
   return key && links.some((l) => l?.issue === key) ? key : null;
 }
 
-/** The site URL from the environment value without a trailing slash, or null: https, no user or password in it. */
+/** The address without a slash at the end, or null when it is not one of the two forms of Jira Cloud: the token goes nowhere else. */
 export function baseUrl(value) {
   let u;
   try {
@@ -102,8 +102,11 @@ export function baseUrl(value) {
   } catch {
     return null;
   }
-  if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash) return null;
-  return u.href.replace(/\/+$/, '');
+  if (u.protocol !== 'https:' || u.username || u.password || u.port || u.search || u.hash) return null;
+  const at = u.pathname.replace(/\/+$/, '');
+  const isSite = /^[a-z0-9-]+\.atlassian\.net$/.test(u.hostname) && !at;
+  const isApi = u.hostname === 'api.atlassian.com' && /^\/ex\/jira\/[A-Za-z0-9-]{8,64}$/.test(at);
+  return isSite || isApi ? `https://${u.hostname}${at}` : null;
 }
 
 /** The settings from the environment, or { skip } with the reason. Names only in the reason, never a value. */
@@ -112,7 +115,7 @@ export function configFrom(env = process.env) {
   const missing = [ENV_URL, ENV_EMAIL, ENV_TOKEN, ENV_PROJECT].filter((k) => !get(k));
   if (missing.length) return { skip: `${NAME}: ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not set, nothing sent` };
   const base = baseUrl(get(ENV_URL));
-  if (!base) return { skip: `${NAME}: ${ENV_URL} is not an https URL, nothing sent` };
+  if (!base) return { skip: `${NAME}: ${ENV_URL} is not https://<site>.atlassian.net or https://api.atlassian.com/ex/jira/<cloudId>, nothing sent` };
   const project = get(ENV_PROJECT);
   if (!/^[A-Z][A-Z0-9_]{1,9}$/.test(project)) return { skip: `${NAME}: ${ENV_PROJECT} is not a project key, nothing sent` };
   const auth = `Basic ${Buffer.from(`${get(ENV_EMAIL)}:${get(ENV_TOKEN)}`).toString('base64')}`;

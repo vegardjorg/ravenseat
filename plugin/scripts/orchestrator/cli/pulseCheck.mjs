@@ -200,7 +200,7 @@ import {
 } from './pulse/collect.mjs';
 import {
   autoBatchStep, autoDeferStep, autoFixStep, autoHoldStep, autonomyLogLines, autoPackStep, autoReceiveEndStep, autoReceiveStep, autoReentryStep,
-  autoUnblockStep, awayLoopEnd, drainedItems, hungBlockLines, processItems, projectsGlanceStep, runItems, setHold, stallItems, stuckSweep,
+  autoUnblockStep, awayLoopEnd, drainedItems, hungBlockLines, processItems, projectsGlanceStep, runItems, setHold, stallItems, stuckSweep, unheld,
 } from './pulse/act.mjs';
 import { EXIT_ACTION, EXIT_USAGE, heldLine, ownerLine, withoutHeld } from './pulse/format.mjs';
 
@@ -230,7 +230,6 @@ const WITH_VALUE = {
 };
 // TOKEN-5: --agent (ACTION exits 0, for a model's pulse prompt) and --full (every line in full, no Unchanged line).
 const FLAGS = { '--include-owner': 'includeOwner', '--agent': 'agent', '--full': 'full' };
-const B = require('./lib/logic/base.js');
 
 /** The arguments after the command word, or the reason they are wrong. */
 export function parseArgs(args) {
@@ -313,9 +312,7 @@ export function cmdPulseCheck() {
  */
 function automaticSteps(queue, args, scratch) {
   // PULSE-HOLD-1: the tracks the owner holds are out of the delivery, hung, sweep and auto-batch reads (one HELD line).
-  const held = B.heldTasks(queue);
-  const heldIds = new Set(held.map((h) => h.id));
-  const seen = heldIds.size ? { ...queue, tasks: (queue.tasks ?? []).filter((o) => !heldIds.has(o.id)) } : queue;
+  const { held, heldIds, queue: seen } = unheld(queue);
   const found = findDeliveries(seen);
   // PULSE-PARSE: the time log is read once (from its saved offset) and handed to the silence, spin and gone checks.
   const log = pulseLog(queue);

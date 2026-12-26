@@ -284,8 +284,8 @@ function readRemoteHeads(remote, { exec, cwd, env = process.env } = {}) {
 }
 
 /**
- * cicd-RV47: is the next step the CI proof push? The one rule push-check (PROOF_DUE: it reads the remote only then) and
- * proofStep share: the CI proof on, the full run missing or red, and not the case where only the delta run is missing.
+ * cicd-RV47: is the next step the CI proof push? The one rule push-check and proofStep share (push-check reads the remote
+ * at PROOF_NEXT, before the owner's word, and prints the command only at PROOF_DUE): the CI proof on, the full run missing or red, and not the case where only the delta run is missing.
  * Pure.
  */
 function ciProofDue({ fullGate = 'off', deltaBase = null, ciProof = false } = {}) {
@@ -1121,6 +1121,7 @@ function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), c
   const at = Date.parse(word.at ?? '');
   if (!Number.isFinite(at) || now - at > CHAT_WORD_MAX_MS) return { skip: false, why: 'your "push" is over 24 h old or has no readable time' };
   if (mark === CHAT_WORD_BAD_MARK || (mark !== null && !isObject(mark))) return { skip: false, why: 'the record of your "push" cannot be read' };
+  if (mark?.spent === true && mark.spentBy === 'tag') return { skip: false, why: 'your "push" was the answer that let a tag through, so it counts for no other push' };
   if (spent.has(word.key) || mark?.spent === true) return { skip: false, why: 'your "push" is spent (CI went green on a tip it pushed)' };
   if (mark) {
     if (ci(mark) === 'green') return { skip: false, spend: word.key, why: 'your "push" is spent: CI is green on a tip it pushed' };
@@ -1530,7 +1531,7 @@ const OTHER_SOURCE = new Set(
   'it its this that den det denne new ny nye release releasen github-release github-releasen create make lag lage opprett opprette'.split(' '),
 );
 const RELEASE_WORDS = new Set(['release', 'releasen', 'github-release', 'github-releasen']);
-const BRANCH_WORDS =new Set(['branch', 'branchen', 'grenen']);
+const BRANCH_WORDS = new Set(['branch', 'branchen', 'grenen']);
 const COMMIT_WORDS = new Set(['commit', 'commiten']);
 /** How a question to the owner opens; without one it starts with the step itself ("create the tag v1, push the tag?"). */
 const ASK_OPENING =
@@ -1545,6 +1546,8 @@ const ORDER_OPENING = /^(?:(?:yes|ok|okay|please|ja|takk|and|then|og|så|now|nå
  * and asksQuestion, as for every owner step). A name or a command in inline code is part of the question it stands in.
  * Fix round 2, one rule: the message ends with the question, on one line, and the text before it is empty or ends a
  * sentence (endsSentence). Anything else may be a condition or another choice that belongs to the question: null.
+ * REVIEW-2612-REST-2: with text before it, the question also starts its own line. Beside it on the line, any word with a
+ * full stop can be a marker ("Option two. Push main?"), and no list of markers is complete.
  */
 function onePushQuestion(text) {
   const { askedQuestions } = require('./approval/ownerCall.js');
@@ -1552,7 +1555,9 @@ function onePushQuestion(text) {
   const plain = String(text ?? '').replace(/`([\w ./:@+-]+)`/g, '$1').trim();
   const asked = askedQuestions(plain).trim();
   if (!asked || asked.includes('\n') || !plain.endsWith(asked)) return null;
-  const before = plain.slice(0, plain.length - asked.length).trim();
+  const lead = plain.slice(0, plain.length - asked.length);
+  const before = lead.trim();
+  if (before && !/[\r\n][ \t]*$/.test(lead)) return null;
   // It opens with a letter (no list marker), a capital one after other text: a lower-case one goes on from that text.
   if (!(before ? /^[*_]*\p{Lu}/u : /^[*_]*\p{L}/u).test(asked) || (before && !endsSentence(before))) return null;
   if (asksQuestion(before) || quotesQuestion(before.replace(/^/gm, '> '))) return null;
@@ -1596,6 +1601,25 @@ function namesPush(words, { kind, name, base, remote, tip }) {
       ? words.includes(name) && versions.every((v) => sameVersion(v, name)) && (tagged || VERSION_NAME.test(name)) && !batches.length
       : !versions.length && !tagged && (kind === 'batch' ? batches.length > 0 && batches.every((b) => b === 'batch/' || b === name) : !batches.length && words.some(isBase));
   return { ok: right && words.every(known) && shas.every((s) => String(tip ?? '').startsWith(s.toLowerCase())), shas: shas.length > 0 };
+}
+
+/**
+ * REVIEW-2612-REST-2: do these words name the base as something to push itself ("push main and tag v1", "push tag v1 and
+ * main"), not as a place ("push tag v1 on main")? Each word becomes one letter (x: any other word), and between the push
+ * verb and the base only the tag and an "and" may stand; after it the text ends or goes on with "and". Else false. Pure.
+ */
+function pushesBase(words, { name, base, remote }) {
+  const letter = (w) => {
+    const l = w.toLowerCase();
+    if (w === name) return 'N';
+    if (w === base || w === `${remote}/${base}`) return 'B';
+    if (PUSH_ORDER.has(l)) return 'P';
+    if (TAG_WORDS.has(l)) return 'T';
+    if (BRANCH_WORDS.has(l)) return 'R';
+    if (COMMIT_NAME.test(w)) return 'S';
+    return { of: 'O', av: 'O', the: 'D', den: 'D', and: 'A', og: 'A', then: 'H', also: 'H', så: 'H', også: 'H', at: '@' }[l] ?? 'x';
+  };
+  return /PO?(?:D?(?:TN?|N)(?:@S)?AH?P?)*D?BR?(?:@S)?(?:A|$)/.test(words.map(letter).join(''));
 }
 
 /** The push question an assistant text asks when it names exactly this push (namesPush), else null. */
@@ -1656,10 +1680,22 @@ function askedAt(transcript, question, until) {
   return NaN;
 }
 
-/** Has the base stood at `tip` since `at` (ms)? Its newest reflog row says since when; no reflog, or no answer: false. */
+/** The repo's shared git folder, or null. */
+function gitCommonDir(git) {
+  const dir = String(git(['rev-parse', '--path-format=absolute', '--git-common-dir']) ?? '').trim();
+  return require('node:path').isAbsolute(dir) ? dir : null;
+}
+
+/**
+ * Has the base stood at `tip` since `at` (ms)? Its newest reflog row says since when, and so must the time the reflog file
+ * was last written: a row's own time is the committer's (GIT_COMMITTER_DATE sets it). No reflog, or no answer: false.
+ */
 function baseStoodAt(git, base, tip, at) {
   const m = /^([0-9a-f]{40,64}) \S*@\{(\d+)\}$/.exec(String(git(['log', '-g', '-1', '--no-show-signature', '--format=%H %gd', '--date=unix', `refs/heads/${base}`, '--']) ?? '').trim());
-  return m !== null && m[1] === tip && (Number(m[2]) + 1) * 1000 <= at; // the reflog has whole seconds
+  if (m === null || m[1] !== tip || !((Number(m[2]) + 1) * 1000 <= at)) return false; // the reflog has whole seconds
+  const dir = gitCommonDir(git);
+  const log = dir && require('node:fs').statSync(require('node:path').join(dir, 'logs', 'refs', 'heads', base), { throwIfNoEntry: false });
+  return Boolean(log?.isFile()) && log.mtimeMs <= at;
 }
 
 /**
@@ -1669,11 +1705,38 @@ function baseStoodAt(git, base, tip, at) {
 function tagStoodAt(git, name, at) {
   const fs = require('node:fs');
   const path = require('node:path');
-  const dir = String(git(['rev-parse', '--path-format=absolute', '--git-common-dir']) ?? '').trim();
-  if (!path.isAbsolute(dir)) return false;
+  const dir = gitCommonDir(git);
+  if (!dir) return false;
   const own = fs.statSync(path.join(dir, 'refs', 'tags', name), { throwIfNoEntry: false });
   const file = own?.isFile() ? own : fs.statSync(path.join(dir, 'packed-refs'), { throwIfNoEntry: false });
   return file !== undefined && file.mtimeMs <= at;
+}
+
+/**
+ * REVIEW-2612-REST-2: a line that let a tag through and says "push" is the chat word of a base or batch/ push too
+ * (chatWordCheck, under a key of its own). This marks that word as spent, so the one answer sends one thing out. False
+ * when it could not be recorded. answerKey: ownerAnswerOf's key; a row without a uuid has a shorter hash as chat word.
+ */
+function spendChatWord(folder, answerKey, now) {
+  if (typeof folder !== 'string' || !folder) return false;
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const key = answerKey.startsWith('row:') ? answerKey.slice(0, 'row:'.length + 32) : answerKey;
+  const name = chatWordMarkName(key);
+  const file = path.join(folder, CHAT_WORD_MARK_DIR, name);
+  try {
+    let old = null;
+    try {
+      old = require('./stateFile.js').parseJson(fs.readFileSync(file, 'utf8'));
+    } catch {
+      old = null; // error-ignored: no marker, or a broken one, which the spent one replaces
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify({ ...(isObject(old) ? old : {}), key, spent: true, spentBy: 'tag', spentAt: new Date(now).toISOString() }, null, 2)}\n`);
+    return require('./approval/spend.js').recordSpentKey(folder, name, { now }) !== false;
+  } catch {
+    return false; // error-ignored: not recorded, so the caller holds the push
+  }
 }
 
 /**
@@ -1710,7 +1773,7 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
     const question = saysYes ? pushQuestionOf(asked, target) : null;
     const lately = loose ? [asked, ...(answer.loose?.earlier ?? []).map((l) => l.looseAsked)].filter(Boolean) : [asked].filter(Boolean);
     const named = question ?? (kind === 'tag' ? ordersTag(answer.text, target, lately) : null);
-    if (!named) return no(saysYes ? 'your yes was not to one question that names this push and nothing else, alone or last in its message after a full sentence' : null);
+    if (!named) return no(saysYes ? 'your yes was not to one question that names this push and nothing else, alone in its message, or last in it on a line of its own after a full sentence' : null);
     if (!(Math.abs(now - answer.at) <= ASSENT_KEEP_MS)) return no('that line is over 30 minutes old');
     if (!fits) return no('a yes counts only for a plain push of that one target, alone on its line');
     if (!named.shas) {
@@ -1723,10 +1786,17 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
     if (spend.ownerLineUnspentWhy(folderOf?.() ?? null, key, { atOf: () => answer.at, now }) !== true) return no('that line has already let one push through, or its record cannot be read');
     const what = kind === 'tag' ? `tag ${name}` : name;
     const said = String(answer.text).replace(/\s+/g, ' ').trim().slice(0, 60);
+    // "push main and tag v1" names the base itself, so there the word still counts for it. So does a bare "push" to a
+    // question that names both; "push the tag" to it picks the tag alone, and the tag uses the word.
+    // The base as a place ("push tag v1 on main"), or unclear, keeps nothing (pushesBase).
+    const answerWords = askWords(answer.text);
+    const onlyTag = answerWords.some((w) => w === name || TAG_WORDS.has(w.toLowerCase()));
+    const forBase = pushesBase(answerWords, target) || (question !== null && !onlyTag && pushesBase(askWords(question.text), target));
+    const wordToo = kind === 'tag' && isPushWord(answer.text) && !forBase;
     return {
       ok: true,
       line: `I pushed ${what} (${String(tip ?? '').slice(0, 7)}) on your chat line "${said}"${question ? `, your answer to "${question.text.replace(/\s+/g, ' ').slice(0, 160)}"` : ''}. It counts for this one push only.`,
-      commit: () => spend.ownerAnswerOptions(transcript, folderOf).ownerSpend(key) === true,
+      commit: () => (!wordToo || spendChatWord(folderOf?.() ?? null, answer.key, now)) && spend.ownerAnswerOptions(transcript, folderOf).ownerSpend(key) === true,
     };
   } catch {
     return no('the owner line could not be checked'); // error-ignored: the push asks (fail closed)

@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { callerTask, inOwnFolder, ownRoots, trackFolder } from '../../../../plugin/scripts/orchestrator/cli/draftResult.mjs';
+import { callerTask, inOwnFolder, ownRoots, trackFolder, workRootOf } from '../../../../plugin/scripts/orchestrator/cli/draftResult.mjs';
 
 const DR = require('../../../../plugin/scripts/orchestrator/lib/draftResult.js');
 
@@ -467,6 +467,19 @@ describe('callerTask and inOwnFolder', () => {
       expect(['saved', 'work', 'round'].map(inside)).toEqual([true, true, true]);
       expect(['older', 'elsewhere'].map(inside)).toEqual([false, false]);
       expect(ownRoots({ id: 'W', scratchpad: at('saved') }, (saved: string) => saved)).toEqual([at('saved'), at('saved')]);
+    });
+
+    it('a work root with a random name is only looked for: a new one is made only when the mission names none', () => {
+      const at = (name: string) => path.join(root, name);
+      const made: string[] = [];
+      const random = (_saved: string, o: { make?: boolean } | null = null) => (o?.make === false ? null : (made.push('x'), at('new')));
+      expect(ownRoots({ id: 'W', scratchpad: at('saved'), attempts: [{ id: 'a1', work_root: at('round') }] }, random)).toEqual([at('saved'), at('round'), at('round')]);
+      expect(made).toEqual([]);
+      expect(ownRoots({ id: 'W', scratchpad: at('saved') }, random)).toEqual([at('saved'), at('new')]);
+      expect(made).toEqual(['x']);
+      expect(workRootOf({ id: 'W' }, at('saved'), (saved: string) => saved)).toBe(at('saved'));
+      expect(workRootOf({ id: 'W', attempts: [{ id: 'a1', work_root: at('round') }] }, at('saved'), random)).toBe(at('round'));
+      expect(workRootOf({ id: 'W' }, at('saved'), random)).toBe(at('new'));
     });
 
     it('the default folder is the newest fix round, never the folder of another task named <id>-r<N>', () => {

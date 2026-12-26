@@ -254,7 +254,10 @@ it('push guard: a yes to the tag question passes once; a yes about main passes w
   fs.utimesSync(path.join(repo, '.git', 'refs', 'tags', 'v0.35.0'), hourAgo, hourAgo);
   chat('Shall I push the tag v0.35.0?');
   expect(push('git push origin v0.35.0')).toEqual({ decision: undefined, text: expect.stringContaining('I pushed tag v0.35.0') });
+  // The row says an hour ago (GIT_COMMITTER_DATE), but its file was written now: that holds until the file is as old.
   chat('Did you mean push of main?');
+  expect(push('git push origin main')).toEqual({ decision: 'deny', text: expect.stringContaining('ask again with the commit named') });
+  fs.utimesSync(path.join(repo, '.git', 'logs', 'refs', 'heads', 'main'), hourAgo, hourAgo);
   expect(push('git push origin main')).toEqual({ decision: undefined, text: expect.stringContaining('I pushed main') });
   chat('Did you mean push of main?');
   g(['commit', '-q', '--allow-empty', '-m', 'later']);

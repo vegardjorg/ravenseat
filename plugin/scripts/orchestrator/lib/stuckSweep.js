@@ -28,7 +28,7 @@
 // time; the two cases only it saw are the rows above, so each stall is one STUCK line here.
 //   pickedLong    picked for stuck.pickedHours (LH-10): a line with the way back
 //   cancelledDep  depends_on a cancelled task with ONE known replacement (LH-11, lib/queueDiagnose.js replacers): moved
-//   pulseStale    the heartbeat of the last full sweep is older than 2 x stuck.pulseEveryMin (piggyback and board only)
+//   pulseStale    the heartbeat of the last full sweep is older than 2 x stuck.pulseEveryMin (the board's line only)
 // A track waiting in the gate queue with a live ticket is not silent (1e): waitingForGate gives its place instead.
 // JAM-9b: partialGatesCandidate and partialUpgrade are receive's rule for such a PARTIAL (run the quick gate, DONE when
 // green; never with WIRE lines, owner questions or unfinished work); partialGatesReceive is the one call receive makes
@@ -592,28 +592,20 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
     if (h.track) quietTracks.add(h.track);
   }
 
-  // the pulse's heartbeat (only where the pulse itself does not run)
-  if (facts.heartbeat !== undefined && facts.checkHeartbeat) {
-    const line = heartbeatStale(facts.heartbeat, { now, setup, cli });
-    if (line) out.push({ state: 'pulseStale', task: null, key: `pulseStale:${facts.heartbeat}`, text: line.text, next: line.next, action: null });
-  }
   // One line per stall: a slow delivery whose receive (or gate slot) has its own stuckRun line is left out.
   return out.filter((f) => !(f.slow && quietTracks.has(f.task)));
 }
 
 /**
- * The watchdog on the pulse: { text, next } when the last full sweep is older than 2 x stuck.pulseEveryMin, else null.
+ * The watchdog on the pulse (lib/stuckPiggyback.js asks it; detect does not): { text } when the last full sweep is older than 2 x stuck.pulseEveryMin, else null.
  * A heartbeat that was never written is no stale pulse (no loop was ever set up).
  */
-function heartbeatStale(at, { now = Date.now(), setup = setupFrom({}), cli = 'ravenseat' } = {}) {
+function heartbeatStale(at, { now = Date.now(), setup = setupFrom({}) } = {}) {
   const t = Date.parse(at ?? '');
   if (!Number.isFinite(t)) return null;
   const age = now - t;
   if (age <= 2 * setup.pulseEveryMin * 60_000) return null;
-  return {
-    text: `the pulse has not run for ${ageText(age)}`,
-    next: `start the recurring check again (${cli} pulse-check)`,
-  };
+  return { text: `the pulse has not run for ${ageText(age)}` };
 }
 
 /**

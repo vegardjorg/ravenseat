@@ -477,6 +477,23 @@ function decideLine(queue, { reminder = 'ladder', now = Date.now(), quiet = null
 }
 
 /**
+ * May the reminder offer "as recommended" for this card? Only when cli/decide.mjs bulkPlan takes it (the same rules: a
+ * recommended option that is Seen, or whose command is an owner answer with no text to fill in, and no line queued in away
+ * mode), and nothing it does is left unsaid here: a file grant or a one-way door is shown by `ravenseat decide` only.
+ */
+function bulkOk(x, items, queue) {
+  const DEC = require('./queueDecisions.js');
+  const id = String(x.id);
+  if (DEC.bulkCard(items, x.id).card !== x) return false; // two cards on one id: only one of them would be answered
+  if (/^ask-\d+$/.test(id) || (x.options ?? []).some((o) => String(o.label ?? '').trim().startsWith('Run it'))) return false;
+  if (x.danger?.oneWay || (x.verb === 'decide' && require('./questionActions.js').grantInfoLine(queue.question?.[id]))) return false;
+  const o = (x.options ?? []).find((op) => op.recommended);
+  if (!o) return false;
+  if (o.action?.type === 'keep') return require('./decideSeen.js').seenable(x);
+  return !(o.needsText && !o.optionalText) && Boolean(DEC.cliArgs(o.action)?.includes('owner'));
+}
+
+/**
  * Builds the decide list: the set the quiet rule remembers (the ids and their recommendations) and the reminder, null
  * when nothing waits. Throws on a broken queue (decideLine fails open).
  */
@@ -498,8 +515,7 @@ function decideBuild(queue, now) {
       id,
       rec: cut(rec, DECIDE_MAX_RECOMMENDATION),
       whole: rec.length <= DECIDE_MAX_RECOMMENDATION,
-      // A line queued in away mode is answered on its own (the same rule as cli/decide.mjs bulkPlan).
-      away: /^ask-\d+$/.test(id) || (x.options ?? []).some((o) => String(o.label ?? '').trim().startsWith('Run it')),
+      bulk: bulkOk(x, items, queue),
     };
   });
   // TOKEN-17: the recommendations are part of the remembered set, so a changed recommendation gives the reminder again
@@ -512,16 +528,16 @@ function decideBuild(queue, now) {
  * The reminder (SLOT-COUNT-1): "N waiting on you: <ids>, answer by id", then `  - <id>: Recommend: <X>` per named id, or
  * `no recommendation`. No numbers: `ravenseat decide` also reads silent tracks, aging and Seen marks (decideBuild does
  * not), so a position here can be another item there. "as recommended" is offered only when it covers just what is
- * shown: every waiting item named, each recommendation whole, and none a line queued in away mode.
+ * shown: every waiting item named, each recommendation whole, and each one that answer can apply (bulkOk).
  * At most DECIDE_MAX_CHARS: long recommendations are cut to share the room, and when each would get less than
  * DECIDE_MIN_RECOMMENDATION fewer ids are named (the rest is "+k more"), never an id without its item.
- * @param {{ id: string, rec: string, whole: boolean, away: boolean }[]} rows
+ * @param {{ id: string, rec: string, whole: boolean, bulk: boolean }[]} rows
  */
 function decideText(rows) {
   const build = (n, width) => {
     const named = rows.slice(0, n);
     const more = rows.length > n ? ` +${rows.length - n} more` : '';
-    const bulk = !more && rows.every((r) => r.rec && r.whole && r.rec.length <= width && !r.away);
+    const bulk = !more && rows.every((r) => r.rec && r.whole && r.rec.length <= width && r.bulk);
     const how = bulk ? ', I recommend "as recommended", or answer by id' : ', answer by id';
     const items = named.map((r) => `  - ${r.id}: ${r.rec ? `Recommend: ${cut(r.rec, width)}` : 'no recommendation'}`);
     return [`${rows.length} waiting on you: ${named.map((r) => r.id).join(', ')}${more}${how}`, ...items].join('\n');

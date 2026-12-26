@@ -1,0 +1,1 @@
+Hardened: a plain yes to a push question counts only when the question stands on a line of its own, a "push" that let a tag through starts no other push unless the question or the answer also asks to push main itself ("push main and tag v1", not "push tag v1 on main"), and the sample hook jira-sync sends its token only to Jira Cloud's own addresses.

@@ -267,6 +267,13 @@ export function stuckSweep(queue, { scratch = null, found = null, silentAll = []
   return sweepUnderLock(() => ({ queue, scratch, found, silentAll, goneList, gate }), { beat: args.until != null, deps, now });
 }
 
+/** The held tasks (PULSE-HOLD-1), their ids, and the queue without them: what each pulse and the piggyback run look at. */
+export function unheld(all) {
+  const held = LB.heldTasks(all);
+  const heldIds = new Set(held.map((h) => h.id));
+  return { held, heldIds, queue: heldIds.size ? { ...all, tasks: (all.tasks ?? []).filter((o) => !heldIds.has(o.id)) } : all };
+}
+
 /**
  * PULSE-SELF-1: the full sweep of `orchestrator pulse`, with the same facts as pulse-check's (cli/pulseCheck.mjs
  * automaticSteps): no held task, and no resume of a track whose report says why it stopped. The queue and the tracks are
@@ -292,9 +299,7 @@ export function pulseSweep({
     const slept = sleepLine(readQueue().tasks);
     if (slept) before.push(slept);
     const facts = () => {
-      const all = readQueue();
-      const heldIds = new Set(LB.heldTasks(all).map((h) => h.id));
-      const queue = heldIds.size ? { ...all, tasks: all.tasks.filter((o) => !heldIds.has(o.id)) } : all;
+      const { queue } = unheld(readQueue());
       const log = pulseLog(queue);
       const silentAll = silent(queue, { rows: log.rows });
       const goneList = gone(queue, queue.tasks ?? [], log.goneRows());
@@ -355,15 +360,15 @@ export function stuckPiggybackReport() {
   return stuckPiggyback({ readOnly: true });
 }
 
-export function stuckPiggyback({ readOnly = false } = {}) {
+export function stuckPiggyback({ readOnly = false, readQueue = read, facts = stuckFacts, run = require('./lib/stuckPiggyback.js').run } = {}) {
   try {
     const scratch = scratchText(null);
-    const r = require('./lib/stuckPiggyback.js').run({
+    const r = run({
       readOnly,
       folder: FOLDER,
       cfg: CONFIG,
       cli: CLI,
-      gather: () => stuckFacts(read(), { scratch: scratch === '<scratchpad>' ? null : scratch }),
+      gather: () => facts(unheld(readQueue()).queue, { scratch: scratch === '<scratchpad>' ? null : scratch }),
       deps: sweepDeps(),
     });
     for (const l of r.lines) console.error(l);

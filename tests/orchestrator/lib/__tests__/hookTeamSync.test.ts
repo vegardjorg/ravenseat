@@ -510,6 +510,20 @@ describe('the parts of one service only (PLUGIN-FIX-2)', () => {
     expect(sampleFor('jira-sync').env[0].help).toContain('https://api.atlassian.com/ex/jira/<cloudId>');
   });
 
+  it.each([
+    'https://jira.example.com',
+    'https://acme.atlassian.net.example.com',
+    'https://a.b.atlassian.net',
+    'https://acme.atlassian.net:8443',
+    'https://acme.atlassian.net/wiki',
+    'https://api.atlassian.com',
+    'https://api.atlassian.com/ex/jira/11111111-2222/../../x',
+  ])('jira: %s is not an address of Jira Cloud, so the token is sent nowhere', async (url) => {
+    const mod = await import(`${EX}/jira-sync.mjs`);
+    const cfg = mod.configFrom({ ...SAMPLES[1].env, JIRA_BASE_URL: url });
+    expect(cfg).toEqual({ skip: expect.stringMatching(/JIRA_BASE_URL is not https:.*nothing sent$/) });
+  });
+
   it('linear: a rate limit that comes as HTTP 400 with a code is tried again as a 429', async () => {
     const mod = await import(`${EX}/linear-sync.mjs`);
     const root = projectWith(mod, SAMPLES[0].link, 1);

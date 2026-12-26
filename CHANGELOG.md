@@ -19,6 +19,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The automatic push after each merge keeps going by itself: it retries after a network outage of any length, syncs and gates when the remote moved, and makes the first push of a new branch. With `baseGate.commands` of your own, merges wait while those commands run after such a sync.
 - Small tasks no longer wait forever behind the cap of 6 files: the largest package under it is packed, and `ravenseat batch` says ready only when a package can be made, or why not.
 - A red precheck no longer shows passing tests as its error lines when a test title holds a word like "failed".
+- The reminder offers "as recommended" only when that one answer can apply every item it names, and never for a file grant or a one-way door; after a sync with the remote, merges wait only while the base gate itself runs.
+- The stuck check on the back of other commands leaves held tasks alone, and a pulse with slow reads still gets time for its fixes.
 
 ### Changed
 - Push-check shows what the secret check found (file, line, rule) before you push, and your one "push" now carries through a held secret check and through agent reports in the chat; a held secret check still passes only on your own answer that it is a false alarm.
