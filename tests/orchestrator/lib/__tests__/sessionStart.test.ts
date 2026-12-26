@@ -3,7 +3,7 @@
 //
 // Locks: the user's one line per queue state, Claude's lines (at most 5, the import line only when it is needed), when it
 // stays silent, and that both hook files run hook-session-start.mjs on startup and resume only. The real hook process:
-// tests/orchestrator/__tests__/sessionStart-e2e.test.ts.
+// hooksOutsideProject.test.ts.
 // =============================================================
 import fs from 'node:fs';
 import os from 'node:os';
