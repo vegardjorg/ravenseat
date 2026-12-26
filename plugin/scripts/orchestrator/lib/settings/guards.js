@@ -423,7 +423,8 @@ const ROWS = Object.freeze([
   // default (hooks, settings and test configs run code or switch checks off). Always on since SAFETY-ALWAYS-ON-1: warn
   // is ignored by merge-track.mjs and the batch plan; only mergeGuard.warnOnly (test folders) still warns.
   row('mergeGuard.mode', 'files', 'choice', 'Merge stops on protected paths',
-    'A merge that changes a protected path the task does not own stops (exit 4; --allow-guard goes past it once, logged).' +
+    'A merge that changes a protected path the task does not own stops when the path can run code or steer agents (exit 4; ' +
+    '--allow-guard goes past it once, logged); other protected paths, such as test configs, give a warning.' +
     ALWAYS_ON_TEXT, {
       edit: 'read',
       choices: ['stop', 'warn'],

@@ -1092,12 +1092,12 @@
           "type": "boolean"
         },
         "flakyRerunFiles": {
-          "description": "Rerun only the red test files of a full run. A red full gate run (also in the main checkout) reruns only its failing test files once on the same commit, never the whole suite. Green then counts as flaky-green, with the files named on screen, in push-check and as findings. Off: a red full run stays red.",
+          "description": "Rerun only the red test files. A red full or quick gate run (also in the main checkout) reruns only its failing test files once on the same commit, never the whole suite. Green then counts as flaky-green, with the files named on screen, in push-check and as findings. Off: a red full run in the main checkout stays red.",
           "default": true,
           "type": "boolean"
         },
         "flakyRerunMaxFiles": {
-          "description": "Most red test files to rerun. Above this many failing test files a full run is not rerun (\"too many red files to call it flaky\") and the red stands. At least 1.",
+          "description": "Most red test files to rerun. Above this many failing test files the files are not rerun (\"too many red files to call it flaky\") and the red stands. At least 1.",
           "default": 10,
           "type": "integer"
         },
@@ -1815,7 +1815,7 @@
       "type": "object",
       "properties": {
         "mode": {
-          "description": "Merge stops on protected paths. A merge that changes a protected path the task does not own stops (exit 4; --allow-guard goes past it once, logged). Always on: the code ignores an off value in queue.config.json, and doctor names it in one INFO line.",
+          "description": "Merge stops on protected paths. A merge that changes a protected path the task does not own stops when the path can run code or steer agents (exit 4; --allow-guard goes past it once, logged); other protected paths, such as test configs, give a warning. Always on: the code ignores an off value in queue.config.json, and doctor names it in one INFO line.",
           "default": "stop",
           "enum": [
             "stop",

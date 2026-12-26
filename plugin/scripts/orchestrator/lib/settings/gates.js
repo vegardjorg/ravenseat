@@ -111,16 +111,16 @@ const ROWS = Object.freeze([
   // that reason. The tradeoff: a test that fails only now and then can pass as flaky-green; it is never hidden (FLAKY
   // lines, push-check's FLAKY line, a finding per file). Off: a red full run stays red, and a track's --full run reruns
   // whole commands again (gates.flakyRerun). In the load group: the gates group is at its 25-row cap.
-  row('gates.flakyRerunFiles', 'load', 'onoff', 'Rerun only the red test files of a full run',
-    'A red full gate run (also in the main checkout) reruns only its failing test files once on the same commit, never ' +
+  row('gates.flakyRerunFiles', 'load', 'onoff', 'Rerun only the red test files',
+    'A red full or quick gate run (also in the main checkout) reruns only its failing test files once on the same commit, never ' +
     'the whole suite. Green then counts as flaky-green, with the files named on screen, in push-check and as findings. ' +
-    'Off: a red full run stays red.'),
+    'Off: a red full run in the main checkout stays red.'),
   // Friction: none; a cap only. 10 by default: more red files than that is rarely flakiness, so the rerun would mostly
   // repeat a real red, and the run says so. Higher: more reruns of big red runs; lower: fewer files ever called flaky.
   // SEC-M3: a cap above the standard weakens (more red files may pass as flaky-green); the off switch above is the
   // stricter direction, so it weakens nothing.
   row('gates.flakyRerunMaxFiles', 'load', 'integer', 'Most red test files to rerun',
-    'Above this many failing test files a full run is not rerun ("too many red files to call it flaky") and the red ' +
+    'Above this many failing test files the files are not rerun ("too many red files to call it flaky") and the red ' +
     'stands. At least 1.', {
       weakens: (v, std) => Number.isInteger(v) && Number.isInteger(std) && v > std,
       protects: 'A broad red full run (many failing test files, a real break) passing as flaky-green after one rerun.',
