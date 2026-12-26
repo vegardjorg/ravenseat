@@ -70,7 +70,8 @@ function contentFloor(task) {
 }
 
 /**
- * The size check of one task.
+ * The size check of one task. A D+ task has no file part in its floor: at 8 minutes a file, four files would be over its
+ * class, so only SPLIT_AT counts its files.
  * @returns {{ id: string, contentMin: number, estimated: boolean, floor: number, files: number,
  *   plannedLines: number|null, under: boolean, split: boolean }}
  */
@@ -78,14 +79,15 @@ function sizeCheck(task) {
   const f = contentFloor(task);
   const estimated = !posNum(task?.content_min);
   const contentMin = estimated ? DEFAULT_CONTENT_MIN : task.content_min;
+  const floor = task?.class === 'D+' ? f.byLines : f.floor;
   return {
     id: String(task?.id ?? '(new task)'),
     contentMin,
     estimated,
-    floor: f.floor,
+    floor,
     files: f.files,
     plannedLines: f.plannedLines,
-    under: contentMin < f.floor,
+    under: contentMin < floor,
     split: f.files >= SPLIT_AT,
   };
 }
@@ -95,7 +97,7 @@ function tooLargeReasons(task, c, { lite = false, proposal = false, missionOf = 
   const out = [];
   const max = lite ? undefined : CLASS_MAX[task.class];
   if (max && c.contentMin > max) out.push(`content_min ${c.contentMin}, the class takes up to ${max}`);
-  else if (max && c.floor > max) out.push(`about ${c.floor} min by its files and lines, the class takes up to ${max}`);
+  else if (max && c.floor > max) out.push(`about ${c.floor} min by its ${task.class === 'D+' ? '' : 'files and '}lines, the class takes up to ${max}`);
   if (c.split) out.push(`${c.files} owned files, ${SPLIT_AT} or more`);
   if (!lite && !proposal && task.class === 'K' && !require('./ownershipHints.js').mechanicalAdd(task)) {
     const SC = require('./startChecks.js');
@@ -128,7 +130,7 @@ function addWarnings(tasks, { lite = false, proposal = false, missionOf, ravense
     const unset = c.under || proposal ? null : require('./startChecks.js').sizeNotSetLine(t, { ravenseat });
     if (unset) out.push(unset);
     if (c.under) {
-      const parts = [`${c.files} owned file${c.files === 1 ? '' : 's'} x ${FILE_MIN}`];
+      const parts = t.class === 'D+' ? [] : [`${c.files} owned file${c.files === 1 ? '' : 's'} x ${FILE_MIN}`];
       if (c.plannedLines != null) parts.push(`${c.plannedLines} planned lines / ${LINES_PER_MIN}`);
       const cm = c.estimated ? `content_min ${c.contentMin} (default)` : `content_min ${c.contentMin}`;
       out.push(`WARNING: ${c.id}: ${cm} is below the size floor ${c.floor} (max of ${parts.join(', ')}); consider content_min ${c.floor}. An estimate, not a refusal.`);

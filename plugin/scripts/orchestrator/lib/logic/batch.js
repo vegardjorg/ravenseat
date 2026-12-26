@@ -118,9 +118,10 @@ function batchedError(o, tasks = [], resolved = []) {
  * The small task guard: a small task should not become its own track, because the fixed
  * cost per track (startup, worktree, gates, merge) is larger than the content. Called on `add`, and only kicks in
  * when `content_min` is set explicitly and is below the lower target for the class (BATCH_MEASURE.min). Exceptions: D+ (never
- * combined), tasks that wait on an owner question, tasks that other open tasks depend on, tasks the queue writes itself
- * (base gate, CI red, a review fix: lib/ownershipHints.js mechanicalAdd), and `own_track: "<reason>"` (deliberately its
- * own track, e.g. on the owner's word).
+ * combined), tasks that wait on an owner question, tasks that other open tasks depend on, and `own_track: "<reason>"`
+ * (deliberately its own track, e.g. on the owner's word). The base gate and the CI watch write their fix tasks without
+ * this check; the queue's other writers (review rest, gates, checks) bring `batched` or `own_track`. `added_by` is text
+ * from the task's JSON, so it lets nothing through.
  *   - Without `value` the priority is uncertain: ask the owner (with a recommendation) before the task is added.
  *   - content_min <= SMALL_FIX_MIN: not in the queue. The owner chooses "fix now" (recommended) or the batch queue (`batched: true`).
  *   - Otherwise, at any value: the batch queue (`batched: true`), which packages it into a track of sensible size
@@ -135,7 +136,6 @@ function smallTaskError(o, tasks = [], resolved = []) {
   if (o.own_track != null && !ownTrack)
     error.push('own_track must be a short reason (text), e.g. "the owner asked for its own track"');
   if (typeof o.content_min !== 'number' || o.class === 'D+' || ownTrack) return error;
-  if (require('../ownershipHints.js').mechanicalAdd(o)) return error;
   if (o.content_min >= (BATCH_MEASURE[o.class]?.min ?? 0)) return error;
   if (openQuestion(o, resolved).length) return error;
   const blocks = tasks.some(

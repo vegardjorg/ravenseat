@@ -1589,8 +1589,8 @@ function addRulesText({ config = {}, projects = {}, ravenseat = 'ravenseat' } = 
   return lines.join('\n');
 }
 
-/** The head of a line about one task: "WARNING: A-1: ...", "WARNING A-1: ...", "NOTE: A-1 names ...". */
-const FOLD_HEAD = /^(WARNING|NOTE|INFO|(?:OWNERSHIP|MIRROR) HINT):?\s+/i;
+/** The head of a line about one task: "WARNING: A-1: ...", "NOTE: A-1 names ...", "INFO not-building: A-1 looks ...". */
+const FOLD_HEAD = /^(WARNING|NOTE|INFO(?: not-building)?|(?:OWNERSHIP|MIRROR) HINT):?\s+/i;
 /** The most characters one warning takes on the folded line. */
 const FOLD_MAX = 110;
 
@@ -1605,29 +1605,31 @@ function lineTask(line, ids) {
 /** What a warning line says, without the head, the task id, the explanation and the fix: its first clause. */
 function shortWarning(line, id) {
   const text = line.replace(FOLD_HEAD, '').replace(/\s+/g, ' ');
+  const label = /^INFO not-building/i.test(line) ? 'not-building: ' : ''; // the head is all that says what the hint is
   const said = (text.startsWith(id) ? text.slice(id.length).replace(/^:?\s*/, '') : text.replace(`${id}: `, '')).trim();
   // From 12 characters on, so a short label such as "task links: ..." keeps what follows it.
   const end = said.slice(12).search(/[:;.]\s/);
-  const clause = (end < 0 ? said : said.slice(0, end + 12)).replace(/\.$/, '');
+  const clause = label + (end < 0 ? said : said.slice(0, end + 12)).replace(/\.$/, '');
   return clause.length > FOLD_MAX ? `${clause.slice(0, FOLD_MAX - 3)}...` : clause;
 }
 
 /**
  * The files a task's lines offer with a ready `edit <id> --files|--add-files <list>`, for one command on the folded line.
  * only: the lines that say nothing else (NOTE and HINT), so the command stands for them. none: the task has no files yet.
+ * guarded: the protected ones, which are named but never in the command: owning one is what opens the merge guard for it.
  */
-function filesToAdd(lines, id, owned) {
+function filesToAdd(lines, id, owned, isProtected) {
   const has = new Set(owned.map(norm));
-  const files = [];
+  const all = [];
   const only = [];
   for (const line of lines) {
     const at = line.lastIndexOf(` edit ${id} --`);
     const list = at < 0 ? null : /^--(?:add-)?files ([^\s<]+)/.exec(line.slice(at + ` edit ${id} `.length))?.[1];
     if (!list) continue;
-    for (const f of list.replace(/[.;:]+$/, '').split(',')) if (f && !has.has(norm(f)) && !files.includes(f)) files.push(f);
+    for (const f of list.replace(/[.;:]+$/, '').split(',')) if (f && !has.has(norm(f)) && !all.includes(f)) all.push(f);
     if (!/^WARNING/i.test(line)) only.push(line);
   }
-  return { files, only, none: !owned.length };
+  return { files: all.filter((f) => !isProtected(f)), guarded: all.filter((f) => isProtected(f)), only, none: !owned.length };
 }
 
 /**
@@ -1636,13 +1638,15 @@ function filesToAdd(lines, id, owned) {
  * it). A line that is not a warning, note or hint about an added task is passed on as it is, first. Pure.
  * @param {string[]} ids the added tasks
  * @param {(string | null | undefined)[]} lines
- * @param {{ shared?: { ids: string[], line: (ids: string[]) => string }[], ownedOf?: (id: string) => string[], ravenseat?: string }} o
+ * @param {{ shared?: { ids: string[], line: (ids: string[]) => string }[], ownedOf?: (id: string) => string[],
+ *   isProtected?: (path: string) => boolean, ravenseat?: string }} o
  *   ownedOf: a task's owned files, which are left out of the files to add.
+ *   isProtected: a protected path (lib/ownedFilesAdd.js), named as one on the line and left out of its edit command.
  *   shared: a warning several tasks can have in common. It joins the line of each task that has one; the tasks without
  *   a warning of their own share one line, so the lines are never more than the tasks.
  * @returns {{ lines: string[], full: Record<string, string[]> }}
  */
-function foldWarnings(ids, lines, { shared = [], ownedOf = () => [], ravenseat = 'ravenseat' } = {}) {
+function foldWarnings(ids, lines, { shared = [], ownedOf = () => [], isProtected = () => false, ravenseat = 'ravenseat' } = {}) {
   const own = new Map(ids.map((id) => [id, []]));
   const out = [];
   for (const line of lines.filter(Boolean)) {
@@ -1661,8 +1665,9 @@ function foldWarnings(ids, lines, { shared = [], ownedOf = () => [], ravenseat =
     if (all.length < 2) continue;
     full[id] = all;
     const kind = all.some((l) => /^WARNING/i.test(l)) ? 'WARNING' : 'NOTE';
-    const add = filesToAdd(all, id, ownedOf(id) ?? []);
+    const add = filesToAdd(all, id, ownedOf(id) ?? [], isProtected);
     const said = all.filter((l) => !add.only.includes(l)).map((l) => shortWarning(l, id));
+    if (add.guarded.length) said.unshift(`protected, in no ready command: ${add.guarded.join(', ')}`);
     // --files sets the list of a task that has none; --add-files never takes a file away.
     if (add.files.length)
       said.unshift(`files to add if the track changes them: ${ravenseat} edit ${id} --${add.none ? 'files' : 'add-files'} ${add.files.join(',')}`);

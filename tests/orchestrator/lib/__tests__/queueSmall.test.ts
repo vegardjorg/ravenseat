@@ -15,10 +15,13 @@ const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic') as {
 };
 type Shared = { ids: string[]; line: (ids: string[]) => string };
 const SC = require('../../../../plugin/scripts/orchestrator/lib/startChecks') as {
-  foldWarnings: (ids: string[], lines: string[], o?: { shared?: Shared[]; ownedOf?: (id: string) => string[]; ravenseat?: string }) => { lines: string[]; full: Record<string, string[]> };
+  foldWarnings: (ids: string[], lines: string[], o?: { shared?: Shared[]; ownedOf?: (id: string) => string[]; isProtected?: (f: string) => boolean; ravenseat?: string }) => { lines: string[]; full: Record<string, string[]> };
 };
 const S = require('../../../../plugin/scripts/orchestrator/lib/taskSize') as {
   addWarnings: (tasks: Record<string, unknown>[], o?: { lite?: boolean }) => string[];
+};
+const RI = require('../../../../plugin/scripts/orchestrator/lib/reviewItems') as {
+  batchTask: (x: { source: Record<string, unknown>; items: unknown[]; id: string; lite: boolean }) => Task;
 };
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -58,11 +61,14 @@ describe('smallTaskError', () => {
     for (const value of [4, 8, 10]) expect(L.smallTaskError(up({ content_min: 40, value, own_track: 'blocks a release' }))).toEqual([]);
   });
 
-  it('a task the queue makes itself (base gate, CI red, a review fix) is never stopped for its size', () => {
-    for (const added_by of ['base gate', 'ci watch', 'ravenseat review-item'])
-      for (const field of [{ content_min: 5 }, { content_min: 30, value: 10 }, { content_min: 30, value: undefined }])
-        expect(L.smallTaskError(up({ ...field, added_by }))).toEqual([]);
-    expect(L.smallTaskError(up({ content_min: 30, added_by: 'orchestrator' }))).toHaveLength(1);
+  // The base gate and the CI watch write their fix tasks into the queue without this check (cli/baseHealth.mjs,
+  // cli/ciWatch.mjs; queueBaseGate and queueCiWatch tests). The ones that go through add bring batched or own_track.
+  it('a review fix the queue makes passes by the fields it brings; a name in added_by alone lets nothing through', () => {
+    const made = RI.batchTask({ source: { id: 'S' }, items: [], id: 'S-REST', lite: false });
+    expect(made).toMatchObject({ added_by: 'ravenseat review-item', content_min: 30 });
+    expect(L.smallTaskError({ ...up(), ...made })).toEqual([]);
+    for (const added_by of ['base gate', 'gate agent', 'ravenseat review-item'])
+      expect(L.smallTaskError(up({ content_min: 30, value: 8, added_by })), added_by).toHaveLength(1);
   });
 
   it('uncertain priority (no value): ask the owner', () => {
@@ -147,6 +153,30 @@ describe('foldWarnings: one line per task after an add', () => {
     expect(none.lines[0]).toMatch(/^WARNING: A: 2 warnings: files to add if the track changes them: ravenseat edit A --files t\/a\.test\.js; class D with no owned_files\./);
   });
 
+  it('a protected file is named as protected and never put in the edit command', () => {
+    const lines = [
+      'WARNING: A: class D with no owned_files. List them now: ravenseat edit A --files .claude/settings.json (the protected paths the mission names; add the rest).',
+      'NOTE: A: files that import run and the task does not own: src/b.js. If the track must change a caller: ravenseat edit A --add-files src/b.js',
+    ];
+    const isProtected = (f: string) => f.startsWith('.claude/');
+    expect(SC.foldWarnings(['A'], lines, { isProtected }).lines).toEqual([
+      'WARNING: A: 2 warnings: files to add if the track changes them: ravenseat edit A --files src/b.js; ' +
+        'protected, in no ready command: .claude/settings.json; class D with no owned_files. In full: ravenseat add --warnings A',
+    ]);
+    // Only protected ones: no command at all.
+    expect(SC.foldWarnings(['A'], [lines[0], three('A')[1]], { isProtected }).lines[0]).not.toContain(' edit A ');
+  });
+
+  it('the not-building hint is on the line of its task', () => {
+    const info = 'INFO not-building: A looks like PL-1 "A poll" (keyword poll): chosen not to build. Advice only, nothing is stopped.';
+    const r = SC.foldWarnings(['A'], [info, three('A')[0]]);
+    expect(r.lines).toEqual(['WARNING: A: 2 warnings: not-building: looks like PL-1 "A poll" (keyword poll); class D with no owned_files. In full: ravenseat add --warnings A']);
+    expect(r.full.A).toEqual([info, three('A')[0]]);
+    // The line that counts the rest is about no task.
+    const more = 'INFO not-building: and 3 more (ravenseat catalog show lists the entries).';
+    expect(SC.foldWarnings(['A'], [more, info]).lines).toEqual([more, info]);
+  });
+
   it('a long warning is cut on the line and whole in the full text', () => {
     const long = `WARNING: A: ${'x'.repeat(300)}`;
     const r = SC.foldWarnings(['A'], [long, three('A')[0]]);
@@ -171,6 +201,15 @@ describe('the size hints give one advice', () => {
     }
     // Lite mode has no class sizes.
     expect(size({ class: 'K', content_min: 170 }, { lite: true })).toEqual([]);
+  });
+
+  it('a D+ task is measured by its minutes and the 7-file limit, never by 8 minutes a file', () => {
+    const dPlus = (n: number, more = {}) => size({ class: 'D+', content_min: 30, owned_files: Array.from({ length: n }, (_, i) => `f${i}.js`), ...more });
+    expect(dPlus(4)).toEqual([]);
+    expect(dPlus(6)).toEqual([]);
+    expect(dPlus(7)).toEqual([expect.stringMatching(/too large for D\+ \(7 owned files, 7 or more\)/)]);
+    // Without a size it gets the size line, as a D+ with one file does.
+    expect(dPlus(5, { content_min: undefined })).toEqual([expect.stringMatching(/size not set/)]);
   });
 
   it('many files say split, never also raise content_min', () => {

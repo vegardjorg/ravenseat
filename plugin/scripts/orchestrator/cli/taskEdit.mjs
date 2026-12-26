@@ -792,11 +792,14 @@ function writeWarned(all, entries) {
  * on one line (add --warnings <id>), and `start` the task as it was then (startKey), so fill does not say them again.
  * @param {object[]} tasks the tasks as stored
  * @param {Record<string, string[]>} full lib/startChecks.js foldWarnings
- * @param {{ startSaid: boolean }} o startSaid: the start checks ran (not for a track's proposal)
+ * @param {{ startSaid: (t: object) => boolean }} o startSaid: did the orchestrator read the start checks' lines for the task?
  */
 export function rememberAdd(tasks, full, { startSaid }) {
   const entries = {};
-  for (const t of tasks) if (startSaid || full[t.id]) entries[t.id] = { ...(full[t.id] ? { add: full[t.id] } : {}), ...(startSaid ? { start: startKey(t) } : {}) };
+  for (const t of tasks) {
+    const entry = { ...(full[t.id] ? { add: full[t.id] } : {}), ...(startSaid(t) ? { start: startKey(t) } : {}) };
+    if (Object.keys(entry).length) entries[t.id] = entry;
+  }
   if (Object.keys(entries).length) writeWarned(readWarned(), entries);
 }
 

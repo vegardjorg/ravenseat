@@ -839,10 +839,15 @@ export function cmdAdd() {
       { ids: links.filter((r) => r.problems.length).map((r) => r.id), line: (ids) => linkWarningLine(links.filter((r) => ids.includes(r.id)), 'added') },
     ],
     ownedOf: (id) => all.find((t) => t.id === id)?.owned_files ?? [],
+    isProtected: (f) => require('./lib/ownedFilesAdd.js').isProtected(f, protectedPaths),
     ravenseat: CLI,
   });
   for (const l of folded.lines) console.log(l);
-  rememberAdd(all.filter((t) => newOnes.some((n) => n.id === t.id)), folded.full, { startSaid: !track });
+  // Said to the orchestrator only when it is the one that reads this: not a proposal (a plugin, an agent or a track reads
+  // it, also when the owner's rules accepted it), and not a task the queue writes itself (that caller drops the output).
+  const { mechanicalAdd } = require('./lib/ownershipHints.js');
+  const readHere = new Set(waiting.filter((id) => !added.autoAccepted.some((x) => x.id === id)));
+  rememberAdd(all.filter((t) => newOnes.some((n) => n.id === t.id)), folded.full, { startSaid: (t) => readHere.has(t.id) && !mechanicalAdd(t) });
   const linked = [...new Set(newOnes.map((n) => n?.plan).filter(Boolean))];
   if (linked.length) console.log(`Linked to plan entry: ${linked.join(', ')} (in-queue automatically)`);
   if (added.phaseEnded.length)

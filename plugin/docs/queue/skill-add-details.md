@@ -77,7 +77,7 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
    it finds it needs one by one (`ravenseat edit <id> --add-files a,b`: files only, not a hotspot, not owned by another
    active task; secrets, settings, CI, migrations, tool config and the grant rules wait for the owner), and the merge stops on every protected path the branch changes that the task does not own. So never write
    "find the files and list them; ravenseat edit adds them" in a mission: list the expected files or folders now
-   ("folder/" allowed), and use the ready `--files` suggestion `add` prints for protected paths the mission names.
+   ("folder/" allowed), and check the protected paths `add` names: its line keeps them out of the ready edit command.
    **One ownership source: the field.** Do not restate ownership in the mission ("Owned files: ..., and their tests"):
    the track gets only `owned_files`, and `add` warns (or refuses, `planChecks.ownershipProse`) on a statement that
    names a path the field lacks or words that are no path.

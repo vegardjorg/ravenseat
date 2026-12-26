@@ -133,6 +133,41 @@ describe('the checks before a task starts, at add and start', () => {
     expect(r.out).toContain('WARNING: D2: class D with no owned_files');
   });
 
+  it('fill says the start warnings of a task whose add the orchestrator did not read: a proposal, and one the queue writes itself', () => {
+    const p = setup({ helpers: { triage: { enabled: false } } }); // an agent's proposal is triaged before it starts otherwise
+    expect(p.run('add', '--proposed', '--json', JSON.stringify(dTask())).code).toBe(0);
+    expect(p.run('add', '--approved', '--json', JSON.stringify(dTask({ id: 'D2', added_by: 'ravenseat review-item' }))).code).toBe(0);
+    const yes = p.run('approve', 'D1');
+    expect(yes.code, yes.error).toBe(0);
+    const r = p.run('fill', '--ids', 'D1,D2', '--force', '--scratchpad', p.tmp);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('WARNING: D1: class D with no owned_files');
+    expect(r.out).toContain('WARNING: D2: class D with no owned_files');
+  });
+
+  it('a protected file the mission names is said as protected on the line, never in its edit command', () => {
+    const p = setup();
+    const r = p.run('add', '--json', JSON.stringify(dTask({ mission: 'Change .claude/settings.json and src/widgets/a.ts.' })));
+    expect(r.code, r.error).toBe(0);
+    const line = r.out.split('\n').find((l) => l.startsWith('WARNING: D1: ')) ?? '';
+    expect(line, r.out).toMatch(/protected, in no ready command: \.claude\/settings\.json[,;]/);
+    expect(line).not.toMatch(/edit D1 --(add-)?files \S*\.claude/);
+  });
+
+  it('add --dry says each of its warnings in full, as text and in the JSON answer, and adds nothing', () => {
+    const p = setup();
+    const json = JSON.stringify(dTask({ content_min: 60, branch: 'queue/D1' }));
+    const [large, dropped] = [/^WARNING: D1: too large for D \(content_min 60, .*A hint, not a refusal\.$/, /^WARNING: D1: added without branch: only the queue sets this field\.$/];
+    const text = p.run('add', '--dry', '--json', json);
+    expect(text.code, text.error).toBe(0);
+    for (const w of [large, dropped]) expect(text.out.split('\n').filter((l) => w.test(l)), text.out).toHaveLength(1);
+    expect(text.out).not.toContain('In full:');
+    const answer = JSON.parse(p.run('add', '--dry', '--answer-json', '--json', json).out) as { dry: boolean; warnings: string[] };
+    expect(answer.dry).toBe(true);
+    for (const w of [large, dropped]) expect(answer.warnings.filter((l) => w.test(l)), answer.warnings.join('\n')).toHaveLength(1);
+    expect(p.tasks()).toEqual([]);
+  });
+
   it('a mission with the word Docs gives no path hint; a path in it still does', () => {
     const p = setup();
     fs.mkdirSync(path.join(p.repo, 'Docs'));
