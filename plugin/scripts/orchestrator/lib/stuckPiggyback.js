@@ -30,8 +30,9 @@ const SG = require('./sleepGap.js');
 const isOff = (env = process.env) => String(env.QUEUE_STUCK_PIGGYBACK ?? '').toLowerCase() === 'off';
 
 /**
- * PULSE-SELF-1: after this long a full sweep starts no more fixes. One fix can take 60 s (cli/pulse/act.mjs runSync), so
- * the sweep ends, and writes its heartbeat and what it did, inside the 2 minutes a shell call often has.
+ * PULSE-SELF-1: this long after its reads a full sweep starts no more fixes. One fix can take 60 s (cli/pulse/act.mjs
+ * runSync), so with reads of up to 15 s the sweep ends, and writes its heartbeat and what it did, inside the 2 minutes a
+ * shell call often has.
  */
 const SWEEP_BUDGET_MS = 45_000;
 
@@ -42,8 +43,9 @@ function* inTime(planned, { clock, end }) {
 }
 
 /**
- * One full sweep under the lock: gather the facts, take each safe fix once, write the heartbeat. Everything is read
- * after the lock is held, so a pulse that waited for another one sees what that one fixed. `beat` writes the heartbeat
+ * One full sweep under the lock: gather the facts, take each safe fix once, write the heartbeat. The memory and `gather`
+ * are read after the lock is held. For `orchestrator pulse` that is everything, so a pulse that waited for another one
+ * sees what that one fixed; pulse-check read its queue and its silent and gone tracks before the lock. `beat` writes the heartbeat
  * after every sweep that succeeded; without it only when the sweep acted or the file is there. A sweep that failed
  * writes nothing: the heartbeat is the last success, so the other commands take the heavy fixes once it is stale.
  * Returns { items, lines, acted }; never throws.
@@ -51,7 +53,6 @@ function* inTime(planned, { clock, end }) {
  *   clock?: () => number, lock?: object|null, read?: Function, write?: Function }} o
  */
 function full({ folder, gather, deps = {}, cfg = {}, cli = 'ravenseat', beat = false, now = Date.now(), clock = Date.now, lock = lockFor(folder), read = SW.readMemory, write = SW.writeMemory }) {
-  const end = clock() + SWEEP_BUDGET_MS;
   // The same lock as the piggyback run (JAM-9d, audit P0-11): two commands never act on one state. Busy: skipped.
   const held = lock ? lock.take() : true;
   if (!held) return { items: [], lines: ['(stuck sweep: another command holds stuck-sweep.json; skipped this pulse)'], acted: [] };
@@ -60,6 +61,7 @@ function full({ folder, gather, deps = {}, cfg = {}, cli = 'ravenseat', beat = f
   try {
     const memory = read(folder);
     const facts = gather();
+    const end = clock() + SWEEP_BUDGET_MS; // after the reads: slow ones would else leave no time for any fix, every pulse
     const planned = SW.plan(SW.detect(facts, { cli, setup }), { setup, memory, mode: 'pulse' });
     const r = SW.act(inTime(planned, { clock, end }), { deps, memory, now, cli, liveReceives: SW.liveReceiveCount(facts.runs, facts.receiveClaims) });
     const changed = JSON.stringify(r.memory.done ?? {}) !== JSON.stringify(memory.done ?? {});
@@ -117,8 +119,8 @@ function run(o) {
     const gathered = o.gather?.() ?? {};
     // JAM-9d (FR-62): the live receive claims, when gather does not give them (a foreground receive counts as received).
     const receiveClaims = Array.isArray(gathered.receiveClaims) ? gathered.receiveClaims : SW.receiveClaimIds(o.folder);
-    const facts = { ...gathered, receiveClaims, now, checkHeartbeat: false };
-    const stale = pulseStale(marked, { now, setup, cli });
+    const facts = { ...gathered, receiveClaims, now };
+    const stale = pulseStale(marked, { now, setup });
     let planned = SW.plan(SW.detect(facts, { cli, setup }), { setup, memory: marked, mode: 'piggyback', pulseStale: !!stale });
     if (o.readOnly) planned = planned.map((f) => (f.step === 'act' || f.step === 'queued' ? { ...f, step: 'line' } : f));
     const r = SW.act(planned, { deps: o.readOnly ? {} : (o.deps ?? {}), memory: marked, now, cli, liveReceives: SW.liveReceiveCount(facts.runs, facts.receiveClaims) });
@@ -142,9 +144,9 @@ function sleepCheck(x, checkFiles = SG.checkFiles) {
 }
 
 /** The pulse watchdog (stuckSweep heartbeatStale) with the time the machine slept taken off the age. */
-function pulseStale(memory, { now, setup, cli }) {
+function pulseStale(memory, { now, setup }) {
   const slept = SG.sleptIn(memory, Date.parse(memory?.heartbeat ?? ''), now); // node-safety-ok: no heartbeat (NaN) gives 0
-  return SW.heartbeatStale(memory?.heartbeat, { now: now - slept, setup, cli });
+  return SW.heartbeatStale(memory?.heartbeat, { now: now - slept, setup });
 }
 
 /**
@@ -257,7 +259,7 @@ function loopStopped(loop, memory, { now, setup, cli }) {
     const times = [Date.parse(at ?? ''), Date.parse(loop.started ?? '')].filter(Number.isFinite);
     if (!times.length) return null;
     const seen = { ...memory, heartbeat: new Date(Math.max(...times)).toISOString() };
-    return pulseStale(seen, { now: atEnd, setup: own, cli }) && pulseStale(seen, { now, setup: own, cli }).text;
+    return pulseStale(seen, { now: atEnd, setup: own }) && pulseStale(seen, { now, setup: own }).text;
   };
   const dead = late(loop.ticked);
   const clears = loop.name === 'rescue' ? `${cli} rescue off` : 'your next chat message';

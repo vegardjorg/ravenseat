@@ -307,7 +307,10 @@ describe('OWNER-FIRST-SOFT-1: routine steps run with a note, owner-affecting ste
     expect(stepOf('ravenseat pulse-check --agent', OP.isQueueStep)).toEqual({ name: 'pulse-check', hard: false });
     // PULSE-SELF-1: the orchestrator pulse starts fixes too; its other subcommands are no step.
     expect(stepOf('ravenseat orchestrator  pulse --session "a"', OP.isQueueStep)).toEqual({ name: 'orchestrator pulse', hard: false });
-    expect(stepOf('ravenseat orchestrator programs', OP.isQueueStep)).toBeNull();
+    for (const flags of ['--session "a b"', "--host 'claude' --session a", '--session=a', '--json'])
+      expect(stepOf(`ravenseat orchestrator ${flags} pulse`, OP.isQueueStep), flags).toEqual({ name: 'orchestrator pulse', hard: false });
+    for (const rest of ['programs', '--session pulse programs', '--session "a" stop', 'programs pulse'])
+      expect(stepOf(`ravenseat orchestrator ${rest}`, OP.isQueueStep), rest).toBeNull();
     expect(stepOf('ravenseat settings show', OP.isQueueStep)).toBeNull();
     expect(stepOf('ravenseat edit A --add-files x', OP.isQueueStep)).toBeNull();
     expect(stepOf('git status', OP.isQueueStep)).toBeNull();

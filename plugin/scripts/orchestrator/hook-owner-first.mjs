@@ -180,7 +180,9 @@ const QUEUE_CMD = String.raw`\b(?:ravenseat(?:\.mjs)?|queue\.mjs)["']?\s+`;
 // `ravenseat push` command, so the one hard step is GIT_PUSH below.
 const OWNER_STEP = new RegExp(`${QUEUE_CMD}(resolve|approve|decide|add|cancel|park|set|settings\\s+(?:set|unset|reset))(?![-\\w])`);
 const GIT_PUSH = /\bgit\s+push\b/;
-const ROUTINE_EXTRA = new RegExp(`${QUEUE_CMD}(wiring|review-item|pulse-check|orchestrator\\s+pulse)\\b`);
+// The flags `orchestrator` can have before its subcommand (cli/orchestrator.mjs cmdOrchestrator: three take a value).
+const ORCH_FLAGS = String.raw`(?:\s+--(?:session|event|host)(?:\s+|=)(?:"[^"]*"|'[^']*'|[^\s"']+)|\s+--(?!(?:session|event|host)\b)[-\w]+)*`;
+const ROUTINE_EXTRA = new RegExp(`${QUEUE_CMD}(wiring|review-item|pulse-check|orchestrator${ORCH_FLAGS}\\s+pulse)\\b`);
 
 /**
  * The queue step of a shell line: { name, hard } or null. hard: it waits for the owner's answer; otherwise it is
@@ -197,7 +199,7 @@ export function stepOf(command, isQueueStep) {
   const routine = isQueueStep(line);
   if (routine) return { name: routine, hard: false };
   const extra = ROUTINE_EXTRA.exec(line);
-  return extra ? { name: extra[1].replace(/\s+/g, ' '), hard: false } : null;
+  return extra ? { name: extra[1].startsWith('orchestrator') ? 'orchestrator pulse' : extra[1], hard: false } : null;
 }
 
 // A stop, wait or hold word in the waiting owner message (owner 17.12). Whole words only, so "threshold" or "waiting"

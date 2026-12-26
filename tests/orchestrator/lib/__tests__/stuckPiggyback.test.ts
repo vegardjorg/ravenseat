@@ -209,6 +209,13 @@ describe('the full sweep', () => {
     expect(calls.map((c) => c[0])).toEqual(['receive', 'gates']);
   });
 
+  it('slow reads take no time from the fixes: a gather longer than the budget still gets its first fix', () => {
+    const { calls, o } = pulse();
+    let t = NOW;
+    PB.full({ ...o, clock: () => t, gather: () => ((t += 60_000), delivered) });
+    expect(calls).toEqual([['receive', 'A']]);
+  });
+
   it('the pulse names each state left and its next command in one line, never pulse-check, and a second pulse prints no more', () => {
     const { o } = pulse();
     const two = { ...delivered, base: { status: 'unverified', tip: 'abc1234' } };
@@ -267,6 +274,17 @@ describe('the sweep of orchestrator pulse (cli/pulse/act.mjs pulseSweep)', () =>
     expect(seen.beat).toBe(true);
     const gone = await sweep({ silent: () => [], gone: list });
     expect(gone.seen.goneList.map((x: Any) => x.id)).toEqual(['OK', 'GATE']);
+  });
+
+  it('the check on the back of another command (show, fill, receive) leaves a held task out too', async () => {
+    const { stuckPiggyback } = (await import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs')) as Any;
+    let ids: string[] = [];
+    stuckPiggyback({
+      readQueue: () => queue,
+      facts: (q: Any) => ((ids = list(q).map((x: Any) => x.id)), {}),
+      run: (o: Any) => (o.gather(), { lines: [], ran: true }),
+    });
+    expect(ids).toEqual(['OK', 'REPORT', 'GATE']);
   });
 
   it('the sleep line comes first, then the sweep, then a WAITING line for a track in the gate queue', async () => {
