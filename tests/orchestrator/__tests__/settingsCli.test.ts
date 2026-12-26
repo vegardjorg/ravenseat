@@ -623,6 +623,18 @@ describe('ravenseat settings advise (read only)', () => {
   });
 });
 
+describe('push.mode from an unknown value in the file (PUSH-AUTO-SETUP-1)', () => {
+  it('needs the owner line too, and the row keeps it', async () => {
+    fs.writeFileSync(configFile(), '{\n  "mode": "full",\n  "push": { "mode": "bogus" }\n}\n');
+    expect((await ravenseat(['settings', 'set', 'push.mode', 'per-merge', '--by', 'owner'])).code).toBe(1);
+    const r = await ravenseat(['settings', 'set', 'push.mode', 'per-merge', '--by', 'owner', '--owner-said', 'push after each merge']);
+    expect(r.code, r.err).toBe(0);
+    expect(logRows().filter((x) => x.event === 'setting-weakened')).toEqual([
+      expect.objectContaining({ key: 'push.mode', to: 'per-merge', by: 'owner', said: 'push after each merge' }),
+    ]);
+  });
+});
+
 describe('ravenseat setup --push against a real clone (PUSH-AUTO-SETUP-1)', () => {
   it('suggests from the reflog git push writes, refuses with no owner line, and writes the mode and the CI watch with it', async () => {
     const work = path.join(root, 'work');

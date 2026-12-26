@@ -120,6 +120,26 @@ describe('setup --push <mode>', () => {
     expect(dry.out.lines.join('\n')).toContain('push.ciWatch');
   });
 
+  it('a CI watch that cannot be turned on takes the mode back, and says so when that fails too', () => {
+    const failing = (dir: string, fails: string[]) => {
+      const calls: string[] = [];
+      const write = (...a: string[]) => {
+        calls.push(`${a[0]} ${a[1]}`);
+        return { ok: !fails.includes(`${a[0]} ${a[1]}`), text: '' };
+      };
+      return { calls, out: pushRun(dir, { mode: 'per-merge', write }) };
+    };
+    const back = failing(project({ mode: 'threshold' }, { workflow: true }), ['push.ciWatch github']);
+    expect(back.calls).toEqual(['push.mode per-merge', 'push.ciWatch github', 'push.mode threshold']);
+    expect(back.out.failed).toBe(1);
+    expect(back.out.lines.join('\n')).toContain('push.mode is threshold again');
+    const stuck = failing(project(null, { workflow: true }), ['push.ciWatch github', 'push.mode owner']);
+    expect(stuck.out.failed).toBe(1);
+    expect(stuck.out.lines.join('\n')).toContain('it is per-merge now, with no CI watch');
+    // Already per-merge before the call: the call did not turn it on, so it is not taken back.
+    expect(failing(project({ mode: 'per-merge' }, { workflow: true }), ['push.ciWatch github']).calls).toEqual(['push.mode per-merge', 'push.ciWatch github']);
+  });
+
   it('is refused from a linked worktree (a track), whatever the flags say', () => {
     const { calls, out } = run(project(null), { mode: 'per-merge', owner: ['--by', 'owner', '--owner-said', '3'], track: 'queue/A-1' });
     expect(calls).toEqual([]);

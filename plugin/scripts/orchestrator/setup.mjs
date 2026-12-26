@@ -1522,7 +1522,16 @@ export function pushRun(target, { mode, owner = [], dry = false, track = null, w
   for (const row of rows) {
     const out = (write ?? settingsSet)(...row);
     lines.push(out.text || `${row[0]} = ${row[1]}`);
-    if (!out.ok) return { lines, failed: 1 };
+    if (out.ok) continue;
+    // Never per-merge without the CI watch it was to come with: the mode goes back (towards owner needs no line).
+    const old = require('./lib/setupPresets.js').PUSH_MODES.includes(cfg.push?.mode) ? cfg.push.mode : 'owner';
+    if (row[0] === 'push.ciWatch' && old !== mode)
+      lines.push(
+        (write ?? settingsSet)('push.mode', old).ok
+          ? `push.ciWatch could not be turned on, so push.mode is ${old} again.`
+          : `push.ciWatch could not be turned on, and push.mode could not be set back: it is ${mode} now, with no CI watch. Set it by hand: ravenseat settings set push.mode ${old}`,
+      );
+    return { lines, failed: 1 };
   }
   return { lines, failed: 0 };
 }

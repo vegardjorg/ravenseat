@@ -181,13 +181,16 @@ function pushQuestion({ suggestion = null, remote = 'origin', base = 'main', pro
   ];
 }
 
+/** Does a push.mode change go towards automatic, so that it needs the owner's line? An unknown mode now counts as owner. */
+const pushModeNeedsLine = (from, to) => PUSH_MODES.indexOf(to) > Math.max(0, PUSH_MODES.indexOf(from));
+
 /**
  * The one owner line a push.mode change towards automatic needs: it stands in for a word per push. Returns the refusal
  * text, or null when the change may be written. said: the --owner-said of this very call (a record of what the owner
  * wrote, not a proof). Towards owner, and no change, need none.
  */
 function pushModeRefusal({ from, to, by = null, said = null, cli = 'ravenseat' }) {
-  if (PUSH_MODES.indexOf(to) <= Math.max(0, PUSH_MODES.indexOf(from))) return null;
+  if (!pushModeNeedsLine(from, to)) return null;
   if (by === 'owner' && said) return null;
   return (
     `push.mode ${to} pushes without a word from the owner each time, so the change itself needs one chat line where they ask for it. Nothing was changed. ` +
@@ -195,4 +198,4 @@ function pushModeRefusal({ from, to, by = null, said = null, cli = 'ravenseat' }
   );
 }
 
-module.exports = { PRESETS, NAMES, missingKeys, planPreset, presetLines, applyPreset, PUSH_MODES, pushHistory, suggestPush, pushQuestion, pushModeRefusal };
+module.exports = { PRESETS, NAMES, missingKeys, planPreset, presetLines, applyPreset, PUSH_MODES, pushHistory, suggestPush, pushQuestion, pushModeNeedsLine, pushModeRefusal };

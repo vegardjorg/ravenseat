@@ -342,7 +342,9 @@ function setSetting() {
   const said = row.key === 'push.mode' ? require('./lib/approvalAsk.js').ownerSaidSplit(process.argv.slice(2)).said : null;
   const refusal = row.key === 'push.mode' ? require('./lib/setupPresets.js').pushModeRefusal({ from: now, to: p.value, by, said, cli: CLI }) : null;
   if (refusal) die(refusal);
-  const weak = guardWeakening(row.key, p.value, { now, raw, oneLine: true, confirmed: by === 'owner' && !!said }).weak;
+  const weakened = guardWeakening(row.key, p.value, { now, raw, oneLine: true, confirmed: by === 'owner' && !!said }).weak;
+  // A change that needed the owner's line is always logged with it, also from an unknown mode in the file (no rank to weaken).
+  const weak = weakened || (row.key === 'push.mode' && require('./lib/setupPresets.js').pushModeNeedsLine(now, p.value));
   const file = KK.configFile();
   let text = null;
   try {
