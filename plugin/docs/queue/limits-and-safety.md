@@ -421,7 +421,9 @@ functions. BLOCKED means that something is red (the base, the full gate, or anot
 it), a check record cannot be read, a pre-push run you require is missing, the remote is ahead, or (not in `owner`
 mode) commits outside the queue would go along. A full gate that has not run blocks nothing by itself. BLOCKED, or a
 verdict the guard cannot read, holds the main session with the reason and `ravenseat push-check`, also inside a `&&`
-chain, and denies any agent that reaches the push. No setting turns this off. The verdict is for the base branch as it is
+chain, and denies any agent that reaches the push. No setting turns this off. The exception is the main session's
+first push, when the remote has no base branch yet: push-check has nothing to compare with, so no verdict is read and a
+red tip does not hold it. The verdict is for the base branch as it is
 before the line runs, so there is none (the same ask or deny) when the push sends a source other than the base by name
 (only `main`, `refs/heads/main`, and `HEAD` or `@` while on main count; `HEAD:main` from another branch, `feat:main`
 or `main~0:main` do not), when an earlier command in the same line moves a ref (`git commit`, `merge`, `reset`,

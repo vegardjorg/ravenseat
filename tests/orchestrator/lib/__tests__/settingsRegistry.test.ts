@@ -432,7 +432,6 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ['agentGuard.except', ['agentGuard.enabled']],
       ...one('push.ciWatch=github', 'push.ciWatchIntervalSec', 'push.ciWatchTimeoutMin'),
       ['push.ciProofWorkflows', ['push.ciProof']],
-      ['push.prepushRequired', ['push.ciProof']],
       ...one('migrations.folder', 'migrations.filePattern', 'migrations.blockSize', 'migrations.pushTimeoutSec'),
       ...one('proposals.autoAccept.enabled', 'proposals.autoAccept.classes', 'proposals.autoAccept.maxEstimateMin', 'proposals.autoAccept.maxValue'),
       ...one('scopeNotes.driftGap', 'scopeNotes.driftGapFiles', 'scopeNotes.driftGapShare'),
@@ -448,10 +447,12 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ...one('permissions.enabled', 'permissions.queueRead', 'permissions.queueWork', 'permissions.gitLocal', 'permissions.folders', 'permissions.checkpoints', 'permissions.tests'),
     ];
     // SETTINGS-CUT-B2: 72 -> 70, the two retired decisionSignals thresholds; the rest: 70 -> 68 (scopeNotes.folderDepth,
-    // catalog.gateAfter). PUSH-HOLDS-CUT-2: 68 -> 67 (push.ownerAsk retired).
-    expect(pinned).toHaveLength(67);
-    expect(new Set(pinned.map(([k]) => k)).size).toBe(67);
+    // catalog.gateAfter). PUSH-HOLDS-CUT-2: 68 -> 66 (push.ownerAsk retired; push.prepushRequired also decides about the
+    // full gate, with push.ciProof off too).
+    expect(pinned).toHaveLength(66);
+    expect(new Set(pinned.map(([k]) => k)).size).toBe(66);
     for (const [key, needs] of pinned) expect(R.REQUIRES[key], key).toEqual(needs);
+    expect(R.REQUIRES['push.prepushRequired']).toBeUndefined();
   });
 });
 

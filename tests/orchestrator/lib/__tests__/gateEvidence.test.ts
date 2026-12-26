@@ -842,10 +842,11 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
     if (args.includes('diff')) return diff;
     return null;
   };
-  const proof = (entries: unknown[], git: ((a: string[]) => string | null) | null, c: object = cfg) => {
+  const proof = (entries: unknown[], git: ((a: string[]) => string | null) | null, c: object = cfg, checks: unknown[] = []) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-evidence-'));
     temporary.push(dir);
     fs.writeFileSync(GE.storeFile(dir), JSON.stringify({ version: 1, entries }));
+    if (checks.length) fs.writeFileSync(path.join(dir, 'base-health.json'), JSON.stringify({ current: null, history: checks }));
     return GE.pushProof({ folder: dir, sha: B, cfg: c, git });
   };
 
@@ -1059,13 +1060,14 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
     const red = full({ exit: 1, failingFiles: [T] });
     expect(proof([red], git)).toMatchObject({ verdict: 'missing', redSignals: [words] });
     // A later quick green on the tip, a red delta run, or a delta run that did not run the failing file: still red.
-    const open: [string, unknown[]][] = [
+    const deltaWords = `the delta run at ${M.slice(0, 7)}, 1 commit(s) before the tip, is red with no green full or delta run on top`;
+    const open: [string, unknown[], string[]?][] = [
       ['a green quick run on the tip', [e({ sha: B, gates: cfg.gates.quick, setupHash: S })]],
-      ['a red delta run between', [delta({ sha: M, exit: 1 })]],
+      ['a red delta run between', [delta({ sha: M, exit: 1 })], [deltaWords, words]],
       ['a delta run without the failing file', [delta({ sha: M, ranFiles: ['x/other.test.ts'] })]],
       ['a green full run before the red one', []],
     ];
-    for (const [name, more] of open) expect(proof([full({ sha: 'd'.repeat(40) }), red, ...more], git).redSignals, name).toEqual([words]);
+    for (const [name, more, all = [words]] of open) expect(proof([full({ sha: 'd'.repeat(40) }), red, ...more], git).redSignals, name).toEqual(all);
     // Green on top: a full run or a repairing delta run on the commit between, or on the tip.
     const done: [string, unknown[]][] = [
       ['a full run between', [full({ sha: M })]],
@@ -1086,6 +1088,83 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
     // git cannot list the commits: the red run may be on one of them.
     expect(proof([red], gitWith([], { line: [] }))).toMatchObject({ verdict: 'missing', unread: 'the commits before bbbbbbb' });
     expect(proof([red], null)).toMatchObject({ verdict: 'missing', unread: 'the commits before bbbbbbb' });
+  });
+
+  // PUSH-HOLDS-CUT-2: before, only a red full run of the current setup was seen on a commit before the tip.
+  it('any red run on a commit before the tip is a red signal until a later green run covers it, with or without a full gate set up', () => {
+    const git = gitWith(['M\tplugin/x/a.js'], { line: [B, M, A] });
+    const quick = (x: Record<string, unknown> = {}) => e({ sha: M, gates: cfg.gates.quick, setupHash: S, time: '2026-01-01T00:00:00.000Z', ...x });
+    const old = GE.setupHash({ quick: ['old'], full: ['old'] });
+    const at = (what: string, sha: string, n: number, by: string) => `${what} at ${sha.slice(0, 7)}, ${n} commit(s) before the tip, is red with no green ${by} on top`;
+    const words = [at('the quick gate run', M, 1, 'run')];
+    const noFull = { gates: { quick: cfg.gates.quick, full: [] } };
+    const red = quick({ exit: 1 });
+    const done = (x: Record<string, unknown>) => GE.doneEntry({ sha: M, command: 'npm t', ok: false, clean: true, step: 'merge', task: 'T-1', ...x });
+    const open: [string, unknown[], string[]][] = [
+      ['a quick run', [red], words],
+      ['a green one before it on the same commit', [quick(), red], words],
+      ['a green one on an older commit, recorded later', [red, quick({ sha: A })], words],
+      ['a green one of fewer commands', [red, quick({ sha: B, gates: [cfg.gates.quick[0]] })], words],
+      ['a green one with uncommitted changes', [red, quick({ sha: B, clean: false })], words],
+      ['a green one of another writer', [red, { ...quick({ sha: B }), writer: 'track' }], words],
+      ['a green one on a commit off the line', [red, quick({ sha: 'd'.repeat(40) })], words],
+      ['a full run of other gates', [full({ sha: A, gates: ['old'], setupHash: old, exit: 1 })], [at('the full gate run', A, 2, 'full or delta run')]],
+      ['a full run with uncommitted changes', [full({ sha: A, clean: false, exit: 1 })], [at('the full gate run', A, 2, 'full or delta run')]],
+      ['a done command', [done({})], [at("a task's done command", M, 1, 'run')]],
+      ['two of a kind, the newest named', [quick({ sha: A, exit: 1 }), red], words],
+    ];
+    for (const [name, entries, want] of open) expect(proof(entries, git), name).toMatchObject({ verdict: 'missing', redSignals: want });
+    const covered: [string, unknown[]][] = [
+      ['a rerun on the same commit', [red, quick()]],
+      ['a quick run on the tip', [red, quick({ sha: B })]],
+      ['a quick run on the tip, recorded first', [quick({ sha: B }), red]],
+      ['a full run on the tip', [red, full({ sha: B })]],
+      ['the quick gate changed since, and is green on the tip', [quick({ gates: ['old'], setupHash: old, exit: 1 }), quick({ sha: B })]],
+      ['a full run of other gates, then the full run now set up', [full({ gates: ['old'], setupHash: old, exit: 1 }), full({ sha: M })]],
+      ['a done command, green again on the tip', [done({}), done({ sha: B, ok: true })]],
+      ['stopped only by its time budget', [quick({ exit: 1, failed: [cfg.gates.quick[1]], timedOut: true, timedOutGates: [cfg.gates.quick[1]] })]],
+      ['off the line', [quick({ sha: 'd'.repeat(40), exit: 1 })]],
+    ];
+    for (const [name, entries] of covered) {
+      expect(proof(entries, git).redSignals, name).toBeUndefined();
+      expect(proof(entries, git).unread, name).toBeUndefined();
+    }
+    // A green base check (base-health.json) is a later green run too, for a red quick run only.
+    const check = (x: Record<string, unknown> = {}) => ({ tip: B, status: 'green', at: '2099-01-01T00:00:00.000Z', commands: cfg.gates.quick, gate_base: A, ...x });
+    for (const [name, c] of [['on the tip', check()], ['on the same commit, later', check({ tip: M })], ['of the whole commit', check({ gate_base: undefined })]] as const)
+      expect(proof([red], git, cfg, [c]).redSignals, name).toBeUndefined();
+    const weak: [string, unknown[]][] = [
+      ['a red one', [check({ status: 'red' })]],
+      ['green, then red on the same tip', [check(), check({ status: 'red' })]],
+      ['a sync', [check({ status: 'synced' })]],
+      ['one of the change since the red commit only', [check({ gate_base: M })]],
+      ['one before the red run', [check({ tip: M, at: '2000-01-01T00:00:00.000Z' })]],
+      ['one of an older commit', [check({ tip: A, gate_base: undefined })]],
+      ['one of other commands', [check({ commands: ['old'] })]],
+    ];
+    for (const [name, checks] of weak) expect(proof([red], git, cfg, checks).redSignals, name).toEqual(words);
+    expect(proof([full({ exit: 1 })], git, cfg, [check()]).redSignals).toHaveLength(1);
+    // Only the commits the remote base does not have (git knows the ref here; above it does not, so the whole line counts).
+    const sending = (list: string[] | null) => (args: string[]) => {
+      if (args[0] === 'rev-parse') return args.at(-1) === 'refs/remotes/up/trunk' ? A : null;
+      return args.includes('--not') ? (args.at(-1) === 'refs/remotes/up/trunk' && list ? list.join('\n') : null) : git(args);
+    };
+    const up = { ...cfg, remote: 'up', baseBranch: 'trunk' };
+    const oldFull = full({ sha: A, exit: 1 });
+    expect(proof([oldFull, red], sending([B]), up).redSignals).toBeUndefined();
+    expect(proof([oldFull, red], sending([B]), up).unread).toBeUndefined();
+    expect(proof([oldFull, red], sending([B, M]), up).redSignals).toEqual(words);
+    expect(proof([oldFull, red], sending([B, M]), { ...up, remote: 'other' }).redSignals).toHaveLength(2);
+    expect(proof([red], sending(null), up)).toMatchObject({ verdict: 'missing', unread: 'the commits before bbbbbbb' });
+    // No full gate set up: the verdict stays "off", and the red quick run is a signal all the same.
+    expect(proof([red], git, noFull)).toMatchObject({ verdict: 'off', redSignals: words });
+    expect(proof([red, quick({ sha: B, setupHash: GE.setupHash(noFull.gates) })], git, noFull).redSignals).toBeUndefined();
+    // Nothing could clear a red full run there, so it does not hold for ever.
+    expect(proof([full({ exit: 1 })], git, noFull).redSignals).toBeUndefined();
+    // Only docs since a green full run: that proof runs nothing on the tip, so a red run in between is still open.
+    const docs = gitWith(['M\tREADME.md'], { line: [B, M, A] });
+    expect(proof([full(), red], docs)).toMatchObject({ verdict: 'green', proof: 'delta', redSignals: words });
+    expect(proof([red], gitWith([], { line: [] }))).toMatchObject({ verdict: 'missing', unread: 'the commits before bbbbbbb' });
   });
 
   it('a red run recorded after the green proof of the tip is a red signal; one the proof came after is not', () => {
@@ -1335,6 +1414,8 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
       expect(holds(p), name).toBe(words + CLEARS);
     }
     // No red signal: no run at all, a red run on another commit, one a rerun cleared, a CI run that was only skipped.
+    // PUSH-HOLDS-CUT-2: the other commit is not one before the tip (git lists only B), else its red run would count.
+    const alone = (args: string[]) => (args[0] === 'rev-list' ? `${B}\n` : remoteGit()(args));
     const quiet: [string, unknown[], unknown][] = [
       ['nothing', [], none],
       ['another commit', [{ ...quick, sha: A }], ghWith([run({ headSha: A, ...fail })])],
@@ -1348,7 +1429,7 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
       ['a gate wait that gave up', [{ id: 'wgu-1', writer: GE.WRITER, sha: B, kind: 'wait-gave-up', state: 'timeout', ok: null, ran: false }], none],
     ];
     for (const [name, entries, gh] of quiet) {
-      const p = proof(entries, gh);
+      const p = proof(entries, gh, cfg, alone);
       expect(p.redSignals, name).toBeUndefined();
       expect(holds(p), name).toBeNull();
     }

@@ -297,7 +297,7 @@ let tipMemo;
  * The state of the base tip for the push questions, read once per hook run: the batch, the push proof, and push-check's
  * verdict for the tip from push-check's own functions (lib/pushBatch.js batchVerdict, blockedTexts and pushHolds,
  * lib/gateEvidence.js pushProof), on the same inputs push-check reads: the first-parent line of
- * <remote>/<base>..<base>, base-health.json, the gate evidence, the commits the remote has that the base does not, and in push mode threshold the commits outside the queue (lib/queueGit.js classify). The source is the local
+ * <remote>/<base>..<base>, base-health.json, the gate evidence, the commits the remote has that the base does not, and in push mode threshold and per-merge the commits outside the queue (lib/queueGit.js classify). The source is the local
  * base branch, as in push-check; pushVerdict below gives no verdict to a push that sends anything else.
  * { first: true } when the remote branch does not exist (a first push: push-check has nothing to compare with either);
  * { error } when the guard could not read it.
@@ -319,7 +319,8 @@ function tipState(cwd, k) {
       if (!batch) return { error: `git could not read ${k.remote}/${k.baseBranch}..${k.baseBranch}` };
       if (batch.firstParent === 0) return { batch, setup, verdict: { verdict: 'NOTHING', reason: 'nothing to push' } };
       const BH = require('./lib/baseHealth.js');
-      const health = BH.ciPushBlockIn(dataFolder()) ? 'red' : BH.verdict(BH.readState(path.join(dataFolder(), 'base-health.json')), batch.tip);
+      const checks = BH.readState(path.join(dataFolder(), 'base-health.json'));
+      const health = BH.ciPushBlockIn(dataFolder()) ? 'red' : BH.verdict(checks, batch.tip);
       // The full gate on exactly the tip being pushed, from the trusted gate evidence (lib/gateEvidence.js), or DP-1's
       // delta proof (pushProof, the same verdict push-check reads; git only when the tip has no full entry), or DP-5's
       // CI proof (push.ciProof; gh only when neither holds).
@@ -327,15 +328,19 @@ function tipState(cwd, k) {
       const back = git(cwd, ['rev-list', '--count', `${toRef}..${fromRef}`]);
       const behind = back == null || back === '' ? NaN : Number(back);
       if (!Number.isFinite(behind)) return { error: `git could not count ${k.baseBranch}..${k.remote}/${k.baseBranch}` };
-      // External commits stop only in mode threshold (PB.blockedTexts), so they are only read there.
+      // External commits do not stop in mode owner (PB.blockedTexts), so they are not read there. In per-merge only those
+      // no gated merge on top takes along (lib/autoPush.js heldExternal), as in push-check and the background push.
       let external = 0;
+      let externalWhy = null;
       if (setup.mode !== 'owner') {
         const G = require('./lib/queueGit.js');
         const raw = G.readFirstParents(run, { from: fromRef, to: toRef });
         if (raw == null) return { error: `git could not read the commits of ${k.remote}/${k.baseBranch}..${k.baseBranch}` };
-        external = G.classify(run, raw, { from: fromRef }).filter((c) => c.source === 'external').length;
+        const commits = G.classify(run, raw, { from: fromRef });
+        if (setup.mode === 'per-merge') ({ held: external, why: externalWhy } = require('./lib/autoPush.js').heldExternal(commits, checks, k));
+        else external = commits.filter((c) => c.source === 'external').length;
       }
-      const blocked = [...PB.blockedTexts({ external, behind, from: `${k.remote}/${k.baseBranch}`, to: k.baseBranch, mode: setup.mode }), ...require('./lib/prepushEvidence.js').blockedTexts({ cfg: k, folder: dataFolder(), sha: batch.tip, proof }), ...PB.pushHolds({ cfg: k, folder: dataFolder(), tip: batch.tip, proof })];
+      const blocked = [...PB.blockedTexts({ external, externalWhy, behind, from: `${k.remote}/${k.baseBranch}`, to: k.baseBranch, mode: setup.mode }), ...require('./lib/prepushEvidence.js').blockedTexts({ cfg: k, folder: dataFolder(), sha: batch.tip, proof }), ...PB.pushHolds({ cfg: k, folder: dataFolder(), tip: batch.tip, proof })];
       // rf1: a red full run's failing test files, as push-check names them.
       const verdict = PB.batchVerdict({ batch, setup, health, fullGate: proof.verdict, blocked, deltaBase: proof.deltaBase ?? null, failing: proof.failing ?? null, ciProof: PB.ciProofOn(k) });
       return { batch, setup, proof, verdict };

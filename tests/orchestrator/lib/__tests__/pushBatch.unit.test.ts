@@ -188,6 +188,11 @@ describe('nextStep (#68)', () => {
     expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: th }), batch, setup: th, pushWord: true })).toBe(
       'Next: the orchestrator does not push by itself below minTasks (1 of 10). When the owner has said "push", their word overrides it: push now (the push guard asks once); the full gate proof above still applies.',
     );
+    // With no required pre-push run a missing full gate blocks nothing, so neither line speaks of a gate proof.
+    for (const mode of ['owner', 'threshold']) {
+      const free = PB.pushSetup({ push: { mode } });
+      expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: free }), batch, setup: free, pushWord: true }), mode).toMatch(/push now(?: \(the push guard asks once\))?\.$/);
+    }
   });
 });
 
@@ -475,8 +480,9 @@ describe('the guard question', () => {
       const [US, RS] = [0x1f, 0x1e].map((n) => String.fromCharCode(n));
       process.env.QUEUE_CONFIG = path.join(folder, 'queue.config.json');
       fs.writeFileSync(process.env.QUEUE_CONFIG, JSON.stringify({ push: { mode: 'per-merge' }, gates: { quick: ['npm run lint'] } }));
+      const line = [[tip, 'p q', '1', "Merge branch 'queue/A-1' into main", '']];
       const gitReader = (args: string[]) => {
-        if (args[0] === 'log') return args.includes('--name-only') ? '' : `${RS}${[tip, 'p q', '1', "Merge branch 'queue/A-1' into main", ''].join(US)}`;
+        if (args[0] === 'log') return line.map((c) => `${RS}${c.join(US)}`).join('\n');
         return args[0] === 'rev-list' ? (args.includes('--count') ? '0' : tip) : null;
       };
       const board = tracksData({
@@ -486,6 +492,13 @@ describe('the guard question', () => {
       const entry = GE.entry({ kind: 'quick', sha: tip, clean: true, exit: 1, gates: ['npm run lint'], failed: ['npm run lint'] });
       fs.writeFileSync(GE.storeFile(folder), JSON.stringify({ version: 1, entries: [entry] }));
       expect(board.pushBatchNow()).toMatchObject({ verdict: 'BLOCKED', reason: expect.stringContaining('the quick gate run on bbbbbbb is red') });
+      // PL-FINDING-480: an own commit holds a per-merge push only until a merge on top of it passed its gate, as push-check
+      // and the background push read it (lib/autoPush.js heldExternal).
+      fs.rmSync(GE.storeFile(folder));
+      line.push(['p', 'o', '1', 'fix by hand', '']);
+      expect(board.pushBatchNow()).toMatchObject({ verdict: 'BLOCKED', reason: expect.stringContaining('1 commit not from the queue') });
+      fs.writeFileSync(path.join(folder, 'base-health.json'), JSON.stringify({ current: { tip, status: 'green' }, history: [] }));
+      expect(board.pushBatchNow()).toMatchObject({ verdict: 'READY' });
     } finally {
       if (saved === undefined) delete process.env.QUEUE_CONFIG;
       else process.env.QUEUE_CONFIG = saved;

@@ -1258,13 +1258,28 @@ function newestGreenFull(entries, { ancestors, cfg }) {
 
 /** The tip's first-parent line, newest first (the tip itself is the first), or [] when git cannot list it. */
 function firstParents(git, sha, max = 1000) {
-  let out = null;
-  try {
-    out = git(['rev-list', '--first-parent', `--max-count=${max}`, String(sha)]);
-  } catch {
-    out = null; // error-ignored: the caller reads [] as "git cannot list them"
-  }
+  const out = quietGit(git, ['rev-list', '--first-parent', `--max-count=${max}`, String(sha)]);
   return String(out ?? '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+}
+
+/** What git answers, or null when it fails or there is none. */
+function quietGit(git, args) {
+  try {
+    return git(args) ?? null;
+  } catch {
+    return null; // error-ignored: the caller reads null as "git cannot say"
+  }
+}
+
+/**
+ * The commits of `line` (firstParents) that <remote>/<base> does not have, so the ones a push sends: all of them when that
+ * ref is not known (a first push), null when git cannot list them.
+ */
+function notPushed(git, sha, line, cfg) {
+  const ref = `refs/remotes/${cfg?.remote || 'origin'}/${cfg?.baseBranch || 'main'}`;
+  if (!quietGit(git, ['rev-parse', '-q', '--verify', ref])) return new Set(line);
+  const out = quietGit(git, ['rev-list', '--first-parent', `--max-count=${line.length}`, String(sha), '--not', ref]);
+  return out === null ? null : new Set(String(out).split(/\r?\n/).map((s) => s.trim()));
 }
 
 /**
@@ -1275,24 +1290,62 @@ function firstParents(git, sha, max = 1000) {
  */
 const stoppedOnly = (e) => e.kind === 'quick' && require('./baseHealth.js').timeoutOnly({ entry: e }).only;
 
+/** The base checks in base-health.json (lib/baseHealth.js) that are green, the newest record per tip only. */
+function greenChecks(folder) {
+  const newest = new Map();
+  for (const c of require('./baseHealth.js').readState(path.join(folder, 'base-health.json')).history) if (isObject(c)) newest.set(c.tip, c);
+  return [...newest.values()].filter((c) => c.status === 'green');
+}
+
 /**
- * PUSH-RED-1: a red full run on a commit before `sha` (newestFullBase) with no green on top of it: no newer full run, and
- * no commit since with a delta run that counts (deltaCheck). `red` is the words, or null. `unread` when git cannot list
- * the commits while the store holds a red full run elsewhere, since it may be on one of them.
- * @returns {{ red: string|null, unread: string|null }}
+ * PUSH-HOLDS-CUT-2: the red runs on the tip's first-parent line before `sha` that no later green run covers, one text per
+ * kind (the newest). Only on commits the push sends (notPushed): an old red one below the remote base holds nothing. What counts as red is redRuns' rule (any commands, writer or clean flag). Later is a newer commit, or
+ * the same commit and recorded after it. A green full run or delta proof of the current setup covers every kind, a green
+ * quick run of the current setup a red quick run, and a green run of the same kind that ran all its commands (redRuns'
+ * rule) every kind but delta, whose tests differ from run to run. A kind with no gates set up now is left out: no run
+ * could ever clear it. A later green base check (`checks`, greenChecks) that ran every quick command also covers a red
+ * quick run: the fix of a red sync is checked there and nowhere else. Not when it only tested the change since a tip no
+ * older than the red run. `unread` when git cannot list the commits while the store holds a red run elsewhere.
+ * @returns {{ red: string[], unread: string|null }}
  */
-function redFullBefore(entries, { sha, cfg, git }) {
-  const none = { red: null, unread: null };
-  if (!entries.some((e) => isObject(e) && e.kind === 'full' && e.ok !== true && e.sha !== sha)) return none;
+function redBefore(entries, { sha, cfg, git, checks = [] }) {
+  const quick = gateCommands(cfg?.gates?.quick);
+  const full = gateCommands(cfg?.gates?.full);
+  const counts = { quick: quick.length > 0, full: full.length > 0, delta: quick.length > 0 && full.length > 0, done: true };
+  const isRed = (e) => isObject(e) && counts[e.kind] === true && e.ok !== true && e.ran !== false && e.sha !== sha && !stoppedOnly(e);
+  if (!entries.some(isRed)) return { red: [], unread: null };
   const line = firstParents(git, sha);
-  if (!line.length) return { red: null, unread: `the commits before ${String(sha).slice(0, 7)}` };
-  const found = newestFullBase(entries, { ancestors: line, cfg });
-  if (found?.verdict !== 'red' || found.back === 0) return none;
-  const fixed = line
-    .slice(0, found.back)
-    .some((c) => deltaProofOn(cfg) && entries.some((e) => isObject(e) && e.kind === 'delta' && e.sha === c) && deltaCheck(entries, { sha: c, cfg, git }).ok);
-  if (fixed) return none;
-  return { red: `the full gate run at ${found.sha.slice(0, 7)}, ${found.back} commit(s) before the tip, is red with no green full or delta run on top`, unread: null };
+  const sent = line.length ? notPushed(git, sha, line, cfg) : null;
+  if (!sent) return { red: [], unread: `the commits before ${String(sha).slice(0, 7)}` };
+  const back = new Map(line.map((c, i) => [c, i]));
+  const external = modeOf(cfg) === 'external' ? externalNames(cfg) : null;
+  const proves = (g) =>
+    g.kind === 'delta'
+      ? deltaProofOn(cfg) && deltaCheck(entries, { sha: g.sha, cfg, git }).ok
+      : latest([g], { sha: g.sha, kinds: [g.kind], commands: g.kind === 'full' ? full : quick, setupHash: setupHash(cfg?.gates), legacy: false, external }) !== null;
+  const checkedAfter = (r, at) =>
+    checks.some(
+      (c) =>
+        (back.get(c.tip) < at || (c.tip === r.sha && Date.parse(c.at) > Date.parse(r.time))) &&
+        (!c.gate_base || back.get(c.gate_base) > at) &&
+        quick.every((q) => Array.isArray(c.commands) && c.commands.includes(q)),
+    );
+  const covered = (r, at) =>
+    (r.kind === 'quick' && checkedAfter(r, at)) ||
+    entries.some((g, n) => {
+      if (!isObject(g) || g.ok !== true || !back.has(g.sha)) return false;
+      if (back.get(g.sha) > at || (back.get(g.sha) === at && n < entries.indexOf(r))) return false;
+      if (r.kind !== 'delta' && clearsRed(g, r)) return true;
+      return (g.kind === 'full' || g.kind === 'delta' || (g.kind === 'quick' && r.kind === 'quick')) && proves(g);
+    });
+  const newest = new Map();
+  for (const r of entries.filter((e) => isRed(e) && back.has(e.sha) && sent.has(e.sha)).sort((a, b) => back.get(a.sha) - back.get(b.sha)))
+    if (!newest.has(r.kind) && !covered(r, back.get(r.sha))) newest.set(r.kind, r);
+  const name = { quick: 'the quick gate run', full: 'the full gate run', delta: 'the delta run', done: "a task's done command" };
+  const red = [...newest.values()].map(
+    (r) => `${name[r.kind]} at ${r.sha.slice(0, 7)}, ${back.get(r.sha)} commit(s) before the tip, is red with no green ${r.kind === 'quick' || r.kind === 'done' ? 'run' : 'full or delta run'} on top`,
+  );
+  return { red, unread: null };
 }
 
 /**
@@ -1505,6 +1558,10 @@ function ciRed(runs, { sha, names }) {
 /** The words for a red run of each kind (redRuns); a full one stands here only when no full run counts for the setup. */
 const RED_WORDS = { quick: 'the quick gate run', delta: 'the delta run', full: 'a full gate run (other gates, or uncommitted changes)', done: "a task's done command" };
 
+/** Is `g` a clean green run of the red run `r`'s kind that ran all its commands (the caller checks that it came later)? */
+const clearsRed = (g, r) =>
+  g.ok === true && g.clean === true && g.kind === r.kind && (isLegacy(g) || g.writer === WRITER) && g.command_hash === r.command_hash && covers(g, commandList(r.gates));
+
 /**
  * PUSH-HOLDS-CUT-1: every red run in the store on exactly `sha`, as words, whatever its kind, commands, setup, writer or
  * clean flag: those rules say what may PROVE a tip, and a red run that proves nothing is still a red signal. A later
@@ -1516,9 +1573,7 @@ const RED_WORDS = { quick: 'the quick gate run', delta: 'the delta run', full: '
 function redRuns(entries, sha, after = null) {
   const list = entries ?? [];
   const here = list.slice(after ? list.indexOf(after) + 1 : 0).filter((e) => isObject(e) && !!sha && e.sha === sha && e.ran !== false);
-  const clears = (g, r) =>
-    g.ok === true && g.clean === true && g.kind === r.kind && (isLegacy(g) || g.writer === WRITER) && g.command_hash === r.command_hash && covers(g, commandList(r.gates));
-  const red = here.filter((r, i) => r.ok !== true && !stoppedOnly(r) && !here.slice(i + 1).some((g) => clears(g, r)));
+  const red = here.filter((r, i) => r.ok !== true && !stoppedOnly(r) && !here.slice(i + 1).some((g) => clearsRed(g, r)));
   return [...new Set(red.map((r) => `${RED_WORDS[r.kind] ?? 'a recorded run'} on ${String(sha).slice(0, 7)} is red`))];
 }
 
@@ -1576,8 +1631,8 @@ function ciProof({ sha, cfg, gh, git = null }) {
  * PUSH-HOLDS-CUT-1: "missing" only says that nothing proves the tip. `redSignals` (words; left out when empty) are the red
  * runs known on it all the same (redRuns, ciRed), and `unread` names what could not be read, so a reader that lets a
  * missing proof pass can still stop on them (lib/pushBatch.js pushHolds and guardQuestion). PUSH-RED-1: also on "off" (no
- * full gate set up), also a red full run on a commit before the tip (redFullBefore), and on a "green" local proof the red
- * runs recorded after it.
+ * full gate set up), and on a "green" local proof the red runs recorded after it. PUSH-HOLDS-CUT-2: also the red runs on
+ * a commit before the tip that no later green run covers (redBefore), except when a run or CI on the tip itself proves it.
  * @param {{ folder: string, sha: string, cfg: object, git?: ((args: string[]) => string|null) | null,
  *   gh?: ((args: string[]) => { missing?: boolean, code: number|null, out: string, timedOut?: boolean }) | null }} q
  * @returns {{ verdict: 'green'|'red'|'missing'|'off', proof: 'full'|'delta'|'ci'|null, base?: string, tests?: number,
@@ -1592,6 +1647,7 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
   try {
     const entries = readStore(storeFile(folder)).entries;
     const v = verdictFor(entries, { sha, cfg });
+    const openBefore = () => redBefore(entries, { sha, cfg, git, checks: greenChecks(folder) });
     const known = (red, unread = null) => ({ ...(red.length ? { redSignals: red } : {}), ...(unread ? { unread } : {}) });
     if (v !== 'missing') {
       // rf1: what the full run on the tip says beyond its verdict. Green after a file rerun (lib/trackFlaky.js): the
@@ -1626,6 +1682,7 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
           ciWhy: null,
           ...(failing.length ? { failing } : {}),
         };
+      const before = v === 'off' ? openBefore() : { red: [], unread: null };
       return {
         verdict: v,
         proof: v === 'green' ? 'full' : null,
@@ -1634,13 +1691,13 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
         ciWhy: v === 'red' && ci ? ci.why : null,
         ...(flaky.length ? { flaky } : {}),
         ...(failing.length ? { failing } : {}),
-        ...(v === 'red' ? {} : known([...redRuns(entries, sha, e), ...(ci?.red ?? [])], ci?.unread ? 'the CI runs' : null)),
+        ...(v === 'red' ? {} : known([...redRuns(entries, sha, e), ...before.red, ...(ci?.red ?? [])], before.unread ?? (ci?.unread ? 'the CI runs' : null))),
       };
     }
     const d = git && deltaProofOn(cfg) ? deltaCheck(entries, { sha, cfg, git }) : null;
     if (!d?.ok) {
       const ci = typeof gh === 'function' ? ciProof({ sha, cfg, gh, git }) : null;
-      const before = redFullBefore(entries, { sha, cfg, git });
+      const before = openBefore();
       const none = {
         verdict: 'missing',
         proof: null,
@@ -1651,7 +1708,7 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
         // RP-1: the newest full run is red, its failing files are known and the change since touches every one of
         // them with tests and docs only: a green delta run on the tip repairs it, no second full run.
         ...(d?.ready && d.readyRed?.length ? { repairable: { base: d.ready, files: d.readyRed } } : {}),
-        ...known([...redRuns(entries, sha), ...(before.red ? [before.red] : []), ...(ci?.red ?? [])], before.unread ?? (ci?.unread ? 'the CI runs' : null)),
+        ...known([...redRuns(entries, sha), ...before.red, ...(ci?.red ?? [])], before.unread ?? (ci?.unread ? 'the CI runs' : null)),
       };
       if (!ci) return none;
       if (!ci.ok) return { ...none, ciWhy: ci.why };
@@ -1666,10 +1723,12 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
     }
     // The delta run that proves the tip; none for a docs-only change, whose proof is the full run before the tip.
     const run = latest(entries, { sha, kinds: ['delta'], commands: gateCommands(cfg?.gates?.quick), setupHash: setupHash(cfg?.gates), legacy: false });
+    // Only docs since: no run on the tip, so a red run between that full run and the tip is still open.
+    const before = d.docsOnly ? openBefore() : { red: [], unread: null };
     return {
       verdict: 'green',
       proof: 'delta',
-      ...known(redRuns(entries, sha, run)),
+      ...known([...redRuns(entries, sha, run), ...before.red], before.unread),
       base: d.base,
       tests: d.tests,
       text: d.docsOnly

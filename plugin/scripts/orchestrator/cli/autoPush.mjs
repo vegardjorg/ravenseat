@@ -296,8 +296,7 @@ export function externalAhead({ root, folder, cfg, from, to, git = null }) {
   const run = git ?? QG.makeGit(root);
   const raw = QG.readFirstParents(run, { from, to });
   if (raw == null) return null;
-  const x = AP.heldExternal(QG.classify(run, raw, { from }), BH.readState(path.join(folder, 'base-health.json')));
-  return x.held && !BH.baseGateSetup(cfg).enabled ? { ...x, why: 'gate-off' } : x;
+  return AP.heldExternal(QG.classify(run, raw, { from }), BH.readState(path.join(folder, 'base-health.json')), cfg);
 }
 
 /** The state reason of a push held because its commits track what must stay out of git (lib/queueShare.js). */
@@ -531,7 +530,7 @@ const gatesKey = (cfg) =>
 
 /**
  * Did the remote drop commits it had at the last push (`was`) that the base still has? A forced push there, which a
- * `git fetch` by hand has taken in since: a sync would bring back what someone removed.
+ * `git fetch` by hand has taken in since: a sync or a push would bring back what someone removed.
  */
 function rewritten({ root, was, remoteSha, head, io }) {
   const holds = (tip) => io.git(root, ['merge-base', '--is-ancestor', was, tip]).ok;
@@ -562,23 +561,23 @@ function pushRound({ root, folder, cfg, base, remote, scan, now, io, tries = 1 }
   const x = readInputs({ root, folder, cfg, base, remote, head, scan, io });
   if (x.fetchError || x.scanError) return failed(x.fetchError ? 'fetch' : 'scan', x.fetchError ?? x.scanError);
   let d = x.early ?? AP.shouldAutoPush(x);
-  if (d.reason === 'remote-ahead') {
-    // Synced only for a push that would go out else: another stop is said as it is, and a base with nothing to send is
-    // brought up to date by the pulse (cli/sync.mjs pulseAutoSync).
-    d = AP.shouldAutoPush({ ...x, behind: 0 });
-    if (d.push && rewritten({ root, was: prev.remote_sha, remoteSha: x.remoteSha, head, io })) return blocked('remote-rewritten', AP.TEXTS['remote-rewritten']);
-    if (d.push) {
-      if (tries >= AP.MAX_TRIES) return failed('sync', `${remote}/${base} kept moving during the sync; nothing was pushed`);
-      const sync = io.sync({ root, base, remote });
-      if (sync.ok) return again();
-      if (!sync.conflicts) return failed('sync', `the sync with ${remote}/${base} did not run: ${sync.error}`);
-      const files = sync.conflicts;
-      const task = io.addTask({ remote, base, remoteSha: x.remoteSha, files });
-      const some = `${files.slice(0, 3).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''}`;
-      const byHand = `merge ${remote}/${base} into ${base} by hand`;
-      const next = !task.id ? `no task could be added (${task.error}): ${byHand}` : task.closed ? `task ${task.id} is ${task.closed}: ${byHand}` : `task ${task.id} resolves it`;
-      return blocked('sync-conflict', `${remote}/${base} moved and conflicts with ${base} in ${some}; ${next}`);
-    }
+  const moved = d.reason === 'remote-ahead';
+  // Synced only for a push that would go out else: another stop is said as it is, and a base with nothing to send is
+  // brought up to date by the pulse (cli/sync.mjs pulseAutoSync).
+  if (moved) d = AP.shouldAutoPush({ ...x, behind: 0 });
+  // Asked before every push, not only before a sync: a remote forced back to an older commit is not ahead of the base.
+  if (d.push && x.remoteSha && rewritten({ root, was: prev.remote_sha, remoteSha: x.remoteSha, head, io })) return blocked('remote-rewritten', AP.TEXTS['remote-rewritten']);
+  if (moved && d.push) {
+    if (tries >= AP.MAX_TRIES) return failed('sync', `${remote}/${base} kept moving during the sync; nothing was pushed`);
+    const sync = io.sync({ root, base, remote });
+    if (sync.ok) return again();
+    if (!sync.conflicts) return failed('sync', `the sync with ${remote}/${base} did not run: ${sync.error}`);
+    const files = sync.conflicts;
+    const task = io.addTask({ remote, base, remoteSha: x.remoteSha, files });
+    const some = `${files.slice(0, 3).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''}`;
+    const byHand = `merge ${remote}/${base} into ${base} by hand`;
+    const next = !task.id ? `no task could be added (${task.error}): ${byHand}` : task.closed ? `task ${task.id} is ${task.closed}: ${byHand}` : `task ${task.id} resolves it`;
+    return blocked('sync-conflict', `${remote}/${base} moved and conflicts with ${base} in ${some}; ${next}`);
   }
   // Nothing to push is a pushed state; every other no is a block with its reason (push-check and the board say it).
   if (!d.push) return d.reason === 'nothing-to-push' ? pushed(d.reason) : blocked(d.reason, d.text);

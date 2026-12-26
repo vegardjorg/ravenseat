@@ -266,7 +266,7 @@ const TIPS = Object.freeze({
   'push.ciWatch': 'github: after a batch push the CI runs are followed, and a failure becomes a fix task. off: nothing is followed. Default: off.',
   'push.ciProof': 'On: a tip where every workflow in push.ciProofWorkflows already finished green counts as the full gate. Off: only a local full gate or delta proof counts. Default: off.',
   'push.ciProofWorkflows': 'The GitHub workflow names whose runs must be green on exactly the tip for the CI proof. Empty: no CI proof. Default: none.',
-  'push.prepushRequired': 'On: with CI proof on and push.prepush set, a push is blocked until ravenseat prepush ran green on the tip. Off: push-check only shows it. Default: on.',
+  'push.prepushRequired': 'On, with push.prepush set: a push waits for a green full gate, CI or pre-push proof on the tip. Off: a missing proof blocks nothing; a red gate still does. Default: on.',
   'migrations.folder': 'The folder with numbered database migrations. Empty turns the whole migration flow off. Default: none.',
   'gates.byClass': 'Quick gate commands per task class (U, K, D, D+); a class without an entry runs gates.quick. Empty: every class runs gates.quick. Default: none.',
   'gates.raisePaths': 'Paths whose change runs a track on the D+ gate list whatever its class. Empty: the protected paths do that. Default: none.',

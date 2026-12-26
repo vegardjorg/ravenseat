@@ -479,7 +479,7 @@ function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', bloc
  * BLOCKED (no full gate on the tip), then NOT YET (the batch size), and NOT YET read as "do not push".
  * BLOCKED only by a missing full gate (no red base, no other blocker): the one command that runs it (gates --delta when
  * only the delta run is missing), which pushes nothing, then push-check again. NOT YET (only the batch size): the
- * owner's word overrides minTasks; the gate proof still applies. Never runs a gate, never pushes.
+ * owner's word overrides minTasks; a required gate proof still applies. Never runs a gate, never pushes.
  * Friction: none; one line, never a question. Always on (fixed since SETTINGS-CUT-B): it costs nothing and saves a round of guessing.
  * CIPROOF-PREPUSH-1 (owner 16.12): one Next line, cheapest proof first (proofStep: delta run, batch push for the CI
  * proof, else the full run), and a line also when several things block: the proof step first when one is due, then the
@@ -509,9 +509,10 @@ function nextStep({ verdict, batch, setup, health = 'unknown', fullGate: gate = 
   }
   if (v !== 'NOT_YET' || !pushWord) return null;
   const count = `${batch?.taskCount ?? 0} of ${setup.minTasks}`;
+  const proof = setup.localGate ? '; the full gate proof above still applies' : '';
   return setup.mode === 'threshold'
-    ? `Next: the orchestrator does not push by itself below minTasks (${count}). When the owner has said "push", their word overrides it: push now (the push guard asks once); the full gate proof above still applies.`
-    : `Next: the batch size is only information in push mode owner. When the owner has said "push", their word overrides minTasks (${count}): push now; the full gate proof above still applies.`;
+    ? `Next: the orchestrator does not push by itself below minTasks (${count}). When the owner has said "push", their word overrides it: push now (the push guard asks once)${proof}.`
+    : `Next: the batch size is only information in push mode owner. When the owner has said "push", their word overrides minTasks (${count}): push now${proof}.`;
 }
 
 /**
@@ -1934,6 +1935,7 @@ module.exports = {
   lsRemoteArgs,
   readRemoteHeads,
   ciProofDue,
+  missingGateIsFine,
   asksToPush,
   ciProofOn,
   blockedTexts,

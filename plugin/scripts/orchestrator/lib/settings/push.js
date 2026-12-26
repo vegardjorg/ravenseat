@@ -56,7 +56,8 @@ const PUSH_MODE_RANK = Object.freeze(['owner', 'threshold', 'per-merge']);
 /** The row's own "What changes" text (static; the warning for one config is pushModeChanges). */
 const MODE_CHANGES =
   'threshold: the orchestrator pushes by itself when the batch is ready. per-merge: every merge is pushed at once in ' +
-  'the background, without a local full gate. Never when blocked. Doctor will report it.';
+  'the background. Both push without a local full gate, unless push.prepush is set and required. Never when blocked. ' +
+  'Doctor will report it.';
 
 /** The extra line when the production branch is the base branch. */
 const PRODUCTION_LINE = 'Your production branch is the base branch: every merge then goes straight to production.';
@@ -300,17 +301,18 @@ const ROWS = Object.freeze([
       whyNot: 'A workflow that runs less than gates.full (lint only, docs) would make every tip READY without its tests.',
       changes: 'These workflows, and only these, decide whether CI proves a tip. Doctor will report it.',
     }),
-  // PREPUSH-1 (owner 15.12: "this one needs an on/off option"). Friction: one `ravenseat prepush` run (about 2 min) per
-  // new tip before a push of the base, only while push.ciProof is on and push.prepush names a command. Default on: CI
-  // proof skips the local full gate, and this short run is what catches the heavy tests before CI does.
-  row('push.prepushRequired', 'push', 'onoff', 'Require a green pre-push run on the tip',
-    'With CI proof on and push.prepush set, a plain push of the base is BLOCKED until `ravenseat prepush` ran green on ' +
-    'exactly the tip (unit, consistency, the red-team set and the heavy tests the batch reaches). Off: push-check only ' +
-    'shows the last pre-push result and nothing blocks on it.', {
+  // PREPUSH-1 (owner 15.12: "this one needs an on/off option"). Friction: one proof run per new tip before a push of the
+  // base, only while push.prepush names a command. PUSH-HOLDS-CUT-2: it also decides whether a missing full gate blocks
+  // (lib/pushBatch.js pushSetup localGate), in every push mode and with push.ciProof off too.
+  row('push.prepushRequired', 'push', 'onoff', 'Require a proof run on the tip before a push',
+    'With push.prepush set, a plain push of the base is BLOCKED until the tip has a green full gate; a delta proof or, ' +
+    'with CI proof on, a green CI run counts too. With CI proof on and no gates.full, a green `ravenseat prepush` on the ' +
+    'tip is what is needed. Off, or with no push.prepush: a missing full gate or pre-push run blocks nothing, in any push ' +
+    'mode. A red full gate still does.', {
       weakens: offWeakens,
-      protects: 'A push whose heavy tests only CI would run, so a red CI is the first to show them.',
-      whyNot: 'With CI proof on no local full gate runs; without this run the slow and red-team tests the batch touches go out untested.',
-      changes: 'Pushes no longer wait for a green pre-push run. Doctor will report it.',
+      protects: 'A push of a tip that no full gate, CI run or pre-push run has tested.',
+      whyNot: 'Without it the slow and red-team tests the batch touches can go out untested, and a red CI is the first to show them.',
+      changes: 'Pushes no longer wait for a full gate or a pre-push run on the tip; a red gate or CI run still holds them. Doctor will report it.',
     }),
   row('migrations.folder', 'push', 'text', 'Migrations folder',
     'The folder with numbered migrations. Empty turns the whole migration flow off.',

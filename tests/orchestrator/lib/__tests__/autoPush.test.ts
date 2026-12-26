@@ -263,6 +263,24 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
     expect(g.calls.filter((c) => c[0] === 'push')).toEqual([['push', 'origin', 'main']]);
   });
 
+  it('PUSH-HOLDS-CUT-2: a remote someone forced back is never pushed over, also when a fetch took that in and nothing is behind', () => {
+    const was = 'c'.repeat(40);
+    const on = (holders: string[]) => {
+      const g = fakeGit();
+      const git = (root: string, args: string[]) =>
+        args[0] === 'merge-base' ? { ok: args[2] === was && holders.includes(args[3]), out: '', err: '', timedOut: false } : g.git(root, args);
+      const folder = folderOf();
+      fs.writeFileSync(path.join(folder, 'push-async.json'), JSON.stringify({ status: 'ok', sha: was, remote_sha: was }));
+      const { last } = runAutoPush({
+        root: '/repo', folder, cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false,
+        io: { git, stops: open, external: () => ({ held: 0 }), surface: () => null },
+      });
+      return { last, pushed: g.ran('push') };
+    };
+    expect(on([HEAD])).toMatchObject({ last: { status: 'blocked', reason: 'remote-rewritten' }, pushed: false });
+    expect(on([HEAD, REMOTE])).toMatchObject({ last: { status: 'ok' }, pushed: true });
+  });
+
   it('acceptance 2: a git surface stop before the fetch runs no fetch and no push', () => {
     const g = fakeGit();
     const folder = folderOf();
@@ -489,7 +507,10 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
       const cfg = { ...CFG, gates: { quick: ['npx vitest run --changed {base}'] }, baseGate: { commands: ['npm run check'] } };
       const ok = (out: string) => ({ ok: true, status: 0, out, err: '', timedOut: false });
       const no = { ok: false, status: 1, out: '', err: '', timedOut: false };
-      /** `was`: the last pushed tip in the state; `onRemote`: is it in the remote branch? The arguments of each gate run. */
+      /**
+       * `was`: the last pushed tip in the state; `onRemote`: is it in the remote branch and the base (in the base alone the
+       * remote was rewritten, a stop before the gate)? The arguments of each gate run.
+       */
       const argsWith = (was: string | null, onRemote = true) => {
         const { folder, go } = rounds(cfg);
         fs.writeFileSync(path.join(folder, 'push-async.json'), JSON.stringify({ status: 'ok', sha: was, remote_sha: was }));
@@ -498,7 +519,7 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
         const git = (root: string, args: string[]) => {
           if (args[0] === 'symbolic-ref') return ok('refs/heads/main');
           if (args[0] === 'rev-parse' && /^(HEAD|refs\/heads\/main)\^/.test(args[3])) return ok(M);
-          if (args[0] === 'merge-base') return args[3] === THEIRS && !onRemote ? no : ok('');
+          if (args[0] === 'merge-base') return onRemote ? ok('') : no;
           return g.git(root, args);
         };
         const ran: string[] = [];

@@ -64,8 +64,6 @@ const REQUIRES = Object.freeze({
   'push.ciWatchTimeoutMin': ['push.ciWatch=github'],
   // lib/ciWatch.js ciProofSetup, read by lib/gateEvidence.js ciProof: with push.ciProof off no workflow is asked about.
   'push.ciProofWorkflows': ['push.ciProof'],
-  // lib/prepushEvidence.js verdict: with push.ciProof off the local full gate is the proof and no pre-push record is read.
-  'push.prepushRequired': ['push.ciProof'],
   // lib/logic/merge.js migrFiles and lib/logic/select.js migrTens: no folder, no migration files and no blocks.
   'migrations.filePattern': ['migrations.folder'],
   'migrations.blockSize': ['migrations.folder'],

@@ -482,6 +482,12 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     fs.writeFileSync(p.env.QUEUE_CONFIG, JSON.stringify({ ...JSON.parse(config), gates: {} }));
     fs.writeFileSync(store, JSON.stringify({ version: 1, entries: [{ sha: next, kind: 'quick', writer: 'orchestrator', ok: false, exit: 1, clean: true, gates: [] }] }));
     expect((await p.hook('git push origin main'))?.permissionDecisionReason).toContain(`the quick gate run on ${next.slice(0, 7)} is red (cleared by`);
+    // PUSH-HOLDS-CUT-2: with a quick gate to clear it, it still asks with a commit on top.
+    fs.writeFileSync(p.env.QUEUE_CONFIG, JSON.stringify({ ...JSON.parse(config), gates: { quick: ['node -v'] } }));
+    fs.writeFileSync(path.join(p.dir, 'm.txt'), 'm\n');
+    p.g(['add', '--', 'm.txt']);
+    p.g(['commit', '-q', '-m', 'add m.txt', '-m', 'Queue: orchestrator']);
+    expect((await p.hook('git push origin main'))?.permissionDecisionReason).toContain(`the quick gate run at ${next.slice(0, 7)}, 1 commit(s) before the tip, is red`);
     fs.writeFileSync(p.env.QUEUE_CONFIG, config);
     fs.rmSync(store);
     // A key in the next commit: held by the secret scan alone.
@@ -492,6 +498,16 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(secret?.permissionDecision).toBe('ask');
     expect(secret?.permissionDecisionReason).toContain('k.txt:1');
     expect(secret?.permissionDecisionReason).not.toContain('full gate');
+    // PL-FINDING-480: an own commit holds only until a merge on top of it passed its gate, with push-check's words.
+    const own = project({ mode: 'per-merge' });
+    own.commit('own.txt', 'fix by hand', '');
+    const merged = own.queueMerge('A-1');
+    const held = (await own.hook('git push origin main'))?.permissionDecisionReason;
+    expect(held).toContain('1 commit not from the queue');
+    expect((await own.pushCheck()).out).toContain('BLOCKED (1 commit not from the queue');
+    fs.writeFileSync(path.join(own.data, 'base-health.json'), JSON.stringify({ current: { tip: merged, status: 'green' }, history: [] }));
+    expect(await own.hook('git push origin main')).toBeNull();
+    expect((await own.pushCheck()).out).toContain('Verdict: READY');
   }, 240_000);
   it('denies a queue agent a command that could forge gate evidence; the orchestrator and plain gate runs are free', async () => {
     const p = project({ minTasks: 1 });
@@ -748,6 +764,19 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     expect(quiet.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
     expect(quiet.out).not.toMatch(/git push|Next: push/);
     expect(JSON.parse((await p.pushCheck('--json')).out).batch.proof_push).toBeUndefined();
+    expect(quiet.out).toContain('CI proof branch: the next free name is');
+    // PUSH-HOLDS-CUT-2: with no pre-push run set up the missing full gate blocks nothing, so a push blocked by the base
+    // gets no line about a proof.
+    const config = fs.readFileSync(p.env.QUEUE_CONFIG, 'utf8');
+    const { prepush: _prepush, ...push } = JSON.parse(config).push;
+    fs.writeFileSync(p.env.QUEUE_CONFIG, JSON.stringify({ ...JSON.parse(config), push }));
+    const health = path.join(p.data, 'base-health.json');
+    fs.writeFileSync(health, JSON.stringify({ current: { tip, status: 'red' }, history: [] }));
+    const base = await p.pushCheck();
+    expect(base.out).toContain('Verdict: BLOCKED (base is red at');
+    expect(base.out).not.toContain('CI proof branch');
+    fs.rmSync(health);
+    fs.writeFileSync(p.env.QUEUE_CONFIG, config);
     ownerWord(p);
     const c = await p.pushCheck();
     expect(c.out).toContain('Verdict: BLOCKED (no green full gate recorded on');

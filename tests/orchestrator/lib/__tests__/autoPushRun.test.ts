@@ -409,6 +409,10 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
       undo();
       expect(stop(), `${name}, gone`).toBeNull();
     }
+    // PUSH-HOLDS-CUT-2: a red run on a commit the remote base has already is not in this push, so it holds nothing.
+    const old = store(entry('full', before, 1), entry('quick', before, 1));
+    expect(stop()).toBeNull();
+    old();
     // No full gate set up: the red quick run on the tip is red all the same.
     const undo = store(entry('quick', tip, 1));
     expect(stop(p.cfg)?.text).toContain(`the quick gate run on ${at(tip)} is red`);
