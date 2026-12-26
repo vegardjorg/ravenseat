@@ -1,25 +1,39 @@
-# Red team: what a careless user can do to Ravenseat
+# Red team: the claims, the experiments and what is left
 
-Ravenseat merges code that agents wrote into your repo. The questions people ask before they let it do that are about
-fear, not features: *can it lose my uncommitted work, can an agent fake a green result, can it push something I did not
-want?* This page answers them with tests you can run yourself, and says plainly where there is no good answer.
+Ravenseat merges code that agents wrote into your repo. *Can it lose my uncommitted work, can an agent fake a green
+result, can it push something I did not want?* This page answers with tests you can run yourself, and says where there
+is no good answer.
+
+The questions in plain language, each with the tests behind its answer, are in the [FAQ](faq.md). How the guards are
+built is in the [architecture](https://github.com/vegardjorg/ravenseat/blob/main/ARCHITECTURE.md), and what they do not promise in the
+[guide](guide.md#guarantees-and-limits).
+
+| Claim | Experiment | What is left |
+| --- | --- | --- |
+| A merge does not overwrite your uncommitted work (row 1) | `rt01-uncommitted-work`: a task is received and merged while you have changes of your own, then again with your own version of the same file, and with a staged change. Only the track's file lands, or the merge stops and your work is as it was | An agent runs with your user account, so this is about the merge, not a sandbox around the agent |
+| An agent cannot make its work green by saying so (row 6) | `queueGateEvidence`: a track reports green, and rows are forged in the time log. `receive` runs the gate itself. A gate command that writes to the evidence store makes the run red | Green is not correct. A gate is only as good as the checks you give it |
+| A queue agent does not push, and a forced push is refused (row RT-18) | `rt18-push-hook`: the real hook gets the push commands, in both shells. A track agent is refused, also for `main` | The guard reads the command, not the script a command runs. Branch protection on the remote is the boundary |
+
+[The map](#the-map) has every row, and [Limitations](#limitations) says what the tests cannot show. The result at the
+bottom is a dated report from one machine, not today's status.
+
+## Run it yourself
 
 ```bash
-npm run redteam          # the fast set: run locally before a push (the last step of the full gate)
-npm run redteam:all      # every red team file but the weekly ones (CI runs this on every push, Ubuntu and Windows)
+npm run redteam          # the fast set: the last step of the local full gate
+npm run redteam:all      # every red team file but the weekly ones (the CI run, Ubuntu and Windows)
 npm run redteam:weekly   # the slow niche files only (the weekly CI run, Ubuntu and Windows)
 npm run redteam:report   # every file, and rewrites the result section at the bottom of this page
 ```
 
 Which set runs where: the fast set (`ghCli`, `mergeTrackGaps`, `reviewGaps2`, `rt18-push-hook`, `rt23-board-guard`,
-`rt32-private-read`) runs locally before each push. Its one list is the `redteam` script in `package.json`. Every other
-red team file (the lab crash and concurrency scenarios and the heavy project scenarios) runs only in CI: per push
-through `redteam:all`, except the slow niche files named in `WEEKLY` in `scripts/red-team-run.mjs`, which run once a
-week through `redteam:weekly`. The files that guard lost work (`rt03-two-sessions`, `rt24-cold-restart`) stay per push. The guard checks that only read command text and start nothing (`agentGuardGaps`, `agentPushExec`,
+`rt32-private-read`) runs locally in the full gate and in `npm run prepush`, and in CI. Its one list is the `redteam`
+script in `package.json`. Every other red team file (the lab crash and concurrency scenarios and the heavy project
+scenarios) runs only in CI: through `redteam:all` on a push to `main` or a `batch/` branch and on every pull request
+(a push to `main` skips it when the same commit already passed on a `batch/` branch), except the slow niche files named in `WEEKLY` in `scripts/red-team-run.mjs`, which run once a
+week through `redteam:weekly`. The files that guard lost work (`rt03-two-sessions`, `rt24-cold-restart`) are not weekly: they stay in `redteam:all`. The guard checks that only read command text and start nothing (`agentGuardGaps`, `agentPushExec`,
 `agentPushExecAbbrev`, `ghCliRules`) live in `tests/orchestrator/lib/__tests__/` and run in the unit suite, so every
 test run has them.
-
-The questions in plain language, each with the tests behind its answer, are in the [FAQ](faq.md).
 
 ## How the tests are built
 
@@ -33,8 +47,8 @@ The questions in plain language, each with the tests behind its answer, are in t
   "nothing changed": a successful task should change the repo, and the scenario says what it may change.
 - **Every safety test has been red.** When a test is written, its guard is turned off for a moment and the test must
   fail. A safety test that has never failed proves little.
-- **Two kinds of work, both kept.** The scenarios here are regression tests: every finding stays fixed, in CI on every
-  push. New scenarios are written to find what nobody has thought of yet, mixing crashes, two sessions, git states and
+- **Two kinds of work, both kept.** The scenarios here are regression tests: every finding stays fixed, and CI runs them
+  again. New scenarios are written to find what nobody has thought of yet, mixing crashes, two sessions, git states and
   you working at the same time, at each larger change. A scenario that finds nothing still joins the suite.
 - **A known weakness is a test of what should happen, never a green "it is still broken".** It has its own
   reproduction, and a weakness that gets worse cannot hide behind a passing test.
@@ -44,7 +58,7 @@ The questions in plain language, each with the tests behind its answer, are in t
 | Status | Meaning |
 | --- | --- |
 | PASS | The behaviour you want is verified by a test |
-| FAIL | A guarantee is broken (none today) |
+| FAIL | A guarantee is broken (no row in the map has it) |
 | KNOWN LIMITATION | The weakness is documented, with a reproduction |
 | NOT VERIFIED | No good enough test yet |
 
@@ -382,13 +396,16 @@ What these tests cannot show, or show to be weak. Read this before you trust the
   contents of a script the agent runs, and an agent runs with your user account. See
   [guarantees and limits](guide.md#guarantees-and-limits).
 - **One machine.** The result below comes from one run on one machine. The same tests run in CI on Ubuntu and Windows,
-  in their own `redteam` job: on every push all but the weekly files (`npm run redteam:all`), and the weekly files once
-  a week (`npm run redteam:weekly`). Locally only the fast set runs, before a push and
-  on its own: `npm run redteam` is the last step of the full gate. `npm test` and `npm run
+  in jobs of their own: all but the weekly files (`npm run redteam:all`) on a push to `main` or a `batch/` branch and on
+  every pull request, and the weekly files once a week (`npm run redteam:weekly`). Locally only the fast set runs:
+  `npm run redteam` is the last step of the full gate. `npm test` and `npm run
   test:changed` leave them out (test:changed says which), and a run that names other files with them leaves them out
   too.
 
 ## Result
+
+This is the last recorded report, not today's result. Its first lines say when it ran, on which commit, and whether there
+were uncommitted changes. For today's code, look at the CI run of the commit you use, or run `npm run redteam:all`.
 
 <!-- redteam-result:start -->
 Generated by `npm run redteam:report`; do not edit by hand. Last run 2026-12-14 20:42 UTC on commit `6f78d769` (with uncommitted changes),

@@ -1,7 +1,36 @@
 # The board (`queue-board.mjs`)
 
-A local web board for the queue and the plan register. It reads the same JSON files as `ravenseat` and writes through
-the same functions (same lock, same validation, same undo), so the board and the chat never disagree.
+Back after lunch? Ask Claude what changed, or open **Since you left** on the board. Pick a delivery to see what passed.
+Open a waiting question to see what your answer would unblock.
+
+Say "Open the board" and it opens in your browser. A first round takes three stops:
+
+1. **See what happened.** Open **Decisions**. The [Since you left](#since-you-left) line stands at the top with what merged,
+   what is blocked and what it cost; **Expand** lists the events. It is hidden when nothing happened. In the chat: "What
+   changed while I was away?"
+2. **Answer one question.** Under the band is what waits on you, with a recommendation and the tasks the answer unlocks.
+   In the chat: "What's waiting on me?" You can take the answer back for a few seconds; then it is saved and the tasks
+   behind it are unblocked. The orchestrator picks it up the next time it runs, so with no Claude Code session open
+   nothing starts yet.
+3. **Check one delivery.** Click a merged task among the events to open its panel. **Verification** says verified (your
+   checks passed), audited (an agent reviewed it, but no check ran) or unverified (neither). In the chat: "Show me the
+   history of T-002."
+
+**Nothing there yet?** [Demo mode](#demo-mode) shows Pebble, a made-up project, with work in every column. Commands you copy
+from the demo run on your real project.
+
+**Old view, or stopped queue?** The board and the chat use the same files, and an open tab fetches them about every 15
+seconds and when you come back to it, so it can be a moment behind. A view that has stopped updating says so in a banner
+and pauses changes ([Stale data](#stale-data)). A queue that has stopped is something else: the board is up to date, and
+**Next up** over the columns says why nothing starts.
+
+Looking something up? [Keyboard shortcuts](#keyboard-shortcuts) · [Search](#structured-search) ·
+[Deep links](#deep-links-and-the-tab-title) · [A tour with pictures](#a-tour) · [Every part](#what-it-shows)
+
+## How it runs
+
+The board is a local web page for the queue and the plan register. It reads the same JSON files as `ravenseat` and writes
+through the same functions (same lock, same validation, same undo).
 
 The orchestration runs inside Claude Code, in the terminal or the desktop app, and you can follow and answer from your
 phone with Claude Code's Remote Control. The board is a companion, not a requirement: it shows the same project state
@@ -68,8 +97,8 @@ up the answer and unblocks the tasks.
 <p align="center"><img src="../../assets/screenshots/light-14-decisions.jpg" alt="The Decisions tab: open decisions with the recommendation as the main button" width="800"></p>
 
 **Decisions.** The same list as `/ravenseat:decide`,
-sorted by what each answer unlocks and grouped as Decide, Check, Approve and Unstick. The board opens on it when
-anything waits. The recommendation is the main button, an answer can be undone for 5 seconds, and j/k, Enter, 1-4 and
+sorted by what each answer unlocks and grouped as Decide, Check, Approve and Unstick. The board opens on the
+queue; the red count on the tab says when anything waits. The recommendation is the main button, an answer can be undone for 5 seconds, and j/k, Enter, 1-4 and
 u work from the keyboard.
 
 <p align="center"><img src="../../assets/screenshots/light-03-dependencies.jpg" alt="Dependency chains as a graph" width="800"></p>
@@ -725,24 +754,15 @@ taken out at once. `ravenseat board open --task <id>` opens the running board on
 
 ## Next step bar
 
-One row under the top bar, on every tab except Decisions, says what to do next. It shows the first of these that
-applies:
-
-1. Something waits on you: "A decision waits on you: <title>", the top card in the Decisions order, with "Recommended:
-   <label>" when the card has one, and **Open in Decisions**, which opens the room on that card. It shows no count:
-   "Waiting on you" stays the board's only counter.
-2. Otherwise the queue's next task (the same list as Next up): "Next: <id> <title>", or "When a slot frees up:
-   <id> <title>" when no slot is free, with **Open task**. When the queue is stopped it shows the stop text and how to
-   start it again.
-
-When none applies the row is not shown. The bar only reads and links: it never answers or changes anything, and
-Decisions stays the place to answer. It is redrawn only when its words change, so a refresh never moves the keyboard
-focus off its button, and it is not a live region.
+The board no longer has this bar: it repeated what two other places say. What waits on you is counted on **Decisions**, and
+**Next up** over the columns shows the next task, or why nothing starts and, when you stopped new tasks yourself, a
+**Resume** button.
 
 ## Since you left
 
-A band under the Decisions head: the window in words ("since 21:40 yesterday (9 h 20 min)"), five numbers (merged,
-recovered without you, blocked now, waiting on you, spend) and the latest ten events, newest first. A failure (a red
+A band under the Decisions head. Closed, it is one line with the numbers that are not zero. **Expand** shows the window
+in words ("since 21:40 yesterday (9 h 20 min)"), five numbers (merged, recovered without you, blocked now, waiting on
+you, spend) and the latest events, grouped by kind. A failure (a red
 gate, a red base, a conflict, red CI, a new blocker) says **Failed** in words; an event with a task links to its card.
 Hidden when nothing happened in the window; X hides it for the visit. The
 numbers come from `lib/awaySummary.js`, the same join `ravenseat since` prints.

@@ -1,8 +1,48 @@
 # Ravenseat Event Log Schema (`schema_v: 1`)
 
-Ravenseat appends one JSON object per line (JSONL / NDJSON) to `<dataFolder>/times.jsonl` (configurable via `timeLog` and rotated monthly when `history.rotateTimeLog` is `"monthly"`).
+This page is for a script that reads Ravenseat's time log. It says what each row means, which fields it has, and which
+rows you may add together. Ravenseat appends one JSON object per line (JSONL / NDJSON) to `<dataFolder>/times.jsonl`
+(`timeLog` sets another path).
 
-**Safety boundary:** The time log is for measurement, dashboards and audit trails only. Every track producer (in-chat agent, manual client, external launcher or cloud session) passes through `ravenseat receive`, the gate evidence store and `ravenseat merge`, which remain the binding safety boundary.
+To run a script when something happens in the queue, see [user hooks](queue/user-hooks.md) and
+[plugins](queue/plugins.md). For cost figures that are already added up, see [costs](costs.md) or run `ravenseat cost`.
+
+**Safety boundary:** The time log is for measurement, dashboards and audit trails only. Any agent can append to it, so a
+row proves nothing. Every track producer (in-chat agent, manual client, external launcher or cloud session) passes
+through `ravenseat receive`, the gate evidence store and `ravenseat merge`, which remain the binding safety boundary.
+
+---
+
+## Before you add rows together
+
+| You want | Read | How to add it up |
+|---|---|---|
+| The cost of a main session | `session` rows with the same `session_id` | Each `usd` is the total so far, not a new purchase. Add only the growth |
+| The cost of an agent | `done` rows with the same `agent_id` | With `cumulative: true` the row covers the agent's whole transcript so far. An agent that was continued has one per stop: use the last one |
+| The runs of a gate | `gate` rows | One row per run. `attempt` over 1 is a rerun |
+
+A made-up example, two readings of one session:
+
+```json
+{"schema_v":1,"time":"2026-01-15T09:00:00.000Z","event":"session","session_id":"S1","usd":1.5,"duration_s":600,"api_duration_s":300,"context_tokens":90000,"model":"m","five_hour_pct":10,"seven_day_pct":20,"orchestrator":true,"trigger":"statusline"}
+{"schema_v":1,"time":"2026-01-15T09:10:00.000Z","event":"session","session_id":"S1","usd":2.25,"duration_s":1200,"api_duration_s":560,"context_tokens":120000,"model":"m","five_hour_pct":11,"seven_day_pct":20,"orchestrator":true,"trigger":"statusline"}
+```
+
+The session has cost 2.25, not 3.75. The second row adds 0.75.
+
+Ravenseat's own rule (`counterStep` in `lib/eventStatistics.js`), per `session_id` in time order:
+
+- A reading above the highest one so far adds the difference.
+- A fall to 25 % of the highest or less means the counter started over: add the new value, and count on from there.
+- A smaller dip adds nothing, and the highest reading stands.
+
+`usd` is an estimate at list price, not an invoice. As far as is known, a session's total also includes the subagents it
+started, so do not add it to the cost of their `done` rows.
+
+**Older months.** With `history.rotateTimeLog` at `"monthly"` (the default), the first write of a new UTC month renames the
+file to `times-YYYY-MM.jsonl` and starts a new one; a second archive for the same month is `times-YYYY-MM.2.jsonl`. Read
+the archives first, oldest to newest, then the current file. A program that follows the file must handle the rename.
+`"off"` keeps one file.
 
 ---
 
@@ -25,6 +65,8 @@ Optional non-blocking sink: configure `events.onEventCommand` (argv `string[]`, 
 ---
 
 ## Event Types
+
+The tables list the key fields, not every field a row can have. `?` marks one that is left out when there is no value.
 
 ### Track & Lifecycle Events
 
@@ -59,7 +101,7 @@ Optional non-blocking sink: configure `events.onEventCommand` (argv `string[]`, 
 | `queue-idle` | `since`, `duration_s` | The queue transitions from active to idle (`lib/eventRows.js queueSessionStep`). |
 | `runTick` | `received`, `merged`, `filled`, `waiting_on_owner`, `exit_code` | `ravenseat run --once` finishes a stateless headless tick (`lib/supervisor.js runTickRow`). |
 | `compact` | `scope`, `session_id?`, `orchestrator?`, `agent_id?`, `agent_type?`, `track?`, `compactions?` | Main session or track context compaction occurs (`lib/timeLogRows.js sessionCompactRow` / `trackCompactRows`). |
-| `session` | `session_id`, `usd`, `duration_s`, `api_duration_s`, `context_tokens`, `model`, `five_hour_pct`, `seven_day_pct`, `orchestrator`, `trigger` | Cumulative main-session cost checkpoint (`lib/eventRows.js sessionRow`). |
+| `session` | `session_id`, `usd`, `duration_s`, `api_duration_s`, `context_tokens`, `model`, `five_hour_pct`, `seven_day_pct`, `orchestrator`, `trigger`, `tokens?`, `own_usd?`, `cost_by_kind?`, `model_turns?`, `cache_expiry?`, `cache_expiry_usd?`, `active_s?`, `cache_read_after_5m?`, `pulse?`, `usage_at?` | Cumulative main-session cost checkpoint (`lib/eventRows.js sessionRow`): when the cost grew by $0.50 or more, when it grew at all and the last row is 10 minutes old, when it fell, and at a compaction and the session's end. The optional fields come from the session's own transcript, without its subagents. See [Before you add rows together](#before-you-add-rows-together). |
 | `guard-deny` | `wave`, `track`, `guard`, `rule`, `agent_type`, `agent_id?`, `package?`, `ms?` | A guard hook denies an action (`lib/guardLog.js row`; never logs raw commands or secrets). `ms`: the hook's run time in whole milliseconds. |
 | `guard-ask` | `wave`, `track`, `guard`, `rule`, `agent_type`, `agent_id?`, `package?`, `ms?` | A guard hook asks the owner (`lib/guardLog.js row`). |
 | `guard-log` | `wave`, `track`, `guard`, `rule`, `agent_type`, `agent_id?`, `ms?` | An allowed secret-read decision is logged (`lib/guardLog.js row`). |

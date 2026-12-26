@@ -7,6 +7,12 @@ safety boundary: `receive`, the gates and `merge` check every delivery, whoever 
 
 Read [Check your provider's terms first](#check-your-providers-terms-first) before you set any of this up.
 
+**One command is one round.** `ravenseat run --once` does what it can now and exits. Nothing here keeps the queue going by itself:
+your scheduler starts the next round, your launcher starts the agents, and you answer the questions.
+
+- [Try one round without starting anything](#try-one-round-without-starting-anything)
+- [Who does what](#who-does-what)
+- [What each piece needs, sends and changes](#what-each-piece-needs-sends-and-changes)
 - [Check your provider's terms first](#check-your-providers-terms-first)
 - [Argv-only commands](#argv-only-commands)
 - [Start tracks with your own program: tracks.launch](#start-tracks-with-your-own-program-trackslaunch)
@@ -18,6 +24,64 @@ Read [Check your provider's terms first](#check-your-providers-terms-first) befo
 - [Send events to another system: events.onEventCommand](#send-events-to-another-system-eventsoneventcommand)
 - [Ask an outside source for capacity: capacity.providerCommand](#ask-an-outside-source-for-capacity-capacityprovidercommand)
 - [Usage limits: usageLimit.pause and usageLimit.scope](#usage-limits-usagelimitpause-and-usagelimitscope)
+- [Scheduler recipes](#scheduler-recipes)
+
+## Try one round without starting anything
+
+In the project folder:
+
+```text
+ravenseat run --once --dry-run --json
+```
+
+It receives, merges and starts nothing. It holds the tick lock while it runs and writes one `runTick` row to the time log,
+which also goes to your event command if you have set one. Read the answer like this:
+
+| In the answer | Meaning |
+|---|---|
+| `received` | the finished deliveries that a real round would receive |
+| `merged` | empty, unless you add `--auto-merge`: then the tasks a real round would try to merge |
+| `filled` | always 0 in a dry run. It does not say what would start: `ravenseat next` does |
+| `waiting_on_owner` | the questions and proposals that wait for you |
+| `exit_code` | what your scheduler would see, see [the table](#one-tick-from-a-scheduler-run---once) |
+
+Exit 18 means that an orchestrator session was active in the last 30 minutes. The round then did nothing: try again later.
+
+`ravenseat` is on PATH only inside Claude Code. The `terminal` row of `ravenseat doctor` shows the full line for your own terminal and
+for a scheduler.
+
+## Who does what
+
+| Step | Who | Can it use the model? |
+|---|---|---|
+| start the next round | your scheduler. Without one, nothing happens after the first round | no |
+| receive a delivery and run the gates | the round | not by itself. Your own gate commands and hooks do what you wrote in them |
+| merge | the round, only with [`--auto-merge`](#merging-unattended---auto-merge); else you, with `ravenseat merge <id>` | not by itself |
+| pick tasks for the free slots | the round | no |
+| start the agent for a task | [your launcher](#start-tracks-with-your-own-program-trackslaunch) | **yes: this is where the cost is** |
+| answer a question, accept a proposal | you, on the board or with `ravenseat decide`. The round exits 14 when only that is left | no |
+| push | not the round itself. With `push.mode` `per-merge`, each merge also starts a push in the background | no |
+
+**A round without a launcher starts no agent.** It still marks tasks as running and prints the lines an orchestrator session would start
+them from, and in a scheduled round nobody reads those. The same goes for `--no-launch`. So set `tracks.launch` before you schedule rounds, or
+run them only while the queue is drained, to receive what is finished.
+
+**Stop new starts** with `ravenseat pause --drain`: later rounds still receive, and running agents go on. `ravenseat resume` without an id
+lifts it. To end it all, also turn off the timer in your scheduler: Ravenseat did not make it and does not remove it.
+
+## What each piece needs, sends and changes
+
+All are off until you set them, and each is turned off by setting its field back to `null` in `queue.config.json`. That stops the next call, not
+one that already runs. Ravenseat's tests cover its own side of each piece, with small test programs. Your program, and the service behind it, are
+yours to test. After a change, `ravenseat doctor` names a command that is not a valid list.
+
+| Piece | Needs | What your program gets, and can change | First check |
+|---|---|---|---|
+| [`tracks.launch`](#start-tracks-with-your-own-program-trackslaunch) | a program that starts an agent and exits within the time limit | the launch file: task, model, worktree and the path of the mission. The agent it starts sends code to its own provider and commits on the task's branch, without Claude Code's agent guards | set it, then `ravenseat start <id>` on one small task, and look for the `LAUNCHED` line |
+| [`run --once`](#one-tick-from-a-scheduler-run---once) | a scheduler on a machine that is on | receives, fills and, when asked, merges on this machine. Turned off in the scheduler | the dry run above |
+| [`merge.hooks`](#commands-at-merge-steps-mergehooks) | a program per step | the task's id, the commits and a JSON payload. It can hold a merge, never pass a gate | the next merge of a small task |
+| [`events.onEventCommand`](#send-events-to-another-system-eventsoneventcommand) | a program that reads lines on stdin | rows from the time log. They can hold task ids and reasons, so think before you send them on. Its answer changes nothing | a `filter` with `runTick` and the dry run above, which writes one such row |
+| [`capacity.providerCommand`](#ask-an-outside-source-for-capacity-capacityprovidercommand) | a program that prints one JSON object | the client's name and the running tracks. It can only lower the number of starts | let it answer with a `note` and run `ravenseat fill` (it can start tasks): the note is on the line `Capacity provider: ...` |
 
 ## Check your provider's terms first
 
@@ -134,7 +198,7 @@ task is left running with nothing behind it.
 follows the mission in `RAVENSEAT_PROMPT_FILE` and writes its report to `RAVENSEAT_REPORT_FILE`. Then `receive`, the
 gates and `merge` check it like any other track.
 
-A minimal launcher sketch, with a placeholder `my-agent` for the client you use:
+A minimal launcher sketch. It is a skeleton: `my-agent` and its `--prompt-file` stand for the client you use, so it does not run as it is:
 
 ```js
 // tools/launch-track.mjs
@@ -156,7 +220,7 @@ That is why an unattended tick does not merge while `tracks.launch` is on, nor a
 
 ## One tick from a scheduler: run --once
 
-`ravenseat run --once` runs one bounded round and exits: pulse, receive finished deliveries, merge if asked, fill
+`ravenseat run --once` runs one bounded round and exits: receive finished deliveries, merge if asked, fill
 free slots (through `tracks.launch` when it is set). An outside scheduler calls it every few minutes.
 
 ```text
@@ -186,52 +250,10 @@ exits 14, so you look first. On a drained queue (`ravenseat pause --drain`) the 
 | `18` | Another orchestrator is active (it pulsed within `--live-min` minutes); the tick did nothing | Nothing; the next tick tries again |
 | `1` | Error, or another tick holds the lock | Log it; the next tick tries again |
 
-A cron line for a nightly window on your own server (Linux or macOS):
-
-```text
-*/10 1-6 * * *  cd /srv/myproject && ravenseat run --once --json >> /var/log/ravenseat-tick.log 2>&1
-```
-
-A systemd timer:
-
-```ini
-# /etc/systemd/system/ravenseat-tick.service
-[Unit]
-Description=Ravenseat queue tick
-
-[Service]
-Type=oneshot
-WorkingDirectory=/srv/myproject
-ExecStart=/usr/bin/env ravenseat run --once --json
-SuccessExitStatus=3 14 18
-
-# /etc/systemd/system/ravenseat-tick.timer
-[Unit]
-Description=Ravenseat queue tick every 10 minutes
-
-[Timer]
-OnCalendar=*:0/10
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-```
-
-Windows Task Scheduler (from a terminal in the project folder; point `/tr` at a small script that runs the command in
-the project folder):
-
-```text
-schtasks /create /tn "Ravenseat tick" /sc minute /mo 10 /tr "C:\tools\ravenseat-tick.cmd"
-```
-
-```text
-:: C:\tools\ravenseat-tick.cmd
-cd /d C:\work\myproject
-ravenseat run --once --json >> C:\work\ravenseat-tick.log 2>&1
-```
-
 Each tick costs no tokens by itself. Tokens are used by the tracks it starts, so the same budget and slot limits apply
 as in a session.
+
+Lines for cron, systemd and Windows Task Scheduler are in [Scheduler recipes](#scheduler-recipes) at the end.
 
 ## Merging unattended: --auto-merge
 
@@ -387,3 +409,53 @@ The launcher then does not start work on that account before `until`. It can sta
 client the work may properly run on, such as a local model. A limit of the orchestrator session, or of a track whose
 launcher named no account, still pauses the whole queue. Do not use this to share accounts or to move work between
 accounts to get past their limits; see [Check your provider's terms first](#check-your-providers-terms-first).
+
+## Scheduler recipes
+
+Each of these starts one round every 10 minutes while the machine is on. Try the [dry run](#try-one-round-without-starting-anything) from the
+same user and folder first. Where `ravenseat` is not on PATH, use the full line from the `terminal` row of `ravenseat doctor`; it changes
+when the plugin is updated.
+
+A cron line for a nightly window on your own server (Linux or macOS). To stop it, remove the line with `crontab -e`:
+
+```text
+*/10 1-6 * * *  cd /srv/myproject && ravenseat run --once --json >> /var/log/ravenseat-tick.log 2>&1
+```
+
+A systemd timer. To stop it: `systemctl disable --now ravenseat-tick.timer`:
+
+```ini
+# /etc/systemd/system/ravenseat-tick.service
+[Unit]
+Description=Ravenseat queue tick
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/myproject
+ExecStart=/usr/bin/env ravenseat run --once --json
+SuccessExitStatus=3 14 18
+
+# /etc/systemd/system/ravenseat-tick.timer
+[Unit]
+Description=Ravenseat queue tick every 10 minutes
+
+[Timer]
+OnCalendar=*:0/10
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Windows Task Scheduler (from a terminal in the project folder; point `/tr` at a small script that runs the command in
+the project folder). To stop it: `schtasks /delete /tn "Ravenseat tick"`:
+
+```text
+schtasks /create /tn "Ravenseat tick" /sc minute /mo 10 /tr "C:\tools\ravenseat-tick.cmd"
+```
+
+```text
+:: C:\tools\ravenseat-tick.cmd
+cd /d C:\work\myproject
+ravenseat run --once --json >> C:\work\ravenseat-tick.log 2>&1
+```

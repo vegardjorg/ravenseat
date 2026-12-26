@@ -1,11 +1,53 @@
 # Orchestration: how the pieces work together
 
+This page says how a round runs, from the first task to the merge, and where the state is when it stops. For each limit
+and guard, see [limits and safety](queue/limits-and-safety.md); for what a green check means,
+[checks and gates](queue/checks-and-gates.md#what-green-means); for why it is built this way, the
+[architecture](https://github.com/vegardjorg/ravenseat/blob/main/ARCHITECTURE.md).
+
 One Claude Code chat is the **orchestrator**. It does not write product code. It fills the queue, starts track
 agents, receives their results, sends them to review, merges, and asks the owner the questions only the owner can
 answer. Each **track** is a subagent (`track` for K and U, `track-d` for D and D+) in its own git worktree, on its own
 branch (`queue/<ID>`), with a self-contained mission file.
 
 <p align="center"><img src="../../assets/infographics/task-flow.webp" alt="Pick the next task, a fresh agent builds it in an isolated worktree, checks run. Passing work is merged and the next task starts. Failing work gets a fix attempt by a fresh agent; if it is still blocked, it becomes your decision while independent tasks continue" width="800"></p>
+
+## Where the work stands when it stops
+
+Each step leaves its state on disk, so a new chat can go on from it. `<dataFolder>` is `scripts/.queue` by default.
+
+| What happened | Who holds the files | What can still run | Where to read it, and the way on |
+|---|---|---|---|
+| **Normal delivery.** The agent is done, and the task waits for receive, review or merge | The task. With no agent working on it, it holds only the files its branch changes | Every task that needs other files | `ravenseat info <id>`, and `track-result.md` for the report. Next: `ravenseat receive <id>`, then `ravenseat merge <id>` |
+| **Owner decision.** A task waits for your answer | A task that has not started holds none | Everything that does not wait for the same answer | `ravenseat decide`. The answer goes in `queue.json` |
+| **Lost context.** The chat was compacted, closed or replaced | The running tasks, as before | The queue is as it was; an agent whose session ended must be continued | `ravenseat show`, then [Adopting running tracks](#adopting-running-tracks-cheap-rotation) |
+| **Interrupted merge.** The process died or was stopped | The task, still in review unless it was already marked done | Other tracks. The next merge takes over a dead lock | `merge-state-<id>.json`. Next: `ravenseat merge <id> --resume` ([every kind of cut-off](#what-happens-when-it-is-cut-off)) |
+| **Red base branch.** A merge made the checks fail | The fix task, once it starts | Running tracks. Other merges wait | `base-health.json`, and the `BASE` line in `ravenseat show` ([the base gate](#the-base-gate-a-red-base-stops-the-merges)) |
+
+One task, first when it goes well: `fill` writes `prompt-<ID>.md` and marks the task running. The agent commits on its
+own branch and writes `track-result.md`. `receive` checks the commit and saves the result in `gate_check` on the task.
+`merge` puts it in the base branch and marks it done.
+
+If the check at `receive` is red, nothing is merged: a fix round continues on the same branch. If the process dies in the
+middle of `merge`, `ravenseat merge <id> --resume` reads which steps are done and runs only the rest.
+
+**Four kinds of standing still.** They look alike in a list, but only some of them give a slot back:
+
+- **Waiting:** the task has not started. It waits for another task, a file, an answer or a free slot, and takes no slot.
+- **Parked:** you set it aside with `ravenseat park <id>`. It takes no slot, and nothing starts it before
+  `ravenseat continue <id>`.
+- **Needs a new look:** the task has waited a while, or an agent proposed it. `fill` skips it until the
+  [intake triage](#intake-triage) has said whether it still holds.
+- **In review:** it takes a slot while something works on it, such as a receive, a merge, a reviewer or a fix round. When it
+  only waits, the slot is free for another task (`limits.reviewTakesSlot`). `limits.maxReview` still counts it.
+
+**What runs without your word.** These three are separate, and all are off by default:
+
+| Setting | Default | What it opens for |
+|---|---|---|
+| `autonomy.transitions` | `off` | `pulse-check` may take fixed steps by itself, such as receiving a finished delivery |
+| `tracks.autoMerge` | `false` | Automatic merges may take tasks that a launcher started outside the chat |
+| `push.mode` | `owner` | With `threshold`, the orchestrator may push when `ravenseat push-check` says READY or LARGE |
 
 ## The loop
 
@@ -52,7 +94,7 @@ branch (`queue/<ID>`), with a self-contained mission file.
 A scheduled or looped pulse (for example a prompt that runs every 30 minutes overnight) runs ONE command per tick:
 `ravenseat pulse-check --agent --session "<session>" --scratchpad <dir>`. It is read-only apart from the orchestrator
 marker (the same update `orchestrator pulse` makes) and its shown-lines memory, and never starts, receives or merges
-anything. `--agent` is for a model's prompt: `ACTION` exits 0 there, so a tick with work is not shown as a failed call;
+anything unless you turned on the automatic steps (`autonomy.transitions`, off by default). `--agent` is for a model's prompt: `ACTION` exits 0 there, so a tick with work is not shown as a failed call;
 the status is always the first line. A script leaves `--agent` out and keeps exit 13 on `ACTION`.
 
 - `SILENT` (one line, exit 0): nothing needs the orchestrator. Answer with one line and stop: no status text, no other
@@ -355,6 +397,10 @@ every 2 days, and it stops nothing.
 
 ## Why it is cheap (context discipline)
 
+Tracks, reviewers and helpers use the model, and so does every reply from the orchestrator. The commands themselves do
+not: `ravenseat wait`, the gates, the git merge and `pulse-check` are plain scripts. They use tokens only when a model
+starts one or reads its answer.
+
 Every turn re-reads the whole conversation, mostly from the prompt cache. Cost therefore grows with turns times
 context size. The system keeps both small:
 
@@ -454,11 +500,18 @@ context size. The system keeps both small:
   On an internal error (a module that does not load, a rule that throws) the guard fails open, except for a forced
   push, a branch delete and `--mirror`: those are denied by a coarse fallback rule with no dependencies
   (`lib/pushGuardFallback.js`), since no deny list in the settings stands behind the guard.
-  When the guard process itself fails (cannot start, crashes, times out after 10 s, prints invalid output), Claude Code
-  refuses the call: the push guard and the write guard carry `"onFailure": "block"` (Claude Code v2.1.295+). Since
-  v2.1.329 a call from Code Mode would otherwise run after such a failure. `guards.onHookFailure` `allow` writes
-  `"continue"` instead in a vendored install; the plugin's `hooks/hooks.json` always blocks, and doctor says so. The
-  read guard and the measurement hooks never block on a failure.
+  **When a guard process itself fails** (cannot start, crashes, prints invalid output, or passes the hook's 30 s limit in
+  `hooks/hooks.json`), `onFailure` decides (Claude Code v2.1.295+; since v2.1.329 a call from Code Mode would otherwise
+  run after such a failure). In a plugin install the push, write and read guards all carry `"onFailure": "block"`, so the
+  call is refused. In a vendored install setup writes `guards.onHookFailure` on the push and write guards: `allow` (the
+  default) gives `"continue"`, so the call runs, and `block` refuses it. The read guard gets `"block"` in both, whatever
+  the setting says, since a private file (`privatePaths`) must not reach an agent because the guard broke. The other
+  hooks, such as the measurement hooks (most have a 10 s limit), never block on a failure.
+  **When a guard runs but is slow or hits an error of its own**, it answers itself. Each of the three has 25 s, inside
+  the 30 s. When its time runs out, the push guard asks, or denies a queue agent; on an error of its own it lets the call
+  run, except a forced push, a branch delete and `--mirror`, which it denies. The read guard denies as long as its `privatePaths`
+  decision is open; after that only the reading rules are left, and the read runs. The write guard follows
+  `guards.onHookFailure`, also in a plugin install: with `allow` the write runs, with `block` it is denied.
   **Known limits:** the guard catches the usual ways of writing a command, not every way. It does not see inside a script
   file (`bash x.sh`) or code that builds the command at run time (`node -e`), and the agents run as the same OS user, so
   it is no security boundary. A queue agent's `ravenseat add` is judged by the branch the hook sees: a track that reached the main
@@ -813,6 +866,21 @@ minutes instead of after a long full run. Only a green precheck goes on to the f
   first error lines; then a final line. Exit 0 green, 1 red, 3 timeout, 2 setup error (for example the base branch was
   not found; `--base <ref>` picks another ref). `--json` gives the same as one JSON object (`ok`, `status`,
   `stoppedAt`, `base`, `changed`, `totalSec`, `checks`). The logic lives in `lib/gatePrecheck.js`.
+
+### When an earlier run is reused
+
+A green result does not always mean that a new run was made. What green tells you is in
+[checks and gates](queue/checks-and-gates.md#what-green-means); these are the cases where an earlier run counts:
+
+- **At receive.** A green entry in the [gate evidence](#the-gate-evidence-what-a-push-and-a-merge-trust) for exactly this
+  commit, with the same gate commands and setup, is used again. A new commit gets a new run.
+- **At merge.** The quick gates are not run again when the merge commit has the same files as the tip that was green, or
+  when the merge is clean and the base has changed none of the track's files and no shared setup file (such as
+  `package.json`) since. In the second case the merge commit itself has not been tested, so the base branch is recorded
+  as unverified, not green. The gate or CI run before a push covers it. The next merge then runs its gates again.
+- **At the base gate.** The skip rule below: the merge commit has exactly the tree of the tested tip.
+
+The output names the reuse. The `Would reuse` line in `ravenseat gates --health` is something else: it only measures.
 
 ## The base gate (a red base stops the merges)
 
@@ -1198,9 +1266,16 @@ entry holds the class, the area and its one sentence, never an excerpt. A built 
 
 Each entry has a `measures` object. For a gate with a command, Ravenseat fills it when it shows the registry, from the
 gate rows: runs since it was built, red runs, "caught N times since built" and the last red. It is never written back,
-so the file does not change on every run. Later measures fit in the same object without a new format. One idea is a
-sabotage test: break the guarded code on purpose in a throwaway worktree and record whether the guard CATCHES it,
-catches it PARTIAL(ly) or is BLIND to it. That is not built.
+so the file does not change on every run. Later measures fit in the same object without a new format.
+
+`ravenseat guards prove G-<n>` tests a guard on purpose (`lib/guardProve.js`). It works for a gate guard with a command.
+It copies HEAD to a throwaway folder, runs the guard's command there unbroken (it must be green), breaks the guarded
+code and runs it again. The break is the gate task's own fix undone, or else the patch the registry entry names in
+`sabotage.patch`; with neither, nothing runs. The answer is CATCHES (red with the break), PARTIAL (red, but a check named
+in `sabotage.expect` did not show) or BLIND (still green). Those three are recorded in the time log, never in the
+registry file, and a BLIND guard gets a card on the Checks tab. A run that proves nothing says why: NO_SABOTAGE,
+RED_BASE, TIMEOUT or ERROR. Each command run has 10 minutes; `--budget <seconds>` changes that. It runs only when
+asked: running it by itself after a gate task merges is not built.
 
 The board's Checks tab shows both: a Guards section and the open Repeated failures ([the Checks tab](checks.md#the-guard-registry-and-repeated-failures)).
 `ravenseat gates --health` ends with the last inspection state (read-only).
@@ -1327,9 +1402,9 @@ error. With `approvals.dialog` off (the default) the push is held in text instea
 exactly this commit and these findings (no code when they are too many to show). When you answer in the chat, after that,
 that it is a false alarm, the orchestrator runs the same push again with `# reading: <the code> / <your line>` at its end,
 and it goes on. A new commit or finding has another code and is held again; an agent's or a track's word never counts. The whole scan has 6 s (`DEADLINE_MS` in
-`lib/secretScan.js`), below the push guard hook's own 10 s, and no git or gitleaks call gets more than is left of it
+`lib/secretScan.js`), below the push guard's own 25 s and the hook's 30 s limit, and no git or gitleaks call gets more than is left of it
 (`secretScan.timeoutMs` is the limit per call within that), so a slow scan asks instead of being killed with the hook,
-which would let the push through without a question. A first push (no remote ref) scans the branch minus what the remote
+which would refuse the push with no reason, or let it through in a vendored install with `guards.onHookFailure` `allow`. A first push (no remote ref) scans the branch minus what the remote
 has on other branches.
 `secretScan.enabled: false` turns it off. With the batch question, both are asked in one dialog.
 **The same scan at receive** (off by default: `secretScan.atReceive`). On, `receive` scans the track's own commits (`<baseBranch>..<branch>`) with the same patterns,

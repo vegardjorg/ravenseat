@@ -1,9 +1,19 @@
 # Guide
 
-Install options, lite mode in detail, the first run in full mode, daily use, how the loop works, cloud sessions, the
-board's detail panel and settings, the full safety baseline, guarantees and limits, and what is not included. The
-[README](https://github.com/vegardjorg/ravenseat/blob/main/README.md) has the short version and links here. What full mode adds and why: [full mode](full-mode.md). New to Ravenseat?
-[Start here](start-here.md): the one-minute version, a setup checklist, the top 10 stuck points and how to report a bug.
+Pick one bug you can reproduce. Tell Claude what should change and what should stay the same. When the work comes back,
+ask which check ran and which commit passed it. [Start here](start-here.md#your-first-task) takes you through that first
+task, one message at a time.
+
+Where are you?
+
+- **Installing in a project of your own:** [Install](#install), then type `/ravenseat:setup` yourself.
+- **In a repository you share with others:** choose who gets the plugin in [Which scope?](#which-scope), and see which files
+  still belong in git in [In git or local?](#in-git-or-local)
+- **Back for another day of work:** [Daily use](#daily-use), and [how a new chat takes over](#pick-it-up-in-a-new-chat).
+
+Looking something up? [How it works](#how-it-works) · [Cloud sessions](#cloud-sessions) ·
+[Guarantees and limits](#guarantees-and-limits) · [Not included](#not-included) · [Full mode](full-mode.md) ·
+[Commands](commands.md) · [README](https://github.com/vegardjorg/ravenseat/blob/main/README.md)
 
 ## What it solves
 
@@ -16,7 +26,7 @@ instead, and the part that does it.
 | The long chat is the memory | It grows to hundreds of thousands of tokens, every turn pays for all of it, and a compaction keeps a summary, not the plan | Each task gets a **fresh agent** and a short mission; the main chat compacts at 300k and reloads the queue from files (about 6 turns back to work, against 17 from a handover note) | [Missions](mission-template.md), [compaction](costs.md) |
 | The plan lives in a chat that ends | Close it, crash, or start a second chat, and the plan is gone or split in two | The queue, each task, the plan register and accepted design choices are **plain files** in your repo | `queue.json`, [plan register](plan-register.md), [catalog](catalog.md) |
 | Two chats, one checkout | They edit the same files and undo each other | Each task has its **own worktree and branch**; merges go one at a time | [Worktrees and merge order](orchestration.md) |
-| "Tests passed," says the agent | You take its word, or check every run yourself | Ravenseat **runs your checks itself** on the exact commit, and only that record opens a merge | [Gates](queue.md), [guarantees](#guarantees-and-limits) |
+| "Tests passed," says the agent | You take its word, or check every run yourself | Ravenseat **runs your checks itself** on the exact commit and goes by that record; a merge with no check behind it is marked **audited** or **unverified** | [Gates](queue.md), [guarantees](#guarantees-and-limits) |
 | Rules in `CLAUDE.md` hold most of the time | Now and then an agent pushes, edits its own config or skips a test | The rules that matter are **enforced by code**: agents cannot push, write control files or mark their own work tested | [Guards](#safety-baseline-in-full), [red team tests](https://github.com/vegardjorg/ravenseat/blob/main/plugin/docs/redteam.md) |
 | You are asked about everything, or about nothing | Small things interrupt you, big things are decided silently | Only what **needs a person** reaches you, with a recommendation and the work it blocks; each delivery lists what the agent assumed | [Decisions](board.md#a-tour) |
 | A red run is your evening | You debug each failure by hand | A **fresh agent** gets the findings and fixes it; still blocked, it becomes one decision while other tasks go on | [Fix rounds](orchestration.md) |
@@ -138,6 +148,7 @@ Then open your own project and type `/ravenseat:setup` yourself; Claude cannot s
 - asks before it changes `CLAUDE.md` or `.claude/settings.json`;
 - fills in your checks (type check, lint, tests) and your project's areas with you;
 - creates the empty queue and runs a short smoke test;
+- commits the setup files locally and never pushes;
 - offers to turn your existing notes, TODOs and issues into plan entries and tasks.
 
 The plugin's hooks do nothing in projects without a `queue.config.json`, so it is safe to keep installed.
@@ -167,7 +178,16 @@ git repository with at least one commit (the agents work in git worktrees). For 
 
 ### In git or local?
 
-Setup asks nothing about this: it writes the files, and you decide what to commit. The agents work in git worktrees,
+Two choices are called Local, and neither keeps every file out of git:
+
+- **`--scope local` when you install** decides who gets the plugin. It writes to `.claude/settings.local.json`.
+- **The Local answer in `/ravenseat:setup`** moves two things to personal files: the `@CLAUDE.queue.md` line goes to
+  `CLAUDE.local.md`, and the recommended settings to `.claude/settings.local.json`. `queue.config.json`,
+  `docs/queue/`, `CLAUDE.queue.md` and `.gitignore` are still project files, and setup commits them.
+
+`/ravenseat:setup` ends with a local commit of `queue.config.json`, `docs/queue/`,
+`CLAUDE.queue.md` and `.gitignore`, plus `CLAUDE.md` and `.claude/settings.json` when it changed them; the command
+`ravenseat setup` on its own writes the files and commits nothing. What you keep in git after that is your choice. The agents work in git worktrees,
 so a git-ignored file is not in a worktree; the table says what then happens.
 
 | File or folder | Must be in git | May be local | What happens if it is local |
@@ -240,8 +260,8 @@ To keep everything local, git-ignore the folder's contents but keep the guard re
 
 1. **Install** (above).
 2. **Set up the project:** open your project and run `/ravenseat:setup` (it asks first), or do it by hand with
-   `ravenseat setup --settings` and `ravenseat init --full` (the config, the docs, the recommended settings and the empty queue). Commit
-   what they wrote: a task that owns an uncommitted file is held back.
+   `ravenseat setup --settings` and `ravenseat init --full` (the config, the docs, the recommended settings and the empty queue). By hand, commit
+   what they wrote (`/ravenseat:setup` does that itself): a task that owns an uncommitted file is held back.
 3. **Add a task:** say "add to the queue: <what you want done>", or write a JSON file and run `ravenseat add --file task.json`.
 4. **Start the queue:** `/ravenseat:queue`. It shows the state and asks before it starts any agent.
 5. **Open the board:** `/ravenseat:board` opens the local board in your browser. Answer questions in Decisions (the tab at the top shows how many wait); an empty queue
@@ -267,6 +287,19 @@ Claude offers to queue it. The slash commands below are the explicit way to do t
    `ravenseat push-check` counts the merged tasks since the last push and says READY, NOT YET, BLOCKED or LARGE; with
    `push.mode: "threshold"` the orchestrator pushes by itself when the batch is ready (see
    [Batch push](orchestration.md#batch-push-the-push-threshold)).
+
+### Pick it up in a new chat
+
+Close the old chat, open a new one in the same project and say "Take over the queue" (or run `/ravenseat:queue`). Claude reads
+the queue, the branches and the deliveries from disk, tells you what is delivered, what can start and what waits on you,
+and asks before it starts anything. Tracks that were delivered or left running are taken over, not started again.
+
+To look without starting: "What's in the queue?", "Show me T-002" for one task, or "What changed while I was away?". What
+comes back is what was written down: tasks, questions, plans, saved decisions and the owner's rules
+(`ravenseat handover show`). Something you only said in the old chat is not among them. Let one chat run the queue at a
+time.
+
+### More ways to work
 
 Other skills: `/ravenseat:pick` to take one task and do it yourself in the current chat, `/ravenseat:parallel-wave` for the full
 orchestration rules, and `/ravenseat:start` to open a session cheaply before you paste a task (it only answers "ready";
@@ -602,9 +635,11 @@ Removing some assertions while one remains is not named. What the red team tests
 
 This is the queue system only. My own project has more around it, which was too project-specific to include. You
 will want your own versions of these:
-- **Screenshots and visual checks.** Tasks can carry the label `visual` and land on a manual QA list (`ravenseat qa`), but
-  nothing takes screenshots. Either write a small script of your own that opens the app in a headless browser and
-  saves screenshots, or use an end-to-end test tool such as Playwright, which can click through flows and take
-  screenshots at the same time.
+- **A judgement of how a page looks.** Tasks can carry the label `visual` and land on a manual QA list (`ravenseat qa`).
+  The bundled plugin [`page-shots`](queue/plugins.md#before-and-after-pictures) takes a picture of each page you name
+  before and after a task that changed UI files. It is off until you enable it, and it needs the page addresses, the
+  command that starts your app, and Playwright with its browsers in your project. It does not compare the pictures or
+  stop a merge: a person still looks at them. To click through flows, write your own Playwright tests; the
+  [`playwright-check`](queue/plugins.md#playwright-tests-before-the-merge) plugin runs them before a merge.
 - **Project-specific database tooling** (local database pools, probe runners, migration dry runs). Migration
   numbering is optional and set in `queue.config.json`.

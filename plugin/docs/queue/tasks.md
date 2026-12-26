@@ -1,6 +1,42 @@
 # Work queue reference: tasks
 
+> "Fix the trial banner showing up for existing paid subscribers. Add a regression test for a paid subscriber and keep the
+> banner visible for an active trial. Leave billing rules and email reminders alone."
+
+That is a complete order. You say what should change, what should stay and how you will know. Claude turns it into a card
+and fills in what the queue needs to run it.
+
 Part of the [work queue reference](../queue.md). The task fields, task links, the description, tasks for another client and GitHub issues.
+
+## From your words to the card
+
+| On the card | Comes from | For this order |
+|---|---|---|
+| `mission` | You, made self-contained by Claude | The bug, the test you asked for, and "leave billing rules and email reminders alone" |
+| `acceptance` | You, one criterion per line | "A paid subscriber never sees the trial banner"; "An active trial still shows it" |
+| `owned_files` | Claude, from searching the code | The banner and its test |
+| `reads` | Claude, from searching the code | The file that says who has paid, which this task must not change |
+| `class`, `value`, `content_min` | Claude in full mode, defaults in lite | `K`, ordinary code |
+| `done_when` | Optional, agreed with you | The command that runs the banner's test, or nothing |
+
+Ask "Show me the card before it starts" and correct it in plain words. After the start, `acceptance` and `done_when` are
+[locked](done-command.md#the-finish-line-is-locked-after-the-start).
+
+### Belongs to, or waits for?
+
+Two tasks can belong to the same plan and still run at the same time. Only some fields hold a task back:
+
+| Field | Says | Holds the task back? |
+|---|---|---|
+| `plan` | It belongs to this plan, and reads the plan's documents | No |
+| `depends_on` | Another task must be finished first | Yes, until that task is done |
+| `waiting_on` | You must answer first | Yes, until you answer |
+| `owned_files` | It may change these files, and no other running task may | Yes, while an active task owns one of them |
+| `reads` | It builds on these files and leaves them alone | Yes, while an active task changes one of them, unless `reads.mode` is `warn` |
+| `acceptance`, `done_when` | What finished means | No. They are checked at the end |
+
+If the banner fix and the signup page are both part of the trial plan, give both the same `plan`. Add `depends_on` only
+if one needs what the other builds.
 
 ## A task
 
@@ -223,6 +259,14 @@ ravenseat changelog flagged | fold <name> [--as "<Kind>: <text>"] | drop <name> 
 
 All three are off or local by default, because a post on GitHub runs on your login, is often public, and stays.
 
+One comment on a linked issue, from start to finish:
+
+1. Set `issues.onPush` to `comment`. Until then `issues report` only says that it is off.
+2. Push the work, then run `ravenseat issues report`. It shows each issue, the exact comment and whether the repo is public.
+   Nothing is posted.
+3. Read it. If it is right, run `ravenseat issues report --post` and say yes when it asks. This is the step that sends the
+   text to GitHub, and only what the preview listed.
+
 - **`issues report` (GH-3, `issues.onPush`: `off`).** After you push, it lists the tasks in the push that link to an
   issue and what it would post: with `comment`, one comment per issue (task id, title, merge commit, the checks on
   that commit, "Posted by Ravenseat"); with `close`, the same comment and then a close. Run it, read it, then
@@ -258,4 +302,10 @@ All three are off or local by default, because a post on GitHub runs on your log
 - A queue agent cannot run any of the three (the push guard denies it), and on a queue branch or a worktree the
   command refuses by itself.
 
-Two-way sync, issues as the source of truth, webhooks and other trackers are not built (catalog D-0004).
+For GitHub, two-way sync, issues as the source of truth and webhooks are not built (catalog D-0004, status proposed).
+
+Linear and Jira are not part of these commands. They come as bundled plugins, off until you enable them: `linear` and
+`jira` turn a labelled issue into a proposed task and move the issue when the task's status changes, and `linear-sync` and
+`jira-sync` make or link an issue per task and update it at merge and push. The queue stays the source of truth, and an
+imported issue is only a proposal until you approve it. Enabling one is your yes to what it sends: it then updates the
+tracker when those events happen, without the preview the GitHub commands have. See [the plugin catalog](plugins.md#the-catalog).

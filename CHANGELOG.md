@@ -12,9 +12,16 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A track's result is written only in its own work folder and is kept on Linux and macOS too, an old scheduled prompt no longer hides your answer, and a damaged archive month is named without its local path.
 - A Codex or Antigravity session can run harmless `find. -exec`, `xargs -I {}` and PowerShell `else {... }` lines with a flag such as `--update`; the setup guard no longer stops them when the program is written out
 - You answer a fix round question once: it is registered when the last reviewer has reported, no longer only when the round is started.
+- The docs now match the product on what setup commits, what a merge status means, what happens when a guard fails, `guards prove`, screenshots, and the Linear and Jira plugins.
 
 ### Changed
 - Push-check shows what the secret check found (file, line, rule) before you push, and your one "push" now carries through a held secret check and through agent reports in the chat; a held secret check still passes only on your own answer that it is a false alarm.
+- The pages on checks, limits and costs now open with what you can look up: why a task waits, which commit a check ran on, and what you spend yourself.
+- The first pages of the docs take you through one task, from adding it to finding it again in a new chat, and the command page starts with what you want to do
+- The pages about plugins, hooks, other clients, headless use and work accounts now say what each one needs, what it can send or change, how far it has been tried, how to check it and how to turn it off.
+- Parallel work is the stated standard: `set <id> waiting` and `fill --ids` say when free slots are left empty while tasks are ready, and the quota line names a number of tracks only when a cap applies.
+- The pages on plans, the project catalog, tasks and full mode open with where an idea, a decision and a task are kept and how to find each one again.
+- The technical reference pages open with what they answer and a short map: where work stands when it stops, which board action is which command, and how to add up the event log
 
 ### Hardened
 - `ravenseat setup` with `--apply`, `--undo --apply`, `--settings`, `--claude-md`, `--overwrite`, `--update` or `--upgrade`, and `scripts/install.mjs`, are refused when a Codex or Antigravity session runs them (known gaps: `docs/clients.md`), and turning `clients.hostSetup` on asks for your confirmation.

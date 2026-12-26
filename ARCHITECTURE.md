@@ -1,10 +1,35 @@
 # Architecture
 
-This document explains why Ravenseat is built the way it is, what each choice costs, and where its guarantees stop. The
-README says what it does. This is for a reader who wants to judge the engineering.
+This document explains why Ravenseat is built the way it is, what each choice costs, and where its guarantees stop. It is
+for a reader who wants to judge the engineering. The README says what it does,
+[orchestration](plugin/docs/orchestration.md) says how a round runs and what to do when it is cut off, and the
+[guide](plugin/docs/guide.md#guarantees-and-limits) lists what is guaranteed.
 
 Every claim about behaviour names the file that backs it. Paths are relative to `plugin/scripts/orchestrator/` unless they
 start with `plugin/` or are at the repo root.
+
+**The map.** One task, from your decision to the base branch. Every row is a file or a commit on disk, so a new chat can
+read it.
+
+| Step | Where it is kept | Section |
+| --- | --- | --- |
+| Your decision | `queue.json`, with the task it belongs to | 1, 2 |
+| The mission, and the work in a worktree | `prompt-<ID>.md`, and commits on the track's own branch | 3 |
+| Evidence for one commit | `gate-evidence.json`, bound to the sha | 4 |
+| The review | The review package files; its findings are on the task in `queue.json` | 3 |
+| The local merge | The merge commit, with each step in `merge-state-<id>.json` | 3 |
+
+What a new chat does not have is the old conversation and its running agents. The hooks in section 5 are specific to
+Claude Code. A [plugin](plugin/docs/queue/plugins.md) is outside this map: it is a script that runs on your machine with
+your rights, so its limits are the ones you give your own user.
+
+**One claim, followed to the code.** "A track cannot make its own work green by saying so."
+
+1. The rule: `latest` in `lib/gateEvidence.js` takes only an entry the orchestrator's side wrote for exactly that sha.
+2. Its use: `receive` reuses such an entry or runs the gates itself (`cli/merge.mjs`).
+3. The test: `__tests__/queueGateEvidence.test.ts` gives `receive` a self-reported green and forged rows.
+4. What it does not guarantee: that the code is right, or that a hostile process with your user account cannot write the
+   file. Section 4 says why.
 
 ## 1. A file-based queue
 
@@ -198,13 +223,15 @@ queue agent). The write guard covers the
 file tools, not a Bash redirect. Failures have two levels. An internal error inside a hook (a module that does not
 load, a rule that throws) fails open in the push guard and the notice hooks, because a bug there must not stop normal
 work; the push guard still denies a forced push, a branch delete and `--mirror` through `lib/pushGuardFallback.js`. The
-write guard, and the read guard up to its privatePaths decision, fail closed on such an error: a deny with one reason
-line (guards.onHookFailure "allow" lets the call run). When the guard process itself fails
-(cannot start, crashes, times out, invalid output), the push, write and read guards block the call
-(`"onFailure": "block"` in `hooks/hooks.json`, setting `guards.onHookFailure`); the other hooks let it run. A blocking
-guard never fails open on a timer: the write guard, or the read guard before its privatePaths decision, that has not decided after 25 s answers with a deny that says the
-check did not finish and to try again (`lib/__tests__/hookFailMode.test.ts` checks every `onFailure: block` script for
-a timer that exits 0). Details:
+read guard fails closed on such an error up to its privatePaths decision: a deny with one reason line. The write guard
+follows `guards.onHookFailure`: `block` gives the same deny, `allow` (the default) lets the write run. When the guard
+process itself fails (cannot start, crashes, passes the hook's 30 s limit, invalid output), the plugin's
+`hooks/hooks.json` blocks the call for the push, write and read guards (`"onFailure": "block"`). A vendored install
+always blocks for the read guard and takes `guards.onHookFailure` for the other two. The other hooks let the call run.
+Each of the three guards has 25 s of its own, so it can answer before that limit: the read guard, before its
+privatePaths decision, denies and says to try again, the write guard does the same with `block` and lets the write run
+with `allow`, and the push guard asks, or denies a queue agent (`lib/__tests__/hookFailMode.test.ts` checks the
+limits). Details:
 `plugin/docs/orchestration.md`. And a hook only runs while the plugin loads:
 the 0.8.24 changelog warns that after the rename an old `cq` install failed to load, and its hooks, the push guard among
 them, were off. So `plugin/settings.queue.json` (what `setup --settings` writes) also carries Claude Code

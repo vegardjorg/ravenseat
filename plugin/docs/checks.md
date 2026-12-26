@@ -1,14 +1,40 @@
 # The Checks tab (`ravenseat checks`)
 
-The Checks tab on the board, and `ravenseat checks` in the terminal, answer two questions about your project: what does
-it already have for checking its code, and what would be worth adding? The answer is a set of cards. The suggestions
-are sorted by priority, and each one has a button that does the next step for you, or hands it to an agent as an
-investigation.
+Finding a test command is a start. Before you rely on it, check whether it ran on the change you're about to merge.
+
+Ask Claude "What does this project have for checking its code, and what is worth adding?", open the Checks tab on the
+board, or run `ravenseat checks`. You get what was found in your files, and suggestions sorted by priority. Each
+suggestion has a button that does the next step for you, hands it to an agent as an investigation, or copies a text
+for Claude.
 
 <p align="center"><img src="../../assets/screenshots/light-13-checks.jpg" alt="The Checks tab, In place: a table of the CI config and each check found, with where it runs, its command and its file" width="800"></p>
 
+## From a found command to a check that ran
+
+Say your `package.json` has a `test` script, and nothing uses it yet.
+
+1. **Found.** In place lists the script with its command and its file. Nothing has run: a script that always passes looks
+   the same here.
+2. **Configured.** While no gates are set, "Use the checks your project already has as gates" is open. **Use as gates**
+   writes the commands found to `gates.quick` and `gates.full`. Still nothing has run.
+3. **Ran and passed.** At the next delivery, `ravenseat receive` runs the quick gates on the commit the agent delivered.
+   The result, with that commit, is in `ravenseat info <id> --field gate_check`.
+   [What green means](queue/checks-and-gates.md#what-green-means) says how far you can trust it.
+
+You have three answers to a suggestion, and one useful improvement is enough for a day:
+
+| You want to | Do this | What changes |
+| --- | --- | --- |
+| Know more first | **Add investigation to queue** | An agent writes a plan. It uses tokens and changes no project files |
+| Have it now | **Turn on**, **Use as gates** or **Add to gates.quick**, on the cards that have it | `queue.config.json`. No agent is needed |
+| Leave it | **Set aside** | The card leaves the list until you bring it back |
+
+A red dot on the tab means that a high suggestion is open. It does not mean that a test failed
+([Priority and the red dot](#priority-and-the-red-dot)).
+
 ## Contents
 
+- [From a found command to a check that ran](#from-a-found-command-to-a-check-that-ran)
 - [What it is, and what it is not](#what-it-is-and-what-it-is-not)
 - [How to read the tab](#how-to-read-the-tab)
 - [Priority and the red dot](#priority-and-the-red-dot)
@@ -117,13 +143,15 @@ A cancelled task does not count, so the card is open again and can be asked for 
 
 ## Priority and the red dot
 
-Each card file has a priority: high, medium or low. Two fields can raise it while a condition holds:
+Each card file has a priority: high, medium or low. Two fields can raise it while a condition holds, and a third moves
+the card within its priority:
 
 - `important_when` raises the card to **high** while it holds, for example "Check the project's own .gitignore" while a
   quiet look finds a tracked file that should be local. When the condition no longer holds, the card goes back to its
   own priority.
-- `medium_when` raises a **low** card to **medium**, never to high. Only "Find flaky tests" uses it: medium once the
-  time log has seen a gate command red and then green on the same commit.
+- `medium_when` raises a **low** card to **medium**, never to high, so it never lights the red dot. "Find flaky
+  tests" is medium once the time log has seen a gate command red and then green on the same commit. The scope drift,
+  duplication and catalog cards use it for "3 times in one area within 30 days".
 - `lift_when` puts a card **first within its own priority** while it holds, and never changes the priority, so it never
   lights the red dot. "Run your tests in CI" and "Run lint and type check in CI" use it when a gate guard runs that kind
   of check and CI does not ([CI parity](#ci-parity-for-a-built-gate)).
@@ -135,7 +163,7 @@ Each card file has a priority: high, medium or low. Two fields can raise it whil
 3. At least one card applies to the project now, is high (its own priority, or raised by `important_when`), and is
    **open**: not set aside, and no investigation for it queued or delivered.
 
-So a high card lights the dot whether it is high by itself (seven cards are, such as "Run your tests in CI" or "Keep
+So a high card lights the dot whether it is high by itself (eight cards are, such as "Run your tests in CI" or "Keep
 secret files out of git") or raised for a while. Setting it aside, or adding its investigation, puts the dot out for
 that card. The board reads the overview in the background at most every two minutes, so the dot can lag behind a change
 in the files by that much; "Rescan config" on the tab updates the tab itself at once. `ravenseat checks marker off` hides
@@ -278,7 +306,7 @@ Generated by `npm run docs:checks` from `plugin/scripts/orchestrator/checks-cata
 What some of the facts mean:
 
 - **Tests, lint and the other kinds "found"**: found anywhere (CI, a gate, a script, a git hook, a config file). "In CI"
-  means a command in a CI config file. See [How to read the tab](#how-to-read-the-tab), point 3.
+  means a command in a CI config file. See [How to read the tab](#how-to-read-the-tab), point 4.
 - **A database**: `migrations.folder` is set, or a `supabase/`, `prisma/` or `migrations/` folder exists. **Migrations
   set up**: that folder, or `supabase/migrations`, `prisma/migrations`, `migrations/` or `db/migrations`.
 - **Database probes** are tests that run SQL against a real database (`pg_prove`, pgTAP, `supabase test db`,
@@ -299,7 +327,7 @@ they do different jobs. Only the first one is part of the Checks cards; the othe
 
 | What | Counts | Threshold | Window | What it does | Settings |
 | --- | --- | --- | --- | --- | --- |
-| The cards' "3 in one area" | Incidents of one failure class (`duplication`, `scope-drift`) in one area, from the finding log | 3 | 30 days | Raises a card to high, with the red dot. It proposes nothing | None: fixed in the code (`lib/checksCatalog.js`, `lib/findingRepeats.js`) |
+| The cards' "3 in one area" | Incidents of one failure class (`duplication`, `scope-drift`) in one area, from the finding log | 3 | 30 days | Raises a low card to medium, without the red dot. It proposes nothing | None: fixed in the code (`lib/checksCatalog.js`, `lib/findingRepeats.js`) |
 | The finding log's repeats | Incidents of one failure class in one area, or across the project | 2 in one area, or 3 across the project | 90 days | Marks the class due. With `learning.proposals` on, it becomes one gate task proposed to you. A class back where a guard was gives "A guard did not hold" | `learning.repeats`, `learning.areaRepeats`, `learning.projectRepeats`, `learning.windowDays` |
 | The inspection queue | Incidents of the same failure signature: the same red command with the same first error line, or the same failed CI job and step | 2 | 30 days | One proposal `INSP-<n>` per signature: add a guard, or nothing | `inspection.minRepeats`, `inspection.windowDays`, `inspection.mode` |
 
@@ -317,7 +345,7 @@ the exact same failure, so two separate incidents are already a clear signal.
 Two consequences:
 
 - With `learning.repeats` off, the finding log gives no facts at all, so the scope drift, duplication and catalog cards
-  never turn important, and "A guard did not hold" and "Propose a guard ..." never show.
+  never rise to medium, and "A guard did not hold" and "Propose a guard ..." never show.
 - The finding log is read only when there is a queue. Before `ravenseat init` none of these cards shows.
 
 More in [Repeats on class and area](queue.md#repeats-on-class-and-area) and
@@ -405,7 +433,7 @@ because none of them stops work or runs a command:
 In lite mode a task usually names no files, so the guards that compare a change with the task's files do not fit:
 
 - "Add the gap review when a change drifts far" and "Warn a track when it writes outside its files" are not shown.
-- No card turns important from "3 in one area within 30 days" (the scope drift, duplication and catalog cards stay low).
+- No card is raised by "3 in one area within 30 days" (the scope drift, duplication and catalog cards stay low).
 - An investigation is added without the project `cicd`.
 
 Everything else is the same as in full mode.
@@ -614,15 +642,15 @@ Generated by `npm run docs:checks` from `lib/checksCatalog.js` and `lib/checksSc
 | `tracks-overtime` | a running track is over `tracks.overtimeFactor` times its estimate |
 | `keyscan-open` | the last `ravenseat secrets scan` (read from `secret-scan.json`) has a finding that is not set aside as a false alarm |
 | `keyscan-due` | no `ravenseat secrets scan` has run yet, or the last one is older than `secretScan.rescanDays` (not 0), and nothing is open |
-| `missing:<kinds>` | no tests found or no lint found (example: `missing:test|lint`) |
+| `missing:<kinds>` | no tests found or no lint found (example: `missing:test\|lint`) |
 | `found:<kinds>` | tests found (example: `found:test`) |
-| `not-in-ci:<kinds>` | type check found but not in CI or lint found but not in CI (example: `not-in-ci:types|lint`) |
+| `not-in-ci:<kinds>` | type check found but not in CI or lint found but not in CI (example: `not-in-ci:types\|lint`) |
 | `none-in-ci:<kinds>` | no migrations from empty in CI (example: `none-in-ci:migrate`) |
 | `off:<setting>` | `secretScan.atReceive` is off (example: `off:secretScan.atReceive`) |
 | `ledger-due:<classes>` | the finding log has access control due for a guard (example: `ledger-due:access-control`) |
 | `ledger-guard-failed:<classes>` | the finding log shows access control back where a guard was in place (example: `ledger-guard-failed:access-control`) |
-| `ledger-recent:<classes>` | the finding log shows duplication or scope drift 3 times in one area within 30 days (never in lite mode) (example: `ledger-recent:duplication|scope-drift`) |
-| `stack:<stacks>` | the project's stack is typescript or python (a word of a stack found, such as typescript in Node/TypeScript, or a stack pack found, or a word an accepted [stack entry](catalog.md#stack-entries) in the catalog declares) (example: `stack:typescript|python`) |
+| `ledger-recent:<classes>` | the finding log shows duplication or scope drift 3 times in one area within 30 days (never in lite mode) (example: `ledger-recent:duplication\|scope-drift`) |
+| `stack:<stacks>` | the project's stack is typescript or python (a word of a stack found, such as typescript in Node/TypeScript, or a stack pack found, or a word an accepted [stack entry](catalog.md#stack-entries) in the catalog declares) (example: `stack:typescript\|python`) |
 
 The kinds for `missing`, `found`, `not-in-ci` and `none-in-ci`: `test` (tests), `types` (type check), `lint` (lint), `build` (build), `coverage` (test coverage), `secret-scan` (secret scan), `audit` (dependency audit), `security` (code scanning), `db` (database probes), `migrate` (migrations from empty), `format` (formatter), `unused` (unused code), `duplication` (copy detector), `dep-updates` (dependency updates), `hooks` (git hooks).
 <!-- checks-conditions:end -->
@@ -661,9 +689,9 @@ again once it applies), but `plan` and `turn-on` refuse it.
 
 ### Why is the red dot on?
 
-At least one open card is high. They stand first under Suggestions, with the level High. A card is high by itself (for
-example "Run your tests in CI") or raised by its `important_when` while a gap lasts (a key in a tracked file, scope
-drift three times in one area, a guard that did not hold). The dot goes out when you fix the gap, set the card aside,
+At least one open card is high. That is a suggestion, not a failed test. They stand first under Suggestions, with the
+level High. A card is high by itself (for example "Run your tests in CI") or raised by its `important_when` while a gap
+lasts (a key in a tracked file, a guard that did not hold). The dot goes out when you fix the gap, set the card aside,
 or add its investigation. `ravenseat checks marker off` hides the dot for good.
 
 ### I fixed it, but the dot is still on.

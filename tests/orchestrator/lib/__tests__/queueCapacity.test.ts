@@ -265,6 +265,23 @@ describe('the quota cap in fill is soft', () => {
     expect(b.limit).toBe(0);
     expect(b.message).toMatch(/At most 2 concurrent tracks last until the reset; 7 running now/);
   });
+  // PARALLEL-LOCK-1 (FR-206): "3 running now (suggested 1); no cap while the pace lasts" read as a limit of one track.
+  it('no suggested number when no cap applies (the pace lasts, or notice mode); a cap still gives it', () => {
+    const base = CH.forecast({ queue: queue(), events: h, now: NOW });
+    const holds = { ...base, holds: true, emptyAverage: base.to + 86_400_000, suggestionTrack: 2 } as Forecast;
+    const short = { ...base, holds: false, emptyAverage: base.to - 86_400_000, suggestionTrack: 2 } as Forecast;
+    const pace = CH.quotaCap(holds, 7);
+    expect(pace.limit).toBeNull();
+    expect(pace.message).toMatch(/7 running now; no cap while the pace lasts/);
+    expect(pace.message).not.toMatch(/suggested|At most/);
+    const notice = CH.quotaCap(short, 7);
+    expect(notice.limit).toBeNull();
+    expect(notice.message).toMatch(/7 running now; no cap applies\. \(Notice only/);
+    expect(notice.message).not.toMatch(/suggested|At most/);
+    const cap = CH.quotaCap({ ...short, mode: 'cap' } as Forecast, 1);
+    expect(cap.limit).toBe(1);
+    expect(cap.message).toMatch(/At most 2 concurrent tracks last until the reset; 1 running now\. Quota cap: starts at most 1 new ones/);
+  });
   it('off: nothing', () => {
     const p = CH.forecast({ queue: queue({ mode: 'off' }), events: h, now: NOW });
     expect(CH.quotaCap(p, 5)).toEqual({ limit: null, message: null });

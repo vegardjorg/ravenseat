@@ -236,7 +236,9 @@ Ask Claude to **“Enable the standup-note plugin for this project.”** Claude 
 ![The Plugins tab showing installed plugins, adding one from a link and creating your own](assets/screenshots/light-36-plugins.jpg)
 
 <details>
-<summary>All bundled plugins · off until you enable them</summary>
+<summary>Examples from the plugin catalog · off until you enable them</summary>
+
+The [catalog](plugin/docs/queue/plugins.md#the-catalog) lists every bundled plugin, also those for Linear, Jira, Slack, Discord, ntfy and Telegram that are not in this table.
 
 | What you want to do | Plugins |
 |---|---|

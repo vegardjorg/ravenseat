@@ -1,6 +1,34 @@
 # Work queue reference: limits and safety
 
-Part of the [work queue reference](../queue.md). Limits, the heavy-gate queue, the wait mode, temp folder, processes, the clean copy, git hooks, control files, overrides, your Claude setup.
+"Stop starting new tasks. Let the running ones finish."
+
+Say that to Claude when you want to wind down for the day. If a task has stopped making progress, ask "What is it
+waiting for?" before you restart it. Most waits end by themselves.
+
+Part of the [work queue reference](../queue.md). When something stands still, limits, the heavy-gate queue, the wait mode, temp folder, processes, the clean copy, git hooks, control files, overrides, your Claude setup.
+
+## When something stands still
+
+Start with `ravenseat explain <id>`: it names what holds one task, and it changes nothing. Then find the line you see:
+
+| You see | What it means | Is it safe to wait? |
+|---|---|---|
+| A task that is blocked | It depends on another task, shares a file or DB object with one, or waits for your answer | Yes, unless it waits for you. Then the answer is what clears it |
+| A parked task | It is on hold, with no agent. `next` and `start` skip it | Yes. It uses nothing. The hold ends at its date, if it has one, or when someone lifts it |
+| `THE MACHINE IS FULL` (exit 7), or fewer slots than you set | Free memory is low. Running tracks go on and still use it | Yes. `ravenseat limit` shows the load and the slots now |
+| A check that waits for its turn | Another heavy run has the slot. `ravenseat status --gates` shows who runs and who is next | Yes. The task keeps its agent slot and its files meanwhile |
+| `RUNNING` with a `Next:` command | The check goes on in the background. It is neither green nor red yet | Yes. Run the `Next:` command, not the check again |
+| A check stopped by its time limit | With no failed test and no red command, it is unverified: neither passed nor failed | The merge can go on. The next full run or CI decides ([the rule](#long-calls-the-wait-mode)) |
+| `USAGE LIMIT` (exit 12) | The subscription's limit is reached. New tracks and fix rounds wait | Yes, until the reset. If the session itself stopped, start the queue again |
+| A permission dialog, or a question to you | An override, a push or a choice is yours | No. It waits until you answer |
+| `Queue drained` or `MERGE HOLD` (exit 15) | Someone paused new starts, or only the merges | Yes. `ravenseat resume` lifts the drain; a merge hold ends after 2 hours |
+| `SILENT` on a running task | No sign of life for a while (20 minutes unless you changed it) | Look first: `explain` shows the last sign of life and its source |
+
+Three different things can be taken, and freeing one does not free the others:
+
+- **An agent slot** (`maxConcurrent`): how many tracks run at once in this queue.
+- **A slot for a heavy check** (`gateQueue.slots`): how many long test runs go at once on the whole machine.
+- **A file or DB object**: held by the task that owns it, so no other task that owns it starts.
 
 ## Limits and safety
 
@@ -126,6 +154,12 @@ macOS.
   only read; a quiet queue gives no line.
 - `--precheck` and the commands of a separate base gate (`baseGate.commands`) do not queue. A gate command never queues:
   gates.mjs gives it `QUEUE_GATE_QUEUE=off`.
+- `gateQueue.enabled: false` turns the queue off, `QUEUE_GATE_QUEUE=off|on` overrides that for one call, and
+  `QUEUE_GATE_QUEUE_DIR` moves the folder.
+
+The gate queue cannot deadlock with the other locks: the merge lock never waits (a second merge is refused at once), the queue's lock is
+held only for short edits and never around a gate run, and a process in a slot takes neither. `ravenseat merge` does hold the
+merge lock while its gate step waits for a slot, so other merges in that project are refused during the wait.
 
 Apart from that queue, a run that records gate evidence (receive, merge, and runs in the main checkout) holds the evidence
 lock of this project for as long as it runs: `<data folder>/gate-evidence.json.lock`. The tamper check compares the whole
@@ -219,12 +253,6 @@ Plugins multiply with the number of agents. A plugin's start hook runs once per 
 orchestrator run it five times, and a hook on a timer runs that much more often. A hook that installs packages can be the
 largest source of both temp folders and load. When the machine struggles, look through your installed plugins
 (`claude plugin list`) and turn off the ones this project does not use.
-- `gateQueue.enabled: false` turns it off, `QUEUE_GATE_QUEUE=off|on` overrides that for one call, and
-  `QUEUE_GATE_QUEUE_DIR` moves the folder.
-
-It cannot deadlock with the other locks: the merge lock never waits (a second merge is refused at once), the queue's lock is
-held only for short edits and never around a gate run, and a process in a slot takes neither. `ravenseat merge` does hold the
-merge lock while its gate step waits for a slot, so other merges in that project are refused during the wait.
 
 ### Processes Ravenseat starts
 

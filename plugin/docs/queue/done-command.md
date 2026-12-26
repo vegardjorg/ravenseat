@@ -1,6 +1,25 @@
 # Work queue reference: the done command
 
+"The trial banner is gone for paying customers" is what you want. Written on the task before it starts, it is an
+acceptance criterion a reviewer can answer. A done command goes one step further: it is a command that has to pass before
+the task counts as delivered.
+
 Part of the [work queue reference](../queue.md). The done command, the fix-round cap and the locked finish line.
+
+## Does the task need one?
+
+No. `done_when` is optional, and most of the page below applies only to tasks that have it.
+
+| | With a done command | Without one |
+|---|---|---|
+| On the task | `acceptance`: "Paying customers never see the trial banner"; `done_when`: `npm test -- src/banner.test.ts` | `acceptance`: "The help page explains the 14-day trial"; no `done_when` |
+| At delivery | The command runs in the task's worktree, then the project's quick gates | The project's quick gates, when it has any |
+| The criterion | `reviewer-gap` answers it: MET, NOT MET or UNCLEAR | The same |
+| Red | A fix round with the command and its last output lines. After 3 rounds (the default) the queue can stop and ask you | The same for a red quick gate |
+
+Use one when a single command can show that this task is done. Ask Claude "Which command would prove this is finished?"
+before the task starts: afterwards the finish line [is locked](#the-finish-line-is-locked-after-the-start). A green
+command covers only what it tests, so read the criterion too.
 
 ## The done command and the fix-round cap
 

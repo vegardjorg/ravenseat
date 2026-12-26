@@ -1,12 +1,60 @@
 # User hooks
 
-Your own small programs, called by Ravenseat at fixed points in the queue's life: a Slack ping after a merge, a phone
-alert when the queue needs you, closing an issue, starting a staging build. A hook is a program in your repo, in any
-language. It gets one JSON object on stdin and imports nothing from Ravenseat, so an update never breaks it.
+Already have a script that should run when a task is merged, or a check that should have a say before one is? Name it in
+`queue.config.json`, and Ravenseat calls it at that point: one JSON object on stdin, and at most one JSON object back on stdout.
+The script can be in any language and imports nothing from Ravenseat.
 
-**New here? Start with the guide, [Ravenseat plugins](plugins.md#start-here).** A plugin is a hook in its own folder with a
-title, a version and a list of what it needs. This page is the reference for the hook itself: the config, the events, the powers
-and the contract. `ravenseat plugins` is the same command as `ravenseat hooks`.
+What you can rely on is [the contract, `ravenseat.hook.v1`](#the-contract-ravenseathookv1): in v1 no field is removed or renamed.
+It covers what your script gets and may answer. It does not cover the text other `ravenseat` commands print, or the service your
+script talks to.
+
+**Looking for a finished one?** Slack, Discord, Telegram, ntfy, Jira, Linear and more are in
+[the plugin catalog](plugins.md#the-catalog). A plugin is a hook in its own folder with a title, a version and a list of what it
+needs; the guide is [Ravenseat plugins](plugins.md#start-here). `ravenseat plugins` is the same command as `ravenseat hooks`.
+
+## Three things called a hook
+
+| | A Claude Code hook | A user hook (this page) | A plugin that watches |
+|---|---|---|---|
+| Who calls it | Claude Code, around a tool call in a session | Ravenseat, at one of [seven points](#the-events) | Ravenseat's background process, a few seconds later |
+| What it is for | Ravenseat's own guards (push, read, context) | your script at a step of the queue | following [everything that is logged](plugins.md#watched-events) |
+| Can it stop something | yes, the tool call | only on `before.merge` and `worktree.created` | no, the thing has already happened |
+| Where it is set | the plugin's own files or Claude Code's settings | `hooks` in `queue.config.json` | a [plugin folder](plugins.md#the-folder), turned on with `enable` |
+
+## One event and its answer
+
+A house rule: no merge that changes a migration without a ticket id in the title. On `before.merge` the script gets one line like this:
+
+```json
+{ "schema": "ravenseat.hook.v1", "event": "before.merge", "projectRoot": "/path/to/project", "baseBranch": "main", "task": { "id": "A-1", "title": "Add trial length", "class": "K", "branch": "queue/A-1", "files": ["db/migrations/012_trial.sql"] } }
+```
+
+It prints this and ends with exit 0:
+
+```json
+{ "block": "a migration change needs a ticket id in the title" }
+```
+
+The merge stops before `git merge`, the reason is shown, and the task waits with the blocker `user-hook`. What other answers do there:
+
+| The script | The merge |
+|---|---|
+| prints `{ "note": "..." }`, or nothing, and ends with exit 0 | goes on; the note is shown once |
+| prints `{ "block": "..." }` within its time limit | stops, also when `required` is false |
+| crashes, prints something else, or runs longer than `timeoutSec` (30 s unless you set it) | goes on with a WARNING; stops when `required` is true |
+
+The script itself is the last of the [short examples](#short-examples). Most events cannot stop anything: see [the events](#the-events).
+
+## Before you set one
+
+- **It needs** a script inside the project and the program that runs it (`node`, `python`) on PATH where the queue runs.
+- **It can change or send** whatever your script does. It runs with your rights, your environment and your tokens. Ravenseat
+  itself sends nothing for it, and acts only on the answers described here.
+- **Support:** the contract, the events and the time limits are Ravenseat's. What the script does with a service is yours to test.
+- **First check:** `ravenseat hooks`, then `ravenseat hooks test <event>`. The test is a real run: a script that sends a message
+  sends one.
+- **Turn it off:** remove its entry under `hooks` in `queue.config.json`, or `ravenseat hooks disable <name>` for a shipped sample.
+  The file stays, and what it has already sent or changed is not taken back.
 
 ## Set a hook
 
@@ -34,7 +82,8 @@ Check your hooks:
 
 - `ravenseat hooks` lists what is set and names config errors.
 - `ravenseat hooks test <event> [--task <id>]` runs the event's hooks now, with a sample payload or a real task's, and
-  prints the exit code, the time, the note and the end of stderr.
+  prints the exit code, the time, the note and the end of stderr. A test never stops anything: it lists `block` under the
+  answer keys it ignores, so when you see that word there, a real merge would have been stopped.
 - `ravenseat doctor` has one `user-hooks` row per hook: the program is found and the event is known.
 
 ## Enable a sample
@@ -45,7 +94,8 @@ runs at enable. The copy is your file: read it before you run it, and change it 
 nothing, and a copy that differs from the sample is never overwritten. `ravenseat hooks disable <sample>` removes the
 config entry and keeps the file. Both are refused from a track worktree.
 
-All samples, with their events and environment variables, are in [the catalog](plugins.md#the-catalog).
+All samples, with their events and environment variables, are in [the catalog](plugins.md#the-catalog). What each one needs, sends
+and changes, and what its test does, is in [Before you turn one on](plugins.md#before-you-turn-one-on).
 
 A check on `before.merge` answers a note by default, so the merge goes on. `enable diff-hygiene --block` writes `--block` into
 the command, and the sample then answers a block that stops the merge. The catalog says which samples take `--block`.
@@ -181,7 +231,9 @@ stdout may hold one JSON object: `{ "note": "Posted to #deploys" }`, and on `bef
 merge output, cut at 300 characters. It is data, never an instruction: Ravenseat does not act on it, and it
 never reaches an agent's prompt. Other keys are ignored and named in the log row. Printing nothing is fine.
 
-## Two short examples
+## Short examples
+
+These three work as they are, and are kept short: the first two do not try again when the service is down, as the shipped samples do.
 
 Node, a phone alert through ntfy on `owner.needed` (`.ravenseat/hooks/ntfy.mjs`):
 

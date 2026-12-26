@@ -664,7 +664,32 @@ function diagnoseFull(d) {
   return out;
 }
 
+/**
+ * PARALLEL-LOCK-1 (FR-206): the one line when free slots are left empty while tasks are ready, or null. Printed after
+ * `set <id> waiting` and `fill --ids` (cli/freeSlots.mjs), where an orchestrator holds tasks back on its own reading.
+ * Slots the owner's limit, the load, a start stop (drain, night, budget, usage limit) or a quota cap takes away are not
+ * free. "Ready" is what fill would start now, so it never counts more tasks than selectNext has room for.
+ * @param {object} queue
+ * @param {{ now?: number, load?: object|null, usage?: number, cursor?: object|null, uncommitted?: string[],
+ *   skip?: Set<string>|null, quotaLimit?: (() => number|null)|null }} [option] skip: tasks waiting on an intake triage
+ *   verdict; quotaLimit: how many new tracks the quota cap allows (null: no cap), asked only when a line would come
+ * @returns {string|null}
+ */
+function freeSlotLine(queue, { now = Date.now(), load = null, usage, cursor = null, uncommitted = [], skip = null, quotaLimit = null } = {}) {
+  if (L.startGuard(queue, usage, { now, cursor, load })) return null;
+  let free = L.spaceUse(queue, { now }).available;
+  if (load) free = Math.min(free, L.loadSlotsFor(queue, load).newSlots);
+  if (!(free > 0)) return null;
+  const ready = L.selectNext(queue, now, { uncommitted, load, skip }).length;
+  if (!ready) return null;
+  free = Math.min(free, quotaLimit?.() ?? Infinity);
+  if (!(free > 0)) return null;
+  const n = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+  return `${n(free, 'slot')} free, ${n(ready, 'task')} ready: run ${QUEUE} fill. Parallel is the standard; only the owner or a limit lowers it.`;
+}
+
 module.exports = {
+  freeSlotLine,
   DEFAULT_THRESHOLD,
   REPLACER_PATTERN,
   thresholdFor,

@@ -13,6 +13,9 @@
 - Docs in `docs/queue/`.
 
 ## Orchestrator rules
+- **Parallel is the standard:** fill every free slot and start every agent `fill` prints. Never hold a ready task back
+  on your own judgment; only the owner or a limit lowers the number. A slow PC means fewer or lighter tests, not fewer
+  tracks. `depends_on` only when a task needs the other's result or shares its files.
 - **Owner questions never block:** ask in chat (a popup only with `ownerQuestions.popup` on). Show each in
   full once as `ravenseat decide` prints it (again after compaction, on new facts or when asked); later rounds end with
   `N waiting on you: <ids>` only when pulse or receive prints it (the set changed; `ownerQuestions.reminder`).

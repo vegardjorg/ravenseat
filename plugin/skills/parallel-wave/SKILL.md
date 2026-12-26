@@ -108,9 +108,12 @@ When `ravenseat mode` says lite, follow `references/lite-mode.md` instead of the
 The queue is `<dataFolder>/queue.json` in the MAIN tree; read it with `ravenseat show`. Details per step:
 `references/loop-details.md`.
 
-1. **Fill:** ONE call `ravenseat fill --scratchpad <scratch>` (exit 4/5/6 = budget/night pause/wind-down); start ALL
-   agents under "Start these in the SAME turn:" in the same turn with exactly that message, `triage` agents included
-   (record with `ravenseat triage <id> --verdict <v> --note "…"`). The pulse and
+1. **Fill:** ONE call `ravenseat fill --scratchpad <scratch>` (exit 4/5/6 = budget/night pause/wind-down).
+   **Parallel is the standard:** fill every free slot and start EVERY agent under "Start these in the SAME turn:" in
+   the same turn with exactly that message, `triage` agents included (record with `ravenseat triage <id> --verdict <v>
+   --note "…"`). Never hold a ready task back on your own judgment; only the owner or a limit lowers the number. A slow
+   PC means fewer or lighter tests, not fewer tracks. `depends_on` only when a task needs the other's result or shares
+   its files. The pulse and
    `fill` pack ready batch groups themselves (autonomy off: `ravenseat batch pack --auto --execute`). At loop start and rounds without start/set:
    `ravenseat orchestrator pulse --session "<session>"`; on a repeated pulse tick ONLY `ravenseat pulse-check --agent` (without `--agent` an ACTION line exits 13, a failed call). No
    status text between tool calls.

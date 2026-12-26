@@ -29,6 +29,7 @@ import {
 } from './tracks.mjs';
 export { ownRunFolder } from './tracks.mjs';
 import { autoPack } from './batch.mjs';
+import { printFreeSlots } from './freeSlots.mjs';
 import { askedLine, recordCodeVerdicts, triageReason, triageState, writeTriageSteps } from './triage.mjs';
 import { detectPushes, logEvent, logLoad, logQueueSession } from './events.mjs';
 import { roundHintLines } from './events.mjs';
@@ -965,6 +966,7 @@ export async function cmdFill() {
   resolveWarning();
   // Tracks that were just started count as active (they are running in the queue file now).
   parallelWarning({ fill: true });
+  if (ids.length) printFreeSlots(); // PARALLEL-LOCK-1: --ids starts only the named tasks
   // Launch externally via tracks.launch when configured; print in-chat agent lines for remaining descriptors + triage.
   const { unlaunched } = launchDescriptors(descriptors, { scratch, reason: 'fill', rollbackOnFail: true });
   for (const l of fillStartLines(unlaunched, triageOut.agents)) console.log(l);

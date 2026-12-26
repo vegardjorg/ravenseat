@@ -1,6 +1,19 @@
 # Work queue reference: plan quality
 
+Should we build it, and will this plan hold? Those are two questions. The first is yours, and it belongs in the
+[plan register](../plan-register.md#decide-before-you-build). This page is about the second: a technical look at a task
+that is already ordered, before and while an agent works on it.
+
 Part of the [work queue reference](../queue.md). Plan review, riskiest assumption first, start checks, decided for you, door and blast radius.
+
+Say the task is "End the trial after 14 days". Two things can be wrong with it, and they go to different places:
+
+| | An assumption the code can disprove | A choice only you can make |
+|---|---|---|
+| Example | "Every account has a start date we can count from" | "Does an account that was paused get its days back?" |
+| Who settles it | The agent, by looking or by a small test | You |
+| Where it goes | `risk_first` on the task ([below](#riskiest-assumption-first)) | An owner question in `waiting_on`, so the task does not start on a guess |
+| If it goes wrong | The agent stops early, delivers PARTIAL and asks one question | Nothing is built until you answer |
 
 ## Plan quality before and during a track
 
@@ -10,16 +23,31 @@ A wrong data model or file boundary is cheapest to find before a 40 to 120 minut
 starts a risky task, the intake triage's step (see [orchestration.md](../orchestration.md#intake-triage)) also checks the
 plan against the code with a fixed checklist, in one pass: data model and migrations, public interfaces and file
 formats, irreversible steps, file boundaries (a file the change needs that the task does not own), and assumptions the
-mission makes that the code contradicts. Only notes with `file:line` count.
+mission makes that the code contradicts. The agent is asked for `file:line` on every point. A point that names a file
+without the line number still counts; one that names no file does not.
 
-- **Risky:** the class is in `planReview.classes` (default `["D+"]`), or the task meets an accepted sensitive zone
-  ([catalog.md](../catalog.md#sensitive-zones); none by default). Never a fix task or a continuation.
-- **The answer:** `PLANREVIEW ok|notes|ask`, recorded with `ravenseat triage <id> --plan <ok|notes|ask> --plan-note "..." --plan-files "<the FILES line>"`. The FILES line (or --plan-files) decides whether the answer names a file; `FILES: -` means none. An ask without a file comes back for clarification twice, then it becomes an owner question.
-  (with or without `--verdict`). `notes` go into the mission as an addition; the task then starts.
-- **`planReview.mode`:** `advisory` (the default; an `ask` is a note too), `block` (an `ask` becomes the owner question
-  `planreview-<id>` before the start; off by default because it stops work) or `off`.
-- `ravenseat info` and the board's detail panel show the result (**Plan review**). Friction: one short read-only agent run
-  per risky task, and no other wait.
+- **Risky:** the class is in `planReview.classes`, or the task meets an accepted sensitive zone
+  ([catalog.md](../catalog.md#sensitive-zones); none by default). Ravenseat ships with `["D+"]`, high-risk database or
+  security work. Another class, such as `D`, is reviewed only when your project adds it. Never a fix task or a
+  continuation. Full mode only.
+- **The answer:** `PLANREVIEW ok|notes|ask`, recorded with `ravenseat triage <id> --plan <ok|notes|ask> --plan-note "..." --plan-files "<the FILES line>"`
+  (with or without `--verdict`). The FILES line (or `--plan-files`) decides whether the answer names a file; `FILES: -`
+  means none.
+- **`planReview.mode`:** `advisory` (the default), `block` (off by default because it stops work) or `off`. What
+  happens to an answer:
+
+| Answer | `advisory` | `block` |
+|---|---|---|
+| `ok` | The task starts | The same |
+| `notes` that name a file | They go into the mission, and the task starts | The same |
+| `notes` that name no file | Dropped. The review counts as `ok` | The same |
+| `ask` that names a file | It goes into the mission as a note, and the task starts | It becomes the owner question `planreview-<id>`, and the task waits for you |
+| `ask` that names no file | Sent back for clarification, at most twice. After that it becomes an owner question, and the task waits for you | The same |
+
+You answer such a question with "Keep and start anyway" or "Rewrite".
+
+`ravenseat info` and the board's detail panel show the result (**Plan review**). Friction: one short read-only agent run
+per risky task, and no other wait.
 
 ### Riskiest assumption first
 
