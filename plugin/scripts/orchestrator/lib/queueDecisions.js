@@ -21,6 +21,9 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
+  /** ownedFilesAdd.js OWNER_SAID, written out: the board runs this file in the browser, which has no require. */
+  const OWNER_SAID = '--owner-said "<the owner\'s line, word for word>"';
+
   /** The groups on the board, in this order, and what each one is. */
   const VERBS = [
     { verb: 'decide', title: 'Decide', hint: 'Owner questions: the answer lets the waiting tasks go on.' },
@@ -69,7 +72,7 @@
       name: 'The track asks you',
       next: (id) =>
         `Next: answer it, and a new agent gets the answer (ravenseat resume ${id} --reason context --answer "<text>"), or ravenseat set ${id} cancelled. ` +
-        `If it needs a file the task does not own: ravenseat edit ${id} --add-files <files> --by owner ${require('./ownedFilesAdd.js').OWNER_SAID} first (it adds, and keeps the files the task owns). A finished delivery that needs no answer can be merged.`,
+        `If it needs a file the task does not own: ravenseat edit ${id} --add-files <files> --by owner ${OWNER_SAID} first (it adds, and keeps the files the task owns). A finished delivery that needs no answer can be merged.`,
     },
   };
 
@@ -268,7 +271,7 @@
       context: [
         `The branch changes ${plural(files.length, 'protected path', 'protected paths')} the task does not own, so the merge stops on ${files.length === 1 ? 'it' : 'them'}: ${files.join(', ')}.`,
         'Read the diff first. Approve adds exactly these files to the task (it keeps the files it owns); then the merge can go on.',
-        `The same command: ravenseat edit ${m.id} --add-files ${files.join(',')} --by owner ${require('./ownedFilesAdd.js').OWNER_SAID}`,
+        `The same command: ravenseat edit ${m.id} --add-files ${files.join(',')} --by owner ${OWNER_SAID}`,
       ],
       files,
       recommendation: approve.label,

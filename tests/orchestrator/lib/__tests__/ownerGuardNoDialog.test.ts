@@ -119,9 +119,10 @@ describe('OWNER-GUARD-NODIALOG-1: merge --allow-guard on the owner fresh line', 
     expect(log.rule).toBe('owner-line-old');
   });
 
-  it('r2 (tests M2a): a bare "yes" to a question naming the task passes; a "yes" to an unrelated question is denied', () => {
+  it('r2 (tests M2a): a bare "yes" to a question naming the task and the flag passes; without the flag, or to an unrelated question, it is denied', () => {
     const yes = `${R} merge DX-1 ${G} --owner-said "yes"`;
-    expect(AA.overrideFinding(yes, wired('yes', 'u-50'))?.decision).toBe('allow');
+    expect(AA.overrideFinding(yes, wired('yes', 'u-50', { asked: `DX-1 stops on the e2e cap. Merge it with ${G}?` }))?.decision).toBe('allow');
+    expect(AA.overrideFinding(yes, wired('yes', 'u-52'))?.decision).toBe('deny');
     const f = AA.overrideFinding(yes, wired('yes', 'u-51', { asked: 'Shall I start INSP-61 next?' }));
     expect(f?.decision).toBe('deny');
     expect(f.rule).toBe('owner-flag-line');

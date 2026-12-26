@@ -1817,6 +1817,60 @@ describe('resume --reason fix with open review items and no findings file', () =
     expect(p.find().waiting_on).not.toContain('A.fixcap1');
   });
 
+  // e2e-ok: the question resume writes and the next resume that takes it back must fit together in one queue file
+  it('OWNER-ASK-FIX-1: a resume after every finding the asked question named is fixed withdraws it and starts the round', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.json');
+    const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+    const q = read();
+    closedOnly(q);
+    const open = { ...q.tasks[0].review_items[0], status: 'open', disposition: null };
+    q.tasks[0].review_items = [{ ...open, class: 'architecture' }];
+    fs.writeFileSync(file, JSON.stringify(q));
+    expect(p.run(['resume', 'A', '--reason', 'fix']).code).toBe(8);
+    const asked = read();
+    const [id] = Object.keys(asked.question);
+    asked.tasks[0].review_items = [{ ...open, class: 'architecture', status: 'closed', disposition: { kind: 'fixed', ref: 'a'.repeat(40) } }, { ...open, key: 'reviewer#1:M2', code: 'M2', class: 'correctness', text: 'The value is wrong.' }];
+    fs.writeFileSync(file, JSON.stringify(asked));
+    const r = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toContain(`Withdrew ${id} (the findings it asked about are fixed, no answer needed).`);
+    expect(read().question ?? {}).toEqual({});
+    expect(p.find().waiting_on ?? []).toEqual([]);
+  });
+
+  // e2e-ok: the receipt the push guard writes and the edit command that settles it when it ends must fit together
+  it('OWNER-ASK-FIX-1 (FR-217): a grant the edit refused gives the yes back; one that added the file uses it up', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.json');
+    const AA = require('../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
+    const HOOKS = 'plugin/hooks/hooks.json';
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    q.tasks.push({ ...q.tasks[0], id: 'T-2', title: 'Holds the file', branch: 'queue/T-2', owned_files: [HOOKS], review_items: [] });
+    q.tasks[0].id = 'T-1';
+    fs.writeFileSync(file, JSON.stringify(q));
+    const transcript = path.join(p.folder, 'session.jsonl');
+    const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    const rows = [
+      { type: 'assistant', timestamp: at(2), message: { role: 'assistant', id: 'm-1', content: [{ type: 'text', text: `May T-1 change ${HOOKS}?` }] } },
+      { type: 'user', uuid: 'u-1', timestamp: at(1), origin: { kind: 'human' }, message: { role: 'user', content: 'ja' } },
+    ];
+    fs.writeFileSync(transcript, rows.map((x) => JSON.stringify(x)).join('\n'));
+    const args = ['edit', 'T-1', '--add-files', HOOKS, '--by', 'owner'];
+    const guard = () => AA.overrideFinding(`${'raven' + 'seat'} ${args.join(' ')}`, { ask: false, queueWork: true, boardPort: 2000, ownerAssent: 'loose', ...AA.ownerAnswerOptions(transcript, () => p.folder) })?.decision ?? 'allow';
+    expect([guard(), guard()]).toEqual(['allow', 'deny']);
+    const held = p.run(args);
+    expect(held.code, held.all).not.toBe(0);
+    expect(held.all).toContain('NOT ADDED');
+    expect([guard(), guard()]).toEqual(['allow', 'deny']);
+    const free = JSON.parse(fs.readFileSync(file, 'utf8'));
+    free.tasks.pop();
+    fs.writeFileSync(file, JSON.stringify(free));
+    const added = p.run(args);
+    expect(added.code, added.all).toBe(0);
+    expect(guard()).toBe('deny');
+  });
+
   it('OWNER CALL below the cap names only the cause that goes to the owner, not an unknown one beside it', () => {
     const p = project();
     const file = path.join(p.folder, 'queue.json');

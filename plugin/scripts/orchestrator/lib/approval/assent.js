@@ -6,7 +6,7 @@
 'use strict';
 
 const { ownerLineKey, plainWords, splitSaid } = require('./ownerSaid.js');
-const { idWords, callIds, lineTokens, lineNamesCall, commandWordsBeforeIds, namesId, BARE_ASSENTS, askedIds, ownWords, hasQuestionMark } = require('./ownerLine.js');
+const { idWords, callIds, lineTokens, lineNamesCall, allowFlags, commandWordsBeforeIds, namesId, BARE_ASSENTS, askedIds, ownWords, hasQuestionMark } = require('./ownerLine.js');
 
 // ---- OWNER-YES-1 (owner 17.12): the hidden row approvals.assent, loose (the setting's default) or rigid ----------------
 
@@ -147,7 +147,7 @@ const IDS_FIRST = /^([a-z]\w*(?:-\w+)+(?:\.\w+)*(?:(?:\s*[,&]\s*|\s+(?:og|and)\s
 /** The non-empty lines of an owner message, trimmed. */
 const messageLines = (text) => String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 
-/** One answer line that says only yes: { nums, ids, both } (null for none given), or null for any other word. */
+/** One answer line that says only yes: { nums, ids, both, advised } (advised: "as recommended"), or null for any other word. */
 function yesLine(line) {
   if (/["“”«»`<>]/.test(line)) return null; // quoted text is not the owner's own yes
   let nums = null;
@@ -177,7 +177,7 @@ function yesLine(line) {
     }
     yes = true;
   }
-  return yes ? { nums, ids, both: words.includes('both') || words.includes('begge') } : null;
+  return yes ? { nums, ids, both: words.includes('both') || words.includes('begge'), advised: words.some((w) => /^(?:recommend|anbefalt)/.test(w)) } : null;
 }
 
 /**
@@ -246,9 +246,20 @@ const idsIn = (text) => (noPaths(text).match(/(?<![\w-])[A-Za-z]\w*(?:-\w+)+/g) 
 const UNCLEAR = /\b(?:not|never|without|except|instead|or|ikke|ikkje|aldri|uten|unntatt|istedenfor|eller)\b/i;
 /** Command words that make a question one about that step, never about a file grant. */
 const OTHER_STEP = /\b(?:merge|receive|park|unpark|cancel|approve|drop|pause)\b/i;
-/** A question's own advice, and an advice against it. */
-const ADVISES = /\b(?:recommend\w*|rec|anbefal\w*)\b\W/i;
-const ADVISES_NO = /\b(?:recommend\w*|rec|anbefal\w*)\b[\s:*_]*(?:no|not|nei|ikke|wait|vent)\b/i;
+/** An advice in a question, and the word it starts with. */
+const ADVICE = /\b(?:recommend\w*|rec|anbefal\w*)\b[\s:*_]*(\w*)/gi;
+/** The first words of the question's own advice, else of every advice in the whole text (one "Recommend: yes to all"). */
+function adviceOf(item, asked) {
+  const words = (t) => [...noPaths(t).matchAll(ADVICE)].map((m) => m[1].toLowerCase());
+  const own = words(item.text);
+  return own.length ? own : words(ownWords(asked));
+}
+/**
+ * Does the advice stop this yes? "As recommended" needs an advice that starts with yes or ja: any other one, or none, does
+ * not say what the owner agreed to. A plain yes answers the question itself, unless the advice is a no.
+ */
+const adviceStops = (advice, advised) =>
+  advised ? !advice.length || !advice.every((w) => w === 'yes' || w === 'ja') : advice.some((w) => /^(?:no|not|nei|ikke|wait|vent)$/.test(w));
 const foldPath = (p) => String(p).trim().replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
 /** True when the text names no id but these (their base id counts). */
 const onlyIds = (text, ids) => idsIn(text).every((w) => ids.some((id) => id.split('.')[0] === w.toLowerCase()));
@@ -266,21 +277,26 @@ function scopeOf(item, ids, call) {
   return { text: whole, ids: onlyIds(whole, ids) ? names(whole) : [] };
 }
 
-/** Does the question name this file, by its path or its file name alone? Read as scopeOf reads the ids. */
-function namesFile(item, file, ids) {
+/**
+ * The files a question names, by path or file name, and the text they were read from (without paths): its question
+ * sentence when that names a file, else all of it when it names no other id. As scopeOf reads the ids.
+ */
+function filesNamed(item, ids) {
   const { askedQuestions } = require('./ownerCall.js');
   const { lineFileWords } = require('./grants.js');
-  const words = (t) => [...lineFileWords(t)].map(foldPath);
-  let named = words(askedQuestions(withPaths(item.text)));
-  if (!named.some((w) => /\/|\.[a-z]\w*$/.test(w))) {
-    if (!onlyIds(item.text, ids)) return false;
-    named = words(withPaths(item.text));
-  }
-  const f = foldPath(file);
-  return named.includes(f) || named.includes(f.split('/').pop());
+  const read = (t) => ({ text: noPaths(t), files: [...lineFileWords(withPaths(t))].map(foldPath) });
+  const sentence = read(askedQuestions(item.text));
+  if (sentence.files.some((w) => /\/|\.[a-z]\w*$/.test(w))) return sentence;
+  return onlyIds(item.text, ids) ? read(item.text) : { text: '', files: [] };
 }
 
-/** The questions of `items` an owner message says yes to, each { item, only } (only: the ids its line gave), or []. */
+/** What a trust-setting call does, in words: its command and every argument but --by. */
+function trustWords(call) {
+  const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+  return [String(call?.name ?? ''), ...args.filter((x, i) => !/^--by(?:=|$)/.test(x) && args[i - 1] !== '--by')].join(' ');
+}
+
+/** The questions of `items` an owner message says yes to, each { item, only, advised } (only: the ids its line gave), or []. */
 function yesTo(text, items) {
   const raw = String(text ?? '');
   const lines = messageLines(raw).map(yesLine);
@@ -295,9 +311,9 @@ function yesTo(text, items) {
       for (const n of l.nums) {
         const hit = numbered.filter((x) => x.n === n);
         if (hit.length !== 1) return [];
-        out.push({ item: hit[0], only: null });
+        out.push({ item: hit[0], only: null, advised: l.advised });
       }
-    } else if (l.ids || lines.length === 1 || (plain && lines.length === count)) out.push(...items.map((item) => ({ item, only: l.ids })));
+    } else if (l.ids || lines.length === 1 || (plain && lines.length === count)) out.push(...items.map((item) => ({ item, only: l.ids, advised: l.advised })));
     else return []; // two bare yes lines to three questions: which one has no answer is not known
   }
   return out;
@@ -307,37 +323,48 @@ function yesTo(text, items) {
  * OWNER-ASK-FIX-1: true when the owner's message is only a yes ("ja", "som anbefalt", "1-3 ja", one yes per line) and the
  * questions it answers (line.loose.asked, else line.asked: the main session's own last question) name what this call does:
  * every id, every file it grants in a question that names one of its ids, and for a call that is no answer and no file
- * grant its command word. ids: the ids the call acts on, lower case; files: every file it grants. Any other word in the
- * message, a question or a quote gives false. Never throws.
+ * grant its command word and each --allow-* flag. ids: the ids the call acts on, lower case; files: every file it grants;
+ * trusted: a trust-setting call, whose question sentence must name all of it (trustWords). Any other word in the message,
+ * a question or a quote gives false. Never throws.
  */
 function yesCovers(line, call, { ids = [], files = [], trusted = false } = {}) {
   try {
     const asked = line?.loose?.asked ?? line?.asked;
-    if (typeof asked !== 'string' || !ids.length) return false;
+    if (typeof asked !== 'string') return false;
+    if (trusted) {
+      const { askedQuestions } = require('./ownerCall.js');
+      const words = [...lineTokens(trustWords(call))];
+      return yesTo(line.text, askedItems(asked)).some(({ item, only, advised }) => {
+        const text = askedQuestions(noPaths(item.text));
+        const tokens = lineTokens(text);
+        return !only && !UNCLEAR.test(text) && !adviceStops(adviceOf(item, asked), advised) && words.every((w) => tokens.has(w));
+      });
+    }
+    if (!ids.length) return false;
     const name = String(call?.name ?? '').toLowerCase();
     const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
     const answers = name === 'resolve' || name === 'decide';
     // An edit that does more than give files (a new mission, a class) is named by its command word, as any other step.
     const grantOnly = files.length > 0 && (answers || (name === 'edit' && args.every((x) => !x.startsWith('-') || /^--(?:add-files|files|by)(?:=|$)/.test(x))));
     const hits = [];
-    for (const { item, only } of yesTo(line.text, askedItems(asked))) {
+    for (const { item, only, advised } of yesTo(line.text, askedItems(asked))) {
       const scope = scopeOf(item, ids, call);
       const named = scope.ids.filter((id) => !only || namesId(only, id));
-      if (!named.length || ((files.length || !answers) && UNCLEAR.test(scope.text))) continue;
-      if (files.length && OTHER_STEP.test(scope.text)) continue;
-      // "As recommended" to "Recommend: no" is a no.
-      if ((files.length || !answers) && ADVISES_NO.test(ADVISES.test(item.text) ? item.text : asked)) continue;
-      hits.push({ item, named, text: scope.text });
+      if (!named.length) continue;
+      // The words that make a question unclear are looked for where the ids and the files were read.
+      const from = files.length ? filesNamed(item, ids) : { text: '', files: [] };
+      const read = `${scope.text}\n${from.text}`;
+      if ((files.length || !answers) && (UNCLEAR.test(read) || adviceStops(adviceOf(item, asked), advised))) continue;
+      if (files.length && OTHER_STEP.test(read)) continue;
+      hits.push({ named, text: scope.text, files: from.files });
     }
     if (!ids.every((id) => hits.some((h) => h.named.includes(id)))) return false;
-    if (!files.every((f) => hits.some((h) => namesFile(h.item, f, ids)))) return false;
+    if (!files.map(foldPath).every((f) => hits.some((h) => h.files.includes(f) || h.files.includes(f.split('/').pop())))) return false;
     if (grantOnly) return true;
     const text = hits.map((h) => h.text).join('\n');
     if (answers) return commandWordsBeforeIds(text, call, ids).every((w) => w === name);
-    // A trust setting: the question names the value too, so a yes to "on?" never sets another value.
-    const low = text.toLowerCase();
-    if (trusted && !args.every((x) => x.startsWith('-') || low.includes(x.toLowerCase()))) return false;
-    return lineTokens(text).has(name) && lineNamesCall(text, call, { question: true });
+    const tokens = lineTokens(text); // it drops the dashes before a flag
+    return [name, ...allowFlags(call).map((f) => f.slice(2))].every((w) => tokens.has(w)) && lineNamesCall(text, call, { question: true });
   } catch {
     return false; // error-ignored: no pass on the short yes; the call keeps its other ways through
   }
@@ -371,5 +398,6 @@ module.exports = {
   answerLines,
   askedItems,
   yesCovers,
+  trustWords,
   lineMode,
 };

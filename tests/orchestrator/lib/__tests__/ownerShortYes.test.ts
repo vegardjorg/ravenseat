@@ -13,6 +13,7 @@ const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js')
 const A = require('../../../../plugin/scripts/orchestrator/lib/approval/assent.js');
 const OC = require('../../../../plugin/scripts/orchestrator/lib/approval/ownerCall.js');
 const SP = require('../../../../plugin/scripts/orchestrator/lib/approval/spend.js');
+const FI = require('../../../../plugin/scripts/orchestrator/lib/approval/findings.js');
 
 const R = 'raven' + 'seat';
 const HOOKS = 'plugin/hooks/hooks.json';
@@ -72,7 +73,7 @@ describe('a short yes covers what the questions just asked named', () => {
 });
 
 describe('one yes to several questions, or one line per answer, passes each once', () => {
-  const asked = `1. May T-1 change ${HOOKS}?\n2. May T-2 change ${GUARDS}?\n3. Merge T-3 with --allow-guard?`;
+  const asked = `1. May T-1 change ${HOOKS}?\n2. May T-2 change ${GUARDS}?\n3. Merge T-3 with --allow-guard?\n\nRecommend: yes to all.`;
   const calls = [grant('T-1'), grant('T-2', GUARDS), mergeSaid('T-3', 'SAID')];
   it.each(['ja', 'som anbefalt', '1-3 ja', '1, 2 og 3: ja', 'ja til alle'])('%j passes all three, each once', (said) => {
     const o = chat(assistant(asked), owner(said));
@@ -120,7 +121,39 @@ describe('what a short yes never passes', () => {
 
   it('"som anbefalt" to a question that recommends no', () => {
     for (const q of [`May T-1 change ${HOOKS}? Recommend: no, it is a guard.`, `Anbefaler: nei.\n\nKan T-1 endre ${HOOKS}?`])
-      expect(passes(chat(assistant(q), owner('som anbefalt')).run(grant('T-1'))), q).toBe(false);
+      for (const said of ['som anbefalt', 'ja']) expect(passes(chat(assistant(q), owner(said)).run(grant('T-1'))), `${said}: ${q}`).toBe(false);
+  });
+
+  it('"som anbefalt" when the advice does not start with yes or ja, or there is none; a plain ja answers the question itself', () => {
+    for (const advice of ['I recommend against it.', "Recommend: don't.", 'Rec: keep it out.', 'I do not recommend it.', '']) {
+      const q = assistant(`May T-1 change ${HOOKS}? ${advice}`);
+      for (const said of ['som anbefalt', 'as recommended', 'ja, som anbefalt']) expect(passes(chat(q, owner(said)).run(grant('T-1'))), `${said}: ${advice}`).toBe(false);
+      expect(passes(chat(q, owner('ja')).run(grant('T-1'))), advice).toBe(true);
+    }
+    const merges = assistant('Merge T-1 with --allow-guard? I recommend against it.');
+    for (const said of ['som anbefalt', 'as recommended']) expect(passes(chat(merges, owner(said)).run(mergeSaid('T-1', said))), said).toBe(false);
+    for (const advice of ['Rec: yes, it is small.', '**Anbefaler:** ja.', 'Recommendation: yes']) expect(passes(chat(assistant(`May T-1 change ${HOOKS}? ${advice}`), owner('som anbefalt')).run(grant('T-1'))), advice).toBe(true);
+    // One no among several numbered questions holds only its own.
+    const two = chat(assistant(`1. May T-1 change ${HOOKS}?\nRec: yes.\n2. May T-2 change ${GUARDS}?\nRec: no.`), owner('som anbefalt'));
+    expect([grant('T-1'), grant('T-2', GUARDS)].map((c) => passes(two.run(c)))).toEqual([true, false]);
+  });
+
+  it('a file named outside the question sentence, beside a not or another step', () => {
+    for (const text of [`T-1 must not touch ${HOOKS}. May T-1 go on?`, `T-1 can merge without ${HOOKS}. OK?`, `T-1 changes ${HOOKS}, so I park it. OK?`])
+      expect(passes(chat(assistant(text), owner('ja')).run(grant('T-1'))), text).toBe(false);
+  });
+
+  it.each(['ja', 'yes'])('a merge override whose flag the question does not name (%s)', (said) => {
+    for (const [q, ok] of [['Merge T-1?', false], ['Merge T-1 with --allow-unreviewed?', false], ['Merge T-1 without --allow-guard?', false], ['1. Merge T-1?\n2. Merge T-3 with --allow-guard?', false], ['Merge T-1 with `--allow-guard`?', true]] as const)
+      expect(passes(chat(assistant(q), owner(said)).run(mergeSaid('T-1', said))), q).toBe(ok);
+  });
+
+  it('an answer to a question asked as another step, and a trust setting the question does not name in full', () => {
+    const yes = (q: string, name: string, args: string[], more: object) => A.yesCovers({ text: 'ja', asked: q }, { name, args: [...args, '--by', 'owner'] }, more);
+    expect(yes('Q-5: go with choice 2?', 'resolve', ['Q-5', '--choice', '2'], { ids: ['q-5'] })).toBe(true);
+    expect(yes('Cancel Q-5?', 'resolve', ['Q-5', '--choice', '2'], { ids: ['q-5'] })).toBe(false);
+    const helper = (q: string) => yes(q, 'helpers', ['approve', 'reviewer-x'], { ids: ['reviewer-x'], trusted: true });
+    expect(['Helpers approve reviewer-x?', 'Helpers approve reviewer-y?', 'Approve reviewer-x?', 'Helpers approve reviewer-x is next. Go on?'].map(helper)).toEqual([true, false, false, false]);
   });
 
   it('the same grant twice', () => {
@@ -170,6 +203,19 @@ describe('a held step prints a question a plain yes answers', () => {
     expect(q).toContain('T-1');
     expect(f!.reason).not.toMatch(/line that names/);
     expect(passes(chat(assistant(q), owner('ja')).run(command.replace(/--owner-said "[^"]*"/, '--owner-said "ja"'))), q).toBe(true);
+  });
+
+  it('a held resolve names its own choice or answer; a trust setting names all of its call, and a plain yes passes it', () => {
+    const text = (command: string) => questionIn(chat(assistant('Done.'), owner('T-9 is fine')).run(command)?.reason ?? '');
+    const resolve = (args: string) => FI.shortAsk({ name: 'resolve', args: ['Q-5', ...args.split('|').filter(Boolean), '--by', 'owner'] }, ['Q-5']);
+    expect(resolve('--choice|2')).toContain('"Q-5: go with choice 2?"');
+    expect(resolve('--answer|Keep "a" for now?')).toContain("\"Q-5: go with the answer 'Keep 'a' for now''?\"");
+    expect(resolve('')).toContain('"Q-5: go with the recommendation?"');
+    const accept = `${R} surface accept --by owner`;
+    const q = text(accept);
+    expect(q).toBe('Surface accept?');
+    expect(passes(chat(assistant(q), owner('ja')).run(accept))).toBe(true);
+    expect(passes(chat(assistant('Go on?'), owner('ja')).run(accept))).toBe(false);
   });
 
   it.each(['', 'Som anbefalt'])('PL-FINDING-346: a held grant prints the whole call and it passes as printed (--owner-said %j)', (said) => {

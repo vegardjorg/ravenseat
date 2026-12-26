@@ -11,8 +11,8 @@ const { TAIL, MERGE, valueOf, idsOf, callAt, overrideOf, ownerFlagOf, OWNER_ANSW
 const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall, ownerLineKey, splitSaid } = require('./ownerSaid.js');
 const { groupsOf } = require('./setup.js');
 const { CHAT_PATH_NOTE } = require('./awayBridge.js');
-const { callIds, readingCovers, lineNamesCall, assentNamesCall, applyFileIds, readApplyFile, unnamedFileIds } = require('./ownerLine.js');
-const { assentMode, ASSENT_KEEP_MS, ASSENT_WORDS, looseAssentNamesCall, answerLines, yesCovers, lineMode } = require('./assent.js');
+const { callIds, readingCovers, lineNamesCall, assentNamesCall, applyFileIds, readApplyFile, unnamedFileIds, allowFlags } = require('./ownerLine.js');
+const { assentMode, ASSENT_KEEP_MS, ASSENT_WORDS, looseAssentNamesCall, answerLines, yesCovers, trustWords, lineMode } = require('./assent.js');
 const { grantText, GRANT_TOKEN, ALWAYS_RULES, QUEUE_WORK_TOKEN, queueWorkNote, coveringGroup, answerGroup, keptRule, trustCall, unsafeNeighbour, bulkDecideBlocked, recommendedOwnerCall, grantDialogOn, GRANT_DIALOG_NOTE, grantFiles } = require('./grants.js');
 const { bareOwnerLine, callKey, variantKey, ownerLineFrom, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny, ownerFlagLineDeny } = require('./ownerCall.js');
 const { ownerLineLateDeny, ownerLineIdsDeny, answerIds, lateQuestions, spendKeys, spendAll, keysSpentWhy, wordGrant, wordGrantDeny, quotesPart, sameOwnerLine, SPENT } = require('./ownerCall.js');
@@ -849,6 +849,16 @@ function filesOf(call, files = []) {
   return grantFiles(String(call?.name ?? ''), args) ?? files;
 }
 
+/** What a resolve or decide answers, for the question about it: its own choice or answer, else the recommendation. */
+function answerShown(call) {
+  const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+  const words = (flag) => noteWords(valueOf(args, flag) ?? '', 120).replace(/["`?]/g, "'");
+  const [choice, answer, file] = ['--choice', '--answer', '--apply'].map(words);
+  if (choice) return `choice ${choice}${answer ? ` and the note '${answer}'` : ''}`;
+  if (answer) return `the answer '${answer}'`;
+  return file ? `the answers in ${file}` : 'the recommendation';
+}
+
 /**
  * OWNER-ASK-FIX-1 (owner 26.12: short questions, a plain yes): the question to put in the chat for a held call. It names
  * the task, the files and the step, so the owner's plain yes passes the call (assent.js yesCovers).
@@ -856,12 +866,15 @@ function filesOf(call, files = []) {
 function shortAsk(call, ids, files = []) {
   const what = ids.length ? ids.join(' and ') : 'this';
   const name = String(call?.name ?? '');
-  const flags = [...new Set((call?.args ?? []).map(String).filter((x) => x.startsWith('--allow-')).map((x) => x.split('=')[0]))];
+  const flags = allowFlags(call);
+  const upper = (s) => `${s.charAt(0).toUpperCase()}${s.slice(1)}`;
   const step = files.length
     ? `May ${what} change ${files.join(', ')}?`
     : name === 'resolve' || name === 'decide'
-      ? `${what}: go with the recommendation?`
-      : `${name.charAt(0).toUpperCase()}${name.slice(1)} ${what}${flags.length ? ` with ${flags.join(' ')}` : ''}?`;
+      ? `${what}: go with ${answerShown(call)}?`
+      : trustCall(call)
+        ? `${upper(trustWords(call))}?`
+        : `${upper(name)} ${what}${flags.length ? ` with ${flags.join(' ')}` : ''}?`;
   return `ask the owner in chat: "${step}" (a plain yes or "ja" is enough)`;
 }
 
@@ -915,9 +928,9 @@ function ownerMissingText(call, why, names = [], line = null, files = []) {
   }
   const fix = {
     alone: `run the owner call alone on its own line: ${[...new Set(names)].join(', ') || 'a queue call'} beside it is not known safe`,
-    noline: `no owner chat line is known: ask the owner in chat, then run it with --owner-said "<their line, word for word>"`,
+    noline: `no owner chat line is known: ${ask}, then run it with their answer in ${OWNER_SAID_FLAG}`,
     old: `the owner's newest chat line is over 30 minutes old: ${ask}`,
-    trust: `no owner line of the last 30 minutes names it, and a trust-setting call passes only on the owner's own line that names it (never on --reading)`,
+    trust: `a trust-setting call passes only on the owner's own answer to a question that names it (never on --reading): ${ask}`,
     file: names[0],
     quote: "its --owner-said is not one of the owner's whole chat lines of the last 30 minutes: quote the line word for word, all of it",
     part: names[0],
@@ -1272,9 +1285,11 @@ function findingOf(
       }
       // HF-FLOW-C: a bare assent names the ids of the question it answers (assentNamesCall). It passes ONE call: its
       // spend key is the owner message alone, so a second call on the same "yes" is spent.
-      const byAssent = matches && !byYes && !byLine && !byReading && assentNamesCall(line, call);
+      // OWNER-ASK-FIX-1: with loose, yesCovers alone reads a short yes to a merge override (its flag, its advice).
+      const short = matches && !byYes && !byLine && !byReading && !(loose && flagCall);
+      const byAssent = short && assentNamesCall(line, call);
       // OWNER-YES-1 (loose): a short assent covers every id the question part named, one call per command and id set.
-      const byLoose = loose && matches && !byYes && !byLine && !byReading && !byAssent && looseAssentNamesCall(line, call);
+      const byLoose = loose && short && !byAssent && looseAssentNamesCall(line, call);
       // r4 (security M2): a resolve that grants protected files passes only on a line (or reading) naming its id and files.
       const qBlocked = qFiles.length > 0 && !byYes && !(line && questionGrantMarked(call, qFiles, line.text));
       const named = !oldKeep && !qBlocked && !mixed && !unread && (byYes || byLine || byAssent || (!trusted && (byReading || byLoose)));
@@ -1519,6 +1534,7 @@ function findingOf(
 
 module.exports = {
   taskIdsOf,
+  shortAsk,
   boardApi,
   overrideFinding,
   keepsDecisionAfterBudget,

@@ -893,13 +893,15 @@ function earlierAnswers(o, queue, used) {
 }
 
 /**
- * FR-215: the question whose ready-made design choice also answers finding `y`, a gap the owner has decided and a reviewer
- * now words anew: an earlier finding of this task with the same class in the same file. A short yes or own words cover
- * their own finding only, and a finding without a file is always asked about. undefined when there is none.
+ * FR-215: the question whose ready-made design choice also answers finding `y`, the same gap reported again (owner 26.12):
+ * an earlier finding of this task with the same class and file, and the same line or its key in the text of `y`. Another
+ * gap is asked about, also in that file. A short yes or own words cover their own finding only. undefined when there is none.
  */
 function sameGapAnswer(o, queue, asked, y) {
   if (!y.file || !y.class) return undefined;
-  const ids = (o.review_items ?? []).filter((z) => z.class === y.class && z.file === y.file).map((z) => asked.get(`${z.key} ${findingStamp(z)}`));
+  const words = String(y.text ?? '').split(/[\s,;()[\]"'`]+/).map((w) => w.replace(/[.:?!]+$/, ''));
+  const same = (z) => (z.line != null && z.line === y.line) || (z.key !== y.key && [z.key, String(z.key).replace(/^reviewer-/, '')].some((k) => words.includes(k)));
+  const ids = (o.review_items ?? []).filter((z) => z.class === y.class && z.file === y.file && same(z)).map((z) => asked.get(`${z.key} ${findingStamp(z)}`));
   return ids.find((id) => {
     if (!id) return false;
     const { main, picks } = answerParts(o, queue, id);

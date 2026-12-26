@@ -571,6 +571,7 @@ describe('fill launches a ready codex U task through its client when clients.cod
   });
 
   // OWNER-ASK-FIX-1 (427): the launch started in the folder git still listed, which no longer was there.
+  // e2e-ok: only the real git keeps a record of a deleted worktree and refuses to remove a locked one
   it('a worktree folder deleted by hand is made again before the launch; a locked record fails the launch', () => {
     const launch = [process.execPath, '-e', "console.log(JSON.stringify({sessionId:'cx-6'}))"];
     const p = setup({ clients: { codex: { autoLaunch: true, launch } } });

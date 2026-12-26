@@ -302,6 +302,10 @@ function commandWordsBeforeIds(text, call, ids) {
   return out;
 }
 
+/** The --allow-* flags of a call, lower case, without a value. */
+const allowFlags = (call) =>
+  [...new Set(splitSaid((call?.args ?? []).map(String)).args.map((x) => String(x).toLowerCase().split('=')[0]).filter((x) => x.startsWith('--allow-')))];
+
 /**
  * OWNER-LINE-3 r1 (S-M1): true when the owner line names what the call acts on: every id of the call as a whole word
  * (case-insensitive); a call with no ids needs its command word or one of its positional words (4+ characters, not a
@@ -371,6 +375,7 @@ function ownWords(text) {
   return String(text ?? '')
     .replace(/```[\s\S]*?(?:```|$)/g, ' ')
     .replace(/~~~[\s\S]*?(?:~~~|$)/g, ' ')
+    .replace(/`(--allow-[\w-]+)`/gi, '$1') // a flag in code marks is asked about, as in "Merge T-1 with `--allow-guard`?"
     .replace(/`[^`\n]*`/g, ' ')
     .replace(/^[ \t]*>.*$/gm, ' ')
     .replace(/"[^"\n]*"|“[^”\n]*”/g, ' ');
@@ -408,6 +413,7 @@ function quotesQuestion(text) {
  * least one readable id, and the verbs rule of lineNamesCall holds on that text. Anything else is false (fail closed).
  * SHORT-YES-ANY-1 (FR-178): a question about T-1 names T-1.fixcap1 too (namesId), as the owner's own line does, one id of
  * the call per id asked: "T-1 and T-2?" never covers T-1.fixcap1 with T-1.plateau1.
+ * OWNER-ASK-FIX-1: a merge override passes only when the question names each of its --allow-* flags.
  */
 function assentNamesCall(line, call) {
   if (!line || typeof line.asked !== 'string' || !isBareAssent(line.text)) return false;
@@ -418,7 +424,8 @@ function assentNamesCall(line, call) {
   const named = askedIds(asked, call, c.ids);
   if (named.size !== c.ids.length || !c.ids.every((id) => namesId(named, id))) return false;
   if (![...named].every((n) => c.ids.some((id) => namesId(new Set([n]), id)))) return false;
-  return lineNamesCall(asked, call, { question: true });
+  const tokens = lineTokens(asked); // it drops the dashes before a flag
+  return allowFlags(call).every((f) => tokens.has(f.slice(2))) && lineNamesCall(asked, call, { question: true });
 }
 
 module.exports = {
@@ -432,6 +439,7 @@ module.exports = {
   lineTokens,
   namesId,
   lineNamesCall,
+  allowFlags,
   commandWordsBeforeIds,
   BARE_ASSENTS,
   askedIds,

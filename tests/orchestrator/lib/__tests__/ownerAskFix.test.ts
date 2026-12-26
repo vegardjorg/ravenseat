@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
 
 const require = createRequire(import.meta.url);
 const ROOT = resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
@@ -33,13 +34,21 @@ describe('a printed owner command carries --owner-said, so a copied one is not h
   it.each(FILES)('%s prints none without it', (file) => {
     expect(bare(readFileSync(resolve(ROOT, file), 'utf8'))).toEqual([]);
   });
+
+  it('queueDecisions.js runs in the browser, which has no require, and prints the same words there', () => {
+    const page: Any = {};
+    runInNewContext(readFileSync(resolve(ROOT, 'lib/queueDecisions.js'), 'utf8'), page);
+    const D = page.QueueDecisions as { fromInbox: (x: Any) => unknown };
+    expect(JSON.stringify(D.fromInbox({ missing_files: [{ id: 'T-1', files: ['package.json'] }] })).replaceAll('\\"', '"')).toContain(`--by owner ${OFA.OWNER_SAID}`);
+    expect(readFileSync(resolve(ROOT, 'lib/queueDecisions.js'), 'utf8')).not.toMatch(/\brequire\(/);
+  });
 });
 
 describe('a design choice the owner has made is not asked again when a reviewer words the gap anew (FR-215)', () => {
   const item = (more: Any = {}) => ({
     key: 'reviewer#1:M1', code: 'M1', severity: 'M', mark: 'fix-round', class: 'security-design', file: 'lib/guard.js', line: 4, text: 'Lets a push through.', status: 'open', reviewer: 'reviewer', round: 1, ...more,
   });
-  const again = item({ key: 'reviewer#2:M1', round: 2, line: 9, text: 'A push still passes the guard.' });
+  const again = item({ key: 'reviewer#2:M1', round: 2, text: 'A push still passes the guard.' });
   const fixCap = (o: Any, queue: Any) => DC.fixCap(o, queue, {}, { causes: ER.resumeCauses(o) });
   /** Round 0 asked and answered, its fix round has run, and the next review has `items`. */
   const next = (answer: Any, items: Any[], first: Any = {}) => {
@@ -52,8 +61,16 @@ describe('a design choice the owner has made is not asked again when a reviewer 
     return fixCap(o, queue);
   };
 
-  it.each(['1', '2'])('ready-made choice %s covers the same class in the same file', (choice) => {
-    expect(next({ choice }, [again])).toMatchObject({ allowed: true, questionId: 'T-1.fixcap0' });
+  it.each(['1', '2'])('ready-made choice %s covers the same line, or another line when the report names the earlier finding', (choice) => {
+    for (const x of [again, { ...again, line: 9, text: 'Not closed (see reviewer#1:M1): a push still passes.' }])
+      expect(next({ choice }, [x]), x.text as string).toMatchObject({ allowed: true, questionId: 'T-1.fixcap0' });
+  });
+
+  it('a different gap in the same file asks, also when it names another finding or no line is known', () => {
+    const asks = { allowed: false, questionId: 'T-1.fixcap1' };
+    expect(next({ choice: '1' }, [{ ...again, line: 9 }])).toMatchObject(asks);
+    expect(next({ choice: '1' }, [{ ...again, line: 9, text: 'As reviewer#1:M10: a delete passes.' }])).toMatchObject(asks);
+    expect(next({ choice: '1' }, [{ ...again, line: null }], { line: null })).toMatchObject(asks);
   });
 
   it('another file, another class, a finding without a file, or an answer in own words asks', () => {

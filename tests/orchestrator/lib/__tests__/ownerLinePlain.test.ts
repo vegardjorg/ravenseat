@@ -456,7 +456,7 @@ describe('acceptance 4: a hold names its real cause and one next step', () => {
   it('approvals.ownerLine ask: the ready --reading ends its sentence before the text says to ask the owner', () => {
     const { f } = run(`${R} resolve A-1 --choice 1 --by owner --owner-said "Ja"`, opts('Ja', { ownerLineMode: 'ask' }));
     expect(f?.decision).toBe('ask');
-    expect(f!.reason).toMatch(/because 'Ja'"\. Else ask the owner in chat: "A-1: go with the recommendation\?"/);
+    expect(f!.reason).toMatch(/because 'Ja'"\. Else ask the owner in chat: "A-1: go with choice 1\?"/);
     expect(f!.reason).toContain('if it is a no or about something else, do not run it');
   });
 
