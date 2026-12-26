@@ -108,11 +108,11 @@ const K = require('../../../../plugin/scripts/orchestrator/lib/queueLogic') as {
   release: (
     queue: Queue,
     id: string,
-    opt?: { commits?: number; now?: string },
+    opt?: { commits?: number | null; now?: string },
   ) => { error?: string; task?: Task; by?: string; warning?: string | null };
   isOldPick: (
     o: Task,
-    git?: { commits?: number; lastCommit?: string | null },
+    git?: { commits?: number | null; lastCommit?: string | null },
     now?: number,
   ) => boolean;
   setStatus: (o: Task, status: string, now?: string) => { error?: string; qa?: boolean };
@@ -355,6 +355,17 @@ describe('pick, deliver and release', () => {
     expect(K.release(queue, 'OPEN').error).toContain('is not picked');
   });
 
+  it('release: a count git could not make (null) warns and is remarked, never as null or as no commits', () => {
+    const queue = base();
+    K.pick(queue, 'MIGR', { by: 'Kim', now: ISO, migrations: MIGR_ON });
+    const r = K.release(queue, 'MIGR', { commits: null, now: ISO });
+    expect(r.task!.status).toBe('waiting');
+    expect(r.warning).toContain('queue/MIGR: commits not counted');
+    expect(r.warning).toContain('git branch queue/MIGR-released queue/MIGR');
+    expect(r.task!.remarks!.at(-1)).toContain('commits not counted');
+    expect(`${r.warning} ${r.task!.remarks!.at(-1)}`).not.toMatch(/null|no commits/);
+  });
+
   it('pickable: only what can be picked now, filtered and sorted; pause does not stop picking', () => {
     const queue: Queue = {
       projects: { gamma: { title: 'Gamma', prefixes: ['G-'], pause: true } },
@@ -381,6 +392,7 @@ describe('pick, deliver and release', () => {
       picked_at: '2026-09-26T12:00:00Z',
     });
     expect(K.isOldPick(picked, { commits: 0 }, NOW)).toBe(true);
+    expect(K.isOldPick(picked, { commits: null }, NOW)).toBe(false); // not counted: nothing says it has no commits
     expect(K.isOldPick(picked, { commits: 2, lastCommit: '2026-09-30T08:00:00Z' }, NOW)).toBe(
       false,
     );

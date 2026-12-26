@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  a, branchFor, branchInfo, CE, CLI, cut, D, die, FOLDER, FX, L, MAIN_TREE, positional, read, readCursor, require,
+  a, branchFor, branchInfo, CE, CLI, commitsText, cut, D, die, FOLDER, FX, L, MAIN_TREE, positional, read, readCursor, require,
   saysFocusEnd, TIME_LOG, TK, uncommittedPaths, val, WIDTH,
 } from './context.mjs';
 import { activityFor, costEstimateState, dailyUsageFor, findSilent, findSpinning, findWithoutAgent, measureLoad, nextCostUsd } from './tracks.mjs';
@@ -64,7 +64,7 @@ function pickLine(o) {
   const old = L.isOldPick(o, g)
     ? ' · OLD (over 72 h without commits; never released automatically)'
     : '';
-  return `picked by ${o.picked_by ?? '?'} ${age} ago · ${g.commits} commit(s) on ${o.branch ?? branchFor(o.id)}${old}`;
+  return `picked by ${o.picked_by ?? '?'} ${age} ago · ${commitsText(g.commits)} on ${o.branch ?? branchFor(o.id)}${old}`;
 }
 
 /** One line when setup was last run for an older version (the board has it as a banner). Never stops the view. */

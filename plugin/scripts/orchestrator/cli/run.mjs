@@ -18,7 +18,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 
 import {
-  a, autoCleanFocus, BASE, branchFor, branchInfo, CE, CH, CONFIG, CLI, cut, die, edit, focusCleanOut, FOLDER, git, GIT_ROOT, HERE, L, MAIN_TREE, MIGR,
+  a, autoCleanFocus, BASE, branchFor, branchInfo, CE, CH, CONFIG, CLI, commitsText, cut, die, edit, focusCleanOut, FOLDER, git, GIT_ROOT, HERE, L, MAIN_TREE, MIGR,
   missionFile, parallelWarning, positional, pulseCursor, read, readCursor, require, startCheckLines, TIME_LOG, uncommittedPaths, val, values,
   WIDTH, writeExternalWarning,
 } from './context.mjs';
@@ -1401,7 +1401,7 @@ export function cmdPick() {
     [
       'Next step (the same protocol as a queue track: own worktree, common protocol, gates and review by class):',
       g.exists
-        ? `  1. Worktree on the existing branch (${g.commits} commit(s) ahead of ${BASE}): git worktree add ${wt} ${o.branch}`
+        ? `  1. Worktree on the existing branch (${commitsText(g.commits)}${g.commits == null ? ', base' : ' ahead of'} ${BASE}): git worktree add ${wt} ${o.branch}`
         : `  1. Worktree: git worktree add ${wt} -b ${o.branch} ${BASE}`,
       `  2. The mission: ravenseat trackFile ${id} --out <scratch>/queue-track.md; make-queue-common.mjs --out <scratch>/queue-common.md;`,
       `     make-mission.mjs --common <scratch>/queue-common.md --track <scratch>/queue-track.md --head <HEAD>`,

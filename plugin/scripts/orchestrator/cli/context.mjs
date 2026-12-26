@@ -176,6 +176,8 @@ export function git(args) {
 }
 /** The count `git rev-list --count` printed, or null when git could not count: never 0, which reads as an empty delivery. Pure. */
 export const commitCount = (text) => (/^\d+$/.test(String(text ?? '').trim()) ? Number(text) : null);
+/** A branchInfo count as text: "2 commit(s)", or "commits not counted" for null. Pure. */
+export const commitsText = (n) => (n == null ? 'commits not counted' : `${n} commit(s)`);
 /** Does the branch exist, how many commits is it ahead of baseBranch (null: git could not count), and when was the last one? */
 export function branchInfo(branch) {
   if (git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) == null)

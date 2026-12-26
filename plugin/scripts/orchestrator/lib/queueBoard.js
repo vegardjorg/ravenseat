@@ -1906,7 +1906,10 @@ function assess(queue, action = {}, context = {}) {
     const o = find(action.id);
     if (!o) return out;
     const branch = branchFor(o, context.branchPrefix ?? BRANCH_PREFIX);
-    const n = Number(context.branches?.[branch]?.commits ?? 0);
+    const counted = context.branches?.[branch]?.commits;
+    const n = Number(counted ?? 0);
+    // null: git could not count them (undefined: the caller read no branch).
+    if (counted === null) add('warning', `Branch ${branch}: commits not counted. Any it has will be left behind.`);
     if (n > 0)
       add(
         'warning',

@@ -106,7 +106,7 @@ describe('the lint check before the wiring commit (cli/wiring.mjs lintProblem)',
     const { lintProblem } = await load();
     const asked: string[][] = [];
     const run = (status: number, severity: number) => (f: string[]) => (asked.push(f), { status, stdout: report(severity), stderr: '' });
-    expect(lintProblem({ items, files, exists, run: run(1, 2) })).toBe("W1: src/a.mjs:3:5 'x' is not defined. (no-undef)");
+    expect(lintProblem({ items, files, exists, run: run(1, 2) })).toBe("W1: src/a.mjs:3:5 'x' is not defined. (no-undef)\nFix the line, apply by hand and close with --commit.");
     expect(asked).toEqual([['src/a.mjs']]);
     expect(lintProblem({ items, files, exists, run: run(0, 1) })).toBeNull();
   });
@@ -115,6 +115,35 @@ describe('the lint check before the wiring commit (cli/wiring.mjs lintProblem)',
     const { lintProblem } = await load();
     expect(lintProblem({ items, files, exists, run: () => ({ status: 2, stdout: '', stderr: 'config broken\n' }) })).toMatch(/^W1,W2: eslint could not check src\/a\.mjs: config broken/);
     expect(lintProblem({ items, files, exists, run: () => ({ status: null, stdout: '', stderr: '', error: new Error('ETIMEDOUT') }) })).toMatch(/ETIMEDOUT/);
+  });
+
+  it('an eslint that timed out or could not run commits nothing, blames no line and says run --apply again', async () => {
+    const { lintProblem, writeOrRestore } = await load();
+    const late = { status: null, stdout: '', stderr: '', error: new Error('spawnSync node ETIMEDOUT') };
+    for (const r of [late, { status: 2, stdout: '', stderr: 'config broken\n' }]) {
+      const said = lintProblem({ items, files, exists, run: () => r });
+      expect(said).toMatch(/run --apply again/);
+      expect(said).not.toContain('Fix the line');
+    }
+    let commits = 0;
+    const r = writeOrRestore(new Map([['a', { before: 'A', after: 'A2' }]]), {
+      write: () => {},
+      check: () => lintProblem({ items, files, exists, run: () => late }),
+      commit: () => void commits++,
+    });
+    expect(r).toMatchObject({ lint: true });
+    expect(commits).toBe(0);
+  });
+
+  it('eslint runs with the scrubbed environment of track code: no token, no path to the evidence store', async () => {
+    const { runEslint } = await load();
+    const { FOLDER } = await import('../../../../plugin/scripts/orchestrator/cli/context.mjs');
+    const GE = await import('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
+    let seen: { args: string[]; env: Record<string, string> } = { args: [], env: {} };
+    const spawn = (_file: string, args: string[], o: { env: Record<string, string> }) => ((seen = { args, env: o.env }), { status: 0, stdout: '[]', stderr: '' });
+    runEslint(['src/a.mjs'], { spawn, env: { GITHUB_TOKEN: 'fake-token', STORE: GE.default.storeFile(FOLDER), KEEP_ME: 'yes' } });
+    expect(seen.args.slice(-2)).toEqual(['--', 'src/a.mjs']);
+    expect(seen.env).toEqual({ KEEP_ME: 'yes', FORCE_COLOR: '0' });
   });
 
   it('no eslint in the project, or no code file: eslint is not run', async () => {
@@ -165,12 +194,12 @@ describe("the project's own precheck before the wiring commit (cli/wiring.mjs pr
   });
 
   it('the commands run with the scrubbed environment of track code: no token, no path to the evidence store', async () => {
-    const { runPrecheck } = await load();
+    const { runPrecheckCommand } = await load();
     const { FOLDER } = await import('../../../../plugin/scripts/orchestrator/cli/context.mjs');
     const GE = await import('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
     let seen: Record<string, string> = {};
     const spawn = (_file: string, _args: string[], o: { env: Record<string, string> }) => ((seen = o.env), { status: 0, stdout: '', stderr: '', output: [] });
-    runPrecheck('check a', { timeoutMs: 1000, spawn, env: { GITHUB_TOKEN: 'fake-token', STORE: GE.default.storeFile(FOLDER), KEEP_ME: 'yes' } });
+    runPrecheckCommand('check a', { timeoutMs: 1000, spawn, env: { GITHUB_TOKEN: 'fake-token', STORE: GE.default.storeFile(FOLDER), KEEP_ME: 'yes' } });
     expect(seen).toEqual({ KEEP_ME: 'yes', FORCE_COLOR: '0' });
   });
 
