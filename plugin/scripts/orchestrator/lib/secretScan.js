@@ -684,5 +684,5 @@ function question(result) {
 module.exports = {
   DEADLINE_MS, PATTERNS, addedLines, scanLines, sortLines, matchLine, matchValue, isQuietFile, isEnvFile, isTestPath, isTestFake,
   safeTestPrefix,
-  gitleaksFindings, scanPush, scanRange, holdCode, holdFound, question,
+  gitleaksFindings, scanPush, scanRange, holdCode, holdFound, hitText, question,
 };

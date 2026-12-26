@@ -415,6 +415,87 @@ describe('a held secret check and the owner\'s yes', () => {
   });
 });
 
+describe('PUSH-AUTO-SECRET-1: the accepted yes is kept for the background push (push mode per-merge)', () => {
+  const DRY = 'git push --dry-run origin main';
+  const code = holdCode(FOUND, TIP1);
+  const yes = `${DRY} # reading: ${code} / false alarm`;
+  const o = { mode: 'per-merge', scan: FOUND };
+  const kept = (c: ReturnType<typeof chat>) => {
+    const dir = path.join(c.dir, PB.CHAT_WORD_MARK_DIR);
+    return fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.startsWith('secret-')) : [];
+  };
+  /** The background push on this data folder: a git with one commit to push, and the scan the guard saw. */
+  const worker = async (c: ReturnType<typeof chat>, tip = TIP1) => {
+    const { runAutoPush } = await import('../../../../plugin/scripts/orchestrator/cli/autoPush.mjs');
+    const pushed: string[][] = [];
+    const git = (_root: string, args: string[]) => {
+      if (args[0] === 'push') pushed.push(args);
+      const out = args[1] === '--git-dir' ? '.git\n.git' : args[0] === 'rev-parse' ? (args.includes('refs/heads/main^{commit}') ? tip : 'c'.repeat(40)) : args[0] === 'rev-list' ? (args[2].startsWith('refs/') ? '1' : '0') : '';
+      return { ok: true, out, err: '', timedOut: false };
+    };
+    const stops = () => ({ pre: { mode: 'per-merge', mergeHold: false, baseHealth: 'green' }, stop: null });
+    const { last } = runAutoPush({
+      root: '/repo', folder: c.dir, cfg: { baseBranch: 'main', remote: 'origin', push: { mode: 'per-merge' } }, scan: () => FOUND, ciWatch: () => false,
+      io: { git, stops, external: () => ({ held: 0 }), surface: () => null },
+    });
+    return { last, pushed };
+  };
+
+  it('a dry run the guard holds, the owner\'s answer, the same dry run: recorded, and the background push sends it with no push by hand', async () => {
+    const c = chat(owner('hello', 20));
+    const first = await worker(c);
+    expect(first).toMatchObject({ last: { status: 'blocked', reason: 'secret-found' }, pushed: [] });
+    expect(first.last.error).toContain(DRY);
+    expect((await c.heldPush(DRY, o)).reason).toContain(code);
+    expect(kept(c)).toEqual([]);
+    c.add(owner('false alarm', 1));
+    expect((await c.push(DRY, o)).decision).toBe('deny'); // the answer without the model's reading is not taken
+    expect(kept(c)).toEqual([]);
+    expect((await worker(c)).pushed).toEqual([]);
+    expect((await c.push(yes, o)).decision).toBeUndefined();
+    expect(kept(c)).toEqual([`${code.replace(' ', '-')}.json`]);
+    expect((await worker(c, TIP2)).pushed).toEqual([]);
+    expect(await worker(c)).toMatchObject({ last: { status: 'ok', sha: TIP1 }, pushed: [['push', 'origin', 'main']] });
+  });
+  it('acceptance 1: the code from the worker, the pulse or an agent is no hold and no yes: nothing recorded, nothing pushed', async () => {
+    const pulse = `Push: blocked: secret found: src/config.ts:2 (${code})`;
+    for (const rows of [
+      [toolResult(pulse, { is_error: false }), owner('false alarm', 1)],
+      [toolResult(pulse), owner('false alarm', 1)],
+      [{ type: 'assistant', timestamp: at(3), message: { id: 'm', content: [{ type: 'text', text: pulse }] } }, owner('false alarm', 1)],
+    ]) {
+      const c = chat(owner('hello', 20), ...rows);
+      expect((await c.push(yes, o)).decision, JSON.stringify(rows[0])).toBe('deny');
+      expect(kept(c)).toEqual([]);
+      expect((await worker(c)).pushed).toEqual([]);
+    }
+    for (const row of [owner('<agent-message from="t">false alarm</agent-message>', 1), owner('false alarm', 1, { isSidechain: true })]) {
+      const c = chat(owner('hello', 20));
+      await c.heldPush(DRY, o);
+      c.add(row);
+      expect((await c.push(yes, o)).decision).toBe('deny');
+      expect(kept(c)).toEqual([]);
+    }
+    // The owner's real yes, but the push comes from a subagent.
+    const c = chat(owner('hello', 20));
+    await c.heldPush(DRY, o);
+    c.add(owner('false alarm', 1));
+    for (const agent of [{ agent_type: 'track', agent_id: 'a1' }, { agent_type: 'helper', agent_id: 'a2' }]) expect((await c.push(yes, { ...o, agent })).decision).toBe('deny');
+    expect(kept(c)).toEqual([]);
+  });
+  it('no session may write the record itself, and mode owner keeps none', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
+    const c = chat(owner('push', 20));
+    const filePath = path.join(c.dir, PB.CHAT_WORD_MARK_DIR, `${code.replace(' ', '-')}.json`);
+    expect(AA.ownerRecordWriteFinding({ filePath, folderOf: () => c.dir })).toMatchObject({ rule: 'owner-record-write' });
+    await c.heldPush(PUSH, { scan: FOUND });
+    c.add(owner('false alarm', 1));
+    expect((await c.push(`${PUSH} # reading: ${code} / false alarm`, { scan: FOUND })).decision).toBeUndefined();
+    expect(kept(c)).toEqual([]);
+  });
+});
+
 describe('what the held line says, and what never changes', () => {
   it('acceptance 4: the word was accepted and the base is red: the line names that question, not the word', async () => {
     const r = await chat(owner('push', 20)).push(PUSH, { batch: 'base is red at abc1234; push anyway?' });

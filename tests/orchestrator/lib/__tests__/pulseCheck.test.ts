@@ -824,12 +824,12 @@ describe('PPM-2: the pulse retries a failed background push once its backoff is 
     expect(r.line).toMatch(/stopped mid-round/);
   });
 
-  it('PPM-2 r1 L1: a lifted merge-hold, base-red or push-check wait is retried, and a remote ahead (synced now); a secret or a rejected push never is', () => {
-    for (const reason of ['merge-hold', 'base-red', 'push-check-blocked', 'remote-ahead']) {
+  it('PPM-2 r1 L1: a lifted merge-hold, base-red or push-check wait is retried, a remote ahead (synced now) and a secret hold with its recorded yes (blockLifted: autoPushRun.test.ts); a rejected push never is', () => {
+    for (const reason of ['merge-hold', 'base-red', 'push-check-blocked', 'remote-ahead', 'secret-found']) {
       expect(pulseAutoPush({ mode, state: { status: 'blocked', reason }, lifted: true, now }).retry).toBe(true);
       expect(pulseAutoPush({ mode, state: { status: 'blocked', reason }, lifted: false, now }).retry).toBe(false);
     }
-    for (const reason of ['secret-found', 'rejected', 'sync-conflict', 'remote-rewritten', 'unsafe-push'])
+    for (const reason of ['rejected','sync-conflict', 'remote-rewritten', 'unsafe-push'])
       expect(pulseAutoPush({ mode, state: { status: 'blocked', reason }, lifted: true, now }).retry).toBe(false);
   });
 

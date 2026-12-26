@@ -504,7 +504,7 @@ function proofOn(k) {
  * many to show get no code, so no yes covers one the owner was not shown. No `chat` (a subagent), or anything unread: the
  * question.
  */
-function answeredSecret(cwd, question, result, source, chat, readGit) {
+function answeredSecret(cwd, k, question, result, source, chat, readGit) {
   if (!question || !chat) return question;
   try {
     const tip = readGit(cwd, ['rev-parse', '-q', '--verify', `${source}^{commit}`]);
@@ -521,6 +521,8 @@ function answeredSecret(cwd, question, result, source, chat, readGit) {
       chat.held?.({ code, found, named: yes.named, answered: yes.answered, waiting: yes.waiting === true });
       return question;
     }
+    // PUSH-AUTO-SECRET-1: in push mode per-merge the accepted yes is kept, so the background push can read it.
+    require('./lib/pushBatch.js').recordSecretYes({ cfg: k, folderOf: chat.folderOf, result, tip });
     chat.passed?.(`The secret check held commit ${tip.slice(0, 7)} (${code}), and this push goes on by the owner's own chat line after that hold: ${yes.said}. What it had found: ${found}.`, yes.named);
     return null;
   } catch {
@@ -543,7 +545,7 @@ export function secretQuestion(cwd, k, branch = k.baseBranch, src = null, chat =
     // HOLE-1: the scan's own deadline (DEADLINE_MS) and never more than is left of the hook's budget.
     const result = (scan ?? SS.scanPush)({ cwd, remote: k.remote, branch, source, setup: k.secretScan, deadlineMs: Math.max(0, budgetLeft()) });
     if (result?.incomplete && budgetLeft() <= 0) spent('the secret scan');
-    return answeredSecret(cwd, SS.question(result), result, source, chat, readGit);
+    return answeredSecret(cwd, k, SS.question(result),result, source, chat, readGit);
   } catch {
     return null;
   }
@@ -1046,6 +1048,7 @@ export function decideShell(p, ctx = {}) {
       ? {
           transcript: p.transcript,
           reading,
+          folderOf: () => c.dataFolder(),
           held: (s) => {
             if (!secretsHeld.some((x) => x.code === s.code)) secretsHeld.push(s);
           },
