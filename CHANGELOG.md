@@ -21,6 +21,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A red precheck no longer shows passing tests as its error lines when a test title holds a word like "failed".
 - The reminder offers "as recommended" only when that one answer can apply every item it names, and never for a file grant or a one-way door; after a sync with the remote, merges wait only while the base gate itself runs.
 - The stuck check on the back of other commands leaves held tasks alone, and a pulse with slow reads still gets time for its fixes.
+- The automatic setup upgrade no longer writes files after a failed or read-only command or from a plugin, task or helper run, and a replaced orchestrator session no longer takes the role back by compacting or by a message
 
 ### Changed
 - Push-check shows what the secret check found (file, line, rule) before you push, and your one "push" now carries through a held secret check and through agent reports in the chat; a held secret check still passes only on your own answer that it is a false alarm.

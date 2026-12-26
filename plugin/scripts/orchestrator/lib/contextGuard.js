@@ -36,8 +36,9 @@
 // orchestrator call (`queue.mjs orchestrator pulse`, `queue.mjs start`, `queue.mjs fill`, seen in its own transcript), while the
 // cursor is active, is the orchestrator. The hook then binds the cursor to the session (session_id = session_id, session_id_time =
 // time of the call). If another session takes over (newer call), the binding moves and a wind-down that belonged to the previous
-// session is reset. `queue.mjs orchestrator pulse --session "<new name>"` also resets (queueLogic.newCursor), and `orchestrator stop`
-// removes the cursor. No I/O here; tested in lib/__tests__/contextGuard.test.ts.
+// session is reset. `queue.mjs orchestrator pulse --session "<new name>"` also resets (queueLogic.newCursor), and names the
+// session it replaced, which then needs a newer call of its own to come back (`replaced`). `orchestrator stop` removes the cursor.
+// No I/O here; tested in lib/__tests__/contextGuard.test.ts.
 // =============================================================
 'use strict';
 
@@ -141,9 +142,10 @@ function isOverridden(prompt) {
 /**
  * Commands only the orchestrator runs (they pulse the cursor). `queue.mjs cloud start` and `set` do not count.
  * HANDOVER-PRUNE-1 (verify-A item 1): pulse-check, receive, resume and triage pulse the cursor too, so they bind.
+ * UPGRADE-FIX-1: `fill --only-rounds` and `pulse-check --stale` never pulse it, so they do not count.
  */
 const ORCHESTRATOR_CALLS = new RegExp(
-  `(?:queue\\.mjs["']?|(?:${CLI_PATTERN})\\.mjs["']?|(?:^|[\\s;&|(])(?:${CLI_PATTERN})(?:\\.cmd)?)\\s+(?:queue\\s+)?(?:orchestrator\\s+pulse|pulse-check|start|fill|receive|resume|triage)\\b`,
+  `(?:queue\\.mjs["']?|(?:${CLI_PATTERN})\\.mjs["']?|(?:^|[\\s;&|(])(?:${CLI_PATTERN})(?:\\.cmd)?)\\s+(?:queue\\s+)?(?:orchestrator\\s+pulse|pulse-check(?![^\\n;&|]*\\s--stale\\b)|start|fill(?![^\\n;&|]*\\s--only-rounds\\b)|receive|resume|triage)\\b`,
 );
 const MENTIONS_CLI = new RegExp(`\\b(?:${CLI_PATTERN})\\b`);
 
@@ -191,8 +193,12 @@ function orchestratorBinding({ cursor, sessionId, lastCall, now = Date.now() }) 
   // HANDOVER-PRUNE-1 (verify-A 1b): a cursor with no bound session (after a reset: expiry or a new --session name) binds
   // on any fresh call, also one made just before the reset wrote session_id_time; a newer caller still takes it over.
   if (!freshCall || (cursor.session_id && lastCall < time)) return no;
+  // UPGRADE-FIX-1: a session replaced by an explicit takeover (commits.js newCursor) needs a call newer than that takeover.
+  const { replaced, ...rest } = cursor;
+  const others = (Array.isArray(replaced) ? replaced : []).filter((r) => r?.session_id !== sessionId || !(lastCall > r.at));
+  if (others.some((r) => r?.session_id === sessionId)) return no;
   // This session has made a newer orchestrator call than the bound one: it has taken over.
-  const fresh = { ...cursor, session_id: sessionId, session_id_time: lastCall };
+  const fresh = { ...rest, session_id: sessionId, session_id_time: lastCall, ...(others.length ? { replaced: others } : {}) };
   if (fresh.windDown && fresh.windDown.session_id !== sessionId) delete fresh.windDown;
   return { orchestrator: true, cursor: fresh, changed: true };
 }

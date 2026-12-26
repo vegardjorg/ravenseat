@@ -113,6 +113,39 @@ describe('setup --upgrade by itself after an update', () => {
     expect(add('A-3').error).not.toContain('Setup ');
   }, 60_000);
 
+  it('UPGRADE-FIX-1 acceptance 1 and 2: a failed command, a read-only form and a plugin, task or helper process write nothing; the next successful fill upgrades', () => {
+    const p = project();
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-update-home-'));
+    temporary.push(home);
+    const record = path.join(p.data, 'setup.json');
+    const behind = () => fs.writeFileSync(record, JSON.stringify({ pluginVersion: '0.0.1', settings: 'shared' }));
+    const own = { RAVENSEAT_PLUGIN: undefined, RAVENSEAT_PLUGIN_CHAIN: undefined, RAVENSEAT_TASK_ID: undefined, RAVENSEAT_HELPER_RUN: undefined };
+    const env = { CLAUDE_CONFIG_DIR: home, HOME: home, USERPROFILE: home, ...own };
+    const add = (id: string) => ['add', '--json', JSON.stringify({ id, title: id, domain: 'd', mission: 'm', class: 'K' })];
+    const rounds = ['fill', '--only-rounds', '--scratchpad', path.join(p.data, 'scratch')];
+    const cases: [string, string[], NodeJS.ProcessEnv, number][] = [
+      ['a failed add', ['add', '--json', '{'], {}, 1],
+      ['a refused merge', ['merge', 'A-1'], {}, 1],
+      ['add --rules', ['add', '--rules'], {}, 0],
+      ['fill --only-rounds', rounds, {}, 0],
+      ['a plugin', add('B-1'), { RAVENSEAT_PLUGIN: 'demo' }, 0],
+      ['a run a plugin led to', add('B-2'), { RAVENSEAT_PLUGIN_CHAIN: 'demo' }, 0],
+      ['a task', add('B-3'), { RAVENSEAT_TASK_ID: 'A-1' }, 0],
+      ['a helper', add('B-4'), { RAVENSEAT_HELPER_RUN: '1' }, 0],
+    ];
+    for (const [name, args, extra, code] of cases) {
+      behind(); // each case starts behind, so one that upgrades does not hide the next
+      const r = p.run(args, { ...env, ...extra });
+      const version = JSON.parse(fs.readFileSync(record, 'utf8')).pluginVersion;
+      expect.soft(`${name}: exit ${r.code}, setup line ${/^Setup /m.test(r.error)}, setup ${version}`).toBe(`${name}: exit ${code}, setup line false, setup 0.0.1`);
+    }
+    expect(fs.existsSync(path.join(p.root, 'CLAUDE.queue.md'))).toBe(false);
+    const fill = p.run(['fill', '--scratchpad', path.join(p.data, 'scratch')], env);
+    expect(fill.code, fill.error).toBe(0);
+    expect(fill.error.split('\n').filter((l) => l.startsWith('Setup '))).toEqual([expect.stringContaining(`Setup upgraded to ravenseat ${INSTALLED} (was 0.0.1)`)]);
+    expect(JSON.parse(fs.readFileSync(record, 'utf8')).pluginVersion).toBe(INSTALLED);
+  }, 90_000);
+
   it('acceptance 2: setup\'s real merge: your edit in the place the plugin changed stays as it is and is named; an unedited copy is updated', () => {
     const p = project();
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-update-home-'));
