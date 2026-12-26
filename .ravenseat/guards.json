@@ -2082,6 +2082,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-75",
+      "title": "make:false work root mapped",
+      "explain": "A temp work root asked for with make: false is null on Linux and macOS when the folder is gone, so a path mapped from it must go through scratchRoots.keptCopyOf.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "a make:false temp work root is null on Linux and macOS when the folder is gone, so code that maps pa"
+      },
+      "command": "node --test tests/guards/gate-44.test.mjs",
+      "task": "GATE-44",
+      "built": "2026-12-26",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
