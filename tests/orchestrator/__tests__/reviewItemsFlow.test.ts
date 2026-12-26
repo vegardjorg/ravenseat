@@ -1474,7 +1474,7 @@ describe('resume --reason fix with open review items and no findings file', () =
     expect(r.code).toBe(1);
     expect(fs.readFileSync(file, 'utf8')).toBe(before);
     // With an open item the cap still asks the owner.
-    q.tasks[0].review_items[0] = { ...(q.tasks[0].review_items as object[])[0], status: 'open', class: 'architecture', disposition: null };
+    q.tasks[0].review_items[0] = { ...(q.tasks[0].review_items as object[])[0], status: 'open', mark: 'fix-round', class: 'architecture', disposition: null };
     fs.writeFileSync(file, JSON.stringify(q));
     const capped = p.run(['resume', 'A', '--reason', 'fix']);
     expect(capped.code, capped.all).toBe(8);
@@ -1803,7 +1803,7 @@ describe('resume --reason fix with open review items and no findings file', () =
       resumed: [{ round: 1, reason: 'fix', time: '2026-12-18T10:00:00.000Z' }],
       waiting_on: ['A.fixcap1', 'A-LOCK'],
     });
-    q.tasks[0].review_items[0] = { ...q.tasks[0].review_items[0], status: 'open', class: 'architecture', disposition: null };
+    q.tasks[0].review_items[0] = { ...q.tasks[0].review_items[0], status: 'open', mark: 'fix-round', class: 'architecture', disposition: null };
     q.question = {
       'A.fixcap1': { type: 'question', text: 'Another round?', source: 'fix-round cap (A)' },
       'A-LOCK': { type: 'question', text: 'Which lock should fix reviewer#1:M1?', category: 'architecture' },
@@ -1826,13 +1826,18 @@ describe('resume --reason fix with open review items and no findings file', () =
     const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
     const q = read();
     closedOnly(q);
-    const open = { ...q.tasks[0].review_items[0], status: 'open', disposition: null };
+    const open = { ...q.tasks[0].review_items[0], status: 'open', mark: 'fix-round', disposition: null };
     q.tasks[0].review_items = [{ ...open, class: 'architecture' }];
     fs.writeFileSync(file, JSON.stringify(q));
     expect(p.run(['resume', 'A', '--reason', 'fix']).code).toBe(8);
     const asked = read();
     const [id] = Object.keys(asked.question);
-    asked.tasks[0].review_items = [{ ...open, class: 'architecture', status: 'closed', disposition: { kind: 'fixed', ref: 'a'.repeat(40) } }, { ...open, key: 'reviewer#1:M2', code: 'M2', class: 'correctness', text: 'The value is wrong.' }];
+    // FIXCAP-MECH-1: a mechanical architecture finding beside the code one (M3) asks nothing either.
+    asked.tasks[0].review_items = [
+      { ...open, class: 'architecture', status: 'closed', disposition: { kind: 'fixed', ref: 'a'.repeat(40) } },
+      { ...open, key: 'reviewer#1:M2', code: 'M2', class: 'correctness', text: 'The value is wrong.' },
+      { ...open, key: 'reviewer#1:M3', code: 'M3', class: 'architecture', mark: 'mechanical', text: 'One caller still uses the old module.' },
+    ];
     fs.writeFileSync(file, JSON.stringify(asked));
     const r = p.run(['resume', 'A', '--reason', 'fix']);
     expect(r.code, r.all).toBe(0);
@@ -1878,7 +1883,7 @@ describe('resume --reason fix with open review items and no findings file', () =
     const file = path.join(p.folder, 'queue.json');
     const q = JSON.parse(fs.readFileSync(file, 'utf8'));
     closedOnly(q);
-    const open = { ...q.tasks[0].review_items[0], status: 'open', disposition: null };
+    const open = { ...q.tasks[0].review_items[0], status: 'open', mark: 'fix-round', disposition: null };
     q.tasks[0].review_items = [{ ...open, class: 'architecture' }, { ...open, key: 'reviewer#1:M2', code: 'M2', class: 'mystery' }];
     fs.writeFileSync(file, JSON.stringify(q));
     const r = p.run(['resume', 'A', '--reason', 'fix']);

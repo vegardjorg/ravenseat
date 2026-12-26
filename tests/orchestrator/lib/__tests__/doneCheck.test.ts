@@ -458,6 +458,24 @@ describe('an owner file grant or design answer allows one more fix round', () =>
     expect(routed(mixed, answer('reviewer#4:H3')).allowed).toBe(true);
   });
 
+  // FIXCAP-MECH-1: the second place that reads the causes (ownerYesForRound) follows the same rule.
+  it('a mechanical design finding needs no answer of its own: a file grant is enough, and it lifts no question about another', () => {
+    const mech = { ...design, key: 'reviewer#4:M1', severity: 'M', mark: 'mechanical' };
+    const o = base({ remarks: [grant(6)], review_items: [finding, mech], waiting_on: ['A-D'] });
+    expect(both(o)).toEqual([true, true]);
+    for (const more of [{ severity: 'H' }, { mark: null }, { severity: undefined }, { text: '[architecture] x' }])
+      expect(both({ ...o, review_items: [finding, { ...mech, ...more }] }), JSON.stringify(more)).toEqual([false, false]);
+    const answer = (key: string) => ({
+      question: { 'A-D': { text: `How to fix ${key}?`, category: 'architecture' } },
+      resolved: ['A-D'],
+      resolutions: { 'A-D': { time: at(6), answer: 'Keep one lock', by: 'owner' } },
+    });
+    const two = { ...o, review_items: [mech, design] };
+    expect(routed(two)).toMatchObject({ allowed: false, route: 'owner' });
+    expect(routed(two, answer('reviewer#4:M1')).allowed).toBe(false);
+    expect(routed(two, answer('reviewer#4:H2'))).toMatchObject({ allowed: true, questionId: 'A-D' });
+  });
+
   it('a cause for the owner that is no open finding is not covered by a file grant', () => {
     const o = base({ remarks: [grant(6)] });
     const withCauses = (causes: unknown[]) =>

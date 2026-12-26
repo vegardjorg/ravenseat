@@ -19,6 +19,7 @@ const ER = require('../../../../plugin/scripts/orchestrator/lib/errorRoute.js') 
   classify: (f: unknown) => string;
   route: (cls: string) => string;
   causesOf: (o: object) => object[];
+  ownerCalls: (o: object) => { key?: string; cls: string }[];
   decide: (causes: unknown[], x: { used: number; max: number; cfg?: object }) => Decision;
   resumeCauses: (o: object, x?: { from?: string[]; cause?: string | null }) => object[];
   plateauRoute: (causes: unknown[], x: { used: number; cfg?: object }) => Decision;
@@ -248,6 +249,54 @@ describe('the causes on a task and the delivery route', () => {
     expect(ER.deliveryRoute({ id: 'A', review_items: [odd] }, { cfg: { errorRoute: { mode: 'ask' } } })?.route).toBe('owner');
     expect(ER.deliveryRoute({ id: 'A', review_items: [] })).toBeNull();
     expect(ER.deliveryRoute({ id: 'A', review_items: [finding({})] }, { cfg: { errorRoute: { mode: 'ask' } } })?.route).toBe('owner');
+  });
+});
+
+// FIXCAP-MECH-1 (FR-220): the owner was asked about a finding the reviewer had marked mechanical: one obvious fix, no choice.
+describe('a MEDIUM the reviewer marked mechanical is no owner call', () => {
+  const mech = (more: object = {}) => ({ key: 'r#1:M1', code: 'M1', status: 'open', severity: 'M', mark: 'mechanical', class: 'security-design', text: 'One path still lets it through.', ...more });
+  const code = { key: 'r#1:M2', code: 'M2', status: 'open', severity: 'M', mark: 'fix-round', class: 'correctness', text: 'Drops the error.' };
+  const routeOf = (items: object[]) => ER.decide(ER.causesOf({ id: 'A', review_items: items }), { used: 1, max: 3 });
+  const calls = (items: object[]) => ER.ownerCalls({ id: 'A', review_items: items }).map((x) => x.key);
+
+  it('without a tag a security-design or architecture one starts the round, also next to an ordinary code finding', () => {
+    const guardText = { class: 'access-control', text: 'This changes what the push guard denies.' };
+    for (const more of [{}, { class: 'architecture' }, { class: 'design' }, guardText])
+      for (const items of [[mech(more)], [code, mech(more)]]) {
+        expect(routeOf(items), JSON.stringify(more)).toMatchObject({ route: 'fix-round', classes: ['code'] });
+        expect(calls(items)).toEqual([]);
+      }
+    expect(ER.classify('FINDING M1 M mechanical security-design @ a.js:3 | One path still lets it through.')).toBe('code');
+    // An unknown class keeps its name in the notes.
+    expect(ER.classify({ source: 'finding', ...mech({ class: 'made-up-kind' }) })).toBe('unknown');
+  });
+
+  it.each([
+    ['tagged [security-design]', { text: 'One path is open [security-design]' }],
+    ['tagged [architecture]', { text: '[architecture] Moves the lock.' }],
+    ['tagged with a route', { class: 'correctness', text: 'route: security-design, widens the list' }],
+    ['HIGH', { severity: 'H' }],
+    ['HIGH and fix-round', { severity: 'H', mark: 'fix-round' }],
+    ['fix-round', { mark: 'fix-round' }],
+    ['without a mark', { mark: undefined }],
+    ['with a null mark', { mark: null }],
+    ['with an unknown mark', { mark: 'Mechanical?' }],
+    ['without a severity', { severity: undefined }],
+    ['with an unknown severity', { severity: 'medium' }],
+    // The item keeps the first report's words and mark, so a tag or a fix-round in the joined one is not on it.
+    ['joined by another report', { also: ['s#1:M1'] }],
+  ])('one %s asks the owner, alone and next to a mechanical one', (_name, more) => {
+    const asks = mech({ key: 'r#1:M9', ...more });
+    for (const items of [[asks], [mech(), asks], [asks, mech()], [code, mech(), asks]]) {
+      expect(routeOf(items)).toMatchObject({ route: 'owner', reason: 'owner-call' });
+      expect(calls(items)).toEqual(['r#1:M9']);
+    }
+  });
+
+  it('a FINDING line of the other kinds, and a cause without mark or severity, ask as before', () => {
+    for (const line of ['H1 H mechanical security-design @ a.js:3 | x', 'M1 M fix-round security-design @ a.js:3 | x', 'M1 M mechanical security-design @ a.js:3 | x [security-design]'])
+      expect(ER.classify(`FINDING ${line}`), line).toBe('security-design');
+    expect(ER.classify({ source: 'finding', class: 'security-design', text: 'x' })).toBe('security-design');
   });
 });
 
