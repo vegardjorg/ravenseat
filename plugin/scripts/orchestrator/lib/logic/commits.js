@@ -255,8 +255,9 @@ function newCursor(previous, { session, event, now = new Date().toISOString() } 
   // gets the role back only by an orchestrator call newer than that (contextGuard.orchestratorBinding). Kept over a pause
   // and later takeovers; the last five. A pause alone replaces nobody.
   let replaced = Array.isArray(previous?.replaced) ? previous.replaced : [];
-  if (live && name !== previous.session && previous.session_id)
-    replaced = [...replaced.filter((r) => r?.session_id !== previous.session_id), { session_id: previous.session_id, at: Date.parse(now) }].slice(-5);
+  const at = Date.parse(now);
+  if (Number.isFinite(at) && live && name !== previous.session && previous.session_id)
+    replaced = [...replaced.filter((r) => r?.session_id !== previous.session_id), { session_id: previous.session_id, at }].slice(-5);
   if (replaced.length) m.replaced = replaced;
   // Finding #34: the time of the loop's first fill. Before it, pulse and receive do not report LOW PARALLELISM (a loop
   // that has not filled yet is low by definition, so the paragraph was noise). Kept for the session, reset with it.

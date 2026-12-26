@@ -37,7 +37,8 @@
 // cursor is active, is the orchestrator. The hook then binds the cursor to the session (session_id = session_id, session_id_time =
 // time of the call). If another session takes over (newer call), the binding moves and a wind-down that belonged to the previous
 // session is reset. `queue.mjs orchestrator pulse --session "<new name>"` also resets (queueLogic.newCursor), and names the
-// session it replaced, which then needs a newer call of its own to come back (`replaced`). `orchestrator stop` removes the cursor. No I/O here; tested in lib/__tests__/contextGuard.test.ts.
+// session it replaced, which then needs a newer call of its own to come back (`replaced`). `orchestrator stop` removes the cursor.
+// No I/O here; tested in lib/__tests__/contextGuard.test.ts.
 // =============================================================
 'use strict';
 
