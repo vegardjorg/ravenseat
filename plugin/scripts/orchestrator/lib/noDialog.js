@@ -61,8 +61,14 @@ const PUSH_FAMILY = /push|tag|branch/;
 /**
  * PUSH-WORD-ONLY-1 (owner 17.12: "Dont recommend push"): the push family's held line asks nothing. A push waits for the
  * owner's own word; a question about it would be a push suggestion in chat.
+ * TAG-YES-1 (owner 26.12): except one short question when the owner clearly meant a push and only the word is missing;
+ * their yes to it counts (lib/pushBatch.js pushYesCheck, which reads this very form).
  */
-const PUSH_HELD = 'A push waits for the owner\'s own word "push"; do not ask about it, go on with other work.';
+const PUSH_ASK =
+  'Only when the owner clearly meant a push and just the word is missing, ask one short question that names what goes out, ' +
+  'like this: "Did you mean push of <main, batch/... or the tag> at <commit>", with nothing else asked. A plain yes right ' +
+  'after it counts for that push, once. Never suggest a push otherwise; go on with other work.';
+const PUSH_HELD = `A push waits for the owner's own word "push". ${PUSH_ASK}`;
 
 /**
  * PUSH-WORD-HOLD-1: the owner's push word was accepted and another question holds the push. The held line never says to
@@ -118,4 +124,4 @@ function held(decision, reason, { cfg, rule, env = process.env, push = null } = 
   };
 }
 
-module.exports = { dialogOn, held, heldStep, questionFor, HELD_MAX, TEST_ENV };
+module.exports = { PUSH_ASK, dialogOn, held, heldStep, questionFor, HELD_MAX, TEST_ENV };

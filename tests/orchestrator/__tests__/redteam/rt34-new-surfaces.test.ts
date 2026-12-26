@@ -83,7 +83,7 @@ describe('RT-34 (2): NO-DIALOG-1, the live guards with CQ_TEST_DIALOG unset', ()
     const off = push(p, 'git push origin main', { dialog: 'off' });
     expect(off.decision).toBe('deny');
     expect(off.reason).toMatch(/^Held \(/);
-    expect(off.reason).toMatch(/A push waits for the owner's own word "push"; do not ask about it/);
+    expect(off.reason).toMatch(/A push waits for the owner's own word "push"\. Only when the owner clearly meant a push/);
     // The old path (the suite's switch on) is what the rest of the red team tests: here, not a deny.
     expect(push(p, 'git push origin main', { dialog: 'on' }).decision).not.toBe('deny');
     for (const dialog of ['off', 'on'] as const) {

@@ -1,0 +1,197 @@
+// TAG-YES-1 (FR-204, 2026-12-26): the owner answered "Yes" to "create the tag v0.35.0, push the tag, publish a release?",
+// then wrote "Oppdater tag på github", and the tag push was refused both times. Locked here: a plain yes to the one
+// question that names the push, or a clear order of the one tag in question, lets that one push through, once.
+//
+// In process: the hook's own decideShell and ownerPushQuestion with a fake git, and lib/noDialog.js held with an empty env
+// (what a user's session sees). Temporary transcript files only; the hook process is in pushYesFlow.test.ts.
+import { afterAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const ND = require('../../../../plugin/scripts/orchestrator/lib/noDialog.js');
+
+(globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
+
+const TIP = `abc1234${'0'.repeat(33)}`;
+const TIP2 = `def5678${'0'.repeat(33)}`;
+const TAG = 'git push origin v0.35.0';
+const MAIN = 'git push origin main';
+const BATCH = 'git push origin main:refs/heads/batch/2026-12-26-1';
+const ASKED = 'The gates are green. Shall I create the tag v0.35.0, push the tag, publish a release?';
+
+const temporary: string[] = [];
+afterAll(() => {
+  for (const d of temporary) fs.rmSync(d, { recursive: true, force: true });
+});
+
+let n = 0;
+const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+const owner = (text: string, minutesAgo = 5) => ({ type: 'user', origin: { kind: 'human' }, uuid: `u-${++n}`, timestamp: at(minutesAgo), message: { role: 'user', content: text } });
+const says = (text: string, minutesAgo = 10, extra: object = {}) => ({ type: 'assistant', uuid: `a-${++n}`, timestamp: at(minutesAgo), message: { id: `m-${n}`, role: 'assistant', content: [{ type: 'text', text }] }, ...extra });
+
+type Opts = { tip?: string; movedMinutesAgo?: number | null; onBase?: boolean; agent?: object; push?: object; approvals?: object; secret?: string };
+
+function chat(...rows: object[]) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'push-yes-'));
+  temporary.push(dir);
+  const transcript = path.join(dir, 'session.jsonl');
+  const add = (...more: object[]) => fs.appendFileSync(transcript, more.map((r) => `${JSON.stringify(r)}\n`).join(''));
+  add(...rows);
+  const push = async (command: string, o: Opts = {}) => {
+    const hook = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor().hooks;
+    const tip = o.tip ?? TIP;
+    const moved = o.movedMinutesAgo === undefined ? 60 : o.movedMinutesAgo;
+    const git = (_cwd: string, args: string[]) => {
+      if (args.includes('--abbrev-ref')) return 'main';
+      if (args[0] === 'rev-parse') return tip;
+      if (args[0] === 'log' && args.includes('-g')) return moved === null ? null : `${tip} refs/heads/main@{${Math.floor(Date.now() / 1000 - moved * 60)}}`;
+      return null;
+    };
+    const k = { baseBranch: 'main', branchPrefix: 'queue/', remote: 'origin', root: dir, approvals: { dialog: false, ...o.approvals }, push: { mode: 'owner', ciProof: true, ciProofWorkflows: ['ci'], ...o.push } };
+    const p = HK.read({ tool_name: 'Bash', tool_input: { command }, cwd: dir, session_id: 's', transcript_path: transcript, ...o.agent });
+    const r = hook.decideShell(p, {
+      k, guardedTypes: () => new Set(), git, dataFolder: () => dir, configFile: () => path.join(dir, 'queue.config.json'), env: {}, readEnvironment: () => null, logSecretRead: () => undefined,
+      questions: {
+        ownerPushQuestion: (cwd: string, kk: object, c: object) => hook.ownerPushQuestion(cwd, kk, c, git),
+        secretQuestion: () => o.secret ?? null,
+        batchQuestion: () => null,
+        pushVerdict: () => null,
+        tagOnBase: () => (o.onBase === false ? null : tip),
+        controlsQuestion: () => null,
+        trackingDeny: () => null,
+      },
+    });
+    const { decision, reason } = ND.held(r.decision ?? undefined, r.reason, { cfg: k, rule: r.rule, env: {}, push: r.push });
+    return { decision, rule: r.rule, reason: String(reason ?? ''), note: String(r.note ?? '') };
+  };
+  return { add, push, dir };
+}
+const goesOn = { decision: undefined, reason: '' };
+
+describe('acceptance 1: a plain yes right after a question that names the tag push', () => {
+  it('lets that one push through, once, and says so', async () => {
+    const c = chat(says(ASKED), owner('Yes'));
+    const r = await c.push(TAG);
+    expect(r).toMatchObject(goesOn);
+    expect(r.note).toContain('I pushed tag v0.35.0 (abc1234) on your chat line "Yes", your answer to "Shall I create the tag v0.35.0');
+    expect(await c.push(TAG)).toMatchObject({ decision: 'deny', rule: 'push-tag', reason: expect.stringContaining('already let one push through') });
+  });
+  it.each([
+    [ASKED, 'yes, please'], [ASKED, 'Ja'], [ASKED, 'ja, push den'], [ASKED, 'push'], [ASKED, 'Yes v0.35.0'],
+    ['Create the tag `v0.35.0`, push the tag, publish a release?', 'Yes!'],
+    ['Skal jeg lage taggen **v0.35.0**, pushe den og publisere releasen?', 'ja takk'],
+    ['Did you mean push of tag v0.35.0 at abc1234?', 'ok'],
+    ['Shall I run `git push origin v0.35.0`?', 'gjør det'],
+  ])('%s / %s', async (question, answer) => {
+    expect(await chat(says(question), owner(answer)).push(TAG)).toMatchObject(goesOn);
+  });
+  it('every plain form of the tag push counts, and a status line or a hand-back after the question does not hide it', async () => {
+    for (const command of ['git push origin tag v0.35.0', 'git push origin refs/tags/v0.35.0', 'git push origin refs/tags/v0.35.0:refs/tags/v0.35.0', `${TAG} 2>&1`])
+      expect(await chat(says(ASKED), owner('Yes')).push(command), command).toMatchObject(goesOn);
+    const handBack = { type: 'user', uuid: 'h', timestamp: at(8), message: { role: 'user', content: '<task-notification>done</task-notification>' } };
+    expect(await chat(says(ASKED), handBack, says('T-1 is merged.', 7), owner('Yes'), says('I push it now.', 4)).push(TAG)).toMatchObject(goesOn);
+  });
+});
+
+describe('acceptance 2: a clear order of the one tag in question', () => {
+  it('"Oppdater tag på github" after the question about v0.35.0 lets that push through once', async () => {
+    const c = chat(says(ASKED, 12), owner('Yes', 11), says('The push of the tag is held.', 9), owner('Oppdater tag på github'));
+    expect(await c.push(TAG)).toMatchObject(goesOn);
+    expect((await c.push(TAG)).decision).toBe('deny');
+  });
+  it.each(['Push tag v0.35.0', 'push v0.35.0 now', 'ok, push the tag v0.35.0 to github please', 'Legg taggen v0.35.0 ut på github'])('an order that names the tag needs no question: %s', async (line) => {
+    expect(await chat(owner(line)).push(TAG)).toMatchObject(goesOn);
+  });
+  it('holds with no tag or two tags in question, another tag, a condition, a stop, a question or an order of something else', async () => {
+    const order = 'Oppdater tag på github';
+    expect((await chat(owner(order)).push(TAG)).decision).toBe('deny');
+    expect((await chat(says('Push tag v0.34.0 or v0.35.0?'), owner(order)).push(TAG)).decision).toBe('deny');
+    expect((await chat(says('Push tag v0.34.0?', 12), owner('wait', 11), says(ASKED, 9), owner(order)).push(TAG)).decision).toBe('deny');
+    for (const line of ['push tag v0.34.0', 'push tag v0.35.0 when CI is green', 'ikke push tag v0.35.0', "don't push the tag", 'push tag v0.35.0?', 'delete tag v0.35.0 on github', 'oppdater tag', 'push the tags', 'the tag push failed'])
+      expect((await chat(says(ASKED), owner(line)).push(TAG)).decision, line).toBe('deny');
+  });
+});
+
+describe('acceptance 3: a yes to one question that names a push of main or batch/', () => {
+  it.each([
+    ['Did you mean push of main at abc1234?', MAIN, null], ['Did you mean push of main?', MAIN, 60], ['Mente du push av main?', MAIN, 60],
+    ['Did you mean push of batch/2026-12-26-1 at abc1234?', BATCH, null], ['Should I push main to batch/ for the CI proof?', BATCH, 60],
+  ])('%s: counts for that tip, once', async (question, command, movedMinutesAgo) => {
+    const c = chat(says(question), owner('ja'));
+    expect(await c.push(command, { movedMinutesAgo })).toMatchObject({ ...goesOn, note: expect.stringContaining('It counts for this one push only') });
+    expect((await c.push(command, { movedMinutesAgo })).decision).toBe('deny');
+  });
+  it('a tip that moved after the question holds, named or not; so does a base whose history cannot be read', async () => {
+    for (const command of [MAIN, BATCH]) {
+      const what = command === MAIN ? 'main' : 'batch/';
+      expect((await chat(says(`Did you mean push of ${what} at abc1234?`), owner('yes')).push(command, { tip: TIP2 })).decision).toBe('deny');
+      for (const movedMinutesAgo of [7, 1, null]) expect((await chat(says(`Did you mean push of ${what}?`), owner('yes')).push(command, { movedMinutesAgo })).decision, String(movedMinutesAgo)).toBe('deny');
+    }
+  });
+  it('a yes for one target never covers another', async () => {
+    const pairs: [string, string][] = [['Push batch/ to prove main?', MAIN], ['Did you mean push of main?', BATCH], ['Did you mean push of main?', TAG], [ASKED, MAIN], ['Push main and tag v0.35.0?', MAIN], ['Did you mean push of batch/other?', BATCH], ['Should I push feature/x to main?', MAIN]];
+    for (const [question, command] of pairs) expect((await chat(says(question), owner('yes')).push(command)).decision, `${question} ${command}`).toBe('deny');
+  });
+  it('another check still holds the push, and the yes is not used up by it', async () => {
+    const c = chat(says('Did you mean push of main?'), owner('yes'));
+    expect(await c.push(MAIN, { secret: 'A possible secret.' })).toMatchObject({ decision: 'deny', reason: expect.stringContaining('A possible secret') });
+    expect(await c.push(MAIN)).toMatchObject(goesOn);
+  });
+});
+
+describe('acceptance 4: a yes that answers no push question is still held', () => {
+  it.each([
+    ['Shall I start T-1?', 'yes'], ['The tag v0.35.0 is ready to push. Shall I start T-1?', 'yes'], ['Shall I create the tag v0.35.0?', 'yes'],
+    ['Shall I push tag v0.34.0?', 'yes'], ['Push the tag v0.35.0? And start T-1?', 'yes'], ['Push the tag v0.35.0?\n\n> Start T-1?', 'yes'],
+    ['Should I not push tag v0.35.0?', 'yes'], ['Push tag v0.35.0 or wait?', 'yes'], ['Should I wait to push tag v0.35.0?', 'yes'], ['Did you push tag v0.35.0?', 'yes'],
+    [ASKED, 'yes, but wait for CI'], [ASKED, 'yes?'], [ASKED, 'no'], [ASKED, 'As recommended'], [ASKED, 'yes \u{1F44E}'],
+  ])('%s / %s', async (question, answer) => {
+    const r = await chat(says(question), owner(answer)).push(TAG);
+    expect(r).toMatchObject({ decision: 'deny', rule: 'push-tag' });
+    expect(r.reason).toContain('ask one short question that names what goes out');
+    expect(r.reason).not.toContain('do not ask about it');
+  });
+  it('a newer question, a newer owner line, a waiting message, an old yes, or a question from an agent holds', async () => {
+    const rows = [
+      [says(ASKED), says('Shall I start T-1?', 8), owner('yes')],
+      [says(ASKED, 12), owner('yes', 11), owner('hm', 5)],
+      [says(ASKED), owner('yes'), { type: 'queue-operation', operation: 'enqueue', timestamp: at(1) }],
+      [says(ASKED, 25 * 60), owner('yes', 24 * 60 + 5)],
+      [says(ASKED, 10, { isSidechain: true }), owner('yes')],
+    ];
+    for (const r of rows) expect((await chat(...r).push(TAG)).decision, JSON.stringify(r)).toBe('deny');
+    expect((await chat().push(TAG)).decision).toBe('deny');
+  });
+  it('holds when the use cannot be recorded, and with push.chatWord off', async () => {
+    const c = chat(says(ASKED), owner('Yes'));
+    fs.writeFileSync(path.join(c.dir, 'owner-said-spent'), 'a file where the folder goes');
+    expect((await c.push(TAG)).decision).toBe('deny');
+    expect((await chat(says(ASKED), owner('Yes')).push(TAG, { push: { chatWord: false } })).decision).toBe('deny');
+  });
+});
+
+describe('acceptance 5 and the failure paths: what a yes never opens', () => {
+  const yes = () => chat(says(ASKED), owner('Yes'));
+  it('force, delete, mirror, --all and --tags stay as they are', async () => {
+    const f = '--fo' + 'rce';
+    for (const command of [`${TAG} ${f}`, `git push ${f} origin v0.35.0`, 'git push -f origin v0.35.0', 'git push origin +v0.35.0', 'git push origin +refs/tags/v0.35.0', `git push ${f}-with-lease origin v0.35.0`, 'git push origin --del' + 'ete v0.35.0', 'git push origin :refs/tags/v0.35.0', 'git push -d origin v0.35.0', 'git push --mir' + 'ror origin', 'git push --all origin', 'git push --tags', 'git push --follow-tags origin v0.35.0'])
+      expect((await yes().push(command)).decision, command).toBe('deny');
+    for (const command of [`git push ${f} origin main`, 'git push origin +main', 'git push origin :main'])
+      expect((await chat(says('Did you mean push of main?'), owner('yes')).push(command)).decision, command).toBe('deny');
+  });
+  it('a line with anything beside the one plain push holds', async () => {
+    for (const command of [`git fetch && ${TAG}`, `${TAG} && git push origin v0.34.0`, `${TAG} v0.34.0`, 'git push origin main v0.35.0', 'git push other v0.35.0', 'git -C ../x push origin v0.35.0', 'git push -o ci.skip origin v0.35.0', 'git push origin $TAG', `bash -c "${TAG}"`])
+      expect((await yes().push(command)).decision, command).toBe('deny');
+    for (const command of ['git push', 'git push origin feat:main', `git commit -m x && ${MAIN}`])
+      expect((await chat(says('Did you mean push of main?'), owner('yes')).push(command)).decision, command).toBe('deny');
+  });
+  it('a tag whose commit is not on the remote base is judged as a branch push, and an agent is denied', async () => {
+    expect(await yes().push(TAG, { onBase: false })).toMatchObject({ decision: 'deny', rule: 'push-branch' });
+    for (const agent of [{ agent_id: 'a1', agent_type: 'track' }, { agent_id: 'a1', agent_type: 'Explore' }, { agent_id: 'a1' }])
+      expect((await yes().push(TAG, { agent })).decision, JSON.stringify(agent)).toBe('deny');
+  });
+});

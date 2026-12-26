@@ -1,0 +1,1 @@
+Changed: a plain yes to one question that names the push (a tag, `batch/` or the base branch), or a clear order such as "update the tag on github", lets that one push through once, without the word "push".

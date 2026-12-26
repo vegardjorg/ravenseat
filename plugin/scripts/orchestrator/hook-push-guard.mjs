@@ -434,6 +434,8 @@ function batchQuestion(cwd, k, { chatWord = false } = {}) {
  * `chat.reading`, the push line's reading comment, names every owner line after it; under 24 h, not spent by a green CI;
  * intent is the model's call); `chat.said` then gets the one line to show and the `commit` that records the use, which the
  * caller runs only when the push goes on (no other question or deny). Anything it cannot read asks as before, with the reason appended.
+ * TAG-YES-1: with `chat.command` (the push line), the owner's yes to a question that named this push counts as the word
+ * for this tip, once (lib/pushBatch.js pushYesCheck).
  * PUSHQ-SEAM-1: `readGit(cwd, args)` is the git seam (default: this hook's memoized git), so a test runs the function
  * with a fake git instead of pinning its source text.
  */
@@ -469,8 +471,14 @@ export function ownerPushQuestion(cwd, k, chat = {}, readGit = git) {
   // PUSH-WORD-HOLD-1: `held` gets what would let the word count ({ reading, waiting }; a null reading: only a new word),
   // `named` the owner lines after it that this push named as read.
   if (!word.skip) {
+    // TAG-YES-1: the owner's yes to the one question that names this push counts as the word, for this tip, once.
+    const yes = PB.pushYesCheck({ cfg: k, transcript: chat.transcript ?? null, folderOf: () => folder, command: chat.command ?? '', kind: 'base', name: k.baseBranch, tip, git: (args) => readGit(cwd, args) });
+    if (yes.ok && typeof chat.said === 'function') {
+      chat.said(yes.line, yes.commit, `${question} (Your yes did not count: its use could not be recorded.)`);
+      return null;
+    }
     chat.held?.({ reading: word.reading ?? null, waiting: word.waiting === true });
-    return `${question} (Your chat "push" did not count: ${word.why}.)`;
+    return `${question} (Your chat "push" did not count: ${word.why}.)${yes.why ? ` (Nor did your answer: ${yes.why}.)` : ''}`;
   }
   if (word.read) chat.named?.(word.read);
   // Fix round 3: with no way to record the use, the question stays (fail closed).
@@ -1058,7 +1066,15 @@ export function decideShell(p, ctx = {}) {
         }
       : null;
   // The rules judge the push without its reading comment (pushReadingOf: nothing in it can run), or its words count as refs.
-  let answer = assess(read?.push ?? command, {
+  const pushLine = read?.push ?? command;
+  // TAG-YES-1: a tag or batch/ push on the owner's yes or order in the chat (lib/pushBatch.js pushYesCheck); its line and
+  // its use go the way of the chat word's below.
+  const chatYes = (kind, name, tip, question = null) => {
+    const yes = require('./lib/pushBatch.js').pushYesCheck({ cfg: k, transcript: p.transcript ?? null, folderOf: () => c.dataFolder(), command: pushLine, kind, name, tip, git: (args) => c.git(cwd, args) });
+    if (yes.ok) [chatLine, chatCommit, chatQuestion] = [yes.line, yes.commit, question];
+    return yes;
+  };
+  let answer = assess(pushLine, {
     get branch() {
       const branch = branchOf();
       return branch === 'HEAD' ? null : branch;
@@ -1078,7 +1094,7 @@ export function decideShell(p, ctx = {}) {
     // PUSH-WORD-ONLY-1: such a push needs the owner's "push" like the base (lib/pushBatch.js proofWordCheck); its use is
     // recorded as the chat word's (chatLine, chatCommit below), so the CI-fix re-push cover holds for both.
     proofWord: mainSession && proofOn(k)
-      ? () => {
+      ? (src, name) => {
           let folder = null;
           try {
             folder = c.dataFolder();
@@ -1092,7 +1108,9 @@ export function decideShell(p, ctx = {}) {
             chatLine = w.line;
             chatCommit = w.commit;
           }
-          return w.deny;
+          if (!w.deny) return null;
+          const tip = /^\w/.test(String(src ?? '')) ? c.git(cwd, ['rev-parse', '-q', '--verify', `${src}^{commit}`]) : null;
+          return tip && chatYes('batch', name, tip, `a push to ${name} needs your word, and the use of your yes could not be recorded`).ok ? null : w.deny;
         }
       : undefined,
     migrations: k.migrations,
@@ -1117,6 +1135,7 @@ export function decideShell(p, ctx = {}) {
     // has, and a plain `git push --tags`, ask instead of the deny.
     tagOnBase: mainSession ? (name) => Q.tagOnBase(cwd, k, name) : undefined,
     tagAsk: k.push?.tagAsk !== false,
+    tagWord: mainSession ? (tag, sha) => chatYes('tag', tag, sha, `a push of tag ${tag} needs your word, and the use of your answer could not be recorded`) : undefined,
     // Q-U2 (push.otherBranches, "ask" by default): the main session's plain push of another branch asks; "deny" denies.
     otherBranches: k.push?.otherBranches === 'deny' ? 'deny' : 'ask',
     secretQuestion: (src) => Q.secretQuestion(cwd, k, k.baseBranch, src, secretChat()),
@@ -1154,7 +1173,7 @@ export function decideShell(p, ctx = {}) {
     // PUSH-CHAT-1: the owner's chat word may stand in for the owner-mode question; its line goes out with the answer.
     ownerPushQuestion: mainSession
       ? () => {
-          const asked = Q.ownerPushQuestion(cwd, k, { transcript: p.transcript, reading, held: (h) => (wordHeld = h), named: (lines) => named.push(lines), folderOf: () => c.dataFolder(), said: (line, commit, question) => ((chatLine = line), (chatCommit = commit), (chatQuestion = question)) });
+          const asked = Q.ownerPushQuestion(cwd, k, { transcript: p.transcript, reading, command: pushLine, held: (h) => (wordHeld = h), named: (lines) => named.push(lines), folderOf: () => c.dataFolder(), said: (line, commit, question) => ((chatLine = line), (chatCommit = commit), (chatQuestion = question)) });
           if (asked) wordHeld ??= { reading: null, waiting: false }; // push.chatWord off: only a new answer settles it
           return asked;
         }
