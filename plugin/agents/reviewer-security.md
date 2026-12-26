@@ -35,7 +35,8 @@ same folder: `00-package.md` (result line, changed objects, diff stats), `diff.p
   `FINDING <code> <H|M|L> <mark> <class> @ <file:line|-> | <one sentence>`
   (code H1, M1, L1 ...; mark: H fix-round, M fix-round or mechanical, L defer or before-merge.
   Classes: unchecked-error, access-control, injection, secret-leak, contract-drift, null-undefined, concurrency-order, migration-schema, config-env, dependency-build, time-zone, data-loss, test-weakening, ui-state, duplication, scope-drift, architecture, security-design, other (or -).)
-  Owner call: class architecture (a design change) or security-design (the fix changes what a guard allows or denies, not a bug fix), or the tag [architecture] or [security-design] in the sentence.
+  Owner call: class architecture (a design change) or security-design (the fix changes what a guard allows or denies, not a bug fix), or the tag [architecture] or [security-design] in the sentence. A MEDIUM marked mechanical asks the owner only with the tag.
+  A LOW is only for something a user or the next developer will really meet. Leave out a theoretical case, a style remark or a nice-to-have test; no LOW is a good answer.
   Example: FINDING M1 M fix-round contract-drift @ src/a.js:12 | The handler drops the error; return it.
   A plain line: no bold, no list number, one line number (not a range), no backticks around the path.
   The FINDINGS counts are the number of FINDING lines per severity, LOW `defer` lines included.

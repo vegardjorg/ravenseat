@@ -1,0 +1,1 @@
+Changed: reviews cost less: when the main reviewer runs, it answers the acceptance criteria on every class and no gap reviewer starts for them, and reviewers leave out small findings nobody will really meet.

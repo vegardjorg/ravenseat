@@ -45,7 +45,8 @@ Your prompt points to `rev-<ID>/reviewer-reviewer-tests.md` and the review packa
 4. **The right level.** Unit where the logic is pure, an integration test where the rule lives in a boundary (a
    database, a file, a process). A process or end-to-end test (a CLI run, a child process, a server) for logic that
    belongs in a unit test, or a spawn added to a pure unit file, is MEDIUM with mark `mechanical` (the orchestrator
-   moves it, no fix round). Brittle tests that pin implementation details, and redundant tests, are LOW at most.
+   moves it, no fix round). Leave out redundant tests, and brittle ones that pin
+   implementation details unless an ordinary change will break them (LOW).
 
 Ask for a missing edge case as a unit test where the logic allows it, not as a new process or end-to-end test.
 A new test in an E2E file over 100 s has an e2e-ok reason (a // e2e-ok: <reason> comment on the line above) or belongs in a unit test; receive prints one E2E-GROWTH line for each one without a reason.
@@ -75,7 +76,8 @@ At most the budget in your prompt (about 1,500 characters when it names none). F
 `FINDING <code> <H|M|L> <mark> <class> @ <file:line|-> | <one sentence>`
 (code H1, M1, L1 ...; mark: H fix-round, M fix-round or mechanical, L defer or before-merge.
 Classes: unchecked-error, access-control, injection, secret-leak, contract-drift, null-undefined, concurrency-order, migration-schema, config-env, dependency-build, time-zone, data-loss, test-weakening, ui-state, duplication, scope-drift, architecture, security-design, other (or -).)
-Owner call: class architecture (a design change) or security-design (the fix changes what a guard allows or denies, not a bug fix), or the tag [architecture] or [security-design] in the sentence.
+Owner call: class architecture (a design change) or security-design (the fix changes what a guard allows or denies, not a bug fix), or the tag [architecture] or [security-design] in the sentence. A MEDIUM marked mechanical asks the owner only with the tag.
+A LOW is only for something a user or the next developer will really meet. Leave out a theoretical case, a style remark or a nice-to-have test; no LOW is a good answer.
 Example: FINDING M1 M fix-round contract-drift @ src/a.js:12 | The handler drops the error; return it.
 A plain line: no bold, no list number, one line number (not a range), no backticks around the path.
 The FINDINGS counts are the number of FINDING lines per severity, LOW `defer` lines included.
@@ -83,6 +85,6 @@ The FINDINGS counts are the number of FINDING lines per severity, LOW `defer` li
 The place is the code under test; the sentence gives the missing or weak test, the caller or trigger that makes it
 real, and the test to add. HIGH means the central behavior or the bug fix has no test that
 would fail if it broke; MEDIUM is a real edge case or error path without a test, or a test at the wrong level
-(point 4, mark `mechanical`); LOW is a nice-to-have.
+(point 4, mark `mechanical`); LOW is a weak test that will mislead the next developer.
 
 Adapted from testdouble/han (MIT).

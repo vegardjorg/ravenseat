@@ -396,7 +396,9 @@ function contractLines(classes = FC.coreClasses()) {
     '(code H1, M1, L1 ...; mark: H fix-round, M fix-round or mechanical, L defer or before-merge.',
     `${FC.promptLine(classes)})`,
     // ERR-ROUTE-1 (lib/errorRoute.js): these two go to the owner; every other class goes straight to a fix round.
-    'Owner call: class architecture (a design change) or security-design (the fix changes what a guard allows or denies, not a bug fix), or the tag [architecture] or [security-design] in the sentence.',
+    'Owner call: class architecture (a design change) or security-design (the fix changes what a guard allows or denies, not a bug fix), or the tag [architecture] or [security-design] in the sentence. A MEDIUM marked mechanical asks the owner only with the tag.',
+    // REVIEW-COST-1: a deferred LOW becomes a small task of its own, which costs more than most of them are worth.
+    'A LOW is only for something a user or the next developer will really meet. Leave out a theoretical case, a style remark or a nice-to-have test; no LOW is a good answer.',
     // B8-1: one filled line and the slips that made reports unreadable, plus the count rule.
     'Example: FINDING M1 M fix-round contract-drift @ src/a.js:12 | The handler drops the error; return it.',
     'A plain line: no bold, no list number, one line number (not a range), no backticks around the path.',

@@ -1,5 +1,5 @@
 // =============================================================
-// acceptanceGap.test.ts: a task with acceptance criteria gets the gap reviewer, on D and D+ only without the main one (DR-3,
+// acceptanceGap.test.ts: a task with acceptance criteria gets the gap reviewer when the main one does not run (DR-3,
 // plans/drift-vurdering-2026-11-21.md section 5; lib/queueHelpers.js reviewersForTask, the helper field `acceptance`).
 //
 // Locks: (1) a task with criteria gets reviewer-gap with one reason line ("acceptance: 2 criteria") even while the helper
@@ -36,7 +36,7 @@ describe('acceptance criteria lift the gap reviewer in', () => {
     expect(H.reviewersForTask({ class: 'D' }, { config: conf() }).map((r: any) => r.type)).toEqual(['reviewer']);
   });
 
-  it('on D and D+ criteria alone do not start it: the main reviewer answers them; K and U are unchanged', () => {
+  it('on D and D+ criteria alone do not start it: the main reviewer answers them; K and U without it get the gap reviewer', () => {
     for (const cls of ['D', 'D+']) {
       const o = { id: 'H', class: cls, acceptance: ['One', 'Two'] };
       expect(H.reviewersForTask(o, { config: conf() }).map((r: any) => r.type)).toEqual(KK.STANDARD.reviewers[cls]);
@@ -60,6 +60,50 @@ describe('acceptance criteria lift the gap reviewer in', () => {
     expect(list[1].reasons).toEqual(['acceptance: 1 criterion']);
   });
 
+  const guardFile = { changedPaths: ['src/auth/session.ts'] };
+  const large = { changedPaths: Array.from({ length: 8 }, (_, i) => `src/m${i}.ts`) };
+  const typesOf = (o: object, x: object, c: object = conf()) => H.reviewersForTask(o, { config: c, ...x }).map((r: any) => r.type);
+
+  it('on K and U criteria start no reviewer-gap when a security path, a large batch or a signal lifted reviewer in', () => {
+    const diff = ['diff --git a/src/a.ts b/src/a.ts', '--- a/src/a.ts', '+++ b/src/a.ts', '@@ -1,0 +1,1 @@', '+  await supabase.auth.signInWithPassword({ email });', ''].join('\n');
+    const signal = conf({ review: { signals: { auth: { reviewer: 'reviewer' } } } });
+    for (const cls of ['K', 'U']) {
+      const o = { id: 'T', class: cls, acceptance: ['One', 'Two'] };
+      const lifted = [typesOf(o, guardFile), typesOf({ ...o, merged_from: ['A', 'B'] }, large), typesOf(o, { changedPaths: ['src/a.ts'], diff }, signal)];
+      for (const t of lifted) {
+        expect(t).toContain('reviewer');
+        expect(t).not.toContain('reviewer-gap');
+      }
+      // The criteria of a folded part alone are answered by it too.
+      const host = { id: 'T', class: cls };
+      const part = { id: 'P', status: 'cancelled', folded_into: 'T', fold: { part: 'T.2' }, acceptance: ['Part'] };
+      expect(typesOf(host, { ...guardFile, queue: { tasks: [host, part] } })).not.toContain('reviewer-gap');
+    }
+  });
+
+  it('on K it comes when the lifted reviewer is blocked, so the criteria are never left without an answer', () => {
+    const c = conf({ helpers: { reviewer: { source: 'custom', path: 'reviewer.md' } } });
+    expect(typesOf({ id: 'T', class: 'K', acceptance: ['One'] }, guardFile, c)).toEqual(['reviewer-security', 'reviewer-gap']);
+  });
+
+  it('after a plugin changed the list, on every class: reviewer off brings it, reviewer on takes it away, another reason keeps it', () => {
+    const row = (type: string, more: object = {}) => ({ type, fixed: false, reasons: ['x'], ...more });
+    const after = (standard: any[], list: any[], o: object = {}) => {
+      H.keepCriteriaAnswered(list, standard, { id: 'T', acceptance: ['One'], ...o }, { config: conf() });
+      return list.map((r) => r.type);
+    };
+    for (const cls of ['K', 'U', 'D', 'D+']) {
+      const o = { class: cls };
+      expect(after([row('reviewer')], [], o)).toEqual(['reviewer-gap']);
+      expect(after([row('reviewer-gap', { acceptance: true })], [], o)).toEqual(['reviewer-gap']);
+      expect(after([row('reviewer-gap', { acceptance: true })], [row('reviewer-gap', { acceptance: true }), row('reviewer')], o)).toEqual(['reviewer']);
+      expect(after([row('reviewer-gap')], [row('reviewer-gap'), row('reviewer')], o)).toEqual(['reviewer-gap', 'reviewer']);
+    }
+    // Nobody was to answer them (review.classK off), or there are none: the plugin's list stays as it is.
+    expect(after([], [row('reviewer-docs')], { class: 'K' })).toEqual(['reviewer-docs']);
+    expect(after([row('reviewer')], [], { class: 'D', acceptance: [] })).toEqual([]);
+  });
+
   it('on D its other conditions still start it: switched on with a plan or mission points', () => {
     const c = conf({ helpers: { 'reviewer-gap': { enabled: true } } });
     const one = { class: 'D', acceptance: ['One'] };
@@ -75,7 +119,7 @@ describe('acceptance criteria lift the gap reviewer in', () => {
 
   it('the helper\'s condition text says it (the Helper agents tab, ravenseat helpers)', () => {
     const h = H.helperSetup(conf())['reviewer-gap'];
-    expect(H.conditionText(h)).toMatch(/Also, even while off: a task with acceptance criteria \(on class D and D\+ only when the main reviewer does not run\)\.$/);
+    expect(H.conditionText(h)).toMatch(/Also, even while off: a task with acceptance criteria \(only when the main reviewer does not run\)\.$/);
     expect(H.conditionText(H.helperSetup(conf())['reviewer-docs'])).not.toMatch(/acceptance/);
   });
 

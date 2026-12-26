@@ -946,7 +946,8 @@ The same plugin, or another one, can also choose the model and effort of a task 
   An unknown model or effort gives that task Ravenseat's own choice, and a line says so. A new start asks again.
 - **Reviewers** are added and removed after Ravenseat's own list. One unknown name, or an agent of your own you have not
   approved, and the whole answer is dropped. A reviewer that Ravenseat needs for files it granted by itself, or for a test
-  that got worse, stays whatever the plugin says, and `receive` prints which.
+  that got worse, stays whatever the plugin says, and `receive` prints which. A task with acceptance criteria always keeps
+  one reviewer that answers them: `reviewer` when it is on the list, else `reviewer-gap`.
 - With every reviewer removed the task is shown as **not reviewed**, in `receive` and in `ravenseat info`. The same goes for a
   list with only `reviewer-light`, which a merge does not wait for. The task then merges like any task without reviewers, so
   nobody has done a full review of the code. The time log keeps the plugin and the names it removed.

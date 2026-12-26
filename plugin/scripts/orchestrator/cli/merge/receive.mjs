@@ -1081,8 +1081,8 @@ export function receivePackage({
     config: CONFIG, root: CONFIG.root, folder: FOLDER, queue: read(), files: [...copy, ...skipped.map((h) => h.path)], hashes: checked.hashes,
   });
   for (const l of choiceLines) console.log(l);
-  // The main reviewer answers the criteria on D and D+: taken off by the plugin, the gap reviewer answers them.
-  if (pluginChoice?.removed.includes('reviewer') && require('./lib/logic/results.js').mainChecksCriteria(o0)) HELP.addCriteriaReviewer(reviewerList, o0, { config: CONFIG, queue: read(), hashes: checked.hashes });
+  // Who answers the acceptance criteria follows the list after the plugin: the main reviewer when it runs, else the gap one.
+  if (pluginChoice) HELP.keepCriteriaAnswered(reviewerList, standardList, o0, { config: CONFIG, queue: read(), hashes: checked.hashes });
   // GRANT-AUTO-3: before the reviewers are listed, so the package, the prompts and the delta choice below know it.
   const ownedProtected = require('./lib/mergeGuard.js').withPaths(CONFIG.protectedPaths);
   const autoGrantOf = () =>
@@ -1459,7 +1459,7 @@ export function receivePackage({
   const worktree = reviewers.length ? reviewerWorktree(branch, reviewTip) : null;
   const prompts = reviewers.map((type) => {
     const file = path.join(folder, `reviewer-${type}.md`);
-    const text = L.reviewerPrompt({ o: o0, queue: read(), type, folder, base: BASE, delta, door: doorOn, catchable, missionText, diff: delta ? packageDiff : null, custom: customReviewers.has(type), worktree });
+    const text = L.reviewerPrompt({ o: o0, queue: read(), type, folder, base: BASE, delta, door: doorOn, catchable, missionText, diff: delta ? packageDiff : null, custom: customReviewers.has(type), worktree, reviewers });
     fs.writeFileSync(file, `${text}${grantBrief && type === 'reviewer-security' ? `\n${grantBrief}` : ''}${binding ? `\n${binding}` : ''}\n`);
     // The binding goes in the dispatch message too (receiveRecord): a reviewer started with a pointer message reads the
     // file through a tool, and only its first message is kept for the binding (fix round 1, H1).
