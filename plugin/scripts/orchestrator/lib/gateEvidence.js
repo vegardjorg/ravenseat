@@ -1325,7 +1325,10 @@ function redBefore(entries, { sha, cfg, git, checks = [] }) {
       ? deltaProofOn(cfg) && deltaCheck(entries, { sha: g.sha, cfg, git }).ok
       : latest([g], { sha: g.sha, kinds: [g.kind], commands: g.kind === 'full' ? full : quick, setupHash: setupHash(cfg?.gates), legacy: false, external }) !== null;
   // A time that cannot be read is not later, so it clears nothing.
-  const later = (a, b) => Number.isFinite(Date.parse(a)) && Date.parse(a) > Date.parse(b);
+  const later = (a, b) => {
+    const [x, y] = [Date.parse(a), Date.parse(b)];
+    return Number.isFinite(x) && Number.isFinite(y) && x > y;
+  };
   const checkedAfter = (r, at) =>
     checks.some(
       (c) =>
