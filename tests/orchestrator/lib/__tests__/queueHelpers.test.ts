@@ -14,6 +14,9 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { OK_GATE, project, registerTempCleanup } from '../../__tests__/helpers/gitSurfaceProject';
+
+registerTempCleanup();
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const H = require('../../../../plugin/scripts/orchestrator/lib/queueHelpers.js');
@@ -474,6 +477,32 @@ describe('REVIEW-K-KEEP-1: review.classK off keeps only the asked reviewers when
     expect(types(task, off('reviewer-security'), x)).toEqual(['reviewer-security']);
     expect(types(task, off('reviewer-tests'), { ...x, changedPaths: ['src/a.ts'], diff: '' })).toEqual([]);
   });
+  it('COUNT-FAIL-1: a blocked reviewer that a signal or the security path asked for is named, with why; nothing blocked gives no line', () => {
+    const line = (config: object, o: object = task, more: object = x) => {
+      const blockedAsked: object[] = [];
+      const list = types(o, config, { ...more, blockedAsked });
+      return { list, line: H.blockedReviewerLine(blockedAsked, H.helperSetup(config)) };
+    };
+    const plain = 'src/Login.tsx';
+    // Nobody else on the list: the case receive said "No reviewer" for.
+    const alone = line(off('mine', blocked('mine')), { id: 'T-2', class: 'K' }, { ...x, changedPaths: [plain], diff: diff.split(file).join(plain) });
+    expect(alone.list).toEqual([]);
+    expect(alone.line).toMatch(/^REVIEWER BLOCKED: asked for but not started: mine \(signal auth.*\)\. mine: the agent file could not be checked/);
+    expect(line(off('reviewer-tests', blocked('reviewer-security'))).line).toContain(`reviewer-security (security path ${file})`);
+    expect(line(off('reviewer-tests')).line).toBeNull();
+  });
+  // e2e-ok: receive prints the line and copies it to its summary; only the command shows both.
+  it('COUNT-FAIL-1: receive names the blocked reviewer, above and in the summary', () => {
+    const p = project(
+      { gates: { quick: [OK_GATE] }, review: { classK: false, signals: { auth: { reviewer: 'mine' } } }, helpers: blocked('mine') },
+      { 'src/Login.tsx': 'export const go = () => supabase.auth.signInWithPassword({ email, password });\n' },
+    );
+    const r = p.run(['receive', 'A']);
+    const lines = r.all.split(/\r?\n/).filter((l) => l.startsWith('REVIEWER BLOCKED: '));
+    expect(lines, r.all).toHaveLength(2);
+    expect(lines[0]).toMatch(/asked for but not started: mine \(signal auth/);
+    expect(r.all).not.toContain('No reviewer: ');
+  }, 60_000);
 });
 
 describe('REVIEW-RAISEPATHS-1: narrow security/batch/audit lifts for class K', () => {

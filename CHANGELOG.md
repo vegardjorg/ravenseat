@@ -11,6 +11,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Fixed
 - An owner action during `ravenseat wait --pulse` no longer ends an automatic step midway when its lock file cannot be read for a moment.
+- Push-check, diff and the board say "could not count" when git cannot count commits instead of showing 0, push-check is then never READY, and receive names a reviewer that was asked for but is blocked.
 
 ## 0.35.1 (2026-12-26)
 

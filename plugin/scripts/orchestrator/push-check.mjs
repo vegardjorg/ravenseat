@@ -183,9 +183,11 @@ const theTrack = uncommitted.filter((u) => !u.untracked);
 const untracked = uncommitted.filter((u) => u.untracked);
 // Commits not on the first-parent line but brought in by a merge (the queue branches' commits and what an external merge
 // brings in), counted to show the whole scope.
-const total = Number(String(git(['rev-list', '--count', `${FROM}..${TO}`]) ?? '0').trim()) || 0;
-// If the remote branch has commits not in the local one (local ref after fetch), the push is rejected: say so.
-const back = Number(String(git(['rev-list', '--count', `${TO}..${FROM}`]) ?? '0').trim()) || 0;
+// null: git could not count (said below, never shown as 0).
+const total = G.countCommits(git, `${FROM}..${TO}`);
+// If the remote branch has commits not in the local one (local ref after fetch), the push is rejected: say so. null: git
+// could not count them, and the verdict is BLOCKED, as in the push guard (hook-push-guard.mjs tipState).
+const back = G.countCommits(git, `${TO}..${FROM}`);
 
 // The batch: merged tasks on the first-parent line (the queue merge commits), the commit count and the oldest work.
 const SETUP = PB.pushSetup(K);
@@ -226,6 +228,7 @@ const OWN_AHEAD = SETUP.mode === 'per-merge' ? AUTO_PUSH.externalAhead({ root: K
 const OUTSIDE = OWN_AHEAD ?? { held: plan.externalOnes.length };
 const blocked = [
   ...PB.blockedTexts({ external: OUTSIDE.held, externalWhy: OUTSIDE.why, behind: back, from: FROM, to: TO, mode: SETUP.mode, mergeHolds }),
+  ...(back === null ? [G.behindUncounted(FROM, TO)] : []),
   // JAM-2: a red CI stops the push (not the merges) until its fix task is merged or a newer run is green. PUSH-RED-1: so
   // does every other known red run, in every mode.
   ...STOPS.texts,
@@ -342,7 +345,7 @@ if (AS_JSON) {
           warnTasks: SETUP.warnTasks,
           tasks: batch.tasks,
           task_count: batch.taskCount,
-          commits: batch.commits,
+          commits: total,
           oldest_at: batch.oldestAt,
           base_health: health,
           full_gate: fullGate,
@@ -389,8 +392,9 @@ function textReport() {
   if (PREPUSH.text) out.push(PREPUSH.text);
   out.push(
     `Push-check ${FROM} (${summary(fromSha)})..${TO} (${summary(toSha)}): ${plan.total} commit(s) on the first-parent line ` +
-      `(${total} in total): ${plan.queue} from the queue, ${plan.orchestrator} from the orchestrator, ${plan.externalOnes.length} outside the queue.`,
+      `(${total === null ? 'could not count the total' : `${total} in total`}): ${plan.queue} from the queue, ${plan.orchestrator} from the orchestrator, ${plan.externalOnes.length} outside the queue.`,
   );
+  if (back === null) out.push(`NB: ${G.behindUncounted(FROM, TO)}.`);
   if (back)
     out.push(
       `NB: ${FROM} has ${back} commit(s) not in ${TO}; the push will be rejected until they are merged in (do not rewrite).` +
@@ -478,7 +482,7 @@ function batchLines() {
     : `full gate ${gateText} at ${summary(toSha)}`;
   const limits = `mode ${SETUP.mode}, minTasks ${SETUP.minTasks}, large at ${SETUP.warnTasks}`;
   return [
-    `Batch: ${batch.taskCount} merged task(s) / ${batch.commits} commit(s) unpushed` +
+    `Batch: ${batch.taskCount} merged task(s) / ${total === null ? 'could not count the commits' : `${total} commit(s)`} unpushed` +
       (batch.oldestAt ? `, oldest ${PB.ageText(batch.oldestAt)} old` : '') +
       `; base ${healthText}, ${gatePart} (${limits}).`,
     // rf1: a full run that was green only after a rerun of its red test files says so, naming them (that run filed a

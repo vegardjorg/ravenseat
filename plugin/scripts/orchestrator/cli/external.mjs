@@ -129,7 +129,7 @@ function externalScan() {
   );
   for (const g of b.branches) {
     out.push(
-      `  ${g.name}  ${g.count} commit(s)${g.last ? `, last ${date(g.last)}` : ''}${g.worktree ? `  worktree ${g.worktree}` : ''}`,
+      `  ${g.name}  ${g.count == null ? 'commits not counted' : `${g.count} commit(s)`}${g.last ? `, last ${date(g.last)}` : ''}${g.worktree ? `  worktree ${g.worktree}` : ''}`,
     );
     out.push(`            files: ${cut(fileText(g.files), WIDTH - 19)}`);
   }

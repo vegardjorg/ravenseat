@@ -372,7 +372,7 @@ const outside = {
   remote: remoteYet,
   baseline: eb.baseline,
   external_commits: eb.externalOnes.map((c) => `${c.summary} ${c.subject}`),
-  branches: eb.branches.map((g) => `${g.name} (${g.count})`),
+  branches: eb.branches.map((g) => `${g.name} (${g.count ?? 'commits not counted'})`),
   uncommitted_changed: eb.uncommitted.filter((u) => !u.untracked).length,
   uncommitted_untracked: eb.uncommitted.filter((u) => u.untracked).length,
   registered: eb.registered.map((o) => `${o.id} "${o.external_name}"`),

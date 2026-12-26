@@ -62,6 +62,7 @@ const SUMMARY_KEEP = [
   /^E2E-GROWTH: /,
   // FRIC-RECEIVE-1: a raised ratchet baseline stops the merge until the owner's yes (baselineRaiseLine).
   /^RATCHET BASELINE: /,
+  /^REVIEWER BLOCKED: /, // queueHelpers.js blockedReviewerLine
   // CLW-2: a report delivery ends without a merge; this line says what comes instead.
   /^REPORT DELIVERY: /,
   // RESUME-NAMES-1: the start lines follow in the same block; this line says which of them not to use (lib/cutOff.js).
@@ -1063,8 +1064,10 @@ export function receivePackage({
     config: CONFIG, root: MAIN_TREE, gateRecord: gateCheck.record ?? null, packageJson, packageJsonUnreadable,
     packageJsonBase, packageJsonBaseUnreadable, changedPaths: [...copy, ...skipped.map((h) => h.path)],
   });
+  const blockedAsked = [];
   const standardList = HELP.reviewersForTask(o0, {
     config: CONFIG,
+    blockedAsked,
     tested: !lightReasons.length, // review.classK off: only a delivery that really ran tests goes without a reviewer
     queue: read(),
     changedPaths: [...copy, ...skipped.map((h) => h.path)],
@@ -1120,7 +1123,10 @@ export function receivePackage({
   // decides the package from them (a reviewer the last review did not have gets the whole diff).
   const regression = ['PARTIAL'].includes(result?.status) ? null : regressionCheck(o0, { branch, pin, report: reportText ?? trackReply, reviewerList, reviewers });
   // The list is complete now: with review.classK off and nobody on it, this line stands in for the light review's.
-  if (o0.class === 'K' && CONFIG.review?.classK === false && !lightReasons.length && !reviewers.length && !pluginChoice?.removed.length)
+  // PL-FINDING-483: a reviewer that was asked for and is blocked is named instead, whoever else runs.
+  const blockedLine = HELP.blockedReviewerLine(blockedAsked, checked.setup);
+  if (blockedLine) lightSkipped = [lightSkipped, blockedLine].filter(Boolean).join('\n');
+  else if (o0.class === 'K' && CONFIG.review?.classK === false && !lightReasons.length && !reviewers.length && !pluginChoice?.removed.length)
     lightSkipped = HELP.noReviewerLine(gateCheck.record?.tests_seen);
   // PLUGIN-DECIDE-2: the list is complete now, so what the plugin changed in the end is known.
   const putBack = PD.putBackLine(pluginChoice, reviewers);
