@@ -270,38 +270,42 @@ export function stuckSweep(queue, { scratch = null, found = null, silentAll = []
 /**
  * PULSE-SELF-1: the full sweep of `orchestrator pulse`, with the same facts as pulse-check's (cli/pulseCheck.mjs
  * automaticSteps): no held task, and no resume of a track whose report says why it stopped. The queue and the tracks are
- * read under the lock, so a second pulse sees what the first one fixed. The heartbeat is always written. Returns
- * { lines, drop }: the lines to print (lib/stuckPiggyback.js pulseLines) and stuckSweep's drop. pulse-check's receive
- * results and queue sweep (AUTO RECEIVE, SWEEP) are not part of it. QUEUE_STUCK_PIGGYBACK=off: nothing. Never throws.
+ * read under the lock, so a second pulse sees what the first one fixed. A sweep that succeeds writes the heartbeat.
+ * Returns { lines, drop }: the lines to print (lib/stuckPiggyback.js pulseLines) and stuckSweep's drop. pulse-check's
+ * receive results and queue sweep (AUTO RECEIVE, SWEEP) are not part of it. QUEUE_STUCK_PIGGYBACK=off: nothing. Never
+ * throws. The arguments are its reads and the sweep itself, for the tests.
  */
-export function pulseSweep() {
+export function pulseSweep({
+  env = process.env, readQueue = read, silent = findSilent, gone = findGone, gateNow = gateSnapshot, reports = notDeliveredReports, deliveries = findDeliveries, run = sweepUnderLock,
+  sleepLine = (tasks) => require('./lib/stuckPiggyback.js').noteSleep({ folder: FOLDER, cfg: CONFIG, tasks }),
+} = {}) {
   const PB = require('./lib/stuckPiggyback.js');
-  if (PB.isOff()) return { lines: [], drop: new Set() };
+  if (PB.isOff(env)) return { lines: [], drop: new Set() };
   const before = [];
   const after = [];
   beginPulseRound(); // WINHIDE-2: one git read of the branch heads for the whole sweep
   try {
     // SLEEP-GAP-1: before the silence is measured, so the time the machine slept is no silence here either.
-    const sleepLine = PB.noteSleep({ folder: FOLDER, cfg: CONFIG, tasks: read().tasks });
-    if (sleepLine) before.push(sleepLine);
+    const slept = sleepLine(readQueue().tasks);
+    if (slept) before.push(slept);
     const facts = () => {
-      const all = read();
+      const all = readQueue();
       const heldIds = new Set(LB.heldTasks(all).map((h) => h.id));
       const queue = heldIds.size ? { ...all, tasks: all.tasks.filter((o) => !heldIds.has(o.id)) } : all;
       const log = pulseLog(queue);
-      const silentAll = findSilent(queue, { rows: log.rows });
-      const goneList = findGone(queue, queue.tasks ?? [], log.goneRows());
+      const silentAll = silent(queue, { rows: log.rows });
+      const goneList = gone(queue, queue.tasks ?? [], log.goneRows());
       const ids = [...silentAll, ...goneList].map((x) => x.id);
-      const gate = gateSnapshot();
+      const gate = gateNow();
       after.push(...gateWaiting(ids, gate).lines);
-      const bad = notDeliveredReports(queue, ids);
+      const bad = reports(queue, ids);
       const scratch = scratchText(null);
       return {
-        queue, gate, found: findDeliveries(queue), scratch: scratch === '<scratchpad>' ? null : scratch,
+        queue, gate, found: deliveries(queue), scratch: scratch === '<scratchpad>' ? null : scratch,
         silentAll: silentAll.filter((x) => !bad.has(x.id)), goneList: goneList.filter((x) => !bad.has(x.id)),
       };
     };
-    const r = sweepUnderLock(facts, { beat: true });
+    const r = run(facts, { beat: true });
     return { lines: [...before, ...PB.pulseLines(r), ...after], drop: r.drop };
   } catch (e) {
     return { lines: [`(stuck sweep: ${String(e?.message ?? e).split('\n')[0]}; not done this pulse)`], drop: new Set() };

@@ -1,12 +1,12 @@
 // =============================================================
 // queueBoardStuckSweep.test.ts: the stuck sweep's surfaces outside the sweep itself (JAM-9c):
-// - the board's status line shows the pulse watchdog (lib/stuckPiggyback.js boardLine through
-//   queue-board/data/state.mjs stuckPulse and board/api.js stuckPulseText) for a started rescue or away loop, and nothing
-//   while the pulse runs or when no loop was started;
+// - the board's status line shows a started rescue or away loop that stopped (lib/stuckPiggyback.js boardLine through
+//   queue-board/data/state.mjs stuckPulse and board/api.js stuckPulseText), and nothing while it runs or when no loop was
+//   started. The loop is judged by its own last tick, not by the heartbeat every orchestrator pulse writes;
 // - the line reads the real <dataFolder>/stuck-sweep.json and the loops' files, cheaply (well under 200 ms).
 // That `orchestrator pulse` runs the full sweep is tested through the command: __tests__/pulseHungFlow.test.ts.
 // =============================================================
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -32,69 +32,110 @@ function fnOf(src: string, name: string): (...args: unknown[]) => unknown {
 }
 
 const NOW = Date.parse('2026-12-10T12:00:00Z');
-const HOUR = 3_600_000;
+const MIN = 60_000;
+const HOUR = 60 * MIN;
 
-describe('the board status line: pulse watchdog', () => {
+describe('the board status line: a started loop that stopped', () => {
   let folder = '';
-  beforeAll(() => {
+  beforeEach(() => {
     folder = fs.mkdtempSync(path.join(os.tmpdir(), 'stuck-board-'));
   });
-  afterAll(() => fs.rmSync(folder, { recursive: true, force: true }));
+  afterEach(() => fs.rmSync(folder, { recursive: true, force: true }));
 
   const heartbeat = (ms: number) =>
     fs.writeFileSync(path.join(folder, 'stuck-sweep.json'), JSON.stringify({ heartbeat: new Date(NOW - ms).toISOString() }));
+  const END = NOW + 4 * HOUR;
+  const rescueOn = (until = END) => RP.markOn(folder, { until: new Date(until).toISOString(), everyMin: 5, now: NOW - 6 * HOUR });
+  /** One tick of a loop with this end, as `pulse-check --until` records it. */
+  const tick = (ms: number, until = END) => {
+    const { state } = OW.awayLoopTick(OW.readAwayLoop(folder), { until, now: NOW - ms });
+    OW.writeAwayLoop(folder, state);
+    return state;
+  };
+  const line = (more: object = {}) => PB.boardLine(folder, { now: NOW, ...more });
 
-  const STOPPED = 'Pulse stopped: the pulse has not run for 3 h; the next ravenseat orchestrator pulse does the check itself';
-  const rescueOn = () => RP.markOn(folder, { until: new Date(NOW + 4 * HOUR).toISOString(), everyMin: 5, now: NOW - 6 * HOUR });
+  const RESCUE = 'Pulse stopped: the rescue loop has not run for 3 h; ravenseat orchestrator pulse does its check, and ravenseat rescue off clears this line';
+  const AWAY = 'Pulse stopped: the away loop has not run for 3 h; ravenseat orchestrator pulse does its check, and your next chat message clears this line';
 
   it('no loop was started: a stale heartbeat on disk gives no line (PULSE-SELF-1)', () => {
     heartbeat(3 * HOUR);
-    expect(PB.boardLine(folder, { now: NOW })).toBe(null);
+    expect(line()).toBe(null);
   });
 
-  it('criterion 3: a started rescue loop that stopped is reported, and not once it is turned off', () => {
-    heartbeat(3 * HOUR);
+  it('criterion 3: a rescue loop that stopped is reported while the orchestrator pulse keeps the heartbeat fresh', () => {
     rescueOn();
-    expect(PB.boardLine(folder, { now: NOW })).toBe(STOPPED);
+    tick(3 * HOUR);
+    heartbeat(MIN);
+    expect(line()).toBe(RESCUE);
+    // A pulse after the loop's end time does not hide it either.
+    expect(line({ now: END + HOUR })).toMatch(/^Pulse stopped: the rescue loop has not run for 8 h/);
+    tick(5 * MIN);
+    expect(line()).toBe(null);
+  });
+
+  it('a rescue loop that never ticked counts from its start; turned off, no line', () => {
+    rescueOn();
+    heartbeat(MIN);
+    expect(line()).toMatch(/^Pulse stopped: the rescue loop has not run for 6 h/);
     RP.markOff(folder, { now: NOW });
-    expect(PB.boardLine(folder, { now: NOW })).toBe(null);
+    expect(line()).toBe(null);
   });
 
-  it('a started away loop that stopped is reported, and not once it has ended; the next tests keep a rescue loop on', () => {
+  it('a rescue loop its own tick ended is no stopped loop, though its marker was never turned off', () => {
+    rescueOn(NOW - HOUR);
+    tick(5 * HOUR, NOW - HOUR);
     heartbeat(3 * HOUR);
-    const { state } = OW.awayLoopTick(null, { until: NOW + 2 * HOUR, now: NOW - 6 * HOUR });
-    OW.writeAwayLoop(folder, state);
-    expect(PB.boardLine(folder, { now: NOW })).toBe(STOPPED);
-    OW.writeAwayLoop(folder, { ...state, ended: { at: new Date(NOW).toISOString(), why: 'the owner is back' } });
-    expect(PB.boardLine(folder, { now: NOW })).toBe(null);
-    rescueOn();
-    expect(PB.boardLine(folder, { now: NOW })).toBe(STOPPED);
+    expect(line()).toMatch(/^Pulse stopped: the rescue loop/);
+    // The tick after the end time ends the loop (LOOP END); only the away state says so.
+    expect(tick(30 * MIN, NOW - HOUR).ended).toBeTruthy();
+    expect(RP.readMemory(folder).loop.off_at).toBeUndefined();
+    expect(line()).toBe(null);
   });
 
-  it('a fresh heartbeat or no folder: no line; a broken heartbeat file counts from the start of the loop', () => {
-    heartbeat(5 * 60_000);
-    expect(PB.boardLine(folder, { now: NOW })).toBe(null);
+  it('an away loop that stopped is reported with a fresh heartbeat, and not once it has ended', () => {
+    const state = tick(3 * HOUR);
+    heartbeat(MIN);
+    expect(line()).toBe(AWAY);
+    OW.writeAwayLoop(folder, { ...state, ended: { at: new Date(NOW).toISOString(), why: 'the owner is back' } });
+    expect(line()).toBe(null);
+  });
+
+  it('a loop that ticks while its sweep keeps failing is reported by the last sweep that succeeded', () => {
+    rescueOn();
+    tick(MIN);
+    heartbeat(3 * HOUR);
+    expect(line()).toBe('Pulse stopped: the full sweep of the rescue loop has not succeeded for 3 h; ravenseat orchestrator pulse prints why');
+    heartbeat(MIN);
+    expect(line()).toBe(null);
+  });
+
+  it('a broken heartbeat file or no folder never throws', () => {
+    rescueOn();
+    tick(3 * HOUR);
     fs.writeFileSync(path.join(folder, 'stuck-sweep.json'), '{not json');
-    expect(PB.boardLine(folder, { now: NOW })).toMatch(/has not run for 6 h/);
+    expect(line()).toBe(RESCUE);
     expect(PB.boardLine(path.join(folder, 'missing'), { now: NOW })).toBe(null);
   });
 
   it('follows stuck.pulseEveryMin from the config', () => {
-    heartbeat(50 * 60_000);
-    expect(PB.boardLine(folder, { now: NOW })).toBe(null); // default: stale after 2 x 30 min
-    expect(PB.boardLine(folder, { now: NOW, cfg: { stuck: { pulseEveryMin: 10 } } })).toMatch(/^Pulse stopped: the pulse has not run for 50 min/);
+    rescueOn();
+    tick(50 * MIN);
+    heartbeat(MIN);
+    expect(line()).toBe(null); // default: stale after 2 x 30 min
+    expect(line({ cfg: { stuck: { pulseEveryMin: 10 } } })).toMatch(/^Pulse stopped: the rescue loop has not run for 50 min/);
   });
 
   it('is cheap: three small file reads, well under 200 ms', () => {
+    rescueOn();
     heartbeat(3 * HOUR);
     const t = performance.now();
-    for (let i = 0; i < 20; i++) PB.boardLine(folder, { now: NOW });
+    for (let i = 0; i < 20; i++) line();
     expect((performance.now() - t) / 20).toBeLessThan(200);
   });
 
   it('the status line appends it after the other parts, and nothing while the pulse runs', () => {
     const text = fnOf(apiJs, 'stuckPulseText');
-    expect(text('Pulse stopped: the pulse has not run for 3 h; x')).toBe(' · Pulse stopped: the pulse has not run for 3 h; x');
+    expect(text('Pulse stopped: x')).toBe(' · Pulse stopped: x');
     expect(text(null)).toBe('');
     expect(text(undefined)).toBe('');
     expect(text('')).toBe('');
@@ -107,4 +148,3 @@ describe('the board status line: pulse watchdog', () => {
     expect(stateMjs).toMatch(/^\s+stuckPulse,$/m);
   });
 });
-

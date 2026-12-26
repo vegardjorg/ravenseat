@@ -106,31 +106,32 @@ describe('stuck piggyback', () => {
 
 // PULSE-SELF-1: the board names a stopped pulse only for a loop somebody started (rescue on, pulse-check --until).
 describe('the board line: a started loop that stopped', () => {
-  const line = (heartbeat: string | undefined, loops: Any[], more: Any = {}) =>
-    PB.boardLine('/x', { now: NOW, read: () => ({ heartbeat }), loops: () => loops, ...more });
-  const loop = (more: Any = {}) => ({ started: ago(6 * HOUR), until: ago(-4 * HOUR), everyMin: 5, ...more });
-  const STOPPED = 'Pulse stopped: the pulse has not run for 5 h; the next ravenseat orchestrator pulse does the check itself';
+  /** The line when the loops last ticked at `ticked`; the orchestrator's own pulse keeps the heartbeat fresh. */
+  const line = (ticked: string | undefined, loops: Any[], more: Any = {}) =>
+    PB.boardLine('/x', { now: NOW, read: () => ({ heartbeat: ago(MIN) }), loops: () => loops.map((l) => ({ ticked, ...l })), ...more });
+  const loop = (more: Any = {}) => ({ name: 'rescue', started: ago(6 * HOUR), until: ago(-4 * HOUR), everyMin: 5, ...more });
+  const STOPPED = expect.stringMatching(/^Pulse stopped: the rescue loop has not run for 5 h; /);
 
   it('no loop was started: no line, however old the heartbeat is', () => {
-    expect(line(ago(5 * HOUR), [])).toBe(null);
+    expect(line(undefined, [], { read: () => ({ heartbeat: ago(5 * HOUR) }) })).toBe(null);
   });
 
   it('a started loop whose pulse stopped is named, also after its end time; one that runs or ran to its end is not', () => {
-    expect(line(ago(5 * HOUR), [loop()])).toBe(STOPPED);
-    expect(line(ago(5 * HOUR), [loop({ until: ago(HOUR) })])).toBe(STOPPED);
+    expect(line(ago(5 * HOUR), [loop()])).toEqual(STOPPED);
+    expect(line(ago(5 * HOUR), [loop({ until: ago(HOUR) })])).toEqual(STOPPED);
     expect(line(ago(MIN), [loop()])).toBe(null);
     expect(line(ago(HOUR + 4 * MIN), [loop({ until: ago(HOUR) })])).toBe(null);
-    expect(line(ago(5 * HOUR), [loop({ until: 'x' })])).toBe(STOPPED);
+    expect(line(ago(5 * HOUR), [loop({ until: 'x' })])).toEqual(STOPPED);
   });
 
-  it('a loop that was started and never ticked counts from its start, not from an older heartbeat', () => {
+  it('a loop that was started and never ticked counts from its start, not from an older tick', () => {
     expect(line(undefined, [loop({ started: ago(3 * HOUR) })])).toMatch(/has not run for 3 h/);
     expect(line(ago(5 * HOUR), [loop({ started: ago(MIN) })])).toBe(null);
   });
 
   it('a loop with a longer interval than the setting is late only after twice its own', () => {
     expect(line(ago(3 * HOUR), [loop({ everyMin: 120 })])).toBe(null);
-    expect(line(ago(5 * HOUR), [loop({ everyMin: 120 })])).toBe(STOPPED);
+    expect(line(ago(5 * HOUR), [loop({ everyMin: 120 })])).toEqual(STOPPED);
   });
 
   it('stuck.pulseStale off, or a file that cannot be read: no line', () => {
@@ -184,13 +185,15 @@ describe('the full sweep', () => {
     expect([gathered, calls, store.memory.heartbeat]).toEqual([false, [], ago(5 * HOUR)]);
   });
 
-  it('the sweep fails: the heartbeat is written, the earlier fixes are kept, and the line says what was not done', () => {
-    const { store, o } = pulse({ done: { 'delivered:B:1': ago(MIN) } });
+  it('the sweep fails: the line says what was not done, and it is no success: another command then takes the heavy fix', () => {
+    const { store, calls, o } = pulse({ heartbeat: ago(5 * HOUR), done: { 'delivered:B:1': ago(MIN) } });
     let given = 0;
     const r = PB.full({ ...o, lock: { take: () => true, give: () => (given += 1) }, gather: () => { throw new Error('git broke\nstack'); } });
     expect(r.lines).toEqual(['(stuck sweep: git broke; the stuck states were not checked or fixed this pulse)']);
-    expect(store.memory).toEqual({ done: { 'delivered:B:1': ago(MIN) }, heartbeat: new Date(NOW).toISOString() });
+    expect(store.memory).toEqual({ done: { 'delivered:B:1': ago(MIN) }, heartbeat: ago(5 * HOUR) });
     expect(given).toBe(1);
+    PB.run({ ...o, gather: () => unverified });
+    expect(calls.map((c) => c[0])).toEqual(['gates']);
   });
 
   it('a sweep over its time starts no more fixes, names them, and the next pulse does them', () => {
@@ -226,6 +229,71 @@ describe('the full sweep', () => {
     expect(PB.full({ ...o, write: () => false, gather: () => ({}) }).lines).toEqual([
       '(stuck sweep: stuck-sweep.json could not be written; the next pulse may repeat a fix)',
     ]);
+  });
+});
+
+// PULSE-SELF-1: what `orchestrator pulse` hands the sweep and prints around it, in this process with the reads passed in.
+describe('the sweep of orchestrator pulse (cli/pulse/act.mjs pulseSweep)', () => {
+  const queue = { tasks: ['OK', 'HELD', 'REPORT', 'GATE'].map((id) => ({ id, status: 'running', ...(id === 'HELD' ? { hold: { reason: 'the owner looks' } } : {}) })) };
+  const list = (q: Any) => q.tasks.map((t: Any) => ({ id: t.id }));
+
+  /** pulseSweep with every read faked; `seen` is what the sweep was given. */
+  const sweep = async (more: Any = {}) => {
+    const seen: Any = {};
+    const { pulseSweep } = (await import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs')) as Any;
+    const r = pulseSweep({
+      env: {},
+      sleepLine: () => 'SLEEP: the machine slept',
+      readQueue: () => queue,
+      silent: list,
+      gone: () => [],
+      gateNow: () => ({ waiters: [{ track: 'GATE', position: 2 }] }),
+      reports: (_q: Any, ids: string[]) => new Map(ids.filter((id) => id === 'REPORT').map((id) => [id, 'x'])),
+      deliveries: () => [],
+      run: (facts: () => Any, opts: Any) => {
+        Object.assign(seen, facts(), opts);
+        return { items: ['FIXED silent OK: x'], lines: [], drop: new Set(['OK', 'GATE']) };
+      },
+      ...more,
+    });
+    return { r, seen };
+  };
+
+  it('a held task is no fact, and a track whose report is no delivery is not handed over to be resumed', async () => {
+    const { seen } = await sweep();
+    expect(list(seen.queue).map((x: Any) => x.id)).toEqual(['OK', 'REPORT', 'GATE']);
+    expect(seen.silentAll.map((x: Any) => x.id)).toEqual(['OK', 'GATE']);
+    expect(seen.beat).toBe(true);
+    const gone = await sweep({ silent: () => [], gone: list });
+    expect(gone.seen.goneList.map((x: Any) => x.id)).toEqual(['OK', 'GATE']);
+  });
+
+  it('the sleep line comes first, then the sweep, then a WAITING line for a track in the gate queue', async () => {
+    const { r } = await sweep();
+    expect(r.lines).toEqual(['SLEEP: the machine slept', 'FIXED silent OK: x', 'WAITING GATE: waiting for a gate slot (place 2); not silent']);
+    expect([...r.drop]).toEqual(['OK', 'GATE']);
+  });
+
+  it('QUEUE_STUCK_PIGGYBACK=off: nothing is read and nothing printed', async () => {
+    const { r, seen } = await sweep({ env: { QUEUE_STUCK_PIGGYBACK: 'off' }, readQueue: () => { throw new Error('read'); } });
+    expect([r.lines, r.drop.size, seen]).toEqual([[], 0, {}]);
+  });
+
+  it('a read that throws is one line, never a throw', async () => {
+    const { r } = await sweep({ readQueue: () => { throw new Error('broken\nstack'); } });
+    expect(r.lines).toEqual(['(stuck sweep: broken; not done this pulse)']);
+  });
+
+  it('the pulse prints no SILENT line for a track the sweep has a line for, and the spin check still leaves it out', async () => {
+    let given: string[] = [];
+    const { silentAndSpinLines } = (await import('../../../../plugin/scripts/orchestrator/cli/orchestrator.mjs')) as Any;
+    const lines = silentAndSpinLines(queue, new Set(['OK', 'GATE']), {
+      silent: () => [{ id: 'OK', branch: 'queue/OK', silent_ms: HOUR }, { id: 'REPORT', branch: 'queue/REPORT', silent_ms: HOUR }],
+      spinning: (_q: Any, o: Any) => ((given = o.silent.map((x: Any) => x.id)), []),
+    });
+    expect(lines[0]).toMatch(/^SILENT \(1\)/);
+    expect(lines.slice(1)).toEqual([expect.stringContaining('queue/REPORT')]);
+    expect(given).toEqual(['OK', 'REPORT']);
   });
 });
 

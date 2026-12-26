@@ -66,9 +66,9 @@ const piggyback = (memory: Any, sleep: Any, status = 'running') => {
       gather: () => ({ tasks: [{ id: 'A', status }] }),
       sleep,
     }).lines;
-  /** The board's line for a rescue loop that was started before all of this, on the same memory (PULSE-SELF-1). */
+  /** The board's line for a rescue loop whose last tick is the memory's heartbeat (PULSE-SELF-1). */
   const stopped = (now: number): string | null =>
-    PB.boardLine(dir, { now, read: () => store.memory, loops: () => [{ started: iso(0), until: null, everyMin: 5 }] });
+    PB.boardLine(dir, { now, read: () => store.memory, loops: () => [{ name: 'rescue', started: iso(0), ticked: store.memory.heartbeat, until: null, everyMin: 5 }] });
   return { store, run, stopped };
 };
 const withRecord = (recorded: Any) => (x: Any) => SG.checkFiles({ ...x, recorded });

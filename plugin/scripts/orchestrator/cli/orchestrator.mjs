@@ -250,6 +250,19 @@ export function programsOutput(list, o) {
 }
 
 /** `ravenseat orchestrator` (the usage is at the top of queue.mjs). */
+/**
+ * The pulse's SILENT and SPINNING lines. SILENT: tracks with an agent worktree but no sign of life for limits.silentMin
+ * minutes, less those the sweep has a line for (`drop`: resumed, or waiting in the gate queue). SPINNING: busy without
+ * real work (lib/trackSpin.js), shown and never stopped; every silent track is left out of it, the dropped ones too.
+ */
+export function silentAndSpinLines(queue, drop, { silent = findSilent, spinning = findSpinning } = {}) {
+  const all = silent(queue);
+  return [
+    ...L.silentLines(all.filter((x) => !drop.has(x.id))),
+    ...require('./lib/trackSpin.js').spinLines(spinning(queue, { silent: all }), { cli: CLI }),
+  ];
+}
+
 export function cmdOrchestrator() {
   // ---- Orchestrator cursor ----
   const [under] = positional(1, ['--session', '--event', '--host']);
@@ -298,12 +311,7 @@ export function cmdOrchestrator() {
     for (const l of sweep.lines) console.log(l);
     // Tracks fill marked running whose agent was never started (fill run where nobody read the output).
     for (const l of L.withoutAgentLines(findWithoutAgent(read()))) console.log(l);
-    // Tracks with an agent worktree but no sign of life for limits.silentMin minutes, less those the sweep has a line for
-    // (resumed, or waiting in the gate queue).
-    const silentList = findSilent(read()).filter((x) => !sweep.drop.has(x.id));
-    for (const l of L.silentLines(silentList)) console.log(l);
-    // Busy without real work (lib/trackSpin.js): shown, never stopped.
-    for (const l of require('./lib/trackSpin.js').spinLines(findSpinning(read(), { silent: silentList }), { cli: CLI })) console.log(l);
+    for (const l of silentAndSpinLines(read(), sweep.drop)) console.log(l);
     // Follow up: the pulse repeats due entries every time, until the report is written (ravenseat follow report).
     for (const l of followLines({ pulse: true })) console.log(l);
     // Findings the tracks reported outside their scope (ravenseat finding) that nobody has triaged yet.

@@ -44,7 +44,8 @@ function* inTime(planned, { clock, end }) {
 /**
  * One full sweep under the lock: gather the facts, take each safe fix once, write the heartbeat. Everything is read
  * after the lock is held, so a pulse that waited for another one sees what that one fixed. `beat` writes the heartbeat
- * always, also when the sweep failed (the pulse did run); without it only when the sweep acted or the file is there.
+ * after every sweep that succeeded; without it only when the sweep acted or the file is there. A sweep that failed
+ * writes nothing: the heartbeat is the last success, so the other commands take the heavy fixes once it is stale.
  * Returns { items, lines, acted }; never throws.
  * @param {{ folder: string, gather: () => object, deps?: object, cfg?: object, cli?: string, beat?: boolean, now?: number,
  *   clock?: () => number, lock?: object|null, read?: Function, write?: Function }} o
@@ -56,9 +57,8 @@ function full({ folder, gather, deps = {}, cfg = {}, cli = 'ravenseat', beat = f
   if (!held) return { items: [], lines: ['(stuck sweep: another command holds stuck-sweep.json; skipped this pulse)'], acted: [] };
   const setup = SW.setupFrom(cfg);
   const heartbeat = new Date(now).toISOString();
-  let memory = null;
   try {
-    memory = read(folder);
+    const memory = read(folder);
     const facts = gather();
     const planned = SW.plan(SW.detect(facts, { cli, setup }), { setup, memory, mode: 'pulse' });
     const r = SW.act(inTime(planned, { clock, end }), { deps, memory, now, cli, liveReceives: SW.liveReceiveCount(facts.runs, facts.receiveClaims) });
@@ -68,7 +68,6 @@ function full({ folder, gather, deps = {}, cfg = {}, cli = 'ravenseat', beat = f
       lines.push('(stuck sweep: stuck-sweep.json could not be written; the next pulse may repeat a fix)');
     return { items: r.items, lines, acted: r.acted };
   } catch (e) {
-    if (beat && memory) write(folder, { ...memory, heartbeat }, { now, setup });
     return { items: [], lines: [`(stuck sweep: ${String(e?.message ?? e).split('\n')[0]}; the stuck states were not checked or fixed this pulse)`], acted: [] };
   } finally {
     if (lock) lock.give();
@@ -224,7 +223,8 @@ function pulseLines(r) {
 
 /**
  * The recurring checks that were started and have not been ended: the rescue loop (`rescue on`, lib/rescuePulse.js) and
- * the away loop (`pulse-check --until`, lib/ownerWait.js), as { started, until, everyMin } (0: its interval is not known).
+ * the away loop (`pulse-check --until`, lib/ownerWait.js), as { name, started, ticked, until, everyMin }: `ticked` its own
+ * last tick (none yet: undefined), everyMin 0 when its interval is not known.
  */
 function startedLoops(folder) {
   const OW = require('./ownerWait.js');
@@ -232,29 +232,42 @@ function startedLoops(folder) {
   const rescue = require('./rescuePulse.js').readMemory(folder).loop ?? null;
   const out = [];
   // The rescue loop's ticks are kept in the away loop's file, with the same end.
-  if (rescue && !rescue.off_at && !(state?.until === rescue.until && state.ended))
-    out.push({ started: rescue.on_at, until: rescue.until, everyMin: Number(rescue.every_min) || 0 });
-  if (OW.awayLoopRunning(state) && state.until !== rescue?.until) out.push({ started: state.started, until: state.until, everyMin: 0 });
+  const ownTicks = !!rescue && state?.until === rescue.until;
+  if (rescue && !rescue.off_at && !(ownTicks && state.ended))
+    out.push({ name: 'rescue', started: rescue.on_at, ticked: ownTicks ? state.last_tick : undefined, until: rescue.until, everyMin: Number(rescue.every_min) || 0 });
+  if (OW.awayLoopRunning(state) && !ownTicks) out.push({ name: 'away', started: state.started, ticked: state.last_tick, until: state.until, everyMin: 0 });
   return out;
 }
 
-/** The stale answer (pulseStale) for a loop that stopped before its end, or null. It is late from its start or the last heartbeat. */
+/**
+ * What the board says of a loop that stopped before its end, or null. The loop is judged by its own last tick (or its
+ * start), never by the heartbeat: every `orchestrator pulse` writes that one, and would hide a dead loop. A loop that
+ * ticks while no full sweep succeeds is named too, by the heartbeat (the last sweep that succeeded).
+ */
 function loopStopped(loop, memory, { now, setup, cli }) {
-  const beats = [Date.parse(memory?.heartbeat ?? ''), Date.parse(loop.started ?? '')].filter(Number.isFinite);
-  if (!beats.length) return null;
-  const seen = { ...memory, heartbeat: new Date(Math.max(...beats)).toISOString() };
   const own = { ...setup, pulseEveryMin: Math.max(setup.pulseEveryMin, loop.everyMin) };
   const until = Date.parse(loop.until ?? '');
   // A loop that ran to its end is not late afterwards.
   const atEnd = Number.isFinite(until) ? Math.min(now, until) : now;
-  return pulseStale(seen, { now: atEnd, setup: own, cli }) && pulseStale(seen, { now, setup: own, cli });
+  /** pulseStale's text when the loop's start and `at` are both too old, else null. */
+  const late = (at) => {
+    const times = [Date.parse(at ?? ''), Date.parse(loop.started ?? '')].filter(Number.isFinite);
+    if (!times.length) return null;
+    const seen = { ...memory, heartbeat: new Date(Math.max(...times)).toISOString() };
+    return pulseStale(seen, { now: atEnd, setup: own, cli }) && pulseStale(seen, { now, setup: own, cli }).text;
+  };
+  const dead = late(loop.ticked);
+  const clears = loop.name === 'rescue' ? `${cli} rescue off` : 'your next chat message';
+  if (dead) return `${dead.replace('the pulse', `the ${loop.name} loop`)}; ${cli} orchestrator pulse does its check, and ${clears} clears this line`;
+  const failing = late(memory?.heartbeat);
+  return failing && `${failing.replace('the pulse has not run', `the full sweep of the ${loop.name} loop has not succeeded`)}; ${cli} orchestrator pulse prints why`;
 }
 
 /**
- * The board's line: a started loop whose pulse has stopped (display), or null. No loop was started: never a line
- * (PULSE-SELF-1). It says what happened and asks for nothing: the orchestrator's own pulse does the check. Never throws.
- * The board's status line shows it (queue-board/data/state.mjs stuckPulse, board/api.js stuckPulseText):
- * "Pulse stopped: the pulse has not run for 2 h; the next ravenseat orchestrator pulse does the check itself".
+ * The board's line: a started loop that has stopped (display), or null. No loop was started: never a line
+ * (PULSE-SELF-1). It asks for no restart: the orchestrator's own pulse does the check. Never throws.
+ * The board's status line shows it (queue-board/data/state.mjs stuckPulse, board/api.js stuckPulseText): "Pulse stopped:
+ * the rescue loop has not run for 2 h; ravenseat orchestrator pulse does its check, and ravenseat rescue off clears this line".
  */
 function boardLine(folder, { cfg = {}, now = Date.now(), cli = 'ravenseat', read = SW.readMemory, loops = startedLoops } = {}) {
   try {
@@ -262,8 +275,8 @@ function boardLine(folder, { cfg = {}, now = Date.now(), cli = 'ravenseat', read
     if (!setup.on.pulseStale) return null;
     const started = loops(folder);
     const memory = started.length ? read(folder) : null;
-    const stale = started.map((loop) => loopStopped(loop, memory, { now, setup, cli })).find(Boolean);
-    return stale ? `Pulse stopped: ${stale.text}; the next ${cli} orchestrator pulse does the check itself` : null;
+    const stopped = started.map((loop) => loopStopped(loop, memory, { now, setup, cli })).find(Boolean);
+    return stopped ? `Pulse stopped: ${stopped}` : null;
   } catch {
     return null;
   }
