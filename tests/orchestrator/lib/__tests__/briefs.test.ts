@@ -107,13 +107,6 @@ describe('selection by file path', () => {
     expect(at({ ...o, labels: ['gate'] }, 'Z')).toEqual({ rank: 0, why: 'label gate' });
   });
 
-  it('S in this repo reaches a task with domain orchestrator that owns shellWrites.js, with P and R, none cut', () => {
-    const s = B.forTask(task({ domain: 'orchestrator', owned_files: [GUARD] }), { root: REPO });
-    expect(s.ids).toEqual(['S', 'P', 'R']);
-    expect(s.cut).toEqual([]);
-    expect(s.tokens).toBeLessThanOrEqual(B.MAX_TOKENS);
-  });
-
   it('every path in the briefs of this repo names a file that exists', () => {
     const { globMatch } = require(path.join(LIB, 'mergeGuard.js'));
     // Looks in the folder the path names before its first wildcard, wherever in the repo that is.
@@ -304,25 +297,7 @@ describe('the review package and the shipped briefs', () => {
     expect(s.tokens).toBeLessThanOrEqual(B.MAX_TOKENS);
   });
 
-  // BR-2: G (label gate), V (label visual) and S (domain guards, hooks, push) in this repo; each fits with R and P.
-  it('G, V and S in this repo are chosen by their field and fit the cap with R and P', () => {
-    const cases: [Record<string, unknown>, string][] = [
-      [{ labels: ['gate'] }, 'G'],
-      [{ labels: ['visual'] }, 'V'],
-      [{ domain: 'guards' }, 'S'],
-      [{ domain: 'hooks' }, 'S'],
-      [{ domain: 'push' }, 'S'],
-    ];
-    for (const [fields, id] of cases) {
-      const s = B.forTask(task(fields), { root: REPO });
-      expect(s.ids, JSON.stringify(fields)).toEqual([id, 'P', 'R']);
-      expect(s.cut).toEqual([]);
-      expect(s.tokens).toBeLessThanOrEqual(B.MAX_TOKENS);
-    }
-    // A plain task gets none of them; the mission text never chooses one.
-    expect(B.forTask(task({ domain: 'board', title: 'gate visual guards' }), { root: REPO }).ids.sort()).toEqual(['P', 'R']);
-  });
-
+  // That G, V and S of this repo fit the cap with R and P is checked in tests/guards/repoContent.test.mjs (the merge gate).
   it('the briefs files in this repo have no cut lines', () => {
     for (const b of B.readBriefs(B.dirIn(REPO))) expect(b.cutLines, b.id).toBe(0);
   });
