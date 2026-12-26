@@ -1,8 +1,33 @@
 # Work queue reference: configuration
 
-Part of the [work queue reference](../queue.md). Every setting with its default, one table per category.
+Look up a setting here: its key, its default, what it is used for and where it is saved. You rarely need the whole list.
+To find the few that do not fit your machine or project, run `/ravenseat:tune`: it shows one difference at a time and
+changes nothing before you say yes.
+
+Part of the [work queue reference](../queue.md). What the limits and guards do when they stop something is in
+[limits and safety](limits-and-safety.md), and how the checks work is in [checks and gates](checks-and-gates.md).
 
 ## Configuration
+
+### Which value applies
+
+A setting has the value you wrote, or else the default of the mode you are in. Take this `queue.config.json`:
+
+```json
+{ "mode": "lite", "gates": { "quick": ["npm test"] } }
+```
+
+| Setting | In the file | In effect | Why |
+|---|---|---|---|
+| `gates.quick` | `["npm test"]` | `["npm test"]` | Your own value always wins |
+| `dependencyFiles` | nothing | `warn` | The Lite default. With `"mode": "full"` it is `stop` |
+| `baseBranch` | nothing | `main` | The same default in both modes |
+
+The code default and the one setup gives you can differ. A project with no `mode` in the file runs in full mode, but
+`ravenseat init` writes `lite` for a new project. `ravenseat settings <key>` shows the value now, where it comes from and
+both defaults.
+
+### How to read the tables
 
 Project-specific values live in `queue.config.json` at the project root (see `queue.config.example.json`): base branch,
 branch prefix, gate commands, migration folder (optional), areas (`areas`) for the plan register, board port and title,
