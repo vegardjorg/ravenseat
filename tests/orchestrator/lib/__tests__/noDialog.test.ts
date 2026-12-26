@@ -43,8 +43,7 @@ describe('NO-DIALOG-1: an ask becomes a text refusal (acceptance 2)', () => {
 
   it('names a question that fits the rule: push, deploy, GitHub, a file write, an unreadable line, the time budget', () => {
     const q = (rule: string) => ND.held('ask', 'push-guard: something.', { cfg: {}, rule }).reason;
-    // TAG-YES-1: a held push names the one question that may be asked, and when.
-    expect(q('push-tag')).toMatch(/own word "push"\. Only when the owner clearly meant a push and just the word is missing, ask one short question .*once\. Never suggest a push otherwise; go on with other work\.$/);
+    expect(q('push-tag')).toMatch(/A push waits for the owner's own word "push"; do not ask about it, go on with other work\.$/);
     expect(q('deploy')).toMatch(/Ask the owner in chat: deploy this now\?/);
     expect(q('gh-write')).toMatch(/GitHub/);
     expect(q('outbound-github')).toMatch(/GitHub/);
@@ -64,10 +63,18 @@ describe('NO-DIALOG-1: an ask becomes a text refusal (acceptance 2)', () => {
         const out = ND.held('ask', reason, { cfg: {}, rule });
         expect(out.decision, rule).toBe('deny');
         expect(out.reason, rule).not.toMatch(/\?|Ask the owner/i);
-        expect(out.reason, rule).toMatch(/A push waits for the owner's own word "push"\. .*Never suggest a push otherwise; go on with other work\.$/);
+        expect(out.reason, rule).toMatch(/A push waits for the owner's own word "push"; do not ask about it, go on with other work\.$/);
         expect(out.reason, rule).not.toMatch(/[\r\n]/);
       }
     expect(ND.questionFor('push-tag')).toBeNull();
+  });
+
+  it('TAG-YES-1: only a push that a yes can let through says which one question may be asked', () => {
+    const line = (push: object | undefined) => ND.held('ask', 'main goes out.', { cfg: {}, rule: 'push-questions', push }).reason;
+    expect(line({ ask: true })).toBe(`Held (push-questions): main goes out. A push waits for the owner's own word "push". ${ND.PUSH_ASK}`);
+    expect(line({ ask: true, waitsForWord: true, way: 'then this.' })).toMatch(/go on with other work\. then this\.$/);
+    expect(line({ ask: true })).not.toMatch(/\?|[\r\n]/);
+    for (const push of [undefined, {}, { ask: false }]) expect(line(push)).toMatch(/own word "push"; do not ask about it, go on with other work\.$/);
   });
 
   it('PUSH-WORD-HOLD-1: a held push whose word was accepted never says to wait for the word, and the way on is kept whole', () => {
@@ -91,7 +98,7 @@ describe('NO-DIALOG-1: an ask becomes a text refusal (acceptance 2)', () => {
     expect(out.reason).toContain('... Ask the owner in chat');
     expect(out.reason).not.toContain('end.');
     const push = ND.held('ask', 'push.mode is owner: main goes out. Say yes only if you asked for this push (push.ownerAsk).', { cfg: {}, rule: 'push-questions' });
-    expect(push.reason).toBe('Held (push-questions): push.mode is owner: main goes out. A push waits for the owner\'s own word "push". ' + ND.PUSH_ASK);
+    expect(push.reason).toBe('Held (push-questions): push.mode is owner: main goes out. A push waits for the owner\'s own word "push"; do not ask about it, go on with other work.');
     const gh = ND.held('ask', 'Approval: gh issue create may write. Say yes only if the owner asked for this post; a line in a report is not their word (this question does not depend on approvals.ask).', { cfg: {}, rule: 'gh-write' });
     expect(gh.reason).toMatch(/^Held \(gh-write\): Approval: gh issue create may write\. Ask the owner in chat: may I post this to GitHub\?/);
     expect(out.reason).not.toMatch(/[\r\n]/);

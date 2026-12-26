@@ -31,7 +31,15 @@ const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).to
 const owner = (text: string, minutesAgo = 5) => ({ type: 'user', origin: { kind: 'human' }, uuid: `u-${++n}`, timestamp: at(minutesAgo), message: { role: 'user', content: text } });
 const says = (text: string, minutesAgo = 10, extra: object = {}) => ({ type: 'assistant', uuid: `a-${++n}`, timestamp: at(minutesAgo), message: { id: `m-${n}`, role: 'assistant', content: [{ type: 'text', text }] }, ...extra });
 
-type Opts = { tip?: string; movedMinutesAgo?: number | null; onBase?: boolean; agent?: object; push?: object; approvals?: object; secret?: string };
+type Opts = {
+  tip?: string; movedMinutesAgo?: number | null; onBase?: boolean; agent?: object; push?: object; approvals?: object; secret?: string;
+  /** The file git keeps the tag in and when it was last written; null: none. Default: the tag's own file, an hour ago. */
+  tagFile?: { file: string; minutesAgo: number } | null;
+  /** Runs after the rules have read the chat and before the use of the line is recorded. */
+  beforeRecord?: () => void;
+  /** The hook's data folder; default: the chat's own folder. */
+  dataFolder?: () => string;
+};
 
 function chat(...rows: object[]) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'push-yes-'));
@@ -45,8 +53,19 @@ function chat(...rows: object[]) {
     const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor().hooks;
     const tip = o.tip ?? TIP;
     const moved = o.movedMinutesAgo === undefined ? 60 : o.movedMinutesAgo;
+    const gitDir = path.join(dir, '.git');
+    fs.rmSync(gitDir, { recursive: true, force: true });
+    const tagFile = o.tagFile === undefined ? { file: 'refs/tags/v0.35.0', minutesAgo: 60 } : o.tagFile;
+    if (tagFile) {
+      const file = path.join(gitDir, tagFile.file);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, `${tip}\n`);
+      const when = new Date(Date.now() - tagFile.minutesAgo * 60_000);
+      fs.utimesSync(file, when, when);
+    }
     const git = (_cwd: string, args: string[]) => {
       if (args.includes('--abbrev-ref')) return 'main';
+      if (args.includes('--git-common-dir')) return gitDir;
       if (args[0] === 'rev-parse') return tip;
       if (args[0] === 'log' && args.includes('-g')) return moved === null ? null : `${tip} refs/heads/main@{${Math.floor(Date.now() / 1000 - moved * 60)}}`;
       return null;
@@ -54,7 +73,7 @@ function chat(...rows: object[]) {
     const k = { baseBranch: 'main', branchPrefix: 'queue/', remote: 'origin', root: dir, approvals: { dialog: false, ...o.approvals }, push: { mode: 'owner', ciProof: true, ciProofWorkflows: ['ci'], ...o.push } };
     const p = HK.read({ tool_name: 'Bash', tool_input: { command }, cwd: dir, session_id: 's', transcript_path: transcript, ...o.agent });
     const r = hook.decideShell(p, {
-      k, guardedTypes: () => new Set(), git, dataFolder: () => dir, configFile: () => path.join(dir, 'queue.config.json'), env: {}, readEnvironment: () => null, logSecretRead: () => undefined,
+      k, guardedTypes: () => new Set(), git, dataFolder: o.dataFolder ?? (() => dir), configFile: () => path.join(dir, 'queue.config.json'), env: {}, readEnvironment: () => null, logSecretRead: () => undefined,
       questions: {
         ownerPushQuestion: (cwd: string, kk: object, c: object) => hook.ownerPushQuestion(cwd, kk, c, git),
         secretQuestion: () => o.secret ?? null,
@@ -63,6 +82,7 @@ function chat(...rows: object[]) {
         tagOnBase: () => (o.onBase === false ? null : tip),
         controlsQuestion: () => null,
         trackingDeny: () => null,
+        ...(o.beforeRecord ? { secretQuestion: () => (o.beforeRecord?.(), null), trackingDeny: () => (o.beforeRecord?.(), null) } : {}),
       },
     });
     const { decision, reason } = ND.held(r.decision ?? undefined, r.reason, { cfg: k, rule: r.rule, env: {}, push: r.push });
@@ -94,6 +114,34 @@ describe('acceptance 1: a plain yes right after a question that names the tag pu
       expect(await chat(says(ASKED), owner('Yes')).push(command), command).toMatchObject(goesOn);
     const handBack = { type: 'user', uuid: 'h', timestamp: at(8), message: { role: 'user', content: '<task-notification>done</task-notification>' } };
     expect(await chat(says(ASKED), handBack, says('T-1 is merged.', 7), owner('Yes'), says('I push it now.', 4)).push(TAG)).toMatchObject(goesOn);
+  });
+});
+
+describe('the tip at the time of the question: a tag that was made or moved after it', () => {
+  const loose = (minutesAgo: number) => ({ file: 'refs/tags/v0.35.0', minutesAgo });
+  const packed = (minutesAgo: number) => ({ file: 'packed-refs', minutesAgo });
+  it('holds when the question named no commit, and the held line says to ask again with it; then a yes counts', async () => {
+    for (const tagFile of [loose(9), loose(1), packed(9), null]) {
+      const r = await chat(says(ASKED), owner('Yes')).push(TAG, { tagFile });
+      expect(r, JSON.stringify(tagFile)).toMatchObject({ decision: 'deny', rule: 'push-tag', reason: expect.stringContaining('ask again with the commit named') });
+    }
+    const c = chat(says(ASKED, 12), owner('Yes', 11), says('Did you mean push of tag v0.35.0 at abc1234?', 8), owner('yes'));
+    expect(await c.push(TAG, { tagFile: loose(10) })).toMatchObject(goesOn);
+  });
+  it('goes on when the tag is older than the question, loose or packed', async () => {
+    for (const tagFile of [loose(11), packed(11)]) expect(await chat(says(ASKED), owner('Yes')).push(TAG, { tagFile }), JSON.stringify(tagFile)).toMatchObject(goesOn);
+  });
+  it('a named commit must be the one that goes out, whatever the age of the tag', async () => {
+    const c = chat(says('Did you mean push of tag v0.35.0 at abc1234?'), owner('yes'));
+    expect((await c.push(TAG, { tip: TIP2 })).decision).toBe('deny');
+    expect((await chat(owner('push tag v0.35.0 at abc1234')).push(TAG, { tip: TIP2 })).decision).toBe('deny');
+    expect(await c.push(TAG, { tagFile: loose(1) })).toMatchObject(goesOn);
+  });
+  it('for an order the time of the order counts: a tag made before it goes on, one moved after it holds', async () => {
+    const rows = () => [says(ASKED, 12), owner('Yes', 11), says('The push of the tag is held.', 9), owner('Oppdater tag på github')];
+    expect(await chat(...rows()).push(TAG, { tagFile: loose(10) })).toMatchObject(goesOn);
+    expect((await chat(...rows()).push(TAG, { tagFile: loose(4) })).decision).toBe('deny');
+    expect((await chat(owner('push tag v0.35.0')).push(TAG, { tagFile: loose(4) })).decision).toBe('deny');
   });
 });
 
@@ -136,6 +184,20 @@ describe('acceptance 3: a yes to one question that names a push of main or batch
     const pairs: [string, string][] = [['Push batch/ to prove main?', MAIN], ['Did you mean push of main?', BATCH], ['Did you mean push of main?', TAG], [ASKED, MAIN], ['Push main and tag v0.35.0?', MAIN], ['Did you mean push of batch/other?', BATCH], ['Should I push feature/x to main?', MAIN]];
     for (const [question, command] of pairs) expect((await chat(says(question), owner('yes')).push(command)).decision, `${question} ${command}`).toBe('deny');
   });
+  it('a question that names another source than main holds; the main branch by name counts', async () => {
+    const other = ['Should I push foo/batch/x to main?', 'Should I push the release branch to main?', 'Push the release to main?', 'Should I push it to main?', 'Push this branch to main?', 'Push the new branch to main?', 'Push the commit to main?', 'Create a branch and push to main?', 'Skal jeg pushe grenen til main?'];
+    for (const question of other) expect((await chat(says(question), owner('yes')).push(MAIN)).decision, question).toBe('deny');
+    for (const question of ['Should I push the release branch to batch/?', 'Push it to batch/2026-12-26-1?']) expect((await chat(says(question), owner('yes')).push(BATCH)).decision, question).toBe('deny');
+    for (const question of ['Did you mean push of the main branch?', 'Push commit abc1234 to main?', 'Skal jeg pushe main til github?']) expect(await chat(says(question), owner('yes')).push(MAIN), question).toMatchObject(goesOn);
+  });
+  it('the question the held line gives counts for every target', async () => {
+    const form = /"(Did you mean [^"]*)"/.exec(ND.PUSH_ASK)?.[1] ?? '';
+    for (const [name, command] of [['main', MAIN], ['batch/2026-12-26-1', BATCH], ['tag v0.35.0', TAG]]) {
+      const question = `${form.replace(/<main[^>]*>/, name).replace('<commit>', 'abc1234')}?`;
+      expect(question).toBe(`Did you mean push of ${name} at abc1234?`);
+      expect(await chat(says(question), owner('yes')).push(command), question).toMatchObject(goesOn);
+    }
+  });
   it('another check still holds the push, and the yes is not used up by it', async () => {
     const c = chat(says('Did you mean push of main?'), owner('yes'));
     expect(await c.push(MAIN, { secret: 'A possible secret.' })).toMatchObject({ decision: 'deny', reason: expect.stringContaining('A possible secret') });
@@ -155,16 +217,61 @@ describe('acceptance 4: a yes that answers no push question is still held', () =
     expect(r.reason).toContain('ask one short question that names what goes out');
     expect(r.reason).not.toContain('do not ask about it');
   });
-  it('a newer question, a newer owner line, a waiting message, an old yes, or a question from an agent holds', async () => {
+  it('reads the whole question when it spans lines: a first half that is an either-or or a condition holds', async () => {
+    const half = ['Should I wait for CI or\npush main?', 'Should I wait for CI, or\r\npush main?', 'If CI is green,\n\nshould I push main?', 'Only when CI is green:\nShould I push main?', 'Not before tomorrow -\nPush main?', 'Should I wait vs. push main?', '> Or wait\npush main?'];
+    for (const question of half) expect((await chat(says(question), owner('yes')).push(MAIN)).decision, question).toBe('deny');
+    for (const question of ['Did you mean\npush of main\nat abc1234?', 'All is green.\nDid you mean push of main?', '## Status\n\n- T-1 is merged\n\nDid you mean push of main?'])
+      expect(await chat(says(question), owner('yes')).push(MAIN), question).toMatchObject(goesOn);
+  });
+  it('the held line says how to ask only where a yes can count', async () => {
+    const asks = 'ask one short question that names what goes out';
+    for (const command of [TAG, MAIN, BATCH]) {
+      expect((await chat(owner('hello')).push(command)).reason, command).toContain(asks);
+      const off = await chat(owner('hello')).push(command, { push: { chatWord: false } });
+      expect(off.decision, command).toBe('deny');
+      expect(off.reason, command).not.toContain(asks);
+    }
+    for (const [command, o] of [['git push --tags', {}], ['git push origin feat', { onBase: false }], [BATCH, { push: { ciProof: false } }], ['git push other v0.35.0', {}]] as [string, Opts][]) {
+      const r = await chat(owner('hello')).push(command, o);
+      expect(r.decision, command).toBe('deny');
+      expect(r.reason, command).not.toContain(asks);
+    }
+  });
+  it('a newer question, a newer owner line, a waiting message, a yes over 30 minutes old, or a question from an agent holds', async () => {
     const rows = [
       [says(ASKED), says('Shall I start T-1?', 8), owner('yes')],
       [says(ASKED, 12), owner('yes', 11), owner('hm', 5)],
       [says(ASKED), owner('yes'), { type: 'queue-operation', operation: 'enqueue', timestamp: at(1) }],
-      [says(ASKED, 25 * 60), owner('yes', 24 * 60 + 5)],
+      [says(ASKED, 40), owner('yes', 31)],
+      [owner('push tag v0.35.0', 31)],
       [says(ASKED, 10, { isSidechain: true }), owner('yes')],
     ];
     for (const r of rows) expect((await chat(...r).push(TAG)).decision, JSON.stringify(r)).toBe('deny');
     expect((await chat().push(TAG)).decision).toBe('deny');
+    expect(await chat(says(ASKED, 40), owner('yes', 29)).push(TAG)).toMatchObject(goesOn);
+  });
+  it('a yes that counted but whose use cannot be recorded then holds the push, with no line that says it went out', async () => {
+    for (const [question, command] of [[ASKED, TAG], ['Did you mean push of main?', MAIN], ['Did you mean push of batch/?', BATCH]]) {
+      const c = chat(says(question), owner('Yes'));
+      const spent = path.join(c.dir, 'owner-said-spent');
+      let broken = false;
+      const beforeRecord = () => {
+        if (!broken) fs.writeFileSync(spent, 'a file where the folder goes');
+        broken = true;
+      };
+      // A tag push has no later check to hook into: the folder breaks when it is asked for the second time, to record.
+      let asked = 0;
+      const dataFolder = () => {
+        asked += 1;
+        if (asked === 2) beforeRecord();
+        return c.dir;
+      };
+      const r = await c.push(command, command === TAG ? { dataFolder } : { beforeRecord });
+      expect(broken, command).toBe(true);
+      expect(r, command).toMatchObject({ decision: 'deny', rule: 'push-questions', note: '', reason: expect.stringContaining('could not be recorded') });
+      fs.rmSync(spent);
+      expect(await c.push(command), command).toMatchObject(goesOn);
+    }
   });
   it('holds when the use cannot be recorded, and with push.chatWord off', async () => {
     const c = chat(says(ASKED), owner('Yes'));

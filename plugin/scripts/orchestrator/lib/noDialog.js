@@ -62,13 +62,15 @@ const PUSH_FAMILY = /push|tag|branch/;
  * PUSH-WORD-ONLY-1 (owner 17.12: "Dont recommend push"): the push family's held line asks nothing. A push waits for the
  * owner's own word; a question about it would be a push suggestion in chat.
  * TAG-YES-1 (owner 26.12): except one short question when the owner clearly meant a push and only the word is missing;
- * their yes to it counts (lib/pushBatch.js pushYesCheck, which reads this very form).
+ * their yes to it counts (lib/pushBatch.js pushYesCheck, which reads this very form). Said only for a push whose yes can
+ * count (`push.ask`): with push.chatWord off, or for another branch or --tags, the owner would say yes and be refused again.
  */
 const PUSH_ASK =
   'Only when the owner clearly meant a push and just the word is missing, ask one short question that names what goes out, ' +
   'like this: "Did you mean push of <main, batch/... or the tag> at <commit>", with nothing else asked. A plain yes right ' +
-  'after it counts for that push, once. Never suggest a push otherwise; go on with other work.';
-const PUSH_HELD = `A push waits for the owner's own word "push". ${PUSH_ASK}`;
+  'after it counts for that push, once, alone on its line with no options. Never suggest a push otherwise; go on with other work.';
+const PUSH_WORD = 'A push waits for the owner\'s own word "push"';
+const pushHeld = (push) => (push?.ask === true ? `${PUSH_WORD}. ${PUSH_ASK}` : `${PUSH_WORD}; do not ask about it, go on with other work.`);
 
 /**
  * PUSH-WORD-HOLD-1: the owner's push word was accepted and another question holds the push. The held line never says to
@@ -80,8 +82,8 @@ const PUSH_ACCEPTED =
 /** The end of a held push line: the way on when there is one, else what holds it. `push`: see held. */
 function pushTail(push) {
   const way = typeof push?.way === 'string' && push.way ? push.way : null;
-  if (push?.waitsForWord) return way ? `${PUSH_HELD} ${way}` : PUSH_HELD;
-  return way ?? (push?.accepted ? PUSH_ACCEPTED : PUSH_HELD);
+  if (push?.waitsForWord) return way ? `${pushHeld(push)} ${way}` : pushHeld(push);
+  return way ?? (push?.accepted ? PUSH_ACCEPTED : pushHeld(push));
 }
 
 /** The owner question for the chat and how its answer is recorded, by the guard's rule (null for the push family). */
@@ -94,7 +96,7 @@ function questionFor(rule) {
   if (r === 'deploy') return 'deploy this now?; record the answer with the same deploy run again after their yes, or the owner runs it in their own terminal';
   if (/^gh-|github/.test(r))
     return 'may I post this to GitHub?; record the answer with the owner running the command in their own terminal (a GitHub write never runs on a chat line)';
-  if (PUSH_FAMILY.test(r)) return null; // PUSH-WORD-ONLY-1: never a push question (held writes PUSH_HELD)
+  if (PUSH_FAMILY.test(r)) return null; // PUSH-WORD-ONLY-1: never a push question (held writes pushTail)
   if (/record-write|control-file/.test(r)) return `may I write this file?; ${OWNER_SAID}, or the owner makes the write`;
   return `may I run this held step?; ${OWNER_SAID}, or the owner runs it in their own terminal`;
 }
@@ -106,7 +108,8 @@ function questionFor(rule) {
  * @param {string|undefined} decision 'allow' | 'deny' | 'ask' | ...
  * @param {string|undefined} reason
  * @param {{ cfg?: object|(() => object), rule?: string, env?: object,
- *   push?: { accepted?: boolean, waitsForWord?: boolean, way?: string|null } }} [o] env: process.env by default. push
+ *   push?: { accepted?: boolean, waitsForWord?: boolean, way?: string|null, ask?: boolean } }} [o] env: process.env by
+ *   default. push.ask (TAG-YES-1) = a yes to one question can let this push through. push
  *   (PUSH-WORD-HOLD-1, the push family only): accepted = the owner's push word counts; waitsForWord = it does not and the
  *   model cannot settle that; way = the way on (lib/pushBatch.js pushReadingWay), kept whole after the cut reason.
  */

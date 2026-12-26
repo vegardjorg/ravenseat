@@ -203,7 +203,7 @@ describe('push guard: a push from a source to a new batch/ branch (HF2-PUSH A1)'
 });
 
 // TAG-YES-1 through the real hook and real git (the rules are in lib/__tests__/pushYes.test.ts): the owner's yes lets one
-// tag push through once, and a yes about main holds once main has moved (git's own reflog).
+// tag push through once, not a tag made or moved after the question, and a yes about main holds once main has moved.
 it('push guard: a yes to the tag question passes once; a yes about main passes while main stands, and holds after a commit', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-yes-'));
   temporary.push(root);
@@ -236,11 +236,27 @@ it('push guard: a yes to the tag question passes once; a yes about main passes w
   };
 
   chat('Create the tag v0.35.0, push the tag, publish a release?');
+  // The tag was made after that question, so it holds until a question names its commit; then a tag that moves holds too.
+  expect(push('git push origin v0.35.0')).toEqual({ decision: 'deny', text: expect.stringContaining('ask again with the commit named') });
+  const sha = g(['rev-parse', '--short=7', 'v0.35.0']).trim();
+  chat(`Did you mean push of tag v0.35.0 at ${sha}?`);
+  const first = g(['rev-parse', 'v0.35.0']).trim();
+  const second = g(['rev-parse', 'main']).trim();
+  g(['update-ref', 'refs/remotes/origin/main', second]);
+  g(['tag', '-f', 'v0.35.0', second]);
+  expect(push('git push origin v0.35.0').decision).toBe('deny');
+  g(['tag', '-f', 'v0.35.0', first]);
+  g(['update-ref', 'refs/remotes/origin/main', first]);
   expect(push('git push origin v0.35.0')).toEqual({ decision: undefined, text: expect.stringContaining('I pushed tag v0.35.0') });
   expect(push('git push origin v0.35.0')).toEqual({ decision: 'deny', text: expect.stringContaining('already let one push through') });
+  // Written an hour ago (the file's own time): a question with no commit is enough.
+  const hourAgo = new Date(Date.now() - 3_600_000);
+  fs.utimesSync(path.join(repo, '.git', 'refs', 'tags', 'v0.35.0'), hourAgo, hourAgo);
+  chat('Shall I push the tag v0.35.0?');
+  expect(push('git push origin v0.35.0')).toEqual({ decision: undefined, text: expect.stringContaining('I pushed tag v0.35.0') });
   chat('Did you mean push of main?');
   expect(push('git push origin main')).toEqual({ decision: undefined, text: expect.stringContaining('I pushed main') });
   chat('Did you mean push of main?');
   g(['commit', '-q', '--allow-empty', '-m', 'later']);
-  expect(push('git push origin main')).toEqual({ decision: 'deny', text: expect.stringContaining('the question named no commit') });
+  expect(push('git push origin main')).toEqual({ decision: 'deny', text: expect.stringContaining('ask again with the commit named') });
 }, 90_000);

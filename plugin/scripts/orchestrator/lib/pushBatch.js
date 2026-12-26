@@ -1422,11 +1422,14 @@ function wordCfg(cfg) {
   return { ...own, push: { ...(isObject(own.push) ? own.push : {}), chatWord: true } };
 }
 
-/** The deny line for a batch/ push without the owner's word (`why`, `reading`, `waiting` from chatWordCheck; `said`: the push's own reading). */
-function proofWordDenyText(why, { reading = null, waiting = false, said = null } = {}) {
+/**
+ * The deny line for a batch/ push without the owner's word (`why`, `reading`, `waiting` from chatWordCheck; `said`: the
+ * push's own reading; `ask`: a yes to one question can count, TAG-YES-1, so the line says how to ask).
+ */
+function proofWordDenyText(why, { reading = null, waiting = false, said = null, ask = false } = {}) {
   return (
     `a push to a batch/ branch is a push, and only the owner's "push" starts one (${why}). ` +
-    `Nothing was pushed. ${pushReadingWay({ word: reading, waiting, said }) ?? require('./noDialog.js').PUSH_ASK}`
+    `Nothing was pushed. ${pushReadingWay({ word: reading, waiting, said }) ?? (ask ? require('./noDialog.js').PUSH_ASK : 'Do not ask the owner about a push; wait for their word.')}`
   );
 }
 
@@ -1446,7 +1449,7 @@ function proofWordCheck({ cfg = {}, transcript = null, folder = null, timeLog = 
   if (!wordNeeded(cfg)) return { deny: null };
   const w = chatWordCheck({ cfg: wordCfg(cfg), transcript, folder, tip: null, timeLog, now, cli, fsImpl, reading });
   if (w.skip) return { deny: null, line: w.line, commit: w.commit, ...(w.read ? { read: w.read } : {}) };
-  return { deny: proofWordDenyText(w.why, { reading: w.reading, waiting: w.waiting, said: reading }) };
+  return { deny: proofWordDenyText(w.why, { reading: w.reading, waiting: w.waiting, said: reading, ask: chatWordOn(cfg) }) };
 }
 
 // ---- TAG-YES-1 (FR-204, owner 26.12): a yes to a question that names the push -----------------------------------------
@@ -1480,6 +1483,12 @@ const PUSH_FILLER = new Set(
   ('go ahead and then also the a an this that it its of for at on to in up out now please thanks create make new release branch commit tip base ci proof run git gh ' +
     'lag lage opprett opprette ny nye en et den det denne og så også av på til i for nå ut opp releasen github-release github-releasen commiten grenen branchen takk kjør kjøre').split(' '),
 );
+/** Of those, the ones that can name another source than the base ("push the release branch to main", "push it to main"). */
+const OTHER_SOURCE = new Set(
+  'it its this that den det denne new ny nye release releasen github-release github-releasen create make lag lage opprett opprette'.split(' '),
+);
+const BRANCH_WORDS = new Set(['branch', 'branchen', 'grenen']);
+const COMMIT_WORDS = new Set(['commit', 'commiten']);
 /** How a question to the owner opens; without one it starts with the step itself ("create the tag v1, push the tag?"). */
 const ASK_OPENING =
   /^(?:did you mean(?: to)?|do you want me to|should (?:i|we)|shall (?:i|we)|may i|can i|is it ok to|mente du(?: at jeg skal)?|mener du(?: at jeg skal)?|vil du at jeg skal|skal (?:jeg|vi)|kan jeg|er det ok at jeg)(?= )/;
@@ -1491,13 +1500,19 @@ const ORDER_OPENING = /^(?:(?:yes|ok|okay|please|ja|takk|and|then|og|så|now|nå
 /**
  * The words of the one question in an assistant text, or null when it asks nothing or more than one thing (askedQuestions
  * and asksQuestion, as for every owner step). A name or a command in inline code is part of the question it stands in.
+ * askedQuestions ends a sentence at every line break, so a line that ends none is first joined with the next one: a
+ * wrapped "Should I wait for CI or" is part of the question. One that starts in lower case after other text ("vs. push
+ * main?", a blank line inside the sentence) may be the end of a longer one: null.
  */
 function onePushQuestion(text) {
   const { askedQuestions } = require('./approval/ownerCall.js');
   const { asksQuestion, quotesQuestion } = require('./approval/ownerLine.js');
-  const plain = String(text ?? '').replace(/`([\w ./:@+-]+)`/g, '$1');
+  const plain = String(text ?? '')
+    .replace(/`([\w ./:@+-]+)`/g, '$1')
+    .replace(/(?<=\S)(?<![.!?…][^\s\p{L}\p{N}]*)[ \t]*\r?\n[ \t]*(?=\S)/gu, ' ');
   const asked = askedQuestions(plain).trim();
   if (!asked || asked.includes('\n')) return null;
+  if (/^\P{L}*\p{Ll}/u.test(asked) && plain.slice(0, Math.max(0, plain.indexOf(asked))).trim()) return null;
   const rest = plain.replace(asked, ' ');
   if (asksQuestion(rest) || quotesQuestion(rest.replace(/^/gm, '> '))) return null;
   return { text: asked, words: askWords(asked) };
@@ -1506,17 +1521,25 @@ function onePushQuestion(text) {
 /**
  * Do these words name exactly the push of `target` ({ kind: 'tag'|'batch'|'base', name, base, remote, tip }) and hold no
  * unknown word? One target per question, the most specific one named: a tag, then batch/, then the base. A commit named must
- * be the one that goes out. Pure. { ok, shas } (shas: a commit is named).
+ * be the one that goes out. For the base and batch/, what is sent is the base: a word that can mean another source holds
+ * (OTHER_SOURCE, a branch word not beside the name, a commit word with no commit). Pure. { ok, shas } (shas: a commit is named).
  */
 function namesPush(words, { kind, name, base, remote, tip }) {
   const versions = words.filter((w) => VERSION_NAME.test(w));
-  const batches = words.filter((w) => w.startsWith('batch/') || w.startsWith(`${remote}/batch/`)).map((w) => w.replace(`${remote}/`, ''));
+  const isBatch = (w) => w.startsWith('batch/') || w.startsWith(`${remote}/batch/`);
+  const batches = words.filter(isBatch).map((w) => w.replace(`${remote}/`, ''));
   const shas = words.filter((w) => COMMIT_NAME.test(w));
   const tagged = words.some((w) => TAG_WORDS.has(w.toLowerCase()));
   const isBase = (w) => w === base || w === `${remote}/${base}`;
-  const known = (w) => {
+  const otherSource = (l, i) =>
+    OTHER_SOURCE.has(l) ||
+    (BRANCH_WORDS.has(l) && ![words[i - 1], words[i + 1]].some((w) => w && (isBase(w) || isBatch(w)))) ||
+    (COMMIT_WORDS.has(l) && !shas.length);
+  const known = (w, i) => {
     const l = w.toLowerCase();
-    return w === name || w === remote || isBase(w) || versions.includes(w) || shas.includes(w) || w.includes('batch/') || PUSH_FILLER.has(l) || TAG_WORDS.has(l) || SEND_VERBS.has(l) || REMOTE_WORDS.has(l);
+    if (w === name || w === remote || isBase(w) || versions.includes(w) || shas.includes(w) || isBatch(w)) return true;
+    if (kind !== 'tag' && otherSource(l, i)) return false;
+    return PUSH_FILLER.has(l) || TAG_WORDS.has(l) || SEND_VERBS.has(l) || REMOTE_WORDS.has(l);
   };
   const right =
     kind === 'tag'
@@ -1538,24 +1561,26 @@ function pushQuestionOf(text, target) {
 /**
  * Is this owner line a clear order to send the tag out ("push tag v0.35.0", "Oppdater tag på github")? It opens with the
  * verb, says push or names the remote, and holds only known words. `inQuestion`: the texts the owner answered lately; a line
- * that only says "tag" counts when they name this version and no other.
+ * that only says "tag" counts when they name this version and no other. { shas } (shas: it names the commit), or null.
  */
 function ordersTag(line, target, inQuestion) {
   const words = askWords(line);
   const lead = words.join(' ').toLowerCase().match(ORDER_OPENING);
   const order = words.slice(lead ? lead[0].trim().split(' ').length : 0);
   const low = order.map((w) => w.toLowerCase());
-  if (!SEND_VERBS.has(low[0]) || !low.some((w) => PUSH_ORDER.has(w) || REMOTE_WORDS.has(w))) return false;
-  if (order.includes(target.name)) return namesPush(order, target).ok;
-  if (!low.some((w) => TAG_WORDS.has(w)) || !VERSION_NAME.test(target.name) || !namesPush([...order, target.name], target).ok) return false;
+  if (!SEND_VERBS.has(low[0]) || !low.some((w) => PUSH_ORDER.has(w) || REMOTE_WORDS.has(w))) return null;
+  const named = namesPush(order.includes(target.name) ? order : [...order, target.name], target);
+  if (!named.ok) return null;
+  if (order.includes(target.name)) return { shas: named.shas };
+  if (!low.some((w) => TAG_WORDS.has(w)) || !VERSION_NAME.test(target.name)) return null;
   const seen = inQuestion.flatMap((t) => askWords(onePushQuestion(t)?.text ?? t)).filter((w) => VERSION_NAME.test(w));
-  return seen.includes(target.name) && seen.every((v) => sameVersion(v, target.name));
+  return seen.includes(target.name) && seen.every((v) => sameVersion(v, target.name)) ? { shas: named.shas } : null;
 }
 
-/** Is the command one plain push of one named target to `remote` and nothing else (no option, second refspec or command)? */
-function pushAlone(command, remote) {
-  const m = /^git[ \t]+push[ \t]+([\w.-]+)[ \t]+(?:tag[ \t]+)?(\w[\w./+@-]*)(?::(\w[\w./+@-]*))?(?:[ \t]+2>&1)?$/.exec(String(command ?? '').trim());
-  return m && m[1] === remote ? { src: m[2], dst: m[3] ?? m[2] } : null;
+/** The remote and the source of a command that is one plain push of one named target and nothing else (no option, second refspec or command), else null. */
+function pushAlone(command) {
+  const m = /^git[ \t]+push[ \t]+([\w.-]+)[ \t]+(?:tag[ \t]+)?(\w[\w./+@-]*)(?::\w[\w./+@-]*)?(?:[ \t]+2>&1)?$/.exec(String(command ?? '').trim());
+  return m ? { remote: m[1], src: m[2] } : null;
 }
 
 /** When the session asked `question` before `until` (ms), from the transcript's own rows; NaN when it is not found. */
@@ -1586,36 +1611,60 @@ function baseStoodAt(git, base, tip, at) {
 }
 
 /**
+ * Has the tag stood where it is since `at` (ms)? A tag has no reflog, so this reads when git last wrote its file, or
+ * packed-refs when it is packed (any later write there counts as a move). No such file (another ref store): false.
+ */
+function tagStoodAt(git, name, at) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const dir = String(git(['rev-parse', '--path-format=absolute', '--git-common-dir']) ?? '').trim();
+  if (!path.isAbsolute(dir)) return false;
+  const own = fs.statSync(path.join(dir, 'refs', 'tags', name), { throwIfNoEntry: false });
+  const file = own?.isFile() ? own : fs.statSync(path.join(dir, 'packed-refs'), { throwIfNoEntry: false });
+  return file !== undefined && file.mtimeMs <= at;
+}
+
+/**
  * TAG-YES-1: does the owner's newest chat line let this one push through without the word "push"? A plain yes, English or
  * Norwegian, right after the session's one question that names the push; for a tag also a clear order of it (ordersTag).
- * For the base and batch/ only at the tip of the question: the question names the commit, or the base has not moved since.
+ * The line counts for 30 minutes, as every short yes (approval/assent.js ASSENT_KEEP_MS), and only for the tip of then: the
+ * question or order names the commit, or the base or tag has not moved since the question (for an order: since the order).
  * A line lets one push through, once: `commit` records the use (false: not recorded, so the push asks). Only a plain push
  * of that one target alone on its line. The other checks of the push are not touched. Never throws (fail closed).
+ * `ask`: a yes to a question can let this push through, so the held line may say how to ask (lib/noDialog.js).
  * @param {{ cfg?: object, transcript?: string|null, folderOf?: () => string|null, command?: string, kind: 'tag'|'batch'|'base',
  *   name: string, tip?: string|null, git?: (args: string[]) => string|null, now?: number }} x  tip: the commit that goes out
- * @returns {{ ok: true, line: string, commit: () => boolean } | { ok: false, why: string|null }}  why null: no such line
+ * @returns {{ ok: true, line: string, commit: () => boolean } | { ok: false, why: string|null, ask: boolean }}  why null: no such line
  */
 function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = '', kind, name, tip = null, git = () => null, now = Date.now() }) {
-  const no = (why = null) => ({ ok: false, why });
+  let ask = false;
+  const no = (why = null) => ({ ok: false, why, ask });
   try {
     if (!chatWordOn(cfg)) return no();
-    const answer = require('./approval/transcript.js').ownerAnswerOfTranscript(transcript);
-    if (!answer || /[?？]/.test(answer.text) || !(now - answer.at <= CHAT_WORD_MAX_MS)) return no();
     const base = cfg.baseBranch || 'main';
     const remote = cfg.remote || 'origin';
+    const alone = pushAlone(command);
+    const fits = alone !== null && alone.remote === remote && (kind !== 'base' || alone.src.replace(/^refs\/heads\//, '') === base);
+    ask = fits || alone === null; // another remote or source: no yes can count
+    const { assentMode, ASSENT_KEEP_MS } = require('./approval/assent.js');
+    const answer = require('./approval/transcript.js').ownerAnswerOfTranscript(transcript);
+    if (!answer || /[?？]/.test(answer.text)) return no();
     const target = { kind, name, base, remote, tip };
     // As for the other owner steps (approval/assent.js): loose, the default, keeps the question across a hand-back.
-    const loose = require('./approval/assent.js').assentMode(cfg.approvals?.assent ?? 'loose') === 'loose';
+    const loose = assentMode(cfg.approvals?.assent ?? 'loose') === 'loose';
     const asked = (loose ? answer.loose?.asked : null) ?? answer.asked ?? null;
     const saysYes = YES_LINE.test(askWords(answer.text).filter((w) => kind !== 'tag' || w !== name).join(' ').toLowerCase());
     const question = saysYes ? pushQuestionOf(asked, target) : null;
     const lately = loose ? [asked, ...(answer.loose?.earlier ?? []).map((l) => l.looseAsked)].filter(Boolean) : [asked].filter(Boolean);
-    if (!question && !(kind === 'tag' && ordersTag(answer.text, target, lately)))
-      return no(saysYes ? 'your yes was not to one question that names this push and nothing else' : null);
-    const alone = pushAlone(command, remote);
-    if (!alone || (kind === 'base' && alone.src.replace(/^refs\/heads\//, '') !== base)) return no('a yes counts only for a plain push of that one target, alone on its line');
-    if (kind !== 'tag' && !question.shas && !baseStoodAt(git, base, tip, askedAt(transcript, question.text, answer.at)))
-      return no('the question named no commit, and what goes out is not known to be what it was then');
+    const named = question ?? (kind === 'tag' ? ordersTag(answer.text, target, lately) : null);
+    if (!named) return no(saysYes ? 'your yes was not to one question that names this push and nothing else' : null);
+    if (!(Math.abs(now - answer.at) <= ASSENT_KEEP_MS)) return no('that line is over 30 minutes old');
+    if (!fits) return no('a yes counts only for a plain push of that one target, alone on its line');
+    if (!named.shas) {
+      const at = question ? askedAt(transcript, question.text, answer.at) : answer.at;
+      if (!(kind === 'tag' ? tagStoodAt(git, name, at) : baseStoodAt(git, base, tip, at)))
+        return no('it named no commit, and what goes out may have moved since; ask again with the commit named');
+    }
     const spend = require('./approval/spend.js');
     const key = `${answer.key}\u0000push`;
     if (spend.ownerLineUnspentWhy(folderOf?.() ?? null, key, { atOf: () => answer.at, now }) !== true) return no('that line has already let one push through, or its record cannot be read');

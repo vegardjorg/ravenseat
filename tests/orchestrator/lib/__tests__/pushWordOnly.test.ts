@@ -13,7 +13,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { PUSH_ASK } from '../../../../plugin/scripts/orchestrator/lib/noDialog';
 import * as PB from '../../../../plugin/scripts/orchestrator/lib/pushBatch';
 
 const SETUP = PB.pushSetup({ push: { minTasks: 10 } });
@@ -132,9 +131,12 @@ describe('acceptance 1: no push command or push suggestion without the owner\'s 
   });
   it('proofWordDenyText: one line with the reason, no question, no push suggestion', () => {
     const t = PB.proofWordDenyText('no chat transcript to read');
-    expect(t).toBe('a push to a batch/ branch is a push, and only the owner\'s "push" starts one (no chat transcript to read). Nothing was pushed. ' + PUSH_ASK);
+    expect(t).toBe('a push to a batch/ branch is a push, and only the owner\'s "push" starts one (no chat transcript to read). Nothing was pushed. Do not ask the owner about a push; wait for their word.');
     expect(t).not.toMatch(/[\r\n?]/);
     expect(t).not.toMatch(SUGGESTS);
+    // TAG-YES-1: where a yes can count, it says which one question may be asked instead.
+    expect(PB.proofWordDenyText('no word', { ask: true })).toMatch(/Nothing was pushed\. Only when the owner clearly meant a push .*Never suggest a push otherwise/);
+    expect(PB.proofWordDenyText('no word', { ask: true })).not.toMatch(/[\r\n?]|Do not ask/);
   });
 });
 

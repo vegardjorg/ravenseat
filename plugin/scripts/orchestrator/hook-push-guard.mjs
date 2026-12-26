@@ -477,7 +477,7 @@ export function ownerPushQuestion(cwd, k, chat = {}, readGit = git) {
       chat.said(yes.line, yes.commit, `${question} (Your yes did not count: its use could not be recorded.)`);
       return null;
     }
-    chat.held?.({ reading: word.reading ?? null, waiting: word.waiting === true });
+    chat.held?.({ reading: word.reading ?? null, waiting: word.waiting === true, ask: yes.ask === true });
     return `${question} (Your chat "push" did not count: ${word.why}.)${yes.why ? ` (Nor did your answer: ${yes.why}.)` : ''}`;
   }
   if (word.read) chat.named?.(word.read);
@@ -1068,10 +1068,12 @@ export function decideShell(p, ctx = {}) {
   // The rules judge the push without its reading comment (pushReadingOf: nothing in it can run), or its words count as refs.
   const pushLine = read?.push ?? command;
   // TAG-YES-1: a tag or batch/ push on the owner's yes or order in the chat (lib/pushBatch.js pushYesCheck); its line and
-  // its use go the way of the chat word's below.
+  // its use go the way of the chat word's below. tagAskable: a yes can let this tag push through (the held line says how).
+  let tagAskable = false;
   const chatYes = (kind, name, tip, question = null) => {
     const yes = require('./lib/pushBatch.js').pushYesCheck({ cfg: k, transcript: p.transcript ?? null, folderOf: () => c.dataFolder(), command: pushLine, kind, name, tip, git: (args) => c.git(cwd, args) });
     if (yes.ok) [chatLine, chatCommit, chatQuestion] = [yes.line, yes.commit, question];
+    else if (kind === 'tag') tagAskable = yes.ask;
     return yes;
   };
   let answer = assess(pushLine, {
@@ -1110,7 +1112,9 @@ export function decideShell(p, ctx = {}) {
           }
           if (!w.deny) return null;
           const tip = /^\w/.test(String(src ?? '')) ? c.git(cwd, ['rev-parse', '-q', '--verify', `${src}^{commit}`]) : null;
-          return tip && chatYes('batch', name, tip, `a push to ${name} needs your word, and the use of your yes could not be recorded`).ok ? null : w.deny;
+          const yes = tip ? chatYes('batch', name, tip, `a push to ${name} needs your word, and the use of your yes could not be recorded`) : null;
+          if (yes?.ok) return null;
+          return yes?.why ? `${w.deny} (The owner's answer did not count: ${yes.why}.)` : w.deny;
         }
       : undefined,
     migrations: k.migrations,
@@ -1214,6 +1218,8 @@ export function decideShell(p, ctx = {}) {
   const held = wordHeld !== null || secretsHeld.length > 0;
   const push = {
     accepted: chatLine != null,
+    // TAG-YES-1: only when the missing word is all that holds it (`git push --tags` on main misses more).
+    ask: (answer.rule === 'push-tag' && tagAskable) || (answer.rule === 'push-questions' && wordHeld?.ask === true),
     waitsForWord: wordHeld !== null && !wordHeld.reading,
     way: held ? require('./lib/pushBatch.js').pushReadingWay({ word: wordHeld?.reading ?? null, named: named.filter(Boolean).join(' / '), said: reading, waiting, secrets: secretsHeld }) : null,
   };
