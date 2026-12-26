@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const S = require('../../../../plugin/scripts/orchestrator/lib/sessionStart.js') as any;
@@ -20,7 +20,9 @@ const minAgo = (n: number) => new Date(NOW - n * 60_000).toISOString();
 
 const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'session-start-')));
 const folderBefore = process.env.QUEUE_FOLDER;
-process.env.QUEUE_FOLDER = base; // L.state reads usage-limit.json there: a saved limit in the real folder must not count
+beforeAll(() => {
+  process.env.QUEUE_FOLDER = base; // L.state reads usage-limit.json there: a saved limit in the real folder must not count
+});
 afterAll(() => {
   if (folderBefore === undefined) delete process.env.QUEUE_FOLDER;
   else process.env.QUEUE_FOLDER = folderBefore;
