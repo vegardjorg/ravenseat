@@ -393,6 +393,7 @@ describe('queue.mjs fill and next print the set-aside lines, and fill starts pas
     expect(f.out).not.toContain('LOW PARALLELISM');
     expect(filled).toBeGreaterThan(-1);
     expect(full).toBeGreaterThan(-1);
+    expect(full).toBeGreaterThan(filled);
     // What must be acted on is whole: the agent block, and the START NOW line merge builds from this output.
     const start = lines.indexOf('Start these in the SAME turn:');
     expect(start).toBeGreaterThan(filled);
