@@ -308,12 +308,18 @@ async function follow(ctx, place) {
     try {
       await move(id, link, ctx);
       failed = 0;
+      delete ctx.data.unmoved;
     } catch (e) {
       if (e?.stop && !e.one) {
         ctx.problem(reason(e));
         break;
       }
       if (place || !e?.stop) link.refused = (link.refused ?? 0) + 1;
+      // Likely Linear itself: said at the first try, once for all issues with this cause until a move works.
+      if (place && e?.one && link.refused === 1 && ctx.data.unmoved !== reason(e)) {
+        ctx.data.unmoved = reason(e);
+        ctx.tell(`${link.issue} was not moved: ${reason(e)}. It is tried again at the next looks`);
+      }
       if (e instanceof Quiet && !e.stop && link.refused >= TRIES) {
         ctx.tell(`${link.issue} was not moved after ${TRIES} tries: ${reason(e)}`);
         settle(link);
@@ -430,7 +436,7 @@ function placeOf(cursor, now) {
 
 /**
  * Handles one batch. An event run ends with 0 also when Linear is down: the change is in the link file, and batches that fail
- * would pause the plugin. A look that did not work, or has a line for the user, ends with 1, which puts it in hooks.log.
+ * would pause the plugin. A look that did not work ends with 1. One that only has lines for the user is a good one, with its cursor.
  * @param {{ input: string, env?: object, send?: typeof fetch, ask?: Function, dir?: string, now?: () => number,
  *   out?: (line: string) => void, err?: (line: string) => void }} o dir: .ravenseat/hooks
  * @returns {Promise<number>} the exit code
@@ -531,7 +537,7 @@ export async function main({
     problems.push(reason(e));
   }
 
-  // The reader logs each line that the last failed look did not have. What does not fit in one look comes at the next.
+  // The reader logs each line that the last look did not have, also of a good look. What does not fit in one look comes at the next.
   let told = [];
   if (isLook) {
     delete ctx.data.down; // of an older version
@@ -548,7 +554,7 @@ export async function main({
   }
   for (const line of [...problems, ...told]) say(line);
   if (!isLook) return 0;
-  if (problems.length || told.length) return 1;
+  if (problems.length) return 1;
   out(JSON.stringify({ cursor }));
   return 0;
 }

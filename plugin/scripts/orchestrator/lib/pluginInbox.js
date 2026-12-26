@@ -25,8 +25,11 @@
 // code is dead. An event that says something else than the queue does when it is sent gets none (stillTrue).
 //
 // STATE: <data folder>/plugin-inbox.json, per plugin: a hash of the pair code, the paired id, the cursor, the codes, the used message
-// ids, the tries and the replies the plugin has not got. Read and written under plugin-inbox.lock, also while the commands
-// run, so two readers with the same message give one answer. A file that cannot be read accepts nothing until the next pair.
+// ids, the tries and the replies the plugin has not got. Read and written under plugin-inbox.lock, for a moment at a time: never while
+// a command runs (up to 60 s) or a pair code is hashed, so pair, unpair and the other plugins do not wait for one. Two readers with the
+// same message give one answer, since one plugin's messages are taken under a lock of its own, plugin-inbox-<name>.lock. What was read
+// before a command can be old after it, so each change reads the file again and is only for the user who sent the message.
+// A file that cannot be read accepts nothing until the next pair.
 // A MESSAGE ID is used once: it is marked when the message is settled. When the command fails it is not marked and the cursor
 // stays, so the plugin gives it again, TRIES_MAX times at most, and the messages after it wait for it. A command that saved before it was stopped is done (savedBy).
 // REPLIES go to the plugin with its next batch. Their text is written here: no path, no link, no key, no command output.
@@ -60,6 +63,8 @@ const ID_MAX = 128;
 const TEXT_MAX = 2000;
 const CURSOR_MAX = 512;
 const LOCK_WAIT_MS = 5_000;
+/** After a command: what it did must be noted, or the message could be acted on twice. */
+const SETTLE_WAIT_MS = 30_000;
 
 /** Without 0, O, 1, I and L: the owner may type it. */
 const ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
@@ -111,11 +116,14 @@ function writeAll(folder, all) {
   require('./store/fileBackend.js').writeText(path.join(folder, FILE), `${JSON.stringify(all, null, 1)}\n`, { mode: 0o600 });
 }
 
-/** fn under the lock; { ok: false } when it is not free. */
-function locked(folder, fn, { waitMs = LOCK_WAIT_MS } = {}) {
+/** A lock was not free in time. */
+class Busy extends Error {}
+
+/** fn under the lock; { ok: false } when it is not free. file: another lock than the one of the state file. */
+function locked(folder, fn, { waitMs = LOCK_WAIT_MS, file = LOCK_NAME } = {}) {
   const QL = require('./queueLock.js');
   fs.mkdirSync(folder, { recursive: true });
-  const lock = path.join(folder, LOCK_NAME);
+  const lock = path.join(folder, file);
   const got = QL.acquire(lock, { waitMs, meta: { command: 'plugin inbox' } });
   if (!got.ok) return { ok: false };
   try {
@@ -126,7 +134,7 @@ function locked(folder, fn, { waitMs = LOCK_WAIT_MS } = {}) {
 }
 
 /** Changes one plugin's part under the lock. fresh: a damaged file is started again (pair and unpair, the owner's own). */
-function change(folder, name, fn, { fresh = false } = {}) {
+function change(folder, name, fn, { fresh = false, waitMs } = {}) {
   return locked(folder, () => {
     let all;
     try {
@@ -143,7 +151,7 @@ function change(folder, name, fn, { fresh = false } = {}) {
     all.plugins[name] = part;
     writeAll(folder, all);
     return value;
-  });
+  }, { waitMs });
 }
 
 // ---- Pairing ---------------------------------------------------------------------------------------------------------------
@@ -464,21 +472,36 @@ function apply(entry, { list, cursor }, o) {
     return { lines, changed };
   }
   const runOne = o.runOne ?? ((args, at) => run(args, { root, env, ...at }));
-  const one = (raw, p, save) => {
+  const free = (r) => {
+    if (!r.ok) throw new Busy();
+    return r.value;
+  };
+  const read = () => free(locked(folder, () => partOf(readAll(folder), name), { waitMs: o.waitMs }));
+  let user; // the paired user, as this run knows it
+  const one = (raw) => {
     const m = readMessage(raw);
     const refused = (why) => say('power-refused', `a message from ${name} was dropped: ${why}. Nothing was changed`);
     if (!m) return refused('it is damaged or too long'), true;
     if (!m.from) return refused('it has no sender'), true;
+    const p = read();
     if (pairOpen(p, now()) && holdsPairCode(p, m)) {
-      // A new user starts with nothing of the one before: the old codes and message ids were that user's.
-      if (p.paired !== m.from) Object.assign(p, { codes: {}, used: [], tries: {}, replies: [] });
-      p.paired = m.from;
-      p.pair = null;
-      settle(p, m.id, 'paired', 'You are paired. Your answers here count as yours.');
-      save();
+      const paired = free(change(folder, name, (q) => {
+        if (q.pair?.hash !== p.pair.hash) return false;
+        // A new user starts with nothing of the one before: the old codes and message ids were that user's.
+        if (q.paired !== m.from) Object.assign(q, { codes: {}, used: [], tries: {}, replies: [] });
+        q.paired = m.from;
+        q.pair = null;
+        settle(q, m.id, 'paired', 'You are paired. Your answers here count as yours.');
+        return true;
+      }, { waitMs: o.waitMs }));
+      if (!paired) return one(raw); // the code was taken back or replaced while it was hashed
+      user = m.from;
       say('power', `${name} is paired with the sender of a message`);
       return true;
     }
+    /** Notes what came of the message, unless its user was unpaired or replaced meanwhile: then nothing of it is kept. */
+    const note = (fn) => free(change(folder, name, (q) => (q.paired === m.from ? fn(q) : undefined), { waitMs: SETTLE_WAIT_MS }));
+    const done = (result, text) => note((q) => settle(q, m.id, result, text));
     if (!p.paired) return refused('no user is paired'), true;
     if (m.from !== p.paired) return refused('the sender is not the paired user'), true;
     if (p.used.includes(m.id)) return refused('its message id is used'), true;
@@ -488,50 +511,46 @@ function apply(entry, { list, cursor }, o) {
     };
     const plan = planNow();
     if (plan.refuse) {
-      settle(p, m.id, plan.result, plan.reply);
-      save();
+      done(plan.result, plan.reply);
       return refused(plan.refuse), true;
     }
     const r = plan.unread ? { status: null } : plan.args ? runOne(plan.args, { name, messageId: m.id }) : { status: 0 };
     const what = plan.args ? plan.args.slice(0, plan.args[0] === 'add' || plan.args[0] === 'resume' ? 1 : 2).join(' ') : (plan.what ?? 'status');
     // A command that was stopped at its time limit may have saved first: then the queue has this message's own change.
     if (r?.status === 0 || (plan.args && planNow().what)) {
-      settle(p, m.id, 'done', plan.reply);
-      save();
+      done('done', plan.reply);
       changed += plan.args ? 1 : 0;
       say('power', `${what}: done for the paired user of ${name} (message ${m.id})`);
       return true;
     }
     if (r?.status === EXIT_ANSWERED || r?.status === EXIT_REFUSED) {
       const late = r.status === EXIT_ANSWERED;
-      settle(p, m.id, late ? 'answered' : 'refused', late ? 'That was answered already. Nothing was changed.' : 'That cannot be answered from here: use the board. Nothing was changed.');
-      save();
+      done(late ? 'answered' : 'refused', late ? 'That was answered already. Nothing was changed.' : 'That cannot be answered from here: use the board. Nothing was changed.');
       return refused(late ? `${what} came after another answer` : `${what} is not for a message`), true;
     }
-    const tries = (Number(own(p.tries, m.id)) || 0) + 1;
-    p.tries[m.id] = tries;
-    const last = tries >= TRIES_MAX;
-    if (last) settle(p, m.id, 'failed', 'It could not be done. Use the board.');
-    save();
-    say('power-failed', `${what} for a message from ${name} failed (${tries} of ${TRIES_MAX})${last ? ', given up' : ', tried again when the plugin gives the message again'}`);
+    const tries = note((q) => {
+      const n = (Number(own(q.tries, m.id)) || 0) + 1;
+      q.tries[m.id] = n;
+      if (n >= TRIES_MAX) settle(q, m.id, 'failed', 'It could not be done. Use the board.');
+      return n;
+    });
+    // tries undefined: the user was unpaired or replaced, so nobody waits for it.
+    const last = !(tries < TRIES_MAX);
+    say('power-failed', `${what} for a message from ${name} failed (${tries ?? 1} of ${TRIES_MAX})${last ? ', given up' : ', tried again when the plugin gives the message again'}`);
     return last;
   };
   try {
-    const r = locked(folder, () => {
-      const all = readAll(folder);
-      const p = partOf(all, name);
-      all.plugins[name] = p;
-      const save = () => writeAll(folder, all);
+    free(locked(folder, () => {
+      const first = read();
+      user = first.paired;
       // Stops at the first message that is to be given again, so the ones after it are not done before it. The cursor stays then.
-      const settled = list.every((raw) => one(raw, p, save));
-      if (settled && cursor !== undefined && cursor !== p.cursor) {
-        p.cursor = cursor;
-        save();
-      }
-    }, { waitMs: o.waitMs });
-    if (!r.ok) say('power-failed', `the messages of ${name} wait: another process has the inbox`);
+      const settled = list.every((raw) => one(raw));
+      // Unpaired or paired anew meanwhile: the cursor is that one's.
+      if (settled && cursor !== undefined && cursor !== first.cursor) free(change(folder, name, (q) => void (q.paired === user && (q.cursor = cursor)), { waitMs: o.waitMs }));
+    }, { waitMs: o.waitMs, file: `plugin-inbox-${name.replace(/[^\w-]/g, '_')}.lock` }));
   } catch (e) {
-    say('power-failed', `the messages of ${name} were dropped: ${FILE} could not be read or saved (${e?.code ?? 'damaged'}). Pair again: ravenseat plugins pair ${name}`);
+    if (e instanceof Busy) say('power-failed', `the messages of ${name} wait: another process has the inbox`);
+    else say('power-failed', `the messages of ${name} were dropped: ${FILE} could not be read or saved (${e?.code ?? 'damaged'}). Pair again: ravenseat plugins pair ${name}`);
   }
   return { lines, changed };
 }

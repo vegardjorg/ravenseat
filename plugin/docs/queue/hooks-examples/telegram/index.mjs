@@ -19,14 +19,13 @@
 //
 // THE TOKEN comes from TELEGRAM_BOT_TOKEN. It is part of every address, so no error of a request is ever printed: only the fixed
 // texts in LINES are. It is sent to api.telegram.org only, and no redirect is followed.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ENV_TOKEN = 'TELEGRAM_BOT_TOKEN';
-/** For tests: another server, on this machine only. */
-const TEST_SERVER = 'RAVENSEAT_TELEGRAM_TEST_SERVER';
+/** Fixed: an address from the environment could send the token, and answers in your name, through another server. */
 const API = 'https://api.telegram.org';
 
 const WAIT_SEC = 20; // how long one look waits for a message
@@ -35,6 +34,7 @@ const SEND_MS = 12_000; // of that, for sending what waits
 const REQUEST_MS = 5_000;
 const GAP_MS = 1_000; // Telegram asks for at most one message a second in a chat
 const WAIT_UNKNOWN_SEC = 30; // a 429 that names no time
+const WAIT_LONG_SEC = 10 * 60; // a wait longer than this is logged
 const OLD_MS = 10 * 60_000; // the first look skips older messages; a pair code lasts as long
 const UPDATES_MAX = 50; // as many messages as Ravenseat takes in one answer
 const ANSWER_BYTES = 60_000; // under the 64 KB of one answer
@@ -54,6 +54,7 @@ export const LINES = {
   taken: "telegram: another program reads this bot's messages, or the bot has a webhook. Give this project a bot of its own.",
   blocked: 'telegram: the bot may not write to you. Open its chat in Telegram and start it again.',
   refused: 'telegram: Telegram refuses the request for messages.',
+  long: `telegram: Telegram asks this bot to wait more than ${WAIT_LONG_SEC / 60} minutes, so messages and answers come late. Until then, answer on the board.`,
   noToken: `telegram: ${ENV_TOKEN} is not set where the queue runs, or it is not a bot token. Set it, then ${RESTART}`,
   noPower: 'telegram: it does not have the power owner-answer, so it can take no answer. Add "may": ["owner-answer"] to its entry in queue.config.json.',
   noBatch: 'telegram: the input is not a batch of events.',
@@ -75,13 +76,13 @@ export function cut(v, max) {
 // ---- The state file -------------------------------------------------------------------------------------------------------
 
 /**
- * chat: the paired user's chat id, or null. items: code -> a question or task shown or to be shown: { kind, id, text, buttons, note,
- * closed, messageId, dirty }; dirty: Telegram has not got it as it is now. notes: plain messages to send: { text, chat?, about? }.
+ * chat: the paired user's chat id, or null. items: code -> a question or task shown or to be shown: { kind, id, text, buttons, choices, note,
+ * closed, messageId, dirty }; choices: how many a question has; dirty: Telegram has not got it as it is now. notes: plain messages to send: { text, chat?, about? }.
  * asked: update id -> { chat, code, tap } of a message Ravenseat has not answered yet. taken: the replies of the last batch, as text:
- * after a look that failed they come again. notBefore: when a 429 ends. trouble: the
- * failure that was printed last, a key of LINES.
+ * after a look that failed they come again. notBefore: when a 429 ends. long: it is a long one. app: a short hash of the token the last
+ * batch had, never the token. trouble: the failure that was printed last, a key of LINES.
  */
-const EMPTY = { chat: null, items: {}, notes: [], asked: {}, taken: [], notBefore: 0, trouble: null };
+const EMPTY = { chat: null, items: {}, notes: [], asked: {}, taken: [], notBefore: 0, long: false, app: null, trouble: null };
 
 function readState(file) {
   let text;
@@ -104,6 +105,8 @@ function readState(file) {
     asked: isMap(s?.asked) ? s.asked : {},
     taken: Array.isArray(s?.taken) ? s.taken : [],
     notBefore: Number(s?.notBefore) || 0,
+    long: s?.long === true,
+    app: typeof s?.app === 'string' ? s.app : null,
     trouble: typeof s?.trouble === 'string' ? s.trouble : null,
   };
 }
@@ -171,7 +174,7 @@ export function questionText(task, d) {
   let buttons = choices.slice(0, BUTTONS_MAX).map((c, i) => `${i + 1}. ${cut(c, 40)}${mark(i)}`);
   // Ravenseat reads "1" on a question without choices as a yes to its recommendation.
   if (!choices.length && advice) buttons = ['As recommended'];
-  return { text: cut(blocks.join('\n\n'), TEXT_MAX), buttons };
+  return { text: cut(blocks.join('\n\n'), TEXT_MAX), buttons, choices: choices.length };
 }
 
 const taskText = (id, d) => ({
@@ -191,10 +194,10 @@ const closeAll = (state, kind, id, note) => {
 };
 
 /** An open question or a proposed task: kept until it is sent. The same code is the same message, also when the event comes twice. */
-function show(state, kind, id, code, { text, buttons }) {
+function show(state, kind, id, code, what) {
   const about = `${kind}:${id}`;
   if (typeof code === 'string' && /^[A-Z0-9]{4,20}$/.test(code)) {
-    if (!own(state.items, code)) state.items[code] = { kind, id, text, buttons, note: null, closed: null, messageId: null, dirty: true };
+    if (!own(state.items, code)) state.items[code] = { kind, id, ...what, note: null, closed: null, messageId: null, dirty: true };
   } else if (!state.notes.some((n) => n.about === about)) {
     // No code: it was changed before it was sent, so its text here is old.
     state.notes.push({ about, text: `${kind === 'question' ? 'Question' : 'Proposed task'} ${cut(id, 100)} cannot be answered from here. ${ON_BOARD}` });
@@ -228,7 +231,10 @@ function takeReply(state, r) {
 }
 
 /** Takes in what a batch says. The replies first: what the queue itself says about a question then has the last word. */
-function takeBatch(state, { events, inbox }) {
+function takeBatch(state, { events, inbox, app }) {
+  // The wait was for the other bot, or for the chat that is unpaired now.
+  if ((app && state.app && state.app !== app) || (inbox && !inbox.paired && state.chat !== null)) Object.assign(state, { notBefore: 0, long: false });
+  if (app) state.app = app;
   if (inbox && !inbox.paired) Object.assign(state, { chat: null, items: {}, notes: state.notes.filter((n) => n.chat) });
   if (inbox) {
     const replies = Array.isArray(inbox.replies) ? inbox.replies : [];
@@ -252,13 +258,14 @@ class Trouble extends Error {
   }
 }
 
-/** The address of the service and the token, or null without a token. The test server must be on this machine. */
+/** The address of the service with the token in it, or null without a token. */
 export function placeOf(env) {
   const token = String(env[ENV_TOKEN] ?? '').trim();
-  if (!/^\d+:[\w-]+$/.test(token)) return null;
-  const test = /^http:\/\/127\.0\.0\.1:\d+$/.test(env[TEST_SERVER] ?? '') ? env[TEST_SERVER] : null;
-  return `${test ?? API}/bot${token}/`;
+  return /^\d+:[\w-]+$/.test(token) ? `${API}/bot${token}/` : null;
 }
+
+/** A short hash of an address with its token, for the state file. */
+const appOf = (place) => place && createHash('sha256').update(place).digest('hex').slice(0, 16);
 
 const KINDS = { 401: 'token', 403: 'blocked', 404: 'token', 409: 'taken', 429: 'wait' };
 
@@ -362,7 +369,12 @@ export function readUpdate(u, state, { paired, first, now }) {
   // A reply that finds no question is not read as a command: "pause" may have been an answer.
   const code = Object.keys(state.items).find((k) => state.items[k].messageId === to);
   if (!code) return { note: 'That message is not a question I know. Reply to the message of the question itself, or answer it on the board. Nothing was changed.' };
-  return { message: { ...message, code, text }, chat, code };
+  const { choices } = state.items[code]; // a task has none
+  // Without choices, Ravenseat takes a 1 as yes to the recommendation, and it can be meant as an answer.
+  if (choices === 0 && /^1[.)]?$/.test(text)) return { note: 'This question has no numbered choices. Reply with a fuller answer, or tap the button when there is one. Nothing was changed.' };
+  // As a choice, so that a number that is not in the list is refused and never becomes the answer.
+  const number = choices ? /^(\d{1,3})[.)]?$/.exec(text)?.[1] : null;
+  return { message: { ...message, code, ...(number ? { choice: Number(number) } : { text }) }, chat, code };
 }
 
 /** Reads the updates into the answer, as many as fit in it. The rest comes again: the cursor stops at the last one read. */
@@ -430,32 +442,38 @@ export async function run(batch, { env = process.env, dir = env.RAVENSEAT_PLUGIN
       if (text !== saved) await writeState(file, s, { rename, sleep });
       saved = text;
     };
-    takeBatch(state, { events: batch.events, inbox });
+    const place = placeOf(env);
+    takeBatch(state, { events: batch.events, inbox, app: appOf(place) });
     await save(state);
     if (!looks) return { code: 0 };
-    const place = placeOf(env);
     if (!place) return bad('noToken');
-    if (now() < state.notBefore) return { code: 0 };
+    /** Ends the look with a line. Ravenseat logs the first failure of a row only. When Telegram answers again, but with another refusal,
+     *  this run says that it answers, so the next one gets its line. */
+    const say = async (kind) => {
+      const other = kind !== 'down' && state.trouble !== null && state.trouble !== kind;
+      if (other) state.trouble = null;
+      else state.trouble ??= kind;
+      await save(state);
+      return other ? { code: 0 } : bad(kind);
+    };
+    /** Telegram asked to wait. A long one gets its line: said at each look, since that is one row in the log. */
+    const waits = async () => {
+      if (state.long) return say('long');
+      await save(state);
+      return { code: 0 };
+    };
+    if (now() < state.notBefore) return await waits();
     const ctx = { place, send, now, sleep, save, began: now() };
     try {
       const out = await look(ctx, state, inbox);
-      state.trouble = null;
+      Object.assign(state, { long: false, trouble: null });
       await save(state);
       return { code: 0, out };
     } catch (e) {
       if (!(e instanceof Trouble)) throw e;
-      if (e.kind === 'wait') {
-        state.notBefore = now() + e.after * 1000;
-        await save(state);
-        return { code: 0 };
-      }
-      // Ravenseat logs the first failure of a row only. When Telegram answers again, but with another refusal, this run says that it
-      // answers, so the next one gets its line.
-      const other = e.kind !== 'down' && state.trouble !== null && state.trouble !== e.kind;
-      if (other) state.trouble = null;
-      else state.trouble ??= e.kind;
-      await save(state);
-      return other ? { code: 0 } : bad(e.kind);
+      if (e.kind !== 'wait') return await say(e.kind);
+      Object.assign(state, { notBefore: now() + e.after * 1000, long: e.after > WAIT_LONG_SEC });
+      return await waits();
     }
   } catch {
     return bad('state');

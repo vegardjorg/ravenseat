@@ -201,6 +201,23 @@ describe('acceptance 1: a question gives one message, and a tap answers it once'
     expect(p.tg.find('Answered Q-1.')).toHaveLength(1);
   });
 
+  it('a reply that is only a number is that choice: one that is not in the list is refused, and never becomes the answer', async () => {
+    const p = await project();
+    p.ask('Q-1');
+    p.ask('Q-2', { choices: [], recommendation: 'Raven' });
+    await p.look();
+    const [first, second] = ['Q-1', 'Q-2'].map((id) => p.tg.find(`Question ${id}`)[0].id);
+    p.tg.say('3', { replyTo: first });
+    p.tg.say('1', { replyTo: second }); // Ravenseat would read it as yes to the recommendation
+    await p.look();
+    expect(p.ran).toEqual([]);
+    expect(p.tg.find('This question has no numbered choices.')).toHaveLength(1);
+    p.tg.say('2.', { replyTo: first });
+    p.tg.say('12', { replyTo: second });
+    await p.look();
+    expect(p.ran).toEqual([['resolve', 'Q-1', '--choice', '2', '--by', 'owner'], ['resolve', 'Q-2', '--answer', ' 12', '--by', 'owner']]);
+  });
+
   it('a long question is cut and says so, and its buttons fit', () => {
     const { text, buttons: b } = TG.questionText('A-1', { question: 'Q-1', text: 'x'.repeat(9_000), choices: Array.from({ length: 80 }, (_, i) => `${i} ${'y'.repeat(300)}`), context: 'z'.repeat(9_000) });
     expect(text.length).toBeLessThanOrEqual(3_400);
@@ -470,6 +487,47 @@ describe('acceptance 6: Telegram is down', () => {
     expect(p.tg.find('Q-1')).toHaveLength(1);
   });
 
+  it('a long 429 is said once, and nothing is sent before it ends', async () => {
+    const p = await project();
+    p.tg.fail = { status: 429, body: { parameters: { retry_after: 900 } } };
+    p.tg.calls.length = 0;
+    await p.look(MIN);
+    expect(p.tg.calls).toHaveLength(1);
+    p.tg.fail = null;
+    p.ask('Q-1');
+    await p.look(13 * MIN);
+    expect(p.tg.calls).toHaveLength(1);
+    await p.look(6 * MIN);
+    expect(p.tg.find('Q-1')).toHaveLength(1);
+    expect(p.rows().filter((r: Any) => r.event === 'events').map((r: Any) => r.stderr ?? r.note)).toEqual([expect.stringContaining(TG.LINES.long), expect.stringContaining('the service answers again')]);
+    expect(p.state()).toMatchObject({ long: false, trouble: null });
+  });
+
+  it('the token of another bot does not wait for the old one, and neither does a chat that is unpaired; the same token does', async () => {
+    const wait = async () => {
+      const p = await project();
+      p.tg.fail = { status: 429, body: { parameters: { retry_after: 7_200 } } };
+      await p.look(MIN);
+      p.tg.fail = null;
+      p.tg.calls.length = 0;
+      await p.look(4 * MIN);
+      expect(p.tg.calls).toEqual([]);
+      return p;
+    };
+    const other = await wait();
+    other.env.TELEGRAM_BOT_TOKEN = '654321:fake-other-token';
+    await other.look(6 * MIN);
+    expect(other.tg.calls.length).toBeGreaterThan(0);
+    expect(other.state()).toMatchObject({ notBefore: 0, long: false, app: expect.stringMatching(/^[0-9a-f]{16}$/) });
+    expect(fs.readFileSync(other.stateFile, 'utf8')).not.toContain('fake-other-token');
+    const gone = await wait();
+    IB.unpair(gone.folder, 'telegram');
+    const { code } = IB.pair(gone.folder, 'telegram', { now: gone.now });
+    gone.tg.say(code);
+    await gone.look(6 * MIN);
+    expect(gone.tg.find('You are paired.')).toHaveLength(2);
+  });
+
   it('a blocked bot still reads messages, and a message Telegram refuses does not hold up the next', async () => {
     const p = await project();
     p.ask('Q-1');
@@ -538,10 +596,10 @@ describe('acceptance 7 and 8: no power but owner-answer, and no token anywhere',
     expect(p.tg.calls).toEqual([]);
   });
 
-  it('another server is used only when it is on this machine', () => {
-    const at = (server: string) => TG.placeOf({ TELEGRAM_BOT_TOKEN: TOKEN, RAVENSEAT_TELEGRAM_TEST_SERVER: server });
-    expect(at('http://127.0.0.1:8080')).toBe(`http://127.0.0.1:8080/bot${TOKEN}/`);
-    for (const no of ['http://127.0.0.1:8080@example.com', 'https://example.com', 'http://127.0.0.1.example.com:80', '']) expect(at(no), no).toBe(`https://api.telegram.org/bot${TOKEN}/`);
+  it('no variable changes where the token is sent: the one tests had for another server is ignored', () => {
+    for (const server of ['http://127.0.0.1:8080', 'https://example.com', '']) {
+      expect(TG.placeOf({ TELEGRAM_BOT_TOKEN: TOKEN, RAVENSEAT_TELEGRAM_TEST_SERVER: server }), server).toBe(`https://api.telegram.org/bot${TOKEN}/`);
+    }
   });
 
   it('many long messages at once: each answer fits, and none is lost', async () => {

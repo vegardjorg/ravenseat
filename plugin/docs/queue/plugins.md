@@ -145,8 +145,8 @@ label, and `LINEAR_TEAM_ID` reads one team only. Two projects that use the same 
   webhook needs a public address, which your computer does not have.
 - When Linear does not answer, the newest state is kept and sent at a later look. An issue that cannot be imported 5 times gives
   one line in `hooks.log`, and is then tried again about once an hour.
-- An issue that always fails to move does not stop the others. After 5 failed looks (about 25 minutes) one line in `hooks.log` names it,
-  and it is then tried once an hour. When Linear itself says no to the move, it is not tried again until the task gets another status.
+- An issue that always fails to move does not stop the others. When Linear does not answer or refuses the key for it, `hooks.log` says so
+  at the first try. After 5 failed looks (about 25 minutes) one line names the issue, and it is then tried once an hour. When Linear itself says no to the move, it is not tried again until the task gets another status.
 - A refusal quoted in `hooks.log` hides words from the issue's title only when they stand there whole, in the same case, and are longer
   than 3 characters.
 - Not yet tried against the real Linear. Only that can show if its filters and states work as Linear's published schema says,
@@ -177,8 +177,8 @@ task, such as `JIRA-ENG-12`. Everyone makes their own token, for their own site:
    `ravenseat plugins test jira` only finds a setting that is missing or badly written: it asks Jira nothing, so it also passes with
    a wrong token.
 5. Put the label `ravenseat-import` on an issue. Within 5 minutes it is a proposal on the board. A look that works writes nothing
-   in `hooks.log`, or only that the service answers again. When something is wrong, the reason is there. The file is in the queue's data
-   folder (`dataFolder` in `queue.config.json`, `scripts/.queue` when it is not set).
+   in `hooks.log`, or only that the service answers again and what you should know about an issue. When something is wrong, the reason is
+   there. The file is in the queue's data folder (`dataFolder` in `queue.config.json`, `scripts/.queue` when it is not set).
 
 `JIRA_LABEL` sets another label. Two queues that read the same Jira project need a label each, or both import the issue.
 
@@ -205,8 +205,8 @@ task, such as `JIRA-ENG-12`. Everyone makes their own token, for their own site:
   the token may have ended, and the plugin waits up to an hour before it tries the same token again. It waits as long when Jira
   asks for a CAPTCHA after failed logins: log in to Jira once in your browser. At a rate limit it sends nothing before the time
   Jira names, at most one hour.
-- An issue that cannot be moved does not stop the others. After 5 tries one line in `hooks.log` names it, and it is tried again once
-  an hour. A token that lacks `write:jira-work` still imports issues, and one line says that they do not follow their tasks.
+- An issue that cannot be moved does not stop the others. When Jira does not answer or refuses the account for it, `hooks.log` says so
+  at the first try. After 5 tries one line names the issue, and it is tried again once an hour. A token that lacks `write:jira-work` still imports issues, and one line says that they do not follow their tasks.
 - The token is sent only to the two addresses above. Any other one is refused, also one that is not https.
 - **When you change `JIRA_BASE_URL`**, nothing is imported or moved until you say if it is the same Jira site. The line in `hooks.log`
   tells how. Two sites can use the same numbers for their issues.
@@ -275,7 +275,7 @@ The pairing stays. A question that was asked while the plugin was off is not sen
 ### Telegram
 
 `telegram` sends each owner question to your private chat with the bot, with its choices as buttons and the recommended one
-marked. Tap a choice, or reply to the message with your own words. A proposed task comes with an Approve button. Set it up:
+marked. Tap a choice, or reply to the message with its number or your own words. A proposed task comes with an Approve button. Set it up:
 
 1. In Telegram, open **@BotFather**, send `/newbot` and choose a name. It gives you a token.
 2. Set `TELEGRAM_BOT_TOKEN` to that token as an environment variable for your user, never in a file in the project. Open a new terminal.
@@ -730,6 +730,8 @@ A plugin with `poll` is also run when nothing happens, so it can ask a service f
   the service goes down, one for each new line that starts with your plugin's name and a colon (not with `owner-answer`), and one when
   it answers again. The plugin is never paused for it, and other plugins go on. So exit with another code than 0 when the service does
   not answer.
+- A run that worked can also tell the user something, without `owner-answer`: a line on stderr that starts with your plugin's name and a
+  colon gets a row too, once while the runs after it repeat it. Exit with 0 and print the cursor as usual.
 - A run can wait for the service (long polling), but not longer than `timeoutSec`. Events wait while it goes on, and are sent when
   it ends, before the next look.
 - After the computer has slept, the plugin is run once, not once for each time that was missed.
@@ -1004,7 +1006,7 @@ terminal the command needs `--may owner-answer`, so when Claude runs it for you,
 
 - answer an open question, with a choice or your own words
 - approve a proposed task
-- add a task as a proposal: `add <title>`, with the mission on the lines after it
+- add a task as a proposal: `add <title>`, with the mission on the lines after it (automatic acceptance never takes it)
 - `pause` (no new starts, as `ravenseat pause --drain`), `resume` and `status`
 
 It never pushes, merges, changes a setting, turns on a plugin or gives a protected file. These are for the board:

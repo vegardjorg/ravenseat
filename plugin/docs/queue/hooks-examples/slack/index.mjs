@@ -32,8 +32,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ENV_TOKEN = 'SLACK_BOT_TOKEN';
 const ENV_CHANNEL = 'SLACK_CHANNEL';
-/** For tests: another server, on this machine only. */
-const TEST_SERVER = 'RAVENSEAT_SLACK_TEST_SERVER';
+/** Fixed: an address from the environment could send the token, and answers in your name, through another server. */
 const API = 'https://slack.com';
 
 const RUN_MS = 33_000; // no request starts later than this in a run, under the 45 s in ravenseat-plugin.json
@@ -42,8 +41,8 @@ const REQUEST_MS = 5_000;
 const GAP_MS = 1_000; // Slack asks for at most one message a second in a channel, and one call a second of a method
 const READS_MAX = 7; // calls for replies in one look: 4 looks a minute give 28
 const DOWN_MAX = 2; // so many threads without an answer, and none with one: Slack is down
-const AGAIN_MS = 60_000; // the first wait before a message that got no answer is sent again; it doubles each time, to
-const AGAIN_MAX_MS = 5 * 60_000; // this. Slack may have taken it, so each try can be one more message
+const AGAIN_MS = 60_000; // the first wait before a message that got no answer, or a question that was refused, is sent again; it doubles
+const AGAIN_MAX_MS = 5 * 60_000; // each time, to this. Without an answer Slack may have taken it, so each try can be one more message
 const NOTE_FAILS = 5; // and a note is given up after this many
 const PAGE = 200;
 const WAIT_UNKNOWN_SEC = 60; // a 429 that names no time; Slack counts in minutes
@@ -81,7 +80,7 @@ export const LINES = {
   noBatch: () => 'slack: the input is not a batch of events or a queue.idle event.',
   state: () => 'slack: its state file could not be read or saved.',
 };
-const lineOf = (e) => (LINES[e.kind] ?? LINES.refused)(e.why);
+const lineOf = (e) => e.line ?? (LINES[e.kind] ?? LINES.refused)(e.why);
 const HOW_CHOICE = 'Reply in this thread with a number, or with your own words.';
 const HOW_ADVICE = 'Reply in this thread with your answer, or with ok to take the recommendation.';
 const HOW_TEXT = 'Reply in this thread with your answer.';
@@ -285,7 +284,10 @@ function takeBatch(state, { events, inbox, to, app }) {
     Object.assign(state, { to, notBefore: 0, limited: null }); // the wait was for the other place
   }
   if (app && state.app !== app) {
-    if (state.app) Object.assign(state, { notBefore: 0, limited: null }); // the wait was for the other token
+    if (state.app) {
+      Object.assign(state, { notBefore: 0, limited: null, check: true }); // the wait was for the other token, which may be another bot's
+      for (const x of [...Object.values(state.items), ...state.notes]) if (x.at) x.at = 0;
+    }
     state.app = app;
   }
   if (inbox) {
@@ -306,20 +308,19 @@ function takeBatch(state, { events, inbox, to, app }) {
 
 // ---- Slack ---------------------------------------------------------------------------------------------------------------
 
-/** A request that did not work. kind: a key of LINES, 'gone' (the message is not there), or 'wait' (429) with `after` in seconds. It never holds the error itself. */
+/** A request that did not work. kind: a key of LINES, 'gone' (the message is not there), or 'wait' (429) with `after` in seconds. line: its line, when that was made before. It never holds the error itself. */
 class Trouble extends Error {
-  constructor(kind, { why = '', after = 0 } = {}) {
+  constructor(kind, { why = '', after = 0, line = null } = {}) {
     super(kind);
-    Object.assign(this, { kind, why, after });
+    Object.assign(this, { kind, why, after, line });
   }
 }
 
-/** The address of the service, the token and its hash for the state file, or null without a token. The test server must be on this machine. */
+/** The address of the service, the token and its hash for the state file, or null without a token. */
 export function placeOf(env) {
   const token = String(env[ENV_TOKEN] ?? '').trim();
   if (!/^xoxb-[\w-]+$/.test(token)) return null;
-  const test = /^http:\/\/127\.0\.0\.1:\d+$/.test(env[TEST_SERVER] ?? '') ? env[TEST_SERVER] : null;
-  return { api: `${test ?? API}/api/`, token, app: createHash('sha256').update(token).digest('hex').slice(0, 16) };
+  return { api: `${API}/api/`, token, app: createHash('sha256').update(token).digest('hex').slice(0, 16) };
 }
 
 const channelOf = (env) => /^[CGDUW][A-Z0-9]{2,40}$/.exec(String(env[ENV_CHANNEL] ?? '').trim())?.[0] ?? null;
@@ -413,10 +414,13 @@ async function sendItem(ctx, state, item) {
   item.dirty = false;
 }
 
+/** When a message that failed is sent again: each try waits longer. */
+const againAt = (ctx, tries) => ctx.now() + Math.min(AGAIN_MS * 2 ** (tries - 1), AGAIN_MAX_MS);
+
 /**
  * Sends what waits, one message a second, for at most SEND_MS. Each is saved as sent at once. It ends at a question Slack refuses for
- * good, and returns that failure: its line is logged once, and the question is tried again behind the others. One that got no answer is
- * put in ctx.failed, and the next is tried: after DOWN_MAX of them in a row the sending ends.
+ * good: its line is logged once, and the question waits longer before each new try (refusedLine). One that got no answer is put in
+ * ctx.failed, and the next is tried: after DOWN_MAX of them in a row the sending ends.
  */
 async function sendWaiting(ctx, state, paired) {
   const due = (x) => !ctx.failed.includes(x) && !(x.at > ctx.now());
@@ -433,7 +437,7 @@ async function sendWaiting(ctx, state, paired) {
     const [note] = state.notes.filter(due).sort(byTries);
     const greet = !note && !paired && !state.pairing;
     const [item] = Object.values(state.items).filter((x) => x.dirty && due(x)).sort(byTries);
-    if ((!note && !greet && !item) || ctx.now() - ctx.began >= SEND_MS) return null;
+    if ((!note && !greet && !item) || ctx.now() - ctx.began >= SEND_MS) return;
     if (!first) await ctx.sleep(GAP_MS);
     if (note) {
       try {
@@ -455,13 +459,21 @@ async function sendWaiting(ctx, state, paired) {
         if (!FOR_GOOD.includes(e.kind)) throw e;
         const line = lineOf(e);
         if (!Object.values(state.items).some((x) => x.bad === line)) tell(state, line);
-        item.bad = line;
-        return e;
+        Object.assign(item, { bad: line, at: againAt(ctx, item.tries) });
+        return;
       }
     }
     await ctx.save(state);
   }
-  return null;
+}
+
+/**
+ * The line of a question Slack refuses to post, also while it waits for its next try, or null: one that is not said yet, else the one said
+ * last. Without it the looks between two tries would count as good, and each try as a new failure with its own row in the log.
+ */
+function refusedLine(state) {
+  const lines = Object.values(state.items).filter((x) => x.dirty && !x.ts && x.bad && x.bad !== LINES.down()).map((x) => x.bad);
+  return lines.find((l) => state.tell.includes(l)) ?? lines.find((l) => l === state.trouble) ?? lines[0] ?? null;
 }
 
 /**
@@ -470,7 +482,7 @@ async function sendWaiting(ctx, state, paired) {
  */
 function blameMessages(ctx, state) {
   for (const x of ctx.failed) {
-    x.at = ctx.now() + Math.min(AGAIN_MS * 2 ** (x.tries - 1), AGAIN_MAX_MS);
+    x.at = againAt(ctx, x.tries);
     if (state.notes.includes(x)) {
       x.fails = (x.fails ?? 0) + 1;
       continue;
@@ -649,13 +661,17 @@ async function look(ctx, state, { paired, cursor }) {
     if (e.kind === 'token') state.check = true; // the next token may be another bot's
     trouble ??= e;
   };
-  const refused = await sendWaiting(ctx, state, paired).catch(failed);
-  // One that may not write may still read. In the other cases the next call would fail too.
-  const read = ['wait', 'down', 'token'].includes(trouble?.kind) ? false : await readThreads(ctx, state, got, paired).catch(failed);
+  // One that may not write may still read. In these cases the next call would fail too.
+  const over = () => ['wait', 'down', 'token'].includes(trouble?.kind);
+  // First: another bot can neither change nor read the messages that are there.
+  if (state.check && (state.pairing || Object.values(state.items).some((x) => x.ts))) await checkBot(ctx, state).catch(failed);
+  if (!over()) await sendWaiting(ctx, state, paired).catch(failed);
+  const read = over() ? false : await readThreads(ctx, state, got, paired).catch(failed);
   if (ctx.failed.length && ctx.answered) blameMessages(ctx, state);
   else if (ctx.failed.length) trouble ??= new Trouble('down');
   // A refused question fails the look only when no thread was read, since after a failed look the next one comes later.
-  if (refused && !read) trouble ??= refused;
+  const line = read ? null : refusedLine(state);
+  if (line) trouble ??= new Trouble('refused', { line });
   trim(state);
   // What was read counts first. A failure is said by the next look, if it is still there.
   if (!Object.keys(got.marks).length) {

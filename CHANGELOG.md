@@ -8,6 +8,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Fixed
 - On Linux and macOS, receive finds a track's report in the data folder after the temp folder was cleared.
 - The board's statistics, timeline, plans and "Since you left" follow a repaired, deleted or damaged month file of the archive at once.
+- A task you add from a chat always waits for your yes, a note about one issue no longer shows Jira or Linear as down, and the Telegram and Slack plugins send only to the services' own addresses.
 
 ### Changed
 - Push-check shows what the secret check found (file, line, rule) before you push, and your one "push" now carries through a held secret check and through agent reports in the chat; a held secret check still passes only on your own answer that it is a false alarm.
