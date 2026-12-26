@@ -63,7 +63,7 @@ import {
   undoHint,
   val,
 } from './context.mjs';
-import { fileReportClients, reviewFiles, reviewReportsFor, taskAgents } from './tracks.mjs';
+import { fileReportClients, readTimeLog, reviewFiles, reviewReportsFor, taskAgents } from './tracks.mjs';
 import { trackBranchHere } from './taskEdit.mjs';
 
 const RI = require('./lib/reviewItems.js');
@@ -496,6 +496,20 @@ export function ownerRouteCauses(o, queue, causes) {
 }
 
 /**
+ * FIXCAP-EARLY-1: has every reviewer receive chose ended since the review began, by the time log alone? A done row of the
+ * task with its type (one written for a killed agent does not count), or a report file of its type (a reviewer run by hand
+ * in another client has no row). Only whether the reports may be read now; what they say is capToAsk's to decide. Pure.
+ * @param {object} o the task @param {object[]} rows the time log's rows @param {{ type: string, time: string }[]} [files]
+ */
+export function chosenReviewersDone(o, rows, files = []) {
+  const since = Date.parse(o?.review_at ?? '');
+  const later = (time) => Date.parse(time ?? '') > since; // an unreadable time is NaN: never later
+  const ended = L.agentsForTask((rows ?? []).filter((r) => !r?.killed), o?.id).secure.filter((x) => later(x.row.time));
+  const types = new Set([...ended, ...files.filter((f) => later(f.time))].map((x) => x.type));
+  return !!o?.review_reviewers?.length && o.review_reviewers.every((t) => types.has(t));
+}
+
+/**
  * FIXCAP-EARLY-1 (FR-203): the last reviewer report of the round is in and the next fix round needs the owner, so the
  * question is registered now, before anyone asks in the chat; an answer to a question that came later is refused. Run by
  * the reviewer's stop hook (hook-time.mjs --ask-cap) and by `review-item`. A round that needs no owner changes nothing,
@@ -515,6 +529,8 @@ export function askCapEarly(id, { registered = false } = {}) {
     const capOf = (q, x, fixed) => DC.capToAsk(x, q, CONFIG, { reports: readOnce, causes: ownerRouteCauses(x, q, ER.resumeCauses(x)), fixed });
     if (!registered) {
       if (o.status !== 'review' || !o.review_reviewers?.length) return null;
+      // Before the reports: reading them writes a reviewer that is still at work and quiet down as killed.
+      if (!chosenReviewersDone(o, readTimeLog({ from: o.review_at ?? null }), reviewFiles(o))) return null;
       if (!capOf(queue, { ...o, review_items: AU.itemsAfterRegistration(o, readOnce()) }, [])) return null;
       registerQuietly(o);
       queue = read();
@@ -1653,18 +1669,22 @@ export function cmdReviewItem() {
     if (o) registerQuietly(o);
   }
   listOrClose(id, refs, closing);
-  if (!branch && !a.includes('--json')) capQuestionStep(id, closing);
+  if (!branch) capQuestionStep(id, closing);
 }
 
 /**
  * FIXCAP-EARLY-1: `review-item` ends with the fix round question the open findings need, in full, so the orchestrator
- * asks with its id. A closing call prints it only when it is new, and first takes away one its close made pointless.
+ * asks with its id. A closing call prints it only when it is new. Every call first takes away one the closed findings
+ * left pointless, also with --json (its line is on stderr) and in a list after a close elsewhere; --json asks nothing new.
  */
 function capQuestionStep(id, closing) {
-  if (closing) dropCapQuestion(id);
+  dropCapQuestion(id);
+  if (a.includes('--json')) return;
   const before = read().question ?? {};
   const qid = askCapEarly(id, { registered: true });
   if (qid && !(closing && before[qid])) for (const l of DC.capQuestionLines(read(), qid, { cli: CLI })) console.log(l);
+  const ofTask = (q) => q.tasks.find((x) => x.id === id);
+  if (ofTask(read())?.blocks?.some((b) => b?.early && !b.to)) edit((q) => DC.capQuestionSeen(ofTask(q)));
 }
 
 function listOrClose(id, refs, closing) {

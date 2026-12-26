@@ -7,8 +7,11 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { capQuestionFromStop, startCapCheck } from '../../../../plugin/scripts/orchestrator/hook-time.mjs';
+import { chosenReviewersDone } from '../../../../plugin/scripts/orchestrator/cli/reviewItem.mjs';
 
 const require = createRequire(import.meta.url);
+const Q = require('../../../../plugin/scripts/orchestrator/lib/logic/questions.js');
+const M = require('../../../../plugin/scripts/orchestrator/lib/logic/monitor.js');
 const DC = require('../../../../plugin/scripts/orchestrator/lib/doneCheck.js');
 const ER = require('../../../../plugin/scripts/orchestrator/lib/errorRoute.js');
 const OC = require('../../../../plugin/scripts/orchestrator/lib/approval/ownerCall.js');
@@ -46,6 +49,17 @@ describe('capToAsk: when the next fix round needs the owner', () => {
     expect(capOf(task({ review_items: [] }))).toBeNull();
     expect(capOf(task({ review_items: [finding('security-design', { status: 'fixed' })] }))).toBeNull();
     expect(capOf(task({ review_items: [finding('security-design', { mark: 'defer', severity: 'L' })] }))).toBeNull();
+  });
+
+  it('a round whose newest reports have no HIGH or MEDIUM registers no question, also with an older finding open', () => {
+    const clean = { report: { counts: { H: 0, M: 0, L: 1 }, items: [], note: null } };
+    expect(capOf(task(), { reports: [report('reviewer', clean), report('reviewer-security', clean)] })).toBeNull();
+    // A reviewer that ran again: its newest report counts, in any order.
+    const again = report('reviewer', { ...clean, time: '2026-12-26T01:48:00.000Z' });
+    expect(capOf(task(), { reports: [again, report('reviewer'), report('reviewer-security', clean)] })).toBeNull();
+    expect(capOf(task(), { reports: [report('reviewer', clean), report('reviewer-security')] })).toMatchObject({ questionId: 'T-1.fixcap0' });
+    const high = { report: { counts: { H: 1, M: 0, L: 0 }, items: [], note: null } };
+    expect(capOf(task(), { reports: [report('reviewer', high), report('reviewer-security', clean)] })).toMatchObject({ questionId: 'T-1.fixcap0' });
   });
 
   it('a task that is not waiting for its next round registers no question', () => {
@@ -100,7 +114,7 @@ describe('capNotNeeded: the question goes away with the finding it asked about',
   const asked = () => {
     const o = task() as Any;
     const queue = queueOf(o);
-    DC.askCapQuestion(queue, o, capOf(o, { queue }));
+    DC.askCapQuestion(queue, o, capOf(o, { queue }), { early: true });
     return { o, queue };
   };
   const idle = (o: Any, queue: Any) => DC.capNotNeeded(queue, o);
@@ -120,17 +134,17 @@ describe('capNotNeeded: the question goes away with the finding it asked about',
     expect(idle(o, queue)).toBe(false);
   });
 
-  it('a hard limit question names no finding: it goes when the review asked it, and stays when resume did', () => {
-    const cfg = { maxFixRounds: 0, errorRoute: { mode: 'ask' } };
-    for (const [early, gone] of [[true, true], [false, false]]) {
-      const o = task({ review_items: [finding('correctness')] }) as Any;
-      const queue = queueOf(o);
-      DC.askCapQuestion(queue, o, capOf(o, { queue, cfg }), { early: true });
-      if (!early) DC.askCapQuestion(queue, o, DC.fixCap(o, queue, cfg, { causes: ER.resumeCauses(o) }));
-      expect(idle(o, queue)).toBe(false);
-      o.review_items = [finding('correctness', { status: 'fixed' })];
-      expect(idle(o, queue)).toBe(gone);
-    }
+  it('a question resume asked stays for the owner, whatever closes the finding: about a finding and at the hard limit', () => {
+    for (const [cls, cfg] of [['security-design', {}], ['correctness', { maxFixRounds: 0, errorRoute: { mode: 'ask' } }]] as [string, Any][])
+      for (const [early, gone] of [[true, true], [false, false]]) {
+        const o = task({ review_items: [finding(cls)] }) as Any;
+        const queue = queueOf(o);
+        DC.askCapQuestion(queue, o, capOf(o, { queue, cfg }), { early: true });
+        if (!early) DC.askCapQuestion(queue, o, DC.fixCap(o, queue, cfg, { causes: ER.resumeCauses(o) }));
+        expect(idle(o, queue)).toBe(false);
+        o.review_items = [finding(cls, { status: 'rejected' })];
+        expect(idle(o, queue), `${cls} early=${early}`).toBe(gone);
+      }
   });
 
   it('an early question leaves a blocker of another kind open', () => {
@@ -139,6 +153,73 @@ describe('capNotNeeded: the question goes away with the finding it asked about',
     DC.askCapQuestion(queue, o, capOf(o, { queue }), { early: true });
     expect(Object.keys(queue.question)).toEqual(['T-1.fixcap0']);
     expect(o.blocks).toEqual([{ code: 'gate-red', from: REVIEW_AT }]);
+  });
+});
+
+// Fix round 1 (reviewer-security#1:M1): the early question took over an owner-question block someone opened by hand, so
+// answering or withdrawing it ended a hold that was about something else.
+describe('an owner-question block opened by hand keeps its own hold', () => {
+  const HAND = { code: 'owner-question', from: REVIEW_AT, note: 'wait for the pricing answer' };
+  const openOf = (o: Any) => (o.blocks as Any[]).filter((b) => !b.to);
+  const held = (more: Any = {}, blockMore: Any = {}) => {
+    const o = task({ blocks: [{ ...HAND, ...blockMore }], ...more }) as Any;
+    return { o, queue: queueOf(o, { question: { Q1: { type: 'question', text: 'Which price?' } } }) };
+  };
+
+  it.each([['the last report', [true]], ['resume', [false]], ['both', [true, false]]])('asked by %s: answered or withdrawn, the block stays open with its note', (_name, asks) => {
+    for (const end of ['answer', 'withdraw']) {
+      const { o, queue } = held();
+      for (const early of asks as boolean[]) DC.askCapQuestion(queue, o, DC.fixCap(o, queue, {}, { causes: ER.resumeCauses(o) }), { early });
+      expect(o.waiting_on).toEqual(['T-1.fixcap0']);
+      if (end === 'answer') expect(Q.resolve(queue, ['T-1.fixcap0'], { choice: '1', by: 'owner' }).error).toEqual([]);
+      else expect(DC.withdrawRoundQuestions(queue, o)).toEqual(['T-1.fixcap0']);
+      expect(openOf(o), end).toMatchObject([HAND]);
+    }
+  });
+
+  it('a question the task already waited on still closes it, and not before that one is answered', () => {
+    const { o, queue } = held({ waiting_on: ['Q1'] });
+    DC.askCapQuestion(queue, o, capOf(o, { queue }), { early: true });
+    Q.resolve(queue, ['T-1.fixcap0'], { choice: '1', by: 'owner' });
+    expect(openOf(o)).toMatchObject([HAND]);
+    Q.resolve(queue, ['Q1'], { answer: '10', by: 'owner' });
+    expect(openOf(o)).toEqual([]);
+  });
+
+  it("another question's block keeps its note and its question, and is not marked early", () => {
+    const { o, queue } = held({}, { registered: ['Q1'] });
+    DC.askCapQuestion(queue, o, capOf(o, { queue }), { early: true });
+    expect(o.blocks).toEqual([{ ...HAND, registered: ['Q1', 'T-1.fixcap0'] }]);
+    DC.withdrawRoundQuestions(queue, o);
+    expect(o.blocks).toEqual([{ ...HAND, registered: ['Q1'] }]);
+  });
+
+  it('a hold put on by hand over the early block stays when the question is withdrawn', () => {
+    const o = task() as Any;
+    const queue = queueOf(o);
+    DC.askCapQuestion(queue, o, capOf(o, { queue }), { early: true });
+    M.openBlock(o, 'owner-question', { note: HAND.note });
+    DC.withdrawRoundQuestions(queue, o);
+    expect(openOf(o)).toMatchObject([{ note: HAND.note, registered: [] }]);
+  });
+});
+
+describe('chosenReviewersDone: the time log says when the reports may be read (reviewer#1:L4)', () => {
+  const row = (type: string, more: Any = {}) => ({ event: 'done', track: 'T-1', agent_id: `a-${type}`, agent_type: `ravenseat:${type}`, time: '2026-12-26T01:46:00.000Z', tokens: { input: 1 }, ...more });
+  const done = (rows: Any[], files: Any[] = []) => chosenReviewersDone(task(), rows, files);
+
+  it('true only when each chosen reviewer has a real done row after the review began', () => {
+    expect(done([row('reviewer'), row('reviewer-security')])).toBe(true);
+    expect(done([row('reviewer')])).toBe(false);
+    expect(done([row('reviewer'), row('reviewer-security', { event: 'start', tokens: undefined })])).toBe(false);
+    expect(done([row('reviewer'), row('reviewer-security', { killed: true })])).toBe(false);
+    expect(done([row('reviewer'), row('reviewer-security', { time: '2026-12-26T01:42:00.000Z' })])).toBe(false);
+    expect(done([row('reviewer'), row('reviewer-security', { track: 'T-2' })])).toBe(false);
+    expect(done([])).toBe(false);
+  });
+
+  it('a reviewer run by hand in another client has a file and no done row', () => {
+    expect(done([row('reviewer')], [{ type: 'reviewer-security', time: '2026-12-26T01:46:00.000Z' }])).toBe(true);
   });
 });
 

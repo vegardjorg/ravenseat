@@ -157,6 +157,15 @@ function project(config: object = {}) {
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'hook-time.mjs'), '--ask-cap', 'A'], { encoding: 'utf8', env, cwd: folder, windowsHide: true });
     return `${r.stdout ?? ''}${r.stderr ?? ''}`;
   };
+  /** The real SubagentStop hook for a reviewer (after `reviewer`), and the log of the child it started once that has ended. */
+  const reviewerStopEvent = async (agent: string, type: string) => {
+    const payload = { hook_event_name: 'SubagentStop', session_id: 'sess-1', cwd: folder, agent_id: agent, agent_type: `ravenseat:${type}`, agent_transcript_path: path.join(transcripts, 'sess-1', 'subagents', `agent-${agent}.jsonl`) };
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'hook-time.mjs')], { encoding: 'utf8', env, cwd: folder, windowsHide: true, input: JSON.stringify(payload) });
+    const runs = path.join(folder, 'runs');
+    const text = () => (fs.existsSync(runs) ? fs.readdirSync(runs).filter((f) => f.startsWith('cap-check-A-')).map((f) => fs.readFileSync(path.join(runs, f), 'utf8')).join('') : '');
+    for (let i = 0; i < 300 && !text().includes('\n'); i += 1) await new Promise((done) => setTimeout(done, 100));
+    return text() || `no child log; the hook said: ${r.stdout ?? ''}${r.stderr ?? ''}`;
+  };
   const queue = () =>
     JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as {
       tasks: Task[];
@@ -218,6 +227,7 @@ function project(config: object = {}) {
     g,
     run,
     reviewerStopped,
+    reviewerStopEvent,
     find,
     report,
     reviewer,
@@ -1544,7 +1554,7 @@ describe('resume --reason fix with open review items and no findings file', () =
   // FIXCAP-EARLY-1 (FR-203): the owner answered in the chat before resume had registered the question, and had to answer
   // again. When a question is needed is a unit test in lib/__tests__/fixcapEarly.test.ts.
   // e2e-ok: the question the stop hook's child registers, the answer resolve records and the resume must fit together
-  it('FIXCAP-EARLY-1: the last report registers the question before resume, and resume with it answered asks nothing', () => {
+  it('FIXCAP-EARLY-1: the last report registers the question before resume, and resume with it answered asks nothing', async () => {
     const p = project();
     const queue = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8'));
     p.report(`${RES}\n\n# Report A\n`);
@@ -1553,7 +1563,8 @@ describe('resume --reason fix with open review items and no findings file', () =
     expect(queue().question ?? {}).toEqual({});
 
     p.reviewer('rev1', 'reviewer', 'FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round security-design @ lib/A.ts:1 | the check refuses more than it must', after(p.find().review_at, 1));
-    expect(p.reviewerStopped()).toContain('A.fixcap0 is registered');
+    // The real SubagentStop event (reviewer-gap#1:L1): the hook itself starts the child, whose log says when it is done.
+    expect(await p.reviewerStopEvent('rev1', 'reviewer')).toContain('A.fixcap0 is registered');
     const asked = queue();
     expect(Object.keys(asked.question)).toEqual(['A.fixcap0']);
     expect(asked.tasks[0].waiting_on).toEqual(['A.fixcap0']);
@@ -1561,9 +1572,13 @@ describe('resume --reason fix with open review items and no findings file', () =
     const list = p.run(['review-item', 'A']);
     expect(list.all).toContain('OWNER QUESTION A.fixcap0');
     expect(list.all).toContain(asked.question['A.fixcap0'].text);
+    // The list is somebody reading the review: from now the blocker counts as acted on (lib/reportJoin.js).
+    expect([asked, queue()].map((q) => q.tasks[0].blocks[0].early)).toEqual([true, undefined]);
     // Resume before the answer: the same question, not a new one.
     expect(p.run(['resume', 'A', '--reason', 'fix']).code).toBe(8);
-    expect(queue().question).toEqual(asked.question);
+    const { early, ...same } = asked.question['A.fixcap0'];
+    expect(early).toBe(true);
+    expect(queue().question).toEqual({ 'A.fixcap0': same });
 
     const answered = p.run(['resolve', 'A.fixcap0', '--choice', '1', '--by', 'owner']);
     expect(answered.code, answered.all).toBe(0);
@@ -1583,9 +1598,19 @@ describe('resume --reason fix with open review items and no findings file', () =
 
     p.reviewer('rev1', 'reviewer', 'FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round security-design @ lib/A.ts:1 | the check refuses more than it must', after(p.find().review_at, 1));
     expect(p.reviewerStopped()).toContain('A.fixcap0 is registered');
-    const close = p.run(['review-item', 'A', 'M1', '--reject', 'false-positive', '--note', 'the check is right as it is']);
+    // Fix round 1 (reviewer#1:L2): closed with --json, or before a plain list, the question stayed open and held the merge.
+    const file = path.join(p.folder, 'queue.json');
+    const open = fs.readFileSync(file, 'utf8');
+    const closed = JSON.parse(open);
+    closed.tasks[0].review_items[0].status = 'rejected';
+    fs.writeFileSync(file, JSON.stringify(closed));
+    expect(p.run(['review-item', 'A']).error).toContain('withdrew A.fixcap0');
+    expect(queue().question ?? {}).toEqual({});
+    fs.writeFileSync(file, open);
+    const close = p.run(['review-item', 'A', 'M1', '--reject', 'false-positive', '--note', 'the check is right as it is', '--json']);
     expect(close.code, close.all).toBe(0);
-    expect(close.all).toContain('withdrew A.fixcap0');
+    expect(close.error).toContain('withdrew A.fixcap0');
+    expect(close.out).not.toContain('A.fixcap0');
     expect(queue().question ?? {}).toEqual({});
     expect(p.find().waiting_on).toEqual([]);
     expect(((p.find().blocks ?? []) as { to?: string }[]).filter((b) => !b.to)).toEqual([]);

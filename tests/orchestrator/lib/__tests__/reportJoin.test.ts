@@ -411,6 +411,21 @@ describe('REPORT-JOIN-1 A: failure paths', () => {
     // Somebody acted: a fix round, or the task left review.
     expect(items(16, { tasks: [task({ resumed: [{ round: 1, reason: 'fix', time: new Date(Date.now() + MIN).toISOString() }] })] })).toEqual([]);
     expect(items(16, { tasks: [task({ status: 'done' })] })).toEqual([]);
+    // FIXCAP-EARLY-1: a blocker is somebody's act too, but not the one the last report's stop hook opened by itself.
+    const blocked = (more: object) => ({ tasks: [task({ blocks: [{ code: 'owner-question', from: iso(0), ...more }] })] });
+    expect(items(16, blocked({}))).toEqual([]);
+    expect(items(16, blocked({ early: true }))).toHaveLength(1);
+  });
+
+  it('FIXCAP-EARLY-1: items and a blocker the stop hook wrote are not "somebody acted": REVIEW IN still comes', async () => {
+    agent('r1', 'reviewer', report('alpha'));
+    agent('r2', 'reviewer-tests', report('beta'));
+    await send(handBack('r1', report('alpha')));
+    await send(handBack('r2', report('beta')));
+    const [round] = Object.values(state().records).map((r: any) => r.round);
+    const lines = (early: object) => RJ.pulseItems(RJ.liveOf(dir, { tasks: [task({ review_items: [{ key: 'reviewer#1:M1', round }], blocks: [{ code: 'owner-question', from: iso(0), ...early }] })] }), { now: Date.now() + 6 * MIN }).map((i: any) => i.line.slice(0, 13));
+    expect(lines({ early: true })).toEqual(['REVIEW IN A-4']);
+    expect(lines({})).toEqual([]);
   });
 
   it('the transcript of a held report is gone: the missing text is said, and nothing the state file claims about it is shown', async () => {
