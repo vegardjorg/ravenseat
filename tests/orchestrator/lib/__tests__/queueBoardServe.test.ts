@@ -328,6 +328,21 @@ describe('the board server: the settings registry and the weakening rule (plans/
     expect(timeRows()).toHaveLength(1);
   }, 60_000);
 
+  it('push.mode (PUSH-AUTO-SETUP-1): the completed warning slide is the owner line an automatic mode needs, and the row says where it came from', async () => {
+    const saved = fs.readFileSync(configFile(), 'utf8');
+    try {
+      expect((await post('/api/setting', { key: 'push.mode', value: 'per-merge' })).status).toBe(422);
+      const ok = await post('/api/setting', { key: 'push.mode', value: 'per-merge', confirm: 'weaken' });
+      expect(ok.status, ok.body.message).toBe(200);
+      expect(JSON.parse(fs.readFileSync(configFile(), 'utf8')).push.mode).toBe('per-merge');
+      expect(timeRows().at(-1)).toMatchObject({ key: 'push.mode', to: 'per-merge', said: "chose per-merge in the board's Settings" });
+      const back = await post('/api/setting', { key: 'push.mode', value: 'owner' });
+      expect(back.status, back.body.message).toBe(200);
+    } finally {
+      fs.writeFileSync(configFile(), saved);
+    }
+  }, 60_000);
+
   it('refuses an unknown key, a row that is not set from the board and a value that does not parse', async () => {
     expect((await post('/api/setting', { key: 'nope', value: 'on' })).status).toBe(400);
     expect((await post('/api/setting', { key: 'protectedPaths', value: 'x' })).status).toBe(400);

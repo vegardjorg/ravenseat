@@ -69,9 +69,10 @@ When `ravenseat mode` says lite, follow `references/lite-mode.md` instead of the
 - **Free helpers:** `researcher` (`ravenseat:researcher`), never `general-purpose`. **More than two lookups** to answer
   a question go to a `researcher` on Sonnet; keep only its conclusion, not the reading.
 - **The orchestrator runs at medium effort;** otherwise ask the owner before the loop starts.
-- **Push in batches only:** commit locally; push only on the owner's "push" (or push mode `threshold` READY/LARGE),
-  always after `ravenseat push-check`, on a clean tip with a green `ravenseat gates --full` (or `--delta` when only
-  tests and docs changed since it). Read `references/push-and-external.md` before every push.
+- **Push follows `push.mode`:** commit locally. `owner` (default): push only on the owner's "push"; `threshold`: also on
+  READY/LARGE; both after `ravenseat push-check`, on a clean tip with a green `ravenseat gates --full` (or `--delta`
+  when only tests and docs changed since it); read `references/push-and-external.md` first. `per-merge`: the code pushes
+  after each merge; you never push, ask or wait for a word, and a held push stops no task.
 - **Never recommend or ask about a push**; a batch/ CI-proof push is a push too. Held commits only when the owner asks.
   Exception: the owner clearly meant a push but left out the word. Ask once, alone: "Did you mean push of
   <main, batch/... or the tag> at <commit>?"; a yes counts once.

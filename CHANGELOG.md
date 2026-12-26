@@ -47,6 +47,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Hardened
 - `ravenseat setup` with `--apply`, `--undo --apply`, `--settings`, `--claude-md`, `--overwrite`, `--update` or `--upgrade`, and `scripts/install.mjs`, are refused when a Codex or Antigravity session runs them (known gaps: `docs/clients.md`), and turning `clients.hostSetup` on asks for your confirmation.
 
+### Added
+- Setup asks once how you push (when you say so, when a batch is ready, or after each merge), with a suggestion from your push history; switching to an automatic mode takes one line from you, and the docs and skills follow the mode you chose.
+
 ## 0.35.0 (2026-12-25)
 
 ### Fixed

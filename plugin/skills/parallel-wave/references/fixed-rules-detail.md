@@ -22,10 +22,10 @@ session, or when a guard denies a line in away mode.
   stays on the core model.
 - **The orchestrator itself runs at medium effort.** `queue-takeover.mjs` shows the level (written by
   `hook-effort.mjs`). If it is not medium, ask the owner before the loop starts.
-- **Push in batches only:** commit locally for every step; `git push` happens only when the owner says "push" (push
-  mode `owner`, the default) or, in push mode `threshold`, when `ravenseat push-check` says READY or LARGE (never
-  BLOCKED), and always after `ravenseat push-check`. Never push per commit (every push triggers CI and costs). The
-  batch is counted in merged tasks, not commits (`push.minTasks`, default 10). The check itself:
+- **Push follows `push.mode`:** commit locally for every step. `owner` (the default): `git push` only when the owner says
+  "push". `threshold`: also when `ravenseat push-check` says READY or LARGE (never BLOCKED). In both, always after
+  `ravenseat push-check` and never per commit (every push triggers CI and costs). `per-merge`: the code pushes after
+  each merge, so the orchestrator never pushes, asks or waits for a word. The batch is counted in merged tasks, not commits (`push.minTasks`, default 10). The check itself:
   `push-and-external.md`.
 - **Shared working tree:** always commit with `git commit -- <files>` (pathspec), never `git add -A`. Never touch files
   another session has uncommitted. The orchestrator's own commits on the base branch (not the merges) get the trailer

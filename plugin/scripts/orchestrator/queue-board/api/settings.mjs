@@ -136,8 +136,10 @@ function setting(ctx, b, c) {
   const w = weakenCheck(row, p.value, queue, b);
   if (w) return w;
   const weak = b.confirm === 'weaken' && needsWeakenConfirm(row, p.value, queue);
+  // push.mode needs the owner's word on record (cli/settings.mjs); on the board that is the completed warning slide.
+  const said = key === 'push.mode' ? ['--owner-said', `chose ${raw} in the board's Settings`] : [];
   return run(
-    ['settings', 'set', key, raw, ...(weak ? ['--i-understand', '--by', 'owner'] : [])],
+    ['settings', 'set', key, raw, ...(weak ? ['--i-understand', '--by', 'owner', ...said] : [])],
     `setting ${key} ${raw}${weak ? ' (weakened, confirmed)' : ''}`,
   );
 }

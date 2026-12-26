@@ -175,7 +175,7 @@ Standard, Save tokens or Highest quality, and a row per task type under Adjust.
 
 | Key | Default | Used for | Marks |
 |---|---|---|---|
-| `push.mode` | `owner` | `owner` = push only on the owner's word; `threshold` = the orchestrator may push on READY or LARGE, never BLOCKED (`ravenseat push-check` prints READY, NOT YET, BLOCKED or LARGE) | Basic |
+| `push.mode` | `owner` | `owner` = push only on the owner's word; `threshold` = the orchestrator may push on READY or LARGE, never BLOCKED (`ravenseat push-check` prints READY, NOT YET, BLOCKED or LARGE); `per-merge` = the queue itself pushes after each merge. A change towards automatic needs `--by owner --owner-said "<your line>"`. See [The three push modes](#the-three-push-modes) | Basic |
 | `push.pr` | `off` | `draft`: `ravenseat pr` opens one draft pull request per batch from `ravenseat/batch-<date>`, after a preview and your yes; the branch must be in `push.allowBranches`. Off by default: it posts on GitHub | Basic |
 | `push.ciWatch` | `off` | The optional CI watch after a batch push: `"github"` (needs `gh`) makes push-check print `ravenseat push-check --watch-ci <sha>` for the orchestrator to start in the background. A failed check gives one fix task `CI-<sha7>` and a red base (exit 9), an infrastructure failure an owner question `ci-<sha7>-infra` and no freeze, a timeout exit 10. Local gates stay the rule (see orchestration.md, Batch push) | Advanced |
 | `push.ciProof`, `push.ciProofWorkflows` | `false`, `[]` | The CI proof (DP-5): `true` (needs `--i-understand`; doctor reports it) lets push-check and the push guard accept a tip with no local full gate run (and no delta proof) when every workflow named in `push.ciProofWorkflows` (the workflow name as in the Actions tab) has, per workflow file and per event (`push` and `pull_request` only), its newest run on exactly that commit completed with conclusion `success`, and at least one of them is a `push` run (a `pull_request` run never proves it: gh does not say which branch the PR targets). One `gh run list --commit <sha> --repo <the push remote's repo>` (the CI watch's call, up to 200 runs), never a wait: a pending, skipped, neutral or failed run, another sha, no push run, exactly 200 runs back, a remote that is not plainly a GitHub repo, `gh` missing or not logged in is no proof, and push-check says why in one line. A red local full or delta run on the tip stops it. Changing a non-empty `push.ciProofWorkflows` also needs `--i-understand`. It fits a commit CI already ran on for a push to a branch, not a fresh local commit. `false` = only a local full gate or delta proof counts; an empty list = no CI proof | Advanced |
@@ -185,6 +185,40 @@ Standard, Save tokens or Highest quality, and a row per task type under Adjust.
 | `gates.raisePaths` | `null` | The paths whose change raises a track to the `D+` entry of `gates.byClass` (folders end in `/`, globs allowed). `null`: the protected paths. A list: the core floor plus this list only, for a repo whose `protectedPaths` covers most of its code. The merge guard keeps reading `protectedPaths` | Advanced |
 
 <!-- settings-table:public-push:end -->
+
+#### The three push modes
+
+`push.mode` says who starts a push of the base branch. Setup asks once; no answer means `owner`.
+
+- **`owner`, only when you say push (the default).** Merges collect on your machine until you write "push". Choose it
+  when the base is also your production branch, when CI is slow or costs money, or when you want to look first.
+- **`threshold`, when a batch is ready.** The orchestrator pushes when `ravenseat push-check` says READY
+  (`push.minTasks` merged tasks, 10 by default) or LARGE. Choose it when you trust the gates and want few CI runs.
+- **`per-merge`, after each merge.** The queue's own code pushes in the background after each green merge; no model
+  pushes, asks or waits for a word. Choose it when you already push every merge, CI is cheap, and a push to the base
+  does not deploy to users. It pushes with no full gate run first, so turn on `push.ciWatch`: without it a red CI is
+  not seen and the pushes go on.
+
+**What still holds a push in `per-merge`** (the merges and the other tasks go on, and the push is tried again after the
+next merge):
+- a red base, a red full gate run or a red CI on what was pushed;
+- a secret, a private file or a git setting the push guard stops, or a merge hold;
+- commits on the base that the queue did not make: they go along with the next merge that passes its gate. Push them by
+  hand only when the base gate is off (`baseGate.enabled` `false`), since no merge can take them along then;
+- the remote refuses it, for example a protected branch, or its history was rewritten: the remote's own message is shown;
+- no network: tried again by itself, after 5 minutes and then with longer waits, at most an hour apart.
+
+When the remote has new commits, the queue brings them in and checks them before it pushes; a conflict or a red check
+becomes a task. No mode ever force pushes, deletes or mirrors. **Not covered yet:** a base branch that takes changes
+only through pull requests; keep `owner` there.
+
+**Changing it.** Ask in the chat. Towards automatic (`threshold`, `per-merge`) one line from you where you ask for it is
+required, and it stands in for a word per push: `ravenseat setup --push per-merge --by owner --owner-said "<your line>"`,
+which also turns `push.ciWatch` on when the project has GitHub Actions, or `ravenseat settings set push.mode …` with the
+same flags. Without the line nothing is written. The line is recorded in the time log with the change; no hook compares
+it with the chat. Back to `owner` needs no line. A track can never change it.
+`ravenseat setup --push` alone shows the question, with a suggestion when this clone has pushed at least 3 times: about
+2 commits per push or fewer suggests `per-merge`, more suggests `owner`.
 
 ### Private and sharing
 

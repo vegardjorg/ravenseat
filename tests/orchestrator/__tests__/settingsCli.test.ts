@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { seedQueue } from './helpers/seedQueue';
-import { cleanGitEnv } from './fixtures/gitTemplate';
+import { cleanGitEnv, copyRepoWithOrigin } from './fixtures/gitTemplate';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const PG = require('../../../plugin/scripts/orchestrator/lib/pushGuard.js');
@@ -308,8 +308,19 @@ describe('ravenseat settings set: the weakening pattern', () => {
     const r = await ravenseat(['settings', 'set', 'push.minTasks', '5']);
     expect(r.code, r.err).toBe(0);
     expect(fs.readFileSync(configFile(), 'utf8')).toBe(text.replace('"minTasks": 10', '"minTasks": 5'));
-    const w = await ravenseat(['settings', 'set', 'push.mode', 'threshold', '--i-understand', '--by', 'owner']);
+    // PUSH-AUTO-SETUP-1: a push mode towards automatic is written only with the owner's line, which the log row keeps. A
+    // line in the environment (a parent call's) is not this call's line.
+    const kept = fs.readFileSync(configFile(), 'utf8');
+    env.RAVENSEAT_OWNER_SAID = 'an older line';
+    const no = await ravenseat(['settings', 'set', 'push.mode', 'threshold', '--i-understand', '--by', 'owner']);
+    expect(no.code).toBe(1);
+    expect(no.err).toContain('--owner-said');
+    expect(fs.readFileSync(configFile(), 'utf8')).toBe(kept);
+    const w = await ravenseat(['settings', 'set', 'push.mode', 'threshold', '--by', 'owner', '--owner-said', 'push when a batch is ready']);
     expect(w.code, w.err).toBe(0);
+    expect(logRows().filter((x) => x.event === 'setting-weakened')).toEqual([
+      expect.objectContaining({ key: 'push.mode', to: 'threshold', by: 'owner', said: 'push when a batch is ready' }),
+    ]);
     expect(fs.readFileSync(configFile(), 'utf8')).toBe(
       text.replace('"minTasks": 10', '"minTasks": 5').replace('"mode": "owner"', '"mode": "threshold"'),
     );
@@ -609,6 +620,62 @@ describe('ravenseat settings advise (read only)', () => {
     const plain = await ravenseat(['settings', 'set', 'limits.maxConcurrent', '3']);
     expect(plain.code, plain.err).toBe(0);
     expect(logRows().filter((x) => x.event === 'setting-changed')).toHaveLength(1);
+  });
+});
+
+describe('push.mode from an unknown value in the file (PUSH-AUTO-SETUP-1)', () => {
+  it('needs the owner line too, and the row keeps it', async () => {
+    fs.writeFileSync(configFile(), '{\n  "mode": "full",\n  "push": { "mode": "bogus" }\n}\n');
+    expect((await ravenseat(['settings', 'set', 'push.mode', 'per-merge', '--by', 'owner'])).code).toBe(1);
+    const r = await ravenseat(['settings', 'set', 'push.mode', 'per-merge', '--by', 'owner', '--owner-said', 'push after each merge']);
+    expect(r.code, r.err).toBe(0);
+    expect(logRows().filter((x) => x.event === 'setting-weakened')).toEqual([
+      expect.objectContaining({ key: 'push.mode', to: 'per-merge', by: 'owner', said: 'push after each merge' }),
+    ]);
+  });
+});
+
+describe('ravenseat setup --push against a real clone (PUSH-AUTO-SETUP-1)', () => {
+  it('suggests from the reflog git push writes, refuses with no owner line, and writes the mode and the CI watch with it', async () => {
+    const work = path.join(root, 'work');
+    copyRepoWithOrigin(work, path.join(root, 'origin.git'), { files: { 'queue.config.json': '{\n  "baseBranch": "main"\n}\n', '.github/workflows/ci.yml': 'on: push\n' } });
+    const g = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: work, encoding: 'utf8', stdio: 'pipe', env: cleanGitEnv(), windowsHide: true });
+    for (let i = 0; i < 4; i += 1) {
+      g('commit', '-q', '--allow-empty', '-m', `c${i}`);
+      g('push', '-q', 'origin', 'main');
+    }
+    for (const k of Object.keys(env)) if (/^(QUEUE|RAVENSEAT)_/.test(k)) delete env[k];
+    const SETUP = path.join(path.dirname(QUEUE), 'ravenseat.mjs');
+    const setup = (...args: string[]) =>
+      new Promise<{ code: number | null; out: string }>((resolve, reject) => {
+        const p = spawn(process.execPath, [SETUP, 'setup', '--push', ...args], { cwd: work, env, windowsHide: true });
+        let out = '';
+        for (const s of [p.stdout, p.stderr]) s.setEncoding('utf8').on('data', (d: string) => (out += d));
+        p.on('error', reject);
+        p.on('close', (code) => resolve({ code, out }));
+      });
+    const push = () => JSON.parse(fs.readFileSync(path.join(work, 'queue.config.json'), 'utf8')).push;
+    const ask = await setup();
+    expect(ask.code, ask.out).toBe(0);
+    expect(ask.out).toContain('Suggested: 3, because the last 4 pushes');
+    const no = await setup('per-merge');
+    expect(no.code, no.out).toBe(1);
+    expect(no.out).toContain('Nothing was changed');
+    expect(push()).toBeUndefined();
+    const yes = await setup('per-merge', '--by', 'owner', '--owner-said', 'push after each merge');
+    expect(yes.code, yes.out).toBe(0);
+    expect(push()).toEqual({ mode: 'per-merge', ciWatch: 'github' });
+  });
+
+  it('a plain setup asks on the first write and on a dry run, not on a later run', () => {
+    const work = path.join(root, 'work');
+    copyRepoWithOrigin(work, path.join(root, 'origin.git'), { files: { 'a.txt': 'a\n' } });
+    for (const k of Object.keys(env)) if (/^(QUEUE|RAVENSEAT)_/.test(k)) delete env[k];
+    const SETUP = path.join(path.dirname(QUEUE), 'ravenseat.mjs');
+    const asks = (...args: string[]) =>
+      execFileSync(process.execPath, [SETUP, 'setup', ...args], { cwd: work, env, encoding: 'utf8', stdio: 'pipe', windowsHide: true }).includes('PUSH: ask the owner once');
+    expect([asks('--dry'), asks(), asks(), asks('--dry')]).toEqual([true, true, false, true]);
   });
 });
 

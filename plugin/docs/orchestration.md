@@ -47,7 +47,7 @@ middle of `merge`, `ravenseat merge <id> --resume` reads which steps are done an
 |---|---|---|
 | `autonomy.transitions` | `off` | `pulse-check` may take fixed steps by itself, such as receiving a finished delivery |
 | `tracks.autoMerge` | `false` | Automatic merges may take tasks that a launcher started outside the chat |
-| `push.mode` | `owner` | With `threshold`, the orchestrator may push when `ravenseat push-check` says READY or LARGE |
+| `push.mode` | `owner` | With `threshold`, the orchestrator may push when `ravenseat push-check` says READY or LARGE; with `per-merge`, the queue pushes after each merge |
 
 ## The loop
 
@@ -1334,10 +1334,13 @@ commit. Projects with gates and the harness as their safety net push 20 to 500+ 
   `ravenseat external` lists them: nothing goes out before the owner's word anyway.
 - **The modes.** `push.mode` `"owner"` (the default): the orchestrator never pushes on its own, only when the owner
   says "push", as before. `"threshold"`: the orchestrator may push by itself when push-check says `READY` or `LARGE`,
-  never when it says `BLOCKED` (and never with external commits the owner has not answered for).
+  never when it says `BLOCKED` (and never with external commits the owner has not answered for). `"per-merge"`: the
+  queue's own code pushes in the background after each green merge; the orchestrator neither pushes, asks nor waits for
+  a word. What holds a push there, and when to choose each mode:
+  [The three push modes](queue/configuration.md#the-three-push-modes).
 - **The push guard's reminder.** A plain `git push` of the base branch by the orchestrator below `push.minTasks`, or
   with the base red at the tip, gets Claude Code's confirmation dialog: `4 of 10 merged tasks since the last push ...;
-  push anyway?` or `base is red at <sha7>; push anyway?`. This applies in both modes (in owner mode the owner is the
+  push anyway?` or `base is red at <sha7>; push anyway?`. This applies in the modes `owner` and `threshold` (in owner mode the owner is the
   one pushing, and a reminder is cheap). It never denies: the owner can always push. `minTasks: 0` turns the count
   question off; the red-base question stays. Tracks never push, and nothing changes for them. The guard costs one
   `git log` and only for a push of the base branch; any error lets the push through.
@@ -1353,7 +1356,7 @@ commit. Projects with gates and the harness as their safety net push 20 to 500+ 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `push.mode` | `"owner"` | `"owner"`: push only on the owner's word. `"threshold"`: the orchestrator may push on `READY` or `LARGE` |
+| `push.mode` | `"owner"` | `"owner"`: push only on the owner's word. `"threshold"`: the orchestrator may push on `READY` or `LARGE`. `"per-merge"`: the queue pushes after each merge |
 | `push.minTasks` | `10` | Merged tasks for `READY`; below it the guard asks. `0` = no lower limit |
 | `push.ciWatch` | `"off"` | `"github"`: the optional CI watch after a batch push (`ravenseat push-check --watch-ci <sha>`, needs `gh`) |
 | `push.ciWatchIntervalSec`, `push.ciWatchTimeoutMin` | `60`, `90` | The CI watch's poll interval and its cap (exit 10 after it) |
@@ -1379,7 +1382,7 @@ name that file and never hold the log. A second watch of the same sha (a rerun) 
 adds nothing. `ravenseat doctor` checks the keys.
 
 **Recommendation.** New users: keep `"owner"`. Projects with expensive CI: `"threshold"` with `minTasks` 10, then tune;
-the number is yours to choose.
+the number is yours to choose. Projects that already push every merge, with cheap CI and no deploy on push: `"per-merge"`.
 
 **Cheaper CI per push.** `ravenseat doctor` scans `.github/workflows/*.yml` that run on push (a text scan, no YAML parser):
 
