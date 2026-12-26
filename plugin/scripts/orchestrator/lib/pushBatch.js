@@ -1814,19 +1814,26 @@ function asksOther(asked, answer, target, git) {
  * was read. One absolute path as written, with nothing the shell would change in it (a backslash without quotes only in
  * PowerShell: Bash drops it); only &&, so a cd that fails pushes nothing.
  */
-function afterMainCd(command, git, powershell) {
-  const m = /^cd[ \t]+(?:"(?![^"]*\\\\)([^"$`\r\n]+)"|'([^'\r\n]+)'|([\p{L}\p{N}_./:@+\\-]+))[ \t]*&&[ \t]*(git[ \t][^\r\n]*)$/u.exec(String(command ?? '').trim());
-  if (!powershell && m?.[3]?.includes('\\')) return command;
+const afterMainCd = (command, git, powershell) => mainCdOf(command, git, powershell)?.rest ?? command;
+
+/**
+ * afterMainCd's reading, { rest, folder } (folder: the main folder, where rest runs), or null when the command is not that.
+ * RELEASE-YES-1: also in front of a gh command, whose quoted notes may hold line breaks (lib/pushGuard.js releaseCreateOf
+ * reads the rest).
+ */
+function mainCdOf(command, git, powershell) {
+  const m = /^cd[ \t]+(?:"(?![^"]*\\\\)([^"$`\r\n]+)"|'([^'\r\n]+)'|([\p{L}\p{N}_./:@+\\-]+))[ \t]*&&[ \t]*(git[ \t][^\r\n]*|gh[ \t][\s\S]*)$/u.exec(String(command ?? '').trim());
+  if (!powershell && m?.[3]?.includes('\\')) return null;
   const common = m && gitCommonDir(git);
-  if (!common) return command;
+  if (!common) return null;
   const path = require('node:path');
   const PK = require('./pathKey.js');
   const folder = m[1] ?? m[2] ?? m[3];
   // On Windows with its drive: Git Bash reads /tmp/x and the like as a folder of its own.
-  if (!(process.platform === 'win32' ? /^[a-z]:[\\/]/i.test(PK.localPath(folder)) : path.isAbsolute(folder))) return command;
+  if (!(process.platform === 'win32' ? /^[a-z]:[\\/]/i.test(PK.localPath(folder)) : path.isAbsolute(folder))) return null;
   // On Windows /c/x can also be the folder c on this drive (PowerShell reads it so): when both are there, neither counts.
   const at = PK.localPaths(folder, common).filter((p) => require('node:fs').existsSync(p));
-  return at.length === 1 && PK.key(path.join(at[0], '.git')) === PK.key(common) ? m[4] : command;
+  return at.length === 1 && PK.key(path.join(at[0], '.git')) === PK.key(common) ? { rest: m[4], folder: at[0] } : null;
 }
 
 /** The remote and the source of a command that is one plain push of one named target and nothing else (no option, second refspec or command), else null. */
@@ -2011,6 +2018,8 @@ const RELEASE_BETWEEN = new Set('a an the this new en et den det denne ny nye gi
 /** After the release word these make it a part of another thing ("the release tag v1", "the release branch"). */
 const RELEASE_PART = new Set([...TAG_WORDS, ...BRANCH_WORDS, ...COMMIT_WORDS]);
 const DRAFT_WORDS = new Set(['draft', '--draft']);
+/** A yes that says publish itself ("Yes, publish it", "ja, publiser den"); it counts as YES_LINE does, to the same question. */
+const PUBLISH_YES = /^(?:(?:yes|yep|ok|okay|sure|please|ja|jepp|greit|and|then|og|så|now|nå) )*(?:publish|publiser)(?: (?:it|den|det|please|thanks|takk|now|nå))*$/;
 
 /**
  * Do these words name publishing the release of the tag `name`, with no unknown word and no other version? { shas, draft }
@@ -2049,7 +2058,8 @@ function releaseLine({ cfg, transcript, folderOf, name, now }) {
   const low = words.map((w) => w.toLowerCase());
   let named = null;
   // "push" and "push the tag" pick the push out of a question that names both.
-  const saysYes = YES_LINE.test(words.filter((w) => w !== name).join(' ').toLowerCase()) && !low.some((w) => PUSH_ORDER.has(w) || TAG_WORDS.has(w));
+  const plain = words.filter((w) => w !== name).join(' ').toLowerCase();
+  const saysYes = PUBLISH_YES.test(plain) || (YES_LINE.test(plain) && !low.some((w) => PUSH_ORDER.has(w) || TAG_WORDS.has(w)));
   if (saysYes) {
     const q = onePushQuestion(asked);
     const opened = q?.words.join(' ').toLowerCase().match(ASK_OPENING);
@@ -2269,6 +2279,7 @@ module.exports = {
   proofWordDenyText,
   pushYesCheck,
   pushAlone,
+  mainCdOf,
   releaseYesCheck,
   remoteTagCommit,
   newestMainTranscript,

@@ -92,7 +92,7 @@ function pushTail(push) {
  */
 const RELEASE_ASK =
   'Ask the owner in chat with one short question that names the release and nothing else, like this: "Shall I publish the ' +
-  'release <tag>", alone in its message or last in it on a line of its own. Wait for the answer: a plain yes right after it ' +
+  'release <tag>", alone in its message or last in it on a line of its own. Show the title and notes above it, and end them with a full sentence. Wait for the answer: a plain yes right after it ' +
   'counts once, within 30 minutes. Then run this same line again, alone.';
 
 /** The owner question for the chat and how its answer is recorded, by the guard's rule (null for the push family). */

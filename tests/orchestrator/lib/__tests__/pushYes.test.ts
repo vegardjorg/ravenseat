@@ -584,6 +584,48 @@ describe('a GitHub release for a tag that is on the remote: a yes in the chat is
     for (const text of ['The tag v0.34.0 is on the remote.', 'v0.35.0 comes after v0.34.0.', 'All is green.']) expect(await chat(says(text), owner('publiser utgivelsen')).push(RELEASE), text).toMatchObject(HELD);
     expect(await chat(owner('publiser utgivelsen')).push(RELEASE)).toMatchObject(HELD);
   });
+  it.each(['Yes, publish it', 'ja, publiser den', 'publish', 'ok publish it now please', 'ja, publiser v0.35.0'])('fix round 1: "%s" is a yes to the named release question, once, and to no other question', async (answer) => {
+    for (const question of [NAMED, ASKED]) {
+      const c = chat(says(question), owner(answer));
+      expect(await c.push(RELEASE), question).toMatchObject(goesOn);
+      expect(await c.push(RELEASE), question).toMatchObject(HELD);
+    }
+    for (const question of ['Shall I push tag v0.35.0?', 'Shall I publish the release v0.34.0?', 'Shall I publish the plugin?', 'The tag v0.35.0 is out.']) expect(await chat(says(question), owner(answer)).push(RELEASE), question).toMatchObject(HELD);
+  });
+  it.each(['publish it when CI is green', "don't publish it", 'publish it to npm', 'yes, publish it and push main', 'publish v0.34.0'])('fix round 1: "%s" is no yes', async (answer) => {
+    expect(await chat(says(NAMED), owner(answer)).push(RELEASE)).toMatchObject(HELD);
+  });
+  it('fix round 1: a cd into the main folder in front changes nothing, and a relative notes file is read there', async () => {
+    const slash = (d: string) => d.replace(/\\/g, '/');
+    for (const quote of ['"', "'"]) {
+      const c = yes();
+      fs.writeFileSync(path.join(c.dir, 'notes.md'), 'Small fixes.\n');
+      const command = `cd ${quote}${slash(c.dir)}${quote} && gh release create v0.35.0 --verify-tag --title "A\nb" --notes-file notes.md 2>&1`;
+      const away = fs.mkdtempSync(path.join(os.tmpdir(), 'release-away-'));
+      temporary.push(away);
+      fs.writeFileSync(path.join(away, 'notes.md'), 'key ghp_' + 'fake'.repeat(9));
+      expect(await c.push(command, { agent: { cwd: away } }), command).toMatchObject(goesOn);
+      expect(await c.push(command), 'once').toMatchObject(HELD);
+    }
+    const c = yes();
+    const at = (rest: string, sep = ' && ', dir = slash(c.dir)) => `cd "${dir}"${sep}${rest}`;
+    fs.writeFileSync(path.join(c.dir, 'notes.md'), 'key ghp_' + 'fake'.repeat(9));
+    const held = [at(`${RELEASE} a.zip`), at(`${RELEASE} --repo o/other`), at('gh release create v0.35.0 --verify-tag --notes-file notes.md'), at('gh release delete v0.35.0'), at('gh issue create --title x'), at(RELEASE, '; '), at(RELEASE, ' || '), at(RELEASE, '\n'), at(`${RELEASE} && ls`), at(`${RELEASE}\nls`), at(`cd .. && ${RELEASE}`), at(RELEASE, ' && ', `${slash(c.dir)}/..`), at(RELEASE, ' && ', '..'), at(RELEASE, ' && ', '$HOME')];
+    for (const command of held) expect((await c.push(command)).decision, command).toBe('deny');
+    expect((await c.push(at(RELEASE), { agent: { agent_id: 'a1', agent_type: 'track' } })).decision).toBe('deny');
+    expect(await c.push(at(RELEASE)), 'the yes is not used up').toMatchObject(goesOn);
+    expect((await chat(owner('hello')).push(RELEASE)).reason).toContain('Show the title and notes above it');
+  });
+  it('fix round 1: a question under the title and notes counts, in the form the held text gives', async () => {
+    const shown = '**Version 0.35.0**\n\n## Fixed\n\n- `gh` works\n- One & two\n\nThat is the title and the notes.\n\nShall I publish the release v0.35.0?';
+    expect(await chat(says(shown), owner('yes')).push(RELEASE)).toMatchObject(goesOn);
+  });
+  it('fix round 1: notes the shell would change are held with the way out named', async () => {
+    for (const notes of ['"`gh` works"', '"costs $5"', '"$(cat <<\'EOF\'\nSmall fixes.\nEOF\n)"']) {
+      const r = await yes().push(`gh release create v0.35.0 --verify-tag --notes ${notes}`);
+      expect(r, notes).toMatchObject({ ...HELD, reason: expect.stringContaining('belongs in a file, with --notes-file') });
+    }
+  });
   it('one yes to "push the tag, publish a release" covers each step once', async () => {
     const c = chat(says(ASKED), owner('Yes'));
     for (const command of [TAG, RELEASE]) {

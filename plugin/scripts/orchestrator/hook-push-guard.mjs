@@ -1137,8 +1137,8 @@ export function decideShell(p, ctx = {}) {
   // the same way. releaseAskable: a yes is all it misses (the held line says how to ask).
   let releaseAskable = false;
   let chatRule = 'push-questions';
-  const releaseYes = (release) => {
-    const yes = require('./lib/pushBatch.js').releaseYesCheck({ cfg: k, transcript: p.transcript ?? null, folderOf: () => c.dataFolder(), cwd, env: c.env, release, git: c.git, remoteTag: (name) => Q.remoteTag(k, name) });
+  const releaseYes = (release, folder) => {
+    const yes = require('./lib/pushBatch.js').releaseYesCheck({ cfg: k, transcript: p.transcript ?? null, folderOf: () => c.dataFolder(), cwd: folder ?? cwd, env: c.env, release, git: c.git, remoteTag: (name) => Q.remoteTag(k, name) });
     if (yes.ok) [chatLine, chatCommit, chatQuestion, chatRule] = [yes.line, yes.commit, 'Approval: this release writes to GitHub, and the use of the owner\'s answer could not be recorded.', 'gh-write'];
     else releaseAskable = yes.ask;
     return yes;
@@ -1207,6 +1207,7 @@ export function decideShell(p, ctx = {}) {
     tagAsk: k.push?.tagAsk !== false,
     tagWord: mainSession ? (tag, sha) => chatYes('tag', tag, sha, `a push of tag ${tag} needs your word, and the use of your answer could not be recorded`) : undefined,
     releaseYes: mainSession ? releaseYes : undefined,
+    mainCd: mainSession ? (line) => require('./lib/pushBatch.js').mainCdOf(line, (args) => c.git(cwd, args), tool === 'PowerShell') : undefined,
     // Q-U2 (push.otherBranches, "ask" by default): the main session's plain push of another branch asks; "deny" denies.
     otherBranches: k.push?.otherBranches === 'deny' ? 'deny' : 'ask',
     secretQuestion: (src, remote) => Q.secretQuestion(cwd, k, k.baseBranch, src, secretChat(remote === (k.remote || 'origin'))),

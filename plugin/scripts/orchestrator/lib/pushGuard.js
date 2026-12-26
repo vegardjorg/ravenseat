@@ -428,7 +428,7 @@ const RELEASE_BOOL = new Set(['verify-tag', 'latest', 'prerelease', 'draft']);
 function releaseCreateOf(command, { powershell = false } = {}) {
   const line = String(command ?? '').trim();
   if (!/^gh[ \t]+release[ \t]+create(?=[ \t]|$)/.test(line)) return null;
-  const notPlain = { why: 'only one plain `gh release create <tag> --verify-tag` counts, alone on its line, with no option but --title, --notes, --notes-file, --latest, --prerelease, --draft and --repo, each once' };
+  const notPlain = { why: 'only one plain `gh release create <tag> --verify-tag` counts, alone on its line or right after `cd <the main folder> &&`, with no option but --title, --notes, --notes-file, --latest, --prerelease, --draft and --repo, each once; notes with a backtick, a `$` or a quote in them belongs in a file, with --notes-file' };
   if (/(?![\n\t])\p{Cc}/u.test(line) || (powershell && /[\u2018-\u201f]/.test(line))) return notPlain;
   const text = line.replace(/[ \t]+2>&1$/, '');
   const one = powershell
@@ -463,10 +463,13 @@ function releaseCreateOf(command, { powershell = false } = {}) {
 /**
  * The gh-write finding for the main session's reading, or null. releaseYes (RELEASE-YES-1): context.releaseYes, asked only
  * about a line that is one plain release of one tag (releaseCreateOf) and that the reading sees as one gh command too.
+ * mainCd (context.mainCd): the reading of a cd into the main folder in front of it, as a tag push may have one.
  */
-function ghWriteFinding(command, read, { releaseYes = null, powershell = false } = {}) {
-  const release = releaseYes ? releaseCreateOf(command, { powershell }) : null;
-  const yes = release?.tag && read.commands.length === 1 && read.commands[0].word === 'gh' ? releaseYes(release) : { ok: false, why: release?.why ?? null };
+function ghWriteFinding(command, read, { releaseYes = null, mainCd = null, powershell = false } = {}) {
+  const cd = releaseYes && mainCd && /&&[ \t]*gh[ \t]+release[ \t]+create[ \t]/.test(command) ? mainCd(command) : null;
+  const release = releaseYes ? releaseCreateOf(cd?.rest ?? command, { powershell }) : null;
+  const seenAs = read.commands.map((c) => c.word).join(' ');
+  const yes = release?.tag && seenAs === (cd ? 'cd gh' : 'gh') ? releaseYes(release, cd?.folder ?? null) : { ok: false, why: release?.why ?? null };
   if (yes?.ok === true) return null;
   const why = yes?.why ? ` The owner's yes in the chat does not let it through as it stands: ${yes.why}.` : '';
   for (const c of read.commands) {
@@ -496,7 +499,7 @@ function ghWriteFinding(command, read, { releaseYes = null, powershell = false }
         decision: 'ask', rule: 'gh-write', approval: true,
         reason:
           'Approval: the line runs gh in a way the guard cannot read (a variable, Start-Process, xargs, npx …), so it may ' +
-          `write to GitHub with the owner's login. ${GH_ASK_TAIL}`,
+          `write to GitHub with the owner's login.${why} ${GH_ASK_TAIL}`,
       };
   }
   return null;
@@ -1787,8 +1790,11 @@ const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(
  *                                  overrideFinding; tipOf gives the short tip of a track branch for the reason),
  *   ownerPushQuestion?: () => string|null  push mode "owner": the question every plain push of baseBranch by the main
  *                                  session gets (lib/pushBatch.js ownerQuestion); an approval, see approvalAsk.forMode,
- *   releaseYes?: (release: object) => { ok: boolean, why?: string|null }  RELEASE-YES-1, main session only: does the owner's
- *                                  chat yes let this one `gh release create` through (lib/pushBatch.js releaseYesCheck)?
+ *   releaseYes?: (release: object, folder: string|null) => { ok: boolean, why?: string|null }  RELEASE-YES-1, main session
+ *                                  only: does the owner's chat yes let this one `gh release create` through (lib/pushBatch.js
+ *                                  releaseYesCheck)? folder: where it runs after a cd (null: where the session is)
+ *   mainCd?: (command: string) => { rest: string, folder: string }|null  the cd into the main folder in front of that line
+ *                                  (lib/pushBatch.js mainCdOf)
  *   agentNetwork?: 'deny'|'ask'|'off'  guards.agentNetwork: the network guard for guarded agents (default deny; the
  *                                  node_modules write stays denied),
  *   unreadPush?: 'ask'|'off'        push.unreadAsk: a push the guard cannot read asks the main session (default) or
@@ -2272,7 +2278,7 @@ function assess(command, context = {}) {
   // approvals.ask says; dontAsk and bypassPermissions still turn the ask into a deny (approvalAsk.forMode).
   // V1 (P0-3): an unguarded subagent's too.
   if (!guarded) {
-    const ghWrite = ghWriteFinding(command, read, { releaseYes: mainOnly && typeof context.releaseYes === 'function' ? context.releaseYes : null, powershell: readOpts.powershell });
+    const ghWrite = ghWriteFinding(command, read, { releaseYes: mainOnly && typeof context.releaseYes === 'function' ? context.releaseYes : null, mainCd: context.mainCd, powershell: readOpts.powershell });
     if (ghWrite) findings.push(ghWrite);
   }
   // The later steps run while nothing is denied; an ask before them shares their dialog.
