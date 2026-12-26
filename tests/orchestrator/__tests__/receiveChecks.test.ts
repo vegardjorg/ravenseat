@@ -333,12 +333,9 @@ describe('receive: a red from load, not code, on the same tip (FR-112)', () => {
     expect(p.find().gate_check).toMatchObject({ ok: false });
   }, 240_000);
 
-  it('a rerun of the files that is red again stays red', () => {
-    const { p, second } = twoReceives({ main: ['lib/a.test.ts', 'lib/b.test.ts'], files: [false] });
-    expect(second.out).toMatch(/Not load: .*the rerun of only those files was not green/);
-    expect(p.find().gate_check).toMatchObject({ ok: false });
-  }, 240_000);
-
+  // A rerun that is red again takes the same branch in receiveChecks.mjs loadRed as the unclean one below (fileOutcome
+  // not ok: "Not load: ..., but the rerun ... was not green", the red stands); fileOutcome's red-again verdict is
+  // proven in trackFlaky.test.ts ('red again names every red file'), so it has no receive pair of its own (TEST-TRIM-2).
   it('a green rerun that leaves the tree unclean stays red', () => {
     const { p, second } = twoReceives({ main: ['lib/a.test.ts', 'lib/b.test.ts'], files: [false, false, true], dirty: true });
     expect(second.out).toMatch(/Not load: .*the rerun of only those files was not green \(.*uncommitted/);
@@ -654,7 +651,8 @@ describe('a failed git call is never read as no changes (FAULT-MERGE-1)', () => 
 
   it.each([
     ['the files that must stay out of git', / diff --name-only --diff-filter=ACMR refs\/heads\/develop\.\.\.\w+ --$/, 'git diff --name-only ', []],
-    ['the focus markers', / diff develop\.\.\.\w+$/, 'git diff develop...', []],
+    // mergeChecks.mjs stops on a failed focus diff before it reads --allow-focus, so the row with the flag covers the one
+    // without it (TEST-TRIM-2).
     ['the focus markers, also with --allow-focus', / diff develop\.\.\.\w+$/, 'git diff develop...', ['--allow-focus']],
   ] as [string, RegExp, string, string[]][])('merge stops before git merge when the diff fails: %s', (_what, args, named, flags) => {
     const p = project({ status: 'review' }, { gates: { quick: [OK_GATE] } });
