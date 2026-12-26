@@ -53,6 +53,7 @@ ravenseat inspection snooze <ID>    # holds an inspection entry (default 14 days
 ravenseat guards                    # the guard registry (a tracked file) with "caught N times since built"
 ravenseat guards add --from-task <ID> --kind gate --explain "..."   # records a guard (kinds: gate, instruction, review, none)
 ravenseat guards add --kind gate --title "..." --explain "..." --class <failure class> --area <path>   # a guard against a failure class in one area (--area '*': the whole project)
+ravenseat guards prove <G-ID>       # breaks a gate guard's code in a throwaway copy and says if the guard catches it (--budget <seconds>, --json)
 ravenseat guards retire <G-ID>      # marks a guard retired; the entry stays
 ravenseat kickstart                 # which checks the project has and one next step, in plain words; changes nothing
 ravenseat kickstart gates --apply   # sets the checks your project already has as gates
@@ -100,12 +101,14 @@ ravenseat follow                    # follow-up entries
 ravenseat handover show             # the owner's rules and notes (handover.json)
 ravenseat handover rule "<text>"    # an owner instruction to remember after compaction
 ravenseat handover note "<text>" --until <date>  # a short-lived item the queue cannot show
-ravenseat help                      # all commands
+ravenseat help                      # the short list: the commands you use most, in groups
+ravenseat help all                  # every command
+ravenseat help <command>            # one command in full
 ravenseat --version                 # the plugin's version
 ```
 
 Skills: `/ravenseat:queue`, `/ravenseat:decide`, `/ravenseat:board`, `/ravenseat:setup`, `/ravenseat:add-to-queue`, `/ravenseat:plans`, `/ravenseat:pick`,
-`/ravenseat:review`, `/ravenseat:ask`, `/ravenseat:parallel-wave`, `/ravenseat:kickstart`, `/ravenseat:add-helper` and `/ravenseat:start` ([daily use](guide.md#daily-use)).
+`/ravenseat:review`, `/ravenseat:ask`, `/ravenseat:parallel-wave`, `/ravenseat:kickstart`, `/ravenseat:tune`, `/ravenseat:add-helper` and `/ravenseat:start` ([daily use](guide.md#daily-use)).
 
-Every change the board makes to the queue has a command: see [CLI parity](cli-parity.md). The full command and
+Which command does the same as a board action: see [CLI parity](cli-parity.md). The full command and
 configuration reference is in the [queue reference](queue.md).

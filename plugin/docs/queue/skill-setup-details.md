@@ -223,7 +223,8 @@ update. Without it a setup done here in the chat is not recorded.
 
 - `/ravenseat:queue` runs this chat as the orchestrator; `/ravenseat:add-to-queue` turns a request into queue tasks; `/ravenseat:plans`
   is plan work; `/ravenseat:pick` does one task by hand.
-- `/ravenseat:board` starts the board and gives the link; `ravenseat help` lists every command.
+- `/ravenseat:board` starts the board and gives the link; `ravenseat help` is the short list, `ravenseat help all`
+  every command and `ravenseat help <command>` one command in full.
 - `ravenseat doctor` checks the setup and the project's safety baseline any time.
 
 End with these three short lines, the answers that work in the chat:
