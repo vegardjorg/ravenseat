@@ -485,6 +485,13 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
     expect(readFileSync(recordFile(), 'utf8')).toBe(old);
   });
 
+  // setup --upgrade calls setupProject with update and records last: a record midway would hide an upgrade that then failed.
+  it('update without a record writes none', () => {
+    const log = setupProject({ target, update: true });
+    expect(existsSync(recordFile())).toBe(false);
+    expect(log.notes.join(' | ')).not.toContain('setup record:');
+  });
+
   it('a new --data-folder gets the record, and --dry names that folder', () => {
     const note = 'setup record: plugin ' + version() + ' (.ravenseat/data/setup.json)';
     expect(setupProject({ target, dataFolder: '.ravenseat/data', dry: true }).notes).toContain(note);
@@ -496,8 +503,9 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
   it('the copied CLAUDE.queue.md holds no plugin variable and no plugin path', () => {
     setupProject({ target });
     const copy = readFileSync(join(target, 'CLAUDE.queue.md'), 'utf8');
-    expect(copy).not.toMatch(/PLUGIN_ROOT|\$\{/);
-    expect(copy).not.toMatch(/plugins[\\/]cache|[\\/]\d+\.\d+\.\d+[\\/]/);
+    // Only plugin variables and plugin paths: a shell example with its own ${VAR} or version folder is fine.
+    expect(copy).not.toMatch(/PLUGIN_ROOT|CLAUDE_PLUGIN_/);
+    expect(copy).not.toMatch(/plugins[\\/]cache|ravenseat[\\/]\d+\.\d+\.\d+/i);
     expect(copy.split('\\').join('/')).not.toContain(PLUGIN_ROOT.split('\\').join('/'));
   });
 
