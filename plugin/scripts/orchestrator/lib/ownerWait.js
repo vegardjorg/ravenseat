@@ -479,14 +479,16 @@ function decideLine(queue, { reminder = 'ladder', now = Date.now(), quiet = null
 /**
  * May the reminder offer "as recommended" for this card? Only when cli/decide.mjs bulkPlan takes it (the same rules: a
  * recommended option that is Seen, or whose command is an owner answer with no text to fill in, and no line queued in away
- * mode), and nothing it does is left unsaid here: a file grant or a one-way door is shown by `ravenseat decide` only.
+ * mode), and nothing it does is left unsaid here: a file grant or a one-way door, also when only a reviewer calls it one
+ * (queueDecisions.js dangerView), is shown by `ravenseat decide` only.
  */
 function bulkOk(x, items, queue) {
   const DEC = require('./queueDecisions.js');
   const id = String(x.id);
   if (DEC.bulkCard(items, x.id).card !== x) return false; // two cards on one id: only one of them would be answered
   if (/^ask-\d+$/.test(id) || (x.options ?? []).some((o) => String(o.label ?? '').trim().startsWith('Run it'))) return false;
-  if (x.danger?.oneWay || (x.verb === 'decide' && require('./questionActions.js').grantInfoLine(queue.question?.[id]))) return false;
+  const oneWay = x.danger?.oneWay || (x.danger?.disagree ?? []).some((d) => /\bdoor one-way\b/.test(d));
+  if (oneWay || (x.verb === 'decide' && require('./questionActions.js').grantInfoLine(queue.question?.[id]))) return false;
   const o = (x.options ?? []).find((op) => op.recommended);
   if (!o) return false;
   if (o.action?.type === 'keep') return require('./decideSeen.js').seenable(x);
@@ -771,6 +773,7 @@ module.exports = {
   forgetQuiet,
   hookQuietSession,
   decideLine,
+  bulkOk,
   HELPER_RUN_ENV,
   isHelperRun,
   inTrackSession,

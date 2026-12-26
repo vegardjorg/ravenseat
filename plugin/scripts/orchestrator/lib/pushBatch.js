@@ -1158,7 +1158,7 @@ function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), c
   const at = Date.parse(word.at ?? '');
   if (!Number.isFinite(at) || now - at > CHAT_WORD_MAX_MS) return { skip: false, why: 'your "push" is over 24 h old or has no readable time' };
   if (mark === CHAT_WORD_BAD_MARK || (mark !== null && !isObject(mark))) return { skip: false, why: 'the record of your "push" cannot be read' };
-  if (mark?.spent === true && mark.spentBy === 'tag') return { skip: false, why: 'your "push" was the answer that let a tag through, so it counts for no other push' };
+  if (mark?.spent === true && mark.spentBy === 'tag') return { skip: false, why: 'your "push" was the answer that let a tag through, and no earlier "push" counts after it: this push needs a new "push"' };
   if (spent.has(word.key) || mark?.spent === true) return { skip: false, why: 'your "push" is spent (CI went green on a tip it pushed)' };
   if (mark) {
     if (ci(mark) === 'green') return { skip: false, spend: word.key, why: 'your "push" is spent: CI is green on a tip it pushed' };
@@ -1643,9 +1643,14 @@ function namesPush(words, { kind, name, base, remote, tip }) {
 /**
  * REVIEW-2612-REST-2: do these words name the base as something to push itself ("push main and tag v1", "push tag v1 and
  * main"), not as a place ("push tag v1 on main")? Each word becomes one letter (x: any other word), and between the push
- * verb and the base only the tag and an "and" may stand; after it the text ends or goes on with "and". Else false. Pure.
+ * verb and the base only the tag and an "and" may stand; after it the text ends ("now" and "please" may close it) or goes
+ * on with "and". The push opens the text or a new step in it: "tag v1 for the push of main" is no push of main. Else
+ * false. Pure.
  */
-function pushesBase(words, { name, base, remote }) {
+function pushesBase(all, { name, base, remote }) {
+  const low = all.join(' ').toLowerCase();
+  const opened = low.match(ASK_OPENING) ?? low.match(ORDER_OPENING);
+  const words = all.slice(opened ? opened[0].trim().split(' ').length : 0);
   const letter = (w) => {
     const l = w.toLowerCase();
     if (w === name) return 'N';
@@ -1654,9 +1659,11 @@ function pushesBase(words, { name, base, remote }) {
     if (TAG_WORDS.has(l)) return 'T';
     if (BRANCH_WORDS.has(l)) return 'R';
     if (COMMIT_NAME.test(w)) return 'S';
+    if (['now', 'nå', 'please', 'takk', 'thanks'].includes(l)) return 'W';
+    if (['go', 'ahead', 'run', 'git', 'kjør', 'kjøre'].includes(l)) return 'G';
     return { of: 'O', av: 'O', the: 'D', den: 'D', and: 'A', og: 'A', then: 'H', also: 'H', så: 'H', også: 'H', at: '@' }[l] ?? 'x';
   };
-  return /PO?(?:D?(?:TN?|N)(?:@S)?AH?P?)*D?BR?(?:@S)?(?:A|$)/.test(words.map(letter).join(''));
+  return /(?:(?:^|[AHWG])PO?|[TN]P)(?:D?(?:TN?|N)(?:@S)?AH?P?)*D?BR?(?:@S)?W*(?:A|$)/.test(words.map(letter).join(''));
 }
 
 /** The push question an assistant text asks when it names exactly this push (namesPush), else null. */

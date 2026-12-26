@@ -201,7 +201,7 @@ describe('acceptance 3: a yes to one question that names a push of main or batch
     for (const row of [owner('push'), owner('ja, push den'), { ...owner('push'), uuid: undefined }]) {
       const c = chat(says(ASKED), row);
       expect(await c.push(TAG)).toMatchObject(goesOn);
-      for (const command of [MAIN, BATCH]) expect(await c.push(command), command).toMatchObject({ decision: 'deny', reason: expect.stringContaining('let a tag through') });
+      for (const command of [MAIN, BATCH]) expect(await c.push(command), command).toMatchObject({ decision: 'deny', reason: expect.stringMatching(/let a tag through, and no earlier "push" counts after it: this push needs a new "push"/) });
       c.add(owner('push', 1));
       expect(await c.push(MAIN)).toMatchObject(goesOn);
     }
@@ -232,6 +232,9 @@ describe('acceptance 3: a yes to one question that names a push of main or batch
       ['Shall I push tag v0.35.0 and main?', 'push'], ['Did you mean push of main at abc1234 and tag v0.35.0?', 'push'], ['Skal jeg pushe main og taggen v0.35.0?', 'push'],
       ['Shall I create the tag v0.35.0, push the tag and then push origin/main?', 'push'],
       [ASKED, 'push main and tag v0.35.0'], [ASKED, 'push tag v0.35.0 and the main branch'],
+      // "now" and "please" at the end, and a push that opens a step of its own.
+      ...['Push tag v0.35.0 and main now?', 'Shall I push tag v0.35.0 and main now?', 'Shall I push main now and tag v0.35.0?', 'Skal jeg pushe taggen v0.35.0 og main nå, takk?', 'Go ahead and push tag v0.35.0 and main?', 'Shall I create the tag v0.35.0, push the tag and main?'].map((q): [string, string] => [q, 'push']),
+      [ASKED, 'push tag v0.35.0 and main now please'], [ASKED, 'yes please push tag v0.35.0 and main'],
     ];
     const places: [string, string][] = [
       ...['on main', 'at main', 'to main', 'for main', 'main', 'on origin/main', 'and publish the release on main'].map((w): [string, string] => [`Shall I push tag v0.35.0 ${w}?`, 'push']),
@@ -248,6 +251,14 @@ describe('acceptance 3: a yes to one question that names a push of main or batch
         expect(await c.push(TAG), `${question} ${answer}: tag`).toMatchObject(goesOn);
         expect(await c.push(MAIN), `${question} ${answer}: main`).toMatchObject(main);
       }
+    }
+  });
+  it('a tag "for the push of main" never keeps the word for main: that push is what the tag is for, not a step', async () => {
+    const rows = [...['Tag v0.35.0 for the push of main?', 'Shall I tag v0.35.0 for the push of main?', 'Shall I tag v0.35.0 for push of main now?'].map((q) => [q, 'push']), [ASKED, 'push tag v0.35.0 for the push of main']];
+    for (const [question, answer] of rows) {
+      const c = chat(says(question), owner(answer));
+      expect(await c.push(TAG), `${question} ${answer}: tag`).toMatchObject(goesOn);
+      expect(await c.push(MAIN), `${question} ${answer}: main`).toMatchObject({ decision: 'deny', reason: expect.stringContaining('let a tag through') });
     }
   });
   it('a "push" whose use cannot be written down holds the tag, and the answer is not used up by it', async () => {

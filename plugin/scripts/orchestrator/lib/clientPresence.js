@@ -35,9 +35,10 @@ function codexHooks({ env, home }) {
  * hook file back first (setupApply.js undoApply), so one that stopped halfway leaves these without the hooks.
  */
 function codexLeft({ env, home }) {
-  const dir = require('./clients/codex/setupApply.js').codexHome({ env, home });
-  if (fs.existsSync(path.join(dir, 'rules', 'ravenseat.rules'))) return true;
-  return ['AGENTS.md', 'AGENTS.override.md'].map((n) => path.join(dir, n)).some((f) => fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes('<!-- ravenseat:begin -->'));
+  const { codexHome, RULES, INSTRUCTIONS, BLOCK } = require('./clients/codex/setupApply.js');
+  const dir = codexHome({ env, home });
+  if (fs.existsSync(path.join(dir, ...RULES.file))) return true;
+  return Object.values(INSTRUCTIONS).map((n) => path.join(dir, n)).some((f) => fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes(BLOCK.begin));
 }
 
 /** Is Ravenseat's plugin, with its hook file, in one of the two folders the Antigravity setup installs to? */

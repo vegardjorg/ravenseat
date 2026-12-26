@@ -1,0 +1,1 @@
+Fixed: "push tag v1 and main now?" answered with "push" covers both, the reminder offers no "as recommended" when a reviewer calls the door one-way, and push-check in per-merge mode holds only the own commits the push itself holds.

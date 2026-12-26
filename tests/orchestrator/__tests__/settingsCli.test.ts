@@ -315,9 +315,13 @@ describe('ravenseat settings set: the weakening pattern', () => {
     const no = await ravenseat(['settings', 'set', 'push.mode', 'threshold', '--i-understand', '--by', 'owner']);
     expect(no.code).toBe(1);
     expect(no.err).toContain('--owner-said');
+    // What the change does is said both times: before the owner's line is asked for, and when it is written.
+    const changes = 'threshold: the orchestrator pushes by itself when the batch is ready.';
+    expect(no.err).toContain(changes);
     expect(fs.readFileSync(configFile(), 'utf8')).toBe(kept);
     const w = await ravenseat(['settings', 'set', 'push.mode', 'threshold', '--by', 'owner', '--owner-said', 'push when a batch is ready']);
     expect(w.code, w.err).toBe(0);
+    expect(w.out).toContain(changes);
     expect(logRows().filter((x) => x.event === 'setting-weakened')).toEqual([
       expect.objectContaining({ key: 'push.mode', to: 'threshold', by: 'owner', said: 'push when a batch is ready' }),
     ]);
@@ -625,10 +629,14 @@ describe('ravenseat settings advise (read only)', () => {
 
 describe('push.mode from an unknown value in the file (PUSH-AUTO-SETUP-1)', () => {
   it('needs the owner line too, and the row keeps it', async () => {
-    fs.writeFileSync(configFile(), '{\n  "mode": "full",\n  "push": { "mode": "bogus" }\n}\n');
-    expect((await ravenseat(['settings', 'set', 'push.mode', 'per-merge', '--by', 'owner'])).code).toBe(1);
+    fs.writeFileSync(configFile(), '{\n  "mode": "full",\n  "productionBranch": "main",\n  "push": { "mode": "bogus" }\n}\n');
+    const production = 'Your production branch is the base branch: every merge then goes straight to production.';
+    const no = await ravenseat(['settings', 'set', 'push.mode', 'per-merge', '--by', 'owner']);
+    expect(no.code).toBe(1);
+    expect(no.err).toContain(production);
     const r = await ravenseat(['settings', 'set', 'push.mode', 'per-merge', '--by', 'owner', '--owner-said', 'push after each merge']);
     expect(r.code, r.err).toBe(0);
+    expect(r.out).toContain(production);
     expect(logRows().filter((x) => x.event === 'setting-weakened')).toEqual([
       expect.objectContaining({ key: 'push.mode', to: 'per-merge', by: 'owner', said: 'push after each merge' }),
     ]);
