@@ -205,7 +205,7 @@ function ownerAddCommand(id, files, { cli = 'ravenseat' } = {}) {
  */
 function ownerAddQuestion(id, files) {
   const why = 'They are protected or a folder, so the task cannot add them itself, and the merge stops on them until it owns them.';
-  return `Ask the owner in chat: "May ${id} own ${files.join(', ')}? ${why} Recommend: yes, if the task needs them." After a yes, run the command`;
+  return `Ask the owner in chat: "May ${id} own ${files.join(', ')}? ${why} Recommend: yes, because the task needs them." After a yes, run the command`;
 }
 
 /**

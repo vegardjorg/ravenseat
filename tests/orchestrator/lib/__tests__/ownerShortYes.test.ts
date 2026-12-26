@@ -151,6 +151,35 @@ describe('what a short yes never passes', () => {
     for (const [q, call] of cases) expect(passes(chat(assistant(q), owner('som anbefalt')).run(call)), q).toBe(false);
   });
 
+  describe('an advice belongs to the question it stands after, up to the next one ("som anbefalt")', () => {
+    const [q1, q2] = [`1. May T-1 change ${HOOKS}?`, `2. May T-2 change ${GUARDS}?`];
+    const both = (text: string) => {
+      const o = chat(assistant(text), owner('som anbefalt'));
+      return [grant('T-1'), grant('T-2', GUARDS)].map((c) => passes(o.run(c)));
+    };
+    it('in its own paragraph or bullet after one question', () => {
+      for (const advice of ['\n\nRecommend: yes.', '\n\n- Rec: yes', '\n- Rec: yes', '\n\nIt is one line.\n\nRecommend: yes.'])
+        expect(passes(chat(assistant(`May T-1 change ${HOOKS}?${advice}`), owner('som anbefalt')).run(grant('T-1'))), advice).toBe(true);
+    });
+    it('each numbered question takes the advice before the next number', () => {
+      expect(both(`${q1}\n\nRec: yes.\n\n${q2}\n\nRec: no.`)).toEqual([true, false]);
+      expect(both(`${q1}\n\nRec: no.\n\n${q2}\n\nRec: yes.`)).toEqual([false, true]);
+    });
+    it('at the end, a plain yes is the last question\'s only, and "yes to all" or "to both" is everyone\'s', () => {
+      expect(both(`${q1}\n${q2}\n\nRecommend: yes.`)).toEqual([false, true]);
+      for (const all of ['all', 'both']) expect(both(`${q1}\n${q2}\n\nRecommend: yes to ${all}.`), all).toEqual([true, true]);
+    });
+    it('the house format, with a comma before because or fordi', () => {
+      for (const advice of ['Recommend: yes, because the fix is there.', 'Rec: ja, fordi feilen er der.'])
+        expect(passes(chat(assistant(`May T-1 change ${HOOKS}?\n\n${advice}`), owner('som anbefalt')).run(grant('T-1'))), advice).toBe(true);
+    });
+    it('the file question the product prints passes the command it is about', () => {
+      const [, question] = /chat: "(.+)" After a yes/.exec(OFA.ownerAddQuestion('T-1', [HOOKS])) ?? [];
+      expect(question).toContain('Recommend: yes, because the task needs them.');
+      expect(passes(chat(assistant(question), owner('som anbefalt')).run(grant('T-1')))).toBe(true);
+    });
+  });
+
   it.each(['ja', 'som anbefalt'])('three questions with one shared "Recommend: no to all" (%s)', (said) => {
     const o = chat(assistant(`1. May T-1 change ${HOOKS}?\n2. May T-2 change ${GUARDS}?\n3. Merge T-3 with --allow-guard?\n\nRecommend: no to all.`), owner(said));
     for (const c of [grant('T-1'), grant('T-2', GUARDS), mergeSaid('T-3', said)]) expect(passes(o.run(c)), c).toBe(false);

@@ -208,7 +208,8 @@ const noPaths = (t) => t.split(MARK).filter((_, i) => i % 2 === 0).join(' ').rep
 const NUMBERED = /^[ \t]*(?:[-*#]+[ \t]+)?(\d{1,2})[.):][ \t]+/;
 
 /**
- * The questions an assistant text ends with, each { n, text }: the last paragraph that asks and those right before it
+ * The questions an assistant text ends with, each { n, text, upToNext } (upToNext: with what follows it before the next
+ * question, where its advice may stand): the last paragraph that asks and those right before it
  * (as questionPart), a numbered list as one question per number, with every numbered question before it back to number 1.
  * Quotes, code blocks and block quotes are no question (ownWords).
  */
@@ -227,6 +228,12 @@ function askedItems(text) {
   const asks = (x) => hasQuestionMark(x.text);
   const last = items.filter(asks).pop();
   if (!last) return [];
+  // An advice belongs to the question it stands after, also in a paragraph of its own: up to the next question.
+  let of = null;
+  for (const x of items) {
+    if (asks(x)) (of = x).upToNext = x.text;
+    else if (of) of.upToNext += `\n${x.text}`;
+  }
   let first = last.p;
   while (items.some((x) => x.p === first - 1 && asks(x))) first -= 1;
   const out = items.filter((x) => x.p >= first && asks(x));
@@ -258,7 +265,7 @@ const advicesIn = (t) => [...noPaths(t).replace(/\*/g, '').replace(/\b(?:reply|s
  * answers the question itself, unless the advice starts with a no.
  */
 function adviceStops(item, asked, advised) {
-  const own = advicesIn(item.text);
+  const own = advicesIn(item.upToNext);
   const advice = own.length ? own : advicesIn(ownWords(asked));
   if (!advised) return advice.some((t) => /^(?:no|not|nei|ikke|wait|vent)\b/i.test(t));
   return !advice.length || !advice.map((t) => PLAIN_YES.exec(t)).every((m) => m && (own.length || m[1]));
