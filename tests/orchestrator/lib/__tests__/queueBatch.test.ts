@@ -1191,14 +1191,17 @@ describe('queue.mjs batch (against a copy of the queue)', () => {
     writeFileSync(file, JSON.stringify([up('VA-7', { batched: true, mission: src })]));
     const added = run(['add', '--file', file]);
     expect(added.code, added.error).toBe(0);
-    expect(added.out).toMatch(/^WARNING: VA-7: the mission has invisible or control characters: U\+202E \(bidi, line 3\)\./m);
+    expect(added.out).toMatch(/^WARNING: VA-7: \d+ warnings: .*the mission has invisible or control characters;/m);
+    const full = (id: string) => run(['add', '--warnings', id]).out;
+    noChar(full('VA-7'));
+    expect(full('VA-7')).toMatch(/^WARNING: VA-7: the mission has invisible or control characters: U\+202E \(bidi, line 3\)\./m);
     noChar(added.out);
     // An inline mission given as JSON: the JSON escape becomes the character, and add says so.
     writeFileSync(file, `[${JSON.stringify(up('VA-6', { batched: true, mission: 'x' })).replace('"mission":"x"', '"mission":"Strip \\u202E now"')}]`);
     const inline = run(['add', '--file', file]);
     expect(inline.code, inline.error).toBe(0);
-    expect(inline.out).toMatch(/^WARNING: VA-6: the mission has invisible or control characters: U\+202E \(bidi, line 1\)/m);
-    expect(inline.out).toContain('\\\\u202E in a JSON string');
+    expect(full('VA-6')).toMatch(/^WARNING: VA-6: the mission has invisible or control characters: U\+202E \(bidi, line 1\)/m);
+    expect(full('VA-6')).toContain('\\\\u202E in a JSON string');
     noChar(inline.out);
     // A clean add says nothing of the kind.
     writeFileSync(file, JSON.stringify([up('VA-5', { batched: true })]));

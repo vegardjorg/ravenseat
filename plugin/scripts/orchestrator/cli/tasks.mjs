@@ -29,7 +29,8 @@ import {
 } from './context.mjs';
 import { highestMigr, logTime } from './tracks.mjs';
 import { configSavedLine, guardWeakening, logWeakened } from './settings.mjs';
-import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
+import { linkProblems, linkProblemsJson, linkWarningLine, printLinkWarning } from './taskLinksCheck.mjs';
+import { rememberAdd, warningsAtAdd } from './taskEdit.mjs';
 import { notBuildingLines } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
 import { callerHints, expandOwnedGlobs, newPathsThatExist, ownTestFiles, takenIdHints } from './add.mjs';
@@ -232,12 +233,20 @@ export function cmdAdd() {
     console.log(rulesText(read().projects ?? {}));
     return;
   }
+  // ADD-ONE-LINE-1: the full text of the warnings an add said on one line for a task. Reads only.
+  if (a.includes('--warnings')) {
+    const id = val('--warnings');
+    if (!id || id.startsWith('--')) die('add --warnings requires a task id');
+    const kept = warningsAtAdd(id);
+    console.log(kept.length ? kept.join('\n') : `${id}: no warnings kept from an add (one warning alone is said in full there).`);
+    return;
+  }
   // A refusal that carries the rules once; a batch says plainly that none of its tasks was written.
   const refuse = (message, projects) => die(`${message}\n${rulesText(projects ?? {})}`);
   // Lite: `add "<title>" [--mission ...] [--priority N] [--files a,b] [--depends a,b] [--id X] [--by ...]` builds the task from the flags.
   const quickTitle = val('--title') ?? positional(1, [
     '--file', '--json', '--title', '--mission', '--priority', '--files', '--depends', '--id', '--by', '--plan', '--accept',
-    '--description', '--issue', '--risk-first', '--no-criteria-reason', '--model', '--effort', '--expect-changed', '--reason',
+    '--description', '--issue', '--risk-first', '--no-criteria-reason', '--model', '--effort', '--expect-changed', '--reason', '--warnings',
   ])[0];
   let source = val('--json');
   if (val('--file'))
@@ -637,8 +646,8 @@ export function cmdAdd() {
       changedBefore,
     };
   });
-  for (const l of fragLines) console.log(l);
-  for (const l of require('./lib/taskSize.js').addWarnings(newOnes)) console.log(l);
+  // The size in one advice per task: too large (split it), no size set, or below the floor (lib/taskSize.js).
+  const sizeLines = require('./lib/taskSize.js').addWarnings(newOnes, { lite: LITE, proposal: Boolean(track), missionOf: (n) => withMissionText(n).mission, ravenseat: CLI });
   if (fragMigrated)
     try {
       fs.writeFileSync(fragMarker, `${fragMigrated}\n`);
@@ -647,7 +656,9 @@ export function cmdAdd() {
     }
   const dropped = newOnes.map((n, i) => ({ id: n.id, fields: droppedAt[i] })).filter((d) => d.fields.length);
   if (dry) {
-    dryAddAnswer(added, storedOnes, newOnes, { track, json: a.includes('--answer-json'), dropped });
+    // A dry run is asked for its warnings, so they are said one by one and in full.
+    if (!a.includes('--answer-json')) for (const l of [...fragLines, ...sizeLines]) console.log(l);
+    dryAddAnswer(added, storedOnes, newOnes, { track, json: a.includes('--answer-json'), dropped, sizeLines });
     return;
   }
   // GRANT-FILTER-1: each automatic grant at add gets its time log row with the reasons (the remark is on the task).
@@ -705,7 +716,8 @@ export function cmdAdd() {
         ...(notBuilding.length ? { notBuilding } : {}),
         ...(largeBatch ? { largeBatch } : {}),
         ...(zoneNotes.length ? { zones: zoneNotes } : {}),
-        ...(addLines.length ? { addChecks: addLines } : {}),
+        ...(addLines.length || sizeLines.length ? { addChecks: [...sizeLines, ...addLines] } : {}),
+        ...(fragLines.length ? { changelog: fragLines } : {}),
         ...(parkWarnings.length ? { parkedDependency: parkWarnings } : {}),
         ...(ownedGlobs.notes.length ? { ownedGlobs: ownedGlobs.notes } : {}),
         ...(filesQuestions.length
@@ -728,68 +740,63 @@ export function cmdAdd() {
   }
   const waiting = added.result.filter((r) => r.status === 'waiting').map((r) => r.id);
   const proposed = added.result.filter((r) => r.status === 'proposed').map((r) => r.id);
-  if (waiting.length) console.log(`Added: ${waiting.join(', ')}`);
+  // A large batch without a plan entry is about the add as a whole, not a task: it goes on the line that names the tasks.
+  const batch = largeBatch ? `. ${largeBatch.replace(/^WARNING: l/, 'L')}` : '';
+  if (waiting.length) console.log(`Added: ${waiting.join(', ')}${batch}`);
   for (const m of missionMoved) console.log(missionMovedLine(m));
+  // ADD-ONE-LINE-1: every warning, note and hint about a task is collected here and said on one line per task below
+  // (lib/startChecks.js foldWarnings); what the add did (granted, moved, linked) is still said as it is.
+  const warned = [...fragLines, ...sizeLines, ...parkWarnings];
   for (const x of liteNotes) console.log(`Note: ${x}`);
-  for (const x of parkWarnings) console.log(x);
   for (const x of ownedGlobs.notes) console.log(`Note: ${x}`);
   for (const x of added.autoAccepted)
     console.log(`Auto-accepted ${x.id} by the owner's rules (${x.reason}); undo: ${CLI} proposals undo ${x.id}`);
   if (proposed.length)
     console.log(
-      `Added as proposed (not started until the orchestrator or the owner approves: ravenseat approve <id...>): ${proposed.join(', ')}`,
+      `Added as proposed (not started until the orchestrator or the owner approves: ravenseat approve <id...>): ${proposed.join(', ')}${waiting.length ? '' : batch}`,
     );
   const { withoutProject, withoutFeature } = added.missing;
   // A track may not run edit-many, so it is not told to. Neither field is required to run.
-  if (withoutProject.length || withoutFeature.length)
-    console.log(
-      `${track ? 'Note' : 'WARNING'}: ${[
-        withoutProject.length
-          ? `without project (ends up in ${L.WITHOUT_PROJECT}): ${withoutProject.join(', ')}`
-          : null,
-        withoutFeature.length ? `without feature: ${withoutFeature.join(', ')}` : null,
-      ]
-        .filter(Boolean)
-        .join(
-          '; ',
-        )}. ${track ? 'It runs without them, and the owner can add them later; nothing for you to do.' : 'Fix with ravenseat edit-many --file <json> ([{ "id": "...", "project": "...", "feature": "..." }]).'}`,
-    );
+  const missingLine = (ids) => {
+    const [noProject, noFeature] = [withoutProject, withoutFeature].map((list) => list.filter((id) => ids.includes(id)));
+    return `${track ? 'Note' : 'WARNING'}: ${[
+      noProject.length ? `without project (ends up in ${L.WITHOUT_PROJECT}): ${noProject.join(', ')}` : null,
+      noFeature.length ? `without feature: ${noFeature.join(', ')}` : null,
+    ]
+      .filter(Boolean)
+      .join(
+        '; ',
+      )}. ${track ? 'It runs without them, and the owner can add them later; nothing for you to do.' : 'Fix with ravenseat edit-many --file <json> ([{ "id": "...", "project": "...", "feature": "..." }]).'}`;
+  };
   // A field the queue does not read is kept without a word, so the task looks right and is not (test round 4: minutes).
   const WRONG_NAMES = { minutes: 'content_min', estimate: 'content_min', duration: 'content_min', priority: 'value', files: 'owned_files', depends: 'depends_on' };
   for (const n of newOnes)
     for (const [wrong, right] of Object.entries(WRONG_NAMES))
-      if (Object.hasOwn(n, wrong)) console.log(`WARNING: ${n.id}: the queue does not read "${wrong}"; the field is ${right}.`);
+      if (Object.hasOwn(n, wrong)) warned.push(`WARNING: ${n.id}: the queue does not read "${wrong}"; the field is ${right}.`);
   // Any other field no task has (lib/taskFields.js), with the nearest known one: `owns` for owned_files (live test).
   // PLAN-1: new_files is read here (lib/startChecks.js addCheckLines), so it is no unknown field whatever the list says.
-  for (const d of dropped) console.log(TF.droppedWarning(d.id, d.fields));
+  for (const d of dropped) warned.push(TF.droppedWarning(d.id, d.fields));
   for (const n of newOnes)
-    for (const u of TF.unknownFields(n, [...Object.keys(WRONG_NAMES), 'new_files'])) console.log(TF.unknownFieldWarning(n.id, u));
+    for (const u of TF.unknownFields(n, [...Object.keys(WRONG_NAMES), 'new_files'])) warned.push(TF.unknownFieldWarning(n.id, u));
   // CX-0a fix round 1 (L4): a client that only runs read-only here, given writing work (class K, D or D+).
-  for (const n of newOnes) {
-    const cw = TF.clientWarning(n);
-    if (cw) console.log(cw);
-  }
-  for (const n of newOnes) { const w = require('./lib/doneCheck.js').doneWhenWarning(n.id, n.done_when, { root: GIT_ROOT }); if (w) console.log(w); }
-  for (const line of descriptionWarning) console.log(line);
-  for (const line of notBuilding) console.log(line);
-  if (largeBatch) console.log(largeBatch);
-  for (const line of zoneNotes) console.log(line);
-  for (const line of addLines) console.log(line);
+  for (const n of newOnes) warned.push(TF.clientWarning(n));
+  for (const n of newOnes) warned.push(require('./lib/doneCheck.js').doneWhenWarning(n.id, n.done_when, { root: GIT_ROOT }));
+  warned.push(...descriptionWarning, ...notBuilding, ...zoneNotes, ...addLines);
   // Owning a protected path is what lets a change there past the merge guard, so it should not happen unnoticed.
   const protectedPaths = autoAcceptContext(read()).protectedPaths;
   for (const n of newOnes) {
     const owned = PR.ownsProtected(n, protectedPaths);
     if (owned)
-      console.log(
+      warned.push(
         `WARNING: ${n.id} owns the protected path ${owned}, so the merge guard will not stop its changes there. Remove it from the task's files unless that is what you want.`,
       );
     // The grant, refusal and NOTE lines for the named protected paths replace the protected-path WARNING (and PS-1
     // skips the named_protected files and the words that are no file).
     const fq = filesQuestions.find((x) => x.id === n.id);
-    if (fq) for (const l of filesGrantLines(fq)) console.log(l);
+    if (fq) warned.push(...filesGrantLines(fq));
     const named = fq ? null : PR.missionNamesProtected(n, protectedPaths);
     if (named)
-      console.log(
+      warned.push(
         `WARNING: ${n.id} names the protected path ${named} without owning it. If the task is to change it, add it with --files (ravenseat edit ${n.id} --files <files>): the agent will otherwise refuse, or the merge guard stops the change.`,
       );
     // The checks before a task starts (PS-1..3, lib/startChecks.js): named paths it does not own, empty ownership on
@@ -800,35 +807,43 @@ export function cmdAdd() {
     // shorter PS-2 line (lib/startChecks.js emptyOwnershipLine). Not for a track's proposal: the track cannot run the
     // `edit <id> --files` fix it names, and the orchestrator gets the PS-2 line at start and fill, like the lines above.
     const noFiles = track ? null : noOwnedFilesLine(n, protectedPaths);
-    if (noFiles) console.log(noFiles);
+    warned.push(noFiles);
+    // The size advice above stands for these two (sizeLines).
+    const sizeSaid = [sc().sizeNotSetLine(n, { ravenseat: CLI }), sc().tooBigLine(n, { ravenseat: CLI })];
     if (!track)
       for (const l of startCheckLines(n, { skip: [...(named ? [named] : []), ...(fq?.namedProtected ?? []), ...(fq?.words ?? [])] }))
-        if (!(noFiles && l.startsWith(`WARNING: ${n.id}: class `) && l.includes('with no owned_files'))) console.log(l);
+        if (!sizeSaid.includes(l) && !(noFiles && l.startsWith(`WARNING: ${n.id}: class `) && l.includes('with no owned_files'))) warned.push(l);
     // FEEDBACK #77: invisible or control characters in the mission (a bidi override the author meant as escape text),
     // one line naming the code points (lib/helperScan.js hiddenCharWarning). The mission file is read when it is one.
     // TASKQ-HINTS-1: an orchestrator-written guard task already got the same WARNING from addCheckLines (guardWordLine).
     {
       const mn = require('./missionText.js').mustNeverWarning(n, { gates: CONFIG.gates, protectedPaths });
-      if (mn && !addLines.some((l) => l.startsWith(`WARNING: ${n.id}: a guard task (`))) console.log(mn);
+      if (mn && !addLines.some((l) => l.startsWith(`WARNING: ${n.id}: a guard task (`))) warned.push(mn);
     }
     // TASKQ-HINTS-1: not in lite mode, and not for a mechanical add (lib/startChecks.js failurePathsWanted).
     if (!track && sc().failurePathsWanted(n, { lite: LITE }))
-      for (const l of require('./missionText.js').failurePathsCheck(n, readMission(n).text).lines) console.log(l);
-    const hidden = require('./lib/helperScan.js').hiddenCharWarning(n.id, readMission(n).text, 'mission');
-    if (hidden) console.log(hidden);
+      warned.push(...require('./missionText.js').failurePathsCheck(n, readMission(n).text).lines);
+    warned.push(require('./lib/helperScan.js').hiddenCharWarning(n.id, readMission(n).text, 'mission'));
   }
   // Better ownership from the start: files earlier tasks changed together with the new task's files (lib/ownershipHints.js).
-  {
-    const OH = require('./lib/ownershipHints.js');
-    const all = read().tasks ?? [];
-    for (const n of newOnes) for (const x of OH.hintLines(n, all, { ravenseat: CLI })) console.log(x);
-  }
+  const all = read().tasks ?? [];
+  for (const n of newOnes) warned.push(...require('./lib/ownershipHints.js').hintLines(n, all, { ravenseat: CLI }));
   // A track was just told it has nothing to do about the project; these are for whoever approves.
-  if (!track) for (const x of added.projectWarnings) console.log(`WARNING: ${x}`);
-  for (const x of added.planWarnings) console.log(`WARNING: ${x}`);
-  // ONE line for every link problem of every task just added (nothing when the links are fine).
-  printLinkWarning(links, 'added');
-  const linked =[...new Set(newOnes.map((n) => n?.plan).filter(Boolean))];
+  if (!track) warned.push(...added.projectWarnings.map((x) => `WARNING: ${x}`));
+  warned.push(...added.planWarnings.map((x) => `WARNING: ${x}`));
+  // Two warnings tasks can have in common: no project or feature, and a link problem.
+  const missingIds = newOnes.map((n) => n.id).filter((id) => withoutProject.includes(id) || withoutFeature.includes(id));
+  const folded = sc().foldWarnings(newOnes.map((n) => n.id), warned, {
+    shared: [
+      { ids: missingIds, line: missingLine },
+      { ids: links.filter((r) => r.problems.length).map((r) => r.id), line: (ids) => linkWarningLine(links.filter((r) => ids.includes(r.id)), 'added') },
+    ],
+    ownedOf: (id) => all.find((t) => t.id === id)?.owned_files ?? [],
+    ravenseat: CLI,
+  });
+  for (const l of folded.lines) console.log(l);
+  rememberAdd(all.filter((t) => newOnes.some((n) => n.id === t.id)), folded.full, { startSaid: !track });
+  const linked = [...new Set(newOnes.map((n) => n?.plan).filter(Boolean))];
   if (linked.length) console.log(`Linked to plan entry: ${linked.join(', ')} (in-queue automatically)`);
   if (added.phaseEnded.length)
     console.log(`Phase plan removed (has queue tasks now): ${added.phaseEnded.join(', ')}`);
@@ -846,9 +861,10 @@ export function cmdAdd() {
  * "Add to queue" shows it as the preview and sends `changed` (the queue's version it was built on) back as
  * --expect-changed when the owner confirms.
  */
-function dryAddAnswer(added, stored, newOnes, { track, json, dropped = [] }) {
+function dryAddAnswer(added, stored, newOnes, { track, json, dropped = [], sizeLines = [] }) {
   const links = linkProblems(newOnes);
   const warnings = [
+    ...(json ? sizeLines : []), // as text they are said before this
     ...dropped.map((d) => require('./lib/taskFields.js').droppedWarning(d.id, d.fields)),
     ...(track ? [] : added.projectWarnings),
     ...added.planWarnings,
@@ -1061,7 +1077,7 @@ function addCheckAfter(newOnes, baseFiles) {
     for (const n of newOnes) {
       if (!n || typeof n !== 'object') continue;
       const stored = tasks.find((x) => x.id === n.id) ?? n;
-      out.push(...sc().addCheckLines(withMissionText({ ...stored, mission: n.mission }), { config: CONFIG, baseFiles, tasks, rank, lite: LM.isLite(CONFIG), ravenseat: CLI }).lines);
+      out.push(...sc().addCheckLines(withMissionText({ ...stored, mission: n.mission }), { config: CONFIG, baseFiles, tasks, rank, lite: LM.isLite(CONFIG), size: false, ravenseat: CLI }).lines);
     }
     return out;
   } catch {

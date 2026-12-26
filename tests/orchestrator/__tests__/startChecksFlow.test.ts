@@ -93,14 +93,54 @@ describe('the checks before a task starts, at add and start', () => {
     const p = setup();
     const r = p.run('add', '--json', JSON.stringify(dTask()));
     expect(r.code, r.error).toBe(0);
-    expect(r.out).toContain('WARNING: D1: the mission names paths the task does not own, share or read: lib/store.js, src/widgets/, README.md.');
-    expect(r.out).not.toContain('example.com');
-    expect(r.out).toContain('WARNING: D1: class D with no owned_files');
-    expect(r.out).toContain('WARNING: D1: class D without content_min (size not set)');
-    // TASKQ-MISSION-1: no "Failure paths" section is its own line (the tests below set one, so it stays out of theirs).
-    expect(r.out).toContain('WARNING: D1: FP1 class D mission has no "Failure paths" section');
+    // ADD-ONE-LINE-1: one line for the task, and each warning in full with add --warnings.
+    expect(r.out.split('\n').filter((l) => /^(WARNING|NOTE)/.test(l)), r.out).toEqual([expect.stringMatching(/^WARNING: D1: \d+ warnings: .*class D with no owned_files.*In full: .*add --warnings D1$/)]);
+    const w = p.run('add', '--warnings', 'D1');
+    expect(w.code, w.error).toBe(0);
+    expect(w.out).toContain('WARNING: D1: the mission names paths the task does not own, share or read: lib/store.js, src/widgets/, README.md.');
+    expect(w.out).not.toContain('example.com');
+    expect(w.out).toContain('WARNING: D1: class D with no owned_files');
+    expect(w.out).toContain('WARNING: D1: class D without content_min (size not set)');
+    // TASKQ-MISSION-1: no "Failure paths" section is its own warning (the tests below set one, so it stays out of theirs).
+    expect(w.out).toContain('WARNING: D1: FP1 class D mission has no "Failure paths" section');
+    expect(w.out).toContain('without feature: D1');
     const t = p.tasks().find((x) => x.id === 'D1')!;
     expect(t.content_min).toBeNull();
+  });
+
+  it('a K task of 40 minutes with value 8 is refused, and a D+ task of 60 minutes is added and named as too large', () => {
+    const p = setup();
+    const small = { id: 'K9', title: 'A small task', domain: 'docs', class: 'K', value: 8, content_min: 40, mission: 'Edit README.md.', owned_files: ['README.md'] };
+    const no = p.run('add', '--json', JSON.stringify(small));
+    expect(no.code).not.toBe(0);
+    expect(no.error + no.out).toMatch(/K9: small task \(40 min, below 90 for K\): .*"batched": true/);
+    const yes = p.run('add', '--json', JSON.stringify([{ ...small, own_track: 'the release waits for it' }, dTask({ class: 'D+', value: 8, content_min: 60 })]));
+    expect(yes.code, yes.error).toBe(0);
+    expect(p.tasks().map((x) => x.id)).toEqual(['K9', 'D1']);
+    expect(yes.out).toMatch(/^WARNING: D1: \d+ warnings: .*too large for D\+ \(content_min 60, the class takes up to 30\)/m);
+  });
+
+  it('fill right after add prints none of its warnings again, and prints them when the task has changed since', () => {
+    const p = setup();
+    const add = p.run('add', '--json', JSON.stringify([1, 2, 3, 4, 5, 6].map((n) => dTask({ id: `D${n}` }))));
+    expect(add.code, add.error).toBe(0);
+    expect(add.out.split('\n').filter((l) => /warning|^NOTE|HINT/i.test(l)), add.out).toHaveLength(6);
+    expect(p.run('edit', 'D2', '--json', '{"title":"Another title"}').code).toBe(0);
+    const r = p.run('fill', '--ids', 'D1,D2', '--force', '--scratchpad', p.tmp);
+    expect(r.code, r.error).toBe(0);
+    expect(p.tasks().slice(0, 2).map((x) => x.status), r.out).toEqual(['running', 'running']);
+    expect(r.out).not.toContain('WARNING: D1:');
+    expect(r.out).toContain('WARNING: D2: class D with no owned_files');
+  });
+
+  it('a mission with the word Docs gives no path hint; a path in it still does', () => {
+    const p = setup();
+    fs.mkdirSync(path.join(p.repo, 'Docs'));
+    const k = (id: string, mission: string) => ({ id, title: 'Write', domain: 'docs', class: 'K', value: 5, content_min: 90, feature: 'f', mission: mission + FP_NONE, owned_files: ['src/widgets/a.ts'] });
+    const r = p.run('add', '--json', JSON.stringify(k('K1', 'Docs and src need an update.')));
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).not.toContain('the mission names');
+    expect(p.run('add', '--json', JSON.stringify(k('K2', 'Docs need an update, see lib/planGate.js.'))).out).toMatch(/the mission names a path the task does not own, share or read/);
   });
 
   it('a task that owns what its mission names gets no path line', () => {
@@ -117,7 +157,7 @@ describe('the checks before a task starts, at add and start', () => {
     const owned = { mission: dTask().mission + FP_NONE, owned_files: ['lib/store.js', 'src/widgets/'], new_files: ['lib/store.js'], reads: ['README.md'], content_min: 40 };
     const r = p.run('add', '--json', JSON.stringify(dTask(owned)));
     expect(r.code, r.error).toBe(0);
-    expect(r.out).toContain('WARNING: D1: class D with no acceptance and no done_when');
+    expect(r.out).toContain('WARNING: D1: 2 warnings: class D with no acceptance and no done_when; without feature.');
     const s = p.run('start', 'D1', '--force');
     expect(s.code, s.error).toBe(0);
     expect(s.out).toContain('WARNING: D1: class D with no acceptance and no done_when');
@@ -132,7 +172,7 @@ describe('the checks before a task starts, at add and start', () => {
     const p = setup();
     const r = p.run('add', '--json', JSON.stringify(dTask({ owned_files: ['lib/store.js', 'src/widgets/'], reads: ['README.md'], content_min: 240, done_when: 'node -v' })));
     expect(r.code, r.error).toBe(0);
-    expect(r.out).toContain('WARNING: D1: content_min 240 is over the 180-minute task size');
+    expect(r.out).toContain('too large for D (content_min 240, the class takes up to 50)');
     expect(p.tasks()[0].content_min).toBe(240);
   });
 

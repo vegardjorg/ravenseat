@@ -204,9 +204,12 @@ export function missionLinkLines(tasks) {
 export const linkProblemsJson = (rows) =>
   rows.filter((r) => r.problems.length).map((r) => ({ id: r.id, problems: r.problems }));
 
+/** The ONE WARNING line for the rows, or null when no task has a problem. */
+export const linkWarningLine = (rows, verb) => TL.warningLine(rows, { verb, cli: CLI });
+
 /** Prints the ONE WARNING line for the rows (nothing when no task has a problem). */
 export function printLinkWarning(rows, verb) {
-  const line = TL.warningLine(rows, { verb, cli: CLI });
+  const line = linkWarningLine(rows, verb);
   if (line) console.log(line);
 }
 

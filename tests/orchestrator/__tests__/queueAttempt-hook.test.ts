@@ -153,7 +153,8 @@ describe('ravenseat add: owning a protected path', () => {
     const p = project([task('A')]);
     const r = p.run(['add', '--json', JSON.stringify({ ...task('B'), owned_files: ['.claude/settings.json'] })]);
     expect(r.code, r.error).toBe(0);
-    expect(r.out).toContain('WARNING: B owns the protected path .claude/settings.json');
+    expect(r.out).toMatch(/^WARNING: B: \d+ warnings: .*owns the protected path/m);
+    expect(p.run(['add', '--warnings', 'B']).out).toContain('WARNING: B owns the protected path .claude/settings.json');
     expect(p.find('B')).toBeTruthy();
     const plain = p.run(['add', '--json', JSON.stringify({ ...task('C'), owned_files: ['src/c.ts'] })]);
     expect(plain.out).not.toContain('protected path');

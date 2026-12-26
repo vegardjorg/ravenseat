@@ -56,9 +56,12 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
    - **U** (investigation), weight 0.6: about 60 min.
    - Keep apart: K and D; tasks with different owner questions; unrelated hotspot files. Parallelism before cohesion.
    - **Small-task guard (`add` enforces it):** 10 min or less: not in the queue; ask the owner "fix now
-     (recommended) or batch queue?". Over 10 min but under the lower target for the class and value 7 or less:
-     batch queue (`"batched": true`). Unsure value: ask with a recommended value. Deliberate own track:
+     (recommended) or batch queue?". Over 10 min but under the lower target for the class, at any
+     value: batch queue (`"batched": true`). Unsure value: ask with a recommended value. Deliberate own track:
      `"own_track": "<reason>"`. Not for D+, for tasks others depend on, or for tasks with open owner questions.
+   - **Too large (`add` says so, never refuses):** over the upper target for the class (K 120, D 50, D+ 30, U 75), or
+     7 owned files or more: split it.
+   - **Warnings:** `add` gives one line per task, the files to add first. `ravenseat add --warnings <id>` prints each in full.
    `content_min` = the time the content would take as a K track (estimate = content_min × weight).
 2. **Write one self-contained track description per track** to `<dataFolder>/mission/<id>.md`: what and why, "Read
    also" (exact repo-relative paths, one per line, with `:line`, `:a-b` or `§ N` when only part matters; no globs or

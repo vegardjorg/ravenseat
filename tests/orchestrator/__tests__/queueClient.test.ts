@@ -157,9 +157,10 @@ describe('the client field at add, edit and info', () => {
     const WARN = /WARNING: W1: client codex only runs read-only here, and class K is writing work/;
     const a = p.run('add', '--approved', '--json', JSON.stringify(task('W1', { client: 'codex' })));
     expect(a.code, a.error).toBe(0);
-    expect(a.out).toMatch(WARN);
+    expect(a.out).toMatch(/^WARNING: W1: .*client codex only runs read-only here/m);
+    expect(p.run('add', '--warnings', 'W1').out).toMatch(WARN);
     expect(p.taskOf('W1').client).toBe('codex');
-    const u = p.run('add', '--approved', '--json', JSON.stringify(task('W2', { client: 'codex', class: 'U', content_min: 30 })));
+    const u = p.run('add', '--approved', '--json', JSON.stringify(task('W2', { client: 'codex', class: 'U', content_min: 60 })));
     expect(u.out).not.toMatch(/only runs read-only/);
     expect(p.run('edit', 'W1', '--json', JSON.stringify({ class: 'U' })).out).not.toMatch(/only runs read-only/);
     expect(p.run('edit', 'W1', '--json', JSON.stringify({ class: 'K' })).out).toMatch(WARN);
@@ -525,7 +526,7 @@ require('module').syncBuiltinESMExports();
 describe('fill launches a ready codex U task through its client when clients.codex.autoLaunch is on', () => {
   const launchSetup = (launch: string[]) => {
     const p = setup({ tracks: { launchPrepareWorktree: false }, clients: { codex: { autoLaunch: true, launch } } });
-    const r = p.run('add', '--approved', '--json', JSON.stringify({ tasks: [task('CX1', { client: 'codex', class: 'U', content_min: 30, value: 10 }), task('CL1')] }));
+    const r = p.run('add', '--approved', '--json', JSON.stringify({ tasks: [task('CX1', { client: 'codex', class: 'U', content_min: 60, value: 10 }), task('CL1')] }));
     expect(r.code, r.error + r.out).toBe(0);
     return p;
   };

@@ -105,7 +105,7 @@ const {
   EXIT_DRAIN, drainOf, drainLine, drainGuard, fixesRedBase, MERGE_HOLD_MS, mergeHoldOf, mergeHoldLine, mergeHoldGuard,
 } = require('./logic/guards.js');
 const {
-  BATCH_MEASURE, batchedError, SMALL_FIX_MIN, SMALL_LOW_VALUE, smallTaskError, batchGroups, batchId, batchSuggestion,
+  BATCH_MEASURE, batchedError, SMALL_FIX_MIN, smallTaskError, batchGroups, batchId, batchSuggestion,
   batchPack, batchMissionText,
 } = require('./logic/batch.js');
 const {
@@ -422,7 +422,6 @@ module.exports = {
   batchedError,
   smallTaskError,
   SMALL_FIX_MIN,
-  SMALL_LOW_VALUE,
   batchGroups,
   batchSuggestion,
   batchPack,

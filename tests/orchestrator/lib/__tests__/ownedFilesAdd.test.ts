@@ -393,9 +393,11 @@ describe('queue.mjs (a temporary queue)', () => {
     const t = { ...task('N-1', 'waiting'), mission: 'Change plugin/scripts/orchestrator/cli/x.mjs and src/y.js.' };
     const r = p.ravenseat(['add', '--json', JSON.stringify({ tasks: [t] })]);
     expect(r.code, r.out).toBe(0);
-    expect(r.out).toMatch(/WARNING: N-1: class K with no owned_files\. After the start/);
-    expect(r.out).toContain('edit N-1 --files plugin/scripts/orchestrator/cli/x.mjs');
-    expect(r.out).not.toMatch(/N-1: class K with no owned_files: nothing is promised/);
+    expect(r.out).toMatch(/^WARNING: N-1: \d+ warnings: .*class K with no owned_files;/m);
+    const full = p.ravenseat(['add', '--warnings', 'N-1']).out;
+    expect(full).toMatch(/WARNING: N-1: class K with no owned_files\. After the start/);
+    expect(full).toContain('edit N-1 --files plugin/scripts/orchestrator/cli/x.mjs');
+    expect(full).not.toMatch(/N-1: class K with no owned_files: nothing is promised/);
   });
 
   it('add grants no named file to a task that hands in a report, whatever its class (DELIVERY-KIND-1)', () => {
@@ -426,7 +428,8 @@ describe('queue.mjs (a temporary queue)', () => {
     const r = p.ravenseat(['add', '--approved', '--json', JSON.stringify({ tasks: [task('N-1', 'waiting', { owned_files: ['src/report.js', 'src/invoice.js'] })] })]);
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain('AUTO-GRANT: N-1 also owns the test file(s) of its source files: src/report.test.js (no other active task owns them)');
-    expect(r.out).toMatch(/NOTE: N-1: owns source file\(s\) whose test file on the base branch it does not own: src\/invoice\.js -> src\/invoice\.test\.js/);
+    expect(r.out).toMatch(/^WARNING: N-1: \d+ warnings: files to add if the track changes them: \S.* edit N-1 --add-files src\/invoice\.test\.js;/m);
+    expect(p.ravenseat(['add', '--warnings', 'N-1']).out).toMatch(/NOTE: N-1: owns source file\(s\) whose test file on the base branch it does not own: src\/invoice\.js -> src\/invoice\.test\.js/);
     const o = p.read().tasks.find((x) => x.id === 'N-1')!;
     expect(o.owned_files).toEqual(['src/report.js', 'src/invoice.js', 'src/report.test.js']);
     expect(OFA.grantedOf(o)).toEqual([{ path: 'src/report.test.js', reason: 'follow-on-test: the test of the owned file src/report.js' }]);

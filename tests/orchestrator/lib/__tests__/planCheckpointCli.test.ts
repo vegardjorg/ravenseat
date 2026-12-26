@@ -147,7 +147,9 @@ describe('staged queueing and the large batch line in the CLI', () => {
   it('add: 5 unplanned tasks warn once, 4 do not, with a plan do not (add.largeBatchWarn is gone)', () => {
     const five = run(['add', '--file', file('five.json', ['A1', 'A2', 'A3', 'A4', 'A5'].map((id) => task(id)))]);
     expect(five.code, five.error).toBe(0);
-    expect(five.out.match(/WARNING: large batch without a plan entry \(5 tasks/g)?.length).toBe(1);
+    // On the line that names the tasks (ADD-ONE-LINE-1), so the warning lines are never more than the tasks.
+    expect(five.out.match(/^Added: A1, A2, A3, A4, A5\. Large batch without a plan entry \(5 tasks/gm)?.length, five.out).toBe(1);
+    expect(five.out.split('\n').filter((l: string) => /^(WARNING|NOTE)/.test(l)).length).toBeLessThanOrEqual(5);
     expect(five.out).toMatch(/consider \/plans first/);
     expect(run(['add', '--file', file('four.json', ['B1', 'B2', 'B3', 'B4'].map((id) => task(id)))]).out).not.toMatch(/large batch/);
     expect(

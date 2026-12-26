@@ -8,8 +8,11 @@ node scripts/orchestrator/queue.mjs add --file task.json        (one object, a l
 node scripts/orchestrator/queue.mjs add --rules   (the queue rules from the live config: mode, projects, required fields, size and
      value limits, batch rule; also printed under an add error. A list in one file is checked as a whole: every error in
      one answer, and nothing is written unless all tasks pass)
+node scripts/orchestrator/queue.mjs add --warnings <id>   (the full text of the warnings the add of that task said on one
+     line; a task with several warnings gets one line, the files to add first with one edit command)
 node scripts/orchestrator/queue.mjs add --json '{"id":"A-1",...}' [--approved] [--answer-json]
-     A dead task link, an anchor without a heading or a gitignored source gives ONE `WARNING: task links` line;
+     A dead task link, an anchor without a heading or a gitignored source gives ONE `WARNING: task links` line, or
+     a part of the task's one line when it has more warnings;
      the task is added anyway (cli/taskLinksCheck.mjs). --answer-json: one JSON line instead of
      the text ({ ok, added, autoAccepted, linkProblems }); edit --answer-json carries linkProblems too.
      Status: "proposed" when added_by is an agent (a track/task id, reviewer or investigation agent), otherwise

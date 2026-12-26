@@ -1,0 +1,1 @@
+Changed: adding tasks gives at most one warning line per task (`add --warnings <id>` prints them in full), `fill` does not repeat them, and a task below its class size goes to the batch queue or needs `own_track` at any value.

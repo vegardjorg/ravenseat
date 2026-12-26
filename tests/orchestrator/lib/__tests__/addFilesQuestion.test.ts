@@ -118,7 +118,7 @@ describe('queue.mjs: add records the named protected files, no Q-<id>-FILES (GRA
     expect(r.error).toBe('');
     expect(r.code).toBe(0);
     expect(r.out).not.toMatch(/OWNER QUESTION/);
-    expect(r.out).toMatch(/NOTE: CI-1 names protected file\(s\) it does not own: \.github\/workflows\/ci\.yml \(recorded as named_protected\)/);
+    expect(run(['add', '--warnings', 'CI-1']).out).toMatch(/NOTE: CI-1 names protected file\(s\) it does not own: \.github\/workflows\/ci\.yml \(recorded as named_protected\)/);
     expect(readQueue().question?.['Q-CI-1-FILES']).toBeUndefined();
     expect(task('CI-1').waiting_on).toEqual([]);
     expect(task('CI-1').named_protected).toEqual(['.github/workflows/ci.yml']);
@@ -136,7 +136,7 @@ describe('queue.mjs: add records the named protected files, no Q-<id>-FILES (GRA
   it('GRANT-TIER-1: a protected name that is no file here (Gemfile, Makefile) is a NOTE, not a question', () => {
     const r = add({ id: 'CI-7', mission: 'Tidy the Gemfile story and src/a.js.', owned_files: ['src/a.js'] });
     expect(r.code).toBe(0);
-    expect(r.out).toMatch(/NOTE: CI-7 mentions Gemfile; not a file, no question\./);
+    expect(run(['add', '--warnings', 'CI-7']).out).toMatch(/NOTE: CI-7 mentions Gemfile; not a file, no question\./);
     expect(r.out).not.toMatch(/OWNER QUESTION/);
     expect(readQueue().question?.['Q-CI-7-FILES']).toBeUndefined();
     expect(task('CI-7').named_protected).toBeUndefined();

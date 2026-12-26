@@ -795,7 +795,7 @@ function sizeNotSetLine(task, { ravenseat = 'ravenseat' } = {}) {
   if (!sizeNotSet(task)) return null;
   return (
     `WARNING: ${task.id}: class ${task.class} without content_min (${SIZE_NOT_SET}): the estimate counts 30 content ` +
-    `minutes, a guess. Set it: ${ravenseat} edit ${task.id} --json '{"content_min":60}'.`
+    `minutes, a guess. Set it: ${ravenseat} edit ${task.id} --json '{"content_min":${task.class === 'D' ? 40 : 30}}'.`
   );
 }
 
@@ -867,7 +867,8 @@ function warningLines(task, { config = {}, exists = () => false, ignored = () =>
   if (prose) lines.push(ownershipProseLine(task, { ravenseat }));
   if (!lite)
     lines.push(
-      missionPathLine(task, missionPaths(task, { exists, ignored, skip, withoutOwnership: prose }), { ravenseat }),
+      // A bare word ("Docs", "tests") is a word, also when a folder has that name: a path has a slash or an extension.
+      missionPathLine(task, missionPaths(task, { exists, ignored, skip, withoutOwnership: prose }).filter((p) => /[/.]/.test(p)), { ravenseat }),
     );
   // OWN-ADDQ printed the ready ownership question here at start and fill. GRANT-TIER-1 (owner 14.12): a protected file
   // the mission only names is no question any more; receive asks only for one the branch changes (after the text-edit
@@ -1349,9 +1350,8 @@ function guardWordLine(task, { lite = false, proposal = false } = {}) {
   );
 }
 
-/** TASKQ-HINTS-1 (3): a K mission over these limits gets the split WARNING. */
+/** TASKQ-HINTS-1 (3): a K mission over this gets the split WARNING. The limit for owned files is lib/taskSize.js SPLIT_AT. */
 const SPLIT_MAX_POINTS = 5;
-const SPLIT_MAX_FILES = 8;
 const CONTENT_HEADING = /^\s*#{1,6}\s+content\b/i;
 /** Sections whose numbered lines are checks or background, not content points. */
 const OTHER_HEADING =
@@ -1384,8 +1384,8 @@ function contentPoints(text) {
 }
 
 /**
- * TASKQ-HINTS-1 (3): one WARNING when a K task has more than 5 numbered content points or more than 8 owned files, or
- * null. A warning only, never a refusal; not for a mechanical add. Pure.
+ * TASKQ-HINTS-1 (3): one WARNING when a K task has more than 5 numbered content points or 7 owned files or more
+ * (lib/taskSize.js SPLIT_AT, the one file limit), or null. A warning only, never a refusal; not for a mechanical add. Pure.
  */
 function splitLine(task) {
   if (!task?.id || task.class !== 'K' || require('./ownershipHints.js').mechanicalAdd(task)) return null;
@@ -1393,7 +1393,8 @@ function splitLine(task) {
   const files = strings(task.owned_files).length;
   const over = [];
   if (points > SPLIT_MAX_POINTS) over.push(`${points} numbered content points (over ${SPLIT_MAX_POINTS})`);
-  if (files > SPLIT_MAX_FILES) over.push(`${files} owned files (over ${SPLIT_MAX_FILES})`);
+  const { SPLIT_AT } = require('./taskSize.js');
+  if (files >= SPLIT_AT) over.push(`${files} owned files (${SPLIT_AT} or more)`);
   if (!over.length) return null;
   return (
     `WARNING: ${task.id}: a K task with ${over.join(' and ')}: large tasks take more fix rounds. ` +
@@ -1508,13 +1509,14 @@ function failurePathsWanted(task, { lite = false } = {}) {
  * lines are said after it. Nothing in lite mode (no ownership) or with planChecks.addChecks false. `task-checks` runs the
  * same over the open tasks (AUDIT-1), where an error is a line too.
  * @param {object} task the mission as text
- * @param {{ config?: object, baseFiles?: string[] | null, tasks?: object[], rank?: (t: object) => number, ravenseat?: string, lite?: boolean, criteriaMode?: 'warn' | 'refuse' }} o
+ * @param {{ config?: object, baseFiles?: string[] | null, tasks?: object[], rank?: (t: object) => number, ravenseat?: string, lite?: boolean, size?: boolean, criteriaMode?: 'warn' | 'refuse' }} o
+ *   size false: without splitLine (add says the size in one advice, lib/taskSize.js addWarnings).
  *   criteriaMode (AC-1): the acceptance-criteria lint (lib/criteriaLint.js, AC1-AC6) warns, fixed for add and
  *   task-checks (owner scope freeze 14.12: no setting); refuse turns its findings into errors naming every rule id.
  */
 function addCheckLines(
   task,
-  { config = {}, baseFiles = null, tasks = [], rank, ravenseat = 'ravenseat', lite = false, criteriaMode = 'warn', proposal = false } = {},
+  { config = {}, baseFiles = null, tasks = [], rank, ravenseat = 'ravenseat', lite = false, criteriaMode = 'warn', proposal = false, size = true } = {},
 ) {
   if (lite || !setup(config).addChecks) return { errors: [], lines: [] };
   const f = ownedPathFindings(task, baseFiles);
@@ -1535,7 +1537,7 @@ function addCheckLines(
     ...crit.lines,
     // TASKQ-HINTS-1: rule (e) as a warning, the split warning and the mirror-file hint (none for a mechanical add).
     guardWordLine(task, { lite, proposal }),
-    splitLine(task),
+    size ? splitLine(task) : null,
     require('./ownershipHints.js').mirrorHintLine(task, {
       ravenseat,
       isPluginSource: [...(Array.isArray(baseFiles) ? baseFiles : []), ...(Array.isArray(task?.owned_files) ? task.owned_files : [])].some(
@@ -1560,7 +1562,7 @@ function editCheckLines(task, o = {}) {
 }
 
 /**
- * TOKEN-8: the QUEUE RULES block of `add`: mode, projects, required fields, the size and value limits and the batch queue
+ * TOKEN-8: the QUEUE RULES block of `add`: mode, projects, required fields, the size limits and the batch queue
  * rule, from the live config, the project register and the same constants the validation uses (lib/logic/batch.js,
  * lib/logic/validate.js). Printed by `add --rules` and under the first add error.
  * @param {{ config?: object, projects?: object, ravenseat?: string }} o
@@ -1581,14 +1583,97 @@ function addRulesText({ config = {}, projects = {}, ravenseat = 'ravenseat' } = 
   lines.push(`  projects: ${ids.length ? ids.join(', ') : '(none registered)'}`);
   const sizes = Object.keys(B.BATCH_MEASURE).map((c) => `${c} ${B.BATCH_MEASURE[c].min} min`).join(', ');
   lines.push(`  size: content_min up to ${B.SMALL_FIX_MIN} is too small to queue: fix it now or set "batched": true`);
-  lines.push(`  value: with value ${B.SMALL_LOW_VALUE} or lower and content_min below the class minimum (${sizes}; D+ exempt) set "batched": true`);
+  lines.push(`  size: content_min below the class minimum (${sizes}; D+ exempt), at any value: set "batched": true`);
   lines.push('  own track on purpose: "own_track": "<reason>"');
   lines.push('  batch: add a list in one file; every task is checked, all errors come in one answer, and nothing is written unless all pass');
   return lines.join('\n');
 }
 
+/** The head of a line about one task: "WARNING: A-1: ...", "WARNING A-1: ...", "NOTE: A-1 names ...". */
+const FOLD_HEAD = /^(WARNING|NOTE|INFO|(?:OWNERSHIP|MIRROR) HINT):?\s+/i;
+/** The most characters one warning takes on the folded line. */
+const FOLD_MAX = 110;
+
+/** The added task a warning, note or hint line is about (its id right after the head), or null. */
+function lineTask(line, ids) {
+  const head = FOLD_HEAD.exec(line);
+  if (!head) return null;
+  const rest = line.slice(head[0].length);
+  return ids.find((id) => rest.startsWith(id) && /^(?::?\s|$)/.test(rest.slice(id.length))) ?? null;
+}
+
+/** What a warning line says, without the head, the task id, the explanation and the fix: its first clause. */
+function shortWarning(line, id) {
+  const text = line.replace(FOLD_HEAD, '').replace(/\s+/g, ' ');
+  const said = (text.startsWith(id) ? text.slice(id.length).replace(/^:?\s*/, '') : text.replace(`${id}: `, '')).trim();
+  // From 12 characters on, so a short label such as "task links: ..." keeps what follows it.
+  const end = said.slice(12).search(/[:;.]\s/);
+  const clause = (end < 0 ? said : said.slice(0, end + 12)).replace(/\.$/, '');
+  return clause.length > FOLD_MAX ? `${clause.slice(0, FOLD_MAX - 3)}...` : clause;
+}
+
+/**
+ * The files a task's lines offer with a ready `edit <id> --files|--add-files <list>`, for one command on the folded line.
+ * only: the lines that say nothing else (NOTE and HINT), so the command stands for them. none: the task has no files yet.
+ */
+function filesToAdd(lines, id, owned) {
+  const has = new Set(owned.map(norm));
+  const files = [];
+  const only = [];
+  for (const line of lines) {
+    const at = line.lastIndexOf(` edit ${id} --`);
+    const list = at < 0 ? null : /^--(?:add-)?files ([^\s<]+)/.exec(line.slice(at + ` edit ${id} `.length))?.[1];
+    if (!list) continue;
+    for (const f of list.replace(/[.;:]+$/, '').split(',')) if (f && !has.has(norm(f)) && !files.includes(f)) files.push(f);
+    if (!/^WARNING/i.test(line)) only.push(line);
+  }
+  return { files, only, none: !owned.length };
+}
+
+/**
+ * ADD-ONE-LINE-1: the lines after an add with at most one warning line per task. A task with one warning keeps it whole;
+ * with several it gets one line with what each says, and `full` holds the whole text of each (add --warnings <id> prints
+ * it). A line that is not a warning, note or hint about an added task is passed on as it is, first. Pure.
+ * @param {string[]} ids the added tasks
+ * @param {(string | null | undefined)[]} lines
+ * @param {{ shared?: { ids: string[], line: (ids: string[]) => string }[], ownedOf?: (id: string) => string[], ravenseat?: string }} o
+ *   ownedOf: a task's owned files, which are left out of the files to add.
+ *   shared: a warning several tasks can have in common. It joins the line of each task that has one; the tasks without
+ *   a warning of their own share one line, so the lines are never more than the tasks.
+ * @returns {{ lines: string[], full: Record<string, string[]> }}
+ */
+function foldWarnings(ids, lines, { shared = [], ownedOf = () => [], ravenseat = 'ravenseat' } = {}) {
+  const own = new Map(ids.map((id) => [id, []]));
+  const out = [];
+  for (const line of lines.filter(Boolean)) {
+    const id = lineTask(line, ids);
+    if (id == null) out.push(line);
+    else if (!own.get(id).includes(line)) own.get(id).push(line);
+  }
+  for (const s of shared) {
+    const alone = s.ids.filter((id) => !own.get(id)?.length);
+    for (const id of s.ids) if (!alone.includes(id) || alone.length === 1) own.get(id)?.push(s.line([id]));
+    if (alone.length > 1) out.push(s.line(alone));
+  }
+  const full = {};
+  for (const [id, all] of own) {
+    if (all.length === 1) out.push(all[0]);
+    if (all.length < 2) continue;
+    full[id] = all;
+    const kind = all.some((l) => /^WARNING/i.test(l)) ? 'WARNING' : 'NOTE';
+    const add = filesToAdd(all, id, ownedOf(id) ?? []);
+    const said = all.filter((l) => !add.only.includes(l)).map((l) => shortWarning(l, id));
+    // --files sets the list of a task that has none; --add-files never takes a file away.
+    if (add.files.length)
+      said.unshift(`files to add if the track changes them: ${ravenseat} edit ${id} --${add.none ? 'files' : 'add-files'} ${add.files.join(',')}`);
+    out.push(`${kind}: ${id}: ${all.length} ${kind === 'NOTE' ? 'notes' : 'warnings'}: ${said.join('; ')}. In full: ${ravenseat} add --warnings ${id}`);
+  }
+  return { lines: out, full };
+}
+
 module.exports = {
   addRulesText,
+  foldWarnings,
   MAX_NAMED,
   SIZE_NOT_SET,
   MAX_TASK_MIN,
@@ -1636,6 +1721,7 @@ module.exports = {
   guardReason,
   strictAddErrors,
   guardWordLine,
+  SPLIT_MAX_POINTS,
   contentPoints,
   splitLine,
   editCheckLines,
