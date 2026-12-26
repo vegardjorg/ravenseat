@@ -5,8 +5,8 @@
 // tests pin each way a test can depend on a file (import, process by script name, command word through queue.mjs,
 // helper, text read, data file, folder reader) and each rule that falls back to the whole suite.
 // =============================================================
-// The repo file names below are keys and texts of the fake repo: nothing loads or runs them (TSTL-2). The real files
-// this test uses are test-changed.mjs (imported and started) and queue.mjs (read through a relative URL, still followed).
+// The repo file names below are keys and texts of the fake repo: nothing loads or runs them (TSTL-2). The real file
+// this test uses is test-changed.mjs (imported and started). The real queue.mjs is checked in tests/guards/repoContent.test.mjs.
 // test-pick: stop at queue.mjs, context.mjs, merge.mjs, view.mjs, wiring.mjs, tracks.mjs, gates.mjs (fake repo names)
 // test-pick: stop at base.js, projectRoot.js, queueLogic.js, settings.js, turnTools.js, setup.mjs, test-env.mjs (fake repo names)
 // test-pick: stop at project.ts, projectRoot.test.ts, hooks.json, index.html, package.json, package-lock.json (fake repo names)
@@ -521,25 +521,6 @@ describe('the parts', () => {
     expect([...map.get('merge')]).toEqual([`${O}/cli/merge.mjs`]);
     expect([...map.get('info')]).toEqual([`${O}/cli/view.mjs`]);
     expect(map.has('Use')).toBe(false);
-  });
-
-  it('the dispatch block of the real queue.mjs maps every branch', async () => {
-    const fs = await import('node:fs');
-    const text = fs.readFileSync(new URL('../../plugin/scripts/orchestrator/queue.mjs', import.meta.url), 'utf8');
-    const { map, unmapped } = commandMap(text);
-    // The one branch without a command word is the catch-all for a plugin's own command (PLUGIN-CMD-1: `command &&
-    // command !== 'help'`): any word may reach it, so every file that names queue.mjs reaching it is right. Any other
-    // unmapped branch fails here.
-    expect([...unmapped]).toEqual([`${O}/cli/pluginCommand.mjs`]);
-    // merge also loads cli/pulseCheck.mjs: the JAM-9d stuck-sweep piggyback branch (merge --plan) comes before the
-    // command branches since HOTFIX-1211, and it is a real dependency of the merge command.
-    // cli/update.mjs too: UPGRADE-AUTO-1 runs setup --upgrade after the first merge that follows a plugin update.
-    expect([...map.get('merge')].sort()).toEqual([`${O}/cli/merge.mjs`, `${O}/cli/pulseCheck.mjs`, `${O}/cli/update.mjs`]);
-    expect([...map.get('wiring')]).toEqual([`${O}/cli/wiring.mjs`]);
-    // every import('./cli/x.mjs') in the file is in the map, or is the catch-all above
-    const imported = new Set([...text.matchAll(/import\('\.\/(cli\/[\w-]+\.mjs)'\)/g)].map((m) => `${O}/${m[1]}`));
-    const mapped = new Set([...map.values(), unmapped].flatMap((s) => [...s]));
-    expect([...imported].filter((m) => !mapped.has(m))).toEqual([]);
   });
 
   it('scanCode: literal imports and requires, not comments; computed ones are reported', () => {

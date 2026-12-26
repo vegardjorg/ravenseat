@@ -1370,6 +1370,7 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
           source,
           // BIND-KEEP-1: a session whose own transcript has the newest pulse takes the role, so only s1 has run one.
           transcript_path: transcript(120_000, sessionId === 's1', compactions),
+          cwd: folder, // as in hook() above: else a linked worktree reads as a track and is never bound
           ...extra,
         }),
       );
