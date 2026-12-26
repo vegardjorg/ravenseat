@@ -252,7 +252,7 @@ describe('showing a finding or plan by its id', () => {
       QUEUE_FOLDER: folder, QUEUE_CONFIG: config, QUEUE_ROOT: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
     });
     const bytes = () => ['plans.json', 'queue.json', 'findings.jsonl'].map((f) => path.join(folder, f)).map((f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null));
-    return { run: runIn(folder, env), bytes };
+    return { run: runIn(folder, env), bytes, folder };
   };
 
   it('finding show, finding get, plan show and info print the entry like plan get, and write nothing', async () => {
@@ -302,8 +302,36 @@ describe('showing a finding or plan by its id', () => {
       expect(r.out, args.join(' ')).toMatch(why);
     }
     expect(bytes()).toEqual(before);
-    // A script that puts no spaces between words: such a title is not one word.
-    expect((await run('finding', '登录页面崩溃', '--project', 'app')).out).toMatch(/^FINDING PL-FINDING-2/m);
+    // A script that puts no spaces between words (Han, Hiragana, Katakana, Thai, or mixed with Latin): not one word.
+    for (const title of ['登录页面崩溃', 'ひらがなです', 'ログイン', 'เข้าสู่ระบบไม่ได้', 'Login画面'])
+      expect((await run('finding', title, '--project', 'app', '--dry')).out, title).toMatch(/^Preview \(nothing written\): FINDING PL-FINDING-2/m);
+    expect(bytes()).toEqual(before);
+  }, 120_000);
+
+  it('an entry merged into another names the one it is in, in every form', async () => {
+    const { run, folder } = setUp();
+    await run('finding', 'Retry loop has no backoff', '--project', 'app');
+    await run('finding', 'Retries never wait', '--project', 'app');
+    expect((await run('plan', 'combine', 'PL-FINDING-1', 'PL-FINDING-2')).code).toBe(0);
+    const reg = JSON.parse(fs.readFileSync(path.join(folder, 'plans.json'), 'utf8')) as Reg;
+    expect(Object.keys(reg.archive)).toEqual(['PL-FINDING-2']);
+    const want = await run('plan', 'get', 'PL-FINDING-2');
+    expect(want).toEqual({ code: 1, out: expect.stringContaining('PL-FINDING-2 is merged into PL-FINDING-1') });
+    for (const args of [['info'], ['finding', 'show'], ['plan', 'show']]) expect(await run(...args, 'PL-FINDING-2'), args.join(' ')).toEqual(want);
+  }, 120_000);
+
+  it('a plans.json that does not parse stops every form with the way back, not a stack trace, and is left as it is', async () => {
+    const { run, bytes, folder } = setUp();
+    await run('finding', 'Retry loop has no backoff', '--project', 'app');
+    fs.writeFileSync(path.join(folder, 'plans.json'), '{"entries": [');
+    const before = bytes();
+    for (const args of [['finding', 'show'], ['finding', 'get'], ['plan', 'show'], ['info']]) {
+      const r = await run(...args, 'PL-FINDING-1');
+      expect(r.code, args.join(' ')).toBe(1);
+      expect(r.out, args.join(' ')).toMatch(/^plans\.json does not parse/);
+      expect(r.out, args.join(' ')).not.toMatch(/^\s+at /m);
+    }
+    expect(bytes()).toEqual(before);
   }, 120_000);
 });
 
