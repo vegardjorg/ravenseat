@@ -1,0 +1,1 @@
+Changed: Follow-ups, new findings and captured plans are now one count line in the pulse and `show`, printed when a number changes and once after a compaction; "Focus is done" and waits on parked tasks are repeated only on a change too. `show --full` has the full lines.

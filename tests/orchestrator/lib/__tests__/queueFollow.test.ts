@@ -61,7 +61,12 @@ const F = require('../../../../plugin/scripts/orchestrator/lib/queueFollow.js') 
   ) => Answer;
   markReported: (r: Register, id: string, path: string, o: { now: string }) => Answer;
   reportText: (p: Entry, o: { now: string }) => string;
-  shortLines: (r: Register, today: string, o?: { pulse?: boolean }) => string[];
+  followCounts: (r: Register, today: string) => { active: number; due: number; first: string | null; decision: number };
+  countLine: (x: { follow: object; findings: { new: number }; inbox: { new: number; proposals?: number; triage?: string } }) => {
+    line: string | null;
+    state: string[];
+  };
+  shortLines: (r: Register, today: string) => string[];
   listLines: (r: Register, today: string) => string[];
   showLines: (p: Entry, today: string) => string[];
   boardData: (r: Register, today: string) => { today: string; lines: string[]; entries: (Entry & { decided: boolean })[] };
@@ -207,10 +212,29 @@ describe('queueFollow: due date', () => {
     expect(before).toHaveLength(1);
     expect(before[0]).toMatch(/FOLLOW UP: 2 active/);
     expect(before[0]).not.toMatch(/TO REPORT/);
-    const after = F.shortLines(r, '2026-10-20', { pulse: true });
+    const after = F.shortLines(r, '2026-10-20');
     expect(after.join('\n')).toMatch(/TO REPORT: F-TEST/);
     expect(after.join('\n')).toMatch(/ravenseat follow report F-TEST/);
-    expect(after.join('\n')).toMatch(/every pulse/);
+  });
+
+  it('countLine: every number that is not 0 in one line, with its command; nothing at all gives no line', () => {
+    const r = withEntry();
+    F.add(r, { ...baseEntry(), id: 'F-OTHER', start: '2026-10-01', end: '2026-12-01' }, { now: NOW });
+    const none = { new: 0 };
+    const c = F.countLine({ follow: F.followCounts(r, '2026-10-20'), findings: { new: 3 }, inbox: { new: 2, proposals: 1 } });
+    expect(c.line).toBe(
+      'COUNTS: 1 follow-up active (ravenseat follow) · 1 TO REPORT (ravenseat follow report F-TEST) · ' +
+        '3 new findings (ravenseat finding list) · 2 captured plans not sorted (ravenseat plan inbox), 1 with a proposal waiting on the owner',
+    );
+    expect(c.state).toEqual(['active 1', 'due 1', 'findings 3', 'inbox 2', 'proposals 1']);
+    F.markReported(r, 'F-TEST', 'x.md', { now: NOW });
+    const decided = F.countLine({ follow: F.followCounts(r, '2026-10-20'), findings: none, inbox: none });
+    expect(decided.line).toMatch(/1 follow-up waiting on an owner decision/);
+    expect(decided.line).not.toMatch(/TO REPORT|finding|captured/);
+    // plans.inboxTriage idle still asks for the sorting.
+    const empty = F.followCounts(F.emptyRegister(), '2026-10-20');
+    expect(F.countLine({ follow: empty, findings: none, inbox: { new: 1, triage: 'idle' } }).line).toMatch(/sort them when a slot is free/);
+    expect(F.countLine({ follow: empty, findings: none, inbox: none })).toEqual({ line: null, state: [] });
   });
 
   it('shortLines is empty without open entries, and reminds of the decision after the report', () => {
@@ -352,9 +376,12 @@ describe('queue.mjs follow', () => {
 
     expect(run(['follow']).out).toMatch(/F-TEST.*to-report/);
     expect(run(['follow', 'show', 'F-TEST']).out).toContain('count=4');
-    expect(run(['show']).out).toMatch(/TO REPORT: F-TEST/);
+    const due = /^COUNTS: 1 TO REPORT \(ravenseat follow report F-TEST\)$/m;
+    expect(run(['show']).out).toMatch(due);
     expect(run(['show', '--full']).out).toMatch(/TO REPORT: F-TEST/);
-    expect(run(['orchestrator', 'pulse', '--session', 'test']).out).toMatch(/TO REPORT: F-TEST/);
+    // The pulse names a session, so it is the first print there; the next pulse is quiet.
+    expect(run(['orchestrator', 'pulse', '--session', 'test']).out).toMatch(due);
+    expect(run(['orchestrator', 'pulse', '--session', 'test']).out).not.toMatch(/COUNTS/);
 
     const rep = run(['follow', 'report', 'F-TEST']);
     expect(rep.code).toBe(0);
@@ -388,13 +415,14 @@ describe('queue.mjs follow', () => {
     const r = run(['show']);
     expect(r.code).toBe(0);
     expect(r.out).toMatch(/WARNING: could not read .*follow\.json/);
+    expect(r.out).not.toMatch(/COUNTS/);
   });
 
   it('with features.follow off (the default) the commands say so and show and pulse print no follow lines', () => {
     const file = join(folder, 'entry.json');
     writeFileSync(file, JSON.stringify({ ...baseEntry(), start: '2026-01-01', end: '2026-01-08' }));
     expect(run(['follow', 'add', '--file', file]).code).toBe(0); // a due entry, made while the module was on
-    expect(run(['show']).out).toMatch(/TO REPORT: F-TEST/);
+    expect(run(['show']).out).toMatch(/1 TO REPORT/);
     rmSync(join(folder, 'queue.config.json')); // no config: the defaults, follow off
     for (const args of [['follow'], ['follow', 'show', 'F-TEST'], ['follow', 'add', '--file', file]]) {
       const r = run(args);

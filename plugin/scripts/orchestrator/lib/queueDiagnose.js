@@ -606,10 +606,19 @@ function findingsLine(f) {
 /**
  * The short paragraph (fill, receive, orchestrator pulse): at most `max` lines, empty when parallelism is not low.
  * Cleanup (waiting-on-resolved) is left out: it does not block, and the queue has many of those (they only appear in queue.mjs diagnose).
+ * STATUS-CHANGE-1: `says(state)` (cli/context.mjs saysNow) answers false when the depends-on-parked lines are the ones
+ * printed last; they are then left out, and the heading alone points to the diagnosis when nothing else is found.
  */
-function diagnoseLines(d, { max = 12 } = {}) {
+function diagnoseLines(d, { max = 12, says = null } = {}) {
   if (!d?.low) return [];
-  const important = d.findings.filter((f) => !isCleanup(f));
+  let important = d.findings.filter((f) => !isCleanup(f));
+  const isParked = (f) => f.type === 'depends-on-parked';
+  const parked = important.filter(isParked);
+  if (says && !says(parked.map((f) => `${f.id} ${f.text}`)) && parked.length) {
+    important = important.filter((f) => !isParked(f));
+    if (!important.length)
+      return [heading(d).replace(' Quick diagnosis:', ' See ravenseat diagnose.'), ...(d.loadLimit ? [loadLimitLine(d)] : [])];
+  }
   const out = [heading(d)];
   if (d.loadLimit) out.push(loadLimitLine(d));
   if (!important.length) {

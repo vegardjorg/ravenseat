@@ -62,7 +62,7 @@ const D = require('../../../../plugin/scripts/orchestrator/lib/queueDiagnose') a
     queue: Queue,
     option?: { now?: number; load?: { freeMemoryPct: number | null; cpuPct: number | null } | null },
   ) => Diagnose;
-  diagnoseLines: (d: Diagnose, option?: { max?: number }) => string[];
+  diagnoseLines: (d: Diagnose, option?: { max?: number; says?: (state: string[]) => boolean }) => string[];
   diagnoseFull: (d: Diagnose) => string[];
   freeSlotLine: (queue: object, option?: object) => string | null;
   parseThreshold: (raw: string) => { val?: number; error?: string };
@@ -572,6 +572,22 @@ describe('depends-on-parked (a task waits on a parked task, directly or through 
     expect(lines).toMatch(/depends-on-parked T-1 .*waits on the parked task P-1/);
     expect(lines).toMatch(/ravenseat continue P-1/);
     expect(lines).not.toMatch(/No mechanical errors/);
+  });
+
+  it('STATUS-CHANGE-1: an unchanged set leaves its lines and the legend out, and the other findings stay', () => {
+    const asked: string[][] = [];
+    const says = (answer: boolean) => (state: string[]) => (asked.push(state), answer);
+    const d = D.parallelDiagnose(q(), { now: NOW });
+    const only = { ...d, findings: d.findings.filter((f) => f.type === 'depends-on-parked') };
+    expect(D.diagnoseLines(d, { says: says(true) })).toEqual(D.diagnoseLines(d));
+    expect(D.diagnoseLines(only, { says: says(false) })).toEqual([expect.stringMatching(/^LOW PARALLELISM: .*See ravenseat diagnose\.$/)]);
+    expect(asked[1]).toHaveLength(2);
+    expect(asked[1][0]).toMatch(/^T-1 waits on the parked task P-1/);
+    // Another finding (here the bottleneck) keeps its line and the legend.
+    const lines = D.diagnoseLines(d, { says: says(false) }).join('\n');
+    expect(lines).toMatch(/bottleneck P-1/);
+    expect(lines).toMatch(/Simple: the orchestrator runs/);
+    expect(lines).not.toMatch(/depends-on-parked/);
   });
 
   it('a park whose date has passed is over: no finding', () => {

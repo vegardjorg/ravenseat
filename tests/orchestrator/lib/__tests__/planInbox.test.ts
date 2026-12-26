@@ -8,7 +8,7 @@
 //   - the same title twice while it still waits in the Inbox writes nothing (a double click is not two plans),
 //   - the entry is in the Inbox until it is sorted: a new priority or maturity removes the marker, `plan edit --field
 //     inbox=null` removes it, a queue task that points to it takes it out, and nobody can set the marker by hand,
-//   - the INBOX line for pulse and show, and the rows for `ravenseat plan inbox`,
+//   - the INBOX line for show --full (the count line of pulse and show: statusChange.test.ts), and the rows for `ravenseat plan inbox`,
 //   - the CLI: `plan capture` on a copy in a temporary folder (creates the project general on first use, --json gives
 //     the changelog number, `plan undo` takes it back), and `plan inbox`.
 // =============================================================
@@ -166,17 +166,6 @@ describe('the INBOX line and the rows', () => {
     const rows = I.inboxRows(reg, []);
     expect(rows.map((r: any) => r.id)).toEqual(['PL-A-FIRST-1', 'PL-B-LATER-1']);
     expect(rows[0]).toMatchObject({ title: 'A first', at: '2026-11-20T08:00:00.000Z', by: 'owner' });
-  });
-});
-
-describe('the INBOX line is printed by the pulse and show, next to FINDINGS', () => {
-  it('both call inboxLineNow right after the findings line (the pulse has the deferred Low line between)', () => {
-    const CLI_DIR = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'cli');
-    for (const f of ['orchestrator.mjs', 'view.mjs']) {
-      const src = readFileSync(join(CLI_DIR, f), 'utf8');
-      expect(src).toMatch(/import \{ inboxLineNow \} from '\.\/planInbox\.mjs'/);
-      expect(src).toMatch(/findingsLineNow\(\);\s*if \(fl\) console\.log\(fl\);(?:\s*\/\/[^\n]*\n\s*const lows = lowsReviewLineNow\(\);\s*if \(lows\) console\.log\(lows\);)?\s*\/\/[^\n]*\n\s*const il = inboxLineNow\(\);\s*if \(il\) console\.log\(il\);/);
-    }
   });
 });
 

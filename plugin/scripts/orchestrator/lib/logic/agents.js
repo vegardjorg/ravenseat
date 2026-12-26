@@ -91,6 +91,8 @@ function summaryView(
     outlook = null,
     // o => the measured minutes (lib/queueSchedule.js shownMinutes); without it the plain estimate.
     minutesFor = null,
+    // false: the focus notice was printed before and has not changed (cli/context.mjs saysFocusEnd).
+    focusNotice = true,
   } = {},
 ) {
   const tasks = queue.tasks ?? [];
@@ -159,7 +161,7 @@ function summaryView(
             `${t.focus.dragged_with} pulled along`,
         ),
       );
-    if (t.focus.notice) out.push(cut(`  ${t.focus.notice}`));
+    if (t.focus.notice && focusNotice) out.push(cut(`  ${t.focus.notice}`));
   }
   const waiting = tasks.filter((o) => o.status === 'waiting' && !isBatched(o));
   const perClass = Object.keys(WEIGHT)
