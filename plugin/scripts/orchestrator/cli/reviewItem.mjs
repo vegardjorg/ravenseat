@@ -925,8 +925,8 @@ export function restStartsApproved(source, items, config) {
 
 /**
  * GRANT-AUTO-3: what the grant rules (lib/grantDecision.js) say about each file these findings name, for a rest task. The
- * rest task owns every file its findings name, so without this check a still-asked file (a manifest, settings, the push
- * guard) got an owner nobody said yes to. The decision reads a mission of its own that names no file: the reviewers' text
+ * rest task owns every file its findings name, so without this check a still-asked file (a manifest, settings, CI, a
+ * secret) got an owner nobody said yes to (guard code is a review-grant). The decision reads a mission of its own that names no file: the reviewers' text
  * is data, so a file it names is not a file the owner agreed to. A name that is no single repo file is left out: it never
  * gets into owned_files (lib/reviewItemPaths.js), so there is nothing to say yes to.
  * @param {string} source the task the findings come from (it is in review with these files, so it is no other owner)
