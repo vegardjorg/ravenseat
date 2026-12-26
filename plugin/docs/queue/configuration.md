@@ -203,7 +203,8 @@ Standard, Save tokens or Highest quality, and a row per task type under Adjust.
 next merge):
 - a red base, a red full gate run or a red CI on what was pushed;
 - a secret, a private file or a git setting the push guard stops, or a merge hold;
-- commits on the base that the queue did not make: push those by hand once;
+- commits on the base that the queue did not make: they go along with the next merge that passes its gate. Push them by
+  hand only when the base gate is off (`baseGate.enabled` `false`), since no merge can take them along then;
 - the remote refuses it, for example a protected branch, or its history was rewritten: the remote's own message is shown;
 - no network: tried again by itself, after 5 minutes and then with longer waits, at most an hour apart.
 
@@ -214,8 +215,8 @@ only through pull requests; keep `owner` there.
 **Changing it.** Ask in the chat. Towards automatic (`threshold`, `per-merge`) one line from you where you ask for it is
 required, and it stands in for a word per push: `ravenseat setup --push per-merge --by owner --owner-said "<your line>"`,
 which also turns `push.ciWatch` on when the project has GitHub Actions, or `ravenseat settings set push.mode …` with the
-same flags. Your line must name the mode ("push after each merge"); after a short answer such as "3" Claude adds
-`--reading "per-merge: yes because '3'"`. Without the line nothing is written. Back to `owner` needs no line. A track can never change it.
+same flags. Without the line nothing is written. The line is recorded in the time log with the change; no hook compares
+it with the chat. Back to `owner` needs no line. A track can never change it.
 `ravenseat setup --push` alone shows the question, with a suggestion when this clone has pushed at least 3 times: about
 2 commits per push or fewer suggests `per-merge`, more suggests `owner`.
 

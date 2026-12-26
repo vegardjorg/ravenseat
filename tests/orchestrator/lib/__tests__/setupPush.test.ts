@@ -79,6 +79,12 @@ describe('setup shows the question', () => {
     expect(text).not.toContain('Suggested');
   });
 
+  it('a later setup run does not ask again; setup --push still shows it', () => {
+    const dir = project(null);
+    expect(pushQuestionFor(dir, { later: true, git: () => null })).toEqual([]);
+    expect(pushQuestionFor(dir, { later: true, always: true, git: () => null }).join('\n')).toContain('PUSH: ask the owner once');
+  });
+
   it('says so when the base is also the production branch', () => {
     const dir = project(null);
     fs.writeFileSync(path.join(dir, 'queue.config.json'), '{ "dataFolder": "data", "baseBranch": "main", "productionBranch": "main" }\n');

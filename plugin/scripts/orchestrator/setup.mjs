@@ -1479,9 +1479,11 @@ const gitRead = (cwd) => (args) => {
 /**
  * PUSH-AUTO-SETUP-1: the lines of the setup question "how do you push?" (lib/setupPresets.js), with a suggestion from the
  * local reflog. [] for a project that has a queue or a chosen push.mode: setup never moves an existing project. `always`
- * (setup --push with no mode) shows it anyway. `git` replaces the git reads (tests).
+ * (setup --push with no mode) shows it anyway. `later`: a setup run that writes and found a config, so the question was
+ * shown before ("owner" is not stored, so nothing else says it was answered). `git` replaces the git reads (tests).
  */
-export function pushQuestionFor(target, { always = false, git = gitRead(target) } = {}) {
+export function pushQuestionFor(target, { always = false, later = false, git = gitRead(target) } = {}) {
+  if (later && !always) return [];
   const SP = require('./lib/setupPresets.js');
   const cfg = require('./lib/queueConfig.js').config({ root: target });
   const hasQueue = fs.existsSync(path.join(path.dirname(setupRecordFile(target)), 'queue.json'));
@@ -1736,6 +1738,7 @@ if (isMain) {
       // error-ignored: without an answer there is simply no share tip
     }
   }
+  const later = !flags.has('--dry') && PR.configHome(target).exists; // read before setupProject writes the config
   let log;
   try {
     log = setupProject({
@@ -1785,7 +1788,7 @@ if (isMain) {
     console.log(`  not merged (no record of what setup wrote; the copy is older than that record): ${log.noBase.join(', ')}. Compare them with the plugin, or replace them with --overwrite; after that --update works for them.`);
   for (const n of log.notes) console.log(`  ${n}`);
   for (const n of log.tips) console.log(`  ${n}`);
-  for (const n of pushQuestionFor(target)) console.log(`  ${n}`);
+  for (const n of pushQuestionFor(target, { later })) console.log(`  ${n}`);
   // EM-2: the writing style is named once, on the run that first wrote CLAUDE.queue.md (it carries the style lines).
   if (log.copied.some((f) => f.endsWith('CLAUDE.queue.md')))
     console.log(`  Writing style: ${require('./lib/projectFiles.js').modeOf(target)} (change it with ravenseat settings set communication.mode default|coworker|engineer).`);

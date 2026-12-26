@@ -667,6 +667,16 @@ describe('ravenseat setup --push against a real clone (PUSH-AUTO-SETUP-1)', () =
     expect(yes.code, yes.out).toBe(0);
     expect(push()).toEqual({ mode: 'per-merge', ciWatch: 'github' });
   });
+
+  it('a plain setup asks on the first write and on a dry run, not on a later run', () => {
+    const work = path.join(root, 'work');
+    copyRepoWithOrigin(work, path.join(root, 'origin.git'), { files: { 'a.txt': 'a\n' } });
+    for (const k of Object.keys(env)) if (/^(QUEUE|RAVENSEAT)_/.test(k)) delete env[k];
+    const SETUP = path.join(path.dirname(QUEUE), 'ravenseat.mjs');
+    const asks = (...args: string[]) =>
+      execFileSync(process.execPath, [SETUP, 'setup', ...args], { cwd: work, env, encoding: 'utf8', stdio: 'pipe', windowsHide: true }).includes('PUSH: ask the owner once');
+    expect([asks('--dry'), asks(), asks(), asks('--dry')]).toEqual([true, true, false, true]);
+  });
 });
 
 describe('one shared weakening rule, no copy', () => {
