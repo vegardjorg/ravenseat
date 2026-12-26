@@ -51,7 +51,8 @@ middle of `merge`, `ravenseat merge <id> --resume` reads which steps are done an
 
 ## The loop
 
-1. `ravenseat orchestrator pulse`: mark the orchestrator as alive. A repeated pulse between rounds runs
+1. `ravenseat orchestrator pulse`: mark the orchestrator as alive and run the full stuck sweep, which fixes each safe stuck
+   state once (`FIXED` lines) and names the rest with their next commands (one `STUCK SWEEP` line). A repeated pulse between rounds runs
    `ravenseat pulse-check` instead ([below](#a-repeated-pulse-ravenseat-pulse-check)).
 2. `ravenseat fill --scratchpad <dir>`: start what the limits allow. For each task it writes `prompt-<ID>.md` (shared
    protocol from `docs/queue/mission-template.md`, filtered for the task's class, plus the task block). The orchestrator

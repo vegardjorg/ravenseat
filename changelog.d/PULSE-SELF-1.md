@@ -1,0 +1,1 @@
+Changed: No command asks you to restart the pulse any more: `ravenseat orchestrator pulse` runs the full stuck sweep itself, and the board says the pulse has stopped only when a rescue or away loop you started has stopped.

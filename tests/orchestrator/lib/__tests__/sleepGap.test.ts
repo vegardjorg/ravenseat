@@ -66,7 +66,10 @@ const piggyback = (memory: Any, sleep: Any, status = 'running') => {
       gather: () => ({ tasks: [{ id: 'A', status }] }),
       sleep,
     }).lines;
-  return { store, run };
+  /** The board's line for a rescue loop that was started before all of this, on the same memory (PULSE-SELF-1). */
+  const stopped = (now: number): string | null =>
+    PB.boardLine(dir, { now, read: () => store.memory, loops: () => [{ started: iso(0), until: null, everyMin: 5 }] });
+  return { store, run, stopped };
 };
 const withRecord = (recorded: Any) => (x: Any) => SG.checkFiles({ ...x, recorded });
 
@@ -132,9 +135,11 @@ describe('criterion 1: nothing at all wrote', () => {
     at('queue.json', START);
     at('times.jsonl', END, `{"time":"${iso(START - 5 * MIN)}","event":"start"}\n{"time":"${iso(END)}","event":"stop"}\n`);
     const memory = { heartbeat: iso(START - 5 * MIN), piggyback_at: iso(START - 6 * MIN), sleep_seen_at: iso(START - 6 * MIN) };
-    const { run } = piggyback(memory, withRecord(ASLEEP));
+    const { run, stopped } = piggyback(memory, withRecord(ASLEEP));
+    expect(stopped(NOW)).toMatch(/^Pulse stopped/);
     const lines = run(NOW);
     // The pulse is no longer called stopped: it slept with the machine.
+    expect(stopped(NOW)).toBe(null);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/^SLEEP: .*\(1 h 42 min\)/);
     expect(run(NOW + 6 * MIN)).toEqual([]);
@@ -178,11 +183,13 @@ describe('criterion 2: a heartbeat went on', () => {
   it('screen off and awake (SleepEntered=false) with a hung track: the limits come as without the sleep check', () => {
     at('queue.json', START);
     const memory = { heartbeat: iso(START - MIN), sleep_seen_at: iso(START - MIN) };
-    const without = piggyback(memory, (x: Any) => ({ memory: x.memory, line: null })).run(NOW);
-    expect(without).toEqual([expect.stringMatching(/^PULSE STOPPED/)]);
+    const plain = piggyback(memory, (x: Any) => ({ memory: x.memory, line: null }));
+    const without = plain.run(NOW);
+    expect(plain.stopped(NOW)).toMatch(/^Pulse stopped/);
     for (const data of [{ SleepEntered: false, AudioPlaying: true }, {}, { SleepEntered: true, SleepDurationInUs: '' }]) {
       const p = piggyback(memory, withRecord(windows(event(507, END, data), event(506, START))));
       expect(p.run(NOW)).toEqual(without);
+      expect(p.stopped(NOW)).toBe(plain.stopped(NOW));
       expect(p.store.memory.sleep_gaps).toBeUndefined();
     }
   });
@@ -201,7 +208,7 @@ describe('criterion 2: a heartbeat went on', () => {
     expect(GQ.stuckReason(holder, { slept: [GAP] }, { now: END, slept: () => [] })).toMatch(/for 102 min/);
   });
 
-  it('a hung track and a dead pulse on a machine that is awake: PULSE STOPPED and SILENT come as without the sleep check', () => {
+  it('a hung track and a dead pulse on a machine that is awake: Pulse stopped and SILENT come as without the sleep check', () => {
     const t0 = Date.parse('2026-12-22T12:00:00Z');
     const queue = { tasks: [{ id: 'A', status: 'running', branch: 'queue/A', started: iso(t0 - 5 * MIN) }] };
     const silent = (now: number, more = {}) => L.silentTracks(queue, { worktreeBranches: new Set(['queue/A']), limitMin: 20, now, ...more });
@@ -213,8 +220,9 @@ describe('criterion 2: a heartbeat went on', () => {
       for (const h of [0, 2, 4]) {
         const t = t0 + h * HOUR;
         const lines = without.run(t);
-        expect(lines).toHaveLength(h ? 1 : 0);
         expect(now.run(t).filter((l) => !l.startsWith('QUIET: '))).toEqual(lines);
+        expect(!!without.stopped(t)).toBe(h > 0);
+        expect(now.stopped(t)).toBe(without.stopped(t));
         expect(silent(t, { sleptMs: (from: number, to: number) => SG.sleptIn(now.store.memory, from, to) })).toEqual(silent(t));
       }
     }

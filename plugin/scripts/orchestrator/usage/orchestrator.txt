@@ -4,7 +4,8 @@ node scripts/orchestrator/queue.mjs orchestrator pulse [--session "<name>"]   (o
                                                                --session name = new session (emergency rotation), resets
                                                                the wind-down; the usual path is compaction; also
                                                                prints NEW DELIVERY for track-result.md files that came since
-                                                               the last pulse, see `deliveries`)
+                                                               the last pulse, see `deliveries`, and runs the full stuck
+                                                               sweep: each safe fix once, the rest in one line)
 node scripts/orchestrator/queue.mjs orchestrator stop            (the loop is stopped or handed over; also removes
                                                                the wind-down flag)
 node scripts/orchestrator/queue.mjs orchestrator programs        (read-only: the programs above this command, one

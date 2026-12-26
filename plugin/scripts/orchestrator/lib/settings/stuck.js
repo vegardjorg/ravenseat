@@ -61,8 +61,8 @@ const ROWS = Object.freeze([
     'A waiting task depends on a cancelled task that was merged into exactly one other: the sweep moves the dependency ' +
       'to that task. Several candidates: only the line. Off: only the line.'),
   row('stuck.pulseStale', 'load', 'onoff', 'Stuck sweep: watchdog on the pulse',
-    'When the last full sweep is older than twice stuck.pulseEveryMin, other commands and the board say the pulse has ' +
-      'stopped and run the safe fixes themselves. Off: no line.'),
+    'A rescue loop or an away loop was started, and the last full sweep is older than twice stuck.pulseEveryMin (or twice ' +
+      'the interval of the rescue loop): the board says the pulse has stopped. Off: no line.'),
   row('stuck.receiveAfterMin', 'load', 'integer', 'Stuck sweep: receive after (minutes)',
     'Minutes a delivery may wait before the sweep receives it (15 by default).'),
   row('stuck.reviewDays', 'load', 'integer', 'Stuck sweep: review old after (days)',

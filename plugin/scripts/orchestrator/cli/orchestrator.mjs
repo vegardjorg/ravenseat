@@ -28,7 +28,7 @@ import { conflictLinesNow, ownershipLinesNow } from './conflicts.mjs';
 import { inspectionPulseLines } from './inspection.mjs';
 import { logLoad, roundHintLines } from './events.mjs';
 import { pulseUpdateLines } from './update.mjs';
-import { stuckPiggyback } from './pulseCheck.mjs';
+import { pulseSweep } from './pulse/act.mjs';
 import { issuesPulseLines } from './issues.mjs';
 
 const UL = require('./lib/usageLimit.js');
@@ -291,10 +291,16 @@ export function cmdOrchestrator() {
       for (const x of acc)
         console.log(`Auto-accepted ${x.id} by the owner's rules (${x.reason}); undo: ${CLI} proposals undo ${x.id}`);
     }
+    // PULSE-SELF-1: the full stuck sweep (cli/pulse/act.mjs pulseSweep), the same one pulse-check runs: the safe fixes once
+    // each and the heartbeat. Before the track lines below, so they show the queue as it is after the fixes. The
+    // orchestrator marker is written above, so a sweep that fails or is slow never costs it.
+    const sweep = pulseSweep();
+    for (const l of sweep.lines) console.log(l);
     // Tracks fill marked running whose agent was never started (fill run where nobody read the output).
     for (const l of L.withoutAgentLines(findWithoutAgent(read()))) console.log(l);
-    // Tracks with an agent worktree but no sign of life for limits.silentMin minutes.
-    const silentList = findSilent(read());
+    // Tracks with an agent worktree but no sign of life for limits.silentMin minutes, less those the sweep has a line for
+    // (resumed, or waiting in the gate queue).
+    const silentList = findSilent(read()).filter((x) => !sweep.drop.has(x.id));
     for (const l of L.silentLines(silentList)) console.log(l);
     // Busy without real work (lib/trackSpin.js): shown, never stopped.
     for (const l of require('./lib/trackSpin.js').spinLines(findSpinning(read(), { silent: silentList }), { cli: CLI })) console.log(l);
@@ -315,10 +321,6 @@ export function cmdOrchestrator() {
     for (const l of cloudPulseLines()) console.log(l);
     // The inspection queue (cli/inspection.mjs): failures that repeat become one proposal; a scan at most once an hour.
     for (const l of inspectionPulseLines()) console.log(l);
-    // JAM-9c: the stuck sweep's throttled run (cli/pulseCheck.mjs stuckPiggyback, lib/stuckPiggyback.js): the cheap
-    // detectors and safe fixes at most once per stuck.everyMin, and the PULSE STOPPED line when the full sweep's heartbeat
-    // is stale. It does not write the heartbeat itself: the heartbeat means "a full sweep ran" (ravenseat pulse-check).
-    stuckPiggyback();
     // The base branch's health (lib/baseHealth.js): one line every round, so a red base is never missed.
     const baseLine = baseHealthLine();
     if (baseLine) console.log(baseLine);
