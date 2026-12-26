@@ -14,7 +14,7 @@
 // and the row's store decides the file: queue.config.json or queue.json.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -685,6 +685,41 @@ describe('ravenseat setup --push against a real clone (PUSH-AUTO-SETUP-1)', () =
       execFileSync(process.execPath, [SETUP, 'setup', ...args], { cwd: work, env, encoding: 'utf8', stdio: 'pipe', windowsHide: true }).includes('PUSH: ask the owner once');
     expect([asks('--dry'), asks(), asks(), asks('--dry')]).toEqual([true, true, false, true]);
   });
+});
+
+describe('push-check in push mode per-merge (general-RV62)', () => {
+  // e2e-ok: the count, the exit code and the text come together only in the script. The rule: lib/__tests__/ownCommitsHold.test.ts.
+  it('an own commit holds on top of the last gated merge and goes along under a green one; nobody is asked', () => {
+    const work = path.join(root, 'work');
+    copyRepoWithOrigin(work, path.join(root, 'origin.git'), { files: { 'a.txt': 'a\n' } });
+    fs.writeFileSync(configFile(), JSON.stringify({ baseBranch: 'main', remote: 'origin', branchPrefix: 'queue/', gates: { quick: ['node --version'] }, push: { mode: 'per-merge', controlsWarning: false } }));
+    const data = path.join(root, 'q');
+    const own = cleanGitEnv({ QUEUE_ROOT: work, QUEUE_FOLDER: data, QUEUE_CONFIG: configFile(), QUEUE_GIT: work, QUEUE_TIME_LOG: timeLog(), QUEUE_TRANSCRIPTS: path.join(root, 'transcripts') });
+    const g = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: work, encoding: 'utf8', stdio: 'pipe', env: cleanGitEnv(), windowsHide: true }).trim();
+    const pushCheck = () => {
+      const r = spawnSync(process.execPath, [path.join(path.dirname(QUEUE), 'push-check.mjs')], { encoding: 'utf8', env: own, cwd: work, windowsHide: true });
+      return { code: r.status, out: `${r.stdout}${r.stderr}` };
+    };
+
+    g('commit', '-q', '--allow-empty', '-m', 'docs: my own note');
+    const held = pushCheck();
+    expect(held.out).toContain('1 commit not from the queue on top of the last gated merge: it goes out with the next merge that passes its gate');
+    expect(held.out).toContain('1 of them hold the push');
+    expect(held.out).not.toMatch(/ask the owner/i);
+    expect(held.code).toBe(2);
+
+    g('checkout', '-q', '-b', 'queue/A');
+    g('commit', '-q', '--allow-empty', '-m', 'feat: A');
+    g('checkout', '-q', 'main');
+    g('merge', '-q', '--no-ff', '--no-edit', 'queue/A');
+    const green = { tip: g('rev-parse', 'main'), branch: 'main', status: 'green', at: new Date().toISOString() };
+    fs.writeFileSync(path.join(data, 'base-health.json'), JSON.stringify({ current: green, history: [green] }));
+    const free = pushCheck();
+    expect(free.out).toContain('they go out with it');
+    expect(free.out).not.toMatch(/not from the queue|ask the owner/i);
+    expect(free.code, free.out).toBe(0);
+  }, 120_000);
 });
 
 describe('one shared weakening rule, no copy', () => {
