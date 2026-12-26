@@ -30,7 +30,7 @@ function bigRepo(names: number) {
   const repo = path.join(root, 'repo');
   fs.mkdirSync(repo);
   const g = (args: string[], input?: string) =>
-    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', input, maxBuffer: 1 << 28 }).trim();
+    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', input, maxBuffer: 1 << 28, env: cleanEnvNoGit() }).trim();
   g(['init', '-q', '-b', 'main']);
   const blob = g(['hash-object', '-w', '--stdin'], 'x\n');
   const secretTree = g(['mktree'], `100644 blob ${blob}\tkey.txt\n`);
@@ -54,7 +54,7 @@ function bigRepo(names: number) {
       push: { controlsWarning: false, minTasks: 0 },
     }),
   );
-  const env = { ...process.env, QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: repo, QUEUE_GIT: repo };
+  const env = cleanEnvNoGit({ QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: repo, QUEUE_GIT: repo });
   const push = () => {
     const r = spawnSync(process.execPath, [HOOK], {
       cwd: repo,
