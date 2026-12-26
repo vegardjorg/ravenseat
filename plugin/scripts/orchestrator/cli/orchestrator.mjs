@@ -3,12 +3,12 @@
 //
 // compact (the compaction mode), orchestrator (is one active, the pulse with the delivery warning and the auto-accept),
 // handover (handover.json, lib/queueHandover.js) and follow (the "Follow up" entries and their reports,
-// lib/queueFollow.js). followLines is also printed by show.
+// lib/queueFollow.js). countLines is also printed by show, followLines by show --full.
 //
 // Why a module: queue.mjs was one file of about 6,300 lines. It is now a thin entry point (the usage comment and the
 // dispatch on the command word) plus the modules in cli/. The code was moved as it was: same output, exit codes and files.
 //
-// Used by: queue.mjs (dispatch), cli/view.mjs (followLines).
+// Used by: queue.mjs (dispatch), cli/view.mjs (countLines, followLines).
 // Tested in: lib/__tests__/queueOrchestrator.test.ts, queueFollow.test.ts, queueHandover.test.ts, contextGuard.test.ts.
 // =============================================================
 
@@ -17,12 +17,12 @@ import path from 'node:path';
 
 import {
   a, autoAcceptIn, autoAcceptRules, CONFIG, CLI, CURSOR, cut, die, edit, F, FOLDER, FOLLOW_FILE, FOLLOW_REPORTS, GIT_ROOT, HO, KK,
-  KV, L, missionRef, parallelWarning, positional, pulseCursor, read, readCursor, require, SF, val, values, WIDTH, withLock, write,
+  KV, L, missionRef, parallelWarning, positional, pulseCursor, read, readCursor, require, saysNow, SF, val, values, WIDTH, withLock, write,
 } from './context.mjs';
 import { cloudPulseLines } from './cloudParts.mjs';
 import { deliveryWarning, findSilent, findSpinning, findWithoutAgent, loadSlotsLine, measureLoad } from './tracks.mjs';
-import { findingsLineNow, lowsReviewLineNow } from './finding.mjs';
-import { inboxLineNow } from './planInbox.mjs';
+import { findingsCountNow, lowsReviewLineNow } from './finding.mjs';
+import { inboxCountNow } from './planInbox.mjs';
 import { baseHealthLine, heldPushLine } from './baseHealth.mjs';
 import { conflictLinesNow, ownershipLinesNow } from './conflicts.mjs';
 import { inspectionPulseLines } from './inspection.mjs';
@@ -115,14 +115,33 @@ function editFollow(fn) {
     return answer;
   });
 }
-/** The follow-up lines for show and orchestrator pulse. An error (e.g. a broken follow.json) never stops the command. */
-export function followLines({ pulse = false } = {}) {
+const followWarning = (e) => `WARNING: could not read ${FOLLOW_FILE} (${e?.message ?? e}); see ${CLI} follow.`;
+/** The full follow-up lines for show --full. An error (e.g. a broken follow.json) never stops the command. */
+export function followLines() {
   if (!KK.featureOn('follow', CONFIG)) return []; // the module is off (features.follow)
   try {
-    return F.shortLines(readFollow(), F.dayDate(new Date()), { pulse });
+    return F.shortLines(readFollow(), F.dayDate(new Date()));
   } catch (e) {
-    return [`WARNING: could not read ${FOLLOW_FILE} (${e?.message ?? e}); see ${CLI} follow.`];
+    return [followWarning(e)];
   }
+}
+/**
+ * STATUS-CHANGE-1: the count line of show and orchestrator pulse (lib/queueFollow.js countLine), printed when a number
+ * changed since the last time and once after a compaction. A source that cannot be read gives no count line (a broken
+ * follow.json keeps its warning) and leaves the last state alone.
+ */
+export function countLines() {
+  let follow;
+  try {
+    follow = F.followCounts(KK.featureOn('follow', CONFIG) ? readFollow() : F.emptyRegister(), F.dayDate(new Date()));
+  } catch (e) {
+    return [followWarning(e)];
+  }
+  const findings = findingsCountNow();
+  const inbox = inboxCountNow();
+  if (!findings || !inbox) return [];
+  const { line, state } = F.countLine({ follow, findings, inbox }, CLI);
+  return saysNow('counts', state) && line ? [line] : [];
 }
 /** The path to the report file, relative to the main tree when it lives there (like the mission field). */
 function followReportPath(id) {
@@ -312,17 +331,11 @@ export function cmdOrchestrator() {
     // Tracks fill marked running whose agent was never started (fill run where nobody read the output).
     for (const l of L.withoutAgentLines(findWithoutAgent(read()))) console.log(l);
     for (const l of silentAndSpinLines(read(), sweep.drop)) console.log(l);
-    // Follow up: the pulse repeats due entries every time, until the report is written (ravenseat follow report).
-    for (const l of followLines({ pulse: true })) console.log(l);
-    // Findings the tracks reported outside their scope (ravenseat finding) that nobody has triaged yet.
-    const fl = findingsLineNow();
-    if (fl) console.log(fl);
+    // Follow-ups, new findings and unsorted captured plans in one line, only when a number changed.
+    for (const l of countLines()) console.log(l);
     // The deferred Low findings: a review is due (lib/lowsReview.js), at most every 2 days.
     const lows = lowsReviewLineNow();
     if (lows) console.log(lows);
-    // Plans the owner captured (ravenseat plan capture, the board's "+ New plan") that nobody has sorted yet.
-    const il = inboxLineNow();
-    if (il) console.log(il);
     // The usage limit: new starts are paused until the reset, and after it the tracks that were running need a look.
     for (const l of usageLimitLines()) console.log(l);
     // Cloud tracks that have finished or stopped: one read of the remote, at most every 5 minutes, and never a stop for the pulse.

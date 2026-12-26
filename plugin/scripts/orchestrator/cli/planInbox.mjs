@@ -30,7 +30,7 @@
 // same lock, --expect-changed (exit 6), changelog and undo as every plan command.
 //
 // Used by: cli/plans.mjs (plan capture, inbox, propose, accept, decline, merge), cli/orchestrator.mjs and cli/view.mjs
-// (the INBOX line).
+// (the count line, and the INBOX line in show --full).
 // Tested in: lib/__tests__/planInbox.test.ts, lib/__tests__/planProposal.test.ts.
 // =============================================================
 
@@ -48,15 +48,19 @@ const R = require('./lib/planProposal.js');
 /** The P7 settings (plans.inboxTriage, plans.inboxAutoApply), checked by queueConfig.plansView. */
 const plansSettings = () => KK.plansView(CONFIG);
 
-/** The INBOX line for pulse and show, or null; never throws (an unreadable plans.json is not this view's problem). */
-export function inboxLineNow() {
+/** The Inbox summary and plans.inboxTriage for the count line, or null when plans.json cannot be read (not this view's problem). */
+export function inboxCountNow() {
   try {
-    return I.inboxLine(I.inboxSummary(readPlans(), readQueueForPlan().tasks ?? []), CLI, {
-      triage: plansSettings().inboxTriage,
-    });
+    return { ...I.inboxSummary(readPlans(), readQueueForPlan().tasks ?? []), triage: plansSettings().inboxTriage };
   } catch {
     return null;
   }
+}
+
+/** The full INBOX line for show --full, or null. */
+export function inboxLineNow() {
+  const s = inboxCountNow();
+  return I.inboxLine(s, CLI, { triage: s?.triage });
 }
 
 /** A JSON file from --file, or `fallback` without one; a file that cannot be read is a clear refusal. */

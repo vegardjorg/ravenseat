@@ -215,15 +215,16 @@ describe('ravenseat finding (against a temporary queue)', () => {
     expect(run('finding', 'Second issue', '--task', 'A-1', '--dry').out).toMatch(/^Preview \(nothing written\): FINDING PL-FINDING-2/m);
     expect(reg().entries).toHaveLength(1);
 
-    const line = /^FINDINGS: 1 new from the tracks, not triaged \(PL-FINDING-1\): ravenseat finding list$/m;
+    const line = /^COUNTS: 1 new finding \(ravenseat finding list\)$/m;
     expect(run('orchestrator', 'pulse', '--session', 'test').out).toMatch(line);
-    expect(run('show').out).toMatch(line);
+    expect(run('show').out).not.toMatch(/^COUNTS:/m); // the same count in the same session: printed once
+    expect(run('show', '--full').out).toMatch(/^FINDINGS: 1 new from the tracks, not triaged \(PL-FINDING-1\): ravenseat finding list$/m);
     expect(JSON.parse(run('state').out).findings).toEqual({ new: 1, ids: ['PL-FINDING-1'] });
     expect(run('finding', 'list').out).toMatch(/^NEW PL-FINDING-1\s+later\s+Retry loop has no backoff from A-1, Z-1 x2$/m);
 
     // Triage (drop) through the plan register: no longer new, still listed with --all.
     expect(run('plan', 'prioritize', 'PL-FINDING-1', 'drop', '--reason', 'Backoff is in the client.').code).toBe(0);
-    expect(run('show').out).not.toMatch(/^FINDINGS:/m);
+    expect(run('show', '--full').out).not.toMatch(/^FINDINGS:/m);
     expect(JSON.parse(run('state').out).findings).toEqual({ new: 0, ids: [] });
     expect(run('finding', 'list').out).toMatch(/^No new findings/m);
     expect(run('finding', 'list', '--all').out).toMatch(/^ {4}PL-FINDING-1\s+drop/m);
