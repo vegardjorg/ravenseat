@@ -227,6 +227,44 @@ describe('acceptance 3: a yes to one question that names a push of main or batch
       expect(await c.push(MAIN), `${question} ${answer}`).toMatchObject({ decision: 'deny', reason: expect.stringContaining('let a tag through') });
     }
   });
+  it('main keeps the word only when it is itself something to push, in the question and in the answer line; as a place, or unclear, the tag uses it', async () => {
+    const things: [string, string][] = [
+      ['Shall I push tag v0.35.0 and main?', 'push'], ['Did you mean push of main at abc1234 and tag v0.35.0?', 'push'], ['Skal jeg pushe main og taggen v0.35.0?', 'push'],
+      ['Shall I create the tag v0.35.0, push the tag and then push origin/main?', 'push'],
+      [ASKED, 'push main and tag v0.35.0'], [ASKED, 'push tag v0.35.0 and the main branch'],
+    ];
+    const places: [string, string][] = [
+      ...['on main', 'at main', 'to main', 'for main', 'main', 'on origin/main', 'and publish the release on main'].map((w): [string, string] => [`Shall I push tag v0.35.0 ${w}?`, 'push']),
+      ['Shall I push the main tag v0.35.0?', 'push'], ['Skal jeg pushe taggen v0.35.0 på main?', 'push'],
+      ...['on', 'at', 'to', 'for'].map((w): [string, string] => [ASKED, `push tag v0.35.0 ${w} main`]),
+      ['Shall I push main and tag v0.35.0?', 'push tag v0.35.0 on main'],
+    ];
+    // "from" is no known word of a push question or a tag order, so the tag itself is held: the word sends no two things.
+    for (const [question, answer] of [['Shall I push tag v0.35.0 from main?', 'push'], [ASKED, 'push tag v0.35.0 from main']])
+      expect((await chat(says(question), owner(answer)).push(TAG)).decision, `${question} ${answer}`).toBe('deny');
+    for (const [list, main] of [[things, goesOn], [places, { decision: 'deny', reason: expect.stringContaining('let a tag through') }]] as const) {
+      for (const [question, answer] of list) {
+        const c = chat(says(question), owner(answer));
+        expect(await c.push(TAG), `${question} ${answer}: tag`).toMatchObject(goesOn);
+        expect(await c.push(MAIN), `${question} ${answer}: main`).toMatchObject(main);
+      }
+    }
+  });
+  it('a "push" whose use cannot be written down holds the tag, and the answer is not used up by it', async () => {
+    const rows = [says('Shall I push tag v0.35.0?'), owner('push')];
+    const first = chat(...rows);
+    expect(await first.push(TAG)).toMatchObject(goesOn);
+    const marks = path.join(first.dir, 'owner-said-spent');
+    const mark = fs.readdirSync(marks).filter((f) => fs.readFileSync(path.join(marks, f), 'utf8').includes('"spentBy": "tag"'));
+    expect(mark).toHaveLength(1);
+    // The same rows in a new chat, where a folder stands in the way of that one file.
+    const c = chat(...rows);
+    const inTheWay = path.join(c.dir, 'owner-said-spent', mark[0]);
+    fs.mkdirSync(inTheWay, { recursive: true });
+    expect((await c.push(TAG)).decision).toBe('deny');
+    fs.rmdirSync(inTheWay);
+    expect(await c.push(TAG)).toMatchObject(goesOn);
+  });
   it('a yes for one target never covers another', async () => {
     const pairs: [string, string][] = [['Push batch/ to prove main?', MAIN], ['Did you mean push of main?', BATCH], ['Did you mean push of main?', TAG], [ASKED, MAIN], ['Push main and tag v0.35.0?', MAIN], ['Did you mean push of batch/other?', BATCH], ['Should I push feature/x to main?', MAIN]];
     for (const [question, command] of pairs) expect((await chat(says(question), owner('yes')).push(command)).decision, `${question} ${command}`).toBe('deny');

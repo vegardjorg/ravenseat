@@ -1561,6 +1561,25 @@ function namesPush(words, { kind, name, base, remote, tip }) {
   return { ok: right && words.every(known) && shas.every((s) => String(tip ?? '').startsWith(s.toLowerCase())), shas: shas.length > 0 };
 }
 
+/**
+ * REVIEW-2612-REST-2: do these words name the base as something to push itself ("push main and tag v1", "push tag v1 and
+ * main"), not as a place ("push tag v1 on main")? Each word becomes one letter (x: any other word), and between the push
+ * verb and the base only the tag and an "and" may stand; after it the text ends or goes on with "and". Else false. Pure.
+ */
+function pushesBase(words, { name, base, remote }) {
+  const letter = (w) => {
+    const l = w.toLowerCase();
+    if (w === name) return 'N';
+    if (w === base || w === `${remote}/${base}`) return 'B';
+    if (PUSH_ORDER.has(l)) return 'P';
+    if (TAG_WORDS.has(l)) return 'T';
+    if (BRANCH_WORDS.has(l)) return 'R';
+    if (COMMIT_NAME.test(w)) return 'S';
+    return { of: 'O', av: 'O', the: 'D', den: 'D', and: 'A', og: 'A', then: 'H', also: 'H', så: 'H', også: 'H', at: '@' }[l] ?? 'x';
+  };
+  return /PO?(?:D?(?:TN?|N)(?:@S)?AH?P?)*D?BR?(?:@S)?(?:A|$)/.test(words.map(letter).join(''));
+}
+
 /** The push question an assistant text asks when it names exactly this push (namesPush), else null. */
 function pushQuestionOf(text, target) {
   const q = onePushQuestion(text);
@@ -1727,10 +1746,10 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
     const said = String(answer.text).replace(/\s+/g, ' ').trim().slice(0, 60);
     // "push main and tag v1" names the base itself, so there the word still counts for it. So does a bare "push" to a
     // question that names both; "push the tag" to it picks the tag alone, and the tag uses the word.
-    const namesBase = (words) => words.some((w) => w === base || w === `${remote}/${base}`);
+    // The base as a place ("push tag v1 on main"), or unclear, keeps nothing (pushesBase).
     const answerWords = askWords(answer.text);
     const onlyTag = answerWords.some((w) => w === name || TAG_WORDS.has(w.toLowerCase()));
-    const forBase = namesBase(answerWords) || (question !== null && !onlyTag && namesBase(askWords(question.text)));
+    const forBase = pushesBase(answerWords, target) || (question !== null && !onlyTag && pushesBase(askWords(question.text), target));
     const wordToo = kind === 'tag' && isPushWord(answer.text) && !forBase;
     return {
       ok: true,
