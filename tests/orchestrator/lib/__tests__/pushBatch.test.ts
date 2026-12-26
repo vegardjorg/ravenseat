@@ -1199,6 +1199,27 @@ describe('a non-ASCII file name in a git path list (GATE-23)', { timeout: 60_000
 // commit with the trailer (a squash merge) is counted by the push batch and push-check's classification, found by undo
 // (and reverted without -m 1) and named by bisect; (3) an old merge without the trailer is still found from its subject.
 // The pure rules are in queueTaskTrailer.test.ts, undoMerge.test.ts and bisect.test.ts.
+// TAG-GUARD-EASE-1 with real git (the rules are in pushYes.test.ts): what counts as the main folder of the repo.
+describe('a tag push behind a cd: the main folder is the one with the shared git folder', { timeout: 60_000 }, () => {
+  it('counts from the main tree and from a worktree of it, not with a cd into the worktree or another repo', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-tag-cd-'));
+    temporary.push(root);
+    const main = path.join(root, 'main tree');
+    const other = path.join(root, 'other');
+    const tree = path.join(root, 'tree');
+    copyRepo(main);
+    copyRepo(other);
+    execFileSync('git', ['-C', main, ...ID, 'tag', 'v1.0.0'], { stdio: 'ignore', windowsHide: true });
+    execFileSync('git', ['-C', main, ...ID, 'worktree', 'add', '-q', '--detach', tree], { stdio: 'ignore', windowsHide: true });
+    const tip = String(G.makeGit(main)(['rev-parse', 'v1.0.0'])).trim();
+    const transcript = path.join(root, 'session.jsonl');
+    fs.writeFileSync(transcript, `${JSON.stringify({ type: 'user', origin: { kind: 'human' }, uuid: 'u1', timestamp: new Date().toISOString(), message: { role: 'user', content: 'Push' } })}\n`);
+    const ok = (cwd: string, folder: string) => PB.pushYesCheck({ transcript, folderOf: () => root, command: `cd "${folder}" && git push origin v1.0.0`, kind: 'tag', name: 'v1.0.0', tip, git: G.makeGit(cwd) }).ok;
+    expect([ok(main, main), ok(tree, main)]).toEqual([true, true]);
+    expect([ok(main, tree), ok(tree, tree), ok(main, other), ok(other, main), ok(main, root)]).toEqual([false, false, false, false, false]);
+  });
+});
+
 describe('the Queue-Task trailer in a temporary repo (GITFLOW-1)', { timeout: 240_000 }, () => {
   const UM = require('../../../../plugin/scripts/orchestrator/lib/undoMerge.js');
   const B = require('../../../../plugin/scripts/orchestrator/lib/bisect.js');

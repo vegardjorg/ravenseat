@@ -244,9 +244,10 @@ describe('acceptance 3: a yes to one question that names a push of main or batch
       ...['on', 'at', 'to', 'for'].map((w): [string, string] => [ASKED, `push tag v0.35.0 ${w} main`]),
       ['Shall I push main and tag v0.35.0?', 'push tag v0.35.0 on main'],
     ];
-    // "from" is no known word of a push question or a tag order, so the tag itself is held: the word sends no two things.
-    for (const [question, answer] of [['Shall I push tag v0.35.0 from main?', 'push'], [ASKED, 'push tag v0.35.0 from main']])
-      expect((await chat(says(question), owner(answer)).push(TAG)).decision, `${question} ${answer}`).toBe('deny');
+    // "from" is no known word of a tag order, so the tag itself is held. As a question it does not matter: the bare "push"
+    // needs none (TAG-GUARD-EASE-1), and the tag uses the word, so it still sends no two things.
+    expect((await chat(says(ASKED), owner('push tag v0.35.0 from main')).push(TAG)).decision).toBe('deny');
+    places.push(['Shall I push tag v0.35.0 from main?', 'push']);
     for (const [list, main] of [[things, goesOn], [places, { decision: 'deny', reason: expect.stringContaining('let a tag through') }]] as const) {
       for (const [question, answer] of list) {
         const c = chat(says(question), owner(answer));
@@ -401,6 +402,93 @@ describe('acceptance 4: a yes that answers no push question is still held', () =
     expect((await c.push(TAG)).decision).toBe('deny');
     for (const [question, command] of [[ASKED, TAG], ['Did you mean push of main?', MAIN], ['Did you mean push of batch/?', BATCH]])
       expect((await chat(says(question), owner('Yes')).push(command, { push: { chatWord: false } })).decision, command).toBe('deny');
+  });
+});
+
+// TAG-GUARD-EASE-1 (FR-224, owner 26.12): the owner wrote "Push" and the tag was held for a question first; then "Ja" was held
+// for a `cd` in front. The harness's tagOnBase says the tag's commit is on the remote base (onBase: false: it is not).
+describe('a tag on the remote base: the bare word "push" is enough, with no question before it', () => {
+  const HELD = { decision: 'deny', rule: 'push-tag' };
+  it.each(['Push', 'push!', 'ok, push now please', 'Ja, push den', 'push the tag'])('"%s" as the newest owner line lets the tag through, once, and is used by it', async (line) => {
+    const c = chat(owner(line));
+    expect(await c.push(TAG)).toMatchObject({ ...goesOn, note: expect.stringContaining('I pushed tag v0.35.0 (abc1234) on your chat line') });
+    expect(await c.push(TAG)).toMatchObject({ ...HELD, reason: expect.stringContaining('already let one push through') });
+    expect(await c.push(MAIN)).toMatchObject({ decision: 'deny', reason: expect.stringContaining('let a tag through') });
+  });
+  it('the same word sends main first and then the tag, also one made after the word, and counts as long as the word does', async () => {
+    const c = chat(says('T-1 is merged. 0.35.0 comes after 0.34.0.'), owner('Push', 45));
+    expect(await c.push(BATCH)).toMatchObject(goesOn);
+    expect(await c.push(MAIN)).toMatchObject(goesOn);
+    expect(await c.push(TAG, { tagFile: { file: 'refs/tags/v0.35.0', minutesAgo: 1 } })).toMatchObject(goesOn);
+    expect(await chat(owner('Push', 25 * 60)).push(TAG)).toMatchObject({ ...HELD, reason: expect.stringContaining('over 24 hours old') });
+  });
+  it('holds when the question before the word names another tag or another commit', async () => {
+    for (const question of ['Shall I push tag v0.34.0?', 'Shall I push `v0.34.0`?', 'Push tag v0.34.0 or v0.35.0?', 'Did you mean push of tag v0.35.0 at def5678?'])
+      expect(await chat(says(question), owner('push')).push(TAG), question).toMatchObject({ ...HELD, reason: expect.stringContaining('names another tag or commit') });
+  });
+  it('holds with no push or yes in the newest owner line, or a push with a condition, a stop or another target', async () => {
+    for (const line of ['hello', 'yes', 'ok', 'push when CI is green', 'do not push', 'ikke push', 'push?', 'push main', 'push the tags', 'the push failed'])
+      expect((await chat(owner(line)).push(TAG)).decision, line).toBe('deny');
+    expect((await chat(owner('push', 9), owner('wait')).push(TAG)).decision).toBe('deny');
+    expect((await chat(owner('push'), { type: 'queue-operation', operation: 'enqueue', timestamp: at(1) }).push(TAG)).decision).toBe('deny');
+    expect((await chat(owner('push')).push(TAG, { push: { chatWord: false } })).decision).toBe('deny');
+  });
+  it('the held line names both ways through, and only where one of them can count', async () => {
+    const ways = 'It goes on the owner\'s own "push" as the newest chat line, or on a yes to a question that names the tag';
+    expect((await chat(owner('hello')).push(TAG)).reason).toContain(ways);
+    expect((await chat(owner('hello')).push(TAG, { push: { chatWord: false } })).reason).not.toContain(ways);
+    expect((await chat(owner('hello')).push('git push other v0.35.0')).reason).not.toContain(ways);
+  });
+});
+
+describe('a tag push after a cd into the project\'s main folder', () => {
+  const lines: [string, object[]][] = [['push', [owner('Push')]], ['a yes', [says(ASKED), owner('Ja')]], ['an order', [owner('push tag v0.35.0')]]];
+  const slashes = (dir: string) => dir.replace(/\\/g, '/');
+  it.each(lines)('goes on for %s, in each way the folder is written', async (_what, rows) => {
+    const forms = [(d: string) => `"${d}"`, (d: string) => `'${d}'`, (d: string) => `"${slashes(d)}/"`, (d: string) => `"${slashes(d).replace(/^([A-Za-z]):/, (_m, x) => `/${x.toLowerCase()}`)}"`];
+    for (const form of forms) {
+      const c = chat(...rows);
+      const command = `cd ${form(c.dir)} && ${TAG}`;
+      expect(await c.push(command), command).toMatchObject(goesOn);
+      expect((await c.push(command)).decision, 'once').toBe('deny');
+    }
+  });
+  it('a path without quotes counts too', async () => {
+    const c = chat(owner('Push'));
+    const dir = slashes(fs.realpathSync.native(c.dir));
+    if (!/[^\w./:-]/.test(dir)) expect(await c.push(`cd ${dir} && ${TAG} 2>&1`)).toMatchObject(goesOn);
+  });
+  it.each(lines)('holds for %s with a cd anywhere else, or anything more than that cd and the one push', async (_what, rows) => {
+    const f = '--fo' + 'rce';
+    const away = fs.mkdtempSync(path.join(os.tmpdir(), 'push-away-'));
+    temporary.push(away);
+    fs.mkdirSync(path.join(away, '.git'));
+    const shapes: ((d: string) => string)[] = [
+      () => `cd "${slashes(away)}" && ${TAG}`, (d) => `cd "${d}/.." && ${TAG}`, (d) => `cd "${d}/.git" && ${TAG}`, (d) => `cd "${d}/missing" && ${TAG}`, () => `cd . && ${TAG}`, () => `cd .. && ${TAG}`, () => `cd && ${TAG}`, () => `cd - && ${TAG}`, () => `cd ~ && ${TAG}`,
+      () => `cd "$HOME" && ${TAG}`, () => `cd "$(pwd)" && ${TAG}`,
+      (d) => `cd "${d}" ; ${TAG}`, (d) => `cd "${d}" || ${TAG}`, (d) => `cd "${d}" & ${TAG}`, (d) => `cd "${d}"\n${TAG}`, (d) => `cd "${d}" && cd .. && ${TAG}`, (d) => `cd "${d}" && git fetch && ${TAG}`, (d) => `git fetch && cd "${d}" && ${TAG}`, (d) => `X=1 cd "${d}" && ${TAG}`,
+      (d) => `cd "${d}" && ${TAG} ${f}`, (d) => `cd "${d}" && git push -f origin v0.35.0`, (d) => `cd "${d}" && git push origin +v0.35.0`, (d) => `cd "${d}" && git push origin :refs/tags/v0.35.0`, (d) => `cd "${d}" && git push origin --del` + 'ete v0.35.0',
+      (d) => `cd "${d}" && ${TAG} v0.34.0`, (d) => `cd "${d}" && git push origin main v0.35.0`, (d) => `cd "${d}" && git push other v0.35.0`, (d) => `cd "${d}" && ${TAG} && git push origin v0.34.0`, (d) => `cd "${d}" && git -C .. push origin v0.35.0`, (d) => `cd "${d}" && git push --tags`,
+    ];
+    for (const shape of shapes) {
+      const c = chat(...rows);
+      const command = shape(slashes(c.dir));
+      expect((await c.push(command)).decision, command).toBe('deny');
+      expect(await c.push(TAG), `${command}: the line is not used up`).toMatchObject(goesOn);
+    }
+  });
+  it('a yes to a push of main or batch/ still holds behind a cd, as before', async () => {
+    for (const [question, command] of [['Did you mean push of main?', MAIN], ['Did you mean push of batch/?', BATCH]]) {
+      const c = chat(says(question), owner('yes'));
+      expect((await c.push(`cd "${slashes(c.dir)}" && ${command}`)).decision, command).toBe('deny');
+    }
+  });
+  it('a tag that is not on the remote base is held behind a cd and for the bare word, and so is an agent', async () => {
+    for (const command of [() => TAG, (d: string) => `cd "${slashes(d)}" && ${TAG}`]) {
+      const c = chat(owner('Push'));
+      expect(await c.push(command(c.dir), { onBase: false })).toMatchObject({ decision: 'deny', rule: 'push-branch' });
+      expect((await c.push(command(c.dir), { agent: { agent_id: 'a1', agent_type: 'track' } })).decision).toBe('deny');
+    }
   });
 });
 

@@ -437,9 +437,10 @@ or `main~0:main` do not; a proven commit by its full sha does, see the CI proof 
 base push also needs to stand alone in its line or follow only git's reading commands and `ravenseat push-check`
 (`npm run release && git push origin main` is denied). With
 `push.tagAsk` (on by default), `git push origin <tag>` asks instead of being denied as a branch push when the tag's
-commit is already on the remote base branch. With `push.chatWord` on, your yes to the one question that names the tag
-push, or your clear order of it (`push tag v1.2.0`), lets that one tag through once with no second question. Off, tag
-pushes are denied. Every question here is a denial in `dontAsk` and `bypassPermissions`.
+commit is already on the remote base branch. With `push.chatWord` on, your own "push" as the newest chat line, your yes
+to the one question that names the tag push, or your clear order of it (`push tag v1.2.0`), lets that one tag through once
+with no second question, also when the line starts with `cd <the project's main folder> &&`. Off, tag pushes are denied.
+Every question here is a denial in `dontAsk` and `bypassPermissions`.
 
 With `push.ciProof` (off by default; turning it on needs `--i-understand`), a green CI run can stand in for the local
 full gate. When the tip has no green local full gate run and no delta proof, push-check and the push guard (through the same

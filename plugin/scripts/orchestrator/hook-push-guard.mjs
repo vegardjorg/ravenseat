@@ -1115,8 +1115,9 @@ export function decideShell(p, ctx = {}) {
       : null;
   // The rules judge the push without its reading comment (pushReadingOf: nothing in it can run), or its words count as refs.
   const pushLine = read?.push ?? command;
-  // TAG-YES-1: a tag or batch/ push on the owner's yes or order in the chat (lib/pushBatch.js pushYesCheck); its line and
-  // its use go the way of the chat word's below. tagAskable: a yes can let this tag push through (the held line says how).
+  // TAG-YES-1: a tag or batch/ push on the owner's yes or order in the chat, and a tag push on their bare "push"
+  // (TAG-GUARD-EASE-1; lib/pushBatch.js pushYesCheck); its line and its use go the way of the chat word's below.
+  // tagAskable: a yes can let this tag push through (the held line says how).
   let tagAskable = false;
   const chatYes = (kind, name, tip, question = null) => {
     const yes = require('./lib/pushBatch.js').pushYesCheck({ cfg: k, transcript: p.transcript ?? null, folderOf: () => c.dataFolder(), command: pushLine, kind, name, tip, git: (args) => c.git(cwd, args) });
