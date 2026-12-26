@@ -5,6 +5,7 @@
 // =============================================================
 import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -40,7 +41,7 @@ function project() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-update-notice-'));
   temporary.push(root);
   const g = (...args: string[]) =>
-    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'pipe' });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'pipe', env: cleanEnvNoGit() });
   g('init', '-q', '-b', 'main');
   fs.writeFileSync(path.join(root, 'README.md'), 'x\n');
   g('add', 'README.md');
@@ -69,8 +70,8 @@ function project() {
   delete env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC;
   const cache = path.join(data, 'update-check.json');
   /** Sync run (fine where the server need not answer during the run). */
-  const run = (args: string[], extra: NodeJS.ProcessEnv = {}) => {
-    const r = spawnSync(process.execPath, [QUEUE, ...args], { encoding: 'utf8', env: { ...env, ...extra }, cwd: root });
+  const run = (args: string[], extra: NodeJS.ProcessEnv = {}, cwd = root) => {
+    const r = spawnSync(process.execPath, [QUEUE, ...args], { encoding: 'utf8', env: { ...env, ...extra }, cwd });
     return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
   };
   /** Async run, so the local server can answer while the command waits on it (doctor). */
@@ -82,8 +83,62 @@ function project() {
     });
   const writeCache = (o: object) => fs.writeFileSync(cache, JSON.stringify(o));
   const readCache = () => JSON.parse(fs.readFileSync(cache, 'utf8'));
-  return { root, data, cache, run, runAsync, writeCache, readCache, configFile };
+  return { root, g, data, cache, run, runAsync, writeCache, readCache, configFile };
 }
+
+// UPGRADE-AUTO-1: through the real entry, with setup's real steps. The other rules are in upgradeFlow.test.ts.
+describe('setup --upgrade by itself after an update', () => {
+  it('acceptance 4: a track worktree, an agent role and show never run it; the first add does, once, also with --json', () => {
+    const p = project();
+    const record = path.join(p.data, 'setup.json');
+    fs.writeFileSync(record, JSON.stringify({ pluginVersion: '0.0.1', settings: 'shared' }));
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-update-home-'));
+    temporary.push(home);
+    const env = { CLAUDE_CONFIG_DIR: home, HOME: home, USERPROFILE: home, QUEUE_ROOT: undefined, QUEUE_GIT: undefined };
+    const version = () => JSON.parse(fs.readFileSync(record, 'utf8')).pluginVersion;
+    const add = (id: string, extra: NodeJS.ProcessEnv = {}, cwd = p.root) => p.run(['add', '--json', JSON.stringify({ id, title: id, domain: 'd', mission: 'm', class: 'K' })], { ...env, ...extra }, cwd);
+
+    const worktree = path.join(p.root, '.claude', 'worktrees', 'agent-1');
+    p.g('worktree', 'add', '-q', '--detach', worktree);
+    expect(add('T-1', {}, worktree).error).not.toContain('Setup ');
+    expect(add('T-2', { QUEUE_AGENT_ROLE: 'track' }).error).not.toContain('Setup ');
+    expect(p.run(['show'], env).out).toContain('Setup is behind: ');
+    expect(version()).toBe('0.0.1');
+
+    const first = add('A-2');
+    expect(first.code).toBe(0);
+    expect(first.error.split('\n').filter((l) => l.startsWith('Setup '))).toEqual([expect.stringContaining(`Setup upgraded to ravenseat ${INSTALLED} (was 0.0.1)`)]);
+    expect(first.out).not.toContain('Setup upgraded');
+    expect(version()).toBe(INSTALLED);
+    expect(add('A-3').error).not.toContain('Setup ');
+  }, 60_000);
+
+  it('acceptance 2: setup\'s real merge: your edit in the place the plugin changed stays as it is and is named; an unedited copy is updated', () => {
+    const p = project();
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-update-home-'));
+    temporary.push(home);
+    fs.writeFileSync(path.join(p.data, 'setup.json'), JSON.stringify({ pluginVersion: '0.0.1', settings: 'shared' }));
+    /** A project copy and the plugin text an earlier setup wrote there (its merge base, lib/setupMerge.js). */
+    const copy = (rel: string, mine: string, base: string) => {
+      for (const [file, text] of [[path.join(p.root, rel), mine], [path.join(p.data, 'setup-base', rel), base]]) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, text);
+      }
+    };
+    copy('CLAUDE.queue.md', '# my own rule\n', '# old plugin rule\n');
+    copy('docs/queue/mission-template.md', '# old plugin page\n', '# old plugin page\n');
+
+    const r = p.run(['add', '--json', JSON.stringify({ id: 'A-2', title: 'A-2', domain: 'd', mission: 'm', class: 'K' })], { CLAUDE_CONFIG_DIR: home, HOME: home, USERPROFILE: home });
+    expect(r.code).toBe(0);
+    const line = r.error.split('\n').find((l) => l.startsWith('Setup ')) ?? '';
+    expect(line).toContain('CONFLICT, left unchanged: CLAUDE.queue.md (');
+    expect(line).toContain('data/setup-merge/');
+    expect(line.split('Commit: ')[1]).not.toContain('CLAUDE.queue.md');
+    expect(fs.readFileSync(path.join(p.root, 'CLAUDE.queue.md'), 'utf8')).toBe('# my own rule\n');
+    expect(fs.readFileSync(path.join(p.data, 'setup-merge', 'CLAUDE.queue.md'), 'utf8')).toContain('<<<<<<<');
+    expect(fs.readFileSync(path.join(p.root, 'docs', 'queue', 'mission-template.md'), 'utf8')).toBe(fs.readFileSync(path.join(PLUGIN, 'docs', 'mission-template.md'), 'utf8'));
+  }, 60_000);
+});
 
 const LINE = `ravenseat ${NEWER} is out (you have ${INSTALLED}): claude plugin update ravenseat@ravenseat, then ravenseat setup --upgrade`;
 

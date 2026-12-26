@@ -178,6 +178,143 @@ describe('setup --upgrade (runUpgrade)', () => {
     expect(r.exit).toBe(2);
     expect(r.lines.join(' ')).toMatch(/no queue\.config\.json/);
   });
+
+  // UPGRADE-AUTO-1: the first queue command after a plugin update runs the same flow by itself and says one line.
+  describe('by itself (autoUpgrade)', () => {
+    const dataDir = () => path.join(target, 'scripts', '.queue');
+    const auto = (o: Record<string, unknown> = {}): string | null =>
+      UF.autoUpgrade({ target, dataDir: dataDir(), pluginRoot: PLUGIN_ROOT, steps: steps(), facts: null, home, env: env(), ...o });
+    /** setupProject that reports the rules copy as `kind` and leaves it alone, as the real one does. */
+    const kept = (kind: 'conflicts' | 'noBase') => ({
+      ...steps(),
+      setupProject: () => ({ copied: [], updated: [], merged: [], notes: [], tips: [], refreshed: [], conflicts: [], noBase: [], [kind]: ['CLAUDE.queue.md'] }),
+    });
+
+    it('acceptance 1: after a version change it upgrades the setup and returns one line with the commit command', () => {
+      const line = auto() as string;
+      expect(line).toMatch(new RegExp(`^Setup upgraded to ravenseat ${VERSION.replace(/\./g, '\\.')} \\(was 0\\.0\\.1\\): \\d+ file\\(s\\) changed\\.`));
+      expect(line).not.toContain('\n');
+      expect(line).toMatch(/Commit: git add -- .*CLAUDE\.queue\.md.* then git commit -m /);
+      expect(fs.readFileSync(rulesCopy(), 'utf8')).toBe(pluginRules());
+      expect(JSON.parse(fs.readFileSync(path.join(dataDir(), 'setup.json'), 'utf8')).pluginVersion).toBe(VERSION);
+      expect(fs.existsSync(path.join(dataDir(), UF.AUTO_LOCK))).toBe(false);
+    });
+
+    // START-RULES-1: a running session keeps the skill text it loaded, so the line says how to load the new one.
+    describe('the running session and the old skill text', () => {
+      const KEEPS = 'A session already running keeps the old skill text until /ravenseat:queue is run again.';
+      /** A plugin cache with this version and, when `old` is given, 0.0.1 beside it; returns this version's root. */
+      const cache = (old: string | null) => {
+        const root = path.join(home, 'cache', VERSION);
+        const skill = (dir: string, text: string) => {
+          fs.mkdirSync(path.join(dir, 'skills', 'queue'), { recursive: true });
+          fs.writeFileSync(path.join(dir, 'skills', 'queue', 'SKILL.md'), text);
+        };
+        skill(root, 'new text\n');
+        if (old !== null) skill(path.join(home, 'cache', '0.0.1'), old);
+        fs.mkdirSync(path.join(root, '.claude-plugin'));
+        fs.writeFileSync(path.join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ version: VERSION }));
+        return root;
+      };
+
+      it('START-RULES-1 acceptance 3: changed skills give the sentence, before the commit command', () => {
+        const line = auto({ pluginRoot: cache('old text\n') }) as string;
+        expect(line).toContain(KEEPS);
+        expect(line.indexOf(KEEPS)).toBeLessThan(line.indexOf('Commit: '));
+      });
+
+      it('failure path: the old skills cannot be read, so the line still comes, with the sentence', () => {
+        const line = auto({ pluginRoot: cache(null) }) as string;
+        expect(line).toMatch(/^Setup upgraded to ravenseat /);
+        expect(line).toContain(KEEPS);
+      });
+
+      it('the same skills in both versions: no sentence', () => {
+        const line = auto({ pluginRoot: cache('new text\n') }) as string;
+        expect(line).toMatch(/^Setup upgraded to ravenseat /);
+        expect(line).not.toContain('old skill text');
+      });
+    });
+
+    // Only the words: that the real merge leaves the copy unchanged is in queueUpdateNotice.test.ts (acceptance 2).
+    it('a conflict setup reports is named with the next step', () => {
+      const line = auto({ steps: kept('conflicts') }) as string;
+      expect(line).toContain('CONFLICT, left unchanged: CLAUDE.queue.md');
+      expect(line).toContain('scripts/.queue/setup-merge/');
+      expect(line).not.toContain('\n');
+    });
+
+    it('names a copy that could not be merged because no base is recorded', () => {
+      expect(auto({ steps: kept('noBase') })).toContain('Not merged (no record of what setup wrote): CLAUDE.queue.md');
+    });
+
+    it('names the settings file it could not read, once, and leaves it as it was', () => {
+      const file = path.join(target, '.claude', 'settings.local.json');
+      fs.writeFileSync(file, '{ broken');
+      const line = auto() as string;
+      expect(line).toMatch(/Not done: .*settings\.local\.json/);
+      expect(line.match(/permissions \(/g)).toHaveLength(1);
+      expect(line).not.toContain('permission rules not written');
+      expect(fs.readFileSync(file, 'utf8')).toBe('{ broken');
+    });
+
+    it('acceptance 3: a second run changes nothing and says nothing', () => {
+      auto();
+      const before = tree(target);
+      expect(auto()).toBeNull();
+      expect(tree(target)).toEqual(before);
+    });
+
+    it('a session older than the installed version writes nothing and says restart', () => {
+      const before = tree(target);
+      const line = auto({ facts: { running: { root: PLUGIN_ROOT, version: '0.30.0', installed: { version: '0.31.0', scope: 'user' } } } }) as string;
+      expect(line).toMatch(/^Setup is behind: .*0\.31\.0 installed.*restart Claude Code/);
+      expect(tree(target)).toEqual(before);
+    });
+
+    it('a project without queue.config.json, or never set up, is left alone', () => {
+      fs.rmSync(path.join(target, 'queue.config.json'));
+      const before = tree(target);
+      expect(auto()).toBeNull();
+      expect(tree(target)).toEqual(before);
+      fs.writeFileSync(path.join(target, 'queue.config.json'), '{}\n');
+      fs.rmSync(path.join(dataDir(), 'setup.json'));
+      expect(auto()).toBeNull();
+    });
+
+    it('two sessions at once: the one that finds the lock held changes nothing and says nothing', () => {
+      const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLock.js');
+      const lock = path.join(dataDir(), UF.AUTO_LOCK);
+      const other = QL.acquire(lock, { waitMs: 0 });
+      const before = tree(target);
+      expect(auto()).toBeNull();
+      expect(tree(target)).toEqual(before);
+      QL.release(lock, other.me);
+      // The other session finished between this one's first look and its lock: the record is read again under the lock.
+      let runs = 0;
+      const s = { ...steps(), setupProject: () => { runs += 1; throw new Error('must not run'); } };
+      const done = () => fs.writeFileSync(path.join(dataDir(), 'setup.json'), JSON.stringify({ pluginVersion: VERSION, settings: 'shared' }));
+      expect(auto({ steps: s, onLocked: done })).toBeNull();
+      expect(runs).toBe(0);
+    });
+
+    it('an upgrade that throws gives the old line with the reason, and the lock is free again', () => {
+      const line = auto({ steps: { ...steps(), setupProject: () => { throw new Error('disk\nfull'); } } }) as string;
+      expect(line).toMatch(/^Setup is behind: ravenseat .* Not upgraded by itself: disk full\. Run: ravenseat setup --upgrade$/);
+      expect(fs.existsSync(path.join(dataDir(), UF.AUTO_LOCK))).toBe(false);
+    });
+
+    it('a record that could not be written keeps the old line, so it is not called done', () => {
+      const line = auto({ steps: { ...steps(), recordSetupVersion: () => 'setup record: could not write setup.json (EPERM)' } }) as string;
+      expect(line).toMatch(/^Setup is behind: .*could not write setup\.json/);
+    });
+
+    it('a host that may not run setup writes nothing and gives its reason', () => {
+      const before = tree(target);
+      expect(auto({ refused: () => 'the owner runs setup here' })).toMatch(/^Setup is behind: .*the owner runs setup here\. Run: /);
+      expect(tree(target)).toEqual(before);
+    });
+  });
 });
 
 describe('staleSession', () => {

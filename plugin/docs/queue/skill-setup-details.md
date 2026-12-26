@@ -30,9 +30,11 @@ ask them in a first setup unless the user picked full mode.
 - If `queue.config.json` already exists and `ravenseat setup --dry` does not say it is `still on the example values`,
   the project is set up: say so, run `ravenseat show`, and stop unless the user asks for more. Otherwise go on: setup
   fills in only the fields still on the example's values and names them.
-- After a plugin update (`ravenseat show`, `ravenseat doctor` or the board says setup is behind), run
-  `ravenseat setup --upgrade`: it brings settings, permissions and the project copies up to date in one run. It stops
-  and names the restart when this session still runs the old plugin version. Then `ravenseat show`, and stop.
+- After a plugin update, the first `fill`, `add`, `receive`, `merge` or `orchestrator pulse` in the main tree runs
+  `ravenseat setup --upgrade` itself: settings, permissions and project copies are brought up to date in one run. One line
+  says what changed, with the commit command, and names a file it left alone because your edit conflicts. When setup is
+  still behind, the line says why: run the command, or restart Claude Code if this session still runs the old version.
+  Then `ravenseat show`, and stop.
 
 ## 1. Write the project files
 

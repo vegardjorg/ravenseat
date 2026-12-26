@@ -304,12 +304,7 @@ describe('HEAVY-EXIT: a command that never ran never ends green (real processes)
     expect(notStarted({})).toBe(null);
   });
 
-  // OUT-TRIM-1: the outputTrim wiring of cli/heavy.mjs is in main (0.31.0). A hard check, not a skip: a lost wiring goes
-  // red here instead of skipping the test below in silence (TEST-P0-1).
-  const trimWired = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'cli', 'heavy.mjs'), 'utf8').includes('outputTrim.js');
-  it('OUT-TRIM-1: cli/heavy.mjs is wired to lib/outputTrim.js', () => {
-    expect(trimWired, 'cli/heavy.mjs no longer requires outputTrim.js').toBe(true);
-  });
+  // It always runs, so a lost outputTrim wiring in cli/heavy.mjs goes red here (TEST-P0-1).
   it('OUT-TRIM-1: the default output is short (log by path); --verbose passes it all through', () => {
     const p = project();
     const script =

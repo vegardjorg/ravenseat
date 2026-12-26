@@ -28,6 +28,7 @@ type Cursor = {
   event?: string | null;
   session_id?: string;
   session_id_time?: number;
+  reset_from?: number;
   windDown?: { from: string; context: number | null; session_id: string };
   filled?: string;
 };
@@ -69,6 +70,14 @@ const KV = require('../../../../plugin/scripts/orchestrator/lib/contextGuard') a
   compactFocus: (input: { customInstructions: unknown; on: boolean }) => string;
   countCompactions: (text: string) => number;
   afterCompactBound: (input: { cursor: Cursor | null; sessionId: string | null }) => boolean;
+  afterCompactBinding: (input: {
+    cursor: Cursor | null;
+    sessionId: string | null;
+    agentId?: string | null;
+    isTrack?: () => boolean;
+    readTail: () => string;
+    now?: number;
+  }) => { bound: boolean; cursor: Cursor | null; changed: boolean };
   withoutWindDown: (m: Cursor | null, s: string) => { cursor: Cursor | null; changed: boolean };
   afterCompactText: (input: {
     show: string;
@@ -454,6 +463,76 @@ describe('COMPACT: /compact with focus before wind-down', () => {
     expect(KV.afterCompactBound({ cursor: cursor({ session_id: 's1' }), sessionId: null })).toBe(
       false,
     );
+  });
+
+  it('COMPACT_FOCUS: the summary does not restate the queue loop, since the resume text adds it', () => {
+    expect(KV.COMPACT_FOCUS).toContain('Do not restate the queue loop or its commands: the resume text after the compaction adds them.');
+  });
+
+  // BIND-KEEP-1: the compaction binds the session that runs the queue, from its own transcript, before the text is chosen.
+  describe('afterCompactBinding', () => {
+    const HOUR = 60 * MIN;
+    const call = (ms: number, command = 'ravenseat fill') =>
+      JSON.stringify({ type: 'assistant', timestamp: iso(ms), message: { content: [{ type: 'tool_use', name: 'Bash', input: { command } }] } });
+    const bind = (c: Cursor | null, sessionId: string | null, tail: string | (() => string), over: object = {}) =>
+      KV.afterCompactBinding({ cursor: c, sessionId, readTail: typeof tail === 'function' ? tail : () => tail, now: NOW, ...over });
+    // 26.12: s1 bound, idle for 3 h, then a queue command 1 min before the compaction.
+    const idle = cursor({ updated: iso(NOW - 3 * HOUR), session_id: 's1', session_id_time: NOW - 3 * HOUR });
+    const revived = L.newCursor(idle, { event: 'fill A-1', now: iso(NOW - MIN) });
+    const oldCall = call(NOW - 3 * HOUR - 1000);
+    const newCall = call(NOW - MIN - 1000);
+
+    it('a marker that expired and was updated by this session binds it again', () => {
+      expect(revived.session_id).toBeUndefined();
+      const r = bind(revived, 's1', `${oldCall}\n${newCall}`);
+      expect(r).toMatchObject({ bound: true, changed: true });
+      expect(r.cursor).toMatchObject({ session_id: 's1', session_id_time: NOW - MIN - 1000 });
+      // A later command of the same loop keeps what the check needs.
+      const later = L.newCursor(revived, { event: 'set A-1 done', now: iso(NOW - MIN / 2) });
+      expect(bind(later, 's1', newCall).bound).toBe(true);
+    });
+
+    it('another session updated the expired marker: the idle session is not bound', () => {
+      expect(bind(revived, 's1', oldCall)).toEqual({ bound: false, cursor: revived, changed: false });
+    });
+
+    it('another session took a live marker, under a new name or by a newer call: the replaced session is not bound', () => {
+      const live = cursor({ session_id: 's1', session_id_time: NOW - 20 * MIN });
+      const renamed = L.newCursor(live, { session: 'queue B', event: 'pulse', now: iso(NOW - MIN) });
+      const mine = call(NOW - 6 * MIN); // fresh, but from before the other session took over
+      expect(bind(renamed, 's1', mine)).toEqual({ bound: false, cursor: renamed, changed: false });
+      const again = L.newCursor(renamed, { event: 'fill A-1', now: iso(NOW - MIN / 2) });
+      expect(bind(again, 's1', mine).bound).toBe(false);
+      expect(bind(again, 's2', newCall).bound).toBe(true);
+      const taken = cursor({ session_id: 's2', session_id_time: NOW - 2 * MIN });
+      expect(bind(taken, 's1', mine).bound).toBe(false);
+    });
+
+    it('an expired marker with no command before the compaction: its own session is bound, a replaced one is not', () => {
+      expect(bind(idle, 's1', oldCall)).toEqual({ bound: true, cursor: idle, changed: false });
+      expect(bind({ ...idle, session_id: 's2' }, 's1', oldCall).bound).toBe(false);
+      expect(bind({ ...idle, session_id: undefined }, 's1', newCall).bound).toBe(false);
+    });
+
+    it('a subagent or a track session is never bound by its transcript', () => {
+      expect(bind(revived, 's1', newCall, { agentId: 'a1' }).bound).toBe(false);
+      expect(bind({ ...revived, session_id: 's1' }, 's1', newCall, { agentId: 'a1' }).bound).toBe(false);
+      expect(bind(revived, 's1', newCall, { isTrack: () => true }).bound).toBe(false);
+    });
+
+    it('a transcript or a marker that cannot be read: unbound, no error', () => {
+      const broken = () => {
+        throw new Error('ENOENT');
+      };
+      expect(bind(revived, 's1', broken)).toEqual({ bound: false, cursor: revived, changed: false });
+      expect(bind(revived, 's1', '').bound).toBe(false);
+      expect(bind(null, 's1', newCall)).toEqual({ bound: false, cursor: null, changed: false });
+      expect(bind(revived, null, newCall).bound).toBe(false);
+      // A marker an older version reset has no reset_from: only a call after the reset binds.
+      const { reset_from: _gone, ...older } = revived;
+      expect(bind(older, 's1', newCall).bound).toBe(false);
+      expect(bind(older, 's1', call(NOW - MIN / 2)).bound).toBe(true);
+    });
   });
 
   it('withoutWindDown: removes only the session\'s own wind-down', () => {
@@ -1053,6 +1132,7 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
         session_id: sessionId,
         transcript_path: transcript(n, withCall, compactions),
         prompt,
+        cwd: folder, // else the hook takes the test's own folder, and a linked worktree reads as a track
       }),
     );
     return r.out ? JSON.parse(r.out) : null;
@@ -1438,7 +1518,7 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     it('an open owner question gives the line with the id and the recommendation', () => {
       withQuestions(1);
       const out = hookWith({});
-      expect(context(out)).toBe('1 waiting on you: Q-1, I recommend: Option A, because it is simpler');
+      expect(context(out)).toBe('1 waiting on you: Q-1, I recommend "as recommended", or answer by id\n  - Q-1: Recommend: Option A, because it is simpler');
       // Only the model gets it (it repeats it in the chat); no owner dialog text.
       expect(out.systemMessage).toBeFalsy();
     });
@@ -1490,13 +1570,13 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     it('kept short: at most 5 ids, then +k more', () => {
       withQuestions(7);
       const line = context(hookWith({}));
-      expect(line).toMatch(/^7 waiting on you: (Q-\d, ){4}Q-\d \+2 more, I recommend: Option A/);
-      expect(line.split('\n')).toHaveLength(1);
+      expect(line).toMatch(/^7 waiting on you: (Q-\d, ){4}Q-\d \+2 more, answer by id\n/);
+      expect(line.split('\n')).toHaveLength(6);
     });
 
-    it('no recommendation: ids only', () => {
+    it('no recommendation: the item says so', () => {
       withQuestions(1, null);
-      expect(context(hookWith({}))).toBe('1 waiting on you: Q-1');
+      expect(context(hookWith({}))).toBe('1 waiting on you: Q-1, answer by id\n  - Q-1: no recommendation');
     });
 
     it('ownerQuestions.reminder off: no line', () => {

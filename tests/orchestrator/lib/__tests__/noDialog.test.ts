@@ -69,6 +69,14 @@ describe('NO-DIALOG-1: an ask becomes a text refusal (acceptance 2)', () => {
     expect(ND.questionFor('push-tag')).toBeNull();
   });
 
+  it('TAG-YES-1: only a push that a yes can let through says which one question may be asked', () => {
+    const line = (push: object | undefined) => ND.held('ask', 'main goes out.', { cfg: {}, rule: 'push-questions', push }).reason;
+    expect(line({ ask: true })).toBe(`Held (push-questions): main goes out. A push waits for the owner's own word "push". ${ND.PUSH_ASK}`);
+    expect(line({ ask: true, waitsForWord: true, way: 'then this.' })).toMatch(/go on with other work\. then this\.$/);
+    expect(line({ ask: true })).not.toMatch(/\?|[\r\n]/);
+    for (const push of [undefined, {}, { ask: false }]) expect(line(push)).toMatch(/own word "push"; do not ask about it, go on with other work\.$/);
+  });
+
   it('PUSH-WORD-HOLD-1: a held push whose word was accepted never says to wait for the word, and the way on is kept whole', () => {
     const line = (push: object | undefined, rule = 'push-questions') => ND.held('ask', 'word '.repeat(400), { cfg: {}, rule, push }).reason;
     const WAIT = /A push waits for the owner's own word "push"/;

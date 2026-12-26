@@ -134,6 +134,9 @@ describe('acceptance 1: no push command or push suggestion without the owner\'s 
     expect(t).toBe('a push to a batch/ branch is a push, and only the owner\'s "push" starts one (no chat transcript to read). Nothing was pushed. Do not ask the owner about a push; wait for their word.');
     expect(t).not.toMatch(/[\r\n?]/);
     expect(t).not.toMatch(SUGGESTS);
+    // TAG-YES-1: where a yes can count, it says which one question may be asked instead.
+    expect(PB.proofWordDenyText('no word', { ask: true })).toMatch(/Nothing was pushed\. Only when the owner clearly meant a push .*Never suggest a push otherwise/);
+    expect(PB.proofWordDenyText('no word', { ask: true })).not.toMatch(/[\r\n?]|Do not ask/);
   });
 });
 

@@ -81,6 +81,15 @@ if (command === 'show' || (command === 'merge' && process.argv.includes('--plan'
   (await import('./cli/pulseCheck.mjs')).stuckPiggyback();
 }
 
+// UPGRADE-AUTO-1 (cli/update.mjs): after a plugin update, the first of these commands runs setup --upgrade itself, when the
+// command is done. A plan or a dry run writes nothing, so it does not either, and nobody reads the pulse's background merge.
+if (
+  (['fill', 'add', 'receive', 'merge'].includes(command) || (command === 'orchestrator' && a[1] === 'pulse')) &&
+  !a.includes('--dry') &&
+  !(command === 'merge' && (a.includes('--plan') || a.includes('--auto-batch-run')))
+)
+  await (await import('./cli/update.mjs')).upgradeSetupAtExit();
+
 // PLUGIN-EVENTS-1: the background reader for plugins that watch the time log (lib/pluginPump.js). One look at the hooks
 // object and for the readers' state folder when no plugin watches (a plugin that was turned off: its position is
 // forgotten); else at most one detached start. The command never waits for it.

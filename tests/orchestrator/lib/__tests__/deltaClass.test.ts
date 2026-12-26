@@ -166,6 +166,31 @@ describe('failingTestFiles: the failing test files of a red vitest run, only whe
     ].join('\n');
     expect(DC.failingTestFiles(out)).toEqual(['lib/__tests__/a.test.ts', 'scripts/__tests__/b.test.mjs']);
   });
+  // The label forms of vitest 3 (formatProjectName): `|name|` without colour, ` name ` on a background in colour.
+  const labels = ['unit', '@org/pkg', 'my unit'].flatMap((n) => [`${esc}[30m${esc}[46m ${n} ${esc}[49m${esc}[39m`, `|${n}|`]);
+  it.each(labels)('a red run in colour names its failing files with the project label %j', (label) => {
+    const out = [
+      ` ${esc}[32m✓${esc}[39m ${label} lib/ok.test.ts (3 tests) 20ms`,
+      'stdout | lib/ok.test.ts > prints',
+      'hello',
+      '',
+      ` ${red('❯')} ${label} lib/a.test.ts (4 tests | ${red('1 failed')}) 12ms`,
+      `${esc}[41m FAIL ${esc}[49m ${label} lib/a.test.ts > group > one`,
+      `${esc}[41m FAIL ${esc}[49m ${label} lib/b.test.ts [ lib/b.test.ts ]`,
+      ` Test Files  ${red('2 failed')} | 1 passed (3)`,
+      '      Tests  1 failed | 6 passed (7)',
+    ].join('\n');
+    // The file line after the console block ends it, so a.test.ts is confirmed.
+    expect(DC.failingTestFiles(out)).toEqual(['lib/a.test.ts', 'lib/b.test.ts']);
+    const after = { 'h/p:lib/a.test.ts': { duration: 2, failed: true }, 'h/p:lib/b.test.ts': { duration: 0, failed: true } };
+    expect(DC.cacheFailingFiles({ before: {}, after, output: out })).toEqual(['lib/a.test.ts', 'lib/b.test.ts']);
+    expect(DC.ranTestFiles(out)).toBeNull();
+  });
+  it.each(labels)('a green run in colour names the files it ran with the project label %j', (label) => {
+    const out = [` ${esc}[32m✓${esc}[39m ${label} lib/a.test.ts (3 tests) 5ms`, ' Test Files  1 passed (1)', '      Tests  3 passed (3)'].join('\n');
+    expect(DC.ranTestFiles(out)).toEqual(['lib/a.test.ts']);
+    expect(DC.failingTestFiles(out)).toBeNull();
+  });
   it("npm's update notice after the summary is an exit line, not output after it (10.12)", () => {
     const out = [
       ' ❯ lib/__tests__/a.test.ts (4 tests | 1 failed) 12ms',

@@ -5,6 +5,7 @@
 //
 //   staleSession({ facts, runningVersion, recordedVersion })  why this copy must not record its version, or null
 //   runUpgrade({ target, dry, pluginRoot, steps, facts })      the whole flow; returns { exit, lines, changed }
+//   autoUpgrade({ target, dataDir, pluginRoot, steps, refused })  the same by itself, under a lock; one line or null
 //   cli({ args, pluginRoot, steps })                          the --upgrade entry setup.mjs calls; returns the exit code
 //   upgradeSteps(facts, { cli })                              the two numbered update steps (exact key and scope)
 //   pickInstallRoot(installed, enabled, projectDir, exists, caseless)  the install the status line runs from (pure)
@@ -41,7 +42,7 @@
 // Friction: none; it replaces steps the owner ran by hand and refuses only in a stale session, with the restart named.
 // No setting: a setup flag, like --update and --record.
 //
-// Used by: setup.mjs (--upgrade; the status line command), cli/update.mjs (upgradeSteps).
+// Used by: setup.mjs (--upgrade; the status line command), cli/update.mjs (upgradeSteps, autoUpgrade).
 // Tested in: tests/orchestrator/lib/__tests__/upgradeFlow.test.ts.
 // =============================================================
 'use strict';
@@ -336,7 +337,8 @@ const quietNote = (n) => /^\.claude\/settings(\.local)?\.json: /.test(n) || /: n
  * @param {string} [o.home]       the user's home folder (tests)
  * @param {object} [o.env]        the environment (tests)
  * @param {string} [o.cli]        the command name in the lines
- * @returns {{ exit: number, lines: string[], changed: string[] }}
+ * @returns {{ exit: number, lines: string[], changed: string[], stale?: object, conflicts?: string[], noBase?: string[], commitFiles?: string[] }}
+ *   stale: staleSession's answer when it stopped the run; the last three only when the flow ran
  */
 function runUpgrade(o) {
   const { target, dry = false, pluginRoot, steps, env = process.env, cli = 'ravenseat' } = o;
@@ -364,7 +366,7 @@ function runUpgrade(o) {
     }
   }
   const stale = staleSession({ facts, runningVersion, recordedVersion: record.pluginVersion ?? null });
-  if (stale) return { exit: 2, lines: [`setup: --upgrade stopped, nothing was changed: ${stale.reason}. Next: ${stale.fix}.`], changed: [] };
+  if (stale) return { exit: 2, lines: [`setup: --upgrade stopped, nothing was changed: ${stale.reason}. Next: ${stale.fix}.`], changed: [], stale };
 
   const watched = watchedFiles(target, steps);
   const before = snapshot(target, watched);
@@ -437,7 +439,83 @@ function runUpgrade(o) {
   if (!dry && !changed.length && record.pluginVersion === runningVersion && record.settings === settings)
     lines.push(`  Nothing to change: the project is up to date with ravenseat ${runningVersion}.`);
   if (!permissionsOk) lines.push(`setup: permission rules not written: ${perm.error}`);
-  return { exit: permissionsOk ? 0 : 1, lines, changed };
+  return { exit: permissionsOk ? 0 : 1, lines, changed, conflicts: log.conflicts, noBase: log.noBase, commitFiles };
+}
+
+/** The lock of autoUpgrade in the data folder (lib/queueLock.js; the family `locks`). */
+const AUTO_LOCK = 'setup-upgrade.lock';
+
+/**
+ * Do the skills differ between version `from` and the copy that runs? The plugin cache keeps each version in its own
+ * folder beside the others. True, false, or null when it cannot be told (another layout, the old folder is gone).
+ */
+function skillsChanged(pluginRoot, from) {
+  const texts = (root) => {
+    const dir = path.join(root, 'skills');
+    const files = fs.readdirSync(dir, { recursive: true }).map(String).filter((f) => fs.statSync(path.join(dir, f)).isFile());
+    return JSON.stringify(files.sort().map((f) => [f, fs.readFileSync(path.join(dir, f), 'utf8')]));
+  };
+  try {
+    return U.parse(from) ? texts(path.join(path.dirname(pluginRoot), String(from))) !== texts(pluginRoot) : null;
+  } catch {
+    return null; // error-ignored: autoLine then says the sentence anyway
+  }
+}
+
+/** The one line about an automatic upgrade that ran: what changed, what needs the user, the commit command. */
+function autoLine(r, { from, to, dataRel, cli, skills = null }) {
+  const parts = [`Setup upgraded to ravenseat ${to} (was ${from}): ${r.changed.length} file(s) changed.`];
+  if (r.conflicts.length)
+    parts.push(`CONFLICT, left unchanged: ${r.conflicts.join(', ')} (your edit and the plugin's are in the same place; resolve the merge in ${dataRel}/setup-merge/, copy it over your copy, then run ${cli} setup --upgrade).`);
+  if (r.noBase.length) parts.push(`Not merged (no record of what setup wrote): ${r.noBase.join(', ')}; compare with the plugin, or run ${cli} setup --overwrite.`);
+  // A settings file that does not read or write: runUpgrade says so in its lines and goes on.
+  const problems = r.lines.filter((l) => /could not|: not changed/.test(l) && !l.startsWith('setup: ')).map((l) => l.trim().replace(/\.$/, ''));
+  if (problems.length) parts.push(`Not done: ${problems.join('; ')}. Fix it, then run ${cli} setup --upgrade.`);
+  // START-RULES-1: Claude Code loads a skill's text once per session, so only skills known to be the same leave this out.
+  if (skills !== false) parts.push('A session already running keeps the old skill text until /ravenseat:queue is run again.');
+  const files = r.commitFiles.join(' ');
+  if (files) parts.push(`Commit: git add -- ${files} then git commit -m "chore: update the Ravenseat setup" -- ${files}`);
+  return parts.join(' ').replace(/\s+/g, ' ');
+}
+
+/**
+ * UPGRADE-AUTO-1: runUpgrade by itself, for the first queue command that finds setup behind (cli/update.mjs
+ * upgradeSetupAtExit). Returns the one line to print, or null when there is nothing to say: not behind, no
+ * queue.config.json, or another session is doing it. Never throws: an upgrade that did not run gives the "Setup is
+ * behind" line with the reason, and the next command tries again.
+ * WHY: the line was printed and nobody ran the command. Friction: none; it stops nothing and asks nothing.
+ * @param {object} o  as runUpgrade (target, pluginRoot, steps, facts, home, env, cli), and:
+ * @param {string} o.dataDir             the queue's data folder (setup.json is in it)
+ * @param {() => string|null} [o.refused] why this host may not run setup, or null (lib/approval/hostOwner.js)
+ * @param {() => void} [o.onLocked]      called once the lock is held (tests)
+ */
+function autoUpgrade(o) {
+  const { target, dataDir, pluginRoot, cli = 'ravenseat' } = o;
+  const to = versionAt(pluginRoot);
+  const recorded = () => U.readSetupRecord(fs, path.join(dataDir, 'setup.json'));
+  const behind = (why = null) => U.setupBehindLine({ mode: 'plugin', installed: to, setupVersion: recorded(), why });
+  const QL = require('./queueLock.js');
+  const lock = path.join(dataDir, AUTO_LOCK);
+  let me = null;
+  try {
+    if (!behind() || !require('./projectRoot.js').configHome(target).exists) return null;
+    const no = o.refused?.();
+    if (no) return behind({ reason: no });
+    const got = QL.acquire(lock, { waitMs: 0 });
+    if (!got.ok) return null; // another session is upgrading this project
+    me = got.me;
+    o.onLocked?.();
+    const from = recorded();
+    if (!behind()) return null; // it finished while this one was on its way
+    const r = runUpgrade({ ...o, dry: false });
+    if (r.stale) return behind({ reason: r.stale.reason, next: RESTART });
+    if (behind()) return behind({ reason: r.lines.find((l) => /could not write/.test(l)) ?? r.lines.at(-1) });
+    return autoLine(r, { from, to, dataRel: path.relative(target, dataDir).split(path.sep).join('/'), cli, skills: skillsChanged(pluginRoot, from) });
+  } catch (e) {
+    return behind({ reason: e?.message ?? String(e) });
+  } finally {
+    if (me) QL.release(lock, me);
+  }
 }
 
 /**
@@ -502,6 +580,8 @@ module.exports = {
   applyStableStatusLine,
   pruneLine,
   runUpgrade,
+  AUTO_LOCK,
+  autoUpgrade,
   cli,
   upgradeSteps,
 };

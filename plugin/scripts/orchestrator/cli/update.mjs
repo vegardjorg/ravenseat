@@ -27,7 +27,9 @@
 //
 // The orchestrator pulse (pulseUpdateLines, FX-7) names a new version once per version, with the same steps.
 //
-// Used by: queue.mjs (dispatch), cli/view.mjs (show), cli/doctor.mjs (doctor), cli/orchestrator.mjs (pulse).
+// After an update the first queue command upgrades the project's setup itself (upgradeSetupAtExit, UPGRADE-AUTO-1).
+//
+// Used by: queue.mjs (dispatch, upgradeSetupAtExit), cli/view.mjs (show), cli/doctor.mjs (doctor), cli/orchestrator.mjs (pulse).
 // Tested in: lib/__tests__/queueUpdateCli.test.ts (rules), lib/__tests__/queueUpdateNotice.test.ts (end to end).
 // =============================================================
 
@@ -209,6 +211,44 @@ export function upgradeStepLines(inst = installInfo()) {
     facts = null; // error-ignored: the plain user-install steps
   }
   return UF.upgradeSteps(facts, { cli: CLI });
+}
+
+/** Set for the processes a command starts: only the command the user or the orchestrator ran upgrades the setup. */
+const UPGRADE_ENV = 'QUEUE_SETUP_UPGRADE';
+
+/**
+ * UPGRADE-AUTO-1: the first fill, add, receive, merge or orchestrator pulse in the main tree that finds setup behind the
+ * running plugin runs `setup --upgrade` itself and says it in one line (lib/upgradeFlow.js autoUpgrade). Not only at
+ * session start: /reload-plugins changes the version inside a running session. An agent (a worktree or a role), CI and
+ * hooks never do it; show only reports.
+ * At exit, so the command is done first: a merge refuses files that are not committed, and the upgrade changes files.
+ * On stderr, so --json output stays clean. Never throws and never changes the exit code.
+ */
+export async function upgradeSetupAtExit() {
+  try {
+    if (process.env[UPGRADE_ENV] || U.quietReason({ env: process.env, inWorktree: ROOT !== MAIN_TREE })) return;
+    const inst = installInfo();
+    if (!U.setupBehindLine({ mode: inst.mode, installed: inst.version, setupVersion: U.readSetupRecord(fs, path.join(FOLDER, 'setup.json')) })) return;
+    process.env[UPGRADE_ENV] = 'parent';
+    let steps = null;
+    let failed = null;
+    try {
+      steps = await import('../setup.mjs'); // before the exit handler, which cannot wait
+    } catch (e) {
+      failed = `setup did not load (${e.message})`;
+    }
+    const refused = () => failed ?? require('./lib/approval/hostOwner.js').checkSetup(['--upgrade']);
+    process.on('exit', () => {
+      try {
+        const line = require('./lib/upgradeFlow.js').autoUpgrade({ target: MAIN_TREE, dataDir: FOLDER, pluginRoot: inst.pluginRoot, steps, refused, cli: CLI });
+        if (line) fs.writeSync(2, `${line}\n`);
+      } catch {
+        // error-ignored: the command's own result stands; show still says that setup is behind
+      }
+    });
+  } catch {
+    // error-ignored: the command goes on; show still says that setup is behind
+  }
 }
 
 /** `ravenseat update [check | dismiss [<version>] | refresh]` (the usage is at the top of queue.mjs). */

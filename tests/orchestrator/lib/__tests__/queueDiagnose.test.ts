@@ -354,7 +354,7 @@ describe('the threshold and the output', () => {
     const d = D.parallelDiagnose(queue(many), { now: NOW });
     expect(d).toMatchObject({ activeOnes: 2, max: 6, low: true });
     const lines = D.diagnoseLines(d);
-    expect(lines[0]).toBe('LOW PARALLELISM: 2 of 6 tracks (33 %, threshold 70 %). Quick diagnosis:');
+    expect(lines[0]).toBe('LOW PARALLELISM: 2 of 6 slots in use (33 %, threshold 70 %). Quick diagnosis:');
     expect(lines.length).toBeLessThanOrEqual(12);
     expect(lines.join('\n')).toMatch(/\+\d+ more findings \(ravenseat diagnose\)/);
   });
@@ -389,7 +389,7 @@ describe('the threshold and the output', () => {
     expect(D.diagnoseLines(d)).toEqual([]);
     const full = D.diagnoseFull(d).join('\n');
     expect(full).not.toContain('LOW PARALLELISM');
-    expect(full).toContain('Parallelism: 0 of 5 tracks (nothing waiting to run).');
+    expect(full).toContain('Parallelism: 0 of 5 slots in use (nothing waiting to run).');
     // Only done and proposed tasks: still nothing to run.
     const finished = {
       ...empty,
@@ -423,6 +423,52 @@ describe('the threshold and the output', () => {
     const before = JSON.stringify(kk);
     D.diagnoseFull(D.parallelDiagnose(kk, { now: NOW }));
     expect(JSON.stringify(kk)).toBe(before);
+  });
+});
+
+// ---- SLOT-COUNT-1: the diagnosis counts slots as the limit does (agents and merges) ----------------------------------
+describe('the slots in use are the ones the limit counts (SLOT-COUNT-1)', () => {
+  type Use = { agents: number; usedSlots: number; available: number; countUnsure: boolean };
+  type Option = { now: number; spaceUse?: (q: Queue) => Use };
+  const G = require('../../../../plugin/scripts/orchestrator/lib/logic/guards') as {
+    spaceUse: (q: Queue, o: { now?: number; busy?: Set<string> | null }) => Use;
+  };
+  const merging = (n: number): Task[] => Array.from({ length: n }, (_, i) => up(`X-${i}`, { status: 'review', domain: `x${i}` }));
+  const five = (tasks: Task[]): Queue => ({ tasks: [...tasks, up('B-1')], limits: { maxConcurrent: 5 } });
+  /** The real count, with the tasks a merge runs for given instead of read from the machine. */
+  const diagnose = (q: Queue, busy: string[] = []) =>
+    (D.parallelDiagnose as (q: Queue, o: Option) => Diagnose & { usedSlots: number; slotsKnown: boolean })(q, {
+      now: NOW,
+      spaceUse: (x) => G.spaceUse(x, { now: NOW, busy: new Set(busy) }),
+    });
+
+  it('all slots taken by agents and merges (3 and 2 of 5): no LOW PARALLELISM line', () => {
+    const d = diagnose(five([...runningOnes(3), ...merging(2)]), ['X-0', 'X-1']);
+    expect(d).toMatchObject({ activeOnes: 3, usedSlots: 5, low: false });
+    expect(D.diagnoseLines(d)).toEqual([]);
+  });
+
+  it('two free slots and a ready task: the line still comes, also when a merge holds one of the taken slots', () => {
+    expect(D.diagnoseLines(diagnose(five(runningOnes(3))))[0]).toMatch(/^LOW PARALLELISM: 3 of 5 slots in use \(60 %/);
+    expect(D.diagnoseLines(diagnose(five([...runningOnes(2), ...merging(1)]), ['X-0']))[0]).toMatch(/^LOW PARALLELISM: 3 of 5 slots in use/);
+    // A review task nothing runs for is set aside: it holds no slot, so the line comes too.
+    expect(diagnose(five([...runningOnes(3), ...merging(2)])).low).toBe(true);
+  });
+
+  it('the slot count cannot be read: no line, no error, and the findings are still there', () => {
+    const q = five([up('A-D', { depends_on: ['A-GONE'] })]);
+    const broken = [
+      () => {
+        throw new Error('no count');
+      },
+      (x: Queue) => ({ ...G.spaceUse(x, { now: NOW, busy: null }), countUnsure: true }),
+    ];
+    for (const spaceUse of broken) {
+      const d = (D.parallelDiagnose as (q: Queue, o: Option) => Diagnose)(q, { now: NOW, spaceUse });
+      expect(d.low).toBe(false);
+      expect(D.diagnoseLines(d)).toEqual([]);
+      expect(D.diagnoseFull(d).join('\n')).toMatch(/could not be counted[\s\S]*depends-on-unknown A-D/);
+    }
   });
 });
 
