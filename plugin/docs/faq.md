@@ -12,7 +12,7 @@ fix.
 - [My project has few or no tests. Is it still worth it?](#my-project-has-few-or-no-tests-is-it-still-worth-it)
 - [Why do I get permission prompts?](#why-do-i-get-permission-prompts)
 - [How mature is it?](#how-mature-is-it)
-- [How do I report a bug?](#how-do-i-report-a-bug)
+- [Where do bug reports go?](#where-do-bug-reports-go)
 
 **Control, and losing work**
 
@@ -523,7 +523,7 @@ before any merge, whatever the session says it ran. A session's use is on your p
 
 **Verified by:** nothing; these are the limits. The [red team page](https://github.com/vegardjorg/ravenseat/blob/main/plugin/docs/redteam.md#limitations) has the reproductions.
 
-### How do I report a bug?
+### Where do bug reports go?
 
 On the project's GitHub issues page: <https://github.com/vegardjorg/ravenseat/issues>. You post it yourself; Claude
 does not post it for you unless you ask. There is no form. Paste the

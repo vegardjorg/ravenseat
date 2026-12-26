@@ -175,10 +175,24 @@ function planCheck(check, changed) {
 /**
  * INSP-110: a passing test (✓ ✔, "ok 3", "PASS", node --test's ▶ title) and a line that says which test file starts or is
  * done are no error lines, though a title or a file name in them can hold "fail". A pass line that also holds a fail mark,
- * a count of failed tests over 0 or an upper-case FAIL ("✓ 5 passed ✗ 1 failed", "✓ 5 passed, 1 failed") is one.
+ * an upper-case FAIL or a count over 0 of failures or errors (FAIL_COUNT: "✓ 5 passed, 1 test failed", "PASS a failed: 1",
+ * "PASS a 3 errors") is one. "404 error" and "exits 1 on error" are titles, no counts.
  * RED_FILE names the file with a red test (scripts/test-run-reporter.mjs fileLine).
  */
-const NO_ERROR = /^\s*(?:[✓✔▶]|ok \d+\b|PASS\b)(?!.*(?:[✗✖×✕]|\b[1-9]\d* failed\b|\bFAIL(?:ED)?\b))|^test:guards: file (?:started|done): /;
+const PASS_MARK = /^\s*(?:[✓✔▶]|ok \d+\b|PASS\b)/;
+const FAIL_MARK = /[✗✖×✕]|\bFAIL(?:ED)?\b/;
+const COUNTED = '(?:test )?(?:tests?|files?|suites?|specs?|checks?|cases?|assertions?)';
+const FAIL_COUNT = new RegExp(
+  `\\b(?:[1-9]\\d* (?:${COUNTED} )?(?:failed|failing|failures|errors)|1 (?:${COUNTED} )?(?:failure|error))\\b` +
+    `|\\b(?:failed|failing|failures?|errors?)(?: ${COUNTED})?\\s*[:=]\\s*[1-9]`,
+  'i',
+);
+const noError = (l) => {
+  if (/^test:guards: file (?:started|done): /.test(l)) return true;
+  if (!PASS_MARK.test(l)) return false;
+  const rest = l.replace(PASS_MARK, '');
+  return !FAIL_MARK.test(rest) && !FAIL_COUNT.test(rest);
+};
 const RED_FILE = /^test:guards: red test in: /;
 
 /**
@@ -211,7 +225,7 @@ function errorLines(text, root, max = ERROR_LINES) {
     .filter((l) => l.trim());
   const errorish =
     /error|fail|✗|×|assert|expected|received|cannot find|unexpected|not defined|\b[A-Za-z0-9_./\\-]+\.[a-z]{1,4}[:(]\d+/i;
-  const hit = lines.filter((l) => RED_FILE.test(l) || (errorish.test(l) && !NO_ERROR.test(l)));
+  const hit = lines.filter((l) => RED_FILE.test(l) || (errorish.test(l) && !noError(l)));
   const red = hit.find((l) => RED_FILE.test(l));
   const pick = hit.length ? (red ? [red, ...hit.filter((l) => l !== red)] : hit).slice(0, max) : lines.slice(-max);
   return pick.map((l) => (l.length > 200 ? `${l.slice(0, 199)}…` : l));

@@ -106,7 +106,7 @@ commit. Work through the list in order.
   are never committed. The data folder `scripts/.queue/` stays out of git by default. What else can be local:
   [In git or local?](guide.md#in-git-or-local).
 - [ ] **Health check.** Say *"Run ravenseat doctor."* It reports what it finds and changes nothing.
-- [ ] **First task.** Go to [Your first task](#your-first-task). The slash commands for the same steps are
+- [ ] **First task.** Start a new session, so the queue's rules load. Then go to [Your first task](#your-first-task). The slash commands for the same steps are
   `/ravenseat:queue` to start and `/ravenseat:decide` to answer what waits on you.
 
 <details>

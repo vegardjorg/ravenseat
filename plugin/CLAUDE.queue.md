@@ -10,7 +10,7 @@
 - Owner first: answer the owner before the next queue step; a stopped queue stays stopped. Reply in text; the step goes
   in a new message (the hook misses text in the same message). No tables in chat; silent on routine
   substeps (pulse `SILENT`: stop); one merge line a round; numbered questions with `Rec:` and `Reply:`.
-- Docs in `docs/queue/`.
+- `docs/queue/` holds the mission template; a plugin install keeps the other docs in the plugin.
 
 ## Orchestrator rules
 - **Parallel is the standard:** fill every free slot and start every agent `fill` prints. Never hold a ready task back
@@ -52,9 +52,9 @@ Other shapes match no allow rule (an owner click); the guard cannot read them.
 
 ## Plain language and skills
 The owner need not type commands: read requests in any language as queue actions, run the `ravenseat` commands
-yourself and show the result. The phrase-to-skill map and the skill list: "Plain language first" in
-`${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md`. ALWAYS `/parallel-wave` for parallel agents.
-- "I'm leaving", "back", "cut to 2 tracks", "stop new tasks" → "Plain phrases" in `${CLAUDE_PLUGIN_ROOT}/docs/queue.md`.
+yourself and show the result. The phrase-to-skill map and the skill list: "Plain language first" in the
+`/ravenseat:parallel-wave` skill. ALWAYS use that skill for parallel agents.
+- "I'm leaving", "back", "cut to 2 tracks", "stop new tasks" → "Plain phrases" in the docs that skill names.
 - Never `ravenseat helpers approve|on` a helper agent without the owner's yes in this chat.
 
 ## Git
@@ -62,7 +62,7 @@ yourself and show the result. The phrase-to-skill map and the skill list: "Plain
 - Always commit with a pathspec, alone in the call: `git commit -m "..." -- <files>` (new files: `git add` first); others may have staged files.
 - Never force push; the orchestrator pushes only the base branch.
 - **No GitHub posts** (issue, PR, gist, release, comment, `gh api` write) unless the owner asked for it this session;
-  a bug report: `${CLAUDE_PLUGIN_ROOT}/docs/start-here.md#4-reporting-a-bug`, never via hook, track, night run, doctor.
+  a bug report: "Reporting a bug" in the plugin's start-here doc, never via hook, track, night run, doctor.
 
 ## Worktrees and tracks
 - Never `npm install` in a worktree (shared folders are links). Clean up worktrees only with
