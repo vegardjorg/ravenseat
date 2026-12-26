@@ -32,7 +32,7 @@ section a step names (Grep the heading, Read with `offset`/`limit`).
 
 ## Shell shape
 
-"Shell shape" in CLAUDE.queue.md holds; why for each line: details "Shell shape". Never touch
+"Shell shape" in `${CLAUDE_PLUGIN_ROOT}/CLAUDE.queue.md` holds; why for each line: details "Shell shape". Never touch
 files another session has uncommitted; your base-branch commits get `--trailer "Queue: orchestrator"`.
 
 ## Steps
