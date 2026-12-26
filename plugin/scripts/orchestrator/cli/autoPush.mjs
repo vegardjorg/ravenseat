@@ -354,34 +354,40 @@ export function syncBase({ root, base, remote, run = runScript, git = gitIn }) {
  * other commands says nothing about the quick gates: it runs after a green copy, as after a merge, and with a red one, or
  * with baseGate off, the copy's red stands. With no gate set up there is none to run, as for a merge. `reason`: the block
  * it gives when red; without one the gate did not finish and is tried again. `run` and `git`: a test's own.
+ * A quick gate that picks its tests by the diff never starts from a green in the base health: that can be the sync itself
+ * or a later merge, and the tests the sync broke are then not picked. It starts from `since`, the last tip pushed before
+ * the sync, or runs them all. The recheck picks its own base from the health, so with the quick commands its green counts
+ * only when `clear(tip)` says that base has no ungated sync in it.
  * @returns {{ ok: boolean, moved?: boolean, reason?: string, error?: string }}
  */
-export function gateBase({ root, folder, cfg, base, head, run = runScript, git = gitIn }) {
+export function gateBase({ root, folder, cfg, base, head, since = null, clear = () => false, run = runScript, git = gitIn }) {
   const BH = require('../lib/baseHealth.js');
   const health = () => BH.readState(path.join(folder, 'base-health.json'));
   const { enabled: recheck, sameAsQuick } = BH.baseGateSetup(cfg);
+  let copyNo = null;
   if (cfg.gates?.quick?.length) {
     // The clean copy is made from what the main checkout stands on: never a long gate on another commit.
     if (git(root, ['symbolic-ref', '-q', 'HEAD']).out !== `refs/heads/${base}`) return { ok: false, error: `the main checkout is not on ${base}; check it out there` };
     if (shaOf(root, 'HEAD', git) !== head) return { ok: false, moved: true };
-    // A gate that picks its tests by the diff gets the base the recheck would give it; without one it runs them all.
-    const green = BH.greenBase(health(), head, (a, b) => git(root, ['merge-base', '--is-ancestor', a, b]).ok);
-    const r = run(root, 'gates.mjs', ['--quick', '--clean', ...(green ? ['--track-base', green.tip] : [])], GATE_TIMEOUT_MS);
+    const r = run(root, 'gates.mjs', ['--quick', '--clean', ...(since ? ['--track-base', since] : [])], GATE_TIMEOUT_MS);
     if (r.status !== 0 && r.status !== 1) return { ok: false, error: cleanError(r.err || r.out) };
     const checked = /^CLEAN COPY: ([0-9a-f]{12}) in /m.exec(r.out)?.[1] ?? null;
     if (checked && !head.startsWith(checked)) return { ok: false, moved: true };
     if (r.status === 0) {
       if (!checked) return { ok: false, error: 'the quick gate did not say which commit it checked' };
       if (!recheck || sameAsQuick) return { ok: true };
-    } else if (!recheck || !sameAsQuick) {
+    } else {
       const setup = r.out.split(/\r?\n/).find((l) => l.startsWith(require('../lib/gateClean.js').SETUP_RED));
-      return setup ? { ok: false, error: cleanError(setup) } : { ok: false, reason: 'sync-gate', error: AP.TEXTS['sync-gate'] };
+      copyNo = setup ? { ok: false, error: cleanError(setup) } : { ok: false, reason: 'sync-gate', error: AP.TEXTS['sync-gate'] };
+      if (!recheck || !sameAsQuick) return copyNo;
     }
   }
   if (!recheck) return { ok: true };
   const r = run(root, 'queue.mjs', ['base', '--recheck'], GATE_TIMEOUT_MS);
-  const verdict = BH.verdict(health(), head);
-  if (verdict === 'green' && r.status === 0) return { ok: true };
+  const now = health();
+  const verdict = BH.verdict(now, head);
+  const from = now.current?.gate_base;
+  if (verdict === 'green' && r.status === 0) return copyNo && from && !clear(from) ? copyNo : { ok: true };
   if (verdict === 'red') return { ok: false, reason: 'base-red', error: AP.TEXTS['base-red'] };
   return { ok: false, error: cleanError(r.err || r.out) };
 }
@@ -568,7 +574,11 @@ function pushRound({ root, folder, cfg, base, remote, scan, now, io, tries = 1 }
   if (!d.push) return d.reason === 'nothing-to-push' ? pushed(d.reason) : blocked(d.reason, d.text);
   const passedOn = prev.sync_gate?.gates === gatesKey(cfg) ? prev.sync_gate.sha : null;
   if (passedOn !== head && carriesSync({ root, from: x.remoteSha, head, io })) {
-    const gate = io.gate({ root, folder, cfg, base, head });
+    // remote_sha is on the remote, so it is from before every sync that is not pushed yet.
+    const was = prev.remote_sha;
+    const since = was && io.git(root, ['merge-base', '--is-ancestor', was, x.remoteSha]).ok ? was : null;
+    const clear = (tip) => tip === passedOn || !carriesSync({ root, from: x.remoteSha, head: tip, io });
+    const gate = io.gate({ root, folder, cfg, base, head, since, clear });
     if (gate.ok && !writeStatus(folder, { sync_gate: { sha: head, gates: gatesKey(cfg) } })) return failed('gate', 'the green gate after the sync could not be stored; nothing was pushed');
     const passed = gate.ok || gate.moved;
     if (passed && tries < AP.MAX_TRIES) return again();
