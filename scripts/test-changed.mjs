@@ -77,6 +77,9 @@
 // Known seam, not FULL: `import(pathToFileURL(path.resolve(process.env.X)).href)` loads a module a test supplies
 // (QUEUE_CI_GH, QUEUE_MERGE_RUNNING), never a repo file. PICK-SEAM-1: neither is a load with the reasoned marker
 // `// test-pick: computed load of <what> (<reason>)` on its line or the line above (a path from argv, a worker seam).
+// TEST-PICK-2612: nor is a load whose files can be told: a path with a written-out end that a repo file has, or a loop
+// over one folder's own files (followedLoads: a load of those files), and a package resolved by its written-out name
+// (codeScanner.mjs packageLoad: outside the repo).
 //
 // Usage: npm run test:changed [-- <ref>] [--list]
 //        node scripts/test-changed.mjs --gate [--list]
@@ -151,7 +154,7 @@ import { joinTestRun } from './lib/testWidth.mjs';
 import { E2E_LOCAL_FORKS, fixedArgs, fixedLine, guardFilesAtOnce, loadLine, measurePlan, poolFor, underWidth, vitestLoadArgs } from './test-load.mjs';
 import { appendRun, DEFAULT_DAYS, enabled, fileTimesPath, logPath, readRuns, runStats, statsLines } from './test-runs.mjs';
 import { isUnitFile } from './test-pools.mjs';
-import { codeOnly, isP, lex, literal, scanCode, seamLines, unreasonedSeam } from './codeScanner.mjs';
+import { closeOf, codeOnly, isP, isPackageName, lex, literal, scanCode, seamLines, unreasonedSeam } from './codeScanner.mjs';
 
 // PICK-TRIM-1: the scanner moved to codeScanner.mjs; its importers here keep these names.
 export { codeOnly, lex, runTimeArg, scanCode, seamLines, unreasonedSeam } from './codeScanner.mjs';
@@ -1827,21 +1830,112 @@ function evalTemplate(raw, ctx, depth) {
  * same loads as scanCode's `computed` (and its env seam, which gives null).
  */
 function loadTails(text) {
-  const tokens = lex(text);
+  return computedLoads(lex(text)).map(({ arg }) => (arg ? literalTail(toNode(arg)) : null));
+}
+
+/** The import()/require() calls without a literal path: { k (the loader's token), arg (its first argument's tokens) }. */
+function computedLoads(tokens) {
   const out = [];
   for (let k = 0; k < tokens.length; k++) {
     if (tokens[k].t !== 'id' || !/^(import|require)$/.test(tokens[k].v) || !isP(tokens[k + 1], '(')) continue;
     if (isP(tokens[k - 1], '.') || (tokens[k - 1]?.t === 'id' && tokens[k - 1].v === 'function') || literal(tokens[k + 2])) continue;
-    const arg = argsAt(tokens, k + 1).args[0];
-    out.push(arg ? literalTail(toNode(arg)) : null);
+    out.push({ k, arg: argsAt(tokens, k + 1).args[0] });
   }
   return out;
 }
 
+/**
+ * TEST-PICK-2612: the repo files the computed loads of a source file can reach, or null when one of its `count` loads
+ * (scanCode's `computed`) cannot be told: then the pick is FULL. Followed: a path with a written-out end (literalTail),
+ * a load in a loop over one folder's own files (loopFolder), and `a ? x : y` when both sides are one of these or a
+ * package name. An end or a folder that no file in `paths` has cannot be told.
+ */
+function followedLoads(text, file, count, paths) {
+  const tokens = lex(text);
+  const out = new Set();
+  let ctx = null;
+  const reach = (span, k) => {
+    const sides = ternarySides(span);
+    if (sides) {
+      const found = sides.map((s) => reach(s, k));
+      return found.every(Boolean) ? found.flat() : null;
+    }
+    const node = toNode(span);
+    if (node.k === 'lit') return isPackageName(node.v) ? [] : null;
+    const tail = literalTail(node);
+    const dir = tail ? null : loopFolder(tokens, k, node, (ctx ??= pathContext(tokens, file)));
+    const hit = tail ? paths.filter((p) => p === tail || p.endsWith(`/${tail}`)) : dir ? paths.filter((p) => dirOf(p) === dir) : [];
+    return hit.length ? hit : null;
+  };
+  // The env seam, a resolved package and a marked load are not in `count` and give null here (no written-out end).
+  const known = computedLoads(tokens).map(({ k, arg }) => (arg ? reach(arg, k) : null)).filter(Boolean);
+  if (known.length !== count) return null;
+  for (const p of known.flat()) out.add(p);
+  return out;
+}
+
+/** The two sides of `a ? x : y` (the whole span), or null. `?.` and `??` are no ternary. */
+function ternarySides(span) {
+  let depth = 0;
+  let open = 0; // the ? of ternaries whose : has not come yet
+  let from = -1;
+  for (let i = 0; i < span.length; i++) {
+    const t = span[i];
+    if (t.t !== 'punc') continue;
+    if ('([{'.includes(t.v)) depth++;
+    else if (')]}'.includes(t.v)) depth--;
+    else if (depth === 0 && t.v === '?' && !['.', '?'].some((v) => isP(span[i + 1], v)) && !isP(span[i - 1], '?')) {
+      if (open++ === 0 && from < 0) from = i + 1;
+    } else if (depth === 0 && t.v === ':' && open > 0 && --open === 0) return [span.slice(from, i), span.slice(i + 1)];
+  }
+  return null;
+}
+
+/**
+ * The repo folder a load in a loop reads its own files from, or null: `const dir = path.join(HERE, 'flows')` and, in the
+ * same block, `for (const f of fs.readdirSync(dir).filter(...).sort()) { import(path.join(dir, f)) }` (qa.mjs loadFlows).
+ * Only this form: a name from anywhere else can be any path. `k` is the loader's token, `node` its argument.
+ */
+function loopFolder(tokens, k, node, ctx) {
+  const join = withoutUrl(node);
+  if (join.k !== 'call' || !PATH_JOIN.test(join.callee) || join.args.length !== 2 || !join.args.every((a) => a.k === 'name')) return null;
+  const [dir, name] = join.args.map((a) => a.v);
+  const uses = (t) => t.t === 'id' && (t.v === dir || t.v === name);
+  let at = k - 1;
+  while (at >= 0 && !(tokens[at].v === 'for' && isP(tokens[at + 1], '(') && tokens[at + 2]?.v === 'const' && tokens[at + 3]?.v === name && tokens[at + 4]?.v === 'of')) at--;
+  if (at < 0) return null;
+  // the load is in the loop's own { } and neither name is used, so not bound again, between the two
+  const close = closeOf(tokens, at + 1);
+  if (close < 0 || !isP(tokens[close + 1], '{') || tokens.slice(close + 1, k).some(uses)) return null;
+  let depth = 0;
+  for (let i = close + 1; i < k; i++) if (isP(tokens[i], '{')) depth++;
+  else if (isP(tokens[i], '}') && --depth === 0) return null;
+  const list = primaryAt(tokens, at + 5);
+  if (list?.end !== close) return null;
+  let call = list.node;
+  while (call.k === 'call' && call.of && /^(filter|sort)$/.test(call.callee)) call = call.of;
+  if (call.k !== 'call' || !/^(fs\.)?readdirSync$/.test(call.callee) || call.args.length !== 1 || call.args[0].v !== dir) return null;
+  depth = 0;
+  for (let i = at - 1; i >= 0; i--) {
+    if (isP(tokens[i], '}')) depth++;
+    else if (isP(tokens[i], '{') && depth-- === 0) return null;
+    else if (depth === 0 && tokens[i].v === 'const' && tokens[i + 1].v === dir && isP(tokens[i + 2], '=')) {
+      const v = evalNode(toNode(tokens.slice(i + 3, exprEnd(tokens, i + 3, true))), ctx);
+      return v?.k === 'path' && v.p ? v.p : null;
+    }
+  }
+  return null;
+}
+
+/** The path node inside pathToFileURL(x).href, or the node itself. */
+function withoutUrl(node) {
+  if (node.k === 'member' && node.prop === 'href') return withoutUrl(node.of);
+  return node.k === 'call' && /(^|\.)pathToFileURL$/.test(node.callee) && node.args.length ? withoutUrl(node.args[0]) : node;
+}
+
 /** The literal end of a path expression ('lib/x.js'), or null when its last part is not a written-out code or json file. */
-function literalTail(node) {
-  if (node.k === 'member' && node.prop === 'href') return literalTail(node.of);
-  if (node.k === 'call' && /(^|\.)pathToFileURL$/.test(node.callee) && node.args.length) return literalTail(node.args[0]);
+function literalTail(of) {
+  const node = withoutUrl(of);
   let raw = null;
   if (node.k === 'call' && PATH_JOIN.test(node.callee)) {
     const parts = [];
@@ -2853,6 +2947,7 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
       byBase.get(b).push(c.path);
     }
   }
+  const repoPaths = [...byBase.values()].flat(); // the changed paths that are gone too
   const exists = (p) => files.has(p);
   const deps = new Map();
   const dataDeps = new Map(); // data file -> the files it names (followed only for tests that read the data file)
@@ -3042,7 +3137,10 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
         const use = { runs: runsProcesses(text, strings), reads: READS.test(text) };
         const readKeep = use.runs ? null : (n, target) => !CODE_EXT.test(target) || readsFile(p, target);
         if (p !== PICKER) mentionEdges(p, strings, words, true, use, text, readKeep);
-        if (computed.length) computedIn.set(p, computed[0]);
+        // TEST-PICK-2612: a computed load whose files can be told is a load of those files, in a source as in a test
+        const loaded = computed.length ? followedLoads(text, p, computed.length, repoPaths) : new Set();
+        if (!loaded) computedIn.set(p, computed[0]);
+        for (const target of loaded ?? []) addDep(p, target);
         if (listsFiles(text) && LOCATES_ITSELF.test(text)) {
           treeReaderSources.add(p);
           if (listsOnlyRuntime(text)) runtimeOnlySources.add(p);

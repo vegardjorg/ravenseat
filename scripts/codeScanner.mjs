@@ -199,7 +199,7 @@ export const isP = (t, v) => t?.t === 'punc' && t.v === v;
 
 /**
  * What a code file says about its dependencies: the module specifiers (literal), the other string literals (for name
- * mentions), and every import()/require() whose argument is computed (except the known env seam).
+ * mentions), and every import()/require() whose argument is computed (except the known env seam and packageLoad).
  */
 export function scanCode(text) {
   const tokens = lex(text);
@@ -231,7 +231,7 @@ export function scanCode(text) {
       if (prev?.t === 'id' && prev.v === 'function') continue; // a function that happens to be called require
       const arg = tokens[k + 2];
       if (literal(arg)) specs.push(arg.v);
-      else if (envSeam(tokens, k + 2)) continue;
+      else if (envSeam(tokens, k + 2) || packageLoad(tokens, k + 1)) continue;
       else if ((seams ??= seamLines(text)).has(lineOf(t.at)) && runTimeArg(tokens, k + 2, text)) seamed.push(t.v);
       else computed.push(t.v);
     }
@@ -250,6 +250,67 @@ function envSeam(tokens, from) {
   const words = tokens.slice(from, from + 16).map((t) => t.v ?? '');
   const s = words.join(' ');
   return /^pathToFileURL \( path \. resolve \( process \. env \. [A-Z_]+ \) \) \. href \)/.test(s);
+}
+
+/** A package name written out ('chai', '@vitest/expect', 'vitest/package.json'), never a relative or absolute path. */
+export const isPackageName = (v) => /^(@[\w.-]+\/)?\w[\w.-]*(\/[\w-][\w.-]*)*$/.test(v);
+
+/** The index of the ) that closes the ( at `open`; -1 when there is none. */
+export function closeOf(tokens, open) {
+  let depth = 0;
+  for (let k = open; k < tokens.length; k++) {
+    if (isP(tokens[k], '(')) depth++;
+    else if (isP(tokens[k], ')') && --depth === 0) return k;
+  }
+  return -1;
+}
+
+/**
+ * TEST-PICK-2612: is the loader call whose ( is at `open` a load of an installed package, resolved by its written-out
+ * name: import(pathToFileURL(req.resolve('chai')).href), with or without the URL part? `req` must be a require of this
+ * file (packageResolver): path.resolve('chai') names a repo folder. Such a load reaches no repo module, as import 'chai'.
+ */
+function packageLoad(tokens, open) {
+  let from = open + 1;
+  let to = closeOf(tokens, open);
+  if (to < 0) return false;
+  if (tokens[from]?.v === 'pathToFileURL' && isP(tokens[from + 1], '(') && closeOf(tokens, from + 1) === to - 3 && isP(tokens[to - 2], '.') && tokens[to - 1].v === 'href') {
+    from += 2;
+    to -= 3;
+  }
+  const dot = to - 5; // <req> . resolve ( 'name' )
+  if (dot <= from || !isP(tokens[dot], '.') || tokens[dot + 1].v !== 'resolve' || !isP(tokens[dot + 2], '(') || !isP(tokens[dot + 4], ')')) return false;
+  const name = tokens[dot + 3];
+  return literal(name) && isPackageName(name.v) && packageResolver(tokens, from, dot);
+}
+
+/** Do the tokens [from, to) give a require: `require`, a call of createRequire or of a local arrow that returns one, or a const of it? */
+function packageResolver(tokens, from, to) {
+  const first = tokens[from];
+  if (first?.t !== 'id') return false;
+  if (to === from + 1) {
+    if (first.v === 'require') return true;
+    const at = onlyConst(tokens, first.v);
+    const close = at < 0 || !isP(tokens[at + 1], '(') ? -1 : closeOf(tokens, at + 1);
+    const after = tokens[close + 1];
+    return close > 0 && (!after || after.t !== 'punc' || after.v === ';') && makesRequire(tokens, at);
+  }
+  return isP(tokens[from + 1], '(') && closeOf(tokens, from + 1) === to - 1 && makesRequire(tokens, from);
+}
+
+/** Is the called name at `at` createRequire, or a const arrow `(...) => createRequire(...)`? */
+function makesRequire(tokens, at) {
+  if (tokens[at].v === 'createRequire') return true;
+  const fn = onlyConst(tokens, tokens[at].v);
+  const arrow = fn < 0 || !isP(tokens[fn], '(') ? -1 : closeOf(tokens, fn) + 1;
+  if (arrow < 1 || !isP(tokens[arrow], '=>') || tokens[arrow + 1]?.v !== 'createRequire' || !isP(tokens[arrow + 2], '(')) return false;
+  return isP(tokens[closeOf(tokens, arrow + 2) + 1], ';');
+}
+
+/** Where the value of `const name = ...` starts, when that is the only place the file gives the name a value; else -1. */
+function onlyConst(tokens, name) {
+  const at = tokens.flatMap((t, k) => (t.t === 'id' && t.v === name && isP(tokens[k + 1], '=') && !isP(tokens[k + 2], '=') && !isP(tokens[k - 1], '.') ? [k] : []));
+  return at.length === 1 && tokens[at[0] - 1]?.v === 'const' ? at[0] + 2 : -1;
 }
 
 // PICK-SEAM-1: a computed import()/require() that loads a path chosen at run time (one a caller passes on argv, a test

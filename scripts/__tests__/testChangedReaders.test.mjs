@@ -9,9 +9,13 @@
 //     tests stay; the full gate (test-phases, npm run redteam) and CI run the rest;
 //   - a folder reader is picked only when a changed file lies in a folder it lists (or reads below a listed folder);
 //   - a reader whose folder cannot be told is still picked, and counted (unknownReaders).
+//   - a computed load in a source file whose files can be told is a load of those files (TEST-PICK-2612). The four real
+//     sources that gave false FULL picks are read from disk; one whose files cannot be told stays FULL.
 // =============================================================
 // The repo file names below are keys and texts of the fake repo: nothing loads or runs them (TSTL-2).
-// test-pick: stop at project.ts, util.js, a.json, index.js, vitest.config.mjs (fake repo names)
+// test-pick: stop at project.ts, util.js, a.json, index.js, vitest.config.mjs, worktreeSetup.js, queueLogic.js, index.mjs, tabs.mjs, task.mjs (fake repo names)
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CONSISTENCY_TESTS, selectTests, withConsistency, withoutRedteam } from '../test-changed.mjs';
 
@@ -109,5 +113,103 @@ describe('folder readers: picked only for a change in a folder they read (H10)',
     const files = readers();
     files.set(`${LIBT}/lsFiles.test.ts`, "const HERE = __dirname;\nconst out = git(['ls-files']);");
     expect(names(pick([`${O}/lib/util.js`], files))).toContain('lsFiles.test.ts');
+  });
+});
+
+describe('TEST-PICK-2612: a computed load in a source file is followed when its files can be told', () => {
+  const REPO = path.resolve(import.meta.dirname, '..', '..');
+  const QA = 'tools/board-qa';
+  const HOOK = 'plugin/docs/queue/hooks-examples/slack/index.mjs';
+  /** The fake repo with these sources, a test that loads `source`, and one that loads nothing of it. */
+  const withSource = (source, extra) =>
+    repo({
+      ...extra,
+      [`${LIBT}/loads.test.ts`]: `import * as S from '../../../../${source}';\nit('s', () => S);`,
+      [`${LIBT}/apart.test.ts`]: "it('a', () => 1);",
+    });
+  const real = (p) => ({ [p]: fs.readFileSync(path.join(REPO, p), 'utf8') });
+  const followed = (changed, files, label) => {
+    const r = pick([changed], files);
+    expect(r.mode, `${label ?? changed}: ${r.reason}`).toBe('some');
+    expect(names(r), label).toContain('loads.test.ts');
+    expect(names(r), label).not.toContain('apart.test.ts');
+  };
+
+  it('configSchema.js: a change of worktreeSetup.js picks its tests', () => {
+    const src = `${O}/lib/configSchema.js`;
+    followed(`${O}/lib/worktreeSetup.js`, withSource(src, { ...real(src), [`${O}/lib/worktreeSetup.js`]: '' }));
+  });
+
+  it('precheck-guards.mjs: the packages of the installed vitest are outside the repo', () => {
+    const src = 'scripts/precheck-guards.mjs';
+    followed(src, withSource(src, real(src)));
+  });
+
+  it('seed-demo.mjs: a change of queueLogic.js picks its tests', () => {
+    const src = `${QA}/seed-demo.mjs`;
+    followed(`${O}/lib/queueLogic.js`, withSource(src, { ...real(src), [`${O}/lib/queueLogic.js`]: '' }));
+  });
+
+  it('qa.mjs: playwright is outside the repo, and a flow file (also a removed one) is a file it loads', () => {
+    const src = `${QA}/qa.mjs`;
+    const files = withSource(src, { ...real(src), [HOOK]: '', [`${QA}/flows/tabs.mjs`]: '', [`${QA}/flows/task.mjs`]: '' });
+    followed(src, files);
+    followed(`${QA}/flows/tabs.mjs`, files);
+    files.delete(`${QA}/flows/tabs.mjs`);
+    expect(names(pick([{ path: `${QA}/flows/tabs.mjs`, status: 'D' }], files))).toContain('loads.test.ts');
+  });
+
+  // Each text is a source that also loads util.js, the changed file.
+  const src = `${O}/lib/loader.mjs`;
+  const loader = (text) => withSource(src, { [src]: `import './util.js';\n${text}`, [`${O}/lib/flows/task.mjs`]: '' });
+  const HERE = 'const HERE = path.dirname(fileURLToPath(import.meta.url));\n';
+  const REQ = 'const req = createRequire(import.meta.url);\n';
+  const loop = ({ dir = "path.join(HERE, 'flows')", list = 'fs.readdirSync(dir)', body = '', arg = 'path.join(dir, f)' } = {}) =>
+    `${HERE}async function go() {\n  const dir = ${dir};\n  for (const f of ${list}) {\n    ${body}await import(pathToFileURL(${arg}).href);\n  }\n}`;
+
+  it('the small forms: a template end, a resolved package, one side of a ternary, a loop over a folder', () => {
+    const texts = [
+      'const U = await import(`${LIB}/lib/util.js`);',
+      `${REQ}const C = await import(pathToFileURL(req.resolve('@scope/pkg')).href);`,
+      `${REQ}const C = req(1), D = require(require.resolve('chai/package.json'));`,
+      "const C = await import(a?.b ? path.join(LIB, 'lib', 'util.js') : 'chai');",
+      loop(),
+      loop({ list: "fs.readdirSync(dir).filter((x) => x.endsWith('.mjs')).sort()" }),
+    ];
+    for (const text of texts) followed(`${O}/lib/util.js`, loader(text), text);
+  });
+
+  it('a load that is really computed, or whose written-out end no file has, still gives the full pick', () => {
+    const known = "const K = await import(path.join(LIB, 'lib', 'util.js'));\n";
+    const texts = {
+      name: 'await import(file);',
+      'name beside a known load': `${known}await import(file);`,
+      'name at the end': "await import(path.join(LIB, 'lib', file));",
+      'part of a name': 'await import(`${LIB}/lib/${n}util.js`);',
+      'no such file': "await import(path.join(LIB, 'lib', 'not-here.js'));",
+      'no such file beside a known load': `${known}await import(path.join(LIB, 'lib', 'not-here.js'));`,
+      'one side of a ternary': "await import(a ? file : 'chai');",
+      'a nullish default': "await import(file ?? 'chai');",
+      'a repo path, not a package': "await import(pathToFileURL(path.resolve('chai')).href);",
+      'a computed package': `${REQ}await import(req.resolve(name));`,
+      'a relative path': `${REQ}await import(req.resolve('./' + name));`,
+      'a written-out relative path': `${REQ}await import(req.resolve('./gone.js'));`,
+      'a resolver from elsewhere': "export const f = (req) => import(req.resolve('chai'));",
+      'a resolver set twice': `let req = createRequire(import.meta.url);\nreq = other;\nawait import(req.resolve('chai'));`,
+      'a value taken from the resolver': "const req = createRequire(import.meta.url).other;\nawait import(req.resolve('chai'));",
+      'a changed name in the loop': loop({ list: "fs.readdirSync(dir).map((x) => '../' + x)" }),
+      'a list from elsewhere': loop({ list: 'names' }),
+      'another folder than the listed one': loop({ list: 'fs.readdirSync(other)' }),
+      'a listing below the folder': loop({ list: 'fs.readdirSync(dir, { recursive: true })' }),
+      'the name bound again': loop({ body: 'const g = (f) => f; ' }),
+      'a folder that cannot be told': loop({ dir: 'process.argv[2]' }),
+      'a folder without files': loop({ dir: "path.join(HERE, 'none')" }),
+      'a load after the loop': `${loop({ body: 'if (x) ' })}\nconst dir = HERE;\nawait import(path.join(dir, f));`,
+    };
+    for (const [label, text] of Object.entries(texts)) {
+      const r = pick([`${O}/lib/util.js`], loader(text));
+      expect(r.mode, label).toBe('full');
+      expect(r.reason, label).toMatch(/loader\.mjs has a import\(\) with a computed argument/);
+    }
   });
 });
