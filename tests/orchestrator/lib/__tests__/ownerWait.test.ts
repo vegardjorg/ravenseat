@@ -442,15 +442,18 @@ describe('queue.mjs wait', () => {
     expect(first.out).toContain('TRACKS NEED A LOOK: no-agent G1\n');
     expect(first.out).toContain('run: ravenseat show');
     expect(fs.existsSync(lockFile())).toBe(false);
-    // Started again with the same finding: it waits.
-    const again = await start('wait', '--check-min', '0.01', '--timeout', String(3 / 3600)).done;
+    // Started again with the same finding: it waits. The check (every 0.6 s) and the timeout are timers set at the same
+    // moment in one process, and checkTracks is synchronous, so a 1.5 s timeout always sees two checks first.
+    const again = await start('wait', '--check-min', '0.01', '--timeout', String(1.5 / 3600)).done;
     expect(again.code, again.out).toBe(0);
     expect(again.out).toContain('TIMEOUT, nothing changed');
     expect(again.out).not.toContain('TRACKS NEED A LOOK');
-    // --check-min 0 turns the check off.
+    // --check-min 0 turns the check off: with the seen file gone, a check that still ran would print the finding.
     fs.rmSync(path.join(folder, 'wait-tracks-seen.json'));
-    const off = await start('wait', '--check-min', '0', '--timeout', String(2 / 3600)).done;
+    const off = await start('wait', '--check-min', '0', '--timeout', String(1 / 3600)).done;
     expect(off.code, off.out).toBe(0);
+    expect(off.out).toContain('TIMEOUT, nothing changed');
+    expect(off.out).not.toContain('TRACKS NEED A LOOK');
   }, 90_000);
 
   it('one waiter at a time: a second one prints ALREADY WAITING (pid n) and exits 0', async () => {
@@ -477,9 +480,9 @@ describe('queue.mjs wait', () => {
     await started(p);
     expect(JSON.parse(fs.readFileSync(beatFile(), 'utf8'))).toMatchObject({ pid: p.p.pid, mode: 'pulse' });
     expect(holdHandBack()).toMatch(/AR-1/);
-    const second = await p.done;
-    expect(second.out).not.toContain('ALREADY WAITING');
-    expect(second.out).toContain('Waiting for the owner');
+    // Read while it still waits (afterEach stops it): waiting to its own 20 s timeout proved nothing more.
+    expect(p.out()).not.toContain('ALREADY WAITING');
+    expect(p.out()).toContain('Waiting for the owner');
   }, 60_000);
 
   it('a stale lock (dead pid) is taken over', async () => {
