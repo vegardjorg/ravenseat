@@ -27,6 +27,9 @@ export function cmdBlock() {
     if (!o) die(`Unknown task ${id}`);
     const x = L.openBlock(o, code, { note: val('--note') ?? null });
     if ('error' in x) die(x.error);
+    // A hold somebody set: no answer to a question closes it (lib/logic/questions.js closeAnsweredBlocks), only unblock,
+    // a resume or a merge. The same command again with no note changes nothing on the queue's own blocker.
+    if (code === 'owner-question' && (!x.kept || val('--note'))) x.block.by_hand = true;
     return x;
   });
   if (r.kept) console.log(`${id}: already blocked by ${code} since ${r.block.from}${r.block.note ? ` (${r.block.note})` : ''}`);

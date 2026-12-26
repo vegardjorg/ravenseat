@@ -58,7 +58,7 @@ describe('OWNER-GUARD-NODIALOG-1: merge --allow-guard on the owner fresh line', 
     expect(f?.decision).toBe('deny');
     expect(f.rule).toBe('owner-line-one-pass');
     expect(f.reason).toMatch(/already gave its one pass/);
-    expect(f.reason).toMatch(/ask the owner in chat for a new line that names DX-1/);
+    expect(f.reason).toMatch(/ask the owner in chat: "Merge DX-1 with --allow-guard\?"/);
     expect(f.reason).not.toMatch(/decide --apply-recommended/);
     // A deny stays a deny with approvals.dialog on too.
     expect(ND.held(f.decision, f.reason, { cfg: { approvals: { dialog: 'on' } }, env: {} }).decision).toBe('deny');
@@ -119,9 +119,10 @@ describe('OWNER-GUARD-NODIALOG-1: merge --allow-guard on the owner fresh line', 
     expect(log.rule).toBe('owner-line-old');
   });
 
-  it('r2 (tests M2a): a bare "yes" to a question naming the task passes; a "yes" to an unrelated question is denied', () => {
+  it('r2 (tests M2a): a bare "yes" to a question naming the task and the flag passes; without the flag, or to an unrelated question, it is denied', () => {
     const yes = `${R} merge DX-1 ${G} --owner-said "yes"`;
-    expect(AA.overrideFinding(yes, wired('yes', 'u-50'))?.decision).toBe('allow');
+    expect(AA.overrideFinding(yes, wired('yes', 'u-50', { asked: `DX-1 stops on the e2e cap. Merge it with ${G}?` }))?.decision).toBe('allow');
+    expect(AA.overrideFinding(yes, wired('yes', 'u-52'))?.decision).toBe('deny');
     const f = AA.overrideFinding(yes, wired('yes', 'u-51', { asked: 'Shall I start INSP-61 next?' }));
     expect(f?.decision).toBe('deny');
     expect(f.rule).toBe('owner-flag-line');

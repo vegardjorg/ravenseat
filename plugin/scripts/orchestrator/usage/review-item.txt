@@ -17,6 +17,7 @@ node scripts/orchestrator/queue.mjs review-item <id> <item> [<item> ...] --commi
      FIXED: <key>, <key>, whichever reviewer raised them (a report written as a file: only its own reviewer type).
      A short name with its place, FIXED: M1 (a.js:3). L1 (b.js:9), closes that reviewer's own finding when only one of
      its findings, open or closed, has that name. With anything but places in the brackets it stays open and is printed.
+     A report of that review with new findings also closes its own reviewer's earlier findings, by their whole keys only.
 node scripts/orchestrator/queue.mjs review-item <id> --defer-all-L   (every open deferrable LOW into one batch task; a
      new one starts as proposed, so it waits for an approval; a finding another unfinished task already holds is left
      out and named)

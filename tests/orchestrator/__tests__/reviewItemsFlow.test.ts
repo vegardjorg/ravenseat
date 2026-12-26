@@ -1130,6 +1130,9 @@ describe('a fix round after the review (IN-10 #45, #41)', () => {
     p.reviewer('rev2', 'reviewer', `FINDINGS H=0 M=0 L=0\n${line}\nFIXED: L9 (partly)`, after(p.find().review_at, 1));
     const l = p.run(['review-item', 'A', '--json']);
     expect(l.code, l.all).toBe(0);
+    // OWNER-ASK-FIX-1: this call closes items, and says so on stderr: stdout is the JSON alone.
+    expect(JSON.parse(l.out)).toMatchObject({ id: 'A' });
+    expect(l.error).toContain('closed by a green delta review');
     const at = (code: string) => p.find().review_items?.find((x) => x.key === `reviewer#1:${code}`);
     for (const code of ['M1', 'L1', 'L2']) expect(at(code), code).toMatchObject({ status: 'closed', disposition: { kind: 'fixed', ref: fix } });
     expect(at('L9')).toMatchObject({ status: 'open', disposition: null });
@@ -1655,7 +1658,7 @@ describe('resume --reason fix with open review items and no findings file', () =
 
   // ASK-LESS-1: which reports count and which files are named are unit tests in lib/__tests__/doneCheck.test.ts.
   // e2e-ok: the reviewer's newest report, the answer resolve records and the resume that reads both must fit together
-  it('ASK-LESS-1: an answered finding its own reviewer names on a FIXED line is not asked about again, and it stays open', () => {
+  it('ASK-LESS-1: an answered finding its own reviewer names on a FIXED line is closed and not asked about again, also beside a new finding', () => {
     const p = reviewed({}, 'FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round access-control @ lib/A.ts:1 | [security-design] Lets the guard allow a push.');
     const file = path.join(p.folder, 'queue.json');
     const asked = () => Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).question ?? {});
@@ -1681,14 +1684,16 @@ describe('resume --reason fix with open review items and no findings file', () =
     expect(without.code, without.all).toBe(8);
     expect(asked()).toEqual(['A.fixcap0', 'A.fixcap1']);
 
-    // The same reviewer's newest report names it as fixed: the round starts, nothing is asked, the finding stays open.
+    // The same reviewer's newest report names it as fixed: it closes at the reviewed commit, and nothing is asked.
     fs.writeFileSync(file, before);
     p.reviewer('rev3', 'reviewer', `FIXED: reviewer#1:M1\n${OTHER}`, after(p.find().review_at, 2));
     const next = p.run(['resume', 'A', '--reason', 'fix']);
     expect(next.code, next.all).toBe(0);
-    expect(next.all).toContain('names reviewer#1:M1 as fixed');
+    expect(next.all).toContain("closed by a green delta review or their own reviewer's FIXED line: reviewer#1:M1");
     expect(asked()).toEqual(['A.fixcap0']);
-    expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:M1')?.status).toBe('open');
+    const status = (key: string) => p.find().review_items?.find((x) => x.key === key);
+    expect(status('reviewer#1:M1')).toMatchObject({ status: 'closed', disposition: { kind: 'fixed', ref: p.g(['rev-parse', 'queue/A']) } });
+    expect(status('reviewer#2:M1')?.status).toBe('open');
   });
 
   // e2e-ok: the card resume writes and the files resolve adds from it must fit together
@@ -1812,6 +1817,60 @@ describe('resume --reason fix with open review items and no findings file', () =
     const after = JSON.parse(fs.readFileSync(file, 'utf8'));
     expect(Object.keys(after.question)).toEqual(['A-LOCK']);
     expect(p.find().waiting_on).not.toContain('A.fixcap1');
+  });
+
+  // e2e-ok: the question resume writes and the next resume that takes it back must fit together in one queue file
+  it('OWNER-ASK-FIX-1: a resume after every finding the asked question named is fixed withdraws it and starts the round', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.json');
+    const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+    const q = read();
+    closedOnly(q);
+    const open = { ...q.tasks[0].review_items[0], status: 'open', disposition: null };
+    q.tasks[0].review_items = [{ ...open, class: 'architecture' }];
+    fs.writeFileSync(file, JSON.stringify(q));
+    expect(p.run(['resume', 'A', '--reason', 'fix']).code).toBe(8);
+    const asked = read();
+    const [id] = Object.keys(asked.question);
+    asked.tasks[0].review_items = [{ ...open, class: 'architecture', status: 'closed', disposition: { kind: 'fixed', ref: 'a'.repeat(40) } }, { ...open, key: 'reviewer#1:M2', code: 'M2', class: 'correctness', text: 'The value is wrong.' }];
+    fs.writeFileSync(file, JSON.stringify(asked));
+    const r = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toContain(`Withdrew ${id} (the findings it asked about are fixed, no answer needed).`);
+    expect(read().question ?? {}).toEqual({});
+    expect(p.find().waiting_on ?? []).toEqual([]);
+  });
+
+  // e2e-ok: the receipt the push guard writes and the edit command that settles it when it ends must fit together
+  it('OWNER-ASK-FIX-1 (FR-217): a grant the edit refused gives the yes back; one that added the file uses it up', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.json');
+    const AA = require('../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
+    const HOOKS = 'plugin/hooks/hooks.json';
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    q.tasks.push({ ...q.tasks[0], id: 'T-2', title: 'Holds the file', branch: 'queue/T-2', owned_files: [HOOKS], review_items: [] });
+    q.tasks[0].id = 'T-1';
+    fs.writeFileSync(file, JSON.stringify(q));
+    const transcript = path.join(p.folder, 'session.jsonl');
+    const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    const rows = [
+      { type: 'assistant', timestamp: at(2), message: { role: 'assistant', id: 'm-1', content: [{ type: 'text', text: `May T-1 change ${HOOKS}?` }] } },
+      { type: 'user', uuid: 'u-1', timestamp: at(1), origin: { kind: 'human' }, message: { role: 'user', content: 'ja' } },
+    ];
+    fs.writeFileSync(transcript, rows.map((x) => JSON.stringify(x)).join('\n'));
+    const args = ['edit', 'T-1', '--add-files', HOOKS, '--by', 'owner'];
+    const guard = () => AA.overrideFinding(`${'raven' + 'seat'} ${args.join(' ')}`, { ask: false, queueWork: true, boardPort: 2000, ownerAssent: 'loose', ...AA.ownerAnswerOptions(transcript, () => p.folder) })?.decision ?? 'allow';
+    expect([guard(), guard()]).toEqual(['allow', 'deny']);
+    const held = p.run(args);
+    expect(held.code, held.all).not.toBe(0);
+    expect(held.all).toContain('NOT ADDED');
+    expect([guard(), guard()]).toEqual(['allow', 'deny']);
+    const free = JSON.parse(fs.readFileSync(file, 'utf8'));
+    free.tasks.pop();
+    fs.writeFileSync(file, JSON.stringify(free));
+    const added = p.run(args);
+    expect(added.code, added.all).toBe(0);
+    expect(guard()).toBe('deny');
   });
 
   it('OWNER CALL below the cap names only the cause that goes to the owner, not an unknown one beside it', () => {

@@ -56,7 +56,7 @@ function showDifferences() {
   if (detail.hint) console.log(`Hint: this ${detail.hint}. It is only a hint; nothing is accepted because of it.`);
   console.log(
     'This is normal after installing a hook tool (husky, lefthook) or changing your git config. If a file above is yours and\n' +
-      `you made the change: ${CLI} surface accept --by owner. Otherwise remove it. Values are never shown; to read them:\n` +
+      `you made the change: ${CLI} surface accept --by owner ${require('./lib/ownedFilesAdd.js').OWNER_SAID}. Otherwise remove it. Values are never shown; to read them:\n` +
       'git config --list --show-origin, and the hook files above. Nothing was changed.',
   );
 }

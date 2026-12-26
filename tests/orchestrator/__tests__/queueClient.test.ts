@@ -570,6 +570,26 @@ describe('fill launches a ready codex U task through its client when clients.cod
     expect((p.taskOf('CX1').attempts as Record<string, unknown>[]).at(-1)).toMatchObject({ state: 'running', session_id: 'cx-2' });
   });
 
+  // OWNER-ASK-FIX-1 (427): the launch started in the folder git still listed, which no longer was there.
+  // e2e-ok: only the real git keeps a record of a deleted worktree and refuses to remove a locked one
+  it('a worktree folder deleted by hand is made again before the launch; a locked record fails the launch', () => {
+    const launch = [process.execPath, '-e', "console.log(JSON.stringify({sessionId:'cx-6'}))"];
+    const p = setup({ clients: { codex: { autoLaunch: true, launch } } });
+    expect(p.run('add', '--approved', '--json', JSON.stringify({ tasks: [task('CX1', { client: 'codex', class: 'U', content_min: 60, value: 10 })] })).code).toBe(0);
+    const wt = path.join(p.scratch, 'old-worktree');
+    p.g(['worktree', 'add', '-q', '-b', 'queue/CX1', wt]);
+    p.g(['worktree', 'lock', wt]);
+    fs.rmSync(wt, { recursive: true });
+    const held = p.run('start', 'CX1', '--scratchpad', p.scratch);
+    expect(held.error + held.out).toContain('git keeps its record');
+    expect(p.taskOf('CX1').status).toBe('waiting');
+    p.g(['worktree', 'unlock', wt]);
+    const r = p.run('start', 'CX1', '--scratchpad', p.scratch);
+    expect(r.out, r.error + r.out).toMatch(/^LAUNCHED CX1 \(/m);
+    const now = /^worktree (.+)\r?\n(?:.+\r?\n)*?branch refs\/heads\/queue\/CX1$/m.exec(String(p.g(['worktree', 'list', '--porcelain'])))?.[1] ?? '';
+    expect(fs.existsSync(now), now).toBe(true);
+  }, 120_000);
+
   it('a failing launcher puts it back to waiting with the attempt closed as launch-failed', () => {
     const p = launchSetup([process.execPath, '-e', 'process.exit(3)']);
     const r = p.run('fill', '--scratchpad', p.scratch);

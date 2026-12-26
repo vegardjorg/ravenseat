@@ -456,7 +456,7 @@ describe('acceptance 4: a hold names its real cause and one next step', () => {
   it('approvals.ownerLine ask: the ready --reading ends its sentence before the text says to ask the owner', () => {
     const { f } = run(`${R} resolve A-1 --choice 1 --by owner --owner-said "Ja"`, opts('Ja', { ownerLineMode: 'ask' }));
     expect(f?.decision).toBe('ask');
-    expect(f!.reason).toMatch(/because 'Ja'"\. Else ask the owner for a line that names A-1\./);
+    expect(f!.reason).toMatch(/because 'Ja'"\. Else ask the owner in chat: "A-1: go with choice 1\?"/);
     expect(f!.reason).toContain('if it is a no or about something else, do not run it');
   });
 
@@ -595,7 +595,7 @@ describe('FR-175: an approved task gets its own wiring files without a second ow
     expect(passed(run(`${edit} ${said} ${reading}`, wired()).f)).toBe(true);
   });
 
-  it('with no --by owner the guard lets the call through, and the grant rules add two of the three files by themselves', () => {
+  it('with no --by owner the guard lets the call through, and the grant rules add all three files by themselves', () => {
     expect(run(edit, wired()).f).toBeNull();
     const task = {
       id: 'BOARD-KEY-1', status: 'review', approved_by: 'owner', approved: '2026-12-12T00:00:00.000Z',
@@ -605,9 +605,9 @@ describe('FR-175: an approved task gets its own wiring files without a second ow
     const protectedPaths = require(`${LIB}/queueConfig.js`).STANDARD.protectedPaths;
     const autoGrant = require(`${LIB}/autoAgreed.js`).grantFor(task, { config: {}, protectedPaths });
     const plan = require(`${LIB}/ownedFilesAdd.js`).addFilesPlan(task, FILES, { protectedPaths, autoGrant });
-    expect(plan.add).toEqual(FILES.slice(0, 2));
-    // The push guard stays the owner's (grantDecision.js stillAsked): the reading above is its way through.
-    expect(plan.refused).toMatchObject([{ path: FILES[2], owner: true }]);
+    expect(plan.add).toEqual(FILES);
+    // GRANT-ASK-LESS-1: the push guard is a review-grant too, so nothing is left for the owner.
+    expect(plan.refused).toEqual([]);
   });
 });
 

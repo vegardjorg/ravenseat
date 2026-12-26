@@ -79,12 +79,12 @@ const ROWS: Row[] = [
   ['HOOK-FAILCLOSED-1: an owner-approved guard task whose mission names that guard', OWNER_GUARD, 'plugin/scripts/orchestrator/hook-push-guard.mjs', {}, 'grant', /owner-approved task/],
   ['a red team test outside a protected path', T(), 'tests/orchestrator/__tests__/redteam/x.test.ts', {}, 'grant', /not protected/],
   // ask: the short hard list
-  ['the hook guard without the owner\'s approval', T({ mission: 'Make plugin/scripts/orchestrator/hook-push-guard.mjs fail closed.' }), 'plugin/scripts/orchestrator/hook-push-guard.mjs', {}, 'ask', /guard, hook, permission or settings core/],
-  ['an owner-approved task, the push guard its mission does not name', T({ ...OWNER_GUARD, mission: 'Make the board faster.' }), 'plugin/scripts/orchestrator/hook-push-guard.mjs', {}, 'ask', /guard/],
+  ['the hook guard without the owner\'s approval', T({ mission: 'Make plugin/scripts/orchestrator/hook-push-guard.mjs fail closed.' }), 'plugin/scripts/orchestrator/hook-push-guard.mjs', {}, 'grant', /^review-grant: the guard, hook, permission or settings core/],
+  ['an owner-approved task, the push guard its mission does not name', T({ ...OWNER_GUARD, mission: 'Make the board faster.' }), 'plugin/scripts/orchestrator/hook-push-guard.mjs', {}, 'grant', /^review-grant: the guard/],
   ['GRANT-AUTO-3: another guard, not named', OWNER_GUARD, 'plugin/scripts/orchestrator/hook-write-guard.mjs', {}, 'grant', /^review-grant: the guard/],
-  ['the push guard module', T(), 'plugin/scripts/orchestrator/lib/pushGuard.js', {}, 'ask', /grant, guard, merge or config rules/],
-  ['approvalAsk.js', T(), 'plugin/scripts/orchestrator/lib/approvalAsk.js', {}, 'ask', /rules/],
-  ['SPLIT-APPROVAL-1: a module in lib/approval/ (the approval code behind approvalAsk.js)', T(), 'plugin/scripts/orchestrator/lib/approval/ownerLine.js', {}, 'ask', /rules/],
+  ['the push guard module', T(), 'plugin/scripts/orchestrator/lib/pushGuard.js', {}, 'grant', /^review-grant: .*grant, guard, merge or config rules/],
+  ['approvalAsk.js', T(), 'plugin/scripts/orchestrator/lib/approvalAsk.js', {}, 'grant', /^review-grant: .*rules/],
+  ['SPLIT-APPROVAL-1: a module in lib/approval/ (the approval code behind approvalAsk.js)', T(), 'plugin/scripts/orchestrator/lib/approval/ownerLine.js', {}, 'grant', /^review-grant: .*rules/],
   ['PERM-10: permissionRules.js', T({ mission: 'Change lib/permissionRules.js.' }), 'plugin/scripts/orchestrator/lib/permissionRules.js', {}, 'grant', /^review-grant: a settings or permission/],
   ['hooks.json', T(), 'plugin/hooks/hooks.json', {}, 'ask', /settings or permission/],
   ['.claude/settings.json', T(), '.claude/settings.json', {}, 'ask', /settings or permission/],
@@ -94,7 +94,7 @@ const ROWS: Row[] = [
   ['a migration', T(), 'supabase/migrations/001_x.sql', {}, 'ask', /migration/],
   ['the queue config', T(), 'queue.config.json', {}, 'ask', /queue config/],
   ['a manifest', T(), 'package.json', {}, 'ask', /manifest/],
-  ['a test config', T(), 'vitest.config.mjs', {}, 'ask', /config/],
+  ['a test config', T(), 'vitest.config.mjs', {}, 'grant', /^review-grant: a protected config/],
   ['a red team test inside the code folder', T(), 'plugin/scripts/orchestrator/__tests__/redteam/x.test.ts', {}, 'grant', /^review-grant: a red team/],
   ['the project catalog', T(), 'docs/queue/catalog/D-1.md', {}, 'ask', /catalog/],
   ['a CLAUDE.md in the code folder', T(), 'plugin/scripts/orchestrator/lib/CLAUDE.md', { existsAtBase: () => false }, 'ask', /CLAUDE\.md/],
@@ -160,11 +160,11 @@ describe('grantDecision: the table (tonight\'s cases included)', () => {
 describe('call site: edit --add-files (addFilesPlan with autoAgreed.grantFor)', () => {
   it('grants plausible files with the reason; the hard list stays the owner\'s', () => {
     const t = T();
-    const files = ['plugin/scripts/orchestrator/cli/doctorRepo.mjs', 'plugin/scripts/orchestrator/lib/inspectionCells.js', 'plugin/scripts/orchestrator/hook-push-guard.mjs'];
+    const files = ['plugin/scripts/orchestrator/cli/doctorRepo.mjs', 'plugin/scripts/orchestrator/lib/inspectionCells.js', 'plugin/hooks/hooks.json'];
     const plan = OFA.addFilesPlan(t, files, { protectedPaths: STANDARD, autoGrant: AA.grantFor(t, { config: {}, protectedPaths: STANDARD }) });
     expect(plan.add).toEqual(files.slice(0, 2));
     expect(plan.granted.map((g: { reason: string }) => g.reason)).toEqual(['a non-guard file under plugin/ or scripts/', 'next to the owned file plugin/scripts/orchestrator/lib/inspectionRows.js']);
-    expect(plan.refused).toEqual([expect.objectContaining({ path: 'plugin/scripts/orchestrator/hook-push-guard.mjs', owner: true })]);
+    expect(plan.refused).toEqual([expect.objectContaining({ path: 'plugin/hooks/hooks.json', owner: true })]);
   });
 });
 
@@ -178,7 +178,7 @@ describe('call site: receive (receiveLines)', () => {
         `2026-12-13T02:00:00.000Z ${OFA.addedRemark(['plugin/scripts/orchestrator/cli/x.mjs'])}`,
       ],
     });
-    const changed = ['plugin/scripts/orchestrator/queue-board/rows.mjs', 'plugin/scripts/orchestrator/lib/pushGuard.js', 'plugin/scripts/orchestrator/cli/inspection.mjs'];
+    const changed = ['plugin/scripts/orchestrator/queue-board/rows.mjs', 'plugin/hooks/hooks.json', 'plugin/scripts/orchestrator/cli/inspection.mjs'];
     const lines: string[] = OFA.receiveLines(t, changed, { protectedPaths: STANDARD, autoGrant: AA.grantFor(t, { config: {}, protectedPaths: STANDARD }) });
     const granted = lines.find((l) => l.startsWith('AUTO-GRANTED:'));
     expect(granted).toContain('plugin/scripts/orchestrator/cli/inspection.mjs (named in the mission)');
@@ -189,7 +189,7 @@ describe('call site: receive (receiveLines)', () => {
     expect(auto).toContain('plugin/scripts/orchestrator/queue-board/rows.mjs (a non-guard file under plugin/ or scripts/)');
     expect(auto).toContain('edit GF-1 --add-files plugin/scripts/orchestrator/queue-board/rows.mjs');
     const owner = lines.find((l) => l.startsWith('OWNER:'));
-    expect(owner).toContain('--add-files plugin/scripts/orchestrator/lib/pushGuard.js --by owner');
+    expect(owner).toContain('--add-files plugin/hooks/hooks.json --by owner');
     expect(owner).not.toContain('rows.mjs');
   });
 
@@ -784,15 +784,12 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
     `${O}/hook-push-guard.mjs`, 'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts', `${O}/gates.mjs`, `${O}/hook-context.mjs`,
     `${O}/cli/merge/afterMerge.mjs`, `${O}/lib/settingsRegistry.js`,
   ];
-  const ASKS = [`${O}/lib/approval/shellWrites.js`, `${O}/hook-push-guard.mjs`];
   /** The guard registry as this repo has it: cli/run.mjs is a registered guard script. */
   const REGISTERED = (p: string) => (p === '.ravenseat/guards.json' ? JSON.stringify({ guards: [{ id: 'G-1', command: `node ${O}/cli/run.mjs --check` }] }) : PLAIN(p));
 
-  it('acceptance 1: of the 23 replay files only shellWrites.js and the push guard hook ask', () => {
+  it('acceptance 1: none of the 23 replay files asks (GRANT-ASK-LESS-1: shellWrites.js and the push guard hook too)', () => {
     expect(REPLAY).toHaveLength(23);
-    const by = (decision: string) => REPLAY.filter((p) => GD.grantDecision(A(), p, { ...ctx, readText: REGISTERED }).decision === decision);
-    expect(by('ask')).toEqual(ASKS);
-    expect(by('grant')).toHaveLength(21);
+    expect(REPLAY.filter((p) => GD.grantDecision(A(), p, { ...ctx, readText: REGISTERED }).decision !== 'grant')).toEqual([]);
   });
 
   // The paths the released rules (origin/main grantDecision.test.ts) grant to agreed work, plus the guard script.
@@ -827,16 +824,28 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
     ['a migration', 'supabase/migrations/001_x.sql'],
     ['an auth file', `${O}/lib/authSession.js`],
     ['an RLS file', `${O}/lib/rlsPolicies.js`],
-    ['the push guard', `${O}/lib/pushGuard.js`],
-    ['the push guard fallback', `${O}/lib/pushGuardFallback.js`],
-    ['the push guard hook', `${O}/hook-push-guard.mjs`],
-    ['the approval code', `${O}/lib/approval/ownerLine.js`],
-    ['the approval facade', `${O}/lib/approvalAsk.js`],
-    ['the grant rules', `${O}/lib/grantDecision.js`],
-    ['the grant setting', `${O}/lib/autoAgreed.js`],
-    ['the add rules', `${O}/lib/ownedFilesAdd.js`],
+    ['an auth file with data', `${O}/lib/authRows.json`],
+    ['hooks.json', 'plugin/hooks/hooks.json'],
+    ['settings.json in the code folder', `${O}/lib/settings.json`],
+    ['a secret in the code folder', `${O}/lib/secrets.json`],
+    ['.mcp.json', '.mcp.json'],
+    ['.mcp.json in the code folder', `${O}/.mcp.json`],
+    ['the package file', 'package.json'],
+    ['a package file in the code folder', `${O}/package.json`],
+    ['a lockfile', 'package-lock.json'],
+    ['a baseline in the code folder', `${O}/lib/settings/rows.baseline.json`],
+    ['a data file outside the code folder', 'plugin/skills/pick/rows.json'],
+    ['pyproject.toml', 'pyproject.toml'],
+    ['Cargo.toml', 'Cargo.toml'],
+    ['setup.cfg', 'setup.cfg'],
+    ['tox.ini', 'tox.ini'],
+    ['a Makefile', 'Makefile'],
+    ['the git hook config', '.pre-commit-config.yaml'],
     ['an agent in .claude/', '.claude/agents/x.md'],
     ['a script in .husky/', '.husky/pre.sh'],
+    ['a test config in .claude/', '.claude/jest.config.js'],
+    ['a lint config in the CI folder', '.github/eslint.config.mjs'],
+    ['a type config in the migration folder', 'supabase/migrations/tsconfig.json'],
   ])('acceptance 3: %s asks when the mission does not name it', (_label, p) => {
     const wide = { ...ctx, protectedPaths: [...STANDARD, 'plugin/'] };
     expect(GD.grantDecision(A(), p, wide).decision).toBe('ask');
@@ -850,6 +859,36 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
       const owner = A({ mission: `Change ${p}.`, approved_by: 'owner', approved: '2026-12-22T00:00:00.000Z' });
       expect(GD.grantDecision(owner, p, wide)).toMatchObject({ decision: 'grant', rule: 'owner-approved' });
     }
+  });
+
+  // GRANT-ASK-LESS-1 (owner 26.12): the guard code, data files and check configs the owner always said yes to.
+  describe.each([
+    `${O}/lib/pushGuard.js`, `${O}/lib/pushGuardFallback.js`, `${O}/hook-push-guard.mjs`, `${O}/lib/approval/ownerLine.js`, `${O}/lib/approval/spend.js`, `${O}/lib/approvalAsk.js`,
+    `${O}/lib/grantDecision.js`, `${O}/lib/autoAgreed.js`, `${O}/lib/ownedFilesAdd.js`, `${O}/lib/settings/keywords.json`,
+    `${O}/review-packs/packs.json`, `${O}/failure-rules.json`,
+    'vitest.config.mjs', 'vitest.workspace.json', 'jest.config.js', 'playwright.config.ts', 'cypress.config.ts', 'karma.conf.js', '.mocharc.yml', 'eslint.config.mjs', '.eslintrc.json',
+    'biome.json', 'tsconfig.json', 'apps/web/tsconfig.build.json', 'pytest.ini', 'mypy.ini', 'conftest.py', '.coveragerc', '.flake8', '.golangci.yml', 'phpunit.xml', '.rspec',
+  ])('GRANT-ASK-LESS-1: %s', (p) => {
+    it('is a review-grant for agreed work, with no owner question', () => {
+      expect(GD.grantDecision(A(), p, ctx)).toMatchObject({ decision: 'grant', rule: 'review-grant', reason: expect.stringMatching(/^review-grant: /) });
+    });
+
+    it.each([
+      ['a proposal', { status: 'proposed' }, {}],
+      ['a mission that forbids the file', { mission: `Fix the board. Do not touch ${p}.` }, {}],
+      ['a mission file that cannot be read', { mission: 'plans/gone.md' }, { readMission: () => null }],
+      ['a guard registry that cannot be read', {}, { readText: (f: string) => (f === '.ravenseat/guards.json' ? '{ broken' : PLAIN(f)) }],
+      ['merge.autoAgreed off', {}, { config: { merge: { autoAgreed: false } } }],
+    ] as [string, Task, Record<string, unknown>][])('is asked for %s', (_label, extra, more) => {
+      expect(GD.grantDecision(A(extra), p, { ...ctx, ...more }).decision).toBe('ask');
+    });
+  });
+
+  it('GRANT-ASK-LESS-1: a data file that is named, or next to an owned file, is a review-grant too, never a plain one', () => {
+    const p = `${O}/review-packs/packs.json`;
+    const near = { owned_files: [`${O}/review-packs/near.js`] };
+    for (const t of [A({ mission: `Change ${p}.` }), A(near)]) expect(GD.grantDecision(t, p, ctx)).toMatchObject({ decision: 'grant', rule: 'review-grant' });
+    expect(GD.grantDecision(A({ ...near, mission: 'Fix the board. Do not touch packs.json.' }), p, ctx)).toMatchObject({ decision: 'ask', reason: expect.stringMatching(/^a data file/) });
   });
 
   const GUARD = `${O}/hook-write-guard.mjs`;
@@ -870,7 +909,7 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
     ['a mission file that forbids the file', A({ mission: 'plans/m.md' }), { readMission: () => `Fix it.\nDo not touch ${GUARD}.` }],
     ['a guard registry that cannot be read', A(), { readText: (p: string) => (p === '.ravenseat/guards.json' ? '{ broken' : PLAIN(p)) }],
     ['a path that leads outside the repo', A(), { realPath: () => null }],
-    ['a link to a file that still asks', A(), { realPath: (p: string) => (p === GUARD ? `${O}/lib/pushGuard.js` : p) }],
+    ['a link to a file that still asks', A(), { realPath: (p: string) => (p === GUARD ? 'plugin/hooks/hooks.json' : p) }],
     ['a link on a branch that is not checked out here', A(), { realPath: (p: string, o?: { branch?: boolean }) => (o?.branch ? null : p) }],
   ] as [string, Task, Record<string, unknown>][])('no review-grant: %s', (_label, task, more) => {
     expect(GD.grantDecision(task, GUARD, { ...ctx, ...more }).decision).toBe('ask');
@@ -1120,11 +1159,7 @@ describe('ASK-LESS-1: a sentence that only describes something gives no question
 
   // Built at run time: the names of the file kinds the owner alone gives away.
   it.each([
-    ['the push guard', `${O}/lib/pushGuard.js`],
-    ['the push guard hook', `${O}/hook-push-guard.mjs`],
-    ['the approval code', `${O}/lib/approval/ownerLine.js`],
-    ['the grant rules', `${O}/lib/grantDecision.js`],
-    ['a CI file', '.github/workflows/ci.yml'],
+    ['a CI file','.github/workflows/ci.yml'],
     ['a secret', 'config/secrets.json'],
     ['an env file', 'config/.env'],
     ['the queue config', 'queue.config.json'],

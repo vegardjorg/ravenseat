@@ -23,6 +23,8 @@ import { findSilent, findSpinning, findWithoutAgent } from './tracks.mjs';
 import { issuesPulseLines } from './issues.mjs';
 import { loggedOwnerLine, quotedOwnerLine } from './owner.mjs';
 
+const { OWNER_SAID } = require('./lib/ownedFilesAdd.js');
+
 const T = require('./lib/queueBoard.js');
 const DEC = require('./lib/queueDecisions.js');
 const OW = require('./lib/ownerWait.js');
@@ -277,11 +279,11 @@ export function bulkPlan(j, ids, except = []) {
       continue;
     }
     const args = o && !(o.needsText && !o.optionalText) ? DEC.cliArgs(o.action) : null;
-    if (!o) refused.push({ id, why: `no recommendation, needs your call (${CLI} resolve ${id} --answer "…" --by owner)` });
+    if (!o) refused.push({ id, why: `no recommendation, needs your call (${CLI} resolve ${id} --answer "…" --by owner ${OWNER_SAID})` });
     // AUTO-2: a line queued in away mode runs as you once answered, so it is never answered in bulk (lib/awayMode.js).
     // r3 (SEC-M2): also any question that offers "Run it", whatever its id.
     else if (/^ask-\d+$/.test(id) || x.options.some((op) => String(op.label ?? '').trim().startsWith('Run it')))
-      refused.push({ id, why: `a line queued while you were away; answer it on its own (${CLI} resolve ${id} --choice 1 --by owner), then ${CLI} away apply --by owner` });
+      refused.push({ id, why: `a line queued while you were away; answer it on its own (${CLI} resolve ${id} --choice 1 --by owner ${OWNER_SAID}), then ${CLI} away apply --by owner ${OWNER_SAID}` });
     else if (!args || !args.includes('owner'))
       refused.push({ id, why: `its recommendation "${o.label}" is not an owner answer to apply in bulk; answer it on its own` });
     else apply.push({ id, args, ...(notices.length ? { notices } : {}) });
@@ -466,12 +468,13 @@ function settleOnExit() {
 /**
  * DECIDE-ZERO-REFUND-2: settles the one-use spend receipt the push guard wrote for this very call (spend.js, keyed by
  * the call's callKey): `applied` false gives the owner line back (nothing was applied), true only deletes the receipt.
- * Never throws; without a receipt (no spend, or already settled) it does nothing.
+ * Never throws; without a receipt (no spend, or already settled) it does nothing. FR-217: name 'edit' settles a file
+ * grant the same way (cli/taskEdit.mjs).
  */
-function settleOwnerSpend(applied) {
+export function settleOwnerSpend(applied, name = 'decide') {
   try {
-    const args = a[0] === 'decide' ? a.slice(1) : a;
-    const text = require('./lib/approval/ownerCall.js').callKey({ name: 'decide', args });
+    const args = a[0] === name ? a.slice(1) : a;
+    const text = require('./lib/approval/ownerCall.js').callKey({ name, args });
     const SP = require('./lib/approval/spend.js');
     const n = applied ? SP.dropReceipt(FOLDER, text) : SP.refundReceipt(FOLDER, text);
     if (!applied && n > 0) console.error('Nothing was applied, so your owner line is not used up: it can answer once more.');
@@ -817,7 +820,7 @@ export function cmdDecide() {
     const s = require('./lib/awayMode.js').summary(CONFIG, FOLDER);
     // AUTO-2b-RV1: a queued-asks.json that does not parse counts 0 open; name it, or the owner's queued lines stay hidden.
     if (s.broken) console.log(`\nAway mode: ${s.broken}: the queued asks cannot be counted (${CLI} away status names the file).`);
-    else if (s.open) console.log(`\nAway mode: ${s.open} queued line(s) (ask-<n> above). After your answers: ${CLI} away apply --by owner`);
+    else if (s.open) console.log(`\nAway mode: ${s.open} queued line(s) (ask-<n> above). After your answers: ${CLI} away apply --by owner ${OWNER_SAID}`);
   } catch {
     // error-ignored: a hint only
   }

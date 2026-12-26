@@ -16,7 +16,7 @@ const hashOf = (text) => require('node:crypto').createHash('sha256').update(Stri
 /** The flag, the environment variable that carries the line to the change log, and its length cap. */
 const OWNER_SAID_FLAG = '--owner-said';
 const OWNER_SAID_ENV = 'RAVENSEAT_OWNER_SAID';
-const OWNER_SAID_MAX = 500;
+const OWNER_SAID_MAX = 1000;
 
 /** A chat line folded the way the guard compares it: control characters as spaces, whitespace folded, trimmed; no cap. */
 function ownerLineKey(value) {
@@ -54,7 +54,8 @@ function ownerSaidText(value) {
  * with --owner-said, never reaches the command, and goes into the change log next to the line (ownerSaidSplit).
  */
 const READING_FLAG = '--reading';
-const READING_MAX = 200;
+/** PL-FINDING-289: room for a round of nine answers with their ids; OWNER_SAID_MAX holds it beside the line. */
+const READING_MAX = 600;
 
 /**
  * The arguments without `--owner-said` and `--reading`, the last non-empty line given (raw) and the last non-empty

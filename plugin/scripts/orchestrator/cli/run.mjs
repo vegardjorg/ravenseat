@@ -104,7 +104,14 @@ function ensureLaunchWorktree(d, worktreeMap = null) {
   const branch = d.branch ?? branchFor(d.task_id);
   const byBranch = worktreeMap ?? existingWorktreeMap();
   const existing = byBranch.get(branch);
-  if (existing) return { worktree: existing, error: null };
+  if (existing && fs.existsSync(existing)) return { worktree: existing, error: null };
+  if (existing) {
+    // A folder deleted by hand is still in git's list, and `git worktree add` refuses while it is (handWorktree does the
+    // same). No --force: git refuses a locked record, and that stop stands.
+    const gone = spawnSync('git', ['worktree', 'remove', existing], { cwd: GIT_ROOT, encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL', windowsHide: true });
+    if (gone.status !== 0) return { worktree: existing, error: `the worktree folder ${existing} of ${branch} is gone, and git keeps its record: ${String(gone.stderr || gone.error?.message || '').trim()}` };
+    byBranch.delete(branch);
+  }
   if (fs.existsSync(wt)) return { worktree: wt, error: null };
   fs.mkdirSync(path.dirname(wt), { recursive: true });
   const exists = git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) != null;
@@ -839,7 +846,7 @@ export async function cmdFill() {
           // The window is the quota week (since the last reset, at most 7 days): older archives are not read.
           // QUOTA-REAL-1: Claude's own 7-day reading (status line) beats the time log estimate.
           // LOG-USAGE-IDX-1: the 8-day usage events through the sidecar index (times.jsonl.usage.idx), new bytes only.
-          CH.forecast({ queue, events: require('./lib/store/logBackend.js').usageEventsOf(TIME_LOG), observed: CH.readObserved(FOLDER) }),
+          CH.forecast({ queue: require('./lib/queueArchive.js').withArchive(queue, FOLDER), events: require('./lib/store/logBackend.js').usageEventsOf(TIME_LOG), observed: CH.readObserved(FOLDER) }),
           activeOnes,
         );
         if (t.message) quotaMessage = t.message;
@@ -1159,7 +1166,7 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
   );
   console.log(`FILLED ${track.length} track(s) (head ${head.slice(0, 8)}); the details are in ${jsonFile}.`);
   // The minute estimate and the calibrated cost estimate (lib/costEstimate.js) per track, for the budget at a glance.
-  const fillModel = CE.costModel(queue);
+  const fillModel = CE.costModel(require('./lib/queueArchive.js').withArchive(queue, FOLDER));
   const minutesFor = shownMinutesFor(queue);
   const fillEstimate = (id) => {
     const o = queue.tasks.find((x) => x.id === id);
@@ -1920,8 +1927,9 @@ export function cmdResume() {
   if (reason === 'fix' && !again) {
     const cap = DC.fixCap(fixTask, queue, CONFIG, { causes: routeCauses, fixed });
     if (!cap.allowed && (queue.resolved ?? []).includes(cap.questionId))
-      die(`${id}: the owner answered ${cap.questionId} with "${queue.resolutions?.[cap.questionId]?.answer}"; no fix round is started. To lift it, the owner answers that question again: ravenseat resolve ${cap.questionId} --choice 1 --by owner, then ravenseat resume ${id} --reason fix.`);
-    if (cap.byOwner) { const gone = DC.withdrawRoundQuestions(queue, o); if (gone.length) { edit((q) => { DC.withdrawRoundQuestions(q, q.tasks.find((y) => y.id === id)); }); console.log(DC.withdrawnRoundLine(gone)); } }
+      die(`${id}: the owner answered ${cap.questionId} with "${queue.resolutions?.[cap.questionId]?.answer}"; no fix round is started. To lift it, the owner answers that question again: ravenseat resolve ${cap.questionId} --choice 1 --by owner ${require('./lib/ownedFilesAdd.js').OWNER_SAID}, then ravenseat resume ${id} --reason fix.`);
+    // FR-213: also when the round needs no owner any more and every finding the open question named is fixed.
+    if (cap.byOwner || (cap.allowed && DC.capNotNeeded(queue, fixTask))) { const gone = DC.withdrawRoundQuestions(queue, o); if (gone.length) { edit((q) => { DC.withdrawRoundQuestions(q, q.tasks.find((y) => y.id === id)); }); console.log(DC.withdrawnRoundLine(gone, { byOwner: !!cap.byOwner })); } }
     if (!cap.allowed) {
       const last = o.done_check && !o.done_check.ok
         ? `the done command was red (${o.done_check.timed_out ? 'time budget' : `exit ${o.done_check.exit ?? '?'}`})`
@@ -1939,7 +1947,7 @@ export function cmdResume() {
       console.log(
         `${head}; no new round is started by the queue.\n` +
           `Owner question ${cap.questionId} registered (ravenseat question; blocker owner-question). Ask the owner at the end of the ` +
-          `round. The owner's answer allows one more round (about a design finding, a ready-made choice or a short plain yes lasts until it changes): ravenseat resolve ${cap.questionId} --answer "…" --by owner, then ` +
+          `round. The owner's answer allows one more round (about a design finding, a ready-made choice or a short plain yes lasts until it changes): ravenseat resolve ${cap.questionId} --answer "…" --by owner ${require('./lib/ownedFilesAdd.js').OWNER_SAID}, then ` +
           `ravenseat resume ${id} --reason fix again. A higher cap: ravenseat edit ${id} --json '{"max_fix_rounds": N}'; ` +
           'no cap for any task: ravenseat settings set maxFixRounds none.',
       );

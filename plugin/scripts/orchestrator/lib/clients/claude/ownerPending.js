@@ -18,7 +18,7 @@
 
 const { SYNTHETIC_MODEL, isSystemMessage, scheduledPrompts } = require('./entries.js');
 // The strict rule: the whole text is the loop's own call. isLoopPrompt also matches an owner message that quotes it.
-const { isLoopRow } = require('../../approval/transcript.js');
+const { isLoopRow, isReplEvent } = require('../../approval/transcript.js');
 
 function textOf(content) {
   if (typeof content === 'string') return content;
@@ -70,7 +70,7 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
   for (const e of rows) for (const p of scheduledPrompts(e)) scheduled.add(p.trim());
   // H12: a Ravenseat loop prompt (pulse-check --until) is known by its text, so it never holds even when its CronCreate
   // row is no longer in the tail; any other unknown text stays cautious.
-  const isSystem = (text) => isSystemMessage(text) || isLoopRow(text) || scheduled.has(text.trim());
+  const isSystem = (text) => isSystemMessage(text) || isLoopRow(text) || isReplEvent(text) || scheduled.has(text.trim());
   const queued = [];
   // V1 (P1-2): the entries a dequeue took that no queued_command attachment has matched yet. The attachment of a
   // dequeued message takes its own entry here, so it never takes the next message still waiting in `queued`.
@@ -86,6 +86,8 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
         const q = takeQueued(queued, e.content, isSystem);
         if (q && !q.system) taken.push(q); // a system entry never has an owner attachment to match
       } else if (e.operation === 'remove') takeQueued(queued, e.content, isSystem);
+      // The owner fetched the waiting messages back into the input field, so none of theirs waits any more.
+      else if (e.operation === 'popAll') queued.splice(0, queued.length, ...queued.filter((q) => q.system));
       continue;
     }
     if (e.isSidechain) continue;
@@ -319,7 +321,7 @@ function receiptLine(now = Date.now()) {
  * a prompt that is word for word such a row is never the owner's, also when its CronCreate row has left the tail.
  */
 function midTurnOwnerMessages(jsonlText, { prompt, now = Date.now() } = {}) {
-  const isSystem = (text) => isSystemMessage(text) || isLoopRow(text);
+  const isSystem = (text) => isSystemMessage(text) || isLoopRow(text) || isReplEvent(text);
   const asked = String(prompt || '').trim();
   if (!asked || isSystem(asked)) return [];
   // A time that does not parse gives `bad`, chosen so that the row never leads to a receipt.
