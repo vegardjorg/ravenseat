@@ -174,11 +174,13 @@ export function git(args) {
     }
   });
 }
-/** Does the branch exist, how many commits is it ahead of baseBranch, and when was the last one? */
+/** The count `git rev-list --count` printed, or null when git could not count: never 0, which reads as an empty delivery. Pure. */
+export const commitCount = (text) => (/^\d+$/.test(String(text ?? '').trim()) ? Number(text) : null);
+/** Does the branch exist, how many commits is it ahead of baseBranch (null: git could not count), and when was the last one? */
 export function branchInfo(branch) {
   if (git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) == null)
     return { exists: false, commits: 0, lastCommit: null };
-  const commits = Number(git(['rev-list', '--count', `${BASE}..${branch}`]) ?? 0) || 0;
+  const commits = commitCount(git(['rev-list', '--count', `${BASE}..${branch}`]));
   const lastCommit = commits > 0 ? git(['log', '-1', '--format=%cI', branch]) : null;
   return { exists: true, commits, lastCommit };
 }
@@ -240,11 +242,10 @@ export function missionRef(file) {
   const rel = path.relative(MAIN_TREE, file);
   return (rel.startsWith('..') || path.isAbsolute(rel) ? file : rel).replace(/\\/g, '/');
 }
-// A long inline mission moves out of queue.json (roadmap 2c3, lib/missionInline.js; queue.missionInlineMax, default
-// 16000 characters, 0 = off).
+// A long inline mission (over 16000 characters) moves out of queue.json (roadmap 2c3, lib/missionInline.js).
 const MI = lazy(() => require('./lib/missionInline.js'));
 /**
- * Moves the task's inline mission to <dataFolder>/mission/<id>.md when it is longer than queue.missionInlineMax, and
+ * Moves the task's inline mission to <dataFolder>/mission/<id>.md when it is longer than MI.inlineMax(), and
  * stores the path in `o.mission` (the same form as the board and batch pack, via missionRef). Call it under the queue
  * lock, after the command's own checks have passed, so a refused add or edit writes no file.
  *
@@ -261,7 +262,7 @@ export function moveLongMission(o) {
   const text = o.mission;
   const dir = path.join(FOLDER, 'mission');
   const pick = MI.chooseFile(dir, o.id, text);
-  if (pick.error) die(`Nothing changed: ${o.id}: the mission is longer than queue.missionInlineMax (${max}), and ${pick.error}`);
+  if (pick.error) die(`Nothing changed: ${o.id}: the mission is longer than ${max} characters, and ${pick.error}`);
   if (!pick.reused) {
     try {
       fs.mkdirSync(dir, { recursive: true });

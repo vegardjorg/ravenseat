@@ -36,6 +36,37 @@ describe('waitGaveUp: a gate run that did not complete is no red (RCV-1 fix roun
     expect(RC.waitGaveUp({ record: { exit: 3 }, log: 'all green' })).toBeNull();
     expect(RC.waitGaveUp(null)).toBeNull();
   });
+
+  it('the word receive prints: NOT COMPLETED for a run that gave up its wait, RED for every other run that was not green', async () => {
+    const { failedRunWord } = await loadEvidence();
+    expect(failedRunWord({ exit: 3, log: `GATES quick\n${NOT_COMPLETED}\n` })).toBe('NOT COMPLETED');
+    expect(failedRunWord({ exit: 1, log: NOT_COMPLETED })).toBe('RED');
+    expect(failedRunWord({ exit: 3, log: NOT_COMPLETED, evidence_id: 'e1' })).toBe('RED');
+    expect(failedRunWord({ exit: 3, log: ` FAIL  lib/A.test.ts > adds two numbers\n${NOT_COMPLETED}` })).toBe('RED');
+  });
+});
+
+describe('stopStaleRuns: a superseded receive the pulse stops before its own', () => {
+  it('says which run outlived the stop, and nothing for one that ended', async () => {
+    const { stopStaleRuns } = await import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs');
+    const W = await import('../../../../plugin/scripts/orchestrator/lib/waitMode.js');
+    const said: string[] = [];
+    const asked: { id: string; reason: string }[] = [];
+    const stopRun = (o: { id: string; reason: string }) => (asked.push(o), o.id === 'receive-b' ? { survived: true, pid: 4242 } : { stopped: true, pid: 1 });
+    stopStaleRuns([{ id: 'receive-a', now: 'aaa' }, { id: 'receive-b', now: 'bbb' }], { folder: 'runs', W: { stopRun, survivedLine: W.survivedLine }, say: (l: string) => said.push(l) });
+    expect(asked.map((x) => [x.id, x.reason])).toEqual([['receive-a', 'superseded: tip is now aaa'], ['receive-b', 'superseded: tip is now bbb']]);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/^NOT STOPPED: run receive-b \(pid 4242\) outlived the stop/);
+  });
+});
+
+describe('commitCount: a count git could not make is null, never 0', () => {
+  it('a number is the number; a failed call, no text or other text is null', async () => {
+    const { commitCount } = await import('../../../../plugin/scripts/orchestrator/cli/context.mjs');
+    expect(commitCount('0')).toBe(0);
+    expect(commitCount('12\n')).toBe(12);
+    for (const bad of [null, undefined, '', ' ', 'fatal: bad object', '-1', '1.5']) expect(commitCount(bad), String(bad)).toBeNull();
+  });
 });
 
 // The probe's pick line is scripts/test-changed.mjs's own (this repository's, next to these tests): a change to its

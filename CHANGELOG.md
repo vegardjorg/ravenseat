@@ -24,6 +24,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The automatic setup upgrade no longer writes files after a failed or read-only command or from a plugin, task or helper run, and a replaced orchestrator session no longer takes the role back by compacting or by a message
 - `add` and `fill` warn again about a named file without an extension (Makefile, Dockerfile), `fill` says a path warning that is new since the add, and the one-line warning keeps which acceptance criteria fail.
 - A packed audit, guard, hook or permission task keeps its security review, also in a small pack, and a triage command that only reads no longer takes over the orchestrator role
+- Receive and merge no longer call a delivery empty, red or verified when git could not count or the gate gave no verdict, and `wiring --apply` runs your own precheck before it commits
 
 ### Changed
 - Push-check shows what the secret check found (file, line, rule) before you push, and your one "push" now carries through a held secret check and through agent reports in the chat; a held secret check still passes only on your own answer that it is a false alarm.

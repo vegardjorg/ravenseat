@@ -77,6 +77,10 @@ describe('protected paths: the M3 additions and case (plans/review-2026-11-02.md
     expect(ownerNotes(out)).toEqual(['NOTE A: no owned_files', '  a.txt', '  b.txt', 'WARNING ownership drift (A): 1 file(s)', '  c.txt']);
     expect(ownerNotes('Merged')).toEqual([]);
   });
+  it('ownerNotes keeps the line about a before.merge hook that crashed or timed out (required false)', () => {
+    const dead = 'WARNING your hook node check.mjs did not answer on before.merge (timed out; required is false, so it goes on)';
+    expect(ownerNotes(`Merging\n${dead}\nMerge made\n  1 file changed`)).toEqual([dead]);
+  });
   it('a task without owned_files gets its changed files as unlisted: no drift and no stop', () => {
     const none = assessGuard({ changes: changed('README.md'), ownedFiles: [] });
     expect(none.unlisted).toEqual(['README.md']);

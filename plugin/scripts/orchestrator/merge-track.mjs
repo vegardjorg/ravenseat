@@ -367,7 +367,7 @@ function newNames(nameStatusZ) {
   }
   if (guard.autoOwned?.length) {
     console.log(
-      `NOTE ${taskName ?? branch}: ${guard.autoOwned.length} new test file(s) counted as owned (merge.newTestFiles): ${guard.autoOwned.slice(0, 10).join(', ')}${guard.autoOwned.length > 10 ? ', …' : ''}`,
+      `NOTE ${taskName ?? branch}: ${guard.autoOwned.length} new test file(s) counted as owned: ${guard.autoOwned.slice(0, 10).join(', ')}${guard.autoOwned.length > 10 ? ', …' : ''}`,
     );
   }
   // A queue task without owned_files merges freely, so the owner at least sees what it changed. A wave track has no task.

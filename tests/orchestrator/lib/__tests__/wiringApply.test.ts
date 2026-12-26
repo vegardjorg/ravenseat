@@ -125,6 +125,62 @@ describe('the lint check before the wiring commit (cli/wiring.mjs lintProblem)',
   });
 });
 
+// FR-130: the project's own gates.precheck entries read the written files before the wiring commit.
+describe("the project's own precheck before the wiring commit (cli/wiring.mjs precheckProblem)", () => {
+  const load = () => import('../../../../plugin/scripts/orchestrator/cli/wiring.mjs');
+  const items = [{ id: 'W1', file: 'src/a.mjs' }, { id: 'W2', file: 'docs/b.md' }];
+  const files = ['src/a.mjs', 'docs/b.md'];
+  const gates = { precheck: [{ name: 'guards', command: 'check {changed}', files: ['*.mjs'] }, 'second {file}'] };
+  const green = { status: 0, stdout: '', stderr: '' };
+
+  it('runs each entry on its files, and is null when all are green', async () => {
+    const { precheckProblem } = await load();
+    const ran: string[] = [];
+    expect(precheckProblem({ items, files, gates, run: (c: string) => (ran.push(c), green) })).toBeNull();
+    expect(ran).toEqual(['check "src/a.mjs"', 'second "src/a.mjs"', 'second "docs/b.md"']);
+  });
+
+  it('a red entry names the W ids, the check, the exit and its error lines, and stops there', async () => {
+    const { precheckProblem } = await load();
+    const ran: string[] = [];
+    const said = precheckProblem({ items, files, gates, run: (c: string) => (ran.push(c), { status: 1, stdout: 'src/a.mjs:3 error: raw rename\n', stderr: '' }) });
+    expect(said).toBe('W1,W2: precheck "guards" is red (exit 1):\n  src/a.mjs:3 error: raw rename\nFix the line, apply by hand and close with --commit.');
+    expect(ran).toHaveLength(1);
+  });
+
+  it('an entry that times out or cannot run is a problem too (fail closed)', async () => {
+    const { precheckProblem } = await load();
+    expect(precheckProblem({ items, files, gates, run: () => ({ status: null, timedOut: true }) })).toMatch(/precheck "guards" did not finish within 120 s/);
+    expect(precheckProblem({ items, files, gates, run: () => ({ status: null, stdout: '', stderr: '', error: new Error('spawn ENOENT') }) })).toMatch(/precheck "guards" could not run: spawn ENOENT/);
+    expect(precheckProblem({ items, files, gates, run: () => ({ status: 0, stdout: '', error: new Error('output lost') }) })).toMatch(/could not run: output lost/);
+  });
+
+  it('a check that gave no result blames no line: run it again, or raise budgetSec after a time-out', async () => {
+    const { precheckProblem } = await load();
+    const late = precheckProblem({ items, files, gates, run: () => ({ status: null, timedOut: true }) });
+    expect(late).toMatch(/run --apply again, or raise budgetSec/i);
+    const dead = precheckProblem({ items, files, gates, run: () => ({ status: null, error: new Error('spawn ENOENT') }) });
+    expect(dead).toMatch(/run --apply again/i);
+    for (const said of [late, dead]) expect(said).not.toContain('Fix the line');
+  });
+
+  it('the commands run with the scrubbed environment of track code: no token, no path to the evidence store', async () => {
+    const { runPrecheck } = await load();
+    const { FOLDER } = await import('../../../../plugin/scripts/orchestrator/cli/context.mjs');
+    const GE = await import('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
+    let seen: Record<string, string> = {};
+    const spawn = (_file: string, _args: string[], o: { env: Record<string, string> }) => ((seen = o.env), { status: 0, stdout: '', stderr: '', output: [] });
+    runPrecheck('check a', { timeoutMs: 1000, spawn, env: { GITHUB_TOKEN: 'fake-token', STORE: GE.default.storeFile(FOLDER), KEEP_ME: 'yes' } });
+    expect(seen).toEqual({ KEEP_ME: 'yes', FORCE_COLOR: '0' });
+  });
+
+  it('no own entries (unset, null or an empty list): nothing runs', async () => {
+    const { precheckProblem } = await load();
+    const run = () => { throw new Error('ran'); };
+    for (const g of [undefined, {}, { precheck: null }, { precheck: [] }]) expect(precheckProblem({ items, files, gates: g, run })).toBeNull();
+  });
+});
+
 describe('applyEdit', () => {
   const file = 'export const a = [\n  one,\n  two,\n];\n';
   it('applied: adds after and before the anchor line with its indentation, and replaces', () => {

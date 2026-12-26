@@ -20,6 +20,7 @@ import { spawnSync } from 'node:child_process';
 
 import { BASE, CLI, CONFIG, die, FOLDER, git, GIT_ROOT, HERE, L, read, require, saveOwnerLog, underLock, val } from '../context.mjs';
 import { BASE_SETUP, fileFlaky } from '../baseHealth.mjs';
+import { waitGaveUp } from './receiveChecks.mjs'; // a cycle: used at call time only
 
 const GB = require('./lib/gitSurfaceBaseline.js');
 const CONTROLS = require('./lib/controls.js');
@@ -781,10 +782,11 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
   // Only the tail goes into the fix brief (as for the done command: a secret printed early is not copied around).
   const tail = DC.tailOf(text, DC.doneCheckSetup(CONFIG).tailLines);
   const file = path.join(folder, `gates-${o.id}.md`);
+  const word = failedRunWord({ exit: r.status, log: text, evidence_id: entry?.id });
   fs.writeFileSync(
     file,
     [
-      `# Quick gates for ${o.id} at ${String(tip).slice(0, 12)}: RED (exit ${r.status ?? '?'})`,
+      `# Quick gates for ${o.id} at ${String(tip).slice(0, 12)}: ${word} (exit ${r.status ?? '?'})`,
       '',
       `- Commands: ${commands.map((c) => `\`${c}\``).join(', ')}`,
       `- Where: ${cwd} (ravenseat ${step}'s own run; the track's RESULT line is not evidence)`,
@@ -797,7 +799,7 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
       '',
     ].join('\n'),
   );
-  console.log(`Gates RED at ${String(tip).slice(0, 12)} (exit ${r.status ?? '?'}, ${durationSec} s)${covered ? `; ${covered}` : ''}.`);
+  console.log(`Gates ${word} at ${String(tip).slice(0, 12)} (exit ${r.status ?? '?'}, ${durationSec} s)${covered ? `; ${covered}` : ''}.`);
   if (entry?.tampered)
     console.log(`TAMPERED: ${entry.tamper_reason ?? 'the evidence store changed during the run'}. ${require('./lib/gitExecSurface.js').INSPECT}.`);
   return {
@@ -812,6 +814,11 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
     log: text,
     commands,
   };
+}
+
+/** What receiveGates calls a run that was not green: NOT COMPLETED when it gave no verdict (waitGaveUp), else RED. */
+export function failedRunWord({ exit, log, evidence_id = null }) {
+  return waitGaveUp({ record: { exit, evidence_id }, log }) ? 'NOT COMPLETED' : 'RED';
 }
 
 /**

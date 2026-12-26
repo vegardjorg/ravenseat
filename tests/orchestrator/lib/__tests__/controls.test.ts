@@ -242,6 +242,23 @@ describe('verification', () => {
     expect(v.status).toBe('unverified');
     expect(C.verificationLine(v)).toContain('MERGED, NOT VERIFIED');
   });
+  it('quick gates without a verdict are never verified, whatever else passed, and the line says why', () => {
+    const noVerdict = 'they stopped at the time budget (900 s)';
+    const gone = (o: object) => C.verification({ quickGates: true, doneCommand: false, reviewed: false, noVerdict, ...o });
+    expect(gone({})).toEqual({ status: 'unverified', checks: [], noVerdict });
+    expect(gone({ doneCommand: true })).toMatchObject({ status: 'unverified', checks: ['done command'] });
+    expect(gone({ reviewed: true })).toMatchObject({ status: 'audited', checks: ['agent review'] });
+    for (const o of [{}, { doneCommand: true }, { reviewed: true }, { doneCommand: true, reviewed: true }])
+      for (const quiet of [false, true]) {
+        const line = C.verificationLine(gone(o), { quiet });
+        expect(line).toMatch(/not verified/i);
+        expect(line).toContain(`the quick gates gave no verdict: ${noVerdict}`);
+        expect(line).not.toMatch(/Verified: your checks passed|\bRED\b|no check ran|no gates/);
+      }
+    expect(C.verificationLine(gone({ doneCommand: true }))).toContain('Passed: done command.');
+    // A project without quick gates has no missing verdict.
+    expect(C.verification({ quickGates: false, doneCommand: true, reviewed: false, noVerdict }).status).toBe('verified');
+  });
 });
 
 describe('the light review as a helper', () => {

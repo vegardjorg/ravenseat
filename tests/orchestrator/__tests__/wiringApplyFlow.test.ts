@@ -64,7 +64,7 @@ function project(registry: string) {
     return { code: r.status, all: `${r.stdout ?? ''}${r.stderr ?? ''}` };
   };
   const items = () => (JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: { wiring: Item[] }[] }).tasks[0].wiring;
-  return { repo, g, run, items };
+  return { folder, repo, g, run, items };
 }
 
 /* eslint-disable-next-line @typescript-eslint/no-require-imports */
@@ -123,6 +123,31 @@ describe('wiring --apply on the base branch', () => {
     expect(ok.code, ok.all).toBe(0);
     expect(p.g(['rev-parse', 'HEAD^'])).toBe(before);
     expect(p.items().map((x) => x.status)).toEqual(['done', 'done']);
+  }, 60_000);
+
+  it('FR-130: a red gates.precheck entry makes no commit, the output says what failed, and the files are put back', () => {
+    const p = project('export const registry = [];\n');
+    // Red while the wiring is in the file it is given.
+    fs.writeFileSync(
+      path.join(p.folder, 'guard.cjs'),
+      "const fs = require('fs');\nfor (const f of process.argv.slice(2)) if (fs.readFileSync(f, 'utf8').includes('[A]')) { console.log(`${f}:1 error: A is not allowed`); process.exit(1); }\n",
+    );
+    const config = (precheck: unknown) => fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', gates: { precheck } }));
+    config([{ name: 'guards', command: `node "${path.join(p.folder, 'guard.cjs').replace(/\\/g, '/')}" {changed}` }]);
+    const before = p.g(['rev-parse', 'HEAD']);
+    const bad = p.run(['wiring', 'A', '--apply']);
+    expect(bad.code).toBe(1);
+    expect(bad.all).toContain('Nothing committed: the precheck is not green with the wiring in; the files are back as they were.');
+    expect(bad.all).toContain('W1,W2: precheck "guards" is red (exit 1):');
+    expect(bad.all).toContain('src/registry.ts:1 error: A is not allowed');
+    expect(p.g(['rev-parse', 'HEAD'])).toBe(before);
+    expect(p.g(['status', '--porcelain', '--', 'src'])).toBe('');
+    expect(p.items().map((x) => x.status)).toEqual(['open', 'open']);
+
+    config([{ name: 'fine', command: 'node -e "0" {changed}' }]);
+    const ok = p.run(['wiring', 'A', '--apply']);
+    expect(ok.code, ok.all).toBe(0);
+    expect(p.g(['rev-parse', 'HEAD^'])).toBe(before);
   }, 60_000);
 
   it('--commit closes a list of items on one commit, and names each failure', () => {

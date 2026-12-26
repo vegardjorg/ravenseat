@@ -199,6 +199,17 @@ export function processItems() {
   }
 }
 
+/**
+ * Stops the superseded runs (waitMode staleRuns), and says each one that outlived its stop: it still holds its key. On
+ * stderr, since a command's piggyback sweep gets here too and its own output (or --json) must not change.
+ */
+export function stopStaleRuns(runs, { folder, W, say = (l) => console.error(l) }) {
+  for (const x of runs) {
+    const line = W.survivedLine(W.stopRun({ folder, id: x.id, reason: `superseded: tip is now ${x.now}` }), x.id);
+    if (line) say(line);
+  }
+}
+
 /** What the sweep acts with: wait-mode runs, a detached command, a short command, the queue lock and the time log. */
 export function sweepDeps() {
   const W = require('./lib/waitMode.js');
@@ -218,9 +229,8 @@ export function sweepDeps() {
       const key = W.runKey({ command, args, cwd: MAIN_TREE, sha, trackTips: tips });
       const extra = { keyCwd: MAIN_TREE, sha, tips, linked: false };
       // As the manual path: a live run of the same receive on a tip that has moved since is stopped first.
-      for (const x of W.staleRuns({ folder: W.runsFolder(FOLDER), command, args, keyCwd: MAIN_TREE, tips, sha })) {
-        W.stopRun({ folder: W.runsFolder(FOLDER), id: x.id, reason: `superseded: tip is now ${x.now}` });
-      }
+      const folder = W.runsFolder(FOLDER);
+      stopStaleRuns(W.staleRuns({ folder, command, args, keyCwd: MAIN_TREE, tips, sha }), { folder, W });
       const run = W.startOrAttach({
         extra,
         folder: W.runsFolder(FOLDER),

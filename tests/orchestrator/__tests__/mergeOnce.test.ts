@@ -326,6 +326,9 @@ describe('MERGE-ONCE-1 P1-3: a staged run stopped only at the time budget leaves
     const m = p.run('merge', 'A', '--without-fill');
     expect(m.code, m.out + m.error).toBe(0);
     expect(m.out).not.toContain('checking it before the merge');
+    // The staged run stopped at its budget: merged, never called verified.
+    expect(m.out).not.toContain('Verified: your checks passed');
+    expect(m.out).toMatch(/NOT VERIFIED: the quick gates gave no verdict: they stopped at the time budget \(\d+ s\)/);
     expect(p.stepsRun()).toContain('staged-gates');
     const h = JSON.parse(fs.readFileSync(path.join(p.folder, 'base-health.json'), 'utf8')) as { current: Record<string, unknown> };
     expect(h.current).toMatchObject({ status: 'unverified', timed_out: true, unverified_by: 'A', timed_out_gates: [SLEEPY] });

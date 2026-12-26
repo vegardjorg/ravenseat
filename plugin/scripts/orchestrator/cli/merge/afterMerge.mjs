@@ -324,8 +324,10 @@ export function afterMerge({
   require('./lib/lifecycle.js').emit('after.merge', { task: { id, title: o.title, class: o.class, branch, mergeSha: mergeCommit ?? mstate.merge_commit ?? null, files: o.owned_files ?? [] } }); // HOOKS-1, detached, fail-open
   // The timestamps and the size. t_review is the first reviewer start after t_receive (hook-time writes
   // the start row with the task id from the path rev-<id>); the tests run with an injected runner, without a real merge.
-  // What the merge was checked by (lib/controls.js): res.ok means the gates and the done command that exist were green.
+  // What the merge was checked by (lib/controls.js): res.ok means that nothing which exists was red;
+  // gate_no_verdict (mergeSteps) says why the quick gates gave no verdict at all.
   const verified = CONTROLS.verification({
+    noVerdict: mstate.gate_no_verdict ?? null,
     quickGates: CONTROLS.commandsOf(CONFIG.gates?.quick).length > 0,
     doneCommand: !!o.done_when,
     reviewed: require('./lib/queueHelpers.js').agentReviewed(o, reviewerFindingsLines(o), { tip: trackTip, reports: () => reviewReportsFor(o) }),

@@ -627,7 +627,8 @@ async function dryRun(o) {
   const waits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, read().resolved);
   if (waits.length) stops.push(`${id} waits on owner question(s) ${waits.join(', ')}.`);
   const reportStop = gi.exists ? reportMergeStop(o, { commits: gi.commits, state: ML.readState(FOLDER, id), cli: CLI }) : null;
-  if (reportStop) stops.push(reportStop);
+  if (gi.commits === null) stops.push(`git could not count the commits of ${branch}; run ${CLI} merge ${id} again.`);
+  else if (reportStop) stops.push(reportStop);
   else if (gi.exists && gi.commits === 0 && !resume) stops.push(`${branch} has no commits ahead of ${BASE} (already merged?).`);
   if ((o.secret_found || L.openBlockOf(o)?.code === 'secret-found') && !a.includes('--allow-secret'))
     stops.push('receive found possible secret(s) in its commits.');
@@ -707,7 +708,7 @@ async function dryRun(o) {
     if (baseTip) baseVerdict = BH.verdict(BH.readState(HEALTH_FILE), baseTip);
   }
   return dryPlanLines({
-    id, status: o.status, branch, exists: gi.exists, ahead: gi.commits, tip, base: BASE, stops, drift, violations, gate, done,
+    id, status: o.status, branch, exists: gi.exists, ahead: gi.commits ?? '?', tip, base: BASE, stops, drift, violations, gate, done,
     reviewItems, baseVerdict, partial: !!o.delivered_partial, migr: o.migr_block != null && o.migr_block !== '',
     withoutFill: a.includes('--without-fill'), cli: CLI,
   });
@@ -860,6 +861,9 @@ export async function mergeChecks() {
   if (force && ['running', 'picked'].includes(o.status)) logTime(id, 'force-merged', `status ${o.status}${resume ? ', resume' : ''}`);
   const gi = branchInfo(branch);
   if (!gi.exists) die(`Branch ${branch} does not exist.`);
+  // A count git could not make is never "no commits ahead" (an empty or merged branch).
+  if (gi.commits === null)
+    die(`${id}: git could not count the commits of ${branch}. Nothing was done; run ${CLI} merge ${id}${resume ? ' --resume' : ''} again.`);
   // Also with --resume: it would run the last steps (gates, base record, done) of a merge that never was. Its done step
   // is `set done` with the same review gate, so this is about the right route, not about a gate it would pass.
   const reportStop = reportMergeStop(o, { commits: gi.commits, state: state0, cli: CLI });

@@ -157,6 +157,13 @@ export async function mergeSteps({
     ...(resume ? { resumed: (state0?.resumed ?? 0) + 1 } : {}),
   };
   const saveState = () => ML.writeState(FOLDER, mstate);
+  // Why the quick gates gave no verdict on this merge (the time budget, deferred), or null. In the merge state, so a
+  // --resume after the gates step does not call the merge verified either (afterMerge.mjs).
+  if (resume && state0?.gate_no_verdict) mstate.gate_no_verdict = state0.gate_no_verdict;
+  const setNoVerdict = (why) => {
+    mstate.gate_no_verdict = why;
+    saveState();
+  };
   lockCtl.onSignal = (sig) => {
     mstate.interrupted = { step: mstate.current, by: sig, at: new Date().toISOString() };
     saveState();
@@ -645,6 +652,7 @@ export async function mergeSteps({
     // The steps before this one have succeeded (executeMerge stops at the first error): recorded before it starts.
     mstate.steps_done = ML.markBefore(plan.step, mstate.steps_done, x.step);
     mstate.current = x.step;
+    if (x.step === 'gates') delete mstate.gate_no_verdict;
     saveState();
     // MERGE-LOCK-SHORT-1: nothing from fill on writes to the base, so other merges need not wait for it (afterMerge.mjs).
     if (x.step === 'fill') releaseBeforeFill({ lockCtl, mstate, saveState });
@@ -688,6 +696,7 @@ export async function mergeSteps({
     // green for the base: base-health says unverified on the merge commit (base gate = quick gate), so push-check never
     // counts it green and the next base check or the pre-push gate runs it.
     if (x.step === 'gates' && deferred) {
+      setNoVerdict(`they were deferred at receive (${deferred.reason ?? 'deferred'})`);
       const what = `the quick gate was deferred at receive (${deferred.reason ?? 'deferred'}) to the batch/pre-push gate; push-check / CI proof covers it`;
       writeLog(`===== gates: unverified, ${what} =====`);
       if (BASE_SETUP.enabled && BASE_SETUP.sameAsQuick && mergeCommit) {
@@ -710,6 +719,7 @@ export async function mergeSteps({
         writeLog(`===== gates (${why}) =====\n${r.out}`);
         return r;
       }
+      setNoVerdict(`they stopped at the time budget (${stagedGate.budgetSec} s)`);
       const what = `${why}, and stopped at the time budget (${stagedGate.budgetSec} s) with no failed test`;
       writeLog(`===== gates: unverified, ${what} =====`);
       if (BASE_SETUP.enabled && BASE_SETUP.sameAsQuick && mergeCommit) {
@@ -861,7 +871,10 @@ export async function mergeSteps({
       if (tampered) ownerStop('gates', 'the quick gates after the merge', tampered);
       {
         const notRun = gatesNotCompletedAfterMerge({ r, gatesLog, mergeCommit, settleBase, writeLog });
-        if (notRun) return notRun;
+        if (notRun) {
+          setNoVerdict('they did not complete');
+          return notRun;
+        }
       }
       // JAM-1: stopped only by the time budget, with no failed test: unverified, not red. No flaky rerun (it would only
       // stop again), no base fix task, and the merge flow goes on to done and fill. The base gate on (sameAsQuick): the
@@ -869,6 +882,7 @@ export async function mergeSteps({
       const t = gatesTimeoutOnly(r, stepStarted);
       if (t.only) {
         const budget = t.budgetSec ?? BASE_SETUP.timeoutSec;
+        setNoVerdict(`they stopped at the time budget (${budget} s)`);
         const what = `the quick gates after the merge stopped at the time budget (${budget} s) with no failed test (${t.reason})`;
         writeLog(`===== gates: unverified, ${what} =====`);
         if (BASE_SETUP.enabled && BASE_SETUP.sameAsQuick && mergeCommit) {
