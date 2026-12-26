@@ -850,7 +850,7 @@ describe('PERM-3: the Permission prompts category, its master switch and the six
     'permissions.enabled':
       'Ravenseat keeps a small set of allow and ask rules in your .claude/settings.local.json so queue work runs without a prompt for every step. Off: Ravenseat removes every rule it wrote and adds none; your own rules stay.',
     'permissions.queueRead':
-      'Queue commands that only read (show, info, state, since, stats, cost, doctor, checks, decide list) run without a prompt.',
+      'Queue commands that only read (show, info, state, since, stats, cost, doctor, checks, decide list) run without a prompt. One can also write: push-check clears a recorded CI red that is green again and accepts a known git default.',
     'permissions.queueWork':
       'Queue commands that change only the local queue (add, edit, fill, start, receive, merge, triage, gates, test, question, resolve, handover and similar) run without a prompt. Overrides such as --force, --allow-* and --by owner still ask you.',
     'permissions.gitLocal':

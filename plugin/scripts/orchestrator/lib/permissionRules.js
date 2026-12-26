@@ -42,8 +42,9 @@ const QUEUE_READ = Object.freeze([
 /**
  * Whole rule bodies a group allows besides its words (PERM-QUEUE-1): what a queue takeover runs from commands that also
  * have a form that writes (mode full, external accept, resolutions --mark-logged, push-check --watch-ci, orchestrator
- * stop). No wildcard on the read forms: a new flag asks until it is listed here. Kept out of GROUPS, which
- * lib/approval/grants.js matches by the bare command name.
+ * stop). No wildcard on the read forms: a new flag asks until it is listed here. One of them is not only a read: plain
+ * push-check can take a known default into the git baseline and clear a recorded CI red that is green again
+ * (push-check.mjs). Kept out of GROUPS, which lib/approval/grants.js matches by the bare command name.
  */
 const EXACT = Object.freeze({
   queueRead: Object.freeze([
@@ -98,7 +99,7 @@ const CHECKPOINTS = Object.freeze([
   'taskkill *', 'Stop-Process *',
 ]);
 
-/** The fixed words per group, for the board ("the exact rules it writes") and the tests. */
+/** The fixed words per group, for the board and the tests. A group writes these rules besides its EXACT bodies above. */
 const GROUPS = Object.freeze({
   queueRead: QUEUE_READ,
   queueWork: QUEUE_WORK,

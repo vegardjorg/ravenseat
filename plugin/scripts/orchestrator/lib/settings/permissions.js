@@ -30,9 +30,10 @@ const ROWS = Object.freeze([
     'Ravenseat keeps a small set of allow and ask rules in your .claude/settings.local.json so queue work runs without a ' +
       'prompt for every step. Off: Ravenseat removes every rule it wrote and adds none; your own rules stay.',
     { ...BASIC, ...QUEUE }),
-  // Friction: removes the prompt on read-only queue commands; they change nothing, so nothing is lost.
+  // Friction: removes the prompt on read-only queue commands; they change no task, so nothing is lost.
   row('permissions.queueRead', 'permissions', 'onoff', 'Reading queue commands without a prompt',
-    'Queue commands that only read (show, info, state, since, stats, cost, doctor, checks, decide list) run without a prompt.',
+    'Queue commands that only read (show, info, state, since, stats, cost, doctor, checks, decide list) run without a prompt. ' +
+      'One can also write: push-check clears a recorded CI red that is green again and accepts a known git default.',
     QUEUE),
   // Friction: removes the prompt on local queue changes; they are logged and `undo` exists, and every override still
   // asks through the guard.
