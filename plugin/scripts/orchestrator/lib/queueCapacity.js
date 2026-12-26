@@ -429,21 +429,25 @@ function quotaCap(p, activeOnes) {
       limit: null,
       message:
         `Quota: ${p.pct.toFixed(0)} % used${source}, empty ${timeText(p.emptyAverage, tz)} at this pace (${resets}): ` +
-        `the pace so far lasts past the reset.${five} ${activeOnes} running now (suggested ${p.suggestionTrack}); ` +
+        `the pace so far lasts past the reset.${five} ${activeOnes} running now; ` +
         'no cap while the pace lasts, ravenseat capacity shows it.',
     };
   const text =
     `Quota: ${p.pct.toFixed(0)} % used${source}, empty ${timeText(p.emptyAverage, tz)} at this pace ` +
-    `(${resets}).${five} ` +
-    `At most ${p.suggestionTrack} concurrent tracks last until the reset; ${activeOnes} running now.`;
+    `(${resets}).${five}`;
   if (p.mode === 'cap')
     return {
       limit: maxNew,
-      message: `${text} Quota cap: starts at most ${maxNew} new ones (override with --over-quota).`,
+      message:
+        `${text} At most ${p.suggestionTrack} concurrent tracks last until the reset; ${activeOnes} running now. ` +
+        `Quota cap: starts at most ${maxNew} new ones (override with --over-quota).`,
     };
+  // PARALLEL-LOCK-1: without a cap no number is given, since a suggested one was read as a limit (FR-206).
   return {
     limit: null,
-    message: `${text} (Notice only; ravenseat capacity --mode cap makes it a cap.)`,
+    message:
+      `${text} ${activeOnes} running now; no cap applies. ` +
+      '(Notice only; ravenseat capacity shows the forecast, --mode cap makes it a cap.)',
   };
 }
 

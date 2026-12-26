@@ -29,6 +29,7 @@ import { issueArg } from './issues.mjs';
 import { expandOwnedGlobs } from './add.mjs';
 import { readDoc } from './planShared.mjs';
 import { logEvent } from './events.mjs';
+import { printFreeSlots } from './freeSlots.mjs';
 
 // The lock on the finish line and the ownership (done_when, acceptance, owned_files, shared_patch, owner_db, migr_block;
 // lib/doneCheck.js LOCKED_FIELDS and doneLockError): edit and undo refuse a change after the start unless --by is owner
@@ -367,6 +368,7 @@ export function cmdSet() {
     }
   }
   focusCleanOut();
+  if (status === 'waiting') printFreeSlots(); // PARALLEL-LOCK-1
   // Only a live cursor: an expired one belongs to a session long gone, and this would make it look alive under its name.
   if (orchestratorStep && L.orchestratorStatus(readCursor()).active) pulseCursor(`set ${id} ${status}`);
 }

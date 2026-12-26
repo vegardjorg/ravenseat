@@ -64,6 +64,7 @@ const D = require('../../../../plugin/scripts/orchestrator/lib/queueDiagnose') a
   ) => Diagnose;
   diagnoseLines: (d: Diagnose, option?: { max?: number }) => string[];
   diagnoseFull: (d: Diagnose) => string[];
+  freeSlotLine: (queue: object, option?: object) => string | null;
   parseThreshold: (raw: string) => { val?: number; error?: string };
   thresholdFor: (queue: Queue) => number;
 };
@@ -105,6 +106,37 @@ function queue(tasks: Task[], extra: Partial<Queue> = {}): Queue {
     ...extra,
   };
 }
+
+// PARALLEL-LOCK-1 (FR-206): the line after `set <id> waiting` and `fill --ids` when free slots are left empty.
+describe('freeSlotLine: free slots and ready tasks', () => {
+  const FREE = { freeMemoryPct: 100, cpuPct: 5 };
+  const ready = [up('X-1', { domain: 'x1' }), up('X-2', { domain: 'x2' })];
+  const q = (tasks: Task[], extra: object = {}) => ({ tasks: [...runningOnes(2), ...tasks], limits: { maxConcurrent: 6 }, resolved: [], ...extra });
+  const line = (queue: object, option: object = {}) => D.freeSlotLine(queue, { now: NOW, load: FREE, ...option });
+
+  it('slots free and tasks ready: the one line', () => {
+    expect(line(q(ready))).toBe(
+      '4 slots free, 2 tasks ready: run ravenseat fill. Parallel is the standard; only the owner or a limit lowers it.',
+    );
+    expect(line(q([ready[0]], { limits: { maxConcurrent: 3 } }))).toMatch(/^1 slot free, 1 task ready: /);
+  });
+
+  it('no free slot, or no ready task: no line', () => {
+    expect(line(q(ready, { limits: { maxConcurrent: 2 } }))).toBeNull();
+    expect(line(q([]))).toBeNull();
+    expect(line(q([up('X-1', { depends_on: ['ACT-0'] })]))).toBeNull();
+    expect(line(q([ready[0]]), { skip: new Set(['X-1']) })).toBeNull(); // waits on an intake triage verdict
+  });
+
+  it("the owner's drain, a paused project, the load or a quota cap takes the slots away: no line", () => {
+    expect(line(q(ready, { drain: { since: '2026-10-10T10:00:00.000Z' } }))).toBeNull();
+    expect(line(q([up('B-1')], { projects: PROJECTS }))).toBeNull();
+    expect(line(q(ready, { limits: { maxConcurrent: 6, minFreeMemoryPct: 10 } }), { load: { freeMemoryPct: 6, cpuPct: 5 } })).toBeNull();
+    expect(line(q(ready), { quotaLimit: () => 0 })).toBeNull();
+    expect(line(q(ready), { quotaLimit: () => 1 })).toMatch(/^1 slot free, 2 tasks ready: /);
+    expect(line(q(ready), { quotaLimit: () => null })).toMatch(/^4 slots free/);
+  });
+});
 
 const find = (d: Diagnose, type: string, id: string) =>
   d.findings.find((f) => f.type === type && f.id === id);

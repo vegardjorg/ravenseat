@@ -245,6 +245,34 @@ describe('the checks before a task starts, at add and start', () => {
     expect(filled.track.map((x: { id: string }) => x.id).sort()).toEqual(['S3', 'S4']);
   }, 120_000);
 
+  // PARALLEL-LOCK-1 (FR-206). The rules are unit tested in lib/__tests__/queueDiagnose.test.ts (freeSlotLine).
+  // e2e-ok: only the real commands show that set waiting and fill --ids print the line
+  it('fill --ids and set waiting say when slots are free and tasks are ready, and say nothing when none is left', () => {
+    const p = setup({}, { dataInRepo: true });
+    const LINE = /^(\d) slots? free, (\d) tasks? ready: run ravenseat fill\. Parallel is the standard/m;
+    for (const id of ['P1', 'P2']) {
+      const t = { id, title: `Task ${id}`, domain: id.toLowerCase(), class: 'K', value: 5, content_min: 90, mission: `Do ${id}.${FP_NONE}`, owned_files: [`src/${id}.ts`], new_files: [`src/${id}.ts`] };
+      const added = p.run('add', '--approved', '--json', JSON.stringify(t));
+      expect(added.code, added.error).toBe(0);
+    }
+    const file = path.join(p.repo, 'scripts', '.queue', 'queue.json');
+    const queue = JSON.parse(fs.readFileSync(file, 'utf8'));
+    queue.limits = { ...queue.limits, maxConcurrent: 4 };
+    fs.writeFileSync(file, JSON.stringify(queue));
+
+    const one = p.run('fill', '--ids', 'P1');
+    expect(one.code, one.error).toBe(0);
+    expect(LINE.exec(one.out)?.slice(1), one.out).toEqual(['3', '1']);
+    const two = p.run('fill', '--ids', 'P2');
+    expect(two.code, two.error).toBe(0);
+    expect(two.out).not.toMatch(LINE);
+    const back = p.run('set', 'P2', 'waiting');
+    expect(back.code, back.error).toBe(0);
+    expect(LINE.exec(back.out)?.slice(1), back.out).toEqual(['3', '1']);
+    const done = p.run('set', 'P2', 'cancelled');
+    expect(done.out).not.toMatch(LINE);
+  }, 120_000);
+
   // e2e-ok: draft-result, prepare-track and receive each choose the folder themselves, and prepare-track needs a real worktree
   it('with the default folder: --out never reaches another task\'s prompt, a fix round\'s context pack reads its prompt, and receive finds the plans in temp (SCRATCH-OUT-TEMP)', () => {
     const p = setup({}, { dataInRepo: true });
