@@ -115,6 +115,18 @@ describe('a board without a queue file', () => {
     expect(fs.existsSync(path.join(folder, 'queue.json'))).toBe(false);
   });
 
+  // ARCHIVE-STAMP-1: the archived count behind the offer is read again when only a month file of the archive changes.
+  it('a month file with an archived task takes the demo offer away, and it is back when the file is gone', async () => {
+    const offer = async () => (await get('/api/state')).body.data.demo.offer;
+    expect(await offer()).toBe(true);
+    const months = path.join(folder, 'queue-archive');
+    fs.mkdirSync(months);
+    fs.writeFileSync(path.join(months, '2026-11.json'), JSON.stringify({ version: 1, tasks: [{ id: 'A-1', status: 'done' }] }));
+    expect(await offer()).toBe(false);
+    fs.rmSync(months, { recursive: true });
+    expect(await offer()).toBe(true);
+  });
+
   it('a broken queue file still errors', async () => {
     fs.writeFileSync(path.join(folder, 'queue.json'), '{ "tasks": [');
     const r = await get('/api/state');

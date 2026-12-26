@@ -93,13 +93,14 @@ function fileStamp(file) {
 }
 /**
  * What a "Since you left" answer is built from: the window, the state's version (the waiting count), the queue, its
- * archive, the time log, the seen mark and the config by file stamp, and the minute (the window ends now). Null when one
- * of them cannot be read: the answer is then built, not taken from the cache.
+ * archive (queueArchive.cacheStamp), the time log, the seen mark and the config by file stamp, and the minute (the window
+ * ends now). Null when one of them cannot be read, and a new key each time when the archive cannot be looked at: the
+ * answer is then built, not taken from the cache.
  */
 function sinceKey(ctx, ask) {
   try {
-    const files = [ctx.FILE, QARCH.archiveFile(ctx.FOLDER), ctx.TIME_LOG, path.join(ctx.FOLDER, SEEN.SEEN_FILE), KK.configFile()];
-    return JSON.stringify([ask, ctx.state().version, files.map((f) => [f, fileStamp(f)]), Math.floor((ctx.now?.() ?? Date.now()) / 60_000)]);
+    const files = [ctx.FILE, ctx.TIME_LOG, path.join(ctx.FOLDER, SEEN.SEEN_FILE), KK.configFile()];
+    return JSON.stringify([ask, ctx.state().version, files.map((f) => [f, fileStamp(f)]), QARCH.cacheStamp(ctx.FOLDER),Math.floor((ctx.now?.() ?? Date.now()) / 60_000)]);
   } catch {
     return null; // error-ignored: no key means no cache; sinceData reads the same files and names what is wrong
   }

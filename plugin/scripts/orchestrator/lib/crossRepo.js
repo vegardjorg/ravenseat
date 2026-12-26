@@ -103,8 +103,8 @@ function addStatuses(map, tasks) {
 /**
  * Reads the other repo's task statuses (read-only): queue.json first, then its `archived` { id: status } list and
  * its archive (lib/queueArchive.js moves done tasks there after history.archiveDoneAfterDays, one file per month).
- * { statuses: Map<id, status> } or { error: '<why, one short phrase>' }. Cached per queue file while the mtimes of
- * queue.json and queue-archive.json are unchanged and for at most CACHE_MS (an archive step writes queue.json too).
+ * { statuses: Map<id, status> } or { error: '<why, one short phrase>' }. Cached per queue file while queue.json and
+ * every archive file (queueArchive.cacheStamp) are unchanged, and for at most CACHE_MS.
  * @param {string} folder the other repo's root (absolute)
  */
 function readOtherQueue(folder, { fs: f = fs, now = Date.now() } = {}) {
@@ -126,7 +126,7 @@ function readOtherQueue(folder, { fs: f = fs, now = Date.now() } = {}) {
   const data = typeof config?.dataFolder === 'string' && config.dataFolder.trim() ? config.dataFolder : 'scripts/.queue';
   const file = path.resolve(folder, data, 'queue.json');
   const QA = require('./queueArchive.js');
-  const stamp = `${mtimeOf(f, file)}|${mtimeOf(f, QA.archiveFile(path.dirname(file)))}`;
+  const stamp = `${mtimeOf(f, file)}|${QA.cacheStamp(path.dirname(file), { fsImpl: f })}`;
   const hit = cache.get(file);
   if (hit && hit.stamp === stamp && now - hit.at < CACHE_MS) return hit.value;
   let value;

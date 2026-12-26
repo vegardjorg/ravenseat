@@ -795,18 +795,13 @@ let demoCountCache = { key: null, count: 0, archived: 0 };
 function demoNow() {
   const setting = true;
   if (demoOn) return { on: true, offer: false, setting };
-  let key = 'none';
+  let queueAt = 'none';
   try {
-    let arch = 0;
-    try {
-      arch = fs.statSync(QARCH.archiveFile(REAL.FOLDER)).mtimeMs;
-    } catch {
-      // error-ignored: no archive yet
-    }
-    key = `${fs.statSync(REAL.FILE).mtimeMs}:${arch}`;
+    queueAt = String(fs.statSync(REAL.FILE).mtimeMs);
   } catch {
     // error-ignored: no queue file yet counts as no task
   }
+  const key = `${queueAt}:${QARCH.cacheStamp(REAL.FOLDER)}`;
   if (demoCountCache.key !== key) {
     let count = 0;
     let archived = 0;

@@ -11,7 +11,7 @@
 // getters on ctx; the git reads and the state are reached through ctx.
 //
 // Used by: queue-board.mjs (builds ctx), queue-board/api/ (views.mjs, tasks.mjs, settings.mjs) and queue-board/data/
-// (state.mjs: usage, statistics, boardForecast; plans.mjs: archiveMtime).
+// (state.mjs: usage, statistics, boardForecast).
 // Tested in: lib/__tests__/boardUiStats.test.ts, queueBoardState.test.ts, queueBoardTimelineDrag.test.ts and the
 // other tests that start the board server.
 // =============================================================
@@ -703,13 +703,6 @@ export function statisticsData(ctx) {
       return null;
     }
   }
-  const archiveMtime = () => {
-    try {
-      return fs.statSync(QARCH.archiveFile(ctx.FOLDER)).mtimeMs;
-    } catch {
-      return 0;
-    }
-  };
 
   // The usage from the time log (night cost and the weekly quota), computed again only when the time log or the config file
   // (its `prices`) has changed. Every build asks for it before it prices anything else.
@@ -1089,7 +1082,7 @@ export function statisticsData(ctx) {
     const extra = [ctx.PLAN_FILE, RATE_FILE, FINDINGS_FILE, CONFIG_FILE, autoLog, ...COMPACT_FILES.map((f) => f[1])].map(mtimeOf).join('|');
     // STATS-INSTANT-2: the time log by its signature (what timeLogRows keys on), never a parse of it: the key is taken
     // on the server's thread on every ask, and the rows are read where the build runs (the worker).
-    return `${TA.signature(ctx.TIME_LOG)}|${contentStamp(ctx.FILE)}|${archiveMtime()}|${extra}|${findingArchives()}|${TA.signature(CA.archiveFile(ctx.FOLDER))}|${TK.dayFor(new Date().toISOString())}|w${win}`;
+    return `${TA.signature(ctx.TIME_LOG)}|${contentStamp(ctx.FILE)}|${QARCH.cacheStamp(ctx.FOLDER)}|${extra}|${findingArchives()}|${TA.signature(CA.archiveFile(ctx.FOLDER))}|${TK.dayFor(new Date().toISOString())}|w${win}`;
   }
 
   /**
@@ -1474,7 +1467,7 @@ export function statisticsData(ctx) {
 
   // ---- The Timeline tab (roadmap TIDSLINJE T-A; lib/queueTimeline.js) ------------------------------------------------
   // Read-only: the queue is played forward on a copy (queueSchedule.js) and nothing is written. One payload is kept per
-  // key (the mtime and size of the queue and its archive, the settings and the minute), so the polls of an open tab do not
+  // key (the mtime and size of the queue and every archive file, the settings and the minute), so the polls of an open tab do not
   // play it again. The queue is read with its archive: done tasks move there after a day, and the lengths and the past
   // days need all of them.
   //
@@ -1501,7 +1494,7 @@ export function statisticsData(ctx) {
   function scheduleBase() {
     const settings = KK.boardTimeline(KK.config({ fresh: true }));
     if (!settings.on) return { off: true, settings };
-    const stamp = `${fileStamp(ctx.FILE)}|${fileStamp(QARCH.archiveFile(ctx.FOLDER))}`;
+    const stamp = `${fileStamp(ctx.FILE)}|${QARCH.cacheStamp(ctx.FOLDER)}`;
     const now = clock.now();
     const key = QT.cacheKey({ queueStamp: stamp, settings, now });
     if (scheduleInput.key !== key) {
@@ -1752,7 +1745,6 @@ export function statisticsData(ctx) {
 
   return {
     historyFor,
-    archiveMtime,
     usage,
     timeLogRows,
     boardForecast,

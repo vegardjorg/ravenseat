@@ -80,7 +80,8 @@
 // THE CHANGELOG: lib/logic/edit.js already keeps only the last CHANGELOG_MAX (20) entries, which is the undo window, and
 // moves the rest to changelog-archive.jsonl; this pass does not touch it.
 //
-// Tested in lib/__tests__/queueArchive.test.ts, __tests__/historyFlow.test.ts and __tests__/archiveCommand.test.ts.
+// Tested in lib/__tests__/queueArchive.test.ts, archiveStamp.test.ts (cacheStamp and the caches keyed on it),
+//__tests__/historyFlow.test.ts and __tests__/archiveCommand.test.ts.
 // =============================================================
 'use strict';
 
@@ -422,16 +423,34 @@ function answerOf({ main, months, error }) {
   return { state: parts.some((p) => p.state === 'ok') ? 'ok' : 'missing', ...join(parts), ...(newer ? { newer } : {}) };
 }
 
-/** Every archive file's path, time and size as one text, or null when one of them cannot be listed. */
+/** Every archive file's path, time and size as one text, or null when the folder or one of the files cannot be looked at. */
 function seenNow(folder, f) {
   const list = monthFiles(folder, f);
   if (list.error) return null;
-  return [FILE_NAME, ...list.names.map((n) => `${MONTHS_DIR}/${n}`)]
-    .map((n) => {
-      const s = statOf(path.join(folder, ...n.split('/')), f);
-      return `${n}|${s ? `${s.mtimeMs}:${s.size}` : 'none'}`;
-    })
-    .join('|');
+  const out = [];
+  for (const n of [FILE_NAME, ...list.names.map((x) => `${MONTHS_DIR}/${x}`)]) {
+    try {
+      const s = f.statSync(path.join(folder, ...n.split('/')));
+      out.push(`${n}|${s.mtimeMs}:${s.size}`);
+    } catch (e) {
+      if (e?.code !== 'ENOENT') return null;
+      out.push(`${n}|none`);
+    }
+  }
+  return out.join('|');
+}
+
+let unseen = 0;
+/**
+ * The archive's part of a cache key, for every cache built on withArchive, load or readFresh: a short text that changes
+ * when any archive file is written, added or removed. queue-archive.json alone is not enough: after the split it is a
+ * fixed marker. When the files cannot be looked at, each call gives a new text, so nothing kept is taken as fresh. Cheap
+ * enough for every ask: one folder listing and one stat per month, no file is read. Never throws.
+ */
+function cacheStamp(folder, { fsImpl = fs } = {}) {
+  const seen = seenNow(folder, fsImpl);
+  if (seen === null) return `unseen-${(unseen += 1)}`;
+  return require('node:crypto').createHash('sha1').update(seen).digest('hex').slice(0, 16);
 }
 
 /**
@@ -782,6 +801,7 @@ module.exports = {
   MONTHS_DIR,
   OLD_NAME,
   archiveFile,
+  cacheStamp,
   daysOf,
   archivedIds,
   candidates,

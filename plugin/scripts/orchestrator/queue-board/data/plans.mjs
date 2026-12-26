@@ -2,8 +2,8 @@
 // queue-board/data/plans.mjs: the plan register as the Plans room reads it (server only, never served).
 //
 // plans() is the data of GET /api/plans (queuePlanView.plansData on plans.json and the queue with its archive, the lead
-// and decision section read from the plan documents), rebuilt when either file, a live marker or the 10-minute clock step
-// changes (AUD-B4-4). waitOnPlans is the
+// and decision section read from the plan documents), rebuilt when one of the files, a live marker or the 10-minute clock
+// step changes (AUD-B4-4). waitOnPlans is the
 // live update (?wait=1, fs.watch on the data folder), and planSearch the full-text search of /api/plan-search.
 //
 // Moved out of queue-board.mjs unchanged (SPLIT-1b). plansData(ctx) builds the functions once; the caches live in its
@@ -128,7 +128,7 @@ export function plansData(ctx) {
     }
     // ctx.now: a test's clock; the server passes none.
     const clockStep = Math.floor((ctx.now?.() ?? Date.now()) / CLOCK_STEP_MS);
-    const key = `${planStamp}|${mt(ctx.FILE)}|${ctx.archiveMtime()}|${working}|${zonesStamp()}|${clockStep}|${JSON.stringify(view)}`;
+    const key = `${planStamp}|${mt(ctx.FILE)}|${QARCH.cacheStamp(ctx.FOLDER)}|${working}|${zonesStamp()}|${clockStep}|${JSON.stringify(view)}`;
     if (planCache?.key === key) return planCache;
     const reg = fs.existsSync(ctx.PLAN_FILE)
       ? P.normalize(JSON.parse(fs.readFileSync(ctx.PLAN_FILE, 'utf8')))
