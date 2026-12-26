@@ -1,0 +1,1 @@
+Fixed: a task you add from a chat always waits for your yes, a note about one issue no longer shows Jira or Linear as down, and the Telegram and Slack plugins send only to the services' own addresses.

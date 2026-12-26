@@ -55,8 +55,9 @@
 // is done, and an answer whose cursor cannot be saved counts as failed (keepCursor), so none is used twice. With owner-answer
 // the cursor is the pairing's (lib/pluginInbox.js). A damaged place: cursor null, which means from now, and one log line.
 // A LOOK THAT FAILS never pauses the plugin. The wait doubles, to at most POLL_MAX_MS, with one log line when the service is back and
-// one for each line of the plugin that the last failed look did not have, also when another reader took over between them (looked).
+// one for each line of the plugin that the last look did not have, also when another reader took over between them (looked).
 // Its place then has `said` too: short hashes of those lines. With owner-answer only the first failure in a row is logged.
+// A LOOK THAT WORKS can have lines for the user too: what it writes to stderr as "<name>: <line>" is logged by the same rule.
 //
 // Used by: queue.mjs, queue-board.mjs, lib/hookCatalog.js. Tested in tests/orchestrator/lib/__tests__/pluginPump.test.ts,
 // pluginPoll.test.ts (the timer), queueDiff.test.ts (the queue) and tests/orchestrator/__tests__/statusCli.test.ts.
@@ -299,14 +300,14 @@ const CUT_KEEP = 150;
  * have been cut, only the start counts, since its end moves with the length of the numbers.
  */
 function causeOf(row) {
-  const text = row.stderr ?? row.reason ?? '';
+  const text = row.stderr ?? row.reason ?? row.note ?? '';
   const same = text.replace(CHANGING, '');
   return sha(`${row.result} ${row.exit} ${same !== text && text.length >= CUT_FROM ? same.slice(0, CUT_KEEP) : same}`).slice(0, 12);
 }
 
 /**
  * The saved place of a plugin on a timer: { cursor, at, downAt, fails }. at: its last look; downAt: since when its service does not
- * answer, or null; said: causeOf each row of the last failed look; lost: the cursor cannot be read, so the plugin starts from now.
+ * answer, or null; said: causeOf each line the last look had, when it had one; lost: the cursor cannot be read, so the plugin starts from now.
  */
 function placeOf(v) {
   const o = v !== null && typeof v === 'object' ? v : {};
@@ -691,16 +692,19 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
   };
 
   /**
-   * The log rows of a failed look. A plugin on a timer: each line the last failed look did not have, so nothing it says is lost
-   * and nothing is said at every look. A plugin that takes messages from a chat makes its own turns (it ends a look well before
-   * it says another line), so for that one it is the first failure of a row only.
+   * The log rows of what a look said. A plugin on a timer: each line the last look did not have, so nothing it says is lost and
+   * nothing is said at every look. Of a look that worked only the lines that start with its name, since a warning of Node can stand
+   * there too. A plugin that takes messages from a chat makes its own turns (it ends a look well before it says another line), so for
+   * that one it is the first failure of a row only.
    */
-  const failedRows = (p, result) => {
+  const saidRows = (p, result, good) => {
     const { name, may } = p.watcher;
-    if (!p.place || hasPower(may, IB.WORD)) return p.polls === 0 ? [UH.logRow(result, now())] : [];
-    const rows = UH.logRows(result, name, now());
+    if (!p.place || hasPower(may, IB.WORD)) return !good && p.polls === 0 ? [UH.logRow(result, now())] : [];
+    const own = () => [...new Set((result.tail ?? []).map((l) => l.trim()).filter((l) => l.startsWith(`${name}: `)))];
+    const rows = good ? own().map((line) => UH.logRow({ ...result, note: UH.cleanNote(line) }, now())) : UH.logRows(result, name, now());
     const before = p.place.said ?? [];
     p.place.said = rows.map(causeOf);
+    if (!rows.length) delete p.place.said;
     return rows.filter((row) => !before.includes(causeOf(row)));
   };
 
@@ -708,8 +712,7 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
   const looked = (p, r, good) => {
     const result = { event: 'events', hook: p.watcher.name, exit: r.exit, timedOut: r.timedOut, durationSec: r.durationSec, refused: r.refused, tail: r.tail };
     const back = good && p.polls > 0 && p.poll !== null;
-    const rows = good ? (back ? [UH.logRow({ ...result, note: 'the service answers again' }, now())] : []) : failedRows(p, result);
-    if (good && p.place) delete p.place.said;
+    const rows = [...(back ? [UH.logRow({ ...result, note: 'the service answers again' }, now())] : []), ...saidRows(p, result, good)];
     p.polls = good ? 0 : p.polls + 1;
     for (const row of rows) UH.appendLog(folder, row);
     if (p.poll === null) return;

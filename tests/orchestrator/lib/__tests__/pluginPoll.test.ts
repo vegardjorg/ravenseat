@@ -285,6 +285,13 @@ describe('which lines of a failing look are logged', () => {
     expect(await logged([failing('chat: a'), OK, failing('chat: a')])).toEqual(['chat: a', '"the service answers again"', 'chat: a']);
   });
 
+  it('a look that worked: each line that starts with the name of the plugin, and not again while the looks after it have it too', async () => {
+    const said = (...tail: string[]) => ({ ...OK, tail });
+    expect(await logged([said('chat: a', 'chat: a', '(node:12) Warning: old'), said('chat: a', 'chat: b'), OK, said('chat: a')])).toEqual(['"chat: a"', '"chat: b"', '"chat: a"']);
+    expect(await logged([failing('chat: a'), said('chat: b')])).toEqual(['chat: a', '"the service answers again"', '"chat: b"']);
+    expect(await logged([said('chat: a')], ['owner-answer'])).toEqual([]);
+  });
+
   it('a stack gives its first line only, and a warning of Node gives none beside the lines of the plugin', async () => {
     expect(await logged([failing('Error: boom', '    at x (y.mjs:1:1)', 'Node.js v22')])).toEqual(['Error: boom']);
     expect(await logged([failing('(node:12) Warning: old', 'chat: a', 'TypeError: boom', '    at x')])).toEqual(['chat: a', 'TypeError: boom']);

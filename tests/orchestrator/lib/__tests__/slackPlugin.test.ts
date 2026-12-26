@@ -508,10 +508,10 @@ describe('acceptance 5: the token is nowhere', () => {
     expect([...files, JSON.stringify([p.errs, p.outs, p.slack.messages])].filter((t) => t.includes(SECRET))).toEqual([]);
   });
 
-  it('is sent to slack.com only, or to a test server on this machine', () => {
-    const at = (server: string) => SL.placeOf({ SLACK_BOT_TOKEN: TOKEN, RAVENSEAT_SLACK_TEST_SERVER: server }).api;
-    expect(at('http://127.0.0.1:8080')).toBe('http://127.0.0.1:8080/api/');
-    for (const no of ['http://127.0.0.1:8080@example.com', 'https://example.com', 'http://127.0.0.1.example.com:80', '']) expect(at(no), no).toBe('https://slack.com/api/');
+  it('is sent to slack.com only: the variable tests had for another server is ignored', () => {
+    for (const server of ['http://127.0.0.1:8080', 'https://example.com', '']) {
+      expect(SL.placeOf({ SLACK_BOT_TOKEN: TOKEN, RAVENSEAT_SLACK_TEST_SERVER: server }).api, server).toBe('https://slack.com/api/');
+    }
   });
 });
 
@@ -681,6 +681,56 @@ describe('the failure paths', () => {
     p.slack.fail = null;
     await p.look(6 * MIN);
     for (const id of ['Q-2', 'Q-3']) expect(p.slack.find(`Question ${id} `), id).toHaveLength(1);
+  });
+
+  it.each([false, true])('a question Slack refuses for good waits longer before each new try, and its line is logged once (another thread is read: %s)', async (other) => {
+    const p = await project();
+    if (other) p.ask('Q-1');
+    await p.look();
+    p.slack.fail = (_m: string, a: Any) => (/^Question Q-2 /.test(a.text) ? { body: { error: 'msg_blocked' } } : null);
+    p.ask('Q-2');
+    p.slack.calls.length = 0;
+    await p.look(30 * MIN);
+    const tries = p.slack.of('chat.postMessage').map((c: Any) => c.at);
+    expect(tries.length).toBeGreaterThanOrEqual(5);
+    expect(tries.length).toBeLessThanOrEqual(9); // 1, 2, 4 and then 5 minutes apart
+    expect(tries[1] - tries[0]).toBeGreaterThanOrEqual(MIN);
+    expect(tries[3] - tries[2]).toBeGreaterThanOrEqual(4 * MIN);
+    expect(p.said()).toEqual([expect.stringContaining('(msg_blocked)')]);
+    expect(p.rows().filter((r: Any) => r.stderr)).toHaveLength(1);
+    p.slack.fail = null;
+    await p.look(6 * MIN);
+    expect(p.slack.find('Question Q-2 ')).toHaveLength(1);
+  });
+
+  it('two questions Slack refuses with different words, and no thread to read: one row for each, not one for each try', async () => {
+    const p = await project();
+    p.slack.fail = (_m: string, a: Any) => (/^Question Q-[12] /.test(a.text) ? { body: { error: a.text.startsWith('Question Q-1') ? 'msg_blocked' : 'restricted_action' } } : null);
+    p.ask('Q-1');
+    p.ask('Q-2');
+    await p.look(40 * MIN);
+    expect(p.said().map((l: string) => /\((\w+)\)/.exec(l)?.[1]).sort()).toEqual(['msg_blocked', 'restricted_action']);
+  });
+
+  it('the token of another bot is asked who it is before anything is sent or read, so no line comes about the old messages', async () => {
+    const p = await project();
+    p.ask('Q-1');
+    p.ask('Q-2');
+    await p.look();
+    const old = new Set(p.slack.messages.map((m: Any) => m.ts));
+    p.answer('Q-2', 'Red'); // its message is to be changed, and the new bot may not
+    p.slack.token = p.env.SLACK_BOT_TOKEN = ['xoxb', 'fake', 'bot2'].join('-');
+    p.slack.bot = 'U0BOT2';
+    p.slack.fail = (_m: string, a: Any) => (old.has(a.ts) ? { body: { error: 'channel_not_found' } } : null);
+    p.slack.calls.length = 0;
+    await p.look(3 * MIN);
+    expect(p.slack.calls[0].method).toBe('auth.test');
+    expect(p.said()).toEqual([]);
+    const asked = p.slack.messages.filter((m: Any) => m.text.startsWith('Question Q-1'));
+    expect(asked.map((m: Any) => m.user)).toEqual([BOT, 'U0BOT2']);
+    p.slack.reply(asked[1], '1');
+    await p.look();
+    expect(p.queue.resolved).toEqual(['Q-2', 'Q-1']);
   });
 
   it.each([false, true])('the token of another bot: the pairing message and the open questions are sent again (the old token was refused first: %s)', async (refused) => {

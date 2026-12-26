@@ -246,8 +246,8 @@ describe('one labelled issue gives exactly one proposal', () => {
     const said = [await s.look(), await s.look(), await s.look(), await s.look()];
     expect(said.filter((r) => r.err.includes('ENG-1 is given up')).length).toBe(1);
     expect(said.at(-1)!.code).toBe(0);
-    // The look that says the line ends with 1, so its cursor is not kept, and the next one is still a first look that tries all.
-    expect(s.adds().filter((c) => c[2].includes('LIN-ENG-1'))).toHaveLength(6);
+    // The look that says the line is a good one, so its cursor is kept, and the next one does not try all again.
+    expect(s.adds().filter((c) => c[2].includes('LIN-ENG-1'))).toHaveLength(5);
   });
 
   it('a given-up issue is tried again at the hourly look, without a second line, and is imported when the cause is gone', async () => {
@@ -471,10 +471,12 @@ describe('every line reaches hooks.log once, through the real reader', () => {
     };
     const pump = PP.makePump({ root: s.root, folder, log, hooks: () => hooks, now: () => s.t, runOne });
     const text = () => (fs.existsSync(path.join(folder, UH.LOG_FILE)) ? fs.readFileSync(path.join(folder, UH.LOG_FILE), 'utf8') : '');
+    const rows = () => text().split('\n').filter(Boolean).map((l) => JSON.parse(l));
     const p = Object.assign(s, {
       text,
       /** The lines of the plugin in the log. */
-      lines: () => text().split('\n').filter(Boolean).map((l) => JSON.parse(l).stderr).filter(Boolean) as string[],
+      lines: () => rows().map((r) => r.stderr ?? /^"(linear: .*)"$/.exec(r.note)?.[1]).filter(Boolean) as string[],
+      rows,
       /** `times` looks, 5 minutes apart. */
       looks: async (times = 1) => {
         for (let i = 0; i < times; i++) {
@@ -507,6 +509,26 @@ describe('every line reaches hooks.log once, through the real reader', () => {
     await two.cancel(2);
     await two.looks(3);
     expect(about(two.lines())).toEqual(['ENG-1', 'ENG-2']);
+  });
+
+  it('a look with only lines for the user is a good one and keeps its cursor; one with a problem is a failed one, and its cursor does not move', async () => {
+    const p = await read(1);
+    const place = () => PP.readState(path.join(p.root, 'q'), 'linear').poll;
+    const first = place().cursor;
+    p.issue(2);
+    await p.cancel(1);
+    await p.looks();
+    expect(about(p.lines())).toEqual(['ENG-1']);
+    expect(p.tasks).toHaveLength(2);
+    const second = place();
+    expect(second.downAt).toBeNull();
+    expect(second.cursor).not.toBe(first);
+    p.issue(3);
+    p.addFails = () => ({ code: 1, err: 'the queue is busy' });
+    await p.cancel(2);
+    await p.looks();
+    expect(p.rows().map((r) => r.result)).toEqual(['ok', 'crashed', 'crashed']); // the problem and the line for the user
+    expect(place()).toMatchObject({ cursor: second.cursor, downAt: p.t });
   });
 
   it('no network, then a refused key: one row for each cause', async () => {
@@ -591,7 +613,11 @@ describe('when Linear does not do what is asked', () => {
     const said = [];
     for (let i = 0; i < 8; i++) said.push(await s.look());
     expect(s.tasks.map((t) => t.id)).toContain('LIN-ENG-3');
-    expect(said.map((r) => r.err).filter(Boolean)).toEqual([`linear: ENG-1 was not moved after 5 tries, and is tried again once an hour: ${why}`]);
+    expect(said.map((r) => r.err).filter(Boolean)).toEqual([
+      `linear: ENG-1 was not moved: ${why}. It is tried again at the next looks`,
+      `linear: ENG-1 was not moved after 5 tries, and is tried again once an hour: ${why}`,
+    ]);
+    expect(said.map((r) => r.code), 'reading Linear worked, so no look failed').toEqual(said.map(() => 0));
     s.requests.length = 0;
     expect((await s.look()).code).toBe(0);
     expect(askedFor(s)).toEqual([]);
@@ -651,7 +677,7 @@ describe('when Linear does not do what is asked', () => {
     Object.assign(s.task('LIN-ENG-1'), { status: 'cancelled', approved: '2026-12-24T09:06:00.000Z' });
     expect((await s.changed('LIN-ENG-1')).code).toBe(0);
     const looks = [await s.look(), await s.look(), await s.look(60)];
-    expect(looks.map((l) => l.code)).toEqual([1, 0, 0]);
+    expect(looks.map((l) => l.code)).toEqual([0, 0, 0]);
     expect(looks[0].err).toBe('linear: ENG-1 was not moved: its team has no state of the type "canceled"');
     expect(s.moves).toEqual([]);
   });

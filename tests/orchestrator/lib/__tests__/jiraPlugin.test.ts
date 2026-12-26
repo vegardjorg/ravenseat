@@ -471,7 +471,7 @@ describe('the issue follows the task by the category of a status', () => {
     s.task('JIRA-ENG-1').status = 'done';
     expect((await s.changed('JIRA-ENG-1')).code).toBe(0);
     const looks = [await s.look(), await s.look(), await s.look(60)];
-    expect(looks.map((l) => l.code)).toEqual([1, 0, 0]);
+    expect(looks.map((l) => l.code)).toEqual([0, 0, 0]);
     expect(looks[0].err).toBe('jira: ENG-1 was not moved: from where it is, its workflow has no open step to a status of the category "done" (it has: new, undefined)');
     expect(s.moves).toEqual([]);
   });
@@ -481,7 +481,7 @@ describe('the issue follows the task by the category of a status', () => {
     Object.assign(s.task('JIRA-ENG-1'), { status: 'cancelled', approved: APPROVED });
     await s.changed('JIRA-ENG-1');
     const looks = [await s.look(), await s.look(), await s.look(60)];
-    expect(looks.map((l) => l.code)).toEqual([1, 0, 0]);
+    expect(looks.map((l) => l.code)).toEqual([0, 0, 0]);
     expect(looks[0].err).toMatch(/^jira: ENG-1 stays where it is: its task was cancelled/);
     expect(s.issues[0].category).toBe('new');
     s.task('JIRA-ENG-1').status = 'running'; // opened again
@@ -774,7 +774,7 @@ describe('every line reaches hooks.log once, through the real reader', () => {
     const p = Object.assign(s, {
       rows,
       /** The lines of the plugin in the log. */
-      lines: () => rows().map((r) => r.stderr).filter(Boolean) as string[],
+      lines: () => rows().map((r) => r.stderr ?? /^"(jira: .*)"$/.exec(r.note)?.[1]).filter(Boolean) as string[],
       /** `times` looks, 5 minutes apart. */
       looks: async (times = 1) => {
         for (let i = 0; i < times; i++) {
@@ -805,8 +805,27 @@ describe('every line reaches hooks.log once, through the real reader', () => {
     expect(about(p.lines())).toEqual(['ENG-1', 'ENG-2']);
     p.restart();
     await p.looks(3);
-    expect(p.lines()).toHaveLength(2);
-    expect(p.rows().slice(2)).toMatchObject([{ result: 'ok', note: expect.stringMatching(/answers again/) }]);
+    expect(p.rows().map((r) => r.result)).toEqual(['ok', 'ok']); // no failed look, so none that says Jira answers again
+  });
+
+  it('a look with only lines for the user is a good one and keeps its cursor; one with a problem is a failed one, and its cursor does not move', async () => {
+    const p = await read(1);
+    const place = () => PP.readState(path.join(p.root, 'q'), 'jira').poll;
+    const first = place().cursor;
+    p.issue(2);
+    await p.cancel(1);
+    await p.looks();
+    expect(about(p.lines())).toEqual(['ENG-1']);
+    expect(p.tasks).toHaveLength(2);
+    const second = place();
+    expect(second.downAt).toBeNull();
+    expect(second.cursor).not.toBe(first);
+    p.issue(3);
+    p.addFails = () => ({ code: 1, err: 'the queue is busy' });
+    await p.cancel(2);
+    await p.looks();
+    expect(p.rows().map((r) => r.result)).toEqual(['ok', 'crashed', 'crashed']); // the problem and the line for the user
+    expect(place()).toMatchObject({ cursor: second.cursor, downAt: p.t });
   });
 
   it('also when the second one is cancelled one look later', async () => {
@@ -913,6 +932,28 @@ describe('when Jira does not do what is asked', () => {
     expect(s.moves).toEqual([['ENG-1', '31']]);
   });
 
+  it.each([403, 503])('a move that fails with HTTP %s is said at its first try, once for all issues with that cause, and the look is still a good one', async (code) => {
+    const s = setup();
+    s.issue(1);
+    s.issue(2);
+    await s.look();
+    s.refuseStep = code;
+    for (const t of s.tasks) t.status = 'running';
+    await s.changed(...s.tasks.map((t) => t.id));
+    const said = [];
+    for (let i = 0; i < 4; i++) said.push(await s.look());
+    expect(said.map((r) => r.code)).toEqual([0, 0, 0, 0]);
+    expect(said.map((r) => r.err).filter(Boolean)).toEqual([expect.stringMatching(new RegExp(`^jira: ENG-1 was not moved: Jira .*HTTP ${code}.*It is tried again at the next looks$`))]);
+    s.refuseStep = null;
+    await s.look();
+    expect(s.moves).toHaveLength(2);
+    // After a move that worked, the same cause is news again.
+    s.refuseStep = code;
+    s.task('JIRA-ENG-1').status = 'done';
+    await s.changed('JIRA-ENG-1');
+    expect((await s.look()).err).toMatch(/^jira: ENG-1 was not moved: /);
+  });
+
   it.each([
     ['the issue is gone', 404, /ENG-1 was not moved after 5 tries: Jira answered HTTP 404: the issue is gone, or the account may not see it/],
     ['the step is refused', 400, /ENG-1 was not moved after 5 tries, and is tried again once an hour: Jira answered HTTP 400: the account may not take this step, or the step needs a field filled in/],
@@ -931,7 +972,7 @@ describe('when Jira does not do what is asked', () => {
     ['HTTP 500', 500, 'Jira answered HTTP 500'],
     ['HTTP 403', 403, 'Jira refused this (HTTP 403): the account or the token may not do it'],
     ['no answer', 'timeout' as const, 'no answer from Jira (TimeoutError)'],
-  ])('one issue that always fails (%s) does not stop the one behind it, gives one line with its name, and is moved when it works again', async (_name, answer, why) => {
+  ])('one issue that always fails (%s) does not stop the one behind it, is named at its first and its last try, and is moved when it works again', async (_name, answer, why) => {
     const s = setup();
     s.issue(1);
     s.issue(2);
@@ -944,7 +985,11 @@ describe('when Jira does not do what is asked', () => {
     const said = [];
     for (let i = 0; i < 8; i++) said.push(await s.look());
     expect(s.tasks.map((t) => t.id)).toContain('JIRA-ENG-3');
-    expect(said.map((r) => r.err).filter(Boolean)).toEqual([`jira: ENG-1 was not moved after 5 tries, and is tried again once an hour: ${why}`]);
+    expect(said.map((r) => r.err).filter(Boolean)).toEqual([
+      `jira: ENG-1 was not moved: ${why}. It is tried again at the next looks`,
+      `jira: ENG-1 was not moved after 5 tries, and is tried again once an hour: ${why}`,
+    ]);
+    expect(said.map((r) => r.code), 'reading Jira worked, so no look failed').toEqual(said.map(() => 0));
     s.requests.length = 0;
     expect((await s.look()).code).toBe(0);
     expect(s.asked().filter((a) => a.includes('/issue/'))).toEqual([]);

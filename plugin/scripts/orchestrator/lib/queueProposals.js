@@ -23,7 +23,8 @@
 //     a repeated failure is worth a guard,
 //   - never an imported GitHub issue (added_by "issue import agent"; lib/githubIssues.js): issue text is anyone's,
 //   - never what a plugin added (added_by "hook:<plugin>"): its text can come from outside too,
-//   - never a pack or a host task that holds one of these four, at any depth (merged_from).
+//   - never what a message in a chat added (added_by "owner in chat (...)"; lib/pluginInbox.js),
+//   - never a pack or a host task that holds one of these five, at any depth (merged_from).
 // Applied by `queue.mjs add` (the new proposals) and `queue.mjs orchestrator pulse` (older ones). Pure functions without I/O;
 // tested in lib/__tests__/queueProposals.test.ts.
 // =============================================================
@@ -130,6 +131,8 @@ function fromOutside(task) {
   // What a plugin adds (added_by "hook:<plugin>", lib/pluginActions.js) can come from outside the queue too: a Linear
   // issue, a chat.
   if (/^hook:/i.test(by)) return 'a proposal from a plugin: its text can come from outside, so the owner accepts it';
+  // What a message adds (added_by "owner in chat (<service>, message <id>)", lib/pluginInbox.js whoText): the chat was told that it is a proposal.
+  if (/^owner in chat\b/i.test(by)) return 'a proposal from a chat: the owner accepts it';
   return null;
 }
 

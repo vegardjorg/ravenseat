@@ -459,7 +459,7 @@ type Any = any;
 const [IB, PP, OW, QD, HC, UH]: Any[] = ['pluginInbox', 'pluginPump', 'ownerWait', 'queueDiff', 'hookCatalog', 'userHooks'].map((f) => require(`${LIB}/${f}.js`));
 
 /** A project with this config and queue, and the environment the real commands get in it. */
-function chatProject(config: { mode: string; protectedPaths?: string[] }, queue: object) {
+function chatProject(config: { mode: string; protectedPaths?: string[]; proposals?: object }, queue: object) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'rs-inbox-')));
   onTestFinished(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const folder = join(root, 'data');
@@ -471,10 +471,27 @@ function chatProject(config: { mode: string; protectedPaths?: string[] }, queue:
   for (const k of Object.keys(env)) if (/^(GIT_|RAVENSEAT_)/i.test(k) || k.toUpperCase() === 'HOME') delete env[k];
   return { root, folder, configFile, env, read: () => JSON.parse(readFileSync(file, 'utf8')) };
 }
+/**
+ * The environment of a shipped chat plugin whose calls end at a server of this test. The plugin has no switch for another address, so its
+ * process is started with a fetch that takes only calls to `origin`, and passes them on to `port`.
+ */
+function pluginEnv(root: string, env: NodeJS.ProcessEnv, origin: string, port: number): NodeJS.ProcessEnv {
+  const file = join(root, 'stand-in.cjs');
+  writeFileSync(file, `const real = globalThis.fetch;
+globalThis.fetch = async (to, init) => {
+  const { origin, pathname, search } = new URL(to);
+  if (origin !== ${JSON.stringify(origin)}) throw new TypeError('not the address of the service');
+  return real('http://127.0.0.1:${port}' + pathname + search, init);
+};
+`);
+  return { ...env, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} --require "${file.replace(/\\/g, '/')}"`.trim() };
+}
+/** Nothing answers here: a plugin that took its address from the environment would get no answer. */
+const NO_SERVER = 'http://127.0.0.1:1';
 const NOTHING_SEEN = { mark: '', tasks: {}, archived: {}, open: [], resolved: [], plans: null };
 
 it.each(['lite', 'full'])("%s mode: saves the answer as the owner's with service and message id, wakes ravenseat wait, and gives no protected file", (mode) => {
-  const { root, folder, env, read } = chatProject({ mode, protectedPaths: ['hooks/', '.github/'] }, {
+  const { root, folder, env, read } = chatProject({ mode, protectedPaths: ['hooks/', '.github/'], proposals: { autoAccept: { enabled: true, maxEstimateMin: null } } }, {
     tasks: [
       { id: 'A-1', status: 'waiting', title: 'One', mission: 'Fix the build.', waiting_on: ['Q-5'], approved_by: 'owner', approved: T1 },
       { id: 'P-1', status: 'proposed', title: 'A proposal', mission: 'Do it', added_by: 'A-1', owned_files: ['src/a.js'] },
@@ -500,7 +517,7 @@ it.each(['lite', 'full'])("%s mode: saves the answer as the owner's with service
   expect(q.resolutions['Q-2']).toMatchObject({ answer: '--keep', by: 'owner', via: { service: 'chat', messageId: '41' } });
   expect(q.tasks.find((t: Any) => t.id === 'P-1')).toMatchObject({ status: 'waiting', approved_by: 'owner in chat (chat, message 42)' });
   expect(q.drain.by).toBe('owner');
-  expect(q.tasks.at(-1)).toMatchObject({ title: 'Fix the login', status: 'proposed' });
+  expect(q.tasks.at(-1)).toMatchObject({ title: 'Fix the login', status: 'proposed' }); // also with proposals.autoAccept on
   expect(q.resolutions['Q-3']).toBeUndefined();
   expect(q.tasks[0].owned_files ?? []).toEqual([]);
   expect(OW.ownerActions(q, base)).toEqual(expect.arrayContaining([{ action: 'resolve', id: 'Q-2' }, { action: 'approve', id: 'P-1' }]));
@@ -571,11 +588,12 @@ it('the telegram plugin: turned on, paired, a question sent, and a tap that answ
   const [watcher] = UH.readWatchers(JSON.parse(readFileSync(configFile, 'utf8'))).watchers;
   // This test is the reader. With the plugin still on, the queue command would start a real one in the background.
   writeFileSync(configFile, JSON.stringify({ mode: 'lite' }));
-  Object.assign(env, { TELEGRAM_BOT_TOKEN: '1:fake-telegram-token', RAVENSEAT_TELEGRAM_TEST_SERVER: `http://127.0.0.1:${(server.address() as Any).port}` });
+  Object.assign(env, { TELEGRAM_BOT_TOKEN: '1:fake-telegram-token', RAVENSEAT_TELEGRAM_TEST_SERVER: NO_SERVER });
+  const inPlugin = pluginEnv(root, env, 'https://api.telegram.org', (server.address() as Any).port);
   /** One run, as the reader gives it: the batch with its inbox, and its answer taken in. */
   const run = async (events: Any[] = []) => {
     const x = IB.forBatch(folder, 'telegram', events, read());
-    const r = await PP.runBatch(watcher, { schema: 'ravenseat.events.v1', plugin: 'telegram', dropped: 0, events: x.events, inbox: x.inbox }, '', { root, env });
+    const r = await PP.runBatch(watcher, { schema: 'ravenseat.events.v1', plugin: 'telegram', dropped: 0, events: x.events, inbox: x.inbox }, '', { root, env: inPlugin });
     expect(r).toMatchObject({ exit: 0, timedOut: false, refused: null, stderr: '' });
     IB.repliesSent(folder, 'telegram', x.inbox.replies);
     if (r.stdout) IB.apply({ name: 'telegram', plugin: 'telegram', may: ['owner-answer'] }, IB.readInbox(JSON.parse(r.stdout)), { root, folder, env });
@@ -630,10 +648,11 @@ it('the slack plugin: turned on, paired, a question sent, and a reply in its thr
   expect(HC.enableSample('slack', { root, configFile }).code).toBe(0);
   const [watcher] = UH.readWatchers(JSON.parse(readFileSync(configFile, 'utf8'))).watchers;
   writeFileSync(configFile, JSON.stringify({ mode: 'lite' })); // as above: this test is the reader
-  Object.assign(env, { SLACK_BOT_TOKEN: token, SLACK_CHANNEL: 'U0OWNER', RAVENSEAT_SLACK_TEST_SERVER: `http://127.0.0.1:${(server.address() as Any).port}` });
+  Object.assign(env, { SLACK_BOT_TOKEN: token, SLACK_CHANNEL: 'U0OWNER', RAVENSEAT_SLACK_TEST_SERVER: NO_SERVER });
+  const inPlugin = pluginEnv(root, env, 'https://slack.com', (server.address() as Any).port);
   const run = async (events: Any[] = []) => {
     const x = IB.forBatch(folder, 'slack', events, read());
-    const r = await PP.runBatch(watcher, { schema: 'ravenseat.events.v1', plugin: 'slack', dropped: 0, events: x.events, inbox: x.inbox }, '', { root, env });
+    const r = await PP.runBatch(watcher, { schema: 'ravenseat.events.v1', plugin: 'slack', dropped: 0, events: x.events, inbox: x.inbox }, '', { root, env: inPlugin });
     expect(r).toMatchObject({ exit: 0, timedOut: false, refused: null, stderr: '' });
     IB.repliesSent(folder, 'slack', x.inbox.replies);
     if (r.stdout) IB.apply({ name: 'slack', plugin: 'slack', may: ['owner-answer'] }, IB.readInbox(JSON.parse(r.stdout)), { root, folder, env });

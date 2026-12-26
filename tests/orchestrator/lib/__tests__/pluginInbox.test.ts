@@ -673,8 +673,92 @@ describe('failures', () => {
     }
     expect(p.ran).toHaveLength(1);
     expect(inner.lines.join()).toMatch(/another process has the inbox/);
-    expect(waits).toEqual([5_000, 0, 5_000]); // the second reader's own waitMs
+    expect(waits.filter((ms) => ms === 0)).toHaveLength(1); // the second reader's own waitMs, and it stops at its first wait
     expect(p.state().cursor).toBeNull();
+  });
+
+  /** fn with every wait for a lock cut to nothing: one that is held is seen at once. */
+  const noWait = <T,>(fn: () => T): T => {
+    const acquire = QL.acquire;
+    QL.acquire = (dir: string, o: Any) => acquire(dir, { ...o, waitMs: 0 });
+    try {
+      return fn();
+    } finally {
+      QL.acquire = acquire;
+    }
+  };
+
+  it('while the command of a message runs, another plugin, pair and unpair do not wait for it', () => {
+    const p = setup();
+    const OTHER = { ...ENTRY, name: 'other', plugin: 'other' };
+    const m = msg({ code: p.codes['Q-1'], choice: 1 });
+    let during: Any = null;
+    noWait(() =>
+      p.give([m], {
+        cursor: 'c-1',
+        runOne: (args: string[]) => {
+          p.ran.push(args);
+          const made = IB.pair(p.folder, 'other');
+          const got = p.give([{ messageId: 'x-1', from: '9', text: made.code }], { cursor: 7 }, OTHER);
+          during = { made: made.ok, got: got.lines, batch: IB.forBatch(p.folder, 'other', [], p.queue)?.inbox, gone: IB.unpair(p.folder, 'other'), mine: IB.pair(p.folder, 'chat') };
+          return { status: 0 };
+        },
+      }),
+    );
+    expect(during).toMatchObject({ made: true, got: [expect.stringMatching(/^other is paired/)], batch: { paired: true, cursor: 7 }, gone: { ok: true, was: true }, mine: { ok: true } });
+    // What they wrote meanwhile is still there, and the message is settled once.
+    expect(p.state()).toMatchObject({ paired: OWNER, cursor: 'c-1', used: ['pair-1', 'm-1'], pair: { hash: expect.any(String) } });
+    p.give([m, msg({ messageId: 'm-2', from: '9', text: during.mine.code })]);
+    expect(p.ran).toHaveLength(1);
+    expect(p.state().paired).toBe('9');
+  });
+
+  it('a user who is unpaired while a command runs stays unpaired, and the messages after it are refused', () => {
+    for (const status of [0, 1]) {
+      const p = setup();
+      const list = [msg({ text: 'pause' }), msg({ messageId: 'm-2', text: 'resume' })];
+      noWait(() => p.give(list, { cursor: 'c-1', runOne: (args: string[]) => (p.ran.push(args), IB.unpair(p.folder, 'chat'), { status }) }));
+      expect(p.ran.map((x) => x[0]), String(status)).toEqual(['pause']);
+      expect(p.state()).toEqual({ pair: null, paired: null, cursor: null, codes: {}, used: [], tries: {}, replies: [] });
+      expect(p.rows.at(-1).detail).toMatch(/no user is paired/);
+    }
+  });
+
+  it('a code that is replaced while it is checked pairs nobody', () => {
+    const p = setup({ paired: false });
+    const nodeCrypto = require('node:crypto');
+    const { code } = IB.pair(p.folder, 'chat');
+    const scrypt = nodeCrypto.scryptSync;
+    let next: Any = null;
+    try {
+      nodeCrypto.scryptSync = (...a: Any[]) => {
+        const hash = scrypt(...a);
+        if (!next) {
+          next = {}; // pair hashes too
+          next = noWait(() => IB.pair(p.folder, 'chat'));
+        }
+        return hash;
+      };
+      p.give([msg({ text: code })]);
+    } finally {
+      nodeCrypto.scryptSync = scrypt;
+    }
+    expect(next.ok).toBe(true);
+    expect(p.state().paired).toBeNull();
+    p.give([msg({ messageId: 'm-2', text: next.code })]);
+    expect(p.state().paired).toBe(OWNER);
+  });
+
+  it('a task that a message adds is never accepted by a rule, alone or in a pack', () => {
+    const p = setup();
+    p.give([msg({ text: 'add Fix the login\nIt fails' })]);
+    const task = { ...JSON.parse(p.ran[0][3]), status: 'proposed' };
+    const PR: Any = require(`${LIB}/queueProposals.js`);
+    const rules = PR.rulesFor({ enabled: true, maxEstimateMin: null }, {});
+    const pack = { id: 'PACK-1', class: 'K', status: 'proposed', added_by: 'A-1', merged_from: [task.id] };
+    const tasks = [task, pack];
+    expect(PR.autoAcceptDecision({ ...task, added_by: 'A-1' }, rules, { tasks }).accept).toBe(true);
+    for (const t of tasks) expect(PR.autoAcceptDecision(t, rules, { tasks }), t.id).toEqual({ accept: false, reason: expect.stringMatching(/a proposal from a chat/) });
   });
 
   it('a damaged or too large answer is dropped with one line, and the plugin goes on', () => {
@@ -977,5 +1061,5 @@ describe('a reader that gets old while a plugin listens', () => {
 });
 
 it('no lock is left behind', () => {
-  for (const d of dirs) expect(QL.holderToken(QL.readState(path.join(d, 'plugin-inbox.lock')))).toBeFalsy();
+  for (const d of dirs) for (const lock of ['plugin-inbox.lock', 'plugin-inbox-chat.lock']) expect(QL.holderToken(QL.readState(path.join(d, lock)))).toBeFalsy();
 });
