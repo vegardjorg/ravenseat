@@ -30,6 +30,8 @@
 // =============================================================
 'use strict';
 
+const { LABEL } = require('./outputTrim.js');
+
 /** A test file by its base name. */
 const TEST_FILE = /\.test\.[cm]?[jt]sx?$/;
 /** Folders whose files are data for tests, never tests themselves, whatever their names say. */
@@ -392,6 +394,13 @@ function readDelta({ git, base, tip, setupFiles = [] }) {
   return classify({ nameStatus, diff, setupFiles: setup, needModes: true, include });
 }
 
+// The reporter's lines about a file, each with or without a project label (lib/outputTrim.js LABEL).
+/** What ends a console block: a file line, a separator or the summary. */
+const BLOCK_ENDS = new RegExp(String.raw`^\s*(?:[✓√❯>×↓]\s+${LABEL}\S+\s+\(\d+ tests?\b|⎯|Test Files\s)`);
+const FAILED_FILE = new RegExp(String.raw`^\s*[❯>×]\s+${LABEL}(\S+)\s+\((\d+) tests?((?:\s*\|\s*\d+ \w+)*)\)`);
+const FAIL_FILE = new RegExp(String.raw`^\s*FAIL\s+${LABEL}(\S+)(\s+\[\s*(\S+)\s*\])?`);
+const RAN_FILE = new RegExp(String.raw`^\s*[✓√]\s+${LABEL}(\S+\.test\.[cm]?[jt]sx?)\s+\(`);
+
 /**
  * The lines of a vitest run's output that are the reporter's own (rf1 fix round 1, SEC-M1): ANSI colours removed, and
  * every line of a console block left out. Vitest prints a test's console output as a `stdout | <file> > <test>` (or
@@ -415,7 +424,7 @@ function reporterLines(output) {
       continue;
     }
     // Vitest closes a console block with an empty line, so only a reporter line after an empty line ends it.
-    if (inConsole && !(blankBefore && /^\s*(?:[✓√❯>×↓]\s+(?:\|[^|]*\|\s+)?\S+\s+\(\d+ tests?\b|⎯|Test Files\s)/.test(line))) continue;
+    if (inConsole && !(blankBefore && BLOCK_ENDS.test(line))) continue;
     inConsole = false;
     out.push(line);
   }
@@ -424,7 +433,7 @@ function reporterLines(output) {
 
 /** A vitest file line with failures (" ❯ path (3 tests | 1 failed) 9ms"): the path, else null. */
 function failedFileLine(line) {
-  const m = /^\s*[❯>×]\s+(?:\|[^|]*\|\s+)?(\S+)\s+\((\d+) tests?((?:\s*\|\s*\d+ \w+)*)\)/.exec(line);
+  const m = FAILED_FILE.exec(line);
   if (!m) return null;
   const failed = /\|\s*(\d+) failed\b/.exec(m[3]);
   return failed && Number(failed[1]) > 0 ? m[1].replace(/\\/g, '/').replace(/^\.\//, '') : null;
@@ -452,7 +461,7 @@ function failingTestFiles(output) {
   for (const line of reporterLines(text)) {
     const fileLine = failedFileLine(line);
     if (fileLine) marked.add(fileLine);
-    const m = /^\s*FAIL\s+(?:\|[^|]*\|\s+)?(\S+)(\s+\[\s*(\S+)\s*\])?/.exec(line);
+    const m = FAIL_FILE.exec(line);
     if (!m) continue;
     const p = m[1].replace(/\\/g, '/').replace(/^\.\//, '');
     if (!files.includes(p)) files.push(p);
@@ -587,7 +596,7 @@ function cacheFailingFiles({ before, after, output }) {
   for (const line of reporterLines(text)) {
     const f = failedFileLine(line);
     if (f) marked.add(f);
-    const m = /^\s*FAIL\s+(?:\|[^|]*\|\s+)?(\S+)/.exec(line);
+    const m = FAIL_FILE.exec(line);
     if (m) marked.add(normPath(m[1]));
   }
   if (!files.every((f) => marked.has(f)) || [...marked].some((f) => !files.includes(f))) return null;
@@ -769,7 +778,7 @@ function ranTestFiles(output) {
   if (/^\s*[✓√]\s.*\(.*\b(skipped|todo)\b/im.test(text) || /^\s*Tests\s+.*\b(skipped|todo)\b/im.test(text)) return null;
   const files = [];
   for (const line of text.split(/\r?\n/)) {
-    const m = /^\s*[✓√]\s+(?:\|[^|]*\|\s+)?(\S+\.test\.[cm]?[jt]sx?)\s+\(/.exec(line);
+    const m = RAN_FILE.exec(line);
     if (!m) continue;
     const p = m[1].replace(/\\/g, '/').replace(/^\.\//, '');
     if (!files.includes(p)) files.push(p);

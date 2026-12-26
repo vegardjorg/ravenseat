@@ -59,6 +59,7 @@
 
 const BH = require('./baseHealth.js');
 const DC = require('./deltaClass.js');
+const { LABEL } = require('./outputTrim.js');
 
 /** gates.flakyRerunMaxFiles's default: more red files than this is "too many to call it flaky". */
 const MAX_FILES = 10;
@@ -273,6 +274,9 @@ function filePlan({ enabled, maxFiles, failed, filesOf, commandFor, startSha, st
   return { runs, files: all, reason: null };
 }
 
+/** A passed file line, with or without a project label (lib/outputTrim.js LABEL). */
+const PASSED_FILE = new RegExp(String.raw`^\s*[✓√]\s+${LABEL}(\S+)\s+\(\d+ tests?\b`);
+
 /**
  * The test files a vitest run's output shows as passed (" ✓ path (n tests) 5ms", the check mark or √), once each. Only
  * the reporter's own lines count (lib/deltaClass.js reporterLines: a test's console output is left out). Pure.
@@ -280,7 +284,7 @@ function filePlan({ enabled, maxFiles, failed, filesOf, commandFor, startSha, st
 function passedFiles(output) {
   const files = [];
   for (const line of DC.reporterLines(output)) {
-    const m = /^\s*[✓√]\s+(?:\|[^|]*\|\s+)?(\S+)\s+\(\d+ tests?\b/.exec(line);
+    const m = PASSED_FILE.exec(line);
     if (!m) continue;
     const p = m[1].replace(/\\/g, '/').replace(/^\.\//, '');
     if (!files.includes(p)) files.push(p);
