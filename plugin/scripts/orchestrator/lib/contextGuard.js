@@ -272,6 +272,7 @@ function modeText(mode) {
  * from disk after compaction (SessionStart compact), so they are only kept as a path. About 330 tokens.
  * BASE-CONTEXT-1: a length target, since the summary had grown from 13k to 51k characters in a few days, with old user
  * messages word for word as its largest section, and every turn after the compaction pays for it.
+ * BIND-KEEP-1: no queue loop in the summary; three summaries on 26.12 carried a wrong one forward.
  */
 const COMPACT_FOCUS = [
   'Compaction focus. Write a summary of at most about 25,000 characters. Beyond the usual summary, keep:',
@@ -284,6 +285,7 @@ const COMPACT_FOCUS = [
   'To meet the length, shorten first: old user messages to one line each (the newest stay verbatim), finished tasks to one line each, and error lessons already in memory or a file to a path.',
   'Never drop a decision in force, a standing instruction, a rejection, an open question or running work to meet the length.',
   'Shorten to a path or one line: file contents, tool output, dead ends, and anything re-read from disk after compaction (CLAUDE.md, memory, handover.json, queue file).',
+  'Do not restate the queue loop or its commands: the resume text after the compaction adds them.',
 ].join('\n');
 
 /**
@@ -470,6 +472,33 @@ function hookOutputWith(b, { n, orchestrator, g = limits(), compactions = 0, mod
 function afterCompactBound({ cursor, sessionId, agentId = null }) {
   if (agentId) return false;
   return Boolean(sessionId && cursor?.session_id && cursor.session_id === sessionId);
+}
+
+/**
+ * BIND-KEEP-1: afterCompactBound, and when the marker does not name this session, the rule hook-context.mjs uses on a
+ * message (orchestratorBinding with the last orchestrator call in the session's own transcript). After over 2 h idle the
+ * next queue command drops the id from the expired marker (commits.js newCursor), and a compaction before the next
+ * message then found no binding. One step stricter than on a message: on a marker without an id, the call must be newer
+ * than the marker's last update before the reset (reset_from), so a session another one replaced never gets the role back
+ * by compacting. A subagent or a track session never binds here. A transcript that cannot be read: unbound.
+ * @param {{ cursor: object|null, sessionId: string|null, agentId?: string|null, isTrack?: () => boolean,
+ *   readTail: () => string, now?: number }} input
+ * @returns {{ bound: boolean, cursor: object|null, changed: boolean }} `changed` = the hook should write the cursor.
+ */
+function afterCompactBinding({ cursor, sessionId, agentId = null, isTrack = () => false, readTail, now = Date.now() }) {
+  if (afterCompactBound({ cursor, sessionId, agentId })) return { bound: true, cursor, changed: false };
+  const no = { bound: false, cursor, changed: false };
+  if (!cursor || !sessionId || agentId || isTrack()) return no;
+  let lastCall;
+  try {
+    lastCall = lastOrchestratorCall(readTail());
+  } catch {
+    return no; // error-ignored: no proof of a call, so the answer for an unbound session
+  }
+  if (lastCall === null) return no;
+  if (!cursor.session_id && lastCall <= (cursor.reset_from ?? cursor.session_id_time ?? Number.NEGATIVE_INFINITY)) return no;
+  const { orchestrator, cursor: fresh, changed } = orchestratorBinding({ cursor, sessionId, lastCall, now });
+  return { bound: orchestrator, cursor: fresh, changed };
 }
 
 /**
@@ -1361,6 +1390,7 @@ module.exports = {
   compactFocus,
   countCompactions,
   afterCompactBound,
+  afterCompactBinding,
   withoutWindDown,
   afterPushClearWindow,
   rebindAfterClear,
