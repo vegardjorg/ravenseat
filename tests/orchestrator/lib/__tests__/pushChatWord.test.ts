@@ -1391,7 +1391,14 @@ describe('PUSH-HOLD-FLOW-1: one owner "push" is enough when the secret check hol
       ['an at that is no time', '<event kind="repl-eval" at="stop"></event>', false],
       ['a tag in the body', `<event kind="repl-status" at="${s(9)}">stop <b>now</b></event>`, false],
       ['another event kind', `<event kind="push" at="${s(9)}"></event>`, false],
-      ['an attribute with an odd name', `<event kind="repl-eval" at="${s(9)}" on-click="x"></event>`, false],
+      // r3 (review L1): attribute names with a hyphen, digit or capital, and a time with an offset, are still the frame.
+      ['attribute names with a hyphen, digit or capital', `<event kind="repl-eval" at="${s(9)}" eval-id="1" ms2="3" Status="settled"></event>`, true],
+      ['a time with an offset', '<event kind="repl-eval" at="2026-12-25T23:28:52.532+01:00" eval="1"></event>', true],
+      ['an attribute with no quotes', `<event kind="repl-eval" at="${s(9)}" eval=1 stop></event>`, false],
+      ['owner words before the frame', `stop <event kind="repl-eval" at="${s(9)}"></event>`, false],
+      // Copied from the 26.12 session transcript (Claude Code 2.1.352), as Claude Code wrote them.
+      ['the real eval frame', '<event kind="repl-eval" at="2026-12-25T22:28:52.532Z" eval="1" ms="233" status="settled"></event>', true],
+      ['the real status frame', '<event kind="repl-status" at="2026-12-25T22:28:53.282Z" pending="1">no output yet \u2014 1 eval pending: #2 running for 0s. Poll again to keep waiting.</event>', true],
     ])('isReplEvent: %s -> %s', (_name, text, whole) => {
       expect(TR.isReplEvent(text)).toBe(whole);
     });
@@ -1405,7 +1412,8 @@ describe('PUSH-HOLD-FLOW-1: one owner "push" is enough when the secret check hol
         JSON.stringify({ type: 'attachment', isSidechain: false, uuid: `rw-${++n}`, timestamp: s(sec), attachment: { type: 'queued_command', prompt, commandMode: 'prompt', origin: { kind: 'human' }, timestamp: s(sec), humanTurn: true } });
       // An empty list says nothing: the owner's queued "stop" still waits.
       expect(scanOf(...word, q('enqueue', 100, 'stop'), raw([], 99))).toMatchObject({ newer: true, waiting: true });
-      // An image block beside the text: the text is still the owner's newer line.
+      // An image block beside the text: the prompt is no plain text, so it matches no queue entry by its text, but the
+      // row's own words ("stop") are still read: a newer owner line, and the push holds (fail closed).
       const mixed = scanOf(...word, q('enqueue', 100, 'stop'), q('remove', 99, 'stop'), raw([{ type: 'image', source: {} }, { type: 'text', text: 'stop' }], 99));
       expect(mixed.newer).toBe(true);
     });

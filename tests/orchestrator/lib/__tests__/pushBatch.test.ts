@@ -585,8 +585,11 @@ describe('push-check: the secret scan line', { concurrent: true, timeout: 240_00
     const at = lines.findIndex((l) => l.startsWith('Verdict: '));
     return at >= 0 ? lines[at + 1] : `no Verdict line in: ${out}`;
   };
-  it('a finding: file, line, rule and the range scanned, never the value; JSON has secret_scan', async () => {
+  // e2e-ok: acceptance 1 is the line push-check prints after its verdict; only the real process run on a real git range shows it (one repo, both cases)
+  it('nothing found, then a finding: the line after the verdict names file, line, rule and the range scanned, never the value; JSON has secret_scan', async () => {
     const p = scanned();
+    p.commit('b.txt', 'feat: b');
+    expect(lineAfterVerdict((await p.pushCheck()).out)).toMatch(/^Secret scan: nothing found in what a push of this tip sends \(origin\/main\.\.[0-9a-f]{8}; /);
     // Built at run time, so this file holds no key the scanners know.
     const value = ['AKIA', 'IOSFODNN7', 'FAKEKEY'].join('');
     fs.writeFileSync(path.join(p.dir, 'k.txt'), `one\nkey ${value}\n`);
@@ -602,11 +605,6 @@ describe('push-check: the secret scan line', { concurrent: true, timeout: 240_00
     expect(json.secret_scan).toMatchObject({ scanner: 'built-in', incomplete: null, hits: [{ file: 'k.txt', line: 2, rule: 'aws-access-key', commit: tip.slice(0, 7) }] });
     expect(json.secret_scan.code).toMatch(/^secret [0-9a-f]{12}$/);
     expect(JSON.stringify(json)).not.toContain(value);
-  }, 240_000);
-  it('nothing found: the clean line after the verdict', async () => {
-    const p = scanned();
-    p.commit('b.txt', 'feat: b');
-    expect(lineAfterVerdict((await p.pushCheck()).out)).toMatch(/^Secret scan: nothing found in what a push of this tip sends \(origin\/main\.\.[0-9a-f]{8}; /);
   }, 240_000);
 });
 

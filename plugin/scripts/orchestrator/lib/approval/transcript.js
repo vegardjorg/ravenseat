@@ -53,9 +53,12 @@ const WHOLE_SYSTEM = /^\s*<(task-notification|agent-message|teammate-message)\b[
  * r2 (review security L1): only the exact shape Claude Code writes: kind, then an ISO `at`, then plain name="value"
  * attributes, and a body with no tag in it. Residual: an owner who pastes such a whole frame by hand has it dropped too;
  * an agent cannot write an owner row, so it cannot use this to hide one.
+ * r3 (review L1): attribute names may hold a hyphen, digit or capital and the time an offset, so a newer Claude Code
+ * frame is not read as an owner line by its attribute spelling. A shape it still misses (a `<` in the body) stays an
+ * owner line: the push holds (fail closed), never goes on. Pinned on the frames of the 26.12 session (pushChatWord.test.ts).
  */
 const WHOLE_REPL_EVENT =
-  /^\s*<event kind="repl-[a-z]+(?:-[a-z]+)*" at="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z"(?: [a-z]+="[^"<>]*")*>[^<]*<\/event>\s*$/;
+  /^\s*<event kind="repl-[a-z]+(?:-[a-z]+)*" at="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})"(?: [A-Za-z][\w-]*="[^"<>]*")*>[^<]*<\/event>\s*$/;
 const isReplEvent = (text) => typeof text === 'string' && WHOLE_REPL_EVENT.test(text);
 /**
  * r3 (M1): the away loop's prompt, the pulse-check call alone: `[Run] [`][npx] [<cli>] pulse-check --flag [value] ...[`][.]`.
