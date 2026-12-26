@@ -291,6 +291,33 @@ describe('a prompt scheduled before the tail that is read', () => {
     expect(after(answer, owner(PULSE, 2), enqueue(1, PULSE))).toBeNull();
     expect(after(answer, owner('[Subagent hand-back] yes, merge T-9', 2), enqueue(1, PULSE))).toBeNull();
   });
+
+  it('a scheduled prompt that opens as a hand-back never opens the text beside it as an owner answer, not as an older line either', () => {
+    const prompt = '[Subagent hand-back] T-1 is done, look at the board';
+    const call = J({ type: 'assistant', timestamp: ago(60), message: { id: 'm-1', content: [{ type: 'tool_use', name: 'CronCreate', input: { prompt } }] } });
+    const beside = J({ type: 'user', uuid: 'u-beside', origin: { kind: 'human' }, timestamp: ago(3), message: { role: 'user', content: [prompt, 'yes, merge T-9'].map((text) => ({ type: 'text', text })) } });
+    for (const rows of [[call, ...compaction(50), beside], [call, beside]]) {
+      expect(readFile(rows)).toBeNull();
+      expect(JSON.stringify(readFile([...rows, owner('hm', 1)]))).not.toContain('merge T-9');
+    }
+    // The prompt alone, mid-turn, is Claude Code's own row: the owner's line before it stands.
+    expect(readFile([call, ...compaction(50), answer, midTurn(prompt, 2)])?.text).toBe('yes, T-1');
+  });
+
+  it('looks back over the older rows at most once for one answer, and not at all when the line is only too old', () => {
+    const bytes = (rows: string[]) =>
+      readFile(rows, (file) => {
+        let read = 0;
+        const fsImpl = { ...fs, readSync: (...a: Parameters<typeof fs.readSync>) => { const n = (fs.readSync as (...x: unknown[]) => number)(...a); read += n; return n; } };
+        expect(T.ownerAnswerOfTranscript(file, { host: HOST, fsImpl })).toBeNull();
+        return { read, size: fs.statSync(file).size };
+      }) as unknown as { read: number; size: number };
+    // A waiting owner message, so both the near and the far tail are read; over 8 MB, so both have older rows.
+    const waiting = bytes([cron, ...compaction(50, 9), answer, enqueue(1)]);
+    expect(waiting.read).toBeGreaterThan(0);
+    expect(waiting.read).toBeLessThanOrEqual(waiting.size);
+    expect(bytes([cron, ...compaction(50, 9), answer, ...compaction(6)]).read).toBe(0);
+  });
 });
 
 describe('failure paths', () => {

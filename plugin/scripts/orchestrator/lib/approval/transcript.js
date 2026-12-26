@@ -267,6 +267,8 @@ function isScheduledText(content, scheduled) {
  * that is only the prompt gives null, Claude Code's own row, when it names the loop call (lib/pushBatch.js namesLoopCall),
  * else `none`: BLIND for a plain row (the owner can have typed a short prompt's words too), null for a mid-turn row, so a
  * timer's prompt never takes away the owner's line before it (OWNER-LINE-AGE-1).
+ * REVIEW-2612-REST-2: a row that is BLIND as a whole stays BLIND when a prompt in it is known: knowing more prompts never
+ * makes a held row an owner line.
  */
 function humanWords(e, content, scheduled, none) {
   const words = ownerWords(e, content);
@@ -275,6 +277,7 @@ function humanWords(e, content, scheduled, none) {
   if (words === null || kept.length === blocks.length) return words;
   const { isLoopPrompt } = require('../clients/claude/entries.js');
   if (isScheduledText(content, scheduled)) return ownBlocks(content)?.some(isLoopPrompt) ? null : none;
+  if (words === BLIND) return BLIND;
   return ownerWords(e, kept.map((text) => ({ type: 'text', text }))) || BLIND;
 }
 
@@ -317,7 +320,12 @@ function askedOf(list) {
  * OWNER-LINE-AGE-1: `at` is the line's time whenever its row has one that parses, also across a compaction.
  * general-RV52: `before` holds the scheduled prompts of the rows before the text (scheduledBefore).
  */
-function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null, before = [] } = {}) {
+function ownerAnswerOf(jsonlText, o = {}) {
+  return readAnswer(jsonlText, o).answer;
+}
+
+/** ownerAnswerOf as { answer, final }. `final`: no answer, and no older row can give one (the newest line is BLIND, or older than `maxAgeMs`). */
+function readAnswer(jsonlText, { now = Date.now(), maxAgeMs = null, before = [] } = {}) {
   const { QUEUED_MAX_MS, takeQueued } = require('../clients/claude/ownerPending.js');
   let last = null;
   let lastAt = NaN;
@@ -441,8 +449,8 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null, before = 
   }
   // S-L1: a newest row that only looks like a hand-back (BLIND) is no line at all (fail closed).
   const waiting = queued.some((q) => !q.system && (!Number.isFinite(q.at) || !Number.isFinite(now) || now - q.at <= QUEUED_MAX_MS));
-  if (waiting || last == null || last === BLIND) return null;
-  if (maxAgeMs != null && !(Math.abs(now - lastAt) <= maxAgeMs)) return null; // too old, or no time (NaN)
+  if (waiting || last == null || last === BLIND) return { answer: null, final: last === BLIND };
+  if (maxAgeMs != null && !(Math.abs(now - lastAt) <= maxAgeMs)) return { answer: null, final: true }; // too old, or no time (NaN)
   const out = asked ? { text: last, key, asked } : { text: last, key };
   // LOCK-GUARD-1 (owner 17.12 freshness rule): the newest line's time, so an owner call on a line over 30 min old is
   // denied. OWNER-LINE-AGE-1: from lastAt, since a compaction empties `lines` and the age rules read no time as not old.
@@ -460,7 +468,7 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null, before = 
   }
   const looseAsked = newest && newest.key === key ? newest.looseAsked : null;
   if (looseAsked || earlier.length) out.loose = { asked: looseAsked, earlier };
-  return out;
+  return { answer: out, final: false };
 }
 
 /** How much of the transcript scheduledBefore reads at a time. */
@@ -488,27 +496,30 @@ function addScheduled(buf, found) {
  * general-RV52: the scheduled prompts in the rows of a transcript that start before byte `to`, where a tail read starts:
  * a prompt scheduled long ago would else read as the owner's once its CronCreate row is out of the tail (the push reader's
  * scheduledBefore, lib/pushBatch.js). A row the tail cuts is one of them. The part is searched as bytes, in steps, and only
- * a row with a mark is parsed (a transcript can be hundreds of MB). A failed read throws. The answer is kept in memory per
- * file and offset (rows are only ever added at the end), so one command never looks back twice (spend.js asks per key).
+ * a row with a mark is parsed (a transcript can be hundreds of MB). A failed read throws. The answers are kept in memory
+ * per file and offset (rows are only ever added at the end), so one command never looks back twice (spend.js asks per key).
+ * `via`: an earlier offset to read up to first and go on from, when that one is asked for too (the far tail's).
  */
 const lookedBack = new Map();
-function scheduledBefore(file, to) {
+function scheduledBefore(fs, file, to, via = 0) {
   const key = `${to} ${file}`;
   if (!lookedBack.has(key)) {
+    const older = via > 0 && via < to ? scheduledBefore(fs, file, via) : null;
     if (lookedBack.size >= 20) lookedBack.clear(); // a long-lived process
-    lookedBack.set(key, readScheduledBefore(file, to));
+    lookedBack.set(key, readScheduledBefore(fs, file, older ? via : 0, to, new Set(older)));
+    if (older) lookedBack.set(`${via} ${file}`, older); // also after the clear
   }
   return lookedBack.get(key);
 }
-function readScheduledBefore(file, to) {
-  const fs = require('node:fs');
-  const found = new Set();
+/** The rows that start from byte `start` (a row cut there is no JSON, and was read with the part before it) and before `to`. */
+function readScheduledBefore(fs, file, start, to, found) {
   const fd = fs.openSync(file, 'r');
   try {
     const step = Buffer.alloc(SCHEDULE_STEP);
     let rest = Buffer.alloc(0);
-    for (let at = 0; ; ) {
-      const n = fs.readSync(fd, step, 0, step.length, at);
+    for (let at = start; ; ) {
+      // Up to `to`, then small steps to the end of the row it cuts.
+      const n = fs.readSync(fd, step, 0, at < to ? Math.min(step.length, to - at) : 64 * 1024, at);
       const buf = Buffer.concat([rest, step.subarray(0, n)]);
       const from = at - rest.length;
       at += n;
@@ -532,16 +543,21 @@ const HUMAN_MARK = /"human"|"humanTurn"/;
 
 /**
  * ownerAnswerOf the last `bytes` of the file. The rows before them are read when they could change it: also with no answer,
- * since a prompt scheduled there and waiting in the queue reads as an owner message not read yet (REVIEW-2612-REST-1). What
- * they add is only which texts are scheduled prompts, never an owner line; any other waiting text still gives no answer.
+ * since a prompt scheduled there and waiting in the queue reads as an owner message not read yet (REVIEW-2612-REST-1). They
+ * add only which texts are scheduled prompts: a row that is nothing else stops being an owner message, so the owner's line
+ * before it can be the newest. A row the guard could not read as the owner's never becomes one by it (humanWords), and any
+ * other waiting text still gives no answer. A line that is too old is not looked back for. `whole`: no older row can help.
  */
-function answerInTail(reader, file, bytes, o = {}) {
+function answerInTail(reader, fs, file, bytes, o = {}) {
   const tail = reader?.readTail(file, bytes) ?? null;
   if (!tail) return { answer: null, whole: true };
-  const answer = ownerAnswerOf(tail.text, o);
-  if (tail.fromStart || (!answer && !HUMAN_MARK.test(tail.text))) return { answer, whole: tail.fromStart };
-  const before = scheduledBefore(file, tail.size - bytes);
-  return { answer: before.size ? ownerAnswerOf(tail.text, { ...o, before }) : answer, whole: false };
+  let read = readAnswer(tail.text, o);
+  if (tail.fromStart || (!read.answer && !HUMAN_MARK.test(tail.text))) return { answer: read.answer, whole: tail.fromStart };
+  if (o.maxAgeMs != null && read.final) return { answer: null, whole: true };
+  // The far tail's part first, so the read for the near one goes on from there and the far one reads nothing again.
+  const before = scheduledBefore(fs, file, tail.size - bytes, tail.size - OWNER_LINE_FAR);
+  if (before.size) read = readAnswer(tail.text, { ...o, before });
+  return { answer: read.answer, whole: read.final };
 }
 
 /**
@@ -553,16 +569,16 @@ function ownerLineOfTranscript(file, { host } = {}) {
 }
 
 /** r2: ownerLineOfTranscript with the message's key (ownerAnswerOf), or null. Never throws. */
-function ownerAnswerOfTranscript(file, { host } = {}) {
+function ownerAnswerOfTranscript(file, { host, fsImpl = require('node:fs') } = {}) {
   if (typeof file !== 'string' || !file) return null;
   try {
     // The owner's session is the host's (lib/hostSession.js, HN-3b); a host without transcripts knows no owner line.
     const reader = require('../hostSession.js').hostPart('transcripts', host);
-    const { answer, whole } = answerInTail(reader, file, OWNER_LINE_TAIL);
+    const { answer, whole } = answerInTail(reader, fsImpl, file, OWNER_LINE_TAIL);
     if (answer || whole) return answer;
     // OWNER-LINE-MIDTURN-1: no line in the tail: look further back, for a line of the last 30 minutes only. The longer
     // text ends with the same rows, so a waiting message or a BLIND newest row there still gives no line.
-    return answerInTail(reader, file, OWNER_LINE_FAR, { maxAgeMs: ASSENT_KEEP_MS }).answer;
+    return answerInTail(reader, fsImpl, file, OWNER_LINE_FAR, { maxAgeMs: ASSENT_KEEP_MS }).answer;
   } catch {
     return null; // error-ignored: no owner line known; the question stays (fail closed)
   }
