@@ -1,0 +1,1 @@
+Changed: With automatic push after each merge, your own commits on the base branch now go out with the next merge that passes its gate on top of them, instead of holding every push until you push by hand.
