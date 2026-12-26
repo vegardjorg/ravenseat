@@ -76,10 +76,10 @@ middle of `merge`, `ravenseat merge <id> --resume` reads which steps are done an
 6. `ravenseat merge <ID>`: merge into the base branch with `merge-track.mjs`, run the quick gates, start the next tasks.
 7. Repeat until `ravenseat state` exits 3 (nothing to do). Owner questions are collected and asked at the end of a
    round, in plain language with a recommendation.
-   **Owner questions never block:** never ask one as a blocking dialog (AskUserQuestion) while anything else can run.
+   **Owner questions never block:** ask in chat, never with AskUserQuestion (a popup only with `ownerQuestions.popup` on).
    Name each in one chat line (id, question, recommendation) and remind at the end of every round; when the owner
    answers freely in the chat, record it with `ravenseat resolve <id> --answer "…" --by owner` (or `--choice <n>`).
-   The dialog (`/ravenseat:decide`) only when the owner asks for it, or when nothing can run without the answer.
+   `/ravenseat:decide` only when the owner asks for it, or when nothing can run without the answer.
    `ravenseat orchestrator pulse` and `ravenseat receive` end with `N waiting on you: <ids>` while owner questions are
    open (the oldest first, at most 10 ids, then a count; the same open questions as the Statistics tab), ready to repeat
    as the reminder. An info line only, so there is no setting.

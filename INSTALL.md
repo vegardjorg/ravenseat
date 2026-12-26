@@ -105,8 +105,14 @@ test below deletes it again; to keep it as your first project instead, run
 
 ## 5. Smoke test
 
+Write this to `scripts/.queue/demo-task.json` with the Write tool (a quoted `--json '...'` breaks in PowerShell and cmd):
+
 ```
-node scripts/orchestrator/ravenseat.mjs add --json '{"id":"EX-1","title":"Demo task","domain":"demo","class":"U","project":"example","feature":"Demo","mission":"Write a one-paragraph note about the repository layout.","value":5,"content_min":60}'
+{"id":"EX-1","title":"Demo task","domain":"demo","class":"U","project":"example","feature":"Demo","mission":"Write a one-paragraph note about the repository layout.","value":5,"content_min":60}
+```
+
+```
+node scripts/orchestrator/ravenseat.mjs add --file scripts/.queue/demo-task.json
 node scripts/orchestrator/ravenseat.mjs show
 node scripts/orchestrator/ravenseat.mjs next
 node scripts/orchestrator/ravenseat.mjs board
@@ -150,6 +156,8 @@ git commit -m "chore: install Ravenseat work queue" -- scripts/orchestrator .cla
 Do not push unless the user asks.
 
 ## 8. Tell the user how to start
+
+Say first: start a new session in the project, so the queue's rules (`CLAUDE.queue.md`) load.
 
 - `/start` to open a session cheaply before pasting a task (it only answers "ready"). For the queue state,
   run `node scripts/orchestrator/ravenseat.mjs show`.

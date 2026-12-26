@@ -465,6 +465,50 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
     expect(log.notes.join(' | ')).toContain(`setup record: plugin ${version()} (scripts/.queue/setup.json)`);
   });
 
+  // ONBOARD-FIX-1: without a record setupBehindLine says nothing, so the automatic upgrade never ran after a plain setup.
+  it('a plain setup records the version too, without a settings value; --dry and a vendored setup record nothing', () => {
+    setupProject({ target, dry: true });
+    setupProject({ target, hooks: true });
+    expect(existsSync(recordFile())).toBe(false);
+    const log = setupProject({ target });
+    const rec = JSON.parse(readFileSync(recordFile(), 'utf8'));
+    expect(rec.pluginVersion).toBe(version());
+    expect(rec).not.toHaveProperty('settings');
+    expect(log.notes.join(' | ')).toContain(`setup record: plugin ${version()} (scripts/.queue/setup.json)`);
+  });
+
+  it('a plain setup keeps an older record: the settings are still from that version, so the upgrade must still run', () => {
+    mkdirSync(dirname(recordFile()), { recursive: true });
+    const old = JSON.stringify({ pluginVersion: '0.0.1', settings: 'local' });
+    writeFileSync(recordFile(), old);
+    setupProject({ target });
+    expect(readFileSync(recordFile(), 'utf8')).toBe(old);
+  });
+
+  // setup --upgrade calls setupProject with update and records last: a record midway would hide an upgrade that then failed.
+  it('update without a record writes none', () => {
+    const log = setupProject({ target, update: true });
+    expect(existsSync(recordFile())).toBe(false);
+    expect(log.notes.join(' | ')).not.toContain('setup record:');
+  });
+
+  it('a new --data-folder gets the record, and --dry names that folder', () => {
+    const note = 'setup record: plugin ' + version() + ' (.ravenseat/data/setup.json)';
+    expect(setupProject({ target, dataFolder: '.ravenseat/data', dry: true }).notes).toContain(note);
+    expect(setupProject({ target, dataFolder: '.ravenseat/data' }).notes).toContain(note);
+    expect(existsSync(join(target, '.ravenseat', 'data', 'setup.json'))).toBe(true);
+  });
+
+  // The copy is committed and nothing expands a plugin variable in it; a plugin path holds the version and the user name.
+  it('the copied CLAUDE.queue.md holds no plugin variable and no plugin path', () => {
+    setupProject({ target });
+    const copy = readFileSync(join(target, 'CLAUDE.queue.md'), 'utf8');
+    // Only plugin variables and plugin paths: a shell example with its own ${VAR} or version folder is fine.
+    expect(copy).not.toMatch(/PLUGIN_ROOT|CLAUDE_PLUGIN_/);
+    expect(copy).not.toMatch(/plugins[\\/]cache|ravenseat[\\/]\d+\.\d+\.\d+/i);
+    expect(copy.split('\\').join('/')).not.toContain(PLUGIN_ROOT.split('\\').join('/'));
+  });
+
   // IN-13 #1: a setup done in the chat (/ravenseat:setup) records itself with `ravenseat setup --record`, which writes
   // setup.json and nothing else: no settings file, no config, no .gitignore, no copies.
   it('--record writes only setup.json with the running version and touches no settings file without a stale status line', () => {
@@ -624,8 +668,7 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
     expect(lines).toContain('ops/keys');
   });
 
-  it('nothing without --settings, with --dry, or in a vendored install (hooks)', () => {
-    setupProject({ target });
+  it('--settings records nothing with --dry or in a vendored install (hooks)', () => {
     setupProject({ target, settings: true, dry: true });
     setupProject({ target, settings: true, hooks: true });
     expect(existsSync(recordFile())).toBe(false);
