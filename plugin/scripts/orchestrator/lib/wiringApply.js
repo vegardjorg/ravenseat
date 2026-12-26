@@ -217,8 +217,8 @@ function guardAsk(id, x, why, { cli = 'ravenseat' } = {}) {
   const exact = !('error' in parseEdit(String(x.full ?? x.text ?? '')));
   const run = `${cli} wiring ${id} ${x.id} ${exact ? '--apply' : '--commit <sha>'} --by owner ${require('./ownedFilesAdd.js').OWNER_SAID}`;
   return (
-    `Ask the owner in chat: "May I make guard change ${x.id} of ${id} in ${x.file} (${shown})? It changes a guard, and it is no plain path fix: ${why}. ` +
-    `Recommend: yes, if the guard stays as strict." After a yes, ${exact ? 'run' : 'make the change on the base branch, commit it, then run'}: ${run}`
+    `Read the change first, and ask only when the guard stays as strict (no code checks that). Ask the owner in chat: "May I make wiring guard change ${x.id} of ${id} in ${x.file} (${shown})? It changes a guard, and it is no plain path fix: ${why}. ` +
+    `Recommend: yes, because I read the change and the guard stays as strict." After a yes, ${exact ? 'run' : 'make the change on the base branch, commit it, then run'}: ${run}`
   );
 }
 

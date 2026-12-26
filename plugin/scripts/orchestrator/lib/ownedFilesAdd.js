@@ -224,11 +224,12 @@ function ownerMergeAsk(id, files, { why, advice, cli = 'ravenseat' }) {
  * OWNER-YES-RUN-1: what `merge` says to do when a guard stop (exit 4) is an intended change. merge-track's own question
  * names the files: when the printed excerpt holds it, this points at it, and when the excerpt cut it, it is printed here.
  * With no question in the output: the general one. Its --allow-guard gets past every guard stop, a protected path too.
+ * No code checks what the diff holds: its advice is the asker's own reading, which afterMerge.mjs orders right before it.
  */
 function guardStopAsk(id, { out, excerpt = [], cli = 'ravenseat' }) {
   const asked = /Ask the owner in chat: .*/.exec(out ?? '')?.[0].trim();
   if (asked) return excerpt.some((l) => l.includes(asked)) ? 'ask the owner the question above.' : asked;
-  return ownerMergeAsk(id, ['the paths above'], { why: 'The merge guard stopped on them.', advice: 'yes, if the diff holds only what the task needs', cli });
+  return ownerMergeAsk(id, ['the paths above'], { why: 'The merge guard stopped on them.', advice: 'yes, because I read the diff and it holds only what the task needs', cli });
 }
 
 /**

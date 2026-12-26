@@ -14,6 +14,7 @@ const A = require('../../../../plugin/scripts/orchestrator/lib/approval/assent.j
 const OC = require('../../../../plugin/scripts/orchestrator/lib/approval/ownerCall.js');
 const SP = require('../../../../plugin/scripts/orchestrator/lib/approval/spend.js');
 const OFA = require('../../../../plugin/scripts/orchestrator/lib/ownedFilesAdd.js');
+const WA = require('../../../../plugin/scripts/orchestrator/lib/wiringApply.js');
 const FI = require('../../../../plugin/scripts/orchestrator/lib/approval/findings.js');
 
 const R = 'raven' + 'seat';
@@ -49,6 +50,7 @@ function chat(...rows: string[]) {
 const QUESTIONS: Record<string, unknown> = {
   'Q-7': { choices: ['Keep', 'Change'], recommendation: 'Keep' },
   'Q-8': { choices: ['Add it', 'No'], actions: { 'Add it': { task: 'T-1', addFiles: [HOOKS] } } },
+  'Q-10': { choices: ['No', 'Add it'], recommendation: 'No', actions: { 'Add it': { task: 'T-1', addFiles: [HOOKS] } } },
   'Q-9': { choices: ['Add it', 'No'], actions: { 'Add it': { task: 'T-2', addFiles: [HOOKS] } } },
 };
 const grant = (id: string, files = HOOKS, said = '') => `${R} edit ${id} --add-files ${files} --by owner${said && ` --owner-said "${said}"`}`;
@@ -257,7 +259,7 @@ describe('a held step prints a question a plain yes answers', () => {
     const [, question, command] = /chat: "(.+)" After a yes, run the command: (.+)$/.exec(text) ?? [];
     const run = command.replace(/<the owner's line, word for word>/, 'ja');
     expect(run).toBe(mergeSaid('T-1', 'ja'));
-    expect(passes(chat(assistant(question), owner('ja')).run(run))).toBe(true);
+    for (const said of ['ja', 'som anbefalt']) expect(passes(chat(assistant(question), owner(said)).run(mergeSaid('T-1', said))), said).toBe(true);
     expect(passes(chat(assistant(question.replace('--allow-guard', 'the flag')), owner('ja')).run(run))).toBe(false);
   });
 
@@ -269,6 +271,39 @@ describe('a held step prints a question a plain yes answers', () => {
     const o = chat(assistant('Q-7: go with the recommendation?'), owner('ja'));
     const noted = (n: number) => (AA.takeOwnerLineNotes(), o.run(`${R} resolve Q-7 --choice ${n} --by owner --owner-said "ja"`), AA.takeOwnerLineNotes().length > 0);
     expect([noted(1), noted(2)]).toEqual([false, true]);
+  });
+
+  it('the guard change question the product prints passes the command it prints (reviewer-gap#3:H1)', () => {
+    const text = WA.guardAsk('T-1', { id: 'W1', file: '.ravenseat/guards.json', text: 'after `a`: `b`' }, 'it adds a guard rule') as string;
+    const [, question, command] = /chat: "(.+)" After a yes, run: (.+)$/.exec(text) ?? [];
+    for (const said of ['ja', 'som anbefalt']) {
+      const o = chat(assistant(question), owner(said));
+      AA.takeOwnerLineNotes();
+      expect(passes(o.run(command.replace(/<the owner's line, word for word>/, said))), said).toBe(true);
+      expect(AA.takeOwnerLineNotes(), said).toEqual([]);
+    }
+  });
+
+  const picks = (asked: string, ...choice: string[]) =>
+    A.choiceAsked({ text: 'ja', asked }, { name: 'resolve', args: ['Q-5', ...choice, '--by', 'owner'] }, { choices: ['Keep', 'Change', 'Change all'], recommendation: 'Keep' });
+  it('a choice given as text is read as resolve reads it, and an unknown one holds (reviewer-security#3:M2)', () => {
+    const go = 'Q-5: go with the recommendation?';
+    expect([picks(go, '--choice', 'keep'), picks(go, '--choice', 'Change'), picks(go, '--choice', 'Other'), picks(go, '--choice', '9')]).toEqual([true, false, false, false]);
+    expect([picks('Q-5: go with choice Change?', '--choice', 'change'), picks('Q-5: go with choice 2?', '--choice', 'Change'), picks('Q-5: go with choice Change all?', '--choice', 'Change')]).toEqual([true, true, false]);
+  });
+  it('--choice=2 is read too, and a second --choice holds', () => {
+    expect([picks('Q-5: go with the recommendation?', '--choice=2'), picks('Q-5: go with choice 2?', '--choice=2'), picks('Q-5: go with choice 2?', '--choice=2', '--choice', '3')]).toEqual([false, true, false]);
+  });
+  it('another question\'s "Rec: 2" names no choice of this one (reviewer#3:L1)', () => {
+    expect(picks('1. Q-5: go with the recommendation?\n2. Q-6: which one?\nRec: 2', '--choice', '2')).toBe(false);
+    expect(picks('1. Q-6: go on?\n2. Q-5: which one?\nRec: 2', '--choice', '2')).toBe(true);
+  });
+  it('a held answer that grants files asks with its choice, and a plain ja to that passes it (reviewer#3:L2)', () => {
+    const command = `${R} resolve Q-10 --choice 2 --by owner --owner-said "ja"`;
+    const q = questionIn(chat(assistant('Done.'), owner('T-9 is fine')).run(command.replace(/"ja"/, '"T-9 is fine"'))?.reason ?? '');
+    expect(q).toBe(`May Q-10 change ${HOOKS} with choice 2?`);
+    expect(passes(chat(assistant(q), owner('ja')).run(command))).toBe(true);
+    expect(passes(chat(assistant(q.replace(' with choice 2', '')), owner('ja')).run(command))).toBe(false);
   });
 
   it('a held resolve names its own choice or answer; a trust setting names all of its call, and a plain yes passes it', () => {

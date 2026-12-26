@@ -868,8 +868,10 @@ function shortAsk(call, ids, files = []) {
   const name = String(call?.name ?? '');
   const flags = allowFlags(call);
   const upper = (s) => `${s.charAt(0).toUpperCase()}${s.slice(1)}`;
+  // An answer that grants files names its choice too: else choiceAsked holds the yes to one that is not recommended.
+  const choice = name === 'resolve' && /^choice /.test(answerShown(call)) ? ` with ${answerShown(call)}` : '';
   const step = files.length
-    ? `May ${what} change ${files.join(', ')}?`
+    ? `May ${what} change ${files.join(', ')}${choice}?`
     : name === 'resolve' || name === 'decide'
       ? `${what}: go with ${answerShown(call)}?`
       : trustCall(call)
