@@ -17,7 +17,7 @@
 //       acceptance       (true) the task or a part folded into it has acceptance criteria. Unlike the
 //                        others it lifts the helper in even while the helper is off, like the drift signal (DR-3, plans/drift-vurdering-2026-11-21.md): the owner
 //                        wrote down what done means, so the MET / NOT MET check runs. reviewer-gap has it on by default.
-//                        On D and D+ the main reviewer answers them, so there it lifts only when that one does not run.
+//                        When the main reviewer runs, it answers them, so this lifts only when that one does not run.
 //     The register is open: a helper is `source: "builtin"` (one of the agents the plugin ships, CATALOG) or
 //     `source: "custom"` (an agent file of the project's own, with `path` and `sha256` of that file). Conditions, the
 //     switch and the measurement are the same for both.
@@ -374,7 +374,6 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
     if (there) there.reasons.push(...reasons.filter((r) => !there.reasons.includes(r)));
     else out.push({ type, fixed: false, reasons, ...(h.source === 'custom' ? { custom: true } : {}) });
   }
-  addCriteriaReviewer(out, o, { config, queue, hashes });
   let needsSecurity = false; // a security path or fix: review.classK off never takes that review away
   // REVIEW-RAISEPATHS-1: narrow security/contract paths or audit/security fixes lift class K/U to reviewer +
   // reviewer-security (avoids broad recoil on plain scripts/ or package.json; tests are excluded). REVIEW-MIX-1: a large
@@ -431,6 +430,8 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
       } else out.push({ type: 'reviewer-gap', fixed: false, drift: true, reasons: [reason] });
     }
   }
+  // After everything that can lift `reviewer` in: when it runs, it answers the acceptance criteria.
+  addCriteriaReviewer(out, o, { config, queue, hashes });
   // review.classK off: a K delivery whose quick gate really ran tests green goes without its reviewers, but never without
   // the ones a signal or a security path asks for. If one of those cannot run, or the diff is unknown, all of them come.
   if (o?.class === 'K' && config?.review?.classK === false && tested && !missingControls.length && diff != null) {
@@ -446,16 +447,17 @@ const noReviewerLine = (tests) => `No reviewer: class K, lint and ${tests} test$
 /**
  * DR-3: acceptance criteria lift a helper with `acceptance` in (reviewer-gap by default, helpers.reviewer-gap.acceptance),
  * also while it is off: the owner opted in per task by writing the criteria, so the cost follows the owner's intent. The
- * criteria of its folded parts count too, the same parts the gap prompt lists. On D and D+ the main reviewer answers them
- * (results.js mainChecksCriteria), so there they start it only when `reviewer` is not on the list. Changes `list` in place;
- * receive asks again after a plugin took the main reviewer off.
+ * criteria of its folded parts count too, the same parts the gap prompt lists. On every class `reviewer` answers them when it
+ * is on the list (results.js mainChecksCriteria), so they start the helper only without it, and one that is there for the
+ * criteria alone goes. Changes `list` in place; receive asks again after a plugin changed it (keepCriteriaAnswered).
  */
 function addCriteriaReviewer(list, o, { config, queue = null, hashes = null }) {
   const { acceptanceList, partCriteria } = require('./doneCheck.js');
   const inParts = partCriteria(o, queue).reduce((n, p) => n + p.list.length, 0);
   const criteria = acceptanceList(o).length + inParts;
   if (!criteria) return;
-  const answered = require('./logic/results.js').mainChecksCriteria(o) && list.some((x) => x.type === 'reviewer');
+  const answered = require('./logic/results.js').mainChecksCriteria(o, list.map((x) => x.type));
+  if (answered) for (let i = list.length - 1; i >= 0; i--) if (list[i].acceptance) list.splice(i, 1);
   const reason = `acceptance: ${criteria} ${criteria === 1 ? 'criterion' : 'criteria'}${inParts ? ` (${inParts} in folded parts)` : ''}`;
   const setup = helperSetup(config, queue, { hashes });
   for (const [type, h] of Object.entries(setup)) {
@@ -465,6 +467,14 @@ function addCriteriaReviewer(list, o, { config, queue = null, hashes = null }) {
       if (!there.reasons.includes(reason)) there.reasons.push(reason);
     } else if (!answered) list.push({ type, fixed: false, acceptance: true, reasons: [reason], ...(h.source === 'custom' ? { custom: true } : {}) });
   }
+}
+
+/**
+ * The criteria after a plugin changed the reviewers: addCriteriaReviewer on its `list`, when Ravenseat's own list
+ * (`standard`) had someone to answer them. With nobody there (review.classK off) the plugin's list stays as it is.
+ */
+function keepCriteriaAnswered(list, standard, o, ctx) {
+  if (standard.some((x) => x.type === 'reviewer' || x.type === 'reviewer-gap' || x.acceptance)) addCriteriaReviewer(list, o, ctx);
 }
 
 /**
@@ -560,7 +570,7 @@ function conditionText(h, config = null) {
   if (h.plan) parts.push('the task has a plan entry');
   if (h.minMissionItems) parts.push(`the mission has ${h.minMissionItems} or more numbered points`);
   // DR-3: the acceptance lift also works while the helper is off, so it is said apart.
-  const also = h.acceptance ? ' Also, even while off: a task with acceptance criteria (on class D and D+ only when the main reviewer does not run).' : '';
+  const also = h.acceptance ? ' Also, even while off: a task with acceptance criteria (only when the main reviewer does not run).' : '';
   if (!parts.length) return also ? `When:${also}` : 'When: no condition set, so it never runs.';
   return `When: ${parts.join(' or ')}.${also}`;
 }
@@ -878,6 +888,7 @@ module.exports = {
   helperReasons,
   reviewersForTask,
   addCriteriaReviewer,
+  keepCriteriaAnswered,
   noReviewerLine,
   allReviewerTypes,
   fixedClasses,

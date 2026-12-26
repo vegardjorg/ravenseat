@@ -66,13 +66,18 @@ describe('reviewPoints', () => {
     expect(R.reviewPoints({ o: { id: 'B' }, type: 'reviewer-gap' })).toEqual({ criteria: 0, checks: 0 });
   });
 
-  it('counts the criteria for the main reviewer on D and D+ only, and for no other reviewer', () => {
+  it('without a reviewer list, counts the criteria for the main reviewer on D and D+ only, and for no other reviewer', () => {
     const points = (cls: string, type: string) => R.reviewPoints({ o: { ...o, class: cls }, type, missionText: mission }).criteria;
     for (const cls of ['D', 'D+']) {
       expect(points(cls, 'reviewer')).toBe(3);
       expect(points(cls, 'reviewer-security')).toBe(0);
     }
     for (const cls of ['K', 'U']) expect(points(cls, 'reviewer')).toBe(0);
+  });
+
+  it('with the list of a delivery, counts them for the main reviewer on every class', () => {
+    for (const cls of ['K', 'U', 'D', 'D+']) expect(R.reviewPoints({ o: { ...o, class: cls }, type: 'reviewer', reviewers: ['reviewer'] }).criteria).toBe(3);
+    expect(R.reviewPoints({ o, type: 'reviewer-docs', reviewers: ['reviewer', 'reviewer-docs'] }).criteria).toBe(0);
   });
 
   it("leaves out the template's own delivery checklist", () => {

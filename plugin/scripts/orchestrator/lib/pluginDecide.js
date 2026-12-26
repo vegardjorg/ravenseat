@@ -503,7 +503,7 @@ function settleChoice(choice, reviewers) {
 /** receive's line for the reviewers the plugin removed and Ravenseat put back, or null. */
 function putBackLine(choice, reviewers) {
   const back = (choice?.removed ?? []).filter((t) => reviewers.includes(t));
-  return back.length ? `Not removed: ${back.join(', ')}. Ravenseat needs it for a file it granted by itself or a test that got worse, whatever the plugin ${cleanName(choice.by)} says.` : null;
+  return back.length ? `Not removed: ${back.join(', ')}. Ravenseat needs it for the acceptance criteria, a file it granted by itself or a test that got worse, whatever the plugin ${cleanName(choice.by)} says.` : null;
 }
 
 /**

@@ -99,6 +99,10 @@ describe('parseFindingLines: a valid line', () => {
     }
   });
   it('the filled example in the contract parses as a valid item', () => {
+    // REVIEW-COST-1: a LOW costs a follow-up task, and a mechanical MEDIUM asks the owner only with the tag.
+    const lines = F.contractLines() as string[];
+    expect(lines.filter((l) => /^A LOW is only for something a user or the next developer will really meet\..*no LOW is a good answer\.$/.test(l))).toHaveLength(1);
+    expect(lines.find((l) => l.startsWith('Owner call: '))).toMatch(/A MEDIUM marked mechanical asks the owner only with the tag\.$/);
     const ex = F.contractLines().find((l: string) => l.startsWith('Example: '));
     const x = one(ex.slice('Example: '.length));
     expect(x).toMatchObject({ code: 'M1', severity: 'M', mark: 'fix-round', class: 'contract-drift', file: 'src/a.js', line: 12 });

@@ -1350,7 +1350,7 @@
           "type": "object",
           "properties": {
             "acceptance": {
-              "description": "Gap review for acceptance criteria. A task with acceptance criteria gets the gap reviewer at receive, even while reviewer-gap is off, with one reason line (\"acceptance: 3 criteria\"). It checks each criterion MET or NOT MET. Off: only the helper's own conditions.",
+              "description": "Gap review for acceptance criteria. A task with acceptance criteria gets the gap reviewer at receive when the main reviewer does not run, even while reviewer-gap is off, with one reason line (\"acceptance: 3 criteria\"). It checks each criterion MET or NOT MET. Off: only the helper's own conditions.",
               "default": true,
               "type": "boolean"
             },

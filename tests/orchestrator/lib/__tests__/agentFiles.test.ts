@@ -149,6 +149,15 @@ describe('the agent files', () => {
     expect(s).toMatch(/never start other agents/i);
   });
 
+  // REVIEW-COST-1: the LOW line of the contract, and no text next to it that asks for more LOW findings than that.
+  it.each(reviewers)('%s has the LOW line of the contract and calls no LOW polish or a nice-to-have', (f) => {
+    const low = require('../../../../plugin/scripts/orchestrator/lib/findingLine.js').contractLines().filter((l: string) => l.startsWith('A LOW is only for'));
+    expect(low).toHaveLength(1);
+    const flat = read(f).replace(/\r?\n\s*/g, ' ');
+    expect(flat.split(low[0])).toHaveLength(2);
+    expect(flat).not.toMatch(/LOW is (?:polish|a nice-to-have)|are LOW at most/);
+  });
+
   // CTX-SLIM-5: a reviewer start (agent file plus generated prompt) carries each contract line once, so a reviewer
   // started by hand still has it from its agent file and a queue start does not pay for it twice.
   it.each(reviewers)('%s gets the finding contract once (agent file plus prompt)', (f) => {

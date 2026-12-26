@@ -69,9 +69,27 @@ describe('gapCriteriaBlock lists the folded parts', () => {
     const without = R.reviewerPrompt(args) as string;
     expect(without).toContain('- A1: host criterion one');
     expect(without).not.toContain('PH.2.1');
-    // On K and U the main reviewer gets no criteria: the gap reviewer has them.
+    // On K and U the main reviewer gets no criteria when the caller gives no reviewer list: the gap reviewer has them.
     for (const cls of ['K', 'U'])
       expect(R.reviewerPrompt({ ...args, o: { ...q.tasks[0], class: cls }, type: 'reviewer', queue: q })).not.toMatch(/PH\.2\.1|A1:/);
+  });
+
+  it('on K and U a main reviewer on the delivery\'s list gets every criterion, folded parts too, and the room to answer them', () => {
+    const R = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js');
+    const q = queue();
+    for (const cls of ['K', 'U']) {
+      const args = { o: { ...q.tasks[0], class: cls }, folder: '/tmp/pkg', classes: [], queue: q };
+      const text = R.reviewerPrompt({ ...args, type: 'reviewer', reviewers: ['reviewer', 'reviewer-security'] }) as string;
+      expect(text).toContain('answer each listed ID (A1, PH.2.1, PH.2.2, PH.3.1, PH.3.D) on its own line');
+      expect(text).toContain('Start the sentence of a NOT MET finding with its ID in brackets');
+      // 1,500 and 5 points of 150, rounded.
+      expect(text).toContain('at most approx. 2,300 characters');
+      expect(R.reviewerPrompt({ ...args, type: 'reviewer-security', reviewers: ['reviewer', 'reviewer-security'] })).not.toContain('A1:');
+      // Both run (a plan started the gap reviewer): both name the ID, for the finding log.
+      expect(R.reviewerPrompt({ ...args, type: 'reviewer-gap', reviewers: ['reviewer', 'reviewer-gap'] })).toContain('with its ID in brackets');
+    }
+    // On D the list decides too: without the main reviewer on it, only the gap reviewer has the criteria.
+    expect(R.mainChecksCriteria({ class: 'D' }, ['reviewer-gap'])).toBe(false);
   });
 
   it('on D and D+ the main reviewer prompt lists every criterion, folded parts too, and asks for a MET line each', () => {

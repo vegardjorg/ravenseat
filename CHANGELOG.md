@@ -52,6 +52,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Agreed work gets guard code, data files in the code folder and test, lint and type configs without asking you; the security reviewer checks each one.
 - A push stops only on something red or unreadable, in every push mode: a full gate that never ran no longer holds it (unless you require a pre-push run), the batch size asks only in push mode threshold, and owner mode still needs your word; `push.ownerAsk`, `push.fullGateAsk` and `push.verdictAsk` are retired and ignored in an old config.
 - A MEDIUM architecture or security-design finding the reviewer marked mechanical no longer asks you before a fix round; a tagged or HIGH one still does.
+- Reviews cost less: when the main reviewer runs, it answers the acceptance criteria on every class and no gap reviewer starts for them, and reviewers leave out small findings nobody will really meet.
 
 ### Hardened
 - `ravenseat setup` with `--apply`, `--undo --apply`, `--settings`, `--claude-md`, `--overwrite`, `--update` or `--upgrade`, and `scripts/install.mjs`, are refused when a Codex or Antigravity session runs them (known gaps: `docs/clients.md`), and turning `clients.hostSetup` on asks for your confirmation.
