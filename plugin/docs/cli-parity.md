@@ -36,7 +36,7 @@ How to read the columns:
 | Flag stuck work for the orchestrator | `ravenseat block <id> other --note "owner: looks stuck, please check"` (same command); `/ravenseat:decide` | no name; the note says owner | `/api/action` `flag-stuck` |
 | Put a task started without an agent back in the queue | `ravenseat set <id> waiting` (same command) | no name | `/api/action` `requeue` |
 | Answer a track's question so it continues | `ravenseat resume <id> --reason context --answer "<text>" --by owner` (same command) | `owner` | `/api/action` `track-answer` |
-| The list itself (read), in the Decisions tab ("Waiting on you" opens it) | `ravenseat decide`, `ravenseat decide --json`, `ravenseat decide --today` | nothing changes | none |
+| The list itself (read), in the Decisions tab (the count on the tab is what waits on you) | `ravenseat decide`, `ravenseat decide --json`, `ravenseat decide --today` | nothing changes | none |
 
 ## Tasks and the queue
 

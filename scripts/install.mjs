@@ -11,12 +11,14 @@
 //      they live in this repo's tests/orchestrator/ (owner 11.12), for anyone who clones the repo.
 //      If a file already exists, it is skipped (with --overwrite it is replaced).
 //   2. Copies the skills (plugin/skills/*, except setup, which is this script's job) to <target>/.claude/skills/ and the
-//      agents (plugin/agents/*) to <target>/.claude/agents/ the same way.
+//      agents (plugin/agents/*) to <target>/.claude/agents/ the same way, and the docs they point to (plugin/docs/) to
+//      <target>/scripts/orchestrator/docs/.
 //   3. The project files, through setup.mjs (the same code /ravenseat:setup runs): queue.config.json, docs/queue/,
 //      CLAUDE.queue.md, .gitignore, and plugin/settings.queue.json merged into <target>/.claude/settings.json, here
 //      WITH the hooks (a plugin brings its own hooks/hooks.json; a vendored install needs them in the settings).
 // The Markdown is written for the plugin: `ravenseat <...>` becomes `node scripts/orchestrator/ravenseat.mjs <...>` and
-// ${CLAUDE_PLUGIN_ROOT}/skills/ becomes .claude/skills/ on the way, as do the paths to the project copies of step 3.
+// ${CLAUDE_PLUGIN_ROOT}/skills/ becomes .claude/skills/ on the way, and the paths to the docs and to the project copies of
+// step 3 follow the same way.
 // --dry shows what would happen, without writing anything. Without it a Codex or Antigravity session is refused: the owner runs it.
 // =============================================================
 import fs from 'node:fs';
@@ -28,6 +30,8 @@ import { copyPairs, ownerTarget, setupProject } from '../plugin/scripts/orchestr
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..');
 const PLUGIN = path.join(REPO, 'plugin');
+// Where the plugin's docs go in the target: beside the scripts, so they never mix with the project's own docs/.
+const DOCS = 'scripts/orchestrator/docs';
 
 const args = process.argv.slice(2);
 const flag = new Set(args.filter((a) => a.startsWith('--')));
@@ -73,16 +77,19 @@ function makeFolder(dir) {
  * The skills, agents and docs are written for the plugin, where `ravenseat` is on PATH and the skills live under
  * ${CLAUDE_PLUGIN_ROOT}. A vendored install has neither: `ravenseat <...>` becomes `node scripts/orchestrator/ravenseat.mjs <...>`
  * (the same entry point) and ${CLAUDE_PLUGIN_ROOT}/skills/ becomes .claude/skills/. CLAUDE.queue.md and the docs setup
- * copies (copyPairs) become the project's copies; the other docs are not installed, so their paths stay as they are.
+ * copies (copyPairs) become the project's copies; the other docs are in DOCS. `<plugin root>` is the skills' other name
+ * for ${CLAUDE_PLUGIN_ROOT}. A bare docs/ path is changed only when the plugin has that doc: the rest are the project's.
  */
 function vendoredCommands(text) {
   const slash = (p) => p.split(path.sep).join('/');
   let out = text
-    .replace(/(?<![\w./-])ravenseat(?= )/g, 'node scripts/orchestrator/ravenseat.mjs')
-    .replace(/\$\{CLAUDE_PLUGIN_ROOT\}\/skills\//g, '.claude/skills/');
+    .replace(/(?<![\w./@-])ravenseat(?= )/g, 'node scripts/orchestrator/ravenseat.mjs')
+    .replace(/(?:\$\{CLAUDE_PLUGIN_ROOT\}|<plugin root>)\/skills\//g, '.claude/skills/');
   for (const [from, to] of copyPairs(TARGET))
     out = out.replaceAll(`\${CLAUDE_PLUGIN_ROOT}/${slash(path.relative(PLUGIN, from))}`, () => slash(path.relative(TARGET, to)));
-  return out;
+  return out
+    .replace(/(?:\$\{CLAUDE_PLUGIN_ROOT\}|<plugin root>)\/docs\//g, `${DOCS}/`)
+    .replace(/(?<![\w./-])docs\/([\w./-]*\w)/g, (all, doc) => (fs.existsSync(path.join(PLUGIN, 'docs', doc)) ? `${DOCS}/${doc}` : all));
 }
 
 /** Copies one file, but respects existing files unless --overwrite. Markdown goes through vendoredCommands. */
@@ -139,6 +146,7 @@ copyFolder(
 }
 copyFolder(path.join(PLUGIN, 'skills'), path.join(TARGET, '.claude', 'skills'), (name) => name === 'setup');
 copyFolder(path.join(PLUGIN, 'agents'), path.join(TARGET, '.claude', 'agents'));
+copyFolder(path.join(PLUGIN, 'docs'), path.join(TARGET, DOCS));
 
 // ---- 3: project files and settings (setup.mjs) ----
 const project = setupProject({
