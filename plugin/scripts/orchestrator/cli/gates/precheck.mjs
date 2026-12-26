@@ -185,7 +185,8 @@ export function packageScripts(dir, base, show = gitShow) {
 }
 
 /**
- * --precheck. Exit 0 green (or nothing to check), 1 red, 3 a check over its time budget, 2 setup error.
+ * --precheck. Exit 0 green (or nothing to check), 1 red, 3 no verdict (a check over its time budget, or the guard tests
+ * stood still: STALLED), 2 setup error.
  * `changed()`: changedFiles of this run; `runShell`, `writeGateLog`, `logRun`: the run's own (gates.mjs);
  * `logCommand(command, r)`: a command's output into the --log file, quoted (in gates.mjs, where a guard test reads it);
  * `readScripts(cwd, base)`: the package.json scripts for the guard test decision (packageScripts; a test passes its own).
@@ -244,15 +245,16 @@ export async function precheckMode({ args, cwd, K, logFile, changed, runShell, w
     guardOnly ? { checks: guardChecks, changed: ch.touched, run: runCommand, root: cwd } : { checks, changed: ch.files, run: runCommand, root: cwd },
   );
   const totalSec = (Date.now() - t0) / 1000;
-  const exit = r.ok ? 0 : r.status === 'TIMEOUT' ? 3 : 1;
-  const ran = r.results.filter((x) => ['GREEN', 'RED', 'TIMEOUT'].includes(x.status));
+  const noVerdict = r.status === 'TIMEOUT' || r.status === 'STALLED';
+  const exit = r.ok ? 0 : noVerdict ? 3 : 1;
+  const ran = r.results.filter((x) => ['GREEN', 'RED', 'TIMEOUT', 'STALLED'].includes(x.status));
   logRun({
     kind: 'precheck',
     ran: ran.map((x) => x.name),
     failed: ran.filter((x) => x.status !== 'GREEN').map((x) => x.name),
     durationSec: totalSec,
     exit,
-    timedOut: r.status === 'TIMEOUT',
+    timedOut: noVerdict, // not completed, as gates.mjs logs a stall
     durations: Object.fromEntries(ran.map((x) => [x.name, x.sec])),
     errors: P.rowErrors(r.results),
     logFiles: precheckRedLogs,

@@ -12,3 +12,4 @@ always: true
 - Unit tests in tests/orchestrator/lib/__tests__: pass the dependency in (fsImpl, a callback), never vi.spyOn, vi.mock or fake timers.
 - Precheck wants: Number.isFinite right after Date.parse, parseJson (lib/stateFile.js) for JSON files, windowsHide: true on spawns.
 - Move a file in plugin/scripts with lib/stateFile.js renameWithRetry, never fs.renameSync.
+- A test that needs a git repo: copyRepo from tests/orchestrator/__tests__/fixtures/gitTemplate.ts, never git init.

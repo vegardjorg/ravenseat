@@ -633,9 +633,9 @@ describe('test:guards: a real step that stands still (GUARDS-STALL-1)', () => {
       let starts = 0;
       const run = (s) => (starts++, runStep(s, { silenceMs: 5000, write: (_, d) => written.push(d) }));
       const code = await runSteps([guardTestsStep(files)], { run, say: (l) => lines.push(l) });
-      // OVERLOAD-RED-1: Node's own reporter writes the red file's last words to the same pipe, sometimes just before that
-      // file's done line (14 of 60 runs). Only that exact text before a done line is taken off; a line that is not there stays missing.
-      const said = written.join('').split(/\r?\n/).map((l) => l.replace(/^no newline(?=test:guards: file done: )/, '')).filter((l) => l.startsWith('test:guards: '));
+      // OVERLOAD-RED-1: Node's own reporter writes the red file's last words, without a newline, to the same pipe, sometimes
+      // just before that file's done line (14 of 60 runs): the line must still start on a line of its own (fileText).
+      const said = written.join('').split(/\r?\n/).filter((l) => l.startsWith('test:guards: '));
       return { code, starts, last: lines.at(-1), has: (what, name) => said.some((l) => l.startsWith(`test:guards: ${what}: `) && l.endsWith(`/${name}.test.mjs`)) };
     }
     const sendsEnd = Number(process.versions.node.split('.')[0]) > 20; // Node 20 gives no end of a file

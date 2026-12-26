@@ -169,7 +169,8 @@ describe('the reporter helpers', () => {
     r.onTestCaseResult(red(a));
     r.onTestModuleEnd(a);
     r.onTestModuleQueued(b);
-    expect(lines).toEqual(['test:guards: file started: tests/a.test.ts', '\ntest:guards: red test in: tests/a.test.ts', 'test:guards: file done: tests/a.test.ts', 'test:guards: file started: tests/b.test.ts']);
+    // Each on a line of its own, also after text without a newline.
+    expect(lines).toEqual(['\ntest:guards: file started: tests/a.test.ts', '\ntest:guards: red test in: tests/a.test.ts', '\ntest:guards: file done: tests/a.test.ts', '\ntest:guards: file started: tests/b.test.ts']);
     expect(lines.map((l) => fileLineOf(l.trim()).what)).toEqual(['started', 'red', 'done', 'started']);
     expect(fileLineOf('test:guards: the register tests started')).toBeNull();
     expect(new TestRunReporter().sayFiles).toBeNull();

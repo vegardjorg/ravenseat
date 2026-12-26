@@ -173,22 +173,35 @@ function planCheck(check, changed) {
 }
 
 /**
- * INSP-110: a passing test (✓ ✔) and a line that says which test file starts or is done are no error lines, though a title
- * or a file name in them can hold "fail". RED_FILE names the file with a red test (scripts/test-run-reporter.mjs fileLine).
+ * INSP-110: a passing test (✓ ✔, "ok 3", "PASS", node --test's ▶ title) and a line that says which test file starts or is
+ * done are no error lines, though a title or a file name in them can hold "fail". A pass line that also holds a fail mark
+ * ("✓ 5 passed ✗ 1 failed") is one. RED_FILE names the file with a red test (scripts/test-run-reporter.mjs fileLine).
  */
-const NO_ERROR = /^\s*[✓✔]|^test:guards: file (?:started|done): /;
+const NO_ERROR = /^\s*(?:[✓✔▶]|ok \d+\b|PASS\b)(?!.*[✗✖×✕])|^test:guards: file (?:started|done): /;
 const RED_FILE = /^test:guards: red test in: /;
 
 /**
+ * Why the guard tests gave no verdict, or null: `npm run test:guards` (scripts/test-phases.mjs runSteps) exits 3 with
+ * `test:guards: STALLED: <why>. No verdict ...` as its last own line when it stood still twice. The same rule as gates.mjs
+ * guardsStall: both must hold (a test can print a copy of the line), else the check is red. Pure.
+ */
+function guardsStall(command, r) {
+  if (r.status !== 3 || r.overflow || !/^npm run (?:-s |--silent )?test:guards$/.test(command.trim())) return null;
+  const last = withoutColors(String(r.out ?? '')).split(/\r?\n/).findLast((l) => l.startsWith('test:guards: '));
+  return /^test:guards: STALLED: (.+?)(?:\. No verdict.*)?$/.exec(last ?? '')?.[1].slice(0, 300) ?? null;
+}
+
+/**
  * The first relevant error lines of a red check: lines that look like an error or a test failure, or point at a
- * file position (file:line); otherwise the last non-empty lines. Colors removed, paths relative to `root`.
+ * file position (file:line), the first file with a red test before them; otherwise the last non-empty lines. Colors
+ * removed, paths relative to `root`. Secrets are redacted in the whole text first, so the cut never leaves half of one.
  * @param {string} text
  * @param {string} [root]
  * @param {number} [max]
  */
 function errorLines(text, root, max = ERROR_LINES) {
   const r = root ? normalizePath(root).replace(/\/$/, '') + '/' : null;
-  const lines = withoutColors(text)
+  const lines = require('./askBundle.js').redact(withoutColors(text)).text
     .split(/\r?\n/)
     .map((l) => (r ? l.split(r).join('').split(r.split('/').join('\\')).join('') : l))
     .map((l) => l.replace(/\s+$/, ''))
@@ -196,12 +209,13 @@ function errorLines(text, root, max = ERROR_LINES) {
   const errorish =
     /error|fail|✗|×|assert|expected|received|cannot find|unexpected|not defined|\b[A-Za-z0-9_./\\-]+\.[a-z]{1,4}[:(]\d+/i;
   const hit = lines.filter((l) => RED_FILE.test(l) || (errorish.test(l) && !NO_ERROR.test(l)));
-  const pick = hit.length ? hit.slice(0, max) : lines.slice(-max);
+  const red = hit.find((l) => RED_FILE.test(l));
+  const pick = hit.length ? (red ? [red, ...hit.filter((l) => l !== red)] : hit).slice(0, max) : lines.slice(-max);
   return pick.map((l) => (l.length > 200 ? `${l.slice(0, 199)}…` : l));
 }
 
 /**
- * Runs the checks in order and stops at the first one that is not green (RED or TIMEOUT); the rest are not run.
+ * Runs the checks in order and stops at the first one that is not green (RED, TIMEOUT, or STALLED: guardsStall); the rest are not run.
  * `run(command, { timeoutMs })` runs one shell command and gives (or resolves to) { status, out, timedOut }; `now()`
  * gives ms.
  * The budget covers the whole check (all its commands, for {file} one per file).
@@ -209,7 +223,7 @@ function errorLines(text, root, max = ERROR_LINES) {
  *   run: (command: string, o: { timeoutMs: number }) => any,
  *   now?: () => number, root?: string }} o
  * NONE (ok) when no check ran: there are none (gates.precheck []) or every one was skipped.
- * @returns {Promise<{ ok: boolean, status: 'GREEN'|'NONE'|'RED'|'TIMEOUT', stoppedAt: string|null, results: object[] }>}
+ * @returns {Promise<{ ok: boolean, status: 'GREEN'|'NONE'|'RED'|'TIMEOUT'|'STALLED', stoppedAt: string|null, results: object[] }>}
  */
 async function runPrecheck({ checks, changed, run, now = Date.now, root }) {
   const results = [];
@@ -240,6 +254,11 @@ async function runPrecheck({ checks, changed, run, now = Date.now, root }) {
             `over its budget of ${check.budgetSec} s and stopped. This is not a code error: run the class's full ` +
             'gate instead, or raise budgetSec (gates.precheckBudgetSec) for the check.',
         };
+        break;
+      }
+      const stall = guardsStall(command, r);
+      if (stall) {
+        result = { ...result, status: 'STALLED', command, exit: r.status, reason: `${stall}; it stopped itself, not completed, not red` };
         break;
       }
       if (r.status !== 0) {
@@ -276,7 +295,7 @@ const LINT_LIKE = /lint|\bbiome\b|\bruff\b|\bgo\s+vet\b|\bclippy\b/i;
 function lintState(checks, results, changed) {
   const codeFiles = changed.filter((f) => matchesAny(f, LINT_CODE_FILES)).length;
   if (codeFiles === 0) return { lint: 'no code', codeFiles };
-  const linted = results.some((x, i) => ['GREEN', 'RED', 'TIMEOUT'].includes(x.status) && LINT_LIKE.test(`${x.name} ${checks[i]?.command ?? ''}`));
+  const linted = results.some((x, i) => ['GREEN', 'RED', 'TIMEOUT', 'STALLED'].includes(x.status) && LINT_LIKE.test(`${x.name} ${checks[i]?.command ?? ''}`));
   return { lint: linted ? 'ran' : 'not run', codeFiles };
 }
 
@@ -292,7 +311,7 @@ function precheckLines(r, { changedCount, base, totalSec }) {
   for (const x of r.results) {
     const head = `${x.name.padEnd(width)} ${x.status}`;
     if (x.status === 'SKIP' || x.status === 'NOT RUN') out.push(`${head} (${x.reason})`);
-    else if (x.status === 'TIMEOUT') out.push(`${head} ${Math.round(x.sec)} s: ${x.reason}`);
+    else if (x.status === 'TIMEOUT' || x.status === 'STALLED') out.push(`${head} ${Math.round(x.sec)} s: ${x.reason}`);
     else out.push(`${head} ${Math.round(x.sec)} s`);
     if (x.status === 'RED') {
       out.push(`  command: ${x.command.length > 200 ? `${x.command.slice(0, 199)}…` : x.command}`);
@@ -327,6 +346,8 @@ function precheckLines(r, { changedCount, base, totalSec }) {
         `receive runs the quick gate.${goneText}`,
     );
   } else if (r.ok) out.push(`PRECHECK GREEN in ${total} s: go on to targeted tests and deliver (receive runs the quick gate).${goneText}`);
+  else if (r.status === 'STALLED')
+    out.push(`PRECHECK STALLED at "${r.stoppedAt}" (${total} s): no verdict, not green and not a failed test: run the precheck again.`);
   else
     out.push(
       `PRECHECK ${r.status} at "${r.stoppedAt}" (${total} s): fix it before the full gate${r.status === 'TIMEOUT' ? ', or run the full gate if the check is only slow' : ''}.`,

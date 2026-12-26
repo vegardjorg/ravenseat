@@ -89,6 +89,11 @@ describe('failuresOf and classify', () => {
     expect(TR.failuresOf('not ok 1 - adds\n  error: \'Expected values to be strictly equal\'\n')[0].name).toBe('adds');
   });
 
+  it('a FAIL line with a project label gives the test name, also when the label has a space in it', () => {
+    for (const label of ['  unit  ', '  my unit  ', ' |my unit| ', ' '])
+      expect(TR.failuresOf(` FAIL ${label}tests/sum.test.ts > sum > adds\nAssertionError: x\n`), label).toEqual([{ name: 'sum > adds', assertion: 'AssertionError: x' }]);
+  });
+
   it('green is green; a load error, the budget and a command that cannot start are not run, never red', () => {
     expect(TR.classify({ status: 0, output: 'ok' })).toEqual({ result: 'green', reason: null, failures: [] });
     const load = TR.classify({ status: 1, output: ' FAIL  tests/sum.test.ts [ tests/sum.test.ts ]\nError: Failed to resolve import "./helper" from "tests/sum.test.ts".' });
