@@ -647,7 +647,7 @@ export function cmdAdd() {
     };
   });
   // The size in one advice per task: too large (split it), no size set, or below the floor (lib/taskSize.js).
-  const sizeLines = require('./lib/taskSize.js').addWarnings(newOnes, { lite: LITE, proposal: Boolean(track), missionOf: (n) => withMissionText(n).mission, ravenseat: CLI });
+  const sizeLines = require('./lib/taskSize.js').addWarnings(newOnes, { lite: LITE, proposal: Boolean(track), addChecks: sc().setup(CONFIG).addChecks, missionOf: (n) => withMissionText(n).mission, ravenseat: CLI });
   if (fragMigrated)
     try {
       fs.writeFileSync(fragMarker, `${fragMigrated}\n`);

@@ -13,7 +13,6 @@
 // =============================================================
 
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -816,11 +815,10 @@ export function startWarningsSaid(task) {
   return Object.hasOwn(all, task.id) && all[task.id]?.start === startKey(task);
 }
 
-/** A fingerprint of what the start checks read (lib/startChecks.js warningLines): the fields and the mission's text. */
+/** lib/startChecks.js startKey, with the mission read from its file when it is one. */
 function startKey(t) {
   const m = t.mission == null ? {} : readMission(t);
-  const parts = [t.title, t.class, t.content_min, t.owned_files, t.reads, t.shared_patch, t.hotspot_patch, t.labels, t.acceptance, t.done_when, t.no_criteria_reason, m.text ?? m.error];
-  return createHash('sha256').update(JSON.stringify(parts.map((x) => x ?? null))).digest('hex').slice(0, 16);
+  return require('./lib/startChecks.js').startKey(t, m.text ?? m.error);
 }
 
 /**

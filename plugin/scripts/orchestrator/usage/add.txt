@@ -5,8 +5,8 @@ node scripts/orchestrator/queue.mjs add "<title>" [--mission "<text or path>"] [
      the title. A title `-` reads the title (first line) and the rest from stdin. Lite only: full mode keeps --file/--json
 node scripts/orchestrator/queue.mjs add --file task.json        (one object, a list, or { "tasks": [...],
                                                                "question": { "<id>": { type, text, ... } } })
-node scripts/orchestrator/queue.mjs add --rules   (the queue rules from the live config: mode, projects, required fields, size and
-     value limits, batch rule; also printed under an add error. A list in one file is checked as a whole: every error in
+node scripts/orchestrator/queue.mjs add --rules   (the queue rules from the live config: mode, projects, required fields, size
+     limits, batch rule; also printed under an add error. A list in one file is checked as a whole: every error in
      one answer, and nothing is written unless all tasks pass)
 node scripts/orchestrator/queue.mjs add --warnings <id>   (the full text of the warnings the add of that task said on one
      line; a task with several warnings gets one line, the files to add first with one edit command)

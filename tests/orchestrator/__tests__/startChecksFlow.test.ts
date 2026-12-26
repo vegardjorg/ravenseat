@@ -122,15 +122,20 @@ describe('the checks before a task starts, at add and start', () => {
 
   it('fill right after add prints none of its warnings again, and prints them when the task has changed since', () => {
     const p = setup();
-    const add = p.run('add', '--json', JSON.stringify([1, 2, 3, 4, 5, 6].map((n) => dTask({ id: `D${n}` }))));
+    const missionFile = path.join(p.repo, 'docs', 'D3.md');
+    fs.mkdirSync(path.dirname(missionFile));
+    fs.writeFileSync(missionFile, 'Change lib/store.js.\n');
+    const add = p.run('add', '--json', JSON.stringify([1, 2, 3, 4, 5, 6].map((n) => dTask({ id: `D${n}`, ...(n === 3 ? { mission: 'docs/D3.md' } : {}) }))));
     expect(add.code, add.error).toBe(0);
     expect(add.out.split('\n').filter((l) => /warning|^NOTE|HINT/i.test(l)), add.out).toHaveLength(6);
     expect(p.run('edit', 'D2', '--json', '{"title":"Another title"}').code).toBe(0);
-    const r = p.run('fill', '--ids', 'D1,D2', '--force', '--scratchpad', p.tmp);
+    fs.writeFileSync(missionFile, 'Change lib/other.js.\n'); // the file only: no edit command sees it
+    const r = p.run('fill', '--ids', 'D1,D2,D3', '--force', '--scratchpad', p.tmp);
     expect(r.code, r.error).toBe(0);
-    expect(p.tasks().slice(0, 2).map((x) => x.status), r.out).toEqual(['running', 'running']);
+    expect(p.tasks().slice(0, 3).map((x) => x.status), r.out).toEqual(['running', 'running', 'running']);
     expect(r.out).not.toContain('WARNING: D1:');
     expect(r.out).toContain('WARNING: D2: class D with no owned_files');
+    expect(r.out).toMatch(/WARNING: D3: the mission names a path the task does not own, share or read: lib\/other\.js/);
   });
 
   it('fill says the start warnings of a task whose add the orchestrator did not read: a proposal, and one the queue writes itself', () => {

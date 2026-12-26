@@ -93,13 +93,13 @@ function sizeCheck(task) {
 }
 
 /** Why the task is too large for one track, as a list of reasons (empty: it is not). No class sizes in lite mode. */
-function tooLargeReasons(task, c, { lite = false, proposal = false, missionOf = (t) => t.mission } = {}) {
+function tooLargeReasons(task, c, { lite = false, proposal = false, addChecks = true, missionOf = (t) => t.mission } = {}) {
   const out = [];
   const max = lite ? undefined : CLASS_MAX[task.class];
   if (max && c.contentMin > max) out.push(`content_min ${c.contentMin}, the class takes up to ${max}`);
   else if (max && c.floor > max) out.push(`about ${c.floor} min by its ${task.class === 'D+' ? '' : 'files and '}lines, the class takes up to ${max}`);
   if (c.split) out.push(`${c.files} owned files, ${SPLIT_AT} or more`);
-  if (!lite && !proposal && task.class === 'K' && !require('./ownershipHints.js').mechanicalAdd(task)) {
+  if (!lite && !proposal && addChecks && task.class === 'K' && !require('./ownershipHints.js').mechanicalAdd(task)) {
     const SC = require('./startChecks.js');
     const text = missionOf(task);
     const points = SC.contentPoints(typeof text === 'string' ? text : '');
@@ -112,17 +112,18 @@ function tooLargeReasons(task, c, { lite = false, proposal = false, missionOf = 
  * The size advice for the tasks of one add, at most one line per task: too large (split it), else a D or D+ without a
  * size, else a content_min below the floor. Never a refusal. External rows (a record, content_min 0 on purpose) are skipped.
  * @param {object[]} tasks
- * @param {{ lite?: boolean, proposal?: boolean, missionOf?: (t: object) => string, ravenseat?: string }} o
+ * @param {{ lite?: boolean, proposal?: boolean, addChecks?: boolean, missionOf?: (t: object) => string, ravenseat?: string }} o
  *   proposal: a track's own proposal, whose missing size and numbered points are for the owner at approval.
+ *   addChecks: the setting planChecks.addChecks; false leaves the numbered points out.
  *   missionOf: the mission as text, for the numbered points (default the field).
  * @returns {string[]}
  */
-function addWarnings(tasks, { lite = false, proposal = false, missionOf, ravenseat = 'ravenseat' } = {}) {
+function addWarnings(tasks, { lite = false, proposal = false, addChecks = true, missionOf, ravenseat = 'ravenseat' } = {}) {
   const out = [];
   for (const t of Array.isArray(tasks) ? tasks : []) {
     if (!t || typeof t !== 'object' || t.status === 'external') continue;
     const c = sizeCheck(t);
-    const large = tooLargeReasons(t, c, { lite, proposal, missionOf });
+    const large = tooLargeReasons(t, c, { lite, proposal, addChecks, missionOf });
     if (large.length) {
       out.push(`WARNING: ${c.id}: too large${t.class ? ` for ${t.class}` : ''} (${large.join(' and ')}). Split it into smaller tasks (with depends_on where the order matters): large tasks take more fix rounds. A hint, not a refusal.`);
       continue;

@@ -1591,8 +1591,21 @@ function addRulesText({ config = {}, projects = {}, ravenseat = 'ravenseat' } = 
 
 /** The head of a line about one task: "WARNING: A-1: ...", "NOTE: A-1 names ...", "INFO not-building: A-1 looks ...". */
 const FOLD_HEAD = /^(WARNING|NOTE|INFO(?: not-building)?|(?:OWNERSHIP|MIRROR) HINT):?\s+/i;
-/** The most characters one warning takes on the folded line. */
+/** The most characters of prose one warning takes on the folded line; what it names (foldFact) is never cut away. */
 const FOLD_MAX = 110;
+/** Does the word name something: a path or file, a task or plan id (PL-12), or a code point (U+202E)? */
+const foldFact = (word) => /[\\/]|\.\w+[),;:]*$|^[("]*[A-Za-z][\w-]*-\w*\d|U\+[0-9A-F]{4}/.test(word);
+
+/** The index of the first `chars` mark that ends a clause (a space follows, outside parentheses), or the text's length. */
+function clauseEnd(text, chars, from = 0) {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '(') depth += 1;
+    else if (text[i] === ')') depth = Math.max(0, depth - 1);
+    else if (i >= from && !depth && chars.includes(text[i]) && (text[i + 1] ?? ' ') === ' ') return i;
+  }
+  return text.length;
+}
 
 /** The added task a warning, note or hint line is about (its id right after the head), or null. */
 function lineTask(line, ids) {
@@ -1602,15 +1615,26 @@ function lineTask(line, ids) {
   return ids.find((id) => rest.startsWith(id) && /^(?::?\s|$)/.test(rest.slice(id.length))) ?? null;
 }
 
-/** What a warning line says, without the head, the task id, the explanation and the fix: its first clause. */
+/**
+ * What a warning line says, without the head, the task's own id, the explanation and the fix: its first clause, and the
+ * rest of its first sentence when that names a path, another task, a code point, or is a list of single names.
+ */
 function shortWarning(line, id) {
   const text = line.replace(FOLD_HEAD, '').replace(/\s+/g, ' ');
   const label = /^INFO not-building/i.test(line) ? 'not-building: ' : ''; // the head is all that says what the hint is
-  const said = (text.startsWith(id) ? text.slice(id.length).replace(/^:?\s*/, '') : text.replace(`${id}: `, '')).trim();
+  const own = text.startsWith(id) ? text.slice(id.length).replace(/^:?\s*/, '') : text;
+  const said = own.replaceAll(` ${id}: `, ' ').replaceAll(`: ${id}; `, ', ').trim();
+  const first = said.slice(0, clauseEnd(said, '.'));
+  const sentence = first.endsWith(`: ${id}`) ? first.slice(0, -id.length - 2) : first;
   // From 12 characters on, so a short label such as "task links: ..." keeps what follows it.
-  const end = said.slice(12).search(/[:;.]\s/);
-  const clause = label + (end < 0 ? said : said.slice(0, end + 12)).replace(/\.$/, '');
-  return clause.length > FOLD_MAX ? `${clause.slice(0, FOLD_MAX - 3)}...` : clause;
+  const end = clauseEnd(sentence, ':;', 12);
+  const rest = sentence.slice(end + 1).trim();
+  const names = rest !== '' && rest.replace(/ \([^()]*\)| and \d+ more$/g, '').split(', ').every((x) => !x.includes(' '));
+  if (names || rest.split(' ').some(foldFact)) return label + sentence;
+  const clause = sentence.slice(0, end);
+  let keep = FOLD_MAX - 3;
+  for (const m of clause.matchAll(/\S+/g)) if (foldFact(m[0]) || m[0].includes(')')) keep = Math.max(keep, m.index + m[0].length);
+  return label + (clause.length > Math.max(keep, FOLD_MAX) ? `${clause.slice(0, keep)}...` : clause);
 }
 
 /**
@@ -1676,9 +1700,19 @@ function foldWarnings(ids, lines, { shared = [], ownedOf = () => [], isProtected
   return { lines: out, full };
 }
 
+/**
+ * A fingerprint of what the start checks read (warningLines): the task's fields and its mission's text. `add` keeps it,
+ * so fill says their warnings again when one of them changed.
+ */
+function startKey(t, missionText) {
+  const parts = [t.title, t.class, t.content_min, t.owned_files, t.reads, t.shared_patch, t.hotspot_patch, t.labels, t.acceptance, t.done_when, t.no_criteria_reason, missionText];
+  return require('node:crypto').createHash('sha256').update(JSON.stringify(parts.map((x) => x ?? null))).digest('hex').slice(0, 16);
+}
+
 module.exports = {
   addRulesText,
   foldWarnings,
+  startKey,
   MAX_NAMED,
   SIZE_NOT_SET,
   MAX_TASK_MIN,

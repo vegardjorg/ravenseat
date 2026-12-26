@@ -1191,7 +1191,7 @@ describe('queue.mjs batch (against a copy of the queue)', () => {
     writeFileSync(file, JSON.stringify([up('VA-7', { batched: true, mission: src })]));
     const added = run(['add', '--file', file]);
     expect(added.code, added.error).toBe(0);
-    expect(added.out).toMatch(/^WARNING: VA-7: \d+ warnings: .*the mission has invisible or control characters;/m);
+    expect(added.out).toMatch(/^WARNING: VA-7: \d+ warnings: .*the mission has invisible or control characters: U\+202E \(bidi, line 3\);/m);
     const full = (id: string) => run(['add', '--warnings', id]).out;
     noChar(full('VA-7'));
     expect(full('VA-7')).toMatch(/^WARNING: VA-7: the mission has invisible or control characters: U\+202E \(bidi, line 3\)\./m);

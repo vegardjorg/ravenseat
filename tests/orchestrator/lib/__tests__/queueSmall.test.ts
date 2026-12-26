@@ -16,9 +16,18 @@ const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic') as {
 type Shared = { ids: string[]; line: (ids: string[]) => string };
 const SC = require('../../../../plugin/scripts/orchestrator/lib/startChecks') as {
   foldWarnings: (ids: string[], lines: string[], o?: { shared?: Shared[]; ownedOf?: (id: string) => string[]; isProtected?: (f: string) => boolean; ravenseat?: string }) => { lines: string[]; full: Record<string, string[]> };
+  startKey: (t: Record<string, unknown>, missionText?: string) => string;
+  missionPathLine: (t: object, paths: string[]) => string | null;
+  ownedPathLines: (t: object, findings: { missing?: { path: string; near?: string }[]; newExists?: string[] }) => string[];
+  sharedOwnerLine: (t: object, tasks: object[]) => string | null;
+  tempPathLine: (t: object) => string | null;
+  ownershipProseLine: (t: object) => string | null;
 };
+const HS = require('../../../../plugin/scripts/orchestrator/lib/helperScan') as { hiddenCharWarning: (id: string, text: string) => string | null };
+const OH = require('../../../../plugin/scripts/orchestrator/lib/ownershipHints') as { hintLines: (t: object, tasks: object[]) => string[] };
+const TL = require('../../../../plugin/scripts/orchestrator/lib/taskLinks') as { warningLine: (rows: object[]) => string | null };
 const S = require('../../../../plugin/scripts/orchestrator/lib/taskSize') as {
-  addWarnings: (tasks: Record<string, unknown>[], o?: { lite?: boolean }) => string[];
+  addWarnings: (tasks: Record<string, unknown>[], o?: { lite?: boolean; proposal?: boolean; addChecks?: boolean; missionOf?: (t: { mission: string }) => string }) => string[];
 };
 const RI = require('../../../../plugin/scripts/orchestrator/lib/reviewItems') as {
   batchTask: (x: { source: Record<string, unknown>; items: unknown[]; id: string; lite: boolean }) => Task;
@@ -111,7 +120,7 @@ describe('foldWarnings: one line per task after an add', () => {
     expect(r.lines).toHaveLength(6);
     expect(r.lines[1]).toBe(
       'WARNING: A-1: 4 warnings: class D with no owned_files; content_min 20 is below the size floor 32 (max of 4 owned files x 8); ' +
-        'files that import run (named in the mission) and the task does not own, read or share; without project (ends up in Sort). ' +
+        'files that import run (named in the mission) and the task does not own, read or share: src/b.js; without project (ends up in Sort). ' +
         'In full: ravenseat add --warnings A-1',
     );
     for (const id of ids) expect(r.full[id]).toEqual([...three(id), project.line([id])]);
@@ -177,6 +186,52 @@ describe('foldWarnings: one line per task after an add', () => {
     expect(SC.foldWarnings(['A'], [more, info]).lines).toEqual([more, info]);
   });
 
+  // What each warning names, which the folded line must keep: paths, other tasks and plans, code points.
+  const deep = 'src/features/orders/components/list/OrderListTableHeader.tsx';
+  const task = (o = {}) => ({ id: 'A', class: 'D', value: 5, owned_files: ['src/a.js', deep], ...o });
+  const kinds: [string, string | null, string[]][] = [
+    ['named paths', SC.missionPathLine(task(), ['lib/store.js', deep, '.github/']), ['lib/store.js', deep, '.github/']],
+    ['owned paths that are missing', SC.ownedPathLines(task(), { missing: [{ path: 'src/a.js' }, { path: deep }] })[0], ['src/a.js', deep]],
+    ['a missing owned path without a folder or ending', SC.ownedPathLines(task(), { missing: [{ path: 'Makefil', near: 'Makefile' }] })[0], ['Makefil (did you mean Makefile?)']],
+    ['a protected file without a folder or ending', 'NOTE: A names protected file(s) it does not own: Dockerfile (recorded as named_protected). No question now: receive asks.', ['Dockerfile']],
+    ['a new file that exists', SC.ownedPathLines(task(), { newExists: [deep] })[0], [deep]],
+    ['shared files', SC.sharedOwnerLine(task(), [{ id: 'B', status: 'waiting', value: 9, owned_files: ['src/a.js', deep] }, { id: 'C-2', status: 'running', owned_files: [deep] }]), ['B (waiting: src/a.js, ' + deep + ')', 'C-2 (running: ' + deep + ')']],
+    ['a temporary path', SC.tempPathLine(task({ mission: 'Read /tmp/notes.md first.' })), ['/tmp/']],
+    ['ownership in the mission', SC.ownershipProseLine(task({ mission: `Owned files: src/b.js, ${deep}x` })), ['src/b.js', `${deep}x`]],
+    ['hidden characters', HS.hiddenCharWarning('A', `a\nb${String.fromCodePoint(0x202e)}c${String.fromCodePoint(0x200b)}`), ['invisible or control characters', 'U+202E (bidi, line 2)', 'U+200B (line 2)']],
+    ['files changed together before', OH.hintLines(task(), ['B', 'C', 'D', 'E'].map((id) => ({ id, status: 'done', changed_files: ['src/a.js', `${deep}x`, 'src/z.js'] })))[0], [`${deep}x`, 'src/z.js']],
+    ['task links', TL.warningLine([{ id: 'A', plan: 'PL-9', problems: [{ kind: 'plan', id: 'PL-9' }, { kind: 'plan', id: 'PL-8' }] }]), ['plan PL-9', 'plan PL-8']],
+    // Built in cli/tasks.mjs and lib/logic/validate.js; the texts as they are there.
+    ['a protected path, owned', `WARNING: A owns the protected path ${deep}, so the merge guard will not stop its changes there. Remove it.`, [deep]],
+    ['a protected path, named', `WARNING: A names the protected path ${deep} without owning it. If the task is to change it, add it with --files (ravenseat edit A --files <files>): the agent will otherwise refuse.`, [deep]],
+    ['protected files, named', `NOTE: A names protected file(s) it does not own: .github/workflows/ci.yml, ${deep} (recorded as named_protected). No question now: receive asks.`, ['.github/workflows/ci.yml', deep]],
+    ['a parked dependency', 'WARNING: A depends on B-1, which waits on the parked task P-2 (through B-1 and C-3, held on the word of the owner) (parked for the release); it cannot start.', ['B-1', 'P-2', 'C-3']],
+    ['a sensitive zone', `NOTE: A is in sensitive zone D-0001 Sign-in (files: ${deep}): session code. A change here is expensive to undo: the plan review covers it.`, ['D-0001', deep]],
+  ];
+  it.each(kinds)('the folded line keeps what the warning names: %s', (_kind, line, facts) => {
+    // The link problems are a line several tasks can share, so it comes in as one.
+    const link = line!.startsWith('WARNING: task links');
+    const other = 'WARNING: A: added without branch: only the queue sets this field.';
+    const r = SC.foldWarnings(['A'], link ? [other] : [line!, other], { shared: link ? [{ ids: ['A'], line: () => line! }] : [] });
+    expect(r.lines).toHaveLength(1);
+    for (const f of facts) expect(r.lines[0]).toContain(f);
+    expect(r.full.A).toContain(line);
+  });
+
+  it('a task without project and feature hears both, without its own id again', () => {
+    const line = (x: string[]) => `WARNING: without project (ends up in Sort): ${x.join(', ')}; without feature: ${x.join(', ')}. Fix with edit-many.`;
+    expect(SC.foldWarnings(['A'], [three('A')[0]], { shared: [{ ids: ['A'], line }] }).lines[0]).toContain('; without project (ends up in Sort), without feature. In full:');
+  });
+
+  it('the key of what add said changes with each field the start checks read, and with the mission text', () => {
+    const t = { id: 'A', title: 'T', class: 'D', content_min: 40, owned_files: ['a.js'], mission: 'm.md' };
+    const key = SC.startKey(t, 'Change a.js.');
+    expect(SC.startKey({ ...t, value: 9, status: 'running' }, 'Change a.js.')).toBe(key);
+    expect(SC.startKey(t, 'Change b.js.')).not.toBe(key);
+    const changed = { title: 'U', class: 'K', content_min: 50, owned_files: ['a.js', 'b.js'], reads: ['c.js'], shared_patch: ['f'], hotspot_patch: ['h.js'], labels: ['x'], acceptance: ['y'], done_when: 'z', no_criteria_reason: 'w' };
+    for (const [field, v] of Object.entries(changed)) expect(SC.startKey({ ...t, [field]: v }, 'Change a.js.'), field).not.toBe(key);
+  });
+
   it('a long warning is cut on the line and whole in the full text', () => {
     const long = `WARNING: A: ${'x'.repeat(300)}`;
     const r = SC.foldWarnings(['A'], [long, three('A')[0]]);
@@ -224,6 +279,23 @@ describe('the size hints give one advice', () => {
     expect(size({ class: 'D', content_min: 40, planned_lines: 900 })[0]).toMatch(/too large for D \(about 90 min by its files and lines, the class takes up to 50\)/);
     const mission = Array.from({ length: 6 }, (_, i) => `${i + 1}. point`).join('\n');
     expect(size({ class: 'K', content_min: 100, mission })).toEqual([expect.stringMatching(/6 numbered content points, over 5/)]);
+    // The points are an add check: planChecks.addChecks false turns them off, and only them.
+    expect(size({ class: 'K', content_min: 100, mission }, { addChecks: false })).toEqual([]);
+    expect(size({ class: 'K', content_min: 170, mission }, { addChecks: false })).toEqual([expect.stringMatching(/too large for K \(content_min 170, the class takes up to 120\)/)]);
+  });
+
+  it('the points are counted in the text missionOf gives, not in the path of the mission file', () => {
+    const points = Array.from({ length: 6 }, (_, i) => `${i + 1}. point`).join('\n');
+    const o = { class: 'K', content_min: 100, mission: 'missions/a.md' };
+    expect(size(o)).toEqual([]);
+    expect(size(o, { missionOf: (t: { mission: string }) => (t.mission === 'missions/a.md' ? points : '') })).toEqual([expect.stringMatching(/6 numbered content points/)]);
+  });
+
+  it("a track's proposal hears its real size, not the points or the missing size, which are for the owner at approval", () => {
+    const mission = Array.from({ length: 6 }, (_, i) => `${i + 1}. point`).join('\n');
+    expect(size({ class: 'K', content_min: 100, mission }, { proposal: true })).toEqual([]);
+    expect(size({ class: 'D' }, { proposal: true })).toEqual([]);
+    expect(size({ class: 'D', content_min: 60 }, { proposal: true })).toEqual([expect.stringMatching(/too large for D \(content_min 60/)]);
   });
 
   it('a D task without a size gets the size line, or the split when its files say so', () => {
