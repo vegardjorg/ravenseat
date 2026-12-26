@@ -12,7 +12,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'path';
 // @ts-expect-error: plain ESM script without types
-import { copyPairs, denyRecordFile, fillConfigFromProject, fillExampleFields,gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, recordSetupVersion, refreshCopies, refreshStatusLine, removeLocalHookDuplicates, removeRetiredHooks, RETIRED_HOOKS, settingsChoice, setupProject, setupRecordFile, syncPermissions } from '../../../plugin/scripts/orchestrator/setup.mjs';
+import { copyPairs, denyRecordFile, fillConfigFromProject, fillExampleFields, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, recordSetupVersion, refreshCopies, refreshStatusLine, removeLocalHookDuplicates, removeRetiredHooks, RETIRED_HOOKS, settingsChoice, setupProject, setupRecordFile, syncPermissions } from '../../../plugin/scripts/orchestrator/setup.mjs';
 import { copyRepo } from './fixtures/gitTemplate';
 import { cleanEnv, cleanEnvNoGit } from './helpers/runNode';
 import * as AW from '../../../plugin/scripts/orchestrator/lib/awayMode';
@@ -1000,6 +1000,11 @@ describe('setup.mjs fillConfigFromProject', () => {
     expect(JSON.parse(fillExampleFields(example, example, dir).text).sharedLinks).toEqual([]);
     const own = JSON.stringify({ ...JSON.parse(example), sharedLinks: ['.venv'] });
     expect(JSON.parse(fillExampleFields(own, example, dir).text).sharedLinks).toEqual(['.venv']);
+    // Only the root's package.json counts: one in a subfolder does not bring the root link back.
+    mkdirSync(join(dir, 'web'));
+    writeFileSync(join(dir, 'web', 'package.json'), '{}');
+    expect(JSON.parse(fillConfigFromProject(example, dir).text).sharedLinks).toEqual([]);
+    expect(JSON.parse(fillExampleFields(example, example, dir).text).sharedLinks).toEqual([]);
     writeFileSync(join(dir, 'package.json'), '{}');
     expect(JSON.parse(fillConfigFromProject(example, dir).text).sharedLinks).toEqual(['node_modules']);
     expect(JSON.parse(fillExampleFields(example, example, dir).text).sharedLinks).toEqual(['node_modules']);

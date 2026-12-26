@@ -349,6 +349,37 @@ describe('add and edit with a mission file that may not be read', () => {
     expect(r.code).toBe(1);
     expect(p.get('E1').mission).toBe('Old text.');
   }, 60_000);
+
+  it('a task stored with such a path before the check: an edit that sends the path along unchanged lands, a new one is refused', () => {
+    const p = project();
+    const stored = outsideFile();
+    seedQueue(p.folder, { projects: {}, tasks: [{ ...p.task('S1', stored), status: 'waiting' }], extra: { limits: {} } });
+    const same = p.run('edit', 'S1', '--json', JSON.stringify({ mission: stored, title: 'Renamed' }));
+    expect(same.code, same.err).toBe(0);
+    expect(p.get('S1')).toMatchObject({ title: 'Renamed', mission: stored });
+    const other = p.run('edit', 'S1', '--json', JSON.stringify({ mission: outsideFile(), title: 'Again' }));
+    expect(other.err).toContain('outside the project');
+    expect(other.code).toBe(1);
+    expect(p.get('S1')).toMatchObject({ title: 'Renamed', mission: stored });
+  }, 60_000);
+
+  it.each(['EACCES', 'EPERM'])('a path the system will not let the queue look at (%s) counts as a file and stops the add', (code) => {
+    const p = project();
+    const locked = path.join(path.dirname(outsideFile()), 'locked.md');
+    // File modes do not lock a file for its owner on Windows or for root, so a preload makes stat fail for this one path.
+    const preload = path.join(p.folder, 'locked-stat.cjs');
+    fs.writeFileSync(
+      preload,
+      "const fs = require('node:fs');\nconst real = fs.statSync;\n" +
+        `fs.statSync = (f, ...rest) => {\n  if (String(f) === ${JSON.stringify(locked)}) throw Object.assign(new Error('locked'), { code: '${code}' });\n` +
+        '  return real(f, ...rest);\n};\n',
+    );
+    const r = spawnSync(process.execPath, ['--require', preload, QUEUE, 'add', '--json', JSON.stringify(p.task('P1', locked))], { encoding: 'utf8', env: p.env });
+    expect(r.stderr).toContain('Nothing added');
+    expect(r.stderr).toContain(locked);
+    expect(r.status).toBe(1);
+    expect(p.tasks()).toEqual([]);
+  }, 60_000);
 });
 
 // ---- The agent's mission build reads the moved file exactly as before ---------------------------------------------
