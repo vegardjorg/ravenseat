@@ -307,6 +307,45 @@ describe('queue-takeover.mjs: a quiet track with a live run (TAKEOVER-LIVE-RUN-1
   }, 60_000);
 });
 
+describe('queue-takeover.mjs: commits git could not count', () => {
+  // e2e-ok: the count is a git call of the script itself, so only the script shows what a failed one gives.
+  it('says so, and never reads them as no commits', () => {
+    const folder = tmp();
+    const repo = path.join(folder, 'repo');
+    copyRepoWithWorktree(repo, path.join(folder, 'tree'), { extraBranch: { name: 'queue/A', files: { 'a.txt': 'a\n' }, message: 'feat: A' } });
+    const long = new Date(Date.now() - 100 * 3_600_000).toISOString();
+    const row = { class: 'K', branch: 'queue/A', depends_on: [], waiting_on: [], owned_files: [] };
+    fs.writeFileSync(
+      path.join(folder, 'queue.json'),
+      JSON.stringify({
+        created: long,
+        limits: {},
+        resolved: [],
+        tasks: [
+          { ...row, id: 'A', title: 'A', status: 'review', started: long },
+          { ...row, id: 'B', title: 'B', status: 'picked', picked_at: long, picked_by: 'x' },
+        ],
+      }),
+    );
+    // The base branch is not there, so rev-list fails for a branch that is.
+    fs.writeFileSync(path.join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'gone' }));
+    const env = cleanGitEnv({
+      QUEUE_FOLDER: folder,
+      QUEUE_CONFIG: path.join(folder, 'queue.config.json'),
+      QUEUE_ROOT: repo,
+      QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+      QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+    });
+    const takeover = (...args: string[]) =>
+      spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue-takeover.mjs'), ...args], { encoding: 'utf8', env, cwd: repo, windowsHide: true }).stdout;
+    const text = takeover();
+    expect(text).toMatch(/^ {2}A .* commits not counted, last .*UNCERTAIN \(review, commits not counted\)$/m);
+    expect(text).toMatch(/^ {2}B .*picked 4 d.* ago, commits not counted$/m);
+    expect(text).not.toContain('OLD (over 72 h');
+  }, 60_000);
+});
+
 /** A reviewer that ended: its row in the time log and its transcript, as the client writes them. */
 function reviewerEnded(folder: string, task: string, agent: string, type: string, time: string, message: string) {
   fs.appendFileSync(

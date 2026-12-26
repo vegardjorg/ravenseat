@@ -2,7 +2,9 @@ node scripts/orchestrator/queue.mjs batch                          (the groups p
                                                                shared files, sum of contentMinutes against the target; "READY
                                                                FOR PACKING" when pack --auto makes a package: from the
                                                                lower target (K 90, D 30, U 45), or under it when only the
-                                                               cap of 6 files is in the way; NOT READY says why)
+                                                               cap of 6 files is in the way; NOT READY says why. Another
+                                                               --max-files can pack other groups; a package can also be
+                                                               the proposal to take a lone task out of the batch queue)
 node scripts/orchestrator/queue.mjs batch pack <id> <id> ... --id <new-id> [--title "..."] [--expect-changed <iso>]
      (one new track: same class, never D+, same open owner question; content_min summed, value/migr_tens max,
       depends_on union minus the parts, ownership/requires/labels union, project/feature shared or the first,

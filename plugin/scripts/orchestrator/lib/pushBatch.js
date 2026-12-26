@@ -519,11 +519,13 @@ function nextStep({ verdict, batch, setup, health = 'unknown', fullGate = 'off',
 /**
  * What stops a push beyond the base and the full gate; push-check and the board give the same texts. In mode "owner" a
  * commit outside the queue stops nothing: nothing is pushed before the owner's word, and it is usually the owner's commit.
- * In mode "threshold" the orchestrator pushes by itself, so it must not take such a commit along unasked.
+ * In mode "threshold" the orchestrator pushes by itself, so it must not take such a commit along unasked. In mode
+ * "per-merge" it waits for a gated merge on top and nobody is asked; `externalWhy` is what it waits for (lib/autoPush.js).
  */
-function blockedTexts({ external = 0, behind = 0, from = 'the remote', to = 'the base', mode = 'threshold', mergeHolds = [] }) {
+function blockedTexts({ external = 0, externalWhy = null, behind = 0, from = 'the remote', to = 'the base', mode = 'threshold', mergeHolds = [] }) {
+  const outside = mode === 'per-merge' ? require('./autoPush.js').externalText(external, externalWhy) : `${external} external commit(s): ask the owner first`;
   return [
-    ...(external && mode !== 'owner' ? [`${external} external commit(s): ask the owner first`] : []),
+    ...(external && mode !== 'owner' ? [outside] : []),
     ...(behind ? [`${from} has ${behind} commit(s) not in ${to}`] : []),
     // SEAM-4: a postGate hold is on the base branch already; nothing is pushed until the owner answers it.
     ...(mergeHolds.length ? [`open merge hold(s) ${mergeHolds.join(', ')}: answer first (ravenseat decide)`] : []),
