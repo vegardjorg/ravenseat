@@ -46,7 +46,8 @@
 // output, and SessionStart with source `compact` is the event for context after a compaction.
 //
 // SessionStart only for the active orchestrator: the cursor <dataFolder>/orchestrator.json must be bound to this session (session_id =
-// session_id, see contextGuard.orchestratorBinding). Other sessions get no queue view (a queue track gets the U5 block below).
+// session_id), or this session made the newest orchestrator call and is bound here (contextGuard.afterCompactBinding,
+// BIND-KEEP-1: after over 2 h idle the next queue command drops the id, and no message has bound it yet). Other sessions get no queue view (a queue track gets the U5 block below).
 // If the orchestrator had gone into wind-down (the emergency brake at 350k), it is lifted for the session regardless of
 // the number of compactions: compaction is the normal way out of wind-down, and queue.mjs next/start/fill must then work again.
 //
@@ -316,7 +317,25 @@ async function main() {
   L = require('./lib/queueLogic.js');
   TL = require('./lib/timeLogRows.js');
   // A subagent track has the orchestrator's session_id plus its own agent id: never bound (V3, P0-6).
-  const bound = clear ? resume.bound : KV.afterCompactBound({ cursor, sessionId, agentId: input.agent?.id ?? null });
+  // BIND-KEEP-1: the session that runs the queue is bound here when the marker lost its id (over 2 h idle, then a command).
+  const binding = clear
+    ? null
+    : KV.afterCompactBinding({
+        cursor,
+        sessionId,
+        agentId: input.agent?.id ?? null,
+        isTrack: () => Boolean(process.env.RAVENSEAT_TASK_ID) || require('./lib/ownerWait.js').inTrackSession(input),
+        readTail: () => require('./lib/trackGuard.js').readTail(input.transcript),
+      });
+  const bound = clear ? resume.bound : binding.bound;
+  if (binding?.changed) {
+    cursor = binding.cursor;
+    try {
+      require('./lib/store/fileBackend.js').writeText(CURSOR, JSON.stringify(cursor, null, 2) + '\n', { mkdir: false });
+    } catch {
+      // error-ignored: the resume text still comes; the next message binds the marker (hook-context.mjs)
+    }
+  }
   // CLEAR-WINDOW-2 (H3): a clear of the bound orchestrator re-binds the cursor to the fresh session at once, so it is the
   // orchestrator now and not only after the next pulse. A failed write leaves the old binding (the next pulse takes over).
   let rebound = false;

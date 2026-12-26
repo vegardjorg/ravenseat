@@ -252,6 +252,44 @@ describe('the session compaction row is a main session row only (COMPACT-ROW-1)'
   }, 120_000);
 });
 
+// BIND-KEEP-1 (its own data folder), the order of 26.12: the orchestrator is idle for over 2 h, its next queue command
+// updates the expired marker (which drops the session id), and the compaction comes before any message. The compaction
+// binds the session again from its own transcript. A session another one replaced, and a subagent, never get the role.
+describe('the orchestrator keeps its role after a long pause and a compaction (BIND-KEEP-1)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bind-keep-'));
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const CURSOR = path.join(dir, 'orchestrator.json');
+  const marker = () => JSON.parse(fs.readFileSync(CURSOR, 'utf8'));
+  const compacted = (session: string, file: string, over: object = {}): string => {
+    const out = run('hook-after-compact.mjs', [], JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact', session_id: session, transcript_path: file, cwd: dir, ...over }), dir);
+    return out ? (JSON.parse(out).hookSpecificOutput?.additionalContext ?? '') : '';
+  };
+
+  it('an expired marker, a queue command and a compaction before any message: the full resume text; not for a subagent or a replaced session', () => {
+    const old = Date.now() - 3 * 3_600_000;
+    fs.writeFileSync(path.join(dir, 'queue.json'), JSON.stringify({ tasks: [], limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 5 }, next_migr: 100 }));
+    fs.writeFileSync(CURSOR, JSON.stringify({ session: 'queue A', updated: new Date(old).toISOString(), event: 'receive T1', session_id: 's1', session_id_time: old }));
+    const s1 = transcript(true); // the tool call is written before the command runs
+    run('queue.mjs', ['orchestrator', 'pulse'], undefined, dir);
+    expect(marker().session_id).toBeUndefined(); // the command dropped the id of the expired marker
+
+    // A subagent shares the session id and the transcript, and takes nothing.
+    expect(compacted('s1', s1, { agent_id: 'a-track-1', agent_type: 'track' })).not.toContain('RESUME NOW');
+    expect(marker().session_id).toBeUndefined();
+
+    const text = compacted('s1', s1);
+    expect(text).toMatch(/^\[hook-after-compact\]/);
+    expect(text).toContain('RESUME NOW');
+    expect(marker()).toMatchObject({ session: 'queue A', session_id: 's1' });
+
+    // Another session takes the marker under its own name; s1 compacts before that session gets its next message.
+    run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue B'], undefined, dir);
+    const taken = fs.readFileSync(CURSOR, 'utf8');
+    expect(compacted('s1', s1)).not.toContain('RESUME NOW');
+    expect(fs.readFileSync(CURSOR, 'utf8')).toBe(taken);
+  }, 120_000);
+});
+
 // COMPACT-INJECT-1 (fourth smoke, its own data folder and a temporary git repo): a track compaction (RAVENSEAT_TASK_ID,
 // an agent id) gets every owned file, the files edited on the branch since head_start (40 shown, then "N more"), the
 // mission and handover.md paths and the re-read rule; a base git cannot read leaves the owned list and still injects.
