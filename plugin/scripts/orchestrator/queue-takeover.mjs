@@ -429,7 +429,7 @@ if (AS_JSON) {
   out.push(
     orchestrator.session
       ? `Orchestrator cursor: "${orchestrator.session}", updated ${age(orchestrator.age_ms)} ago` +
-          `${orchestrator.event ? ` (${orchestrator.event})` : ''} → ${orchestrator.active ? 'ACTIVE' : 'expired (over 2 h)'}`
+          `${orchestrator.event ? ` (${orchestrator.event})` : ''} → ${orchestrator.active ? 'marker is fresh (under 2 h), but takeover cannot see whether that session still runs' : 'expired (over 2 h)'}`
       : 'Orchestrator cursor: none (no orchestrator has checked in with ravenseat orchestrator pulse)',
   );
   out.push(

@@ -13,6 +13,8 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSy
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { createRequire } from 'module';
+import { copyRepoWithOrigin } from '../../__tests__/fixtures/gitTemplate';
+import { cleanEnv } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
@@ -605,6 +607,84 @@ describe('queue.mjs handover, hook-after-compact and statusline.mjs (against a t
     expect(picture.handoverNote?.path).toBe(older);
     expect(out).not.toContain('handover-ongoing.md');
     expect(out).not.toContain('RETIRED-NOTE-TEXT');
+  });
+
+  // TAKEOVER-SMALL-1: what a session that takes over reads (FR-194, FR-195, FR-196). The marks are unit tested in
+  // takeoverSmall1.test.ts; here the real commands print them.
+  const printed = (name: string, args: string[], set: Record<string, string>) =>
+    spawnSync(process.execPath, [script(name), ...args], { cwd: folder, encoding: 'utf8', env: cleanEnv({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, ...set }), windowsHide: true });
+
+  it('FR-194: handover show marks a note whose task is done, also from the archive; a broken queue.json is said', () => {
+    const task = (id: string, status: string) => ({ id, title: id, mission: 'look at it', class: 'U', domain: 'x', status });
+    seedQueue(folder, { tasks: [task('A-1', 'done'), task('C-3', 'waiting')] } as never);
+    writeFileSync(join(folder, 'queue-archive.json'), JSON.stringify({ version: 1, tasks: [{ id: 'B-2', status: 'done', archived_at: '2026-12-01T00:00:00.000Z' }] }));
+    HJ.writeHandover(folder, { version: 1, rules: [], notes: ['A-1 then B-2', 'A-1 before C-3'].map((text) => ({ date: '', text })) });
+    const out = printed('queue.mjs', ['handover', 'show'], {}).stdout;
+    expect(out).toContain('1. [note] A-1 then B-2 [TASKS DONE: A-1, B-2]');
+    expect(out).toContain('2. [note] A-1 before C-3 [open: C-3 (waiting)]');
+    expect(out).toContain('Check that its step is done too, then ravenseat handover drop <n>.');
+    writeFileSync(join(folder, 'queue.json'), '{broken');
+    const lines: string[] = [];
+    HJ.handoverJsonCommand(['show'], { folder, log: (s: string) => lines.push(s) });
+    expect(lines.slice(1)).toEqual(['1. [note] A-1 then B-2', '2. [note] A-1 before C-3', 'queue.json could not be read, so no note says whether its tasks are done.']);
+  });
+
+  it('FR-195: push-check --help and -h print the usage and run nothing (a broken config is not even read)', () => {
+    const config = join(folder, 'queue.config.json');
+    writeFileSync(config, '{broken');
+    const before = readdirSync(folder);
+    for (const args of [['--help'], ['-h'], ['--watch-ci', 'abc', '--help']]) {
+      const r = printed('push-check.mjs', args, { QUEUE_ROOT: folder, QUEUE_CONFIG: config });
+      expect(r.status, args.join(' ')).toBe(0);
+      expect(r.stdout).toContain('Usage: ravenseat push-check');
+      expect(r.stdout + r.stderr).not.toContain('Verdict:');
+    }
+    expect(readdirSync(folder)).toEqual(before);
+  });
+
+  it('FR-195: before the owner word push-check names the next free batch/ branch and no push command; an unread remote says so', () => {
+    const work = join(folder, 'work');
+    copyRepoWithOrigin(work, join(folder, 'remote.git'), { branch: 'main', files: { 'README.md': 'x\n' }, message: 'start' });
+    writeFileSync(join(work, 'a.txt'), 'a\n');
+    const g = (...a: string[]) => execFileSync('git', ['-C', work, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { encoding: 'utf8', env: cleanEnv(), windowsHide: true });
+    g('add', '--', 'a.txt');
+    g('commit', '-q', '-m', 'feat: a');
+    seedQueue(folder, { projects: {} });
+    const config = join(folder, 'queue.config.json');
+    writeFileSync(config, JSON.stringify({ baseBranch: 'main', remote: 'origin', branchPrefix: 'queue/', push: { controlsWarning: false, ciProof: true, ciProofWorkflows: ['CI'] }, gates: { full: ['node -v'] } }));
+    const gh = join(folder, 'gh-none.mjs');
+    writeFileSync(gh, "export default () => ({ code: 0, out: '[]' });\n");
+    const heads = join(folder, 'heads.txt');
+    const day = new Date().toISOString().slice(0, 10);
+    writeFileSync(heads, `${'a'.repeat(40)}\trefs/heads/batch/${day}-2\n`);
+    const set = {
+      QUEUE_ROOT: work, QUEUE_GIT: work, QUEUE_CONFIG: config, QUEUE_TIME_LOG: join(folder, 'times.jsonl'), QUEUE_CI_GH: gh,
+      QUEUE_REMOTE_HEADS: heads, QUEUE_TRANSCRIPTS: join(folder, 'none'),
+    };
+    const text = printed('push-check.mjs', [], set).stdout;
+    expect(text).toContain('Verdict: BLOCKED');
+    expect(text).toContain(`CI proof branch: the next free name is batch/${day}-3 (for information; only the owner's word starts a push).`);
+    expect(text).not.toMatch(/git push|Next: push/);
+    const { batch } = JSON.parse(printed('push-check.mjs', ['--json'], set).stdout) as { batch: Record<string, unknown> };
+    expect(batch.proof_branch).toBe(`batch/${day}-3`);
+    expect(batch.proof_push).toBeUndefined();
+    expect(printed('push-check.mjs', [], { ...set, QUEUE_REMOTE_HEADS: join(folder, 'missing.txt') }).stdout).toContain(
+      'CI proof branch: batch/<day>-<n>; the remote could not be read',
+    );
+  }, 120_000);
+
+  it('FR-196: takeover calls a marker from minutes ago fresh, never ACTIVE: it cannot see the session; over 2 h it is expired', () => {
+    seedQueue(folder);
+    const cursorLine = (minutes: number) => {
+      const updated = new Date(Date.now() - minutes * 60_000).toISOString();
+      writeFileSync(join(folder, 'orchestrator.json'), JSON.stringify({ session: 'old one', updated, event: 'pulse-check' }));
+      return printed('queue-takeover.mjs', [], {}).stdout.split(/\r?\n/).find((l) => l.startsWith('Orchestrator cursor:')) ?? '';
+    };
+    const fresh = cursorLine(4);
+    expect(fresh).toContain('"old one"');
+    expect(fresh).toContain('→ marker is fresh (under 2 h), but takeover cannot see whether that session still runs');
+    expect(fresh).not.toContain('ACTIVE');
+    expect(cursorLine(180)).toContain('→ expired (over 2 h)');
   });
 
   it('statusline.mjs (smoke test with a sample payload): one line, "-" for missing fields, quiet failure', () => {
