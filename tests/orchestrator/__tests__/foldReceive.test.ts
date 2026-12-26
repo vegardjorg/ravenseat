@@ -215,8 +215,11 @@ describe('receive prints the folded parts', () => {
   });
 });
 
-/** A class K task with a label and a criterion that each start a reviewer, a project CI file, and an injected merge step. */
-function classKProject() {
+/**
+ * A class K task with a label and a criterion that each start a reviewer, a project CI file, and an injected merge step.
+ * `base`: the files on develop, `track`: the ones the track commits.
+ */
+function classKProject({ base = { 'README.md': 'start\n' }, track = { 'a.txt': 'a\n' } }: { base?: Record<string, string>; track?: Record<string, string> } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-class-k-'));
   temporary.push(folder);
   const repo = path.join(folder, 'repo');
@@ -233,14 +236,14 @@ function classKProject() {
     QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
     QUEUE_MERGE_RUNNING: path.join(folder, 'runner.mjs'),
   });
-  copyRepo(repo, { branch: 'develop', extraBranch: { name: 'queue/A', files: { 'a.txt': 'a\n' }, message: 'feat: A' } });
+  copyRepo(repo, { branch: 'develop', files: base, extraBranch: { name: 'queue/A', files: track, message: 'feat: A' } });
   execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', path.join(folder, 'wt-A'), 'queue/A'], { env, stdio: 'pipe', windowsHide: true });
   write('scratch/A/track-result.md', `${RES}\n`);
   write('.github/workflows/ci.yml', 'on: push\n');
   const started = '2026-01-01T00:00:00.000Z';
   const task = {
     id: 'A', title: 'Task A', domain: 'd', class: 'K', status: 'running', mission: 'The mission.', value: 5, content_min: 60,
-    depends_on: [], waiting_on: [], owned_files: ['a.txt'], started, branch: 'queue/A', migr_block: null,
+    depends_on: [], waiting_on: [], owned_files: Object.keys(track), started, branch: 'queue/A', migr_block: null,
     scratchpad: path.join(folder, 'scratch'), labels: ['visual'], acceptance: ['a.txt is there'],
   };
   write('queue.json', JSON.stringify({ created: started, limits: {}, next_migr: 3600, resolved: [], tasks: [task] }));
@@ -261,7 +264,7 @@ function classKProject() {
   return {
     /** The quick gate prints `text`; review.classK is off. */
     gatePrints: (text: string) =>
-      write('queue.config.json', JSON.stringify({ baseBranch: 'develop', review: { classK: false }, gates: { quick: [`node -e "console.log('${text}')"`] } })),
+      write('queue.config.json', JSON.stringify({ baseBranch: 'develop', review: { classK: false }, tests: { runFiles: 'node {files}' }, gates: { quick: [`node -e "console.log('${text}')"`] } })),
     run: (...args: string[]) => {
       const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], { encoding: 'utf8', env, cwd: folder, windowsHide: true });
       return { code: r.status, all: `${r.stdout ?? ''}${r.stderr ?? ''}` };
@@ -290,5 +293,19 @@ describe('review.classK off, through receive and merge', () => {
     const m = p.run('merge', 'A', '--without-fill');
     expect(m.code, m.all).toBe(0);
     expect(p.task()).toMatchObject({ status: 'done', verification: { status: 'verified', checks: ['quick gates'] } });
+  });
+
+  it('an old test that fails on the new code still brings reviewer-tests, and receive does not say there is no reviewer', () => {
+    const old = (n: number) => `require('node:assert').strictEqual(require('./value.cjs'), ${n});\n`;
+    const p = classKProject({
+      base: { 'value.cjs': 'module.exports = 1;\n', 'value.test.cjs': old(1) },
+      track: { 'value.cjs': 'module.exports = 2;\n', 'value.test.cjs': old(2) },
+    });
+    p.gatePrints('Tests  3 passed (3)');
+    const r = p.run('receive', 'A');
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toContain('WARNING regression A');
+    expect(p.task().review_reviewers).toEqual(['reviewer-tests']);
+    expect(r.all).not.toContain('No reviewer:');
   });
 });

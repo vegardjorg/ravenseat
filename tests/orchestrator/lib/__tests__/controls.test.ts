@@ -335,6 +335,13 @@ describe('class K without reviewers (review.classK off)', () => {
     const own = { review: { classK: false, signals: { auth: { reviewer: 'mine' } } }, helpers: { mine: { source: 'custom', path: 'mine.md' } } };
     expect(types({ class: 'K', labels: ['visual'] }, own, { changedPaths: ['src/Login.tsx'], diff: AUTH })).toEqual(['reviewer-design']);
   });
+  it('a security path or an audit fix whose reviewer-security cannot run leaves the others: as before', () => {
+    // An agent file of the project under that name, not approved, is never chosen.
+    const own = { ...off, helpers: { 'reviewer-security': { source: 'custom', path: 'own.md' } } };
+    const others = ['reviewer-design', 'reviewer'];
+    expect(types({ class: 'K', labels: ['visual'] }, own, { changedPaths: ['src/auth/session.ts'] })).toEqual(others);
+    expect(types({ class: 'K', labels: ['visual', 'security'] }, own)).toEqual(others);
+  });
   it('the other classes are never touched', () => {
     for (const cls of ['U', 'D', 'D+']) expect(types({ class: cls }, off)).toEqual(types({ class: cls }, {}));
   });
