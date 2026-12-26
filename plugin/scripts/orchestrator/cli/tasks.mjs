@@ -30,7 +30,7 @@ import {
 import { highestMigr, logTime } from './tracks.mjs';
 import { configSavedLine, guardWeakening, logWeakened } from './settings.mjs';
 import { linkProblems, linkProblemsJson, linkWarningLine, printLinkWarning } from './taskLinksCheck.mjs';
-import { rememberAdd, warningsAtAdd } from './taskEdit.mjs';
+import { missionFileRefused, rememberAdd, warningsAtAdd } from './taskEdit.mjs';
 import { notBuildingLines } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
 import { callerHints, expandOwnedGlobs, newPathsThatExist, ownTestFiles, takenIdHints } from './add.mjs';
@@ -402,6 +402,12 @@ export function cmdAdd() {
   const planArg = a.includes('--plan') ? val('--plan') : null;
   if (a.includes('--plan') && (!planArg || planArg.startsWith('--')))
     die('--plan requires a plan entry id (ravenseat plan show)');
+  // A mission that is a file the queue may not read stops the add: the path would be all the agent gets.
+  const refusedFiles = newOnes.flatMap((n) => {
+    const why = missionFileRefused(n?.mission);
+    return why ? [`${n.id ?? n.title ?? '(without id)'}: ${why}`] : [];
+  });
+  if (refusedFiles.length) refuse(`Nothing added:\n  ${refusedFiles.join('\n  ')}`, read().projects);
   // OWN-3: a glob in owned_files becomes the exact tracked paths; a glob that matches nothing refuses the whole add.
   const ownedGlobs = expandOwnedGlobs(newOnes);
   if (ownedGlobs.errors.length) refuse(`Nothing added:\n  ${ownedGlobs.errors.join('\n  ')}`, read().projects);

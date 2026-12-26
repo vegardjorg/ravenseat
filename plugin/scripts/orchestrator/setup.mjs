@@ -704,6 +704,9 @@ export function setupTips(target, o = {}) {
   return OI.tipLines(give);
 }
 
+/** Without a package.json there is no node_modules to link into the worktrees, so setup writes sharedLinks []. */
+const hasPackageJson = (target) => fs.existsSync(path.join(target, 'package.json'));
+
 /**
  * The example config with the project's current branch as baseBranch and the checks its files show as gates (the same
  * detector as ravenseat kickstart). Edits the text, so the comments in the example stay. No checks found: empty lists, and a
@@ -740,6 +743,7 @@ export function fillConfigFromProject(text, target) {
   out = setJsonValue(out, 'architectureRules', []);
   out = setJsonValue(out, 'areas', []);
   out = setJsonValue(out, 'projectAreaSuggestion', {});
+  if (!hasPackageJson(target)) out = setJsonValue(out, 'sharedLinks', []);
   return { text: out, notes };
 }
 
@@ -821,6 +825,10 @@ export function fillExampleFields(text, exampleText, target) {
   if (same(own.architectureRules, ex.architectureRules)) {
     out = setJsonValue(out, 'architectureRules', []);
     fields.push('architectureRules');
+  }
+  if (same(own.sharedLinks, ex.sharedLinks) && !hasPackageJson(target)) {
+    out = setJsonValue(out, 'sharedLinks', []);
+    fields.push('sharedLinks');
   }
   const notes = fields.length
     ? [`queue.config.json: still on the example values, filled in: ${fields.join(', ')} (the rest is kept; check them, and ask the owner for the areas)`]

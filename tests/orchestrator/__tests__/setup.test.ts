@@ -12,7 +12,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'path';
 // @ts-expect-error: plain ESM script without types
-import { copyPairs, denyRecordFile, fillConfigFromProject, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, recordSetupVersion, refreshCopies, refreshStatusLine, removeLocalHookDuplicates, removeRetiredHooks, RETIRED_HOOKS, settingsChoice, setupProject, setupRecordFile, syncPermissions } from '../../../plugin/scripts/orchestrator/setup.mjs';
+import { copyPairs, denyRecordFile, fillConfigFromProject, fillExampleFields,gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, recordSetupVersion, refreshCopies, refreshStatusLine, removeLocalHookDuplicates, removeRetiredHooks, RETIRED_HOOKS, settingsChoice, setupProject, setupRecordFile, syncPermissions } from '../../../plugin/scripts/orchestrator/setup.mjs';
 import { copyRepo } from './fixtures/gitTemplate';
 import { cleanEnv, cleanEnvNoGit } from './helpers/runNode';
 import * as AW from '../../../plugin/scripts/orchestrator/lib/awayMode';
@@ -987,6 +987,22 @@ describe('setup.mjs fillConfigFromProject', () => {
     expect(c.architectureRules).toEqual([]);
     expect(c.areas).toEqual([]);
     expect(c.projectAreaSuggestion).toEqual({});
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('a Python project gets no node_modules link and a ruff gate that changes no files; a Node project keeps the link', () => {
+    const dir = fresh('main');
+    writeFileSync(join(dir, 'pyproject.toml'), '[tool.ruff]\nfix = true\n[tool.pytest.ini_options]\n');
+    const c = JSON.parse(fillConfigFromProject(example, dir).text);
+    expect(c.sharedLinks).toEqual([]);
+    expect(c.gates.quick).toEqual(['ruff check --no-fix .', 'pytest']);
+    // A config copied by hand from the example gets the same; a list the owner changed is kept.
+    expect(JSON.parse(fillExampleFields(example, example, dir).text).sharedLinks).toEqual([]);
+    const own = JSON.stringify({ ...JSON.parse(example), sharedLinks: ['.venv'] });
+    expect(JSON.parse(fillExampleFields(own, example, dir).text).sharedLinks).toEqual(['.venv']);
+    writeFileSync(join(dir, 'package.json'), '{}');
+    expect(JSON.parse(fillConfigFromProject(example, dir).text).sharedLinks).toEqual(['node_modules']);
+    expect(JSON.parse(fillExampleFields(example, example, dir).text).sharedLinks).toEqual(['node_modules']);
     rmSync(dir, { recursive: true, force: true });
   });
 

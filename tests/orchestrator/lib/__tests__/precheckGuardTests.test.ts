@@ -198,7 +198,7 @@ describe('WEEKEND-REVIEW-1 (G4): a tool only in the project\'s venv is not on PA
     const bin = temp();
     tool(bin);
     process.env.PATH = bin;
-    expect((await run(cwd)).ran).toEqual(['ruff check "app.py"']);
+    expect((await run(cwd)).ran).toEqual(['ruff check --no-fix "app.py"']);
   });
 });
 

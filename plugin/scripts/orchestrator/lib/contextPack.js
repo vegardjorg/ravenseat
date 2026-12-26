@@ -587,6 +587,7 @@ function runCommand(tests, runner, runFiles = null) {
   const files = tests.join(' ');
   if (runFiles) return runFiles.replace('{files}', files);
   if (!runner) return null;
+  if (/\bpytest$/.test(runner) && !tests.every((t) => t.endsWith('.py'))) return null; // pytest runs Python files only
   if (runner === 'jest') return `npx jest ${files}`;
   if (runner === 'vitest') return `npx vitest run ${files}`;
   return `${runner} ${files}`;
@@ -1305,7 +1306,27 @@ async function loadScanner(file) {
   }
 }
 
-/** The project's test runner from package.json: 'vitest', 'jest' or null. */
+/**
+ * The project's pytest command as setup finds it (lib/fixTests.js suggestCommand, then lib/kickstart.js, which also
+ * takes a tests folder), with its uv or poetry prefix, or null.
+ */
+function pytestRunner(root) {
+  const fsLike = {
+    exists: (f) => fs.existsSync(path.join(root, f)),
+    read: (f) => {
+      try {
+        return fs.readFileSync(path.join(root, f), 'utf8');
+      } catch {
+        return null; // error-ignored: a file that is not there shows no pytest
+      }
+    },
+  };
+  const form = require('./fixTests.js').suggestCommand(fsLike) ?? '';
+  const own = /^(.*\bpytest) \{files\}$/.exec(form)?.[1];
+  return own ?? require('./kickstart.js').detectChecks(fsLike).checks.find((c) => /(?:^|\s)pytest$/.test(c.command))?.command ?? null;
+}
+
+/** The project's test runner: 'vitest' or 'jest' from package.json, else its pytest command, else null. */
 function detectRunner(root) {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -1313,9 +1334,9 @@ function detectRunner(root) {
     if (deps.vitest) return 'vitest';
     if (deps.jest) return 'jest';
   } catch {
-    // error-ignored: no package.json means an unknown runner: the pack shows the test files, no guessed command
+    // error-ignored: no package.json: pytest is looked for below, else the pack shows the test files, no guessed command
   }
-  return null;
+  return pytestRunner(root);
 }
 
 /**

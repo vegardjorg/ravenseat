@@ -32,8 +32,12 @@ describe('detectChecks', () => {
   });
   it('reads Python tools, run through uv or poetry when the lockfile shows it', () => {
     const toml = '[tool.ruff]\nline-length = 100\n[tool.mypy]\nstrict = true\n';
-    expect(commands({ 'pyproject.toml': toml, tests: '' })).toEqual(['mypy .', 'ruff check .', 'pytest']);
-    expect(commands({ 'pyproject.toml': toml, 'uv.lock': '' })).toEqual(['uv run mypy .', 'uv run ruff check .']);
+    expect(commands({ 'pyproject.toml': toml, tests: '' })).toEqual(['mypy .', 'ruff check --no-fix .', 'pytest']);
+    expect(commands({ 'pyproject.toml': toml, 'uv.lock': '' })).toEqual(['uv run mypy .', 'uv run ruff check --no-fix .']);
+  });
+  it('a project whose ruff config has fix = true gets a lint gate that changes no files', () => {
+    const lists = K.gateLists(K.detectChecks(repo({ 'pyproject.toml': '[tool.ruff]\nfix = true\n' })).checks);
+    expect(lists).toEqual({ quick: ['ruff check --no-fix .'], full: ['ruff check --no-fix .'] });
   });
   it('an unknown stack gives nothing, not a guess', () => {
     expect(K.detectChecks(repo({ 'build.zig': '' }))).toEqual({ stacks: [], checks: [] });
