@@ -12,10 +12,10 @@ const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall, ownerLineKe
 const { groupsOf } = require('./setup.js');
 const { CHAT_PATH_NOTE } = require('./awayBridge.js');
 const { callIds, readingCovers, lineNamesCall, assentNamesCall, applyFileIds, readApplyFile, unnamedFileIds } = require('./ownerLine.js');
-const { assentMode, ASSENT_KEEP_MS, ASSENT_WORDS,looseAssentNamesCall, lineMode } = require('./assent.js');
-const { grantText, GRANT_TOKEN, ALWAYS_RULES, QUEUE_WORK_TOKEN, queueWorkNote, coveringGroup, answerGroup, keptRule, trustCall, unsafeNeighbour, bulkDecideBlocked, recommendedOwnerCall, grantDialogOn, GRANT_DIALOG_NOTE } = require('./grants.js');
+const { assentMode, ASSENT_KEEP_MS, ASSENT_WORDS, looseAssentNamesCall, answerLines, yesCovers, lineMode } = require('./assent.js');
+const { grantText, GRANT_TOKEN, ALWAYS_RULES, QUEUE_WORK_TOKEN, queueWorkNote, coveringGroup, answerGroup, keptRule, trustCall, unsafeNeighbour, bulkDecideBlocked, recommendedOwnerCall, grantDialogOn, GRANT_DIALOG_NOTE, grantFiles } = require('./grants.js');
 const { bareOwnerLine, callKey, variantKey, ownerLineFrom, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny, ownerFlagLineDeny } = require('./ownerCall.js');
-const { ownerLineLateDeny, ownerLineIdsDeny, answerIds, lateQuestions, spendKeys, spendAll, keysSpentWhy, wordGrant, wordGrantDeny, quotesPart, sameOwnerLine } = require('./ownerCall.js');
+const { ownerLineLateDeny, ownerLineIdsDeny, answerIds, lateQuestions, spendKeys, spendAll, keysSpentWhy, wordGrant, wordGrantDeny, quotesPart, sameOwnerLine, SPENT } = require('./ownerCall.js');
 const { quoteFolded, readyReading, readyStep, saidNeedsSingleQuotes, SINGLE_QUOTES_WHY, SINGLE_QUOTES_FIX } = require('./ownerCall.js');
 const { ownerLineNote, callShown } = require('./lineNotes.js');
 const { autoSaidRecord, unverifiedSaidRecord, chatApplied } = require('./spend.js');
@@ -843,6 +843,43 @@ function ownerLineOldNote(call, at, now) {
   );
 }
 
+/** The files a call grants: an edit or add by its flags, else `files` (the protected files of a FILE GRANT question). */
+function filesOf(call, files = []) {
+  const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+  return grantFiles(String(call?.name ?? ''), args) ?? files;
+}
+
+/**
+ * OWNER-ASK-FIX-1 (owner 26.12: short questions, a plain yes): the question to put in the chat for a held call. It names
+ * the task, the files and the step, so the owner's plain yes passes the call (assent.js yesCovers).
+ */
+function shortAsk(call, ids, files = []) {
+  const what = ids.length ? ids.join(' and ') : 'this';
+  const name = String(call?.name ?? '');
+  const flags = [...new Set((call?.args ?? []).map(String).filter((x) => x.startsWith('--allow-')).map((x) => x.split('=')[0]))];
+  const step = files.length
+    ? `May ${what} change ${files.join(', ')}?`
+    : name === 'resolve' || name === 'decide'
+      ? `${what}: go with the recommendation?`
+      : `${name.charAt(0).toUpperCase()}${name.slice(1)} ${what}${flags.length ? ` with ${flags.join(' ')}` : ''}?`;
+  return `ask the owner in chat: "${step}" (a plain yes or "ja" is enough)`;
+}
+
+/**
+ * OWNER-ASK-FIX-1: the deny for a file grant or a merge override whose owner line already gave its one pass (the only
+ * calls a spent line stops): one sentence and the short question. A spend that could not be recorded keeps its own text.
+ */
+function spentDeny(entries, line) {
+  if (entries.some((e) => e.why !== SPENT)) return ownerLineSpentDeny(entries, line);
+  const asks = entries.map(({ call, ids, files }) => shortAsk(call, ids.map((id) => id.toUpperCase()), files));
+  // refusal: owner-line-one-pass
+  return {
+    decision: 'deny',
+    rule: 'owner-line-one-pass',
+    reason: `OWNER LINE: this owner line already gave its one pass to this step, so the call did not run and no dialog was raised. If it must run again, ${[...new Set(asks)].join('; ')}.`,
+  };
+}
+
 /**
  * DIALOG-ZERO-1 (owner 18.12, "no dialogs"): what an owner call that asks with approvals.ask off lacks for a pass on the
  * owner's line, first in the ask's reason, so the no-dialog deny NO-DIALOG-1 makes of it (lib/noDialog.js held, the
@@ -853,7 +890,7 @@ function ownerLineOldNote(call, at, now) {
  * read), 'unnamed' (names: the ids of the bound file no line or reading names), 'verb'. SHORT-YES-ANY-1: line, the owner
  * line it quotes, gives 'unnamed' and 'unconfirmed' a ready --reading (readyStep). Never throws.
  */
-function ownerMissingText(call, why, names = [], line = null) {
+function ownerMissingText(call, why, names = [], line = null, files = []) {
   let ids = [];
   try {
     const c = callIds(call);
@@ -864,10 +901,22 @@ function ownerMissingText(call, why, names = [], line = null) {
   const shown = callShown(call);
   const what = ids.length ? ids.join(', ') : 'what it acts on';
   const ready = readyStep(call, line);
+  const ask = shortAsk(call, ids, files);
+  // PL-FINDING-346: a held grant prints the whole call with a --reading that names its ids and its files, so it passes as
+  // printed. A long line or word a shell may change is left for the caller to quote.
+  let grantReady = '';
+  if (ready && ids.length && files.length) {
+    const flag = `--reading "${ids.map((id) => `${id}: yes`).join(', ')}, files ${files.join(', ')}"`;
+    const said = quoteFolded(ownerLineKey(line?.text));
+    const words = splitSaid((call?.args ?? []).map(String)).args.map(String);
+    const plain = said.length <= 120 && !/["`$\\%]|^@/.test(said) && words.every((w) => /^[\w./,:=@-]+$/.test(w));
+    const run = plain ? `run ${NAMES.CLI_NAME} ${[call.name, ...words].join(' ')} ${OWNER_SAID_FLAG} "${said}" ${flag}` : `add ${flag}`;
+    grantReady = `only if the owner's line says yes to this call, ${run}. Else `;
+  }
   const fix = {
     alone: `run the owner call alone on its own line: ${[...new Set(names)].join(', ') || 'a queue call'} beside it is not known safe`,
     noline: `no owner chat line is known: ask the owner in chat, then run it with --owner-said "<their line, word for word>"`,
-    old: "the owner's newest chat line is over 30 minutes old: ask the owner in chat for a fresh line that names it",
+    old: `the owner's newest chat line is over 30 minutes old: ${ask}`,
     trust: `no owner line of the last 30 minutes names it, and a trust-setting call passes only on the owner's own line that names it (never on --reading)`,
     file: names[0],
     quote: "its --owner-said is not one of the owner's whole chat lines of the last 30 minutes: quote the line word for word, all of it",
@@ -876,10 +925,10 @@ function ownerMissingText(call, why, names = [], line = null) {
     ids: 'the guard cannot read which questions it answers: give them as one literal list, --ids "Q-1,Q-2"',
     unnamed: `neither the owner's line nor a --reading names ${names.join(', ')}: ${ready ?? `add --reading "${names.map((id) => `${id}: <choice>`).join(', ')}"`}`,
     verb: `the owner's line has another command word beside the ids: add --reading "${ids.map((id) => `${id}: <choice>`).join(', ')}"`,
-    spent: "the owner's line already gave its one pass: ask the owner in chat for a new line",
+    spent: `the owner's line already gave its one pass: ${ask}`,
     byhand: 'it is no call an owner line can pass: the owner runs it in their own terminal',
-    grant: `it grants a protected file, and no owner line of the last 30 minutes names ${what} and every file it grants: ask the owner for a line that names them`,
-    unconfirmed: `no owner line of the last 30 minutes names ${what}, and its --reading does not cover it: ${ready ? `${ready}. Else` : `add --reading "<ID>: <choice> because '<the owner's words>'" or`} ask the owner for a line that names ${what}`,
+    grant: `it grants a protected file, and no owner line of the last 30 minutes names ${what} and every file it grants: ${grantReady}${ask}`,
+    unconfirmed: `no owner line of the last 30 minutes names ${what}, and its --reading does not cover it: ${ready ? `${ready}. Else` : `add --reading "<ID>: <choice> because '<the owner's words>'" or`} ${ask}`,
   }[why];
   return `OWNER LINE: the guard cannot confirm ${shown} on the owner's chat line: ${fix}.`;
 }
@@ -1161,7 +1210,9 @@ function findingOf(
       // LOCK-GUARD-1 (item 2): a line that names the call, or the call's --reading, passes on ANY owner line of the last
       // 30 minutes (the newest, then the older ones ownerAnswerOf keeps), in either assent mode: a later "ok" or a
       // follow-up question does not make it stale. The model states its reading; the owner's words are logged with it.
-      const cands = newest ? [newest, ...(newest.loose?.earlier ?? []).map(asLine)] : [];
+      // OWNER-ASK-FIX-1 (FR-216): a several-line answer counts per line, so one whole line of it is a quote of the owner too.
+      const whole = newest ? [newest, ...(newest.loose?.earlier ?? []).map(asLine)] : [];
+      const cands = whole.flatMap((x) => [x, ...answerLines(x.text).map((text) => ({ text, key: x.key, ...(Number.isFinite(x.at) ? { at: x.at } : {}) }))]);
       // OWNER-LINE-PLAIN-1 r2: the owner line the --owner-said quotes whole, else a fresh one it quotes only a part of.
       const raw = hasSaid ? splitSaid((call.args ?? []).map(String)).raw : null;
       const quotedLine = cands.find((x) => sameOwnerLine(raw, x.text)) ?? null;
@@ -1189,6 +1240,17 @@ function findingOf(
         matches = recordedOwnerAnswer(cur, o, line.text, protectedPaths, grantDialog);
         // LANG-WORDS-1: no older line for a bare assent: every older line has a newer owner message after it.
       }
+      // OWNER-ASK-FIX-1 (owner 26.12): a short yes covers each question just asked once, a file grant whose question named
+      // the task and the file too (yesCovers). Every hold below stands (old, late, unread, mixed); a bulk answer file never.
+      const answered = ownerCall ? answerIds(call, decideList) : null;
+      const yesIds = (answered?.length ? answered : callIds(call).ids).map((id) => String(id).toLowerCase());
+      const files = filesOf(call, qFiles);
+      const byYes =
+        loose && !byLine && !isBulk && newest != null && !lineIsOld(newest, now) &&
+        (autoSaid || sameOwnerLine(raw, newest.text) || answerLines(newest.text).some((l) => sameOwnerLine(raw, l))) &&
+        lineOwnerCall(said(newest.text), o, protectedPaths, false) &&
+        yesCovers(newest, call, { ids: yesIds, files, trusted });
+      if (byYes) [line, cur, matches, byReading] = [newest, said(newest.text), true, false];
       // OWNER-SPENT-DECIDE-1 (orchestrator 18.12, the owner's one-line answers): a line answers only questions asked
       // before it; an answer (resolve or decide) to a question registered after the line is a deny, never a dialog.
       // OWNER-LATE-Q-1: a line that, or whose asked question, names the late id or its task still answers it. An older
@@ -1210,12 +1272,12 @@ function findingOf(
       }
       // HF-FLOW-C: a bare assent names the ids of the question it answers (assentNamesCall). It passes ONE call: its
       // spend key is the owner message alone, so a second call on the same "yes" is spent.
-      const byAssent = matches && !byLine && !byReading && assentNamesCall(line, call);
+      const byAssent = matches && !byYes && !byLine && !byReading && assentNamesCall(line, call);
       // OWNER-YES-1 (loose): a short assent covers every id the question part named, one call per command and id set.
-      const byLoose = loose && matches && !byLine && !byReading && !byAssent && looseAssentNamesCall(line, call);
+      const byLoose = loose && matches && !byYes && !byLine && !byReading && !byAssent && looseAssentNamesCall(line, call);
       // r4 (security M2): a resolve that grants protected files passes only on a line (or reading) naming its id and files.
-      const qBlocked = qFiles.length > 0 && !(line && questionGrantMarked(call, qFiles, line.text));
-      const named = !oldKeep && !qBlocked && !mixed && !unread && (trusted ? byLine || byAssent : byLine || byReading || byAssent || byLoose);
+      const qBlocked = qFiles.length > 0 && !byYes && !(line && questionGrantMarked(call, qFiles, line.text));
+      const named = !oldKeep && !qBlocked && !mixed && !unread && (byYes || byLine || byAssent || (!trusted && (byReading || byLoose)));
       const looseKey = () => {
         const c = callIds(call);
         return `${line.key}\u0000assent\u0000${c.name}\u0000${[...c.ids].sort().join(',')}`;
@@ -1226,10 +1288,11 @@ function findingOf(
         ? null
         : byAssent
           ? `${line.key}\u0000assent`
-          : byLoose
+          : byLoose || (byYes && !isGrant)
             ? looseKey()
             : isGrant
-              ? grantKey()
+              ? // Two questions of one round may grant one task two files, so a short yes spends per task and files.
+                `${grantKey()}${byYes ? `\u0000${[...files].sort().join(',')}` : ''}`
               : `${line.key}\u0000${callKey(call)}`;
       // OWNER-SPENT-DECIDE-1: a FILE GRANT answer (resolve or decide alike) spends the line once per question id.
       const keys = line ? spendKeys(qFiles.length ? call : null, line.key, key) : [key];
@@ -1246,7 +1309,8 @@ function findingOf(
       };
       // DECIDE-ZERO-REFUND-2: a decide's spend leaves a one-use receipt (its callKey), so a decide that applies nothing
       // gives the line back (cli/decide.mjs).
-      const receipt = String(call.name ?? '').toLowerCase() === 'decide' ? callKey(call) : null;
+      // FR-217: a file grant's too, so an edit that adds nothing gives it back (cli/taskEdit.mjs).
+      const receipt = String(call.name ?? '').toLowerCase() === 'decide' || (isGrant && String(call.name ?? '') === 'edit') ? callKey(call) : null;
       if (named && !keys.some((k) => used.has(k)) && spendAll(ownerSpend, keys, spent, receipt)) {
         for (const k of keys) used.add(k);
         pass(null);
@@ -1265,7 +1329,7 @@ function findingOf(
       // recorded is a deny that says so (spendWhy).
       const spentWhy = !line ? null : keysSpentWhy(spent, used, keys);
       if (named && line && spentWhy && modeOf(ownerLineMode) !== 'ask') {
-        spentCalls.push({ call, why: spentWhy });
+        spentCalls.push({ call, why: spentWhy, ids: yesIds, files });
         spentLine = spentLine ?? line;
         continue;
       }
@@ -1369,7 +1433,7 @@ function findingOf(
                                 : 'unconfirmed';
         // The no-dialog hold cuts an ask at 900 characters (noDialog.js), so only a short message is printed in one.
         const partText = why === 'part' ? [`its --owner-said is ${PART_WHY}. ${PART_NEXT}. ${wholeMessageText(partLine, 300)}`] : null;
-        missing.push(ownerMissingText(call, why, mixed ? unsafeNames(c) : fileWhy ? [fileWhy] : (partText ?? unnamed), quotedLine ?? newest));
+        missing.push(ownerMissingText(call, why, mixed ? unsafeNames(c) : fileWhy ? [fileWhy] : (partText ?? unnamed), quotedLine ?? newest, files));
       }
       // GRANT-DIALOG-OPT-1: asking only because the call grants a protected file: one line names the setting.
       if (mayPass && grantDialog && !lineOwnerCall(call, o, protectedPaths) && lineOwnerCall(call, o, protectedPaths, false)) grantNote = true;
@@ -1389,7 +1453,7 @@ function findingOf(
   if (oldCalls.length) return ownerLineOldDeny(oldCalls, now);
   if (lateCalls.length) return ownerLineLateDeny(lateCalls);
   if (unreadCalls.length) return ownerLineIdsDeny(unreadCalls);
-  if (spentCalls.length) return ownerLineSpentDeny(spentCalls, spentLine);
+  if (spentCalls.length) return spentDeny(spentCalls, spentLine);
   if (wordDenies.length) return wordDenies[0];
   if (flagDenies.length) return flagDenies[0];
   if (partCalls.length) return ownerLinePartDeny(partCalls);

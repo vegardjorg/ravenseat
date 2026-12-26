@@ -30,6 +30,7 @@ import { expandOwnedGlobs } from './add.mjs';
 import { readDoc } from './planShared.mjs';
 import { logEvent } from './events.mjs';
 import { printFreeSlots } from './freeSlots.mjs';
+import { settleOwnerSpend } from './decide.mjs';
 
 // The lock on the finish line and the ownership (done_when, acceptance, owned_files, shared_patch, owner_db, migr_block;
 // lib/doneCheck.js LOCKED_FIELDS and doneLockError): edit and undo refuse a change after the start unless --by is owner
@@ -911,6 +912,9 @@ export function removeFilesHint(id, task, list) {
  */
 function addFilesEdit(id) {
   const OFA = require('./lib/ownedFilesAdd.js');
+  // FR-217: whatever exit this takes, a grant that added nothing (another active task holds the file) gives the yes back.
+  let added = false;
+  process.once('exit', () => settleOwnerSpend(added, 'edit'));
   const other = a.filter((x) => x.startsWith('--') && !['--add-files', '--by', '--answer-json'].includes(x));
   if (other.length) die(`Not changed: --add-files goes alone (not with ${other.join(', ')}). ${CLI} edit ${id} --add-files a,b`);
   // EDIT-FILES-MULTI-1: every argument up to the next flag (`--add-files a b` or `a,b`); a track's guard shape stays a,b.
@@ -947,6 +951,7 @@ function addFilesEdit(id) {
     if (plan.granted.length) o.remarks.push(`${new Date().toISOString()} ${OFA.grantedRemark(plan.granted, { by: 'auto-grant' })}`);
     if (owner) o.edited_at = new Date().toISOString();
   });
+  added = true;
   logTime(id, 'files-added', OFA.addedRemark(plan.add, { by: who }));
   // AUTO-MERGE-1: what merge.autoAgreed granted, with the reason, in its own time log row (lib/autoAgreed.js).
   const grantedText = plan.granted.map((g) => `${g.path} (${g.reason})`).join(', ');

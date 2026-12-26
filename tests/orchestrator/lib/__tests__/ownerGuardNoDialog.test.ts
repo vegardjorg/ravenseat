@@ -58,7 +58,7 @@ describe('OWNER-GUARD-NODIALOG-1: merge --allow-guard on the owner fresh line', 
     expect(f?.decision).toBe('deny');
     expect(f.rule).toBe('owner-line-one-pass');
     expect(f.reason).toMatch(/already gave its one pass/);
-    expect(f.reason).toMatch(/ask the owner in chat for a new line that names DX-1/);
+    expect(f.reason).toMatch(/ask the owner in chat: "Merge DX-1 with --allow-guard\?"/);
     expect(f.reason).not.toMatch(/decide --apply-recommended/);
     // A deny stays a deny with approvals.dialog on too.
     expect(ND.held(f.decision, f.reason, { cfg: { approvals: { dialog: 'on' } }, env: {} }).decision).toBe('deny');

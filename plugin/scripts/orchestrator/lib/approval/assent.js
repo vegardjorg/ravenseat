@@ -5,8 +5,8 @@
 // =============================================================
 'use strict';
 
-const { ownerLineKey } = require('./ownerSaid.js');
-const { idWords, callIds, lineTokens, lineNamesCall, BARE_ASSENTS, askedIds, ownWords } = require('./ownerLine.js');
+const { ownerLineKey, plainWords, splitSaid } = require('./ownerSaid.js');
+const { idWords, callIds, lineTokens, lineNamesCall, commandWordsBeforeIds, namesId, BARE_ASSENTS, askedIds, ownWords, hasQuestionMark } = require('./ownerLine.js');
 
 // ---- OWNER-YES-1 (owner 17.12): the hidden row approvals.assent, loose (the setting's default) or rigid ----------------
 
@@ -82,7 +82,7 @@ function looseAssentOf(text) {
 }
 
 /**
- * OWNER-YES-1: the question part of an assistant text: the paragraph with the last "?" and the question paragraphs
+ * OWNER-YES-1: the question part of an assistant text: the paragraph with the last question mark (hasQuestionMark: a URL's is none) and the question paragraphs
  * right before it, without quoted or echoed material (ownWords). Context paragraphs above are not asked about. '' when
  * the text asks nothing.
  */
@@ -90,14 +90,14 @@ function questionPart(text) {
   const paras = ownWords(text).split(/\n[ \t]*\n/);
   let end = -1;
   for (let i = paras.length - 1; i >= 0; i -= 1) {
-    if (paras[i].includes('?')) {
+    if (hasQuestionMark(paras[i])) {
       end = i;
       break;
     }
   }
   if (end < 0) return '';
   let start = end;
-  while (start > 0 && paras[start - 1].includes('?')) start -= 1;
+  while (start > 0 && hasQuestionMark(paras[start - 1])) start -= 1;
   return paras.slice(start, end + 1).join('\n\n');
 }
 
@@ -125,6 +125,224 @@ function looseAssentNamesCall(line, call) {
   return lineNamesCall(part, call, { question: true });
 }
 
+// ---- OWNER-ASK-FIX-1 (owner 26.12): a short yes, English or Norwegian, covers each question just asked once -----------
+
+/** The words that say yes, in plainWords form. */
+const YES_WORDS = new Set('yes yep yeah ok okay sure agreed recommended ja jo jepp japp jada greit godkjent godkjenn anbefalt 👍 ✅'.split(' '));
+/** Two words that say yes together. */
+const YES_PAIRS = new Set(['as recommend', 'as recommended', 'som anbefalt', 'go ahead', 'do it']);
+/** Words that may stand beside a yes and change nothing in it. */
+const YES_BESIDE = new Set('please thanks thank you takk tusen to on for of the them og and all alle alt both begge til på det question questions spørsmål point points punkt 🏻 🏼 🏽 🏾 🏿'.split(' '));
+/** Words in a longer line that say no, wait or a condition: then no single line of the message is quoted alone. */
+const HOLD_WORDS = new Set(
+  (
+    'no not dont don cannot cant wont never none nothing without except excluding but unless wait hold stop pause later only just until till if when once after before first then instead ' +
+    'nei ikke ikkje inte aldri ingen ingenting uten unntatt unntak bortsett men vent vente stopp senere seinere etterpå bare kun hvis dersom om når etter før først inntil forutsatt såfremt istedenfor heller'
+  ).split(' '),
+);
+/** The numbers or ids an answer line starts with ("1:", "2)", "1-3,5", "T-1 og T-2:") and the rest of the line. */
+const NUMBERS_FIRST = /^\(?(\d{1,2}(?:\s*[-–]\s*\d{1,2})?(?:\s*(?:,|&|og|and)\s*\d{1,2}(?:\s*[-–]\s*\d{1,2})?)*)[.):]?\s*[-–:,]?\s*(?=\D)(.+)$/i;
+const IDS_FIRST = /^([a-z]\w*(?:-\w+)+(?:\.\w+)*(?:\s*(?:,|&|og|and)\s*[a-z]\w*(?:-\w+)+(?:\.\w+)*)*)\s*[-–:,]?\s+(.+)$/i;
+
+/** The non-empty lines of an owner message, trimmed. */
+const messageLines = (text) => String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
+/** One answer line that says only yes: { nums, ids, both } (null for none given), or null for any other word. */
+function yesLine(line) {
+  if (/["“”«»`<>]/.test(line)) return null; // quoted text is not the owner's own yes
+  let nums = null;
+  let ids = null;
+  let rest = line;
+  const n = NUMBERS_FIRST.exec(line);
+  const i = n ? null : IDS_FIRST.exec(line);
+  if (n) {
+    nums = new Set();
+    for (const part of n[1].split(/,|&|og|and/i)) {
+      const [from, to = from] = part.split(/[-–]/).map((x) => Number(x.trim()));
+      if (from < 1 || to < from) return null;
+      for (let k = from; k <= to; k += 1) nums.add(k);
+    }
+    rest = n[2];
+  } else if (i) {
+    ids = new Set(i[1].split(/\s*[,&]\s*|\s+(?:og|and)\s+/i).map((x) => x.toLowerCase()));
+    rest = i[2];
+  }
+  const words = plainWords(rest).split(' ').filter(Boolean);
+  let yes = false;
+  for (let k = 0; k < words.length; k += 1) {
+    if (YES_PAIRS.has(`${words[k]} ${words[k + 1]}`)) k += 1;
+    else if (!YES_WORDS.has(words[k])) {
+      if (!YES_BESIDE.has(words[k])) return null;
+      continue;
+    }
+    yes = true;
+  }
+  return yes ? { nums, ids, both: words.includes('both') || words.includes('begge') } : null;
+}
+
+/**
+ * The lines of a several-line owner message, each an answer of its own that a call may quote, or [] when the message has
+ * one line or any line does not start with a yes, asks something, or says no, wait or a condition. So a no anywhere in the
+ * message keeps the rule that only the whole message counts.
+ */
+function answerLines(text) {
+  const lines = messageLines(text);
+  if (lines.length < 2 || hasQuestionMark(String(text))) return [];
+  const answers = lines.every((l) => {
+    if (yesLine(l)) return true;
+    // A quoted line is not the owner's own, and a word in another script may be a no this list does not know.
+    if (/^[>"“«`]/.test(l) || /[^\p{Script=Latin}\p{N}\p{P}\p{Z}\s$+=👍✅]/u.test(l)) return false;
+    const words = plainWords((NUMBERS_FIRST.exec(l) ?? [])[2] ?? l).split(' ').filter(Boolean);
+    return (YES_WORDS.has(words[0]) || YES_PAIRS.has(words.slice(0, 2).join(' '))) && !words.some((w) => HOLD_WORDS.has(w));
+  });
+  return answers ? lines : [];
+}
+
+/** A path in inline code, kept between two marks: a file named that way is asked about, an id shown that way is not. */
+const PATH_CODE = /(?<!`)`([\w./@-]*[./][\w./@-]*)`(?!`)/g;
+const MARK = String.fromCharCode(1);
+const withPaths = (t) => t.split(MARK).join('');
+/** The text without its paths, so an id inside a path (docs/T-2.md) is no id the question names. */
+const noPaths = (t) => t.split(MARK).filter((_, i) => i % 2 === 0).join(' ').replace(/[\w.@-]*\/[\w./@-]*[\w@-]/g, ' ');
+/** The number a list item starts with ("1.", "2)", "- 3:"). */
+const NUMBERED = /^[ \t]*(?:[-*#]+[ \t]+)?(\d{1,2})[.):][ \t]+/;
+
+/**
+ * The questions an assistant text ends with, each { n, text }: the last paragraph that asks and those right before it
+ * (as questionPart), a numbered list as one question per number, with every numbered question before it back to number 1.
+ * Quotes, code blocks and block quotes are no question (ownWords).
+ */
+function askedItems(text) {
+  // Bold marks go (a glob's "/**" stays): "**1. May T-1 change a.js?**" ends in a question mark.
+  const own = ownWords(withPaths(String(text ?? '')).replace(/(?<!\/)\*\*/g, '').replace(PATH_CODE, (_, p) => `${MARK}${p}${MARK}`));
+  const items = [];
+  own.split(/\n[ \t]*\n/).forEach((para, p) => {
+    let cur = null;
+    for (const line of para.split('\n')) {
+      const m = NUMBERED.exec(line);
+      if (m || !cur) items.push((cur = { n: m ? Number(m[1]) : null, text: m ? line.slice(m[0].length) : line, p }));
+      else cur.text += `\n${line}`;
+    }
+  });
+  const asks = (x) => hasQuestionMark(x.text);
+  const last = items.filter(asks).pop();
+  if (!last) return [];
+  let first = last.p;
+  while (items.some((x) => x.p === first - 1 && asks(x))) first -= 1;
+  const out = items.filter((x) => x.p >= first && asks(x));
+  let next = out.find((x) => x.n != null)?.n ?? 0;
+  for (let i = items.indexOf(out[0]) - 1; i >= 0 && next > 1; i -= 1) {
+    if (items[i].n == null) continue;
+    if (items[i].n !== next - 1) break;
+    next -= 1;
+    if (asks(items[i])) out.unshift(items[i]);
+  }
+  return out;
+}
+
+/** The ids a text names as written: T-1, cicd-RV135, KS-S5-REST. "follow-up" is none. */
+const idsIn = (text) => (noPaths(text).match(/(?<![\w-])[A-Za-z]\w*(?:-\w+)+/g) ?? []).filter((w) => /\d/.test(w) || w === w.toUpperCase());
+/** "not", "or" and the like in a question: a yes then does not say which of its names it is for. */
+const UNCLEAR = /\b(?:not|never|without|except|instead|or|ikke|ikkje|aldri|uten|unntatt|istedenfor|eller)\b/i;
+/** Command words that make a question one about that step, never about a file grant. */
+const OTHER_STEP = /\b(?:merge|receive|park|unpark|cancel|approve|drop|pause)\b/i;
+/** A question's own advice, and an advice against it. */
+const ADVISES = /\b(?:recommend\w*|rec|anbefal\w*)\b\W/i;
+const ADVISES_NO = /\b(?:recommend\w*|rec|anbefal\w*)\b[\s:*_]*(?:no|not|nei|ikke|wait|vent)\b/i;
+const foldPath = (p) => String(p).trim().replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+/** True when the text names no id but these (their base id counts). */
+const onlyIds = (text, ids) => idsIn(text).every((w) => ids.some((id) => id.split('.')[0] === w.toLowerCase()));
+
+/**
+ * What a question asks about: { text, ids }: its question sentence when that names an id, else (a bare "OK?" after a
+ * statement) all of it, when it names no other id.
+ */
+function scopeOf(item, ids, call) {
+  const { askedQuestions } = require('./ownerCall.js');
+  const names = (t) => ids.filter((id) => namesId(lineTokens(t, call, ids), id));
+  const sentence = askedQuestions(noPaths(item.text));
+  if (idsIn(sentence).length || names(sentence).length) return { text: sentence, ids: names(sentence) };
+  const whole = noPaths(item.text);
+  return { text: whole, ids: onlyIds(whole, ids) ? names(whole) : [] };
+}
+
+/** Does the question name this file, by its path or its file name alone? Read as scopeOf reads the ids. */
+function namesFile(item, file, ids) {
+  const { askedQuestions } = require('./ownerCall.js');
+  const { lineFileWords } = require('./grants.js');
+  const words = (t) => [...lineFileWords(t)].map(foldPath);
+  let named = words(askedQuestions(withPaths(item.text)));
+  if (!named.some((w) => /\/|\.[a-z]\w*$/.test(w))) {
+    if (!onlyIds(item.text, ids)) return false;
+    named = words(withPaths(item.text));
+  }
+  const f = foldPath(file);
+  return named.includes(f) || named.includes(f.split('/').pop());
+}
+
+/** The questions of `items` an owner message says yes to, each { item, only } (only: the ids its line gave), or []. */
+function yesTo(text, items) {
+  const raw = String(text ?? '');
+  const lines = messageLines(raw).map(yesLine);
+  if (!lines.length || hasQuestionMark(raw) || lines.includes(null)) return [];
+  const numbered = items.filter((x) => x.n != null);
+  const count = numbered.length || items.length;
+  const plain = lines.every((l) => !l.nums && !l.ids);
+  const out = [];
+  for (const l of lines) {
+    if (l.both && count !== 2) return [];
+    if (l.nums) {
+      for (const n of l.nums) {
+        const hit = numbered.filter((x) => x.n === n);
+        if (hit.length !== 1) return [];
+        out.push({ item: hit[0], only: null });
+      }
+    } else if (l.ids || lines.length === 1 || (plain && lines.length === count)) out.push(...items.map((item) => ({ item, only: l.ids })));
+    else return []; // two bare yes lines to three questions: which one has no answer is not known
+  }
+  return out;
+}
+
+/**
+ * OWNER-ASK-FIX-1: true when the owner's message is only a yes ("ja", "som anbefalt", "1-3 ja", one yes per line) and the
+ * questions it answers (line.loose.asked, else line.asked: the main session's own last question) name what this call does:
+ * every id, every file it grants in a question that names one of its ids, and for a call that is no answer and no file
+ * grant its command word. ids: the ids the call acts on, lower case; files: every file it grants. Any other word in the
+ * message, a question or a quote gives false. Never throws.
+ */
+function yesCovers(line, call, { ids = [], files = [], trusted = false } = {}) {
+  try {
+    const asked = line?.loose?.asked ?? line?.asked;
+    if (typeof asked !== 'string' || !ids.length) return false;
+    const name = String(call?.name ?? '').toLowerCase();
+    const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+    const answers = name === 'resolve' || name === 'decide';
+    // An edit that does more than give files (a new mission, a class) is named by its command word, as any other step.
+    const grantOnly = files.length > 0 && (answers || (name === 'edit' && args.every((x) => !x.startsWith('-') || /^--(?:add-files|files|by)(?:=|$)/.test(x))));
+    const hits = [];
+    for (const { item, only } of yesTo(line.text, askedItems(asked))) {
+      const scope = scopeOf(item, ids, call);
+      const named = scope.ids.filter((id) => !only || namesId(only, id));
+      if (!named.length || ((files.length || !answers) && UNCLEAR.test(scope.text))) continue;
+      if (files.length && OTHER_STEP.test(scope.text)) continue;
+      // "As recommended" to "Recommend: no" is a no.
+      if ((files.length || !answers) && ADVISES_NO.test(ADVISES.test(item.text) ? item.text : asked)) continue;
+      hits.push({ item, named, text: scope.text });
+    }
+    if (!ids.every((id) => hits.some((h) => h.named.includes(id)))) return false;
+    if (!files.every((f) => hits.some((h) => namesFile(h.item, f, ids)))) return false;
+    if (grantOnly) return true;
+    const text = hits.map((h) => h.text).join('\n');
+    if (answers) return commandWordsBeforeIds(text, call, ids).every((w) => w === name);
+    // A trust setting: the question names the value too, so a yes to "on?" never sets another value.
+    const low = text.toLowerCase();
+    if (trusted && !args.every((x) => x.startsWith('-') || low.includes(x.toLowerCase()))) return false;
+    return lineTokens(text).has(name) && lineNamesCall(text, call, { question: true });
+  } catch {
+    return false; // error-ignored: no pass on the short yes; the call keeps its other ways through
+  }
+}
+
 // OWNER-LINE-LLM-1 (owner 17.12): the hold-back reading (lineHoldsBack: "wait with X-1", "not T-2") is gone. Meaning is
 // the orchestrator's call, stated in --reading and kept in the change log next to the line; the code keeps only the
 // sure checks (the newest line, one use per call) and the id match as a fast path.
@@ -150,5 +368,8 @@ module.exports = {
   looseAssentOf,
   questionPart,
   looseAssentNamesCall,
+  answerLines,
+  askedItems,
+  yesCovers,
   lineMode,
 };

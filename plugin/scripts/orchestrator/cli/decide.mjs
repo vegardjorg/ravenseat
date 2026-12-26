@@ -466,12 +466,13 @@ function settleOnExit() {
 /**
  * DECIDE-ZERO-REFUND-2: settles the one-use spend receipt the push guard wrote for this very call (spend.js, keyed by
  * the call's callKey): `applied` false gives the owner line back (nothing was applied), true only deletes the receipt.
- * Never throws; without a receipt (no spend, or already settled) it does nothing.
+ * Never throws; without a receipt (no spend, or already settled) it does nothing. FR-217: name 'edit' settles a file
+ * grant the same way (cli/taskEdit.mjs).
  */
-function settleOwnerSpend(applied) {
+export function settleOwnerSpend(applied, name = 'decide') {
   try {
-    const args = a[0] === 'decide' ? a.slice(1) : a;
-    const text = require('./lib/approval/ownerCall.js').callKey({ name: 'decide', args });
+    const args = a[0] === name ? a.slice(1) : a;
+    const text = require('./lib/approval/ownerCall.js').callKey({ name, args });
     const SP = require('./lib/approval/spend.js');
     const n = applied ? SP.dropReceipt(FOLDER, text) : SP.refundReceipt(FOLDER, text);
     if (!applied && n > 0) console.error('Nothing was applied, so your owner line is not used up: it can answer once more.');

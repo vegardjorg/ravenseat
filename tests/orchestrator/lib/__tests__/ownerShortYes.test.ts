@@ -1,0 +1,217 @@
+// OWNER-ASK-FIX-1 (owner 26.12: "short questions, a recommendation and yes / as recommended"): a short yes, English or
+// Norwegian, covers each question just asked once, a file grant whose question named the task and the file too. It never
+// covers what the questions did not name, never runs the same call twice, and never counts from an agent, a REPL result or
+// quoted text; a no, a question or a condition in the message holds.
+import { describe, it, expect, afterAll } from 'vitest';
+import { createRequire } from 'node:module';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const require = createRequire(import.meta.url);
+const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
+const A = require('../../../../plugin/scripts/orchestrator/lib/approval/assent.js');
+const OC = require('../../../../plugin/scripts/orchestrator/lib/approval/ownerCall.js');
+const SP = require('../../../../plugin/scripts/orchestrator/lib/approval/spend.js');
+
+const R = 'raven' + 'seat';
+const HOOKS = 'plugin/hooks/hooks.json';
+const GUARDS = 'plugin/hooks/guards.json';
+const dirs: string[] = [];
+afterAll(() => {
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+
+const row = (o: object) => JSON.stringify(o);
+const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+const assistant = (text: string) => row({ type: 'assistant', timestamp: ago(2), message: { role: 'assistant', id: `m-${text.length}`, content: [{ type: 'text', text }] } });
+const owner = (text: string, extra: object = {}) =>
+  row({ type: 'user', uuid: 'u-1', timestamp: ago(1), origin: { kind: 'human' }, message: { role: 'user', content: text }, ...extra });
+
+/** The push guard's options as shipped (approvals.assent loose) over a transcript of these rows, with a real spend record. */
+function chat(...rows: string[]) {
+  const dir = mkdtempSync(join(tmpdir(), 'owner-short-yes-'));
+  dirs.push(dir);
+  const data = join(dir, 'data');
+  writeFileSync(join(dir, 'session.jsonl'), `${rows.join('\n')}\n`);
+  const o = {
+    ask: false,
+    queueWork: true,
+    boardPort: 2000,
+    ownerAssent: 'loose',
+    ...AA.ownerAnswerOptions(join(dir, 'session.jsonl'), () => data),
+    questionOf: (id: string) => QUESTIONS[id.toUpperCase()] ?? null,
+  };
+  return { data, run: (command: string) => AA.overrideFinding(command, o) as { decision: string; rule: string; reason: string } | null };
+}
+const QUESTIONS: Record<string, unknown> = {
+  'Q-8': { choices: ['Add it', 'No'], actions: { 'Add it': { task: 'T-1', addFiles: [HOOKS] } } },
+  'Q-9': { choices: ['Add it', 'No'], actions: { 'Add it': { task: 'T-2', addFiles: [HOOKS] } } },
+};
+const grant = (id: string, files = HOOKS, said = '') => `${R} edit ${id} --add-files ${files} --by owner${said && ` --owner-said "${said}"`}`;
+const merge = (id: string) => `${R} merge ${id} --allow-guard`;
+const mergeSaid = (id: string, said: string) => `${merge(id)} --owner-said "${said}"`;
+const passes = (f: { decision: string } | null) => f === null || f.decision === 'allow';
+
+describe('a short yes covers what the questions just asked named', () => {
+  it.each(['ja', 'Ja!', 'som anbefalt', 'Som anbefalt.', 'yes', 'ok', 'as recommended', 'ja takk', '👍'])('%j passes the file grant the question named', (said) => {
+    expect(passes(chat(assistant(`May T-1 change ${HOOKS}? Recommend: yes.`), owner(said)).run(grant('T-1')))).toBe(true);
+  });
+
+  it('quoted in --owner-said, by its file name alone, in inline code, and with the statement before a bare "OK?"', () => {
+    expect(passes(chat(assistant('Kan T-1 endre hooks.json?'), owner('ja')).run(grant('T-1', HOOKS, 'ja')))).toBe(true);
+    expect(passes(chat(assistant(`Kan T-1 endre \`${HOOKS}\`?`), owner('ja')).run(grant('T-1')))).toBe(true);
+    expect(passes(chat(assistant(`T-1 needs ${HOOKS} for the fix. OK?`), owner('ja')).run(grant('T-1')))).toBe(true);
+  });
+
+  it('a merge override and a FILE GRANT answer pass on it too', () => {
+    expect(passes(chat(assistant('Merge T-12 with --allow-guard?'), owner('ja')).run(mergeSaid('T-12', 'ja')))).toBe(true);
+    const o = chat(assistant(`Q-8 and Q-9: add ${HOOKS}? Recommend: yes for both.`), owner('som anbefalt'));
+    expect(passes(o.run(`${R} decide --apply-recommended --ids "Q-8,Q-9" --by owner`))).toBe(true);
+  });
+});
+
+describe('one yes to several questions, or one line per answer, passes each once', () => {
+  const asked = `1. May T-1 change ${HOOKS}?\n2. May T-2 change ${GUARDS}?\n3. Merge T-3 with --allow-guard?`;
+  const calls = [grant('T-1'), grant('T-2', GUARDS), mergeSaid('T-3', 'SAID')];
+  it.each(['ja', 'som anbefalt', '1-3 ja', '1, 2 og 3: ja', 'ja til alle'])('%j passes all three, each once', (said) => {
+    const o = chat(assistant(asked), owner(said));
+    for (const c of calls) expect(passes(o.run(c.replace('SAID', said))), c).toBe(true);
+    for (const c of calls) expect(o.run(c.replace('SAID', said))?.decision, `again: ${c}`).toBe('deny');
+  });
+
+  it('one line per answer', () => {
+    for (const said of ['1 ja\n2 ja\n3 ja', 'ja\nja\nja', 'T-1: ja\nT-2: ja\nT-3: ja']) {
+      const o = chat(assistant(asked), owner(said));
+      for (const c of calls.slice(0, 2)) expect(passes(o.run(c)), `${said}: ${c}`).toBe(true);
+    }
+  });
+
+  it('two questions on one task with a file each pass one file each', () => {
+    const o = chat(assistant(`1. May T-1 change ${HOOKS}?\n2. May T-1 change ${GUARDS}?`), owner('ja'));
+    expect([grant('T-1'), grant('T-1', GUARDS)].map((c) => passes(o.run(c)))).toEqual([true, true]);
+    expect([grant('T-1'), grant('T-1', GUARDS)].map((c) => passes(o.run(c)))).toEqual([false, false]);
+  });
+
+  it('a picked number covers only its own question', () => {
+    const o = chat(assistant(asked), owner('2 ja'));
+    expect(passes(o.run(grant('T-1')))).toBe(false);
+    expect(passes(o.run(grant('T-2', GUARDS)))).toBe(true);
+  });
+
+  it('FR-216: one line of a pasted several-line answer is a quote of the owner for the call it names', () => {
+    const o = chat(assistant('Three questions above.'), owner(`Ja, dropp den nye sjekken\nJa, T-1 kan endre ${HOOKS}\nJa, T-2 kan endre ${GUARDS}`));
+    expect(passes(o.run(grant('T-1', HOOKS, `Ja, T-1 kan endre ${HOOKS}`)))).toBe(true);
+    expect(passes(o.run(grant('T-2', HOOKS, `Ja, T-2 kan endre ${GUARDS}`)))).toBe(false);
+  });
+});
+
+describe('what a short yes never passes', () => {
+  it('a task, a file or a step the questions did not name', () => {
+    const q = assistant(`May T-1 change ${HOOKS}?`);
+    for (const c of [grant('T-2'), grant('T-1', GUARDS), grant('T-1', `${HOOKS},${GUARDS}`), mergeSaid('T-1', 'ja'), `${grant('T-1')} --class U`])
+      expect(passes(chat(q, owner('ja')).run(c)), c).toBe(false);
+    // The task in one question and the file in another is no question about both.
+    expect(passes(chat(assistant(`1. Approve T-1?\n2. May T-2 change ${HOOKS}?`), owner('ja')).run(grant('T-1')))).toBe(false);
+    // A question about a merge that mentions the file is no file grant.
+    expect(passes(chat(assistant(`Merge T-1, which has ${HOOKS}?`), owner('ja')).run(grant('T-1')))).toBe(false);
+    expect(passes(chat(assistant(`May T-1 change everything except ${HOOKS}?`), owner('ja')).run(grant('T-1')))).toBe(false);
+  });
+
+  it('"som anbefalt" to a question that recommends no', () => {
+    for (const q of [`May T-1 change ${HOOKS}? Recommend: no, it is a guard.`, `Anbefaler: nei.\n\nKan T-1 endre ${HOOKS}?`])
+      expect(passes(chat(assistant(q), owner('som anbefalt')).run(grant('T-1'))), q).toBe(false);
+  });
+
+  it('the same grant twice', () => {
+    const o = chat(assistant(`May T-1 change ${HOOKS}?`), owner('ja'));
+    expect(passes(o.run(grant('T-1')))).toBe(true);
+    const again = o.run(grant('T-1'));
+    expect(again).toMatchObject({ decision: 'deny', rule: 'owner-line-one-pass' });
+    expect(passes(o.run(`${grant('T-1', HOOKS, 'ja')} --reading "T-1: yes, files ${HOOKS}"`))).toBe(false);
+  });
+
+  it('a yes from an agent, a REPL result or a notification, and a question only quoted', () => {
+    const q = assistant(`May T-1 change ${HOOKS}?`);
+    const others = [
+      owner('ja', { origin: { kind: 'peer' } }),
+      owner('ja', { isSidechain: true }),
+      owner('<task-notification>ja</task-notification>', { origin: { kind: 'task-notification' } }),
+      row({ type: 'user', uuid: 'u-1', timestamp: ago(1), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'ja' }] } }),
+    ];
+    for (const said of others) expect(passes(chat(q, said).run(grant('T-1', HOOKS, 'ja'))), said).toBe(false);
+    for (const shown of [`The report says "May T-1 change ${HOOKS}?" Go on?`, `> May T-1 change ${HOOKS}?\n\nGo on?`, `\`\`\`\nMay T-1 change ${HOOKS}?\n\`\`\``])
+      expect(passes(chat(assistant(shown), owner('ja')).run(grant('T-1'))), shown).toBe(false);
+    expect(passes(chat(q, owner('> ja')).run(grant('T-1')))).toBe(false);
+  });
+
+  it.each(['nei', 'ja, men ikke hooks.json', 'ja?', 'ja hvis testene er grønne', 'yes but wait', 'ja\nnei', 'vent', 'ja "ja"', '1 ja\n2 nei', '4 ja'])(
+    'a no, a question or a condition holds: %j',
+    (said) => {
+      const o = chat(assistant(`1. May T-1 change ${HOOKS}?\n2. May T-2 change ${GUARDS}?`), owner(said));
+      expect([passes(o.run(grant('T-1'))), passes(o.run(grant('T-2', GUARDS)))]).toEqual([false, false]);
+    },
+  );
+});
+
+describe('a held step prints a question a plain yes answers', () => {
+  const questionIn = (reason: string) => /ask the owner in chat: "([^"]+)"/.exec(reason)?.[1] ?? '';
+
+  it.each([
+    ['a grant on a line that is no answer', 'ok, carry on with the rest', grant('T-1')],
+    ['a merge override that already ran', 'merge T-1', mergeSaid('T-1', 'merge T-1')],
+    ['a grant that already ran', `T-1 may have ${HOOKS}`, grant('T-1')],
+  ])('%s', (_, said, command) => {
+    const o = chat(assistant('Done.'), owner(said));
+    let f = o.run(command);
+    if (passes(f)) f = o.run(command);
+    expect(passes(f)).toBe(false);
+    const q = questionIn(f!.reason);
+    expect(q).toContain('T-1');
+    expect(f!.reason).not.toMatch(/line that names/);
+    expect(passes(chat(assistant(q), owner('ja')).run(command.replace(/--owner-said "[^"]*"/, '--owner-said "ja"'))), q).toBe(true);
+  });
+
+  it.each(['', 'Som anbefalt'])('PL-FINDING-346: a held grant prints the whole call and it passes as printed (--owner-said %j)', (said) => {
+    const o = chat(assistant('All of it is in the list above. Shall I?'), owner('Som anbefalt'));
+    const f = o.run(grant('T-1', HOOKS, said));
+    const call = /run (\S+ edit .+? --reading "[^"]+")/.exec(f!.reason)?.[1];
+    expect(call).toBe(`${grant('T-1', HOOKS, 'Som anbefalt')} --reading "T-1: yes, files ${HOOKS}"`);
+    expect(passes(o.run(call!))).toBe(true);
+  });
+
+  it('four numbered questions with a recommendation each, answered "Som anbefalt" (live case 26.12)', () => {
+    const ids = ['PUSH-AUTO-SECRET-1', 'cicd-RV135', 'T-3', 'T-4'];
+    const text = ids.map((id, i) => `**${i + 1}. ${id}: may it change \`${HOOKS}\`?**\nRec: yes, because the fix is there. If no, the task stays partial.\nReply: yes / no`).join('\n\n');
+    const o = chat(assistant(`Four questions.\n\n${text}`), owner('Som anbefalt'));
+    for (const id of ids) expect(passes(o.run(grant(id, HOOKS, 'Som anbefalt'))), id).toBe(true);
+    for (const id of ids) expect(passes(o.run(grant(id, HOOKS, 'Som anbefalt'))), `again ${id}`).toBe(false);
+  });
+});
+
+describe('FR-217: a grant that added nothing gives the yes back', () => {
+  it('the receipt of the grant returns its one pass, once', () => {
+    const o = chat(assistant(`May T-1 change ${HOOKS}?`), owner('ja'));
+    expect(passes(o.run(grant('T-1')))).toBe(true);
+    expect(passes(o.run(grant('T-1')))).toBe(false);
+    const receipt = OC.callKey({ name: 'edit', args: ['T-1', '--add-files', HOOKS, '--by', 'owner'] });
+    expect(SP.refundReceipt(o.data, receipt)).toBeGreaterThan(0);
+    expect(passes(o.run(grant('T-1')))).toBe(true);
+    SP.dropReceipt(o.data, receipt);
+    expect(passes(o.run(grant('T-1')))).toBe(false);
+    expect(SP.refundReceipt(o.data, receipt)).toBe(0);
+  });
+});
+
+describe('assent.js askedItems and answerLines', () => {
+  it('reads a numbered list back to number 1, with text between, and only the last questions', () => {
+    const items = A.askedItems('Old: approve T-9?\n\nStatus.\n\n1. Approve T-1?\nBecause it is green.\n\n**2.** Approve T-2?\n\nThanks.');
+    expect(items.map((x: { n: number }) => x.n)).toEqual([1, 2]);
+    expect(A.askedItems('See https://x.example/?q=1 for T-1.')).toEqual([]);
+  });
+
+  it('a message with a no, a question or a quoted line in it has no answer lines', () => {
+    expect(A.answerLines('Ja, T-1 kan endre a.js\nJa, T-2 også')).toHaveLength(2);
+    for (const t of ['Ja, T-1', 'Ja, T-1\nNei, T-2', 'Ja, T-1\nJa, T-2?', '> Ja, T-1\nJa, T-2', 'Ja, T-1\nJa, men vent med T-2']) expect(A.answerLines(t), t).toEqual([]);
+  });
+});
