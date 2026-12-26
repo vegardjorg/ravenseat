@@ -945,5 +945,6 @@ module.exports = {
   contractForAgentText,
   reviewerBudget,
   reviewPoints,
+  mainChecksCriteria,
   changedFunctions,
 };

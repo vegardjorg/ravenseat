@@ -289,6 +289,68 @@ describe('the light review as a helper', () => {
   });
 });
 
+// REVIEW-K-OPTION-1: review.classK off = a K delivery whose quick gate ran real tests green goes without a reviewer.
+describe('class K without reviewers (review.classK off)', () => {
+  const off = { review: { classK: false } };
+  // Everything that would start a reviewer on K today: the class list, a label, a bug, a plan, criteria.
+  const full = { ...off, reviewers: { K: ['reviewer', 'reviewer-security'] }, helpers: { 'reviewer-gap': { enabled: true } } };
+  const task = { id: 'A', class: 'K', labels: ['bug', 'visual'], plan: 'PL-1', acceptance: ['One'] };
+  const pick = (o: object, own: object, x: object = {}) => H.reviewersForTask(o, { config: conf(own), changedPaths: ['src/a.ts'], diff: '', tested: true, ...x });
+  const types = (...a: Parameters<typeof pick>) => pick(...a).map((r: { type: string }) => r.type);
+  const AUTH = ['diff --git a/src/Login.tsx b/src/Login.tsx', '--- a/src/Login.tsx', '+++ b/src/Login.tsx', '@@ -1,0 +1,1 @@', '+  await supabase.auth.signInWithPassword({ email, password });', ''].join('\n');
+
+  it('a tested K delivery gets no reviewer, and the merge gate then waits for none', () => {
+    expect(types(task, full)).toEqual([]);
+    const RI = require('../../../../plugin/scripts/orchestrator/lib/reviewItems.js');
+    expect(RI.reviewGate({ required: types(task, full), since: null, reports: [] }).missing).toEqual([]);
+  });
+  it('on, or not set, is as before', () => {
+    const { review: _off, ...asToday } = full;
+    const before = types(task, asToday, { tested: false });
+    expect(before).toEqual(['reviewer', 'reviewer-security', 'reviewer-challenger', 'reviewer-design', 'reviewer-gap']);
+    expect(types(task, asToday)).toEqual(before);
+    expect(types(task, { ...full, review: { classK: true } })).toEqual(before);
+  });
+  it('a delivery without a real test run keeps its reviewers, the light review too', () => {
+    const missingControls = ['no tests ran in the quick gate'];
+    expect(types(task, full, { tested: false, missingControls })).toEqual(['reviewer', 'reviewer-security', 'reviewer-challenger', 'reviewer-design', 'reviewer-gap', 'reviewer-light']);
+    expect(types({ class: 'K' }, off, { tested: false, missingControls })).toEqual(['reviewer-light']);
+    // The caller did not say, or the reasons contradict it: as if no tests ran.
+    expect(types({ class: 'K' }, off, { tested: undefined, missingControls })).toEqual(['reviewer-light']);
+    expect(types({ class: 'K' }, off, { missingControls })).toEqual(['reviewer-light']);
+  });
+  it('a security path, an audit fix or a review signal still starts reviewer-security, alone', () => {
+    expect(types(task, full, { changedPaths: ['src/auth/session.ts'] })).toEqual(['reviewer-security']);
+    expect(types({ ...task, labels: ['security'] }, off)).toEqual(['reviewer-security']);
+    const [r, ...rest] = pick(task, full, { changedPaths: ['src/Login.tsx'], diff: AUTH });
+    expect(rest).toEqual([]);
+    expect(r).toMatchObject({ type: 'reviewer-security', signal: true });
+  });
+  it('a large batch alone starts none', () => {
+    const many = Array.from({ length: 9 }, (_, i) => `src/f${i}.ts`);
+    expect(types({ id: 'P', class: 'K', merged_from: ['A', 'B'] }, off, { changedPaths: many })).toEqual([]);
+  });
+  it('without the diff the signals are unknown, and a signal whose reviewer cannot run leaves the others: as before', () => {
+    expect(types({ class: 'K', labels: ['visual'] }, off, { diff: null })).toEqual(['reviewer-design']);
+    const own = { review: { classK: false, signals: { auth: { reviewer: 'mine' } } }, helpers: { mine: { source: 'custom', path: 'mine.md' } } };
+    expect(types({ class: 'K', labels: ['visual'] }, own, { changedPaths: ['src/Login.tsx'], diff: AUTH })).toEqual(['reviewer-design']);
+  });
+  it('a security path or an audit fix whose reviewer-security cannot run leaves the others: as before', () => {
+    // An agent file of the project under that name, not approved, is never chosen.
+    const own = { ...off, helpers: { 'reviewer-security': { source: 'custom', path: 'own.md' } } };
+    const others = ['reviewer-design', 'reviewer'];
+    expect(types({ class: 'K', labels: ['visual'] }, own, { changedPaths: ['src/auth/session.ts'] })).toEqual(others);
+    expect(types({ class: 'K', labels: ['visual', 'security'] }, own)).toEqual(others);
+  });
+  it('the other classes are never touched', () => {
+    for (const cls of ['U', 'D', 'D+']) expect(types({ class: cls }, off)).toEqual(types({ class: cls }, {}));
+  });
+  it('the line names the number of tests', () => {
+    expect(H.noReviewerLine(12)).toBe('No reviewer: class K, lint and 12 tests passed (review.classK off).');
+    expect(H.noReviewerLine(1)).toContain('lint and 1 test passed');
+  });
+});
+
 // IN-12 #3: the light review line says what VERIFIED needs, what AUDITED holds back and how to get to VERIFIED.
 describe('the light review line at receive', () => {
   it('names the reasons, what VERIFIED needs, what AUDITED holds back and the step to VERIFIED', () => {

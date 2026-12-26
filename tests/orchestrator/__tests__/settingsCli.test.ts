@@ -84,7 +84,8 @@ describe('ravenseat settings (read)', () => {
     expect(r.out).not.toContain('limits.maxDPlus');
     // SETTINGS-HIDE-1: only the public rows are listed; planReview.classes is the public full-only one.
     expect(r.out).toMatch(/\+ \d+ advanced \(--advanced\)/);
-    expect(r.out).toContain('+ 1 full mode only (--all)');
+    // The same line first counts an advanced row of that category, when it has one (review.classK).
+    expect(r.out).toMatch(/\+ (?:\d+ advanced \(--advanced\), )?1 full mode only \(--all\)/);
     expect(r.out).not.toContain('[advanced]');
     const adv = await ravenseat(['settings', '--advanced']);
     expect(adv.out).toMatch(/remote +origin .*\[advanced\]/);

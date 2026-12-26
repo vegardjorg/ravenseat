@@ -227,6 +227,18 @@ describe('a plugin that chooses the model and the reviewers and starts the track
     expect(p.find('A')).toMatchObject({ review_choice: { none: true, left: ['reviewer-light'] } });
   }, 240_000);
 
+  // e2e-ok: that receive asks again after the plugin took the main reviewer off is in receive itself (REVIEW-K-OPTION-1)
+  it('on class D the gap reviewer answers the acceptance criteria when it removed the main reviewer', () => {
+    const p = setUp({ acceptance: ['A.txt is there'] });
+    expect(p.run(['fill']).code).toBe(0);
+    p.deliver({ 'A.txt': 'work\n' });
+    const r = p.run(['receive', 'A']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('Reviewers from the plugin mine: removed reviewer, reviewer-security.');
+    expect(p.find('A').review_reviewers).toEqual(['reviewer-gap']);
+    expect(r.out).toContain('reviewer-reviewer-gap.md');
+  }, 120_000);
+
   // e2e-ok: the order of the plugin, the grant and the regression check is in receive itself
   it('a reviewer that a grant or a test that got worse needs stays, and one it added runs like the others', () => {
     // The grant without the owner needs reviewer-security; the changed old test that fails on the new code, reviewer-tests.
