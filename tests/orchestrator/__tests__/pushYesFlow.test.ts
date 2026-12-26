@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, expect, it } from 'vitest';
+import { copyRepo } from './fixtures/gitTemplate';
 import { cleanEnvNoGit } from './helpers/runNode';
 import { seedQueue } from './helpers/seedQueue';
 
@@ -23,12 +24,11 @@ it('a yes to the tag question passes once; a yes about main holds after a new co
   const base = cleanEnvNoGit();
   const g = (args: string[], env: object = {}) =>
     execFileSync('git', ['-C', repo, '-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', ...args], { encoding: 'utf8', env: { ...base, ...env } }).trim();
-  g(['init', '-q', '-b', 'main']);
-  // The reflog row's time is the committer's: an hour ago, before the question.
-  const hourAgo = { GIT_COMMITTER_DATE: `${Math.floor(Date.now() / 1000) - 3600} +0000` };
-  g(['commit', '-q', '--allow-empty', '-m', 'start'], hourAgo);
+  copyRepo(repo);
   g(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
   g(['tag', 'v0.35.0']);
+  // The reflog row's time is the committer's: main moved last an hour ago, before the question.
+  const hourAgo = { GIT_COMMITTER_DATE: `${Math.floor(Date.now() / 1000) - 3600} +0000` };
   g(['commit', '-q', '--allow-empty', '-m', 'next'], hourAgo);
   seedQueue(data, { projects: {} });
   const configFile = path.join(root, 'queue.config.json');
