@@ -283,6 +283,29 @@ function readRemoteHeads(remote, { exec, cwd, env = process.env } = {}) {
 }
 
 /**
+ * RELEASE-YES-1: the commit the tag `name` has on the remote (an annotated tag: the commit it points at), or null when it
+ * is not there or the call fails. The same shape as readRemoteHeads: never a prompt, at most `timeout` ms.
+ */
+function remoteTagCommit(remote, name, { exec, cwd, env = process.env, timeout = 10_000 } = {}) {
+  if (!lsRemoteArgs(remote) || !/^\w[\w./+@-]*$/.test(String(name ?? '')) || typeof exec !== 'function' || !(timeout > 0)) return null;
+  const ref = `refs/tags/${name}`;
+  try {
+    const out = exec('git', ['--no-optional-locks', 'ls-remote', '--tags', '--', remote, ref, `${ref}^{}`], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout,
+      windowsHide: true,
+      env: { ...env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+    });
+    const rows = new Map(String(out ?? '').split(/\r?\n/).map((l) => /^([0-9a-f]{40,64})\t(\S+)$/.exec(l)).filter(Boolean).map((m) => [m[2], m[1]]));
+    return rows.has(ref) ? (rows.get(`${ref}^{}`) ?? rows.get(ref)) : null;
+  } catch {
+    return null; // error-ignored: not read, so the caller holds the release
+  }
+}
+
+/**
  * cicd-RV47: is the next step the CI proof push? The one rule push-check and proofStep share (push-check reads the remote
  * at PROOF_NEXT, before the owner's word, and prints the command only at PROOF_DUE): the CI proof on, the full run missing or red, and not the case where only the delta run is missing.
  * Pure.
@@ -1610,13 +1633,13 @@ const SEND_VERBS = new Set([...PUSH_ORDER, 'update', 'send', 'publish', 'oppdate
 /** The other words a push question or a tag order may hold, English and Norwegian. */
 const PUSH_FILLER = new Set(
   ('go ahead and then also the a an this that it its of for at on to in up out now please thanks create make new release branch commit tip base ci proof run git gh ' +
-    'lag lage opprett opprette ny nye en et den det denne og så også av på til i for nå ut opp releasen github-release github-releasen commiten grenen branchen takk kjør kjøre').split(' '),
+    'lag lage opprett opprette ny nye en et den det denne og så også av på til i for nå ut opp releasen github-release github-releasen utgivelse utgivelsen commiten grenen branchen takk kjør kjøre').split(' '),
 );
 /** Of those, the ones that can name another source than the base ("push the release branch to main", "push it to main"). */
 const OTHER_SOURCE = new Set(
-  'it its this that den det denne new ny nye release releasen github-release github-releasen create make lag lage opprett opprette'.split(' '),
+  'it its this that den det denne new ny nye release releasen github-release github-releasen utgivelse utgivelsen create make lag lage opprett opprette'.split(' '),
 );
-const RELEASE_WORDS = new Set(['release', 'releasen', 'github-release', 'github-releasen']);
+const RELEASE_WORDS = new Set(['release', 'releasen', 'github-release', 'github-releasen', 'utgivelse', 'utgivelsen']);
 const BRANCH_WORDS = new Set(['branch', 'branchen', 'grenen']);
 const COMMIT_WORDS = new Set(['commit', 'commiten']);
 /** How a question to the owner opens; without one it starts with the step itself ("create the tag v1, push the tag?"). */
@@ -1741,9 +1764,14 @@ function ordersTag(line, target, inQuestion) {
   const named = namesPush(order.includes(target.name) ? order : [...order, target.name], target);
   if (!named.ok) return null;
   if (order.includes(target.name)) return { shas: named.shas };
-  if (!low.some((w) => TAG_WORDS.has(w)) || !VERSION_NAME.test(target.name)) return null;
-  const seen = inQuestion.flatMap((t) => askWords(onePushQuestion(t)?.text ?? t)).filter((w) => VERSION_NAME.test(w));
-  return seen.includes(target.name) && seen.every((v) => sameVersion(v, target.name)) ? { shas: named.shas } : null;
+  return low.some((w) => TAG_WORDS.has(w)) && onlyVersionIn(inQuestion, target.name) ? { shas: named.shas } : null;
+}
+
+/** Is `name` a version, and do these texts (the ones the owner answered lately) name it and no other version? Pure. */
+function onlyVersionIn(texts, name) {
+  if (!VERSION_NAME.test(name)) return false;
+  const seen = texts.flatMap((t) => askWords(onePushQuestion(t)?.text ?? t)).filter((w) => VERSION_NAME.test(w));
+  return seen.includes(name) && seen.every((v) => sameVersion(v, name));
 }
 
 /**
@@ -1786,19 +1814,26 @@ function asksOther(asked, answer, target, git) {
  * was read. One absolute path as written, with nothing the shell would change in it (a backslash without quotes only in
  * PowerShell: Bash drops it); only &&, so a cd that fails pushes nothing.
  */
-function afterMainCd(command, git, powershell) {
-  const m = /^cd[ \t]+(?:"(?![^"]*\\\\)([^"$`\r\n]+)"|'([^'\r\n]+)'|([\p{L}\p{N}_./:@+\\-]+))[ \t]*&&[ \t]*(git[ \t][^\r\n]*)$/u.exec(String(command ?? '').trim());
-  if (!powershell && m?.[3]?.includes('\\')) return command;
+const afterMainCd = (command, git, powershell) => mainCdOf(command, git, powershell)?.rest ?? command;
+
+/**
+ * afterMainCd's reading, { rest, folder } (folder: the main folder, where rest runs), or null when the command is not that.
+ * RELEASE-YES-1: also in front of a gh command, whose quoted notes may hold line breaks (lib/pushGuard.js releaseCreateOf
+ * reads the rest).
+ */
+function mainCdOf(command, git, powershell) {
+  const m = /^cd[ \t]+(?:"(?![^"]*\\\\)([^"$`\r\n]+)"|'([^'\r\n]+)'|([\p{L}\p{N}_./:@+\\-]+))[ \t]*&&[ \t]*(git[ \t][^\r\n]*|gh[ \t][\s\S]*)$/u.exec(String(command ?? '').trim());
+  if (!powershell && m?.[3]?.includes('\\')) return null;
   const common = m && gitCommonDir(git);
-  if (!common) return command;
+  if (!common) return null;
   const path = require('node:path');
   const PK = require('./pathKey.js');
   const folder = m[1] ?? m[2] ?? m[3];
   // On Windows with its drive: Git Bash reads /tmp/x and the like as a folder of its own.
-  if (!(process.platform === 'win32' ? /^[a-z]:[\\/]/i.test(PK.localPath(folder)) : path.isAbsolute(folder))) return command;
+  if (!(process.platform === 'win32' ? /^[a-z]:[\\/]/i.test(PK.localPath(folder)) : path.isAbsolute(folder))) return null;
   // On Windows /c/x can also be the folder c on this drive (PowerShell reads it so): when both are there, neither counts.
   const at = PK.localPaths(folder, common).filter((p) => require('node:fs').existsSync(p));
-  return at.length === 1 && PK.key(path.join(at[0], '.git')) === PK.key(common) ? m[4] : command;
+  return at.length === 1 && PK.key(path.join(at[0], '.git')) === PK.key(common) ? { rest: m[4], folder: at[0] } : null;
 }
 
 /** The remote and the source of a command that is one plain push of one named target and nothing else (no option, second refspec or command), else null. */
@@ -1888,6 +1923,24 @@ function spendChatWord(folder, answerKey, now) {
 }
 
 /**
+ * The owner's newest chat line ({ text, at, key }), the text it answers, and the texts they answered lately; null when there
+ * is no such line, or a newer message waits. As for the other owner steps (approval/assent.js): loose, the default, keeps
+ * the question across a hand-back.
+ */
+function newestAnswer(cfg, transcript) {
+  const answer = require('./approval/transcript.js').ownerAnswerOfTranscript(transcript);
+  if (!answer) return null;
+  const loose = require('./approval/assent.js').assentMode(cfg.approvals?.assent ?? 'loose') === 'loose';
+  const asked = (loose ? answer.loose?.asked : null) ?? answer.asked ?? null;
+  const lately = [asked, ...(loose ? (answer.loose?.earlier ?? []).map((l) => l.looseAsked) : [])].filter(Boolean);
+  return { answer, asked, lately };
+}
+
+/** The end of the line that says what an owner line let through: the line itself and the question it answers. */
+const onChatLine = (text, question) =>
+  `on your chat line "${String(text).replace(/\s+/g, ' ').trim().slice(0, 60)}"${question ? `, your answer to "${question.replace(/\s+/g, ' ').slice(0, 160)}"` : ''}`;
+
+/**
  * TAG-YES-1: does the owner's newest chat line let this one push through without the word "push"? A plain yes, English or
  * Norwegian, right after the session's one question that names the push; for a tag also a clear order of it (ordersTag).
  * The line counts for 30 minutes, as every short yes (approval/assent.js ASSENT_KEEP_MS), and only for the tip of then: the
@@ -1912,18 +1965,14 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
     const remote = cfg.remote || 'origin';
     const alone = pushAlone(kind === 'tag' ? afterMainCd(command, git, powershell) : command);
     const fits = alone !== null && alone.remote === remote && (kind !== 'base' || alone.src.replace(/^refs\/heads\//, '') === base);
-    const { assentMode, ASSENT_KEEP_MS } = require('./approval/assent.js');
-    const answer = require('./approval/transcript.js').ownerAnswerOfTranscript(transcript);
+    const { ASSENT_KEEP_MS } = require('./approval/assent.js');
+    const { answer = null, asked = null, lately = [] } = newestAnswer(cfg, transcript) ?? {};
     // No owner line to read (none, or a newer message waits: read that one first), another remote or source: no yes can count.
     ask = Boolean(answer) && (fits || alone === null);
     if (!answer || /[?？]/.test(answer.text)) return no();
     const target = { kind, name, base, remote, tip };
-    // As for the other owner steps (approval/assent.js): loose, the default, keeps the question across a hand-back.
-    const loose = assentMode(cfg.approvals?.assent ?? 'loose') === 'loose';
-    const asked = (loose ? answer.loose?.asked : null) ?? answer.asked ?? null;
     const saysYes = YES_LINE.test(askWords(answer.text).filter((w) => kind !== 'tag' || w !== name).join(' ').toLowerCase());
     const question = saysYes ? pushQuestionOf(asked, target) : null;
-    const lately = loose ? [asked, ...(answer.loose?.earlier ?? []).map((l) => l.looseAsked)].filter(Boolean) : [asked].filter(Boolean);
     const bare = kind === 'tag' && BARE_PUSH.test(askWords(answer.text).join(' ').toLowerCase());
     if (bare && asksOther(asked, answer.text, target, git)) return no(`the question your "push" answers is about another tag or commit, or about a push of ${base}`);
     const named = question ?? (bare ? { shas: false } : kind === 'tag' ? ordersTag(answer.text, target, lately) : null);
@@ -1940,7 +1989,6 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
     const key = `${answer.key}\u0000push`;
     if (spend.ownerLineUnspentWhy(folderOf?.() ?? null, key, { atOf: () => answer.at, now }) !== true) return no('that line has already let one push through, or its record cannot be read');
     const what = kind === 'tag' ? `tag ${name}` : name;
-    const said = String(answer.text).replace(/\s+/g, ' ').trim().slice(0, 60);
     // "push main and tag v1" names the base itself, so there the word still counts for it. So does a bare "push" to a
     // question that names both; "push the tag" to it picks the tag alone, and the tag uses the word.
     // The base as a place ("push tag v1 on main"), or unclear, keeps nothing (pushesBase).
@@ -1950,11 +1998,180 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
     const wordToo = kind === 'tag' && isPushWord(answer.text) && !forBase;
     return {
       ok: true,
-      line: `I pushed ${what} (${String(tip ?? '').slice(0, 7)}) on your chat line "${said}"${question ? `, your answer to "${question.text.replace(/\s+/g, ' ').slice(0, 160)}"` : ''}. It counts for this one push only.`,
+      line: `I pushed ${what} (${String(tip ?? '').slice(0, 7)}) ${onChatLine(answer.text, question?.text)}. It counts for this one push only.`,
       commit: () => (!wordToo || spendChatWord(folderOf?.() ?? null, answer.key, now)) && spend.ownerAnswerOptions(transcript, folderOf).ownerSpend(key) === true,
     };
   } catch {
     return no('the owner line could not be checked'); // error-ignored: the push asks (fail closed)
+  }
+}
+
+// ---- RELEASE-YES-1 (owner 26.12): a yes to a question that names the GitHub release of a tag that is out -----------------
+//
+// Why: the tag went out on the owner's yes, and `gh release create` for that same tag was still held as any GitHub post. The
+// owner's rule: a yes in the chat is enough for it too; every other GitHub write is held as before. The reading of the owner's
+// line, the once and the 30 minutes are pushYesCheck's; the words must all be known, as there.
+
+const PUBLISH_VERBS = new Set('publish publiser publisere create make lag lage opprett opprette legg legge'.split(' '));
+/** What may stand between the verb and the release word ("create a new draft GitHub release", "legg ut den nye releasen"). */
+const RELEASE_BETWEEN = new Set('a an the this new en et den det denne ny nye github out ut draft'.split(' '));
+/** After the release word these make it a part of another thing ("the release tag v1", "the release branch"). */
+const RELEASE_PART = new Set([...TAG_WORDS, ...BRANCH_WORDS, ...COMMIT_WORDS]);
+const DRAFT_WORDS = new Set(['draft', '--draft']);
+/** A yes that says publish itself ("Yes, publish it", "ja, publiser den"); it counts as YES_LINE does, to the same question. */
+const PUBLISH_YES = /^(?:(?:yes|yep|ok|okay|sure|please|ja|jepp|greit|and|then|og|så|now|nå) )*(?:publish|publiser)(?: (?:it|den|det|please|thanks|takk|now|nå))*$/;
+
+/**
+ * Do these words name publishing the release of the tag `name`, with no unknown word and no other version? { shas, draft }
+ * (the commits named; it says draft), or null. Pure.
+ */
+function namesRelease(words, { name, base, remote }) {
+  const low = words.map((w) => w.toLowerCase());
+  const shas = low.filter((w) => COMMIT_NAME.test(w));
+  const known = (w, i) =>
+    w === name || w === base || w === remote || w === `${remote}/${base}` || VERSION_NAME.test(w) || shas.includes(low[i]) || DRAFT_WORDS.has(low[i]) || w === '--verify-tag' ||
+    [PUSH_FILLER, TAG_WORDS, SEND_VERBS, REMOTE_WORDS, RELEASE_WORDS].some((set) => set.has(low[i]));
+  const publishes = low.some((w, i) => {
+    if (w === 'create' && low[i - 1] === 'release' && low[i - 2] === 'gh') return words[i + 1] === name; // the command itself
+    if (!PUBLISH_VERBS.has(w)) return false;
+    let j = i + 1;
+    while (j < words.length && (RELEASE_BETWEEN.has(low[j]) || words[j] === name)) j += 1;
+    if (!RELEASE_WORDS.has(low[j])) return false;
+    while (words[j + 1] === name) j += 1;
+    return !RELEASE_PART.has(low[j + 1]);
+  });
+  const right = words.includes(name) && words.every((w) => !VERSION_NAME.test(w) || sameVersion(w, name));
+  return right && publishes && words.every(known) ? { shas, draft: low.some((w) => DRAFT_WORDS.has(w)) } : null;
+}
+
+/**
+ * The owner's newest chat line, read for the release of `name`: a plain yes to one question that names it, or an order to
+ * publish it. `named`: { shas, draft, question }, or null with `why`; `answer`: null when no line can count.
+ */
+function releaseLine({ cfg, transcript, folderOf, name, now }) {
+  if (!chatWordOn(cfg)) return { answer: null, named: null, why: null };
+  const { answer = null, asked = null, lately = [] } = newestAnswer(cfg, transcript) ?? {};
+  const no = (why = null) => ({ answer, named: null, why });
+  if (!answer || /[?？]/.test(answer.text)) return no();
+  const target = { name, base: cfg.baseBranch || 'main', remote: cfg.remote || 'origin' };
+  const words = askWords(answer.text);
+  const low = words.map((w) => w.toLowerCase());
+  let named = null;
+  // "push" and "push the tag" pick the push out of a question that names both.
+  const plain = words.filter((w) => w !== name).join(' ').toLowerCase();
+  const saysYes = PUBLISH_YES.test(plain) || (YES_LINE.test(plain) && !low.some((w) => PUSH_ORDER.has(w) || TAG_WORDS.has(w)));
+  if (saysYes) {
+    const q = onePushQuestion(asked);
+    const opened = q?.words.join(' ').toLowerCase().match(ASK_OPENING);
+    const found = q && namesRelease(q.words.slice(opened ? opened[0].split(' ').length : 0), target);
+    if (!found) return no('your yes was not to one question that names the release of this tag and nothing else, alone in its message, or last in it on a line of its own after a full sentence');
+    named = { ...found, question: q.text };
+  } else {
+    const lead = low.join(' ').match(ORDER_OPENING);
+    const order = words.slice(lead ? lead[0].trim().split(' ').length : 0);
+    const opens = [SEND_VERBS, PUBLISH_VERBS].some((set) => set.has(String(order[0] ?? '').toLowerCase()));
+    const inIt = order.includes(name);
+    const found = opens && (inIt || onlyVersionIn(lately, name)) ? namesRelease(inIt ? order : [...order, name], target) : null;
+    if (!found) return no();
+    named = { ...found, question: null };
+  }
+  const { ASSENT_KEEP_MS } = require('./approval/assent.js');
+  if (!(Math.abs(now - answer.at) <= ASSENT_KEEP_MS)) return no('that line is over 30 minutes old');
+  // A key of its own: one yes to "push the tag, publish a release" covers each of the two steps once.
+  const key = `${answer.key}\u0000release`;
+  const unspent = require('./approval/spend.js').ownerLineUnspentWhy(folderOf?.() ?? null, key, { atOf: () => answer.at, now });
+  return unspent === true ? { answer, named, key, why: null } : no('that line has already let one release through, or its record cannot be read');
+}
+
+/** Why gh could post to another repo than the project's own remote, or null when it cannot. git: (folder, args) => text|null. */
+function releaseRepoWhy({ cfg, repo, cwd, env, git }) {
+  const { repoOf } = require('./ciWatch.js');
+  const rowsOf = (folder) => {
+    const text = git(folder, ['remote', '-v']);
+    if (typeof text !== 'string' || !text.trim()) return null;
+    const rows = text.trim().split(/\r?\n/).map((l) => /^(\S+)\t(\S+) \((?:fetch|push)\)(?: \[[^\]]*\])?$/.exec(l));
+    return rows.every(Boolean) ? rows.map((m) => ({ name: m[1], repo: repoOf(m[2])?.toLowerCase() ?? null })) : null;
+  };
+  const same = (rows) => (rows?.length && rows.every((r) => r.repo !== null && r.repo === rows[0].repo) ? rows[0].repo : null);
+  const own = same(rowsOf(cfg.root ?? cwd)?.filter((r) => r.name === (cfg.remote || 'origin')));
+  if (!own) return "the project's own GitHub remote could not be read";
+  const host = own.split('/')[0];
+  if (env.GH_HOST && String(env.GH_HOST).toLowerCase() !== host) return "GH_HOST names another host than the project's own remote";
+  const full = (r) => {
+    const s = String(r).toLowerCase();
+    if (s.includes('://')) return repoOf(s);
+    return s.split('/').length === 2 ? `github.com/${s}` : s;
+  };
+  if (repo !== null) return full(repo) === own ? null : "--repo is not the project's own remote";
+  if (env.GH_REPO && full(env.GH_REPO) !== own) return "GH_REPO names another repo than the project's own remote";
+  const choice = String(git(cwd, ['config', '--get-regexp', '^remote\\.']) ?? '').trim().split(/\r?\n/);
+  const sure = choice[0] !== '' && choice.every((l) => !/^remote\.\S*\.gh-resolved(?: |$)/i.test(l) || / base$/.test(l)) && same(rowsOf(cwd)) === own;
+  return sure ? null : `gh could pick another repo here; name the project's own with --repo ${own}`;
+}
+
+/** The text of the notes file, { text }, or { why } when it is no plain UTF-8 text file the check can read in full. */
+function releaseNotesFile(file, { cfg, cwd }) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const PK = require('./pathKey.js');
+  const unread = { why: 'the notes file could not be read as plain text (UTF-8, at most 1 MB)' };
+  // On Windows only a drive path or a relative one: Git Bash gives gh another file for /tmp/x than this reads.
+  if (process.platform === 'win32' && !/^(?:[a-z]:[\\/])?[^:\\/][^:]*$/i.test(file)) return unread;
+  try {
+    const abs = path.resolve(cwd, file);
+    const st = fs.statSync(abs);
+    if (!st.isFile() || !(st.size > 0 && st.size <= 1024 * 1024)) return unread;
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(abs));
+    if (text.includes('\0')) return unread;
+    const fold = (s) => (PK.folds(process.platform) ? s.toLowerCase() : s);
+    const at = PK.rels(abs, cfg.root ?? cwd).map((r) => r.replace(/^\.claude\/worktrees\/[^/]+\//, ''));
+    const hidden = require('./privatePaths.js').entries(cfg).some((e) => at.some((r) => r === fold(e.path) || r.startsWith(`${fold(e.path)}/`)));
+    return hidden ? { why: 'the notes file lies under a private path (privatePaths)' } : { text };
+  } catch {
+    return unread; // error-ignored: not read, so not posted (fail closed)
+  }
+}
+
+/**
+ * RELEASE-YES-1: does the owner's newest chat line let this one `gh release create` through? Only the release of a tag that is
+ * on the project's own remote, in that remote's repo, with a title and notes that pass the outbound check every --post gets
+ * (lib/ghOutbound.js check: secrets, private paths, a home path). `release` is the line as lib/pushGuard.js releaseCreateOf
+ * read it: anything else on the line never comes here. The remote is asked last. Never throws (fail closed).
+ * `ask`: a yes is all that is missing, so the held line may say how to ask (lib/noDialog.js).
+ * Known limit: the notes file is read here and again by gh, so what writes it in between is not seen.
+ * @param {{ cfg?: object, transcript?: string|null, folderOf?: () => string|null, cwd: string, env?: object, now?: number,
+ *   release: { tag: string, title: string|null, notes: string|null, notesFile: string|null, repo: string|null, draft: boolean },
+ *   git: (folder: string, args: string[]) => string|null, remoteTag: (name: string) => string|null }} x
+ * @returns {{ ok: true, line: string, commit: () => boolean } | { ok: false, why: string|null, ask: boolean }}
+ */
+function releaseYesCheck({ cfg = {}, transcript = null, folderOf = null, cwd, env = {}, now = Date.now(), release, git, remoteTag }) {
+  const no = (why = null, ask = false) => ({ ok: false, why, ask });
+  try {
+    const { tag, title, notes, notesFile, repo, draft } = release;
+    const { answer, named, key, why } = releaseLine({ cfg, transcript, folderOf, name: tag, now });
+    if (!answer) return no();
+    const elsewhere = releaseRepoWhy({ cfg, repo, cwd, env, git });
+    if (elsewhere) return no(elsewhere);
+    const file = notesFile === null ? null : releaseNotesFile(notesFile, { cfg, cwd });
+    if (file?.why) return no(file.why);
+    const texts = [notes, file?.text ?? null].filter((t) => t !== null);
+    for (const body of texts.length ? texts : [title ?? tag]) {
+      const checked = require('./ghOutbound.js').check({ body, title, cfg });
+      if (!checked.ok) return no(`the title or notes hold ${checked.problems.join('; ')}`);
+    }
+    const tip = remoteTag(tag);
+    if (typeof tip !== 'string' || !tip) return no(`the tag ${tag} is not on the remote, or the remote could not be read`);
+    if (!named) return no(why, true);
+    if (!named.shas.every((s) => tip.startsWith(s))) return no('the tag on the remote is another commit than the one your line or its question names', true);
+    if (named.draft && !draft) return no('your line was about a draft, and this line has no --draft', true);
+    const spend = require('./approval/spend.js');
+    return {
+      ok: true,
+      line: `I ${draft ? 'made the draft' : 'published the'} release ${tag} (${tip.slice(0, 7)}) ${onChatLine(answer.text, named.question)}. It counts for this one release only.`,
+      commit: () => spend.ownerAnswerOptions(transcript, folderOf).ownerSpend(key) === true,
+    };
+  } catch {
+    return no('the owner line or the release could not be checked'); // error-ignored: held (fail closed)
   }
 }
 
@@ -2062,6 +2279,9 @@ module.exports = {
   proofWordDenyText,
   pushYesCheck,
   pushAlone,
+  mainCdOf,
+  releaseYesCheck,
+  remoteTagCommit,
   newestMainTranscript,
   ownerSaidPush,
   heldLine,

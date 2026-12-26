@@ -724,6 +724,14 @@ function git(cwd, args) {
   return out;
 }
 
+/** RELEASE-YES-1: the commit of tag `name` on the project's remote, asked over the network inside this run's budget, or null. */
+function remoteTag(k, name) {
+  const timeout = Math.min(10_000, budgetLeft());
+  const sha = require('./lib/pushBatch.js').remoteTagCommit(k.remote || 'origin', name, { exec: execFileSync, cwd: k.root, timeout });
+  if (sha === null && budgetLeft() <= 0) spent('git ls-remote');
+  return sha;
+}
+
 /**
  * A line that can hold an override of the main session (lib/approvalAsk.js): a cheap test before the reading, so an
  * ordinary command costs nothing more. A false hit only means the line is read.
@@ -863,7 +871,7 @@ function shellContext() {
     configFile: (root) => require('./lib/queueConfig.js').configFile(root),
     env: process.env,
     readEnvironment: (...a) => readEnvironment(...a),
-    questions: { batchQuestion, pushVerdict, tagOnBase, secretQuestion, controlsQuestion, trackingDeny, ownerPushQuestion },
+    questions: { batchQuestion, pushVerdict, tagOnBase, secretQuestion, controlsQuestion, trackingDeny, ownerPushQuestion, remoteTag },
     knownPackage,
     // A guarded agent's secret read in mode log: one guard-log row, never an answer.
     logSecretRead: (p, k, rule) => {
@@ -1125,6 +1133,16 @@ export function decideShell(p, ctx = {}) {
     else if (kind === 'tag') tagAskable = yes.ask;
     return yes;
   };
+  // RELEASE-YES-1: the one GitHub release the owner said yes to (lib/pushBatch.js releaseYesCheck); its line and its use go
+  // the same way. releaseAskable: a yes is all it misses (the held line says how to ask).
+  let releaseAskable = false;
+  let chatRule = 'push-questions';
+  const releaseYes = (release, folder) => {
+    const yes = require('./lib/pushBatch.js').releaseYesCheck({ cfg: k, transcript: p.transcript ?? null, folderOf: () => c.dataFolder(), cwd: folder ?? cwd, env: c.env, release, git: c.git, remoteTag: (name) => Q.remoteTag(k, name) });
+    if (yes.ok) [chatLine, chatCommit, chatQuestion, chatRule] = [yes.line, yes.commit, 'Approval: this release writes to GitHub, and the use of the owner\'s answer could not be recorded.', 'gh-write'];
+    else releaseAskable = yes.ask;
+    return yes;
+  };
   let answer = assess(pushLine, {
     get branch() {
       const branch = branchOf();
@@ -1188,6 +1206,8 @@ export function decideShell(p, ctx = {}) {
     tagOnBase: mainSession ? (name) => Q.tagOnBase(cwd, k, name) : undefined,
     tagAsk: k.push?.tagAsk !== false,
     tagWord: mainSession ? (tag, sha) => chatYes('tag', tag, sha, `a push of tag ${tag} needs your word, and the use of your answer could not be recorded`) : undefined,
+    releaseYes: mainSession ? releaseYes : undefined,
+    mainCd: mainSession ? (line) => require('./lib/pushBatch.js').mainCdOf(line, (args) => c.git(cwd, args), tool === 'PowerShell') : undefined,
     // Q-U2 (push.otherBranches, "ask" by default): the main session's plain push of another branch asks; "deny" denies.
     otherBranches: k.push?.otherBranches === 'deny' ? 'deny' : 'ask',
     secretQuestion: (src, remote) => Q.secretQuestion(cwd, k, k.baseBranch, src, secretChat(remote === (k.remote || 'origin'))),
@@ -1253,7 +1273,7 @@ export function decideShell(p, ctx = {}) {
       const line = used === true ? chatLine : `${chatLine} ${used}`;
       note = note ? `${note} ${line}` : line;
     } else {
-      answer = { decision: 'ask', rule: 'push-questions', reason: chatQuestion ?? 'push.mode is owner: push?', approval: true };
+      answer = { decision: 'ask', rule: chatRule, reason: chatQuestion ?? 'push.mode is owner: push?', approval: true };
       chatLine = null; // the word did not count after all, so the held line does not say it did
     }
   }
@@ -1269,6 +1289,7 @@ export function decideShell(p, ctx = {}) {
     accepted: chatLine != null,
     // TAG-YES-1: only when the missing word is all that holds it (`git push --tags` on main misses more).
     ask: (answer.rule === 'push-tag' && tagAskable) || (answer.rule === 'push-questions' && wordHeld?.ask === true),
+    release: answer.rule === 'gh-write' && releaseAskable,
     waitsForWord: wordHeld !== null && !wordHeld.reading,
     way: held ? require('./lib/pushBatch.js').pushReadingWay({ word: wordHeld?.reading ?? null, named: named.filter(Boolean).join(' / '), said: reading, waiting, secrets: secretsHeld }) : null,
   };
