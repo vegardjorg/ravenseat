@@ -132,6 +132,20 @@ describe('vitest.config.mjs: one hermetic environment for the whole test run', (
     expect(env.NODE_OPTIONS).toBeUndefined();
   });
 
+  // CI-d4edeac: on Linux no other preload has wrapped exec and execFile first, and every test file failed on loading it.
+  it('the setup file loads in a node with no preload, and execFile keeps its promise form', () => {
+    const SETUP = path.join(REPO, 'tests', 'orchestrator', '__tests__', 'helpers', 'programsAbove.setup.mjs');
+    const PLAIN = path.join(DIR, 'plain.mjs');
+    fs.writeFileSync(
+      PLAIN,
+      `import { pathToFileURL } from 'node:url';\nimport { promisify } from 'node:util';\nimport cp from 'node:child_process';\nawait import(pathToFileURL(process.argv[2]).href);\nconst r = await promisify(cp.execFile)(process.execPath, ['-p', '1'], { env: process.env, windowsHide: true });\nprocess.stdout.write(r.stdout.trim());\n`,
+    );
+    // node-options-ok: the case is a node without any preload; 'real' keeps the setup of this run from adding one
+    const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, NODE_OPTIONS: '', TEST_PROGRAMS_ABOVE: 'real' };
+    const r = spawnSync(process.execPath, [PLAIN, SETUP], { env, encoding: 'utf8', timeout: 60_000, windowsHide: true });
+    expect(r.stdout, r.stderr).toBe('1');
+  });
+
   it('P0-1: the phase cause file name is removed too, so test-phases takes it before vitest loads the config', () => {
     const env = childEnv({ RAVENSEAT_TEST_PHASE_OUT: path.join(DIR, 'cause.json'), RAVENSEAT_TEST_LIVE_LOG: path.join(DIR, 'live.log') });
     expect(env.RAVENSEAT_TEST_PHASE_OUT).toBeUndefined();

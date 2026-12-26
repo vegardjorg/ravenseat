@@ -6,13 +6,16 @@
 // PowerShell for the whole process list. Only the --require is added, on a copy; without `env` a child inherits it anyway.
 import cp from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
-const PART = `--require "${fileURLToPath(new URL('./programsAbove.cjs', import.meta.url)).replace(/\\/g, '/')}"`;
+// Not new URL('./…', import.meta.url): Vite rewrites that form to a web address in a jsdom test file.
+const PART = `--require "${path.join(path.dirname(fileURLToPath(import.meta.url)), 'programsAbove.cjs').replace(/\\/g, '/')}"`;
 const MARK = Symbol.for('ravenseat.programsAbove');
 
-const withList = (env) => (env.NODE_OPTIONS?.includes('programsAbove.cjs') ? env : { ...env, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} ${PART}`.trim() });
+// 'real' asks for the machine's list: nothing to load then.
+const withList = (env) => (env.TEST_PROGRAMS_ABOVE === 'real' || env.NODE_OPTIONS?.includes('programsAbove.cjs') ? env : { ...env, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} ${PART}`.trim() });
 const withEnv = (args) => args.map((a) => (a && typeof a === 'object' && !Array.isArray(a) && a.env ? { ...a, env: withList(a.env) } : a));
 const wrap = (original) =>
   function (...args) {
@@ -26,8 +29,10 @@ if (!cp[MARK]) {
     const original = cp[name];
     const wrapped = wrap(original);
     // Its marks stay (lib/hideWindows.cjs), and exec and execFile keep their promise form.
-    Object.defineProperties(wrapped, Object.getOwnPropertyDescriptors(original));
-    if (original[promisify.custom]) Object.defineProperty(wrapped, promisify.custom, { value: wrap(original[promisify.custom]), configurable: true });
+    // Set in one go: Node's own promise form is not configurable, so a copy of it cannot be replaced afterwards.
+    const marks = Object.getOwnPropertyDescriptors(original);
+    if (original[promisify.custom]) marks[promisify.custom] = { value: wrap(original[promisify.custom]), configurable: true };
+    Object.defineProperties(wrapped, marks);
     cp[name] = wrapped;
   }
   syncBuiltinESMExports();

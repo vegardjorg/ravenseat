@@ -19,6 +19,7 @@ function childEnv(): NodeJS.ProcessEnv {
   // node-options-ok: measures require.cache, which a preload would add its own modules to
   const env: NodeJS.ProcessEnv = { ...process.env, NODE_OPTIONS: '' };
   for (const k of Object.keys(env)) if (/^(?:GIT_|RAVENSEAT_)/i.test(k) || /^HOME$/i.test(k)) delete env[k];
+  env.TEST_PROGRAMS_ABOVE = 'real'; // or programsAbove.setup.mjs adds its --require back (it would be in require.cache)
   return env;
 }
 const CHILD_ENV = childEnv();
