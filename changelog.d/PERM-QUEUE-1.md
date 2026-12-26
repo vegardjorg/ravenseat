@@ -1,0 +1,1 @@
+Changed: taking over the queue no longer gives a permission prompt for each status command (`takeover`, `projects`, `mode`, `external`, `resolutions`, `push-check`, `orchestrator pulse`); forms such as `mode full` and `external accept` still ask, and an existing setup gets the rules at the next upgrade.

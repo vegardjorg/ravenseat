@@ -36,8 +36,22 @@ const { findBroad, NET } = require('./broadPermissions.js');
 /** Queue commands that only read. `decide` lists; its --apply asks through the guard. */
 const QUEUE_READ = Object.freeze([
   'show', 'info', 'state', 'since', 'stats', 'cost', 'doctor', 'checks', 'explain', 'forecast', 'blockers', 'decide',
-  'catalog', 'plan', 'pulse-check', 'machine', 'capacity', 'conflicts', 'deliveries', 'help',
+  'catalog', 'plan', 'pulse-check', 'machine', 'capacity', 'conflicts', 'deliveries', 'help', 'takeover', 'projects',
 ]);
+
+/**
+ * Whole rule bodies a group allows besides its words (PERM-QUEUE-1): what a queue takeover runs from commands that also
+ * have a form that writes (mode full, external accept, resolutions --mark-logged, push-check --watch-ci, orchestrator
+ * stop). No wildcard on the read forms: a new flag asks until it is listed here. Kept out of GROUPS, which
+ * lib/approval/grants.js matches by the bare command name.
+ */
+const EXACT = Object.freeze({
+  queueRead: Object.freeze([
+    'ravenseat mode', 'ravenseat external', 'ravenseat external --all', 'ravenseat resolutions',
+    'ravenseat resolutions --unlogged', 'ravenseat push-check', 'ravenseat push-check --json',
+  ]),
+  queueWork: Object.freeze(['ravenseat orchestrator pulse', 'ravenseat orchestrator pulse *']),
+});
 
 /**
  * Queue commands that change only the local queue; every override (merge --force* / --allow-*, --by owner,
@@ -251,6 +265,7 @@ function rulesFor({ switches, projectRoot, worktreeRoots, dataFolder, gates } = 
   if (on('queueRead')) for (const sub of QUEUE_READ) allow.push(...forms(`ravenseat ${sub}`), ...forms(`ravenseat ${sub} *`));
   if (on('queueWork')) for (const sub of QUEUE_WORK) allow.push(...forms(`ravenseat ${sub}`), ...forms(`ravenseat ${sub} *`));
   if (on('queueWork')) allow.push(...forms('ravenseat run stop'), ...forms('ravenseat run stop *'));
+  for (const [group, bodies] of Object.entries(EXACT)) if (on(group)) for (const body of bodies) allow.push(...forms(body));
   if (on('gitLocal')) {
     for (const body of GIT_LOCAL) allow.push(...forms(body));
     for (const body of GIT_LOCAL_ASK) ask.push(...forms(body));
