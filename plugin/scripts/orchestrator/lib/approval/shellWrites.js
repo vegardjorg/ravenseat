@@ -624,8 +624,11 @@ function tempWord(word, { tmp, line, env = process.env }) {
  * The words of a simple command from its command word on (lead words, A=1 and PowerShell's `$x =` taken off), and
  * whether xargs feeds it. SHELLWRITES-ESC-CLASS-1: a lead word is read by its name forms (\sudo, x`args).
  */
-/** PWSH-ASSIGN-RED-1: a PowerShell variable set to a constant in one word: `$x=$null`, `$x=$true`, `$x=$false`, `$x=3`. */
-const PS_CONST_ASSIGN = /^\$[A-Za-z]\w*=(?:\$(?:null|true|false)|-?\d+(?:\.\d+)?)$/i;
+/**
+ * PWSH-ASSIGN-RED-1: a PowerShell variable set to a constant in one word: `$x=$null`, `$x=$true`, `$x=$false`, `$x=3`.
+ * PS-READ-HOLD-1: `$env:CI=1` too, as `$env:CI = 1` (bash, with no $env set, looks for a program named `:CI=1`).
+ */
+const PS_CONST_ASSIGN = /^\$(?:env:)?[A-Za-z]\w*=(?:\$(?:null|true|false)|-?\d+(?:\.\d+)?)$/i;
 
 function commandHead(cmd, ctx = {}) {
   const words = cmd.words.slice();
@@ -1048,8 +1051,15 @@ const STATIC_READ = (() => {
  * - The line is one command to bash: a newline only after a pipe (no `\|`, a file name in bash, and no carriage return, a
  *   word there), one backtick at most (psReadLine), and no `\"`, which ends a string only in PowerShell.
  * Every token ends at a boundary, so there is one way to read a line and a failing one stays fast.
+ *
+ * PS-READ-HOLD-1 (FR-205), PS_SHOW: one text line of such reads that also keeps one in a variable and shows it,
+ * `$c=(Get-CimInstance …).LoadPercentage; "CPU $c"; Get-Process | ForEach-Object { "$($_.Name)" }`. The same rule, by its
+ * first half: the line must hold a read in parentheses that is assigned (`$c=(…)`) or read on (`(…)[0..80]`, `(…).Count`),
+ * and bash refuses that line whole (a `(` after a word, a word after a `)`). So only PowerShell runs it, where a string
+ * that stands alone is a value. A string holds only $name, $_ and $($x.Prop); a call (`& $c`, `. $c`), a method call, a
+ * variable that stands alone, a new line and any other command are not listed.
  */
-const PS_READ = (() => {
+const { PS_READ, PS_SHOW } = (() => {
   const literal = '(?:\'[^\'\\r\\n\\u2018-\\u201f]*\'|"(?:(?:[^"$`\\\\\\r\\n\\u2018-\\u201f]|\\\\(?!"))*|`[nrt])")';
   const number = '-?\\d+(?:\\.\\d+)?(?![\\w.])';
   const dateCall = `\\(Get-Date\\)\\.Add(?:Days|Hours|Minutes)\\(${number}\\)`;
@@ -1066,9 +1076,22 @@ const PS_READ = (() => {
   const args = `(?:[ \\t]+${arg})*`;
   const source = 'get-(?:winevent|eventlog|process|service|childitem|content|item|ciminstance)';
   const reader = '(?:where-object|where|select-object|sort-object|measure-object|group-object|format-list|format-table|out-string|select-string|convertto-json|convertto-csv)';
-  return new RegExp(`^[ \\t\\n]*${source}${args}(?:[ \\t]*(?<!\\\\)\\|[ \\t\\n]*${reader}${args})*[ \\t\\n]*$`, 'i');
+  const read = new RegExp(`^[ \\t\\n]*${source}${args}(?:[ \\t]*(?<!\\\\)\\|[ \\t\\n]*${reader}${args})*[ \\t\\n]*$`, 'i');
+  // PS-READ-HOLD-1: the statements of PS_SHOW.
+  const name = '\\$[A-Za-z]\\w*(?![\\w:])';
+  const prop = '(?:\\.[A-Za-z]\\w*)*(?![\\w.:(\\[])';
+  const string = `(?:'[^'\\r\\n\\u2018-\\u201f]*'|"(?:[^"$\`\\\\\\r\\n\\u2018-\\u201f]|\\\\(?!")|${name}|\\$_(?![\\w:])|\\$\\((?:\\$_|${name})${prop}\\))*")`;
+  const pipes = `(?:[ \\t]*(?<!\\\\)\\|[ \\t]*(?:${reader}${args}|foreach-object[ \\t]+\\{[ \\t]*(?:${string}|${item})[ \\t]*\\}))*`;
+  const pipeline = `${source}${args}${pipes}`;
+  const group = `\\([ \\t]*${pipeline}[ \\t]*(?<!\\\\)\\)`;
+  const access = '(?:\\.[A-Za-z]\\w*(?!\\w)|\\[-?\\d+(?:\\.\\.-?\\d+)?\\])';
+  const refusedByBash = `(?:${name}[ \\t]*=[ \\t]*${group}${access}*|${group}${access}+${pipes})`;
+  const then = '[ \\t]*(?<!\\\\);[ \\t]*';
+  const other = `(?:${string}|${pipeline})`;
+  const show = new RegExp(`^[ \\t\\n]*(?:${other}${then})*${refusedByBash}(?:${then}(?:${refusedByBash}|${other}))*[ \\t]*;?[ \\t\\n]*$`, 'i');
+  return { PS_READ: read, PS_SHOW: show };
 })();
-const psReadLine = (text) => text.indexOf('`') === text.lastIndexOf('`') && PS_READ.test(text);
+const psReadLine = (text) => text.indexOf('`') === text.lastIndexOf('`') && (PS_READ.test(text) || PS_SHOW.test(text));
 
 function readLine(text, ctx, depth, subs) {
   // The length cap keeps the patterns fast on a hostile line (long runs of blank lines); a longer line is read as before.
