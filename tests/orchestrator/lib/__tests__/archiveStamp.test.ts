@@ -16,6 +16,7 @@ import { viewRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const QA = require('../../../../plugin/scripts/orchestrator/lib/queueArchive.js') as any;
 const X = require('../../../../plugin/scripts/orchestrator/lib/crossRepo.js') as any;
+const SF = require('../../../../plugin/scripts/orchestrator/lib/stateFile.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 let dir = '';
@@ -37,7 +38,7 @@ function unlistable() {
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'archive-stamp-'));
   fs.writeFileSync(at('queue.config.json'), JSON.stringify({ dataFolder: '.', board: { timeline: true } }));
-  fs.writeFileSync(at('queue.json'), JSON.stringify({ version: 1, limits: { maxConcurrent: 3 }, resolved: [], projects: {}, tasks: [] }));
+  SF.writeState(at('queue.json'), JSON.stringify({ version: 1, limits: { maxConcurrent: 3 }, resolved: [], projects: {}, tasks: [] }));
   fs.writeFileSync(at('times.jsonl'), '');
   fs.writeFileSync(at('plans.json'), JSON.stringify({ entries: [] }));
   fs.writeFileSync(at('queue-archive.json'), JSON.stringify({ version: 2, layout: 'months' }));
