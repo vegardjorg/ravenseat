@@ -941,7 +941,7 @@ export function writeCiProof(target, o = {}) {
   return [...notes, `push.ciProofWorkflows: set to ["${CI_FULL_NAME}"] (it was empty)`, next];
 }
 
-/** The setup record:<dataFolder>/setup.json. QUEUE_FOLDER overrides the folder, as for queue.mjs. */
+/** The setup record, <dataFolder>/setup.json. QUEUE_FOLDER overrides the folder, as for queue.mjs. */
 export function setupRecordFile(target, dataFolder) {
   const KK = require('./lib/queueConfig.js');
   const folder = process.env.QUEUE_FOLDER ?? path.join(target, dataFolder ?? KK.config({ root: target }).dataFolder);

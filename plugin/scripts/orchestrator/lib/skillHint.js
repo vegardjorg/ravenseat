@@ -22,7 +22,7 @@ const path = require('node:path');
 const TABLE = Object.freeze([
   // Only as a request of its own at the start of a sentence: "when did you start the queue?" is no request.
   { skill: 'queue', phrases: [], res: [/(?:^|[.!?\n])\s*(?:please\s+)?(?:start|take\s+over)\s+the\s+queue(?![\w-]|\s+board\b)/i] },
-  { skill: 'add-to-queue', phrases: ['add one task to the queue', 'add a task to the queue','add to the queue', 'add it to the queue', 'add this to the queue', 'add them to the queue', 'put it in the queue', 'queue it', 'queue this'] },
+  { skill: 'add-to-queue', phrases: ['add one task to the queue', 'add a task to the queue', 'add to the queue', 'add it to the queue', 'add this to the queue', 'add them to the queue', 'put it in the queue', 'queue it', 'queue this'] },
   { skill: 'parallel-wave', phrases: ['run in parallel', 'in parallel agents', 'next wave', 'split across agents'] },
   { skill: 'decide', phrases: ['what waits on me', 'what is waiting on me', "what's waiting on me", 'what do you need from me', 'go through my decisions'] },
   // A review needs an area and a lens ("review lib/merge for security"), or "<lens> review of": "review this" alone is
