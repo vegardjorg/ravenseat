@@ -308,8 +308,19 @@ describe('ravenseat settings set: the weakening pattern', () => {
     const r = await ravenseat(['settings', 'set', 'push.minTasks', '5']);
     expect(r.code, r.err).toBe(0);
     expect(fs.readFileSync(configFile(), 'utf8')).toBe(text.replace('"minTasks": 10', '"minTasks": 5'));
-    const w = await ravenseat(['settings', 'set', 'push.mode', 'threshold', '--i-understand', '--by', 'owner']);
+    // PUSH-AUTO-SETUP-1: a push mode towards automatic is written only with the owner's line, which the log row keeps. A
+    // line in the environment (a parent call's) is not this call's line.
+    const kept = fs.readFileSync(configFile(), 'utf8');
+    env.RAVENSEAT_OWNER_SAID = 'an older line';
+    const no = await ravenseat(['settings', 'set', 'push.mode', 'threshold', '--i-understand', '--by', 'owner']);
+    expect(no.code).toBe(1);
+    expect(no.err).toContain('--owner-said');
+    expect(fs.readFileSync(configFile(), 'utf8')).toBe(kept);
+    const w = await ravenseat(['settings', 'set', 'push.mode', 'threshold', '--by', 'owner', '--owner-said', 'push when a batch is ready']);
     expect(w.code, w.err).toBe(0);
+    expect(logRows().filter((x) => x.event === 'setting-weakened')).toEqual([
+      expect.objectContaining({ key: 'push.mode', to: 'threshold', by: 'owner', said: 'push when a batch is ready' }),
+    ]);
     expect(fs.readFileSync(configFile(), 'utf8')).toBe(
       text.replace('"minTasks": 10', '"minTasks": 5').replace('"mode": "owner"', '"mode": "threshold"'),
     );

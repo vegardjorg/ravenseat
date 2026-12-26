@@ -17,8 +17,10 @@
 // A value that weakens a guard (row.weakens, settingsView.needsConfirm: weaker than the default and than the value now)
 // is written only with --i-understand --by owner, passed on to `settings set`; without it that key is skipped with one
 // line and the rest is written. None of today's values weakens a guard; the rule keeps a later preset value honest.
-// Pure: the caller (setup.mjs) reads the configuration and queue.json and does the writing.
-// Tested in: tests/orchestrator/lib/__tests__/setupPresets.test.ts.
+// Also here (PUSH-AUTO-SETUP-1): the setup question "how do you push?" (pushHistory, suggestPush, pushQuestion) and the
+// owner line `settings set push.mode` needs towards automatic (pushModeRefusal).
+// Pure: the caller (setup.mjs, cli/settings.mjs) reads git, the configuration and queue.json and does the writing.
+// Tested in: tests/orchestrator/lib/__tests__/setupPresets.test.ts and setupPush.test.ts.
 // =============================================================
 'use strict';
 
@@ -132,4 +134,65 @@ function applyPreset(plan, { dry = false, write, cli = 'ravenseat' } = {}) {
   return { lines, failed };
 }
 
-module.exports = { PRESETS, NAMES, missingKeys, planPreset, presetLines, applyPreset };
+// ---- PUSH-AUTO-SETUP-1: how the user pushes (setup --push) and the owner line a mode change needs ----
+
+const P = require('./settings/push.js');
+
+/** The push modes in the order the question numbers them, from safest to loosest (push.mode PUSH_MODE_RANK). */
+const PUSH_MODES = P.PUSH_MODE_RANK;
+/** Fewer pushes than this say nothing about a habit, so they give no suggestion. */
+const MIN_PUSHES = 3;
+/** At most this many commits per push on average reads as "pushes every merge". A guess (push friction report, section 5). */
+const PER_MERGE_MAX = 2;
+
+/**
+ * The pushes of this clone and the commits they sent, from the local reflog of the remote base. git(args) returns the
+ * output, or null when git failed (no such ref, no repo). commits: first parent, from the oldest push to the newest, so a
+ * merged task counts once. Null when there is nothing to measure.
+ * @returns {{ pushes: number, commits: number }|null}
+ */
+function pushHistory({ git, remote = 'origin', base = 'main' }) {
+  const text = git(['reflog', 'show', '-n', '200', '--format=%H%x09%gs', `refs/remotes/${remote}/${base}`, '--']);
+  const tips = String(text ?? '').split(/\r?\n/).map((l) => l.split('\t')).filter(([, what]) => what === 'update by push').map(([sha]) => sha);
+  if (tips.length < MIN_PUSHES) return null;
+  const n = String(git(['rev-list', '--count', '--first-parent', `${tips[tips.length - 1]}..${tips[0]}`, '--']) ?? '').trim();
+  return /^[1-9]\d*$/.test(n) ? { pushes: tips.length, commits: Number(n) } : null;
+}
+
+/** The suggested mode for a pushHistory, or null without one: { mode, why }. */
+function suggestPush(history) {
+  if (!history) return null;
+  const each = history.commits / (history.pushes - 1);
+  return {
+    mode: each <= PER_MERGE_MAX ? 'per-merge' : 'owner',
+    why: `the last ${history.pushes} pushes from this clone sent about ${Math.round(each * 10) / 10} commits each`,
+  };
+}
+
+/** The question as setup prints it; the model asks it in chat. */
+function pushQuestion({ suggestion = null, remote = 'origin', base = 'main', production = false, cli = 'ravenseat' } = {}) {
+  const labels = R.rowFor('push.mode').choiceLabels;
+  return [
+    `PUSH: ask the owner once: how should merged work reach ${remote}/${base}?`,
+    ...PUSH_MODES.map((m, i) => `  ${i + 1}. ${labels[m]} (${m})`),
+    ...(suggestion ? [`  Suggested: ${PUSH_MODES.indexOf(suggestion.mode) + 1}, because ${suggestion.why}.`] : []),
+    ...(production ? [`  ${base} is also the production branch: 2 and 3 send merged work straight to production.`] : []),
+    `  No answer: 1, and nothing is written. Else: ${cli} setup --push <${PUSH_MODES.join('|')}> --by owner --owner-said "<their line, word for word>"`,
+  ];
+}
+
+/**
+ * The one owner line a push.mode change towards automatic needs: it stands in for a word per push. Returns the refusal
+ * text, or null when the change may be written. said: the --owner-said of this very call (a record of what the owner
+ * wrote, not a proof). Towards owner, and no change, need none.
+ */
+function pushModeRefusal({ from, to, by = null, said = null, cli = 'ravenseat' }) {
+  if (PUSH_MODES.indexOf(to) <= Math.max(0, PUSH_MODES.indexOf(from))) return null;
+  if (by === 'owner' && said) return null;
+  return (
+    `push.mode ${to} pushes without a word from the owner each time, so the change itself needs one chat line where they ask for it. Nothing was changed. ` +
+    `With their line: ${cli} settings set push.mode ${to} --by owner --owner-said "<their line, word for word>"`
+  );
+}
+
+module.exports = { PRESETS, NAMES, missingKeys, planPreset, presetLines, applyPreset, PUSH_MODES, pushHistory, suggestPush, pushQuestion, pushModeRefusal };

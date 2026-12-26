@@ -9,6 +9,9 @@
 //   ravenseat setup --preset <solo|team|unattended> [--dry] [--i-understand --by owner] [--target <dir>]
 //      one answer that fills existing settings for the project's shape (lib/setupPresets.js, presetRun), each key
 //      through `settings set`; a value that weakens a guard is skipped unless the owner confirm is given
+//   ravenseat setup --push [owner|threshold|per-merge] [--by owner --owner-said "<line>"] [--dry] [--target <dir>]
+//      no mode: the question "how do you push?" with a suggestion from the local reflog (pushQuestionFor); a new project
+//      gets it from a plain setup too. With a mode: writes it (pushRun)
 //
 // First, the git prechecks (gitPrechecks): a missing repo, first commit or identity is named in one PRECHECK line that
 // asks the owner once; setup itself never runs git init, git config or git commit.
@@ -1467,6 +1470,90 @@ export function presetArgs(args) {
   return { name, dry: flags.has('--dry'), confirmed: flags.has('--i-understand') && by === 'owner', target: t === null ? null : path.resolve(t) };
 }
 
+/** git in `cwd`, read only: the trimmed output, or null when git failed. */
+const gitRead = (cwd) => (args) => {
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', windowsHide: true, timeout: 30_000 });
+  return !r.error && r.status === 0 ? String(r.stdout).trim() : null;
+};
+
+/**
+ * PUSH-AUTO-SETUP-1: the lines of the setup question "how do you push?" (lib/setupPresets.js), with a suggestion from the
+ * local reflog. [] for a project that has a queue or a chosen push.mode: setup never moves an existing project. `always`
+ * (setup --push with no mode) shows it anyway. `git` replaces the git reads (tests).
+ */
+export function pushQuestionFor(target, { always = false, git = gitRead(target) } = {}) {
+  const SP = require('./lib/setupPresets.js');
+  const cfg = require('./lib/queueConfig.js').config({ root: target });
+  const hasQueue = fs.existsSync(path.join(path.dirname(setupRecordFile(target)), 'queue.json'));
+  if (!always && (hasQueue || (cfg.push?.mode ?? 'owner') !== 'owner')) return [];
+  // Before the first write there is no config, and setup will write the current branch as the base.
+  const current = require('./lib/projectRoot.js').configHome(target).exists ? null : git(['symbolic-ref', '--short', 'HEAD']);
+  const base = current || cfg.baseBranch || 'main';
+  const remote = cfg.remote || 'origin';
+  return SP.pushQuestion({ suggestion: SP.suggestPush(SP.pushHistory({ git, remote, base })), remote, base, production: cfg.productionBranch === base });
+}
+
+/** Does the project have a GitHub Actions workflow file? */
+function hasWorkflows(target) {
+  try {
+    return fs.readdirSync(path.join(target, '.github', 'workflows')).some((f) => /\.ya?ml$/i.test(f));
+  } catch {
+    return false; // error-ignored: no such folder, so no workflow
+  }
+}
+
+/**
+ * `setup --push <mode>`: writes push.mode through `settings set`, which holds the one rule on the owner line, and with
+ * per-merge also push.ciWatch github when a workflow is found (else a red CI is never seen and pushes go on). `owner`: the
+ * --by, --owner-said and --reading words to pass on; `track`: the track worktree the call stands in (refused); `write`
+ * replaces the settings set call (tests). Returns { lines, failed }.
+ */
+export function pushRun(target, { mode, owner = [], dry = false, track = null, write = null }) {
+  if (track) return { lines: [`setup --push cannot be run from inside a track worktree (${track}); ask the owner (ravenseat question). Nothing was changed.`], failed: 1 };
+  const cfg = require('./lib/queueConfig.js').config({ root: target });
+  const rows = [['push.mode', mode, ...owner]];
+  if (mode === 'per-merge' && cfg.push?.ciWatch !== 'github' && hasWorkflows(target)) rows.push(['push.ciWatch', 'github']);
+  if (dry) return { lines: rows.map(([key, value]) => `[DRY] would set ${key} ${value}`), failed: 0 };
+  const settingsSet = (...words) => {
+    const r = spawnSync(process.execPath, [path.join(HERE, 'ravenseat.mjs'), 'settings', 'set', ...words], { cwd: target, encoding: 'utf8', windowsHide: true });
+    return { ok: r.status === 0, text: String((r.status === 0 ? r.stdout : r.stderr || r.stdout) || r.error?.message || '').trim() };
+  };
+  const lines = [];
+  for (const row of rows) {
+    const out = (write ?? settingsSet)(...row);
+    lines.push(out.text || `${row[0]} = ${row[1]}`);
+    if (!out.ok) return { lines, failed: 1 };
+  }
+  return { lines, failed: 0 };
+}
+
+/** The `setup --push` arguments, pure: { mode (null: show the question), owner, dry, target } or { error } (exit 2). */
+export function pushArgs(argv) {
+  const { args, raw, reading } = require('./lib/approval/ownerSaid.js').splitSaid(argv);
+  const { PUSH_MODES } = require('./lib/setupPresets.js');
+  const usage = `setup: use ravenseat setup --push [${PUSH_MODES.join('|')}] [--by owner --owner-said "<their line>"] [--dry] [--target <dir>]`;
+  const other = args.filter((x) => x.startsWith('--') && !['--push', '--by', '--dry', '--target'].includes(x));
+  if (other.length) return { error: `${usage}; run ${other.join(' ')} on its own` };
+  const valueOf = (flag) => {
+    const v = args.includes(flag) ? args[args.indexOf(flag) + 1] : null;
+    return v == null || v.startsWith('--') ? null : v;
+  };
+  const mode = valueOf('--push');
+  if (mode !== null && !PUSH_MODES.includes(mode)) return { error: usage };
+  const target = valueOf('--target');
+  if (args.includes('--target') && !target) return { error: `${usage}; --target needs a folder` };
+  const by = valueOf('--by');
+  const owner = [...(by ? ['--by', by] : []), ...(raw ? ['--owner-said', raw] : []), ...(reading ? ['--reading', reading] : [])];
+  return { mode, owner, dry: args.includes('--dry'), target: target ? path.resolve(target) : null };
+}
+
+/** The linked worktree (a track's) the call stands in, as its folder, or null. */
+function linkedWorktree() {
+  const PR = require('./lib/projectRoot.js');
+  const here = PR.gitTree(process.cwd());
+  return here && !PR.samePath(here.top, here.main) ? here.top : null;
+}
+
 /** The exit code of a preset run: 1 when a write failed or the preset is unknown, else 0. */
 export const presetExit = (out) => (out?.failed ? 1 : 0);
 
@@ -1527,10 +1614,22 @@ if (isMain) {
     const QC = require('./lib/queueConfig.js');
     process.exit(clientSetup({ args, config: QC.config(), pluginRoot: PLUGIN_ROOT, projectRoot, dataFolder: QC.dataFolder(), git: gitIn }));
   }
+  // PUSH-AUTO-SETUP-1: the push question, or its answer; nothing else of setup runs with it.
+  if (flags.has('--push')) {
+    const p = pushArgs(args);
+    if (p.error) {
+      console.error(p.error);
+      process.exit(2);
+    }
+    const dir = p.target ?? require('./lib/projectRoot.js').roots().main;
+    const out = p.mode ? pushRun(dir, { ...p, track: linkedWorktree() }) : { lines: pushQuestionFor(dir, { always: true }), failed: 0 };
+    for (const l of out.lines) (out.failed ? console.error : console.log)(l);
+    process.exit(out.failed ? 1 : 0);
+  }
   const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--adopt-permissions', '--ci', '--target', '--data-folder', '--root', '--record', '--upgrade', '--preset', '--i-understand', '--by'];
   const unknown = [...flags].filter((f) => !known.includes(f));
   if (unknown.length) {
-    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local] [--adopt-permissions]] [--ci] [--data-folder <dir>] [--root .ravenseat] [--target <dir>], or ravenseat setup --record, or ravenseat setup --upgrade [--dry] [--target <dir>], or ravenseat setup --preset <solo|team|unattended> [--dry], or ravenseat setup --client codex|antigravity [--apply]`);
+    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local] [--adopt-permissions]] [--ci] [--data-folder <dir>] [--root .ravenseat] [--target <dir>], or ravenseat setup --record, or ravenseat setup --upgrade [--dry] [--target <dir>], or ravenseat setup --preset <solo|team|unattended> [--dry], or ravenseat setup --push [owner|threshold|per-merge], or ravenseat setup --client codex|antigravity [--apply]`);
     process.exit(2);
   }
   // --adopt-permissions (PERM-5, owner answer Q3): takes the old `Bash(ravenseat <sub>:*)` hand rules under the
@@ -1677,6 +1776,7 @@ if (isMain) {
     console.log(`  not merged (no record of what setup wrote; the copy is older than that record): ${log.noBase.join(', ')}. Compare them with the plugin, or replace them with --overwrite; after that --update works for them.`);
   for (const n of log.notes) console.log(`  ${n}`);
   for (const n of log.tips) console.log(`  ${n}`);
+  for (const n of pushQuestionFor(target)) console.log(`  ${n}`);
   // EM-2: the writing style is named once, on the run that first wrote CLAUDE.queue.md (it carries the style lines).
   if (log.copied.some((f) => f.endsWith('CLAUDE.queue.md')))
     console.log(`  Writing style: ${require('./lib/projectFiles.js').modeOf(target)} (change it with ravenseat settings set communication.mode default|coworker|engineer).`);

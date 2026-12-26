@@ -17,6 +17,8 @@
 //        only with approvals.ask on does it need --i-understand --by owner: without them the
 //        warning texts are printed, nothing is written and the exit code is 1. A written weakening adds a
 //        "setting-weakened" row goes to the time log (key, old and new value, who). A stronger value needs no flag.
+//        push.mode towards automatic (threshold, per-merge) always needs --by owner --owner-said "<their line>" (one line
+//        in place of a word per push; lib/setupPresets.js pushModeRefusal); the row keeps the line. Towards owner: none.
 //        --via <word> (advise, from /ravenseat:tune) adds a "setting-changed" row with via to the time log when the
 //        value changed.
 //        A permissions.* key (PERM-6) also syncs the managed rules in .claude/settings.local.json in the same call
@@ -155,13 +157,16 @@ function showSettings() {
   console.log(lines.join('\n'));
 }
 
-/** Appends the setting-weakened row; a failure stops the change (every weakening is logged, or none is made). */
-export function logWeakened(row, from, to, by) {
+/**
+ * Appends the setting-weakened row; a failure stops the change (every weakening is logged, or none is made). `said`: the
+ * owner's line the change was made on (push.mode).
+ */
+export function logWeakened(row, from, to, by, said = null) {
   try {
     // Through the monthly rotation (lib/timeLogArchive.js); an append error still stops the change.
     require('./lib/timeLogArchive.js').appendText(
       TIME_LOG,
-      `${JSON.stringify({ time: new Date().toISOString(), event: 'setting-weakened', key: row.key, from, to, by, store: row.store })}\n`,
+      `${JSON.stringify({ time: new Date().toISOString(), event: 'setting-weakened', key: row.key, from, to, by, store: row.store, ...(said ? { said } : {}) })}\n`,
     );
   } catch (e) {
     die(`could not write the setting-weakened row to ${TIME_LOG} (${e.message}). Nothing was changed.`);
@@ -175,9 +180,9 @@ export function logWeakened(row, from, to, by) {
  * Returns { weak, by, row, now }: weak is true when the change weakens a guard and the owner confirmed it; the caller then
  * logs it with logWeakened(row, now, value, by) before it writes. A weakening without --i-understand --by owner prints the warning texts and
  * exits 1; a weakening from a track worktree exits 1 whatever the flags say. A key without a registry row, or without
- * `weakens`, never weakens. `confirmWith` is the command the warning tells the owner to run (without the flags).
+ * `weakens`, never weakens. `confirmed`: the caller already has the owner's yes (push.mode's line). `confirmWith` is the command the warning tells the owner to run (without the flags).
  */
-export function guardWeakening(key, value, { now, queue = {}, raw = String(value), confirmWith = null, oneLine = false } = {}) {
+export function guardWeakening(key, value, { now, queue = {}, raw = String(value), confirmWith = null, oneLine = false, confirmed = false } = {}) {
   const by = a.includes('--by') ? String(a[a.indexOf('--by') + 1] ?? '').trim() : 'ravenseat';
   const row = R().rowFor(key);
   if (!row?.weakens) return { weak: false, by, row, now };
@@ -187,7 +192,7 @@ export function guardWeakening(key, value, { now, queue = {}, raw = String(value
   const track = trackBranchHere();
   if (track)
     die(`this weakens a guard (${key}) and cannot be done from inside a track worktree (branch ${track}); ask the owner (ravenseat question). Nothing was changed.`);
-  if (a.includes('--i-understand') && by === 'owner') return { weak: true, by, row, now: before };
+  if (confirmed || (a.includes('--i-understand') && by === 'owner')) return { weak: true, by, row, now: before };
   // SEC-EASE-1 (owner 17.12): settings set (oneLine) writes a weakening with one warning line unless approvals.ask is on.
   if (oneLine && !SV().weakenNeedsFlag(CONFIG)) {
     console.log(SV().weakenWarningLine(row, SV().valueText(row, value)));
@@ -332,7 +337,12 @@ function setSetting() {
   const p = SV().parseValue(row, raw);
   if ('error' in p) die(p.error);
   const now = SV().valueOf(row, { config: CONFIG, queue: {} });
-  const weak = guardWeakening(row.key, p.value, { now, raw, oneLine: true }).weak;
+  // PUSH-AUTO-SETUP-1: push.mode towards automatic needs the owner's line on this very call (never one a parent call left
+  // in the environment). It confirms the weakening too, so the owner is asked once.
+  const said = row.key === 'push.mode' ? require('./lib/approvalAsk.js').ownerSaidSplit(process.argv.slice(2)).said : null;
+  const refusal = row.key === 'push.mode' ? require('./lib/setupPresets.js').pushModeRefusal({ from: now, to: p.value, by, said, cli: CLI }) : null;
+  if (refusal) die(refusal);
+  const weak = guardWeakening(row.key, p.value, { now, raw, oneLine: true, confirmed: by === 'owner' && !!said }).weak;
   const file = KK.configFile();
   let text = null;
   try {
@@ -357,7 +367,7 @@ function setSetting() {
     if (key === 'communication.mode') styleLines(p.value);
     return;
   }
-  if (weak) logWeakened(row, now, p.value, by);
+  if (weak) logWeakened(row, now, p.value, by, said);
   try {
     writeConfigAtomic(file, next);
   } catch (e) {
