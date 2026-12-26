@@ -11,7 +11,10 @@ install and setup, the ten places new users most often get stuck, and how to rep
 - **One fresh agent per task.** Each task runs in its own git worktree and branch, with a short mission. Several run
   at once without touching your checkout or each other.
 - **Checks run outside the agent.** Ravenseat runs your own checks (lint, tests) on the exact commit the agent
-  delivered. Only that record opens a merge. Merges stay local.
+  delivered, and goes by that record, not by the agent's word. A red check stops the merge. Merges stay local.
+- **A merge says what was checked.** *Verified*: your checks or the task's done command passed. *Audited*: an agent
+  reviewed it, but no check ran. *Unverified*: neither. A project with no checks can still merge, and a check stopped
+  only by its time limit counts as unverified, not red. Details: [checks and gates](queue/checks-and-gates.md).
 - **You decide what needs a person.** Unclear requirements, hard-to-reverse choices and agent proposals wait for you,
   each with a recommendation. Nothing is pushed until you say "push".
 
@@ -29,7 +32,7 @@ You need Node.js 20+ and Git 2.38+, on Windows or Linux (macOS is not tested yet
 - [ ] **Install for this project.** Run the four commands in your project's folder, or paste them to Claude Code and let it
   run them (it asks first):
   ```
-  claude plugin marketplace add vegardjorg/ravenseat --scope project
+  claude plugin marketplace add https://raw.githubusercontent.com/vegardjorg/ravenseat/main/.claude-plugin/marketplace.json --scope project
   claude plugin install ravenseat@ravenseat --scope project
   claude plugin marketplace update ravenseat
   claude plugin update ravenseat@ravenseat --scope project
@@ -40,9 +43,12 @@ You need Node.js 20+ and Git 2.38+, on Windows or Linux (macOS is not tested yet
   skills.
 - [ ] **Set up the project.** Type `/ravenseat:setup` yourself. Claude cannot start the setup for you. It fills in your
   checks with you and asks before it changes settings.
-- [ ] **Commit what belongs in git.** Commit `.claude/settings.json` and `.gitignore`. Setup writes `queue.config.json`,
-  `CLAUDE.queue.md`, `docs/queue/` and the data folder `scripts/.queue/`; whether each one goes in git is your choice,
-  see [In git or local?](guide.md#in-git-or-local).
+- [ ] **Commit what belongs in git.** `/ravenseat:setup` makes a local commit of its own files: `queue.config.json`,
+  `CLAUDE.queue.md`, `docs/queue/` and `.gitignore`, plus `CLAUDE.md` and `.claude/settings.json` when setup changed
+  them. Look at that commit, then run `git status`: the install itself also writes `.claude/settings.json`, so commit it
+  if it is still there. With the Local answer your personal files (`CLAUDE.local.md`, `.claude/settings.local.json`)
+  are never committed. The data folder `scripts/.queue/` stays out of git by default. What else can be local:
+  [In git or local?](guide.md#in-git-or-local).
 - [ ] **Health check.** Say *"Run ravenseat doctor."* It reports what it finds and changes nothing.
 - [ ] **First task.** *"Add to the queue: ..."*, then *"Start the queue."* or `/ravenseat:queue`. Answer what waits on
   you with `/ravenseat:decide`. The rest is in [Daily use](guide.md#daily-use).
@@ -61,7 +67,7 @@ are what bring the new one.
 | 1 | You installed again, but the old version is still there. | `install` keeps an installed version. Run `claude plugin marketplace update ravenseat`, then `claude plugin update ravenseat@ravenseat --scope project`, and check with `claude plugin list`. |
 | 2 | The update is in, but Claude still behaves as before. | A running session keeps the old skills and agents. Restart Claude Code, or start a new session in the desktop app (or run `/reload-plugins`). |
 | 3 | You asked Claude to set up Ravenseat, and nothing happened. | Setup only starts when you type it: `/ravenseat:setup`. |
-| 4 | You are not sure which Ravenseat files to commit. | `.claude/settings.json` and `.gitignore` go in git; the rest may stay local. The table in [In git or local?](guide.md#in-git-or-local) says what happens either way. |
+| 4 | You are not sure which Ravenseat files to commit. | `/ravenseat:setup` commits its own files locally. Check with `git status` that `.claude/settings.json` and `.gitignore` are in git too; the rest may stay local. The table in [In git or local?](guide.md#in-git-or-local) says what happens either way. |
 | 5 | Too many permission prompts, or a second prompt after you already said yes in the chat. | Most prompts come from the shape of a shell call. Auto mode and `/fewer-permission-prompts` are your choice; Ravenseat's own guards still ask before a push or an override. See [Why do I get permission prompts?](faq.md#why-do-i-get-permission-prompts) |
 | 6 | You said "add X", and X did not start. | Adding puts the task in the queue; it does not start it. Say *"Start the queue."* or run `/ravenseat:queue`. |
 | 7 | A task an agent proposed just sits there. | Proposed tasks wait for your approval. Approve it in Decisions (`/ravenseat:decide` or the board), or `ravenseat approve <ID>`. |

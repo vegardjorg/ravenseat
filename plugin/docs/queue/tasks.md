@@ -258,4 +258,9 @@ All three are off or local by default, because a post on GitHub runs on your log
 - A queue agent cannot run any of the three (the push guard denies it), and on a queue branch or a worktree the
   command refuses by itself.
 
-Two-way sync, issues as the source of truth, webhooks and other trackers are not built (catalog D-0004).
+For GitHub, two-way sync, issues as the source of truth and webhooks are not built (catalog D-0004, status proposed).
+
+Linear and Jira are not part of these commands. They come as bundled plugins, off until you enable them: `linear` and
+`jira` turn a labelled issue into a proposed task and move the issue when the task's status changes, and `linear-sync` and
+`jira-sync` make or link an issue per task and update it at merge and push. The queue stays the source of truth, and an
+imported issue is only a proposal until you approve it. See [the plugin catalog](plugins.md#the-catalog).

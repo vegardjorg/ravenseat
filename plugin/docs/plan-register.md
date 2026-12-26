@@ -83,7 +83,8 @@ A light gate that asks WHETHER and HOW MUCH before a large build. None of it sto
   would split into more than 5 tasks, or touches an accepted [sensitive zone](catalog.md), `/add-to-queue` asks once:
   shape it first (recommended: up to three questions and a one-page note as a plan entry), the smallest version first,
   or build it all now. "All now" is fine and is recorded on the tasks (`shaped: skipped`; `smallest` for the second
-  answer). `always-shape` shapes without asking first; `off` is as before. `plan shape --tasks <n>` prints the question.
+  answer). There is no setting for it. `plan shape --tasks <n>` prints the question. It is separate from the warning at
+  `add` below (5 or more tasks) and from staged queueing (`plans.checkpoint`).
 - **Decision section for large plans**. A plan of size L or XL, or in a zone, gets a one-page
   section in its investigation document from `/plans`: need and evidence, success measure, non-goals, alternatives,
   cost, stop criteria, the strongest case against, the cheapest test, and reversibility for a zone. Template:
@@ -115,7 +116,7 @@ row for it: the size estimate in tracks (S 1, M 2, L 7, XL 15; "no estimate" wit
 their fix rounds, the summed task estimate against the measured time (start to done per task), and the cost from the
 time log. Below it, the record per size. For a plan with a decision section that names a success measure, the last
 `set <id> done` also registers one question, `PC-<plan>`: "Success measure: … Met, partly, not met?". No task waits on
-it, so it stops nothing; the answer goes into the record. `plan postcheck` prints the same. `false` turns both off.
+it, so it stops nothing; the answer goes into the record. `plan postcheck` prints the same.
 
 ### Devil's advocate
 

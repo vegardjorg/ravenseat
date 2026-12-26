@@ -454,11 +454,18 @@ context size. The system keeps both small:
   On an internal error (a module that does not load, a rule that throws) the guard fails open, except for a forced
   push, a branch delete and `--mirror`: those are denied by a coarse fallback rule with no dependencies
   (`lib/pushGuardFallback.js`), since no deny list in the settings stands behind the guard.
-  When the guard process itself fails (cannot start, crashes, times out after 10 s, prints invalid output), Claude Code
-  refuses the call: the push guard and the write guard carry `"onFailure": "block"` (Claude Code v2.1.295+). Since
-  v2.1.329 a call from Code Mode would otherwise run after such a failure. `guards.onHookFailure` `allow` writes
-  `"continue"` instead in a vendored install; the plugin's `hooks/hooks.json` always blocks, and doctor says so. The
-  read guard and the measurement hooks never block on a failure.
+  **When a guard process itself fails** (cannot start, crashes, prints invalid output, or passes the hook's 30 s limit in
+  `hooks/hooks.json`), `onFailure` decides (Claude Code v2.1.295+; since v2.1.329 a call from Code Mode would otherwise
+  run after such a failure). In a plugin install the push, write and read guards all carry `"onFailure": "block"`, so the
+  call is refused. In a vendored install setup writes `guards.onHookFailure` on the push and write guards: `allow` (the
+  default) gives `"continue"`, so the call runs, and `block` refuses it. The read guard gets `"block"` in both, whatever
+  the setting says, since a private file (`privatePaths`) must not reach an agent because the guard broke. The other
+  hooks, such as the measurement hooks (most have a 10 s limit), never block on a failure.
+  **When a guard runs but is slow or hits an error of its own**, it answers itself. Each of the three has 25 s, inside
+  the 30 s. When its time runs out, the push guard asks, or denies a queue agent; on an error of its own it lets the call
+  run, except a forced push, a branch delete and `--mirror`, which it denies. The read guard denies as long as its `privatePaths`
+  decision is open; after that only the reading rules are left, and the read runs. The write guard follows
+  `guards.onHookFailure`, also in a plugin install: with `allow` the write runs, with `block` it is denied.
   **Known limits:** the guard catches the usual ways of writing a command, not every way. It does not see inside a script
   file (`bash x.sh`) or code that builds the command at run time (`node -e`), and the agents run as the same OS user, so
   it is no security boundary. A queue agent's `ravenseat add` is judged by the branch the hook sees: a track that reached the main
@@ -1198,9 +1205,16 @@ entry holds the class, the area and its one sentence, never an excerpt. A built 
 
 Each entry has a `measures` object. For a gate with a command, Ravenseat fills it when it shows the registry, from the
 gate rows: runs since it was built, red runs, "caught N times since built" and the last red. It is never written back,
-so the file does not change on every run. Later measures fit in the same object without a new format. One idea is a
-sabotage test: break the guarded code on purpose in a throwaway worktree and record whether the guard CATCHES it,
-catches it PARTIAL(ly) or is BLIND to it. That is not built.
+so the file does not change on every run. Later measures fit in the same object without a new format.
+
+`ravenseat guards prove G-<n>` tests a guard on purpose (`lib/guardProve.js`). It works for a gate guard with a command.
+It copies HEAD to a throwaway folder, runs the guard's command there unbroken (it must be green), breaks the guarded
+code and runs it again. The break is the gate task's own fix undone, or else the patch the registry entry names in
+`sabotage.patch`; with neither, nothing runs. The answer is CATCHES (red with the break), PARTIAL (red, but a check named
+in `sabotage.expect` did not show) or BLIND (still green). Those three are recorded in the time log, never in the
+registry file, and a BLIND guard gets a card on the Checks tab. A run that proves nothing says why: NO_SABOTAGE,
+RED_BASE, TIMEOUT or ERROR. Each command run has 10 minutes; `--budget <seconds>` changes that. It runs only when
+asked: running it by itself after a gate task merges is not built.
 
 The board's Checks tab shows both: a Guards section and the open Repeated failures ([the Checks tab](checks.md#the-guard-registry-and-repeated-failures)).
 `ravenseat gates --health` ends with the last inspection state (read-only).
@@ -1327,9 +1341,9 @@ error. With `approvals.dialog` off (the default) the push is held in text instea
 exactly this commit and these findings (no code when they are too many to show). When you answer in the chat, after that,
 that it is a false alarm, the orchestrator runs the same push again with `# reading: <the code> / <your line>` at its end,
 and it goes on. A new commit or finding has another code and is held again; an agent's or a track's word never counts. The whole scan has 6 s (`DEADLINE_MS` in
-`lib/secretScan.js`), below the push guard hook's own 10 s, and no git or gitleaks call gets more than is left of it
+`lib/secretScan.js`), below the push guard's own 25 s and the hook's 30 s limit, and no git or gitleaks call gets more than is left of it
 (`secretScan.timeoutMs` is the limit per call within that), so a slow scan asks instead of being killed with the hook,
-which would let the push through without a question. A first push (no remote ref) scans the branch minus what the remote
+which would refuse the push with no reason, or let it through in a vendored install with `guards.onHookFailure` `allow`. A first push (no remote ref) scans the branch minus what the remote
 has on other branches.
 `secretScan.enabled: false` turns it off. With the batch question, both are asked in one dialog.
 **The same scan at receive** (off by default: `secretScan.atReceive`). On, `receive` scans the track's own commits (`<baseBranch>..<branch>`) with the same patterns,

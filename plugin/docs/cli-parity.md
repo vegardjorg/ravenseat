@@ -1,12 +1,12 @@
-# CLI parity: every board write has a Claude Code path
+# CLI parity: a board action and its command
 
-The board is optional. Everything it can change, Claude Code can change too, through the same `ravenseat` command (the board
-server runs `queue.mjs` for its writes), so the queue's rules, its log and its record of who acted are the same on
-both surfaces. The main loop for a human is `/ravenseat:decide` (or the board's **Decisions** tab), which walks only what
+The board is optional. For each action in the tables below there is a `ravenseat` command or a skill in Claude Code. Where
+a row says "same command", the board server runs exactly that command, so the queue's rules, its log and its record of
+who acted are the same on both surfaces. The main loop for a human is `/ravenseat:decide` (or the board's **Decisions** tab), which walks only what
 waits on the owner.
 
-This table lists each write the board makes, the endpoint, and the command or skill that does the same from Claude
-Code. "Same command" means the board server runs exactly that command. Reads (state, statistics, plans, documents,
+Each row has the board action, the endpoint, and the command or skill that does the same from Claude Code. The tables
+cover the actions that have been mapped; [Not in the tables](#not-in-the-tables) names the rest. Reads (state, statistics, plans, documents,
 the cloud bundles, the plan check) are left out: `ravenseat show`, `ravenseat state`, `ravenseat cost`, `ravenseat plan …` and the other read
 commands cover them.
 
@@ -50,24 +50,23 @@ commands cover them.
 
 | Board action | Endpoint | Claude Code |
 | --- | --- | --- |
-| Guidance, guided or quiet | `/api/guidance` | `ravenseat guidance guided|quiet` (same command) |
-| Checks tab: add an investigation, set aside, bring back, turn on the stack packs or an opt-in check, tab on or off | `/api/checks` | `ravenseat checks plan <key> --approved`, `checks dismiss|restore <key>`, `checks packs --apply`, `checks turn-on <key>`, `checks build-gate <class>@<area>` (Build as gate), `checks quick-add <G-n>` (Add to gates.quick), `checks on|off` (same commands); CLI only: `checks recipe <id> show|damp|auto` (the tab lists the precision); use as gates: `ravenseat kickstart gates --apply` |
-| The red dot on the Checks tab | `/api/setting` `checksPanel.marker` | `ravenseat checks marker on|off` |
-| Helper agents on or off | `/api/helper` | `ravenseat helpers on|off <agent>` (same command) |
+| Guidance, guided or quiet | `/api/guidance` | `ravenseat guidance guided\|quiet` (same command) |
+| Checks tab: add an investigation, set aside, bring back, turn on the stack packs or an opt-in check, tab on or off | `/api/checks` | `ravenseat checks plan <key> --approved`, `checks dismiss\|restore <key>`, `checks packs --apply`, `checks turn-on <key>`, `checks build-gate <class>@<area>` (Build as gate), `checks quick-add <G-n>` (Add to gates.quick), `checks on\|off` (same commands); CLI only: `checks recipe <id> show\|damp\|auto` (the tab lists the precision); use as gates: `ravenseat kickstart gates --apply` |
+| The red dot on the Checks tab | `/api/setting` `checksPanel.marker` | `ravenseat checks marker on\|off` |
+| Helper agents on or off | `/api/helper` | `ravenseat helpers on\|off <agent>` (same command) |
 | Add a custom helper | `/api/helper-add` | `ravenseat helpers add <file.md>` (same command) |
 | Auto-accept rules | `/api/proposals` | `ravenseat proposals auto …` (same command) |
 | Undo an auto-accept | `/api/proposals-undo` | `ravenseat proposals undo <id>` (same command) |
-| Cloud on or off | `/api/action` `cloud-switch` | `ravenseat cloud on|off` (same command) |
+| Cloud on or off | `/api/action` `cloud-switch` | `ravenseat cloud on\|off` (same command) |
 | A cloud setting | `/api/action` `cloud-setting` | `ravenseat cloud set <setting> <value>` (same command) |
-| Theme, mascot bubbles, remembered tab and view | browser storage only | per viewer, nothing in the queue |
 
 ## Cloud sessions (with `features.cloud` on)
 
 | Board action | Endpoint | Claude Code |
 | --- | --- | --- |
 | Copy the cloud package | `/api/cloudPackage` | `ravenseat cloud-package <id>` (same command) |
-| Started, completed, cancelled in cloud | `/api/action` `cloud-start`, `cloud-done`, `cloud-cancel` | `ravenseat cloud start|done|cancel <id>` (same command) |
-| What it needs, on and off (new) | none | `ravenseat cloud setup`, `ravenseat cloud on|off` |
+| Started, completed, cancelled in cloud | `/api/action` `cloud-start`, `cloud-done`, `cloud-cancel` | `ravenseat cloud start\|done\|cancel <id>` (same command) |
+| What it needs, on and off (new) | none | `ravenseat cloud setup`, `ravenseat cloud on\|off` |
 | Start a session, has it finished (new) | the command to copy in the Cloud tab | `ravenseat cloud-start <id>`, `ravenseat cloud send <id>`, `ravenseat cloud check` |
 | Start several sessions before leaving (new) | none, CLI only | `ravenseat cloud-go [<sessions>] [--single] [--dry-run]` |
 
@@ -76,7 +75,16 @@ commands cover them.
 | Board action | Endpoint | Claude Code |
 | --- | --- | --- |
 | Prioritize, new entry, source, bulk edit, undo | `/api/plan-prioritize`, `/api/plan-new`, `/api/plan-source`, `/api/plan-bulk`, `/api/plan-undo` | `ravenseat plan …` (same command); `/ravenseat:plans` |
-| Write the lawyer package draft | `/api/lawyerPackage` | **Gap:** no command. The board server writes the draft file itself (nothing in the queue or the plan register changes). |
+
+## Not in the tables
+
+- **Local view choices.** Theme, mascot bubbles and the remembered tab and view are in the browser's own storage, per
+  viewer. Nothing in the queue changes, so there is no command.
+- **A file the board writes.** The lawyer package draft, see [Gaps](#gaps).
+- **Actions with a command, not mapped row by row yet.** The Inbox (`ravenseat plan capture`, `plan accept`,
+  `plan decline`, `plan merge`), **Add to queue** on a plan (`ravenseat add --plan <id> --proposed`), the Plugins tab
+  (`ravenseat plugins`), the seen mark (`ravenseat since --mark`), hiding an update (`ravenseat update dismiss`) and
+  recording a setup (`ravenseat setup --record`).
 
 ## Gaps
 

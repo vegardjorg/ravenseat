@@ -2,8 +2,9 @@
 
 Each answer names the tests that back it, so you can read them or run them (`npm run redteam`). How the tests are
 built, their status and the full map are on the [red team page](https://github.com/vegardjorg/ravenseat/blob/main/plugin/docs/redteam.md). If you work on Ravenseat itself,
-`npm run test:changed` runs only the tests your change can reach, and the whole suite runs before a push (see the
-README).
+`npm run test:changed` runs only the tests your change can reach, and `npm test` runs the suite without the red team
+files. CI runs that suite and most of the red team files on a push to `main` or a `batch/` branch and on every pull
+request; the slowest jobs run once a week. This is about Ravenseat's own repository: your project runs the checks you set up.
 
 Stuck on install, setup or a first task? [Start here](start-here.md) has the top 10 stuck points as symptom and fix.
 
@@ -324,14 +325,15 @@ origin, the queue folder and the gate script's folder.
 
 ### Does it work on macOS and Linux?
 
-It is built and used day to day on Windows. The full test suite runs in CI on Ubuntu and Windows (Node 20 and 22) on
-every push to `main` and every pull request; macOS is not in CI. One known difference: on macOS the load guard and the
+It is built and used day to day on Windows. CI runs the test suite on Ubuntu (Node 20 and 22) and
+Windows (Node 22) on a push to `main` or a `batch/` branch and on every pull request, and on Windows with Node 20 once a
+week. A push to `main` skips the test jobs when the same commit already passed on a `batch/` branch. macOS is not in CI. One known difference: on macOS the load guard and the
 load-aware slots are off by default, since macOS counts the page cache as used. Set `loadGuard.minFreeMemoryPct` to turn
 them on there. The gate queue for heavy gates is developed and run on Windows, CI runs its tests on Linux and Windows,
 and it has not been tried on macOS.
 
-**Verified by:** nothing beyond the suite itself; the CI workflow (`.github/workflows/ci.yml` in the repository) covers Ubuntu and
-Windows only.
+**Verified by:** nothing beyond the suite itself; the CI workflows (`.github/workflows/ci.yml` and `ci-weekly.yml` in the
+repository) cover Ubuntu and Windows only.
 
 ### Does the plugin slow Claude Code down, or affect my other projects?
 

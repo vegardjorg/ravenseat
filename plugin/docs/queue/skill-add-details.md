@@ -46,7 +46,7 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
      opens when stage 1 is done). With `checkpoint: null` (`plans.checkpoint` `off`), add only stage 1 and register
      the rest as a plan entry to queue later.
    - **Build it all now:** add as usual, every task with `"shaped": "skipped"`. Never argue; this is a fine answer.
-   `always-shape` in the output: go straight to shaping (the user may still say "all now"). It never stops work.
+   The question never stops work.
 1. **Split into tracks of the right size per class** (fixed overhead is a large share of a small track):
    - **K** (client/UI/ordinary code), weight 1.0: **90-120 min of content**. No K under about 30 min alone; pack it
      with related K work in the same project/feature. Split only if the track would pass about 250k context.

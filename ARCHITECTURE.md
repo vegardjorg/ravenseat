@@ -198,13 +198,15 @@ queue agent). The write guard covers the
 file tools, not a Bash redirect. Failures have two levels. An internal error inside a hook (a module that does not
 load, a rule that throws) fails open in the push guard and the notice hooks, because a bug there must not stop normal
 work; the push guard still denies a forced push, a branch delete and `--mirror` through `lib/pushGuardFallback.js`. The
-write guard, and the read guard up to its privatePaths decision, fail closed on such an error: a deny with one reason
-line (guards.onHookFailure "allow" lets the call run). When the guard process itself fails
-(cannot start, crashes, times out, invalid output), the push, write and read guards block the call
-(`"onFailure": "block"` in `hooks/hooks.json`, setting `guards.onHookFailure`); the other hooks let it run. A blocking
-guard never fails open on a timer: the write guard, or the read guard before its privatePaths decision, that has not decided after 25 s answers with a deny that says the
-check did not finish and to try again (`lib/__tests__/hookFailMode.test.ts` checks every `onFailure: block` script for
-a timer that exits 0). Details:
+read guard fails closed on such an error up to its privatePaths decision: a deny with one reason line. The write guard
+follows `guards.onHookFailure`: `block` gives the same deny, `allow` (the default) lets the write run. When the guard
+process itself fails (cannot start, crashes, passes the hook's 30 s limit, invalid output), the plugin's
+`hooks/hooks.json` blocks the call for the push, write and read guards (`"onFailure": "block"`). A vendored install
+always blocks for the read guard and takes `guards.onHookFailure` for the other two. The other hooks let the call run.
+Each of the three guards has 25 s of its own, so it can answer before that limit: the read guard, before its
+privatePaths decision, denies and says to try again, the write guard does the same with `block` and lets the write run
+with `allow`, and the push guard asks, or denies a queue agent (`lib/__tests__/hookFailMode.test.ts` checks the
+limits). Details:
 `plugin/docs/orchestration.md`. And a hook only runs while the plugin loads:
 the 0.8.24 changelog warns that after the rename an old `cq` install failed to load, and its hooks, the push guard among
 them, were off. So `plugin/settings.queue.json` (what `setup --settings` writes) also carries Claude Code
