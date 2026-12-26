@@ -242,8 +242,14 @@ function newCursor(previous, { session, event, now = new Date().toISOString() } 
     if (previous.session_id_time != null) m.session_id_time = previous.session_id_time;
     if (previous.windDown) m.windDown = previous.windDown;
     if (previous.filled) m.filled = previous.filled;
+    if (!previous.session_id && previous.reset_from != null) m.reset_from = previous.reset_from;
   } else if (previous) {
     m.session_id_time = Date.parse(now);
+    // BIND-KEEP-1: the last update before this reset. The marker does not know which session runs the command, so the id
+    // still goes; a compaction gives it back to the session whose own call is newer than this
+    // (contextGuard.afterCompactBinding), so a pause alone never costs a session its role.
+    const before = Date.parse(previous.updated);
+    if (Number.isFinite(before)) m.reset_from = before;
   }
   // Finding #34: the time of the loop's first fill. Before it, pulse and receive do not report LOW PARALLELISM (a loop
   // that has not filled yet is low by definition, so the paragraph was noise). Kept for the session, reset with it.

@@ -34,7 +34,7 @@ const text = (f: string) => fs.readFileSync(path.join(CLI, f), 'utf8');
 const MARK = SOURCE.indexOf('// ---- Commands');
 const HEAD = SOURCE.slice(0, MARK);
 const COMMANDS = SOURCE.slice(MARK);
-const CALL = /\(await import\('\.\/cli\/([\w.]+\.mjs)'\)\)\.(\w+)\(\);/g;
+const CALL = /(await )?\(await import\('\.\/cli\/([\w.]+\.mjs)'\)\)\.(\w+)\(\);/g;
 
 /** Each dispatch branch: the command word(s) in its test, the module it loads and the function it calls. */
 const BRANCHES = [
@@ -48,7 +48,7 @@ const BRANCHES = [
   fn: m[4],
 }));
 /** The side calls before the dispatch (not command branches): module and function, checked like a branch. */
-const PIGGYBACK = [...HEAD.matchAll(CALL)].map((m) => ({ file: m[1], fn: m[2] }));
+const PIGGYBACK = [...HEAD.matchAll(CALL)].map((m) => ({ awaited: Boolean(m[1]), file: m[2], fn: m[3] }));
 
 /**
  * How module `file` (under cli/) exports function `fn`: its own `export (async )?function fn(`, or a re-export
@@ -92,14 +92,13 @@ describe('the dispatch in queue.mjs', () => {
     }
   });
 
-  it('each side call before the dispatch (stuck piggyback) names a cli/ module that exports a sync function', () => {
+  it('each side call before the dispatch (stuck piggyback) names a cli/ module that exports the function (async ones are awaited)', () => {
     expect(PIGGYBACK.length).toBeGreaterThan(0);
     for (const p of PIGGYBACK) {
       expect(MODULES, p.file).toContain(p.file);
       const def = exportOf(p.file, p.fn);
       expect(def, `${p.file} exports ${p.fn}`).toBeTruthy();
-      // The call is not awaited, so the function must be sync.
-      expect(def!.async, `${p.fn} is sync`).toBe(false);
+      expect(p.awaited, `${p.fn} is ${def!.async ? 'async' : 'sync'}`).toBe(def!.async);
     }
   });
 

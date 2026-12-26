@@ -14,6 +14,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - You answer a fix round question once: it is registered when the last reviewer has reported, no longer only when the round is started.
 - The docs now match the product on what setup commits, what a merge status means, what happens when a guard fails, `guards prove`, screenshots, and the Linear and Jira plugins.
 - A PowerShell line that only reads, keeps a value in a variable and shows it in a string no longer asks for your approval.
+- The session that runs the queue keeps its role, and gets the full resume text, when it is compacted after a pause of more than 2 hours.
 
 ### Changed
 - Push-check shows what the secret check found (file, line, rule) before you push, and your one "push" now carries through a held secret check and through agent reports in the chat; a held secret check still passes only on your own answer that it is a false alarm.
@@ -23,6 +24,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Parallel work is the stated standard: `set <id> waiting` and `fill --ids` say when free slots are left empty while tasks are ready, and the quota line names a number of tracks only when a cap applies.
 - The pages on plans, the project catalog, tasks and full mode open with where an idea, a decision and a task are kept and how to find each one again.
 - The technical reference pages open with what they answer and a short map: where work stands when it stops, which board action is which command, and how to add up the event log
+- After a plugin update, the first queue command brings the project's setup up to date by itself and says so in one line; a file where your edit conflicts is left unchanged and named.
+- A plain yes to one question that names the push (a tag, `batch/` or the base branch), or a clear order such as "update the tag on github", lets that one push through once, without the word "push".
 
 ### Hardened
 - `ravenseat setup` with `--apply`, `--undo --apply`, `--settings`, `--claude-md`, `--overwrite`, `--update` or `--upgrade`, and `scripts/install.mjs`, are refused when a Codex or Antigravity session runs them (known gaps: `docs/clients.md`), and turning `clients.hostSetup` on asks for your confirmation.
