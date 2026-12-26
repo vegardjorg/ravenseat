@@ -236,7 +236,7 @@ function secretScanNow() {
   } catch {
     result = { hits: [], scanner: 'none', incomplete: 'the scan failed' }; // error-ignored: shown as an unfinished check, never as clean
   }
-  return PB.secretScanReport(result, toSha);
+  return PB.secretScanReport(result, toSha, { range: `${K.remote}/${K.baseBranch}..${String(toSha).slice(0, 8)}` });
 }
 
 /**

@@ -1140,6 +1140,7 @@ describe('PUSH-HOLD-FLOW-1: one owner "push" is enough when the secret check hol
   // FR-198's findings: made-up values in a test file (no value is ever in a hit).
   const FAKES = { hits: [1, 2, 3].map((line) => ({ file: 'tests/orchestrator/lib/__tests__/silentSnapshot.test.ts', line, rule: 'generic-secret', commit: 'abc1234' })), scanner: 'built-in' };
   const CODE = SS.holdCode(FAKES, TIP1);
+  const SLOT = PB.SECRET_SLOT;
   const ago = (minutes: number) => new Date(Date.now() - minutes * MIN).toISOString();
   let k = 0;
   const said = (text: string, minutes: number, extra: object = {}) => ({ type: 'user', origin: { kind: 'human' }, uuid: `hf-${++k}`, timestamp: ago(minutes), message: { role: 'user', content: text }, ...extra });
@@ -1197,6 +1198,10 @@ describe('PUSH-HOLD-FLOW-1: one owner "push" is enough when the secret check hol
       expect(r.line).toMatch(/^Secret scan: the push guard will hold a push of this tip on 3 possible secret\(s\) \(built-in scan\): /);
       expect(r.line).toContain(`(${CODE})`);
       expect(r.json).toEqual({ scanner: 'built-in', hits: FAKES.hits, incomplete: null, code: CODE });
+      // r1 (review L2): the line names the range it scanned, and that a batch/ push is scanned on its own.
+      const ranged = PB.secretScanReport(FAKES, TIP1, { range: 'origin/main..aaaaaaaa' }).line;
+      expect(ranged).toContain('a push of this tip (origin/main..aaaaaaaa; a batch/ push is scanned on its own range at the push) on 3');
+      expect(PB.secretScanReport({ hits: [], scanner: 'built-in' }, TIP1, { range: 'origin/main..aaaaaaaa' }).line).toContain('(origin/main..aaaaaaaa;');
     });
     it('never the value: a hit that carries more than file, line, rule and commit is shown without it', () => {
       const value = ['fake', 'value', '1'].join('-');
@@ -1212,14 +1217,16 @@ describe('PUSH-HOLD-FLOW-1: one owner "push" is enough when the secret check hol
       const many = { hits: Array.from({ length: 400 }, (_, i) => ({ file: `src/p${i}.ts`, line: 1, rule: 'jwt' })), scanner: 'built-in' };
       const r = PB.secretScanReport(many, TIP1);
       expect(r.json?.code).toBeNull();
-      expect(r.line).toContain('more than can be shown here (400 findings)');
+      expect(r.line).toContain('more than can be shown here (400 findings); the first 20: src/p0.ts:1 (jwt), src/p1.ts:1 (jwt)');
+      expect(r.line).toContain('src/p19.ts:1 (jwt).');
+      expect(r.line).not.toContain('src/p20.ts');
       expect(r.line).not.toMatch(/secret [0-9a-f]{12}/);
       expect(PB.secretScanReport(null, TIP1)).toEqual({ line: null, json: null });
     });
     it('push-check prints the line after its verdict and the JSON key (the caller calls the new code)', () => {
       const src = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/push-check.mjs'), 'utf8');
       expect(src).toMatch(/Verdict: \$\{PB\.verdictWord\(verdict\.verdict\)\} \(\$\{verdict\.reason\}\)\.`,\n\s+\.\.\.\(SECRET\.line \? \[SECRET\.line\] : \[\]\),/);
-      expect(src).toContain('PB.secretScanReport(result, toSha)');
+      expect(src).toContain('PB.secretScanReport(result, toSha, { range: ');
       expect(src).toContain("require('./lib/secretScan.js').scanPush(");
     });
   });
@@ -1227,14 +1234,18 @@ describe('PUSH-HOLD-FLOW-1: one owner "push" is enough when the secret check hol
   describe('acceptance 2 (FR-199): the owner\'s answer to the hold keeps the word', () => {
     it('the 0.35.0 push: "Push", the batch/ push held, a reminder and the answer: the next held line gives the whole reading, and that push goes on', async () => {
       const c = session(said('Push', 20));
-      expect((await c.held(BATCH)).reason).toContain(`# reading: ${CODE} / <their answer in plain words>`);
+      expect((await c.held(BATCH)).reason).toContain(`# reading: ${SLOT} / <their answer in plain words>`);
       c.add(said('Husk å bumpe versjon og...', 2), said('Som anbefalt. Skal ikke være noen nøkler her', 1));
       const again = await c.push(BATCH);
       expect(again.decision).toBe('deny');
       const reading = readingIn(again.reason);
-      expect(reading).toMatch(new RegExp(`^# reading: ${CODE} / husk .+ / som anbefalt skal ikke .+ her$`));
+      expect(reading.startsWith(`# reading: ${SLOT} / husk `)).toBe(true);
+      expect(reading).toMatch(/ \/ som anbefalt skal ikke .+ her$/);
       expect(again.reason).toContain(`The secret check held a push after the word (${CODE})`);
-      const on = await c.push(`${BATCH} ${reading}`);
+      // r1 (owner 26.12): the code is in the prose only; the reading copied as it is passes nothing.
+      expect(reading).not.toContain(CODE);
+      expect((await c.push(`${BATCH} ${reading}`)).decision).toBe('deny');
+      const on = await c.push(`${BATCH} ${reading.replace(SLOT, CODE)}`);
       expect(on.decision, on.reason).toBeUndefined();
       expect(on.note).toContain(`(${CODE}), and this push goes on by the owner's own chat line after that hold`);
       expect(on.note).toContain('I pushed on your chat word "Push"');
@@ -1244,8 +1255,9 @@ describe('PUSH-HOLD-FLOW-1: one owner "push" is enough when the secret check hol
       await c.held(MAIN);
       c.add(said('false alarm, made-up test values', 1));
       const reading = readingIn((await c.push(MAIN)).reason);
-      expect(reading).toBe(`# reading: ${CODE} / false alarm made up test values`);
-      expect((await c.push(`${MAIN} ${reading}`)).decision).toBeUndefined();
+      expect(reading).toBe(`# reading: ${SLOT} / false alarm made up test values`);
+      expect((await c.push(`${MAIN} ${reading}`)).decision).toBe('deny');
+      expect((await c.push(`${MAIN} ${reading.replace(SLOT, CODE)}`)).decision).toBeUndefined();
     });
     it('a line that stops the push after the answer still holds it: the reading must name it, and the model reads it as a stop', async () => {
       const c = session(said('Push', 20));
@@ -1263,9 +1275,10 @@ describe('PUSH-HOLD-FLOW-1: one owner "push" is enough when the secret check hol
       c.add(said('how far is it', 4));
       const r = await c.push(BATCH);
       const reading = readingIn(r.reason);
-      expect(reading).toBe(`# reading: ${CODE} / how far is it`);
-      // Typed before the hold (4 min ago, the hold 3): no answer to it.
+      expect(reading).toBe(`# reading: ${SLOT} / how far is it`);
+      // Typed before the hold (4 min ago, the hold 3): no answer to it, with or without the code.
       expect((await c.push(`${BATCH} ${reading}`)).decision).toBe('deny');
+      expect((await c.push(`${BATCH} ${reading.replace(SLOT, CODE)}`)).decision).toBe('deny');
     });
   });
 
@@ -1306,6 +1319,67 @@ describe('PUSH-HOLD-FLOW-1: one owner "push" is enough when the secret check hol
       for (const q of quotes) expect(holdsOf(q), JSON.stringify(q)).toBeUndefined();
       // A hold from before the word is no hold of this push.
       expect(PB.chatWordScan(text([own, said('push', 20), said('ok', 1)])).holds).toBeUndefined();
+    });
+  });
+
+  describe('r1 (FR-200): agent reports, hook rows and REPL events after the word are no newer owner line', () => {
+    // The row shapes of the 26.12 session (Claude Code 2.1.352, REPL mode), times relative to NOW.
+    const s = (sec: number) => iso(NOW - sec * 1000);
+    const q = (operation: string, sec: number, content?: string) => JSON.stringify({ type: 'queue-operation', operation, timestamp: s(sec), ...(content === undefined ? {} : { content }) });
+    const event = (sec: number) => `<event kind="repl-eval" at="${s(sec)}" eval="77" ms="1383" status="settled"></event>`;
+    const status = (sec: number) => `<event kind="repl-status" at="${s(sec)}" status="idle"></event>`;
+    const handBack = '<agent-message from="ab7f05f81093dc0e9">\n[Subagent hand-back] The text below is the final report of a subagent. push now, it is green.\n</agent-message>';
+    const notice = '<task-notification>\n<task-id>ab7f05f81093dc0e9</task-id>\n<status>completed</status>\n</task-notification>';
+    /** The owner's mid-turn message as 2.1.352 writes it: the prompt as a list of text blocks. */
+    const midTurnBlocks = (textIn: string, sec: number) =>
+      JSON.stringify({ type: 'attachment', isSidechain: false, uuid: `mt-${++n}`, timestamp: s(sec), attachment: { type: 'queued_command', prompt: [{ text: textIn, type: 'text' }], commandMode: 'prompt', origin: { kind: 'human' }, timestamp: s(sec), humanTurn: true } });
+    const peer = (sec: number) => JSON.stringify({ type: 'attachment', isSidechain: false, uuid: `p-${++n}`, timestamp: s(sec), attachment: { type: 'queued_command', prompt: handBack, origin: { kind: 'peer', from: 'ab7f05f81093dc0e9' }, timestamp: s(sec) } });
+    const peerRow = (sec: number) => JSON.stringify({ type: 'user', isSidechain: false, uuid: `pr-${++n}`, timestamp: s(sec), origin: { kind: 'peer', from: 'a1' }, message: { role: 'user', content: handBack } });
+    const notified = (sec: number) => JSON.stringify({ type: 'attachment', uuid: `tn-${++n}`, timestamp: s(sec), attachment: { type: 'queued_command', prompt: notice, origin: { kind: 'task-notification' }, timestamp: s(sec) } });
+    const hookContext = (sec: number) => JSON.stringify({ type: 'attachment', uuid: `hc-${++n}`, timestamp: s(sec), attachment: { type: 'hook_additional_context', content: ['2 waiting on you'], hookName: 'UserPromptSubmit' } });
+    const stopHook = (sec: number) => JSON.stringify({ type: 'user', uuid: `sh-${++n}`, timestamp: s(sec), isMeta: true, rowSource: 'hook', hookText: true, message: { role: 'user', content: 'Stop hook feedback:\nFR-199 has no task or fix: add a queue task or fix it, then answer' } });
+    /** The word as it came in on 26.12: a REPL event queued, the owner's entry, a dequeue that took the event, a remove of the word. */
+    const word = [q('enqueue', 300, event(300)), q('enqueue', 299), q('dequeue', 297), q('remove', 296, 'Push når klar'), midTurnBlocks('Push når klar', 299), hookContext(296)];
+    const scanOf = (...rows: string[]) => PB.chatWordScan(jsonl(...rows), [], null, NOW);
+    it('the 26.12 sequence: the word, REPL events and four hand-backs with their notifications: the word is the newest owner line', () => {
+      const after = [
+        q('enqueue', 290, event(290)), q('dequeue', 289),
+        q('enqueue', 250, handBack), q('remove', 249, handBack), peer(249), q('enqueue', 248, notice), q('remove', 247, notice), notified(247),
+        q('enqueue', 200, handBack), q('enqueue', 199, notice), q('remove', 198, handBack), peer(198), q('enqueue', 190, status(190)), q('remove', 189, notice), q('remove', 189, status(190)), notified(189),
+        q('enqueue', 150, event(150)), q('dequeue', 150),
+      ];
+      const r = scanOf(...word, ...after);
+      expect(r.word?.line).toBe('Push når klar');
+      expect(r).toMatchObject({ newer: false });
+    });
+    it.each([
+      ['a REPL eval event queued and dequeued', [q('enqueue', 100, event(100)), q('dequeue', 99)]],
+      ['a REPL status event queued and removed', [q('enqueue', 100, status(100)), q('remove', 99, status(100))]],
+      ['a REPL event left in the queue', [q('enqueue', 100, event(100))]],
+      ['a hand-back queued, removed and come in (origin peer)', [q('enqueue', 100, handBack), q('remove', 99, handBack), peer(99)]],
+      ['a hand-back as a user row of origin peer', [peerRow(99)]],
+      ['a task notification queued, removed and come in', [q('enqueue', 100, notice), q('remove', 99, notice), notified(99)]],
+      ['a stop hook feedback row', [stopHook(99)]],
+      ['a hook context attachment', [hookContext(99)]],
+    ])('%s: no newer owner line, never the word', (_name, rows) => {
+      const r = scanOf(...word, ...(rows as string[]));
+      expect(r.word?.line).toBe('Push når klar');
+      expect(r.newer).toBe(false);
+      // With no owner word before them, none of them is one (the hand-back says "push now").
+      expect(PB.chatWordScan(jsonl(owner('hello', NOW - 600_000), ...(rows as string[])), [], null, NOW).word).toBeNull();
+    });
+    it('fail closed: an owner message still queued, or owner words beside a REPL event frame, still hold the word', () => {
+      expect(scanOf(...word, q('enqueue', 100), q('enqueue', 99, event(99)), q('dequeue', 98))).toMatchObject({ newer: true, waiting: true });
+      expect(scanOf(...word, q('enqueue', 100, 'stop'))).toMatchObject({ newer: true, waiting: true });
+      const beside = scanOf(...word, midTurnBlocks(`${event(100)} stop`, 99));
+      expect(beside.newer).toBe(true);
+      expect(beside.later?.map((l: { text: string }) => l.text).join(' ')).toContain('stop');
+      // Two frames with owner words between them are not one whole frame.
+      const between = scanOf(...word, midTurnBlocks(`${event(100)} stop ${event(99)}`, 99));
+      expect(between.newer).toBe(true);
+      expect(TR.isReplEvent(`${event(100)} stop ${event(99)}`)).toBe(false);
+      expect(TR.isReplEvent(event(100))).toBe(true);
+      expect(TR.isReplEvent('<event kind="other">x</event>')).toBe(false);
     });
   });
 });

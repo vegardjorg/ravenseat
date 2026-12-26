@@ -100,6 +100,9 @@ function chat(...rows: object[]) {
 }
 /** The reading comment a held line ends with. */
 const readingIn = (reason: string) => /# reading: .*$/.exec(reason)?.[0] ?? 'none';
+/** PUSH-HOLD-FLOW-1 r1: the model writes a held check's code in the reading's slot (only when the owner said false alarm). */
+const SLOT = PB.SECRET_SLOT;
+const slotted = (reading: string, code: string) => reading.replace(SLOT, code);
 
 describe('the owner push word after newer owner lines', () => {
   it('acceptance 1: a status question after the word: the held line gives the reading, and the same push with it goes on', async () => {
@@ -243,7 +246,8 @@ describe('a held secret check and the owner\'s yes', () => {
     expect(first.reason).toContain('src/config.ts:2 (generic-secret) in aaaaaaa');
     expect(first.reason).not.toMatch(/waits for the owner's own word|go on with other work|did not count/);
     const code = holdCode(FOUND, TIP1);
-    expect(first.reason).toContain(`# reading: ${code} / <their answer in plain words>`);
+    expect(first.reason).toContain(`# reading: ${SLOT} / <their answer in plain words>`);
+    expect(first.reason).toContain(`Write the code (${code}) in place of ${SLOT} only if the owner called that hold a false alarm`);
     c.add(owner('That is a false alarm.', 1));
     const yes = `${PUSH} # reading: ${code} / that is a false alarm`;
     const r = await c.push(yes, { scan: FOUND });
@@ -260,8 +264,10 @@ describe('a held secret check and the owner\'s yes', () => {
     await c.heldPush(PUSH, { scan: FOUND });
     c.add(owner('false alarm, go ahead', 1));
     const r = await c.heldPush(PUSH, { scan: FOUND });
-    expect(readingIn(r.reason)).toBe(`# reading: ${holdCode(FOUND, TIP1)} / false alarm go ahead`);
-    expect((await c.push(`${PUSH} ${readingIn(r.reason)}`, { scan: FOUND })).decision).toBeUndefined();
+    expect(readingIn(r.reason)).toBe(`# reading: ${SLOT} / false alarm go ahead`);
+    // Copied as it is, the slot passes nothing; with the code the model writes in it, the push goes on.
+    expect((await c.push(`${PUSH} ${readingIn(r.reason)}`, { scan: FOUND })).decision).toBe('deny');
+    expect((await c.push(`${PUSH} ${slotted(readingIn(r.reason), holdCode(FOUND, TIP1))}`, { scan: FOUND })).decision).toBeUndefined();
   });
   it('an unfinished check (no gitleaks, the diff over the limit) is held as before, and the owner\'s yes covers it', async () => {
     const c = chat(owner('push', 20));
@@ -325,7 +331,7 @@ describe('a held secret check and the owner\'s yes', () => {
     // The yes to five findings does not cover a sixth, and the new hold names it.
     const d = chat(owner('push', 20));
     const five = { ...FOUND, hits: hits(5) };
-    const yes = `${PUSH} ${readingIn((await d.heldPush(PUSH, { scan: five })).reason).replace('<their answer in plain words>', 'false alarm')}`;
+    const yes = `${PUSH} ${slotted(readingIn((await d.heldPush(PUSH, { scan: five })).reason), holdCode(five, TIP1)).replace('<their answer in plain words>', 'false alarm')}`;
     d.add(owner('false alarm', 1));
     expect((await d.push(yes, { scan: { ...five, hits: [...five.hits, OTHER] } })).reason).toContain('src/other.ts:7 (jwt) in aaaaaaa');
     const passed = await d.push(yes, { scan: five });
@@ -380,11 +386,12 @@ describe('a held secret check and the owner\'s yes', () => {
       const one = readingIn((await c.heldPush(command, { ...o })).reason);
       expect(one, command).toBe('# reading: how is it going');
       const two = readingIn((await c.heldPush(`${command} ${one}`, { ...o, scan: FOUND })).reason);
-      expect(two, command).toBe(`# reading: ${holdCode(FOUND, TIP1)} / how is it going / <their answer in plain words>`);
+      expect(two, command).toBe(`# reading: ${SLOT} / how is it going / <their answer in plain words>`);
       c.add(owner('false alarm', 1));
-      // The yes alone leaves the status question out: the held line gives all of it again.
+      // The yes alone leaves the status question out: the held line gives all of it again, with the code the push named.
       const three = readingIn((await c.push(`${command} # reading: ${holdCode(FOUND, TIP1)} / false alarm`, { ...o, scan: FOUND })).reason);
       for (const item of [holdCode(FOUND, TIP1), 'how is it going', 'false alarm']) expect(three, command).toContain(item);
+      expect(three, command).not.toContain(SLOT);
       const on = await c.push(`${command} ${three}`, { ...o, scan: FOUND });
       expect(on.decision, `${command} ${on.reason}`).toBeUndefined();
     }
@@ -421,7 +428,7 @@ describe('what the held line says, and what never changes', () => {
     for (const permission_mode of ['bypassPermissions', 'dontAsk']) {
       const r = await c.push(PUSH, { scan: FOUND, agent: { permission_mode } });
       expect(r.decision).toBe('deny');
-      expect(readingIn(r.reason)).toBe(`# reading: ${holdCode(FOUND, TIP1)} / status / <their answer in plain words>`);
+      expect(readingIn(r.reason)).toBe(`# reading: ${SLOT} / status / <their answer in plain words>`);
     }
   });
   it('acceptance 6: never a push with no owner push word, or on a word a track or an agent claims', async () => {
