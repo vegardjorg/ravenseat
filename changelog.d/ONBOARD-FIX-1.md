@@ -1,0 +1,1 @@
+Fixed: a first setup is shorter and holds together: fewer steps, a line to start a new session, questions in chat instead of a popup, no plugin paths in the copied `CLAUDE.queue.md`, an empty queue asks what to add, and a plain `ravenseat setup` records its version so later upgrades run by themselves.

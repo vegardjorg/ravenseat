@@ -117,7 +117,6 @@ Lite:
 
 ```
 ravenseat init --lite
-ravenseat limit maxConcurrent 3
 ravenseat add "Demo task" --mission "Write a one-paragraph note about the repository layout."
 ravenseat show
 ravenseat set T-001 cancelled
@@ -132,7 +131,6 @@ Windows PowerShell and cmd quote differently):
 
 ```
 ravenseat init --full
-ravenseat limit maxConcurrent 3
 ravenseat plan areas
 ravenseat add --file <dataFolder>/demo-task.json
 ravenseat show
@@ -141,7 +139,7 @@ ravenseat set EX-1 cancelled
 ravenseat project example --delete
 ```
 
-`init` creates the queue in `<dataFolder>` (gitignored). In full mode it has one example project `example` (prefix
+`init` creates the queue in `<dataFolder>` (gitignored), with 3 tracks at once. In full mode it has one example project `example` (prefix
 `EX-`), and the smoke test cleans up after itself: it cancels EX-1 and deletes `example`, so no example project or task
 is left behind. Before the last line, ASK whether the user wants to keep it as their first project; on yes, run
 `ravenseat project example --rename <their-id>` and `ravenseat project <their-id> --title "..." --prefix <PREFIX->`
@@ -227,11 +225,13 @@ Add `CLAUDE.md` and `.claude/settings.json` to both lists when step 1 changed th
 
 ## 6. Record the setup
 
-Last, run `ravenseat setup --record`. It writes only the setup record (the plugin version this setup was done for, in
-`<dataFolder>/setup.json`), never a settings file, so the board does not ask for setup again until the next plugin
-update. Without it a setup done here in the chat is not recorded.
+`ravenseat setup --settings` has already written the setup record (the plugin version this setup was done for, in
+`<dataFolder>/setup.json`): skip this step. Only when step 1 ran without `--settings`, run `ravenseat setup --record`:
+it writes the record and never adds a settings key.
 
 ## 7. Tell the user how to start
+
+Say first, in one line: start a new session so the queue's rules (`CLAUDE.queue.md`) load, then type `/ravenseat:queue`.
 
 - `/ravenseat:queue` runs this chat as the orchestrator; `/ravenseat:add-to-queue` turns a request into queue tasks; `/ravenseat:plans`
   is plan work; `/ravenseat:pick` does one task by hand.
