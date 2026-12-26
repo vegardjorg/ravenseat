@@ -1326,8 +1326,10 @@ function redBefore(entries, { sha, cfg, git, checks = [] }) {
       : latest([g], { sha: g.sha, kinds: [g.kind], commands: g.kind === 'full' ? full : quick, setupHash: setupHash(cfg?.gates), legacy: false, external }) !== null;
   // A time that cannot be read is not later, so it clears nothing.
   const later = (a, b) => {
-    const [x, y] = [Date.parse(a), Date.parse(b)];
-    return Number.isFinite(x) && Number.isFinite(y) && x > y;
+    const x = Date.parse(a);
+    if (!Number.isFinite(x)) return false;
+    const y = Date.parse(b);
+    return Number.isFinite(y) && x > y;
   };
   const checkedAfter = (r, at) =>
     checks.some(
