@@ -291,6 +291,31 @@ describe('a held step prints a question a plain yes answers', () => {
     expect([picks(go, '--choice', 'keep'), picks(go, '--choice', 'Change'), picks(go, '--choice', 'Other'), picks(go, '--choice', '9')]).toEqual([true, false, false, false]);
     expect([picks('Q-5: go with choice Change?', '--choice', 'change'), picks('Q-5: go with choice 2?', '--choice', 'Change'), picks('Q-5: go with choice Change all?', '--choice', 'Change')]).toEqual([true, true, false]);
   });
+  it('a choice that is only mentioned is not asked for (reviewer-security#4:M1, reviewer#4:L2)', () => {
+    const both = (asked: string) => [picks(asked, '--choice', '1'), picks(asked, '--choice', '2')];
+    for (const t of ['Q-5: go on? Rec: 1, because choice 2 would change a file.', 'Q-5: go on? Rec: 1. Choice 2 is wider.', 'Q-5: go on? With choice 2 a file changes.', 'Q-5: go with choice 1 or 2?', 'Q-5: go with choice 2? Rec: 1.'])
+      expect(both(t), t).toEqual([true, false]);
+    expect(both('Q-5: go with choice 2?')).toEqual([false, true]);
+    // The record has no recommendation: once the question names a choice, only one that is asked for passes.
+    const bare = (asked: string, n: string) => A.choiceAsked({ text: 'ja', asked }, { name: 'resolve', args: ['Q-5', '--choice', n] }, { choices: ['Keep', 'Change'] });
+    expect([bare('Q-5: go on? Rec: 1, because choice 2 would change a file.', '2'), bare('Q-5: go on? Rec: 1.', '1'), bare('Q-5: go on? With choice 2 a file changes.', '2'), bare('Q-5: go with choice 1 or 2?', '2')]).toEqual([false, true, false, false]);
+    // Through the guard, on an answer that grants a file.
+    const o = (asked: string) => passes(chat(assistant(asked), owner('ja')).run(`${R} resolve Q-10 --choice 2 --by owner --owner-said "ja"`));
+    expect([o(`Q-10: may it change ${HOOKS}? Rec: 1, because choice 2 would change a file.`), o(`Q-10: may it change ${HOOKS}? Rec: 2.`)]).toEqual([false, true]);
+  });
+  it.each(['Rec: 2', 'Recommend: 2', 'I recommend choice 2.', 'Anbefaler 2', 'Anbefaler: valg 2'])('%j advises choice 2 (reviewer-security#4:L1)', (advice) => {
+    expect([picks(`Q-5: which one? ${advice}`, '--choice', '2'), picks(`Q-5: which one? ${advice}`, '--choice', '1')]).toEqual([true, false]);
+  });
+  it('the short question leaves out the note beside a choice, so its words never hold the ja (reviewer#4:L1)', () => {
+    const command = `${R} resolve Q-10 --choice 2 --answer "this file or none, not the rest" --by owner --owner-said "ja"`;
+    const q = questionIn(chat(assistant('Done.'), owner('T-9 is fine')).run(command.replace('"ja"', '"T-9 is fine"'))?.reason ?? '');
+    expect(q).toBe(`May Q-10 change ${HOOKS} with choice 2?`);
+    expect(passes(chat(assistant(q), owner('ja')).run(command))).toBe(true);
+  });
+  it('known limit: a limit written after the advice\'s first sentence is not read (reviewer-tests#4:L1)', () => {
+    expect(passes(chat(assistant(`May T-1 change ${HOOKS}? Rec: yes. Only tonight.`), owner('som anbefalt')).run(grant('T-1')))).toBe(true);
+  });
+
   it('--choice=2 is read too, and a second --choice holds', () => {
     expect([picks('Q-5: go with the recommendation?', '--choice=2'), picks('Q-5: go with choice 2?', '--choice=2'), picks('Q-5: go with choice 2?', '--choice=2', '--choice', '3')]).toEqual([false, true, false]);
   });

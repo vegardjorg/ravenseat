@@ -854,7 +854,7 @@ function answerShown(call) {
   const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
   const words = (flag) => noteWords(valueOf(args, flag) ?? '', 120).replace(/["`?]/g, "'");
   const [choice, answer, file] = ['--choice', '--answer', '--apply'].map(words);
-  if (choice) return `choice ${choice}${answer ? ` and the note '${answer}'` : ''}`;
+  if (choice) return `choice ${choice}`; // never its note: an "or" or "not" there would hold the yes
   if (answer) return `the answer '${answer}'`;
   return file ? `the answers in ${file}` : 'the recommendation';
 }

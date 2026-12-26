@@ -278,11 +278,17 @@ function adviceStops(item, asked, advised) {
 
 /** Words of a choice as findings.js answerShown prints them, lower case. */
 const choiceWords = (t) => withPaths(String(t ?? '')).replace(/["`?]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
+/** Where a choice is advised ("Rec: 2", "Anbefaler valg 2"), and where a question sentence asks for one ("go with choice 2"). */
+const CHOICE_ADVISED = /\b(?:recommend\w*|rec|anbefal\w*)\b[\s:*]*(?:(?:choice|valg)\b[\s:*]*)?/g;
+const CHOICE_ASKED = /\b(?:go with|gå for|gå med) (?:choice|valg)\b[\s:*]*|\bwith choice (?=[^']+'$)/gm;
+/** Any choice named by its number, a mention too. */
+const CHOICE_NUMBER = /\b(?:choice|valg|recommend\w*|rec|anbefal\w*)\b[\s:*]*\d/i;
 /**
- * False when a resolve runs another choice than the one its question recommends and the question the owner answered, the
- * one that names its id, does not name that choice ("choice 2", "Rec: 2", "choice Change"). The value is read as resolve
- * reads it (pickChoice), and one it does not know holds. question: its record in the queue; without a record, or without
- * a recommended choice, nothing more is compared.
+ * Does the question the owner answered, the one that names the id, ask for the choice a resolve runs? A choice it advises
+ * or asks for counts, one it only mentions does not. With none or several asked, only the recorded recommendation passes;
+ * with none recorded, a question that names no choice at all ("Give T-12 one more round?", FR-178) keeps its plain yes.
+ * The value is read as resolve reads it (pickChoice), and one it does not know holds. question: its record in the queue;
+ * without a record nothing is compared.
  */
 function choiceAsked(line, call, question) {
   const given = valuesOf(splitSaid((call?.args ?? []).map(String)).args.map(String), '--choice');
@@ -290,21 +296,20 @@ function choiceAsked(line, call, question) {
   const { pickChoice, isRecommendedChoice } = require('../logic/questions.js');
   const picked = given.length === 1 ? pickChoice(question, given[0]).choice : null;
   if (picked == null) return false;
-  const choices = question.choices ?? [];
-  if (isRecommendedChoice(question, picked) || !choices.some((c) => isRecommendedChoice(question, c))) return true;
+  const { askedQuestions } = require('./ownerCall.js');
   const ids = callIds(call).ids.map((id) => String(id).toLowerCase());
-  return askedItems(line?.loose?.asked ?? line?.asked)
-    .filter((x) => ids.some((id) => namesId(lineTokens(noPaths(x.text), call, ids), id)))
-    .some((x) => {
-      const text = choiceWords(x.upToNext);
-      return [...text.matchAll(/\b(?:choice|valg|rec|recommend\w*|anbefal\w*)[\s:*]*/g)].some((m) => {
-        const rest = text.slice(m.index + m[0].length);
-        const n = /^\d+\b/.exec(rest)?.[0];
-        if (n) return choices[Number(n) - 1] === picked;
-        const words = choiceWords(picked);
-        return rest.startsWith(words) && /^(?:$|[.,;:!')]| and the note )/.test(rest.slice(words.length));
-      });
-    });
+  const chosen = (rest) => {
+    const n = /^(\d+)\b(?!\s*(?:,|\/|-|or\b|eller\b|and\b|og\b)\s*(?:(?:choice|valg)\s*)?\d)/.exec(rest)?.[1];
+    const ends = (c) => rest.startsWith(choiceWords(c)) && /^(?:$|[.,;:!')])/.test(rest.slice(choiceWords(c).length));
+    return n ? pickChoice(question, n).choice : (question.choices ?? []).find(ends);
+  };
+  const after = (text, re) => [...text.matchAll(re)].map((m) => chosen(text.slice(m.index + m[0].length)));
+  const items = askedItems(line?.loose?.asked ?? line?.asked).filter((x) => ids.some((id) => namesId(lineTokens(noPaths(x.text), call, ids), id)));
+  const asked = items.flatMap((x) => [...after(choiceWords(x.upToNext), CHOICE_ADVISED), ...after(choiceWords(askedQuestions(noPaths(x.text))), CHOICE_ASKED)]);
+  const one = new Set(asked.filter((c) => c != null));
+  if (one.size === 1) return one.has(picked);
+  if ((question.choices ?? []).some((c) => isRecommendedChoice(question, c))) return isRecommendedChoice(question, picked);
+  return !one.size && !items.some((x) => CHOICE_NUMBER.test(x.upToNext));
 }
 const foldPath = (p) => String(p).trim().replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
 /** True when the text names no id but these (their base id counts). */
