@@ -401,17 +401,23 @@ export const workRootFor = (scratch, o = null) =>
   o ? SCR.workRootFor(scratch, { ...SCR_AT, ...o }) : isDefaultScratch(scratch) ? (madeWorkRoot ??= SCR.tempRunFolder(SCR_AT)) : scratch;
 /** Report roots with the temp work root in front when DEFAULT_SCRATCH is one of them. */
 export const withWorkRoot = (roots, o = {}) => SCR.withWorkRoot(roots, { ...SCR_AT, ...o });
-/** The work root as it is now, or null: only looked for, never made. */
-const workRootNow = () => SCR.tempRunFolder({ ...SCR_AT, make: false });
 /**
  * Keeps a copy of a track's result files (the report, the handover) in the data folder, so a reboot that clears the temp
  * folder takes neither. Only for a task whose saved scratchpad is the default, and only the result files (scratchRoots.js
  * RESULT_FILES) in the task's own folder under the work root (ownResult); any other file is skipped. Until then the
  * readers (this file, the board, takeover, the stop hook) find the result in the work root itself (withWorkRoot).
+ * The work root is named by the file's own place (keptCopyOf): one with a random name (Linux, macOS) is found by no look
+ * for the usual one, so its results were never copied (PL-FINDING-453). `at` is for the tests.
  */
-export function keepResult(o, files) {
-  if (!isDefaultScratch(o?.scratchpad)) return;
-  for (const l of SCR.keepCopies(files, { id: o.id, from: workRootNow(), to: DEFAULT_SCRATCH })) console.error(l);
+export function keepResult(o, files, at = SCR_AT) {
+  if (!SCR.isDefaultScratch(o?.scratchpad, at.folder)) return;
+  const to = SCR.defaultScratch(at.folder);
+  for (const file of files) {
+    const kept = SCR.keptCopyOf(file, at);
+    if (!kept) continue;
+    const from = path.resolve(file, ...path.relative(to, kept).split(path.sep).map(() => '..'));
+    for (const l of SCR.keepCopies([file], { id: o.id, from, to })) console.error(l);
+  }
 }
 /** The work folder a report's folder stands for: the copy in the data folder means the same place under the work root. */
 export const workFolderOf = (folder) => SCR.moved(folder, DEFAULT_SCRATCH, workRootFor(DEFAULT_SCRATCH)) ?? folder;
@@ -881,6 +887,8 @@ export function findGone(queue, tasks = queue?.tasks ?? [], rows = null, { faile
  * client's adapter gives the id and the guard. A running attempt stops the command: nothing has been written yet.
  * CLW-1: `fresh` (pick) never reuses a live reservation; `attemptFolder` (a hand-run client at pick and resume) gives
  * the attempt its own report path, <scratch>/<id>/a<N>/track-result.md (lib/logic/attempt.js reserve).
+ * `work_root` on the attempt is the root its mission names: a round resumed with another scratchpad than the task's saved
+ * one, or a work root with a random name, is recorded nowhere else (draft-result holds a track's --scratchpad against it).
  */
 export function reserveAttempt(o, { round = 0, head = null, scratch = null, rows = [], fresh = false, attemptFolder = false } = {}) {
   syncAttempts(o, rows);
@@ -898,6 +906,7 @@ export function reserveAttempt(o, { round = 0, head = null, scratch = null, rows
     attemptFolder,
   });
   if (r.blocked) die(at().blockMessage(o.id, r.blocked, CLI));
+  if (scratch) r.attempt.work_root = path.resolve(workRootFor(scratch));
   o.attempts = r.attempts;
   return r.attempt;
 }

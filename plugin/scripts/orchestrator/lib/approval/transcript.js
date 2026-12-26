@@ -527,12 +527,19 @@ function readScheduledBefore(file, to) {
   }
 }
 
-/** ownerAnswerOf the last `bytes` of the file; the rows before them are read only when there is an answer they could change. */
+/** A row marked human (ownerAnswerOf): with none in a text it has no owner line, whatever was scheduled before it. */
+const HUMAN_MARK = /"human"|"humanTurn"/;
+
+/**
+ * ownerAnswerOf the last `bytes` of the file. The rows before them are read when they could change it: also with no answer,
+ * since a prompt scheduled there and waiting in the queue reads as an owner message not read yet (REVIEW-2612-REST-1). What
+ * they add is only which texts are scheduled prompts, never an owner line; any other waiting text still gives no answer.
+ */
 function answerInTail(reader, file, bytes, o = {}) {
   const tail = reader?.readTail(file, bytes) ?? null;
   if (!tail) return { answer: null, whole: true };
   const answer = ownerAnswerOf(tail.text, o);
-  if (!answer || tail.fromStart) return { answer, whole: tail.fromStart };
+  if (tail.fromStart || (!answer && !HUMAN_MARK.test(tail.text))) return { answer, whole: tail.fromStart };
   const before = scheduledBefore(file, tail.size - bytes);
   return { answer: before.size ? ownerAnswerOf(tail.text, { ...o, before }) : answer, whole: false };
 }

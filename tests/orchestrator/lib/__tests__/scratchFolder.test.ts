@@ -90,6 +90,17 @@ describe('the work folders of the tracks', () => {
     expect(T.withWorkRoot([TEMP_SCRATCH, null], o)).toEqual([TEMP_SCRATCH]);
   });
 
+  // REVIEW-2612-REST-1: draft-result reads it, since `resume --scratchpad X` does not save X on the task.
+  it('the attempt keeps the work root its mission names, also when a live reservation is used again with another one', () => {
+    const task: any = { id: 'A', scratchpad: TEMP_SCRATCH };
+    const other = path.join(tmp, 'other');
+    expect(T.reserveAttempt(task, { scratch: TEMP_SCRATCH }).work_root).toBe(TEMP_SCRATCH);
+    T.reserveAttempt(task, { scratch: other });
+    expect(task.attempts.map((x: any) => [x.id, x.work_root])).toEqual([['a1', other]]);
+    expect(T.reserveAttempt({ id: 'B' }, { scratch: T.DEFAULT_SCRATCH }).work_root).toBe(path.resolve(T.workRootFor(T.DEFAULT_SCRATCH)));
+    expect(T.reserveAttempt({ id: 'C' })).not.toHaveProperty('work_root');
+  });
+
   it('a lookup makes no folder, and skips one that is not this user\'s own', () => {
     const calls: string[] = [];
     const fsImpl = {
@@ -204,6 +215,28 @@ describe('the copy of a result in the data folder', () => {
       expect(SCR.keptCopyOf(path.join(tmp, 'queue-track', 'track-result.md'), shared)).toBeNull();
       expect(SCR.keptCopyOf(null, shared)).toBeNull();
     });
+  });
+
+  // PL-FINDING-453: where users share the temp folder and the usual work root is not this user's own, the work root is a
+  // new folder with a random name, which a look for the usual one never finds.
+  it('keepResult copies from a work root with a random name too (Linux, macOS), and only for a task with the default scratchpad', () => {
+    const data = path.join(tmp, 'random-data');
+    const gone = { lstatSync: () => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }); } };
+    const at = { folder: data, gitRoot: path.join(tmp, 'repo'), tmpdir: tmp, uid: 7, fsImpl: gone };
+    const keptRoot = SCR.defaultScratch(data);
+    const inWork = (...parts: string[]) => {
+      const file = path.join(tmp, 'queue-track-Ab12Cd', ...parts);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'RESULT random\n');
+      return file;
+    };
+    const files = [inWork('R', 'track-result.md'), inWork('R', 'a1', 'handover.md'), inWork('Q', 'track-result.md'), null, undefined];
+    T.keepResult({ id: 'R', scratchpad: TEMP_SCRATCH }, files, at);
+    expect(fs.existsSync(data)).toBe(false);
+    T.keepResult({ id: 'R', scratchpad: keptRoot }, files, at);
+    expect(fs.readFileSync(path.join(keptRoot, 'R', 'track-result.md'), 'utf8')).toBe('RESULT random\n');
+    expect(fs.existsSync(path.join(keptRoot, 'R', 'a1', 'handover.md'))).toBe(true);
+    expect(fs.existsSync(path.join(keptRoot, 'Q'))).toBe(false); // another task's folder
   });
 
   it('is made of a report under its old name too, which the readers still accept', () => {

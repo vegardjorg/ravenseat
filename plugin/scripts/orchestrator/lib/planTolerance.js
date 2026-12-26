@@ -148,15 +148,21 @@ function baseline(entry, queue) {
  * is the one already asked about (running tasks still finish and cost); at it the plan has grown by one more tolerance
  * margin, which is a new overrun. The question's context says whether it asked about the tracks, the cost or both, and only
  * those limits move; a context that was edited away moves both. The use and cost are read from the text and the context;
- * one that was edited away: the tolerance of the size Continue offered.
- * @param {{ tracks: number, factor: number, costFor: (tracks: number) => number }} o tracks: the baseline; costFor: the
- *   median cost in USD for a size in tracks (0 without a cost test)
+ * one that was edited away: the tolerance of the size Continue offered. The margin is of the size the plan had when the
+ * question was asked: a later Continue raises the baseline, not the limits of the answers before it.
+ * @param {{ base: number, factor: number, costFor: (tracks: number) => number }} o base: the plan's own size in tracks;
+ *   costFor: the median cost in USD for a size in tracks (0 without a cost test)
  */
-function askedLimits(queue, plan, { tracks, factor, costFor }) {
+function askedLimits(queue, plan, { base, factor, costFor }) {
   const out = { tracks: 0, cost: 0 };
+  let tracks = base; // raised by each Continue on the way, as in baseline
   for (const id of questionIds(queue, plan)) {
-    if (!answered(queue, id) || continued(queue, id)) continue;
+    if (!answered(queue, id)) continue;
     const q = queue.question[id];
+    if (continued(queue, id)) {
+      tracks = Math.max(tracks, offeredTracks(q, tracks));
+      continue;
+    }
     const used = String(q?.text ?? '').match(/ has used (\d+) of \d+ tracks/);
     const usd = String(q?.context ?? '').match(/the cost USD (\d+(?:\.\d+)?) reaches/);
     const aboutTracks = / tracks \(tasks plus fix rounds\) reach /.test(String(q?.context ?? ''));
@@ -227,7 +233,7 @@ function check(entry, queue, { factor = STANDARD.factor, usd = null, entries = [
   const cost = planCost(list, usd);
   const med = peerMedian(entries, entry.size, queue, usd);
   const costLimit = med == null ? null : round(factor * med * (tracks / base), 2);
-  const asked = askedLimits(queue, entry.id, { tracks, factor, costFor: (n) => (med ?? 0) * (n / base) });
+  const asked = askedLimits(queue, entry.id, { base, factor, costFor: (n) => (med ?? 0) * (n / base) });
   const overTracks = used >= Math.max(factor * tracks, asked.tracks);
   const overCost = costLimit != null && cost != null && cost >= Math.max(costLimit, asked.cost);
   if (!overTracks && !overCost) return null;
@@ -324,7 +330,7 @@ function applyForTasks(queue, ids, { entries = [], events = null, now = new Date
       if (r.unread)
         out.lines.push(
           `WARNING: plan ${entry.id} passed its tolerance, but the answer to ${r.unread.join(', ')} cannot be read ` +
-            `(queue-archive.json is missing or broken), so no new question was asked.`,
+            `(queue-archive.json or a month file in queue-archive/ is missing or broken), so no new question was asked.`,
         );
       if (!r.id && !r.error.length) continue;
       out.results.push({ plan: entry.id, ...r });

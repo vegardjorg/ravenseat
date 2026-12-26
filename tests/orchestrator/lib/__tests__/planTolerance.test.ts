@@ -264,6 +264,20 @@ describe('the answer, through the checkpoint path', () => {
     expect(T.check(entry('PX'), queue)).toMatchObject({ id: 'TOL-PX.3', used: 31, tracks: 15 });
   });
 
+  // REVIEW-2612-REST-1: the first answer's margin is counted from the size of its own time (7), not the raised one (15).
+  it('Cut scope and then Continue: the raised size is the limit, not the earlier overrun plus a margin of the raised size', () => {
+    const queue: any = { tasks: planTasks('PX', 16, 3) };
+    T.apply(queue, entry('PX'), { now: NOW });
+    answer(queue, 'Cut scope');
+    grow(queue, 17, 20);
+    expect(T.apply(queue, entry('PX'), { now: NOW })).toMatchObject({ id: 'TOL-PX.2', fired: true });
+    expect(L.resolve(queue, ['TOL-PX.2'], { choice: '1', now: NOW }).error).toEqual([]);
+    grow(queue, 21, 22);
+    expect(T.check(entry('PX'), queue)).toBe(null);
+    grow(queue, 23, 23);
+    expect(T.check(entry('PX'), queue)).toMatchObject({ id: 'TOL-PX.3', used: 23, tracks: 15 });
+  });
+
   /**
    * Plan PX (L) with `n` tasks that cost `first` (30.5 of 30: over its cost), asked about and answered with Cut scope;
    * o(cost) = the options of a check.
@@ -393,7 +407,7 @@ describe('applyForTasks with the archive (history)', () => {
     live.tasks = waiting(12, 30);
     const r = run(live, live);
     expect(r.results).toEqual([]);
-    expect(r.lines).toEqual([expect.stringMatching(/^WARNING: plan PX .*TOL-PX cannot be read.*no new question/)]);
+    expect(r.lines).toEqual([expect.stringMatching(/^WARNING: plan PX .*TOL-PX cannot be read.*queue-archive\.json or a month file in queue-archive\/.*no new question/)]);
     expect(live.question).toBe(undefined);
     expect(live.tasks.some((o: any) => o.waiting_on?.length)).toBe(false);
   });

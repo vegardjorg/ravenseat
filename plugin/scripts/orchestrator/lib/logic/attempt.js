@@ -3,7 +3,8 @@
 //
 // A task's `attempts: []` in queue.json holds the records, oldest first; the last one is the current attempt:
 //   { id: "a<N>", client, role, round, state, session_id?, reserved, started?, ended?, outcome?, base_sha, delivered_sha?,
-//     evidence?: [<gate evidence id>], guard: { sandbox, network, hooks }, artifacts: { report, handover } }
+//     evidence?: [<gate evidence id>], guard: { sandbox, network, hooks }, artifacts: { report, handover },
+//     work_root?: the root of the work folder its mission names (cli/tracks.mjs reserveAttempt) }
 // (and usage { input, output, cached, source }, when a launched client's event stream gave it at receive: CLIENT-EVENTS-1,
 // recordReceive). `client` is the adapter id, `guard` comes from the adapter's
 // capabilities (guardFor), never from its name. `evidence` points into the gate evidence store: the attempt answers

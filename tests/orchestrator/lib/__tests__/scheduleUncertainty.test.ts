@@ -10,6 +10,9 @@
 // queue.json records (added, started, done) and counts how often the real finish was inside the band or earlier. A day
 // with a task that is still open is late or left out, never inside, so stuck work cannot make the rate look better.
 // =============================================================
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it, expect } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
@@ -314,5 +317,27 @@ describe('scheduleUncertainty: the backtest', () => {
     const snap = U.asOf(q, t);
     const doneTask = snap.copy.tasks.find((x: { id: string }) => x.id === 'BIG-1');
     expect(doneTask?.content_min).toBe(120);
+  });
+});
+
+// REVIEW-2612-REST-1: the note is shown on the board, so it names the damaged file but not where the project lies.
+describe('scheduleUncertainty: the note about an archive that cannot be read', () => {
+  it.each([
+    ['queue-archive.json', ['queue-archive.json']],
+    ['a month file', ['queue-archive', '2026-10.json']],
+  ])('names %s without the local path', (_name, parts) => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'archive-note-'));
+    try {
+      const file = path.join(folder, ...parts);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '{ damaged');
+      const live = queueOf([task('A')]);
+      const { queue, note } = U.withHistory(live, folder);
+      expect(queue).toBe(live);
+      expect(note).toContain(`(${path.join(...parts)} does not parse`);
+      expect(note).not.toContain(path.basename(folder));
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
   });
 });

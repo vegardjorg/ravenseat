@@ -138,6 +138,15 @@ describe('ownerMessages', () => {
       expect(read([user('no origin', { turnOrigin: 'scheduled' })])).toEqual([]);
     });
 
+    // REVIEW-2612-REST-1: the rule of approval/transcript.js (isLoopRow): a loop prompt known by its text, with no turnOrigin.
+    it("a loop prompt's own text is left out; an owner message that quotes one is kept", () => {
+      const human = { origin: { kind: 'human' } };
+      const { prompt } = require('../../../../plugin/scripts/orchestrator/lib/rescuePulse.js').loopLines({ now: 0, hours: 1, cli: 'ravenseat', checklist: 'docs/pulse-checklist.md', scratch: 'C:/s' });
+      const call = 'Run `ravenseat pulse-check --include-owner --until 2026-12-11T20:00Z`.';
+      const quoted = 'why does pulse-check --until 07:00 not stop';
+      expect(read([user('older owner words', human), user(call, human), user(prompt, human), user([text(reminder), text(call)], human), user(call), user(quoted, human)])).toEqual(['older owner words', quoted]);
+    });
+
     it.each(['[Subagent hand-back]', 'Another Claude session sent a message'])('a row that opens as a plain hand-back (%s) is left out', (open) => {
       const human = { origin: { kind: 'human' } };
       expect(
