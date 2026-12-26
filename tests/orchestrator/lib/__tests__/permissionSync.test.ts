@@ -134,6 +134,35 @@ describe('permissionSync: the first write', () => {
   });
 });
 
+// PERM-QUEUE-1: the upgrade (lib/upgradeFlow.js) runs this sync, so a setup from before gets the takeover commands' rules.
+describe('permissionSync: a setup from before a rule was added', () => {
+  const both = (body: string) => [`Bash(${body})`, `PowerShell(${body})`];
+  const READ_NEW = [
+    'ravenseat mode', 'ravenseat external', 'ravenseat external --all', 'ravenseat resolutions', 'ravenseat resolutions --unlogged',
+    'ravenseat push-check', 'ravenseat push-check --json', 'ravenseat takeover', 'ravenseat takeover *', 'ravenseat projects', 'ravenseat projects *',
+  ].flatMap(both);
+  const WORK_NEW = ['ravenseat orchestrator pulse', 'ravenseat orchestrator pulse *'].flatMap(both);
+
+  it.each([
+    [{}, [...READ_NEW, ...WORK_NEW]],
+    [{ queueRead: false }, WORK_NEW],
+    [{ queueWork: false }, READ_NEW],
+    [{ queueRead: false, queueWork: false }, []],
+  ])('with %j the sync adds exactly the new rules of the groups that are on, and removes nothing', (sw, added) => {
+    const { target, dataFolder } = project();
+    const now = rules(sw);
+    const isNew = new Set([...READ_NEW, ...WORK_NEW]);
+    writeLocal(target, OWNER);
+    PS.sync({ target, dataFolder, rules: { ...now, allow: now.allow.filter((r) => !isNew.has(r)) } });
+    const before = readLocal(target);
+    const out = PS.sync({ target, dataFolder, rules: now });
+    expect(out.ok).toBe(true);
+    expect(out.plan.add.allow).toEqual([...added].sort());
+    expect(out.plan.remove).toEqual({ allow: [], ask: [], additionalDirectories: [] });
+    expect(readLocal(target).permissions).toEqual({ ...before.permissions, allow: [...before.permissions.allow, ...[...added].sort()] });
+  });
+});
+
 describe('permissionSync: switching groups off', () => {
   it('a group off removes only its own rules; the owner rules, deny and ask stay as they were', () => {
     const { target, dataFolder } = project();

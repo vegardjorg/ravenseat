@@ -6,7 +6,8 @@
 // `--auto-batch-run <ids>` in its WITH_VALUE table (not in USE), and autoBatchStep spawned
 // `ravenseat.mjs pulse-check --auto-batch-run <ids>`, which merged tasks. The fix moved the run under `merge`.
 //
-// Two static checks over the source text (no network, no git, well under a second):
+// Two static checks over the source text (no network, no git, well under a second), and the same usage parity for takeover
+// and projects, which have no usage string in cli/:
 //   1. usage parity: a cli module whose usage names a read-only command declares no flag (WITH_VALUE / FLAGS table)
 //      and tests for none in code (`args.includes('--x')`, `a === '--x'`, `case '--x':` ...) that its usage leaves out;
 //   2. self-spawn: no argument list starts ravenseat.mjs or queue.mjs (a literal path or a name such as QUEUE_PATH) with
@@ -184,6 +185,55 @@ test('no read-only queue command declares a flag its usage leaves out', () => {
     hiddenFlags(fs.readFileSync(f, 'utf8')).map((x) => `${path.relative(ROOT, f)}: ${x}`),
   );
   assert.deepEqual(found, [], `hidden flag on a read-only command (move the write step under a queueWork command, or list it in EXCEPTIONS with a reason):\n${found.join('\n')}`);
+});
+
+/** `function <name>` with its body (to the first `}` at a line start), or ''. */
+const functionText = (source, name) => new RegExp(`^(?:export )?(?:async )?function ${name}\\([\\s\\S]*?^\\}`, 'm').exec(source)?.[0] ?? '';
+
+/** The text of a function and of the module's own functions it calls, however deep. */
+function withCalled(source, name, seen = new Set()) {
+  if (seen.has(name)) return '';
+  seen.add(name);
+  const text = functionText(source, name);
+  const called = [...text.matchAll(/\b([A-Za-z_$][\w$]*)\(/g)].map((m) => m[1]);
+  return [text, ...called.map((n) => withCalled(source, n, seen))].join('\n');
+}
+
+/** The flags a source reads, also with val('--x') and values('--x'), that its documentation leaves out. Pure. */
+export function undocumentedFlags(source, doc) {
+  const read = [...flagsTested(source), ...[...source.matchAll(/\bval(?:ues)?\(\s*['"`](--[a-z][\w-]*)/g)].map((m) => m[1])];
+  return [...new Set(read)].filter((f) => !names(doc, f));
+}
+
+// PERM-QUEUE-1 review (security L2): two read-only commands without a USE string, so the checks above pass them by
+// default. takeover is a script beside cli/ (its header has the `Use:` line), projects is one function of a module with
+// commands that write (its usage is usage/projects.txt).
+test('takeover and projects read no flag their usage leaves out', () => {
+  for (const c of ['takeover', 'projects']) assert.ok(QUEUE_READ.has(c), `${c} is a read-only command`);
+  const takeover = fs.readFileSync(path.join(ORCH, 'queue-takeover.mjs'), 'utf8');
+  const use = /^\/\/ Use: .*queue-takeover\.mjs.*$/m.exec(takeover)?.[0] ?? '';
+  assert.match(use, /--json/, 'the usage line is found');
+  assert.deepEqual(undocumentedFlags(takeover, use), []);
+  const projects = withCalled(fs.readFileSync(path.join(ORCH, 'cli', 'projects.mjs'), 'utf8'), 'cmdProjects');
+  assert.match(projects, /function printOthers/, 'the functions it calls are read too');
+  assert.ok(flagsTested(projects).includes('--others'));
+  assert.deepEqual(undocumentedFlags(projects, fs.readFileSync(path.join(ORCH, 'usage', 'projects.txt'), 'utf8')), []);
+});
+
+test('the reproduction: a hidden flag in a command without a USE string is caught, also in a function it calls', () => {
+  const source = "function helper() {\n  if (val('--write-now')) write();\n}\nexport function cmdX() {\n  if (a.includes('--all')) return helper();\n}\nexport function cmdY() {\n  a.includes('--other');\n}\n";
+  assert.deepEqual(undocumentedFlags(withCalled(source, 'cmdX'), 'x [--all]'), ['--write-now']);
+  assert.deepEqual(undocumentedFlags(withCalled(source, 'cmdX'), 'x [--all] [--write-now]'), []);
+});
+
+// The bodies outside GROUPS (permissionRules.js EXACT) come from commands that also have a form that writes, so what
+// guards them is that each is a whole command: a flag added later matches no rule and asks.
+test('a queueRead rule with a wildcard is only for a command of the read-only list', () => {
+  const { rulesFor } = require(path.join(REPO, 'plugin/scripts/orchestrator/lib/permissionRules.js'));
+  const bodies = rulesFor({ switches: { enabled: true, queueRead: true } }).allow.map((r) => r.replace(/^\w+\((.*)\)$/, '$1'));
+  const exact = bodies.filter((b) => !QUEUE_READ.has(b.split(' ')[1]));
+  assert.ok(exact.includes('ravenseat push-check'), 'the exact bodies are seen');
+  assert.deepEqual(exact.filter((b) => b.includes('*')), []);
 });
 
 /**

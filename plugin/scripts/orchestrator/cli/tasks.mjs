@@ -784,21 +784,17 @@ export function cmdAdd() {
   warned.push(...descriptionWarning, ...notBuilding, ...zoneNotes, ...addLines);
   // Owning a protected path is what lets a change there past the merge guard, so it should not happen unnoticed.
   const protectedPaths = autoAcceptContext(read()).protectedPaths;
+  // The start checks' lines as fill will read them (nothing skipped), for rememberAdd below.
+  const startLines = new Map();
   for (const n of newOnes) {
     const owned = PR.ownsProtected(n, protectedPaths);
-    if (owned)
-      warned.push(
-        `WARNING: ${n.id} owns the protected path ${owned}, so the merge guard will not stop its changes there. Remove it from the task's files unless that is what you want.`,
-      );
+    if (owned) warned.push(sc().ownsProtectedLine(n.id, owned));
     // The grant, refusal and NOTE lines for the named protected paths replace the protected-path WARNING (and PS-1
     // skips the named_protected files and the words that are no file).
     const fq = filesQuestions.find((x) => x.id === n.id);
     if (fq) warned.push(...filesGrantLines(fq));
     const named = fq ? null : PR.missionNamesProtected(n, protectedPaths);
-    if (named)
-      warned.push(
-        `WARNING: ${n.id} names the protected path ${named} without owning it. If the task is to change it, add it with --files (ravenseat edit ${n.id} --files <files>): the agent will otherwise refuse, or the merge guard stops the change.`,
-      );
+    if (named) warned.push(sc().namesProtectedLine(n.id, named));
     // The checks before a task starts (PS-1..3, lib/startChecks.js): named paths it does not own, empty ownership on
     // K/D/D+, a D/D+ without a size. Warnings only; start and fill say them again. The protected path has its own line.
     // Not for a track's proposal: a track needs only id, title and mission, and the owner decides the rest on approval;
@@ -810,8 +806,11 @@ export function cmdAdd() {
     warned.push(noFiles);
     // The size advice above stands for these two (sizeLines).
     const sizeSaid = [sc().sizeNotSetLine(n, { ravenseat: CLI }), sc().tooBigLine(n, { ravenseat: CLI })];
+    const skip = [...(named ? [named] : []), ...(fq?.namedProtected ?? []), ...(fq?.words ?? [])];
+    const checked = track ? [] : startCheckLines(n, { skip });
+    if (!track && !skip.length) startLines.set(n.id, checked);
     if (!track)
-      for (const l of startCheckLines(n, { skip: [...(named ? [named] : []), ...(fq?.namedProtected ?? []), ...(fq?.words ?? [])] }))
+      for (const l of checked)
         if (!sizeSaid.includes(l) && !(noFiles && l.startsWith(`WARNING: ${n.id}: class `) && l.includes('with no owned_files'))) warned.push(l);
     // FEEDBACK #77: invisible or control characters in the mission (a bidi override the author meant as escape text),
     // one line naming the code points (lib/helperScan.js hiddenCharWarning). The mission file is read when it is one.
@@ -847,7 +846,9 @@ export function cmdAdd() {
   // it, also when the owner's rules accepted it), and not a task the queue writes itself (that caller drops the output).
   const { mechanicalAdd } = require('./lib/ownershipHints.js');
   const readHere = new Set(waiting.filter((id) => !added.autoAccepted.some((x) => x.id === id)));
-  rememberAdd(all.filter((t) => newOnes.some((n) => n.id === t.id)), folded.full, { startSaid: (t) => readHere.has(t.id) && !mechanicalAdd(t) });
+  rememberAdd(all.filter((t) => newOnes.some((n) => n.id === t.id)), folded.full, {
+    startLines: (t) => (readHere.has(t.id) && !mechanicalAdd(t) ? (startLines.get(t.id) ?? startCheckLines(t)) : null),
+  });
   const linked = [...new Set(newOnes.map((n) => n?.plan).filter(Boolean))];
   if (linked.length) console.log(`Linked to plan entry: ${linked.join(', ')} (in-queue automatically)`);
   if (added.phaseEnded.length)
@@ -1013,11 +1014,7 @@ function filesGrantLines(fq) {
   for (const r of fq.refused ?? []) out.push(`NOT GRANTED: ${fq.id} names ${r.path} (${r.reason}).`);
   // GRANT-TIER-1: no question at add. A word that is no file, and a protected file the mission only names.
   for (const w of fq.words ?? []) out.push(`NOTE: ${fq.id} mentions ${w}; not a file, no question.`);
-  if (fq.namedProtected?.length)
-    out.push(
-      `NOTE: ${fq.id} names protected file(s) it does not own: ${fq.namedProtected.join(', ')} (recorded as named_protected). ` +
-        'No question now: receive asks the owner only if the branch changes one (a small text edit to an instruction file the mission names is granted by rule).',
-    );
+  if (fq.namedProtected?.length) out.push(sc().namedProtectedLine(fq.id, fq.namedProtected));
   return out;
 }
 

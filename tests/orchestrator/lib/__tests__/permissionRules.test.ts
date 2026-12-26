@@ -96,9 +96,18 @@ describe('rulesFor: each group alone gives exactly its rules, in both forms', ()
       'ravenseat resolutions --unlogged --mark-logged S1', 'ravenseat push-check --watch-ci', 'ravenseat push-check --ci-recheck',
       'ravenseat push-check --json --watch-ci', 'ravenseat push-check --json --ci-recheck', 'ravenseat orchestrator stop',
       'ravenseat orchestrator --session x stop', 'ravenseat project X --delete',
+      // A flag that is not listed asks, also on a form that only reads.
+      'ravenseat mode --json', 'ravenseat external --since 3', 'ravenseat external --json', 'ravenseat resolutions --json',
+      'ravenseat push-check --since x', 'ravenseat push-check --from origin/main',
     ])('%s matches no allow rule with every group on, in both shells', (cmd) => {
       const { allow } = rulesFor({ switches: ALL_ON, gates: { quick: ['npm run lint'], full: ['npm test'] } });
       for (const tool of ['Bash', 'PowerShell']) expect(allow.filter((r) => matches(r, tool, cmd)), tool).toEqual([]);
+    });
+
+    // cli/orchestrator.mjs takes the first word as the subcommand, so what follows pulse never becomes stop.
+    it.each(['ravenseat orchestrator pulse stop', 'ravenseat orchestrator pulse --event x'])('%s is a pulse: allowed by the pulse rule and no other', (cmd) => {
+      const { allow } = rulesFor({ switches: ALL_ON });
+      for (const tool of ['Bash', 'PowerShell']) expect(allow.filter((r) => matches(r, tool, cmd))).toEqual([`${tool}(ravenseat orchestrator pulse *)`]);
     });
 
     it('a command with a form that writes is in no GROUPS list: the push guard reads those by the bare command name', () => {
