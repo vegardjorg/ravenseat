@@ -9,7 +9,10 @@
 //   shouldAutoPush  may the background push run now? { push, reason, text }; every no has its own reason
 //   coalescePlan    one push at a time: take the lock, leave a pending tip for the running push, run one more round
 //                   (at most MAX_ROUNDS), or stop
-//   backoffDue      after a failure: wait BACKOFF_MS, and stop retrying after MAX_FAILURES failures in a row
+//   backoffDue      after a failure: a wait that doubles per failure in a row, up to MAX_BACKOFF_MS; never a permanent stop
+//   rejectionOf     the remote's own words when it refused the push for good (a protected branch), else null
+//   movedOn         git refused the push because the remote moved: read again, sync, try again
+//   conflictTask    the task that resolves a conflict between the base and a remote that moved
 //   statusLine      the one line push-check and the board show for push-async.json
 //   pushArgs        the only git argv the background push runs: push <remote> <base>; never --force, --tags, --all,
 //                   a delete or another branch
@@ -33,10 +36,12 @@ const STATUS_FILE = 'push-async.json';
 const LOCK_NAME = '.pushLock';
 /** Push rounds per lock hold: the first push and at most two more for tips merged while it ran. */
 const MAX_ROUNDS = 3;
-/** The wait after a failed push before the next try. */
+/** Tries within one round: each sync, gate or moved base reads everything again from the start. */
+const MAX_TRIES = 6;
+/** The wait after a first failed push before the next try; it doubles for each further failure in a row. */
 const BACKOFF_MS = 5 * 60 * 1000;
-/** Failures in a row after which the background push stops trying until a push by hand. */
-const MAX_FAILURES = 3;
+/** The longest wait: after an outage of any length the push goes out at most this long after it ends. */
+const MAX_BACKOFF_MS = 60 * 60 * 1000;
 
 /** The texts per reason (statusLine and shouldAutoPush say the same words). */
 const TEXTS = Object.freeze({
@@ -46,7 +51,11 @@ const TEXTS = Object.freeze({
   'secret-scan-missing': 'no secret scan result for the commits to push',
   'secret-found': 'secret found',
   'remote-unknown': 'the remote state is unknown',
-  'remote-ahead': 'remote is ahead, pull and push by hand',
+  'remote-ahead': 'remote is ahead: the next push syncs with it first',
+  'remote-rewritten': 'the remote branch was rewritten (a forced push there): look at it by hand',
+  'sync-conflict': 'the remote moved and conflicts with the base',
+  'sync-gate': 'the quick gate is red after the sync with the remote: fix the base, the next merge tries again',
+  rejected: 'the remote rejected the push',
   'nothing-to-push': 'nothing to push',
   'external-commits': 'commits not from the queue: push by hand',
   'external-unknown': 'the commits to push could not be read: push by hand',
@@ -56,6 +65,8 @@ const TEXTS = Object.freeze({
 
 /** Reasons that hold the push for a push by hand (never a stop for the queue: merges go on; owner 18.12). */
 const HELD = new Set(['external-commits', 'external-unknown']);
+/** Blocks whose own text (state.error) says more than TEXTS: the remote's message, the conflict and its task. */
+const OWN_TEXT = new Set(['rejected', 'sync-conflict']);
 
 const count = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
 const no = (reason) => ({ push: false, reason, text: TEXTS[reason] });
@@ -128,19 +139,75 @@ function msOf(t) {
 }
 
 /**
- * Is a retry due? attempts = failed pushes in a row. None: due. MAX_FAILURES or more: paused until a push by hand.
- * Else due once BACKOFF_MS passed since lastAt (an unreadable lastAt is due: the wait cannot be measured).
+ * Is a retry due? attempts = failed pushes in a row. None: due. Else due once the wait since lastAt passed: BACKOFF_MS,
+ * doubled per further failure, at most MAX_BACKOFF_MS. Never a permanent stop: a longer outage would else hold every
+ * later push until someone pushed by hand. An unreadable lastAt is due (the wait cannot be measured).
  * @param {{ attempts?: number, lastAt?: number|string|null, now?: number }} x
- * @returns {{ due: boolean, paused: boolean, waitMs: number }}
+ * @returns {{ due: boolean, waitMs: number }}
  */
 function backoffDue({ attempts = 0, lastAt = null, now = Date.now() } = {}) {
   const n = count(attempts) ?? 0;
-  if (n === 0) return { due: true, paused: false, waitMs: 0 };
-  if (n >= MAX_FAILURES) return { due: false, paused: true, waitMs: 0 };
   const at = msOf(lastAt);
-  if (at == null) return { due: true, paused: false, waitMs: 0 };
-  const waitMs = Math.max(0, at + BACKOFF_MS - now);
-  return { due: waitMs === 0, paused: false, waitMs };
+  if (n === 0 || at == null) return { due: true, waitMs: 0 };
+  const waitMs = Math.max(0, at + Math.min(BACKOFF_MS * 2 ** (n - 1), MAX_BACKOFF_MS) - now);
+  return { due: waitMs === 0, waitMs };
+}
+
+/** A [remote rejected] reason that passes by itself (a lock or an error on the host): a failure to retry, no refusal. */
+const PASSING = /cannot lock ref|failed to (?:update|lock)|internal|timed? ?out|unpacker error|try again/i;
+
+/**
+ * The remote's own words when it refused the push for good, or null for any other failure. Git marks that with
+ * "[remote rejected] <refs> (<reason>)" and passes the host's message on as "remote:" lines (a protected branch, a
+ * repository rule, a hook); the same push again gets the same answer. `text`: git's stderr, credentials masked.
+ */
+function rejectionOf(text) {
+  const lines = String(text ?? '').split(/\r?\n/).map((l) => l.trim());
+  const hit = lines.find((l) => l.includes('[remote rejected]'));
+  if (!hit) return null;
+  const why = /\((.*)\)$/.exec(hit)?.[1] ?? '';
+  if (PASSING.test(why)) return null;
+  const said = lines
+    .filter((l) => l.startsWith('remote:'))
+    .map((l) => l.replace(/^remote:\s*(?:error:\s*)?/, ''))
+    .filter((l) => /\w/.test(l));
+  return [...said.slice(0, 4), why].filter(Boolean).join(' | ').slice(0, 400) || 'no reason given';
+}
+
+/** Did git refuse the push because the remote has commits that are not here (it moved after the fetch)? */
+const movedOn = (text) => /\[rejected\]|non-fast-forward|fetch first/i.test(String(text ?? ''));
+
+/**
+ * The task for a remote that moved and conflicts with the base (not yet validated or added): one per remote tip, its
+ * owned files the conflicting paths. Its track merges the remote commit into its own branch, so the merge of the task
+ * brings the remote's commits onto the base and the next push goes out.
+ */
+function conflictTask({ remote, base, remoteSha, files = [], project = null }) {
+  const ref = `${remote}/${base}`;
+  const sha7 = String(remoteSha).slice(0, 7);
+  return {
+    id: `SYNC-${sha7}`,
+    title: `Resolve the conflict between ${base} and ${ref} at ${sha7}`,
+    domain: 'general',
+    class: 'K',
+    ...(project ? { project } : {}),
+    mission:
+      `${ref} moved to ${remoteSha} while ${base} had merges that were not pushed, and the two conflict in: ` +
+      `${files.join(', ') || 'files git did not name'}. The automatic push of ${base} waits for this; ${base} is unchanged.\n\n` +
+      `In your own branch, run \`git merge ${remoteSha}\`, resolve the conflicts so the intent of both sides stays, and commit ` +
+      'the merge as a merge commit (no squash, no rebase). It also brings in the other files of the remote as they are: ' +
+      'do not change them. When both sides cannot be kept, ask the owner which one counts.',
+    value: 9,
+    content_min: 30,
+    migr_tens: 0,
+    depends_on: [],
+    waiting_on: [],
+    owned_files: [...files],
+    owner_db: [],
+    shared_patch: [],
+    source: `auto push ${sha7}`,
+    added_by: 'auto push',
+  };
 }
 
 /**
@@ -152,11 +219,10 @@ function statusLine(state) {
   const sha = typeof state.sha === 'string' ? state.sha.slice(0, 7) : '';
   if (state.status === 'pushing') return 'Push: pushing';
   if (state.status === 'ok') return `Push: pushed${sha ? ` ${sha}` : ''}`;
-  if (state.reason === 'remote-ahead' || (state.status === 'failed' && (count(state.attempts) ?? 0) >= MAX_FAILURES))
-    return 'Push: paused: remote is ahead, pull and push by hand';
   if (state.status === 'failed') return 'Push: failed, will retry';
   if (state.status === 'blocked' && HELD.has(state.reason))
     return `Push: held: ${typeof state.error === 'string' && state.error ? state.error : TEXTS[state.reason]}`;
+  if (state.status === 'blocked' && OWN_TEXT.has(state.reason) && typeof state.error === 'string' && state.error) return `Push: blocked: ${state.error}`;
   if (state.status === 'blocked') return `Push: blocked: ${TEXTS[state.reason] ?? 'see push-check'}`;
   return null;
 }
@@ -209,14 +275,18 @@ module.exports = {
   STATUS_FILE,
   LOCK_NAME,
   MAX_ROUNDS,
+  MAX_TRIES,
   BACKOFF_MS,
-  MAX_FAILURES,
+  MAX_BACKOFF_MS,
   TEXTS,
   HELD,
   externalText,
   shouldAutoPush,
   coalescePlan,
   backoffDue,
+  rejectionOf,
+  movedOn,
+  conflictTask,
   statusLine,
   pushArgs,
   verifyPushArgs,

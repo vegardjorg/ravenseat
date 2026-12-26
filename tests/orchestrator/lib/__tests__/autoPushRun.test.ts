@@ -3,8 +3,10 @@
 // remote in a temporary folder. Never the main repo, the real queue or a network remote.
 //
 // Locks: coalescing (a tip merged while a push runs, or while the lock is held, ends on the remote); a secret-scan hit,
-// a red base and a merge hold send nothing; a remote that is ahead or offline fails only the push (a status line, never
-// a throw); owner mode spawns nothing; a linked worktree never pushes. Two smoke runs through the real `ravenseat merge`:
+// a red base and a merge hold send nothing; an offline remote fails only the push (a status line, never a throw) and it
+// goes out when the remote is back; a remote that moved is synced, gated and pushed by the real worker, never on a red
+// gate or a conflict; the first push of a branch; a remote that rejects; owner mode spawns nothing; a linked worktree
+// never pushes. Two smoke runs through the real `ravenseat merge`:
 // the detached worker pushes the merge (exit 0), and an offline remote leaves merge at exit 0 with push-check's
 // failure line.
 // Also PLUGIN-PUSH-1: the pushes of a plugin that pass the push rules (lib/pluginPush.js), where git's own answer counts.
@@ -73,8 +75,8 @@ function setup(push: Cfg = { mode: 'per-merge' }) {
   git(repo, ['remote', 'set-url', 'origin', bare]);
   const cfg: Cfg = { baseBranch: 'develop', remote: 'origin', push };
   let n = 0;
-  const commit = (name = `f${++n}.txt`) => {
-    fs.writeFileSync(path.join(repo, name), `${name}\n`);
+  const commit = (name = `f${++n}.txt`, write = true) => {
+    if (write) fs.writeFileSync(path.join(repo, name), `${name}\n`);
     git(repo, ['add', '--', name]);
     // A queue merge carries its Queue-Task trailer (lib/logic/commits.js): only those go out (AUTOPUSH-SAFE-1).
     git(repo, ['commit', '-q', '-m', `merge ${name}`, '-m', `Queue-Task: ${name.replace(/\W/g, '-')}`]);
@@ -359,42 +361,167 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     expect(QL.holderToken(QL.readState(path.join(p.folder, '.pushLock')))).toBeNull();
   }, 60_000);
 
-  it('a remote that is ahead fails only the push: blocked remote-ahead, the paused line, no throw', () => {
-    const p = setup();
-    // Someone else pushed to the remote.
+  /** Someone else pushes `files` to the remote's develop, on top of what it has. */
+  function outside(p: ReturnType<typeof setup>, files: Record<string, string>) {
     const other = path.join(p.dir, 'other');
-    execFileSync('git', ['clone', '-q', '-b', 'develop', p.bare, other], { stdio: 'ignore', timeout: 30_000, env: GIT_ENV });
-    fs.writeFileSync(path.join(other, 'x.txt'), 'x\n');
-    git(other, ['add', '--', 'x.txt']);
+    if (!fs.existsSync(other)) execFileSync('git', ['clone', '-q', '-b', 'develop', p.bare, other], { stdio: 'ignore', timeout: 30_000, env: GIT_ENV });
+    for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(other, f), text);
+    git(other, ['add', '--', ...Object.keys(files)]);
     git(other, ['commit', '-q', '-m', 'outside']);
     git(other, ['push', '-q', 'origin', 'develop']);
-    const remote = p.remoteHead();
-    p.commit();
-    const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false });
-    expect(r.last).toMatchObject({ status: 'blocked', reason: 'remote-ahead' });
-    expect(p.remoteHead()).toBe(remote);
-    const AP = require('../../../../plugin/scripts/orchestrator/lib/autoPush.js');
-    expect(AP.statusLine(readStatus(p.folder))).toBe('Push: paused: remote is ahead, pull and push by hand');
-    // cicd-RV93: push-check (the owner's view) shows the same paused line for the remote-ahead block.
-    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify(p.cfg));
+    return git(other, ['rev-parse', 'HEAD']);
+  }
+  /**
+   * The real worker (`node autoPush.mjs --run`) with the real sync and quick gate. The gate, gate.cjs on develop, is red
+   * when bad.txt is there. `script` runs any other queue script with the same environment.
+   */
+  function worker(p: ReturnType<typeof setup>) {
+    fs.writeFileSync(path.join(p.repo, 'gate.cjs'), "process.exit(require('node:fs').existsSync('bad.txt') ? 1 : 0);\n");
+    p.commit('gate.cjs', false);
+    git(p.repo, ['push', '-q', 'origin', 'develop']);
+    const config = path.join(p.folder, 'queue.config.json');
+    fs.writeFileSync(config, JSON.stringify({ ...p.cfg, gates: { quick: ['node gate.cjs'] }, secretScan: { enabled: false } }));
     const env = cleanEnv({
-      QUEUE_FOLDER: p.folder, QUEUE_CONFIG: path.join(p.folder, 'queue.config.json'), QUEUE_ROOT: p.folder, QUEUE_GIT: p.repo,
+      QUEUE_FOLDER: p.folder, QUEUE_CONFIG: config, QUEUE_ROOT: p.repo, QUEUE_GIT: p.repo,
       QUEUE_TIME_LOG: path.join(p.folder, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(p.folder, 'transcripts'),
+      GIT_AUTHOR_NAME: 'queue-test', GIT_AUTHOR_EMAIL: 'queue-test@example.invalid',
+      GIT_COMMITTER_NAME: 'queue-test', GIT_COMMITTER_EMAIL: 'queue-test@example.invalid',
     });
-    const c = runNode(path.join(ORCH, 'push-check.mjs'), [], { env, cwd: p.folder });
-    expect(c.stdout).toContain('Push: paused: remote is ahead, pull and push by hand');
+    const script = (file: string, args: string[] = []) => runNode(path.join(ORCH, file), args, { env, cwd: p.repo });
+    const tasks = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8')).tasks as any[];
+    return { run: () => script('cli/autoPush.mjs', ['--run']), script, tasks };
+  }
+
+  it('acceptance 2: a remote that moved is synced, gated and pushed by the worker, without a human word', () => {
+    const p = setup();
+    const w = worker(p);
+    const theirs = outside(p, { 'x.txt': 'x\n' });
+    const ours = p.commit();
+    const r = w.run();
+    expect(readStatus(p.folder), r.stdout + r.stderr).toMatchObject({ status: 'ok', sha: p.head(), attempts: 0 });
+    expect(p.remoteHead()).toBe(p.head());
+    // A merge of both sides, no forced push; and the gate ran on exactly that tip.
+    expect(git(p.repo, ['rev-parse', 'develop^1', 'develop^2']).split(/\r?\n/)).toEqual([ours, theirs]);
+    expect(JSON.parse(fs.readFileSync(path.join(p.folder, 'base-health.json'), 'utf8')).current).toMatchObject({ tip: p.head(), status: 'green' });
+  }, 120_000);
+
+  it('acceptance 3: a red gate after the sync is never pushed: the fix task is added, and the push follows the fix', () => {
+    const p = setup();
+    const w = worker(p);
+    // No conflict for git, and still red: the gate fails on what came in.
+    const theirs = outside(p, { 'bad.txt': 'x\n' });
+    p.commit();
+    const r = w.run();
+    expect(readStatus(p.folder), r.stdout + r.stderr).toMatchObject({ status: 'blocked', reason: 'base-red' });
+    expect(p.remoteHead()).toBe(theirs);
+    expect(w.tasks().filter((t) => t.added_by === 'base gate')).toHaveLength(1);
+    // Another try sends nothing either.
+    w.run();
+    expect(p.remoteHead()).toBe(theirs);
+    git(p.repo, ['rm', '-q', '--', 'bad.txt']);
+    git(p.repo, ['commit', '-q', '-m', 'fix', '-m', 'Queue-Task: FIX']);
+    expect(w.script('queue.mjs', ['base', '--recheck']).code).toBe(0);
+    w.run();
+    expect(p.remoteHead()).toBe(p.head());
+  }, 180_000);
+
+  it('a sync that conflicts leaves the base as it was, adds one task once, and push-check says so', () => {
+    const p = setup();
+    const w = worker(p);
+    const theirs = outside(p, { 'README.md': 'theirs\n' });
+    const ours = p.commit('README.md');
+    const r = w.run();
+    const id = `SYNC-${theirs.slice(0, 7)}`;
+    expect(readStatus(p.folder), r.stdout + r.stderr).toMatchObject({ status: 'blocked', reason: 'sync-conflict' });
+    w.run();
+    expect(w.tasks().map((t) => [t.id, t.status, t.owned_files])).toEqual([[id, 'waiting', ['README.md']]]);
+    expect(p.head()).toBe(ours);
+    expect(p.remoteHead()).toBe(theirs);
+    expect(git(p.repo, ['status', '--porcelain', '--untracked-files=no'])).toBe('');
+    expect(fs.existsSync(path.join(p.repo, '.git', 'MERGE_HEAD'))).toBe(false);
+    expect(w.script('push-check.mjs').stdout).toContain(`Push: blocked: origin/develop moved and conflicts with develop in README.md; task ${id} resolves it`);
+  }, 180_000);
+
+  it('a remote branch that was rewritten is never merged back, also when a fetch by hand took it in', () => {
+    const p = setup();
+    p.commit('gone.txt');
+    const run = (io: object) => runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false, io });
+    const sync = vi.fn(() => ({ ok: true }));
+    expect(run({ sync }).last).toMatchObject({ status: 'ok' });
+    // Someone removes gone.txt from the remote's history.
+    const other = path.join(p.dir, 'other');
+    git(p.dir, ['clone', '-q', '-b', 'develop', p.bare, other]);
+    git(other, ['reset', '-q', '--hard', 'HEAD^']);
+    git(other, ['commit', '-q', '--allow-empty', '-m', 'instead']);
+    git(other, ['push', '-q', '--force', 'origin', 'develop']);
+    const theirs = p.remoteHead();
+    p.commit();
+    expect(run({ sync }).last).toMatchObject({ status: 'blocked', reason: 'remote-rewritten' });
+    git(p.repo, ['fetch', '-q', 'origin']);
+    expect(run({ sync }).last).toMatchObject({ status: 'blocked', reason: 'remote-rewritten' });
+    expect(sync).not.toHaveBeenCalled();
+    expect(p.remoteHead()).toBe(theirs);
   }, 60_000);
 
-  it('an offline remote fails the push with attempts counted and no throw', () => {
+  it('acceptance 4: the first push of a branch the remote does not have goes out, with the history before the queue', () => {
     const p = setup();
-    git(p.repo, ['remote', 'set-url', 'origin', path.join(p.dir, 'gone.git')]);
+    git(p.bare, ['update-ref', '-d', 'refs/heads/develop']);
+    git(p.repo, ['update-ref', '-d', 'refs/remotes/origin/develop']);
+    p.ownCommit('before.txt');
+    const tip = p.commit();
+    const scan = vi.fn(clean);
+    const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan, ciWatch: () => false });
+    expect(r.last).toMatchObject({ status: 'ok', sha: tip });
+    expect(scan).toHaveBeenCalled();
+    expect(p.remoteHead()).toBe(tip);
+  }, 60_000);
+
+  it('a first push still holds a private file anywhere in the history, and a branch deleted on the remote is not made again', () => {
+    const p = setup();
+    git(p.bare, ['update-ref', '-d', 'refs/heads/develop']);
+    const gone = () => git(p.bare, ['for-each-ref', '--format=%(refname)']);
+    p.commit('note.txt');
+    const run = (cfg: Cfg) => runAutoPush({ root: p.repo, folder: p.folder, cfg, scan: clean, ciWatch: () => false }).last;
+    // The branch was seen here before: someone deleted it.
+    expect(run(p.cfg)).toMatchObject({ status: 'failed', reason: 'fetch' });
+    expect(gone()).toBe('');
+    git(p.repo, ['update-ref', '-d', 'refs/remotes/origin/develop']);
+    expect(run({ ...p.cfg, privatePaths: ['note.txt'] })).toMatchObject({ status: 'blocked', reason: SHARE });
+    expect(gone()).toBe('');
+  }, 60_000);
+
+  it('a remote that rejects the push (a protected branch): its own message, and no retry', () => {
+    const p = setup();
+    const before = p.remoteHead();
+    fs.mkdirSync(path.join(p.bare, 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(p.bare, 'hooks', 'pre-receive'), '#!/bin/sh\necho "error: GH006: Protected branch update failed" >&2\nexit 1\n', { mode: 0o755 });
     p.commit();
     const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false });
-    expect(r.last).toMatchObject({ status: 'failed', attempts: 1 });
-    expect(readStatus(p.folder)?.error).toBeTruthy();
-    // The next try counts on.
-    runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false });
-    expect(readStatus(p.folder)).toMatchObject({ status: 'failed', attempts: 2 });
+    expect(r.last).toMatchObject({ status: 'blocked', reason: 'rejected' });
+    expect(p.remoteHead()).toBe(before);
+    const pulse = pulseAutoPush({ mode: 'per-merge', state: readStatus(p.folder), lifted: true, now: Date.now() + 86_400_000 });
+    expect(pulse.retry).toBe(false);
+    expect(pulse.line).toContain('GH006: Protected branch update failed');
+    expect(pulse.line).not.toContain('remote is ahead');
+  }, 60_000);
+
+  it('acceptance 1: three network failures in a row do not pause the push: the pulse and a merge try again, and it goes out', () => {
+    const p = setup();
+    git(p.repo, ['remote', 'set-url', 'origin', path.join(p.dir, 'gone.git')]);
+    const tip = p.commit();
+    for (const attempts of [1, 2, 3]) {
+      const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false });
+      expect(r.last).toMatchObject({ status: 'failed', reason: 'fetch', attempts });
+      expect(readStatus(p.folder)?.error).toBeTruthy();
+    }
+    expect(statusLineOf(readStatus(p.folder))).toBe('Push: failed, will retry');
+    // The pulse tries again by itself after the wait, and a merge at once.
+    expect(pulseAutoPush({ mode: 'per-merge', state: readStatus(p.folder), now: Date.now() + 3_600_000 }).retry).toBe(true);
+    const spawnImpl = vi.fn(() => ({ on: vi.fn(), unref: vi.fn() }));
+    expect(triggerAutoPush({ cfg: p.cfg, folder: p.folder, root: p.repo, spawnImpl }).spawned).toBe(true);
+    git(p.repo, ['remote', 'set-url', 'origin', p.bare]);
+    expect(runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false }).last).toMatchObject({ status: 'ok', attempts: 0 });
+    expect(p.remoteHead()).toBe(tip);
   }, 60_000);
 
   it('owner and threshold mode: the trigger spawns nothing and the worker does nothing', () => {
@@ -444,19 +571,6 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     expect(r.action).toBe('refused');
     expect(r.last).toMatchObject({ status: 'blocked', reason: 'not-main-tree' });
     expect(p.remoteHead()).toBe(before);
-  }, 60_000);
-
-  it('after MAX_FAILURES the trigger waits for a push by hand, then tries again', () => {
-    const p = setup();
-    fs.writeFileSync(path.join(p.folder, 'push-async.json'), JSON.stringify({ status: 'failed', attempts: 3, at: new Date().toISOString(), remote_sha: p.remoteHead() }));
-    const spawnImpl = vi.fn(() => ({ on: vi.fn(), unref: vi.fn() }));
-    expect(triggerAutoPush({ cfg: p.cfg, folder: p.folder, root: p.repo, spawnImpl })).toMatchObject({ spawned: false, reason: 'paused' });
-    expect(spawnImpl).not.toHaveBeenCalled();
-    // A push by hand moves the remote-tracking ref.
-    p.commit();
-    git(p.repo, ['push', '-q', 'origin', 'develop']);
-    expect(triggerAutoPush({ cfg: p.cfg, folder: p.folder, root: p.repo, spawnImpl }).spawned).toBe(true);
-    expect(readStatus(p.folder)?.attempts).toBe(0);
   }, 60_000);
 
   it('pulseAutoPush: the pulse retries a due failure and a pending tip; ok prints nothing', () => {

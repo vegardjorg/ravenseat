@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pulseAutoPush, readStatus, runAutoPush, SHARE, shareDetail, statusLineOf, surfaceStop } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
+import { addConflictTask, pulseAutoPush, readStatus, runAutoPush, SHARE, shareDetail, statusLineOf, surfaceStop } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
 
 const AP = require('../../../../plugin/scripts/orchestrator/lib/autoPush.js');
 const F = require('../../../../plugin/scripts/orchestrator/lib/store/families.js');
@@ -109,13 +109,38 @@ describe('coalescePlan', () => {
 
 describe('backoffDue', () => {
   const now = Date.parse('2026-12-17T12:00:00Z');
-  it('due without failures, after five minutes, and paused after three failures in a row', () => {
-    expect(AP.backoffDue({ attempts: 0, now })).toEqual({ due: true, paused: false, waitMs: 0 });
-    expect(AP.backoffDue({ attempts: 1, lastAt: now - 60_000, now })).toEqual({ due: false, paused: false, waitMs: 4 * 60_000 });
-    expect(AP.backoffDue({ attempts: 2, lastAt: new Date(now - 5 * 60_000).toISOString(), now })).toMatchObject({ due: true });
-    expect(AP.backoffDue({ attempts: 3, lastAt: now - 3_600_000, now })).toEqual({ due: false, paused: true, waitMs: 0 });
+  it('due without failures and after five minutes; the wait doubles per failure up to an hour and never becomes a pause', () => {
+    expect(AP.backoffDue({ attempts: 0, now })).toEqual({ due: true, waitMs: 0 });
+    expect(AP.backoffDue({ attempts: 1, lastAt: now - 60_000, now })).toEqual({ due: false, waitMs: 4 * 60_000 });
+    expect(AP.backoffDue({ attempts: 2, lastAt: new Date(now - 10 * 60_000).toISOString(), now })).toEqual({ due: true, waitMs: 0 });
+    const waits = [1, 2, 3, 4, 5, 6, 5000].map((attempts) => AP.backoffDue({ attempts, lastAt: now, now }).waitMs / 60_000);
+    expect(waits).toEqual([5, 10, 20, 40, 60, 60, 60]);
+    expect(AP.backoffDue({ attempts: 5000, lastAt: now - 3_600_000, now }).due).toBe(true);
     expect(AP.backoffDue({ attempts: 1, lastAt: 'not a date', now }).due).toBe(true);
-    expect(AP.BACKOFF_MS).toBe(300_000);
+  });
+});
+
+describe('what the remote answered', () => {
+  const GITHUB = [
+    'remote: error: GH006: Protected branch update failed for refs/heads/main.        ',
+    'remote: ',
+    'remote: error: Changes must be made through a pull request.        ',
+    'To https://example.invalid/x/y.git',
+    ' ! [remote rejected] main -> main (protected branch hook declined)',
+    "error: failed to push some refs to 'https://example.invalid/x/y.git'",
+  ].join('\n');
+  it('rejectionOf: the message of the host for a refusal, null for what passes by itself', () => {
+    expect(AP.rejectionOf(GITHUB)).toBe('GH006: Protected branch update failed for refs/heads/main. | Changes must be made through a pull request. | protected branch hook declined');
+    expect(AP.rejectionOf(' ! [remote rejected] main -> main (pre-receive hook declined)')).toBe('pre-receive hook declined');
+    for (const why of ['cannot lock ref', 'failed to update ref', 'Internal Server Error', 'unpacker error'])
+      expect(AP.rejectionOf(` ! [remote rejected] main -> main (${why})`), why).toBeNull();
+    for (const text of ['fatal: unable to access: Could not resolve host', ' ! [rejected] main -> main (fetch first)', '', null]) expect(AP.rejectionOf(text)).toBeNull();
+  });
+  it('movedOn: only a remote with commits that are not here', () => {
+    expect(AP.movedOn(' ! [rejected]        main -> main (fetch first)')).toBe(true);
+    expect(AP.movedOn(' ! [rejected]        main -> main (non-fast-forward)')).toBe(true);
+    expect(AP.movedOn(GITHUB)).toBe(false);
+    expect(AP.movedOn('fatal: unable to access: timed out')).toBe(false);
   });
 });
 
@@ -125,8 +150,10 @@ describe('statusLine', () => {
     expect(AP.statusLine({ status: 'pushing' })).toBe('Push: pushing');
     expect(AP.statusLine({ status: 'ok', sha: 'abcdef1234' })).toBe('Push: pushed abcdef1');
     expect(AP.statusLine({ status: 'failed', attempts: 1 })).toBe('Push: failed, will retry');
-    expect(AP.statusLine({ status: 'failed', attempts: 3 })).toBe('Push: paused: remote is ahead, pull and push by hand');
-    expect(AP.statusLine({ status: 'blocked', reason: 'remote-ahead' })).toBe('Push: paused: remote is ahead, pull and push by hand');
+    // "remote is ahead" only when it is: not after a network failure, however many.
+    expect(AP.statusLine({ status: 'failed', attempts: 30, reason: 'fetch' })).toBe('Push: failed, will retry');
+    expect(AP.statusLine({ status: 'blocked', reason: 'remote-ahead' })).toBe('Push: blocked: remote is ahead: the next push syncs with it first');
+    expect(AP.statusLine({ status: 'blocked', reason: 'rejected', error: 'origin rejected the push of main: GH006' })).toBe('Push: blocked: origin rejected the push of main: GH006');
     expect(AP.statusLine({ status: 'blocked', reason: 'secret-found' })).toBe('Push: blocked: secret found');
     expect(AP.statusLine({ status: 'blocked', reason: 'merge-hold' })).toMatch(/^Push: blocked: a merge hold/);
     expect(AP.statusLine({ status: 'odd' })).toBeNull();
@@ -268,6 +295,143 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
     expect(b.last).toMatchObject({ status: 'failed', reason: 'base-moved' });
   });
 
+  describe('a remote that moved: sync, gate, push', () => {
+    const SYNCED = 'd'.repeat(40);
+    const THEIRS = 'e'.repeat(40);
+    /**
+     * A git where the remote is one commit ahead until sync() ran; then the tip is SYNCED, a sync merge. `pushes`: what
+     * each push answers in turn (default: it goes out).
+     */
+    function movedGit({ behind = true, pushes = [] as string[] } = {}) {
+      const seen: string[] = [];
+      let synced = false;
+      const ok = (out: string) => ({ ok: true, out, err: '', timedOut: false });
+      const git = (_root: string, args: string[]) => {
+        if (args[0] === 'rev-parse' && args[1] === '--git-dir') return ok('.git\n.git');
+        if (args[0] === 'rev-parse' && args.includes('refs/heads/main^{commit}')) return ok(synced ? SYNCED : HEAD);
+        if (args[0] === 'rev-parse') return ok(THEIRS);
+        if (args[0] === 'rev-list') return ok(String(args[2]).startsWith('refs/') ? '1' : behind && !synced ? '1' : '0');
+        if (args[0] === 'log' && args[1] === '--first-parent') return ok(synced ? `${HEAD} ${THEIRS}\tMerge origin/main into main (ravenseat sync)` : `${REMOTE}\tmerge T-1`);
+        if (args[0] === 'push') {
+          seen.push('push');
+          const err = pushes.shift();
+          if (err) {
+            behind = AP.movedOn(err);
+            return { ok: false, out: '', err, timedOut: false };
+          }
+        }
+        return ok('');
+      };
+      const sync = () => {
+        seen.push('sync');
+        synced = true;
+        return { ok: true };
+      };
+      return { git, seen, sync };
+    }
+    /** As localStops: the verdict belongs to one tip, so only the tip from before the sync is green. */
+    const stopsByTip = ({ head }: { head: string }) => ({ pre: { mode: 'per-merge', mergeHold: false, baseHealth: head === HEAD ? 'green' : 'unknown' }, stop: null });
+    const gateOf = (seen: string[], answer: object) => () => {
+      seen.push('gate');
+      return answer;
+    };
+
+    it('acceptance 2: sync, then the gate, then one push of the synced tip', () => {
+      const g = movedGit();
+      const r = run({ git: g.git, stops: stopsByTip, sync: g.sync, gate: gateOf(g.seen, { ok: true }) });
+      expect(g.seen).toEqual(['sync', 'gate', 'push']);
+      expect(r.last).toMatchObject({ status: 'ok', sha: SYNCED });
+    });
+
+    it('acceptance 3: a gate that is red, or gave no answer, sends nothing', () => {
+      const cases: [object, object][] = [
+        [{ ok: false, reason: 'base-red', error: 'the base is red' }, { status: 'blocked', reason: 'base-red' }],
+        [{ ok: false, reason: 'sync-gate', error: 'red' }, { status: 'blocked', reason: 'sync-gate' }],
+        [{ ok: false, error: 'the main checkout has uncommitted tracked changes' }, { status: 'failed', reason: 'gate', attempts: 1 }],
+      ];
+      for (const [answer, last] of cases) {
+        const g = movedGit();
+        expect(run({ git: g.git, stops: stopsByTip, sync: g.sync, gate: gateOf(g.seen, answer) }).last).toMatchObject(last);
+        expect(g.seen).toEqual(['sync', 'gate']);
+      }
+    });
+
+    it('acceptance 3: a synced tip left without a green verdict is gated by the next worker too, and a green one is not gated twice', () => {
+      for (const [health, steps] of [['unknown', ['gate']], ['unverified', ['gate']], ['green', ['push']]] as [string, string[]][]) {
+        const g = movedGit();
+        g.sync();
+        g.seen.length = 0;
+        const stops = () => ({ pre: { mode: 'per-merge', mergeHold: false, baseHealth: health }, stop: null });
+        run({ git: g.git, stops, sync: g.sync, gate: gateOf(g.seen, { ok: false, reason: 'base-red', error: 'x' }) });
+        expect(g.seen, health).toEqual(steps);
+      }
+    });
+
+    it('the remote moves between the fetch and the push: read again, synced and pushed in the same round', () => {
+      const g = movedGit({ behind: false, pushes: [' ! [rejected]        main -> main (fetch first)'] });
+      const r = run({ git: g.git, stops: stopsByTip, sync: g.sync, gate: gateOf(g.seen, { ok: true }) });
+      expect(g.seen).toEqual(['push', 'sync', 'gate', 'push']);
+      expect(r.last).toMatchObject({ status: 'ok', sha: SYNCED });
+    });
+
+    it('a rejected push is tried once and is no failure to retry; a network failure is one', () => {
+      const rejected = movedGit({ behind: false, pushes: [' ! [remote rejected] main -> main (protected branch hook declined)'] });
+      expect(run({ git: rejected.git }).last).toMatchObject({ status: 'blocked', reason: 'rejected', error: expect.stringContaining('protected branch hook declined') });
+      expect(rejected.seen).toEqual(['push']);
+      const down = movedGit({ behind: false, pushes: ['fatal: unable to access: Could not resolve host'] });
+      expect(run({ git: down.git }).last).toMatchObject({ status: 'failed', reason: 'push', attempts: 1 });
+      expect(down.seen).toEqual(['push']);
+    });
+
+    it('nothing is synced for a push that would not go out: a red base, a found secret, a commit from outside the queue', () => {
+      const red = () => ({ pre: {}, stop: { push: false, reason: 'base-red', text: 'the base is red' } });
+      const cases: [string, object, object][] = [
+        ['base-red', { stops: red }, {}],
+        ['external-commits', { external: () => 1 }, {}],
+        ['secret-found', {}, { scan: () => ({ hits: [{ file: 'a.js' }] }) }],
+      ];
+      for (const [reason, io, more] of cases) {
+        const g = movedGit();
+        const r = runAutoPush({
+          root: '/repo', folder: folderOf(), cfg: CFG, scan: () => ({ hits: [] }), ciWatch: () => false, ...more,
+          io: { git: g.git, stops: open, external: () => 0, surface: () => null, sync: g.sync, ...io },
+        });
+        expect(r.last, reason).toMatchObject({ status: 'blocked', reason });
+        expect(g.seen, reason).toEqual([]);
+      }
+    });
+
+    it('a sync that did not run is a failure to retry; one with conflicts asks for the task and sends nothing', () => {
+      const a = movedGit();
+      expect(run({ git: a.git, sync: () => ({ ok: false, error: 'a merge is running' }) }).last).toMatchObject({ status: 'failed', reason: 'sync', error: expect.stringContaining('a merge is running') });
+      const b = movedGit();
+      const asked: unknown[] = [];
+      const addTask = (x: unknown) => (asked.push(x), { id: 'SYNC-eeeeeee' });
+      const r = run({ git: b.git, sync: () => ({ ok: false, conflicts: ['a.js', 'b.js'] }), addTask });
+      expect(asked).toEqual([{ remote: 'origin', base: 'main', remoteSha: THEIRS, files: ['a.js', 'b.js'] }]);
+      expect(r.last).toMatchObject({ status: 'blocked', reason: 'sync-conflict', error: 'origin/main moved and conflicts with main in a.js, b.js; task SYNC-eeeeeee resolves it' });
+      expect([...a.seen, ...b.seen]).toEqual([]);
+    });
+
+    it('addConflictTask: one task, kept while it is open and not added again for the same tip once it was cancelled', () => {
+      const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js');
+      const queue: { tasks: { id: string; status: string }[] } = { tasks: [] };
+      const edit = (fn: (q: object) => unknown) => fn(queue);
+      const add = (remoteSha: string, files = ['a.js']) => addConflictTask({ edit, L, remote: 'origin', base: 'main', remoteSha, files });
+      expect(add(THEIRS)).toEqual({ id: 'SYNC-eeeeeee' });
+      expect(queue.tasks).toMatchObject([{ id: 'SYNC-eeeeeee', status: 'waiting', owned_files: ['a.js'], added_by: 'auto push' }]);
+      expect(add('f'.repeat(40))).toEqual({ id: 'SYNC-eeeeeee' });
+      queue.tasks[0].status = 'cancelled';
+      expect(add(THEIRS)).toEqual({ id: 'SYNC-eeeeeee' });
+      expect(queue.tasks).toHaveLength(1);
+      expect(add('f'.repeat(40))).toEqual({ id: 'SYNC-fffffff' });
+      // A busy queue lock ends a command with process.exit: here it is an error, and the worker goes on.
+      const exit = process.exit;
+      expect(addConflictTask({ edit: () => process.exit(1), L, remote: 'origin', base: 'main', remoteSha: THEIRS, files: [] })).toMatchObject({ id: null, error: expect.any(String) });
+      expect(process.exit).toBe(exit);
+    });
+  });
+
   it('review 18.12 M1: push-async.json is written only under the store lock (a held .storeLock leaves it unwritten)', () => {
     const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLock.js');
     const folder = folderOf();
@@ -342,7 +506,7 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
 
   it('H4: with no remote branch, or nothing ahead, the share check is not asked and nothing is pushed', () => {
     const cases: [string, (args: string[]) => string | null, object][] = [
-      ['no remote branch', (args) => (args[0] === 'rev-parse' && args.some((x) => x.startsWith('refs/remotes/')) ? '' : null), { status: 'blocked', reason: 'remote-unknown' }],
+      ['no remote branch that git can read after the fetch', (args) => (args[0] === 'rev-parse' && args.some((x) => x.startsWith('refs/remotes/')) ? '' : null), { status: 'blocked', reason: 'remote-unknown' }],
       ['nothing ahead', (args) => (args[0] === 'rev-list' ? '0' : null), { status: 'ok', reason: 'nothing-to-push' }],
     ];
     for (const [name, answer, last] of cases) {
