@@ -20,8 +20,8 @@ copyRepoWithWorktree(repo, worktree, {
 });
 const data = path.join(repo, 'scripts', '.queue');
 
-function start(cwd: string, over: object = {}) {
-  const env = cleanGitEnv({ CLAUDE_PROJECT_DIR: undefined });
+function start(cwd: string, over: object = {}, root: string | undefined = repo) {
+  const env = { ...cleanGitEnv({ CLAUDE_PROJECT_DIR: undefined }), ...(root ? { QUEUE_ROOT: root } : {}) };
   const input = JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', session_id: 's1', transcript_path: path.join(base, 't.jsonl'), cwd, ...over });
   const r = spawnSync(process.execPath, [HOOK], { cwd, input, encoding: 'utf8', env, timeout: 20_000, windowsHide: true });
   expect([r.status, r.stderr]).toEqual([0, '']);
@@ -38,7 +38,10 @@ it('a new session in a queue project: one line for the user, the context for Cla
   expect(fs.readdirSync(data)).toEqual(before);
 });
 
-it('no output and exit 0: a subagent, a linked worktree, a broken queue.json, no queue.json', () => {
+it('no output and exit 0: no queue project, a subagent, a linked worktree, a broken queue.json, no queue.json', () => {
+  const plain = path.join(base, 'plain'); // no queue config and no QUEUE_ variable: the hook's first check ends it
+  fs.mkdirSync(path.join(plain, '.git'), { recursive: true });
+  expect(start(plain, {}, '')).toBe('');
   seedQueue(data);
   expect(start(repo, { agent_id: 'a1' })).toBe('');
   expect(start(worktree)).toBe('');

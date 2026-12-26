@@ -9,7 +9,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { buildQueue, type SeedSpec } from '../../__tests__/helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const S = require('../../../../plugin/scripts/orchestrator/lib/sessionStart.js') as any;
@@ -22,8 +21,12 @@ const minAgo = (n: number) => new Date(NOW - n * 60_000).toISOString();
 const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'session-start-')));
 afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
 
-const task = (id: string, over: object = {}) => ({ id, title: `Task ${id}`, mission: 'Do it.', class: 'K', domain: id, project: 'example', status: 'waiting', ...over });
-const queueText = (spec: SeedSpec = {}) => JSON.stringify(buildQueue(spec));
+const task = (id: string, over: object = {}) => ({
+  id, title: `Task ${id}`, mission: 'Do it.', class: 'K', domain: id, project: 'example', status: 'waiting', value: 5, content_min: 30,
+  depends_on: [], waiting_on: [], owned_files: [], owner_db: [], shared_patch: [], added_at: minAgo(60), ...over,
+});
+const queueText = ({ tasks = [], ...extra }: { tasks?: object[]; guidance?: string } = {}) =>
+  JSON.stringify({ created: minAgo(90), limits: { maxConcurrent: 3 }, resolved: [], projects: { example: { title: 'Example', prefixes: ['EX-'] } }, ...extra, tasks });
 
 let n = 0;
 /** A project folder (main tree, no git process) with the given files; queue.json lies in data/. */
@@ -64,7 +67,7 @@ describe('the one line the user sees', () => {
 
 describe('another live orchestrator', () => {
   const withMarker = (cursor: object, tasks: object[] = [task('EX-1')]) =>
-    project({ ...IMPORT, 'data/queue.json': queueText({ tasks: tasks as any }), 'data/orchestrator.json': JSON.stringify(cursor) });
+    project({ ...IMPORT, 'data/queue.json': queueText({ tasks }), 'data/orchestrator.json': JSON.stringify(cursor) });
 
   it('is named in place of "start the queue"', () => {
     const r = ask(withMarker({ session: 'orchestrator', session_id: 'other', updated: minAgo(5) }));
@@ -136,7 +139,7 @@ describe('silent', () => {
   });
 
   it('quiet guidance', () => {
-    expect(ask(project({ 'data/queue.json': queueText({ extra: { guidance: 'quiet' } }) }))).toBeNull();
+    expect(ask(project({ 'data/queue.json': queueText({ guidance: 'quiet' }) }))).toBeNull();
   });
 
   it('queue.json missing, broken or without a task list', () => {
