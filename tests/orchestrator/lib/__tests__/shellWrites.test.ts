@@ -342,6 +342,196 @@ describe('FRICTION-READS-1: a PowerShell read with $_ in a block is no write', (
   });
 });
 
+// PS-READ-HOLD-1 (FR-205): a read that keeps a value in a variable and shows it in a string was held three times over: on
+// `$c=` before the parenthesis, on the string that stands alone, and on `$_.Name` inside "$($_.Name)". Bash refuses such a
+// line whole (a `(` after a word, a word after a `)`), so only PowerShell runs it, and there none of the three is a command.
+describe('PS-READ-HOLD-1: a PowerShell read that shows variables is no write', () => {
+  const repo = path.resolve('/work/repo');
+  const data = join(repo, 'scripts', '.queue');
+  const tmp = path.resolve('/tmp-fake');
+  const where = { transcript: null, folderOf: () => data, cwd: repo, tmp, env: { TMP: tmp, TEMP: tmp } };
+  const finding = (command: string, platform = 'win32', env = {}) =>
+    SW.ownerRecordShellFinding(command, { ...where, platform, env: { ...where.env, ...env } });
+  const ASKS = { decision: 'ask', rule: 'owner-record-write' };
+  const LOAD = '$c=(Get-CimInstance Win32_Processor).LoadPercentage';
+  const NODES = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'node' } | Select-Object -First 5";
+  const SHOW = 'ForEach-Object { "$($_.ProcessId) $($_.Name)" }';
+  // The line of 26.12, as it was typed.
+  const READ = `${LOAD}; "CPU $c"; ${NODES} | ${SHOW}`;
+
+  it.each([
+    ['the line of FR-205', READ],
+    ['the assignment alone', LOAD],
+    ['spaces around the =', '$c = (Get-Process node).Count; "$c processes"'],
+    ['a string before it', `"load"; ${LOAD}; "CPU $c"`],
+    ['a property of the variable', '$p=(Get-Process | Sort-Object CPU)[-1]; "top: $($p.Name) in C:\\x"'],
+    ['the show block', `${LOAD}; ${NODES} | ForEach-Object { $_.Name }`],
+    ['PL-FINDING-457, an index on a read', '(Get-Content x)[0..80]'],
+    ['an index with a reader after it', "(Get-Content 'a b.txt')[0..80] | Select-String -Pattern 'x'"],
+    ['a script for PowerShell', `pwsh -NoProfile -Command '${LOAD}; "CPU $c"'`],
+  ])('passes, %s: %s', (_why, command) => {
+    expect(finding(command), command).toBeNull();
+  });
+
+  it('PL-FINDING-457: $env:CI=1 passes as $env:CI = 1 does, on every system', () => {
+    for (const platform of ['win32', 'linux']) {
+      for (const c of ['$env:CI=1; npm test', '$env:CI = 1; npm test', '$env:CI=$null']) expect(finding(c, platform), c).toBeNull();
+      // bash runs the value of $env there when something sets it
+      expect(finding('$env:CI=1', platform, { env: 'rm' })).toMatchObject(ASKS);
+      for (const c of ['env=rm; $env:CI=1', '$env:CI=$c', '$env:CI=rm x', '$env:$c=1']) expect(finding(c, platform), c).toMatchObject(ASKS);
+    }
+  });
+
+  it.each([
+    ['PowerShell, a call', '& $cmd args'],
+    ['PowerShell, a call through a set name', "$x = 'Set-Content'; & $x file"],
+    ['PowerShell, a call after the read', `${READ}; & $c file`],
+    ['PowerShell, a call of a string', `${LOAD}; & "$c" file`],
+    ['PowerShell, a dot call of a string', `${LOAD}; . "$c" file`],
+    ['PowerShell, a call in the block', `${LOAD}; ${NODES} | ForEach-Object { & $_.Name }`],
+    ['PowerShell, a call in a string', `${LOAD}; "$(& $c file)"`],
+    ['PowerShell, a call in the parenthesis', '$c=(& $x file).Count'],
+    ['PowerShell, a pipe into a variable', `${LOAD}; ${NODES} | & $c`],
+    ['PowerShell, a call that looks like an assignment', '$env:CI = 3; & $env:CI=1 file'],
+    ['PowerShell, the same with a plain name', '$x = 3; & $x=1 file'],
+    ['PowerShell, the same with a blank', '$x = 3; & $x = file'],
+    ['PowerShell, the same after a pipe', 'Get-Process | & $env:CI=1 file'],
+    ['bash, a name a quote splits', "en='rm x '; $en\"\"v:CI=1"],
+    ['bash, a plain name a quote splits', "i='rm x '; $i''d=1"],
+    ['bash, a split name with a blank after it', "i='rm x '; $i\"\"d = 1"],
+    // Fix round 1 (M1): a backtick pair over a ; splits it too; PowerShell reads each backtick as an escape there
+    ['bash, a name a backtick splits', "en='rm x'; $en`v:CI=1;`"],
+    ['bash, a plain name a backtick splits', "i='rm x'; $i`d=1;`"],
+    ['bash, a backtick split with a blank after it', "i='rm x'; $i`d = 1;`"],
+    ['bash, a backtick right after the $', '$`env:CI=1;`'],
+    // Fix round 2 (L1): the same pair in a name with no $, in the = of its own, in a plain name and in a lead word
+    ['bash, a plain word a backtick splits', 'r`=1;echo m` f'],
+    ['bash, a backtick before a lone =', '$x `= foo; echo rm` f'],
+    ['bash, a command name a backtick splits', 'r`echo m;` f'],
+    ['bash, a lead word a backtick splits', 'ti`me; echo` f'],
+    ['bash, the same behind find -exec', 'find . -exec r`=1;echo m` f'],
+    ['PowerShell, a call in a called block', '& { $x = 1; & $x=1 file }'],
+    // Fix round 1 (L1): PowerShell 7 reads &&& as && and then a call
+    ['PowerShell, a call right after &&', 'git status &&&$x=1 file'],
+    ['PowerShell, a call after && and a blank', 'git status && &$env:CI=1 file'],
+    ['bash, a variable', '$x file'],
+    ['bash, a set variable', 'x=rm; $x file'],
+    ['bash, a string', '"$x" file'],
+    ['bash, a string with a blank', '"CPU $c"'],
+    ['bash, a string before another command', '"CPU $c"; git status'],
+    ['bash, the $_ of the last command', 'echo rm; "$($_ file)"'],
+    ['bash, a variable after the read', `${READ}; $x file`],
+    ['bash, a line before the read runs first', `"$x"\n${READ}`],
+    ['bash, a line after the read', `${READ}\n$x file`],
+  ])('a command word that is a variable is held, %s: %s', (_why, command) => {
+    expect(finding(command), command).toMatchObject(ASKS);
+  });
+
+  it.each([
+    ['a redirect', `${READ} > x.txt`],
+    ['a redirect in the parenthesis', '$c=(Get-Process > x.txt).Count'],
+    ['a write cmdlet in the pipe', `${READ} | Set-Content x.txt`],
+    ['a write cmdlet after it', `${READ}; Remove-Item x`],
+    ['a write cmdlet before it', `Remove-Item x; ${READ}`],
+    ['a write cmdlet in the parenthesis', '$c=(Remove-Item x).Count'],
+    ['a write cmdlet in a string', `${LOAD}; "$(Remove-Item x)"`],
+    ['a write cmdlet in the block', `${LOAD}; ${NODES} | ForEach-Object { Remove-Item $_.Name }`],
+    ['a method call kept in a variable', '$c=(Get-Item x).Delete()'],
+    ['a method call with a blank', '$c=(Get-Item x).Delete ()'],
+    ['a method call in a string', `${LOAD}; "$($c.Delete())"`],
+    ['a method call in the block', `${LOAD}; Get-Item x | ForEach-Object { "$($_.Delete())" }`],
+    ['a static call', '$c=([IO.File]::Delete("x")).Count'],
+  ])('a line with a write in it is held as before, %s: %s', (_why, command) => {
+    expect(finding(command), command).toMatchObject(ASKS);
+  });
+
+  it.each([
+    ['an open quote', `${LOAD}; "CPU $c`],
+    ['an open parenthesis', '$c=(Get-Process'],
+    ['a quote only bash escapes', `${LOAD}; "a\\"; $x file; "b"`],
+    ['a quote only PowerShell escapes', `${LOAD}; "a\`"; $x file; "b"`],
+    ['a backtick pair', `${LOAD}; "\`$x file\`"`],
+    ['a curly quote', `${LOAD}; "a\u201d; $x file; \u201cb"`],
+    ['a comment', `# ${READ}\n$x file`],
+    ['an unknown command', `$c=(Get-Foo).Count; "CPU $c"`],
+    ['an index known at run time', '(Get-Content x)[$i]'],
+    ['a variable in braces', `${LOAD}; "\${c}"`],
+    ['an escaped end of the parenthesis', '(Get-Content x\\)[0]'],
+    ['more than 2000 characters', `${LOAD}; "${'x'.repeat(2000)} $c"`],
+  ])('a line the guard cannot read is held, %s: %s', (_why, command) => {
+    expect(finding(command), command).toMatchObject(ASKS);
+  });
+
+  it('an assignment after && and a value with an escape still pass', () => {
+    for (const c of ['git status && $x=1', '$x=`1; git status', 'A=`date; echo x` npm test', 'env "A=1" npm test']) expect(finding(c), c).toBeNull();
+  });
+
+  // Fix round 2 (M1): the & calls the block, and the first statement in it is an assignment as anywhere else.
+  it.each([
+    '& { $x = 1; npm test }',
+    '& { $x=1; npm test }',
+    '& { $env:CI=1; npm test }',
+    'git status; & { $x = Get-Process; npm test }',
+    "pwsh -NoProfile -Command '& { $x = 1; npm test }'",
+  ])('an assignment first in a called block passes: %s', (command) => {
+    expect(finding(command), command).toBeNull();
+  });
+
+  // The hook's own decision function, imported as a library (as guardsUnparsedFlow.test.ts does), so no process starts.
+  // The passes are the main session's: a queue agent also meets the hook's unread-command rule (lib/pushGuard.js).
+  it('the push guard hook lets the main session read and denies a queue agent the call', async () => {
+    (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
+    const { decideShell } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    const { clientFor } = await import('../../../../plugin/scripts/orchestrator/lib/clients/index.js');
+    const agent = { agent_type: 'ravenseat:track', agent_id: 'a-read' };
+    const hook = (command: string, who = {}) => {
+      const payload = { ...who, tool_name: 'PowerShell', tool_input: { command }, cwd: repo };
+      const { decision, rule } = decideShell(clientFor().hooks.read(payload), {
+        k: { baseBranch: 'main', branchPrefix: 'queue/', root: repo, controlFiles: { guard: true }, guards: {} },
+        guardedTypes: () => new Set(['ravenseat:track']),
+        git: () => null,
+        dataFolder: () => data,
+        configFile: () => join(repo, 'queue.config.json'),
+        env: where.env,
+        readEnvironment: () => null,
+        logSecretRead: () => undefined,
+      });
+      return { decision: decision ?? null, rule: rule ?? null };
+    };
+    const held = { decision: 'deny', rule: 'owner-record-write' };
+    const passes = { decision: null, rule: null };
+    expect(hook('$env:CI=1')).toEqual(passes);
+    // The list counts on Windows only.
+    if (process.platform === 'win32') expect(hook(READ)).toEqual(passes);
+    expect(hook(`${READ}; & $c file`, agent)).toEqual(held);
+    expect(hook('$x = 3; & $x=1 file', agent)).toEqual(held);
+  });
+
+  // zsh reads `=(…)` and `(…)[…]` in its own way, so where the line may be zsh's it is read word by word, as before.
+  it('counts only where PowerShell or bash runs the line', () => {
+    for (const platform of ['darwin', 'linux']) for (const c of [READ, '(Get-Content x)[0..80]']) expect(finding(c, platform), c).toMatchObject(ASKS);
+    for (const shell of ['zsh', 'bash', 'sh']) expect(finding(`${shell} -c '${LOAD}; "CPU $c"'`), shell).toMatchObject(ASKS);
+  });
+
+  it('a long line that fails at its end is read fast', () => {
+    for (const line of [
+      `${LOAD}${'; "CPU $c $($_.Name)"'.repeat(80)}; $x file`,
+      `${LOAD}${`; ${NODES}`.repeat(15)}; $x file`,
+      `$c=(Get-Process${' a'.repeat(900)}; $x file`,
+      `${LOAD}${' '.repeat(1800)}$x file`,
+    ]) {
+      expect(line.length).toBeLessThanOrEqual(2000);
+      let best = Infinity;
+      for (let i = 0; i < 3; i++) {
+        const from = performance.now();
+        expect(finding(line)).toMatchObject(ASKS);
+        best = Math.min(best, performance.now() - from);
+      }
+      expect(best, line.slice(0, 80)).toBeLessThan(200);
+    }
+  });
+});
+
 // SHELLWRITES-PREFIX-1 (outside audit 18.12, claims 2-3): a lead word's flags and values hid the command after them,
 // timeout was no lead word, and short shell flag forms (bash -ce, pwsh -com, pwsh -encoded) were missed.
 describe('SHELLWRITES-PREFIX-1: lead word flags and short shell flag forms', () => {

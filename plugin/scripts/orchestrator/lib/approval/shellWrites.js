@@ -112,6 +112,8 @@ function shellCommands(text) {
       i++;
       continue;
     }
+    // PS-READ-HOLD-1: a quote before the = splits the name in bash (`$i""d=1` runs $i), so it is no assignment (commandHead).
+    if ((ch === "'" || ch === '"') && !w?.text.includes('=')) word().splitName = true;
     if (ch === "'") {
       const q = text.indexOf("'", i + 1);
       word().text += text.slice(i + 1, q < 0 ? n : q);
@@ -154,6 +156,12 @@ function shellCommands(text) {
           continue;
         }
         word().unread = true;
+        // Fix round 1 (M1): bash may pair it with a later backtick, past a ; (`$en`v:CI=1;` runs $en): a split name too.
+        // Fix round 2 (L1): with such a pair the word holds a substitution in bash (r`=1;echo m` f runs rm f).
+        if (!word().text.includes('=')) {
+          word().splitName = true;
+          if (q >= 0) word().paired = true;
+        }
         word().text += text[i + 1] ?? '';
         i += 2;
         continue;
@@ -224,6 +232,13 @@ function shellCommands(text) {
     }
     if (ch === ';' || ch === '|' || ch === '&' || ch === '(' || ch === ')') {
       end();
+      // PS-READ-HOLD-1: a lone & is PowerShell's call operator: `& $x=1 file` runs $x, it sets nothing (commandHead). In a
+      // run of them each pair is &&, so an odd run ends in a call (`&&&$x=1`, fix round 1 L1).
+      if (ch === '&' && text[i + 1] !== '&') {
+        let from = i;
+        while (text[from - 1] === '&') from--;
+        if ((i - from) % 2 === 0) cur.called = true;
+      }
       i++;
       continue;
     }
@@ -389,7 +404,7 @@ const namedOneOf = (text, set) => nameForms(text).some((f) => set.has(f));
  * escaped (PowerShell's lone backtick, Set-`Item) keeps no backtick in its text and is read by its name forms instead.
  * A $ the lexer left read ($'\x72m', bash's ANSI-C quote, which runs as rm) counts too.
  */
-const builtAtRunTime = (w) => !!w && (w.unread ? /[$%`]/.test(w.text) : w.text.includes('$'));
+const builtAtRunTime = (w) => !!w && (w.paired ? true : w.unread ? /[$%`]/.test(w.text) : w.text.includes('$'));
 
 /**
  * SHELLWRITES-ESC-CLASS-1: the bodies of the command substitutions on a raw line ($(…), <(…), >(…) and `…`), read as
@@ -624,22 +639,29 @@ function tempWord(word, { tmp, line, env = process.env }) {
  * The words of a simple command from its command word on (lead words, A=1 and PowerShell's `$x =` taken off), and
  * whether xargs feeds it. SHELLWRITES-ESC-CLASS-1: a lead word is read by its name forms (\sudo, x`args).
  */
-/** PWSH-ASSIGN-RED-1: a PowerShell variable set to a constant in one word: `$x=$null`, `$x=$true`, `$x=$false`, `$x=3`. */
-const PS_CONST_ASSIGN = /^\$[A-Za-z]\w*=(?:\$(?:null|true|false)|-?\d+(?:\.\d+)?)$/i;
+/**
+ * PWSH-ASSIGN-RED-1: a PowerShell variable set to a constant in one word: `$x=$null`, `$x=$true`, `$x=$false`, `$x=3`.
+ * PS-READ-HOLD-1: `$env:CI=1` too, as `$env:CI = 1` (bash, with no $env set, looks for a program named `:CI=1`).
+ */
+const PS_CONST_ASSIGN = /^\$(?:env:)?[A-Za-z]\w*=(?:\$(?:null|true|false)|-?\d+(?:\.\d+)?)$/i;
 
 function commandHead(cmd, ctx = {}) {
   const words = cmd.words.slice();
   let fed = false;
   let code = false;
+  let called = !!cmd.called;
   while (words.length) {
+    if (words[0].paired) break; // only known at run time (notPlainCommand), so no lead word and no assignment
     const t = words[0].text.toLowerCase();
     const forms = nameForms(words[0].text);
     const lead = forms.find((f) => SHELL_LEAD.has(f));
     if (lead) {
       words.shift();
+      if (lead === '{') called = false; // fix round 2 (M1): `& { $x = 1; … }` calls the block, not $x
       code = skipLeadOptions(words, lead) || code;
     } else if (/^[A-Za-z_]\w*=/.test(words[0].text) && !t.startsWith('-')) words.shift();
-    else if (/^\$[\w:]+$/.test(words[0].text) && /^[-+*/]?=$/.test(words[1]?.text ?? '') && psAssigns(words[0].text, ctx)) {
+    else if (words[0].text.startsWith('$') && (called || words[0].splitName)) break; // a command, never an assignment
+    else if (/^\$[\w:]+$/.test(words[0].text) && !words[1]?.paired && /^[-+*/]?=$/.test(words[1]?.text ?? '') && psAssigns(words[0].text, ctx)) {
       words.splice(0, 2); // PowerShell's $x = Cmd …: the command is the word after the =
     } else if (PS_CONST_ASSIGN.test(words[0].text) && psAssigns(words[0].text.split('=')[0], ctx)) {
       // PWSH-ASSIGN-RED-1: PowerShell's `$x=$null` (a constant, no space) is an expression statement and runs nothing.
@@ -906,7 +928,7 @@ const SUBS_MAX = 6;
  * escapes are read (nameForms): it holds a $ (a variable, ${IFS}, $(…)), a backtick (a substitution, or a PowerShell
  * pair across a space), a glob or brace (* ? [ {), or a cmd %X%. The test builtins [ and [[ are plain.
  */
-const notPlainCommand = (w) => !/^\[\[?$/.test(w.text) && (/[$`*?[{]/.test(w.text) || (w.unread && w.text.includes('%')));
+const notPlainCommand = (w) => !!w.paired || !/^\[\[?$/.test(w.text) && (/[$`*?[{]/.test(w.text) || (w.unread && w.text.includes('%')));
 const BUILT_COMMAND = 'from the shell through a command word only known when it runs (a variable, a substitution, a backtick, a glob or a brace), which the guard cannot read';
 const BUILT_CODE = 'from the shell through code built from text (eval, Invoke-Expression, a shell that reads stdin or a script that is not literal, a git ! alias), which the guard cannot read';
 const SHELL_NAME = /^(?:(?:ba|z|da|k|c|tc|fi|a)?sh|cmd|pwsh|powershell)$/;
@@ -1048,8 +1070,15 @@ const STATIC_READ = (() => {
  * - The line is one command to bash: a newline only after a pipe (no `\|`, a file name in bash, and no carriage return, a
  *   word there), one backtick at most (psReadLine), and no `\"`, which ends a string only in PowerShell.
  * Every token ends at a boundary, so there is one way to read a line and a failing one stays fast.
+ *
+ * PS-READ-HOLD-1 (FR-205), PS_SHOW: one text line of such reads that also keeps one in a variable and shows it,
+ * `$c=(Get-CimInstance …).LoadPercentage; "CPU $c"; Get-Process | ForEach-Object { "$($_.Name)" }`. The same rule, by its
+ * first half: the line must hold a read in parentheses that is assigned (`$c=(…)`) or read on (`(…)[0..80]`, `(…).Count`),
+ * and bash refuses that line whole (a `(` after a word, a word after a `)`). So only PowerShell runs it, where a string
+ * that stands alone is a value. A string holds only $name, $_ and $($x.Prop); a call (`& $c`, `. $c`), a method call, a
+ * variable that stands alone, a new line and any other command are not listed.
  */
-const PS_READ = (() => {
+const { PS_READ, PS_SHOW } = (() => {
   const literal = '(?:\'[^\'\\r\\n\\u2018-\\u201f]*\'|"(?:(?:[^"$`\\\\\\r\\n\\u2018-\\u201f]|\\\\(?!"))*|`[nrt])")';
   const number = '-?\\d+(?:\\.\\d+)?(?![\\w.])';
   const dateCall = `\\(Get-Date\\)\\.Add(?:Days|Hours|Minutes)\\(${number}\\)`;
@@ -1066,9 +1095,22 @@ const PS_READ = (() => {
   const args = `(?:[ \\t]+${arg})*`;
   const source = 'get-(?:winevent|eventlog|process|service|childitem|content|item|ciminstance)';
   const reader = '(?:where-object|where|select-object|sort-object|measure-object|group-object|format-list|format-table|out-string|select-string|convertto-json|convertto-csv)';
-  return new RegExp(`^[ \\t\\n]*${source}${args}(?:[ \\t]*(?<!\\\\)\\|[ \\t\\n]*${reader}${args})*[ \\t\\n]*$`, 'i');
+  const read = new RegExp(`^[ \\t\\n]*${source}${args}(?:[ \\t]*(?<!\\\\)\\|[ \\t\\n]*${reader}${args})*[ \\t\\n]*$`, 'i');
+  // PS-READ-HOLD-1: the statements of PS_SHOW.
+  const name = '\\$[A-Za-z]\\w*(?![\\w:])';
+  const prop = '(?:\\.[A-Za-z]\\w*)*(?![\\w.:(\\[])';
+  const string = `(?:'[^'\\r\\n\\u2018-\\u201f]*'|"(?:[^"$\`\\\\\\r\\n\\u2018-\\u201f]|\\\\(?!")|${name}|\\$_(?![\\w:])|\\$\\((?:\\$_|${name})${prop}\\))*")`;
+  const pipes = `(?:[ \\t]*(?<!\\\\)\\|[ \\t]*(?:${reader}${args}|foreach-object[ \\t]+\\{[ \\t]*(?:${string}|${item})[ \\t]*\\}))*`;
+  const pipeline = `${source}${args}${pipes}`;
+  const group = `\\([ \\t]*${pipeline}[ \\t]*(?<!\\\\)\\)`;
+  const access = '(?:\\.[A-Za-z]\\w*(?!\\w)|\\[-?\\d+(?:\\.\\.-?\\d+)?\\])';
+  const refusedByBash = `(?:${name}[ \\t]*=[ \\t]*${group}${access}*|${group}${access}+${pipes})`;
+  const then = '[ \\t]*(?<!\\\\);[ \\t]*';
+  const other = `(?:${string}|${pipeline})`;
+  const show = new RegExp(`^[ \\t\\n]*(?:${other}${then})*${refusedByBash}(?:${then}(?:${refusedByBash}|${other}))*[ \\t]*;?[ \\t\\n]*$`, 'i');
+  return { PS_READ: read, PS_SHOW: show };
 })();
-const psReadLine = (text) => text.indexOf('`') === text.lastIndexOf('`') && PS_READ.test(text);
+const psReadLine = (text) => text.indexOf('`') === text.lastIndexOf('`') && (PS_READ.test(text) || PS_SHOW.test(text));
 
 function readLine(text, ctx, depth, subs) {
   // The length cap keeps the patterns fast on a hostile line (long runs of blank lines); a longer line is read as before.
