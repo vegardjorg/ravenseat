@@ -756,8 +756,8 @@ describe('queue.mjs: edit-many --dry/--expect-changed, rank, undo, classify (aga
       ]),
     ]);
     expect(add.code).toBe(0);
-    expect(add.out).toContain('Y-1 has no project; proposed report');
-    expect(add.out).toContain('Y-2 has no project and lands in "Sort"');
+    expect(add.out).toMatch(/^WARNING: Y-1: .*has no project; proposed report/m);
+    expect(add.out).toMatch(/^WARNING: Y-2: .*has no project and lands in "Sort"/m);
     const show = run(['classify']);
     expect(show.out).toContain('Y-1');
     expect(readQueue().tasks.find((x) => x.id === 'Y-1')!.project).toBeUndefined();
