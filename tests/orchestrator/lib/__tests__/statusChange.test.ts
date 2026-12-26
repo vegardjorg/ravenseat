@@ -1,3 +1,4 @@
+/* e2e-ok: runs queue.mjs show, fill and orchestrator pulse after each other in a temporary folder: what one command printed decides what the next one prints */
 // =============================================================
 // statusChange.test.ts: the queue commands print a status line only when it changed (STATUS-CHANGE-1).
 //
@@ -12,6 +13,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { createRequire } from 'module';
+import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
@@ -35,10 +37,6 @@ const run = (args: string[], extra: Record<string, string> = {}) => {
   return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
 };
 const pulse = () => run(['orchestrator', 'pulse', '--session', 'test']).out;
-const git = (...args: string[]) => {
-  const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: folder, encoding: 'utf8', env: cleanEnvNoGit() });
-  expect(r.status, r.stderr).toBe(0);
-};
 const COUNTS = /^COUNTS: .*$/m;
 
 beforeEach(() => {
@@ -97,8 +95,7 @@ describe('the count line', () => {
 
 describe('the ended focus and the agent lines', () => {
   it('"Focus is done" is said once by show and once by fill; START and the agent lines come every time', () => {
-    git('init', '-q', '-b', 'main');
-    git('commit', '-q', '--allow-empty', '-m', 'start');
+    copyRepo(folder);
     const done = /Focus "Goods" is done/;
     pulse(); // names the orchestrator session the lines are remembered for
     expect(run(['show']).out).toMatch(done);
