@@ -990,7 +990,7 @@ function ownerYesForRound(o, queue, { causes = null, unknownAsks = false, covere
     const cls = ER.classify(cause);
     return ER.route(cls) === 'owner' || (unknownAsks && cls === 'unknown');
   };
-  const all = open.filter((x) => needsCall({ source: 'finding', class: x.class, text: x.text }));
+  const all = open.filter((x) => needsCall({ ...x, source: 'finding' }));
   const calls = all.filter((x) => !covered.has(findingName(x)));
   // A cause for the owner that is no open finding has no key an answer could name.
   const named = (c) => c?.source === 'finding' && all.some((x) => x.class === c.class && x.text === c.text);

@@ -52,6 +52,20 @@ describe('capToAsk: when the next fix round needs the owner', () => {
     expect(capOf(task({ review_items: [finding('security-design', { mark: 'defer', severity: 'L' })] }))).toBeNull();
   });
 
+  it('a mechanical design finding asks nothing next to a code one, and the question about another finding leaves it out (FIXCAP-MECH-1)', async () => {
+    const mech = finding('security-design', { key: 'reviewer#1:M2', code: 'M2', mark: 'mechanical', text: 'One path still lets it through.' });
+    expect(capOf(task({ review_items: [finding('correctness'), mech] }))).toBeNull();
+    const o = task({ review_items: [finding('security-design'), mech] }) as Any;
+    const queue = queueOf(o);
+    DC.askCapQuestion(queue, o, capOf(o, { queue }));
+    const text = queue.question['T-1.fixcap0'].text as string;
+    expect(text).toContain('reviewer#1:M1');
+    expect(text).not.toContain('reviewer#1:M2');
+    // The pulse then reads its OWNER CALL line as asked: the mechanical one is no part of it.
+    const { ownerOnlyLines } = await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs');
+    expect(ownerOnlyLines(queue, ["OWNER CALL T-1: an open finding needs the owner's call (security-design)."]).size).toBe(1);
+  });
+
   it('a round whose newest reports have no HIGH or MEDIUM registers no question, also with an older finding open', () => {
     const clean = { report: { counts: { H: 0, M: 0, L: 1 }, items: [], note: null } };
     expect(capOf(task(), { reports: [report('reviewer', clean), report('reviewer-security', clean)] })).toBeNull();
@@ -129,6 +143,16 @@ describe('capNotNeeded: the question goes away with the finding it asked about',
     o.review_items = [finding('security-design', { status: 'rejected' })];
     expect(idle(o, queue)).toBe(true);
     expect(idle(o, { ...queue, resolved: ['T-1.fixcap0'] })).toBe(false);
+  });
+
+  it('withdrawn when its finding is mechanical by now, kept while it is HIGH, tagged or without a severity (FIXCAP-MECH-1)', () => {
+    const { o, queue } = asked();
+    for (const more of [{ severity: 'H' }, { text: '[security-design] The refusal is too wide.' }, { severity: undefined }]) {
+      o.review_items = [finding('security-design', { mark: 'mechanical', ...more })];
+      expect(idle(o, queue), JSON.stringify(more)).toBe(false);
+    }
+    o.review_items = [finding('security-design', { mark: 'mechanical' })];
+    expect(idle(o, queue)).toBe(true);
   });
 
   it('a plateau question of the task is never taken away with it', () => {

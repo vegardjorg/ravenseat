@@ -17,6 +17,8 @@
 //                    or an access-control or scope-drift finding whose sentence says the fix changes what a guard allows
 //                    or denies, or one of a class not listed here (a project's own) whose sentence has a guard and allow
 //                    or deny in it.
+//                    Neither of these two when the finding is a MEDIUM marked mechanical with no tag: that is code
+//                    (mechanicalFix).
 //   unknown          anything else. Routed like code, but it keeps its name in the notes, so it can be counted.
 // A finding's class is normalized to the taxonomy by lib/findingLine.js (an unknown id becomes `other`), so the tag in
 // the sentence is the reliable way for a reviewer to ask for an owner call.
@@ -88,7 +90,7 @@ const GUARD_CHANGE = /\bchanges?\s+what\s+(?:a|the)\s+(?:[\w-]+\s+)?guard\s+(?:a
  */
 const GUARD_WORDS = /\bguards?\b(?:[^.]|\.(?=\w))*\b(?:allow|den(?:y|ie))|\b(?:allow|den(?:y|ie))(?:[^.]|\.(?=\w))*\bguards?\b/i;
 // FINDING <code> <sev> <mark> <class> [@ <place>] [| <sentence>]
-const FINDING_LINE = /^\s*FINDING\s+\S+\s+\S+\s+\S+\s+([\w-]+)\s*(?:@[^|]*)?(?:\|\s*(.*))?$/;
+const FINDING_LINE = /^\s*FINDING\s+\S+\s+(\S+)\s+(\S+)\s+([\w-]+)\s*(?:@[^|]*)?(?:\|\s*(.*))?$/;
 
 /** The errorRoute setting from the config, with the defaults for anything missing or invalid. */
 function setup(cfg = {}) {
@@ -98,7 +100,20 @@ function setup(cfg = {}) {
   return { mode, hardCap };
 }
 
-function classifyFinding(kind, text) {
+/**
+ * FIXCAP-MECH-1 (FR-220): the reviewer says the fix is mechanical, so there is no choice for the owner in it. Only an
+ * exact MEDIUM (the one severity with that mark, lib/findingLine.js MARKS) without an owner tag. An item another report
+ * joined (`also`, lib/reviewItems.js mergeItems) keeps only the first report's words, so its tag may be missing: it asks.
+ */
+const mechanicalFix = (x) => x.mark === 'mechanical' && x.severity === 'M' && !x.also?.length && !TAG.test(String(x.text ?? ''));
+
+/** The class of one finding `{ class|kind, text, mark, severity, also }`: the one rule every caller below goes through. */
+function classifyFinding(x) {
+  const cls = kindClass(x.class ?? x.kind, x.text);
+  return route(cls) === 'owner' && mechanicalFix(x) ? 'code' : cls;
+}
+
+function kindClass(kind, text) {
   const k = String(kind ?? '').trim().toLowerCase();
   const t = String(text ?? '').slice(0, 500);
   const tag = TAG.exec(t);
@@ -119,12 +134,12 @@ function classifyFinding(kind, text) {
 function classify(failure) {
   if (typeof failure === 'string') {
     const m = FINDING_LINE.exec(failure);
-    if (m) return classifyFinding(m[1], m[2]);
+    if (m) return classifyFinding({ severity: m[1], mark: m[2], class: m[3], text: m[4] });
     return SOURCE_CLASS[failure.trim().toLowerCase()] ?? 'unknown';
   }
   if (!failure || typeof failure !== 'object') return 'unknown';
   const source = String(failure.source ?? '').toLowerCase();
-  if (source === 'finding') return classifyFinding(failure.class ?? failure.kind, failure.text);
+  if (source === 'finding') return classifyFinding(failure);
   return SOURCE_CLASS[source] ?? 'unknown';
 }
 
@@ -141,7 +156,7 @@ function openFindings(o) {
 /** The open findings that go to the owner (architecture and security-design), each with its class as `cls`. */
 function ownerCalls(o) {
   return openFindings(o)
-    .map((x) => ({ ...x, cls: classifyFinding(x.class, x.text) }))
+    .map((x) => ({ ...x, cls: classifyFinding(x) }))
     .filter((x) => route(x.cls) === 'owner');
 }
 
@@ -154,7 +169,7 @@ function causesOf(o) {
   if (o?.done_check && o.done_check.ok === false) out.push({ source: 'done_when' });
   const open = (Array.isArray(o?.blocks) ? o.blocks : []).filter((b) => b && !b.to);
   if (open.some((b) => b.code === 'gate-red')) out.push({ source: 'gate' });
-  for (const x of openFindings(o)) out.push({ source: 'finding', class: x.class, text: x.text });
+  for (const x of openFindings(o)) out.push({ source: 'finding', class: x.class, text: x.text, mark: x.mark, severity: x.severity, also: x.also });
   return out;
 }
 
@@ -227,7 +242,7 @@ function deliveryRoute(o, { cfg = {}, cli = 'ravenseat' } = {}) {
   // Only the findings that call for a fix round: a mechanical M or a before-merge L is the orchestrator's, not a round's.
   const items = openFindings(o).filter((x) => x.mark === 'fix-round' || (x.mark == null && (x.severity === 'H' || x.severity === 'M')));
   if (!items.length) return null;
-  const classes = sorted(new Set(items.map((x) => classifyFinding(x.class, x.text))));
+  const classes = sorted(new Set(items.map(classifyFinding)));
   const fix = setup(cfg).mode === 'auto' && classes.every((c) => route(c) === 'fix-round');
   return { route: fix ? 'fix-round' : 'owner', classes, action: fix ? `${cli} resume ${o.id} --reason fix` : null };
 }
