@@ -434,7 +434,8 @@ function pushHolds({ cfg, folder, tip, proof = null }) {
   const redBase = base.current?.status === 'red' && BH.verdict(base, tip) !== 'red' && (proof?.verdict !== 'green' || pushSetup(cfg).mode === 'per-merge');
   const unread = unreadState(folder) ?? proof?.unread;
   return [
-    ...(proof?.redSignals ?? []).map((s) => `${s} (cleared by a green run of the same kind, or a green full or delta run, on the tip)`),
+    // A plain `gates --quick` on the base has no commit to compare with, so it runs everything and always clears.
+    ...(proof?.redSignals ?? []).map((s) => `${s} (cleared by a green run of the same kind, or a green full or delta run, on the tip${s.startsWith('the quick gate') ? '; ravenseat gates --quick in the main checkout is one' : ''})`),
     ...(redBase ? [`the newest base check was red, at ${String(base.current.tip ?? '').slice(0, 7) || 'an unknown commit'} (the next green one clears it)`] : []),
     ...(unread ? [unreadText(unread)] : []),
   ];

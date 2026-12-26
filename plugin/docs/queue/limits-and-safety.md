@@ -423,8 +423,10 @@ mode) commits outside the queue would go along. A full gate that has not run blo
 verdict the guard cannot read, holds the main session with the reason and `ravenseat push-check`, also inside a `&&`
 chain, and denies any agent that reaches the push. No setting turns this off. The exception is the main session's
 first push, when the remote has no base branch yet: push-check has nothing to compare with, so no verdict is read and a
-red tip does not hold it. The verdict is for the base branch as it is
-before the line runs, so there is none (the same ask or deny) when the push sends a source other than the base by name
+red tip does not hold it. A later green run clears a red quick run on an earlier commit, unless it only ran the tests
+its base commit can reach and that base already holds the red commit. Ravenseat sees that from `{base}`, from
+`QUEUE_GATE_BASE` in the command text, or from a `test:changed: <n> of <total> test files` line; a script that narrows
+its run in another way counts as a whole run. The verdict is for the base branch as it is before the line runs, so there is none (the same ask or deny) when the push sends a source other than the base by name
 (only `main`, `refs/heads/main`, and `HEAD` or `@` while on main count; `HEAD:main` from another branch, `feat:main`
 or `main~0:main` do not), when an earlier command in the same line moves a ref (`git commit`, `merge`, `reset`,
 `checkout` and the like, or `ravenseat merge`), or when an agent pushes without the remote tracking ref. An agent's

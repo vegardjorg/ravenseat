@@ -64,7 +64,7 @@ export function pushVerdict({ batch, cfg, folder, queue: given, health = 'unknow
     ...PB.blockedTexts({ external, externalWhy, behind, from: `${remote}/${base}`, to: base, mode: setup.mode, mergeHolds: PB.openMergeHolds(queue) }),
     ...(ciBlock ? [ciBlock.text] : []),
     ...(prepush.blocked ? [prepush.text] : []),
-    // PUSH-RED-1: in per-merge a known red run or an unreadable check record holds here as in push-check.
+    // PUSH-RED-1: a known red run or an unreadable check record holds here as in push-check, in every mode.
     ...PB.pushHolds({ cfg, folder, tip: batch.tip, proof }),
   ];
   const fullGate = proof?.verdict ?? 'off';

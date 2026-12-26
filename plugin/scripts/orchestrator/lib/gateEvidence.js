@@ -352,6 +352,8 @@ function entry(r) {
   const failingFiles = commandList(r.failingFiles);
   if (r.kind === 'full' && !e.ok && failingFiles.length && failingFiles.length <= 200) e.failing_files = failingFiles;
   if (r.kind === 'quick' && commandList(r.pathSkipped).length) e.path_skipped = commandList(r.pathSkipped);
+  // PUSH-HOLDS-CUT-2: the commit a quick run was narrowed to the change since; none when it ran everything.
+  if (r.kind === 'quick' && typeof r.base === 'string' && r.base) e.base = r.base;
   if (r.kind === 'delta') {
     e.base = r.base;
     e.clean_after = r.cleanAfter === true;
@@ -1297,6 +1299,17 @@ function greenChecks(folder) {
   return [...newest.values()].filter((c) => c.status === 'green');
 }
 
+/** Did the base check `c` run every command of `quick`? */
+const ranQuick = (c, quick) => quick.length > 0 && quick.every((q) => Array.isArray(c.commands) && c.commands.includes(q));
+
+/** Is time `a` after time `b`? A time that cannot be read is not later, so it clears nothing. */
+function later(a, b) {
+  const x = Date.parse(a);
+  if (!Number.isFinite(x)) return false;
+  const y = Date.parse(b);
+  return Number.isFinite(y) && x > y;
+}
+
 /**
  * PUSH-HOLDS-CUT-2: the red runs on the tip's first-parent line before `sha` that no later green run covers, one text per
  * kind (the newest). Only on commits the push sends (notPushed): an old red one below the remote base holds nothing. What
@@ -1305,8 +1318,9 @@ function greenChecks(folder) {
  * quick run of the current setup a red quick run, and a green run of the same kind that ran all its commands (redRuns'
  * rule) every kind but delta, whose tests differ from run to run. A kind with no gates set up now is left out: no run
  * could ever clear it. A later green base check (`checks`, greenChecks) that ran every quick command also covers a red
- * quick run: the fix of a red sync is checked there and nowhere else. Not when it only tested the change since a tip no
- * older than the red run. `unread` when git cannot list the commits while the store holds a red run elsewhere.
+ * quick run: the fix of a red sync is checked there and nowhere else. A quick run or base check that only tested the
+ * change since a base (`base`, `gate_base`) covers a red commit only when that base does not hold it (reaches): else it
+ * never tested that commit. `unread` when git cannot list the commits while the store holds a red run elsewhere.
  * @returns {{ red: string[], unread: string|null }}
  */
 function redBefore(entries, { sha, cfg, git, checks = [] }) {
@@ -1324,25 +1338,28 @@ function redBefore(entries, { sha, cfg, git, checks = [] }) {
     g.kind === 'delta'
       ? deltaProofOn(cfg) && deltaCheck(entries, { sha: g.sha, cfg, git }).ok
       : latest([g], { sha: g.sha, kinds: [g.kind], commands: g.kind === 'full' ? full : quick, setupHash: setupHash(cfg?.gates), legacy: false, external }) !== null;
-  // A time that cannot be read is not later, so it clears nothing.
-  const later = (a, b) => {
-    const x = Date.parse(a);
-    if (!Number.isFinite(x)) return false;
-    const y = Date.parse(b);
-    return Number.isFinite(y) && x > y;
+  const reaches = (base, r) => {
+    if (!base) return true;
+    if (back.has(base)) return back.get(base) > back.get(r.sha);
+    // A base off the line (a track's tip): the red commit is in the change since it when it does not hold that commit.
+    const shared = quietGit(git, ['merge-base', base, r.sha])?.trim();
+    return !!shared && shared !== r.sha;
+  };
+  // A merge records its own gate as the base check, without a base: then the base of that quick run, on the merge commit
+  // or (`skipped`) on the track tip it was reused from.
+  const baseOf = (c) => {
+    if (c.gate_base) return c.gate_base;
+    const ran = [c.tip, c.skipped ? quietGit(git, ['rev-parse', '-q', '--verify', `${c.tip}^2`])?.trim() : null];
+    return entries.filter((g) => isObject(g) && g.kind === 'quick' && g.ok === true && g.base && ran.includes(g.sha)).at(-1)?.base;
   };
   const checkedAfter = (r, at) =>
-    checks.some(
-      (c) =>
-        (back.get(c.tip) < at || (c.tip === r.sha && later(c.at, r.time))) &&
-        (!c.gate_base || back.get(c.gate_base) > at) &&
-        quick.every((q) => Array.isArray(c.commands) && c.commands.includes(q)),
-    );
+    checks.some((c) => (back.get(c.tip) < at || (c.tip === r.sha && later(c.at, r.time))) && ranQuick(c, quick) && reaches(baseOf(c), r));
   const covered = (r, at) =>
     (r.kind === 'quick' && checkedAfter(r, at)) ||
     entries.some((g, n) => {
       if (!isObject(g) || g.ok !== true || !back.has(g.sha)) return false;
       if (back.get(g.sha) > at || (back.get(g.sha) === at && n < entries.indexOf(r))) return false;
+      if (g.kind === 'quick' && !reaches(g.base, r)) return false;
       if (r.kind !== 'delta' && clearsRed(g, r)) return true;
       return (g.kind === 'full' || g.kind === 'delta' || (g.kind === 'quick' && r.kind === 'quick')) && proves(g);
     });
@@ -1576,12 +1593,14 @@ const clearsRed = (g, r) =>
  * clean green run of the same kind that ran all the red one's commands clears it (a rerun after a flake). PUSH-RED-1: an
  * entry with `ran: false` is a gate that never ran (receive's deferral), so it is neither red nor green, and
  * so is a quick run stopped only by its time budget (stoppedOnly); `after` is the entry that proves the tip green, and only what
- * came after it counts. Pure.
+ * came after it counts. A later green base check (`checks`, greenChecks) on `sha` that ran every command of `quick` clears
+ * a red quick run, as in redBefore: a rerun after a flake is recorded there alone.
  */
-function redRuns(entries, sha, after = null) {
+function redRuns(entries, sha, after = null, { checks = [], quick = [] } = {}) {
   const list = entries ?? [];
   const here = list.slice(after ? list.indexOf(after) + 1 : 0).filter((e) => isObject(e) && !!sha && e.sha === sha && e.ran !== false);
-  const red = here.filter((r, i) => r.ok !== true && !stoppedOnly(r) && !here.slice(i + 1).some((g) => clearsRed(g, r)));
+  const rechecked = (r) => r.kind === 'quick' && checks.some((c) => c.tip === sha && later(c.at, r.time) && ranQuick(c, quick));
+  const red = here.filter((r, i) => r.ok !== true && !stoppedOnly(r) && !here.slice(i + 1).some((g) => clearsRed(g, r)) && !rechecked(r));
   return [...new Set(red.map((r) => `${RED_WORDS[r.kind] ?? 'a recorded run'} on ${String(sha).slice(0, 7)} is red`))];
 }
 
@@ -1638,7 +1657,7 @@ function ciProof({ sha, cfg, gh, git = null }) {
  * it too (dp1 r1 #10), without `gh`, so they never ask GitHub.
  * PUSH-HOLDS-CUT-1: "missing" only says that nothing proves the tip. `redSignals` (words; left out when empty) are the red
  * runs known on it all the same (redRuns, ciRed), and `unread` names what could not be read, so a reader that lets a
- * missing proof pass can still stop on them (lib/pushBatch.js pushHolds and guardQuestion). PUSH-RED-1: also on "off" (no
+ * missing proof pass can still stop on them (lib/pushBatch.js pushHolds). PUSH-RED-1: also on "off" (no
  * full gate set up), and on a "green" local proof the red runs recorded after it. PUSH-HOLDS-CUT-2: also the red runs on
  * a commit before the tip that no later green run covers (redBefore), except when a run or CI on the tip itself proves it.
  * @param {{ folder: string, sha: string, cfg: object, git?: ((args: string[]) => string|null) | null,
@@ -1655,7 +1674,9 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
   try {
     const entries = readStore(storeFile(folder)).entries;
     const v = verdictFor(entries, { sha, cfg });
-    const openBefore = () => redBefore(entries, { sha, cfg, git, checks: greenChecks(folder) });
+    const checks = greenChecks(folder);
+    const openBefore = () => redBefore(entries, { sha, cfg, git, checks });
+    const redHere = (after = null) => redRuns(entries, sha, after, { checks, quick: gateCommands(cfg?.gates?.quick) });
     const known = (red, unread = null) => ({ ...(red.length ? { redSignals: red } : {}), ...(unread ? { unread } : {}) });
     if (v !== 'missing') {
       // rf1: what the full run on the tip says beyond its verdict. Green after a file rerun (lib/trackFlaky.js): the
@@ -1699,7 +1720,7 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
         ciWhy: v === 'red' && ci ? ci.why : null,
         ...(flaky.length ? { flaky } : {}),
         ...(failing.length ? { failing } : {}),
-        ...(v === 'red' ? {} : known([...redRuns(entries, sha, e), ...before.red, ...(ci?.red ?? [])], before.unread ?? (ci?.unread ? 'the CI runs' : null))),
+        ...(v === 'red' ? {} : known([...redHere(e), ...before.red, ...(ci?.red ?? [])], before.unread ?? (ci?.unread ? 'the CI runs' : null))),
       };
     }
     const d = git && deltaProofOn(cfg) ? deltaCheck(entries, { sha, cfg, git }) : null;
@@ -1716,7 +1737,7 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
         // RP-1: the newest full run is red, its failing files are known and the change since touches every one of
         // them with tests and docs only: a green delta run on the tip repairs it, no second full run.
         ...(d?.ready && d.readyRed?.length ? { repairable: { base: d.ready, files: d.readyRed } } : {}),
-        ...known([...redRuns(entries, sha), ...before.red, ...(ci?.red ?? [])], before.unread ?? (ci?.unread ? 'the CI runs' : null)),
+        ...known([...redHere(), ...before.red, ...(ci?.red ?? [])], before.unread ?? (ci?.unread ? 'the CI runs' : null)),
       };
       if (!ci) return none;
       if (!ci.ok) return { ...none, ciWhy: ci.why };
@@ -1736,7 +1757,7 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
     return {
       verdict: 'green',
       proof: 'delta',
-      ...known([...redRuns(entries, sha, run), ...before.red], before.unread),
+      ...known([...redHere(run), ...before.red], before.unread),
       base: d.base,
       tests: d.tests,
       text: d.docsOnly

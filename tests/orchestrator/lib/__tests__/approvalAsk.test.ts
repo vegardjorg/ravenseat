@@ -1698,12 +1698,12 @@ describe('pushBatch ownerQuestion (push.ownerAsk)', () => {
     expect(PB.ownerQuestion({ cfg: {}, batch: null, base: 'main', tip: '1234567890' })).toMatch(/main at 1234567 .*could not count/);
     expect(PB.ownerQuestion({ cfg: {}, batch: { ...batch, firstParent: 0, taskCount: 0, tasks: [] }, base: 'main' })).toBeNull();
   });
-  it('threshold mode and ownerAsk false: no question', () => {
+  it('threshold mode: no question; a retired ownerAsk false is ignored', () => {
     expect(PB.ownerQuestion({ cfg: { push: { mode: 'threshold' } }, batch, base: 'main' })).toBeNull();
-    expect(PB.ownerQuestion({ cfg: { push: { ownerAsk: false } }, batch, base: 'main' })).toBeNull();
+    expect(PB.ownerQuestion({ cfg: { push: { ownerAsk: false } }, batch, base: 'main' })).toMatch(/^push\.mode is owner/);
   });
-  it('setupProblems names a wrong ownerAsk', () => {
-    expect(PB.setupProblems({ ownerAsk: 'yes' })).toContain('push.ownerAsk must be true or false');
+  it('setupProblems ignores a retired ownerAsk', () => {
+    expect(PB.setupProblems({ ownerAsk: 'yes' })).toEqual([]);
     expect(PB.setupProblems({ ownerAsk: false })).toEqual([]);
   });
 });

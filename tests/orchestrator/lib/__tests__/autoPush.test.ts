@@ -97,6 +97,11 @@ describe('heldExternal: which own commits hold the push', () => {
     expect(AP.heldExternal(line('own2', 'm1', 'own1'), seen(['m1', 'green']))).toEqual({ held: 1, why: 'on-top' });
     expect(AP.heldExternal(line('wire', 'own1'), seen())).toEqual({ held: 1, why: 'on-top' });
     expect(AP.heldExternal(line('own3', 'm2', 'own2', 'm1'), seen(['m1', 'green']))).toEqual({ held: 2, why: 'on-top' });
+    // With the config: the base gate off says so, on changes nothing, and nothing held needs no reason.
+    const off = { baseGate: { enabled: false }, gates: { quick: ['npm t'] } };
+    expect(AP.heldExternal(line('own1', 'm1'), seen(), off)).toEqual({ held: 1, why: 'gate-off' });
+    expect(AP.heldExternal(line('own1', 'm1'), seen(), { gates: { quick: ['npm t'] } })).toEqual({ held: 1, why: 'on-top' });
+    expect(AP.heldExternal(line('m1'), seen(), off)).toEqual({ held: 0, why: null });
   });
 
   it('only the green of a queue merge counts, and only its newest result', () => {

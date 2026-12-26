@@ -1144,6 +1144,28 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
     ];
     for (const [name, checks] of weak) expect(proof([red], git, cfg, checks).redSignals, name).toEqual(words);
     expect(proof([full({ exit: 1 })], git, cfg, [check()]).redSignals).toHaveLength(1);
+    // On the tip itself too: a flaky quick gate that was green on the rerun is recorded there alone.
+    const flaked = quick({ sha: B, exit: 1 });
+    expect(proof([flaked], git, cfg, [check()]).redSignals).toBeUndefined();
+    for (const c of [check({ status: 'red' }), check({ tip: M }), check({ commands: ['old'] }), check({ at: '2000-01-01T00:00:00.000Z' }), check({ at: 'garbage' })])
+      expect(proof([flaked], git, cfg, [c]).redSignals, JSON.stringify(c)).toEqual(['the quick gate run on bbbbbbb is red']);
+    // A quick run narrowed to the change since a base never tested a commit that base holds.
+    const T9 = '9'.repeat(40);
+    const forked = (at: string | null) => (a: string[]) => (a[0] === 'merge-base' ? at : a[0] === 'rev-parse' && a.at(-1) === `${B}^2` ? T9 : git(a));
+    expect(quick({ base: M })).toMatchObject({ base: M });
+    expect(quick()).not.toHaveProperty('base');
+    expect(proof([red, quick({ sha: B, base: M })], git).redSignals).toEqual(words);
+    expect(proof([red, quick({ sha: B, base: A })], git).redSignals).toBeUndefined();
+    // A base off the line, as a track's tip: git says whether it holds the red commit; no answer clears nothing.
+    expect(proof([red, quick({ sha: B, base: T9 })], forked(A)).redSignals).toBeUndefined();
+    for (const at of [M, null]) expect(proof([red, quick({ sha: B, base: T9 })], forked(at)).redSignals).toEqual(words);
+    // The base check a merge records from its own quick run has no base of its own: that run's counts, also a reused one's.
+    const settled = check({ gate_base: undefined });
+    const reused = check({ gate_base: undefined, skipped: 'the same tree' });
+    expect(proof([red, quick({ sha: B, base: M })], git, cfg, [settled]).redSignals).toEqual(words);
+    expect(proof([red, quick({ sha: T9, base: M })], forked(null), cfg, [reused]).redSignals).toEqual(words);
+    expect(proof([red, quick({ sha: T9, base: A })], forked(null), cfg, [reused]).redSignals).toBeUndefined();
+    expect(proof([red, quick({ sha: T9 })], forked(null), cfg, [reused]).redSignals).toBeUndefined();
     // Only the commits the remote base does not have (git knows the ref here; above it does not, so the whole line counts).
     const sending = (list: string[] | null) => (args: string[]) => {
       if (args[0] === 'rev-parse') return args.at(-1) === 'refs/remotes/up/trunk' ? A : null;
@@ -1407,11 +1429,12 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
       expect(new Set(said).size, said.join(' | ')).toBe(1);
       return said[0];
     };
-    const CLEARS = ' (cleared by a green run of the same kind, or a green full or delta run, on the tip)';
+    const CLEARS = (words: string) =>
+      `${words} (cleared by a green run of the same kind, or a green full or delta run, on the tip${words.startsWith('the quick gate') ? '; ravenseat gates --quick in the main checkout is one' : ''})`;
     for (const [name, entries, gh, words] of signals) {
       const p = proof(entries, gh);
       expect(p, name).toMatchObject({ verdict: 'missing', redSignals: [words] });
-      expect(holds(p), name).toBe(words + CLEARS);
+      expect(holds(p), name).toBe(CLEARS(words));
     }
     // No red signal: no run at all, a red run on another commit, one a rerun cleared, a CI run that was only skipped.
     // PUSH-HOLDS-CUT-2: the other commit is not one before the tip (git lists only B), else its red run would count.
@@ -1442,7 +1465,7 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
     const noFull = { ...cfg, gates: { quick: cfg.gates.quick, full: [] } };
     const local = proof([quick], none, noFull);
     expect(local).toMatchObject({ verdict: 'off', redSignals: ['the quick gate run on bbbbbbb is red'] });
-    expect(holds(local)).toBe(`the quick gate run on bbbbbbb is red${CLEARS}`);
+    expect(holds(local)).toBe(CLEARS('the quick gate run on bbbbbbb is red'));
     expect(proof([], ghWith([run(fail)]), noFull)).toMatchObject({ verdict: 'off', redSignals: ['the CI run CI on bbbbbbb is red'] });
     const darkOff = proof([], ghWith([], { code: 1 }), noFull);
     expect(darkOff).toMatchObject({ verdict: 'off', unread: 'the CI runs' });
