@@ -379,15 +379,18 @@ function forgetQuiet(folder, { file = null, session = null } = {}) {
 
 // ---- The decide-list reminder (REMIND-HOOK, REMIND-LIB) -----------------------------------------------------------
 // Why: hook-context.mjs (every main-session turn) and hook-after-compact.mjs (after a compaction) both give the owner
-// reminder "N waiting on you: <ids>, I recommend: <first recommendation>". It lived as two copies (one inlined in the
-// after-compact hook), so the two lines could drift; now both hooks call decideLine and inTrackSession here.
+// reminder "N waiting on you: <ids>" with one recommendation per named id (decideText). It lived as two copies (one
+// inlined in the after-compact hook), so the two lines could drift; now both hooks call decideLine and inTrackSession here.
 // The list is the one `ravenseat decide` shows (cli/decide.mjs currentInbox: queueBoard.board's inbox on the queue with
 // done focus stages taken out, sorted by lib/queueDecisions.js, most impact first), without the git and transcript
 // inputs (branch state, silent or spinning tracks, a red base): those cost a git call per turn, and decide shows them.
-// Friction: one line only while something waits; it stops nothing. Tested in lib/__tests__/ownerWait.test.ts (the
+// Friction: a few lines only while something waits; it stops nothing. Tested in lib/__tests__/ownerWait.test.ts (the
 // line) and lib/__tests__/contextGuard.test.ts (through hook-context.mjs).
 const DECIDE_MAX_IDS = 5;
 const DECIDE_MAX_RECOMMENDATION = 60;
+const DECIDE_MIN_RECOMMENDATION = 20;
+/** The whole reminder; contextGuard.js AFTER_COMPACT_CAPS.decide leaves a longer one out (a test keeps them equal). */
+const DECIDE_MAX_CHARS = 400;
 
 // AUD-B5-3 (audit Bolk 5, 9a/9c): building the board costs about 75 cold modules (178-249 ms) on every owner message,
 // mostly to find that the waiting set did not change. With `quiet` and a `stamp` (queue.json mtimeMs and size), the
@@ -474,7 +477,7 @@ function decideLine(queue, { reminder = 'ladder', now = Date.now(), quiet = null
 }
 
 /**
- * Builds the decide list: the set the quiet rule remembers (the ids, plus the shown recommendation) and the line, null
+ * Builds the decide list: the set the quiet rule remembers (the ids and their recommendations) and the reminder, null
  * when nothing waits. Throws on a broken queue (decideLine fails open).
  */
 function decideBuild(queue, now) {
@@ -488,18 +491,47 @@ function decideBuild(queue, now) {
   // HOOK-PERF-INBOX-1: only the inbox, not every card of the board (equal to board(shown, { now }).inbox).
   const inbox = require('./queueBoard.js').inboxOnly(shown, { now });
   const items = require('./queueDecisions.js').decisions(inbox);
-  const ids = items.map((x) => x.id);
-  const first = items[0];
-  let rec = String(first?.recommendation ?? first?.options?.find((o) => o.recommended)?.label ?? '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (rec.length > DECIDE_MAX_RECOMMENDATION) rec = `${rec.slice(0, DECIDE_MAX_RECOMMENDATION - 1)}…`;
-  // TOKEN-17: the shown recommendation is part of the remembered set, so a changed recommendation gives the line
-  // again even when the ids are the same.
-  const set = rec ? [...ids, `rec:${rec}`] : ids;
-  if (!items.length) return { set, line: null };
-  const more = ids.length > DECIDE_MAX_IDS ? ` +${ids.length - DECIDE_MAX_IDS} more` : '';
-  return { set, line: `${ids.length} waiting on you: ${ids.slice(0, DECIDE_MAX_IDS).join(', ')}${more}` + (rec ? `, I recommend: ${rec}` : '') };
+  const rows = items.map((x) => {
+    const id = String(x.id);
+    const rec = oneLine(x.recommendation ?? x.options?.find((o) => o.recommended)?.label);
+    return {
+      id,
+      rec: cut(rec, DECIDE_MAX_RECOMMENDATION),
+      whole: rec.length <= DECIDE_MAX_RECOMMENDATION,
+      // A line queued in away mode is answered on its own (the same rule as cli/decide.mjs bulkPlan).
+      away: /^ask-\d+$/.test(id) || (x.options ?? []).some((o) => String(o.label ?? '').trim().startsWith('Run it')),
+    };
+  });
+  // TOKEN-17: the recommendations are part of the remembered set, so a changed recommendation gives the reminder again
+  // even when the ids are the same.
+  const set = [...rows.map((r) => r.id), ...rows.filter((r) => r.rec).map((r) => `rec:${r.id}:${r.rec}`)];
+  return { set, line: rows.length ? decideText(rows) : null };
+}
+
+/**
+ * The reminder (SLOT-COUNT-1): "N waiting on you: <ids>, answer by id", then `  - <id>: Recommend: <X>` per named id, or
+ * `no recommendation`. No numbers: `ravenseat decide` also reads silent tracks, aging and Seen marks (decideBuild does
+ * not), so a position here can be another item there. "as recommended" is offered only when it covers just what is
+ * shown: every waiting item named, each recommendation whole, and none a line queued in away mode.
+ * At most DECIDE_MAX_CHARS: long recommendations are cut to share the room, and when each would get less than
+ * DECIDE_MIN_RECOMMENDATION fewer ids are named (the rest is "+k more"), never an id without its item.
+ * @param {{ id: string, rec: string, whole: boolean, away: boolean }[]} rows
+ */
+function decideText(rows) {
+  const build = (n, width) => {
+    const named = rows.slice(0, n);
+    const more = rows.length > n ? ` +${rows.length - n} more` : '';
+    const bulk = !more && rows.every((r) => r.rec && r.whole && r.rec.length <= width && !r.away);
+    const how = bulk ? ', I recommend "as recommended", or answer by id' : ', answer by id';
+    const items = named.map((r) => `  - ${r.id}: ${r.rec ? `Recommend: ${cut(r.rec, width)}` : 'no recommendation'}`);
+    return [`${rows.length} waiting on you: ${named.map((r) => r.id).join(', ')}${more}${how}`, ...items].join('\n');
+  };
+  for (let n = Math.min(rows.length, DECIDE_MAX_IDS); n > 0; n--)
+    for (let width = DECIDE_MAX_RECOMMENDATION; width >= DECIDE_MIN_RECOMMENDATION; width--) {
+      const text = build(n, width);
+      if (text.length <= DECIDE_MAX_CHARS) return text;
+    }
+  return `${rows.length} waiting on you: see ravenseat decide`; // not even one id fits (a very long one)
 }
 
 /**

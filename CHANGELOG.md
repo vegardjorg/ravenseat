@@ -15,6 +15,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The docs now match the product on what setup commits, what a merge status means, what happens when a guard fails, `guards prove`, screenshots, and the Linear and Jira plugins.
 - A PowerShell line that only reads, keeps a value in a variable and shows it in a string no longer asks for your approval.
 - The session that runs the queue keeps its role, and gets the full resume text, when it is compacted after a pause of more than 2 hours.
+- Fill no longer warns about low parallelism when merges take the remaining slots, says a full queue in one line, and the owner reminder gives a recommendation for each question it names.
 
 ### Changed
 - Push-check shows what the secret check found (file, line, rule) before you push, and your one "push" now carries through a held secret check and through agent reports in the chat; a held secret check still passes only on your own answer that it is a false alarm.

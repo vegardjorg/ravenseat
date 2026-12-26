@@ -73,10 +73,7 @@ export function roundHintLines({ queue, printed = null, now = Date.now() }) {
     const out = [];
     const done = [];
     if (LH().hasChangeLines(printed)) done.push('memory');
-    if (slotsFullNow(queue)) {
-      out.push(...LH().fullLines(L.spaceUse(queue).limits.maxConcurrent));
-      done.push('maxConcurrent');
-    }
+    if (slotsFullNow(queue)) out.push(...LH().fullLines(L.spaceUse(queue).limits.maxConcurrent));
     const from = now - LH().DEFAULTS.windowMin * 60_000;
     // AUD-B1-4: the hint counts only rows inside the window (lib/limitHint.js lastInWindow), so no margin: the current
     // file is read from its end back to the window's start, not whole (about 90 ms per fill on a 7 MB log).
