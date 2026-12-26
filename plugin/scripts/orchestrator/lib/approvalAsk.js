@@ -1,5 +1,5 @@
 // =============================================================
-// approvalAsk.js: the main session's overrides get Claude Code's own permission dialog (approvals.ask, push.ownerAsk).
+// approvalAsk.js: the main session's overrides get Claude Code's own permission dialog (approvals.ask, push.mode owner).
 // Rules: override-flag (merge --allow-*/--force*), override-weaken (--i-understand), override-by-owner (--by owner or
 // theBoard, --set-by owner), override-owner-command (surface/owner-log accept, helpers approve, decide
 // --apply-recommended), override-board-api, override-board-key, override-unread, override-control-file, outbound-github,

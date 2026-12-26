@@ -74,7 +74,7 @@
       "type": "object",
       "properties": {
         "ask": {
-          "description": "Ask before the main session overrides. Off by default. On: Claude Code asks you before the main session merges with --allow-* or --force*, passes --i-understand or --by owner, accepts the git surface, an owner row or a helper, calls the board's API or writes a control file directly; in dontAsk and bypassPermissions it is denied instead (run the command yourself in your terminal). Either way the queue's agents are denied all of these, the main session's own GitHub writes (gh, and the --post of issues report, pr and release-notes) ask, and an owner-mode push asks (push.ownerAsk). Off, your yes in the chat is your word: add --owner-said \"<your chat line>\" to a --by owner command and the change log keeps the line that confirmed it, for troubleshooting later; without it nothing is refused.",
+          "description": "Ask before the main session overrides. Off by default. On: Claude Code asks you before the main session merges with --allow-* or --force*, passes --i-understand or --by owner, accepts the git surface, an owner row or a helper, calls the board's API or writes a control file directly; in dontAsk and bypassPermissions it is denied instead (run the command yourself in your terminal). Either way the queue's agents are denied all of these, the main session's own GitHub writes (gh, and the --post of issues report, pr and release-notes) ask, and an owner-mode push asks. Off, your yes in the chat is your word: add --owner-said \"<your chat line>\" to a --by owner command and the change log keeps the line that confirmed it, for troubleshooting later; without it nothing is refused.",
           "default": false,
           "type": "boolean"
         },
@@ -2417,7 +2417,7 @@
           "type": "array"
         },
         "chatWord": {
-          "description": "Your \"push\" in the chat is the push approval. On: with push.ownerAsk, a push of the base goes without the question when your newest chat line with the word \"push\" is under 24 h old and not spent, and the orchestrator names every later line of yours on the push as read and no stop; it also covers the CI fix re-pushes while CI on a tip it pushed is red or pending, and is spent once CI is green there. Whether the line means push now (a condition, a \"no\", a delay) is the orchestrator model's call before it pushes, not the guard's. The CI re-push cover outlasts your newer lines, so the model decides on them too (a stop line holds the re-pushes). Off: every push asks again.",
+          "description": "Your \"push\" or yes in the chat is the push approval. On: with push mode owner, a push of the base goes without the question when your newest chat line with the word \"push\" is under 24 h old and not spent, and the orchestrator names every later line of yours on the push as read and no stop; it also covers the CI fix re-pushes while CI on a tip it pushed is red or pending, and is spent once CI is green there. A plain yes right after one question that names the push counts too, once and for that commit. Whether the line means push now (a condition, a \"no\", a delay) is the orchestrator model's call before it pushes, not the guard's. The CI re-push cover outlasts your newer lines, so the model decides on them too (a stop line holds the re-pushes). Off: every push asks again.",
           "default": true,
           "type": "boolean"
         },
@@ -2460,9 +2460,8 @@
           "type": "boolean"
         },
         "fullGateAsk": {
-          "description": "Ask on push without a green full gate. A plain push of the base asks first when no green full gate is recorded on the tip (or it is red). With push mode per-merge a missing one asks only when another check is red or cannot be read, unless a pre-push run is required. Off: no such question; the red base and the batch count still ask. gateEvidence.mode off also stops it.",
-          "default": true,
-          "type": "boolean"
+          "description": "Retired: ignored, now always a red full gate holds a push; a missing one only when a pre-push run is required (push.prepush). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always a red full gate holds a push; a missing one only when a pre-push run is required (push.prepush). ravenseat settings prune removes it."
         },
         "heldLine": {
           "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
@@ -2482,7 +2481,7 @@
           "deprecationMessage": "Retired: ignored, now always none (the batch age no longer makes a batch ready). ravenseat settings prune removes it."
         },
         "minTasks": {
-          "description": "Batch ready at (tasks). The batch is ready at this many merged tasks. A push below it asks first. 0 = no lower limit.",
+          "description": "Batch ready at (tasks). The batch is ready at this many merged tasks. With push mode threshold a push below it asks first; with owner your word decides, and per-merge has no batch. 0 = no lower limit.",
           "default": 10,
           "type": "integer"
         },
@@ -2508,9 +2507,8 @@
           ]
         },
         "ownerAsk": {
-          "description": "Owner mode: every push asks. With push mode owner, every push of the base branch by the main session asks you first, also when the batch is ready. In dontAsk and bypassPermissions it is denied instead: push from your terminal. No effect in threshold mode.",
-          "default": true,
-          "type": "boolean"
+          "description": "Retired: ignored, now always on in push.mode owner, off in the other modes. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on in push.mode owner, off in the other modes. ravenseat settings prune removes it."
         },
         "pr": {
           "description": "Draft PR per batch. draft: `ravenseat pr` opens one draft pull request per batch from ravenseat/batch-<date>, after a preview and your yes. The branch must be in push.allowBranches. off: the command refuses.",
@@ -2551,9 +2549,8 @@
           ]
         },
         "verdictAsk": {
-          "description": "Ask on push while push-check says BLOCKED. A plain push of the base asks first (an agent is denied) when push-check says BLOCKED for the tip, or the guard cannot read its verdict. Off: no such question; the other push questions stay.",
-          "default": true,
-          "type": "boolean"
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
         },
         "warnTasks": {
           "description": "Retired: ignored, now always 50. ravenseat settings prune removes it.",

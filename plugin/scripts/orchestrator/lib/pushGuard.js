@@ -30,12 +30,12 @@
 //         secretScan) finds a possible secret in what the push sends: the question names file:line, never the value.
 //         The hook passes it in as context.secretQuestion; with the batch question both are asked in one dialog.
 //   ask   PCV (FR-20, FEEDBACK #81): the same plain push of baseBranch when push-check's verdict for the tip is BLOCKED
-//         or the guard cannot read one (context.pushVerdict, push.verdictAsk; the verdict comes from push-check's own
+//         or the guard cannot read one (context.pushVerdict; the verdict comes from push-check's own
 //         lib/pushBatch.js batchVerdict and lib/gateEvidence.js pushProof). An approval: a deny in dontAsk and
 //         bypassPermissions. Any agent that reaches such a push (agentGuard off or excepted) is denied instead.
 //   ask   a command that starts with one of config().deployCommands (after env prefixes), from an agent or the main
 //         session: a deploy is a deliberate step. A simple prefix match; empty list = off.
-//   ask   push.mode "owner" with push.ownerAsk (on): every plain push of baseBranch by the main session, with the tip
+//   ask   push.mode "owner": every plain push of baseBranch by the main session, with the tip
 //         and the merged tasks (context.ownerPushQuestion, lib/pushBatch.js ownerQuestion); a batch known to be empty
 //         does not ask. It is an approval: in dontAsk and bypassPermissions the hook turns it into a deny.
 //   ask   approvals.ask (on): the main session's overrides (merge --allow-* / --force*, --i-understand, --by owner,
@@ -2228,7 +2228,7 @@ function assess(command, context = {}) {
     if (reasons.length) findings.push({ decision: 'deny', rule: 'tracking', reason: reasons.join(' Also: ') });
   }
   // PCV (FR-20, FEEDBACK #81): push-check's verdict for the tip (context.pushVerdict, the hook's reading through
-  // push-check's own functions, push.verdictAsk). BLOCKED, or no verdict the guard could read, is an approval ask in the
+  // push-check's own functions). BLOCKED, or no verdict the guard could read, is an approval ask in the
   // main session (a deny in dontAsk and bypassPermissions, lib/approvalAsk.js forMode) and a deny for any agent that
   // reaches a base push (agentGuard off or excepted; a queue agent is denied every push above). Read only when nothing
   // is denied, so a forced push or a tracking deny costs no git call.
@@ -2253,7 +2253,7 @@ function assess(command, context = {}) {
   }
   // The secret precheck, the missing controls and the batch threshold: only for the orchestrator (no agent_type; tracks
   // never push) and only when nothing is denied. All the questions go in one dialog. In push mode "owner" the push asks
-  // every time (context.ownerPushQuestion, lib/pushBatch.js ownerQuestion, push.ownerAsk): an approval, so the
+  // every time (context.ownerPushQuestion, lib/pushBatch.js ownerQuestion): an approval, so the
   // permission mode rule applies to it (lib/approvalAsk.js forMode).
   // The main-session flag, not "no agent_type" (AUD-B3-1): `claude --agent x` is a main session with an agent_type.
   if (basePush && noDeny() && main) {

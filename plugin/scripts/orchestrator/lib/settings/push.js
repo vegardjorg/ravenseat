@@ -98,7 +98,8 @@ const ROWS = Object.freeze([
       changes: MODE_CHANGES,
     }),
   row('push.minTasks', 'push', 'integer', 'Batch ready at (tasks)',
-    'The batch is ready at this many merged tasks. A push below it asks first. 0 = no lower limit.'),
+    'The batch is ready at this many merged tasks. With push mode threshold a push below it asks first; with owner your ' +
+    'word decides, and per-merge has no batch. 0 = no lower limit.'),
   // CI-PROOF-CADENCE-1 (lib/pushCheck.js). Friction: none; one display line in push-check and the pulse. It never pushes,
   // asks, changes an exit code or blocks, so a high value or 0 weakens no guard.
   row('push.proofNoteCommits', 'push', 'integer', 'Proof note above (unpushed commits)',
@@ -132,25 +133,15 @@ const ROWS = Object.freeze([
       changes: 'Pushes go out without the question even when there are no gates. Doctor will report it.',
       advise: adviseControlsWarning,
     }),
-  // Friction: one click per batch push, which in owner mode only happens on the owner's word anyway. On by default in
-  // owner mode by the owner's decision of 16.11.2026 (bolk 7): it makes "push only on my word" a rule instead of an
-  // instruction a compacted session can lose. No effect in threshold mode.
-  row('push.ownerAsk', 'push', 'onoff', 'Owner mode: every push asks',
-    'With push mode owner, every push of the base branch by the main session asks you first, also when the batch is ' +
-    'ready. In dontAsk and bypassPermissions it is denied instead: push from your terminal. No effect in threshold mode.', {
-      weakens: offWeakens,
-      protects: 'A push you did not ask for, and the CI runs and deploys it starts, in the mode where only you decide.',
-      whyNot: 'Without the question "only on your word" is an instruction: a ready batch with a green gate goes out unasked.',
-      changes: 'In owner mode a ready batch is pushed without a question when the orchestrator decides to. Doctor will report it.',
-    }),
   // PUSH-CHAT-1 (owner 16.12, "Push in chat, yes"; lib/pushBatch.js chatWordCheck). Friction removed: 21 of 55 dialogs
-  // 10.12-16.12 were the push.ownerAsk question right after the owner wrote "push". A hidden row, on by default by the
+  // 10.12-16.12 were the owner-mode question right after the owner wrote "push". A hidden row, on by default by the
   // owner's word; off is today's stricter behaviour (every push asks), so on is the owner's default, not a weakening.
-  row('push.chatWord', 'push', 'onoff', 'Your "push" in the chat is the push approval',
-    'On: with push.ownerAsk, a push of the base goes without the question when your newest chat line with the word ' +
+  row('push.chatWord', 'push', 'onoff', 'Your "push" or yes in the chat is the push approval',
+    'On: with push mode owner, a push of the base goes without the question when your newest chat line with the word ' +
     '"push" is under 24 h old and not spent, and the orchestrator names every later line of yours on the push as read ' +
     'and no stop; it also covers the CI fix re-pushes while CI on a tip it pushed is red or ' +
-    'pending, and is spent once CI is green there. Whether the line means push now (a condition, a "no", a delay) is ' +
+    'pending, and is spent once CI is green there. A plain yes right after one question that names the push counts too, ' +
+    'once and for that commit. Whether the line means push now (a condition, a "no", a delay) is ' +
     "the orchestrator model's call before it pushes, not the guard's. The CI re-push cover outlasts your newer lines, so " +
     'the model decides on them too (a stop line holds the re-pushes). Off: every push asks again.'),
   // Friction: a deny (default) stops the main session's forced push, --all/--mirror, --tags and a delete of the base
@@ -178,30 +169,6 @@ const ROWS = Object.freeze([
       protects: 'A forced push or a push of another branch written in a form the push guard cannot read.',
       whyNot: 'The other push rules only see what they can read; such a line could do anything they would stop.',
       changes: 'The main session runs these lines without a question. Doctor will report it.',
-    }),
-  // Friction: one question per plain push of the base until `ravenseat gates --full` ran green on the tip. Default on:
-  // the full gate is what CI would run, and a push without it is where a red CI costs the most. false drops only this
-  // question (lib/pushBatch.js fullGateAskOn); gateEvidence.mode off already makes the full gate not required.
-  row('push.fullGateAsk', 'push', 'onoff', 'Ask on push without a green full gate',
-    'A plain push of the base asks first when no green full gate is recorded on the tip (or it is red). With push mode ' +
-    'per-merge a missing one asks only when another check is red or cannot be read, unless a pre-push run is required. Off: no such ' +
-    'question; the red base and the batch count still ask. gateEvidence.mode off also stops it.', {
-      weakens: offWeakens,
-      protects: 'Pushing a tip the full gate never passed on, so CI is the first to find it red.',
-      whyNot: 'The quick gates are a subset: what only the full gate checks goes out unchecked.',
-      changes: 'Pushes go out without the full gate question. Doctor will report it.',
-    }),
-  // PCV (FR-20, FEEDBACK #81). Friction: one question per plain push of the base while push-check says BLOCKED for the
-  // tip (or the guard cannot read its verdict), and a deny for an agent that reaches such a push. Default on: push-check
-  // already says never push on BLOCKED, the guard only makes that hold at the push itself; in push mode owner the push
-  // asks anyway (push.ownerAsk), so the reason joins that dialog. A first push and an empty batch never ask.
-  row('push.verdictAsk', 'push', 'onoff', 'Ask on push while push-check says BLOCKED',
-    'A plain push of the base asks first (an agent is denied) when push-check says BLOCKED for the tip, or the guard ' +
-    'cannot read its verdict. Off: no such question; the other push questions stay.', {
-      weakens: offWeakens,
-      protects: 'A push that push-check has blocked (a red base or full gate, the remote ahead, commits outside the queue).',
-      whyNot: 'push-check is only read when someone runs it; a push right after a BLOCKED verdict would go out unasked.',
-      changes: 'Pushes go out without the push-check question. Doctor will report it.',
     }),
   // FR-19. Friction: it removes one: a named tag push from the main session was denied as a branch push, so the owner
   // had to run it with `!`. On: a tag whose commit is already on <remote>/<base> only names a commit the remote has, so

@@ -192,7 +192,7 @@ const gitReader = (root) => (args) => {
 /**
  * push-check's own blockers beyond the batch texts, in one place so push-check and the per-merge push cannot drift:
  * JAM-2's open CI red (lib/baseHealth.js ciPushBlockIn), the pre-push run (lib/prepushEvidence.js check, on the same
- * push proof) and PUSH-RED-1's known red runs and unreadable check records in mode per-merge (lib/pushBatch.js pushHolds).
+ * push proof) and PUSH-RED-1's known red runs and unreadable check records in every mode (lib/pushBatch.js pushHolds).
  * Reads files only. Used by push-check.mjs and localStops.
  * @returns {{ ciBlock: object|null, prepush: { blocked: boolean, text: string|null }, texts: string[] }}
  */

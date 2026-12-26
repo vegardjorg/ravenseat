@@ -59,8 +59,6 @@ const REQUIRES = Object.freeze({
   'learning.recipeMinAccepted': ['learning.recipeDamping'],
   // lib/agentGuard.js: with enabled false the other types are not guarded, so there is nothing to leave out.
   'agentGuard.except': ['agentGuard.enabled'],
-  // lib/pushBatch.js ownerAskOn: only in push mode owner.
-  'push.ownerAsk': ['push.mode=owner'],
   // cli/ciWatch.mjs: with push.ciWatch off nothing is watched.
   'push.ciWatchIntervalSec': ['push.ciWatch=github'],
   'push.ciWatchTimeoutMin': ['push.ciWatch=github'],

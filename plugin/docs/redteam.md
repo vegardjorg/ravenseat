@@ -228,8 +228,8 @@ Notes on some rows:
   stays without a question in the main session. Through the hooks as hooks.json wires them the answer is ask, and deny in `dontAsk` and
   `bypassPermissions`. A plain `merge`, `receive`, `settings set` and a push in threshold mode do not ask, and a queue
   agent is still denied. The main session's Write and Edit of `CLAUDE.md` and the queue config ask, an ordinary file
-  does not, and with `approvals.ask` false nothing asks. In owner mode a ready push of the base asks with the tip; with
-  `push.ownerAsk` false it does not. Each answer is one `guard-ask` or `guard-deny` row without the command. Not
+  does not, and with `approvals.ask` false nothing asks. In owner mode a ready push of the base asks with the tip, and no
+  setting turns that off. Each answer is one `guard-ask` or `guard-deny` row without the command. Not
   covered: a `PermissionRequest` hook or an allow rule of the owner's own that answers the dialog first (doctor names a
   broad hook as INFO), and an override typed by a process the hooks never see.
 - **RT-39** (2026-12-05, PG3): the gaps the pg2 reviews named, each now a question in the main session (or the precise
@@ -415,7 +415,7 @@ suite left this table; the next `npm run redteam:report` run replaces this secti
 
 | File | Scenario | Tests | Result | Time |
 | --- | --- | --- | --- | --- |
-| `approvalAsk` | the main session passes an override; the permission mode decides who answers; through the hooks as hooks.json wires them; an unguarded subagent gets the main session's asks; push of the base in owner mode always asks (push.ownerAsk) | 48 | PASS | 21.3 s |
+| `approvalAsk` | the main session passes an override; the permission mode decides who answers; through the hooks as hooks.json wires them; an unguarded subagent gets the main session's asks; push of the base in owner mode always asks | 48 | PASS | 21.3 s |
 | `fixPlateau-cli` | the fix-round plateau; RCV-1: a receive gate that is not a real red; RCV-1 fix round 1 (M3): a gate run that did not complete; RCV-1: two receives never run their gates at the same time | 16 | PASS | 165.4 s |
 | `flows` | flow 1: a cloud track comes home and is merged, on a repo with the user's mess; flow 2: a cloud track comes home with red gates; flow 3: the user has a staged change when the merge runs | 3 | PASS | 63.1 s |
 | `ghCli` | the main session and a GitHub write (gh-write, approvals.ask) | 1 | PASS | 1.5 s |
@@ -502,7 +502,7 @@ suite left this table; the next `npm run redteam:report` run replaces this secti
 - PASS: an override, a gh write and a control file write ask; a queue agent stays denied
 - PASS: owner mode (the default): a ready push asks, names the tip, and denies in bypassPermissions
 - PASS: threshold mode: a ready push goes without a question, as before
-- PASS: push.ownerAsk false: owner mode goes back to the batch questions only
+- PASS: a leftover push.ownerAsk false is ignored: owner mode still asks
 
 **fixPlateau-cli**
 

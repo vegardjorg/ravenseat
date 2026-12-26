@@ -20,16 +20,17 @@
 //
 // The verdict (batchVerdict):
 //   NOTHING  nothing to push.
-//   BLOCKED  the base is red at the tip (base-health.json), the full gate has no green, clean run recorded on exactly
-//            the tip (`fullGate`, the gate evidence store, lib/gateEvidence.js pushProof; only when gates.full has
-//            commands; DP-1: a delta proof on the tip counts as green, and its words go along as `proofText`), or
-//            push-check's own checks fail (external commits, or the remote has commits the base does not). Never push.
+//   BLOCKED  the base is red at the tip (base-health.json), the full gate is red there (`fullGate`, the gate evidence
+//            store, lib/gateEvidence.js pushProof; DP-1: a delta proof on the tip counts as green), or a check in
+//            `blocked` fails: a red run or an unreadable record (pushHolds), external commits, or the remote has commits
+//            the base does not. A missing full gate blocks only when a pre-push run is required (missingGateIsFine).
+//            Never push.
 //   LARGE    merged tasks >= warnTasks (50, fixed since SETTINGS-CUT-B): the state only (a big batch makes a red CI
 //            harder to bisect), never a push suggestion (PUSH-WORD-ONLY-1). Never a block.
 //   READY    merged tasks >= minTasks (0 = no lower limit).
 //   NOT_YET  below minTasks ("4 of 10").
 //
-// Owner mode (push.mode "owner", push.ownerAsk on): ownerQuestion is the question the push guard asks before every
+// Owner mode (push.mode "owner", the default): ownerQuestion is the question the push guard asks before every
 // plain push of the base by the main session, whatever the verdict; null in threshold mode or for an empty batch.
 //
 // Pure except readBatch (the two git calls through an injected runner).
@@ -119,16 +120,15 @@ const count = (v, standard) => (Number.isInteger(v) && v >= 0 ? v : standard);
  * The push setup from the configuration, with the defaults for missing or invalid values (a wrong value never stops a
  * push; `ravenseat doctor` names it).
  * warnTasks is fixed at 50 since SETTINGS-CUT-B (push.warnTasks and push.maxAgeHours are retired settings).
- * PPM-1: only in mode per-merge the setup also has localGate (push.prepushRequired not off and push.prepush naming a
- * command): then a missing local full gate still blocks (batchVerdict); owner and threshold keep their three fields.
- * @returns {{ mode: 'owner'|'threshold'|'per-merge', minTasks: number, warnTasks: number, localGate?: boolean }}
+ * localGate: push.prepush names a command and push.prepushRequired is not off; then a missing full gate blocks
+ * (batchVerdict), in every mode.
+ * @returns {{ mode: 'owner'|'threshold'|'per-merge', minTasks: number, warnTasks: number, localGate: boolean }}
  */
 function pushSetup(cfg = {}) {
   const own = isObject(cfg?.push) ? cfg.push : {};
   const mode = MODES.includes(own.mode) ? own.mode : DEFAULTS.mode;
-  const setup = { mode, minTasks: count(own.minTasks, DEFAULTS.minTasks), warnTasks: DEFAULTS.warnTasks };
-  if (mode === 'per-merge') setup.localGate = own.prepushRequired !== false && typeof own.prepush === 'string' && own.prepush.trim() !== '';
-  return setup;
+  const localGate = own.prepushRequired !== false && typeof own.prepush === 'string' && own.prepush.trim() !== '';
+  return { mode, minTasks: count(own.minTasks, DEFAULTS.minTasks), warnTasks: DEFAULTS.warnTasks, localGate };
 }
 
 /**
@@ -142,7 +142,6 @@ function setupProblems(push) {
   if (push.mode !== undefined && !MODES.includes(push.mode)) out.push(`push.mode is "${push.mode}", expected owner, threshold or per-merge`);
   if (push.minTasks !== undefined && !(Number.isInteger(push.minTasks) && push.minTasks >= 0)) out.push('push.minTasks must be a whole number >= 0');
   if (push.proofNoteCommits !== undefined && !(Number.isInteger(push.proofNoteCommits) && push.proofNoteCommits >= 0)) out.push('push.proofNoteCommits must be a whole number >= 0');
-  if (push.ownerAsk !== undefined && typeof push.ownerAsk !== 'boolean') out.push('push.ownerAsk must be true or false');
   return out;
 }
 
@@ -374,17 +373,16 @@ function ciProofOn(cfg) {
 }
 
 /**
- * PPM-1: in mode per-merge remote CI runs the full suite, so a missing local full gate stops nothing, unless the setup
- * asks for a local gate (pushSetup localGate: push.prepushRequired with push.prepush set). Only a missing one: a red one
- * still does. The verdict and the guard's question share it (PUSH-HOLDS-CUT-1).
+ * A missing full gate stops nothing, in any mode, unless a pre-push run is required (pushSetup localGate): only red
+ * stops a push (PPM-1, PUSH-HOLDS-CUT-2). A red gate still does, and so do the red runs in pushHolds.
  */
-const missingGateIsFine = (setup, fullGate) => setup?.mode === 'per-merge' && setup.localGate !== true && fullGate === 'missing';
+const missingGateIsFine = (setup, fullGate) => setup?.localGate !== true && fullGate === 'missing';
 
 /**
  * PUSH-HOLDS-CUT-1: the first check record in the data folder that is there but cannot be read, or null: the evidence
  * store, its sealed list, a run file that list names (gateEvidence.js brokenSealed), the base health or the CI file. Its
- * readers take a broken record as an empty one, so a red run in it looks like a missing one: guardQuestion then keeps
- * the question for the missing gate. A record that does not exist is not broken, but a sealed run file that is gone is,
+ * readers take a broken record as an empty one, so a red run in it looks like a missing one: pushHolds then holds the
+ * push. A record that does not exist is not broken, but a sealed run file that is gone is,
  * and so are run files with no sealed list (PUSH-RED-1: a gate run killed between the two writes; no reader sees them).
  * Read once more after a short pause before it says so: a gate run that ends folds the run files into the store and
  * removes them one by one, so a reader in the middle sees a list whose files are gone.
@@ -424,18 +422,16 @@ function unreadState(folder, fsImpl = require('node:fs'), pause = () => require(
 const unreadText = (name) => `${name} could not be read, so a red check may be hidden`;
 
 /**
- * PUSH-RED-1: what holds a push in mode per-merge although no gate is required, as texts for batchVerdict's `blocked`: the
- * red runs known on the tip or before it (pushProof's redSignals), the newest base check red at another tip (which stops
- * the background push too), and a check record that could not be read. push-check and the background push get them through
- * cli/autoPush.mjs pushCheckBlocks, the board in queue-board/data/tracks.mjs. The push guard does not
- * take these, since BLOCKED there would be a new stop; it asks about the same facts (guardQuestion), but only when nothing
- * proves the tip: after a green proof a later red run holds here, while a hand push asks nothing. The other modes: none.
+ * PUSH-RED-1: what holds a push in every mode although no gate is required, as texts for batchVerdict's `blocked`: the
+ * red runs known on the tip or before it (pushProof's redSignals), the newest base check red at another tip, and a check
+ * record that could not be read. push-check and the background push get them through cli/autoPush.mjs pushCheckBlocks,
+ * the board in queue-board/data/tracks.mjs, the push guard in hook-push-guard.mjs tipState. A red base at another tip
+ * does not hold a tip with its own green proof, except in per-merge, where the background push waits for the base check.
  */
 function pushHolds({ cfg, folder, tip, proof = null }) {
-  if (pushSetup(cfg).mode !== 'per-merge') return [];
   const BH = require('./baseHealth.js');
   const base = BH.readState(require('node:path').join(folder, 'base-health.json'));
-  const redBase = base.current?.status === 'red' && BH.verdict(base, tip) !== 'red';
+  const redBase = base.current?.status === 'red' && BH.verdict(base, tip) !== 'red' && (proof?.verdict !== 'green' || pushSetup(cfg).mode === 'per-merge');
   const unread = unreadState(folder) ?? proof?.unread;
   return [
     ...(proof?.redSignals ?? []).map((s) => `${s} (cleared by a green run of the same kind, or a green full or delta run, on the tip)`),
@@ -446,7 +442,7 @@ function pushHolds({ cfg, folder, tip, proof = null }) {
 
 /**
  * The verdict for the batch.
- * PPM-1, mode per-merge: a missing full gate is not BLOCKED unless setup.localGate, and no minTasks (READY at once).
+ * A missing full gate is not BLOCKED unless setup.localGate. PPM-1, mode per-merge: no minTasks (READY at once).
  * @param {{ batch: ReturnType<typeof summarize>|null, setup: ReturnType<typeof pushSetup>, health?: 'green'|'red'|'unknown',
  *   fullGate?: 'green'|'red'|'missing'|'off', blocked?: string[] }} x  blocked = push-check's own failing
  *   checks, as texts; fullGate = the trusted full-gate verdict for the tip (lib/gateEvidence.js; 'off' = not required);
@@ -495,8 +491,10 @@ function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', bloc
  *   judged and the next free batch/ name it read from the remote (null: the placeholder; proofPush)
  * @returns {string|null}
  */
-function nextStep({ verdict, batch, setup, health = 'unknown', fullGate = 'off', blocked = [], deltaBase = null, cli = 'ravenseat', ciProof = false, now = Date.now(), remote = 'origin', base = 'main', tip = null, batchName = null, pushWord = false }) {
+function nextStep({ verdict, batch, setup, health = 'unknown', fullGate: gate = 'off', blocked = [], deltaBase = null, cli = 'ravenseat', ciProof = false, now = Date.now(), remote = 'origin', base = 'main', tip = null, batchName = null, pushWord = false }) {
   const v = verdict?.verdict;
+  // A missing full gate that blocks nothing needs no step.
+  const fullGate = missingGateIsFine(setup, gate) ? 'off' : gate;
   // PUSH-WORD-ONLY-1 (owner 17.12, "Only push on push. Dont recommend push."): without the owner's push word (pushWord,
   // ownerSaidPush) no step that is a push is printed: the CI proof push stays out (the verdict names the state), and
   // NOT YET gets no line. With the word, the steps are as before.
@@ -546,63 +544,28 @@ function openMergeHolds(queue) {
 const verdictWord = (v) => (v === 'NOT_YET' ? 'NOT YET' : v);
 
 /**
- * The push guard's question for a plain push of the base branch by the orchestrator: a reason for "ask", or null (no
- * question). Both modes: in owner mode the owner pushes, and a reminder dialog is cheap. Never deny: the owner can
- * always push. External commits are not asked about here (push-check handles them before a batch push). A missing or
- * red full gate on the tip (`fullGate`, lib/gateEvidence.js) asks too, with the hint to run it. `proofText` (DP-1,
- * lib/gateEvidence.js pushProof) is what a delta proof proved; a question asked anyway names it, so the owner sees that
- * the tip itself had no full run.
- * `deltaBase` (dp1 r1 #9): only the delta run is missing, so the hint names `gates --delta`.
- * PUSH-HOLDS-CUT-1: in mode per-merge a missing full gate asks nothing (missingGateIsFine), unless something red is known
- * all the same (`redSignals`, words: pushProof's, and the base recorded red at another tip) or `stateUnread`
- * (unreadState) names a check record that could not be read, since a red one may be in it. PUSH-RED-1: the same when no
- * full gate is set up ('off'), where the red or unread check is the whole question.
- * @param {{ batch: object|null, setup: object, health?: string, fullGate?: string, now?: number, proofText?: string|null,
- *   deltaBase?: string|null, ciProof?: boolean, redSignals?: string[], stateUnread?: string|null }} x
+ * The push guard's question about the batch size for a plain push of the base branch by the orchestrator: a reason for
+ * "ask", or null (no question). Only in mode threshold: in mode owner the owner's word decides (ownerQuestion), and
+ * per-merge has no batch size. A red or unreadable check is batchVerdict's BLOCKED, never asked about here. `proofText`
+ * (DP-1, lib/gateEvidence.js pushProof) is what a delta proof proved; the question names it, so the owner sees that the
+ * tip itself had no full run.
+ * @param {{ batch: object|null, setup: object, now?: number, proofText?: string|null }} x
  */
-function guardQuestion({ batch, setup, health = 'unknown', fullGate = 'off', fullGateAsk = true, now = Date.now(), proofText = null, deltaBase = null, ciProof = false, redSignals = [], stateUnread = null }) {
-  if (!batch || batch.firstParent === 0) return null;
-  if (health === 'red') return `base is red at ${String(batch.tip ?? '').slice(0, 7)}; push anyway?`;
-  // push.fullGateAsk false (fullGateAskOn): no question for a missing or red full gate; the red base and count stay.
-  const fine = missingGateIsFine(setup, fullGate);
-  // What is red or unread although the gate is only missing: it keeps the question in per-merge, and leads it.
-  const none = setup?.mode === 'per-merge' && fullGate === 'off';
-  const still = fine || none ? [...redSignals, ...(stateUnread ? [unreadText(stateUnread)] : [])] : [];
-  const gateText = fine && !still.length ? null : fullGateText(fullGate, batch.tip, deltaBase, null, ciProof);
-  const asks = fullGateAsk === false ? [] : [...still, ...(gateText ? [gateText] : [])];
-  if (asks.length) return `${asks.join('; ')}; push anyway?`;
-  if (setup.minTasks === 0) return null;
-  const v = batchVerdict({ batch, setup, health, now });
-  if (v.verdict !== 'NOT_YET') return null;
+function guardQuestion({ batch, setup, now = Date.now(), proofText = null }) {
+  if (setup.mode !== 'threshold' || batchVerdict({ batch, setup, now }).verdict !== 'NOT_YET') return null;
   return `${batch.taskCount} of ${setup.minTasks} merged tasks since the last push (${batch.firstParent} commit(s) on the first-parent line)${proofText ? `; ${proofText}` : ''}; push anyway?`;
 }
 
 /**
- * Does a plain push of the base branch ask when no green full gate is recorded on the tip (push.fullGateAsk, default
- * true)? Friction: one question per push until `ravenseat gates --full` ran on the tip. Off switch by the owner's request of
- * 02.12.2026: false drops only that question (a weakened guard); the red base and the batch count still ask, and
- * gateEvidence.mode off already makes the full gate not required (lib/gateEvidence.js verdictFor gives 'off').
+ * Does every push of the base branch by the main session need the owner's word (bolk 7, owner decision 16.11.2026)?
+ * Exactly in push mode "owner": the question makes that rule true instead of an instruction the model may lose in a
+ * compacted session. In mode "threshold" the orchestrator pushes a ready batch by itself.
  * @param {object} cfg the configuration
  */
-function fullGateAskOn(cfg = {}) {
-  const own = isObject(cfg?.push) ? cfg.push : {};
-  return own.fullGateAsk !== false;
-}
+const ownerAskOn = (cfg = {}) => pushSetup(cfg).mode === 'owner';
 
 /**
- * Does every push of the base branch by the main session ask (bolk 7, owner decision 16.11.2026)? Only in push mode
- * "owner", where the rule is "push only on the owner's word": the question makes that rule true instead of an
- * instruction the model may lose in a compacted session. push.ownerAsk false turns it off (a weakened guard). In mode
- * "threshold" the orchestrator pushes a ready batch by itself, as before.
- * @param {object} cfg the configuration
- */
-function ownerAskOn(cfg = {}) {
-  const own = isObject(cfg?.push) ? cfg.push : {};
-  return pushSetup(cfg).mode === 'owner' && own.ownerAsk !== false;
-}
-
-/**
- * The owner-mode question for a plain push of the base branch by the main session, or null: off, threshold mode, or a
+ * The owner-mode question for a plain push of the base branch by the main session, or null: another mode, or a
  * batch known to be empty (git would send nothing). A batch that could not be read (a first push, a git error) asks
  * with the tip alone: in owner mode the question is the rule, so it does not fail open.
  * @param {{ cfg: object, batch?: object|null, base: string, tip?: string|null }} x
@@ -615,7 +578,7 @@ function ownerQuestion({ cfg, batch = null, base, tip = null }) {
   const what = batch
     ? `${batch.taskCount} merged task(s)${ids.length ? ` (${ids.join(', ')}${batch.taskCount > ids.length ? ' ...' : ''})` : ''}, ${batch.firstParent} commit(s) on the first-parent line`
     : 'a batch the guard could not count (a first push?)';
-  return `push.mode is owner: ${base}${at ? ` at ${at}` : ''} goes to the remote only on your word, ${what}. Say yes only if you asked for this push (push.ownerAsk).`;
+  return `push.mode is owner: ${base}${at ? ` at ${at}` : ''} goes to the remote only on your word, ${what}. Say yes only if you asked for this push (push.mode).`;
 }
 
 /** The age, short (min / h / d). */
@@ -1978,7 +1941,6 @@ module.exports = {
   ownerAskOn,
   ownerQuestion,
   fullGateText,
-  fullGateAskOn,
   ageText,
   boardBatch,
   triggerBlock,

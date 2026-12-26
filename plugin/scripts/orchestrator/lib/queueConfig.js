@@ -204,7 +204,7 @@ const STANDARD = Object.freeze({
   // runs the whole CI, so pushes come in batches of MERGED TASKS (merges through ravenseat merge not yet on <remote>).
   // mode: "owner" = the orchestrator never pushes on its own, only on the owner's word; "threshold" = it may push by
   // itself when push-check says READY or LARGE (never BLOCKED). minTasks: the batch is ready at this many merged tasks
-  // (0 = no lower limit); a plain push below it gets a confirmation dialog in both modes. From 50 merged tasks
+  // (0 = no lower limit); a plain push below it asks first in mode "threshold" only. From 50 merged tasks
   // push-check says LARGE (a warning, never a block: a big batch makes a red CI harder to bisect; fixed since
   // SETTINGS-CUT-B, as are the held-push line and the one "Next:" line; the batch age no longer makes a batch ready).
   // ciWatch: "off" (default) or "github": the optional CI watch after a batch push
@@ -215,8 +215,6 @@ const STANDARD = Object.freeze({
   // secret scan runs on these too.
   // controlsWarning: a plain push asks when the project has no gates, and push-check names a missing CI config or gates
   // (lib/controls.js); false = neither.
-  // ownerAsk: in mode "owner" every plain push of baseBranch by the main session asks (lib/pushBatch.js ownerQuestion),
-  // a deny in the permission modes dontAsk and bypassPermissions; false = only the batch questions (a weakened guard).
   // pr (GH-4, cli/ghWrite.mjs): "draft" lets `ravenseat pr` open one draft pull request per batch from the branch
   // ravenseat/batch-<date> (which must be in allowBranches; the main session pushes it through the push guard as any
   // other branch). "off" = the command refuses. Off by default: it sends data out. A separate key, not a push.mode value,
@@ -224,7 +222,7 @@ const STANDARD = Object.freeze({
   // ciProof (DP-5, lib/gateEvidence.js pushProof): true lets a green CI run of every workflow in ciProofWorkflows on
   // exactly the tip count as the full gate in push-check and the push guard (one gh call, never a wait). Off by
   // default: it trusts the remote CI setup in place of the local full gate, so turning it on needs the confirmation.
-  // chatWord (PUSH-CHAT-1, owner 16.12, a hidden row): the owner's own "push" in the chat is the ownerAsk approval
+  // chatWord (PUSH-CHAT-1, owner 16.12, a hidden row): the owner's own "push" in the chat is mode "owner"'s approval
   // (lib/pushBatch.js chatWordCheck); after its first push it covers re-pushes until CI is green on a tip it pushed
   // (24 h at most); false = every push asks again.
   // prepush and prepushTimeoutSec (lib/prepushEvidence.js, `ravenseat prepush`): the short local command CI proof does not
@@ -232,7 +230,7 @@ const STANDARD = Object.freeze({
   // doctor knows them (B7-SETTINGS-PRUNE-PERMS, audit 2.7: they were named as unknown keys).
   // proofNoteCommits (lib/pushCheck.js): push-check and the pulse print one PROOF NOTE above this many unpushed commits with
   // no green full run or CI proof; it blocks nothing. 0 = off.
-  push: { mode: 'owner', minTasks: 10, proofNoteCommits: 100, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, ciRedBlocksMerge: false, controlsWarning: true, ownerAsk: true, chatWord: true, allowBranches: [], pr: 'off', irreversible: 'deny', unreadAsk: 'ask', fullGateAsk: true, verdictAsk: true, tagAsk: true, otherBranches: 'ask', ciProof: false, ciProofWorkflows: [], prepushRequired: true, prepush: null, prepushTimeoutSec: 600 },
+  push: { mode: 'owner', minTasks: 10, proofNoteCommits: 100, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, ciRedBlocksMerge: false, controlsWarning: true, chatWord: true, allowBranches: [], pr: 'off', irreversible: 'deny', unreadAsk: 'ask', tagAsk: true, otherBranches: 'ask', ciProof: false, ciProofWorkflows: [], prepushRequired: true, prepush: null, prepushTimeoutSec: 600 },
   // The branch that goes live (production). null = unknown. `ravenseat doctor` warns when it is the same as baseBranch: every
   // batch push would then go straight to production. Nothing else reads it yet.
   productionBranch: null,
@@ -1490,6 +1488,10 @@ const RETIRED_SETTINGS = Object.freeze({
   // B7-SETTINGS-PRUNE-PERMS (audit 2.7): the cost guard was retired (GUARD-RETIRE-B5b); a file that still sets it was
   // named as an unknown key by doctor.
   'costGuard.mode': 'off (the cost guard is retired; limits.dailyBudget still applies)',
+  // PUSH-HOLDS-CUT-2 (owner 26.12): push.mode owner is the question itself, and a red check holds a push in every mode.
+  'push.ownerAsk': 'on in push.mode owner, off in the other modes',
+  'push.fullGateAsk': 'a red full gate holds a push; a missing one only when a pre-push run is required (push.prepush)',
+  'push.verdictAsk': 'on',
 });
 
 /**

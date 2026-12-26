@@ -105,9 +105,9 @@ function verdict({ cfg, evidence, sha, proof = null }) {
       const what = proof.proof === 'ci' ? 'CI run' : proof.proof === 'delta' ? 'delta proof' : 'full run';
       return { state: 'covered', blocked: false, text: `pre-push: covered by the green ${what} on ${tip}` };
     }
-    // Only while the proof itself stops the push (push.fullGateAsk on): with that question off a missing or red proof
-    // stops nothing, so deferring to it would let an unproven push through; the record decides then, fail closed.
-    if ((proof.verdict === 'missing' || proof.verdict === 'red') && cfg?.push?.fullGateAsk !== false)
+    // Only while the proof itself stops the push (lib/pushBatch.js batchVerdict): red always, missing while a pre-push
+    // run is required.
+    if (proof.verdict === 'red' || (proof.verdict === 'missing' && cfg?.push?.prepushRequired !== false))
       return { state: 'after-proof', blocked: false, text: `pre-push: not asked; the full or CI proof of ${tip} is the next step and covers it` };
   }
   // push.prepushRequired false (owner 15.12, the on/off switch): the last result is shown, nothing blocks on it.

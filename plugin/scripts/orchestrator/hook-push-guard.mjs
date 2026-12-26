@@ -26,12 +26,11 @@
 // newest row is the tip whose health base-health.json records. The local remote ref (as of the last fetch) is the
 // "last push"; a missing remote ref (first push) or any error gives no question (fails open).
 //
-// The full gate (lib/gateEvidence.js): the same plain push also asks when the tip has no green, clean full-gate run
-// recorded by the orchestrator's side (`ravenseat gates --full` in the main checkout), with the hint to run it; only when
-// gates.full has commands. In push mode per-merge a missing run asks nothing unless something red is known (any run or CI
-// run on the tip, the base's newest check) or a check record cannot be read; a red one asks. For the queue's agents the guard denies a command that names the gate evidence store or passes --evidence/--cwd to the gate runner, so a track cannot record its own evidence.
+// The checks (lib/gateEvidence.js, lib/pushBatch.js pushHolds): red holds the same plain push in every mode: the full
+// gate, any other run or CI run on the tip, the base's newest check, and a check record that cannot be read. A missing
+// full gate holds it only when a pre-push run is required (push.prepush). For the queue's agents the guard denies a command that names the gate evidence store or passes --evidence/--cwd to the gate runner, so a track cannot record its own evidence.
 //
-// push-check's verdict (PCV, FR-20, FEEDBACK #81; push.verdictAsk): the same plain push asks (main session; an approval,
+// push-check's verdict (PCV, FR-20, FEEDBACK #81): the same plain push asks (main session; an approval,
 // so a deny in dontAsk and bypassPermissions) or is denied (any agent that reaches it) when push-check's verdict for the
 // tip is BLOCKED or the guard cannot read one. tipState reads it through push-check's own functions on push-check's
 // inputs; a first push (no remote branch) and an empty batch give no question. Two git calls more than the batch
@@ -56,7 +55,7 @@
 // --by owner, surface/owner-log accept, helpers approve and a call to the board's API get "ask", Claude Code's own
 // dialog, with the command, the task, the flags and the track tip in the reason. With approvals.ask off, the flags on a
 // command the queueWork allow rules cover still ask while that group is on (PERM-12). In push mode "owner" every plain push
-// of baseBranch by the main session asks too (push.ownerAsk, lib/pushBatch.js ownerQuestion). In the permission modes
+// of baseBranch by the main session asks too (lib/pushBatch.js ownerQuestion). In the permission modes
 // dontAsk and bypassPermissions (the payload's permission_mode) such an ask is a deny with the way out instead.
 // Away mode (AUTO-2, lib/awayMode.js: approvals.mode queue or night, or `ravenseat away on`): every main-session ask is
 // a deny instead, and the exact line is queued as owner question ask-<n> for `ravenseat away apply --by owner`.
@@ -293,16 +292,12 @@ try {
   ciGh = null; // error-ignored: no CI proof, so the push is judged as without the setting
 }
 
-/** push.verdictAsk (PCV): on unless exactly false. */
-const verdictAskOn = (k) => k.push?.verdictAsk !== false;
-
 let tipMemo;
 /**
- * The state of the base tip for the push questions, read once per hook run: the batch, the base health and the push
- * proof, and (push.verdictAsk on) push-check's verdict for the tip from push-check's own functions (lib/pushBatch.js
- * batchVerdict and blockedTexts, lib/gateEvidence.js pushProof), on the same inputs push-check reads: the first-parent
- * line of <remote>/<base>..<base>, base-health.json, the gate evidence, the commits the remote has that the base does
- * not, and in push mode threshold the commits outside the queue (lib/queueGit.js classify). The source is the local
+ * The state of the base tip for the push questions, read once per hook run: the batch, the push proof, and push-check's
+ * verdict for the tip from push-check's own functions (lib/pushBatch.js batchVerdict, blockedTexts and pushHolds,
+ * lib/gateEvidence.js pushProof), on the same inputs push-check reads: the first-parent line of
+ * <remote>/<base>..<base>, base-health.json, the gate evidence, the commits the remote has that the base does not, and in push mode threshold the commits outside the queue (lib/queueGit.js classify). The source is the local
  * base branch, as in push-check; pushVerdict below gives no verdict to a push that sends anything else.
  * { first: true } when the remote branch does not exist (a first push: push-check has nothing to compare with either);
  * { error } when the guard could not read it.
@@ -324,15 +319,11 @@ function tipState(cwd, k) {
       if (!batch) return { error: `git could not read ${k.remote}/${k.baseBranch}..${k.baseBranch}` };
       if (batch.firstParent === 0) return { batch, setup, verdict: { verdict: 'NOTHING', reason: 'nothing to push' } };
       const BH = require('./lib/baseHealth.js');
-      const baseState = BH.readState(path.join(dataFolder(), 'base-health.json'));
-      const health = BH.ciPushBlockIn(dataFolder()) ? 'red' : BH.verdict(baseState, batch.tip);
-      // The newest base check when it is red, whatever its tip (batchQuestion, mode per-merge).
-      const redBaseAt = baseState.current?.status === 'red' ? String(baseState.current.tip ?? '').slice(0, 7) || 'an unknown commit' : null;
+      const health = BH.ciPushBlockIn(dataFolder()) ? 'red' : BH.verdict(BH.readState(path.join(dataFolder(), 'base-health.json')), batch.tip);
       // The full gate on exactly the tip being pushed, from the trusted gate evidence (lib/gateEvidence.js), or DP-1's
       // delta proof (pushProof, the same verdict push-check reads; git only when the tip has no full entry), or DP-5's
       // CI proof (push.ciProof; gh only when neither holds).
       const proof = require('./lib/gateEvidence.js').pushProof({ folder: dataFolder(), sha: batch.tip, cfg: k, git: run, gh: ciGh });
-      if (!verdictAskOn(k)) return { batch, setup, health, redBaseAt, proof, verdict: null };
       const back = git(cwd, ['rev-list', '--count', `${toRef}..${fromRef}`]);
       const behind = back == null || back === '' ? NaN : Number(back);
       if (!Number.isFinite(behind)) return { error: `git could not count ${k.baseBranch}..${k.remote}/${k.baseBranch}` };
@@ -344,12 +335,10 @@ function tipState(cwd, k) {
         if (raw == null) return { error: `git could not read the commits of ${k.remote}/${k.baseBranch}..${k.baseBranch}` };
         external = G.classify(run, raw, { from: fromRef }).filter((c) => c.source === 'external').length;
       }
-      const blocked = [...PB.blockedTexts({ external, behind, from: `${k.remote}/${k.baseBranch}`, to: k.baseBranch, mode: setup.mode }), ...require('./lib/prepushEvidence.js').blockedTexts({ cfg: k, folder: dataFolder(), sha: batch.tip, proof })];
-      // push.fullGateAsk false (the owner's off switch for the full gate question) leaves the gate out here too.
-      const fullGate = PB.fullGateAskOn(k) ? proof.verdict : 'off';
+      const blocked = [...PB.blockedTexts({ external, behind, from: `${k.remote}/${k.baseBranch}`, to: k.baseBranch, mode: setup.mode }), ...require('./lib/prepushEvidence.js').blockedTexts({ cfg: k, folder: dataFolder(), sha: batch.tip, proof }), ...PB.pushHolds({ cfg: k, folder: dataFolder(), tip: batch.tip, proof })];
       // rf1: a red full run's failing test files, as push-check names them.
-      const verdict = PB.batchVerdict({ batch, setup, health, fullGate, blocked, deltaBase: proof.deltaBase ?? null, failing: proof.failing ?? null, ciProof: PB.ciProofOn(k) });
-      return { batch, setup, health, redBaseAt, proof, verdict };
+      const verdict = PB.batchVerdict({ batch, setup, health, fullGate: proof.verdict, blocked, deltaBase: proof.deltaBase ?? null, failing: proof.failing ?? null, ciProof: PB.ciProofOn(k) });
+      return { batch, setup, proof, verdict };
     } catch (e) {
       return { error: `the check failed: ${e?.message ?? e}` };
     }
@@ -359,8 +348,7 @@ function tipState(cwd, k) {
 
 /**
  * PCV: the reason when push-check's verdict for the tip is BLOCKED or could not be read (lib/pushGuard.js
- * pushVerdictReason), else null. Off with push.verdictAsk false; an empty batch gives none, and so does a first push
- * from the main session.
+ * pushVerdictReason), else null. An empty batch gives none, and so does a first push from the main session.
  * Fix round 1 (the verdict is read before the line runs): no verdict when `info.movesRef` names a command earlier in
  * the line that moves a ref (M2), when a base target's source is not the base by name (M1; fix round 2:
  * `info.otherSource` from lib/pushGuard.js assess, by name only, since git push resolves a name its own way), when an
@@ -368,7 +356,6 @@ function tipState(cwd, k) {
  * tracking ref is missing, which an agent could have deleted itself (M3).
  */
 function pushVerdict(cwd, k, info = {}, main = true) {
-  if (!verdictAskOn(k)) return null;
   const PG = require('./lib/pushGuard.js');
   const base = k.baseBranch;
   const cli = require('./lib/projectRoot.js').cliCommand();
@@ -406,37 +393,23 @@ function tagOnBase(cwd, k, name) {
 }
 
 /**
- * The batch question for a plain push of baseBranch (lib/pushBatch.js guardQuestion), or null. Any error: null (the
- * push goes on; with push.verdictAsk on, pushVerdict asks then). When push-check's verdict already says BLOCKED, its
- * reason holds the red base and the full gate, so this question stays out of the dialog.
+ * The batch size question for a plain push of baseBranch in mode threshold (lib/pushBatch.js guardQuestion), or null.
+ * Any error: null (pushVerdict asks then). A BLOCKED verdict comes alone: it already holds the push.
  */
-function batchQuestion(cwd, k, { chatWord = false } = {}) {
+function batchQuestion(cwd, k) {
   try {
-    const PB = require('./lib/pushBatch.js');
-    const s = tipState(cwd, k);
-    const { batch, health, proof } = s;
-    // PUSH-FRICTION-1 (P0-1): the owner's chat "push" is the owner's word to push now, so the count part (push.minTasks)
-    // asks nothing; the red base and the full gate still ask.
-    const setup = chatWord ? { ...s.setup, minTasks: 0 } : s.setup;
-    if (s.error || !batch || batch.firstParent === 0) return null;
-    if (s.verdict?.verdict === 'BLOCKED') return null;
+    const { batch, setup, proof, verdict } = tipState(cwd, k);
+    if (verdict?.verdict !== 'NOT_YET') return null;
     // RP-1 (FR-52): a repair proof (a red full run fixed by a tests/docs-only change) says so in the question's words.
     const proofText = proof.repaired?.line ? `${proof.repaired.line} (${proof.text})` : proof.text;
-    // PUSH-HOLDS-CUT-1: per-merge asks nothing about a missing full gate alone, so there what is red all the same (a run on
-    // the tip, or the base at another tip, which holds the background push too) or cannot be read must not pass.
-    // PUSH-RED-1: the same when no full gate is set up ("off"). On a "green" proof it asks nothing, also about a red run
-    // recorded after it; only push-check, the board and the background push hold on that one (pushHolds).
-    const alone = setup.mode === 'per-merge' && (proof.verdict === 'missing' || proof.verdict === 'off');
-    const redSignals = alone ? [...(proof.redSignals ?? []), ...(s.redBaseAt ? [`the newest base check was red, at ${s.redBaseAt}`] : [])] : [];
-    const stateUnread = alone ? (PB.unreadState(dataFolder()) ?? proof.unread ?? null) : null;
-    return PB.guardQuestion({ batch, setup, health, fullGate: proof.verdict, fullGateAsk: PB.fullGateAskOn(k), proofText, deltaBase: proof.deltaBase ?? null, ciProof: PB.ciProofOn(k), redSignals, stateUnread });
+    return require('./lib/pushBatch.js').guardQuestion({ batch, setup, proofText });
   } catch {
     return null;
   }
 }
 
 /**
- * The owner-mode question for a plain push of baseBranch (lib/pushBatch.js ownerQuestion, push.ownerAsk), or null.
+ * The owner-mode question for a plain push of baseBranch (lib/pushBatch.js ownerQuestion, push.mode owner), or null.
  * One git call for the batch and one for the tip. An error in the counting still asks, with what is known: in owner
  * mode the question is the rule.
  * PUSH-CHAT-1 (push.chatWord, on by default): the question is skipped when the owner's own "push" in the chat
@@ -1144,8 +1117,7 @@ export function decideShell(p, ctx = {}) {
       : undefined,
     // guards.agentPackages (tc1): the owner's extra npx names; lib/pushGuard.js checks each name.
     agentPackages: guarded ? k.guards?.agentPackages : undefined,
-    // PUSH-FRICTION-1 (P0-1): lib/pushGuard.js asks ownerPushQuestion first, so chatLine is set by then.
-    batchQuestion: () => Q.batchQuestion(cwd, k, { chatWord: chatLine != null }),
+    batchQuestion: () => Q.batchQuestion(cwd, k),
     pushVerdict: (info) => Q.pushVerdict(cwd, k, info, mainSession),
     // FR-19 (push.tagAsk, on by default since Q-U2, off when exactly false): a tag whose commit the remote base already
     // has, and a plain `git push --tags`, ask instead of the deny.
