@@ -2,8 +2,8 @@
 // controls.js: what checks this project's code automatically, and what a merged task was actually checked by.
 //
 // Why: a new user with no gates and no CI gets no signal that nothing checks the agents' code. Three places use this one
-// answer: the push guard asks before a push (hook-push-guard.mjs, push.controlsWarning), ravenseat receive and ravenseat merge say what
-// ran, and a missing control turns on the light review (the helper reviewer-light, lib/queueHelpers.js).
+// answer: the push guard asks before a push with no gates (hook-push-guard.mjs, push.controlsWarning; no CI config is said by
+// push-check and doctor, never asked about), ravenseat receive and ravenseat merge say what ran, and a missing control turns on the light review (the helper reviewer-light, lib/queueHelpers.js).
 //
 // Verification is a dimension of its own beside the task status (a task is `done` AND verified, audited or unverified):
 //   verified    the configured checks passed. It never means the code is right.
@@ -153,11 +153,14 @@ function gateInputsChanged({ quick, packageJson = null, packageJsonBase = null, 
 const DISMISS = (cli = 'ravenseat') => `${cli} controls dismiss`;
 const RESTORE = (cli = 'ravenseat') => `${cli} controls restore`;
 
-/** The push guard's question, or null when nothing is missing or nothing is pushed. Never blocks: it is an "ask". */
-function question({ missing: what, commits, cli = 'ravenseat' }) {
-  if (!what?.length || !commits) return null;
+/**
+ * The push guard's question for a project with no gates, or null when nothing is pushed. Never blocks: it is an "ask".
+ * No CI config is no question at a push (PUSH-HOLDS-CUT-1): setup, doctor and push-check say it.
+ */
+function question({ commits, cli = 'ravenseat' }) {
+  if (!commits) return null;
   return (
-    `this push sends ${commits} commit(s) with ${what.join(' and ')}, so nothing automatic checks this code. ` +
+    `this push sends ${commits} commit(s) with no gates, so no gate of this project has checked this code. ` +
     '/ravenseat:kickstart adds checks one step at a time. ' +
     `${DISMISS(cli)} stops this question for this project until something else goes missing (undo: ${RESTORE(cli)}); ` +
     '"push": { "controlsWarning": false } in queue.config.json turns it off for everyone. ' +
@@ -225,7 +228,7 @@ function lightReviewLine(reasons, cli = 'ravenseat') {
     `Light review: ${reasons.join(', ')}. With no check that passed, the task becomes AUDITED, not VERIFIED; ` +
     'a quick gate or done command that passed still makes it VERIFIED, even one that checks nothing (a known gap). ' +
     "VERIFIED needs a check that ran and passed: the quick gates (gates.quick) or the task's done command. " +
-    'AUDITED shows as "Audited" on the board, and the push guard and push-check ask before a push while checks are missing. ' +
+    'AUDITED shows as "Audited" on the board, and the push guard asks before a push while the project has no gates; push-check names all that is missing. ' +
     '/ravenseat:kickstart adds checks one step at a time; the next merge after that is VERIFIED. ' +
     `${cli} helpers shows what it has cost; ${cli} helpers off reviewer-light turns it off.`
   );

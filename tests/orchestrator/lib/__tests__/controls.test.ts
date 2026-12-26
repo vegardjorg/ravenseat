@@ -172,18 +172,18 @@ describe('why the light review runs (lightReviewReasons)', () => {
 });
 
 describe('the push question', () => {
-  it('says what is missing, how many commits, where to fix it and how to turn it off', () => {
-    const q = C.question({ missing: ['no CI config', 'no gates'], commits: 12 });
-    expect(q).toContain('12 commit(s) with no CI config and no gates');
+  it('says how many commits go out with no gates, where to fix it and how to turn it off, and never names CI', () => {
+    const q = C.question({ commits: 12 });
+    expect(q).toContain('12 commit(s) with no gates');
     expect(q).toContain('/ravenseat:kickstart');
     expect(q).toContain('controlsWarning');
+    expect(q).not.toMatch(/\bCI\b/);
   });
-  it('is silent with nothing missing or nothing to push', () => {
-    expect(C.question({ missing: [], commits: 12 })).toBeNull();
-    expect(C.question({ missing: ['no gates'], commits: 0 })).toBeNull();
+  it('is silent with nothing to push', () => {
+    expect(C.question({ commits: 0 })).toBeNull();
   });
   it('offers one command that stops it for this project, and names the undo', () => {
-    const q = C.question({ missing: ['no CI config'], commits: 3 });
+    const q = C.question({ commits: 3 });
     expect(q).toContain('ravenseat controls dismiss');
     expect(q).toContain('ravenseat controls restore');
   });
@@ -281,7 +281,7 @@ describe('the light review line at receive', () => {
     );
     expect(line).not.toContain('never VERIFIED');
     expect(line).toMatch(/VERIFIED needs a check that ran and passed: the quick gates \(gates\.quick\) or the task's done command/);
-    expect(line).toMatch(/AUDITED shows as "Audited" on the board, and the push guard and push-check ask before a push/);
+    expect(line).toMatch(/AUDITED shows as "Audited" on the board, and the push guard asks before a push while the project has no gates; push-check names all that is missing/);
     expect(line).toMatch(/\/ravenseat:kickstart/);
     expect(line).toContain('ravenseat helpers off reviewer-light');
   });

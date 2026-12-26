@@ -398,6 +398,50 @@ describe('the guard question', () => {
     expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, health: 'red', fullGateAsk: false, now })).toMatch(/^base is red/);
     expect(PB.guardQuestion({ batch: fake(4), setup: SETUP, fullGate: 'missing', fullGateAsk: false, now })).toMatch(/^4 of 10/);
   });
+  // PUSH-HOLDS-CUT-1 (S7): the hand push in per-merge follows the background push, which needs no local full gate.
+  it('per-merge: a missing full gate asks nothing, unless a pre-push run is required; owner and threshold still ask', () => {
+    const perMerge = PB.pushSetup({ push: { mode: 'per-merge' } });
+    for (const deltaBase of [null, 'a'.repeat(40)]) expect(PB.guardQuestion({ batch: fake(1), setup: perMerge, fullGate: 'missing', deltaBase, now })).toBeNull();
+    const local = PB.pushSetup({ push: { mode: 'per-merge', prepush: 'npm run prepush' } });
+    expect(PB.guardQuestion({ batch: fake(1), setup: local, fullGate: 'missing', now })).toMatch(/^no green full gate recorded on m0 .*push anyway\?$/);
+    for (const mode of ['owner', 'threshold'])
+      expect(PB.guardQuestion({ batch: fake(12), setup: PB.pushSetup({ push: { mode } }), fullGate: 'missing', now }), mode).toMatch(/^no green full gate recorded on m0/);
+  });
+  it('red never passes silently: a red base and a red full gate ask and are BLOCKED in every mode', () => {
+    for (const mode of ['owner', 'threshold', 'per-merge']) {
+      const setup = PB.pushSetup({ push: { mode, minTasks: 0 } });
+      expect(PB.guardQuestion({ batch: fake(12), setup, fullGate: 'red', now }), mode).toMatch(/^the full gate is red at m0 .*push anyway\?$/);
+      expect(PB.batchVerdict({ batch: fake(12), setup, fullGate: 'red', now }).verdict, mode).toBe('BLOCKED');
+      // A red base with the gate missing: the skip for the missing gate never hides it.
+      expect(PB.guardQuestion({ batch: fake(12), setup, health: 'red', fullGate: 'missing', now }), mode).toBe('base is red at m0; push anyway?');
+      expect(PB.batchVerdict({ batch: fake(12), setup, health: 'red', fullGate: 'missing', now }).verdict, mode).toBe('BLOCKED');
+    }
+  });
+  it('per-merge: a check record nobody can read could hide a red one, so the missing gate still asks', () => {
+    const setup = PB.pushSetup({ push: { mode: 'per-merge' } });
+    expect(PB.guardQuestion({ batch: fake(1), setup, fullGate: 'missing', stateUnread: 'gate-evidence.json', now })).toMatch(
+      /^gate-evidence\.json could not be read, so a red check may be hidden; no green full gate recorded on m0 .*push anyway\?$/,
+    );
+  });
+  it('unreadState names the first broken check record; a record that is not there is fine', () => {
+    const missing = () => Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    const read = (files: Record<string, string | Error>) =>
+      PB.unreadState('/data', {
+        readFileSync: (f: string) => {
+          const v = files[path.basename(f)] ?? missing();
+          if (v instanceof Error) throw v;
+          return v;
+        },
+      });
+    const GOOD = { 'gate-evidence.json': '{"version":1,"entries":[]}', 'base-health.json': '{"current":null,"history":[]}', 'ci-health.json': '{}', 'sealed.json': '{}' };
+    expect(read({})).toBeNull();
+    expect(read(GOOD)).toBeNull();
+    for (const name of Object.keys(GOOD))
+      for (const bad of ['{ not json', '', '[]', 'null', Object.assign(new Error('EACCES'), { code: 'EACCES' })])
+        expect(read({ ...GOOD, [name]: bad }), `${name} ${bad}`).toBe(name);
+    // Valid JSON the gate reader finds no entries in.
+    expect(read({ ...GOOD, 'gate-evidence.json': '{"version":1}' })).toBe('gate-evidence.json');
+  });
   it('minTasks 0 turns the count question off but keeps the red-base one', async () => {
     const zero = { ...SETUP, minTasks: 0 };
     expect(PB.guardQuestion({ batch: fake(1), setup: zero, now })).toBeNull();

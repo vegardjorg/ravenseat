@@ -48,12 +48,13 @@ can stop a merge only when you turn on `gates.redOnBaseStrict`.
 
 A project with no gates or no CI config still runs. You are told, and you decide:
 
-- **Before a push:** the push guard asks, with what is missing and how many commits go out. It never blocks.
-  CI is detected by its config file (GitHub, GitLab, Bitbucket, Azure, CircleCI, Jenkins), which does not prove that it
-  runs on this push. `ravenseat controls dismiss` stops the question for this project: it remembers what was missing
-  and asks again if something else goes missing. `ravenseat controls restore` brings it back, and `ravenseat controls`
-  shows where it stands. The dismissal is yours (queue.json in the data folder, not in git), and push-check and doctor
-  still show the fact on one quiet line. `push.controlsWarning: false` turns the question off for everyone.
+- **Before a push:** with no gates the push guard asks, with how many commits go out. It never blocks. No CI config is
+  not asked about: setup, doctor and `ravenseat push-check` say it. CI is detected by its config file (GitHub, GitLab,
+  Bitbucket, Azure, CircleCI, Jenkins), which does not prove that it runs on this push. `ravenseat controls dismiss`
+  stops the question for this project and leaves one quiet line in push-check and doctor. It remembers what was missing:
+  if something else goes missing, push-check says so, and a push asks when that is the gates. `ravenseat controls restore`
+  undoes it, and `ravenseat controls` shows where it stands. The dismissal is yours (queue.json in the data folder, not
+  in git). `push.controlsWarning: false` turns the question and push-check's line off for everyone.
 - **At `ravenseat receive`:** with no quick gates and no done command it says `NO CHECKS RAN`. On a K task it also prepares the
   light review (`reviewer-light`) until real tests have run: it stays on unless a CI config exists, gates.quick has a
   command that checks something (not only no-ops such as `true` or `echo`, judged with the package.json at the

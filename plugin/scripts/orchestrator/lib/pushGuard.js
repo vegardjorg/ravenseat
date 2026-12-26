@@ -1700,7 +1700,7 @@ const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(
  *                                  else is found. null = no question.
  *   secretQuestion?: (src, remote) => string|null  the secret precheck question for the same push (lib/secretScan.js),
  *                                  same rules; called once per base target with what it sends.
- *   controlsQuestion?: () => string|null  the same push with no CI config or no gates (lib/controls.js), same rules.
+ *   controlsQuestion?: () => string|null  the same push with no gates (lib/controls.js), same rules.
  *   tagOnBase?: (tag) => string|null  FR-19: the tag's commit (sha) when `tag` is a tag (and no branch of that name)
  *                                  whose commit is on <remote>/<baseBranch>, else null. Main session only.
  *   tagAsk?: boolean               push.tagAsk: true asks for such a tag push and for a plain `--tags` (Q-U2: the

@@ -423,6 +423,33 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     p.queueMerge('A-2');
     expect((await ask())?.permissionDecision).toBe('ask');
   }, 240_000);
+  // PUSH-HOLDS-CUT-1, e2e-ok: only the hook joins the setting, the real gate records and the questions.
+  it('per-merge: a hand push with no full gate recorded goes on; a red gate, a broken gate record, a secret or a force still stops', async () => {
+    const p = project({ mode: 'per-merge' }, { extra: { gates: { full: ['node -e "process.exit(1)"'] } } });
+    p.env.QUEUE_SECRET_SCANNER = 'builtin';
+    p.queueMerge('A-1');
+    expect(await p.hook('git push origin main')).toBeNull();
+    for (const c of ['git push --force origin main', 'git push origin --delete main', 'git push --mirror origin'])
+      expect((await p.hook(c))?.permissionDecision, c).toBe('deny');
+    const store = path.join(p.data, 'gate-evidence.json');
+    fs.writeFileSync(store, '{ broken');
+    const unread = await p.hook('git push origin main');
+    expect(unread?.permissionDecision).toBe('ask');
+    expect(unread?.permissionDecisionReason).toContain('gate-evidence.json could not be read');
+    fs.rmSync(store);
+    expect((await p.gates(['--full'])).status).not.toBe(0);
+    const red = await p.hook('git push origin main');
+    expect(red?.permissionDecision).toBe('ask');
+    expect(red?.permissionDecisionReason).toContain('the full gate is red');
+    // The next merge has no gate run of its own, and a key in it: held by the secret scan alone.
+    fs.writeFileSync(path.join(p.dir, 'k.txt'), `${['AKIA', 'QWERTYUIOPASDFGH'].join('')}\n`);
+    p.g(['add', '--', 'k.txt']);
+    p.g(['commit', '-q', '-m', 'add k.txt', '-m', 'Queue: orchestrator']);
+    const secret = await p.hook('git push origin main');
+    expect(secret?.permissionDecision).toBe('ask');
+    expect(secret?.permissionDecisionReason).toContain('k.txt:1');
+    expect(secret?.permissionDecisionReason).not.toContain('full gate');
+  }, 240_000);
   it('denies a queue agent a command that could forge gate evidence; the orchestrator and plain gate runs are free', async () => {
     const p = project({ minTasks: 1 });
     const decision = async (command: string, agent_type?: string) =>

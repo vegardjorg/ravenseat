@@ -585,6 +585,24 @@ describe('push.irreversible (main session: force, --all/--mirror, --tags, deleti
   });
 });
 
+// PUSH-HOLDS-CUT-1: the batch and controls questions are quiet in more pushes now (per-merge with no full gate recorded,
+// no CI config). None of the other stops leaned on them.
+describe('with no batch and no controls question, the other stops of a push still hold', () => {
+  const quiet = { batchQuestion: () => null, controlsQuestion: () => null };
+  const push = (k: string, c = {}) => assess(k, { ...STD, ...quiet, ...c });
+  it('a plain push goes; force, delete, mirror and a tracking deny do not', () => {
+    expect(push('git push origin main')).toBeNull();
+    for (const flag of ['--force', '--force-with-lease', '--delete', '--mirror']) expect(push(`git push ${flag} origin main`)?.decision, flag).toBe('deny');
+    for (const ref of ['+main', ':main']) expect(push(`git push origin ${ref}`)?.decision, ref).toBe('deny');
+    expect(push('git push origin main', { trackingDeny: () => 'a private file is tracked' })).toMatchObject({ decision: 'deny', reason: expect.stringContaining('a private file is tracked') });
+  });
+  it('a found secret, a BLOCKED verdict and owner mode without the word still ask', () => {
+    for (const q of ['secretQuestion', 'ownerPushQuestion', 'pushVerdict']) {
+      expect(push('git push origin main', { [q]: () => 'held for this' }), q).toMatchObject({ decision: 'ask', reason: expect.stringContaining('held for this') });
+    }
+  });
+});
+
 describe('push.unreadAsk (main session: a push the guard cannot read)', () => {
   // A push word behind a program built at run time, and an encoded PowerShell line (built here, never stored as text).
   const encoded = `pwsh -enc ${Buffer.from('Write-Output hi', 'utf16le').toString('base64')}`;

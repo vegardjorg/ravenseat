@@ -628,13 +628,13 @@ function gateLines(g, n, unrunnable = []) {
 }
 
 /**
- * The push question was dismissed for this project (`ravenseat controls dismiss`, lib/controls.js) and still covers what
- * is missing: a short note for one doctor row, so the fact and the undo stay visible without a row of their own.
+ * What is missing was dismissed for this project (`ravenseat controls dismiss`, lib/controls.js) and the dismissal still
+ * covers it: a short note for one doctor row, so the fact and the undo stay visible without a row of their own.
  */
 function controlsDismissedNote() {
   const C = require('./lib/controls.js');
   return C.covers(C.readDismissal(FOLDER), C.missing(CONFIG, MAIN_TREE))
-    ? ` (push question dismissed for this project; undo: ${C.RESTORE(CLI)})`
+    ? ` (dismissed for this project; undo: ${C.RESTORE(CLI)})`
     : '';
 }
 

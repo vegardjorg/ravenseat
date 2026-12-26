@@ -22,7 +22,7 @@ function adviseControlsWarning(f, { now, config } = {}) {
   const hasGates = ['quick', 'full'].some((k) => Array.isArray(config?.gates?.[k]) && config.gates[k].some((c) => String(c ?? '').trim()));
   const missing = [...(f.ciHosts?.length ? [] : ['no CI config']), ...(hasGates ? [] : ['no gates'])];
   if (!missing.length) return null;
-  return { suggest: true, because: `the project has ${missing.join(' and ')}, so this question is the only check before a push` };
+  return { suggest: true, because: `the project has ${missing.join(' and ')}, so push-check should say it, and a push with no gates should ask` };
 }
 
 /** The migrations folder found in the project (settingsAdvise.readFacts); empty when the folder set is gone. */
@@ -117,17 +117,19 @@ const ROWS = Object.freeze([
       choiceLabels: { off: 'Off: no pull request', draft: 'A draft pull request per batch' },
       protects: 'A pull request on GitHub, with your login, that you did not see first.',
     }),
-  // Friction: one extra question per push while CI or gates are missing, and in owner mode it comes after the owner already
+  // Friction: one extra question per push while the gates are missing, and in owner mode it comes after the owner already
   // said push. Owner decision 18.11.2026: `ravenseat controls dismiss` stops it for this one project (state in queue.json,
-  // lib/controls.js, not a setting), and it asks again if something else goes missing. The default stays on: a new user
-  // with no checks still hears it once, and the dismissal is one command away in the question itself.
-  row('push.controlsWarning', 'push', 'onoff', 'Ask on push without checks',
-    'A push asks first when the project has no CI config or no gates. `ravenseat controls dismiss` stops the question ' +
-    'for this project until something else goes missing (undo: `ravenseat controls restore`); off here stops it everywhere.', {
+  // lib/controls.js, not a setting). The default stays on: a new user with no gates still hears it once, and the dismissal
+  // is one command away in the question itself. PUSH-HOLDS-CUT-1 (owner 26.12): no CI config no longer asks at a push;
+  // push-check says it on its Controls line, which this setting also turns off.
+  row('push.controlsWarning', 'push', 'onoff', 'Ask on push without gates',
+    'A push asks first when the project has no gates; push-check also says when there is no CI config, with no question. ' +
+    '`ravenseat controls dismiss` stops the question for this project until something else goes missing (undo: ' +
+    '`ravenseat controls restore`); off here stops the question and the line everywhere.', {
       weakens: offWeakens,
-      protects: 'Pushing code that nothing automatic has checked.',
-      whyNot: 'Without CI or gates, the push is the first time anyone can see the code fails.',
-      changes: 'Pushes go out without the question even when there are no checks. Doctor will report it.',
+      protects: 'Pushing code that no gate of the project has checked.',
+      whyNot: 'Without gates, the push is the first time anyone can see the code fails.',
+      changes: 'Pushes go out without the question even when there are no gates. Doctor will report it.',
       advise: adviseControlsWarning,
     }),
   // Friction: one click per batch push, which in owner mode only happens on the owner's word anyway. On by default in
@@ -181,7 +183,8 @@ const ROWS = Object.freeze([
   // the full gate is what CI would run, and a push without it is where a red CI costs the most. false drops only this
   // question (lib/pushBatch.js fullGateAskOn); gateEvidence.mode off already makes the full gate not required.
   row('push.fullGateAsk', 'push', 'onoff', 'Ask on push without a green full gate',
-    'A plain push of the base asks first when no green full gate is recorded on the tip (or it is red). Off: no such ' +
+    'A plain push of the base asks first when no green full gate is recorded on the tip (or it is red). With push mode ' +
+    'per-merge only a red one asks, unless a pre-push run is required. Off: no such ' +
     'question; the red base and the batch count still ask. gateEvidence.mode off also stops it.', {
       weakens: offWeakens,
       protects: 'Pushing a tip the full gate never passed on, so CI is the first to find it red.',
@@ -206,11 +209,12 @@ const ROWS = Object.freeze([
   // Default on since Q-U2 (owner 12.12: a deny the owner then runs by hand protects nothing); off is the stricter value.
   row('push.tagAsk', 'push', 'onoff', 'Ask on a tag push',
     'On (default): the main session\'s git push <remote> <tag> (the tag\'s commit already on the remote base) and git ' +
-    'push --tags ask first. Off: both are denied (push them from your own terminal). Agents stay denied.', {
+    'push --tags ask first; with push.chatWord on, your yes to the one question that names the tag push, or your clear ' +
+    'order of it, lets that tag through once. Off: both are denied (push them from your own terminal). Agents stay denied.', {
       weakens: onWeakens,
-      protects: 'The remote\'s tags: a tag name the guard cannot tell from a branch never goes out with one yes.',
+      protects: 'The remote\'s tags: off, no tag goes out from the session, not even on your yes.',
       whyNot: 'A tag push is rare and its name is the only thing the guard reads; the deny costs one push from your own terminal.',
-      changes: 'A tag push asks instead of being denied.',
+      changes: 'A tag push asks, or goes on your yes in the chat, instead of being denied.',
     }),
   // Q-U2 (owner 12.12). Friction: deny made every pull request branch push a hand-run line for a user who never set
   // push.allowBranches. ask (default) is one approval question for the main session; agents are denied either way, and

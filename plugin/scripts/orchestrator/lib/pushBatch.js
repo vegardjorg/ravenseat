@@ -374,6 +374,34 @@ function ciProofOn(cfg) {
 }
 
 /**
+ * PPM-1: in mode per-merge remote CI runs the full suite, so a missing local full gate stops nothing, unless the setup
+ * asks for a local gate (pushSetup localGate: push.prepushRequired with push.prepush set). Only a missing one: a red one
+ * still does. The verdict and the guard's question share it (PUSH-HOLDS-CUT-1).
+ */
+const missingGateIsFine = (setup, fullGate) => setup?.mode === 'per-merge' && setup.localGate !== true && fullGate === 'missing';
+
+/**
+ * PUSH-HOLDS-CUT-1: the first check record in the data folder that is there but cannot be read, or null. Its readers
+ * take a broken record as an empty one, so a red full gate, base or CI in it looks like a missing one: guardQuestion then
+ * keeps the question for the missing gate. A record that does not exist is not broken.
+ */
+function unreadState(folder, fsImpl = require('node:fs')) {
+  const path = require('node:path');
+  const GE = require('./gateEvidence.js');
+  const store = GE.storeFile(folder);
+  const files = [store, path.join(GE.runDir(store), 'sealed.json'), path.join(folder, 'base-health.json'), path.join(folder, require('./baseHealth.js').CI_FILE)];
+  const broken = files.find((file) => {
+    try {
+      const s = JSON.parse(fsImpl.readFileSync(file, 'utf8'));
+      return !isObject(s) || (file === store && !Array.isArray(s.entries));
+    } catch (e) {
+      return e?.code !== 'ENOENT';
+    }
+  });
+  return broken ? path.basename(broken) : null;
+}
+
+/**
  * The verdict for the batch.
  * PPM-1, mode per-merge: a missing full gate is not BLOCKED unless setup.localGate, and no minTasks (READY at once).
  * @param {{ batch: ReturnType<typeof summarize>|null, setup: ReturnType<typeof pushSetup>, health?: 'green'|'red'|'unknown',
@@ -386,10 +414,7 @@ function ciProofOn(cfg) {
 function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', blocked = [], deltaBase = null, failing = null, ciProof = false }) {
   const n = batch?.taskCount ?? 0;
   if (!batch || batch.firstParent === 0) return { verdict: 'NOTHING', reason: 'nothing to push' };
-  // PPM-1: in mode per-merge remote CI runs the full suite, so a missing local full gate blocks nothing (a red one still
-  // does), unless the setup asks for a local gate (pushSetup localGate: push.prepushRequired with push.prepush set).
-  const perMergeSkip = setup?.mode === 'per-merge' && setup.localGate !== true && fullGate === 'missing';
-  const gateText = perMergeSkip ? null : fullGateText(fullGate, batch.tip, deltaBase, failing, ciProof);
+  const gateText = missingGateIsFine(setup, fullGate) ? null : fullGateText(fullGate, batch.tip, deltaBase, failing, ciProof);
   const why = [
     ...(health === 'red' ? [`base is red at ${String(batch.tip ?? '').slice(0, 7)}`] : []),
     ...(gateText ? [gateText] : []),
@@ -485,15 +510,18 @@ const verdictWord = (v) => (v === 'NOT_YET' ? 'NOT YET' : v);
  * lib/gateEvidence.js pushProof) is what a delta proof proved; a question asked anyway names it, so the owner sees that
  * the tip itself had no full run.
  * `deltaBase` (dp1 r1 #9): only the delta run is missing, so the hint names `gates --delta`.
+ * PUSH-HOLDS-CUT-1: in mode per-merge a missing full gate asks nothing (missingGateIsFine, as the background push), unless
+ * `stateUnread` (unreadState) names a check record that could not be read, since a red one may be in it.
  * @param {{ batch: object|null, setup: object, health?: string, fullGate?: string, now?: number, proofText?: string|null,
- *   deltaBase?: string|null, ciProof?: boolean }} x
+ *   deltaBase?: string|null, ciProof?: boolean, stateUnread?: string|null }} x
  */
-function guardQuestion({ batch, setup, health = 'unknown', fullGate = 'off', fullGateAsk = true, now = Date.now(), proofText = null, deltaBase = null, ciProof = false }) {
+function guardQuestion({ batch, setup, health = 'unknown', fullGate = 'off', fullGateAsk = true, now = Date.now(), proofText = null, deltaBase = null, ciProof = false, stateUnread = null }) {
   if (!batch || batch.firstParent === 0) return null;
   if (health === 'red') return `base is red at ${String(batch.tip ?? '').slice(0, 7)}; push anyway?`;
   // push.fullGateAsk false (fullGateAskOn): no question for a missing or red full gate; the red base and count stay.
-  const gateText = fullGateAsk === false ? null : fullGateText(fullGate, batch.tip, deltaBase, null, ciProof);
-  if (gateText) return `${gateText}; push anyway?`;
+  const fine = missingGateIsFine(setup, fullGate);
+  const gateText = fullGateAsk === false || (fine && !stateUnread) ? null : fullGateText(fullGate, batch.tip, deltaBase, null, ciProof);
+  if (gateText) return `${fine ? `${stateUnread} could not be read, so a red check may be hidden; ` : ''}${gateText}; push anyway?`;
   if (setup.minTasks === 0) return null;
   const v = batchVerdict({ batch, setup, health, now });
   if (v.verdict !== 'NOT_YET') return null;
@@ -1804,6 +1832,7 @@ module.exports = {
   summarize,
   parseRows,
   readBatch,
+  unreadState,
   batchVerdict,
   nextStep,
   proofStep,
