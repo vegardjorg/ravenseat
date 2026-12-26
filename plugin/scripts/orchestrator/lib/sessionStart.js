@@ -42,8 +42,9 @@ function readMarker(file, f) {
 }
 
 /**
- * The counts, as `ravenseat show` and `ravenseat decide` make them, and who holds the orchestrator marker: `holder` (this
- * session, at any age), `otherMin` (the age of another session's live marker), `markerUnread` (cursor undefined).
+ * The counts, as `ravenseat show` and `ravenseat decide` make them, and who holds the live orchestrator marker
+ * (orchestratorStatus): `holder` (this session), `otherMin` (its age when it is another session's, or names no session),
+ * `markerUnread` (cursor undefined).
  * @param {{ queue: object, cursor: object|null|undefined, session?: string|null, now?: number }} o
  * @returns {{ ready: number, running: number, waiting: number, proposed: number, onYou: number, otherMin: number|null, holder: boolean, markerUnread: boolean }}
  */
@@ -51,7 +52,8 @@ function facts({ queue, cursor, session = null, now = Date.now() }) {
   const L = require('./queueLogic.js');
   const t = L.state(queue, undefined, { now });
   const groups = require('./morningBrief.js').waitingGroups(queue, now) ?? [];
-  const live = require('./stallWatch.js').liveOrchestrator(cursor, { now, liveMin: L.ORCHESTRATOR_EXPIRY_MS / 60_000 });
+  const marker = L.orchestratorStatus(cursor, now);
+  const holder = marker.active && Boolean(session) && cursor.session_id === session;
   return {
     ready: t.canStart,
     running: t.activeOnes + t.picked,
@@ -59,8 +61,8 @@ function facts({ queue, cursor, session = null, now = Date.now() }) {
     waiting: Math.max(0, t.waiting - t.canStart) + queue.tasks.filter((o) => o.status === 'waiting' && L.isBatched(o)).length,
     proposed: t.proposed,
     onYou: groups.reduce((n, g) => n + g.items.length, 0),
-    otherMin: live && cursor.session_id !== session ? Math.max(0, Math.round(live.ageMs / 60_000)) : null,
-    holder: Boolean(session) && cursor?.session_id === session,
+    otherMin: marker.active && !holder ? Math.max(0, Math.round(marker.age_ms / 60_000)) : null,
+    holder,
     markerUnread: cursor === undefined,
   };
 }
@@ -91,7 +93,7 @@ const userLine = (f) => `Ravenseat: ${countsText(f)}. ${nextText(f)}`;
 /** The lines Claude gets, at most MAX_LINES. */
 function claudeLines(f, { cli = 'ravenseat', skill = '/ravenseat:queue', imported = true } = {}) {
   const role = f.holder
-    ? `This session is the orchestrator (it holds the marker): go on as orchestrator. ${skill} has the steps.`
+    ? `This session holds the orchestrator role: go on with the queue when the user asks (${skill} has the steps). Until then start nothing.`
     : `${skill} takes over the queue when the user asks for it. Until then start nothing${f.markerUnread ? '.' : ': this session is not the orchestrator.'}`;
   const lines = [
     `Ravenseat work queue in this project: ${countsText(f)}. The user saw this and what to say next.`,
@@ -101,7 +103,7 @@ function claudeLines(f, { cli = 'ravenseat', skill = '/ravenseat:queue', importe
   if (f.markerUnread) lines.push('orchestrator.json could not be read, so another session may run the queue: check it before you start or take over.');
   if (f.otherMin !== null) lines.push(`Another session ran the queue ${f.otherMin} min ago: ask before you take over from it.`);
   if (!imported)
-    lines.push(`CLAUDE.md and CLAUDE.local.md do not import CLAUDE.queue.md, so the queue rules are not loaded. Tell the user; the fix: ${cli} setup --claude-md`);
+    lines.push(`CLAUDE.md, .claude/CLAUDE.md and CLAUDE.local.md do not import CLAUDE.queue.md, so the queue rules are not loaded. Tell the user; the fix: ${cli} setup --claude-md`);
   return lines.slice(0, MAX_LINES);
 }
 

@@ -104,12 +104,24 @@ describe('another live orchestrator', () => {
     expect(ask(withMarker(cursor)).user).toBe("Ravenseat: 1 ready, 0 running. Say 'start the queue'.");
   });
 
-  it.each([5, 121])('a resumed session that holds the marker (%i min old) is told to go on as orchestrator', (age) => {
-    const { claude } = ask(withMarker({ session_id: 'me', updated: minAgo(age) }), { source: 'resume' });
-    expect(claude).toContain('This session is the orchestrator');
-    expect(claude).toContain('go on as orchestrator');
-    expect(claude).not.toContain('start nothing');
+  it('a live marker without a session_id counts as another session', () => {
+    const r = ask(withMarker({ session: 'orchestrator', updated: minAgo(5) }));
+    expect(r.user).toContain('Another session ran the queue 5 min ago');
+    expect(r.user).not.toContain('start the queue');
+    expect(r.claude).toContain('ask before you take over');
+  });
+
+  it('a resumed session that holds a live marker has the role, and goes on when the user asks', () => {
+    const { claude } = ask(withMarker({ session_id: 'me', updated: minAgo(119) }), { source: 'resume' });
+    expect(claude).toContain('This session holds the orchestrator role: go on with the queue when the user asks');
+    expect(claude).toContain('start nothing');
     expect(claude).not.toContain('not the orchestrator');
+  });
+
+  it('a resumed session whose own marker has expired gets the same lines as a new session', () => {
+    const { claude } = ask(withMarker({ session_id: 'me', updated: minAgo(121) }), { source: 'resume' });
+    expect(claude).toBe(ask(project({ ...IMPORT, 'data/queue.json': queueText({ tasks: [task('EX-1')] }) })).claude);
+    expect(claude).toContain('this session is not the orchestrator');
   });
 
   const locked = {
@@ -148,7 +160,7 @@ describe('the lines Claude gets', () => {
     const main = project({ 'CLAUDE.md': 'See CLAUDE.queue.md.\n', 'data/queue.json': queueText({ tasks: [task('EX-1')] }), 'data/orchestrator.json': JSON.stringify({ session_id: 'other', updated: minAgo(1) }) });
     const lines = ask(main).claude.split('\n');
     expect(lines).toHaveLength(5);
-    expect(lines[4]).toContain('do not import CLAUDE.queue.md');
+    expect(lines[4]).toContain('CLAUDE.md, .claude/CLAUDE.md and CLAUDE.local.md do not import CLAUDE.queue.md');
     expect(lines[4]).toContain('ravenseat setup --claude-md');
   });
 
@@ -168,6 +180,10 @@ describe('the lines Claude gets', () => {
     write('@../CLAUDE.queue.md\n');
     expect(S.rulesImported(main)).toBe(true);
     write('@CLAUDE.queue.md\n'); // names .claude/CLAUDE.queue.md, which is not there
+    expect(S.rulesImported(main)).toBe(false);
+    fs.mkdirSync(path.join(main, 'plugin'));
+    fs.writeFileSync(path.join(main, 'plugin', 'CLAUDE.queue.md'), '');
+    write('@plugin/CLAUDE.queue.md\n'); // names .claude/plugin/, not plugin/
     expect(S.rulesImported(main)).toBe(false);
   });
 
