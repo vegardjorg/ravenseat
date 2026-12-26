@@ -1299,8 +1299,9 @@ function greenChecks(folder) {
 
 /**
  * PUSH-HOLDS-CUT-2: the red runs on the tip's first-parent line before `sha` that no later green run covers, one text per
- * kind (the newest). Only on commits the push sends (notPushed): an old red one below the remote base holds nothing. What counts as red is redRuns' rule (any commands, writer or clean flag). Later is a newer commit, or
- * the same commit and recorded after it. A green full run or delta proof of the current setup covers every kind, a green
+ * kind (the newest). Only on commits the push sends (notPushed): an old red one below the remote base holds nothing. What
+ * counts as red is redRuns' rule (any commands, writer or clean flag). Later is a newer commit, or the same commit and
+ * recorded after it. A green full run or delta proof of the current setup covers every kind, a green
  * quick run of the current setup a red quick run, and a green run of the same kind that ran all its commands (redRuns'
  * rule) every kind but delta, whose tests differ from run to run. A kind with no gates set up now is left out: no run
  * could ever clear it. A later green base check (`checks`, greenChecks) that ran every quick command also covers a red
@@ -1323,10 +1324,12 @@ function redBefore(entries, { sha, cfg, git, checks = [] }) {
     g.kind === 'delta'
       ? deltaProofOn(cfg) && deltaCheck(entries, { sha: g.sha, cfg, git }).ok
       : latest([g], { sha: g.sha, kinds: [g.kind], commands: g.kind === 'full' ? full : quick, setupHash: setupHash(cfg?.gates), legacy: false, external }) !== null;
+  // A time that cannot be read is not later, so it clears nothing.
+  const later = (a, b) => Number.isFinite(Date.parse(a)) && Date.parse(a) > Date.parse(b);
   const checkedAfter = (r, at) =>
     checks.some(
       (c) =>
-        (back.get(c.tip) < at || (c.tip === r.sha && Date.parse(c.at) > Date.parse(r.time))) &&
+        (back.get(c.tip) < at || (c.tip === r.sha && later(c.at, r.time))) &&
         (!c.gate_base || back.get(c.gate_base) > at) &&
         quick.every((q) => Array.isArray(c.commands) && c.commands.includes(q)),
     );
