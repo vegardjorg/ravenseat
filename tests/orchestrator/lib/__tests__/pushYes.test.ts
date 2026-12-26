@@ -35,6 +35,8 @@ type Opts = {
   tip?: string; movedMinutesAgo?: number | null; /** When the reflog file was last written; null: no file. Default: movedMinutesAgo. */ reflogMinutesAgo?: number | null; onBase?: boolean; agent?: object; push?: object; approvals?: object; secret?: string;
   /** The file git keeps the tag in and when it was last written; null: none. Default: the tag's own file, an hour ago. */
   tagFile?: { file: string; minutesAgo: number } | null;
+  /** The repo's own tags, as git lists them; null: git could not. */
+  tags?: string | null;
   /** Runs after the rules have read the chat and before the use of the line is recorded. */
   beforeRecord?: () => void;
   /** The hook's data folder; default: the chat's own folder. */
@@ -70,6 +72,7 @@ function chat(...rows: object[]) {
     const git = (_cwd: string, args: string[]) => {
       if (args.includes('--abbrev-ref')) return 'main';
       if (args.includes('--git-common-dir')) return gitDir;
+      if (args[0] === 'for-each-ref' && args.includes('refs/tags/')) return o.tags === undefined ? 'refs/tags/nightly\nrefs/tags/release/34\nrefs/tags/v0.34.0\nrefs/tags/v0.35.0' : o.tags;
       if (args[0] === 'rev-parse') return tip;
       if (args[0] === 'log' && args.includes('-g')) return moved === null ? null : `${tip} refs/heads/main@{${Math.floor(Date.now() / 1000 - moved * 60)}}`;
       return null;
@@ -422,9 +425,24 @@ describe('a tag on the remote base: the bare word "push" is enough, with no ques
     expect(await c.push(TAG, { tagFile: { file: 'refs/tags/v0.35.0', minutesAgo: 1 } })).toMatchObject(goesOn);
     expect(await chat(owner('Push', 25 * 60)).push(TAG)).toMatchObject({ ...HELD, reason: expect.stringContaining('over 24 hours old') });
   });
-  it('holds when the question before the word names another tag or another commit', async () => {
-    for (const question of ['Shall I push tag v0.34.0?', 'Shall I push `v0.34.0`?', 'Push tag v0.34.0 or v0.35.0?', 'Did you mean push of tag v0.35.0 at def5678?'])
-      expect(await chat(says(question), owner('push')).push(TAG), question).toMatchObject({ ...HELD, reason: expect.stringContaining('names another tag or commit') });
+  const other = { ...HELD, reason: expect.stringContaining('is about another tag or commit, or about a push of main') };
+  it('holds when the question before the word is about another tag or another commit, wherever its text names it', async () => {
+    const questions = ['Shall I push the tag nightly?', 'Push release/34 now?', 'The tag nightly is ready.\nShall I push it?', 'Tag 0.34.0 is made. Push the tag?', '`nightly` is ready.\n\n> Push it?',
+      'Shall I push tag v0.34.0?', 'Shall I push `v0.34.0`?', 'Push tag v0.34.0 or v0.35.0?', 'Shall I push tag v0.36.0?', 'Did you mean push of tag v0.35.0 at def5678?'];
+    for (const question of questions) expect(await chat(says(question), owner('push')).push(TAG), question).toMatchObject(other);
+    expect(await chat(says('Shall I push it?'), owner('push')).push(TAG, { tags: null }), 'the tags cannot be read').toMatchObject(other);
+  });
+  it('a "push" to a question about main or batch/ only is about that push: it sends no tag, and still sends that one', async () => {
+    for (const question of ['Did you mean push of main?', 'Shall I push main now that CI is green?', 'Skal jeg pushe main?', 'Did you mean push of batch/2026-12-26-1?']) {
+      const c = chat(says(question), owner('push'));
+      expect(await c.push(TAG), question).toMatchObject(other);
+      expect(await c.push(question.includes('batch/') ? BATCH : MAIN), question).toMatchObject(goesOn);
+    }
+  });
+  it('goes on when no question names something else: a status text, another subject, or this tag among the others', async () => {
+    for (const text of ['The tag nightly and v0.34.0 are out.', 'main is green. Shall I push it?', 'Shall I start T-1 on main?', 'Node 22.1.0 is in use. Shall I push?', 'Shall I push the tag on main?', 'The last tag was v0.34.0.\nShall I push tag v0.35.0?'])
+      expect(await chat(says(text), owner('push')).push(TAG), text).toMatchObject(goesOn);
+    expect(await chat(owner('push')).push(TAG, { tags: null }), 'no question: the tags are not read').toMatchObject(goesOn);
   });
   it('holds with no push or yes in the newest owner line, or a push with a condition, a stop or another target', async () => {
     for (const line of ['hello', 'yes', 'ok', 'push when CI is green', 'do not push', 'ikke push', 'push?', 'push main', 'push the tags', 'the push failed'])
@@ -457,6 +475,13 @@ describe('a tag push after a cd into the project\'s main folder', () => {
     const c = chat(owner('Push'));
     const dir = slashes(fs.realpathSync.native(c.dir));
     if (!/[^\w./:-]/.test(dir)) expect(await c.push(`cd ${dir} && ${TAG} 2>&1`)).toMatchObject(goesOn);
+  });
+  it.runIf(process.platform === 'win32')('an unquoted Windows path counts in PowerShell; Bash drops its backslashes, so there it does not', async () => {
+    const c = chat(owner('Push'));
+    const dir = fs.realpathSync.native(c.dir);
+    if (/[^\w.\\:-]/.test(dir)) return;
+    expect((await c.push(`cd ${dir} && ${TAG}`)).decision).toBe('deny');
+    expect(await c.push(`cd ${dir} && ${TAG}`, { agent: { tool_name: 'PowerShell' } })).toMatchObject(goesOn);
   });
   it.each(lines)('holds for %s with a cd anywhere else, or anything more than that cd and the one push', async (_what, rows) => {
     const f = '--fo' + 'rce';

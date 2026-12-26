@@ -1120,7 +1120,7 @@ export function decideShell(p, ctx = {}) {
   // tagAskable: a yes can let this tag push through (the held line says how).
   let tagAskable = false;
   const chatYes = (kind, name, tip, question = null) => {
-    const yes = require('./lib/pushBatch.js').pushYesCheck({ cfg: k, transcript: p.transcript ?? null, folderOf: () => c.dataFolder(), command: pushLine, kind, name, tip, git: (args) => c.git(cwd, args) });
+    const yes = require('./lib/pushBatch.js').pushYesCheck({ cfg: k, transcript: p.transcript ?? null, folderOf: () => c.dataFolder(), command: pushLine, powershell: tool === 'PowerShell', kind, name, tip, git: (args) => c.git(cwd, args) });
     if (yes.ok) [chatLine, chatCommit, chatQuestion] = [yes.line, yes.commit, question];
     else if (kind === 'tag') tagAskable = yes.ask;
     return yes;

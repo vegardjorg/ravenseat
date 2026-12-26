@@ -1217,6 +1217,12 @@ describe('a tag push behind a cd: the main folder is the one with the shared git
     const ok = (cwd: string, folder: string) => PB.pushYesCheck({ transcript, folderOf: () => root, command: `cd "${folder}" && git push origin v1.0.0`, kind: 'tag', name: 'v1.0.0', tip, git: G.makeGit(cwd) }).ok;
     expect([ok(main, main), ok(tree, main)]).toEqual([true, true]);
     expect([ok(main, tree), ok(tree, tree), ok(main, other), ok(other, main), ok(main, root)]).toEqual([false, false, false, false, false]);
+    // The repo's own tag names: a "push" to a question about `nightly` is about it once the repo has that tag.
+    const asks = { type: 'assistant', uuid: 'a1', timestamp: new Date(Date.now() - 60_000).toISOString(), message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: 'Shall I push nightly?' }] } };
+    fs.writeFileSync(transcript, `${JSON.stringify(asks)}\n${fs.readFileSync(transcript, 'utf8')}`);
+    expect(ok(main, main)).toBe(true);
+    execFileSync('git', ['-C', main, ...ID, 'tag', 'nightly'], { stdio: 'ignore', windowsHide: true });
+    expect(ok(main, main)).toBe(false);
   });
 });
 

@@ -177,12 +177,12 @@ const ROWS = Object.freeze([
   // Default on since Q-U2 (owner 12.12: a deny the owner then runs by hand protects nothing); off is the stricter value.
   row('push.tagAsk', 'push', 'onoff', 'Ask on a tag push',
     'On (default): the main session\'s git push <remote> <tag> (the tag\'s commit already on the remote base) and git ' +
-    'push --tags ask first; with push.chatWord on, your yes to the one question that names the tag push, or your clear ' +
-    'order of it, lets that tag through once. Off: both are denied (push them from your own terminal). Agents stay denied.', {
+    'push --tags ask first; with push.chatWord on, your own "push" as the newest chat line, your yes to the one question ' +
+    'that names the tag push, or your clear order of it, lets that tag through once. Off: both are denied (push them from your own terminal). Agents stay denied.', {
       weakens: onWeakens,
       protects: 'The remote\'s tags: off, no tag goes out from the session, not even on your yes.',
       whyNot: 'A tag push is rare and its name is the only thing the guard reads; the deny costs one push from your own terminal.',
-      changes: 'A tag push asks, or goes on your yes in the chat, instead of being denied.',
+      changes: 'A tag push asks, or goes on your "push" or yes in the chat, instead of being denied.',
     }),
   // Q-U2 (owner 12.12). Friction: deny made every pull request branch push a hand-run line for a user who never set
   // push.allowBranches. ask (default) is one approval question for the main session; agents are denied either way, and
