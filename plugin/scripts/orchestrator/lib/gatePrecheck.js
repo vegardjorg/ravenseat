@@ -173,13 +173,13 @@ function planCheck(check, changed) {
 }
 
 /**
- * INSP-110: a passing test (✓ ✔, "ok 3", "PASS", node --test's ▶ title) and a line that says which test file starts or is
+ * INSP-110: a passing test (✓ √ ✔, "ok 3", "PASS", node --test's ▶ title) and a line that says which test file starts or is
  * done are no error lines, though a title or a file name in them can hold "fail". A pass line that also holds a fail mark,
  * an upper-case FAIL or a count over 0 of failures or errors (FAIL_COUNT: "✓ 5 passed, 1 test failed", "PASS a failed: 1",
  * "PASS a 3 errors") is one. "404 error" and "exits 1 on error" are titles, no counts.
  * RED_FILE names the file with a red test (scripts/test-run-reporter.mjs fileLine).
  */
-const PASS_MARK = /^\s*(?:[✓✔▶]|ok \d+\b|PASS\b)/;
+const PASS_MARK = /^\s*(?:[✓√✔▶]|ok \d+\b|PASS\b)/;
 const FAIL_MARK = /[✗✖×✕]|\bFAIL(?:ED)?\b/;
 const COUNTED = '(?:test )?(?:tests?|files?|suites?|specs?|checks?|cases?|assertions?)';
 const FAIL_COUNT = new RegExp(

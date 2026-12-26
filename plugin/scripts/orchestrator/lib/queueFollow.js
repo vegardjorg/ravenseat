@@ -290,11 +290,15 @@ function followCounts(reg, today) {
 /**
  * STATUS-CHANGE-1: the one count line of `orchestrator pulse` and `show`, in place of the FOLLOW UP, TO REPORT, FINDINGS
  * and INBOX lines (show --full has those). `state` is every number that is not 0: the caller prints the line when it
- * differs from the last one printed (cli/context.mjs saysNow). Pure.
- * @param {{ follow: object, findings: { new: number }, inbox: { new: number, proposals?: number, triage?: string } }} x
+ * differs from the last one printed (cli/context.mjs saysNow). `findings` or `inbox` null: it could not be read, which is
+ * named after the other numbers and is no line of its own. Pure.
+ * @param {{ follow: object, findings: { new: number }|null, inbox: { new: number, proposals?: number, triage?: string }|null }} x
  * @returns {{ line: string|null, state: string[] }}
  */
-function countLine({ follow, findings, inbox }, cli = 'ravenseat') {
+function countLine({ follow, findings: findingsRead, inbox: inboxRead }, cli = 'ravenseat') {
+  const unread = [...(findingsRead ? [] : ['findings']), ...(inboxRead ? [] : ['captured plans'])].join(', ');
+  const findings = findingsRead ?? { new: 0 };
+  const inbox = inboxRead ?? { new: 0 };
   const proposals = inbox.proposals ?? 0;
   const numbers = { active: follow.active, due: follow.due, decision: follow.decision, findings: findings.new, inbox: inbox.new, proposals };
   const parts = [];
@@ -308,9 +312,10 @@ function countLine({ follow, findings, inbox }, cli = 'ravenseat') {
         (proposals ? `, ${proposals} with a proposal waiting on the owner` : '') +
         (inbox.triage === 'idle' && inbox.new > proposals ? ', sort them when a slot is free (/plans inbox)' : ''),
     );
+  if (unread && parts.length) parts.push(`${unread} not counted (could not be read)`);
   return {
     line: parts.length ? `COUNTS: ${parts.join(' · ')}` : null,
-    state: Object.entries(numbers).filter(([, n]) => n > 0).map(([name, n]) => `${name} ${n}`),
+    state: [...Object.entries(numbers).filter(([, n]) => n > 0).map(([name, n]) => `${name} ${n}`), ...(unread ? [`unread ${unread}`] : [])],
   };
 }
 

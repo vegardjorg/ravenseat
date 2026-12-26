@@ -1,0 +1,1 @@
+Fixed: a due follow-up is shown also when the plan register cannot be read, waits on a parked task and new counts reach the orchestrator, "Start the queue" inside a started queue skill gives no second hint, `add --warnings` starts no setup upgrade, and a vendored install's skills name the right `CLAUDE.queue.md`.

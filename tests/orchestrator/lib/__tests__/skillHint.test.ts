@@ -2,7 +2,10 @@
 // skillHint.test.ts: lib/skillHint.js's phrase table. LANG-WORDS-2 (owner 17.12): English phrases only; a request in
 // another language gets no hint (the model reads the message itself).
 // =============================================================
-import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, it, expect } from 'vitest';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const SH = require('../../../../plugin/scripts/orchestrator/lib/skillHint.js');
@@ -37,5 +40,38 @@ describe('skillHint TABLE', () => {
       expect(SH.matches(t), t).toEqual(['add-to-queue']);
     for (const t of ["don't start the queue yet", 'when did you start the queue?', 'start the queue board', 'Start the queue-board',"What's in the queue?", 'Stop the queue', 'fix the task in the queue'])
       expect(SH.matches(t), t).toEqual([]);
+  });
+
+  it('"start the queue" ends the sentence, or is followed by punctuation, please, now or again', () => {
+    for (const t of ['Start the queue now', 'start the queue again, thanks', 'Start the queue please', 'Start the queue, then open a report', '"ok". Start the queue!', 'Start the queue\r\nThen fix the banner'])
+      expect(SH.matches(t), t).toEqual(['queue']);
+    for (const t of ['start the queue worker', 'Start the queue workers now', "Start the queue's worker", 'start the queue.json watcher', 'start the queue nowhere'])
+      expect(SH.matches(t), t).toEqual([]);
+  });
+});
+
+describe('skillHint hookAdvice', () => {
+  let dir = '';
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-hint-'));
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const say = (prompt: string, o: { session?: string; quiet?: boolean; inTrack?: boolean } = {}) =>
+    SH.hookAdvice({ input: { prompt, session: o.session ?? 's1' }, folder: dir, env: { SKILL_HINT_STATE: path.join(dir, 'state') }, quiet: o.quiet ?? false, inTrack: o.inTrack ?? false })?.additionalContext ?? null;
+
+  it('an answer inside a queue skill the owner started gives no hint; another session and another skill still get theirs', () => {
+    expect(say('/ravenseat:queue')).toBeNull();
+    expect(say('Start the queue')).toBeNull();
+    expect(say('open the board')).toContain('/ravenseat:board');
+    expect(say('open the board')).toBeNull();
+    expect(say('Start the queue', { session: 's2' })).toContain('/ravenseat:queue');
+  });
+
+  it('a skill named while guidance is quiet counts too; a file path or a message in a track names no skill', () => {
+    expect(say('/queue', { quiet: true })).toBeNull();
+    expect(say('Start the queue')).toBeNull();
+    expect(say('read docs/queue/tasks.md and /queue/x', { session: 's2' })).toBeNull();
+    expect(say('/ravenseat:queue', { session: 's2', inTrack: true })).toBeNull();
+    expect(say('Start the queue', { session: 's2' })).toContain('/ravenseat:queue');
   });
 });

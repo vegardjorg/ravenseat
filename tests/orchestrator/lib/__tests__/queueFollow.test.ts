@@ -64,7 +64,7 @@ const F = require('../../../../plugin/scripts/orchestrator/lib/queueFollow.js') 
   markReported: (r: Register, id: string, path: string, o: { now: string }) => Answer;
   reportText: (p: Entry, o: { now: string }) => string;
   followCounts: (r: Register, today: string) => { active: number; due: number; first: string | null; decision: number };
-  countLine: (x: { follow: object; findings: { new: number }; inbox: { new: number; proposals?: number; triage?: string } }) => {
+  countLine: (x: { follow: object; findings: { new: number } | null; inbox: { new: number; proposals?: number; triage?: string } | null }) => {
     line: string | null;
     state: string[];
   };
@@ -239,6 +239,15 @@ describe('queueFollow: due date', () => {
     expect(F.countLine({ follow: empty, findings: none, inbox: none })).toEqual({ line: null, state: [] });
   });
 
+  it('countLine: a due follow-up is shown when the findings and captured plans cannot be read, and the line names what is missing', () => {
+    const follow = F.followCounts(withEntry(), '2026-10-20');
+    const due = 'COUNTS: 1 TO REPORT (ravenseat follow report F-TEST)';
+    expect(F.countLine({ follow, findings: null, inbox: null })).toEqual({ line: `${due} · findings, captured plans not counted (could not be read)`, state: ['due 1', 'unread findings, captured plans'] });
+    expect(F.countLine({ follow, findings: { new: 2 }, inbox: null }).line).toBe(`${due} · 2 new findings (ravenseat finding list) · captured plans not counted (could not be read)`);
+    // Nothing else to say: no line about the unreadable part alone.
+    expect(F.countLine({ follow: F.followCounts(F.emptyRegister(), '2026-10-20'), findings: null, inbox: null }).line).toBeNull();
+  });
+
   it('shortLines is empty without open entries, and reminds of the decision after the report', () => {
     expect(F.shortLines(F.emptyRegister(), '2026-10-10')).toEqual([]);
     const r = withEntry();
@@ -384,6 +393,10 @@ describe('queue.mjs follow', () => {
     // The pulse names a session, so it is the first print there; the next pulse is quiet.
     expect(run(['orchestrator', 'pulse', '--session', 'test']).out).toMatch(due);
     expect(run(['orchestrator', 'pulse', '--session', 'test']).out).not.toMatch(/COUNTS/);
+    // Plans that cannot be read do not hide it.
+    writeFileSync(join(folder, 'plans.json'), '{ not json');
+    expect(run(['orchestrator', 'pulse', '--session', 'test']).out).toMatch(/^COUNTS: 1 TO REPORT .* · findings, captured plans not counted/m);
+    rmSync(join(folder, 'plans.json'));
 
     const rep = run(['follow', 'report', 'F-TEST']);
     expect(rep.code).toBe(0);
@@ -508,11 +521,14 @@ describe('queue.mjs show, fill and orchestrator pulse: status lines only on a ch
     expect(run(['finding', 'No linter', '--project', 'app']).code).toBe(0);
     expect(pulse()).toMatch(/^COUNTS: 1 new finding \(ravenseat finding list\)$/m);
     expect(pulse()).not.toMatch(COUNTS);
+    expect(run(['show']).out).toMatch(COUNTS);
     expect(run(['show']).out).not.toMatch(COUNTS);
 
     expect(run(['plan', 'capture', 'Dark mode']).code).toBe(0);
     const both = /^COUNTS: 1 new finding .* · 1 captured plan not sorted \(ravenseat plan inbox\)$/m;
+    // A show, also in another terminal, has its own record: it never uses up the pulse's line.
     expect(run(['show']).out).toMatch(both);
+    expect(pulse()).toMatch(both);
     expect(pulse()).not.toMatch(COUNTS);
 
     // After a compaction: the hook's own show leaves the line to the pulse that follows, which prints it once.

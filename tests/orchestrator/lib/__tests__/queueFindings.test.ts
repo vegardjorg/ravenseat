@@ -217,6 +217,7 @@ describe('ravenseat finding (against a temporary queue)', () => {
 
     const line = /^COUNTS: 1 new finding \(ravenseat finding list\)$/m;
     expect(run('orchestrator', 'pulse', '--session', 'test').out).toMatch(line);
+    expect(run('show').out).toMatch(line); // show has its own record, apart from the pulse's
     expect(run('show').out).not.toMatch(/^COUNTS:/m); // the same count in the same session: printed once
     expect(run('show', '--full').out).toMatch(/^FINDINGS: 1 new from the tracks, not triaged \(PL-FINDING-1\): ravenseat finding list$/m);
     expect(JSON.parse(run('state').out).findings).toEqual({ new: 1, ids: ['PL-FINDING-1'] });

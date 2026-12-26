@@ -16,14 +16,14 @@
 //      CLAUDE.queue.md, .gitignore, and plugin/settings.queue.json merged into <target>/.claude/settings.json, here
 //      WITH the hooks (a plugin brings its own hooks/hooks.json; a vendored install needs them in the settings).
 // The Markdown is written for the plugin: `ravenseat <...>` becomes `node scripts/orchestrator/ravenseat.mjs <...>` and
-// ${CLAUDE_PLUGIN_ROOT}/skills/ becomes .claude/skills/ on the way.
+// ${CLAUDE_PLUGIN_ROOT}/skills/ becomes .claude/skills/ on the way, as do the paths to the project copies of step 3.
 // --dry shows what would happen, without writing anything. Without it a Codex or Antigravity session is refused: the owner runs it.
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { ownerTarget, setupProject } from '../plugin/scripts/orchestrator/setup.mjs';
+import { copyPairs, ownerTarget, setupProject } from '../plugin/scripts/orchestrator/setup.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..');
@@ -72,12 +72,17 @@ function makeFolder(dir) {
 /**
  * The skills, agents and docs are written for the plugin, where `ravenseat` is on PATH and the skills live under
  * ${CLAUDE_PLUGIN_ROOT}. A vendored install has neither: `ravenseat <...>` becomes `node scripts/orchestrator/ravenseat.mjs <...>`
- * (the same entry point) and ${CLAUDE_PLUGIN_ROOT}/skills/ becomes .claude/skills/.
+ * (the same entry point) and ${CLAUDE_PLUGIN_ROOT}/skills/ becomes .claude/skills/. CLAUDE.queue.md and the docs setup
+ * copies (copyPairs) become the project's copies; the other docs are not installed, so their paths stay as they are.
  */
 function vendoredCommands(text) {
-  return text
+  const slash = (p) => p.split(path.sep).join('/');
+  let out = text
     .replace(/(?<![\w./-])ravenseat(?= )/g, 'node scripts/orchestrator/ravenseat.mjs')
     .replace(/\$\{CLAUDE_PLUGIN_ROOT\}\/skills\//g, '.claude/skills/');
+  for (const [from, to] of copyPairs(TARGET))
+    out = out.replaceAll(`\${CLAUDE_PLUGIN_ROOT}/${slash(path.relative(PLUGIN, from))}`, () => slash(path.relative(TARGET, to)));
+  return out;
 }
 
 /** Copies one file, but respects existing files unless --overwrite. Markdown goes through vendoredCommands. */
