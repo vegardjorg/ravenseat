@@ -33,26 +33,78 @@ afterAll(() => {
 });
 
 const READ = ['show', 'info', 'state', 'since', 'stats', 'cost', 'doctor', 'checks', 'explain', 'forecast', 'blockers', 'decide',
-  'catalog', 'plan', 'pulse-check', 'machine', 'capacity', 'conflicts', 'deliveries', 'help'];
+  'catalog', 'plan', 'pulse-check', 'machine', 'capacity', 'conflicts', 'deliveries', 'help', 'takeover', 'projects'];
+/** Read-only forms of commands that also have a form that writes: these bodies and no other (PERM-QUEUE-1). */
+const READ_EXACT = ['ravenseat mode', 'ravenseat external', 'ravenseat external --all', 'ravenseat resolutions',
+  'ravenseat resolutions --unlogged', 'ravenseat push-check', 'ravenseat push-check --json'];
+const WORK_EXACT = ['ravenseat orchestrator pulse', 'ravenseat orchestrator pulse *'];
+/** Claude Code's matcher: `*` is any run of characters, the rest is literal. */
+const matches = (rule: string, tool: string, cmd: string) => {
+  if (!rule.startsWith(`${tool}(`)) return false;
+  const body = rule.slice(tool.length + 1, -1);
+  return new RegExp(`^${body.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`).test(cmd);
+};
 const WORK = ['add', 'edit', 'edit-many', 'fill', 'start', 'next', 'receive', 'merge', 'triage', 'gates', 'test', 'question',
   'resolve', 'block', 'unblock', 'park', 'pause', 'resume', 'rank', 'focus', 'finding', 'handover', 'prepare-track',
   'review-item', 'qa', 'wait', 'ask', 'relay', 'approve', 'continue', 'wiring', 'set'];
 
 describe('rulesFor: each group alone gives exactly its rules, in both forms', () => {
-  it('queueRead: bare and wildcard form of every read subcommand', () => {
+  it('queueRead: bare and wildcard form of every read subcommand, and the exact read forms', () => {
     const r = rulesFor({ switches: only('queueRead') });
-    expect(r.allow).toEqual(sortedUnique(READ.flatMap((s) => [...both(`ravenseat ${s}`), ...both(`ravenseat ${s} *`)])));
+    expect(r.allow).toEqual(
+      sortedUnique([...READ.flatMap((s) => [...both(`ravenseat ${s}`), ...both(`ravenseat ${s} *`)]), ...READ_EXACT.flatMap(both)]),
+    );
     expect(r.allow).toContain('Bash(ravenseat show *)');
     expect(r.allow).toContain('PowerShell(ravenseat show *)');
     expect(r.ask).toEqual([]);
     expect(r.additionalDirectories).toEqual([]);
   });
 
-  it('queueWork: bare and wildcard form of every local queue subcommand', () => {
+  it('queueWork: bare and wildcard form of every local queue subcommand, and orchestrator pulse', () => {
     const r = rulesFor({ switches: only('queueWork') });
-    expect(r.allow).toEqual(sortedUnique(WORK.flatMap((s) => [...both(`ravenseat ${s}`), ...both(`ravenseat ${s} *`)])));
+    expect(r.allow).toEqual(
+      sortedUnique([...WORK.flatMap((s) => [...both(`ravenseat ${s}`), ...both(`ravenseat ${s} *`)]), ...WORK_EXACT.flatMap(both)]),
+    );
     expect(r.allow).toContain('Bash(ravenseat merge *)');
     expect(r.ask).toEqual([]);
+  });
+
+  describe('PERM-QUEUE-1: the commands a queue takeover runs', () => {
+    const allowed = (allow: string[], tool: string, cmd: string) => allow.some((r) => matches(r, tool, cmd));
+    const READS = ['ravenseat takeover', 'ravenseat takeover --json', 'ravenseat projects', 'ravenseat projects --others', ...READ_EXACT];
+    const PULSES = ['ravenseat orchestrator pulse', 'ravenseat orchestrator pulse --session "main"'];
+
+    it.each(['Bash', 'PowerShell'])('%s: each read form is allowed by queueRead and the pulse by queueWork, and only by that group', (tool) => {
+      const read = rulesFor({ switches: only('queueRead') }).allow;
+      const work = rulesFor({ switches: only('queueWork') }).allow;
+      const readOff = rulesFor({ switches: { ...ALL_ON, queueRead: false } }).allow;
+      const workOff = rulesFor({ switches: { ...ALL_ON, queueWork: false } }).allow;
+      for (const cmd of READS) {
+        expect(allowed(read, tool, cmd), cmd).toBe(true);
+        expect(allowed(readOff, tool, cmd), `${cmd} with queueRead off`).toBe(false);
+      }
+      for (const cmd of PULSES) {
+        expect(allowed(work, tool, cmd), cmd).toBe(true);
+        expect(allowed(workOff, tool, cmd), `${cmd} with queueWork off`).toBe(false);
+      }
+    });
+
+    it.each([
+      'ravenseat mode lite', 'ravenseat mode full', 'ravenseat mode full --i-understand --by owner',
+      'ravenseat external add --name x --files a', 'ravenseat external done x', 'ravenseat external accept T-1 abc123',
+      'ravenseat external --all accept T-1 abc123', 'ravenseat resolutions --mark-logged', 'ravenseat resolutions --mark-logged S1',
+      'ravenseat resolutions --unlogged --mark-logged S1', 'ravenseat push-check --watch-ci', 'ravenseat push-check --ci-recheck',
+      'ravenseat push-check --json --watch-ci', 'ravenseat push-check --json --ci-recheck', 'ravenseat orchestrator stop',
+      'ravenseat orchestrator --session x stop', 'ravenseat project X --delete',
+    ])('%s matches no allow rule with every group on, in both shells', (cmd) => {
+      const { allow } = rulesFor({ switches: ALL_ON, gates: { quick: ['npm run lint'], full: ['npm test'] } });
+      for (const tool of ['Bash', 'PowerShell']) expect(allow.filter((r) => matches(r, tool, cmd)), tool).toEqual([]);
+    });
+
+    it('a command with a form that writes is in no GROUPS list: the push guard reads those by the bare command name', () => {
+      for (const word of ['mode', 'external', 'resolutions', 'push-check', 'orchestrator'])
+        for (const group of ['queueRead', 'queueWork'] as const) expect(GROUPS[group], `${group} ${word}`).not.toContain(word);
+    });
   });
 
   it('PERM-12D: approve, continue, wiring and set get the allow; limit never does (it passes only on the owner line)', () => {
@@ -79,14 +131,8 @@ describe('rulesFor: each group alone gives exactly its rules, in both forms', ()
 
   it('gitLocal: no allow covers git fetch-pack, and a fetch with a program option asks (review H1)', () => {
     const r = rulesFor({ switches: only('gitLocal') });
-    // Claude Code's matcher: `*` is any run of characters, the rest is literal.
-    const matches = (rule: string, cmd: string) => {
-      const body = rule.replace(/^(?:Bash|PowerShell)\(/, '').replace(/\)$/, '');
-      const re = new RegExp(`^${body.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
-      return re.test(cmd);
-    };
-    const allowed = (cmd: string) => r.allow.some((a) => a.startsWith('Bash(') && matches(a, cmd));
-    const asked = (cmd: string) => r.ask.some((a) => a.startsWith('Bash(') && matches(a, cmd));
+    const allowed = (cmd: string) => r.allow.some((a) => matches(a, 'Bash', cmd));
+    const asked = (cmd: string) => r.ask.some((a) => matches(a, 'Bash', cmd));
     expect(r.allow).not.toContain('Bash(git fetch*)');
     expect(r.allow).not.toContain('PowerShell(git fetch*)');
     expect(allowed('git fetch')).toBe(true);
