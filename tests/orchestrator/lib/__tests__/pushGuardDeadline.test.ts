@@ -75,7 +75,7 @@ function project() {
       baseBranch: 'main',
       remote: 'origin',
       branchPrefix: 'queue/',
-      push: { controlsWarning: false, ownerAsk: false, minTasks: 1, ciProof: true, ciProofWorkflows: ['CI'] },
+      push: { controlsWarning: false, mode: 'threshold', minTasks: 1, ciProof: true, ciProofWorkflows: ['CI'] },
       gates: { full: ['node -e "process.exit(0)"'] },
       agentGuard: { enabled: false },
     }),
@@ -256,10 +256,10 @@ function prepushProject(config: Record<string, unknown>) {
 }
 
 describe('E2E-DEFERRED-1: the push guard reads the pre-push record into push-check verdict (tipState + blockedTexts)', () => {
-  // ciProof on and push.prepush set; the full gate question off, so the pre-push record is the only blocker.
+  // ciProof on and push.prepush set; no full gate, so the pre-push record is the only blocker.
   const config = {
-    push: { controlsWarning: false, ownerAsk: false, minTasks: 1, fullGateAsk: false, ciProof: true, ciProofWorkflows: ['CI'], prepush: 'npm run prepush' },
-    gates: { full: ['node -e "process.exit(0)"'] },
+    push: { controlsWarning: false, mode: 'threshold', minTasks: 1, ciProof: true, ciProofWorkflows: ['CI'], prepush: 'npm run prepush' },
+    gates: { full: [] },
     // An agent with the queue rules off may push the base, so it reaches push-check's verdict.
     agentGuard: { enabled: true, queueRules: false },
   };

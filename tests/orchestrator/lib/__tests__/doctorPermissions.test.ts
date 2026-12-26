@@ -270,7 +270,7 @@ describe('the permission-hook row is unchanged (PERM-8 acceptance 2)', () => {
       {
         status: 'INFO',
         name: 'permission-hook',
-        message: `a PermissionRequest hook in project local settings ${file} (matcher "Bash") can answer the guards' approval questions (approvals.ask, push.ownerAsk) without you`,
+        message: `a PermissionRequest hook in project local settings ${file} (matcher "Bash") can answer the guards' approval questions (approvals.ask, push.mode owner) without you`,
         fix: 'if it is not yours on purpose, narrow its matcher or remove it; nothing was changed',
       },
     ]);
