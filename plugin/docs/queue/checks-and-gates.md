@@ -314,10 +314,12 @@ the base gate's, so a command that is flaky again counts on the same finding) an
 to `00-package.md`. A command that was flaky on the same track before still counts as green; the count says so.
 `gates.flakyRerun: false` turns the rerun off.
 
-**A red full run reruns only its red test files** (`gates.flakyRerunFiles`, default on). Rerunning `npm test` means the
-whole suite again, so a `--full` run (in a track or in the main checkout, where the push proof comes from) reruns only
-the test files that failed, once, on the same commit, in the same run: `FLAKY CHECK: running only the 2 red test
+**A red full or quick run reruns only its red test files** (`gates.flakyRerunFiles`, default on). Rerunning `npm test`
+means the whole suite again, so a `--full` run (in a track or in the main checkout, where the push proof comes from), and
+a `--quick` run when the failing files of every red command are known, reruns only the test files that failed, once, on the same commit, in the same run: `FLAKY CHECK: running only the 2 red test
 file(s) ...`, then the gate command with the files (`npm test -- a.test.ts b.test.ts`).
+A quick run never reruns a whole command that took 60 seconds or more: when its failing files are not known, the red
+stands.
 
 - Green on the rerun: the full run is green with `flaky_files` = the files (and `flaky` = the command, as before) in
   the gate row and the gate evidence, one `FLAKY: <file> ...` line per file, and in a run that records evidence a

@@ -375,7 +375,7 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
     else out.push({ type, fixed: false, reasons, ...(h.source === 'custom' ? { custom: true } : {}) });
   }
   addCriteriaReviewer(out, o, { config, queue, hashes });
-  let needsSecurity = false; // a security path or fix, or a review signal: review.classK off never takes that review away
+  let needsSecurity = false; // a security path or fix: review.classK off never takes that review away
   // REVIEW-RAISEPATHS-1: narrow security/contract paths or audit/security fixes lift class K/U to reviewer +
   // reviewer-security (avoids broad recoil on plain scripts/ or package.json; tests are excluded). REVIEW-MIX-1: a large
   // packed batch alone lifts reviewer only. The pack's own id does not say what is in it, so an audit or security fix
@@ -406,10 +406,10 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
   }
   // The review signals (lib/reviewSignals.js): what the diff ADDS can lift a reviewer in (sign-in flow, a secret, a URL
   // built from data, raw HTML). Only with the diff; the class stays the floor, a signal never removes a reviewer.
-  const securityPath = needsSecurity;
+  const asked = new Set(needsSecurity ? ['reviewer-security'] : []);
   if (diff != null) {
     for (const hit of require('./reviewSignals.js').signalHits({ config, changedPaths, diff })) {
-      needsSecurity = true;
+      asked.add(hit.reviewer);
       if (blocked(hit.reviewer)) continue;
       const there = out.find((x) => x.type === hit.reviewer);
       if (there) {
@@ -432,10 +432,10 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
     }
   }
   // review.classK off: a K delivery whose quick gate really ran tests green goes without its reviewers, but never without
-  // the one a signal or a security path asks for. If that one cannot run, or the diff is unknown, all of them come.
+  // the ones a signal or a security path asks for. If one of those cannot run, or the diff is unknown, all of them come.
   if (o?.class === 'K' && config?.review?.classK === false && tested && !missingControls.length && diff != null) {
-    const kept = out.filter((x) => x.signal || (securityPath && x.type === 'reviewer-security'));
-    if (kept.length || !needsSecurity) return kept;
+    const kept = out.filter((x) => asked.has(x.type));
+    if (kept.length === asked.size) return kept;
   }
   return out;
 }

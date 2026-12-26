@@ -336,8 +336,8 @@ even without a terminal. A known limit: git finds `astextplain` on PATH when it 
 placed earlier on PATH runs instead; the check does not look at PATH.
 
 If this is more friction than it is worth in your repository, change `gitSurface` in `queue.config.json`: `"warn"` says
-the same things as a warning and stops nothing, `"off"` compares nothing. The cost is that a hook planted by automated
-work then runs at the next git command, with your credentials. `ravenseat doctor` says when the check is off.
+the same things as a warning and stops nothing but a hook or git config written during a run of the code under test,
+`"off"` compares nothing. The cost is that a hook planted by automated work can then run at the next git command, with your credentials. `ravenseat doctor` says when the check is off.
 
 `TAMPERED` means something else: a check that ran the code under review changed these things *during* its run. That is
 also your decision and never goes back to an agent as a fix round. The same two ways out apply. The limits: this detects,
@@ -357,7 +357,7 @@ a line of plain reads (`wc`, `cat`, `grep`, `rg`, `git log` ...) is never denied
 pattern (`grep -rln copy CLAUDE.md`). git, sort and uniq count as plain reads only with options from a fixed list (no
 abbreviations), so `sort -o`, `git diff --output=` or `git grep --open=` keep the write-word test.
 The agent's own worktree copies are its own branch: free here, and the protected paths stop them at `merge`. The main
-session is not affected. `"controlFiles": { "guard": false }` turns it off.
+session is not affected. This is always on; `"controlFiles": { "guard": false }` is ignored.
 
 `fill` and `start` also record a short hash of each of those files on the task (`control_fp`), and `receive` prints
 `CONTROL FILES CHANGED <id>: <files>` for a change that no commit explains (a file that is tracked and clean came in
@@ -367,7 +367,7 @@ For `queue.config.json`, `.claude/settings.local.json` and `CLAUDE.local.md`, wh
 keeps a copy in `<data folder>/control-copies/` (one per version, the newest 40), and `receive` prints the lines that
 changed. A file with a secret-like value is never copied, and its lines are never printed.
 A weakened setting with no `setting-weakened` row (the config was edited outside the CLI) is logged once as
-`config-changed-outside-cli`, at `receive` and in `doctor`. `"controlFiles": { "fingerprint": false }` turns it off.
+`config-changed-outside-cli`, at `receive` and in `doctor`. The fingerprint is always on; `"controlFiles": { "fingerprint": false }` is ignored.
 
 The limits: a script file the agent wrote and then runs, a path built from pieces at run time and an unknown variable
 as the folder are not read, and a process that outlives its run can act later. This guards against a misled agent,
@@ -427,7 +427,10 @@ red tip does not hold it. A later green run clears a red quick run on an earlier
 its base commit can reach and that base already holds the red commit. On the red commit itself, such a narrowed run
 clears only a red run that had the same base or a newer one. Ravenseat sees that a run was narrowed from `{base}`, from
 `QUEUE_GATE_BASE` in the command text, or from a `test:changed: <n> of <total> test files` line with fewer files than
-the total; a script that narrows its run in another way counts as a whole run. The verdict is for the base branch as it is before the line runs, so there is none (the same ask or deny) when the push sends a source other than the base by name
+the total; a script that narrows its run in another way counts as a whole run. Known limit: a green quick run or
+base check that tested only a part (narrowed to a base as above, or with a gate row skipped because the change touched
+none of its `paths`) can clear an older red quick run without running the test that failed. A red full, delta or CI run
+is not cleared this way. `ravenseat gates --quick` in the main checkout, on the base branch, tests everything. The verdict is for the base branch as it is before the line runs, so there is none (the same ask or deny) when the push sends a source other than the base by name
 (only `main`, `refs/heads/main`, and `HEAD` or `@` while on main count; `HEAD:main` from another branch, `feat:main`
 or `main~0:main` do not), when an earlier command in the same line moves a ref (`git commit`, `merge`, `reset`,
 `checkout` and the like, or `ravenseat merge`), or when an agent pushes without the remote tracking ref. An agent's
@@ -439,7 +442,7 @@ push, or your clear order of it (`push tag v1.2.0`), lets that one tag through o
 pushes are denied. Every question here is a denial in `dontAsk` and `bypassPermissions`.
 
 With `push.ciProof` (off by default; turning it on needs `--i-understand`), a green CI run can stand in for the local
-full gate. When the tip has no local full gate run and no delta proof, push-check and the push guard (through the same
+full gate. When the tip has no green local full gate run and no delta proof, push-check and the push guard (through the same
 push-check function) ask GitHub once with `gh run list --commit <tip> --repo <host/owner/repo>`, the repo read from
 the URL of the push remote (a remote that is not plainly `host/owner/repo` gives no proof). Only a `push` run proves
 the tip: a `pull_request` run tested the tip merged into the PR's target branch, and `gh run list` does not say which
@@ -450,8 +453,9 @@ conclusion `success`: a red or pending `pull_request` run still stops the proof.
 READY without a local full run. A pending, skipped, neutral or failed run, a run for another commit, no run, `gh`
 missing or not logged in, or a list of exactly 200 runs (the most `gh run list` is asked for, so an older red run may
 be cut off) gives no proof, and push-check prints one `CI proof: not counted (...)` line with the reason;
-the verdict is then the same as with the setting off. A red local full or delta run on the tip (under any gate setup)
-stops the CI proof before GitHub is asked: CI never overrides a test that failed here. Changing a non-empty
+the verdict is then the same as with the setting off. A green CI run on exactly the tip also counts over a red local
+run there, so one local time-out cannot outvote it; over a red full run, push-check's line says that the local full run
+was red. Changing a non-empty
 `push.ciProofWorkflows` needs `--i-understand` too, since the list decides what the proof means; emptying it does not.
 push-check never waits for CI, so the proof fits a commit CI has already run on, such as
 the tip of a branch you pushed, not a fresh local commit: push the branch, let CI finish, then push the base. The

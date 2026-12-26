@@ -358,8 +358,9 @@ the network with `curl` or `| sh` either. The scan still flags a broad `tools` l
 track cannot rewrite an approved helper without owning its file.
 
 Every reviewer disproves a HIGH or MEDIUM finding before writing it (reread the code, look for counter-evidence,
-check that the change introduced it, lower it one level when there is no ground). A security finding is lowered only
-on counter-evidence at file:line and carries an `EXPLOIT:` part. A reviewer never starts other agents.
+check that the change introduced or worsened it). It drops a finding only when evidence disproves it. What it could not
+verify gets an `Unverified: <what>, because <why>.` line; missing evidence alone does not change the severity. A
+security finding is lowered only on counter-evidence at file:line and carries an `EXPLOIT:` part. A reviewer never starts other agents.
 
 ### The research helper (`researcher`)
 
@@ -1527,12 +1528,12 @@ Windows, so there are four layers:
   `acceptance`: only `--by owner` or the board changes it, and never from a track worktree.
 - **The main tree's control files.** `queue.config.json`, `.claude/` (not `.claude/worktrees/`), `CLAUDE*.md` at any
   depth, `.git/hooks/`, `.git/config` and the plugin's own `scripts/orchestrator/` steer every later session and gate.
-  With `controlFiles.guard` (on by default) the write guard denies a queue agent Write and Edit on them in the main tree
+  With `controlFiles.guard` (always on) the write guard denies a queue agent Write and Edit on them in the main tree
   (its own worktree copy is free), and the push guard denies the shell forms with the same command parser as the push
   and network rules: a redirection to one, one named with a writing command (`cp`, `mv`, `tee`, `sed -i`, `node -e`
   that writes), also after a `cd` or `git -C` to the main tree or through `$CLAUDE_PROJECT_DIR`, and a `git config` or
   `git remote` write (a worktree shares the main tree's `.git/config`). Reading stays free. The main session is never
-  denied here; its own Write and Edit on a control file asks the owner instead (next point). With `controlFiles.fingerprint` (on) `start` records short hashes of those files and `receive` names
+  denied here; its own Write and Edit on a control file asks the owner instead (next point). With `controlFiles.fingerprint` (always on) `start` records short hashes of those files and `receive` names
   what changed and git does not explain (CONTROL FILES CHANGED, logged as `control-files-changed`): a warning, never a
   stop, since the owner, the orchestrator and `settings set` change them too and a hash cannot say who. Not closed
   locally: a script file the agent writes and then runs, a path built at run time or held in an unknown variable, and a

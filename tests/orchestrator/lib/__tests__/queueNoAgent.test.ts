@@ -304,7 +304,10 @@ describe('fillExcerpt in merge', () => {
     const kept = said.filter((l) => /depends-on-parked|more findings/.test(l));
     expect(kept).toHaveLength(10); // nine tasks and the "+3 more findings" line
     const out = ['Nothing can start now (see show and state).', ...said].join('\n');
-    expect(L.fillExcerpt(out)).toEqual([`fill: ${said.at(-1)}`, ...kept]);
+    // What fill decided comes first, each parked line once, and the last line is kept too.
+    expect(L.fillExcerpt(out)).toEqual(['fill: Nothing can start now (see show and state).', ...kept, said.at(-1)]);
+    // A parked line that ends the output is not printed twice.
+    expect(L.fillExcerpt(['Nothing can start now (see show and state).', ...kept].join('\n'))).toEqual(['fill: Nothing can start now (see show and state).', ...kept]);
 
     const merge = (code: number) => L.executeMerge({ o: { id: 'A' }, plan: { step: ['fill'], notes: [] }, base: 'main', currentBranch: 'main', run: () => ({ code, out }) });
     expect(merge(0).lines).toEqual(expect.arrayContaining(kept));
