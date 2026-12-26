@@ -2455,12 +2455,12 @@
           "type": "integer"
         },
         "controlsWarning": {
-          "description": "Ask on push without checks. A push asks first when the project has no CI config or no gates. `ravenseat controls dismiss` stops the question for this project until something else goes missing (undo: `ravenseat controls restore`); off here stops it everywhere.",
+          "description": "Ask on push without gates. A push asks first when the project has no gates; push-check also says when there is no CI config, with no question. `ravenseat controls dismiss` stops the question for this project; push-check still names what goes missing later (undo: `ravenseat controls restore`); off here stops the question and the line everywhere.",
           "default": true,
           "type": "boolean"
         },
         "fullGateAsk": {
-          "description": "Ask on push without a green full gate. A plain push of the base asks first when no green full gate is recorded on the tip (or it is red). Off: no such question; the red base and the batch count still ask. gateEvidence.mode off also stops it.",
+          "description": "Ask on push without a green full gate. A plain push of the base asks first when no green full gate is recorded on the tip (or it is red). With push mode per-merge a missing one asks only when another check is red or cannot be read, unless a pre-push run is required. Off: no such question; the red base and the batch count still ask. gateEvidence.mode off also stops it.",
           "default": true,
           "type": "boolean"
         },
@@ -2538,7 +2538,7 @@
           "type": "integer"
         },
         "tagAsk": {
-          "description": "Ask on a tag push. On (default): the main session's git push <remote> <tag> (the tag's commit already on the remote base) and git push --tags ask first. Off: both are denied (push them from your own terminal). Agents stay denied.",
+          "description": "Ask on a tag push. On (default): the main session's git push <remote> <tag> (the tag's commit already on the remote base) and git push --tags ask first; with push.chatWord on, your yes to the one question that names the tag push, or your clear order of it, lets that tag through once. Off: both are denied (push them from your own terminal). Agents stay denied.",
           "default": true,
           "type": "boolean"
         },

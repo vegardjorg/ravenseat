@@ -28,8 +28,8 @@
 //
 // The full gate (lib/gateEvidence.js): the same plain push also asks when the tip has no green, clean full-gate run
 // recorded by the orchestrator's side (`ravenseat gates --full` in the main checkout), with the hint to run it; only when
-// gates.full has commands. For the queue's agents the guard denies a command that names the gate evidence store or
-// passes --evidence/--cwd to the gate runner, so a track cannot record its own evidence.
+// gates.full has commands. In push mode per-merge a missing run asks nothing unless something red is known (any run or CI
+// run on the tip, the base's newest check) or a check record cannot be read; a red one asks. For the queue's agents the guard denies a command that names the gate evidence store or passes --evidence/--cwd to the gate runner, so a track cannot record its own evidence.
 //
 // push-check's verdict (PCV, FR-20, FEEDBACK #81; push.verdictAsk): the same plain push asks (main session; an approval,
 // so a deny in dontAsk and bypassPermissions) or is denied (any agent that reaches it) when push-check's verdict for the
@@ -68,9 +68,9 @@
 // visibility from the cache only (lib/repoVisibility.js, any age): never the network inside the hook's 30 s. This check
 // fails CLOSED: a file list git cannot give (an error, more than the 256 MB buffer) is a deny with how to retry.
 //
-// The missing controls (lib/controls.js, push.controlsWarning): the same plain push asks when the project has no CI config
-// or no gates, with what is missing and how many commits. Also on a first push, which is what a new user does. Never a deny.
-// `ravenseat controls dismiss` stops it for this project until something else goes missing (queue.json controlsDismissed).
+// No gates (lib/controls.js, push.controlsWarning): the same plain push asks when the project has no gates, with how many
+// commits. Also on a first push, which is what a new user does. Never a deny. No CI config is no question here: push-check
+// says it. `ravenseat controls dismiss` stops the question for this project (queue.json controlsDismissed).
 //
 // Time (HOLE-1, HOOK-TIMEOUT): one 25 s budget for the whole run, under the hook's 30 s in hooks/hooks.json (10 s was
 // too short on a machine loaded by gates: every timeout blocked a harmless call). git, gh and the secret scan each get
@@ -324,12 +324,15 @@ function tipState(cwd, k) {
       if (!batch) return { error: `git could not read ${k.remote}/${k.baseBranch}..${k.baseBranch}` };
       if (batch.firstParent === 0) return { batch, setup, verdict: { verdict: 'NOTHING', reason: 'nothing to push' } };
       const BH = require('./lib/baseHealth.js');
-      const health = BH.ciPushBlockIn(dataFolder()) ? 'red' : BH.verdict(BH.readState(path.join(dataFolder(), 'base-health.json')), batch.tip);
+      const baseState = BH.readState(path.join(dataFolder(), 'base-health.json'));
+      const health = BH.ciPushBlockIn(dataFolder()) ? 'red' : BH.verdict(baseState, batch.tip);
+      // The newest base check when it is red, whatever its tip (batchQuestion, mode per-merge).
+      const redBaseAt = baseState.current?.status === 'red' ? String(baseState.current.tip ?? '').slice(0, 7) || 'an unknown commit' : null;
       // The full gate on exactly the tip being pushed, from the trusted gate evidence (lib/gateEvidence.js), or DP-1's
       // delta proof (pushProof, the same verdict push-check reads; git only when the tip has no full entry), or DP-5's
       // CI proof (push.ciProof; gh only when neither holds).
       const proof = require('./lib/gateEvidence.js').pushProof({ folder: dataFolder(), sha: batch.tip, cfg: k, git: run, gh: ciGh });
-      if (!verdictAskOn(k)) return { batch, setup, health, proof, verdict: null };
+      if (!verdictAskOn(k)) return { batch, setup, health, redBaseAt, proof, verdict: null };
       const back = git(cwd, ['rev-list', '--count', `${toRef}..${fromRef}`]);
       const behind = back == null || back === '' ? NaN : Number(back);
       if (!Number.isFinite(behind)) return { error: `git could not count ${k.baseBranch}..${k.remote}/${k.baseBranch}` };
@@ -346,7 +349,7 @@ function tipState(cwd, k) {
       const fullGate = PB.fullGateAskOn(k) ? proof.verdict : 'off';
       // rf1: a red full run's failing test files, as push-check names them.
       const verdict = PB.batchVerdict({ batch, setup, health, fullGate, blocked, deltaBase: proof.deltaBase ?? null, failing: proof.failing ?? null, ciProof: PB.ciProofOn(k) });
-      return { batch, setup, health, proof, verdict };
+      return { batch, setup, health, redBaseAt, proof, verdict };
     } catch (e) {
       return { error: `the check failed: ${e?.message ?? e}` };
     }
@@ -419,7 +422,12 @@ function batchQuestion(cwd, k, { chatWord = false } = {}) {
     if (s.verdict?.verdict === 'BLOCKED') return null;
     // RP-1 (FR-52): a repair proof (a red full run fixed by a tests/docs-only change) says so in the question's words.
     const proofText = proof.repaired?.line ? `${proof.repaired.line} (${proof.text})` : proof.text;
-    return PB.guardQuestion({ batch, setup, health, fullGate: proof.verdict, fullGateAsk: PB.fullGateAskOn(k), proofText, deltaBase: proof.deltaBase ?? null, ciProof: PB.ciProofOn(k) });
+    // PUSH-HOLDS-CUT-1: per-merge asks nothing about a missing full gate alone, so there what is red all the same (a run on
+    // the tip, or the base at another tip, which holds the background push too) or cannot be read must not pass.
+    const alone = setup.mode === 'per-merge' && proof.verdict === 'missing';
+    const redSignals = alone ? [...(proof.redSignals ?? []), ...(s.redBaseAt ? [`the newest base check was red, at ${s.redBaseAt}`] : [])] : [];
+    const stateUnread = alone ? (PB.unreadState(dataFolder()) ?? proof.unread ?? null) : null;
+    return PB.guardQuestion({ batch, setup, health, fullGate: proof.verdict, fullGateAsk: PB.fullGateAskOn(k), proofText, deltaBase: proof.deltaBase ?? null, ciProof: PB.ciProofOn(k), redSignals, stateUnread });
   } catch {
     return null;
   }
@@ -618,20 +626,22 @@ function trackingDeny(cwd, k, branch, src = null, pushRemote = null) {
   }
 }
 
-/** The question for a push with no CI config or no gates (lib/controls.js), or null. Any error: null. */
+/**
+ * The question for a push from a project with no gates (lib/controls.js), or null. Any error: null. No CI config is not
+ * asked about here (PUSH-HOLDS-CUT-1): setup, doctor and push-check say it.
+ */
 function controlsQuestion(cwd, k) {
   try {
     if (k.push?.controlsWarning === false || require('./lib/guidance.js').readQuiet(dataFolder())) return null;
     const C = require('./lib/controls.js');
-    const missing = C.missing(k, k.root);
-    if (!missing.length) return null;
-    // Dismissed for this project (`ravenseat controls dismiss`): quiet while nothing new is missing.
-    if (C.covers(C.readDismissal(dataFolder()), missing)) return null;
+    if (C.hasGates(k)) return null;
+    // Dismissed for this project (`ravenseat controls dismiss`) while the gates were missing: quiet.
+    if (C.covers(C.readDismissal(dataFolder()), ['no gates'])) return null;
     const head = `refs/heads/${k.baseBranch}`;
     const remote = `refs/remotes/${k.remote}/${k.baseBranch}`;
     // A first push has no remote ref: everything on the branch goes.
     const range = git(cwd, ['rev-parse', '-q', '--verify', remote]) ? `${remote}..${head}` : head;
-    return C.question({ missing, commits: Number(git(cwd, ['rev-list', '--count', range])) || 0, cli: require('./lib/projectRoot.js').cliCommand() });
+    return C.question({ commits: Number(git(cwd, ['rev-list', '--count', range])) || 0, cli: require('./lib/projectRoot.js').cliCommand() });
   } catch {
     return null;
   }

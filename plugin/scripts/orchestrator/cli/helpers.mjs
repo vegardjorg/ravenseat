@@ -36,8 +36,9 @@ export function cmdGuidance() {
 }
 
 /**
- * `ravenseat controls [dismiss|restore]`: what checks this project's code (CI config, gates), and the push question about it
- * (lib/controls.js). dismiss stops that question for this project while nothing else goes missing; restore brings it back.
+ * `ravenseat controls [dismiss|restore]`: what checks this project's code (CI config, gates), and the push question about
+ * missing gates (lib/controls.js; no CI config is no question). dismiss stops that question for this project and makes
+ * push-check's line a quiet one, while nothing else goes missing; restore brings both back.
  * State, not a setting: queue.json `controlsDismissed` (ignored by git, like guidance), written under the lock. It never
  * touches a guard: the secret scan, the owner question and the merge guard ask as before.
  */
@@ -48,7 +49,7 @@ export function cmdControls() {
   const missing = C.missing(CONFIG, MAIN_TREE);
   if (sub === 'dismiss') {
     if (!missing.length) {
-      console.log('Nothing is missing: this project has a CI config and gates, so there is no push question to dismiss.');
+      console.log('Nothing is missing: this project has a CI config and gates, so there is nothing to dismiss.');
       return;
     }
     // What is missing now is remembered: a later gap that is not in this list brings the question back.
@@ -56,8 +57,8 @@ export function cmdControls() {
       queue.controlsDismissed = { missing, at: new Date().toISOString() };
     });
     console.log(
-      `Dismissed for this project: a push no longer asks about ${missing.join(' and ')}. It asks again if something else goes ` +
-        `missing. push-check and doctor still show the fact. Undo: ${C.RESTORE(CLI)}.`,
+      `Dismissed for this project: ${missing.join(' and ')}. No push asks about it, and push-check and doctor keep the fact on ` +
+        `one quiet line. If something else goes missing, push-check says so, and a push asks if it is the gates. Undo: ${C.RESTORE(CLI)}.`,
     );
     return;
   }
@@ -65,7 +66,7 @@ export function cmdControls() {
     edit((queue) => {
       delete queue.controlsDismissed;
     });
-    console.log('Restored: a push asks again when this project has no CI config or no gates.');
+    console.log('Restored: a push asks again when this project has no gates, and push-check says in full what is missing.');
     return;
   }
   // The status: what is missing, and whether a push asks about it.
@@ -74,12 +75,13 @@ export function cmdControls() {
     return;
   }
   const dismissal = C.dismissalOf(read());
-  const off = CONFIG.push?.controlsWarning === false ? ' push.controlsWarning is off in queue.config.json, so no push asks about it.' : '';
+  const off = CONFIG.push?.controlsWarning === false ? ' push.controlsWarning is off in queue.config.json, so no push asks about it and push-check leaves it out.' : '';
+  const asks = C.hasGates(CONFIG) ? 'A push does not ask about it; push-check says it.' : 'A push asks first.';
   if (C.covers(dismissal, missing)) console.log(`${C.dismissedLine(missing, CLI)}${off}`);
   else
     console.log(
-      `Controls: ${missing.join(', ')}, so nothing automatic checks a push. A push asks first.${off} ` +
-        `${C.DISMISS(CLI)} stops that question for this project; /ravenseat:kickstart adds checks one step at a time.`,
+      `Controls: ${missing.join(', ')}, so nothing automatic checks a push.${off || ` ${asks}`} ` +
+        `${C.DISMISS(CLI)} makes it one quiet line for this project; /ravenseat:kickstart adds checks one step at a time.`,
     );
 }
 

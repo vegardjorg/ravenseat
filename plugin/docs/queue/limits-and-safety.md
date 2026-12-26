@@ -424,9 +424,10 @@ or `main~0:main` do not), when an earlier command in the same line moves a ref (
 `checkout` and the like, or `ravenseat merge`), or when an agent pushes without the remote tracking ref. An agent's
 base push also needs to stand alone in its line or follow only git's reading commands and `ravenseat push-check`
 (`npm run release && git push origin main` is denied). With
-`push.tagAsk` (off by default; turning it on needs `--i-understand`), `git push origin <tag>` asks instead of being
-denied as a branch push when the tag's commit is already on the remote base branch. Both are denied in `dontAsk` and
-`bypassPermissions`.
+`push.tagAsk` (on by default), `git push origin <tag>` asks instead of being denied as a branch push when the tag's
+commit is already on the remote base branch. With `push.chatWord` on, your yes to the one question that names the tag
+push, or your clear order of it (`push tag v1.2.0`), lets that one tag through once with no second question. Off, tag
+pushes are denied. Every question here is a denial in `dontAsk` and `bypassPermissions`.
 
 With `push.ciProof` (off by default; turning it on needs `--i-understand`), a green CI run can stand in for the local
 full gate. When the tip has no local full gate run and no delta proof, push-check and the push guard (through the same

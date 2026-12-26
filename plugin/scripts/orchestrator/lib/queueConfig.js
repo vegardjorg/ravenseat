@@ -213,7 +213,8 @@ const STANDARD = Object.freeze({
   // allowBranches: branches the main session may push besides baseBranch, for pull request flows ("feat/*"; * is any text).
   // Queue agents never push, and a delete stays denied. A forced push of such a branch asks first; of the base, never. The
   // secret scan runs on these too.
-  // controlsWarning: a plain push asks when the project has no CI config or no gates (lib/controls.js); false = no question.
+  // controlsWarning: a plain push asks when the project has no gates, and push-check names a missing CI config or gates
+  // (lib/controls.js); false = neither.
   // ownerAsk: in mode "owner" every plain push of baseBranch by the main session asks (lib/pushBatch.js ownerQuestion),
   // a deny in the permission modes dontAsk and bypassPermissions; false = only the batch questions (a weakened guard).
   // pr (GH-4, cli/ghWrite.mjs): "draft" lets `ravenseat pr` open one draft pull request per batch from the branch

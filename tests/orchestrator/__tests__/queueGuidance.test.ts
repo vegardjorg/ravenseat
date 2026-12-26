@@ -73,13 +73,13 @@ describe('ravenseat guidance', () => {
     p.origin();
     expect(p.pushCheck()).toContain('Controls:');
     expect(p.ravenseat('doctor').out).toContain('no CI config found');
-    expect(p.hook('git push origin main')?.permissionDecisionReason).toContain('no CI config');
+    expect(p.hook('git push origin main')?.permissionDecisionReason).toContain('with no gates');
     p.ravenseat('guidance', 'quiet');
     const doctor = p.ravenseat('doctor').out;
     expect(doctor).not.toContain('no CI config found');
     expect(doctor).toContain('guidance is quiet');
     const answer = p.hook('git push origin main');
-    expect(answer?.permissionDecisionReason ?? '').not.toContain('no CI config');
+    expect(answer?.permissionDecisionReason ?? '').not.toContain('with no gates');
     expect(p.pushCheck()).not.toContain('Controls:');
     // Not the secret scan: a key on the branch still asks, with the guidance quiet.
     fs.writeFileSync(path.join(p.folder, 'k.txt'), `${['AKIA', 'IOSFODNN7ABCDEFG'].join('')}\n`);
@@ -96,15 +96,17 @@ describe('ravenseat controls dismiss', () => {
   const GATE = { gates: { quick: ['node -e "process.exit(0)"'] } };
   const reason = (p: ReturnType<typeof project>) => p.hook('git push origin main')?.permissionDecisionReason ?? '';
 
-  it('stops the push question for what is missing now, keeps the fact quiet, and the undo brings it back', () => {
+  it('no CI config with gates there: no push asks about it, push-check says it, and a dismissal makes that one quiet line', () => {
     const p = project(GATE);
     p.origin();
-    expect(reason(p)).toContain('ravenseat controls dismiss');
+    expect(reason(p)).toMatch(/push\.mode is owner/);
+    expect(reason(p)).not.toContain('no CI config');
+    expect(p.pushCheck()).toContain('Controls: no CI config, so nothing automatic checks this push');
+    expect(p.ravenseat('controls').out).toContain('A push does not ask about it');
     const d = p.ravenseat('controls', 'dismiss');
     expect(d.code).toBe(0);
     expect(d.out).toContain('no CI config');
     expect(d.out).toContain('ravenseat controls restore');
-    expect(reason(p)).not.toContain('no CI config');
     // push-check keeps the fact as one quiet line, doctor names the dismissal once.
     expect(p.pushCheck()).toContain('Controls: no CI config (dismissed for this project; undo: ravenseat controls restore).');
     const doctor = p.ravenseat('doctor').out;
@@ -113,18 +115,21 @@ describe('ravenseat controls dismiss', () => {
     expect(p.ravenseat('controls').out).toContain('dismissed for this project');
     // The undo.
     expect(p.ravenseat('controls', 'restore').code).toBe(0);
-    expect(reason(p)).toContain('no CI config');
     expect(p.pushCheck()).toContain('so nothing automatic checks this push');
   });
 
-  it('asks again when something new goes missing', () => {
+  it('asks when the gates go missing after a dismissal without them; a dismissal of that stops it, and the undo brings it back', () => {
     const p = project(GATE);
     p.origin();
     p.ravenseat('controls', 'dismiss');
-    expect(reason(p)).not.toContain('no CI config');
     fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'main' }));
-    expect(reason(p)).toContain('no CI config and no gates');
+    expect(reason(p)).toContain('with no gates');
+    expect(reason(p)).toContain('ravenseat controls dismiss');
     expect(p.pushCheck()).toContain('Controls: no CI config, no gates, so nothing automatic checks this push');
+    p.ravenseat('controls', 'dismiss');
+    expect(reason(p)).not.toContain('with no gates');
+    p.ravenseat('controls', 'restore');
+    expect(reason(p)).toContain('with no gates');
   });
 
   it('has nothing to dismiss with both controls there, and refuses anything else', () => {
