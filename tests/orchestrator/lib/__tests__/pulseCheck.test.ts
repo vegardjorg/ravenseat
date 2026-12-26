@@ -829,7 +829,7 @@ describe('PPM-2: the pulse retries a failed background push once its backoff is 
       expect(pulseAutoPush({ mode, state: { status: 'blocked', reason }, lifted: true, now }).retry).toBe(true);
       expect(pulseAutoPush({ mode, state: { status: 'blocked', reason }, lifted: false, now }).retry).toBe(false);
     }
-    for (const reason of ['rejected','sync-conflict', 'remote-rewritten', 'unsafe-push'])
+    for (const reason of ['rejected', 'sync-conflict', 'remote-rewritten', 'unsafe-push'])
       expect(pulseAutoPush({ mode, state: { status: 'blocked', reason }, lifted: true, now }).retry).toBe(false);
   });
 

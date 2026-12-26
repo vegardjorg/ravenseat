@@ -510,20 +510,28 @@ function answeredSecret(cwd, k, question, result, source, chat, readGit) {
     const tip = readGit(cwd, ['rev-parse', '-q', '--verify', `${source}^{commit}`]);
     if (!tip) return question;
     const SS = require('./lib/secretScan.js');
+    const PB = require('./lib/pushBatch.js');
+    // An answer kept earlier for this tip does not outlive a new hold: the owner may have taken it back since.
+    const heldAgain = () =>
+      PB.dropSecretYes({ folderOf: chat.folderOf, tip }) || k.push?.mode !== 'per-merge'
+        ? question
+        : `${question} (The answer kept for the background push could not be removed, so it may still push: tell the owner.)`;
     const found = SS.holdFound(result);
     if (found === null) {
       chat.held?.({ code: null, found: null, named: null, answered: false });
-      return question;
+      return heldAgain();
     }
     const code = SS.holdCode(result, tip);
-    const yes = require('./lib/pushBatch.js').secretYesCheck({ transcript: chat.transcript ?? null, code, reading: chat.reading ?? null });
+    const yes = PB.secretYesCheck({ transcript: chat.transcript ?? null, code, reading: chat.reading ?? null });
     if (!yes.ok) {
       chat.held?.({ code, found, named: yes.named, answered: yes.answered, waiting: yes.waiting === true });
-      return question;
+      return heldAgain();
     }
     // PUSH-AUTO-SECRET-1: in push mode per-merge the accepted yes is kept, so the background push can read it.
-    require('./lib/pushBatch.js').recordSecretYes({ cfg: k, folderOf: chat.folderOf, result, tip });
-    chat.passed?.(`The secret check held commit ${tip.slice(0, 7)} (${code}), and this push goes on by the owner's own chat line after that hold: ${yes.said}. What it had found: ${found}.`, yes.named);
+    const kept = PB.recordSecretYes({ cfg: k, folderOf: chat.folderOf, result, tip })
+      ? ' The answer is kept for the background push; if the owner takes it back, run the same push without the reading, which removes it.'
+      : '';
+    chat.passed?.(`The secret check held commit ${tip.slice(0, 7)} (${code}), and this push goes on by the owner's own chat line after that hold: ${yes.said}. What it had found: ${found}.${kept}`, yes.named);
     return null;
   } catch {
     return question; // error-ignored: the yes could not be read, so the question stands (fail closed)
@@ -545,7 +553,7 @@ export function secretQuestion(cwd, k, branch = k.baseBranch, src = null, chat =
     // HOLE-1: the scan's own deadline (DEADLINE_MS) and never more than is left of the hook's budget.
     const result = (scan ?? SS.scanPush)({ cwd, remote: k.remote, branch, source, setup: k.secretScan, deadlineMs: Math.max(0, budgetLeft()) });
     if (result?.incomplete && budgetLeft() <= 0) spent('the secret scan');
-    return answeredSecret(cwd, k, SS.question(result),result, source, chat, readGit);
+    return answeredSecret(cwd, k, SS.question(result), result, source, chat, readGit);
   } catch {
     return null;
   }

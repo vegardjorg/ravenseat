@@ -127,7 +127,7 @@ function secretHeld({ result, tip, remote, base }) {
   const more = result.hits.length > 5 ? ` and ${result.hits.length - 5} more` : '';
   const what = `${TEXTS['secret-found']}: ${result.hits.slice(0, 5).map(SS.hitText).join(', ')}${more}`;
   const next = code
-    ? `If it may be a false alarm (${code}), run git push --dry-run ${remote} ${base}: the push guard holds it, shows every finding and takes the owner's answer in the chat; the next pulse then pushes`
+    ? `If it may be a false alarm (${code}), run git push --dry-run ${remote} ${base}: the push guard holds it, shows every finding and takes the owner's answer in the chat (the one push step that is yours in this mode); the next pulse then pushes if its own scan finds the same`
     : 'More than can be shown, so no answer can pass them: fix them first';
   return { text: `${what}. ${next}`, code };
 }

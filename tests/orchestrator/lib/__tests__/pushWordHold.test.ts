@@ -457,6 +457,58 @@ describe('PUSH-AUTO-SECRET-1: the accepted yes is kept for the background push (
     expect((await worker(c, TIP2)).pushed).toEqual([]);
     expect(await worker(c)).toMatchObject({ last: { status: 'ok', sha: TIP1 }, pushed: [['push', 'origin', 'main']] });
   });
+  it('r1 M1: the owner takes the answer back: the next dry run is held and removes the record, so the background push holds again', async () => {
+    const file = `${code.replace(' ', '-')}.json`;
+    // A stop in the chat, one still in the input queue, and one the guard cannot tell from an agent's.
+    for (const stop of [owner('stop, it is real', 0.5), queueRow('enqueue', 0.5), owner('[Subagent hand-back] stop', 0.5)]) {
+      const c = chat(owner('hello', 20));
+      await c.heldPush(DRY, o);
+      c.add(owner('false alarm', 1));
+      expect((await c.push(yes, o)).note).toContain('if the owner takes it back, run the same push without the reading');
+      expect(kept(c)).toEqual([file]);
+      c.add(stop);
+      // A held push of a subagent, or of another tip, is another matter.
+      expect((await c.push(yes, { ...o, agent: { agent_type: 'track', agent_id: 'a1' } })).decision).toBe('deny');
+      expect((await c.push(yes, { ...o, tip: TIP2 })).decision).toBe('deny');
+      expect(kept(c)).toEqual([file]);
+      expect((await c.push(DRY, o)).decision, JSON.stringify(stop)).toBe('deny');
+      expect(kept(c)).toEqual([]);
+      expect(await worker(c)).toMatchObject({ last: { status: 'blocked', reason: 'secret-found' }, pushed: [] });
+    }
+  });
+  it('r1 M1: a record that cannot be removed is emptied, and the held line says so when that fails too', async () => {
+    const c = chat(owner('hello', 20));
+    const folderOf = () => c.dir;
+    const busy = () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); };
+    expect(PB.recordSecretYes({ cfg: { push: { mode: 'per-merge' } }, folderOf, result: FOUND, tip: TIP1 })).toBe(true);
+    expect(PB.dropSecretYes({ folderOf, tip: TIP1, fsImpl: { ...fs, rmSync: busy, writeFileSync: busy } })).toBe(false);
+    expect(PB.readSecretYes({ folder: c.dir, code, tip: TIP1 })).not.toBeNull();
+    expect(PB.dropSecretYes({ folderOf, tip: TIP1, fsImpl: { ...fs, rmSync: busy } })).toBe(true);
+    expect(PB.readSecretYes({ folder: c.dir, code, tip: TIP1 })).toBeNull();
+    // A record that cannot be read just now goes too.
+    PB.recordSecretYes({ cfg: { push: { mode: 'per-merge' } }, folderOf, result: FOUND, tip: TIP1 });
+    expect(PB.dropSecretYes({ folderOf, tip: TIP1, fsImpl: { ...fs, readFileSync: busy } })).toBe(true);
+    expect(kept(c)).toEqual([]);
+    // The folder cannot be read; with no background push (mode owner) there is nothing to say.
+    fs.rmSync(path.join(c.dir, PB.CHAT_WORD_MARK_DIR), { recursive: true });
+    fs.writeFileSync(path.join(c.dir, PB.CHAT_WORD_MARK_DIR), '');
+    expect((await c.push(DRY, o)).reason).toContain('could not be removed');
+    expect((await c.push(DRY, { ...o, mode: 'owner' })).reason).not.toContain('could not be removed');
+  });
+  it('r1 M1: a scan that did not finish, or found too many to show, on the dry run after the stop removes the record too', async () => {
+    const many = Array.from({ length: 400 }, (_, i) => ({ ...FINDING, file: `src/part${i}.ts` }));
+    for (const scan of [{ ...FOUND, incomplete: 'the scan took too long' }, { ...FOUND, hits: many }]) {
+      const c = chat(owner('hello', 20));
+      await c.heldPush(DRY, o);
+      c.add(owner('false alarm', 1));
+      await c.push(yes, o);
+      expect(kept(c)).toHaveLength(1);
+      c.add(owner('stop, it is real', 0.5));
+      expect((await c.push(DRY, { ...o, scan })).decision).toBe('deny');
+      expect(kept(c)).toEqual([]);
+      expect((await worker(c)).pushed).toEqual([]);
+    }
+  });
   it('acceptance 1: the code from the worker, the pulse or an agent is no hold and no yes: nothing recorded, nothing pushed', async () => {
     const pulse = `Push: blocked: secret found: src/config.ts:2 (${code})`;
     for (const rows of [

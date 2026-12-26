@@ -1,1 +1,1 @@
-Fixed: with push mode per-merge, your "false alarm" answer to a held secret check now counts for the automatic push too, for exactly that commit and those findings; the held line names the findings and how to answer.
+Fixed: with push mode per-merge, your "false alarm" answer to a held secret check now counts for the automatic push too, for exactly that commit and those findings, until the push guard holds that check again after you take it back; the held line names the findings and how to answer.

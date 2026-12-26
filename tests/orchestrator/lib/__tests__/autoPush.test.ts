@@ -347,11 +347,21 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
       expect(fs.readdirSync(folder)).toEqual([]);
     });
 
+    it('a secret_code that is no code (any session can write the state) reads no file, also when one is there', () => {
+      const folder = folderOf();
+      record(folder, FOUND); // the folder a ../ starts from
+      fs.writeFileSync(path.join(folder, 'x.json'), JSON.stringify({ code: '../x', tip: HEAD, found: SS.holdFound(FOUND) }));
+      for (const code of ['../x', '', undefined, null, 12, ['../x'], `${SS.holdCode(FOUND, HEAD)}/../../x`]) expect(PB.readSecretYes({ folder, code, tip: HEAD }), String(code)).toBeNull();
+      expect(PB.readSecretYes({ folder, code: SS.holdCode(FOUND, HEAD), tip: HEAD })).not.toBeNull();
+    });
+
     it('the hold names the findings, the code and the way to answer; too many to show gives no code', () => {
       const folder = folderOf();
       go(folder, { ...FOUND, hits: Array.from({ length: 7 }, (_, i) => hit(`src/p${i}.ts`)) });
       const line = AP.statusLine(readStatus(folder));
       expect(line).toMatch(/^Push: blocked: secret found: src\/p0\.ts:2 \(generic-secret\) in aaaaaaa, .*src\/p4\.ts:2 .* and 2 more\. If it may be a false alarm \(secret [0-9a-f]{12}\), run git push --dry-run origin main: /);
+      expect(line).toContain('the one push step that is yours in this mode');
+      expect(line).toMatch(/pushes if its own scan finds the same$/);
       expect(line).not.toContain('src/p5.ts');
       const many = AP.secretHeld({ result: { hits: Array.from({ length: 400 }, (_, i) => hit(`src/part${i}.ts`)) }, tip: HEAD, remote: 'origin', base: 'main' });
       expect(many.code).toBeNull();

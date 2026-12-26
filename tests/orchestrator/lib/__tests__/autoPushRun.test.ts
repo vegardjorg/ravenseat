@@ -240,6 +240,10 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     const before = p.remoteHead();
     expect(run()).toMatchObject({ status: 'blocked', reason: 'secret-found' });
     expect(lifted()).toBe(false);
+    // Nor is a code that is a path to a file with the right tip in it.
+    fs.mkdirSync(path.join(p.folder, PB.CHAT_WORD_MARK_DIR), { recursive: true });
+    fs.writeFileSync(path.join(p.folder, 'x.json'), JSON.stringify({ code: '../x', tip: p.head() }));
+    expect(blockLifted({ cfg: p.cfg, folder: p.folder, root: p.repo, state: { ...readStatus(p.folder), secret_code: '../x' } })).toBe(false);
     // The code alone in the state (any session can write that file) is no yes.
     expect(run()).toMatchObject({ status: 'blocked', reason: 'secret-found' });
     expect(p.remoteHead()).toBe(before);
