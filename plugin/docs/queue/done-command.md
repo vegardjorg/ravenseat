@@ -27,7 +27,10 @@ Part of the [work queue reference](../queue.md). The done command, the fix-round
 continuation does not). At `max_fix_rounds` (the task) or `maxFixRounds` (the config, default 3) the queue stops
 retrying by itself and asks the owner the usual way: it registers the owner question `<id>.fixcap<N>`, puts it in
 the task's `waiting_on` and opens the blocker `owner-question`, prints `FIX-ROUND CAP` and exits 8 (`receive` and
-`merge` pass the 8 on). `ravenseat resolve <id>.fixcap<N> --answer "…"` allows exactly one more round, and the answer is in
+`merge` pass the 8 on). When the reviewers' findings already show that the next round needs you, the same question is
+registered as soon as the last chosen reviewer has reported, before `resume` (by the reviewer's stop hook, else by
+`ravenseat review-item <id>`, which prints it in full), so you answer once. It is withdrawn when `review-item` closes
+the findings it asks about. `ravenseat resolve <id>.fixcap<N> --answer "…"` allows exactly one more round, and the answer is in
 its brief; the next one asks again. A yes you already gave is enough: for a task in review with an open finding, a
 file you grant (`edit <id> --add-files … --by owner`) or your answer to a question that names the finding also allows
 exactly one more round, without this question and below `errorRoute.hardCap`. A granted file counts for code and CI

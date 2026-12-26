@@ -152,6 +152,11 @@ function project(config: object = {}) {
       all: `${r.stdout ?? ''}${r.stderr ?? ''}`,
     };
   };
+  /** FIXCAP-EARLY-1: the detached child the stop hook starts when a reviewer of task A ends, run here and waited for. */
+  const reviewerStopped = () => {
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'hook-time.mjs'), '--ask-cap', 'A'], { encoding: 'utf8', env, cwd: folder, windowsHide: true });
+    return `${r.stdout ?? ''}${r.stderr ?? ''}`;
+  };
   const queue = () =>
     JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as {
       tasks: Task[];
@@ -212,6 +217,7 @@ function project(config: object = {}) {
     timeLog,
     g,
     run,
+    reviewerStopped,
     find,
     report,
     reviewer,
@@ -1533,6 +1539,56 @@ describe('resume --reason fix with open review items and no findings file', () =
     expect(next.all).toContain('the owner answered A.fixcap0 about the findings that need the owner');
     expect(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).question)).toEqual(['A.fixcap0']);
     expect(p.find().resumed).toHaveLength(2);
+  });
+
+  // FIXCAP-EARLY-1 (FR-203): the owner answered in the chat before resume had registered the question, and had to answer
+  // again. When a question is needed is a unit test in lib/__tests__/fixcapEarly.test.ts.
+  // e2e-ok: the question the stop hook's child registers, the answer resolve records and the resume must fit together
+  it('FIXCAP-EARLY-1: the last report registers the question before resume, and resume with it answered asks nothing', () => {
+    const p = project();
+    const queue = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8'));
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    expect(p.reviewerStopped()).toContain('no fix round question now');
+    expect(queue().question ?? {}).toEqual({});
+
+    p.reviewer('rev1', 'reviewer', 'FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round security-design @ lib/A.ts:1 | the check refuses more than it must', after(p.find().review_at, 1));
+    expect(p.reviewerStopped()).toContain('A.fixcap0 is registered');
+    const asked = queue();
+    expect(Object.keys(asked.question)).toEqual(['A.fixcap0']);
+    expect(asked.tasks[0].waiting_on).toEqual(['A.fixcap0']);
+    expect(asked.tasks[0].blocks).toMatchObject([{ code: 'owner-question', registered: ['A.fixcap0'] }]);
+    const list = p.run(['review-item', 'A']);
+    expect(list.all).toContain('OWNER QUESTION A.fixcap0');
+    expect(list.all).toContain(asked.question['A.fixcap0'].text);
+    // Resume before the answer: the same question, not a new one.
+    expect(p.run(['resume', 'A', '--reason', 'fix']).code).toBe(8);
+    expect(queue().question).toEqual(asked.question);
+
+    const answered = p.run(['resolve', 'A.fixcap0', '--choice', '1', '--by', 'owner']);
+    expect(answered.code, answered.all).toBe(0);
+    const next = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(next.code, next.all).toBe(0);
+    expect(p.find().resumed).toMatchObject([{ round: 1, reason: 'fix' }]);
+    expect(Object.keys(queue().question)).toEqual(['A.fixcap0']);
+  });
+
+  // e2e-ok: what the child writes and what a close takes back must fit together in one queue file
+  it('FIXCAP-EARLY-1: a round that needs no owner writes nothing, and closing the finding withdraws its question', () => {
+    const p = reviewed({}, 'FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round correctness @ lib/A.ts:1 | the value is wrong');
+    const queue = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8'));
+    expect(p.reviewerStopped()).toContain('no fix round question now');
+    expect(queue().question ?? {}).toEqual({});
+    expect(p.find().review_items ?? []).toEqual([]);
+
+    p.reviewer('rev1', 'reviewer', 'FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round security-design @ lib/A.ts:1 | the check refuses more than it must', after(p.find().review_at, 1));
+    expect(p.reviewerStopped()).toContain('A.fixcap0 is registered');
+    const close = p.run(['review-item', 'A', 'M1', '--reject', 'false-positive', '--note', 'the check is right as it is']);
+    expect(close.code, close.all).toBe(0);
+    expect(close.all).toContain('withdrew A.fixcap0');
+    expect(queue().question ?? {}).toEqual({});
+    expect(p.find().waiting_on).toEqual([]);
+    expect(((p.find().blocks ?? []) as { to?: string }[]).filter((b) => !b.to)).toEqual([]);
   });
 
   // ASK-LESS-1: which reports count and which files are named are unit tests in lib/__tests__/doneCheck.test.ts.

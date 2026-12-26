@@ -32,7 +32,7 @@ import { autoPack } from './batch.mjs';
 import { askedLine, recordCodeVerdicts, triageReason, triageState, writeTriageSteps } from './triage.mjs';
 import { detectPushes, logEvent, logLoad, logQueueSession } from './events.mjs';
 import { roundHintLines } from './events.mjs';
-import { fixedByOwnReviewer, registerQuietly } from './reviewItem.mjs';
+import { fixedByOwnReviewer, ownerRouteCauses, registerQuietly } from './reviewItem.mjs';
 import { tryAutoCloudSend } from './cloudParts.mjs';
 import { loggedOwnerLine } from './owner.mjs';
 
@@ -1907,9 +1907,7 @@ export function cmdResume() {
   const EROUTE = require('./lib/errorRoute.js');
   if (DC.systemClosedRounds(queue, o).length) { edit((q) => { DC.reopenRoundQuestions(q, q.tasks.find((y) => y.id === id)); }); DC.reopenRoundQuestions(queue, o); }
   const ownCauses = EROUTE.resumeCauses(fixTask, { from: fromList, cause: causeFlag });
-  // FR-186: a class U round that can only correct a text asks no design question (doneCheck.js textOnlyCauses).
-  const ahead = git(['rev-list', '--count', `${BASE}..${branch}`]);
-  const routeCauses = DC.textOnlyCauses(fixTask, queue, CONFIG, ownCauses, /^\d+$/.test(ahead ?? '') ? Number(ahead) : null, fixTask.class === 'U' ? DC.uncommittedFiles(branch, git, queue.tasks) : null);
+  const routeCauses = ownerRouteCauses(fixTask, queue, ownCauses);
   const fixed = reason === 'fix' ? fixedByOwnReviewer(fixTask) : [];
   if (reason === 'fix' && !again) {
     const cap = DC.fixCap(fixTask, queue, CONFIG, { causes: routeCauses, fixed });
@@ -1922,12 +1920,8 @@ export function cmdResume() {
         : null;
       edit((q) => {
         const x = q.tasks.find((y) => y.id === id);
-        const s = DC.registerCapQuestion(q, x, cap, { lastFailure: last });
+        const s = DC.askCapQuestion(q, x, cap, { lastFailure: last });
         if (s.error.length) die(`Could not register the owner question: ${s.error.join('; ')}`);
-        if (!(x.waiting_on ?? []).includes(cap.questionId)) x.waiting_on = [...(x.waiting_on ?? []), cap.questionId];
-        const ob = L.openBlock(x, 'owner-question', { note: `fix-round cap ${cap.used}/${cap.max} (${cap.questionId})` });
-        // registered: resolve closes the block when the owner answers (U2, audit P0-4.1); without it the task sat in review.
-        if (ob?.block) ob.block.registered = [...new Set([...(ob.block.registered ?? []), cap.questionId])];
       });
       pulseCursor(`resume ${id} fix cap`);
       // Below the task's own cap only an unknown cause at errorRoute.hardCap or an owner-call cause gets here.
