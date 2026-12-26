@@ -208,8 +208,8 @@ describe('ravenseat finding (against a temporary queue)', () => {
     const which = run('finding', 'Another thing', '--task', 'Z-1');
     expect(which.code).toBe(1);
     expect(which.error).toMatch(/Which project\? Z-1 has no registered project\. Give --project <pid> \(app, web\)/);
-    expect(run('finding', 'x', '--task', 'NOPE').error).toMatch(/Unknown task NOPE/);
-    expect(run('finding', 'x', '--cause', 'A-1,NOPE').error).toMatch(/Unknown task NOPE \(--cause/);
+    expect(run('finding', 'Some bug', '--task', 'NOPE').error).toMatch(/Unknown task NOPE/);
+    expect(run('finding', 'Some bug', '--cause', 'A-1,NOPE').error).toMatch(/Unknown task NOPE \(--cause/);
     expect(run('finding').error).toMatch(/Use: ravenseat finding "<title>"/);
 
     expect(run('finding', 'Second issue', '--task', 'A-1', '--dry').out).toMatch(/^Preview \(nothing written\): FINDING PL-FINDING-2/m);
@@ -236,6 +236,74 @@ describe('ravenseat finding (against a temporary queue)', () => {
     expect(run('finding', 'Totals are off by one', '--task', 'Z-1', '--cause', 'A-1', '--project', 'app').code).toBe(0);
     expect(reg().entries.find((p) => p.title === 'Totals are off by one')?.finding).toMatchObject({ tasks: ['Z-1'], causes: ['A-1'] });
     expect(run('finding', 'list').out).toMatch(/Totals are off by one from Z-1, caused by A-1$/m);
+  }, 120_000);
+});
+
+// FINDING-SHOW-1: every natural form of "show this entry" prints what `plan get` prints and writes nothing; a one-word
+// title (a mistyped sub-command, an id) is refused, and a title in several words is recorded as before.
+describe('showing a finding or plan by its id', () => {
+  const setUp = () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-finding-show-'));
+    temporary.push(folder);
+    seedQueue(folder, { projects: PROJECTS, tasks: [{ id: 'A-1', title: 'a', domain: 'x', class: 'K', status: 'waiting', mission: 'm' }] });
+    const config = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(config, '{}');
+    const env = cleanEnvNoGit({
+      QUEUE_FOLDER: folder, QUEUE_CONFIG: config, QUEUE_ROOT: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+    });
+    const bytes = () => ['plans.json', 'queue.json', 'findings.jsonl'].map((f) => path.join(folder, f)).map((f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null));
+    return { run: runIn(folder, env), bytes };
+  };
+
+  it('finding show, finding get, plan show and info print the entry like plan get, and write nothing', async () => {
+    const { run, bytes } = setUp();
+    const made = await run('finding', 'Retry loop has no backoff', '--detail', 'See net/retry.js', '--project', 'app');
+    expect(made.out).toMatch(/^FINDING PL-FINDING-1: "Retry loop has no backoff"/m);
+    const before = bytes();
+    const id = 'PL-FINDING-1';
+    const want = await run('plan', 'get', id);
+    expect(want.code, want.out).toBe(0);
+    expect(want.out).toContain('See net/retry.js');
+    const forms = [
+      ['finding', 'show', id], ['finding', 'show', id, '--project', 'app'], ['finding', 'show', '--project', 'app', id],
+      ['finding', 'get', id], ['plan', 'show', id], ['info', id], ['show', id],
+    ];
+    for (const args of forms) expect(await run(...args), args.join(' ')).toEqual(want);
+    const json = await run('plan', 'get', id, '--json');
+    for (const args of [['finding', 'show', id], ['plan', 'show', '--json', id], ['info', id]]) expect(await run(...args, '--json'), args.join(' ')).toEqual(json);
+    // Without an id, plan show is still the list, also with a filter value after a flag; info still finds a task first.
+    expect((await run('plan', 'show', '--project', 'app')).out).toMatch(/1 of 1 entries\./);
+    expect((await run('plan', 'show', '--priority', 'now', 'later')).out).toMatch(/1 of 1 entries\./);
+    expect((await run('info', 'A-1')).out).toMatch(/A-1/);
+    expect(bytes()).toEqual(before);
+  }, 120_000);
+
+  it('refuses an unknown id, a missing id and a one-word title, and writes nothing', async () => {
+    const { run, bytes } = setUp();
+    await run('finding', 'Retry loop has no backoff', '--project', 'app');
+    const before = bytes();
+    const refused: [RegExp, string[]][] = [
+      [/PL-NOPE-9/, ['finding', 'show', 'PL-NOPE-9']],
+      [/PL-NOPE-9/, ['finding', 'get', 'PL-NOPE-9', '--project', 'app']],
+      [/PL-NOPE-9/, ['plan', 'show', 'PL-NOPE-9']],
+      [/^Unknown task PL-NOPE-9$/m, ['info', 'PL-NOPE-9']],
+      [/^Unknown task app$/m, ['info', 'app']],
+      [/PL-FINDING-1 is a plan entry/, ['info', 'PL-FINDING-1', '--field', 'title']],
+      [/PL-FINDING-1 is a plan entry/, ['info', 'PL-FINDING-1', '--history']],
+      [/^Use: ravenseat finding show <id>/m, ['finding', 'show']],
+      [/^Use: ravenseat finding show <id>/m, ['finding', 'show', '--project', 'app']],
+      [/^Use: ravenseat finding get <id>/m, ['finding', 'get', '--json']],
+      [/one word.*list, show, get, stages, stats, log, lows, outcome/s, ['finding', 'delete', 'PL-FINDING-1', '--project', 'app']],
+      [/one word/, ['finding', ' PL-FINDING-1 ', '--project', 'app']],
+    ];
+    for (const [why, args] of refused) {
+      const r = await run(...args);
+      expect(r.code, `${args.join(' ')}: ${r.out}`).toBe(1);
+      expect(r.out, args.join(' ')).toMatch(why);
+    }
+    expect(bytes()).toEqual(before);
+    // A script that puts no spaces between words: such a title is not one word.
+    expect((await run('finding', '登录页面崩溃', '--project', 'app')).out).toMatch(/^FINDING PL-FINDING-2/m);
   }, 120_000);
 });
 

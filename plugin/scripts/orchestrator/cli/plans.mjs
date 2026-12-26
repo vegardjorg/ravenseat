@@ -273,22 +273,107 @@ function planCleanup(json) {
 }
 
 /**
- * The plan sub-commands. A plans.json that does not parse stops with the store's message (the way back through
+ * Runs `fn`. A plans.json that does not parse stops with the store's message (the way back through
  * plans.json.prev, lib/store/fileBackend.js StoreCorruptError), not a stack trace.
  */
-export function planCommand() {
+function withReadableStore(fn) {
   try {
-    planSubcommand();
+    fn();
   } catch (e) {
     if (e?.code === 'ESTORECORRUPT') die(e.message);
     throw e;
   }
 }
 
+/** The plan sub-commands. */
+export function planCommand() {
+  withReadableStore(planSubcommand);
+}
+
+/** `finding show|get <id>` (cli/finding.mjs): what `plan get <id>` prints. Read-only. */
+export function showPlanEntry(id) {
+  withReadableStore(() => planGet(id));
+}
+
+/**
+ * `info <id>` for an id that is no task (cli/view.mjs): what `plan get <id>` prints when it is a plan entry (or one
+ * merged into another), otherwise "Unknown task". A project or area name is not an entry. Read-only.
+ */
+export function infoPlanEntry(id) {
+  withReadableStore(() => {
+    const reg = readPlans();
+    if (!P.findEntry(reg, id) && !Object.hasOwn(reg.archive ?? {}, id)) die(`Unknown task ${id}`);
+    if (a.includes('--field') || a.includes('--history'))
+      die(`${id} is a plan entry, and --field and --history are for tasks. Use: ${CLI} plan get ${id} [--json]`);
+    planGet(id);
+  });
+}
+
+/** `plan get <id|project|module> [--json]`: the one printer behind every way to show an entry by its id. Read-only. */
+function planGet(sortKey) {
+  const queue = readQueueForPlan();
+  const r = P.get(readPlans(), queue, sortKey, { existsPath: existsSource });
+  if (r.error.length) planError(r.error);
+  // The decision section's state (PG-1): only for the plans that expect one (L, XL or a zone).
+  const gate = decisionGateNow();
+  for (const p of r.entries) {
+    const d = gate.state(p, queue.tasks ?? []);
+    if (d.state !== 'not-needed') p.decision = d;
+  }
+  if (a.includes('--json')) {
+    console.log(JSON.stringify({ ok: true, ...r }));
+    return;
+  }
+  console.log(
+    `${r.type} ${r.sortKey}${r.title ? `: ${r.title}` : ''} (${r.entries.length} entries)`,
+  );
+  console.log(`Copy: ${r.copy}`);
+  for (const p of r.entries) {
+    console.log(`\n${planRow(p)}`);
+    if (p.summary) console.log(`  ${p.summary}`);
+    if (p.priority_reason)
+      console.log(`  Priority (${p.priority_set_by}): ${p.priority_reason}`);
+    if (p.drop_reason) console.log(`  Dropped: ${p.drop_reason}`);
+    const decision = G.decisionLine(p.decision);
+    if (decision) console.log(`  ${decision}`);
+    // The GitHub issue (GH-2), the link built from the stored repo and number (lib/issueLink.js).
+    const issue = require('./lib/issueLink.js').issueView(p.issue);
+    if (issue) console.log(`  ${issue.label} ${issue.url}`);
+    if (p.agent_boost)
+      console.log(`  Lifted by agent ${p.agent_boost.at} (was ${p.agent_boost.from.priority})`);
+    if (p.measured_rule && p.measured_rule.priority !== p.priority)
+      console.log(
+        `  Rule ${p.measured_rule.nr} (${p.measured_rule.name}) points to ${p.measured_rule.priority}: ${p.measured_rule.reason}`,
+      );
+    for (const k of p.sources)
+      console.log(
+        `  source ${k.path}${k.anchor ? ` ${k.anchor}` : ''}${k.role ? ` (${k.role})` : ''}${k.exists === false ? '  DOES NOT EXIST' : ''}`,
+      );
+    if (p.queue.length)
+      console.log(`  queue: ${p.queue.map((o) => `${o.id} ${o.status ?? '?'}`).join(', ')}`);
+    for (const s of p.ownerQuestion)
+      console.log(
+        `  owner question ${s.id}${s.resolved ? ' (resolved)' : ''}${s.text ? `: ${cut(s.text, WIDTH - 20)}` : ''}`,
+      );
+    if (p.depends_on?.length) console.log(`  depends on: ${p.depends_on.join(', ')}`);
+    if (p.decisions?.length) console.log(`  design choices: ${p.decisions.join(', ')} (ravenseat catalog show <id>)`);
+    if (p.blocks.length) console.log(`  blocks: ${p.blocks.join(', ')}`);
+    if (p.verified)
+      console.log(
+        `  verified ${p.verified.date} by ${p.verified.by}${p.verified.commit ? ` (${p.verified.commit})` : ''}: ${p.verified.findings}`,
+      );
+    if (p.legal) console.log(`  legal: ${cut(JSON.stringify(p.legal), WIDTH - 12)}`);
+  }
+}
+
 function planSubcommand() {
   const under = a[1];
   const json = a.includes('--json');
-  if (under === 'show') {
+  // `plan show <id>`: the entry. A word after a filter flag is that flag's value, so only the first word counts.
+  const shown = under === 'show' ? a.slice(2).find((x) => x !== '--json' && x !== '--all') : null;
+  if (shown && !shown.startsWith('--')) {
+    planGet(shown);
+  } else if (under === 'show') {
     const queue = readQueueForPlan();
     const reg = readPlans();
     const filter = {
@@ -337,59 +422,7 @@ function planSubcommand() {
   } else if (under === 'get') {
     const sortKey = a[2];
     if (!sortKey || sortKey.startsWith('--')) die('plan get <id|project|module> [--json]');
-    const queue = readQueueForPlan();
-    const r = P.get(readPlans(), queue, sortKey, { existsPath: existsSource });
-    if (r.error.length) planError(r.error);
-    // The decision section's state (PG-1): only for the plans that expect one (L, XL or a zone).
-    const gate = decisionGateNow();
-    for (const p of r.entries) {
-      const d = gate.state(p, queue.tasks ?? []);
-      if (d.state !== 'not-needed') p.decision = d;
-    }
-    if (json) {
-      console.log(JSON.stringify({ ok: true, ...r }));
-      return;
-    }
-    console.log(
-      `${r.type} ${r.sortKey}${r.title ? `: ${r.title}` : ''} (${r.entries.length} entries)`,
-    );
-    console.log(`Copy: ${r.copy}`);
-    for (const p of r.entries) {
-      console.log(`\n${planRow(p)}`);
-      if (p.summary) console.log(`  ${p.summary}`);
-      if (p.priority_reason)
-        console.log(`  Priority (${p.priority_set_by}): ${p.priority_reason}`);
-      if (p.drop_reason) console.log(`  Dropped: ${p.drop_reason}`);
-      const decision = G.decisionLine(p.decision);
-      if (decision) console.log(`  ${decision}`);
-      // The GitHub issue (GH-2), the link built from the stored repo and number (lib/issueLink.js).
-      const issue = require('./lib/issueLink.js').issueView(p.issue);
-      if (issue) console.log(`  ${issue.label} ${issue.url}`);
-      if (p.agent_boost)
-        console.log(`  Lifted by agent ${p.agent_boost.at} (was ${p.agent_boost.from.priority})`);
-      if (p.measured_rule && p.measured_rule.priority !== p.priority)
-        console.log(
-          `  Rule ${p.measured_rule.nr} (${p.measured_rule.name}) points to ${p.measured_rule.priority}: ${p.measured_rule.reason}`,
-        );
-      for (const k of p.sources)
-        console.log(
-          `  source ${k.path}${k.anchor ? ` ${k.anchor}` : ''}${k.role ? ` (${k.role})` : ''}${k.exists === false ? '  DOES NOT EXIST' : ''}`,
-        );
-      if (p.queue.length)
-        console.log(`  queue: ${p.queue.map((o) => `${o.id} ${o.status ?? '?'}`).join(', ')}`);
-      for (const s of p.ownerQuestion)
-        console.log(
-          `  owner question ${s.id}${s.resolved ? ' (resolved)' : ''}${s.text ? `: ${cut(s.text, WIDTH - 20)}` : ''}`,
-        );
-      if (p.depends_on?.length) console.log(`  depends on: ${p.depends_on.join(', ')}`);
-      if (p.decisions?.length) console.log(`  design choices: ${p.decisions.join(', ')} (ravenseat catalog show <id>)`);
-      if (p.blocks.length) console.log(`  blocks: ${p.blocks.join(', ')}`);
-      if (p.verified)
-        console.log(
-          `  verified ${p.verified.date} by ${p.verified.by}${p.verified.commit ? ` (${p.verified.commit})` : ''}: ${p.verified.findings}`,
-        );
-      if (p.legal) console.log(`  legal: ${cut(JSON.stringify(p.legal), WIDTH - 12)}`);
-    }
+    planGet(sortKey);
   } else if (under === 'new') {
     const file = val('--file');
     if (!file) die('plan new --file <json> [--dry] [--json] [--set-by agent|owner] [--asked-in-chat]');
