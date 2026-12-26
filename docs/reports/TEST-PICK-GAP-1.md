@@ -1,7 +1,8 @@
 # Why the merge gates did not run the 8 tests CI found red (TEST-PICK-GAP-1)
 
 26.12.2026. Subject: CI run 51966772672 on 37f7f8ec3 (branch `batch/2026-12-26-5`). Seven of the 8 were fixed in e68e4984a.
-`pushYes.test.ts` was still red there on Linux (CI run 51969467228) and was fixed in 58362fb18 (CI run 51972043691, green).
+`pushYes.test.ts` was still red there on Linux (CI runs 51969467228 and 51971128820) and was fixed in 58362fb18 (CI run
+51972043691, green).
 
 ## Answer
 
@@ -17,10 +18,13 @@ full lint left on 19.12. What remains, for the quick gate and for every class, i
 The gate evidence for four of the day's merges (ADD-ONE-LINE-1, OWNER-ASK-FIX-1, PUSH-HOLDS-CUT-2, PUSH-AUTO-SECRET-1)
 lists that one command and nothing else. Receive does not use the picker either: `receiveChecks.wideProbe` names it, but
 with `gates.byClass` set, `probeFor` (`lib/gateClass.js` line 167) gives no probe when the class list has no such command.
-The picker does run in `npm run prepush` (`package.json` line 19), for the heavy files only, before a push.
+The picker does run before a push, in `npm run prepush` (`package.json` line 19, `test-changed.mjs --prepush`). That mode
+takes "the heavy E2E files and the heavy red-team files the unpushed batch [...] reaches" (`scripts/test-changed.mjs`, the
+comment on `prepush()`; the rule is `prepushPick`).
 
-So the 8 red tests were left to CI by design, and CI found them on the batch branch, before main. It took two red runs:
-17 min for the first, 22 min for the second, then 21 min for the green one.
+So the 8 red tests were left to CI by design, and CI found them on the batch branch, before main. It took three red runs:
+17 min for the first (37f7f8ec3), 22 min for the second (e68e4984a) and 21 min for the third (51971128820 on 6a4b14ea5,
+with `pushYes` still red on Linux for `git push origin main`), then 21 min for the green one.
 
 Recommendation: do not put the picker back in the merge gate. Move two cheap checks to the guard tests, repair one test
 that cannot go red in a worktree, and leave the rest to CI. The moves and the repair are done: TEST-PICK-GUARD-1, f54f5252f.
@@ -126,7 +130,7 @@ The hub rule, the facade rule and the slow list hid none of the 8. No budget cut
 1. **The merge gate runs no vitest tests (all 6 merges).** Leave it. The cheap mode costs about 55 min a day and finds
    0 of 8. The graph mode as it is costs 15.6 h a day. With the false FULLs removed it would cost 3.9 to 7.0 h a day, a
    median of 4.5 to 10 min per merge, and find 4 of 8. CI finds all of them for about 20 min per run, though a red test can
-   hide the next failure and cost one more run, as pushYes did. This is a choice of cost, not a clear-cut one: 3.9 h is a
+   hide the next failure and cost more runs: pushYes was red in two more. This is a choice of cost, not a clear-cut one: 3.9 h is a
    quarter of what the first version of this report counted. The false FULLs are noted as a finding of their own.
 2. **A direct commit on main has no gate (2 tests).** Move the two briefs cases that read this repo's own briefs from
    `briefs.test.ts` to `tests/guards/`. The commit itself still has no gate, and the next merge does not always see it: a
@@ -147,8 +151,9 @@ The hub rule, the facade rule and the slow list hid none of the 8. No budget cut
 6. **A changed text or rule that a distant test expects: pluginFetch, queueFocus, queueBoardDecideRefresh (3 tests).**
    Leave them to CI. Only the graph pick finds them, for 322, 398 and 913 s with the false FULLs removed.
 
-Proposals 2, 3 and 4 would have shown 4 of the 8 before CI, for about 0.2 s per gate run. They move two checks and correct
-one. No rule, setting or question is added. Done in TEST-PICK-GUARD-1 (f54f5252f, on main).
+Proposals 2 and 3 would have shown 3 of the 8 in the gate, for about 0.2 s per gate run. Proposal 4 shows a fourth
+(contextGuard) before CI only when the track runs that file itself, because the gate still runs no vitest. Together they
+move two checks and correct one. No rule, setting or question is added. Done in TEST-PICK-GUARD-1 (f54f5252f, on main).
 
 ## How it was measured
 
