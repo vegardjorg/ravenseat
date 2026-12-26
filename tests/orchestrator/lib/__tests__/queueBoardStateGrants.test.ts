@@ -15,7 +15,7 @@ const PROT = ['plugin/scripts/orchestrator/', 'plugin/hooks/', '.github/', 'pack
 const OWNED = 'plugin/scripts/orchestrator/lib/alpha.js';
 const NEXT_TO = 'plugin/scripts/orchestrator/lib/beta.js';
 const GRANTED = 'plugin/scripts/orchestrator/cli/gamma.mjs';
-const GUARD = 'plugin/hooks/hook-push-guard.mjs';
+const ASKED = 'plugin/hooks/hooks.json';
 const T = (extra: Record<string, unknown> = {}) => ({
   id: 'A',
   status: 'review',
@@ -30,8 +30,8 @@ const T = (extra: Record<string, unknown> = {}) => ({
 describe('reviewFiles (GRANT-FILTER-2)', () => {
   it('a plausible changed file is not owner-needed; the remark grant is listed with its reason', async () => {
     const { reviewFiles } = await load();
-    const r = reviewFiles(T(), [OWNED, NEXT_TO, GRANTED, GUARD], { protectedPaths: PROT, config: {} });
-    expect(r.files).toEqual([GUARD]);
+    const r = reviewFiles(T(), [OWNED, NEXT_TO, GRANTED, ASKED], { protectedPaths: PROT, config: {} });
+    expect(r.files).toEqual([ASKED]);
     expect(r.files).not.toContain(NEXT_TO);
     expect(r.granted).toEqual([{ path: GRANTED, reason: 'named in the mission' }]);
     expect(r.pending).toEqual([{ path: NEXT_TO, reason: `next to the owned file ${OWNED}` }]);
@@ -39,8 +39,8 @@ describe('reviewFiles (GRANT-FILTER-2)', () => {
 
   it('merge.autoAgreed off: the owner adds the plausible file, and the grants on record still show', async () => {
     const { reviewFiles } = await load();
-    const r = reviewFiles(T(), [NEXT_TO, GUARD], { protectedPaths: PROT, config: { merge: { autoAgreed: false } } });
-    expect(r.files).toEqual([NEXT_TO, GUARD]);
+    const r = reviewFiles(T(), [NEXT_TO, ASKED], { protectedPaths: PROT, config: { merge: { autoAgreed: false } } });
+    expect(r.files).toEqual([NEXT_TO, ASKED]);
     expect(r.granted.map((g: { path: string }) => g.path)).toEqual([GRANTED]);
     expect(r.pending).toEqual([]);
   });

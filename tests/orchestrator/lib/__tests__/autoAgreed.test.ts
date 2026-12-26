@@ -105,10 +105,12 @@ describe('grantReason and addFilesPlan: the track\'s own tests and the files its
       'plugin/scripts/orchestrator/__tests__/queueMergeResume.test.ts',
       'plugin/scripts/orchestrator/cli/merge/afterMerge.mjs',
       'plugin/scripts/orchestrator/lib/queueConfig.js',
+      'plugin/scripts/orchestrator/lib/autoAgreed.js',
     ]);
-    // GRANT-AUTO-3: queueConfig.js carries the config rules, so a reviewer checks it; the grant rules stay the owner's.
-    expect(r.granted.map((g: { reason: string }) => g.reason)).toEqual(['a test file of the track', 'named in the mission', expect.stringMatching(/^review-grant: a module that carries/)]);
-    expect(r.refused.map((x: { path: string }) => x.path)).toEqual(['plugin/scripts/orchestrator/lib/autoAgreed.js']);
+    // GRANT-AUTO-3: queueConfig.js carries the config rules, so a reviewer checks it; GRANT-ASK-LESS-1: the grant rules too.
+    const carries = expect.stringMatching(/^review-grant: a module that carries/);
+    expect(r.granted.map((g: { reason: string }) => g.reason)).toEqual(['a test file of the track', 'named in the mission', carries, carries]);
+    expect(r.refused).toEqual([]);
   });
 
   it('a bonus line names a file too', () => {
@@ -116,7 +118,7 @@ describe('grantReason and addFilesPlan: the track\'s own tests and the files its
     expect(plan(t, ['plugin/scripts/orchestrator/cli/runOnce.mjs']).granted).toHaveLength(1);
   });
 
-  it('refuses the push guard, a folder and the asked files, a red team test is a review-grant; GRANT-FILTER-1 grants an unnamed non-guard file under plugin/', () => {
+  it('refuses a folder and the asked files, the push guard and a red team test are a review-grant; GRANT-FILTER-1 grants an unnamed non-guard file under plugin/', () => {
     const t = T({ mission: 'Change pushGuard.js and the hooks/ folder, plugin/hooks/hooks.json, package.json.' });
     const r = plan(t, [
       'plugin/scripts/orchestrator/lib/doctorRepo.js',
@@ -128,13 +130,13 @@ describe('grantReason and addFilesPlan: the track\'s own tests and the files its
     ]);
     // Owner 13.12 (GRANT-FILTER-1): a file the mission does not name is granted when it is plausible (here: a
     // non-guard file under plugin/), with the reason; before, it was the owner's.
-    expect(r.add).toEqual(['plugin/scripts/orchestrator/lib/doctorRepo.js', 'plugin/scripts/orchestrator/__tests__/redteam/approvalAsk.test.ts']);
+    expect(r.add).toEqual(['plugin/scripts/orchestrator/lib/doctorRepo.js', 'plugin/scripts/orchestrator/lib/pushGuard.js', 'plugin/scripts/orchestrator/__tests__/redteam/approvalAsk.test.ts']);
     expect(r.granted).toEqual([
       { path: 'plugin/scripts/orchestrator/lib/doctorRepo.js', reason: 'a non-guard file under plugin/ or scripts/' },
+      { path: 'plugin/scripts/orchestrator/lib/pushGuard.js', reason: expect.stringMatching(/^review-grant: a module that carries/) },
       { path: 'plugin/scripts/orchestrator/__tests__/redteam/approvalAsk.test.ts', reason: expect.stringMatching(/^review-grant: a red team test/) },
     ]);
     expect(r.refused.map((x: { path: string }) => x.path)).toEqual([
-      'plugin/scripts/orchestrator/lib/pushGuard.js',
       'plugin/scripts/orchestrator/lib/',
       'plugin/hooks/hooks.json',
       'package.json',
@@ -176,14 +178,14 @@ describe('receiveLines: what the track may add itself is no owner question', () 
     const changed = [
       'plugin/scripts/orchestrator/__tests__/queueMergeResume.test.ts',
       'plugin/scripts/orchestrator/cli/merge/afterMerge.mjs',
-      'plugin/scripts/orchestrator/lib/pushGuard.js',
+      'plugin/hooks/hooks.json',
     ];
     const lines = OFA.receiveLines(t, changed, { protectedPaths: PROT, autoGrant: AA.grantFor(t, { config: ON, protectedPaths: PROT, readText: PLAIN }) });
     const auto = lines.find((l: string) => l.startsWith('AUTO-GRANT'));
     expect(auto).toContain('edit A --add-files plugin/scripts/orchestrator/__tests__/queueMergeResume.test.ts,plugin/scripts/orchestrator/cli/merge/afterMerge.mjs');
     expect(auto).not.toContain('--by owner');
     const owner = lines.find((l: string) => l.startsWith('OWNER:'));
-    expect(owner).toContain('--add-files plugin/scripts/orchestrator/lib/pushGuard.js --by owner');
+    expect(owner).toContain('--add-files plugin/hooks/hooks.json --by owner');
     expect(owner).not.toContain('afterMerge.mjs');
   });
 
@@ -252,6 +254,26 @@ describe('questionRefusal: only genuine choices become owner questions', () => {
   it('every refused category is a known ask-catalog category', () => {
     const keys = require('../../../../plugin/scripts/orchestrator/lib/askCatalog.js').KEYS;
     for (const k of AA.TRACK_DECIDES) expect(keys).toContain(k);
+  });
+});
+
+describe('GRANT-ASK-LESS-1: each opened file starts reviewer-security with the file named', () => {
+  const O = 'plugin/scripts/orchestrator';
+  const protectedPaths = STANDARD.protectedPaths;
+  it.each([`${O}/hook-push-guard.mjs`, `${O}/lib/approval/spend.js`, `${O}/lib/approvalAsk.js`, `${O}/lib/settings/keywords.json`, 'vitest.config.mjs'])('%s', async (p) => {
+    const { reviewGrantReviewer } = await import('../../../../plugin/scripts/orchestrator/cli/merge/receive.mjs');
+    const GD = require('../../../../plugin/scripts/orchestrator/lib/grantDecision.js');
+    const task = T({ mission: 'Fix the findings.', status: 'review' });
+    const autoGrant = AA.grantFor(task, { config: ON, protectedPaths, readText: PLAIN });
+    const plan = OFA.addFilesPlan(task, [p], { protectedPaths, autoGrant });
+    expect(plan).toMatchObject({ add: [p], refused: [] });
+    // Added during the track (the remark), and only changed on the branch: receive finds both.
+    const added = { ...task, owned_files: [p], remarks: [OFA.grantedRemark(plan.granted)] };
+    for (const [t, changed] of [[added, []], [task, [p]]] as [object, string[]][]) {
+      const reviewers: { type: string; reasons?: string[] }[] = [];
+      expect(reviewGrantReviewer(reviewers, () => GD.reviewGrants(t, changed, { protectedPaths, autoGrant }))).toContain(p);
+      expect(reviewers).toMatchObject([{ type: 'reviewer-security', reasons: [expect.stringContaining(p)] }]);
+    }
   });
 });
 
@@ -354,7 +376,7 @@ describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuesti
     return { defer, place, setRest, rest:() => queue().tasks.slice(1), ask, addFiles: (files: string) => run('edit', 'TR-1', '--add-files', files), questions, task: () => queue().tasks[0], log };
   };
 
-  it('GRANT-AUTO-3: a file question registers only the push guard, one with granted files alone is not registered', () => {
+  it('GRANT-AUTO-3: a file question registers only the package file, one with granted files alone is not registered', () => {
     const p = setup({});
     const dir = 'plugin/scripts/orchestrator';
     const all = p.ask('TR-1.files', 'technical', ['--action', `1=TR-1:${dir}/hook-write-guard.mjs,${dir}/gates.mjs`]);
@@ -364,10 +386,10 @@ describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuesti
     expect(p.questions()['TR-1.files']).toBeUndefined();
     expect(p.task().owned_files).toEqual(['src/t.js', `${dir}/hook-write-guard.mjs`, `${dir}/gates.mjs`]);
     expect(p.log().match(/files-auto-granted/g)).toHaveLength(1);
-    const some = p.ask('TR-1.more', 'technical', ['--action', `1=TR-1:${dir}/merge-track.mjs,${dir}/hook-push-guard.mjs`]);
+    const some = p.ask('TR-1.more', 'technical', ['--action', `1=TR-1:${dir}/merge-track.mjs,${dir}/hook-push-guard.mjs,package.json`]);
     expect(some.stdout).toMatch(/Question set \(1\): TR-1\.more/);
-    expect(p.questions()['TR-1.more'].actions).toEqual({ A: { task: 'TR-1', addFiles: [`${dir}/hook-push-guard.mjs`] } });
-    expect(p.task().owned_files).toContain(`${dir}/merge-track.mjs`);
+    expect(p.questions()['TR-1.more'].actions).toEqual({ A: { task: 'TR-1', addFiles: ['package.json'] } });
+    expect(p.task().owned_files).toEqual(expect.arrayContaining([`${dir}/merge-track.mjs`, `${dir}/hook-push-guard.mjs`]));
     // The checks of edit --add-files: a secret file and a path whose folder is not in the repo stay in the question.
     const before = p.task().owned_files;
     const kept = p.ask('TR-1.kept', 'technical', ['--action', '1=TR-1:.env,config/secrets.json,config/settings.json,lib/a.txt']);

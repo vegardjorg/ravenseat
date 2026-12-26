@@ -75,7 +75,7 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
    utility nobody changes): `reads` makes the task wait while another task changes the file.
    **Never leave `owned_files` empty for a K, D or D+ task** (`add` warns): after the start a track adds what
    it finds it needs one by one (`ravenseat edit <id> --add-files a,b`: files only, not a hotspot, not owned by another
-   active task; secrets, settings, CI, migrations, tool config and the grant rules wait for the owner), and the merge stops on every protected path the branch changes that the task does not own. So never write
+   active task; secrets, settings, CI, migrations, package files and tool setup wait for the owner), and the merge stops on every protected path the branch changes that the task does not own. So never write
    "find the files and list them; ravenseat edit adds them" in a mission: list the expected files or folders now
    ("folder/" allowed), and check the protected paths `add` names: its line keeps them out of the ready edit command.
    **One ownership source: the field.** Do not restate ownership in the mission ("Owned files: ..., and their tests"):

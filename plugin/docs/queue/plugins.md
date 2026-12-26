@@ -1114,9 +1114,9 @@ It never pushes, merges, changes a setting, turns on a plugin or gives a protect
 Any other answer goes through, whatever files its text names, and the mission shows that it came from a chat. Such an answer never
 opens a protected file by itself. When the task needs one later, the usual rules decide as if the answer did not name it.
 
-A task you approve in the chat is agreed work, as one you approve on the board. When it needs a guard file later, or a protected
-file its mission names, it can be given it without a question, and the review checks the change. Only the files that are always
-asked about, such as CI, settings, the push guard and secrets, wait for your yes. The chat shows the title of the task, not
+A task you approve in the chat is agreed work, as one you approve on the board. When it needs a guard file later (the push guard too), or a
+protected file its mission names, it can be given it without a question, and the review checks the change. Only the files that
+are always asked about, such as CI, settings, package files and secrets, wait for your yes. The chat shows the title of the task, not
 its mission: read the mission on the board first if the title does not say enough.
 
 **What the plugin gets.** With the power, a batch also has `inbox`: `{ "paired": true, "cursor": 7, "replies": [...] }`. The
