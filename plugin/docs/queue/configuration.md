@@ -596,7 +596,7 @@ the rows only so far: nothing reads them yet, and no rule is written (the rule g
 | Key | Default | Used for | Marks |
 |---|---|---|---|
 | `permissions.enabled` | `true` | Ravenseat keeps a small set of allow and ask rules in your .claude/settings.local.json so queue work runs without a prompt for every step. Off: Ravenseat removes every rule it wrote and adds none; your own rules stay | queue.json |
-| `permissions.queueRead` | `true` | Queue commands that only read (show, info, state, since, stats, cost, doctor, checks, decide list) run without a prompt | Advanced, queue.json |
+| `permissions.queueRead` | `true` | Queue commands that only read (show, info, state, since, stats, cost, doctor, checks, decide list) run without a prompt. One can also write: push-check clears a recorded CI red that is green again and accepts a known git default | Advanced, queue.json |
 | `permissions.queueWork` | `true` | Queue commands that change only the local queue (add, edit, fill, start, receive, merge, triage, gates, test, question, resolve, handover and similar) run without a prompt. Overrides such as `--force`, `--allow-*` and `--by owner` still ask you | Advanced, queue.json |
 | `permissions.gitLocal` | `true` | Local git steps run without a prompt: git add, git commit, git worktree add and prune, git fetch, git branch for a new branch. Push, reset --hard, clean, branch -D and worktree remove still ask | Advanced, queue.json |
 | `permissions.folders` | `true` | Queue worktrees and the data folder that lie outside the project become working folders (file access only, no settings are loaded from them), so reading and editing a track's files does not ask | Advanced, queue.json |
