@@ -1,0 +1,1 @@
+Added: small tasks (class K) can be merged on lint and tests alone: set `review.classK` to false, and a delivery whose quick gate ran real tests green gets no reviewer unless it touches something security-sensitive. On D and D+ the main reviewer alone answers the acceptance criteria, so the gap reviewer no longer starts just for them.

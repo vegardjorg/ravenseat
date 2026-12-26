@@ -17,6 +17,7 @@
 //       acceptance       (true) the task or a part folded into it has acceptance criteria. Unlike the
 //                        others it lifts the helper in even while the helper is off, like the drift signal (DR-3, plans/drift-vurdering-2026-11-21.md): the owner
 //                        wrote down what done means, so the MET / NOT MET check runs. reviewer-gap has it on by default.
+//                        On D and D+ the main reviewer answers them, so there it lifts only when that one does not run.
 //     The register is open: a helper is `source: "builtin"` (one of the agents the plugin ships, CATALOG) or
 //     `source: "custom"` (an agent file of the project's own, with `path` and `sha256` of that file). Conditions, the
 //     switch and the measurement are the same for both.
@@ -355,10 +356,11 @@ function helperReasons(h, o, { changedPaths = [], missionText = null, ignoreEnab
  * the agent lives in the project's .claude/agents/ (started by its bare name).
  * @param {object} o the task
  * @param {{ config: object, queue?: object|null, changedPaths?: string[], missionText?: string|null,
- *   hashes?: Record<string, string|null>|null, missingControls?: string[] }} c
+ *   hashes?: Record<string, string|null>|null, missingControls?: string[], tested?: boolean }} c tested: this delivery's
+ *   quick gate really ran tests green (controls.js lightReviewReasons gave an empty list), for review.classK
  * @returns {{ type: string, fixed: boolean, reasons: string[], custom?: boolean }[]}
  */
-function reviewersForTask(o, { config, queue = null, changedPaths = [], missionText = null, hashes = null, missingControls = [], diff = null }) {
+function reviewersForTask(o, { config, queue = null, changedPaths = [], missionText = null, hashes = null, missingControls = [], diff = null, tested = false }) {
   const setup = helperSetup(config, queue, { hashes });
   const blocked = (type) => neverChosen(setup, type);
   const out = fixedFor(config, o?.class)
@@ -372,21 +374,8 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
     if (there) there.reasons.push(...reasons.filter((r) => !there.reasons.includes(r)));
     else out.push({ type, fixed: false, reasons, ...(h.source === 'custom' ? { custom: true } : {}) });
   }
-  // DR-3: acceptance criteria lift a helper with `acceptance` in (reviewer-gap by default, helpers.reviewer-gap.acceptance),
-  // also while it is off: the owner opted in per task by writing the criteria, so the cost follows the owner's intent.
-  // The criteria of its folded parts count too, the same parts the gap prompt lists.
-  const { acceptanceList, partCriteria } = require('./doneCheck.js');
-  const inParts = partCriteria(o, queue).reduce((n, p) => n + p.list.length, 0);
-  const criteria = acceptanceList(o).length + inParts;
-  if (criteria)
-    for (const [type, h] of Object.entries(setup)) {
-      if (!h.acceptance || blocked(type)) continue;
-      const reason = `acceptance: ${criteria} ${criteria === 1 ? 'criterion' : 'criteria'}${inParts ? ` (${inParts} in folded parts)` : ''}`;
-      const there = out.find((x) => x.type === type);
-      if (there) {
-        if (!there.reasons.includes(reason)) there.reasons.push(reason);
-      } else out.push({ type, fixed: false, acceptance: true, reasons: [reason], ...(h.source === 'custom' ? { custom: true } : {}) });
-    }
+  addCriteriaReviewer(out, o, { config, queue, hashes });
+  let needsSecurity = false; // a security path or fix, or a review signal: review.classK off never takes that review away
   // REVIEW-RAISEPATHS-1: narrow security/contract paths or audit/security fixes lift class K/U to reviewer +
   // reviewer-security (avoids broad recoil on plain scripts/ or package.json; tests are excluded). REVIEW-MIX-1: a large
   // packed batch alone lifts reviewer only. The pack's own id does not say what is in it, so an audit or security fix
@@ -404,6 +393,7 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
         (Array.isArray(o?.labels) && o.labels.some((l) => /^(?:security|audit)$/i.test(String(l)))));
     const batchReasons = largeBatch ? [`large batch (${o.merged_from.length} tasks, ${prodPaths.length} files)`] : [];
     const securityReasons = [...(secHit ? [`security path ${norm(secHit)}`] : []), ...(auditFix ? ['audit/security fix'] : [])];
+    needsSecurity = securityReasons.length > 0;
     for (const [type, reasons] of [
       ['reviewer', [...securityReasons, ...batchReasons]],
       ['reviewer-security', securityReasons],
@@ -416,8 +406,10 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
   }
   // The review signals (lib/reviewSignals.js): what the diff ADDS can lift a reviewer in (sign-in flow, a secret, a URL
   // built from data, raw HTML). Only with the diff; the class stays the floor, a signal never removes a reviewer.
+  const securityPath = needsSecurity;
   if (diff != null) {
     for (const hit of require('./reviewSignals.js').signalHits({ config, changedPaths, diff })) {
+      needsSecurity = true;
       if (blocked(hit.reviewer)) continue;
       const there = out.find((x) => x.type === hit.reviewer);
       if (there) {
@@ -439,7 +431,40 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
       } else out.push({ type: 'reviewer-gap', fixed: false, drift: true, reasons: [reason] });
     }
   }
+  // review.classK off: a K delivery whose quick gate really ran tests green goes without its reviewers, but never without
+  // the one a signal or a security path asks for. If that one cannot run, or the diff is unknown, all of them come.
+  if (o?.class === 'K' && config?.review?.classK === false && tested && !missingControls.length && diff != null) {
+    const kept = out.filter((x) => x.signal || (securityPath && x.type === 'reviewer-security'));
+    if (kept.length || !needsSecurity) return kept;
+  }
   return out;
+}
+
+/** The line receive prints when review.classK off let a tested K delivery go without a reviewer. */
+const noReviewerLine = (tests) => `No reviewer: class K, lint and ${tests} test${tests === 1 ? '' : 's'} passed (review.classK off).`;
+
+/**
+ * DR-3: acceptance criteria lift a helper with `acceptance` in (reviewer-gap by default, helpers.reviewer-gap.acceptance),
+ * also while it is off: the owner opted in per task by writing the criteria, so the cost follows the owner's intent. The
+ * criteria of its folded parts count too, the same parts the gap prompt lists. On D and D+ the main reviewer answers them
+ * (results.js mainChecksCriteria), so there they start it only when `reviewer` is not on the list. Changes `list` in place;
+ * receive asks again after a plugin took the main reviewer off.
+ */
+function addCriteriaReviewer(list, o, { config, queue = null, hashes = null }) {
+  const { acceptanceList, partCriteria } = require('./doneCheck.js');
+  const inParts = partCriteria(o, queue).reduce((n, p) => n + p.list.length, 0);
+  const criteria = acceptanceList(o).length + inParts;
+  if (!criteria) return;
+  const answered = require('./logic/results.js').mainChecksCriteria(o) && list.some((x) => x.type === 'reviewer');
+  const reason = `acceptance: ${criteria} ${criteria === 1 ? 'criterion' : 'criteria'}${inParts ? ` (${inParts} in folded parts)` : ''}`;
+  const setup = helperSetup(config, queue, { hashes });
+  for (const [type, h] of Object.entries(setup)) {
+    if (!h.acceptance || neverChosen(setup, type)) continue;
+    const there = list.find((x) => x.type === type);
+    if (there) {
+      if (!there.reasons.includes(reason)) there.reasons.push(reason);
+    } else if (!answered) list.push({ type, fixed: false, acceptance: true, reasons: [reason], ...(h.source === 'custom' ? { custom: true } : {}) });
+  }
 }
 
 /**
@@ -535,7 +560,7 @@ function conditionText(h, config = null) {
   if (h.plan) parts.push('the task has a plan entry');
   if (h.minMissionItems) parts.push(`the mission has ${h.minMissionItems} or more numbered points`);
   // DR-3: the acceptance lift also works while the helper is off, so it is said apart.
-  const also = h.acceptance ? ' Also, even while off: a task with acceptance criteria.' : '';
+  const also = h.acceptance ? ' Also, even while off: a task with acceptance criteria (on class D and D+ only when the main reviewer does not run).' : '';
   if (!parts.length) return also ? `When:${also}` : 'When: no condition set, so it never runs.';
   return `When: ${parts.join(' or ')}.${also}`;
 }
@@ -852,6 +877,8 @@ module.exports = {
   fixedFor,
   helperReasons,
   reviewersForTask,
+  addCriteriaReviewer,
+  noReviewerLine,
   allReviewerTypes,
   fixedClasses,
   conditionText,
