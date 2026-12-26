@@ -25,6 +25,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The pages on plans, the project catalog, tasks and full mode open with where an idea, a decision and a task are kept and how to find each one again.
 - The technical reference pages open with what they answer and a short map: where work stands when it stops, which board action is which command, and how to add up the event log
 - After a plugin update, the first queue command brings the project's setup up to date by itself and says so in one line; a file where your edit conflicts is left unchanged and named.
+- A plain yes to one question that names the push (a tag, `batch/` or the base branch), or a clear order such as "update the tag on github", lets that one push through once, without the word "push".
 
 ### Hardened
 - `ravenseat setup` with `--apply`, `--undo --apply`, `--settings`, `--claude-md`, `--overwrite`, `--update` or `--upgrade`, and `scripts/install.mjs`, are refused when a Codex or Antigravity session runs them (known gaps: `docs/clients.md`), and turning `clients.hostSetup` on asks for your confirmation.

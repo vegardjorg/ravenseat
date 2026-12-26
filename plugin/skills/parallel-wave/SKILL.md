@@ -73,6 +73,8 @@ When `ravenseat mode` says lite, follow `references/lite-mode.md` instead of the
   always after `ravenseat push-check`, on a clean tip with a green `ravenseat gates --full` (or `--delta` when only
   tests and docs changed since it). Read `references/push-and-external.md` before every push.
 - **Never recommend or ask about a push**; a batch/ CI-proof push is a push too. Held commits only when the owner asks.
+  Exception: the owner clearly meant a push but left out the word. Ask once, alone: "Did you mean push of
+  <main, batch/... or the tag> at <commit>?"; a yes counts once.
 - **Shared tree:** `git commit -- <files>`, never `git add -A`; never touch another session's uncommitted files; own
   commits on the base branch get `--trailer "Queue: orchestrator"`.
 - **No dev servers or previews from tracks;** visual QA is the owner's.
