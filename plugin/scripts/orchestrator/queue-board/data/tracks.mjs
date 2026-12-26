@@ -120,9 +120,9 @@ export function tracksData(ctx) {
     if (!BRANCH_PATTERN.test(branch)) return { exists: false, commits: 0, lastCommit: null };
     if (gitRead(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) == null)
       return { exists: false, commits: 0, lastCommit: null };
-    const commits = Number(String(gitRead(['rev-list', '--count', `${BASE}..${branch}`]) ?? '0').trim());
+    const commits = Number(String(gitRead(['rev-list', '--count', `${BASE}..${branch}`]) ?? 'NaN').trim());
     const last = commits > 0 ? String(gitRead(['log', '-1', '--format=%cI', branch]) ?? '').trim() : '';
-    return { exists: true, commits: commits || 0, lastCommit: last || null };
+    return { exists: true, commits: Number.isFinite(commits) ? commits : null, lastCommit: last || null };
   }
 
   // git status in a large repo takes time: read it again at most every minute.
