@@ -30,6 +30,7 @@ const GU = require('../../../../plugin/scripts/orchestrator/lib/logic/guards.js'
 const RH = require('../../../../plugin/scripts/orchestrator/lib/logic/reviewHold.js');
 const LH = require('../../../../plugin/scripts/orchestrator/lib/limitHint.js');
 const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js');
+const QD = require('../../../../plugin/scripts/orchestrator/lib/queueDiagnose.js');
 
 type Task = Record<string, unknown> & { id: string; status: string };
 const MIN = 60_000;
@@ -212,6 +213,43 @@ describe('round 5: liveBusyIds never fails open on an unreadable run', () => {
     }
   });
 
+  // SLOT-COUNT-1 r1: the real count from the real reading, no `busy` given, as fill and pulse call it.
+  it('spaceUse: usedSlots counts agents and the live merge; an unreadable run sets countUnsure, and the diagnosis is silent', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-slotcount-'));
+    const names = ['QUEUE_FOLDER', 'QUEUE_ROOT', 'QUEUE_CONFIG', 'QUEUE_GATE_QUEUE_DIR'] as const;
+    const before = names.map((k) => [k, process.env[k]] as const);
+    try {
+      const configFile = path.join(folder, 'queue.config.json');
+      fs.writeFileSync(configFile, '{}');
+      const working = task('RUN', { status: 'running', started: iso(now) });
+      const review = task('R1', { status: 'review', review_at: iso(now) });
+      const q = queueOf([working, review, task('NEW')], { maxConcurrent: 5 });
+      /** The count and the diagnosis with one run file in a data folder of its own (the reading is cached per folder). */
+      const read = (name: string, file: string, text: string) => {
+        const data = path.join(folder, name);
+        fs.mkdirSync(path.join(data, 'runs'), { recursive: true });
+        fs.writeFileSync(path.join(data, 'runs', `${file}.json`), text);
+        fs.writeFileSync(path.join(data, 'runs', `${file}.pid`), String(process.pid));
+        Object.assign(process.env, { QUEUE_FOLDER: data, QUEUE_ROOT: folder, QUEUE_CONFIG: configFile, QUEUE_GATE_QUEUE_DIR: path.join(folder, 'gate') });
+        return { use: GU.spaceUse(q), diagnosis: QD.parallelDiagnose(q) };
+      };
+      const meta = JSON.stringify({ id: 'merge-ok1', command: 'merge', args: ['R1'], startedAt: new Date().toISOString(), hardSec: 3600 });
+      const ok = read('ok', 'merge-ok1', meta);
+      expect(ok.use).toMatchObject({ agents: 1, reviewSlots: 1, usedSlots: 2, available: 3, countUnsure: false });
+      expect(ok.diagnosis).toMatchObject({ usedSlots: 2, slotsKnown: true, low: true });
+      // Half written, and no id left in it: which task it merges is unknown.
+      const half = read('half', 'merge-half1', '{"id":"merge-half1","command":"merge"');
+      expect(half.use).toMatchObject({ agents: 1, reviewSlots: 0, usedSlots: 1, countUnsure: true });
+      expect(half.diagnosis).toMatchObject({ slotsKnown: false, low: false });
+    } finally {
+      for (const [k, v] of before) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
   it('L4: a future resume time is clamped to now; a bad date is expired', () => {
     const base = { status: 'review', review_at: iso(now - 40 * MIN) };
     const future = task('FU', { ...base, resumed: [{ round: 1, time: iso(now + 500 * MIN) }] });
@@ -335,6 +373,7 @@ describe('queue.mjs fill and next print the set-aside lines, and fill starts pas
     expect(after.tasks.find((x) => x.id === 'NEW')?.status).toBe('running');
   }, 180_000);
 
+  // e2e-ok: the order of fill's lines, its agent block and the START NOW line built from it only exist in a real fill's output
   it('SLOT-COUNT-1: agents and a merge fill the slots: fill says so in one line, no LOW PARALLELISM, and the agent lines stay', () => {
     const working = task('RUN', { status: 'running', started: iso(now) });
     const merged = task('R1', { status: 'review', review_at: iso(now - 120 * MIN) });

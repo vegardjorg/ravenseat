@@ -393,7 +393,7 @@ describe('decideLine: a changed recommendation gives the line again with the sam
     expect(W.quietFile(dir)).toBeTruthy();
     const quiet = { folder: dir, session: 'hook|s1' };
     expect(W.decideLine(queueWith('Option A'), { now: NOW, quiet })).toBe(
-      '1 waiting on you: Q-1, I recommend "as recommended"\n  1. Q-1: Recommend: Option A',
+      '1 waiting on you: Q-1, I recommend "as recommended", or answer by id\n  - Q-1: Recommend: Option A',
     );
     expect(W.decideLine(queueWith('Option A'), { now: NOW, quiet })).toBeNull();
     expect(W.decideLine(queueWith('Option B'), { now: NOW, quiet })).toMatch(/Q-1: Recommend: Option B$/);
@@ -413,6 +413,6 @@ describe('decideLine: a changed recommendation gives the line again with the sam
     const [head, ...items] = text.split('\n');
     const named = head.replace(/ \+\d+ more.*$/, '').replace('9 waiting on you: ', '').split(', ');
     expect(items).toHaveLength(named.length);
-    named.forEach((id, i) => expect(items[i]).toMatch(new RegExp(`^ {2}${i + 1}\\. ${id}: Recommend: word`)));
+    named.forEach((id, i) => expect(items[i]).toMatch(new RegExp(`^ {2}- ${id}: Recommend: word`)));
   });
 });

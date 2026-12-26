@@ -177,7 +177,8 @@ function overTimeHint(rows, o = {}) {
       kind: 'maxConcurrent',
       rounds: rounds.length,
       limited: full.length,
-      sharePct: Math.round((full.length / rounds.length) * 100),      board: `Slots: all taken in ${full.length} of the last ${rounds.length} rounds`,
+      sharePct: Math.round((full.length / rounds.length) * 100),
+      board: `Slots: all taken in ${full.length} of the last ${rounds.length} rounds`,
     });
 
   const gates = lastInWindow(rows, (r) => r.event === 'gate', { now, n, windowMin });

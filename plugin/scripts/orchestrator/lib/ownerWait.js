@@ -379,8 +379,8 @@ function forgetQuiet(folder, { file = null, session = null } = {}) {
 
 // ---- The decide-list reminder (REMIND-HOOK, REMIND-LIB) -----------------------------------------------------------
 // Why: hook-context.mjs (every main-session turn) and hook-after-compact.mjs (after a compaction) both give the owner
-// reminder "N waiting on you: <ids>" with one numbered recommendation per named id (decideText). It lived as two copies (one inlined in the
-// after-compact hook), so the two lines could drift; now both hooks call decideLine and inTrackSession here.
+// reminder "N waiting on you: <ids>" with one recommendation per named id (decideText). It lived as two copies (one
+// inlined in the after-compact hook), so the two lines could drift; now both hooks call decideLine and inTrackSession here.
 // The list is the one `ravenseat decide` shows (cli/decide.mjs currentInbox: queueBoard.board's inbox on the queue with
 // done focus stages taken out, sorted by lib/queueDecisions.js, most impact first), without the git and transcript
 // inputs (branch state, silent or spinning tracks, a red base): those cost a git call per turn, and decide shows them.
@@ -491,10 +491,17 @@ function decideBuild(queue, now) {
   // HOOK-PERF-INBOX-1: only the inbox, not every card of the board (equal to board(shown, { now }).inbox).
   const inbox = require('./queueBoard.js').inboxOnly(shown, { now });
   const items = require('./queueDecisions.js').decisions(inbox);
-  const rows = items.map((x) => ({
-    id: String(x.id),
-    rec: cut(oneLine(x.recommendation ?? x.options?.find((o) => o.recommended)?.label), DECIDE_MAX_RECOMMENDATION),
-  }));
+  const rows = items.map((x) => {
+    const id = String(x.id);
+    const rec = oneLine(x.recommendation ?? x.options?.find((o) => o.recommended)?.label);
+    return {
+      id,
+      rec: cut(rec, DECIDE_MAX_RECOMMENDATION),
+      whole: rec.length <= DECIDE_MAX_RECOMMENDATION,
+      // A line queued in away mode is answered on its own (the same rule as cli/decide.mjs bulkPlan).
+      away: /^ask-\d+$/.test(id) || (x.options ?? []).some((o) => String(o.label ?? '').trim().startsWith('Run it')),
+    };
+  });
   // TOKEN-17: the recommendations are part of the remembered set, so a changed recommendation gives the reminder again
   // even when the ids are the same.
   const set = [...rows.map((r) => r.id), ...rows.filter((r) => r.rec).map((r) => `rec:${r.id}:${r.rec}`)];
@@ -502,26 +509,29 @@ function decideBuild(queue, now) {
 }
 
 /**
- * The reminder in waitingOnYouLine's numbered form, without titles (SLOT-COUNT-1): "N waiting on you: <ids>", then
- * `  <n>. <id>: Recommend: <X>` per named id, or `no recommendation`. The order and numbers are those of `ravenseat
- * decide`. At most DECIDE_MAX_CHARS: long recommendations are cut to share the room, and when each would get less than
+ * The reminder (SLOT-COUNT-1): "N waiting on you: <ids>, answer by id", then `  - <id>: Recommend: <X>` per named id, or
+ * `no recommendation`. No numbers: `ravenseat decide` also reads silent tracks, aging and Seen marks (decideBuild does
+ * not), so a position here can be another item there. "as recommended" is offered only when it covers just what is
+ * shown: every waiting item named, each recommendation whole, and none a line queued in away mode.
+ * At most DECIDE_MAX_CHARS: long recommendations are cut to share the room, and when each would get less than
  * DECIDE_MIN_RECOMMENDATION fewer ids are named (the rest is "+k more"), never an id without its item.
- * @param {{ id: string, rec: string }[]} rows
+ * @param {{ id: string, rec: string, whole: boolean, away: boolean }[]} rows
  */
 function decideText(rows) {
-  const typed = rows.every((r) => r.rec) ? ', I recommend "as recommended"' : '';
   const build = (n, width) => {
     const named = rows.slice(0, n);
     const more = rows.length > n ? ` +${rows.length - n} more` : '';
-    const items = named.map((r, i) => `  ${i + 1}. ${r.id}: ${r.rec ? `Recommend: ${cut(r.rec, width)}` : 'no recommendation'}`);
-    return [`${rows.length} waiting on you: ${named.map((r) => r.id).join(', ')}${more}${typed}`, ...items].join('\n');
+    const bulk = !more && rows.every((r) => r.rec && r.whole && r.rec.length <= width && !r.away);
+    const how = bulk ? ', I recommend "as recommended", or answer by id' : ', answer by id';
+    const items = named.map((r) => `  - ${r.id}: ${r.rec ? `Recommend: ${cut(r.rec, width)}` : 'no recommendation'}`);
+    return [`${rows.length} waiting on you: ${named.map((r) => r.id).join(', ')}${more}${how}`, ...items].join('\n');
   };
   for (let n = Math.min(rows.length, DECIDE_MAX_IDS); n > 0; n--)
     for (let width = DECIDE_MAX_RECOMMENDATION; width >= DECIDE_MIN_RECOMMENDATION; width--) {
       const text = build(n, width);
       if (text.length <= DECIDE_MAX_CHARS) return text;
     }
-  return build(1, DECIDE_MIN_RECOMMENDATION); // one very long id: named all the same
+  return `${rows.length} waiting on you: see ravenseat decide`; // not even one id fits (a very long one)
 }
 
 /**

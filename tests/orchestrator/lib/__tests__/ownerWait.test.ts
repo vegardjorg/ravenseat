@@ -808,7 +808,7 @@ describe('decideLine and inTrackSession: the decide-list reminder both hooks sha
 
   it('an open owner question: the id and its recommendation', () => {
     expect(W.decideLine(withQuestions(1), { now: NOW })).toBe(
-      '1 waiting on you: Q-1, I recommend "as recommended"\n  1. Q-1: Recommend: Option A, because it is simpler',
+      '1 waiting on you: Q-1, I recommend "as recommended", or answer by id\n  - Q-1: Recommend: Option A, because it is simpler',
     );
   });
 
@@ -820,14 +820,40 @@ describe('decideLine and inTrackSession: the decide-list reminder both hooks sha
     const [head, ...items] = (W.decideLine(q, { now: NOW }) ?? '').split('\n');
     expect(head).toMatch(/^3 waiting on you: /);
     expect(head).not.toContain('as recommended'); // one of them has none, so the owner must look
-    const ids = head.replace('3 waiting on you: ', '').split(', ');
+    const ids = head.replace('3 waiting on you: ', '').replace(/, answer by id$/, '').split(', ');
     const rec: Record<string, string> = {
       'Q-1': 'Recommend: Option A, because it is simpler',
       'Q-2': 'Recommend: Vendor B',
       'Q-3': 'no recommendation',
     };
     expect([...ids].sort()).toEqual(['Q-1', 'Q-2', 'Q-3']);
-    expect(items).toEqual(ids.map((id, i) => `  ${i + 1}. ${id}: ${rec[id]}`));
+    expect(items).toEqual(ids.map((id) => `  - ${id}: ${rec[id]}`)); // no numbers: decide's list can differ
+  });
+
+  // SLOT-COUNT-1 r1: a blanket yes must cover only what the reminder shows, and never a line queued in away mode.
+  it('"as recommended" only when every item is named, whole and no away line; otherwise answer by id', () => {
+    const head = (q: Queue) => (W.decideLine(q, { now: NOW }) ?? '').split('\n')[0];
+    const BULK = 'I recommend "as recommended", or answer by id';
+    expect(head(withQuestions(3))).toBe(`3 waiting on you: Q-1, Q-2, Q-3, ${BULK}`);
+    // Longer than 60 characters, or cut below that to share the room: not whole.
+    expect(head(withQuestions(1, 'w'.repeat(60)))).toBe(`1 waiting on you: Q-1, ${BULK}`);
+    expect(head(withQuestions(1, 'w'.repeat(61)))).toBe('1 waiting on you: Q-1, answer by id');
+    const shared = W.decideLine(withQuestions(5, 'w'.repeat(60)), { now: NOW }) ?? '';
+    expect(shared).toMatch(/^5 waiting on you: (Q-\d, ){5}answer by id\n/);
+    expect(shared).toContain('w…');
+    // An away line, by its id or by its "Run it" option.
+    const away = (id: string, extra: Record<string, unknown>): Queue => ({
+      tasks: [task('T1', { waiting_on: [id] })],
+      question: { [id]: { text: 'Run this?', recommendation: 'Run it', added_at: new Date(NOW - 60_000).toISOString(), ...extra } },
+    });
+    expect(head(away('ask-1', { recommendation: 'Yes' }))).toBe('1 waiting on you: ask-1, answer by id');
+    expect(head(away('Q-1', { choices: ['Run it', 'Leave it'] }))).toBe('1 waiting on you: Q-1, answer by id');
+  });
+
+  it('an id too long for the reminder: the count and the command, never a text the hook drops', () => {
+    const id = `Q-${'x'.repeat(400)}`;
+    const q: Queue = { tasks: [task('T1', { waiting_on: [id] })], question: { [id]: { text: 'Pick?', recommendation: 'A' } } };
+    expect(W.decideLine(q, { now: NOW })).toBe('1 waiting on you: see ravenseat decide');
   });
 
   it('nothing waits, no queue, or the reminder off: null', () => {
@@ -841,13 +867,13 @@ describe('decideLine and inTrackSession: the decide-list reminder both hooks sha
 
   it('kept short: at most 5 ids with one item each, then +k more', () => {
     const line = W.decideLine(withQuestions(7), { now: NOW }) ?? '';
-    expect(line).toMatch(/^7 waiting on you: (Q-\d, ){4}Q-\d \+2 more, I recommend "as recommended"\n/);
+    expect(line).toMatch(/^7 waiting on you: (Q-\d, ){4}Q-\d \+2 more, answer by id\n/);
     expect(line.split('\n')).toHaveLength(6);
     expect(line.length).toBeLessThanOrEqual(400);
   });
 
   it('no recommendation: it says so; a long one is cut to 60 characters with an ellipsis', () => {
-    expect(W.decideLine(withQuestions(1, null), { now: NOW })).toBe('1 waiting on you: Q-1\n  1. Q-1: no recommendation');
+    expect(W.decideLine(withQuestions(1, null), { now: NOW })).toBe('1 waiting on you: Q-1, answer by id\n  - Q-1: no recommendation');
     const line = W.decideLine(withQuestions(1, `x${' y'.repeat(100)}\n`), { now: NOW }) ?? '';
     const rec = line.split('Recommend: ')[1] ?? '';
     expect(rec).toHaveLength(60);
@@ -880,7 +906,7 @@ describe('decideLine and inTrackSession: the decide-list reminder both hooks sha
       const stamp = { mtimeMs: 1000, size: 50 };
       const c = counted(withQuestions(2));
       const first = W.decideLine(c.load, { now: NOW, quiet, stamp, reminder: 'full' });
-      expect(first).toMatch(/^2 waiting on you: Q-1, Q-2, I recommend "as recommended"\n {2}1\. Q-1: Recommend: Option A/);
+      expect(first).toMatch(/^2 waiting on you: Q-1, Q-2, I recommend "as recommended", or answer by id\n {2}- Q-1: Recommend: Option A/);
       expect(c.loads).toBe(1);
       delete require.cache[BOARD];
       const again = W.decideLine(c.load, { now: NOW + 60_000, quiet, stamp, reminder: 'full' });
