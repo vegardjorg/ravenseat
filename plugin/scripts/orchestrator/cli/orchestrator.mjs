@@ -28,7 +28,7 @@ import { conflictLinesNow, ownershipLinesNow } from './conflicts.mjs';
 import { inspectionPulseLines } from './inspection.mjs';
 import { logLoad, roundHintLines } from './events.mjs';
 import { pulseUpdateLines } from './update.mjs';
-import { stuckPiggyback } from './pulseCheck.mjs';
+import { pulseSweep } from './pulse/act.mjs';
 import { issuesPulseLines } from './issues.mjs';
 
 const UL = require('./lib/usageLimit.js');
@@ -249,6 +249,19 @@ export function programsOutput(list, o) {
   return lines?.length === 0 ? ['No program is found above this command: the one that started it has exited, or a sandbox or container hides it.'] : lines;
 }
 
+/**
+ * The pulse's SILENT and SPINNING lines. SILENT: tracks with an agent worktree but no sign of life for limits.silentMin
+ * minutes, less those the sweep has a line for (`drop`: resumed, or waiting in the gate queue). SPINNING: busy without
+ * real work (lib/trackSpin.js), shown and never stopped; every silent track is left out of it, the dropped ones too.
+ */
+export function silentAndSpinLines(queue, drop, { silent = findSilent, spinning = findSpinning } = {}) {
+  const all = silent(queue);
+  return [
+    ...L.silentLines(all.filter((x) => !drop.has(x.id))),
+    ...require('./lib/trackSpin.js').spinLines(spinning(queue, { silent: all }), { cli: CLI }),
+  ];
+}
+
 /** `ravenseat orchestrator` (the usage is at the top of queue.mjs). */
 export function cmdOrchestrator() {
   // ---- Orchestrator cursor ----
@@ -291,13 +304,14 @@ export function cmdOrchestrator() {
       for (const x of acc)
         console.log(`Auto-accepted ${x.id} by the owner's rules (${x.reason}); undo: ${CLI} proposals undo ${x.id}`);
     }
+    // PULSE-SELF-1: the full stuck sweep (cli/pulse/act.mjs pulseSweep), the same one pulse-check runs: the safe fixes once
+    // each and the heartbeat. Before the track lines below, so they show the queue as it is after the fixes. The
+    // orchestrator marker is written above, so a sweep that fails or is slow never costs it.
+    const sweep = pulseSweep();
+    for (const l of sweep.lines) console.log(l);
     // Tracks fill marked running whose agent was never started (fill run where nobody read the output).
     for (const l of L.withoutAgentLines(findWithoutAgent(read()))) console.log(l);
-    // Tracks with an agent worktree but no sign of life for limits.silentMin minutes.
-    const silentList = findSilent(read());
-    for (const l of L.silentLines(silentList)) console.log(l);
-    // Busy without real work (lib/trackSpin.js): shown, never stopped.
-    for (const l of require('./lib/trackSpin.js').spinLines(findSpinning(read(), { silent: silentList }), { cli: CLI })) console.log(l);
+    for (const l of silentAndSpinLines(read(), sweep.drop)) console.log(l);
     // Follow up: the pulse repeats due entries every time, until the report is written (ravenseat follow report).
     for (const l of followLines({ pulse: true })) console.log(l);
     // Findings the tracks reported outside their scope (ravenseat finding) that nobody has triaged yet.
@@ -315,10 +329,6 @@ export function cmdOrchestrator() {
     for (const l of cloudPulseLines()) console.log(l);
     // The inspection queue (cli/inspection.mjs): failures that repeat become one proposal; a scan at most once an hour.
     for (const l of inspectionPulseLines()) console.log(l);
-    // JAM-9c: the stuck sweep's throttled run (cli/pulseCheck.mjs stuckPiggyback, lib/stuckPiggyback.js): the cheap
-    // detectors and safe fixes at most once per stuck.everyMin, and the PULSE STOPPED line when the full sweep's heartbeat
-    // is stale. It does not write the heartbeat itself: the heartbeat means "a full sweep ran" (ravenseat pulse-check).
-    stuckPiggyback();
     // The base branch's health (lib/baseHealth.js): one line every round, so a red base is never missed.
     const baseLine = baseHealthLine();
     if (baseLine) console.log(baseLine);

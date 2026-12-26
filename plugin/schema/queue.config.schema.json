@@ -3131,7 +3131,7 @@
           "type": "integer"
         },
         "pulseStale": {
-          "description": "Stuck sweep: watchdog on the pulse. When the last full sweep is older than twice stuck.pulseEveryMin, other commands and the board say the pulse has stopped and run the safe fixes themselves. Off: no line.",
+          "description": "Stuck sweep: watchdog on the pulse. A rescue loop or an away loop was started, and its last tick, or the last full sweep that succeeded, is older than twice stuck.pulseEveryMin (or twice the interval of the rescue loop): the board says the pulse has stopped. Off: no line.",
           "default": true,
           "type": "boolean"
         },
