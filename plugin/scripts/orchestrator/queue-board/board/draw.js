@@ -269,7 +269,7 @@ function laneDay(name, label, cards) {
 
 /**
  * The batch queue grouped (project → class) with the sum of content minutes toward the class target, a bar with
- * the lower target marked, "Ready for packing" from the lower target, and the cards in the group. The groups come from
+ * the lower target marked, "Ready for packing" when a package can be made, and the cards in the group. The groups come from
  * the server (queueLogic.batchGroups); here only those with visible cards after search and filter are shown.
  */
 function batchContent(summary) {
@@ -300,7 +300,9 @@ function batchGroups(summary) {
           ? g.over
             ? 'Ready for packing (becomes several tracks)'
             : 'Ready for packing'
-          : `${g.measure.min - g.sum} min short`;
+          : g.why
+            ? `Not ready. ${g.why}`
+            : `${g.measure.min - g.sum} min short`;
       return el(
         'section',
         {
