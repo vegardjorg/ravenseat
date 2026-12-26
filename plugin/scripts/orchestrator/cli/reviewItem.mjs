@@ -503,7 +503,11 @@ export function ownerRouteCauses(o, queue, causes) {
  */
 export function chosenReviewersDone(o, rows, files = []) {
   const since = Date.parse(o?.review_at ?? '');
-  const later = (time) => Date.parse(time ?? '') > since; // an unreadable time is NaN: never later
+  if (!Number.isFinite(since)) return false;
+  const later = (time) => {
+    const at = Date.parse(time ?? '');
+    return Number.isFinite(at) && at > since;
+  };
   const ended = L.agentsForTask((rows ?? []).filter((r) => !r?.killed), o?.id).secure.filter((x) => later(x.row.time));
   const types = new Set([...ended, ...files.filter((f) => later(f.time))].map((x) => x.type));
   return !!o?.review_reviewers?.length && o.review_reviewers.every((t) => types.has(t));
@@ -1684,7 +1688,11 @@ function capQuestionStep(id, closing) {
   const qid = askCapEarly(id, { registered: true });
   if (qid && !(closing && before[qid])) for (const l of DC.capQuestionLines(read(), qid, { cli: CLI })) console.log(l);
   const ofTask = (q) => q.tasks.find((x) => x.id === id);
-  if (ofTask(read())?.blocks?.some((b) => b?.early && !b.to)) edit((q) => DC.capQuestionSeen(ofTask(q)));
+  try {
+    if (ofTask(read())?.blocks?.some((b) => b?.early && !b.to)) edit((q) => DC.capQuestionSeen(ofTask(q)));
+  } catch (e) {
+    console.error(`WARNING: the blocker of ${id} still counts as not seen (${e?.message ?? e}); the pulse may name the review once more.`);
+  }
 }
 
 function listOrClose(id, refs, closing) {
