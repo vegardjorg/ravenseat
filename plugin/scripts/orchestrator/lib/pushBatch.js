@@ -1754,26 +1754,28 @@ function ordersTag(line, target, inQuestion) {
 const BARE_PUSH = /^(?:(?:yes|yep|ok|okay|sure|please|ja|jepp|greit|and|then|og|så|now|nå) )*push(?: (?:it|den|det|please|thanks|takk|now|nå|the tag|tag|taggen))*$/;
 
 /**
- * Is a bare "push" the answer to a question about something else than this tag? Only when the text it answers asks something
- * and is not the one question that names this push (pushQuestionOf). Then it is, when the text names another of the repo's
- * own tags anywhere, or when a question in it names another version or commit, or a push of the base or batch/ and no tag.
- * Tags git cannot list: true.
+ * Is a bare "push" (`answer`) the answer to a question about something else than this tag? Only when the text it answers
+ * asks something and not every question in it names this push and nothing else (pushQuestionOf). Then it is, when the text
+ * names another of the repo's own tags anywhere, or when a question in it names another version or commit, or a push of the
+ * base or batch/ while neither it nor the answer says tag ("push the tag" picks the tag). A question in quotes or code
+ * counts as any other: the marks are taken off first. Tags git cannot list: true.
  */
-function asksOther(asked, target, git) {
-  const { asksQuestion, quotesQuestion } = require('./approval/ownerLine.js');
-  const text = String(asked ?? '');
-  if (!(asksQuestion(text) || quotesQuestion(text.replace(/^/gm, '> '))) || pushQuestionOf(text, target)) return false;
+function asksOther(asked, answer, target, git) {
+  const text = String(asked ?? '').replace(/^[ \t>]+|["“”`~]/gm, '');
+  if (!require('./approval/ownerLine.js').asksQuestion(text)) return false;
+  const questions = require('./approval/ownerCall.js').askedQuestions(text);
+  if (questions.split('\n').every((q) => pushQuestionOf(q, target))) return false;
   const { name, base, remote, tip } = target;
   const plainName = (w) => (VERSION_NAME.test(w) ? w.replace(/^v/i, '').toLowerCase() : w);
   const listed = git(['for-each-ref', '--format=%(refname)', 'refs/tags/']);
   if (typeof listed !== 'string') return true;
   const tags = new Set(listed.split(/\r?\n/).filter(Boolean).map((r) => plainName(r.replace(/^refs\/tags\//, ''))));
   if (askWords(text).some((w) => plainName(w) !== plainName(name) && tags.has(plainName(w)))) return true;
-  const words = askWords(require('./approval/ownerCall.js').askedQuestions(text.replace(/`([\w ./:@+-]+)`/g, '$1')));
-  const has = (set) => words.some((w) => set.has(w.toLowerCase()));
+  const words = askWords(questions);
   const branch = words.some((w) => [base, `${remote}/${base}`].includes(w) || w.replace(`${remote}/`, '').startsWith('batch/'));
+  const saysTag = [...words, ...askWords(answer)].some((w) => w === name || TAG_WORDS.has(w.toLowerCase()));
   return (
-    (branch && has(PUSH_ORDER) && !has(TAG_WORDS) && !words.includes(name)) ||
+    (branch && words.some((w) => PUSH_ORDER.has(w.toLowerCase())) && !saysTag) ||
     words.some((w) => (VERSION_NAME.test(w) ? !sameVersion(w, name) : COMMIT_NAME.test(w) && !String(tip ?? '').startsWith(w.toLowerCase())))
   );
 }
@@ -1923,7 +1925,7 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
     const question = saysYes ? pushQuestionOf(asked, target) : null;
     const lately = loose ? [asked, ...(answer.loose?.earlier ?? []).map((l) => l.looseAsked)].filter(Boolean) : [asked].filter(Boolean);
     const bare = kind === 'tag' && BARE_PUSH.test(askWords(answer.text).join(' ').toLowerCase());
-    if (bare && asksOther(asked, target, git)) return no(`the question your "push" answers is about another tag or commit, or about a push of ${base}`);
+    if (bare && asksOther(asked, answer.text, target, git)) return no(`the question your "push" answers is about another tag or commit, or about a push of ${base}`);
     const named = question ?? (bare ? { shas: false } : kind === 'tag' ? ordersTag(answer.text, target, lately) : null);
     if (!named) return no(saysYes ? 'your yes was not to one question that names this push and nothing else, alone in its message, or last in it on a line of its own after a full sentence' : null);
     if (!(Math.abs(now - answer.at) <= (bare ? CHAT_WORD_MAX_MS : ASSENT_KEEP_MS))) return no(`that line is over ${bare ? '24 hours' : '30 minutes'} old`);

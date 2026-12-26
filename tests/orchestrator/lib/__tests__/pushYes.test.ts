@@ -439,6 +439,33 @@ describe('a tag on the remote base: the bare word "push" is enough, with no ques
       expect(await c.push(question.includes('batch/') ? BATCH : MAIN), question).toMatchObject(goesOn);
     }
   });
+  it('"push the tag" picks the tag, also after a question about main or batch/ only: it goes, and is no word for main', async () => {
+    for (const question of ['Tag v0.35.0 is made. Shall I push main first?', 'Shall I push main?', 'Did you mean push of batch/2026-12-26-1?']) {
+      const c = chat(says(question), owner('push the tag'));
+      expect(await c.push(TAG), question).toMatchObject(goesOn);
+      expect(await c.push(MAIN), question).toMatchObject({ decision: 'deny', reason: expect.stringContaining('let a tag through') });
+      expect(await chat(says(question), owner('push')).push(TAG), `${question} push`).toMatchObject(other);
+    }
+    for (const question of ['Shall I push tag v0.34.0?', 'The tag nightly is ready. Shall I push it?', 'Did you mean push of tag v0.35.0 at def5678?'])
+      expect(await chat(says(question), owner('push the tag')).push(TAG), question).toMatchObject(other);
+  });
+  it('an older tag beside the question does not hold when each question names this tag push and nothing else', async () => {
+    for (const text of ['The last tag was v0.34.0. Shall I push tag v0.35.0?', 'Shall I push tag v0.35.0? The last one was v0.34.0.', 'nightly is out. Shall I push "v0.35.0"?'])
+      expect(await chat(says(text), owner('push')).push(TAG), text).toMatchObject(goesOn);
+    for (const text of ['nightly is ready. Shall I push it before v0.35.0?', 'nightly is ready. Is v0.35.0 next? Shall I push it?', 'Shall I push tag v0.35.0? Or push nightly?', 'Shall I push tag v0.35.0 or v0.34.0?'])
+      expect(await chat(says(text), owner('push')).push(TAG), text).toMatchObject(other);
+  });
+  it('a question in quotes, a block quote or code is read like any other', async () => {
+    for (const question of ['Did you mean "push main"?', 'Did you mean \u201Cpush main\u201D?', 'Shall I push "main"?', '> Shall I push main?', 'All is green.\n\n> > Push main?', '```\nPush main?\n```', '~~~\nPush main?\n~~~']) {
+      const c = chat(says(question), owner('push'));
+      expect(await c.push(TAG), question).toMatchObject(other);
+      expect(await c.push(MAIN), question).toMatchObject(goesOn);
+    }
+    for (const question of ['> Shall I push tag v0.36.0?', '~~~\nnightly: push it?\n~~~', 'Did you mean "push v0.35.0 at def5678"?'])
+      expect(await chat(says(question), owner('push')).push(TAG), question).toMatchObject(other);
+    for (const question of ['Did you mean "push tag v0.35.0"?', '> Shall I push tag v0.35.0?', 'The log says "main is green". Shall I push?'])
+      expect(await chat(says(question), owner('push')).push(TAG), question).toMatchObject(goesOn);
+  });
   it('goes on when no question names something else: a status text, another subject, or this tag among the others', async () => {
     for (const text of ['The tag nightly and v0.34.0 are out.', 'main is green. Shall I push it?', 'Shall I start T-1 on main?', 'Node 22.1.0 is in use. Shall I push?', 'Shall I push the tag on main?', 'The last tag was v0.34.0.\nShall I push tag v0.35.0?'])
       expect(await chat(says(text), owner('push')).push(TAG), text).toMatchObject(goesOn);
