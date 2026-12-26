@@ -144,7 +144,7 @@ export function cmdShowSummary() {
   for (const l of L.resolveWaitsLines(L.resolveWaits(queue), { max: 5 })) console.log(l);
   // Follow-ups, new findings and unsorted captured plans in one line, only when a number changed (show --full has the
   // full lines). In the after-compact hook's show it is left to the pulse that follows.
-  for (const l of countLines()) console.log(l);
+  for (const l of countLines('counts-show')) console.log(l);
 }
 
 /** `ravenseat show` (the usage is at the top of queue.mjs). */

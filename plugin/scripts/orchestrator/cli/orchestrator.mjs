@@ -127,10 +127,12 @@ export function followLines() {
 }
 /**
  * STATUS-CHANGE-1: the count line of show and orchestrator pulse (lib/queueFollow.js countLine), printed when a number
- * changed since the last time and once after a compaction. A source that cannot be read gives no count line (a broken
- * follow.json keeps its warning) and leaves the last state alone.
+ * changed since the last time and once after a compaction. A broken follow.json gives its warning instead. Findings or
+ * captured plans that cannot be read (plans.json) are named after the follow-ups; with no follow-up to say there is no
+ * line, and the last state is left alone. `kind`: show has its own record ('counts-show'), so a show in another terminal
+ * never uses up the pulse's line.
  */
-export function countLines() {
+export function countLines(kind = 'counts') {
   let follow;
   try {
     follow = F.followCounts(KK.featureOn('follow', CONFIG) ? readFollow() : F.emptyRegister(), F.dayDate(new Date()));
@@ -139,9 +141,9 @@ export function countLines() {
   }
   const findings = findingsCountNow();
   const inbox = inboxCountNow();
-  if (!findings || !inbox) return [];
   const { line, state } = F.countLine({ follow, findings, inbox }, CLI);
-  return saysNow('counts', state) && line ? [line] : [];
+  if (!line && (!findings || !inbox)) return [];
+  return saysNow(kind, state) && line ? [line] : [];
 }
 /** The path to the report file, relative to the main tree when it lives there (like the mission field). */
 function followReportPath(id) {

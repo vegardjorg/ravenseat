@@ -29,6 +29,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A first setup is shorter and holds together: fewer steps, a line to start a new session, questions in chat instead of a popup, no plugin paths in the copied `CLAUDE.queue.md`, an empty queue asks what to add, and a plain `ravenseat setup` records its version so later upgrades run by themselves.
 - A red precheck also shows a passing line that counts failures or errors ("1 test failed", "failed: 1", "3 errors")
 - "push tag v1 and main now?" answered with "push" covers both, the reminder offers no "as recommended" when a reviewer calls the door one-way, and push-check in per-merge mode holds only the own commits the push itself holds.
+- A due follow-up is shown also when the plan register cannot be read, waits on a parked task and new counts reach the orchestrator, "Start the queue" inside a started queue skill gives no second hint, `add --warnings` starts no setup upgrade, and a vendored install's skills name the right `CLAUDE.queue.md`.
 
 ### Changed
 - Push-check shows what the secret check found (file, line, rule) before you push, and your one "push" now carries through a held secret check and through agent reports in the chat; a held secret check still passes only on your own answer that it is a false alarm.

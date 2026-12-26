@@ -7,10 +7,11 @@
 // small fixed keyword table on the message is deterministic and costs nothing when nothing matches.
 //
 // Rules: only on a clear match (whole phrases, not single words); at most once per skill per session; never in a track
-// (a subagent or a linked worktree), never for a system message (<task-notification>, <agent-message>), never when the
-// message already names the skill, and never with guidance quiet (lib/guidance.js). One line, about 25 tokens.
-// State: <tmp>/queue-skill-hint/<session>.json, the skills already named (SKILL_HINT_STATE overrides); swept after 7
-// days (lib/stateSweep.js).
+// (a subagent or a linked worktree), never for a system message (<task-notification>, <agent-message>), never when this
+// or an earlier message of the session names the skill (/ravenseat:queue: an answer to its question is no new request),
+// and never with guidance quiet (lib/guidance.js). One line, about 25 tokens.
+// State: <tmp>/queue-skill-hint/<session>.json, the skills already named, by a hint or by a message (SKILL_HINT_STATE
+// overrides); swept after 7 days (lib/stateSweep.js).
 // Used by hook-context.mjs (UserPromptSubmit).// =============================================================
 'use strict';
 
@@ -20,8 +21,9 @@ const path = require('node:path');
 
 /** The table: skill and the phrases that clearly ask for it (lower case; matched on word boundaries). */
 const TABLE = Object.freeze([
-  // Only as a request of its own at the start of a sentence: "when did you start the queue?" is no request.
-  { skill: 'queue', phrases: [], res: [/(?:^|[.!?\n])\s*(?:please\s+)?(?:start|take\s+over)\s+the\s+queue(?![\w-]|\s+board\b)/i] },
+  // Only as a request of its own at the start of a sentence: "when did you start the queue?" is no request. It ends the
+  // sentence or is followed by punctuation, please, now or again: "start the queue worker" is another thing.
+  { skill: 'queue', phrases: [], res: [/(?:^|[.!?\n])\s*(?:please\s+)?(?:start|take\s+over)\s+the\s+queue(?=[^\S\n]*(?:$|\n|[^\p{L}\p{N}_\s/-](?![\p{L}\p{N}]))|\s+(?:please|now|again)\b)/iu] },
   { skill: 'add-to-queue', phrases: ['add one task to the queue', 'add a task to the queue', 'add to the queue', 'add it to the queue', 'add this to the queue', 'add them to the queue', 'put it in the queue', 'queue it', 'queue this'] },
   { skill: 'parallel-wave', phrases: ['run in parallel', 'in parallel agents', 'next wave', 'split across agents'] },
   { skill: 'decide', phrases: ['what waits on me', 'what is waiting on me', "what's waiting on me", 'what do you need from me', 'go through my decisions'] },
@@ -43,6 +45,8 @@ const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** A phrase as a whole-words pattern (letters incl. æøå count as word characters). */
 const phraseRe = (p) => new RegExp(`(?:^|[^\\p{L}\\p{N}])${escape(p).replace(/ /g, '\\s+')}(?![\\p{L}\\p{N}])`, 'iu');
 const COMPILED = TABLE.map((r) => ({ skill: r.skill, res: [...r.phrases.map(phraseRe), ...(r.res ?? [])] }));
+/** A skill named by its command (/queue, /ravenseat:queue), not as a part of a file path (docs/queue/tasks.md). */
+const NAMED = TABLE.map((r) => ({ skill: r.skill, re: new RegExp(`(?<![\\w./-])/(?:ravenseat:)?${escape(r.skill)}(?![\\w/-]|\\.\\w)`, 'i') }));
 
 /** The skills a message clearly asks for, in table order. */
 function matches(prompt) {
@@ -77,22 +81,23 @@ function hookAdvice({ input, folder, env = process.env, quiet, inTrack }) {
     const session = input?.session;
     if (!session || !prompt) return null;
     if (require('./contextGuard.js').isSystemMessage(prompt)) return null;
-    const hits = matches(prompt).filter((s) => !new RegExp(`/(?:ravenseat:)?${escape(s)}\\b`, 'i').test(prompt));
-    if (!hits.length) return null;
-    if (quiet ?? require('./guidance.js').readQuiet(folder)) return null;
+    const named = NAMED.filter((r) => r.re.test(prompt)).map((r) => r.skill);
+    const hits = matches(prompt).filter((s) => !named.includes(s));
+    if (!hits.length && !named.length) return null;
     if (inTrack ?? require('./ownerWait.js').inTrackSession(input)) return null;
     const dir = stateDir(env);
     const before = said(dir, session);
-    const skill = hits.find((s) => !before.includes(s));
-    if (!skill) return null;
+    const skill = (quiet ?? require('./guidance.js').readQuiet(folder)) ? undefined : hits.find((s) => !before.includes(s));
+    const add = [...named.filter((s) => !before.includes(s)), ...(skill ? [skill] : [])];
+    if (!add.length) return null;
     try {
       require('./stateSweep.js').sweepState(dir);
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, `${String(session).replace(/[^\w.-]/g, '_')}.json`), JSON.stringify([...before, skill]));
+      fs.writeFileSync(path.join(dir, `${String(session).replace(/[^\w.-]/g, '_')}.json`), JSON.stringify([...before, ...add]));
     } catch {
       return null; // error-ignored: without the state the line could repeat, so say nothing
     }
-    return { additionalContext: hintLine(skill) };
+    return skill ? { additionalContext: hintLine(skill) } : null;
   } catch {
     return null;
   }

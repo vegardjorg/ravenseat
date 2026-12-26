@@ -295,6 +295,23 @@ describe('fillExcerpt in merge', () => {
   it('no note when nothing was filled', () => {
     expect(L.fillExcerpt('Nothing can be started now')).toEqual(['fill: Nothing can be started now']);
   });
+
+  // fill records these lines as said (cli/context.mjs parallelWarning), so merge must show them, or no pulse does.
+  it('the lines about a parked dependency that fill printed are kept, also when it started nothing or failed', () => {
+    const D = require('../../../../plugin/scripts/orchestrator/lib/queueDiagnose.js');
+    const parked = Array.from({ length: 12 }, (_, i) => ({ type: 'depends-on-parked', id: `T-${i}`, back: 0, class: 'complex', text: 'waits on the parked task P-1', recommendation: 'x' }));
+    const said: string[] = D.diagnoseLines({ low: true, usedSlots: 0, max: 5, share: 0, threshold: 0.7, findings: parked });
+    const kept = said.filter((l) => /depends-on-parked|more findings/.test(l));
+    expect(kept).toHaveLength(10); // nine tasks and the "+3 more findings" line
+    const out = ['Nothing can start now (see show and state).', ...said].join('\n');
+    expect(L.fillExcerpt(out)).toEqual([`fill: ${said.at(-1)}`, ...kept]);
+
+    const merge = (code: number) => L.executeMerge({ o: { id: 'A' }, plan: { step: ['fill'], notes: [] }, base: 'main', currentBranch: 'main', run: () => ({ code, out }) });
+    expect(merge(0).lines).toEqual(expect.arrayContaining(kept));
+    const failed = merge(1);
+    expect(failed.ok).toBe(false);
+    expect(failed.lines).toEqual(kept);
+  });
 });
 
 describe('queue.mjs show, state and pulse warn (against a temporary repo)', () => {
