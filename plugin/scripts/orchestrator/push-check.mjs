@@ -398,13 +398,13 @@ function textReport() {
     out.push(
       SETUP.mode === 'threshold'
         ? 'No external commits: everything belongs to the queue and the orchestrator. Push mode threshold: push when the verdict below is READY or LARGE, never BLOCKED.'
-        : 'No external commits: everything belongs to the queue and the orchestrator. Push only when the owner has said "push".',
+        : 'No external commits: everything belongs to the queue and the orchestrator. Push only when the owner has said "push". A plain yes to the one question that names this push counts too.',
     );
   else if (SETUP.mode === 'owner')
     out.push(
       `${plan.externalOnes.length} commit(s) outside the queue go along with the next push (ravenseat external lists them).` +
         (plan.cutPoint && pushWord() ? ` To leave them out: git push ${K.remote} ${plan.cutPoint}:${K.baseBranch}` : '') +
-        ' Push only when the owner has said "push".',
+        ' Push only when the owner has said "push". A plain yes to the one question that names this push counts too.',
     );
   else {
     out.push('');

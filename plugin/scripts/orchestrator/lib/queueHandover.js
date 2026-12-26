@@ -454,7 +454,8 @@ function itemLines(data, mark = () => '') {
 /**
  * Pure (FR-194): what the queue says about the tasks a note names: ' [TASKS DONE: A-1, B-2]' when every one is done or
  * cancelled, ' [open: B-2 (running)]' when some are not, '' when it names no task. `tasks` = the queue's tasks with the
- * archived ones. Only ids with a digit or a hyphen count, so a task called "docs" does not match a plain word.
+ * archived ones. Only ids with a digit or a hyphen count, so a task called "docs" does not match a plain word. A word
+ * shaped like an id (capital first, a hyphen and a digit) that no task has is named after the done ones, never as done.
  */
 function noteMark(text, tasks) {
   const byId = new Map((Array.isArray(tasks) ? tasks : []).filter((t) => t?.id != null).map((t) => [String(t.id), t]));
@@ -463,7 +464,9 @@ function noteMark(text, tasks) {
   if (!named.length) return '';
   const open = named.filter((t) => t.status !== 'done' && t.status !== 'cancelled');
   if (open.length) return ` [open: ${open.map((t) => `${t.id} (${t.status})`).join(', ')}]`;
-  return ` [TASKS DONE: ${named.map((t) => `${t.id}${t.status === 'cancelled' ? ' (cancelled)' : ''}`).join(', ')}]`;
+  const unknown = [...new Set(words)].filter((w) => /^[A-Z][\w.]*-/.test(w) && /\d/.test(w) && !byId.has(w));
+  const rest = unknown.length ? `; not in the queue: ${unknown.join(', ')}` : '';
+  return ` [TASKS DONE: ${named.map((t) => `${t.id}${t.status === 'cancelled' ? ' (cancelled)' : ''}`).join(', ')}${rest}]`;
 }
 
 /** The queue's tasks with the archived ones for noteMark: { tasks }, or { error } when queue.json is there but unreadable. */
@@ -708,7 +711,7 @@ function handoverJsonCommand(args, o) {
       for (const l of lines) log(l);
       if (q.error) log(`${q.error}, so no note says whether its tasks are done.`);
       else if (r.data.notes.some((x) => noteMark(x.text, q.tasks).startsWith(' [TASKS DONE')))
-        log(`TASKS DONE: every task the note names is finished. Check that its step is done too, then ${cli} handover drop <n>.`);
+        log(`TASKS DONE: every known task the note names is finished. Check that its step is done too, then ${cli} handover drop <n>.`);
     }
     return true;
   }

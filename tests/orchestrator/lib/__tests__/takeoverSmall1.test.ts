@@ -23,6 +23,10 @@ describe('handover show: the tasks a note names', () => {
     expect(HO.noteMark('A-1 waits for C-3', tasks)).toBe(' [open: C-3 (running)]');
   });
 
+  it('done tasks next to an id the queue does not know: the mark names that id, so it does not read as all done', () => {
+    expect(HO.noteMark('A-1, then X-9 and FR-7. X-9 again on 2026-12-25', tasks)).toBe(' [TASKS DONE: A-1; not in the queue: X-9, FR-7]');
+  });
+
   it('no mark for an id the queue does not know, a plain word that is also an id, or no tasks', () => {
     expect(HO.noteMark('docs step, FR-9 only', tasks)).toBe('');
     expect(HO.noteMark('A-1', [])).toBe('');

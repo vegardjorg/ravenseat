@@ -618,15 +618,16 @@ describe('queue.mjs handover, hook-after-compact and statusline.mjs (against a t
     const task = (id: string, status: string) => ({ id, title: id, mission: 'look at it', class: 'U', domain: 'x', status });
     seedQueue(folder, { tasks: [task('A-1', 'done'), task('C-3', 'waiting')] } as never);
     writeFileSync(join(folder, 'queue-archive.json'), JSON.stringify({ version: 1, tasks: [{ id: 'B-2', status: 'done', archived_at: '2026-12-01T00:00:00.000Z' }] }));
-    HJ.writeHandover(folder, { version: 1, rules: [], notes: ['A-1 then B-2', 'A-1 before C-3'].map((text) => ({ date: '', text })) });
+    HJ.writeHandover(folder, { version: 1, rules: [], notes: ['A-1 then B-2', 'A-1 before C-3', 'A-1 then X-9'].map((text) => ({ date: '', text })) });
     const out = printed('queue.mjs', ['handover', 'show'], {}).stdout;
     expect(out).toContain('1. [note] A-1 then B-2 [TASKS DONE: A-1, B-2]');
     expect(out).toContain('2. [note] A-1 before C-3 [open: C-3 (waiting)]');
-    expect(out).toContain('Check that its step is done too, then ravenseat handover drop <n>.');
+    expect(out).toContain('3. [note] A-1 then X-9 [TASKS DONE: A-1; not in the queue: X-9]');
+    expect(out).toContain('TASKS DONE: every known task the note names is finished. Check that its step is done too, then ravenseat handover drop <n>.');
     writeFileSync(join(folder, 'queue.json'), '{broken');
     const lines: string[] = [];
     HJ.handoverJsonCommand(['show'], { folder, log: (s: string) => lines.push(s) });
-    expect(lines.slice(1)).toEqual(['1. [note] A-1 then B-2', '2. [note] A-1 before C-3', 'queue.json could not be read, so no note says whether its tasks are done.']);
+    expect(lines.slice(1)).toEqual(['1. [note] A-1 then B-2', '2. [note] A-1 before C-3', '3. [note] A-1 then X-9', 'queue.json could not be read, so no note says whether its tasks are done.']);
   });
 
   it('FR-195: push-check --help and -h print the usage and run nothing (a broken config is not even read)', () => {
@@ -663,6 +664,8 @@ describe('queue.mjs handover, hook-after-compact and statusline.mjs (against a t
     };
     const text = printed('push-check.mjs', [], set).stdout;
     expect(text).toContain('Verdict: BLOCKED');
+    // TAG-YES-1: the push rule in the text names the plain yes too.
+    expect(text).toContain('Push only when the owner has said "push". A plain yes to the one question that names this push counts too.');
     expect(text).toContain(`CI proof branch: the next free name is batch/${day}-3 (for information; only the owner's word starts a push).`);
     expect(text).not.toMatch(/git push|Next: push/);
     const { batch } = JSON.parse(printed('push-check.mjs', ['--json'], set).stdout) as { batch: Record<string, unknown> };
