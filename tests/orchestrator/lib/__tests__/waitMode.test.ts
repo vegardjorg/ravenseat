@@ -610,6 +610,16 @@ describe('RUN-STOP-1: stop a run by its id', () => {
     expect(W.lockedBeat({ held: () => true, write: () => { throw new Error('disk'); } })).toBe(true);
   });
 
+  it('one failed read of the auto-transitions lock never says the pulse step gave it back: only a missing file or another pid does', async () => {
+    const { stepHoldsLock } = await import('../../../../plugin/scripts/orchestrator/cli/wait.mjs');
+    const fail = (code: string) => () => { throw Object.assign(new Error(`${code}: read`), { code }); };
+    const own = () => JSON.stringify({ pid: 41, at: new Date().toISOString(), token: 'x' });
+    // One look per read, as the waiter's 200 ms loop does: busy, not written yet, half written, readable, given back.
+    const reads = [fail('EBUSY'), () => '', () => '{"pid":4', fail('EPERM'), own, fail('ENOENT')];
+    expect(reads.map((read) => stepHoldsLock({ pid: 41, read }))).toEqual([true, true, true, true, true, false]);
+    expect(stepHoldsLock({ pid: 42, read: own })).toBe(false);
+  });
+
   it('the heartbeat says which waiter beats: only wait --pulse holds a review answer, a plain wait lets it through', async () => {
     const { heartbeat } = await import('../../../../plugin/scripts/orchestrator/cli/wait.mjs');
     const AR = require('../../../../plugin/scripts/orchestrator/lib/advReview.js');
