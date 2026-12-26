@@ -43,12 +43,12 @@ const GUARD_NAME = /(guard|hook|permission|settings|secret|sandbox)/i;
 /**
  * ADDFILES-SECRET-NARROW-1 (owner 17.12: no new refusals beyond the irreversible): the files a track never adds to its
  * own task, by name: .env and .env.* (not .env.example), .envrc, *.pem, *.key, *.p12, *.pfx, *.jks, *.keystore, ssh keys
- * (id_rsa*, id_dsa*, id_ecdsa*, id_ed25519*), the package-manager and tool credentials files (.npmrc, .netrc, .pypirc,
+ * (id_rsa*, id_dsa*, id_ecdsa*, id_ed25519*), the package-manager and tool credentials files (.npmrc, .netrc, .pypirc, .git-credentials, .pgpass,
  * .yarnrc, .yarnrc.yml, .pnpmfile.cjs), secrets.json and credentials.json. Source and test files about secrets
  * (secret.test.ts, credentials.ts) pass.
  */
 const TRACK_SECRET_FILE =
-  /(^|\/)(\.env(\.(?!example$)[^/]+)?|\.envrc|[^/]+\.(pem|key|p12|pfx|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)[^/]*|\.npmrc|\.netrc|\.pypirc|\.yarnrc(\.yml)?|\.pnpmfile\.cjs|secrets\.json|credentials\.json)$/i;
+  /(^|\/)(\.env(\.(?!example$)[^/]+)?|\.envrc|[^/]+\.(pem|key|p12|pfx|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)[^/]*|\.npmrc|\.netrc|\.pypirc|\.git-credentials|\.pgpass|\.yarnrc(\.yml)?|\.pnpmfile\.cjs|secrets\.json|credentials\.json)$/i;
 /** A folder of hooks or agent setup anywhere in the path stays the owner's. */
 const GUARD_FOLDER = /(^|\/)(hooks|agents|\.claude|\.claude-plugin|\.github|\.husky|\.githooks)\//i;
 
@@ -205,16 +205,17 @@ function ownerAddCommand(id, files, { cli = 'ravenseat' } = {}) {
  */
 function ownerAddQuestion(id, files) {
   const why = 'They are protected or a folder, so the task cannot add them itself, and the merge stops on them until it owns them.';
-  return `Ask the owner in chat: "May ${id} own ${files.join(', ')}? ${why} Recommend: yes, if the task needs them." After a yes, run the command`;
+  return `Ask the owner in chat: "May ${id} own ${files.join(', ')}? ${why} Recommend: yes, because the task needs them." After a yes, run the command`;
 }
 
 /**
  * OWNER-YES-RUN-1: the one ready question, on one line, for a merge the owner may let past a stop (another task's files,
- * a hotspot), with the override that runs after a yes. `why`: a full sentence; `advice`: the recommendation.
+ * a hotspot), with the override that runs after a yes. The question names the flag: a short yes passes no other override
+ * (approval/assent.js yesCovers). `why`: a full sentence; `advice`: the recommendation.
  */
 function ownerMergeAsk(id, files, { why, advice, cli = 'ravenseat' }) {
   return (
-    `Ask the owner in chat: "May ${id} merge with its change to ${files.join(', ')}? ${why} Recommend: ${advice}." ` +
+    `Ask the owner in chat: "May ${id} merge with --allow-guard and its change to ${files.join(', ')}? ${why} Recommend: ${advice}." ` +
     `After a yes, run the command: ${cli} merge ${id} --allow-guard ${OWNER_SAID}`
   );
 }
@@ -223,11 +224,12 @@ function ownerMergeAsk(id, files, { why, advice, cli = 'ravenseat' }) {
  * OWNER-YES-RUN-1: what `merge` says to do when a guard stop (exit 4) is an intended change. merge-track's own question
  * names the files: when the printed excerpt holds it, this points at it, and when the excerpt cut it, it is printed here.
  * With no question in the output: the general one. Its --allow-guard gets past every guard stop, a protected path too.
+ * No code checks what the diff holds: its advice is the asker's own reading, which afterMerge.mjs orders right before it.
  */
 function guardStopAsk(id, { out, excerpt = [], cli = 'ravenseat' }) {
   const asked = /Ask the owner in chat: .*/.exec(out ?? '')?.[0].trim();
   if (asked) return excerpt.some((l) => l.includes(asked)) ? 'ask the owner the question above.' : asked;
-  return ownerMergeAsk(id, ['the paths above'], { why: 'The merge guard stopped on them.', advice: 'yes, if the diff holds only what the task needs', cli });
+  return ownerMergeAsk(id, ['the paths above'], { why: 'The merge guard stopped on them.', advice: 'yes, because I read the diff and it holds only what the task needs', cli });
 }
 
 /**

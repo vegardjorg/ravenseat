@@ -73,7 +73,7 @@ describe('acceptance 1: a refusal that needs the owner', () => {
 
   it('a guard change in the wiring gives the question and the command for its form', () => {
     const exact = WA.guardAsk('A-1', { id: 'W1', file: '.ravenseat/guards.json', text: 'after `a`: `b`' }, 'it adds a guard rule');
-    expect(exact).toContain('Ask the owner in chat: "May I make guard change W1 of A-1 in .ravenseat/guards.json (after `a`: `b`)?');
+    expect(exact).toContain('Ask the owner in chat: "May I make wiring guard change W1 of A-1 in .ravenseat/guards.json (after `a`: `b`)?');
     expect(exact).toContain('it adds a guard rule');
     expect(exact).toContain(`ravenseat wiring A-1 W1 --apply --by owner ${OFA.OWNER_SAID}`);
     const free = WA.guardAsk('A-1', { id: 'W2', file: '.ravenseat/guards.json', text: 'add a rule' }, 'x');
@@ -106,7 +106,7 @@ describe('acceptance 1: a refusal that needs the owner', () => {
     expect(OFA.guardStopAsk('A-1', { out, excerpt: ['Nothing was merged.'] })).toBe(asked);
     // --allow-guard gets past a protected-path stop too (mergeGuard.test.ts runs it), so the general command helps there.
     expect(OFA.guardStopAsk('A-1', { out: 'GUARD: x', excerpt: ['GUARD: x'] })).toBe(
-      'Ask the owner in chat: "May A-1 merge with its change to the paths above? The merge guard stopped on them. Recommend: yes, if the diff holds only what the task needs." ' +
+      'Ask the owner in chat: "May A-1 merge with --allow-guard and its change to the paths above? The merge guard stopped on them. Recommend: yes, because I read the diff and it holds only what the task needs." ' +
         `After a yes, run the command: ravenseat merge A-1 --allow-guard ${OFA.OWNER_SAID}`,
     );
   });

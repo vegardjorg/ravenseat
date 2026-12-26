@@ -38,7 +38,7 @@ function show(id) {
   console.log(`${r.missing.length} owner row(s) of ${id} are in queue.json but not in the owner log:`);
   for (const m of r.missing) console.log(`  - ${m.label}`);
   console.log(
-    `If they are yours: ${CLI} owner-log accept ${id} --by owner. If not: take them out of the queue file and find out ` +
+    `If they are yours: ${CLI} owner-log accept ${id} --by owner ${require('./lib/ownedFilesAdd.js').OWNER_SAID}. If not: take them out of the queue file and find out ` +
       'what wrote them. Nothing was changed.',
   );
 }

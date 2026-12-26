@@ -58,6 +58,7 @@ import { a, CLI, CONFIG, die, edit, FILE, FOLDER, LM, MAIN_TREE, queueBranchId, 
 import { addTask, ensureProject } from './kickstart.mjs';
 import { trackBranchHere } from './settings.mjs';
 
+const { OWNER_SAID } = require('./lib/ownedFilesAdd.js');
 const C = () => require('./lib/catalog.js');
 const CC = () => require('./lib/catalogChecks.js');
 const CI = () => require('./lib/catalogIndex.js');
@@ -626,7 +627,7 @@ function propose() {
     }
     console.log(`Proposed ${r.id} (not building): ${r.file}. Keywords: ${d.keywords.join(', ') || 'none'}. It matches nothing until the owner accepts it.`);
     for (const e of r.errors) console.log(`ERROR  ${e}`);
-    console.log(`Next: sharpen the keywords and the revisit line, then ${CLI} catalog accept ${r.id} --by owner. Commit the file yourself.`);
+    console.log(`Next: sharpen the keywords and the revisit line, then ${CLI} catalog accept ${r.id} --by owner ${OWNER_SAID}. Commit the file yourself.`);
     return;
   }
   if (fromAnswer) {
@@ -703,7 +704,7 @@ function propose() {
   for (const w of r.warnings) console.log(`WARN   ${w}`);
   console.log(`catalog check: ${r.errors.length} error(s), ${r.warnings.length} warning(s) for ${r.id}.`);
   console.log(
-    `Next: read it and sharpen the invariant and the paths, then ${CLI} catalog accept ${r.id} --by owner. ` +
+    `Next: read it and sharpen the invariant and the paths, then ${CLI} catalog accept ${r.id} --by owner ${OWNER_SAID}. ` +
       'The folder is a protected path: commit the file yourself.',
   );
 }
@@ -750,7 +751,7 @@ function zones() {
     }
     console.log(
       `Next: ${CLI} catalog zones --write writes them as proposed entries. A proposed zone changes nothing until you ` +
-        `accept it (${CLI} catalog accept <D-id> --by owner); edit or delete the files you disagree with.`,
+        `accept it (${CLI} catalog accept <D-id> --by owner ${OWNER_SAID}); edit or delete the files you disagree with.`,
     );
     return;
   }
@@ -773,7 +774,7 @@ function zones() {
   for (const w of written) console.log(`Proposed ${w.id} (zone): ${w.title}, ${w.file}`);
   console.log(
     `They change nothing until you accept them: read each, narrow the paths and keywords, then ${CLI} catalog accept ` +
-      '<D-id> --by owner, or delete the file. The folder is a protected path: commit the files yourself.',
+      `<D-id> --by owner ${OWNER_SAID}` + ', or delete the file. The folder is a protected path: commit the files yourself.',
   );
 }
 

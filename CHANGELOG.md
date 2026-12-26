@@ -30,6 +30,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A red precheck also shows a passing line that counts failures or errors ("1 test failed", "failed: 1", "3 errors")
 - "push tag v1 and main now?" answered with "push" covers both, the reminder offers no "as recommended" when a reviewer calls the door one-way, and push-check in per-merge mode holds only the own commits the push itself holds.
 - A due follow-up is shown also when the plan register cannot be read, waits on a parked task and new counts reach the orchestrator, "Start the queue" inside a started queue skill gives no second hint, `add --warnings` starts no setup upgrade, and a vendored install's skills name the right `CLAUDE.queue.md`.
+- You are not asked twice: a short yes ("yes", "as recommended") covers each question just asked once, file grants too, a fix round question goes away when its findings are fixed, and a held step prints the call that passes.
 
 ### Changed
 - Push-check shows what the secret check found (file, line, rule) before you push, and your one "push" now carries through a held secret check and through agent reports in the chat; a held secret check still passes only on your own answer that it is a false alarm.

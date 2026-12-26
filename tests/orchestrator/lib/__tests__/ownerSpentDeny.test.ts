@@ -53,9 +53,9 @@ describe('OWNER-SPENT-DENY-1: a spent owner line on an owner call is a deny with
     expect(f?.decision).toBe('deny');
     expect(f.rule).toBe('owner-line-one-pass');
     expect(f.reason).toMatch(/already gave its one pass/);
-    // decide does not answer a task grant: no decide pointer, the way out is a new owner line naming T-1 and the file.
+    // decide does not answer a task grant: no decide pointer, the way out is a short question naming T-1 and the file.
     expect(f.reason).not.toMatch(/decide --apply-recommended/);
-    expect(f.reason).toMatch(/new line that names T-1 and each protected file/);
+    expect(f.reason).toContain('"May T-1 change plugin/hooks/hooks.json?" (a plain yes or "ja" is what passes)');
     // NO-DIALOG-1 passes a deny on unchanged, also with approvals.dialog on: no dialog either way.
     expect(ND.held(f.decision, f.reason, { cfg: { approvals: { dialog: 'on' } }, env: {} }).decision).toBe('deny');
   });
@@ -175,7 +175,7 @@ describe('OWNER-SPENT-DENY-1 r1 (gap M1): the FR-90 shape through the guard', ()
     expect(f?.decision).toBe('deny');
     expect(f.rule).toBe('owner-line-one-pass');
     expect(f.reason).not.toMatch(/decide --apply-recommended/);
-    expect(f.reason).toMatch(/new line that names Q-8 and each protected file/);
+    expect(f.reason).toMatch(/"May Q-8 change plugin\/hooks\/hooks\.json with choice 1\?"/);
     // The decide over the same question on the same spent line is spent too (one pass per line and ids).
     const again = AA.overrideFinding(decide('Q-8', "Q-8: choice 1, adds plugin/hooks/hooks.json, because 'As recommend'"), o);
     expect(again?.decision).toBe('deny');
@@ -187,7 +187,7 @@ describe('OWNER-SPENT-DENY-1 r1 (gap M1): the FR-90 shape through the guard', ()
     const f = AA.overrideFinding(`${resolve('Q-8')} && ${resolve('Q-8')}`, o);
     expect(f?.decision).toBe('deny');
     expect(f.rule).toBe('owner-line-one-pass');
-    expect(f.reason).toMatch(/new line that names Q-8 and each protected file/);
+    expect(f.reason).toMatch(/"May Q-8 change plugin\/hooks\/hooks\.json with choice 1\?"/);
   });
 
   it('H4: a decide over FILE GRANT questions with no line or reading naming the ids and files is no pass', () => {
@@ -205,7 +205,7 @@ describe('OWNER-SPENT-DENY-1 r1 (gap M1): the FR-90 shape through the guard', ()
     const second = AA.overrideFinding(cmd, o);
     expect(second?.decision).toBe('deny');
     expect(second.rule).toBe('owner-line-one-pass');
-    expect(second.reason).toMatch(/new line that names Q-8, Q-9 and each protected file/);
+    expect(second.reason).toMatch(/"May Q-8 and Q-9 change plugin\/hooks\/hooks\.json\?"/);
   });
 
   it('H4: a decide over questions with no protected grant is unchanged (no grant guard)', () => {
@@ -223,7 +223,7 @@ describe('OWNER-SPENT-DENY-1 r1 (gap M1): the FR-90 shape through the guard', ()
     const f = AA.overrideFinding(decide('Q-8,Q-9', "Q-8 and Q-9: recommended, adds plugin/hooks/hooks.json, because 'As recommend'"), o);
     expect(f?.decision).toBe('deny');
     expect(f.rule).toBe('owner-line-one-pass');
-    expect(f.reason).toMatch(/new line that names Q-8, Q-9 and each protected file/);
+    expect(f.reason).toMatch(/"May Q-8 and Q-9 change plugin\/hooks\/hooks\.json\?"/);
   });
 
   it('a line spent by decide on Q-8 and Q-9 never answers Q-9 again through a second decide', () => {
@@ -253,7 +253,7 @@ describe('OWNER-SPENT-DENY-1 r1 (gap M1): the FR-90 shape through the guard', ()
     // The same ids through a literal list on the same line are spent.
     const again = AA.overrideFinding(decide('Q-9', "Q-9: recommended, adds plugin/hooks/hooks.json, because 'As recommend'"), o);
     expect(again?.decision).toBe('deny');
-    expect(again.reason).toMatch(/new line that names Q-9 and each protected file/);
+    expect(again.reason).toMatch(/"May Q-9 change plugin\/hooks\/hooks\.json\?"/);
   });
 
   it('H4W: answerIds maps all, positions, ranges and "all except", and nothing for explain or without a list', () => {

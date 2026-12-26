@@ -60,7 +60,7 @@ export function keepAsNotBuilding({ title, why = null, source }) {
       file: w.file,
       line:
         `KEEP: proposed ${w.id} as not building (${w.file}). Check the keywords and the revisit line, then ` +
-        `${CLI} catalog accept ${w.id} --by owner. Commit the file yourself.`,
+        `${CLI} catalog accept ${w.id} --by owner ${require('./lib/ownedFilesAdd.js').OWNER_SAID}. Commit the file yourself.`,
     };
   } catch (e) {
     return { ok: false, line: `KEEP: the not-building draft was not written (${e?.message ?? e}); the rest stands. ${CLI} catalog propose --not-building --title "..." writes it by hand.` };

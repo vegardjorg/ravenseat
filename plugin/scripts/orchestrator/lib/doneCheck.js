@@ -329,7 +329,7 @@ function doneLockError(o, changes, { by = null, inTrack = null } = {}) {
   if (inTrack)
     return `${names} cannot be changed from inside a track worktree (branch ${inTrack}); ask the owner (ravenseat question)`;
   if (!lockStarted(o) || OWNER_BY.has(String(by ?? '').trim())) return null;
-  return `${names} ${touched.length > 1 ? 'are' : 'is'} locked after start; ask the owner (ravenseat question). On the owner's word: the same command with --by owner, or the board`;
+  return `${names} ${touched.length > 1 ? 'are' : 'is'} locked after start; ask the owner (ravenseat question). On the owner's word: the same command with --by owner ${require('./ownedFilesAdd.js').OWNER_SAID}, or the board`;
 }
 
 /** The criteria in the track block (the mission); null without criteria. */
@@ -893,6 +893,23 @@ function earlierAnswers(o, queue, used) {
 }
 
 /**
+ * FR-215: the question whose ready-made design choice also answers finding `y`, the same gap reported again (owner 26.12):
+ * an earlier finding of this task with the same class and file, and the same line or its key in the text of `y`. Another
+ * gap is asked about, also in that file. A short yes or own words cover their own finding only. undefined when there is none.
+ */
+function sameGapAnswer(o, queue, asked, y) {
+  if (!y.file || !y.class) return undefined;
+  const words = String(y.text ?? '').split(/[\s,;()[\]"'`]+/).map((w) => w.replace(/[.:?!]+$/, ''));
+  const same = (z) => (z.line != null && z.line === y.line) || (z.key !== y.key && [z.key, String(z.key).replace(/^reviewer-/, '')].some((k) => words.includes(k)));
+  const ids = (o.review_items ?? []).filter((z) => z.class === y.class && z.file === y.file && same(z)).map((z) => asked.get(`${z.key} ${findingStamp(z)}`));
+  return ids.find((id) => {
+    if (!id) return false;
+    const { main, picks } = answerParts(o, queue, id);
+    return DESIGN_CHOICES.includes(picks(main));
+  });
+}
+
+/**
  * The owner's yes for a round with an architecture or security-design cause: the answered questions for this round, and
  * below errorRoute.hardCap those of earlier rounds (earlierAnswers), must together name every such open finding. The ones
  * left get one question, under the next free id. A refusing answer ("Take it over", "Cancel the task") in the newest
@@ -925,12 +942,14 @@ function ownerCallYes(o, queue, cfg, used, causes, fixed = []) {
   const old = new Set();
   for (const x of belowHardCap ? calls : []) {
     // Every open finding under the key must be one that was asked about: capQuestion leaves covered findings out by key.
-    const same = calls.filter((y) => y.key === x.key).map((y) => `${y.key} ${findingStamp(y)}`);
+    const same = calls.filter((y) => y.key === x.key);
     const worded = saidFixed.has(String(x.key).toLowerCase()) ? before.worded : new Map();
-    const ids = same.map((k) => before.asked.get(k) ?? worded.get(k));
+    const name = (y) => `${y.key} ${findingStamp(y)}`;
+    const lasting = same.map((y) => before.asked.get(name(y)) ?? sameGapAnswer(o, queue, before.asked, y));
+    const ids = same.map((y, i) => lasting[i] ?? worded.get(name(y)));
     if (!x.key || covered.has(x.key) || ids.includes(undefined)) continue;
     covered.add(x.key);
-    if (same.some((k) => !before.asked.has(k))) byReview.push(x.key);
+    if (lasting.includes(undefined)) byReview.push(x.key);
     for (const id of ids) old.add(id);
   }
   const out = (yes, earlier = false) => ({ yes, questionId, covered: [...covered], earlier, fixed: byReview });
@@ -1200,7 +1219,7 @@ function withdrawRoundQuestions(queue, o, { now = new Date().toISOString() } = {
   o.withdrawn_questions = [...new Set([...(Array.isArray(o.withdrawn_questions) ? o.withdrawn_questions : []), ...ids])];
   for (const field of ['waiting_on', 'merge_waiting_on']) if (Array.isArray(o[field])) o[field] = rest(o[field]);
   for (const b of o.blocks ?? []) {
-    if (!b || b.to || !b.registered?.some((id) => ids.includes(id))) continue;
+    if (!b || b.to || b.by_hand || !b.registered?.some((id) => ids.includes(id))) continue;
     b.registered = rest(b.registered);
     // A block with another note (`ravenseat block` over this one) is a hold somebody put on by hand: it stays.
     // Another question it waited on, answered meanwhile, would have closed it (questions.js closeAnsweredBlocks).
@@ -1216,8 +1235,9 @@ function closedRoundLine(ids, status) {
 }
 
 /** The line resume prints for the round questions withdrawRoundQuestions took away, or null. */
-function withdrawnRoundLine(ids) {
-  return ids?.length ? `Withdrew ${ids.join(', ')} (the owner allowed the round another way, no answer needed).` : null;
+function withdrawnRoundLine(ids, { byOwner = true } = {}) {
+  const why = byOwner ? 'the owner allowed the round another way' : 'the findings it asked about are fixed';
+  return ids?.length ? `Withdrew ${ids.join(', ')} (${why}, no answer needed).` : null;
 }
 
 /** if_yes and if_no of a stuck-task question: the commands each answer leads to. `finding`: it is about an owner-call finding. */
@@ -1225,7 +1245,7 @@ function stuckLines(id, questionId, finding = false) {
   return {
     if_yes:
       `One more fix round, with your answer in its brief: add what the agent should do differently (ravenseat resolve ` +
-      `${questionId} --choice 1 --answer "…" --by owner), then ravenseat resume ${id} --reason fix.` +
+      `${questionId} --choice 1 --answer "…" --by owner ${require('./ownedFilesAdd.js').OWNER_SAID}), then ravenseat resume ${id} --reason fix.` +
       (finding ? ' With added words you are asked again next round.' : ''),
     if_no: `Take it over: the queue starts no round and you act on the task yourself. Cancel: ravenseat set ${id} cancelled.`,
   };
@@ -1288,6 +1308,7 @@ function askCapQuestion(queue, o, cap, { lastFailure = null, early = false } = {
   if (!(o.waiting_on ?? []).includes(id)) o.waiting_on = [...(o.waiting_on ?? []), id];
   if (early && open && open.code !== 'owner-question') return s;
   const kept = open?.code === 'owner-question' ? open : null;
+  if (kept?.by_hand) return s;
   // A blocker from before `registered` that names this question in its note is this question's own.
   if (kept && !kept.registered?.length && !String(kept.note ?? '').includes(`(${id})`)) {
     kept.registered = waited;
@@ -1349,18 +1370,21 @@ function roundHasFinding(o, reports) {
 }
 
 /**
- * FIXCAP-EARLY-1: are the task's open round questions early ones about nothing any more? The findings a question names
- * are closed or no longer the owner's, or one that names none (the hard limit) is left without any cause. A question
- * resume asked, one about findings that was printed (capQuestionSeen), a plateau question and an answered one stay: only
- * the owner's answer ends those. Pure.
+ * FIXCAP-EARLY-1: are the task's open round questions about nothing any more? For an early one the findings it names are
+ * closed or no longer the owner's, or one that names none (the hard limit) is left without any cause. FR-213: one resume
+ * asked, or one about findings that was printed (capQuestionSeen), goes away only when every finding it names is closed
+ * as fixed (a commit, --done, a green delta review): the orchestrator's own --reject or --task never answers for the
+ * owner. A plateau question and an answered one stay. Pure.
  */
 function capNotNeeded(queue, o) {
   const ER = require('./errorRoute.js');
   const ids = roundQuestionIds(queue, o?.id).filter((id) => !(queue.resolved ?? []).includes(id));
-  if (!ids.length || !ids.every((id) => queue.question[id].early)) return false;
+  if (!ids.length) return false;
   const open = new Set(ER.ownerCalls(o).map(findingName));
+  const fixed = new Set((o.review_items ?? []).filter((x) => x.status === 'closed' && x.disposition?.kind === 'fixed').map(findingName));
   return ids.every((id) => {
     const names = askedAbout(queue.question[id]);
+    if (!queue.question[id].early) return names.length > 0 && names.every((n) => fixed.has(n) && !open.has(n));
     return names.length ? !names.some((n) => open.has(n)) : !ER.resumeCauses(o).length;
   });
 }
@@ -1374,7 +1398,7 @@ function capQuestionLines(queue, questionId, { cli = 'ravenseat' } = {}) {
     `  ${q.text}`,
     ...(q.context ? [`  Context: ${q.context}`] : []),
     ...(q.choices ?? []).map((c, i) => `  ${i + 1}. ${c}${c === q.recommendation ? ' (recommended)' : ''}`),
-    `Ask the owner once, with ${questionId} in the sentence that ends in "?". Then: ${cli} resolve ${questionId} --choice <n> --by owner`,
+    `Ask the owner once, with ${questionId} in the sentence that ends in "?". Then: ${cli} resolve ${questionId} --choice <n> --by owner ${require('./ownedFilesAdd.js').OWNER_SAID}`,
   ];
 }
 

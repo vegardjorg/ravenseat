@@ -473,7 +473,7 @@ function ungrantedFiles(queue, id) {
 function answerRefusal(id, pending, { cli = 'ravenseat' } = {}) {
   const granted = (Array.isArray(pending) ? pending : []).filter((p) => p.answered);
   if (!granted.length) return null;
-  const lines = granted.map((p) => `  ${p.question} (answered "${p.choice}"): ${cli} edit ${id} --add-files ${p.files.join(',')} --by owner`);
+  const lines = granted.map((p) => `  ${p.question} (answered "${p.choice}"): ${cli} edit ${id} --add-files ${p.files.join(',')} --by owner ${OFA.OWNER_SAID}`);
   return [
     `${id}: resume --answer refused: a file grant for ${id} is not in its owned_files yet, and a round started now comes back PARTIAL. Grant first, then resume again:`,
     ...lines,

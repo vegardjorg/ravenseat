@@ -512,7 +512,7 @@ describe('merge-track.mjs in a temporary repo', () => {
       expect(stop.status).toBe(4);
       expect(stop.stderr).toMatch(/OWNERSHIP: queue\/A changes file\(s\) that another active task owns/);
       expect(stop.stderr).toMatch(/a\.txt\s+\(owned by B\)/);
-      expect(stop.stderr).toContain('Ask the owner in chat: "May A merge with its change to a.txt? Active work in B owns it');
+      expect(stop.stderr).toContain('Ask the owner in chat: "May A merge with --allow-guard and its change to a.txt? Active work in B owns it');
       expect(stop.stderr).toContain(`merge A --allow-guard --owner-said "<the owner's line, word for word>"`);
       expect(g('rev-parse', 'HEAD')).toBe(head);
 
