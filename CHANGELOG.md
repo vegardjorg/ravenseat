@@ -49,6 +49,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Adding tasks gives at most one warning line per task (`add --warnings <id>` prints them in full), `fill` does not repeat them, and a task below its class size goes to the batch queue or needs `own_track` at any value.
 - Taking over the queue no longer gives a permission prompt for each status command (`takeover`, `projects`, `mode`, `external`, `resolutions`, `push-check`, `orchestrator pulse`); forms such as `mode full` and `external accept` still ask, and an existing setup gets the rules at the next upgrade.
 - On class D and D+ the main reviewer also answers each acceptance criterion MET or NOT MET, and a large packed batch alone brings in only the main reviewer; security paths, audit fixes and risky diffs still bring in the security reviewer.
+- Agreed work gets guard code, data files in the code folder and test, lint and type configs without asking you; the security reviewer checks each one.
 
 ### Hardened
 - `ravenseat setup` with `--apply`, `--undo --apply`, `--settings`, `--claude-md`, `--overwrite`, `--update` or `--upgrade`, and `scripts/install.mjs`, are refused when a Codex or Antigravity session runs them (known gaps: `docs/clients.md`), and turning `clients.hostSetup` on asks for your confirmation.

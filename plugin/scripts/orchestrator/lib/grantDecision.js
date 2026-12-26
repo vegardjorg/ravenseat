@@ -12,13 +12,15 @@
 //   ask     (the owner adds it): a folder entry, a link that leads outside the repo (repoRealPath), a protected auth or
 //           RLS file the mission does not name, and the part of the HARD list (hardReason) where a wrong change does real harm (stillAsked):
 //           secrets and env files, settings*.json, hooks.json, the queue config, CI, migrations, .claude/ and other tool
-//           setup, the project catalog, every protected bare name or glob (manifests and lockfiles, test/lint/type
-//           configs, CLAUDE.md ...), the push guard, lib/approval/ and the grant rules. An owner-approved task
+//           setup, the project catalog and every protected bare name or glob (manifests and lockfiles, CLAUDE.md ...)
+//           but the test, lint and type configs (CHECK_CONFIG). An owner-approved task
 //           (`approve --by owner` on record, never a JSON field) whose mission names exactly that file, outside a "do not
 //           touch" sentence, is granted instead, with the reason logged.
 //   review-grant (GRANT-AUTO-3, owner 22.12): agreed work gets every other source, test, doc, skill, agent and lint-rule
 //           file without the owner: the rest of the hard list (guards and hooks, the gate and merge code, lib/settings,
-//           red team tests), a registered guard script or test, and a protected file that is not plausible. An auth, RLS
+//           red team tests), a registered guard script or test, and a protected file that is not plausible. GRANT-ASK-LESS-1
+//           (owner 26.12) adds the push guard, lib/approval/, the grant rules, a .json data file in the code folder
+//           (isCodeData) and the test, lint and type configs. An auth, RLS
 //           or custom-folder migration file the mission names is one too. Logged, listed at receive, and receive starts
 //           reviewer-security with the files named (reviewGrants, reviewGrantBrief). Never when the mission forbids the
 //           file (by path, bare name or folder, forbidsChange) or cannot be read, or the guard registry cannot be read
@@ -148,13 +150,18 @@ const GATE_MODULE =
 
 /**
  * GRANT-AUTO-3 (owner 22.12): what still asks on the hard list (stillAsked). Settings by name; the setup folders of
- * Claude Code, other tools and git hooks; the shipped CI templates; and the three rule sets a wrong change does real harm
- * in: the push guard, the approval code (lib/approval/ and its facade approvalAsk.js) and the grant rules themselves.
+ * Claude Code, other tools and git hooks; and the shipped CI templates.
  */
 const SETTINGS_JSON = /(^|\/)(settings([.-][^/]*)?\.json|hooks\.json)$/i;
 const ASKED_SETUP = /(^|\/)\.(claude|claude-plugin|husky|githooks|agents|cursor|codex|vscode)\//i;
 const CI_TEMPLATE = /(^|\/)templates\/ci-[^/]*$/i;
-const ASKED_RULES = /(^|\/)(lib\/(pushGuard[^/]*|approval\/.+|approvalAsk\.js|grantDecision\.js|autoAgreed\.js|ownedFilesAdd\.js)|hook-push-guard\.mjs)$/i;
+/**
+ * GRANT-ASK-LESS-1 (owner 26.12): the protected names (lib/queueConfig.js protectedPaths) that hold only test, lint or
+ * type config, so a reviewer checks them. Left out, since they hold more (packages, scripts or git hooks): pyproject.toml,
+ * Cargo.toml, setup.cfg, tox.ini, Makefile, Justfile and .pre-commit-config.yaml. A new name asks until it is added here.
+ */
+const CHECK_CONFIG =
+  /(^|\/)((vitest|jest|playwright|cypress|eslint)\.config\.[^/]+|vitest\.workspace\.[^/]+|karma\.conf\.[^/]+|\.(mocharc|eslintrc)[^/]*|tsconfig[^/]*\.json|biome\.json[^/]*|phpunit\.xml[^/]*|\.golangci\.[^/]+|(pytest|mypy)\.ini|conftest\.py|\.(coveragerc|flake8|rspec))$/i;
 /** GRANT-AUTO-3: a source, script, doc, skill, agent or lint-rule file by its extension (SQL is left out: it may be RLS). */
 const REVIEWED_EXT =
   /\.([cm]?[jt]sx?|vue|svelte|py|rb|go|rs|java|kts?|swift|c|h|cc|cpp|hpp|cs|php|sh|bash|ps1|psm1|cmd|bat|css|scss|less|html|mdx?|markdown|txt|rst|adoc)$/i;
@@ -405,31 +412,35 @@ function hardCode(p, protectedPaths) {
 
 /**
  * GRANT-AUTO-3: does this hard-list path still ask the owner? True for a secret, a migration, settings and hooks.json,
- * the queue config, CI, the setup folders, the catalog, every protected bare name, the push guard, the approval code
- * and the grant rules. Every other hard-list file is a review-grant for agreed work (reviewGrant). A path on both lists
- * asks, so this is read first. An auth or RLS file is decided later, with the never-automatic files.
+ * the queue config, CI, the setup folders, the catalog and every protected bare name but a CHECK_CONFIG. Every other
+ * hard-list file is a review-grant for agreed work (reviewGrant). A path on both lists asks, so this is read first. An
+ * auth or RLS file is decided later, with the never-automatic files.
  * @param {string} s a normalised path that hardCode holds
  */
 function stillAsked(s, protectedPaths) {
   if (SECRET_FILE.test(s) || G.isMigrationPath(s) || SETTINGS_JSON.test(s)) return true;
   if (!OFA.isProtected(s, protectedPaths)) return false;
   return (
-    [QUEUE_CONFIG, CI_PATH, CI_TEMPLATE, ASKED_SETUP, CATALOG, ASKED_RULES].some((re) => re.test(s)) || protectedName(s, protectedPaths) != null
+    [QUEUE_CONFIG, CI_PATH, CI_TEMPLATE, ASKED_SETUP, CATALOG].some((re) => re.test(s)) || (!CHECK_CONFIG.test(s) && protectedName(s, protectedPaths) != null)
   );
 }
+
+/** GRANT-ASK-LESS-1: a data file (.json) in the protected code folder, such as lib/settings/keywords.json. */
+const isCodeData = (s) => /\.json$/i.test(s) && OFA.CODE_FOLDERS.some((f) => s.toLowerCase().startsWith(f));
 
 /**
  * GRANT-AUTO-3 (owner 22.12, "agreed work gets every source file it needs"): may a reviewer check this file instead of
  * the owner? Agreed work with merge.autoAgreed on, a mission that can be read and does not forbid the file, a source,
- * test, doc, skill, agent or lint-rule file (never one in a hidden folder), no auth, RLS or migration file, a guard
- * registry that can be read, and no link on the task's branch. Each doubt is a no, so the owner is asked.
+ * test, doc, skill, agent or lint-rule file, a CHECK_CONFIG or isCodeData file (never one in a hidden folder), no auth,
+ * RLS or migration file, a guard registry that can be read, and no link on the task's branch. Each doubt is a no, so the
+ * owner is asked.
  * @param {{ anyKind?: boolean }} o anyKind: the rules before granted the file whatever its extension (plausibleReason)
  */
 function reviewGrant(task, s, { config, protectedPaths, readText, realPath, anyKind = false }) {
   if (!AA.on(config) || !AA.agreed(task) || missionUnread(task)) return false;
   if (BASELINE.test(s) || HIDDEN_FOLDER.test(s) || stillAsked(s, protectedPaths)) return false;
   const test = AA.isTrackTest(s) || RED_TEAM.test(s) || TEST_FOLDER.test(s);
-  if (!anyKind && !test && !REVIEWED_EXT.test(s)) return false;
+  if (!anyKind && !test && !REVIEWED_EXT.test(s) && !CHECK_CONFIG.test(s) && !isCodeData(s)) return false;
   if (isAuthPath(s) || G.isMigrationPath(s, config?.migrations) || forbidsChange(task, s)) return false;
   try {
     readGuards(config, readText);
@@ -1186,8 +1197,10 @@ function grantDecision(task, path, ctx = {}) {
       return reviewed(`${never}, ${NAMED}`);
     return { decision: ASK, reason: `${never}: never an automatic grant, it needs the owner's yes`, rule: 'never-auto' };
   }
-  if (why) return granted({ decision: GRANT, reason: why, rule: 'plausible' });
-  if (!te && review()) return reviewed('a protected file the task does not name, test or sit next to');
+  // GRANT-ASK-LESS-1: a data file in the code folder is never a plain plausible grant, so a ban holds and a reviewer sees it.
+  if (why && !isCodeData(s)) return granted({ decision: GRANT, reason: why, rule: 'plausible' });
+  if (!te && review()) return reviewed(why ? `a data file in the code folder (${why})` : 'a protected file the task does not name, test or sit next to');
+  if (why) return { decision: ASK, reason: "a data file in the code folder that the mission forbids, or whose mission or link cannot be read: it needs the owner's yes", rule: 'not-plausible' };
   return { decision: ASK, reason: "a protected path the task does not name, test or sit next to: it needs the owner's yes", rule: 'not-plausible' };
 }
 

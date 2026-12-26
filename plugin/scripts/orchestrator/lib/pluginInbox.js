@@ -14,7 +14,7 @@
 // in plain text always goes through: it is marked as from a chat in the mission, and a file only it names is not given for that
 // (autoAgreed.js chatAnswer, also in a pack and a rest task). A task approved in chat is agreed work, so later the grant rules
 // can give it guard files, and protected files its mission names, without a question; reviewer-security checks them. Only the
-// files that are always asked about (CI, settings, the push guard, secrets) wait: the approval is recorded as "owner in chat (...)", and those need exactly "owner"
+// files that are always asked about (CI, settings, package files, secrets) wait: the approval is recorded as "owner in chat (...)", and those need exactly "owner"
 // (lib/grantDecision.js ownerApproved). The chat shows the title of a task, not its mission.
 //
 // WHO: `ravenseat plugins pair <name>` makes a code that lasts PAIR_MS; the sender of the message that holds it is the paired
