@@ -1090,9 +1090,25 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
     expect(proof([red], null)).toMatchObject({ verdict: 'missing', unread: 'the commits before bbbbbbb' });
   });
 
+  it('narrowedRun: {base}, QUEUE_GATE_BASE in the command, or a pick line below the total; a whole run is not', () => {
+    const run = (x: Record<string, unknown> = {}) => GE.narrowedRun({ command: 'npm t', out: 'ok\n', filled: false, ...x });
+    const pick = (n: number) => ({ out: `> t\r\ntest:changed: ${n} of 640 test files (3 changed files)\r\nok\n` });
+    expect(run({ filled: true })).toBe(true);
+    expect(run({ command: 'node t.mjs --since "$QUEUE_GATE_BASE"' })).toBe(true);
+    expect(run(pick(12))).toBe(true);
+    for (const x of [{}, pick(640), { out: 'test:changed: FULL: package-lock.json changed (2.1 s)' }, { out: null }]) expect(run(x), JSON.stringify(x)).toBe(false);
+  });
+
   // PUSH-HOLDS-CUT-2: before, only a red full run of the current setup was seen on a commit before the tip.
   it('any red run on a commit before the tip is a red signal until a later green run covers it, with or without a full gate set up', () => {
-    const git = gitWith(['M\tplugin/x/a.js'], { line: [B, M, A] });
+    const plain = gitWith(['M\tplugin/x/a.js'], { line: [B, M, A] });
+    const oldest = [B, M, A];
+    // merge-base on a straight line is the older of the two; an unknown commit has none.
+    const git = (a: string[]) => {
+      if (a[0] !== 'merge-base') return plain(a);
+      const at = a.slice(1).map((c) => oldest.indexOf(c));
+      return at.includes(-1) ? null : oldest[Math.max(...at)];
+    };
     const quick = (x: Record<string, unknown> = {}) => e({ sha: M, gates: cfg.gates.quick, setupHash: S, time: '2026-01-01T00:00:00.000Z', ...x });
     const old = GE.setupHash({ quick: ['old'], full: ['old'] });
     const at = (what: string, sha: string, n: number, by: string) => `${what} at ${sha.slice(0, 7)}, ${n} commit(s) before the tip, is red with no green ${by} on top`;
@@ -1131,7 +1147,7 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
     }
     // A green base check (base-health.json) is a later green run too, for a red quick run only.
     const check = (x: Record<string, unknown> = {}) => ({ tip: B, status: 'green', at: '2099-01-01T00:00:00.000Z', commands: cfg.gates.quick, gate_base: A, ...x });
-    for (const [name, c] of [['on the tip', check()], ['on the same commit, later', check({ tip: M })], ['of the whole commit', check({ gate_base: undefined })]] as const)
+    for (const [name, c] of [['on the tip', check()], ['on the same commit, later', check({ tip: M, gate_base: undefined })], ['of the whole commit', check({ gate_base: undefined })]] as const)
       expect(proof([red], git, cfg, [c]).redSignals, name).toBeUndefined();
     const weak: [string, unknown[]][] = [
       ['a red one', [check({ status: 'red' })]],
@@ -1139,6 +1155,7 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
       ['a sync', [check({ status: 'synced' })]],
       ['one of the change since the red commit only', [check({ gate_base: M })]],
       ['one before the red run', [check({ tip: M, at: '2000-01-01T00:00:00.000Z' })]],
+      ['a narrowed one on the same commit, after a red run of everything', [check({ tip: M })]],
       ['one of an older commit', [check({ tip: A, gate_base: undefined })]],
       ['one of other commands', [check({ commands: ['old'] })]],
     ];
@@ -1146,9 +1163,23 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
     expect(proof([full({ exit: 1 })], git, cfg, [check()]).redSignals).toHaveLength(1);
     // On the tip itself too: a flaky quick gate that was green on the rerun is recorded there alone.
     const flaked = quick({ sha: B, exit: 1 });
-    expect(proof([flaked], git, cfg, [check()]).redSignals).toBeUndefined();
-    for (const c of [check({ status: 'red' }), check({ tip: M }), check({ commands: ['old'] }), check({ at: '2000-01-01T00:00:00.000Z' }), check({ at: 'garbage' })])
-      expect(proof([flaked], git, cfg, [c]).redSignals, JSON.stringify(c)).toEqual(['the quick gate run on bbbbbbb is red']);
+    const whole = { gate_base: undefined };
+    const onTip = ['the quick gate run on bbbbbbb is red'];
+    expect(proof([flaked], git, cfg, [check(whole)]).redSignals).toBeUndefined();
+    for (const x of [{ status: 'red' }, { tip: M }, { commands: ['old'] }, { at: '2000-01-01T00:00:00.000Z' }, { at: 'garbage' }])
+      expect(proof([flaked], git, cfg, [check({ ...whole, ...x })]).redSignals, JSON.stringify(x)).toEqual(onTip);
+    // There a narrowed run or check never clears a red run of everything, also when a merge records it without its base.
+    expect(proof([flaked], git, cfg, [check()]).redSignals).toEqual(onTip);
+    expect(proof([flaked, quick({ sha: B, base: A })], git).redSignals).toEqual(onTip);
+    expect(proof([flaked, quick({ sha: B, base: A })], git, cfg, [check(whole)]).redSignals).toEqual(onTip);
+    // It clears a narrowed red one with the same base (no git needed) or a newer one, never one with an older base.
+    const narrow = (base: string) => quick({ sha: B, exit: 1, base });
+    expect(proof([narrow(A)], null, cfg, [check()]).redSignals).toBeUndefined();
+    expect(proof([narrow(M)], git, cfg, [check()]).redSignals).toBeUndefined();
+    expect(proof([narrow(A)], git, cfg, [check({ gate_base: M })]).redSignals).toEqual(onTip);
+    expect(proof([narrow(A), quick({ sha: B, base: A })], git).redSignals).toBeUndefined();
+    // The same rule once another commit is on top.
+    expect(proof([quick({ exit: 1, base: A })], git, cfg, [check({ tip: M })]).redSignals).toBeUndefined();
     // A quick run narrowed to the change since a base never tested a commit that base holds.
     const T9 = '9'.repeat(40);
     const forked = (at: string | null) => (a: string[]) => (a[0] === 'merge-base' ? at : a[0] === 'rev-parse' && a.at(-1) === `${B}^2` ? T9 : git(a));
@@ -1164,7 +1195,7 @@ describe('DP-1: the push proof (pushProof, deltaCheck)', () => {
     const reused = check({ gate_base: undefined, skipped: 'the same tree' });
     expect(proof([red, quick({ sha: B, base: M })], git, cfg, [settled]).redSignals).toEqual(words);
     expect(proof([red, quick({ sha: T9, base: M })], forked(null), cfg, [reused]).redSignals).toEqual(words);
-    expect(proof([red, quick({ sha: T9, base: A })], forked(null), cfg, [reused]).redSignals).toBeUndefined();
+    expect(proof([red, quick({ sha: T9, base: A })], forked(A), cfg, [reused]).redSignals).toBeUndefined();
     expect(proof([red, quick({ sha: T9 })], forked(null), cfg, [reused]).redSignals).toBeUndefined();
     // Only the commits the remote base does not have (git knows the ref here; above it does not, so the whole line counts).
     const sending = (list: string[] | null) => (args: string[]) => {
@@ -1466,6 +1497,9 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
     const local = proof([quick], none, noFull);
     expect(local).toMatchObject({ verdict: 'off', redSignals: ['the quick gate run on bbbbbbb is red'] });
     expect(holds(local)).toBe(CLEARS('the quick gate run on bbbbbbb is red'));
+    // The way out is named with the base gate on and off.
+    for (const enabled of [true, false])
+      expect(PB.pushHolds({ cfg: { gates: noFull.gates, baseGate: { enabled } }, folder, tip: B, proof: local } as never)).toEqual([CLEARS('the quick gate run on bbbbbbb is red')]);
     expect(proof([], ghWith([run(fail)]), noFull)).toMatchObject({ verdict: 'off', redSignals: ['the CI run CI on bbbbbbb is red'] });
     const darkOff = proof([], ghWith([], { code: 1 }), noFull);
     expect(darkOff).toMatchObject({ verdict: 'off', unread: 'the CI runs' });

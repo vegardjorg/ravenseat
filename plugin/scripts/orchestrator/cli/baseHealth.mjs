@@ -797,9 +797,11 @@ export function flakyRecheck({ tip, causeId = null }) {
   // BASE-SLOT: the rerun in a gate queue slot too; a wait that ran out reruns nothing (null: as a rerun that is off).
   const slotHold = takeGateSlot({ task: causeId });
   let again = null;
+  let base = null;
   try {
     if (!slotHold.notCompleted) {
-      const base = recheckBase(tip);
+      // PUSH-HOLDS-CUT-2: the red run's own base first, so the rerun tests the same change and its green covers that red.
+      base = entry?.base ?? recheckBase(tip);
       again = rerunFailed({ tip, commands: failed, spawn: gateBaseSpawn(base, slotHold.mark ?? null), base });
     }
   } finally {
@@ -811,7 +813,7 @@ export function flakyRecheck({ tip, causeId = null }) {
     console.log(`TAMPERED: ${tamperReason}. ${GX().INSPECT}.`);
     return { tampered: tamperReason };
   }
-  const run = BH.flakyResult({ first: { durationSec: null }, rerun: again, firstFailed: failed });
+  const run = { ...BH.flakyResult({ first: { durationSec: null }, rerun: again, firstFailed: failed }), ...(base ? { gateBase: base } : {}) };
   flakyLines({ tip, run, causeId, source: 'quick gates after a merge' });
   return run.ok ? { run } : null;
 }

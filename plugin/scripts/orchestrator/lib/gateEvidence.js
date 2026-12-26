@@ -352,7 +352,8 @@ function entry(r) {
   const failingFiles = commandList(r.failingFiles);
   if (r.kind === 'full' && !e.ok && failingFiles.length && failingFiles.length <= 200) e.failing_files = failingFiles;
   if (r.kind === 'quick' && commandList(r.pathSkipped).length) e.path_skipped = commandList(r.pathSkipped);
-  // PUSH-HOLDS-CUT-2: the commit a quick run was narrowed to the change since; none when it ran everything.
+  // PUSH-HOLDS-CUT-2: the commit a quick run was narrowed to the change since; none when a green one ran everything. A
+  // red one names the base it was given, narrowed or not, so a rerun with the same base covers it (reaches).
   if (r.kind === 'quick' && typeof r.base === 'string' && r.base) e.base = r.base;
   if (r.kind === 'delta') {
     e.base = r.base;
@@ -1311,6 +1312,36 @@ function later(a, b) {
 }
 
 /**
+ * Did a gate command run only the tests its base can reach: filled from {base}, QUEUE_GATE_BASE in its text, or a pick
+ * line of its own with fewer files than the total? Pure (gates.mjs records the base of such a run).
+ */
+const narrowedRun = ({ command, out, filled }) =>
+  filled || command.includes('QUEUE_GATE_BASE') || String(out).split(/\r?\n/).map(require('./gateBudget.js').pickFromLine).some((p) => p?.picked < p?.total);
+
+/**
+ * Did a green quick run or base check on commit `at`, narrowed to the change since `base`, test what the red quick run `r`
+ * tested? Yes without a base (it ran everything). On a later commit: when `base` does not hold r's commit. On r's own
+ * commit: when r had the same base or a newer one, never when r ran everything. What git cannot say is no.
+ */
+function reaches(git, base, at, r) {
+  const own = at === r.sha;
+  if (!base || (own && base === r.base)) return true;
+  if (own && !r.base) return false;
+  const shared = quietGit(git, ['merge-base', base, own ? r.base : r.sha])?.trim();
+  return own ? shared === base : !!shared && shared !== r.sha;
+}
+
+/**
+ * The base of the base check `c`. A merge records its own gate as the check, without a base: then the base of that quick
+ * run, on the merge commit or (`skipped`) on the track tip it was reused from.
+ */
+function baseOf(git, entries, c) {
+  if (c.gate_base) return c.gate_base;
+  const ran = [c.tip, c.skipped ? quietGit(git, ['rev-parse', '-q', '--verify', `${c.tip}^2`])?.trim() : null];
+  return entries.filter((g) => isObject(g) && g.kind === 'quick' && g.ok === true && g.base && ran.includes(g.sha)).at(-1)?.base;
+}
+
+/**
  * PUSH-HOLDS-CUT-2: the red runs on the tip's first-parent line before `sha` that no later green run covers, one text per
  * kind (the newest). Only on commits the push sends (notPushed): an old red one below the remote base holds nothing. What
  * counts as red is redRuns' rule (any commands, writer or clean flag). Later is a newer commit, or the same commit and
@@ -1338,28 +1369,14 @@ function redBefore(entries, { sha, cfg, git, checks = [] }) {
     g.kind === 'delta'
       ? deltaProofOn(cfg) && deltaCheck(entries, { sha: g.sha, cfg, git }).ok
       : latest([g], { sha: g.sha, kinds: [g.kind], commands: g.kind === 'full' ? full : quick, setupHash: setupHash(cfg?.gates), legacy: false, external }) !== null;
-  const reaches = (base, r) => {
-    if (!base) return true;
-    if (back.has(base)) return back.get(base) > back.get(r.sha);
-    // A base off the line (a track's tip): the red commit is in the change since it when it does not hold that commit.
-    const shared = quietGit(git, ['merge-base', base, r.sha])?.trim();
-    return !!shared && shared !== r.sha;
-  };
-  // A merge records its own gate as the base check, without a base: then the base of that quick run, on the merge commit
-  // or (`skipped`) on the track tip it was reused from.
-  const baseOf = (c) => {
-    if (c.gate_base) return c.gate_base;
-    const ran = [c.tip, c.skipped ? quietGit(git, ['rev-parse', '-q', '--verify', `${c.tip}^2`])?.trim() : null];
-    return entries.filter((g) => isObject(g) && g.kind === 'quick' && g.ok === true && g.base && ran.includes(g.sha)).at(-1)?.base;
-  };
   const checkedAfter = (r, at) =>
-    checks.some((c) => (back.get(c.tip) < at || (c.tip === r.sha && later(c.at, r.time))) && ranQuick(c, quick) && reaches(baseOf(c), r));
+    checks.some((c) => (back.get(c.tip) < at || (c.tip === r.sha && later(c.at, r.time))) && ranQuick(c, quick) && reaches(git, baseOf(git, entries, c), c.tip, r));
   const covered = (r, at) =>
     (r.kind === 'quick' && checkedAfter(r, at)) ||
     entries.some((g, n) => {
       if (!isObject(g) || g.ok !== true || !back.has(g.sha)) return false;
       if (back.get(g.sha) > at || (back.get(g.sha) === at && n < entries.indexOf(r))) return false;
-      if (g.kind === 'quick' && !reaches(g.base, r)) return false;
+      if (g.kind === 'quick' && !reaches(git, g.base, g.sha, r)) return false;
       if (r.kind !== 'delta' && clearsRed(g, r)) return true;
       return (g.kind === 'full' || g.kind === 'delta' || (g.kind === 'quick' && r.kind === 'quick')) && proves(g);
     });
@@ -1594,13 +1611,15 @@ const clearsRed = (g, r) =>
  * entry with `ran: false` is a gate that never ran (receive's deferral), so it is neither red nor green, and
  * so is a quick run stopped only by its time budget (stoppedOnly); `after` is the entry that proves the tip green, and only what
  * came after it counts. A later green base check (`checks`, greenChecks) on `sha` that ran every command of `quick` clears
- * a red quick run, as in redBefore: a rerun after a flake is recorded there alone.
+ * a red quick run, as in redBefore: a rerun after a flake is recorded there alone. A narrowed run or check clears one only
+ * when it covers what the red run tested (reaches, asked through `git`).
  */
-function redRuns(entries, sha, after = null, { checks = [], quick = [] } = {}) {
+function redRuns(entries, sha, after = null, { checks = [], quick = [], git = null } = {}) {
   const list = entries ?? [];
   const here = list.slice(after ? list.indexOf(after) + 1 : 0).filter((e) => isObject(e) && !!sha && e.sha === sha && e.ran !== false);
-  const rechecked = (r) => r.kind === 'quick' && checks.some((c) => c.tip === sha && later(c.at, r.time) && ranQuick(c, quick));
-  const red = here.filter((r, i) => r.ok !== true && !stoppedOnly(r) && !here.slice(i + 1).some((g) => clearsRed(g, r)) && !rechecked(r));
+  const rechecked = (r) => r.kind === 'quick' && checks.some((c) => c.tip === sha && later(c.at, r.time) && ranQuick(c, quick) && reaches(git, baseOf(git, list, c), sha, r));
+  const rerun = (r, g) => clearsRed(g, r) && (g.kind !== 'quick' || reaches(git, g.base, sha, r));
+  const red = here.filter((r, i) => r.ok !== true && !stoppedOnly(r) && !here.slice(i + 1).some((g) => rerun(r, g)) && !rechecked(r));
   return [...new Set(red.map((r) => `${RED_WORDS[r.kind] ?? 'a recorded run'} on ${String(sha).slice(0, 7)} is red`))];
 }
 
@@ -1676,7 +1695,7 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
     const v = verdictFor(entries, { sha, cfg });
     const checks = greenChecks(folder);
     const openBefore = () => redBefore(entries, { sha, cfg, git, checks });
-    const redHere = (after = null) => redRuns(entries, sha, after, { checks, quick: gateCommands(cfg?.gates?.quick) });
+    const redHere = (after = null) => redRuns(entries, sha, after, { checks, quick: gateCommands(cfg?.gates?.quick), git });
     const known = (red, unread = null) => ({ ...(red.length ? { redSignals: red } : {}), ...(unread ? { unread } : {}) });
     if (v !== 'missing') {
       // rf1: what the full run on the tip says beyond its verdict. Green after a file rerun (lib/trackFlaky.js): the
@@ -2488,6 +2507,7 @@ module.exports = {
   brokenSealed,
   isRunFileName,
   redRuns,
+  narrowedRun,
   pauseSync,
   readStoreText,
   readStore,
