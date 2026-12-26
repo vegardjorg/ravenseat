@@ -6,15 +6,15 @@
 // The rules themselves (a failed or slow sweep, the lock, the board's line) are unit tested in
 // lib/__tests__/stuckPiggyback.test.ts and queueBoardStuckSweep.test.ts.
 // =============================================================
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { copyRepo } from './fixtures/gitTemplate';
 import { cleanEnvNoGit } from './helpers/runNode';
 
 const QUEUE_MJS = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
-const GIT_ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
 const HOUR = 3_600_000;
 
 const temps: string[] = [];
@@ -27,10 +27,7 @@ function setup(config: object = {}) {
   const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-pulse-self-')));
   temps.push(folder);
   const repo = path.join(folder, 'repo');
-  fs.mkdirSync(repo);
-  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...GIT_ID, ...args], { env: cleanEnvNoGit(), stdio: 'ignore', timeout: 30_000 });
-  git('init', '-q', '-b', 'main');
-  git('commit', '-q', '--allow-empty', '-m', 'init');
+  copyRepo(repo);
   const at = new Date(Date.now() - 6 * HOUR).toISOString();
   const task = (id: string, status: string, extra: object = {}) => ({
     id, title: `Task ${id}`, domain: `dom-${id}`, class: 'K', status, branch: `queue/${id}`, value: 5, content_min: 30, migr_tens: 0,
