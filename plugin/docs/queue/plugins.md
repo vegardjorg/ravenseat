@@ -8,31 +8,60 @@ turn it on.
 
 ## Start here
 
-Use the **Plugins** tab on the board, or the commands below.
+Ask Claude, use the **Plugins** tab on the board, or run the commands below. Four ways in:
 
-**Turn one on that ships with Ravenseat.** Pick one from [the catalog](#the-catalog):
+| You want | Go to |
+|---|---|
+| to try one that stays on your machine | [Try one](#try-one-standup-note) |
+| Slack, Discord, Telegram, ntfy, Linear or Jira | [Connect a service](#connect-a-service) |
+| to run your own code, or add someone else's | [Your own check](#your-own-check-note-or-block), [Make a plugin](#make-a-plugin), [Add a plugin](#add-a-plugin) |
+| the exact format | [the file](#the-file-ravenseat-pluginjson), [what the script gets and answers](user-hooks.md#the-contract-ravenseathookv1), [watched events](#watched-events) |
 
-```
-ravenseat plugins enable diff-hygiene
-ravenseat plugins test diff-hygiene
-```
+### Try one: standup-note
 
-`enable` copies the script, or the folder of a plugin with more files, to `.ravenseat/hooks/` and turns it on. A copy that is
-already there is never overwritten. `test` runs it once, so you see what it answers.
-`ravenseat plugins disable diff-hygiene` turns it off again.
-
-**Add one from a link.** You see what it is and what it asks for before its code is fetched. See [Add a plugin](#add-a-plugin):
+Tell Claude "Enable the standup-note plugin for this project", or run:
 
 ```
-ravenseat plugins add https://github.com/acme/slack-merged
+ravenseat plugins enable standup-note
 ```
 
-**Make your own.** You get a folder with a script that works, and a text you can give Claude. See
-[Make a plugin](#make-a-plugin):
+From then on each task that is merged on this machine adds a line with its id and title to a file for the day in `.ravenseat/standup/`. Nothing
+is sent anywhere, and no model is called. `enable` copies the script, or the folder of a plugin with more files, to
+`.ravenseat/hooks/` and turns it on. A copy that is already there is never overwritten.
+
+To see it work before the next merge, run `ravenseat plugins test standup-note`. **A test is a real run**: this one writes a line for
+the made-up task `SAMPLE-1` in today's file, so delete that line afterwards.
+
+`ravenseat plugins disable standup-note` turns it off. The script and the notes stay until you delete them.
+
+### Connect a service
+
+| You want | Plugins | What it takes |
+|---|---|---|
+| a ping when the queue needs you | `ntfy`, `notify-discord`, `slack-queue-idle`; `notify-sound` for a sound on this machine | an address in an environment variable (none for the sound). One way: you answer on the board |
+| to answer from your phone | `telegram`, `slack`, `discord` | your own bot or app, the power `owner-answer`, and [pairing](#answers-from-a-chat) your chat user |
+| issues to become proposed tasks | `linear`, `jira` | a token. Nothing starts before you accept the proposal |
+| tasks to become issues | `linear-sync`, `jira-sync` | a token. Not together with the one above for the same service |
+
+Then read its row in [Before you turn one on](#before-you-turn-one-on).
+
+### Your own check: note or block
+
+A script that finds API changes that break existing clients can have its say before a merge:
 
 ```
-ravenseat plugins new deploy-note --event after.merge --want "Post the task's title to our deploy channel"
+ravenseat plugins new api-compat --event before.merge --want "Run our API compatibility check and report breaking changes"
+ravenseat plugins test api-compat
+ravenseat plugins enable api-compat
 ```
+
+`new` makes a folder with a script that runs, but only answers a sample note: your checker is yours to put in, or give Claude the text
+that `new` prints. Then the script chooses. `{ "note": "..." }` tells you, and the merge goes on. `{ "block": "..." }` stops the merge
+with your reason. When the script crashes or takes too long, the merge goes on with a warning, unless you set `"required": true` on its entry.
+See [one event and its answer](user-hooks.md#one-event-and-its-answer).
+
+**From a link:** `ravenseat plugins add https://github.com/acme/slack-merged` (a made-up address) shows what the plugin is and what
+it asks for before its code is fetched. See [Add a plugin](#add-a-plugin).
 
 ## What a plugin can and cannot do
 
@@ -46,7 +75,8 @@ ravenseat plugins new deploy-note --event after.merge --want "Post the task's ti
 | change the queue, when you give it the power | [powers](#powers) and [acting back](#acting-back) |
 
 It cannot turn itself on, give itself a power, update itself, or add or turn on another plugin with Ravenseat's commands. It
-cannot place its own panels or pages on the board: you do that on the Plugins tab.
+cannot choose where its panels and pages show on the board: you do that on the Plugins tab. A panel of a plugin that is on shows in
+Statistics until you move or hide it there. A page comes in the menu only when you turn it on there. Both choices are kept in that browser.
 
 These limits are about what Ravenseat does with its answers and commands. They do not lock the script in: it is a program on your
 machine, and can read and change what you can.
@@ -55,7 +85,7 @@ machine, and can read and change what you can.
 
 These ship with Ravenseat. Turn one on with `ravenseat plugins enable <name>`; see
 [Enable a sample](user-hooks.md#enable-a-sample). Set the environment variables where the queue runs. One marked "optional" has
-a default.
+a default. What each one sends, how well it is tried and what its test does: [Before you turn one on](#before-you-turn-one-on).
 
 | Plugin | Event | What it does | Environment | `--block` |
 |---|---|---|---|---|
@@ -430,6 +460,71 @@ and run `ravenseat plugins enable ntfy`. A password manager can make the name: 3
   let the queue ask you a question instead. Before the reader's first events, or when a text still waits after three tries, it sends a count.
 - Not yet tried against the real ntfy.
 
+## Before you turn one on
+
+The variables each one reads are in [the catalog](#the-catalog). This is the rest: what it needs, what leaves your machine or changes,
+how well it is tried, and how to check it. In the commands, write the plugin's name for `<name>`.
+
+**Support**, in three steps:
+
+- **Local:** it works on your own files and programs, and Ravenseat's tests cover it.
+- **Stand-in:** Ravenseat's tests run it against a stand-in for the service. We have no recorded run against the real one.
+- **Not tried live:** as stand-in, and we know that nobody has run it against the real service yet.
+
+**Turn any of them off** with `ravenseat plugins disable <name>`. It stops from then on and its files stay. What it has already sent,
+moved or approved is not taken back. For one that uses a token, also revoke the token at the service when you no longer need it.
+`ravenseat plugins remove <name>` also deletes the folder of `discord`, `jira`, `linear`, `ntfy`, `slack` and `telegram`. The others are one file in
+`.ravenseat/hooks/`: delete it yourself.
+
+### Checks before a merge
+
+| Plugin | Needs | Reads, changes or sends | Support | First check |
+|---|---|---|---|---|
+| `diff-hygiene`, `migration-safety`, `commitlint` | git | reads the task's branch. Changes and sends nothing | local | `ravenseat plugins test <name> --task <id>` with a task that has a branch. Without `--task` the made-up branch is not found, and the note says that it could not be read |
+| `bundle-size` | a built or committed bundle | reads the bundle's size. Changes and sends nothing | local | the same |
+| `playwright-check` | Playwright, its config and browsers in the project | runs your tests in the task's worktree. They can do and send what your tests do | local | the same, with a task that still has its worktree. It is a full test run |
+| `page-shots` | Playwright and its browsers, the pages and your start command | starts your app twice and saves pictures in the task's report folder | local | the same, with a task that changed UI files |
+| `auto-approve-rules` | `"may": ["approve"]`, which you add | **approves** a task: passes its review hold and open merge holds | local | the same. The note says if it would approve; a test uses no power |
+
+They change nothing in the merge until you ask for it with `--block`, where the catalog says yes. `auto-approve-rules` is the exception: its
+power is what makes it act.
+
+### Setup of a new worktree
+
+A test of these runs in the project's main folder, not in a new worktree.
+
+| Plugin | Needs | Reads, changes or sends | Support | First check |
+|---|---|---|---|---|
+| `bootstrap-codegen` | `prisma`, `graphql-codegen` or an `openapi` script in the project | writes the generated code. Downloads nothing itself | local | start a task and look at its start line. `test` generates the code in the main folder |
+| `direnv-allow` | direnv, and the same `.envrc` in the main folder | trusts that `.envrc` in the new worktree, so direnv runs it there | local | start a task. `test` allows the `.envrc` of the main folder |
+| `sqlite-test-clone` | the database file | copies it into the worktree. Never overwrites | local | start a task. `test` finds the file already there and copies nothing, or copies a database from outside the project into the main folder |
+
+### Notes and pings
+
+| Plugin | Needs | Reads, changes or sends | Support | First check |
+|---|---|---|---|---|
+| `standup-note` | nothing | writes task ids and titles to a local file | local | `test` writes a line for `SAMPLE-1` in today's file |
+| `notify-sound` | a sound device | plays a sound | local | `test` plays it |
+| `ntfy-owner-needed`, `notify-discord`, `slack-queue-idle` | an ntfy topic or a webhook address | sends a count to ntfy, Discord or Slack: no task ids, titles or file names | stand-in | `test` **sends a real message** |
+| `ntfy` | an ntfy topic | sends a count. With `NTFY_QUESTION_TEXT=on` also the question, its choices and the recommendation | not tried live | `test` **sends a real ping**; see [ntfy](#ntfy) for when it does not |
+
+### Answers from your phone
+
+| Plugin | Needs | Reads, changes or sends | Support | First check |
+|---|---|---|---|---|
+| `slack`, `discord` | your own app or bot, `owner-answer`, pairing | sends the questions and their choices to the service. Your reply **answers the question** as you | not tried live | `test` **sends a real message** that the queue is idle. Then pair |
+| `telegram` | your own bot, `owner-answer`, pairing | the same, and proposed tasks. A tap can also **approve a proposed task**, and a command can pause the queue | not tried live | pairing: the bot says that you are paired. `test` sends nothing |
+
+What a message can and cannot do is the same for all three: [Answers from a chat](#answers-from-a-chat). To stop only the answers, run
+`ravenseat plugins unpair <name>`.
+
+### Issues and tasks
+
+| Plugin | Needs | Reads, changes or sends | Support | First check |
+|---|---|---|---|---|
+| `linear`, `jira` | a token that can read and move issues | reads issues with the label and **adds proposed tasks**. Moves the issue when its task moves | not tried live | put the label on one issue and wait up to 5 minutes. `test` asks the service nothing |
+| `linear-sync`, `jira-sync` | a token that can create and move issues | sends each new task's id, title and class, **creates or links an issue**, moves it to done and comments commit ids | stand-in | `test` **creates a real issue** for the made-up task `SAMPLE-1`: delete it afterwards. Without the token it sends nothing and says so |
+
 ## The folder
 
 ```
@@ -487,8 +582,8 @@ ravenseat plugins test deploy-note
 ravenseat plugins enable deploy-note
 ```
 
-1. `new` writes `.ravenseat/hooks/deploy-note/` with `ravenseat-plugin.json` and a short Node script, `index.mjs`. It works
-   as it is: it answers a note about the event. It is off, and nothing runs. `--event` is one of
+1. `new` writes `.ravenseat/hooks/deploy-note/` with `ravenseat-plugin.json` and a short Node script, `index.mjs`. The script is a
+   skeleton: it runs as it is, but only answers a note about the event and posts nothing. It is off, and nothing runs. `--event` is one of
    [the seven direct events](user-hooks.md#the-events), or one to [watch](#watched-events).
 2. Write your own work in `index.mjs`, or give Claude the text that `new` prints. It names the folder, the event, this page
    and what you wrote in `--want`.
@@ -581,6 +676,8 @@ added; if not, it gives none and says so.
 A plugin can also add commands of its own: see [Plugin commands](#plugin-commands).
 
 ## The file: `ravenseat-plugin.json`
+
+An example of the format. `slack-merged`, like `my-stats` and the other `my-` names below, is made up and does not ship:
 
 ```json
 {
