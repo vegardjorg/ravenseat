@@ -1,5 +1,12 @@
 # Decision section for a large plan
 
+One page of thinking before a large build, not a ceremony. It asks the questions people skip when they are keen to
+build: is this a real need, what does done look like, what is out, what else could we do, what will it cost, when do we
+stop, and what is the strongest case against it. Write it in plain words; a line or two per heading is often enough.
+
+Ask Claude to draft it with `/plans <id>`, then correct what it got wrong. [A filled-in example](#a-filled-in-example) is
+at the bottom.
+
 | | |
 |---|---|
 | Applies to | A plan of size L or XL, or one that touches a sensitive zone (catalog kind `zone`) |
@@ -7,10 +14,6 @@
 | Linked as | A source with role `decision` on the plan entry, with the section as anchor |
 | Checked by | `ravenseat plan get` (Decision: missing, incomplete, skipped or done) and `plan edit … maturity=ready` |
 | Settings | `plans.readyCheck` (`advisory`; `block` refuses the edit, `off` says nothing) |
-
-One page of thinking before a large build, not a ceremony. It asks the questions people skip when they are keen to
-build: is this a real need, what does done look like, what is out, what else could we do, what will it cost, when do we
-stop, and what is the strongest case against it. Write it in plain words; a line or two per heading is often enough.
 
 ## How to use it
 
@@ -57,3 +60,23 @@ Only when the plan touches a sensitive zone. What will be built on this; what wo
 can it sit behind an interface, a flag, a versioned contract or an expand-and-contract step; what is the cheapest
 experiment; which invariants must hold.
 ```
+
+## A filled-in example
+
+The question: should the habit tracker send reminder emails before a 14-day trial ends? The project and its numbers are
+made up. The example is a table so that copying the template above gives you one set of headings.
+
+| Heading | What the owner wrote |
+|---|---|
+| Need and evidence | Four people wrote to support last month because their access had stopped. We do not know yet whether they forgot the date or had already decided to leave. |
+| Success measure | At most one such message in the first month with reminders. |
+| Non-goals | No emails to existing subscribers. No marketing. The trial stays 14 days. |
+| Alternatives | Wait, and count the messages for one more month. Show the days left inside the app. Use the payment provider's own reminder, if it has one. |
+| Cost | Size L, about 7 tracks. The new signup page waits meanwhile. |
+| Stop criteria | If support still gets more than two such messages a month by 1 March, we turn the reminders off and rethink. |
+| Strongest case against | It is three months later and nobody converts because of an email. People who forgot the trial were not using the app, and we now maintain an email system for them. |
+| Cheapest test | Write by hand to everyone whose trial ends next week. Ask whether they knew. If most did, do not build this. |
+| Reversibility | Needed here only because this project has an accepted [sensitive zone](catalog.md#sensitive-zones) for customer email. A sent email cannot be taken back, so sending sits behind a flag. Turning it off stops the next one. Nobody gets the same reminder twice. |
+
+Without that zone, the first eight headings are enough. The answer to the cheapest test may be "do not build it", and
+then the note has done its job.
