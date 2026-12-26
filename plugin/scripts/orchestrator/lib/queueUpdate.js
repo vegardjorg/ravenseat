@@ -440,11 +440,15 @@
   /**
    * The same news as the board's setup banner, for ravenseat show. Only when setup HAS been recorded and is older than the
    * running version: a project that never ran setup has not asked to hear about it on every show.
+   * `why` (UPGRADE-AUTO-1, lib/upgradeFlow.js autoUpgrade): { reason, next? } when a command tried the upgrade by itself
+   * and it did not run; `next` replaces the command to run.
    */
-  function setupBehindLine({ mode, installed, setupVersion, edited = null }) {
+  function setupBehindLine({ mode, installed, setupVersion, edited = null, why = null }) {
     if (!setupVersion) return null;
     if (notice({ mode, installed, setupVersion })?.setup !== 'run') return null;
-    return `Setup is behind: ravenseat ${installed} is installed, the project was set up for ravenseat ${setupVersion}. Run: ravenseat setup --upgrade${editedTail(edited)}`;
+    const reason = why ? ` Not upgraded by itself: ${String(why.reason).replace(/\s+/g, ' ').trim().replace(/\.$/, '')}.` : '';
+    const next = why?.next ? `Next: ${why.next}` : 'Run: ravenseat setup --upgrade';
+    return `Setup is behind: ravenseat ${installed} is installed, the project was set up for ravenseat ${setupVersion}.${reason} ${next}${editedTail(edited)}`;
   }
 
   /**
