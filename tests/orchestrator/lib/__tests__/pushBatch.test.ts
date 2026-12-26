@@ -454,7 +454,19 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     const red = await p.hook('git push origin main');
     expect(red?.permissionDecision).toBe('ask');
     expect(red?.permissionDecisionReason).toContain('the full gate is red');
-    // The next merge has no gate run of its own, and a key in it: held by the secret scan alone.
+    // PUSH-RED-1: the next commit has no gate run of its own, and nothing has shown the red one before it fixed. The hand
+    // push asks and push-check says BLOCKED, with the same run named.
+    const before = `the full gate run at ${tip.slice(0, 7)}, 1 commit(s) before the tip, is red`;
+    fs.writeFileSync(path.join(p.dir, 'j.txt'), 'j\n');
+    p.g(['add', '--', 'j.txt']);
+    p.g(['commit', '-q', '-m', 'add j.txt', '-m', 'Queue: orchestrator']);
+    expect((await p.hook('git push origin main'))?.permissionDecisionReason).toContain(before);
+    const held = JSON.parse((await p.pushCheck('--json')).out).batch;
+    expect(held.verdict).toBe('BLOCKED');
+    expect(held.reason).toContain(before);
+    fs.rmSync(store);
+    expect(JSON.parse((await p.pushCheck('--json')).out).batch.verdict).toBe('READY');
+    // A key in the next commit: held by the secret scan alone.
     fs.writeFileSync(path.join(p.dir, 'k.txt'), `${['AKIA', 'QWERTYUIOPASDFGH'].join('')}\n`);
     p.g(['add', '--', 'k.txt']);
     p.g(['commit', '-q', '-m', 'add k.txt', '-m', 'Queue: orchestrator']);

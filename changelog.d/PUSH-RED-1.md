@@ -1,0 +1,1 @@
+Fixed: with push mode per-merge, the background push, push-check and the board now hold on every known red run, also a red full run on an earlier commit with no green run on top, and on a check record that cannot be read; the reason names the run, and a green run lets the push go on.

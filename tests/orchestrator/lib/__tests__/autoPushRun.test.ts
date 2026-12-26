@@ -26,6 +26,7 @@ import { externalAhead, localStops, pulseAutoPush, readStatus, runAutoPush, SHAR
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLock.js') as any;
+const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js') as any;
 
 registerTempCleanup();
 
@@ -371,6 +372,56 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     expect(localStops({ cfg: p.cfg, folder: p.folder, head: tip, root: p.repo }).stop).toMatchObject({ reason: WAITS });
     fs.rmSync(ciFile);
     expect(localStops({ cfg: p.cfg, folder: p.folder, head: tip, root: p.repo }).stop).toBeNull();
+  }, 60_000);
+
+  it('PUSH-RED-1: every known red run and a damaged record hold the worker with the run named; no check ever run goes', () => {
+    const p = setup();
+    const before = p.remoteHead();
+    const parent = p.commit();
+    const tip = p.commit();
+    const gates = { quick: ['npm run lint'], full: ['npm test'] };
+    const cfg = { ...p.cfg, gates };
+    const S = GE.setupHash(gates);
+    const entry = (kind: string, sha: string, exit: number) =>
+      GE.entry({ kind, sha, clean: true, exit, gates: kind === 'full' ? gates.full : gates.quick, setupHash: S, ...(kind === 'delta' ? { base: parent } : {}) });
+    const at = (sha: string) => sha.slice(0, 7);
+    const stop = (c: Cfg = cfg) => localStops({ cfg: c, folder: p.folder, head: tip, root: p.repo }).stop;
+    const put = (file: string, value: unknown) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
+      return () => fs.rmSync(file);
+    };
+    const evidence = GE.storeFile(p.folder);
+    const store = (...entries: unknown[]) => put(evidence, { version: 1, entries });
+    expect(stop()).toBeNull();
+    const held: [string, () => () => void, string][] = [
+      ['a red delta run', () => store(entry('delta', tip, 1)), `the delta run on ${at(tip)} is red`],
+      ['a red quick run', () => store(entry('quick', tip, 1)), `the quick gate run on ${at(tip)} is red`],
+      ['a red full run on the parent', () => store(entry('full', parent, 1)), `the full gate run at ${at(parent)}, 1 commit(s) before the tip, is red`],
+      ['a red CI run', () => put(path.join(p.folder, 'ci-health.json'), { current: { sha: tip, status: 'red' } }), `CI is red at ${at(tip)}`],
+      ['a damaged store', () => put(evidence, '{ broken'), `${GE.FILE_NAME} could not be read`],
+      ['run files with no list', () => put(path.join(GE.runDir(evidence), '1-a.json'), entry('full', tip, 1)), 'sealed.json could not be read'],
+    ];
+    for (const [name, write, words] of held) {
+      const undo = write();
+      expect(stop(), name).toMatchObject({ push: false, reason: WAITS });
+      expect(stop()?.text, name).toContain(words);
+      undo();
+      expect(stop(), `${name}, gone`).toBeNull();
+    }
+    // No full gate set up: the red quick run on the tip is red all the same.
+    const undo = store(entry('quick', tip, 1));
+    expect(stop(p.cfg)?.text).toContain(`the quick gate run on ${at(tip)} is red`);
+    undo();
+    // The worker itself: held with the parent's red run named, then out once a full run on top is green.
+    store(entry('full', parent, 1));
+    const run = () => runAutoPush({ root: p.repo, folder: p.folder, cfg, scan: clean, ciWatch: () => false });
+    expect(run().last).toMatchObject({ status: 'blocked', reason: WAITS });
+    expect(statusLineOf(readStatus(p.folder))).toMatch(new RegExp(`^Push: push per merge waits: .*the full gate run at ${at(parent)}`));
+    expect(p.remoteHead()).toBe(before);
+    store(entry('full', parent, 1), entry('full', tip, 0));
+    expect(run().last).toMatchObject({ status: 'ok', sha: tip });
+    expect(p.remoteHead()).toBe(tip);
   }, 60_000);
 
   it('PPM-2 r1 M1: a red pre-push run (push.ciProof with push.prepush) sends nothing, as push-check refuses it', () => {

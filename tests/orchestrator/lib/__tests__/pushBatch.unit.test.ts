@@ -15,6 +15,7 @@ import path from 'node:path';
 
 import * as PB from '../../../../plugin/scripts/orchestrator/lib/pushBatch';
 import { assess } from '../../../../plugin/scripts/orchestrator/lib/pushGuard';
+import { pushVerdict } from '../../../../plugin/scripts/orchestrator/queue-board/data/tracks.mjs';
 
 const C = require('../../../../plugin/scripts/orchestrator/lib/logic/commits.js');
 
@@ -426,7 +427,7 @@ describe('the guard question', () => {
   });
   it('unreadState names the first broken check record; a record that is not there is fine', () => {
     const missing = () => Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-    const read = (files: Record<string, string | Error>, pause = () => {}) =>
+    const read = (files: Record<string, string | Error>, pause = () => {}, dir: string[] | Error = missing()) =>
       PB.unreadState(
         '/data',
         {
@@ -435,7 +436,11 @@ describe('the guard question', () => {
             if (v instanceof Error) throw v;
             return v;
           },
-        },
+          readdirSync: () => {
+            if (dir instanceof Error) throw dir;
+            return dir;
+          },
+        } as never,
         pause,
       );
     const GOOD = { 'gate-evidence.json': '{"version":1,"entries":[]}', 'base-health.json': '{"current":null,"history":[]}', 'ci-health.json': '{}', 'sealed.json': '{}' };
@@ -460,6 +465,52 @@ describe('the guard question', () => {
     // Read once more: a gate run that ends removes the run files, then the list.
     const folding: Record<string, string | Error> = sealed(text);
     expect(read(folding, () => { folding['sealed.json'] = missing(); })).toBeNull();
+    // PUSH-RED-1: run files with no list, as a gate run killed between the two writes leaves them. What is no run file is
+    // fine, and so is a list that comes a moment later.
+    const { 'sealed.json': _list, ...noList } = GOOD;
+    expect(read({ ...noList, [run]: text }, undefined, [run])).toBe('sealed.json');
+    expect(read(noList, undefined, ['windows', 'notes.json', '.tmp-1', `${run}.tmp`])).toBeNull();
+    expect(read(noList, undefined, Object.assign(new Error('EACCES'), { code: 'EACCES' }))).toBe('sealed.json');
+    const writing: Record<string, string | Error> = { ...noList, [run]: text };
+    expect(read(writing, () => { writing['sealed.json'] = sealed(text)['sealed.json']; }, [run])).toBeNull();
+  });
+  // PUSH-RED-1: the board's own verdict (queue-board/data/tracks.mjs) holds on what holds push-check and the worker.
+  it('per-merge: the board says BLOCKED on a known red signal and on an unreadable record, and READY when no check ever ran', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'push-red-'));
+    try {
+      const tip = 'b'.repeat(40);
+      const batch = { taskCount: 1, firstParent: 1, commits: 1, tip, tasks: ['A'], oldestAt: null };
+      const missing = { verdict: 'missing', proof: null };
+      const board = (proof: object = missing, mode = 'per-merge') => pushVerdict({ batch, cfg: { push: { mode } }, folder, queue: null, proof } as never) as { verdict: string; reason: string };
+      const put = (name: string, value: unknown) => fs.writeFileSync(path.join(folder, name), typeof value === 'string' ? value : JSON.stringify(value));
+      expect(board().verdict).toBe('READY');
+      expect(board({ verdict: 'off', proof: null }).verdict).toBe('READY');
+      for (const verdict of ['missing', 'off', 'green']) {
+        const v = board({ verdict, redSignals: ['the delta run on bbbbbbb is red'] });
+        expect(v, verdict).toMatchObject({ verdict: 'BLOCKED' });
+        expect(v.reason, verdict).toContain('the delta run on bbbbbbb is red');
+      }
+      expect(board({ ...missing, unread: 'the gate evidence' })).toMatchObject({ verdict: 'BLOCKED', reason: expect.stringContaining('the gate evidence could not be read') });
+      // The other modes push on the owner's word or the batch size: unchanged.
+      expect(board({ verdict: 'off', redSignals: ['x is red'] }, 'threshold').verdict).not.toBe('BLOCKED');
+      const files: [string, unknown, string][] = [
+        ['gate-evidence.json', '{ broken', 'gate-evidence.json could not be read'],
+        ['base-health.json', '{ broken', 'base-health.json could not be read'],
+        ['base-health.json', { current: { tip: 'd'.repeat(40), status: 'red' } }, 'the newest base check was red, at ddddddd'],
+      ];
+      for (const [name, value, words] of files) {
+        put(name, value);
+        for (const proof of [missing, { verdict: 'green', proof: 'full' }]) {
+          const v = board(proof);
+          expect(v.verdict, words).toBe('BLOCKED');
+          expect(v.reason).toContain(words);
+        }
+        fs.rmSync(path.join(folder, name));
+      }
+      expect(board().verdict).toBe('READY');
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
   });
   it('minTasks 0 turns the count question off but keeps the red-base one', async () => {
     const zero = { ...SETUP, minTasks: 0 };

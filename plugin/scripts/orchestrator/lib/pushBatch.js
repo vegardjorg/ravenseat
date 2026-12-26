@@ -384,7 +384,8 @@ const missingGateIsFine = (setup, fullGate) => setup?.mode === 'per-merge' && se
  * PUSH-HOLDS-CUT-1: the first check record in the data folder that is there but cannot be read, or null: the evidence
  * store, its sealed list, a run file that list names (gateEvidence.js brokenSealed), the base health or the CI file. Its
  * readers take a broken record as an empty one, so a red run in it looks like a missing one: guardQuestion then keeps
- * the question for the missing gate. A record that does not exist is not broken, but a sealed run file that is gone is.
+ * the question for the missing gate. A record that does not exist is not broken, but a sealed run file that is gone is,
+ * and so are run files with no sealed list (PUSH-RED-1: a gate run killed between the two writes; no reader sees them).
  * Read once more after a short pause before it says so: a gate run that ends folds the run files into the store and
  * removes them one by one, so a reader in the middle sees a list whose files are gone.
  */
@@ -394,6 +395,13 @@ function unreadState(folder, fsImpl = require('node:fs'), pause = () => require(
   const store = GE.storeFile(folder);
   const list = path.join(GE.runDir(store), GE.SEALED_NAME);
   const files = [store, list, path.join(folder, 'base-health.json'), path.join(folder, require('./baseHealth.js').CI_FILE)];
+  const runFiles = () => {
+    try {
+      return fsImpl.readdirSync(path.dirname(list)).some((n) => GE.isRunFileName(n));
+    } catch (e) {
+      return e?.code !== 'ENOENT';
+    }
+  };
   const look = () => {
     for (const file of files) {
       try {
@@ -402,7 +410,7 @@ function unreadState(folder, fsImpl = require('node:fs'), pause = () => require(
         const run = file === list ? GE.brokenSealed(s, (name) => fsImpl.readFileSync(path.join(path.dirname(list), path.basename(name)), 'utf8')) : null;
         if (run) return path.basename(run);
       } catch (e) {
-        if (e?.code !== 'ENOENT') return path.basename(file);
+        if (e?.code !== 'ENOENT' || (file === list && runFiles())) return path.basename(file);
       }
     }
     return null;
@@ -410,6 +418,29 @@ function unreadState(folder, fsImpl = require('node:fs'), pause = () => require(
   if (!look()) return null;
   pause();
   return look();
+}
+
+/** The words for a check record that could not be read (unreadState, pushProof's `unread`). */
+const unreadText = (name) => `${name} could not be read, so a red check may be hidden`;
+
+/**
+ * PUSH-RED-1: what holds a push in mode per-merge although no gate is required, as texts for batchVerdict's `blocked`: the
+ * red runs known on the tip or before it (pushProof's redSignals), the newest base check red at another tip (which stops
+ * the background push too), and a check record that could not be read. push-check and the background push get them through
+ * cli/autoPush.mjs pushCheckBlocks, the board in queue-board/data/tracks.mjs. The push guard asks about the same facts
+ * (guardQuestion) and does not take these, since BLOCKED there would be a new stop. The other modes: none.
+ */
+function pushHolds({ cfg, folder, tip, proof = null }) {
+  if (pushSetup(cfg).mode !== 'per-merge') return [];
+  const BH = require('./baseHealth.js');
+  const base = BH.readState(require('node:path').join(folder, 'base-health.json'));
+  const redBase = base.current?.status === 'red' && BH.verdict(base, tip) !== 'red';
+  const unread = unreadState(folder) ?? proof?.unread;
+  return [
+    ...(proof?.redSignals ?? []).map((s) => `${s} (a green run on the tip clears it)`),
+    ...(redBase ? [`the newest base check was red, at ${String(base.current.tip ?? '').slice(0, 7) || 'an unknown commit'} (the next green one clears it)`] : []),
+    ...(unread ? [unreadText(unread)] : []),
+  ];
 }
 
 /**
@@ -523,7 +554,8 @@ const verdictWord = (v) => (v === 'NOT_YET' ? 'NOT YET' : v);
  * `deltaBase` (dp1 r1 #9): only the delta run is missing, so the hint names `gates --delta`.
  * PUSH-HOLDS-CUT-1: in mode per-merge a missing full gate asks nothing (missingGateIsFine), unless something red is known
  * all the same (`redSignals`, words: pushProof's, and the base recorded red at another tip) or `stateUnread`
- * (unreadState) names a check record that could not be read, since a red one may be in it.
+ * (unreadState) names a check record that could not be read, since a red one may be in it. PUSH-RED-1: the same when no
+ * full gate is set up ('off'), where the red or unread check is the whole question.
  * @param {{ batch: object|null, setup: object, health?: string, fullGate?: string, now?: number, proofText?: string|null,
  *   deltaBase?: string|null, ciProof?: boolean, redSignals?: string[], stateUnread?: string|null }} x
  */
@@ -533,9 +565,11 @@ function guardQuestion({ batch, setup, health = 'unknown', fullGate = 'off', ful
   // push.fullGateAsk false (fullGateAskOn): no question for a missing or red full gate; the red base and count stay.
   const fine = missingGateIsFine(setup, fullGate);
   // What is red or unread although the gate is only missing: it keeps the question in per-merge, and leads it.
-  const still = fine ? [...redSignals, ...(stateUnread ? [`${stateUnread} could not be read, so a red check may be hidden`] : [])] : [];
-  const gateText = fullGateAsk === false || (fine && !still.length) ? null : fullGateText(fullGate, batch.tip, deltaBase, null, ciProof);
-  if (gateText) return `${[...still, gateText].join('; ')}; push anyway?`;
+  const none = setup?.mode === 'per-merge' && fullGate === 'off';
+  const still = fine || none ? [...redSignals, ...(stateUnread ? [unreadText(stateUnread)] : [])] : [];
+  const gateText = fine && !still.length ? null : fullGateText(fullGate, batch.tip, deltaBase, null, ciProof);
+  const asks = fullGateAsk === false ? [] : [...still, ...(gateText ? [gateText] : [])];
+  if (asks.length) return `${asks.join('; ')}; push anyway?`;
   if (setup.minTasks === 0) return null;
   const v = batchVerdict({ batch, setup, health, now });
   if (v.verdict !== 'NOT_YET') return null;
@@ -1917,6 +1951,7 @@ module.exports = {
   parseRows,
   readBatch,
   unreadState,
+  pushHolds,
   batchVerdict,
   nextStep,
   proofStep,

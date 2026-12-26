@@ -424,7 +424,8 @@ function batchQuestion(cwd, k, { chatWord = false } = {}) {
     const proofText = proof.repaired?.line ? `${proof.repaired.line} (${proof.text})` : proof.text;
     // PUSH-HOLDS-CUT-1: per-merge asks nothing about a missing full gate alone, so there what is red all the same (a run on
     // the tip, or the base at another tip, which holds the background push too) or cannot be read must not pass.
-    const alone = setup.mode === 'per-merge' && proof.verdict === 'missing';
+    // PUSH-RED-1: the same when no full gate is set up ("off").
+    const alone = setup.mode === 'per-merge' && (proof.verdict === 'missing' || proof.verdict === 'off');
     const redSignals = alone ? [...(proof.redSignals ?? []), ...(s.redBaseAt ? [`the newest base check was red, at ${s.redBaseAt}`] : [])] : [];
     const stateUnread = alone ? (PB.unreadState(dataFolder()) ?? proof.unread ?? null) : null;
     return PB.guardQuestion({ batch, setup, health, fullGate: proof.verdict, fullGateAsk: PB.fullGateAskOn(k), proofText, deltaBase: proof.deltaBase ?? null, ciProof: PB.ciProofOn(k), redSignals, stateUnread });
