@@ -22,7 +22,7 @@ Under the hood, agents work in separate Git worktrees. Ravenseat runs your check
 
 [Quick start](#quick-start) · [Try the demo](#try-the-demo) · [Plain English examples](#manage-the-project-in-plain-english) · [Plugins](#build-your-own-plugins) · [Verification](#what-a-green-check-means) · [Token usage](#where-the-tokens-go) · [Architecture](ARCHITECTURE.md)
 
-MIT licensed · No Ravenseat telemetry · [15+ bundled plugins](plugin/docs/queue/plugins.md#the-catalog) · [Build your own](#hook-in-your-own-code)
+Free and open source (MIT) · No Ravenseat telemetry · [15+ bundled plugins](plugin/docs/queue/plugins.md#the-catalog) · [Build your own](#hook-in-your-own-code)
 
 https://github.com/user-attachments/assets/66301953-d1b1-4ab8-a82e-42ee5a101195
 
@@ -39,7 +39,7 @@ The agent reported that the bug was fixed. Ravenseat checked whether the new tes
 
 ## What happened while I was away?
 
-Suppose you're adding a free trial to a habit tracker. You queue the work in the morning and come back after lunch.
+Suppose you're building a habit tracker app and want its new users to try it before they pay. You queue the work in the morning and come back after lunch.
 
 > **You**  
 > What merged this morning? What's waiting on me?
@@ -64,9 +64,9 @@ Three days and two compactions later, a new agent picks up the billing work. How
 
 | What you agreed on | Where it goes |
 |---|---|
-| New accounts get a 14-day trial | A design decision you can save with its reasoning and the files it applies to |
-| Existing subscribers keep their terms | An acceptance criterion locked when the task starts, which you can back with a regression test |
-| Reminder emails can wait | A separate plan entry you can revisit later |
+| Habit streaks follow the user's own time zone | A design decision you can save with its reasoning and the files it applies to |
+| The habit tracker's existing subscribers keep their terms | An acceptance criterion locked when the task starts, which you can back with a regression test |
+| Its reminder emails can wait | A separate plan entry you can revisit later |
 
 That last row keeps the scope of the billing task clear. You can put a good idea on the roadmap without adding it to the work already underway.
 
@@ -146,7 +146,7 @@ Say **“Start the queue.”** Claude shows you the proposed work and asks for c
 | “Work on billing first. Leave the redesign for later.” | Adjust priorities or set a focus in Full mode. |
 | “Run at most two tasks at a time.” | Set the concurrency limit. |
 | “Stop starting new tasks. Let the running ones finish.” | Drain the queue. |
-| “Remember why we chose a 14-day trial.” | Propose a design decision for the project catalog. |
+| “Remember why we store dates in UTC.” | Propose a design decision for the project catalog. |
 | “What changed while I was away?” | Summarize deliveries, repairs and open decisions. |
 | “Where did we spend the most tokens this week?” | Inspect the cost reports by task and model. |
 
