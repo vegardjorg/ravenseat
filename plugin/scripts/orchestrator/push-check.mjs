@@ -26,6 +26,8 @@
 // batch/<day>-<n>, and the Next line holds the one ready command and the --watch-ci follow-up. It is printed, never
 // run: --push (or any such flag) is refused. PUSH-WORD-ONLY-1: in push mode owner, every push command and push step
 // (the proof push, the cut point, the first push, the NOT YET override) is printed only after the owner's "push".
+// PUSH-HOLD-FLOW-1: a "Secret scan:" line after the verdict (JSON: secret_scan) runs the push guard's own scan on what
+// a push of the tip sends and names every finding (file, line, rule, commit, never the value).
 //
 // Use: node scripts/orchestrator/push-check.mjs [--from <remote>/<baseBranch>] [--to <baseBranch>] [--json]
 //      node scripts/orchestrator/push-check.mjs --watch-ci <sha> [--interval <sec>] [--timeout <min>]
@@ -222,6 +224,20 @@ const PROOF_NOTE = require('./lib/pushCheck.js').proofNote({
   cli: require('./lib/projectRoot.js').cliCommand(),
 });
 const PROOF_PUSH = PROOF_DUE ? PB.proofPush({ now: NOW, remote: K.remote || 'origin', base: K.baseBranch || 'main', tip: toSha, batchName: BATCH_NAME }) : null;
+// PUSH-HOLD-FLOW-1 (FR-198): the push guard's own secret scan on what a push of the tip sends, with every finding in the
+// verdict (lib/pushBatch.js secretScanReport: file, line, rule, never the value), so a false alarm is seen before the push.
+const SECRET = plan.total && K.secretScan?.enabled !== false ? secretScanNow() : { line: null, json: null };
+
+/** The scan (lib/secretScan.js scanPush, as hook-push-guard.mjs runs it) as push-check shows it; a scan that throws is unfinished. */
+function secretScanNow() {
+  let result;
+  try {
+    result = require('./lib/secretScan.js').scanPush({ cwd: process.env.QUEUE_GIT ?? K.root, remote: K.remote, branch: K.baseBranch, source: toSha, setup: K.secretScan });
+  } catch {
+    result = { hits: [], scanner: 'none', incomplete: 'the scan failed' }; // error-ignored: shown as an unfinished check, never as clean
+  }
+  return PB.secretScanReport(result, toSha);
+}
 
 /**
  * PUSH-PROOF-CMD-1: `git ls-remote --heads <remote> refs/heads/batch/*` (read-only: no fetch, no ref written), or null
@@ -321,6 +337,7 @@ if (AS_JSON) {
           // PUSH-PROOF-CMD-1: the CI proof push as data (never run here); free false = the remote was not read.
           ...(PROOF_PUSH ? { proof_push: PROOF_PUSH } : {}),
         },
+        ...(SECRET.json ? { secret_scan: SECRET.json } : {}),
         controls_missing: missingControls,
         controls_dismissed: controlsDismissed,
         ci_watch: CI.enabled ? { mode: CI.mode, command: `ravenseat push-check --watch-ci ${toSha}` } : null,
@@ -455,6 +472,7 @@ function batchLines() {
     // JAM-2: the CI red stops the push, never the merges (push.ciRedBlocksMerge false, the default).
     ...(ciBlock ? [`CI RED: ${ciBlock.text}. Merges go on; only the push waits.`] : []),
     `Verdict: ${PB.verdictWord(verdict.verdict)} (${verdict.reason}).`,
+    ...(SECRET.line ? [SECRET.line] : []),
     ...(AUTO_PUSH_LINE ? [`${AUTO_PUSH_LINE}${AUTO_PUSH_STATE?.error && AUTO_PUSH_STATE.status === 'failed' ? ` (${AUTO_PUSH_STATE.error})` : ''}.`] : []),
     ...(NEXT ? [NEXT] : []),
     ...(PROOF_NOTE ? [PROOF_NOTE.line] : []),

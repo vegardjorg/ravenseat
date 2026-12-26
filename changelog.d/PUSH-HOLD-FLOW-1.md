@@ -1,0 +1,1 @@
+Changed: push-check shows what the secret check found (file, line, rule) before you push, and once you answer a held secret check in the chat, the next held line gives the whole reading at once, so your one "push" is enough.
