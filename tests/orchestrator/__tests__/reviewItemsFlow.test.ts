@@ -1658,7 +1658,7 @@ describe('resume --reason fix with open review items and no findings file', () =
 
   // ASK-LESS-1: which reports count and which files are named are unit tests in lib/__tests__/doneCheck.test.ts.
   // e2e-ok: the reviewer's newest report, the answer resolve records and the resume that reads both must fit together
-  it('ASK-LESS-1: an answered finding its own reviewer names on a FIXED line is not asked about again, and it stays open', () => {
+  it('ASK-LESS-1: an answered finding its own reviewer names on a FIXED line is closed and not asked about again, also beside a new finding', () => {
     const p = reviewed({}, 'FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round access-control @ lib/A.ts:1 | [security-design] Lets the guard allow a push.');
     const file = path.join(p.folder, 'queue.json');
     const asked = () => Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).question ?? {});
@@ -1684,14 +1684,16 @@ describe('resume --reason fix with open review items and no findings file', () =
     expect(without.code, without.all).toBe(8);
     expect(asked()).toEqual(['A.fixcap0', 'A.fixcap1']);
 
-    // The same reviewer's newest report names it as fixed: the round starts, nothing is asked, the finding stays open.
+    // The same reviewer's newest report names it as fixed: it closes at the reviewed commit, and nothing is asked.
     fs.writeFileSync(file, before);
     p.reviewer('rev3', 'reviewer', `FIXED: reviewer#1:M1\n${OTHER}`, after(p.find().review_at, 2));
     const next = p.run(['resume', 'A', '--reason', 'fix']);
     expect(next.code, next.all).toBe(0);
-    expect(next.all).toContain('names reviewer#1:M1 as fixed');
+    expect(next.all).toContain("closed by a green delta review or their own reviewer's FIXED line: reviewer#1:M1");
     expect(asked()).toEqual(['A.fixcap0']);
-    expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:M1')?.status).toBe('open');
+    const status = (key: string) => p.find().review_items?.find((x) => x.key === key);
+    expect(status('reviewer#1:M1')).toMatchObject({ status: 'closed', disposition: { kind: 'fixed', ref: p.g(['rev-parse', 'queue/A']) } });
+    expect(status('reviewer#2:M1')?.status).toBe('open');
   });
 
   // e2e-ok: the card resume writes and the files resolve adds from it must fit together

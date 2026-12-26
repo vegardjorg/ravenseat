@@ -106,7 +106,7 @@ describe('acceptance 1: a refusal that needs the owner', () => {
     expect(OFA.guardStopAsk('A-1', { out, excerpt: ['Nothing was merged.'] })).toBe(asked);
     // --allow-guard gets past a protected-path stop too (mergeGuard.test.ts runs it), so the general command helps there.
     expect(OFA.guardStopAsk('A-1', { out: 'GUARD: x', excerpt: ['GUARD: x'] })).toBe(
-      'Ask the owner in chat: "May A-1 merge with its change to the paths above? The merge guard stopped on them. Recommend: yes, if the diff holds only what the task needs." ' +
+      'Ask the owner in chat: "May A-1 merge with --allow-guard and its change to the paths above? The merge guard stopped on them. Recommend: yes, if the diff holds only what the task needs." ' +
         `After a yes, run the command: ravenseat merge A-1 --allow-guard ${OFA.OWNER_SAID}`,
     );
   });

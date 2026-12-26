@@ -55,7 +55,7 @@ describe('OWNER-SPENT-DENY-1: a spent owner line on an owner call is a deny with
     expect(f.reason).toMatch(/already gave its one pass/);
     // decide does not answer a task grant: no decide pointer, the way out is a short question naming T-1 and the file.
     expect(f.reason).not.toMatch(/decide --apply-recommended/);
-    expect(f.reason).toContain('"May T-1 change plugin/hooks/hooks.json?" (a plain yes or "ja" is enough)');
+    expect(f.reason).toContain('"May T-1 change plugin/hooks/hooks.json?" (a plain yes or "ja" is what passes)');
     // NO-DIALOG-1 passes a deny on unchanged, also with approvals.dialog on: no dialog either way.
     expect(ND.held(f.decision, f.reason, { cfg: { approvals: { dialog: 'on' } }, env: {} }).decision).toBe('deny');
   });

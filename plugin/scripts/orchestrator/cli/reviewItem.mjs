@@ -281,9 +281,8 @@ export function closingReports(o, reports) {
 
 /**
  * ASK-LESS-1 (owner 24.12): the open items whose own reviewer says in its newest report that they are fixed (a FIXED line,
- * `report.fixed`), also when that report has other findings, so it is not green and closes nothing. lib/doneCheck.js
- * fixCap then does not ask the owner again about one that is answered. It closes nothing: the item stays open for the
- * merge gate. Fail closed: only the recorded review of a later round (recordedReports), read with all three counts; each
+ * `report.fixed`), also when that report has other findings, so it is not green. closeByDelta closes them, and
+ * lib/doneCheck.js fixCap does not ask the owner again about one that is answered. Fail closed: only the recorded review of a later round (recordedReports), read with all three counts; each
  * client's newest report there must name the item, by every key it has (`also` too), each by its own reviewer. Pure.
  * @param {object} o the task @param {object[]} reports deltaReports' answer @returns {string[]} the item keys
  */
@@ -387,12 +386,19 @@ export function registerBeforeReceive(o) {
   return { ...(review_items ? { review_items } : {}), ...(review_rounds ? { review_rounds } : {}) };
 }
 
-/** Closes on `o` what the green delta reviews close (greenCloses, namedDeltaCloses). `left`: withShortNames' names that closed nothing. */
-function closeByDelta(o, withReport, named, now) {
+/**
+ * Closes on `o` what the green delta reviews close (greenCloses, namedDeltaCloses), then what a reviewer says of its own
+ * earlier items on a FIXED line, also in a report with new findings (ownFixedKeys): else resume asked the owner about a
+ * finding its own reviewer had seen fixed (OWNER-ASK-FIX-1). `left`: withShortNames' names that closed nothing.
+ */
+export function closeByDelta(o, withReport, named, now) {
   const closeAll = (list) => list.map((c) => RI.closeItem(o, c.key, { kind: 'fixed', ref: c.ref, note: c.note, now, by: 'ravenseat' }).item);
   const green = closeAll(greenCloses(o, withReport));
   const { reports, left } = withShortNames(o, named);
-  return { closed: [...green, ...closeAll(namedDeltaCloses(o, reports))].filter(Boolean).map((x) => ({ ...x })), left };
+  const byName = closeAll(namedDeltaCloses(o, reports));
+  const { sha, round } = RI.gateOf(o);
+  const own = closeAll(ownFixedKeys(o, reports).map((key) => ({ key, ref: sha, note: `named fixed by its own reviewer (round ${round})` })));
+  return { closed: [...green, ...byName, ...own].filter(Boolean).map((x) => ({ ...x })), left };
 }
 
 /**
@@ -442,7 +448,7 @@ export function registerReviewItems(id, reports) {
   if (deltaClosed.length && task) {
     logClosed(task, deltaClosed);
     console.error(
-      `${id}: ${deltaClosed.length} review item(s) closed by a green delta review: ${deltaClosed.map((x) => `${x.key} fixed ${String(x.disposition?.ref).slice(0, 12)}`).join(', ')}.`,
+      `${id}: ${deltaClosed.length} review item(s) closed by a green delta review or their own reviewer's FIXED line: ${deltaClosed.map((x) => `${x.key} fixed ${String(x.disposition?.ref).slice(0, 12)}`).join(', ')}.`,
     );
     dropCapQuestion(id);
   }

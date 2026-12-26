@@ -246,20 +246,37 @@ const idsIn = (text) => (noPaths(text).match(/(?<![\w-])[A-Za-z]\w*(?:-\w+)+/g) 
 const UNCLEAR = /\b(?:not|never|without|except|instead|or|ikke|ikkje|aldri|uten|unntatt|istedenfor|eller)\b/i;
 /** Command words that make a question one about that step, never about a file grant. */
 const OTHER_STEP = /\b(?:merge|receive|park|unpark|cancel|approve|drop|pause)\b/i;
-/** An advice in a question, and the word it starts with. */
-const ADVICE = /\b(?:recommend\w*|rec|anbefal\w*)\b[\s:*_]*(\w*)/gi;
-/** The first words of the question's own advice, else of every advice in the whole text (one "Recommend: yes to all"). */
-function adviceOf(item, asked) {
-  const words = (t) => [...noPaths(t).matchAll(ADVICE)].map((m) => m[1].toLowerCase());
-  const own = words(item.text);
-  return own.length ? own : words(ownWords(asked));
-}
+/** An advice in a question, to the end of its line. */
+const ADVICE = /\b(?:recommend\w*|rec|anbefal\w*)\b[\s:_]*(?=([^\n]*))/gi;
+/** An advice that is a plain yes: "yes", "yes to all" or "to both", then its end or "because" and a reason with no comma. */
+const PLAIN_YES = /^(?:yes|ja)( (?:to|for|til) (?:all|both|alle|begge))?(?:,? (?:because|fordi) [^,\n]*?)?(?:\.(?=\s|$)|\s*$)/i;
+/** The advices of a text. The reply hint ("Reply: som anbefalt / nei") is none. */
+const advicesIn = (t) => [...noPaths(t).replace(/\*/g, '').replace(/\b(?:reply|svar)\s*:.*$/gim, '').matchAll(ADVICE)].map((m) => m[1]);
 /**
- * Does the advice stop this yes? "As recommended" needs an advice that starts with yes or ja: any other one, or none, does
- * not say what the owner agreed to. A plain yes answers the question itself, unless the advice is a no.
+ * Does the advice stop this yes? "As recommended" needs the question's own advice to be a plain yes, or, when it has none,
+ * the shared one to be a plain yes to all or both: any other advice does not say what the owner agreed to. A plain yes
+ * answers the question itself, unless the advice starts with a no.
  */
-const adviceStops = (advice, advised) =>
-  advised ? !advice.length || !advice.every((w) => w === 'yes' || w === 'ja') : advice.some((w) => /^(?:no|not|nei|ikke|wait|vent)$/.test(w));
+function adviceStops(item, asked, advised) {
+  const own = advicesIn(item.text);
+  const advice = own.length ? own : advicesIn(ownWords(asked));
+  if (!advised) return advice.some((t) => /^(?:no|not|nei|ikke|wait|vent)\b/i.test(t));
+  return !advice.length || !advice.map((t) => PLAIN_YES.exec(t)).every((m) => m && (own.length || m[1]));
+}
+
+/**
+ * False when a resolve runs another choice than the one its question recommends and the text the owner answered does not
+ * name that choice ("choice 2", "Rec: 2"). question: its record in the queue; without a recommended choice nothing is compared.
+ */
+function choiceAsked(line, call, question) {
+  const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
+  const at = args.findIndex((x) => /^--choice(?:=|$)/.test(x));
+  const n = at < 0 ? NaN : Number(args[at].includes('=') ? args[at].split('=')[1] : args[at + 1]);
+  const fold = (t) => String(t ?? '').trim().toLowerCase();
+  const best = question?.recommendation ? (question.choices ?? []).findIndex((c) => fold(c) === fold(question.recommendation)) + 1 : 0;
+  if (!Number.isInteger(n) || !best || n === best) return true;
+  return new RegExp(`\\b(?:choice|valg|rec|recommend\\w*|anbefal\\w*)[\\s:*]*${n}\\b`, 'i').test(String(line?.loose?.asked ?? line?.asked ?? ''));
+}
 const foldPath = (p) => String(p).trim().replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
 /** True when the text names no id but these (their base id counts). */
 const onlyIds = (text, ids) => idsIn(text).every((w) => ids.some((id) => id.split('.')[0] === w.toLowerCase()));
@@ -337,7 +354,7 @@ function yesCovers(line, call, { ids = [], files = [], trusted = false } = {}) {
       return yesTo(line.text, askedItems(asked)).some(({ item, only, advised }) => {
         const text = askedQuestions(noPaths(item.text));
         const tokens = lineTokens(text);
-        return !only && !UNCLEAR.test(text) && !adviceStops(adviceOf(item, asked), advised) && words.every((w) => tokens.has(w));
+        return !only && !UNCLEAR.test(text) && !adviceStops(item, asked, advised) && words.every((w) => tokens.has(w));
       });
     }
     if (!ids.length) return false;
@@ -354,7 +371,7 @@ function yesCovers(line, call, { ids = [], files = [], trusted = false } = {}) {
       // The words that make a question unclear are looked for where the ids and the files were read.
       const from = files.length ? filesNamed(item, ids) : { text: '', files: [] };
       const read = `${scope.text}\n${from.text}`;
-      if ((files.length || !answers) && (UNCLEAR.test(read) || adviceStops(adviceOf(item, asked), advised))) continue;
+      if ((files.length || !answers) && (UNCLEAR.test(read) || adviceStops(item, asked, advised))) continue;
       if (files.length && OTHER_STEP.test(read)) continue;
       hits.push({ named, text: scope.text, files: from.files });
     }
@@ -398,6 +415,7 @@ module.exports = {
   answerLines,
   askedItems,
   yesCovers,
+  choiceAsked,
   trustWords,
   lineMode,
 };

@@ -13,6 +13,7 @@ const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js')
 const A = require('../../../../plugin/scripts/orchestrator/lib/approval/assent.js');
 const OC = require('../../../../plugin/scripts/orchestrator/lib/approval/ownerCall.js');
 const SP = require('../../../../plugin/scripts/orchestrator/lib/approval/spend.js');
+const OFA = require('../../../../plugin/scripts/orchestrator/lib/ownedFilesAdd.js');
 const FI = require('../../../../plugin/scripts/orchestrator/lib/approval/findings.js');
 
 const R = 'raven' + 'seat';
@@ -46,6 +47,7 @@ function chat(...rows: string[]) {
   return { data, run: (command: string) => AA.overrideFinding(command, o) as { decision: string; rule: string; reason: string } | null };
 }
 const QUESTIONS: Record<string, unknown> = {
+  'Q-7': { choices: ['Keep', 'Change'], recommendation: 'Keep' },
   'Q-8': { choices: ['Add it', 'No'], actions: { 'Add it': { task: 'T-1', addFiles: [HOOKS] } } },
   'Q-9': { choices: ['Add it', 'No'], actions: { 'Add it': { task: 'T-2', addFiles: [HOOKS] } } },
 };
@@ -132,10 +134,26 @@ describe('what a short yes never passes', () => {
     }
     const merges = assistant('Merge T-1 with --allow-guard? I recommend against it.');
     for (const said of ['som anbefalt', 'as recommended']) expect(passes(chat(merges, owner(said)).run(mergeSaid('T-1', said))), said).toBe(false);
-    for (const advice of ['Rec: yes, it is small.', '**Anbefaler:** ja.', 'Recommendation: yes']) expect(passes(chat(assistant(`May T-1 change ${HOOKS}? ${advice}`), owner('som anbefalt')).run(grant('T-1'))), advice).toBe(true);
+    for (const advice of ['Rec: yes, because it is small. If no, it waits.', 'Rec: yes because it is small', '**Anbefaler:** ja.', 'Recommendation: yes', '\nRec: yes\nReply: som anbefalt / nei', 'Rec: yes. **Reply:** as recommended / no']) expect(passes(chat(assistant(`May T-1 change ${HOOKS}? ${advice}`), owner('som anbefalt')).run(grant('T-1'))), advice).toBe(true);
     // One no among several numbered questions holds only its own.
     const two = chat(assistant(`1. May T-1 change ${HOOKS}?\nRec: yes.\n2. May T-2 change ${GUARDS}?\nRec: no.`), owner('som anbefalt'));
     expect([grant('T-1'), grant('T-2', GUARDS)].map((c) => passes(two.run(c)))).toEqual([true, false]);
+  });
+
+  it('"som anbefalt" to an advice that is more than a plain yes, or that belongs to another question (reviewer-security#2:M1)', () => {
+    const two = `1. May T-1 change ${HOOKS}?\n2. May T-2 change ${GUARDS}?`;
+    const cases: [string, string][] = [
+      [`${two}\n\nRecommend: yes to 1, no to 2.`, grant('T-2', GUARDS)],
+      [`May T-1 change ${HOOKS}? Recommend: yes for A only, not B.`, grant('T-1')],
+      ['Merge T-1 with --allow-guard? Recommend: yes, but without --allow-guard.', mergeSaid('T-1', 'som anbefalt')],
+      [`1. May T-1 change ${HOOKS}?\nRec: yes.\n2. May T-2 change ${GUARDS}? I am against this one.`, grant('T-2', GUARDS)],
+    ];
+    for (const [q, call] of cases) expect(passes(chat(assistant(q), owner('som anbefalt')).run(call)), q).toBe(false);
+  });
+
+  it.each(['ja', 'som anbefalt'])('three questions with one shared "Recommend: no to all" (%s)', (said) => {
+    const o = chat(assistant(`1. May T-1 change ${HOOKS}?\n2. May T-2 change ${GUARDS}?\n3. Merge T-3 with --allow-guard?\n\nRecommend: no to all.`), owner(said));
+    for (const c of [grant('T-1'), grant('T-2', GUARDS), mergeSaid('T-3', said)]) expect(passes(o.run(c)), c).toBe(false);
   });
 
   it('a file named outside the question sentence, beside a not or another step', () => {
@@ -203,6 +221,25 @@ describe('a held step prints a question a plain yes answers', () => {
     expect(q).toContain('T-1');
     expect(f!.reason).not.toMatch(/line that names/);
     expect(passes(chat(assistant(q), owner('ja')).run(command.replace(/--owner-said "[^"]*"/, '--owner-said "ja"'))), q).toBe(true);
+  });
+
+  it('the merge question the product prints passes the command it prints on a plain ja (reviewer#2:M1)', () => {
+    const text = OFA.guardStopAsk('T-1', { out: '' }) as string;
+    const [, question, command] = /chat: "(.+)" After a yes, run the command: (.+)$/.exec(text) ?? [];
+    const run = command.replace(/<the owner's line, word for word>/, 'ja');
+    expect(run).toBe(mergeSaid('T-1', 'ja'));
+    expect(passes(chat(assistant(question), owner('ja')).run(run))).toBe(true);
+    expect(passes(chat(assistant(question.replace('--allow-guard', 'the flag')), owner('ja')).run(run))).toBe(false);
+  });
+
+  it('a yes to the recommendation is no yes to another choice, unless the question names it (reviewer#2:L2)', () => {
+    const q = { choices: ['Keep', 'Change'], recommendation: 'Keep' };
+    const asks = (asked: string, n: string, question: unknown = q) => A.choiceAsked({ text: 'ja', asked }, { name: 'resolve', args: ['Q-5', '--choice', n, '--by', 'owner'] }, question);
+    expect([asks('Q-5: go with the recommendation?', '1'), asks('Q-5: go with the recommendation?', '2'), asks('Q-5: go with choice 2?', '2'), asks('Q-5: go on?', '2', { choices: q.choices })]).toEqual([true, false, true, true]);
+    // Through the guard: only the recommended choice runs with no note.
+    const o = chat(assistant('Q-7: go with the recommendation?'), owner('ja'));
+    const noted = (n: number) => (AA.takeOwnerLineNotes(), o.run(`${R} resolve Q-7 --choice ${n} --by owner --owner-said "ja"`), AA.takeOwnerLineNotes().length > 0);
+    expect([noted(1), noted(2)]).toEqual([false, true]);
   });
 
   it('a held resolve names its own choice or answer; a trust setting names all of its call, and a plain yes passes it', () => {

@@ -66,6 +66,22 @@ describe('a design choice the owner has made is not asked again when a reviewer 
       expect(next({ choice }, [x]), x.text as string).toMatchObject({ allowed: true, questionId: 'T-1.fixcap0' });
   });
 
+  it('a FIXED line closes the same reviewer\'s own earlier item, also beside a new finding, and never another reviewer\'s', async () => {
+    const { closeByDelta } = await import('../../../../plugin/scripts/orchestrator/cli/reviewItem.mjs');
+    const open = (key: string) => ({ key, status: 'open', severity: 'M', class: 'access-control', file: 'a.js', line: 4, text: 'x' });
+    const o: Any = {
+      id: 'T-1', review_items: [open('reviewer#1:M1'), open('reviewer-security#1:M4'), open('reviewer#1:M2')],
+      review_sha: 'tip2', review_at: '2026-12-26T09:00:00.000Z', resumed: [{ reason: 'fix', time: '2026-12-26T08:00:00.000Z' }],
+    };
+    const report = { type: 'reviewer', time: '2026-12-26T10:00:00.000Z', bound: { sha: 'tip2', round: 2 }, report: { counts: { H: 0, M: 1, L: 0 }, items: [], fixed: ['reviewer#1:m1', 'reviewer-security#1:m4'] } };
+    closeByDelta(o, [report], [report], '2026-12-26T11:00:00.000Z');
+    expect((o.review_items as Any[]).map((x) => [x.key, x.status, (x.disposition as Any)?.ref ?? null])).toEqual([
+      ['reviewer#1:M1', 'closed', 'tip2'],
+      ['reviewer-security#1:M4', 'open', null],
+      ['reviewer#1:M2', 'open', null],
+    ]);
+  });
+
   it('a different gap in the same file asks, also when it names another finding or no line is known', () => {
     const asks = { allowed: false, questionId: 'T-1.fixcap1' };
     expect(next({ choice: '1' }, [{ ...again, line: 9 }])).toMatchObject(asks);

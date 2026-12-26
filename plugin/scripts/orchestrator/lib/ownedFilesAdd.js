@@ -210,11 +210,12 @@ function ownerAddQuestion(id, files) {
 
 /**
  * OWNER-YES-RUN-1: the one ready question, on one line, for a merge the owner may let past a stop (another task's files,
- * a hotspot), with the override that runs after a yes. `why`: a full sentence; `advice`: the recommendation.
+ * a hotspot), with the override that runs after a yes. The question names the flag: a short yes passes no other override
+ * (approval/assent.js yesCovers). `why`: a full sentence; `advice`: the recommendation.
  */
 function ownerMergeAsk(id, files, { why, advice, cli = 'ravenseat' }) {
   return (
-    `Ask the owner in chat: "May ${id} merge with its change to ${files.join(', ')}? ${why} Recommend: ${advice}." ` +
+    `Ask the owner in chat: "May ${id} merge with --allow-guard and its change to ${files.join(', ')}? ${why} Recommend: ${advice}." ` +
     `After a yes, run the command: ${cli} merge ${id} --allow-guard ${OWNER_SAID}`
   );
 }

@@ -12,7 +12,7 @@ const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall, ownerLineKe
 const { groupsOf } = require('./setup.js');
 const { CHAT_PATH_NOTE } = require('./awayBridge.js');
 const { callIds, readingCovers, lineNamesCall, assentNamesCall, applyFileIds, readApplyFile, unnamedFileIds, allowFlags } = require('./ownerLine.js');
-const { assentMode, ASSENT_KEEP_MS, ASSENT_WORDS, looseAssentNamesCall, answerLines, yesCovers, trustWords, lineMode } = require('./assent.js');
+const { assentMode, ASSENT_KEEP_MS, ASSENT_WORDS, looseAssentNamesCall, answerLines, yesCovers, choiceAsked, trustWords, lineMode } = require('./assent.js');
 const { grantText, GRANT_TOKEN, ALWAYS_RULES, QUEUE_WORK_TOKEN, queueWorkNote, coveringGroup, answerGroup, keptRule, trustCall, unsafeNeighbour, bulkDecideBlocked, recommendedOwnerCall, grantDialogOn, GRANT_DIALOG_NOTE, grantFiles } = require('./grants.js');
 const { bareOwnerLine, callKey, variantKey, ownerLineFrom, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny, ownerFlagLineDeny } = require('./ownerCall.js');
 const { ownerLineLateDeny, ownerLineIdsDeny, answerIds, lateQuestions, spendKeys, spendAll, keysSpentWhy, wordGrant, wordGrantDeny, quotesPart, sameOwnerLine, SPENT } = require('./ownerCall.js');
@@ -875,7 +875,7 @@ function shortAsk(call, ids, files = []) {
       : trustCall(call)
         ? `${upper(trustWords(call))}?`
         : `${upper(name)} ${what}${flags.length ? ` with ${flags.join(' ')}` : ''}?`;
-  return `ask the owner in chat: "${step}" (a plain yes or "ja" is enough)`;
+  return `ask the owner in chat: "${step}" (a plain yes or "ja" is what passes)`;
 }
 
 /**
@@ -1258,8 +1258,9 @@ function findingOf(
       const answered = ownerCall ? answerIds(call, decideList) : null;
       const yesIds = (answered?.length ? answered : callIds(call).ids).map((id) => String(id).toLowerCase());
       const files = filesOf(call, qFiles);
+      const itsChoice = String(call.name ?? '') !== 'resolve' || typeof questionOf !== 'function' || choiceAsked(newest, call, questionOf(yesIds[0]));
       const byYes =
-        loose && !byLine && !isBulk && newest != null && !lineIsOld(newest, now) &&
+        loose && itsChoice && !byLine && !isBulk && newest != null && !lineIsOld(newest, now) &&
         (autoSaid || sameOwnerLine(raw, newest.text) || answerLines(newest.text).some((l) => sameOwnerLine(raw, l))) &&
         lineOwnerCall(said(newest.text), o, protectedPaths, false) &&
         yesCovers(newest, call, { ids: yesIds, files, trusted });
@@ -1286,7 +1287,7 @@ function findingOf(
       // HF-FLOW-C: a bare assent names the ids of the question it answers (assentNamesCall). It passes ONE call: its
       // spend key is the owner message alone, so a second call on the same "yes" is spent.
       // OWNER-ASK-FIX-1: with loose, yesCovers alone reads a short yes to a merge override (its flag, its advice).
-      const short = matches && !byYes && !byLine && !byReading && !(loose && flagCall);
+      const short = matches && itsChoice && !byYes && !byLine && !byReading && !(loose && flagCall);
       const byAssent = short && assentNamesCall(line, call);
       // OWNER-YES-1 (loose): a short assent covers every id the question part named, one call per command and id set.
       const byLoose = loose && short && !byAssent && looseAssentNamesCall(line, call);
