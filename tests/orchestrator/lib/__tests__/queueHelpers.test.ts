@@ -455,6 +455,27 @@ describe('withAgentName replaces the name key in every form a YAML reader sees',
   });
 });
 
+describe('REVIEW-K-KEEP-1: review.classK off keeps only the asked reviewers when every one of them can run', () => {
+  const file = 'src/auth/Login.tsx';
+  const diff = [`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, '@@ -1,0 +1,1 @@', '+  await supabase.auth.signInWithPassword({ email, password });', ''].join('\n');
+  const blocked = (name: string) => ({ [name]: { source: 'custom', path: `${name}.md` } });
+  const off = (reviewer: string, helpers: object = {}) => conf({ review: { classK: false, signals: { auth: { reviewer } } }, helpers });
+  const task = { id: 'T-1', class: 'K', labels: ['visual'] };
+  const x = { changedPaths: [file], diff, tested: true };
+
+  it('all reviewers come when the security path asks for a blocked reviewer-security and a signal lifts another one', () => {
+    expect(types(task, off('reviewer-tests', blocked('reviewer-security')), x)).toEqual(['reviewer-design', 'reviewer', 'reviewer-tests']);
+  });
+  it('all reviewers come when a signal asks for a blocked reviewer and the security path keeps reviewer-security', () => {
+    expect(types(task, off('mine', blocked('mine')), x)).toEqual(['reviewer-design', 'reviewer', 'reviewer-security']);
+  });
+  it('with nothing blocked only the asked ones come, as before', () => {
+    expect(types(task, off('reviewer-tests'), x)).toEqual(['reviewer-security', 'reviewer-tests']);
+    expect(types(task, off('reviewer-security'), x)).toEqual(['reviewer-security']);
+    expect(types(task, off('reviewer-tests'), { ...x, changedPaths: ['src/a.ts'], diff: '' })).toEqual([]);
+  });
+});
+
 describe('REVIEW-RAISEPATHS-1: narrow security/batch/audit lifts for class K', () => {
   const c = conf();
   it('lifts K to reviewer + reviewer-security on narrow security paths, excluding test files and plain scripts', () => {
