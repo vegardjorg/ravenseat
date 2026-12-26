@@ -401,7 +401,14 @@ Code's own permission dialog before the main session:
   that names gh. A heredoc the guard cannot pair with its closing line leaves the line unread, so it asks. Ravenseat's own
   `--post` asks once (`outbound-github`). These two questions do not depend on `approvals.ask`: they ask with that
   setting off too (your decision, so a GitHub post never goes out unasked). In `dontAsk` and `bypassPermissions` they
-  are denied.
+  are denied. One GitHub write goes out on a yes in the chat (with `push.chatWord` on): `gh release create <tag> --verify-tag`
+  for a tag that is already on the project's own remote. Your newest chat line must be a plain yes to one question that
+  names the release of that tag, or your own order (`publish the release v1.2.0`). It counts once, within 30 minutes. The
+  line must stand alone, with no `cd` in front, and may only have `--title`, `--notes`, `--notes-file`, `--latest`,
+  `--prerelease`, `--draft` and `--repo` with the project's own repo. A file to upload, another option, another repo, or a
+  title or notes with a secret or a private path holds it, and so does anything the guard cannot read. Known limits: the
+  guard does not show you the notes, `gh` reads the notes file again after the check, and a `GH_REPO` or `GH_HOST` that
+  only your shell profile sets is not seen.
 
 With `approvals.ask` off, an override still asks on a command a Permission prompts group in force lets run without Claude Code's own prompt (queueWork: `merge --allow-*` and `--force*`, `--by owner`, `--i-understand`; queueRead: `decide --apply`, `--apply-recommended`, `plan --set-by owner`, `catalog accept --by owner`). You answer once: the orchestrator adds `--owner-said "<your latest chat message, word for word>"` to the `resolve`, `decide --seen`, `plan` or `catalog` owner call, and the guard compares it with your latest message in the session transcript (case, punctuation and spacing do not matter). Each message passes one call (a second call quoting it asks), `decide --apply` and `--apply-recommended` never pass (their answers are a file or a list the model made), and the session's writes to its transcript folder or the guard's record of used messages ask, as does a shell write whose target the guard cannot read (a variable, a substitution, a wildcard or short name that could reach them) or that removes a folder above them; a paraphrase, an `ask-<n>` line or `--by theBoard` still asks. The limit: the guard reads the command line, not what runs, so a script or program that builds a path at run time, or a process outside the session, is not seen; anything you can do at the machine, the model can in principle do too. The strict option is `approvals.ask` on: every override then asks in Claude Code's own dialog and no chat line passes it.
 

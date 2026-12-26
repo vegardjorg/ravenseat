@@ -86,6 +86,15 @@ function pushTail(push) {
   return way ?? (push?.accepted ? PUSH_ACCEPTED : pushHeld(push));
 }
 
+/**
+ * RELEASE-YES-1: how to ask for the one GitHub write a chat yes lets through (lib/pushBatch.js releaseYesCheck reads this very
+ * form). Said only when a yes is all that is missing (`push.release`).
+ */
+const RELEASE_ASK =
+  'Ask the owner in chat with one short question that names the release and nothing else, like this: "Shall I publish the ' +
+  'release <tag>", alone in its message or last in it on a line of its own. Wait for the answer: a plain yes right after it ' +
+  'counts once, within 30 minutes. Then run this same line again, alone.';
+
 /** The owner question for the chat and how its answer is recorded, by the guard's rule (null for the push family). */
 function questionFor(rule) {
   const r = String(rule ?? '');
@@ -95,7 +104,7 @@ function questionFor(rule) {
     return 'may I run this line the guard cannot read, or rewrite it?; record the answer with the line rewritten in a plain form (one command per call), or the owner runs it in their own terminal';
   if (r === 'deploy') return 'deploy this now?; record the answer with the same deploy run again after their yes, or the owner runs it in their own terminal';
   if (/^gh-|github/.test(r))
-    return 'may I post this to GitHub?; record the answer with the owner running the command in their own terminal (a GitHub write never runs on a chat line)';
+    return 'may I post this to GitHub?; record the answer with the owner running the command in their own terminal (on a chat line only the release of a tag that is on the remote can go out, never another GitHub write)';
   if (PUSH_FAMILY.test(r)) return null; // PUSH-WORD-ONLY-1: never a push question (held writes pushTail)
   if (/record-write|control-file/.test(r)) return `may I write this file?; ${OWNER_SAID}, or the owner makes the write`;
   return `may I run this held step?; ${OWNER_SAID}, or the owner runs it in their own terminal`;
@@ -108,8 +117,9 @@ function questionFor(rule) {
  * @param {string|undefined} decision 'allow' | 'deny' | 'ask' | ...
  * @param {string|undefined} reason
  * @param {{ cfg?: object|(() => object), rule?: string, env?: object,
- *   push?: { accepted?: boolean, waitsForWord?: boolean, way?: string|null, ask?: boolean } }} [o] env: process.env by
- *   default. push.ask (TAG-YES-1) = a yes to one question can let this push through. push
+ *   push?: { accepted?: boolean, waitsForWord?: boolean, way?: string|null, ask?: boolean, release?: boolean } }} [o] env: process.env by
+ *   default. push.ask (TAG-YES-1) = a yes to one question can let this push through; push.release (RELEASE-YES-1) = the
+ *   same for this GitHub release. push
  *   (PUSH-WORD-HOLD-1, the push family only): accepted = the owner's push word counts; waitsForWord = it does not and the
  *   model cannot settle that; way = the way on (lib/pushBatch.js pushReadingWay), kept whole after the cut reason.
  */
@@ -119,6 +129,7 @@ function held(decision, reason, { cfg, rule, env = process.env, push = null } = 
   // The no-dialog deny (approvals.dialog off): it keeps a dialog away from the owner, never a new refusal of a step.
   const question = questionFor(rule);
   if (question === null) return { decision: 'deny', reason: `${label}: ${heldStep(reason).replace(/\?/g, '.')} ${pushTail(push)}` };
+  if (rule === 'gh-write' && push?.release === true) return { decision: 'deny', reason: `${label}: ${heldStep(reason)} ${RELEASE_ASK}` };
   return {
     decision: 'deny',
     reason:

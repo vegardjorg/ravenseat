@@ -43,7 +43,8 @@
 //         approval. A deny from any other rule wins; several asks become one dialog.
 //   ask   always (not approvals.ask, owner decision gh1 round 5): the main session's `gh` commands that are not reads (an allow-list: GH_READ, auth status,
 //         a plain `gh api` GET), gh run indirectly or lost by the reading, rule gh-write (ghWriteFinding, gh1). Also an
-//         approval; reads stay free.
+//         approval; reads stay free. One plain `gh release create` of a tag on the remote goes on the owner's yes in the
+//         chat (RELEASE-YES-1: releaseCreateOf, context.releaseYes).
 //
 // Network guard for the queue's agents (hardening against prompt injection). Applies to every subagent, that is when the
 // hook payload has an agent_type (owner decision B3, lib/agentGuard.js): the queue's own types (track, track-d, the
@@ -413,8 +414,61 @@ function ghMainRead(args) {
 }
 /** gh as a word anywhere in the line (quoted too: `$g='gh'`), for the indirect-run check. */
 const GH_WORD = /(^|[\s;&|("'`\\/{=,[])gh(?:\.exe)?(?=$|[\s;&|)"'`},\]])/gi;
-/** The gh-write finding for the main session's reading, or null. */
-function ghWriteFinding(command, read) {
+/** The only options a release line may hold for the owner's chat yes to count (RELEASE-YES-1), in their long form. */
+const RELEASE_VALUE = new Set(['title', 'notes', 'notes-file', 'repo']);
+const RELEASE_BOOL = new Set(['verify-tag', 'latest', 'prerelease', 'draft']);
+/**
+ * RELEASE-YES-1: the one plain `gh release create <tag> --verify-tag` a chat yes can let through, read word by word from the
+ * raw text: { tag, title, notes, notesFile, repo, draft }. null: not that command at all. { why }: that command, with
+ * something this does not read for sure. Allow-list: a word is bare (letters, digits, `./:@+=-`) or one whole quoted text the
+ * shell changes nothing in, `--option="text"` included; nothing before gh and nothing after but `2>&1`. In PowerShell no
+ * word holds a double quote (Windows PowerShell passes it on unescaped, so the text could become options) and no curly
+ * quote stands anywhere (PowerShell reads it as a quote). Pure.
+ */
+function releaseCreateOf(command, { powershell = false } = {}) {
+  const line = String(command ?? '').trim();
+  if (!/^gh[ \t]+release[ \t]+create(?=[ \t]|$)/.test(line)) return null;
+  const notPlain = { why: 'only one plain `gh release create <tag> --verify-tag` counts, alone on its line, with no option but --title, --notes, --notes-file, --latest, --prerelease, --draft and --repo, each once' };
+  if (/(?![\n\t])\p{Cc}/u.test(line) || (powershell && /[\u2018-\u201f]/.test(line))) return notPlain;
+  const text = line.replace(/[ \t]+2>&1$/, '');
+  const one = powershell
+    ? /(?:(--[a-z-]+=)?(?:"([^"$`]*)"|'([^']*)')|([\w./:+=\\-][\w./:@+=\\-]*))(?:[ \t]+|$)/y
+    : /(?:(--[a-z-]+=)?(?:"([^"$`]*)"|'([^']*)')|([\w./:+=-][\w./:@+=-]*))(?:[ \t]+|$)/y;
+  const words = [];
+  while (one.lastIndex < text.length) {
+    const m = one.exec(text);
+    if (!m) return notPlain;
+    const word = m[4] ?? m[2] ?? m[3];
+    if (!word || word.endsWith('\\') || (powershell ? word.includes('"') : /\\["\\$`\n]/.test(m[2] ?? ''))) return notPlain;
+    words.push(`${m[1] ?? ''}${word}`);
+  }
+  const got = {};
+  const names = [];
+  for (let i = 3; i < words.length; i += 1) {
+    if (!words[i].startsWith('-')) {
+      names.push(words[i]);
+      continue;
+    }
+    const [, name, glued] = /^--([a-z-]+)(?:=([\s\S]*))?$/.exec(words[i]) ?? [];
+    if (!name || Object.hasOwn(got, name) || !(RELEASE_VALUE.has(name) || RELEASE_BOOL.has(name))) return notPlain;
+    got[name] = RELEASE_VALUE.has(name) ? (glued ?? words[(i += 1)]) : (glued ?? 'true');
+    if (!got[name] || (RELEASE_BOOL.has(name) && !['true', 'false'].includes(got[name]))) return notPlain;
+  }
+  if (names.length > 1) return { why: 'it names a file to upload' };
+  if (got['verify-tag'] !== 'true') return { why: 'it has no --verify-tag, so gh could make the tag itself' };
+  if (names.length !== 1 || !/^\w[\w./+@-]*$/.test(names[0]) || got['notes-file'] === '-') return notPlain;
+  return { tag: names[0], title: got.title ?? null, notes: got.notes ?? null, notesFile: got['notes-file'] ?? null, repo: got.repo ?? null, draft: got.draft === 'true' };
+}
+
+/**
+ * The gh-write finding for the main session's reading, or null. releaseYes (RELEASE-YES-1): context.releaseYes, asked only
+ * about a line that is one plain release of one tag (releaseCreateOf) and that the reading sees as one gh command too.
+ */
+function ghWriteFinding(command, read, { releaseYes = null, powershell = false } = {}) {
+  const release = releaseYes ? releaseCreateOf(command, { powershell }) : null;
+  const yes = release?.tag && read.commands.length === 1 && read.commands[0].word === 'gh' ? releaseYes(release) : { ok: false, why: release?.why ?? null };
+  if (yes?.ok === true) return null;
+  const why = yes?.why ? ` The owner's yes in the chat does not let it through as it stands: ${yes.why}.` : '';
   for (const c of read.commands) {
     if (c.word !== 'gh') continue;
     const args = c.t.slice(c.i0 + 1).map(String);
@@ -423,7 +477,7 @@ function ghWriteFinding(command, read) {
     const shown = ['gh', ...(args[0] === 'api' ? args.slice(0, 2) : args.slice(0, Math.min(sub >= 0 ? sub + 1 : 2, 5)))].join(' ');
     return {
       decision: 'ask', rule: 'gh-write', approval: true,
-      reason: `Approval: \`${shown}\` is not a gh read, so it may write to GitHub with the owner's login (a post, an edit, a merge, a run or the token). ${GH_ASK_TAIL}`,
+      reason: `Approval: \`${shown}\` is not a gh read, so it may write to GitHub with the owner's login (a post, an edit, a merge, a run or the token).${why} ${GH_ASK_TAIL}`,
     };
   }
   // Fix round 1 item 6: gh run in a way the reading does not follow.
@@ -1733,6 +1787,8 @@ const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(
  *                                  overrideFinding; tipOf gives the short tip of a track branch for the reason),
  *   ownerPushQuestion?: () => string|null  push mode "owner": the question every plain push of baseBranch by the main
  *                                  session gets (lib/pushBatch.js ownerQuestion); an approval, see approvalAsk.forMode,
+ *   releaseYes?: (release: object) => { ok: boolean, why?: string|null }  RELEASE-YES-1, main session only: does the owner's
+ *                                  chat yes let this one `gh release create` through (lib/pushBatch.js releaseYesCheck)?
  *   agentNetwork?: 'deny'|'ask'|'off'  guards.agentNetwork: the network guard for guarded agents (default deny; the
  *                                  node_modules write stays denied),
  *   unreadPush?: 'ask'|'off'        push.unreadAsk: a push the guard cannot read asks the main session (default) or
@@ -2216,7 +2272,7 @@ function assess(command, context = {}) {
   // approvals.ask says; dontAsk and bypassPermissions still turn the ask into a deny (approvalAsk.forMode).
   // V1 (P0-3): an unguarded subagent's too.
   if (!guarded) {
-    const ghWrite = ghWriteFinding(command, read);
+    const ghWrite = ghWriteFinding(command, read, { releaseYes: mainOnly && typeof context.releaseYes === 'function' ? context.releaseYes : null, powershell: readOpts.powershell });
     if (ghWrite) findings.push(ghWrite);
   }
   // The later steps run while nothing is denied; an ask before them shares their dialog.
@@ -2421,6 +2477,7 @@ function readEnvironment(rotate, environmentFile) {
 module.exports = {
   agentPackagesOf,
   assess,
+  releaseCreateOf,
   knownPackageIn,
   npxDir,
   // The pattern match of push.allowBranches, for cli/ghWrite.mjs (`ravenseat pr` checks its batch branch the same way).

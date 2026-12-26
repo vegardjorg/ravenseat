@@ -41,6 +41,11 @@ type Opts = {
   beforeRecord?: () => void;
   /** The hook's data folder; default: the chat's own folder. */
   dataFolder?: () => string;
+  /** `git remote -v` and the remotes' config lines; null: git could not. Default: origin alone, on github.com/o/r. */
+  remotes?: string | null; remoteConfig?: string | null;
+  /** The commit the release's tag has on the remote; null: not there, or not read. Default: the tip. */
+  remoteTag?: string | null;
+  env?: Record<string, string>; config?: object;
 };
 
 function chat(...rows: object[]) {
@@ -73,20 +78,23 @@ function chat(...rows: object[]) {
       if (args.includes('--abbrev-ref')) return 'main';
       if (args.includes('--git-common-dir')) return gitDir;
       if (args[0] === 'for-each-ref' && args.includes('refs/tags/')) return o.tags === undefined ? 'refs/tags/nightly\nrefs/tags/release/34\nrefs/tags/v0.34.0\nrefs/tags/v0.35.0' : o.tags;
+      if (args[0] === 'remote') return o.remotes === undefined ? remoteRows('origin', 'https://github.com/o/r.git') : o.remotes;
+      if (args[0] === 'config') return o.remoteConfig === undefined ? 'remote.origin.url https://github.com/o/r.git' : o.remoteConfig;
       if (args[0] === 'rev-parse') return tip;
       if (args[0] === 'log' && args.includes('-g')) return moved === null ? null : `${tip} refs/heads/main@{${Math.floor(Date.now() / 1000 - moved * 60)}}`;
       return null;
     };
-    const k = { baseBranch: 'main', branchPrefix: 'queue/', remote: 'origin', root: dir, approvals: { dialog: false, ...o.approvals }, push: { mode: 'owner', ciProof: true, ciProofWorkflows: ['ci'], ...o.push } };
+    const k = { baseBranch: 'main', branchPrefix: 'queue/', remote: 'origin', root: dir, approvals: { dialog: false, ...o.approvals }, push: { mode: 'owner', ciProof: true, ciProofWorkflows: ['ci'], ...o.push }, ...o.config };
     const p = HK.read({ tool_name: 'Bash', tool_input: { command }, cwd: dir, session_id: 's', transcript_path: transcript, ...o.agent });
     const r = hook.decideShell(p, {
-      k, guardedTypes: () => new Set(), git, dataFolder: o.dataFolder ?? (() => dir), configFile: () => path.join(dir, 'queue.config.json'), env: {}, readEnvironment: () => null, logSecretRead: () => undefined,
+      k, guardedTypes: () => new Set(), git, dataFolder: o.dataFolder ?? (() => dir), configFile: () => path.join(dir, 'queue.config.json'), env: o.env ?? {}, readEnvironment: () => null, logSecretRead: () => undefined,
       questions: {
         ownerPushQuestion: (cwd: string, kk: object, c: object) => hook.ownerPushQuestion(cwd, kk, c, git),
         secretQuestion: () => o.secret ?? null,
         batchQuestion: () => null,
         pushVerdict: () => null,
         tagOnBase: () => (o.onBase === false ? null : tip),
+        remoteTag: () => (o.remoteTag === undefined ? tip : o.remoteTag),
         controlsQuestion: () => null,
         trackingDeny: () => null,
         // The secret check runs after the yes is read and before its use is recorded, for the base and for batch/. The tracking
@@ -100,6 +108,7 @@ function chat(...rows: object[]) {
   return { add, push, dir };
 }
 const goesOn = { decision: undefined, reason: '' };
+const remoteRows = (name: string, url: string) => `${name}\t${url} (fetch)\n${name}\t${url} (push)`;
 
 describe('acceptance 1: a plain yes right after a question that names the tag push', () => {
   it('lets that one push through, once, and says so', async () => {
@@ -541,6 +550,193 @@ describe('a tag push after a cd into the project\'s main folder', () => {
       expect(await c.push(command(c.dir), { onBase: false })).toMatchObject({ decision: 'deny', rule: 'push-branch' });
       expect((await c.push(command(c.dir), { agent: { agent_id: 'a1', agent_type: 'track' } })).decision).toBe('deny');
     }
+  });
+});
+
+// RELEASE-YES-1 (owner 26.12): the tag v0.35.1 was out on the owner's yes, and `gh release create` was still held (gh-write).
+describe('a GitHub release for a tag that is on the remote: a yes in the chat is enough', () => {
+  const RELEASE = 'gh release create v0.35.0 --verify-tag --title "Version 0.35.0" --notes "Small fixes."';
+  const HELD = { decision: 'deny', rule: 'gh-write' };
+  const NAMED = 'Shall I publish the release v0.35.0?';
+  const yes = () => chat(says(NAMED), owner('Yes'));
+
+  it('acceptance 1: a yes to a question that names the release lets it through once, and says so', async () => {
+    const c = yes();
+    const r = await c.push(RELEASE);
+    expect(r).toMatchObject(goesOn);
+    expect(r.note).toContain('I published the release v0.35.0 (abc1234) on your chat line "Yes", your answer to "Shall I publish the release v0.35.0?"');
+    expect(await c.push(RELEASE)).toMatchObject({ ...HELD, reason: expect.stringContaining('already let one release through') });
+  });
+  it.each([
+    [ASKED, 'Yes'], [NAMED, 'ja takk'], [NAMED, 'yes v0.35.0'], ['Skal jeg publisere utgivelsen v0.35.0?', 'ja'], ['Publish the v0.35.0 release on GitHub?', 'ok'],
+    ['Skal jeg lage taggen **v0.35.0**, pushe den og publisere releasen?', 'ja'], ['Shall I create the release for tag v0.35.0 at abc1234?', 'yes'],
+    ['The tag is out.\nShall I run `gh release create v0.35.0 --verify-tag`?', 'go ahead'],
+  ])('%s / %s', async (question, answer) => {
+    expect(await chat(says(question), owner(answer)).push(RELEASE)).toMatchObject(goesOn);
+  });
+  it.each(['publish the release v0.35.0', 'Publiser utgivelsen v0.35.0', 'ok, publish the v0.35.0 release now', 'create the release for tag v0.35.0'])('an order that names the release needs no question: %s', async (line) => {
+    const c = chat(owner(line));
+    expect(await c.push(RELEASE)).toMatchObject(goesOn);
+    expect((await c.push(RELEASE)).decision).toBe('deny');
+  });
+  it('"publiser utgivelsen" counts when the text before it names this version and no other', async () => {
+    expect(await chat(says('The tag v0.35.0 is on the remote.'), owner('publiser utgivelsen')).push(RELEASE)).toMatchObject(goesOn);
+    for (const text of ['The tag v0.34.0 is on the remote.', 'v0.35.0 comes after v0.34.0.', 'All is green.']) expect(await chat(says(text), owner('publiser utgivelsen')).push(RELEASE), text).toMatchObject(HELD);
+    expect(await chat(owner('publiser utgivelsen')).push(RELEASE)).toMatchObject(HELD);
+  });
+  it('one yes to "push the tag, publish a release" covers each step once', async () => {
+    const c = chat(says(ASKED), owner('Yes'));
+    for (const command of [TAG, RELEASE]) {
+      expect(await c.push(command), command).toMatchObject(goesOn);
+      expect((await c.push(command)).decision, command).toBe('deny');
+    }
+  });
+  it('every allowed option counts, in both forms, with the notes in a file of the project', async () => {
+    const lines = [
+      'gh release create v0.35.0 --verify-tag', 'gh release create --verify-tag v0.35.0 --latest', 'gh release create v0.35.0 --verify-tag=true --latest=false --prerelease --draft',
+      'gh release create v0.35.0 --verify-tag --repo o/r', 'gh release create v0.35.0 --verify-tag --repo=GitHub.com/O/R', 'gh release create v0.35.0 --verify-tag --repo https://github.com/o/r',
+      'gh release create v0.35.0 --verify-tag --title=\'Version 0.35.0\' --notes-file notes.md 2>&1', 'gh release create v0.35.0 --verify-tag --notes "## Fixed\n\n- One & two; three | four (five)"',
+    ];
+    for (const command of lines) {
+      const c = yes();
+      fs.writeFileSync(path.join(c.dir, 'notes.md'), '## Fixed\n\n- `gh` works.\n');
+      expect(await c.push(command), command).toMatchObject(goesOn);
+    }
+    const c = yes();
+    fs.writeFileSync(path.join(c.dir, 'my notes.md'), 'Small fixes.\n');
+    expect(await c.push(`gh release create v0.35.0 --verify-tag --notes-file "${path.join(c.dir, 'my notes.md').replace(/\\/g, '/')}"`)).toMatchObject(goesOn);
+  });
+
+  it('acceptance 2: another gh write is held, and the yes is not used up by it', async () => {
+    const c = yes();
+    for (const command of ['gh release edit v0.35.0 --draft=false', 'gh release delete v0.35.0', 'gh release upload v0.35.0 a.zip', 'gh release new v0.35.0 --verify-tag', 'gh issue create --title v0.35.0', 'gh pr merge 3', 'gh api -X POST repos/o/r/releases', 'gh workflow run release.yml'])
+      expect(await c.push(command), command).toMatchObject(HELD);
+    expect(await c.push(RELEASE)).toMatchObject(goesOn);
+  });
+  it('acceptance 2: another repo is held, by --repo, the environment, another remote or a remote that does not read', async () => {
+    const plain = 'gh release create v0.35.0 --verify-tag';
+    for (const repo of ['o/other', 'other/r', 'ghe.example.com/o/r', 'https://github.com/o/other', 'r', '../r']) expect(await yes().push(`${plain} --repo ${repo}`), repo).toMatchObject(HELD);
+    const cases: [string, Opts][] = [
+      [plain, { env: { GH_REPO: 'o/other' } }], [plain, { env: { GH_HOST: 'ghe.example.com' } }], [`${plain} --repo o/r`, { env: { GH_HOST: 'ghe.example.com' } }],
+      [plain, { remotes: `${remoteRows('origin', 'https://github.com/o/r.git')}\n${remoteRows('upstream', 'https://github.com/up/r.git')}` }],
+      [plain, { remoteConfig: 'remote.origin.url https://github.com/o/r.git\nremote.origin.gh-resolved up/r' }], [plain, { remoteConfig: null }],
+      [plain, { remotes: 'origin\thttps://github.com/o/r.git (fetch)\norigin\thttps://github.com/o/other.git (push)' }],
+      ...[null, '', 'nonsense', remoteRows('origin', '../r.git'), remoteRows('other', 'https://github.com/o/r.git')].map((remotes): [string, Opts] => [`${plain} --repo o/r`, { remotes }]),
+    ];
+    for (const [command, o] of cases) expect(await yes().push(command, o), `${command} ${JSON.stringify(o)}`).toMatchObject(HELD);
+    // With the project's own repo named, another remote does not matter; gh-resolved "base" is this very remote.
+    expect(await yes().push(`${plain} --repo o/r`, { remotes: `${remoteRows('origin', 'git@github.com:o/r.git')}\n${remoteRows('upstream', 'https://github.com/up/r.git')}` })).toMatchObject(goesOn);
+    expect(await yes().push(plain, { remoteConfig: 'remote.origin.url https://github.com/o/r.git\nremote.origin.gh-resolved base' })).toMatchObject(goesOn);
+  });
+  it('acceptance 2: an asset file, an option outside the list, a missing --verify-tag or anything else on the line is held', async () => {
+    const plain = 'gh release create v0.35.0 --verify-tag';
+    const lines = [
+      `${plain} dist/app.zip`, `${plain} --notes x dist/app.zip`, `gh release create dist/app.zip --verify-tag v0.35.0`, `${plain} --latest false`, 'gh release create --verify-tag',
+      'gh release create v0.35.0', 'gh release create v0.35.0 --verify-tag=false', `${plain} --verify-tag`, 'gh release create v0.35.0 --title --verify-tag', `${plain} --latest=maybe`,
+      ...['--target main', '--generate-notes', '--notes-from-tag', '--discussion-category x', '-n x', '-F notes.md', '-R o/r', '-d', '-t x', '--', '--title a --title b', '--notes', '--notes ""', '--repo'].map((x) => `${plain} ${x}`),
+      ...['$X', '"$X"', '"$(cat x)"', '`cat x`', '"a\\"b"', "'a''b'", 'a"b"', '~/x', '{a,b}', '*'].map((x) => `${plain} --title ${x}`),
+      `X=1 ${plain}`, `GH_REPO=o/other ${plain}`, `cd .. && ${plain}`, `${plain} && gh release create v0.34.0 --verify-tag`, `${plain}; ls`, `${plain}\nls`, `${plain} | cat`, `${plain} > out.txt`, `${plain} &`, `bash -c "${plain}"`, `gh -R o/other release create v0.35.0 --verify-tag`, `gh.exe release create v0.35.0 --verify-tag`,
+    ];
+    for (const command of lines) expect((await yes().push(command)).decision, command).toBe('deny');
+  });
+  it('PowerShell passes a quote inside a word on unescaped and reads curly quotes as quotes: both are held there', async () => {
+    const ps = { agent: { tool_name: 'PowerShell' } };
+    const plain = 'gh release create v0.35.0 --verify-tag';
+    expect(await yes().push(RELEASE, ps)).toMatchObject(goesOn);
+    for (const notes of ['\'a" --repo o/other "b\'', '"a \u201D --repo o/other \u201C b"', "'a \u2019 --repo o/other \u2018 b'"]) expect((await yes().push(`${plain} --notes ${notes}`, ps)).decision, notes).toBe('deny');
+  });
+  it('acceptance 2: a tag that is not on the remote, or cannot be read there, or is another commit than the one named, is held', async () => {
+    expect(await yes().push(RELEASE, { remoteTag: null })).toMatchObject({ ...HELD, reason: expect.stringContaining('is not on the remote, or the remote could not be read') });
+    const named = () => chat(says('Shall I publish the release v0.35.0 at abc1234?'), owner('yes'));
+    expect(await named().push(RELEASE, { remoteTag: TIP2 })).toMatchObject(HELD);
+    expect(await named().push(RELEASE)).toMatchObject(goesOn);
+  });
+  it('acceptance 2: notes or a title with a secret are held with the rule named and never the value', async () => {
+    const secret = `ghp_${'fake'.repeat(9)}`;
+    const plain = 'gh release create v0.35.0 --verify-tag';
+    for (const command of [`${plain} --notes "key ${secret}"`, `${plain} --title ${secret}`, `${plain} --notes-file notes.md`, `${plain} --notes ok --notes-file=notes.md`]) {
+      const c = yes();
+      fs.writeFileSync(path.join(c.dir, 'notes.md'), `Fixes.\n\nkey ${secret}\n`);
+      const r = await c.push(command);
+      expect(r, command).toMatchObject({ ...HELD, reason: expect.stringContaining('a secret-looking value') });
+      expect(r.reason).not.toContain(secret);
+    }
+  });
+  it('acceptance 2: a notes file that cannot be read as text, or lies under a private path, is held', async () => {
+    const line = (file: string) => `gh release create v0.35.0 --verify-tag --notes-file ${file}`;
+    const c = yes();
+    fs.mkdirSync(path.join(c.dir, 'folder'));
+    fs.mkdirSync(path.join(c.dir, 'vault'));
+    fs.writeFileSync(path.join(c.dir, 'vault', 'plan.md'), 'The plan.\n');
+    fs.writeFileSync(path.join(c.dir, 'empty.md'), '');
+    fs.writeFileSync(path.join(c.dir, 'wide.md'), Buffer.from('\ufeffnotes', 'utf16le'));
+    fs.writeFileSync(path.join(c.dir, 'latin.md'), Buffer.from([0x61, 0xe5, 0x62]));
+    fs.writeFileSync(path.join(c.dir, 'big.md'), 'x\n'.repeat(600_000));
+    for (const file of ['missing.md', 'folder', 'empty.md', 'wide.md', 'latin.md', 'big.md', '-', '/tmp/missing-notes.md', '"~/notes.md"']) expect(await c.push(line(file)), file).toMatchObject(HELD);
+    const config = { privatePaths: ['vault/'] };
+    expect(await c.push(line('vault/plan.md'), { config })).toMatchObject({ ...HELD, reason: expect.stringContaining('private path') });
+    expect(await c.push(line('vault/plan.md'))).toMatchObject(goesOn);
+  });
+
+  it('acceptance 3: an agent is never let through', async () => {
+    for (const agent of [{ agent_id: 'a1', agent_type: 'track' }, { agent_id: 'a1', agent_type: 'reviewer' }, { agent_id: 'a1', agent_type: 'Explore' }, { agent_id: 'a1' }]) {
+      const c = yes();
+      expect((await c.push(RELEASE, { agent })).decision, JSON.stringify(agent)).toBe('deny');
+      // Also one the agent guard leaves out, which gets the main session's rules.
+      expect((await c.push(RELEASE, { agent, config: { agentGuard: { enabled: false } } })).decision, `${JSON.stringify(agent)} unguarded`).toBe('deny');
+      expect(await c.push(RELEASE), 'the yes is not used up').toMatchObject(goesOn);
+    }
+  });
+
+  it.each([
+    ['Shall I start T-1?', 'yes'], ['Shall I publish the release v0.34.0?', 'yes'], ['Shall I publish the release v0.35.0 or v0.34.0?', 'yes'], ['Shall I publish the release?', 'yes'],
+    ['Shall I push tag v0.35.0?', 'yes'], ['Shall I create the tag v0.35.0?', 'yes'], ['Shall I push the release tag v0.35.0?', 'yes'], ['Shall I create the release tag v0.35.0?', 'yes'], ['Shall I create the release branch v0.35.0?', 'yes'],
+    ['Should I not publish the release v0.35.0?', 'yes'], ['Should I wait to publish the release v0.35.0?', 'yes'], ['Did you publish the release v0.35.0?', 'yes'], ['When CI is green:\nPublish the release v0.35.0?', 'yes'],
+    ['Shall I publish the release v0.35.0? And start T-1?', 'yes'], ['Shall I create a draft of the release v0.35.0?', 'yes'],
+    [NAMED, 'no'], [NAMED, 'yes, but wait for CI'], [NAMED, 'yes?'], [NAMED, 'As recommended'], [ASKED, 'push'], [ASKED, 'ja, push den'], [ASKED, 'yes the tag'],
+    [NAMED, 'publish the release v0.34.0'], [NAMED, 'publish the release v0.35.0 when CI is green'], [NAMED, "don't publish the release"], [NAMED, 'push tag v0.35.0'], [NAMED, 'delete the release v0.35.0'], [NAMED, 'update the release v0.35.0 on github'],
+  ])('holds with no yes that names this release: %s / %s', async (question, answer) => {
+    expect(await chat(says(question), owner(answer)).push(RELEASE)).toMatchObject(HELD);
+  });
+  it('a yes to a draft makes a draft only', async () => {
+    const rows = () => [says('Shall I create a draft release v0.35.0?'), owner('yes')];
+    expect(await chat(...rows()).push(RELEASE)).toMatchObject(HELD);
+    expect(await chat(...rows()).push(`${RELEASE} --draft=false`)).toMatchObject(HELD);
+    expect(await chat(...rows()).push(`${RELEASE} --draft`)).toMatchObject({ ...goesOn, note: expect.stringContaining('I made the draft release v0.35.0') });
+  });
+  it('holds with a line over 30 minutes old, a newer owner line, a message that waits, push.chatWord off, or a use that cannot be recorded', async () => {
+    expect(await chat(says(NAMED, 40), owner('yes', 31)).push(RELEASE)).toMatchObject({ ...HELD, reason: expect.stringContaining('over 30 minutes old') });
+    expect(await chat(owner('publish the release v0.35.0', 31)).push(RELEASE)).toMatchObject(HELD);
+    expect(await chat(says(NAMED), owner('yes', 7), owner('wait')).push(RELEASE)).toMatchObject(HELD);
+    expect(await chat(says(NAMED), owner('yes'), { type: 'queue-operation', operation: 'enqueue', timestamp: at(1) }).push(RELEASE)).toMatchObject(HELD);
+    expect(await yes().push(RELEASE, { push: { chatWord: false } })).toMatchObject(HELD);
+    const c = yes();
+    fs.writeFileSync(path.join(c.dir, 'owner-said-spent'), 'a file where the folder goes');
+    expect(await c.push(RELEASE)).toMatchObject(HELD);
+  });
+  it('a use that fails to be written at the end holds the release as gh-write, with no line that says it went out', async () => {
+    const c = yes();
+    let asked = 0;
+    // The first two reads are the owner record rule and the yes itself; the third is to record the use.
+    const dataFolder = () => {
+      asked += 1;
+      if (asked === 3) fs.writeFileSync(path.join(c.dir, 'owner-said-spent'), 'a file where the folder goes');
+      return c.dir;
+    };
+    expect(await c.push(RELEASE, { dataFolder })).toMatchObject({ ...HELD, note: '', reason: expect.stringContaining('could not be recorded') });
+  });
+  it('the held line says how to ask where a yes can count, and that question then counts', async () => {
+    const r = await chat(owner('hello')).push(RELEASE);
+    expect(r).toMatchObject(HELD);
+    const form = /"(Shall I [^"]*)"/.exec(r.reason)?.[1] ?? '';
+    expect(form).toContain('<tag>');
+    expect(await chat(says(`${form.replace('<tag>', 'v0.35.0')}?`), owner('yes')).push(RELEASE)).toMatchObject(goesOn);
+    for (const [command, o] of [['gh issue create --title x', {}], [`${RELEASE} app.zip`, {}], [RELEASE, { push: { chatWord: false } }], [RELEASE, { remoteTag: null }]] as [string, Opts][]) {
+      const held = (await chat(owner('hello')).push(command, o)).reason;
+      expect(held, command).toContain('may I post this to GitHub?');
+      expect(held, command).not.toContain('Shall I publish the release');
+    }
+    expect((await yes().push(`${RELEASE} app.zip`)).reason).toContain('it names a file to upload');
   });
 });
 

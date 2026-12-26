@@ -15,7 +15,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { cleanEnv } from '../../__tests__/helpers/runNode';
 
-import { agentPackagesOf, assess, isCommand, isGuardedAgent, isTrackAgent, knownPackageIn, npxDir, pushVerdictReason, readEnvironment, segments } from '../../../../plugin/scripts/orchestrator/lib/pushGuard';
+import { agentPackagesOf, assess, isCommand, isGuardedAgent, isTrackAgent, knownPackageIn, npxDir, pushVerdictReason, readEnvironment, releaseCreateOf, segments } from '../../../../plugin/scripts/orchestrator/lib/pushGuard';
 import { forMode } from '../../../../plugin/scripts/orchestrator/lib/approvalAsk';
 import * as PB from '../../../../plugin/scripts/orchestrator/lib/pushBatch';
 import { copyRepoWithOrigin } from '../../__tests__/fixtures/gitTemplate';
@@ -524,6 +524,60 @@ describe('GitHub CLI guard (gh-cli, guarded agents only)', () => {
     }
     for (const k of ['grep -n "gh api" lib/x.js', 'git commit -m "gh gist create is denied" -- a.js', 'echo gh auth token'])
       expect(decision(k, track), k).toBeNull();
+  });
+});
+
+// RELEASE-YES-1: the reading of the one line a chat yes can let through; the yes itself is in pushYes.test.ts.
+describe('releaseCreateOf: one plain gh release create, or nothing', () => {
+  const plain = 'gh release create v1.2.0 --verify-tag';
+  const read = { tag: 'v1.2.0', title: null, notes: null, notesFile: null, repo: null, draft: false };
+  it('reads the tag and each allowed option as the shell passes it', () => {
+    expect(releaseCreateOf(plain)).toEqual(read);
+    expect(releaseCreateOf(`${plain} --title "A b" --notes='one\n"two" $x' --draft --repo o/r 2>&1`)).toEqual({ ...read, title: 'A b', notes: 'one\n"two" $x', draft: true, repo: 'o/r' });
+    expect(releaseCreateOf(`${plain} --notes-file C:\\notes.md`, { powershell: true })).toEqual({ ...read, notesFile: 'C:\\notes.md' });
+    // The word after a value option is its value, whatever it looks like: gh reads it so too.
+    expect(releaseCreateOf(`${plain} --title --draft`)).toEqual({ ...read, title: '--draft' });
+  });
+  it('is null for any other command, also with something in front of gh', () => {
+    for (const k of ['gh release edit v1.2.0', 'gh release created v1.2.0', 'gh release', `X=1 ${plain}`, `cd /x && ${plain}`, 'gh -R o/r release create v1.2.0', 'GH release create v1.2.0', '"gh" release create v1.2.0']) expect(releaseCreateOf(k), k).toBeNull();
+  });
+  it('names no tag when a word, an option or the rest of the line is not read for sure', () => {
+    const tails = ['; ls', ' && ls', ' | cat', ' &', '\nls', ' > x', ' --target main', ' --generate-notes', ' --tit x', ' -t x', ' -dp', ' --', ' a.zip', ' --title', ' --title ""', ' --title "$x"', ' --title "`x`"', ' --title "a\\"', ' --title "a\\"b"', " --title 'a'b", " --title a'b'", ' --title C:\\x', ' --title \u00e5', ' --title "a\rb"', ' --latest=1', ' --draft --draft', ' --notes-file -'];
+    for (const t of tails) expect(releaseCreateOf(`${plain}${t}`), t).toEqual({ why: expect.any(String) });
+    for (const t of [" --title 'a\"b'", ' --title "a \u201d b"', ' --title "a`"b"', ' --title @x']) expect(releaseCreateOf(`${plain}${t}`, { powershell: true }), t).toEqual({ why: expect.any(String) });
+  });
+  it('assess asks context.releaseYes only in the main session, only about such a line, and only an ok lets it through', () => {
+    const asked: unknown[] = [];
+    const yes = (ok: unknown) => ({ mainSession: true, releaseYes: (r: unknown) => (asked.push(r), ok) });
+    expect(decision(plain, yes({ ok: true }))).toBeNull();
+    for (const ok of [{ ok: false }, { ok: 'true' }, null, undefined]) expect(assess(plain, { ...STD, ...yes(ok) })?.rule).toBe('gh-write');
+    expect(asked).toHaveLength(5);
+    for (const k of [`${plain} a.zip`, 'gh release delete v1.2.0', 'gh issue create --title x', `${plain} && ${plain}`]) expect(assess(k, { ...STD, ...yes({ ok: true }) })?.rule, k).toBe('gh-write');
+    expect(assess(plain, { ...STD, ...yes({ ok: true }), agentType: 'track' })?.rule).toBe('gh-cli');
+    expect(assess(plain, { ...STD, ...yes({ ok: true }), mainSession: false })?.rule).toBe('gh-write');
+    expect(asked).toHaveLength(5);
+  });
+});
+
+describe('remoteTagCommit: a tag as the remote has it now (RELEASE-YES-1)', () => {
+  const [A, B] = ['a'.repeat(40), 'b'.repeat(40)];
+  const from = (out: string) => PB.remoteTagCommit('origin', 'v1.2.0', { exec: () => out, cwd: '.', env: {} });
+  it('gives the commit, of an annotated tag the one it points at, and never prompts', () => {
+    expect(from(`${A}\trefs/tags/v1.2.0\n`)).toBe(A);
+    expect(from(`${A}\trefs/tags/v1.2.0\n${B}\trefs/tags/v1.2.0^{}\n`)).toBe(B);
+    const calls: { args: string[]; o: { env: Record<string, string>; timeout: number } }[] = [];
+    PB.remoteTagCommit('origin', 'v1.2.0', { exec: (_: string, args: string[], o: (typeof calls)[0]['o']) => (calls.push({ args, o }), ''), cwd: '.', env: {}, timeout: 500 });
+    expect(calls[0].args.slice(-3)).toEqual(['origin', 'refs/tags/v1.2.0', 'refs/tags/v1.2.0^{}']);
+    expect(calls[0].o).toMatchObject({ timeout: 500, env: { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } });
+  });
+  it('is null when the tag is not there, another ref answers, the call fails, or there is no time or no plain name', () => {
+    for (const out of ['', `${A}\trefs/tags/v1.2.0-rc1\n`, `${A}\trefs/heads/refs/tags/v1.2.0\n`, `${B}\trefs/tags/v1.2.0^{}\n`, 'nonsense']) expect(from(out), out).toBeNull();
+    const never = () => {
+      throw new Error('timed out');
+    };
+    expect(PB.remoteTagCommit('origin', 'v1.2.0', { exec: never, cwd: '.', env: {} })).toBeNull();
+    const row = () => `${A}\trefs/tags/v1.2.0\n`;
+    for (const [remote, name, timeout] of [['origin', 'v1.2.0', 0], ['--upload-pack=x', 'v1.2.0', 500], ['origin', '-v', 500], ['origin', 'v*', 500]] as [string, string, number][]) expect(PB.remoteTagCommit(remote, name, { exec: row, cwd: '.', env: {}, timeout }), `${remote} ${name} ${timeout}`).toBeNull();
   });
 });
 

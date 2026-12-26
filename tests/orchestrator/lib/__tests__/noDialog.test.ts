@@ -104,6 +104,13 @@ describe('NO-DIALOG-1: an ask becomes a text refusal (acceptance 2)', () => {
     expect(out.reason).not.toMatch(/[\r\n]/);
   });
 
+  it('RELEASE-YES-1: a held GitHub release says how to ask only when a yes is all it misses, and no other rule says it', () => {
+    const line = (rule: string, push?: object) => ND.held('ask', 'Approval: a gh write.', { cfg: {}, rule, push }).reason;
+    expect(line('gh-write', { release: true })).toMatch(/^Held \(gh-write\): Approval: a gh write\. Ask the owner in chat .*"Shall I publish the release <tag>".*counts once, within 30 minutes/);
+    for (const push of [undefined, {}, { release: false }, { ask: true }]) expect(line('gh-write', push)).toContain('may I post this to GitHub?');
+    for (const rule of ['outbound-github', 'deploy', 'push-questions']) expect(line(rule, { release: true })).not.toContain('Shall I publish');
+  });
+
   it('nothing that was a deny becomes an allow, and other answers pass unchanged (hard floor stays)', () => {
     expect(ND.held('deny', 'force push', { cfg: {}, rule: 'force-push' })).toEqual({ decision: 'deny', reason: 'force push' });
     expect(ND.held('allow', 'ok', { cfg: {} })).toEqual({ decision: 'allow', reason: 'ok' });
