@@ -62,6 +62,11 @@ describe('the receive summary block (RECEIVE-SUMMARY-1)', () => {
     ]);
   });
 
+  it('a gate run with no verdict is a key line too', async () => {
+    const R = await load();
+    expect(R.summaryKeeps('Gates NOT COMPLETED at 0123456789ab (exit 3, 41 s).')).toBe(true);
+  });
+
   // OUTPUT-REPEAT-1 (acceptance 1): the block goes to the summary and is printed nowhere else.
   it('receive prints each reviewer start line exactly once, with the review binding, and autonomy still lifts the block', async () => {
     const R = await load();

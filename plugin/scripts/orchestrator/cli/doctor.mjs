@@ -335,7 +335,8 @@ function checkConfig() {
       // cicd-RV8 (review of SETTINGS-CUT-A2, L2): such an object (focus, zones, add, ...) is closed: a key in it that is
       // not itself retired is a typo or a stray key (zones.requireYes), named as unknown; one that is not an object too.
       else if (kind(v) !== 'object') unknown.push(k);
-      else for (const n of Object.keys(v)) if (!skip(n) && !retired.includes(`${k}.${n}`)) unknown.push(`${k}.${n}`);
+      // wait.cacheTtlSec and wait.stallSec are read (lib/waitMode.js setupFrom) and documented, with no row in STANDARD.
+      else for (const n of Object.keys(v)) if (!skip(n) && !retired.includes(`${k}.${n}`) && !['wait.cacheTtlSec', 'wait.stallSec'].includes(`${k}.${n}`)) unknown.push(`${k}.${n}`);
       continue;
     }
     // protectedPaths: a list, or { add: [...], remove: [...] } (lib/mergeGuard.js resolveProtectedPaths).

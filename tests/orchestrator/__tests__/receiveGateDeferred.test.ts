@@ -104,6 +104,8 @@ describe('DEFER-MERGE-1: a quick gate receive deferred never runs inside ravense
     expect(m.code, m.out).toBe(0);
     expect(m.out).toMatch(/UNVERIFIED: A's quick gate at \w+ was deferred at receive .*deferred to the batch\/pre-push gate; push-check \/ CI proof covers it/);
     expect(m.out).not.toContain('GATES (merged tree)');
+    expect(m.out).not.toContain('Verified: your checks passed');
+    expect(m.out).toContain('NOT VERIFIED: the quick gates gave no verdict: they were deferred at receive');
     expect(gateRuns()).toEqual([]);
     expect(A().status).toBe('done');
     // A3: no green for the merge commit: base-health says unverified there, so push-check does not count it green.

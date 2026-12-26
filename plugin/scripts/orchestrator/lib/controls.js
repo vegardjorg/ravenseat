@@ -198,17 +198,20 @@ const dismissedLine = (what, cli = 'ravenseat') => `Controls: ${what.join(', ')}
 
 /**
  * The verification of a merge that went through (a red gate or done command never gets here).
- * @param {{ quickGates: boolean, doneCommand: boolean, reviewed: boolean }} ran
- * @returns {{ status: 'verified'|'audited'|'unverified', checks: string[] }}
+ * `noVerdict`: why the project's quick gates gave no verdict (the time budget, deferred); never 'verified' then.
+ * @param {{ quickGates: boolean, doneCommand: boolean, reviewed: boolean, noVerdict?: string|null }} ran
+ * @returns {{ status: 'verified'|'audited'|'unverified', checks: string[], noVerdict?: string }}
  */
-function verification({ quickGates, doneCommand, reviewed }) {
-  const checks = [...(quickGates ? ['quick gates'] : []), ...(doneCommand ? ['done command'] : [])];
-  const status = checks.length ? 'verified' : reviewed ? 'audited' : 'unverified';
-  return { status, checks: [...checks, ...(reviewed ? ['agent review'] : [])] };
+function verification({ quickGates, doneCommand, reviewed, noVerdict = null }) {
+  const open = Boolean(quickGates && noVerdict);
+  const checks = [...(quickGates && !open ? ['quick gates'] : []), ...(doneCommand ? ['done command'] : [])];
+  const status = checks.length && !open ? 'verified' : reviewed ? 'audited' : 'unverified';
+  return { status, checks: [...checks, ...(reviewed ? ['agent review'] : [])], ...(open ? { noVerdict } : {}) };
 }
 
 /** The line ravenseat merge prints for a verification. Quiet guidance (lib/guidance.js) keeps the fact and drops the advice. */
-function verificationLine({ status, checks }, { quiet = false } = {}) {
+function verificationLine({ status, checks, noVerdict = null }, { quiet = false } = {}) {
+  if (noVerdict) return `MERGED, NOT VERIFIED: the quick gates gave no verdict: ${noVerdict}.${checks.length ? ` Passed: ${checks.join(', ')}.` : ''}`;
   if (quiet && status === 'audited') return 'Audited, not verified: an agent reviewed this change, but no check ran.';
   if (quiet && status === 'unverified') return 'Not verified: no gates, done command or agent review ran.';
   if (status === 'verified') return `Verified: your checks passed (${checks.join(', ')}). The code can still be wrong.`;

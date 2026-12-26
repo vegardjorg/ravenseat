@@ -573,7 +573,7 @@ function ownerNotes(out) {
   const notes = [];
   let inNote = false;
   for (const line of String(out ?? '').split(/\r?\n/)) {
-    if (/^(WARNING (ownership|dependency file|protected path)|NOTE )/.test(line)) {
+    if (/^(WARNING (ownership|dependency file|protected path|your hook)|NOTE )/.test(line)) {
       notes.push(line);
       inNote = true;
     } else if (inNote && line.startsWith('  ')) notes.push(line);

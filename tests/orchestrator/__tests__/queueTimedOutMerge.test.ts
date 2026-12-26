@@ -166,6 +166,9 @@ describe.concurrent('JAM-1: a gate run stopped only by its time budget is unveri
     );
     expect(m.out).toMatch(/BASE UNVERIFIED: main at [0-9a-f]{12}/);
     expect(m.code, m.out).toBe(0);
+    // The gates gave no verdict (the tip run and the run after the merge): the closing line never says Verified.
+    expect(m.out).not.toContain('Verified: your checks passed');
+    expect(m.out).toMatch(/NOT VERIFIED: the quick gates gave no verdict: they stopped at the time budget \(1 s\)/);
     expect(m.ms, 'three runs of a 1 s budget, not a hang').toBeLessThan(90_000);
     expect(after.statusA).toBe('done');
     // One merged-unverified row (track, tip, budget); no override row and no base fix task.

@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, editLogged, FOLDER, git, GIT_ROOT, HELP, L, MAIN_TREE, MIGR, positional, read, require, ROOT, val } from '../context.mjs';
+import { a, BASE, branchFor, branchInfo, CLI, commitCount, CONFIG, die, edit, editLogged, FOLDER, git, GIT_ROOT, HELP, L, MAIN_TREE, MIGR, positional, read, require, ROOT, val } from '../context.mjs';
 import { attemptRows, gitLarge, gitShowAt, keepResult, lastTrackReply, logTime, missionMark, readTimeLog, reviewReportsFor, scratchpadFor, taskAgents, trackReport, withWorkRoot } from '../tracks.mjs';
 import { notBuildingLines } from '../notBuilding.mjs';
 import { stopOnDrift, stopOnMovedPin, stopOnOwnerRows } from './evidence.mjs';
@@ -47,7 +47,7 @@ const WI = require('./lib/wiringItems.js');
 
 /** The key lines the summary copies (each one a line receive or a step it runs prints above). */
 const SUMMARY_KEEP = [
-  /^Gates (?:GREEN|RED|green) at /,
+  /^Gates (?:GREEN|RED|NOT COMPLETED|green) at /,
   /^(?:BATCH|MERGE) GATE DECIDES: /,
   /^Done command (?:GREEN|RED) /,
   /^NOT DONE: /,
@@ -240,7 +240,9 @@ export function receiveIntake() {
   const pinBase = git(['rev-parse', '--verify', `refs/heads/${BASE}^{commit}`]);
   if (!pinBase)
     die(`${id}: the base branch ${BASE} has no local branch (refs/heads/${BASE}), so receive cannot pin it. Nothing changed; create or fetch it, then run ${CLI} receive ${id} again.`);
-  const gi = { ...giName, commits: Number(git(['rev-list', '--count', `${pinBase}..${pinTip}`]) ?? 0) || 0 };
+  const gi = { ...giName, commits: commitCount(git(['rev-list', '--count', `${pinBase}..${pinTip}`])) };
+  // A count git could not make is no empty delivery: nothing is judged on it.
+  if (gi.commits === null) die(`${id}: git could not count the commits of ${branch}. Nothing changed; run ${CLI} receive ${id} again.`);
   // LOG-6 (RCV-DEDUP-1): one receive per track, claimed before the first write (the queue, the package folder rev-<id>
   // below), so a second receive of the same id is refused with ALREADY RECEIVING and leaves the live one's package alone.
   claimReceive(id);
