@@ -16,11 +16,11 @@ import path from 'node:path';
 
 import {
   a, branchFor, branchInfo, CE, CLI, cut, D, die, FOLDER, FX, L, MAIN_TREE, positional, read, readCursor, require,
-  TIME_LOG, TK, uncommittedPaths, val, WIDTH,
+  saysFocusEnd, TIME_LOG, TK, uncommittedPaths, val, WIDTH,
 } from './context.mjs';
 import { activityFor, costEstimateState, dailyUsageFor, findSilent, findSpinning, findWithoutAgent, measureLoad, nextCostUsd } from './tracks.mjs';
 import { batchGroupLine } from './batch.mjs';
-import { followLines } from './orchestrator.mjs';
+import { countLines, followLines } from './orchestrator.mjs';
 import { findingsLineNow, findingsStateNow } from './finding.mjs';
 import { inboxLineNow } from './planInbox.mjs';
 import { baseHealthLine } from './baseHealth.mjs';
@@ -133,6 +133,8 @@ export function cmdShowSummary() {
     load: measureLoad(),
     costEstimate: (o) => CE.calibratedCost(o, costModel),
     outlook: CE.budgetOutlook,
+    // Its own record, apart from fill's focus line: merge cuts the output of the set and fill it runs.
+    focusNotice: saysFocusEnd('focus-show', queue),
   }))
     console.log(l);
   // IN-10b #46: when nothing but the batch queue is left, the next step in one line (lib/logic/batch.js).
@@ -140,15 +142,9 @@ export function cmdShowSummary() {
   if (batchNext) console.log(batchNext);
   // Loose waits (free text or an unregistered question, or an answer that still blocks).
   for (const l of L.resolveWaitsLines(L.resolveWaits(queue), { max: 5 })) console.log(l);
-  // Follow up: the active entries and TO REPORT. The resume text after a compaction has this view, so due entries are
-  // mentioned there too (hook-after-compact.mjs runs queue.mjs show).
-  for (const l of followLines()) console.log(l);
-  // Findings from the tracks (ravenseat finding) that nobody has triaged yet.
-  const fl = findingsLineNow();
-  if (fl) console.log(fl);
-  // Plans the owner captured (ravenseat plan capture, the board's "+ New plan") that nobody has sorted yet.
-  const il = inboxLineNow();
-  if (il) console.log(il);
+  // Follow-ups, new findings and unsorted captured plans in one line, only when a number changed (show --full has the
+  // full lines). In the after-compact hook's show it is left to the pulse that follows.
+  for (const l of countLines()) console.log(l);
 }
 
 /** `ravenseat show` (the usage is at the top of queue.mjs). */
@@ -359,7 +355,7 @@ export function cmdShow() {
   if (n.active) console.log(n.message);
   // Loose waits (free text or an unregistered question, or an answer that still blocks).
   for (const l of L.resolveWaitsLines(L.resolveWaits(queue), { max: 50 })) console.log(l);
-  for (const l of followLines()) console.log(l);
+  for (const l of [...followLines(), findingsLineNow(), inboxLineNow()]) if (l) console.log(l);
 }
 
 /** `ravenseat state` (the usage is at the top of queue.mjs). */

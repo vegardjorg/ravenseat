@@ -11,8 +11,8 @@
 //   runAutoPush      the worker: take .pushLock, read the real inputs (fetch, behind/ahead, secret scan of
 //                    <remote>/<base>..<base>, base health, merge holds, and push-check's own verdict through
 //                    localStops: JAM-2 CI red, the full gate, the pre-push run), the git surface check before the fetch
-//                    and again before the push, only commits the queue merged (any other one holds the push for a push
-//                    by hand; AUTOPUSH-SAFE-1), no file that must stay out of git (lib/queueShare.js denyReason,
+//                    and again before the push, only commits the queue merged or that a merge passed its gate on top of
+//                    (any other one holds the push; externalAhead), no file that must stay out of git (lib/queueShare.js denyReason,
 //                    as merge and the push hook; review 18.12 H4), run exactly `git push <remote> <base>` (60 s cap),
 //                    write push-async.json, one more round while the base moved (at most MAX_ROUNDS), release the lock,
 //                    and with push.ciWatch github start the existing CI watch.
@@ -280,16 +280,21 @@ export function surfaceStop({ folder, root, check = surfaceDetail }) {
 }
 
 /**
- * How many commits in <tracking>..<head> the queue did not merge (lib/queueGit.js classify, the reading push-check
- * uses: a queue merge and an orchestrator commit are the queue's, everything else, also a merge that brings one in,
- * is external). null when git could not read the range (the caller holds the push).
+ * The commits in <from>..<to> the queue did not merge (lib/queueGit.js classify, the reading push-check uses: a queue
+ * merge and an orchestrator commit are the queue's, everything else, also a merge that brings one in, is external) that
+ * no gated merge on top takes along (lib/autoPush.js heldExternal, on the results the merges left in base-health.json).
+ * With the base gate off no merge leaves one, and `why` says that. null when git could not read the range (the caller
+ * holds the push).
+ * @returns {{ held: number, why: string|null }|null}
  */
-export function externalAhead({ root, from, to, git = null }) {
+export function externalAhead({ root, folder, cfg, from, to, git = null }) {
   const QG = require('../lib/queueGit.js');
+  const BH = require('../lib/baseHealth.js');
   const run = git ?? QG.makeGit(root);
   const raw = QG.readFirstParents(run, { from, to });
   if (raw == null) return null;
-  return QG.classify(run, raw, { from }).filter((c) => c.source === 'external').length;
+  const x = AP.heldExternal(QG.classify(run, raw, { from }), BH.readState(path.join(folder, 'base-health.json')));
+  return x.held && !BH.baseGateSetup(cfg).enabled ? { ...x, why: 'gate-off' } : x;
 }
 
 /** The state reason of a push held because its commits track what must stay out of git (lib/queueShare.js). */
@@ -468,12 +473,13 @@ function readInputs({ root, folder, cfg, base, remote, head, scan, io }) {
   // A first push always has something to send: the branch itself.
   const behind = first ? 0 : remoteSha ? countOf(root, `${head}..${tracking}`, io.git) : null;
   const ahead = first ? 1 : remoteSha ? countOf(root, `${tracking}..${head}`, io.git) : null;
-  // Only the queue's own commits go out (H5): one the queue did not merge holds the push for a push by hand. Not on a
-  // first push: it carries the branch's own history from before the queue too, and a hold on that would stop every one.
+  // A commit the queue did not merge goes along under a merge that passed its gate on top of it; else it holds the push.
+  // Not on a first push: it carries the branch's own history from before the queue too, and a hold on that would stop every one.
   let external = first ? 0 : null;
+  let externalWhy = null;
   if ((remoteSha || first) && ahead > 0) {
     try {
-      if (!first) external = io.external({ root, from: remoteSha, to: head });
+      if (!first) ({ held: external, why: externalWhy } = io.external({ root, folder, cfg, from: remoteSha, to: head }) ?? { held: null });
     } catch {
       external = null; // error-ignored: an unread range holds the push (external-unknown)
     }
@@ -498,7 +504,7 @@ function readInputs({ root, folder, cfg, base, remote, head, scan, io }) {
     }
     secretHits = r?.incomplete ? null : (r?.hits ?? null);
   }
-  return { ...pre, behind, ahead, external, secretHits, remoteSha };
+  return { ...pre, behind, ahead, external, externalWhy, secretHits, remoteSha };
 }
 
 const defaultScan = (o) => require('../lib/secretScan.js').scanPush(o);
