@@ -608,9 +608,9 @@ export function stateData(ctx) {
     // LG-1: a ceiling (memory, maxConcurrent, gate slots) that held work back in K of the last N rounds, as one short
     // line for the status line with the command that changes it (lib/limitHint.js), or null.
     const limitHint = limitHintNow(mtime);
-    // JAM-9c: the stuck sweep's watchdog on the pulse (lib/stuckPiggyback.js boardLine over <dataFolder>/stuck-sweep.json),
-    // "Pulse stopped: the pulse has not run for 2 h; ..." for the status line, or null. One small file read per state;
-    // its age text is in the key, so the line follows the clock and goes away on the next full sweep.
+    // JAM-9c, PULSE-SELF-1: a rescue or away loop somebody started that has stopped (lib/stuckPiggyback.js boardLine),
+    // "Pulse stopped: the rescue loop has not run for 2 h; ..." for the status line, or null. At most three small file
+    // reads per state; its age text is in the key, so the line follows the clock and goes away when the loop ticks or ends.
     const stuckPulse = PB.boardLine(ctx.FOLDER, { cfg: fresh });
     const baseKey = JSON.stringify([baseHealth, pushBatch, checks, checksPanel, checksMarker, limitHint, stuckPulse]);
     // Is a `ravenseat wait` listening (its heartbeat is fresh)? Read every time, so the line flips without a queue change.
@@ -773,7 +773,7 @@ export function stateData(ctx) {
       baseHealth,
       // LG-1: a ceiling that held work back in K of the last N rounds, with the command (null = none); the status line.
       limitHint,
-      // JAM-9c: the stuck sweep's pulse watchdog (null = the pulse runs, or no full sweep has run yet); the status line.
+      // JAM-9c: a started rescue or away loop that has stopped (null = none was started, or it runs or has ended); the status line.
       stuckPulse,
       sweep: require('../../lib/queueSweep.js').sweepFindings(queue, { blockerParts: () => [] }).filter((f) => f.kind === 'dependency-cycle' || f.kind === 'dead-dependency'),
       // The push batch (lib/pushBatch.js boardBatch): "4 of 10 tasks, NOT YET"; null without a remote ref.
