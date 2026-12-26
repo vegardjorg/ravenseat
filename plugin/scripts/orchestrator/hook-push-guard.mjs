@@ -504,28 +504,40 @@ function proofOn(k) {
  * many to show get no code, so no yes covers one the owner was not shown. No `chat` (a subagent), or anything unread: the
  * question.
  */
-function answeredSecret(cwd, question, result, source, chat, readGit) {
+function answeredSecret(cwd, k, question, result, source, chat, readGit) {
   if (!question || !chat) return question;
   try {
     const tip = readGit(cwd, ['rev-parse', '-q', '--verify', `${source}^{commit}`]);
     if (!tip) return question;
     const SS = require('./lib/secretScan.js');
+    const PB = require('./lib/pushBatch.js');
     const found = SS.holdFound(result);
     if (found === null) {
       chat.held?.({ code: null, found: null, named: null, answered: false });
       return question;
     }
     const code = SS.holdCode(result, tip);
-    const yes = require('./lib/pushBatch.js').secretYesCheck({ transcript: chat.transcript ?? null, code, reading: chat.reading ?? null });
+    const yes = PB.secretYesCheck({ transcript: chat.transcript ?? null, code, reading: chat.reading ?? null });
     if (!yes.ok) {
       chat.held?.({ code, found, named: yes.named, answered: yes.answered, waiting: yes.waiting === true });
       return question;
     }
+    // PUSH-AUTO-SECRET-1: in push mode per-merge the accepted yes is kept, so the background push can read it. Only the
+    // yes to the push that one makes: the base branch, on its remote named on the line (chat.autoPush). The answers kept
+    // before this run are gone already (decideShell).
+    if (chat.autoPush && PB.recordSecretYes({ cfg: k, folderOf: chat.folderOf, result, tip }))
+      chat.kept?.('The answer is kept for the background push until the next git push command in this chat; if the owner takes it back, run the same push without the reading, which removes it.');
     chat.passed?.(`The secret check held commit ${tip.slice(0, 7)} (${code}), and this push goes on by the owner's own chat line after that hold: ${yes.said}. What it had found: ${found}.`, yes.named);
     return null;
   } catch {
     return question; // error-ignored: the yes could not be read, so the question stands (fail closed)
   }
+}
+
+/** Is the line a git push in any form the guard knows (a dry run, `-c alias.x=push`, inside a wrapper)? */
+function isPushLine(command, powershell) {
+  const SC = require('./lib/shellCommands.js');
+  return SC.looksLikePush(command) || SC.commandList(command, 0, { powershell }).commands.some((c) => SC.isGitPush(SC.gitInvocation(c.t, c.i0)));
 }
 
 /**
@@ -543,7 +555,7 @@ export function secretQuestion(cwd, k, branch = k.baseBranch, src = null, chat =
     // HOLE-1: the scan's own deadline (DEADLINE_MS) and never more than is left of the hook's budget.
     const result = (scan ?? SS.scanPush)({ cwd, remote: k.remote, branch, source, setup: k.secretScan, deadlineMs: Math.max(0, budgetLeft()) });
     if (result?.incomplete && budgetLeft() <= 0) spent('the secret scan');
-    return answeredSecret(cwd, SS.question(result), result, source, chat, readGit);
+    return answeredSecret(cwd, k, SS.question(result), result, source, chat, readGit);
   } catch {
     return null;
   }
@@ -828,7 +840,7 @@ function shellContext() {
  * GT-M1: the push guard's whole decision path, in the hook's order, with no output and no exit: what the stdin handler
  * below answers, and what the tests call (guardsUnparsedFlow.test.ts), so a change to the order or the rules here is
  * what the tests see. `p` is the payload in the core's names (HK.read). The order:
- *   away-mode files -> the orchestrator's shell rule (main session) -> a broken config -> secret reads (guarded) ->
+ *   the kept secret answers (removed on a push line) -> away-mode files -> the orchestrator's shell rule (main session) -> a broken config -> secret reads (guarded) ->
  *   a track's heavy run outside the machine queue -> the cheap no-hit exit -> gate evidence tamper (guarded) ->
  *   the main tree's control files (guarded) -> lib/pushGuard.js assess -> approvals and away mode (lib/approvalAsk.js).
  * Returns { decision, reason, rule, guard, pkg, note, guarded }: decision null is no answer (the hook's quiet exit, or a
@@ -860,6 +872,11 @@ export function decideShell(p, ctx = {}) {
   const quiet = (extra = {}) => ({ decision: null, note, guarded, ...extra });
   const tool = typeof p.tool?.name === 'string' ? p.tool.name : null;
   const cwd = typeof p.cwd === 'string' && p.cwd ? p.cwd : process.cwd();
+  // PUSH-AUTO-SECRET-1: a push line of the main session removes every kept secret answer before anything is assessed, since
+  // the owner may have taken it back; answeredSecret writes it again when this run accepts the yes. So a kept answer
+  // stands only while the newest guard run on a push accepted it, whatever way out that run takes.
+  if (!agentGuard.subagent && k.push?.mode === 'per-merge' && isPushLine(command, tool === 'PowerShell') && !require('./lib/pushBatch.js').dropSecretYes({ folderOf: () => c.dataFolder() }))
+    note = 'The answer kept for the background push could not be removed, so it may still push: tell the owner.';
   // Away mode's own record (AUTO-2 r3, lib/awayMode.js shellWritesFile): away.json and queued-asks.json bind the owner's
   // answers to the exact lines, so no session (main or agent) writes them from the shell; `ravenseat away` does.
   const awayFile = require('./lib/awayMode.js').shellWritesFile(command);
@@ -1041,11 +1058,15 @@ export function decideShell(p, ctx = {}) {
   const named = [];
   const secretsHeld = [];
   const secretsPassed = new Set();
-  const secretChat = () =>
+  let answerKept = null;
+  const secretChat = (autoPush = false) =>
     mainSession
       ? {
           transcript: p.transcript,
           reading,
+          autoPush,
+          kept: (line) => (answerKept = line),
+          folderOf: () => c.dataFolder(),
           held: (s) => {
             if (!secretsHeld.some((x) => x.code === s.code)) secretsHeld.push(s);
           },
@@ -1131,7 +1152,7 @@ export function decideShell(p, ctx = {}) {
     tagWord: mainSession ? (tag, sha) => chatYes('tag', tag, sha, `a push of tag ${tag} needs your word, and the use of your answer could not be recorded`) : undefined,
     // Q-U2 (push.otherBranches, "ask" by default): the main session's plain push of another branch asks; "deny" denies.
     otherBranches: k.push?.otherBranches === 'deny' ? 'deny' : 'ask',
-    secretQuestion: (src) => Q.secretQuestion(cwd, k, k.baseBranch, src, secretChat()),
+    secretQuestion: (src, remote) => Q.secretQuestion(cwd, k, k.baseBranch, src, secretChat(remote === (k.remote || 'origin'))),
     controlsQuestion: () => Q.controlsQuestion(cwd, k),
     trackingDeny: (name, src, remote) => Q.trackingDeny(cwd, k, name, src, remote),
     mainSession,
@@ -1199,6 +1220,7 @@ export function decideShell(p, ctx = {}) {
     }
   }
   if (secretsPassed.size && !refused && (!answer || answer.decision === 'allow')) note = [note, ...secretsPassed].filter(Boolean).join(' ');
+  if (answerKept) note = [note, answerKept].filter(Boolean).join(' '); // also when something else holds the push: the answer is kept either way
   if (!answer) return quiet();
   // PUSH-WORD-HOLD-1: what the held line says instead of "wait for the word" (lib/noDialog.js held). An owner message
   // still in the input queue is for this session to read, never a question or a dialog for the owner, whatever

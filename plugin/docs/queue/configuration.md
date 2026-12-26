@@ -203,7 +203,10 @@ Standard, Save tokens or Highest quality, and a row per task type under Adjust.
 **What still holds a push in `per-merge`** (the merges and the other tasks go on, and the push is tried again after the
 next merge):
 - a red base, a red full gate run or a red CI on what was pushed;
-- a secret, a private file or a git setting the push guard stops, or a merge hold;
+- a secret, a private file or a git setting the push guard stops, or a merge hold. For a false alarm on a secret, the
+  held line says how your answer in the chat is recorded; it counts for that commit and those findings only, until the
+  session's next `git push` command without it. If you take it back, the session runs the held line's command again,
+  which removes it (a push already sent stays sent);
 - commits on the base that the queue did not make: they go along with the next merge that passes its gate. Push them by
   hand only when the base gate is off (`baseGate.enabled` `false`), since no merge can take them along then;
 - the remote refuses it, for example a protected branch, or its history was rewritten: the remote's own message is shown;

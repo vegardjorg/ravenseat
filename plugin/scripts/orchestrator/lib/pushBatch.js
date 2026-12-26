@@ -1445,6 +1445,90 @@ function secretYesCheck({ transcript = null, code, reading = null, now = Date.no
   }
 }
 
+// ---- PUSH-AUTO-SECRET-1: the accepted yes, kept for the background push of push mode per-merge -----------------------
+//
+// Why: the background push (cli/autoPush.mjs) has no chat to read, so a finding the owner had called a false alarm held it
+// for good. The push guard writes one file per answered hold, only after secretYesCheck said ok, into owner-said-spent/,
+// where neither a track nor the main session may write (approval/spend.js ownerRecordWriteFinding). It is named by the hold
+// code and holds the code, the tip and the findings as shown, never a value or the owner's words. A new commit or another
+// finding is another code, so it is asked again. The guard removes every such file at the start of each push
+// line of the main session (dropSecretYes) and writes it again only when that run accepts the yes, so an answer the owner
+// took back is gone after the next push line, for example the dry run without the reading.
+
+/** What a yes to this scan of `tip` stands for; null for a clean or unfinished scan and for too many findings to show. */
+function secretYesOf(result, tip) {
+  const SS = require('./secretScan.js');
+  if (!isObject(result) || result.incomplete || !Array.isArray(result.hits) || !result.hits.length) return null;
+  if (typeof tip !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(tip)) return null;
+  const found = SS.holdFound(result);
+  return found === null ? null : { code: SS.holdCode(result, tip), tip, found };
+}
+
+const secretYesFile = (folder, code) => require('node:path').join(folder, CHAT_WORD_MARK_DIR, `${code.replace(' ', '-')}.json`);
+
+/** Records a yes secretYesCheck accepted (the push guard only). True when written; the push the yes was for never waits on it. */
+function recordSecretYes({ cfg, folderOf, result, tip, now = Date.now() }) {
+  try {
+    const yes = pushSetup(cfg).mode === 'per-merge' ? secretYesOf(result, tip) : null;
+    const folder = yes && folderOf?.();
+    if (!folder) return false;
+    const file = secretYesFile(folder, yes.code);
+    require('node:fs').mkdirSync(require('node:path').dirname(file), { recursive: true });
+    require('node:fs').writeFileSync(file, `${JSON.stringify({ ...yes, at: new Date(now).toISOString() }, null, 2)}\n`);
+    return true;
+  } catch {
+    return false; // error-ignored: no record, so the background push stays held
+  }
+}
+
+/**
+ * Takes back every recorded yes (the push guard only, before it assesses a push line). A file that cannot be removed is
+ * emptied, which reads as no yes. False when that failed too, or the folder cannot be read.
+ */
+function dropSecretYes({ folderOf, fsImpl = require('node:fs') }) {
+  const drop = (file) => {
+    try {
+      fsImpl.rmSync(file, { force: true });
+      return true;
+    } catch {
+      // error-ignored: emptied instead
+    }
+    try {
+      fsImpl.writeFileSync(file, '');
+      return true;
+    } catch {
+      return false; // error-ignored: the caller says it
+    }
+  };
+  try {
+    const dir = require('node:path').join(folderOf(), CHAT_WORD_MARK_DIR);
+    const files = fsImpl.readdirSync(dir).filter((n) => /^secret-[0-9a-f]{12}\.json$/.test(n)).map((n) => require('node:path').join(dir, n));
+    return files.map(drop).every(Boolean);
+  } catch (e) {
+    return e?.code === 'ENOENT'; // error-ignored: no folder, so no answer is kept; else the caller says it
+  }
+}
+
+/** The recorded yes to hold `code` on `tip`, or null: none, one that cannot be read, or one for something else. */
+function readSecretYes({ folder, code, tip }) {
+  try {
+    if (!SECRET_CODE_ITEM.test(code)) return null;
+    const yes = require('./stateFile.js').parseJson(require('node:fs').readFileSync(secretYesFile(folder, code), 'utf8'));
+    return isObject(yes) && yes.code === code && yes.tip === tip ? yes : null;
+  } catch {
+    return null; // error-ignored: no yes, so the push stays held (fail closed)
+  }
+}
+
+/**
+ * Has the owner answered exactly this scan result on exactly this tip? The code is made from the findings in a fixed
+ * order (lib/secretScan.js holdCode), so it alone says they are the same; `found` is text in the scanner's own order.
+ */
+function secretYesRecorded({ folder, result, tip }) {
+  const want = secretYesOf(result, tip);
+  return want !== null && readSecretYes({ folder, code: want.code, tip }) !== null;
+}
+
 // ---- PUSH-WORD-ONLY-1: only the owner's "push" starts a push, the batch/ CI proof push included -------------------
 //
 // Why (owner 17.12, "No push. Only push on push. Dont recommend push."): the owner answered "As recommend" to a message
@@ -1970,6 +2054,10 @@ module.exports = {
   pushReadingWay,
   SECRET_SLOT,
   secretYesCheck,
+  recordSecretYes,
+  dropSecretYes,
+  readSecretYes,
+  secretYesRecorded,
   chatWordDecision,
   chatWordNext,
   chatWordLine,

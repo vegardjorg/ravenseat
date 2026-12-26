@@ -14,8 +14,11 @@ Part of the `parallel-wave` skill. Read it when reprioritising, before a push, a
 ## Push check
 
 - **Mode `per-merge`:** nothing below is yours to run. The code pushes the base after each merge and prints a held push
-  with its reason. Never push, ask or wait for a word; go on with the queue. What holds a push:
-  `docs/queue/configuration.md`, "The three push modes". The rest of this section is for `owner` and `threshold`.
+  with its reason. Never push, ask or wait for a word; go on with the queue. One exception: a push held on a possible
+  secret names a `git push --dry-run` line. Run it (it sends nothing), show the owner the findings, and run it again
+  with their answer as the guard says. If they take the answer back, run it at once without the reading: every
+  `git push` command removes the kept answer unless it carries it. What holds a push: `docs/queue/configuration.md`,
+  "The three push modes". The rest of this section is for `owner` and `threshold`.
 - **Push check** before every push: `ravenseat push-check`. Exit 0: push (when the owner has said "push", or in push
   mode `threshold` when the verdict line says READY or LARGE; BLOCKED = never push, NOT YET = keep collecting). Exit 2
   (mode threshold): external commits: ask the owner (take everything / push only the queue's part when a safe cut

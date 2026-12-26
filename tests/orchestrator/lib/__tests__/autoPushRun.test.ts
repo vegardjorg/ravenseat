@@ -22,11 +22,12 @@ import { GATE, ORCH, project, registerTempCleanup, temporary } from '../../__tes
 import { copyRepoWithOrigin } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnv, cleanEnvNoGit, runNode } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
-import { externalAhead, localStops, pulseAutoPush, readStatus, runAutoPush, SHARE, shareDetail, statusLineOf, triggerAutoPush, WAITS } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
+import { blockLifted, externalAhead, localStops, pulseAutoPush, readStatus, runAutoPush, SHARE, shareDetail, statusLineOf, triggerAutoPush, WAITS } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLock.js') as any;
 const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js') as any;
+const PB = require('../../../../plugin/scripts/orchestrator/lib/pushBatch.js') as any;
 
 registerTempCleanup();
 
@@ -228,6 +229,37 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan, ciWatch: () => false });
     expect(r.last).toMatchObject({ status: 'blocked', reason: 'secret-found' });
     expect(p.remoteHead()).toBe(before);
+  }, 60_000);
+
+  it('PUSH-AUTO-SECRET-1: the recorded yes lifts the secret hold for the pulse and the worker pushes; a new merge is held and asked again', () => {
+    const p = setup();
+    p.commit();
+    const result = { hits: [{ file: 'f1.txt', line: 1, rule: 'fake-key' }], scanner: 'built-in' };
+    const run = () => runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: () => result, ciWatch: () => false }).last;
+    const lifted = () => blockLifted({ cfg: p.cfg, folder: p.folder, root: p.repo, state: readStatus(p.folder) });
+    const before = p.remoteHead();
+    expect(run()).toMatchObject({ status: 'blocked', reason: 'secret-found' });
+    expect(lifted()).toBe(false);
+    // Nor is a code that is a path to a file with the right tip in it.
+    fs.mkdirSync(path.join(p.folder, PB.CHAT_WORD_MARK_DIR), { recursive: true });
+    fs.writeFileSync(path.join(p.folder, 'x.json'), JSON.stringify({ code: '../x', tip: p.head() }));
+    expect(blockLifted({ cfg: p.cfg, folder: p.folder, root: p.repo, state: { ...readStatus(p.folder), secret_code: '../x' } })).toBe(false);
+    // The code alone in the state (any session can write that file) is no yes.
+    expect(run()).toMatchObject({ status: 'blocked', reason: 'secret-found' });
+    expect(p.remoteHead()).toBe(before);
+    const yesTip = p.head();
+    expect(PB.recordSecretYes({ cfg: p.cfg, folderOf: () => p.folder, result, tip: yesTip })).toBe(true);
+    expect(lifted()).toBe(true);
+    // A merge before the push: another tip, so the yes no longer counts, for the pulse or the worker.
+    const next = p.commit();
+    expect(lifted()).toBe(false);
+    expect(run()).toMatchObject({ status: 'blocked', reason: 'secret-found', sha: next });
+    expect(lifted()).toBe(false);
+    expect(p.remoteHead()).toBe(before);
+    PB.recordSecretYes({ cfg: p.cfg, folderOf: () => p.folder, result, tip: next });
+    expect(lifted()).toBe(true);
+    expect(run()).toMatchObject({ status: 'ok', sha: next });
+    expect(p.remoteHead()).toBe(next);
   }, 60_000);
 
   /** The base health as the merges leave it: one verdict per [tip, status], the newest last. */

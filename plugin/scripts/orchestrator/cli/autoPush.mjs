@@ -178,10 +178,11 @@ export function triggerAutoPush({ cfg, folder, root, spawnImpl = spawn, env = pr
 /** The state reason of a per-merge push that waits on push-check's own verdict (CI red, the full gate, the pre-push run). */
 export const WAITS = 'push-check-blocked';
 /**
- * Block reasons the pulse retries once their cause is gone (a secret, a rejected or an unsafe push need a hand).
- * remote-ahead: only an older version left it as a block; the worker syncs now.
+ * Block reasons the pulse retries once their cause is gone (a rejected or an unsafe push needs a hand).
+ * remote-ahead: only an older version left it as a block; the worker syncs now. secret-found: only once the owner's yes to
+ * exactly that hold is recorded (blockLifted).
  */
-const LIFTABLE = new Set(['merge-hold', 'base-red', 'remote-ahead', WAITS]);
+const LIFTABLE = new Set(['merge-hold', 'base-red', 'remote-ahead', 'secret-found', WAITS]);
 
 /** A git reader for lib/gateEvidence.js pushProof: stdout, or null on a failure. */
 const gitReader = (root) => (args) => {
@@ -497,6 +498,7 @@ function readInputs({ root, folder, cfg, base, remote, head, scan, io }) {
     if (shared) return { ...pre, early: { push: false, reason: SHARE, text: `push per merge held: ${shared} Nothing was pushed.` } };
   }
   let secretHits = 0;
+  let secret = null;
   if (cfg.secretScan?.enabled !== false && (remoteSha || first)) {
     let r;
     try {
@@ -506,8 +508,13 @@ function readInputs({ root, folder, cfg, base, remote, head, scan, io }) {
       return { ...pre, scanError: cleanError(`the secret scan failed: ${String(e?.message ?? e)}`) };
     }
     secretHits = r?.incomplete ? null : (r?.hits ?? null);
+    if (Array.isArray(secretHits) && secretHits.length) {
+      // PUSH-AUTO-SECRET-1: only the owner's recorded yes to exactly these findings on exactly this tip lets them go out.
+      if (require('../lib/pushBatch.js').secretYesRecorded({ folder, result: r, tip: head })) secretHits = 0;
+      else secret = AP.secretHeld({ result: r, tip: head, remote, base });
+    }
   }
-  return { ...pre, behind, ahead, external, externalWhy, secretHits, remoteSha };
+  return { ...pre, behind, ahead, external, externalWhy, secretHits, secret, remoteSha };
 }
 
 const defaultScan = (o) => require('../lib/secretScan.js').scanPush(o);
@@ -579,6 +586,7 @@ function pushRound({ root, folder, cfg, base, remote, scan, now, io, tries = 1 }
     const next = !task.id ? `no task could be added (${task.error}): ${byHand}` : task.closed ? `task ${task.id} is ${task.closed}: ${byHand}` : `task ${task.id} resolves it`;
     return blocked('sync-conflict', `${remote}/${base} moved and conflicts with ${base} in ${some}; ${next}`);
   }
+  if (d.reason === 'secret-found' && x.secret) return save({ status: 'blocked', reason: d.reason, error: x.secret.text, secret_code: x.secret.code });
   // Nothing to push is a pushed state; every other no is a block with its reason (push-check and the board say it).
   if (!d.push) return d.reason === 'nothing-to-push' ? pushed(d.reason) : blocked(d.reason, d.text);
   const passedOn = prev.sync_gate?.gates === gatesKey(cfg) ? prev.sync_gate.sha : null;
@@ -720,11 +728,15 @@ export function pulseAutoPush({ mode, state, lockBusy: busy = false, lifted = fa
   return { retry: state.status === 'ok' && pending, line: null };
 }
 
-/** Is the cause of a liftable block gone? The same localStops the worker reads; false on any doubt. */
-function blockLifted({ cfg, folder, root, state }) {
+/**
+ * Is the cause of a liftable block gone? The same localStops the worker reads; false on any doubt. A secret hold also needs
+ * the recorded yes to its code on this tip; the code in the state only starts a retry, the worker scans and checks again.
+ */
+export function blockLifted({ cfg, folder, root, state }) {
   if (state?.status !== 'blocked' || !LIFTABLE.has(state.reason)) return false;
   const head = shaOf(root, `refs/heads/${cfg.baseBranch}`);
   if (!head) return false;
+  if (state.reason === 'secret-found' && !require('../lib/pushBatch.js').readSecretYes({ folder, code: state.secret_code, tip: head })) return false;
   return localStops({ cfg, folder, head, root }).stop === null;
 }
 

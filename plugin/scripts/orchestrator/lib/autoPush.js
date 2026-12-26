@@ -8,6 +8,7 @@
 //
 //   shouldAutoPush  may the background push run now? { push, reason, text }; every no has its own reason
 //   heldExternal    the commits the queue did not merge that no gated merge on top takes along: they hold the push
+//   secretHeld      the text and the hold code of a push held on possible secrets
 //   coalescePlan    one push at a time: take the lock, leave a pending tip for the running push, run one more round
 //                   (at most MAX_ROUNDS), or stop
 //   backoffDue      after a failure: a wait that doubles per failure in a row, up to MAX_BACKOFF_MS; never a permanent stop
@@ -67,8 +68,8 @@ const TEXTS = Object.freeze({
 
 /** Reasons that hold the push for a later merge or a push by hand (never a stop for the queue: merges go on; owner 18.12). */
 const HELD = new Set(['external-commits', 'external-unknown']);
-/** Blocks whose own text (state.error) says more than TEXTS: the remote's message, the conflict and its task. */
-const OWN_TEXT = new Set(['rejected', 'sync-conflict', 'sync-gate']);
+/** Blocks whose own text (state.error) says more than TEXTS: the remote's message, the conflict and its task, the findings. */
+const OWN_TEXT = new Set(['rejected', 'sync-conflict', 'sync-gate', 'secret-found']);
 
 const count = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
 const no = (reason) => ({ push: false, reason, text: TEXTS[reason] });
@@ -112,6 +113,23 @@ function heldExternal(commits, health, cfg = null) {
 function hitCount(v) {
   if (Array.isArray(v)) return v.length;
   return count(v);
+}
+
+/**
+ * A push held on possible secrets: the first findings (file, line, rule, commit, never the value), their hold code and how
+ * the owner's answer gets recorded. This text is no hold the owner can answer: only the push guard's own deny is, so it
+ * names a dry run, which the guard judges as a push and which sends nothing.
+ * @returns {{ text: string, code: string|null }} code null: too many to show, so no answer can pass them
+ */
+function secretHeld({ result, tip, remote, base }) {
+  const SS = require('./secretScan.js');
+  const code = SS.holdFound(result) === null ? null : SS.holdCode(result, tip);
+  const more = result.hits.length > 5 ? ` and ${result.hits.length - 5} more` : '';
+  const what = `${TEXTS['secret-found']}: ${result.hits.slice(0, 5).map(SS.hitText).join(', ')}${more}`;
+  const next = code
+    ? `If it may be a false alarm (${code}), run git push --dry-run ${remote} ${base}: the push guard holds it, shows every finding and takes the owner's answer in the chat (the one push step that is yours in this mode); the next pulse then pushes if its own scan finds the same`
+    : 'More than can be shown, so no answer can pass them: fix them first';
+  return { text: `${what}. ${next}`, code };
 }
 
 /** Is a merge hold on: true, or a non-empty list of hold ids (lib/pushBatch.js openMergeHolds)? */
@@ -347,6 +365,7 @@ module.exports = {
   HELD,
   externalText,
   heldExternal,
+  secretHeld,
   shouldAutoPush,
   coalescePlan,
   backoffDue,

@@ -286,6 +286,95 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
     expect(on([HEAD, REMOTE])).toMatchObject({ last: { status: 'ok' }, pushed: true });
   });
 
+  describe('PUSH-AUTO-SECRET-1: a finding goes out only on the recorded yes to exactly that hold', () => {
+    const PB = require('../../../../plugin/scripts/orchestrator/lib/pushBatch.js');
+    const SS = require('../../../../plugin/scripts/orchestrator/lib/secretScan.js');
+    type Result = { hits: { file: string; line: number; rule: string; commit: string }[]; scanner: string; incomplete?: string };
+    const hit = (file: string) => ({ file, line: 2, rule: 'generic-secret', commit: 'aaaaaaa' });
+    const FOUND: Result = { hits: [hit('src/a.ts')], scanner: 'built-in' };
+    const fileOf = (folder: string, result: Result, tip = HEAD) => path.join(folder, PB.CHAT_WORD_MARK_DIR, `${SS.holdCode(result, tip).replace(' ', '-')}.json`);
+    const record = (folder: string, result: Result, tip = HEAD) => PB.recordSecretYes({ cfg: CFG, folderOf: () => folder, result, tip });
+    /** A file the guard would not write, at the name the worker looks for. */
+    const forge = (folder: string, result: Result, text: string) => {
+      fs.mkdirSync(path.join(folder, PB.CHAT_WORD_MARK_DIR), { recursive: true });
+      fs.writeFileSync(fileOf(folder, result), text);
+    };
+    const go = (folder: string, result: Result) => {
+      const g = fakeGit();
+      const { last } = runAutoPush({ root: '/repo', folder, cfg: CFG, scan: () => result, ciWatch: () => false, io: { git: g.git, stops: open, external: () => ({ held: 0 }), surface: () => null } });
+      return { last, pushed: g.ran('push') };
+    };
+
+    it('the recorded yes to these findings on this tip: pushed; the record holds the code, the tip and the findings only', () => {
+      const folder = folderOf();
+      expect(go(folder, FOUND)).toMatchObject({ last: { status: 'blocked', reason: 'secret-found' }, pushed: false });
+      expect(record(folder, FOUND)).toBe(true);
+      expect(JSON.parse(fs.readFileSync(fileOf(folder, FOUND), 'utf8'))).toEqual({ code: SS.holdCode(FOUND, HEAD), tip: HEAD, found: 'src/a.ts:2 (generic-secret) in aaaaaaa', at: expect.any(String) });
+      expect(go(folder, FOUND)).toMatchObject({ last: { status: 'ok', sha: HEAD }, pushed: true });
+    });
+
+    it('r2 M1: the same findings in another order are the same answer', () => {
+      const folder = folderOf();
+      const two = [hit('src/a.ts'), hit('src/b.ts')];
+      expect(record(folder, { ...FOUND, hits: two })).toBe(true);
+      expect(go(folder, { ...FOUND, hits: [...two].reverse() })).toMatchObject({ last: { status: 'ok', sha: HEAD }, pushed: true });
+    });
+
+    it('acceptance 1: no record, an unreadable or non-matching one, another finding or tip, too many findings, an unfinished scan: held', () => {
+      const code = SS.holdCode(FOUND, HEAD);
+      const found = SS.holdFound(FOUND);
+      const many: Result = { ...FOUND, hits: Array.from({ length: 400 }, (_, i) => hit(`src/part${i}.ts`)) };
+      const unfinished: Result = { ...FOUND, incomplete: 'the scan took too long' };
+      const cases: [string, Result, (folder: string) => void][] = [
+        ['no record', FOUND, () => undefined],
+        ['cut off', FOUND, (f) => forge(f, FOUND, '{"code":')],
+        ['no object', FOUND, (f) => forge(f, FOUND, 'null')],
+        ['a folder in its place', FOUND, (f) => fs.mkdirSync(fileOf(f, FOUND), { recursive: true })],
+        ['another code in it', FOUND, (f) => forge(f, FOUND, JSON.stringify({ code: 'secret 000000000000', tip: HEAD, found }))],
+        ['another tip in it', FOUND, (f) => forge(f, FOUND, JSON.stringify({ code, tip: REMOTE, found }))],
+        ['a yes to another tip', FOUND, (f) => void record(f, FOUND, REMOTE)],
+        ['one more finding', { ...FOUND, hits: [hit('src/a.ts'), hit('src/b.ts')] }, (f) => void record(f, FOUND)],
+        ['another line', { ...FOUND, hits: [{ ...hit('src/a.ts'), line: 3 }] }, (f) => void record(f, FOUND)],
+        ['too many to show', many, (f) => forge(f, many, JSON.stringify({ code: SS.holdCode(many, HEAD), tip: HEAD, found: null }))],
+        ['unfinished', unfinished, (f) => forge(f, unfinished, JSON.stringify({ code: SS.holdCode(unfinished, HEAD), tip: HEAD, found: SS.holdFound(unfinished) }))],
+        ['a code in the public state', FOUND, (f) => fs.writeFileSync(path.join(f, AP.STATUS_FILE), JSON.stringify({ status: 'blocked', reason: 'secret-found', sha: HEAD, secret_code: code, tip: HEAD, found }))],
+      ];
+      for (const [what, result, before] of cases) {
+        const folder = folderOf();
+        before(folder);
+        const r = go(folder, result);
+        expect(r.pushed, what).toBe(false);
+        expect(r.last, what).toMatchObject({ status: 'blocked', reason: what === 'unfinished' ? 'secret-scan-missing' : 'secret-found' });
+      }
+      // Nothing to answer, so nothing is recorded; nor in the modes with no background push.
+      const folder = folderOf();
+      for (const r of [many, unfinished, { ...FOUND, hits: [] }]) expect(record(folder, r)).toBe(false);
+      for (const mode of ['owner', 'threshold']) expect(PB.recordSecretYes({ cfg: { push: { mode } }, folderOf: () => folder, result: FOUND, tip: HEAD })).toBe(false);
+      expect(fs.readdirSync(folder)).toEqual([]);
+    });
+
+    it('a secret_code that is no code (any session can write the state) reads no file, also when one is there', () => {
+      const folder = folderOf();
+      record(folder, FOUND); // the folder a ../ starts from
+      fs.writeFileSync(path.join(folder, 'x.json'), JSON.stringify({ code: '../x', tip: HEAD, found: SS.holdFound(FOUND) }));
+      for (const code of ['../x', '', undefined, null, 12, ['../x'], `${SS.holdCode(FOUND, HEAD)}/../../x`]) expect(PB.readSecretYes({ folder, code, tip: HEAD }), String(code)).toBeNull();
+      expect(PB.readSecretYes({ folder, code: SS.holdCode(FOUND, HEAD), tip: HEAD })).not.toBeNull();
+    });
+
+    it('the hold names the findings, the code and the way to answer; too many to show gives no code', () => {
+      const folder = folderOf();
+      go(folder, { ...FOUND, hits: Array.from({ length: 7 }, (_, i) => hit(`src/p${i}.ts`)) });
+      const line = AP.statusLine(readStatus(folder));
+      expect(line).toMatch(/^Push: blocked: secret found: src\/p0\.ts:2 \(generic-secret\) in aaaaaaa, .*src\/p4\.ts:2 .* and 2 more\. If it may be a false alarm \(secret [0-9a-f]{12}\), run git push --dry-run origin main: /);
+      expect(line).toContain('the one push step that is yours in this mode');
+      expect(line).toMatch(/pushes if its own scan finds the same$/);
+      expect(line).not.toContain('src/p5.ts');
+      const many = AP.secretHeld({ result: { hits: Array.from({ length: 400 }, (_, i) => hit(`src/part${i}.ts`)) }, tip: HEAD, remote: 'origin', base: 'main' });
+      expect(many.code).toBeNull();
+      expect(many.text).not.toMatch(/secret [0-9a-f]{12}|git push/);
+    });
+  });
+
   it('acceptance 2: a git surface stop before the fetch runs no fetch and no push', () => {
     const g = fakeGit();
     const folder = folderOf();
