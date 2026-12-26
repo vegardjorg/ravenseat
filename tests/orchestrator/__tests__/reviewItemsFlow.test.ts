@@ -1606,6 +1606,13 @@ describe('resume --reason fix with open review items and no findings file', () =
     fs.writeFileSync(file, JSON.stringify(closed));
     expect(p.run(['review-item', 'A']).error).toContain('withdrew A.fixcap0');
     expect(queue().question ?? {}).toEqual({});
+    // Fix round 2 (reviewer-security#2:M1): the id is spent, so the next question of the round gets another one.
+    expect(queue().tasks[0].withdrawn_questions).toEqual(['A.fixcap0']);
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(open), question: {}, tasks: [{ ...JSON.parse(open).tasks[0], waiting_on: [], blocks: [], withdrawn_questions: ['A.fixcap0'] }] }));
+    // Printed for the owner (reviewer-security#2:L1): the orchestrator's own --reject no longer takes it away.
+    expect(p.run(['review-item', 'A']).out).toContain('OWNER QUESTION A.fixcap0.2');
+    expect(p.run(['review-item', 'A', 'M1', '--reject', 'false-positive', '--note', 'the check is right as it is']).code).toBe(0);
+    expect(Object.keys(queue().question)).toEqual(['A.fixcap0.2']);
     fs.writeFileSync(file, open);
     const close = p.run(['review-item', 'A', 'M1', '--reject', 'false-positive', '--note', 'the check is right as it is', '--json']);
     expect(close.code, close.all).toBe(0);

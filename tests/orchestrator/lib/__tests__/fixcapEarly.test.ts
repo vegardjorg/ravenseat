@@ -7,13 +7,14 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { capQuestionFromStop, startCapCheck } from '../../../../plugin/scripts/orchestrator/hook-time.mjs';
-import { chosenReviewersDone } from '../../../../plugin/scripts/orchestrator/cli/reviewItem.mjs';
+import { chosenReviewersDone, itemsAfterReview } from '../../../../plugin/scripts/orchestrator/cli/reviewItem.mjs';
 
 const require = createRequire(import.meta.url);
 const Q = require('../../../../plugin/scripts/orchestrator/lib/logic/questions.js');
 const M = require('../../../../plugin/scripts/orchestrator/lib/logic/monitor.js');
 const DC = require('../../../../plugin/scripts/orchestrator/lib/doneCheck.js');
 const ER = require('../../../../plugin/scripts/orchestrator/lib/errorRoute.js');
+const TF = require('../../../../plugin/scripts/orchestrator/lib/taskFields.js');
 const OC = require('../../../../plugin/scripts/orchestrator/lib/approval/ownerCall.js');
 
 type Any = Record<string, unknown>;
@@ -147,12 +148,110 @@ describe('capNotNeeded: the question goes away with the finding it asked about',
       }
   });
 
+  // Fix round 2 (reviewer-security#2:L1): a question printed for the owner went away with an orchestrator's --reject.
+  it('a question about a finding that was printed for the owner stays; one nobody has seen, or without a finding, does not', () => {
+    for (const [cls, cfg, shown, gone] of [
+      ['security-design', {}, 'T-1.fixcap0', false],
+      ['security-design', {}, null, true],
+      ['correctness', { maxFixRounds: 0, errorRoute: { mode: 'ask' } }, 'T-1.fixcap0', true],
+    ] as [string, Any, string | null, boolean][]) {
+      const o = task({ review_items: [finding(cls)] }) as Any;
+      const queue = queueOf(o);
+      DC.askCapQuestion(queue, o, capOf(o, { queue, cfg }), { early: true });
+      expect(DC.capQuestionSeen(queue, o, shown)).toBe(true);
+      expect((o.blocks as Any[])[0]).not.toHaveProperty('early');
+      expect(DC.capQuestionSeen(queue, o, shown), 'the second time nothing changes').toBe(false);
+      o.review_items = [finding(cls, { status: 'rejected' })];
+      expect(idle(o, queue), `${cls} shown=${shown}`).toBe(gone);
+    }
+  });
+
   it('an early question leaves a blocker of another kind open', () => {
     const o = task({ blocks: [{ code: 'gate-red', from: REVIEW_AT }] }) as Any;
     const queue = queueOf(o);
     DC.askCapQuestion(queue, o, capOf(o, { queue }), { early: true });
     expect(Object.keys(queue.question)).toEqual(['T-1.fixcap0']);
     expect(o.blocks).toEqual([{ code: 'gate-red', from: REVIEW_AT }]);
+  });
+});
+
+// Fix round 2 (reviewer-security#2:M1): the next question of the round got the id of the withdrawn one, so an owner line
+// that named the old question passed as an answer to the new one.
+describe('a withdrawn question id is never used again in the same round', () => {
+  const ALLOW = finding('security-design', { key: 'reviewer-security#1:M1', text: 'Lets the guard allow a push.', reviewer: 'reviewer-security' });
+  const ask = (queue: Any, o: Any, early = true, cfg: Any = {}) => {
+    const cap = DC.fixCap(o, queue, cfg, { causes: ER.resumeCauses(o) });
+    expect(DC.askCapQuestion(queue, o, cap, { early }).error).toEqual([]);
+    return cap.questionId as string;
+  };
+  const withdrawn = () => {
+    const o = task() as Any;
+    const queue = queueOf(o);
+    expect(ask(queue, o)).toBe('T-1.fixcap0');
+    expect(DC.withdrawRoundQuestions(queue, o)).toEqual(['T-1.fixcap0']);
+    o.review_items = [ALLOW];
+    return { o, queue };
+  };
+
+  it('the early question and resume both take the next id, every time', () => {
+    for (const early of [true, false]) {
+      const { o, queue } = withdrawn();
+      expect(capOf(o, { queue })).toMatchObject({ questionId: 'T-1.fixcap0.2' });
+      expect(ask(queue, o, early)).toBe('T-1.fixcap0.2');
+      expect(ask(queue, o, false), 'still open: the same question').toBe('T-1.fixcap0.2');
+      expect(Object.keys(queue.question)).toEqual(['T-1.fixcap0.2']);
+      DC.withdrawRoundQuestions(queue, o);
+      expect(ask(queue, o, early)).toBe('T-1.fixcap0.3');
+    }
+  });
+
+  it('a question about the cap alone, and the rule without causes, skip it too', () => {
+    const { o, queue } = withdrawn();
+    o.review_items = [finding('correctness')];
+    expect(ask(queue, o, true, { maxFixRounds: 0, errorRoute: { mode: 'ask' } })).toBe('T-1.fixcap0.2');
+    expect(DC.fixCap(o, queue, { maxFixRounds: 0 })).toMatchObject({ allowed: false, questionId: 'T-1.fixcap0.2' });
+  });
+
+  it('an owner line that named the withdrawn question is late for the new one', () => {
+    const line = { text: 'T-1.fixcap0: keep it', at: Date.parse('2026-12-26T01:48:50.000Z'), asked: 'T-1.fixcap0: keep the guard?' };
+    const late = (id: string) => OC.lateQuestions({ name: 'resolve', args: [id, '--choice', '1', '--by', 'owner'] }, line, () => ({ added_at: '2026-12-26T01:48:57.000Z' }));
+    const { o, queue } = withdrawn();
+    expect(late(ask(queue, o))).toEqual(['T-1.FIXCAP0.2']);
+  });
+
+  it('its answer allows the round, and lasts in the next one', () => {
+    const { o, queue } = withdrawn();
+    ask(queue, o);
+    expect(Q.resolve(queue, ['T-1.fixcap0.2'], { choice: '1', by: 'owner' }).error).toEqual([]);
+    expect(DC.fixCap(o, queue, {}, { causes: ER.resumeCauses(o) })).toMatchObject({ allowed: true, byOwner: true, questionId: 'T-1.fixcap0.2' });
+    o.resumed = [{ round: 1, reason: 'fix', time: '2026-12-26T01:59:00.000Z' }];
+    expect(DC.fixCap(o, queue, {}, { causes: ER.resumeCauses(o) })).toMatchObject({ allowed: true, carried: true, questionId: 'T-1.fixcap0.2' });
+  });
+
+  it('only the queue sets the record, never a new task or a track', () => {
+    expect(TF.queueOwned('track')).toContain('withdrawn_questions');
+    expect(TF.dropQueueOwned({ id: 'T-1', withdrawn_questions: [] })).toEqual(['withdrawn_questions']);
+  });
+});
+
+// Fix round 2 (reviewer#2:L1): the first look left out what a green delta review closes, so the hook registered the items
+// of a round that needs no owner and the pulse then took the reports for read.
+describe('itemsAfterReview: the items as registration will leave them', () => {
+  it('a design finding its own reviewer found fixed asks nothing, also when another reviewer has a code finding', () => {
+    const o = task({
+      review_at: '2026-12-26T02:43:00.000Z', resumed: [{ round: 1, reason: 'fix', time: '2026-12-26T02:00:00.000Z' }], review_rounds: [{ sha: SHA, round: 2 }],
+      review_items: [finding('security-design', { key: 'reviewer-security#1:M1', reviewer: 'reviewer-security' })],
+    });
+    const second = (type: string, M: number, items: Any[]) => report(type, { time: '2026-12-26T02:46:00.000Z', bound: { sha: SHA, round: 2 }, report: { counts: { H: 0, M, L: 0 }, items, note: null } });
+    const code = { code: 'M1', severity: 'M', mark: 'fix-round', class: 'correctness', file: 'lib/a.js', line: 1, text: 'The value is wrong.' };
+    const open = (security: number) => {
+      const reports = [second('reviewer', 1, [code]), second('reviewer-security', security, [])];
+      const items = itemsAfterReview(o, reports, []) as Any[];
+      return { keys: items.filter((x) => x.status === 'open').map((x) => x.key), cap: capOf({ ...o, review_items: items }, { reports }) };
+    };
+    expect(open(0)).toEqual({ keys: ['reviewer#2:M1'], cap: null });
+    expect(open(1)).toMatchObject({ keys: ['reviewer-security#1:M1', 'reviewer#2:M1'], cap: { questionId: 'T-1.fixcap1' } });
+    expect((o.review_items as Any[])[0].status, 'the task itself is not changed').toBe('open');
   });
 });
 
@@ -192,6 +291,24 @@ describe('an owner-question block opened by hand keeps its own hold', () => {
     expect(o.blocks).toEqual([{ ...HAND, registered: ['Q1', 'T-1.fixcap0'] }]);
     DC.withdrawRoundQuestions(queue, o);
     expect(o.blocks).toEqual([{ ...HAND, registered: ['Q1'] }]);
+  });
+
+  it('a block whose other question is already answered closes when the fix round question is withdrawn', () => {
+    const { o, queue } = held({}, { registered: ['Q1'] });
+    DC.askCapQuestion(queue, o, capOf(o, { queue }), { early: true });
+    Q.resolve(queue, ['Q1'], { answer: '10', by: 'owner' });
+    expect(openOf(o)).toHaveLength(1);
+    DC.withdrawRoundQuestions(queue, o);
+    expect(openOf(o)).toEqual([]);
+  });
+
+  it('an older open round question is not what the block waits for; a round block from before `registered` still is its own', () => {
+    for (const [note, registered] of [[HAND.note, []], ['fix-round plateau after round 1 (T-1.plateau1)', ['T-1.plateau1', 'T-1.fixcap0']]] as [string, string[]][]) {
+      const { o, queue } = held({ waiting_on: ['T-1.plateau1'] }, { note });
+      queue.question['T-1.plateau1'] = { type: 'question', text: 'T-1 (x): stuck?', source: 'fix-round plateau (T-1)' };
+      DC.askCapQuestion(queue, o, capOf(o, { queue }), { early: true });
+      expect(openOf(o), note).toMatchObject([{ note, registered }]);
+    }
   });
 
   it('a hold put on by hand over the early block stays when the question is withdrawn', () => {

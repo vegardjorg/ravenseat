@@ -30,7 +30,9 @@ the task's `waiting_on` and opens the blocker `owner-question`, prints `FIX-ROUN
 `merge` pass the 8 on). When the reviewers' findings already show that the next round needs you, the same question is
 registered as soon as the last chosen reviewer has reported, before `resume` (by the reviewer's stop hook, else by
 `ravenseat review-item <id>`, which prints it in full), so you answer once. It is withdrawn when `review-item` closes
-the findings it asks about, unless `resume` has asked it since. A blocker you opened yourself (`ravenseat block`) stays. `ravenseat resolve <id>.fixcap<N> --answer "…"` allows exactly one more round, and the answer is in
+the findings it asks about, unless `review-item` has printed it or `resume` has asked it: then your answer ends it. A
+withdrawn id is never used again: the next question of that round is `<id>.fixcap<N>.2`. A blocker you opened yourself
+(`ravenseat block`) before the question stays; one put over the question's own blocker closes with your answer. `ravenseat resolve <id>.fixcap<N> --answer "…"` allows exactly one more round, and the answer is in
 its brief; the next one asks again. A yes you already gave is enough: for a task in review with an open finding, a
 file you grant (`edit <id> --add-files … --by owner`) or your answer to a question that names the finding also allows
 exactly one more round, without this question and below `errorRoute.hardCap`. A granted file counts for code and CI

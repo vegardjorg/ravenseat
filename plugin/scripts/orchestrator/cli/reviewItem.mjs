@@ -387,6 +387,26 @@ export function registerBeforeReceive(o) {
   return { ...(review_items ? { review_items } : {}), ...(review_rounds ? { review_rounds } : {}) };
 }
 
+/** Closes on `o` what the green delta reviews close (greenCloses, namedDeltaCloses). `left`: withShortNames' names that closed nothing. */
+function closeByDelta(o, withReport, named, now) {
+  const closeAll = (list) => list.map((c) => RI.closeItem(o, c.key, { kind: 'fixed', ref: c.ref, note: c.note, now, by: 'ravenseat' }).item);
+  const green = closeAll(greenCloses(o, withReport));
+  const { reports, left } = withShortNames(o, named);
+  return { closed: [...green, ...closeAll(namedDeltaCloses(o, reports))].filter(Boolean).map((x) => ({ ...x })), left };
+}
+
+/**
+ * FIXCAP-EARLY-1: the task's items as registerReviewItems will leave them, with what a green delta review closes, so the
+ * early question is not judged on a finding that is about to close. The task is not changed. Pure.
+ * @param {object} o the task @param {object[]} reports @param {object[]} named deltaReports' answer
+ */
+export function itemsAfterReview(o, reports, named) {
+  const now = new Date().toISOString();
+  const x = { ...o, review_items: AU.itemsAfterRegistration(o, reports, { now }) };
+  if (RI.deltaCloseOn(CONFIG)) closeByDelta(x, reports.filter((r) => r.report), named, now);
+  return x.review_items;
+}
+
 /**
  * Records every finding in the reports as an item on the task (a key already there is left alone). Returns the items
  * added. Passive: the done step is where open items are named; only a HIGH that does not count as one is named here, on
@@ -415,14 +435,7 @@ export function registerReviewItems(id, reports) {
     // (no stop, no tokens); it closes items the delta review confirmed, so the orchestrator does not run --commit per
     // item. reviewItems.deltaClose false leaves them open, as before.
     // FR-157: then the open items a green delta review names as fixed: any reviewer's from a transcript, its own from a file.
-    if (RI.deltaCloseOn(CONFIG)) {
-      const closeAll = (list) =>
-        list.map((c) => RI.closeItem(o, c.key, { kind: 'fixed', ref: c.ref, note: c.note, now, by: 'ravenseat' }).item);
-      deltaClosed = closeAll(greenCloses(o, withReport));
-      const short = withShortNames(o, named);
-      notNamed = short.left;
-      deltaClosed = [...deltaClosed, ...closeAll(namedDeltaCloses(o, short.reports))].filter(Boolean).map((x) => ({ ...x }));
-    }
+    if (RI.deltaCloseOn(CONFIG)) ({ closed: deltaClosed, left: notNamed } = closeByDelta(o, withReport, named, now));
     task = { ...o };
     return m.added;
   });
@@ -535,7 +548,8 @@ export function askCapEarly(id, { registered = false } = {}) {
       if (o.status !== 'review' || !o.review_reviewers?.length) return null;
       // Before the reports: reading them writes a reviewer that is still at work and quiet down as killed.
       if (!chosenReviewersDone(o, readTimeLog({ from: o.review_at ?? null }), reviewFiles(o))) return null;
-      if (!capOf(queue, { ...o, review_items: AU.itemsAfterRegistration(o, readOnce()) }, [])) return null;
+      const all = readOnce() ?? [];
+      if (!capOf(queue, { ...o, review_items: itemsAfterReview(o, all, deltaReports(id, all.filter((r) => r.report))) }, [])) return null;
       registerQuietly(o);
       queue = read();
       o = cur(queue);
@@ -1686,12 +1700,13 @@ function capQuestionStep(id, closing) {
   if (a.includes('--json')) return;
   const before = read().question ?? {};
   const qid = askCapEarly(id, { registered: true });
-  if (qid && !(closing && before[qid])) for (const l of DC.capQuestionLines(read(), qid, { cli: CLI })) console.log(l);
-  const ofTask = (q) => q.tasks.find((x) => x.id === id);
+  const shown = qid && !(closing && before[qid]) ? qid : null;
+  if (shown) for (const l of DC.capQuestionLines(read(), shown, { cli: CLI })) console.log(l);
+  const seen = (q) => DC.capQuestionSeen(q, q.tasks.find((x) => x.id === id), shown);
   try {
-    if (ofTask(read())?.blocks?.some((b) => b?.early && !b.to)) edit((q) => DC.capQuestionSeen(ofTask(q)));
+    if (seen(read())) edit(seen); // the first is on a copy: the queue is written only when there is something to write
   } catch (e) {
-    console.error(`WARNING: the blocker of ${id} still counts as not seen (${e?.message ?? e}); the pulse may name the review once more.`);
+    console.error(`WARNING: the question of ${id} still counts as not seen (${e?.message ?? e}); the pulse may name the review once more.`);
   }
 }
 
