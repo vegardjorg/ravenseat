@@ -2102,6 +2102,66 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-76",
+      "title": "Raw git init lint pinned",
+      "explain": "The repo eslint config must keep a raw git init in a new test file as an error, so tests copy the template repo instead.",
+      "kind": "gate",
+      "against": {
+        "signature": "87372e05d101",
+        "lesson": "eslint: <n>:<line> error a raw git init (<n> in this file, <n> allowed) costs about <dur> per test on Windows: use copyRepo, copyRepoWithOrigin or copyRepoWithWorktree from tests/orchestrator/__tests__/fixtu…"
+      },
+      "command": "node --test tests/guards/insp-107.test.mjs",
+      "task": "INSP-107",
+      "built": "2026-12-26",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-77",
+      "title": "Precheck names the red test file",
+      "explain": "A red guard test run in the precheck must store the file with the red test, never a progress line or a passing test.",
+      "kind": "gate",
+      "against": {
+        "signature": "b9ce23f6d2bb",
+        "lesson": "guard tests (npm run test:guards: plugin/CLAUDE.queue.md is a guard file): test:guards: file started: tests/guards/contextPackFailedSearchPartial.test.mjs"
+      },
+      "command": "node --test tests/guards/insp-110.test.mjs",
+      "task": "INSP-110",
+      "built": "2026-12-26",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-78",
+      "title": "Queue skill size pinned",
+      "explain": "The precheck must stop a queue SKILL.md that is over its byte limit and name the way out.",
+      "kind": "gate",
+      "against": {
+        "signature": "36d378a2513e",
+        "lesson": "repo-guards: REPO GUARDS RED: skillSize: plugin/skills/queue/SKILL.md is <n> bytes, at most <n>"
+      },
+      "command": "node --test tests/guards/insp-111.test.mjs",
+      "task": "INSP-111",
+      "built": "2026-12-26",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
