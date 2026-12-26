@@ -19,7 +19,7 @@ import path from 'node:path';
 import {
   a, autoAcceptContext, autoCleanFocus, BASE, FOLDER, GIT_ROOT, branchFor, branchInfo, byName, checkExpect, die, edit, editLogged, focusCleanOut, FX, hasLock, L, lastEntry, LOCK, P,
   missionMovedJson, missionMovedLine, moveLongMission, PREFIX, pulseCursor, read, readCursor, readMission, readPlans, require, undoHint, val, values, CONFIG, CLI, G, git,
-  restoreArchived, PLUGIN_BY, SF,
+  restoreArchived, PLUGIN_BY, SF, ROOT, MAIN_TREE,
 } from './context.mjs';
 import { attemptRows, findGone, logTime, measurementLine, measureTask, minutes, readTimeLog, reviewReportsFor, saveMeasurement, turnWarningLines } from './tracks.mjs';
 import { registerReviewItems } from './reviewItem.mjs';
@@ -50,6 +50,27 @@ const TF = require('./lib/taskFields.js');
 const { OWNER_BY } = require('./lib/ownerLog.js');
 /** Free text for the task (a remark, a bonus), with the plugin's name when a plugin writes it. */
 const pluginText = (text) => require('./lib/pluginActions.js').signedText(PLUGIN_BY, text);
+/**
+ * Why a task's mission is refused at add and edit, or null: a one-line mission that is an existing file the shared rule
+ * (lib/missionPath.js) does not let the queue read. Without this the path itself silently became the whole mission.
+ * Other text is never touched, also text that only looks like a path.
+ */
+export function missionFileRefused(mission) {
+  if (typeof mission !== 'string') return null;
+  const found = require('./lib/missionPath.js').resolveMissionPath(mission, { roots: [ROOT, MAIN_TREE], dataFolder: FOLDER });
+  if (!found?.refused) return null;
+  const named = mission.trim();
+  const isFile = [ROOT, MAIN_TREE, FOLDER].some((r) => {
+    try {
+      return fs.statSync(path.resolve(r, named)).isFile();
+    } catch (e) {
+      return e?.code === 'EACCES' || e?.code === 'EPERM'; // it is there but may not be looked at: refused, not taken as text
+    }
+  });
+  return isFile
+    ? `the mission is the file ${named}, and the queue may not read it (${found.refused}), so the agent would get only the path. Give the text itself as the mission, or a .md file inside the project`
+    : null;
+}
 let trackBranchCache;
 /**
  * The track branch the cwd is on (`<branchPrefix><id>`), or null. A track agent runs ravenseat from its worktree, so this is
@@ -552,6 +573,9 @@ export function cmdEdit() {
       queue.projects,
       { before: o }, // PARK-MERGE-1B: an edit that keeps the task's own auto park passes; a new reserved label does not
     );
+    // Only a new mission: a path stored before this check never blocks an edit that sends the old text along.
+    const refusedFile = 'mission' in field && field.mission !== o.mission ? missionFileRefused(field.mission) : null;
+    if (refusedFile) f.push(refusedFile);
     // Batched (into or out of the batch queue) and depends_on against a task in the batch queue.
     f.push(
       ...L.batchedError(

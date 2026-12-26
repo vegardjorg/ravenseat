@@ -94,7 +94,7 @@ function standardPlan(exists, { hasTool = null, platform = process.platform } = 
     });
   // BYO-MULTILANG-1: Python, Go and Rust fast prechecks when the marker file is there; without the binary a skip.
   if (exists('ruff.toml') || exists('.ruff.toml'))
-    out.push({ name: 'ruff (changed files)', command: 'ruff check {changed}', files: ['*.py'], budgetSec: 120, ...needs('ruff') });
+    out.push({ name: 'ruff (changed files)', command: 'ruff check --no-fix {changed}', files: ['*.py'], budgetSec: 120, ...needs('ruff') });
   if (exists('pyproject.toml') || exists('pytest.ini')) {
     const py =
       typeof hasTool === 'function'
@@ -359,7 +359,7 @@ function precheckLines(r, { changedCount, base, totalSec }) {
     );
     out.push(
       `PRECHECK GREEN in ${total} s WITHOUT LINT: the checks above are green, but lint did not run on the changed code. ` +
-        "Run the project's lint (for example npm run lint) before you deliver, or add a lint check to gates.precheck; " +
+        "Run the project's own lint command before you deliver, or add a lint check to gates.precheck; " +
         `receive runs the quick gate.${goneText}`,
     );
   } else if (r.ok) out.push(`PRECHECK GREEN in ${total} s: go on to targeted tests and deliver (receive runs the quick gate).${goneText}`);

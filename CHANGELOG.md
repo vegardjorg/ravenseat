@@ -14,6 +14,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Push-check, diff and the board say "could not count" when git cannot count commits instead of showing 0, push-check is then never READY, and receive names a reviewer that was asked for but is blocked.
 - A project with Ravenseat copied in (`scripts/install.mjs`) gets the docs its skills and agents point to, in `scripts/orchestrator/docs/`; an older copy gets the new paths with `--overwrite`.
 - `finding show <id>`, `finding get <id>`, `plan show <id>` and `info <id>` print a plan entry or finding, and a one-word finding title is refused instead of recorded.
+- A mission file the queue may not read now stops add and edit with the reason, and a Python project starts with no node_modules link, a ruff gate that changes no files and its pytest line
 
 ## 0.35.1 (2026-12-26)
 

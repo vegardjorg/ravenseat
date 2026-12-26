@@ -298,6 +298,90 @@ describe('queue.mjs add and edit move a long inline mission', () => {
   }, 60_000);
 });
 
+// ONBOARD-TRIAL-1: `add --mission <path outside the project>` was accepted without a word, and the path itself became
+// the whole mission. Which files may be read is lib/missionPath.js (missionPath.test.ts).
+describe('add and edit with a mission file that may not be read', () => {
+  const outsideFile = () => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-mission-outside-')));
+    temporary.push(dir);
+    const file = path.join(dir, 'mission.md');
+    fs.writeFileSync(file, 'Never touch the billing code.\n');
+    return file;
+  };
+
+  it('add --mission <path outside the project>: says the path and why, and adds nothing', () => {
+    const p = project({ mode: 'lite' });
+    const outside = outsideFile();
+    const r = p.run('add', 'Fix the total', '--mission', outside);
+    expect(r.out + r.err).toContain('Nothing added');
+    expect(r.err).toContain(outside);
+    expect(r.err).toContain('outside the project');
+    expect(r.err).toMatch(/text itself/);
+    expect(r.code).toBe(1);
+    expect(p.tasks()).toEqual([]);
+  }, 60_000);
+
+  it('one such task in a batch stops the whole add; a file in the project with a refused name gives its own reason', () => {
+    const p = project();
+    fs.writeFileSync(path.join(p.folder, 'run.py'), 'print(1)\n');
+    const r = p.run('add', '--json', JSON.stringify([p.task('A1', 'Plain text.'), p.task('A2', 'run.py')]));
+    expect(r.err).toMatch(/A2: .*run\.py.*only \.md, \.txt and \.json are read/);
+    expect(r.code).toBe(1);
+    expect(p.tasks()).toEqual([]);
+  }, 60_000);
+
+  it('text that only looks like a path, and a file that may be read, are added as before', () => {
+    const p = project();
+    fs.writeFileSync(path.join(p.folder, 'ok.md'), 'A mission inside the project.\n');
+    const missions = [`${outsideFile()}.missing.txt`, 'Fix src/total.py so the sum is right', 'ok.md'];
+    const r = p.run('add', '--json', JSON.stringify(missions.map((m, i) => p.task(`L${i}`, m))));
+    expect(r.code, r.err).toBe(0);
+    expect(p.tasks().map((t) => t.mission)).toEqual(missions);
+  }, 60_000);
+
+  it('edit --json with such a mission: the same line, and the task keeps its mission', () => {
+    const p = project();
+    const outside = outsideFile();
+    expect(p.add('E1', 'Old text.').code).toBe(0);
+    const r = p.run('edit', 'E1', '--json', JSON.stringify({ mission: outside }));
+    expect(r.err).toContain(outside);
+    expect(r.err).toContain('outside the project');
+    expect(r.code).toBe(1);
+    expect(p.get('E1').mission).toBe('Old text.');
+  }, 60_000);
+
+  it('a task stored with such a path before the check: an edit that sends the path along unchanged lands, a new one is refused', () => {
+    const p = project();
+    const stored = outsideFile();
+    seedQueue(p.folder, { projects: {}, tasks: [{ ...p.task('S1', stored), status: 'waiting' }], extra: { limits: {} } });
+    const same = p.run('edit', 'S1', '--json', JSON.stringify({ mission: stored, title: 'Renamed' }));
+    expect(same.code, same.err).toBe(0);
+    expect(p.get('S1')).toMatchObject({ title: 'Renamed', mission: stored });
+    const other = p.run('edit', 'S1', '--json', JSON.stringify({ mission: outsideFile(), title: 'Again' }));
+    expect(other.err).toContain('outside the project');
+    expect(other.code).toBe(1);
+    expect(p.get('S1')).toMatchObject({ title: 'Renamed', mission: stored });
+  }, 60_000);
+
+  it.each(['EACCES', 'EPERM'])('a path the system will not let the queue look at (%s) counts as a file and stops the add', (code) => {
+    const p = project();
+    const locked = path.join(path.dirname(outsideFile()), 'locked.md');
+    // File modes do not lock a file for its owner on Windows or for root, so a preload makes stat fail for this one path.
+    const preload = path.join(p.folder, 'locked-stat.cjs');
+    fs.writeFileSync(
+      preload,
+      "const fs = require('node:fs');\nconst real = fs.statSync;\n" +
+        `fs.statSync = (f, ...rest) => {\n  if (String(f) === ${JSON.stringify(locked)}) throw Object.assign(new Error('locked'), { code: '${code}' });\n` +
+        '  return real(f, ...rest);\n};\n',
+    );
+    const r = spawnSync(process.execPath, ['--require', preload, QUEUE, 'add', '--json', JSON.stringify(p.task('P1', locked))], { encoding: 'utf8', env: p.env });
+    expect(r.stderr).toContain('Nothing added');
+    expect(r.stderr).toContain(locked);
+    expect(r.status).toBe(1);
+    expect(p.tasks()).toEqual([]);
+  }, 60_000);
+});
+
 // ---- The agent's mission build reads the moved file exactly as before ---------------------------------------------
 
 describe('the agent reads a moved mission exactly as an inline one', () => {

@@ -116,6 +116,29 @@ commit. Work through the list in order.
 are what bring the new one.
 </details>
 
+### Gates in a container, and projects you do not trust
+
+Gates are plain commands, so a gate can be one `docker run` line. The project's tests then run in the container and not on
+your PC. Build an image with the project's tools and dependencies in it first (here `my-project-gates`), then set this in
+`queue.config.json`:
+
+```json
+"sharedLinks": [],
+"gates": {
+  "quick": ["docker run --rm --network none -v .:/app -w /app my-project-gates pytest"],
+  "full": ["docker run --rm --network none -v .:/app -w /app my-project-gates pytest"],
+  "precheck": []
+}
+```
+
+- `-v .:/app` mounts the folder the gate runs in, so the container can write there; `--network none` gives it no network.
+- `sharedLinks: []` links no folder from your main checkout into the worktrees. The dependencies come from the image.
+- `precheck: []` matters too: the standard precheck runs on your PC, and in a Node project it runs the related tests.
+  Put container lines there if you want a precheck.
+
+This is a rule, not a barrier. The agent still has a shell on your PC and can run the project's code there. Say in each
+task that the code runs only in the container, and use a separate machine or VM for a project you really do not trust.
+
 ## 3. Stuck? The top 10, as symptom and fix
 
 | # | Symptom | Fix |

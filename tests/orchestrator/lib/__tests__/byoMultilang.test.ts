@@ -119,7 +119,7 @@ describe('BYO-MULTILANG-1 gatePrecheck & mergeGuard', () => {
       'npx biome check {changed}',
     );
     expect(GP.standardChecks(has(['ruff.toml', 'pyproject.toml']), { platform: 'win32' }).map((c: { command: string }) => c.command)).toEqual(
-      expect.arrayContaining(['ruff check {changed}', 'python -m py_compile {file}']),
+      expect.arrayContaining(['ruff check --no-fix {changed}', 'python -m py_compile {file}']),
     );
     expect(GP.standardChecks(has(['pyproject.toml']), { platform: 'linux' }).map((c: { command: string }) => c.command)).toContain(
       'python3 -m py_compile {file}',

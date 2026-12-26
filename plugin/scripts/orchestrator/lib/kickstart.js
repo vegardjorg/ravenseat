@@ -117,7 +117,8 @@ function pythonChecks(exists, read) {
   if (/^\[tool\.mypy\]/m.test(pyproject) || exists('mypy.ini'))
     out.push({ kind: 'types', command: `${prefix}mypy .`, source: exists('mypy.ini') ? 'mypy.ini' : 'pyproject.toml' });
   if (/^\[tool\.ruff/m.test(pyproject) || exists('ruff.toml'))
-    out.push({ kind: 'lint', command: `${prefix}ruff check .`, source: exists('ruff.toml') ? 'ruff.toml' : 'pyproject.toml' });
+    // --no-fix: with fix = true in the project's config a plain check rewrites files, and a gate must change none.
+    out.push({ kind: 'lint', command: `${prefix}ruff check --no-fix .`, source: exists('ruff.toml') ? 'ruff.toml' : 'pyproject.toml' });
   if (/^\[tool\.pytest/m.test(pyproject) || exists('pytest.ini') || exists('tests'))
     out.push({ kind: 'test', command: `${prefix}pytest`, source: exists('pytest.ini') ? 'pytest.ini' : exists('tests') ? 'tests/' : 'pyproject.toml' });
   return out;
@@ -709,7 +710,7 @@ function steps({ facts, tasks = [] }) {
       state: 'later',
       title: `Proposal: add ${paths.map((p) => `"${p}"`).join(' and ')} to sharedLinks in queue.config.json (optional, nothing is written)`,
       why: `Each worktree then links ${facts.sharedLinks.map((l) => `${l.path} (${l.why})`).join(' and ')} from the main tree.`,
-      how: 'Add them beside "node_modules" in sharedLinks in queue.config.json if you want them.',
+      how: 'Add them to sharedLinks in queue.config.json if you want them.',
     });
   }
   return list;

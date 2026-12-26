@@ -274,7 +274,8 @@ describe('WEEKEND-LOW-1: go vet and cargo check in the standard checks', () => {
     const p = await precheck('Cargo.toml', ['src/main.rs'], ['cargo']);
     expect(p.r).toMatchObject({ status: 'GREEN', lint: 'not run' });
     expect(p.last).toMatch(/WITHOUT LINT/);
-    expect(p.text).not.toMatch(/eslint/);
+    // No package.json here either: the line names no npm command.
+    expect(p.text).not.toMatch(/eslint|npm/);
     const clippy = await runPrecheck({ checks: checksFrom({ precheck: ['cargo clippy'] }, nothing), changed: ['src/main.rs'], run: fakeRun({}).run });
     expect(clippy.lint).toBe('ran');
   });

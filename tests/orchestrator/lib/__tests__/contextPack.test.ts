@@ -344,6 +344,41 @@ describe('writeContextPack on this repo', () => {
   });
 });
 
+describe('detectRunner outside Node: the pytest line setup finds', () => {
+  const runnerIn = (files: Record<string, string>) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-runner-'));
+    try {
+      for (const [f, t] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+        fs.writeFileSync(path.join(dir, f), t);
+      }
+      return CP.detectRunner(dir);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  it('pytest from pyproject.toml, through uv with its lockfile, or from the tests folder as setup reads it', () => {
+    expect(runnerIn({ 'pyproject.toml': '[tool.pytest.ini_options]\n' })).toBe('pytest');
+    expect(runnerIn({ 'pyproject.toml': '[tool.pytest.ini_options]\n', 'uv.lock': '' })).toBe('uv run pytest');
+    expect(runnerIn({ 'pyproject.toml': '', 'tests/test_a.py': '' })).toBe('pytest');
+    expect(runnerIn({ 'package.json': '{"devDependencies":{"vitest":"3"}}', 'pyproject.toml': '[tool.pytest]\n' })).toBe('vitest');
+    expect(runnerIn({ 'README.md': '' })).toBeNull();
+  });
+  it('the map names the pytest command for a Python test, and never for a JavaScript one', () => {
+    const text: Record<string, string> = {
+      'src/calc.py': 'def total(x):\n    return x\n',
+      'tests/test_calc.py': 'from src.calc import total\n\ndef test_total():\n    assert total(1) == 1\n',
+      'web/a.test.js': "import './a.js';\n",
+    };
+    const pack = CP.buildPack({
+      track: 'T-PY', owned: ['src/calc.py', 'tests/test_calc.py', 'web/a.test.js'], runner: 'pytest',
+      files: Object.keys(text), read: (p: string) => text[p] ?? null, grep: () => Object.keys(text),
+    });
+    expect(pack.text).toContain('`pytest tests/test_calc.py`');
+    expect(pack.text).toContain('web/a.test.js (test runner unknown');
+  });
+});
+
 // LESS-CTXPACK-1: both forms share one body; these pin the answers of the sync form and what still differs.
 describe('writeContextPackSync and what it shares with writeContextPack', () => {
   const root = path.resolve(__dirname, '..', '..', '..', '..');
