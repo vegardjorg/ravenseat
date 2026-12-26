@@ -30,6 +30,16 @@ function codexHooks({ env, home }) {
   return hooks.replace(/\\+/g, '/').includes('/clients/codex/bridge.cjs');
 }
 
+/**
+ * Is another part of the Codex setup still there: its rule file, or its block in an instruction file? An undo puts the
+ * hook file back first (setupApply.js undoApply), so one that stopped halfway leaves these without the hooks.
+ */
+function codexLeft({ env, home }) {
+  const dir = require('./clients/codex/setupApply.js').codexHome({ env, home });
+  if (fs.existsSync(path.join(dir, 'rules', 'ravenseat.rules'))) return true;
+  return ['AGENTS.md', 'AGENTS.override.md'].map((n) => path.join(dir, n)).some((f) => fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes('<!-- ravenseat:begin -->'));
+}
+
 /** Is Ravenseat's plugin, with its hook file, in one of the two folders the Antigravity setup installs to? */
 function antigravityHooks({ home, projectRoot }) {
   const bases = Object.values(require('./clients/antigravity/packageBuild.js').installBases({ projectRoot, home }));
@@ -39,10 +49,11 @@ function antigravityHooks({ home, projectRoot }) {
 
 /**
  * Per hand-run client: its program, and where its installer puts it on Windows (an environment variable and a folder).
- * For the board: its name, the provider its work is sent to, and whether Ravenseat's hooks are set up.
+ * For the board: its name, the provider its work is sent to, whether Ravenseat's hooks are set up, and (`left`) whether
+ * another part of a setup is there without them.
  */
 const PROGRAMS = {
-  codex: { bin: require('./clients/codex/facts.js').FLAGS.bin, folder: ['APPDATA', 'npm'], name: 'Codex', provider: 'OpenAI', hooks: codexHooks },
+  codex: { bin: require('./clients/codex/facts.js').FLAGS.bin, folder: ['APPDATA', 'npm'], name: 'Codex', provider: 'OpenAI', hooks: codexHooks, left: codexLeft },
   antigravity: {
     bin: require('./clients/antigravity/facts.js').CLI_FLAGS.bin,
     folder: ['LOCALAPPDATA', 'agy', 'bin'],
@@ -203,6 +214,16 @@ function hooksSetUp(client, { env = process.env, home = os.homedir(), projectRoo
   }
 }
 
+/** May an earlier setup be there to undo: its hooks, or a part a halfway undo left? A file that cannot be read may be one. */
+function setupLeft(client, hooks, { env = process.env, home = os.homedir() }) {
+  if (hooks !== false) return true;
+  try {
+    return PROGRAMS[client].left?.({ env, home }) ?? false;
+  } catch {
+    return true; // error-ignored: not known, so the undo command is shown
+  }
+}
+
 /** clients.hostSetup: may Codex or Antigravity be set up as the orchestrator? Only an explicit true, as for autoLaunch. */
 const hostSetupOn = (config) => config?.clients?.hostSetup === true;
 
@@ -217,7 +238,7 @@ function hostSetupHold(args, config) {
   const client = args[args.indexOf('--client') + 1];
   if (hostSetupOn(config) || args.includes('--undo') || !Object.hasOwn(PROGRAMS, client ?? '')) return null;
   return {
-    line: `setup --client ${client}: ${PROGRAMS[client].name} as the orchestrator is not finished and has not been tried in a real run yet, so --apply writes nothing. To turn it on, set clients.hostSetup to true in queue.config.json.`,
+    line: `setup --client ${client}: ${PROGRAMS[client].name} as the orchestrator is not finished and has not been tried in a real run yet, so --apply writes nothing. To turn it on, set clients.hostSetup to true in queue.config.json. An earlier setup stays as it is and is not refreshed after a plugin update; to take it away, add --undo <id> --apply, with the id it printed.`,
     stop: args.includes('--apply') && !args.includes('--dry'),
   };
 }
@@ -234,6 +255,7 @@ function clientRows({ tasks, config, projectRoot, cli, configFile, states = null
   return Object.entries(PROGRAMS).map(([id, p]) => {
     const on = { ...config, clients: { ...config?.clients, [id]: { ...config?.clients?.[id], autoLaunch: true } } };
     const setup = `${cli} setup --client ${id}`;
+    const hooks = hooksSetUp(id, { env, home, projectRoot });
     return {
       id,
       name: p.name,
@@ -241,7 +263,8 @@ function clientRows({ tasks, config, projectRoot, cli, configFile, states = null
       bin: p.bin,
       state: states?.[id]?.state ?? null,
       dir: states?.[id]?.dir ?? null,
-      hooks: hooksSetUp(id, { env, home, projectRoot }),
+      hooks,
+      setupLeft: setupLeft(id, hooks, { env, home }),
       openTasks: openTasks(id, tasks),
       used: inUse.includes(id),
       facts: factsOf(require('./clients/index.js').clientFor(id)),

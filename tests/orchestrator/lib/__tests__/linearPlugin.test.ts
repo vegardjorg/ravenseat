@@ -595,6 +595,22 @@ describe('when Linear does not do what is asked', () => {
   /** The issues that were asked about since the requests were last emptied. */
   const askedFor = (s: { requests: Req[] }) => s.requests.filter((r) => r.query.includes('states(')).map((r) => r.variables.id);
 
+  it('the same cause is said again when no issue it was said for waits any more, though no move worked', async () => {
+    const s = setup();
+    s.issue(1);
+    await s.look();
+    s.broken[uuid(1)] = { status: 500, body: {} };
+    s.tasks[0].status = 'running';
+    await s.changed('LIN-ENG-1');
+    expect((await s.look()).err).toMatch(/^linear: ENG-1 was not moved: Linear answered HTTP 500/);
+    s.tasks[0].status = 'waiting'; // the wanted state is dropped
+    await s.changed('LIN-ENG-1');
+    expect(s.links()[uuid(1)].want).toBeUndefined();
+    s.tasks[0].status = 'running';
+    await s.changed('LIN-ENG-1');
+    expect((await s.look()).err).toMatch(/^linear: ENG-1 was not moved: Linear answered HTTP 500/);
+  });
+
   it.each([
     ['HTTP 500', { status: 500, body: {} }, 'Linear answered HTTP 500'],
     ['no answer', 'timeout' as const, 'no answer from Linear (TimeoutError)'],

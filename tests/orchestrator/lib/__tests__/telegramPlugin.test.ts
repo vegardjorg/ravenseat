@@ -528,6 +528,29 @@ describe('acceptance 6: Telegram is down', () => {
     expect(gone.tg.find('You are paired.')).toHaveLength(2);
   });
 
+  it('another bot gets the open question again, and an old message id matches nothing; a new token of the same bot keeps it', async () => {
+    const withToken = async (token: string) => {
+      const p = await project();
+      p.ask('Q-1');
+      p.ask('Q-2');
+      await p.look();
+      p.answer('Q-2', 'Blue');
+      const before = Object.values(p.state().items).find((x: Any) => x.id === 'Q-1') as Any;
+      expect(before.messageId).toEqual(expect.any(Number));
+      p.env.TELEGRAM_BOT_TOKEN = token;
+      p.tg.fail = 'down'; // nothing is sent yet: what the state says is what the next look works from
+      await p.look();
+      return { p, before, after: Object.values(p.state().items) as Any[] };
+    };
+    const [id] = TOKEN.split(':');
+    const other = await withToken('654321:fake-other-token');
+    expect(other.after).toEqual([{ ...other.before, messageId: null, dirty: true }]); // Q-2 is closed, so it is gone
+    expect(other.p.state().bot).toBe('654321');
+    const same = await withToken(`${id}:fake-new-token`);
+    expect(same.after.find((x) => x.id === 'Q-1')).toEqual(same.before);
+    expect(same.p.state().bot).toBe(id);
+  });
+
   it('a blocked bot still reads messages, and a message Telegram refuses does not hold up the next', async () => {
     const p = await project();
     p.ask('Q-1');

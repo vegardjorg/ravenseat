@@ -469,6 +469,16 @@ describe('callerTask and inOwnFolder', () => {
       expect(ownRoots({ id: 'W', scratchpad: at('saved') }, (saved: string) => saved)).toEqual([at('saved'), at('saved')]);
     });
 
+    it('a work root with a random name is only looked for: a new one is made only when the mission names none', () => {
+      const at = (name: string) => path.join(root, name);
+      const made: string[] = [];
+      const random = (_saved: string, o: { make?: boolean } | null = null) => (o?.make === false ? null : (made.push('x'), at('new')));
+      expect(ownRoots({ id: 'W', scratchpad: at('saved'), attempts: [{ id: 'a1', work_root: at('round') }] }, random)).toEqual([at('saved'), at('round'), at('round')]);
+      expect(made).toEqual([]);
+      expect(ownRoots({ id: 'W', scratchpad: at('saved') }, random)).toEqual([at('saved'), at('new')]);
+      expect(made).toEqual(['x']);
+    });
+
     it('the default folder is the newest fix round, never the folder of another task named <id>-r<N>', () => {
       for (const d of ['W-r1', 'W-r2', 'W-r7']) fs.mkdirSync(path.join(root, d));
       expect(trackFolder(root, 'W', isTask)).toBe(path.join(root, 'W-r2'));

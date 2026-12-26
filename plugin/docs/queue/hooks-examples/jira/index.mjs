@@ -487,8 +487,9 @@ async function follow(ctx, place) {
         break;
       }
       if (place || !e?.stop) link.refused = (link.refused ?? 0) + 1;
-      // Likely Jira itself: said at the first try, once for all issues with this cause until a move works.
-      if (place && e?.one && link.refused === 1 && ctx.data.unmoved !== reason(e)) {
+      // Likely Jira itself: said at the first try, once for all issues with this cause until a move works or none of them waits.
+      const others = links.some(([, l]) => l !== link && l.refused);
+      if (place && e?.one && link.refused === 1 && (!others || ctx.data.unmoved !== reason(e))) {
         ctx.data.unmoved = reason(e);
         ctx.tell(`${link.issue} was not moved: ${reason(e)}. It is tried again at the next looks`);
       }

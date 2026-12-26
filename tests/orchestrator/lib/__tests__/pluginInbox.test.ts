@@ -677,6 +677,24 @@ describe('failures', () => {
     expect(p.state().cursor).toBeNull();
   });
 
+  it.each([
+    ['done', 0, [/^pause --drain was done for the paired user of chat \(message m-1\), but that could not be noted \(another process has the inbox\): the message may come again/, /^the other messages of chat wait/]],
+    ['failed', 1, [/^the messages of chat wait: another process has the inbox$/]],
+  ])('a command that was %s, and the inbox is not free to note it: the log says what was done', (_what, status, lines) => {
+    const p = setup();
+    const m = msg({ text: 'pause' });
+    const acquire = QL.acquire;
+    let got: Any;
+    try {
+      got = p.give([m], { runOne: () => ((QL.acquire = () => ({ ok: false })), { status }) });
+    } finally {
+      QL.acquire = acquire;
+    }
+    expect(got.lines).toEqual(lines.map((l) => expect.stringMatching(l)));
+    expect(got.changed).toBe(status === 0 ? 1 : 0);
+    expect(p.state().used).not.toContain('m-1');
+  });
+
   /** fn with every wait for a lock cut to nothing: one that is held is seen at once. */
   const noWait = <T,>(fn: () => T): T => {
     const acquire = QL.acquire;

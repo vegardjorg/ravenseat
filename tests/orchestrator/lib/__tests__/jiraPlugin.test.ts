@@ -954,6 +954,20 @@ describe('when Jira does not do what is asked', () => {
     expect((await s.look()).err).toMatch(/^jira: ENG-1 was not moved: /);
   });
 
+  it('the same cause is said again when no issue it was said for waits any more, though no move worked', async () => {
+    const s = await imported();
+    s.broken['ENG-1'] = 500;
+    s.task('JIRA-ENG-1').status = 'running';
+    await s.changed('JIRA-ENG-1');
+    expect((await s.look()).err).toMatch(/^jira: ENG-1 was not moved: Jira answered HTTP 500/);
+    s.task('JIRA-ENG-1').status = 'waiting'; // the wanted state is dropped
+    await s.changed('JIRA-ENG-1');
+    expect(JSON.parse(fs.readFileSync(s.file, 'utf8')).links[num(1)].want).toBeUndefined();
+    s.task('JIRA-ENG-1').status = 'running';
+    await s.changed('JIRA-ENG-1');
+    expect((await s.look()).err).toMatch(/^jira: ENG-1 was not moved: Jira answered HTTP 500/);
+  });
+
   it.each([
     ['the issue is gone', 404, /ENG-1 was not moved after 5 tries: Jira answered HTTP 404: the issue is gone, or the account may not see it/],
     ['the step is refused', 400, /ENG-1 was not moved after 5 tries, and is tried again once an hour: Jira answered HTTP 400: the account may not take this step, or the step needs a field filled in/],

@@ -188,14 +188,12 @@ describe('the setup steps of a client (clients.hostSetup)', () => {
     }
   });
 
-  it('off with the hooks set up, or a hook file that cannot be read: the undo command is shown, and no other', () => {
+  it('off with a setup still there: the undo command is shown, and no other', () => {
     const r = rows(false, withHooks)[1];
-    expect(r.hooks).toBe(true);
-    for (const hooks of [true, null]) {
-      const text = steps({ ...r, hooks });
-      expect(text).toContain('not ready yet');
-      expect(text.match(/\[.*?\]/g)).toEqual(['[ravenseat setup --client antigravity --undo <id> --apply]']);
-    }
+    expect(r).toMatchObject({ hooks: true, setupLeft: true });
+    const text = steps(r);
+    expect(text).toContain('not ready yet');
+    expect(text.match(/\[.*?\]/g)).toEqual(['[ravenseat setup --client antigravity --undo <id> --apply]']);
   });
 
   it('a link to the setting goes to the section, since the board has no switch for it', () => {

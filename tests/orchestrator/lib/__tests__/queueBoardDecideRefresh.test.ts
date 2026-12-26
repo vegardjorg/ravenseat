@@ -2239,7 +2239,7 @@ describe('The other coding clients', () => {
   });
   const queueWith = (tasks: object[]) => ({ created: iso, limits: {}, tasks, projects: {}, areas: {}, question: [], resolutions: [], changelog: [] });
   const config = KK.merge(KK.STANDARD, { mode: 'full' });
-  // clients.hostSetup on, so the setup steps are drawn; off is in boardClients.test.ts.
+  // clients.hostSetup on, so the setup steps are drawn; one test below draws it off.
   const hostOn = KK.merge(config, { clients: { hostSetup: true } });
   const rowsFor = (tasks: object[], states: Record<string, object> | null, over: object = {}) =>
     CP.clientRows({ tasks, config: hostOn, projectRoot: home, cli: 'ravenseat', configFile: 'C:\\p\\queue.config.json', states, env: {}, home }).map((r: object) => ({ ...r, ...over }));
@@ -2346,6 +2346,16 @@ describe('The other coding clients', () => {
       for (const b of block('codex').querySelectorAll('summary, button')) (b as HTMLElement).click();
       await flush();
       expect(posts).toEqual([]);
+    });
+
+    it('with clients.hostSetup off the page says it is not ready, and shows the undo only when a setup may be there', async () => {
+      const codes = () => [...block('codex').querySelectorAll('code')].map((c) => c.textContent).filter((t) => t!.includes('setup --client'));
+      await openSettings({ over: { hostSetup: false } });
+      expect(block('codex').textContent).toContain('Codex as the orchestrator is not ready yet');
+      expect(block('codex').querySelector('ol')).toBeNull();
+      expect(codes()).toEqual([]);
+      await openSettings({ over: { hostSetup: false, setupLeft: true } });
+      expect(codes()).toEqual(['ravenseat setup --client codex --undo <id> --apply']);
     });
 
     it('the switch writes clients.<id>.autoLaunch, says why a launch cannot work yet, and the launcher names its file', async () => {

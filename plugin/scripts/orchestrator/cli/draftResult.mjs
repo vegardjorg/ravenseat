@@ -95,12 +95,17 @@ export function inOwnFolder(file, roots, id, isTask) {
 
 /**
  * The roots task `o`'s own folder may be under, all from the task: the scratchpad saved on it, that one's work root, and the
- * root its current attempt's mission names (cli/tracks.mjs reserveAttempt). Never the --scratchpad the caller names.
+ * root its current attempt's mission names (cli/tracks.mjs reserveAttempt), which is last. Never the --scratchpad the
+ * caller names. On a shared temp folder a work root can have a random name (scratchRoots.js ownRunFolder): it is then only
+ * looked for, and a new one is made only when the mission names none.
  */
 export function ownRoots(o, workRoot = workRootFor) {
   const saved = o.scratchpad || DEFAULT_SCRATCH;
-  return [saved, workRoot(saved), o.attempts?.at(-1)?.work_root].filter((r) => typeof r === 'string' && r);
+  return [saved, workRootOf(o, saved, workRoot), o.attempts?.at(-1)?.work_root].filter((r) => typeof r === 'string' && r);
 }
+
+/** The work root of scratchpad `scratch` for task `o`: the one that is there, else its mission's, else a new one. */
+export const workRootOf = (o, scratch, workRoot = workRootFor) => workRoot(scratch, { make: false }) ?? (o.attempts?.at(-1)?.work_root || workRoot(scratch));
 
 /** The newest track folder for id under root: <id>-r<N> with the highest N (never another task's own id), else <id>. */
 export function trackFolder(root, id, isTask) {
@@ -166,7 +171,7 @@ export function cmdDraftResult() {
 
   const outArg = val('--out');
   // SCRATCH-OUT-TEMP: with no root named, a task in the data folder default has its work folder in the temp folder.
-  const root = outArg ? null : namedScratch() != null ? scratchpadFor() : workRootFor(scratchpadFor(o.scratchpad ?? null));
+  const root = outArg ? null : namedScratch() != null ? scratchpadFor() : workRootOf(o, scratchpadFor(o.scratchpad ?? null));
   if (!outArg && !root) die('No scratchpad root: pass --scratchpad <root> (the one in your mission) or --out <file>.');
   const file = path.resolve(outArg ?? path.join(trackFolder(root, id, isTask), 'track-result.md'));
   const folder = path.dirname(file);
@@ -175,7 +180,7 @@ export function cmdDraftResult() {
   if (!caller.any && !inOwnFolder(file, roots, id, isTask))
     die(
       `Nothing written: ${file} is outside the work folder of ${id}. Run: ${CLI} draft-result ${id} ` +
-        (outArg ? `without --out, or name a file in ${path.join(roots[1], id)}` : `--scratchpad "${roots.at(-1)}"`),
+        (outArg ? `without --out, or name a file in ${path.join(roots.at(-1), id)}` : `--scratchpad "${roots.at(-1)}"`),
     );
 
   const logs = values('--log').length ? values('--log') : [path.join(folder, 'gates.log')];

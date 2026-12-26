@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 // @ts-expect-error: a plain .mjs module without types
 import { clientSetup, PLUGIN_ROOT } from '../../../../plugin/scripts/orchestrator/setup.mjs';
+import { clientRows } from '../../../../plugin/scripts/orchestrator/lib/clientPresence.js';
 
 const DATA = 'data';
 const ON = { clients: { hostSetup: true } };
@@ -70,6 +71,7 @@ describe.each(['codex', 'antigravity'])('setup --client %s and clients.hostSetup
     expect(r.code).toBe(1);
     expect(r.lines).toHaveLength(1);
     expect(r.text).toMatch(NOT_READY);
+    expect(r.text).toMatch(/An earlier setup stays as it is.*--undo <id> --apply/);
     expect(files()).toEqual({});
   });
 
@@ -105,6 +107,20 @@ describe.each(['codex', 'antigravity'])('setup --client %s and clients.hostSetup
     expect(installed()).toEqual([own]);
     expect(fs.readFileSync(own, 'utf8')).toBe('{"hooks":{}}\n');
   });
+});
+
+// The file names and the marker are the setup's own: this goes red when it writes another part.
+it('codex: after an undo that stopped once the hook file was back, the row still says there is a setup to undo', () => {
+  setup('codex', ['--apply'], ON);
+  const codex = path.join(home, '.codex');
+  const row = () => clientRows({ tasks: [], config: {}, projectRoot: project, cli: 'ravenseat', configFile: 'c.json', env: { CODEX_HOME: codex }, home })[0];
+  expect(row()).toMatchObject({ hooks: true, setupLeft: true });
+  fs.rmSync(path.join(codex, 'hooks.json'));
+  expect(row()).toMatchObject({ hooks: false, setupLeft: true });
+  fs.rmSync(path.join(codex, 'rules'), { recursive: true });
+  expect(row().setupLeft).toBe(true); // the block in the instruction file
+  for (const f of installed()) fs.rmSync(f);
+  expect(row().setupLeft).toBe(false);
 });
 
 it('an unknown client gets the usage error, not the line about the setting', () => {

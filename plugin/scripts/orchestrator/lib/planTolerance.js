@@ -149,7 +149,8 @@ function baseline(entry, queue) {
  * margin, which is a new overrun. The question's context says whether it asked about the tracks, the cost or both, and only
  * those limits move; a context that was edited away moves both. The use and cost are read from the text and the context;
  * one that was edited away: the tolerance of the size Continue offered. The margin is of the size the plan had when the
- * question was asked: a later Continue raises the baseline, not the limits of the answers before it.
+ * question was asked: a later Continue raises the baseline, not the limits of the answers before it. A Continue moves the
+ * cost limit only when the cost it was asked about is past the limit of the raised size, or it would be asked again at once.
  * @param {{ base: number, factor: number, costFor: (tracks: number) => number }} o base: the plan's own size in tracks;
  *   costFor: the median cost in USD for a size in tracks (0 without a cost test)
  */
@@ -159,12 +160,14 @@ function askedLimits(queue, plan, { base, factor, costFor }) {
   for (const id of questionIds(queue, plan)) {
     if (!answered(queue, id)) continue;
     const q = queue.question[id];
+    const usd = String(q?.context ?? '').match(/the cost USD (\d+(?:\.\d+)?) reaches/);
     if (continued(queue, id)) {
       tracks = Math.max(tracks, offeredTracks(q, tracks));
+      // The size offered comes from the tracks, so the cost asked about can be past its limit already.
+      if (usd && Number(usd[1]) >= factor * costFor(tracks)) out.cost = Math.max(out.cost, Number(usd[1]) + (factor - 1) * costFor(tracks));
       continue;
     }
     const used = String(q?.text ?? '').match(/ has used (\d+) of \d+ tracks/);
-    const usd = String(q?.context ?? '').match(/the cost USD (\d+(?:\.\d+)?) reaches/);
     const aboutTracks = / tracks \(tasks plus fix rounds\) reach /.test(String(q?.context ?? ''));
     const offered = offeredTracks(q, tracks);
     if (aboutTracks || !usd) out.tracks = Math.max(out.tracks, used ? Number(used[1]) + (factor - 1) * tracks : factor * offered);
