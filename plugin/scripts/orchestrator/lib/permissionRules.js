@@ -265,7 +265,6 @@ function rulesFor({ switches, projectRoot, worktreeRoots, dataFolder, gates } = 
 
   if (on('queueRead')) for (const sub of QUEUE_READ) allow.push(...forms(`ravenseat ${sub}`), ...forms(`ravenseat ${sub} *`));
   if (on('queueWork')) for (const sub of QUEUE_WORK) allow.push(...forms(`ravenseat ${sub}`), ...forms(`ravenseat ${sub} *`));
-  if (on('queueWork')) allow.push(...forms('ravenseat run stop'), ...forms('ravenseat run stop *'));
   for (const [group, bodies] of Object.entries(EXACT)) if (on(group)) for (const body of bodies) allow.push(...forms(body));
   if (on('gitLocal')) {
     for (const body of GIT_LOCAL) allow.push(...forms(body));

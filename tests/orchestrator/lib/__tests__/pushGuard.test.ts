@@ -16,7 +16,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { cleanEnv } from '../../__tests__/helpers/runNode';
 
 import { agentPackagesOf, assess, isCommand, isGuardedAgent, isTrackAgent, knownPackageIn, npxDir, pushVerdictReason, readEnvironment, releaseCreateOf, segments } from '../../../../plugin/scripts/orchestrator/lib/pushGuard';
-import { forMode } from '../../../../plugin/scripts/orchestrator/lib/approvalAsk';
+import { forMode, overrideFinding } from '../../../../plugin/scripts/orchestrator/lib/approvalAsk';
 import * as PB from '../../../../plugin/scripts/orchestrator/lib/pushBatch';
 import { copyRepoWithOrigin } from '../../__tests__/fixtures/gitTemplate';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
@@ -2374,6 +2374,85 @@ describe('GUARD-MSG-1: every agent deny of the queue rules ends with one Next: l
       expect(last, c).toMatch(new RegExp(`${R} |track-result\\.md`));
       expect(reason.split('\n').filter((l) => l.startsWith('Next: ')).length, c).toBe(1);
     }
+  });
+});
+
+// FRICTION-2612 (finding 466): `$env:CI=1` in the PowerShell tool sets a constant and runs nothing, as `$env:CI = 1`.
+describe('FRICTION-2612: a constant PowerShell assignment without spaces on a track', () => {
+  const D = '$';
+  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', tool: 'PowerShell', knownPackage: () => true };
+  const rule = (c: string, more: object = {}) => {
+    const f = assess(c, { ...STD, ...TRACK, ...more });
+    return f ? `${f.decision} ${f.rule}` : null;
+  };
+  const RUN = 'npx vitest run a.test.ts';
+  it.each([`${D}env:CI=1`, `${D}env:CI = 1`, `${D}env:CI=${D}true`, `${D}env:CI=${D}null`, `${D}x=-3.5`])('%s passes, alone and before a test run', (set) => {
+    expect(rule(set)).toBe(null);
+    expect(rule(`${set}; ${RUN} 2>&1`)).toBe(null);
+  });
+  it.each([`${D}env:CI=${D}(whoami)`, `${D}env:CI=${D}y`, `${D}env:CI=1${D}y`, `${D}env:CI=${D}env:X`, `${D}{env:CI}=1`])('the computed %s is refused', (set) => {
+    expect(rule(`${set}; ${RUN}`)).toBe('deny unread-command');
+  });
+  it('a form that can run the value of the variable is refused as before', () => {
+    const PUSHES = `x="g""it pu""sh o b "; ${D}x=1`; // bash splits $x=1 into the words of x
+    for (const c of [`& ${D}env:CI=1`, `&${D}env:CI=1`, `. ${D}env:CI=1`, `${D}env:CI=1 a b`, `bash -c '${PUSHES}'`, `${D}env:CI=1; ${D}x status`]) expect(rule(c), c).toBe('deny unread-command');
+    for (const c of [PUSHES, `${D}env:CI=1; ${RUN}`]) expect(rule(c, { tool: 'Bash' }), `Bash: ${c}`).toBe('deny unread-command');
+  });
+  // Fix round 1 (M1): only constants that start the line count, so no operator, quote or runner can stand before one.
+  const HEAVY = 'raven' + 'seat heavy --now --';
+  it.each([
+    `&&&${D}x=1`, `&& &${D}x=1`, `echo a &&&${D}x=1`, `&\n${D}x=1`, `.\n${D}x=1`, `echo a | ${D}x=1`, `${D}x=1; &&&${D}x=1`, `${D}x=1 | more`, `${D}x=1 &`,
+  ])('fix round 1: %j is refused', (c) => {
+    expect(rule(c)).toBe('deny unread-command');
+  });
+  // With the queue rules on, unread-queue refuses these first; with them off only the unread-command rule is left.
+  const RELAXED = { agentGuard: { queueRules: false } };
+  it.each([`${HEAVY} ${D}x=1`, `${HEAVY} "${D}x=1"`, `${HEAVY} '${D}x'=1`, `${HEAVY} 'echo a; ${D}x=1; echo b'`, `${D}x=1; ${HEAVY} ${D}x=1`])(
+    'fix round 1: %j hands the value to a shell, so it is refused',
+    (c) => {
+      expect(rule(c)).toBe('deny unread-queue');
+      expect(rule(c, RELAXED)).toBe('deny unread-command');
+    },
+  );
+  it('fix round 1: constants at the start of the line pass, on lines of their own and before a heavy run', () => {
+    expect(rule(`${D}env:CI=1\r\n${D}x=2;\n${RUN}`)).toBe(null);
+    expect(rule(`${D}env:CI=1; ${HEAVY} ${RUN}`, RELAXED)).toBe(null);
+  });
+  it('a push after the constant is held as before, on a track and in the main session', () => {
+    const push = `${D}env:CI=1; git pu${'sh'} origin main`;
+    expect(rule(push)).toBe('deny agent-push');
+    const main = { ...STD, mainSession: true, branch: 'main', tool: 'PowerShell', ownerPushQuestion: () => 'Push now?' };
+    const spaced = assess(push.replace('=', ' = '), main);
+    expect(spaced?.decision).toBe('ask');
+    expect(assess(push, main)?.decision).toBe('ask');
+  });
+});
+
+// FRICTION-2612 (finding 478): what a held owner call tells the orchestrator to ask is what the guard then takes.
+describe('FRICTION-2612: the held texts say that a plain yes is enough, and it is', () => {
+  const R = 'raven' + 'seat';
+  const FLAG = '--allow' + '-guard';
+  const FILE = 'plugin/hooks/hooks.json';
+  const MERGE = `${R} merge T-1 ${FLAG}`;
+  const GRANT = `${R} edit T-1 --add-files ${FILE} --by owner`;
+  const find = (command: string, line: object | string | null, more: object = {}) =>
+    overrideFinding(command, { ask: false, queueWork: true, boardPort: 2000, ownerAssent: 'loose', ownerLine: () => line, ownerSpend: () => true, ...more });
+  const yes = (asked: string) => ({ text: 'ja', key: 'k', at: Date.now() - 1000, asked });
+  it('a merge override: the question the text gives, answered with a plain yes, passes the merge', () => {
+    const held = find(MERGE, null)?.reason ?? '';
+    const question = /in chat "([^"]+)" \(a plain yes to it is enough/.exec(held)?.[1] ?? '';
+    expect(question, held).toBe(`Merge T-1 with ${FLAG}?`);
+    expect(find(`${MERGE} --owner-said "ja"`, yes(question))?.decision).toBe('allow');
+    // approvals.assent rigid reads only an English yes.
+    expect(find(`${MERGE} --owner-said "yes"`, { ...yes(question), text: 'yes' }, { ownerAssent: 'rigid' })?.decision).toBe('allow');
+    expect(find(`${MERGE} --owner-said "ja"`, yes('Go on?'))?.decision).toBe('deny');
+  });
+  it('a protected file grant with the dialog on: a plain yes to a question that names task and file skips it', () => {
+    const on = { protectedGrantDialog: 'on' };
+    const asked = find(`${GRANT} --owner-said "ja"`, yes('Go on?'), on);
+    expect(asked?.decision).toBe('ask');
+    expect(asked?.reason).toContain('A plain yes to a chat question that names the task id and every granted file skips it');
+    expect(find(`${GRANT} --owner-said "ja"`, yes(`May T-1 change ${FILE}?`), on)).toBe(null);
   });
 });
 

@@ -1462,6 +1462,24 @@ function psLoopHeader(commands, i) {
   const plain = (t.length === 3 && /^\$\w+$/.test(t[2])) || LIST_WORDS.has(list) || READ_WORDS.has(list);
   return plain && !t.slice(2).some((x) => PUSH_WORD.test(x) || /^\$\(|`/.test(x));
 }
+/**
+ * FRICTION-2612: the statements a line starts with that only set a PowerShell variable to a constant in one word
+ * (`$env:CI=1; $x=$true;`, the values of PS_CONST_ASSIGN in approval/shellWrites.js), each ended by `;`, a newline or the
+ * end. Fix round 1 (M1): only at the start of the line, where no call operator (`&&&$x=1`), dot, pipe, quote or runner
+ * (`heavy -- $x=1`, whose shell gets the value of x) can stand before one; anywhere else such a word stays unread.
+ */
+const PS_CONST_HEAD = /^(?:[ \t\r\n]*\$(?:env:)?[A-Za-z]\w*=(?:\$(?:null|true|false)|-?\d+(?:\.\d+)?)[ \t]*(?:;|\r?\n|$))+/i;
+/**
+ * Has the line a command word that is only known at run time? In the PowerShell tool the constants it starts with run
+ * nothing, so the rest is read without them. Bash splits `$x=1` into the words of x, so a Bash line is read whole.
+ */
+function hidesProgram(command, read, tool, readOpts) {
+  const built = (r) => r.commands.some((c) => c.built);
+  if (!built(read)) return false;
+  const rest = tool === 'PowerShell' ? String(command).replace(PS_CONST_HEAD, '') : command;
+  return rest === command || built(SC.commandList(rest, 0, readOpts));
+}
+
 const PUSH_WORD = /(^|[\s"'`=;|&({]|:[-=+?])(push|send-pack)(?=$|[\s"'`;|&)<>\\}])/i;
 /**
  * pg2 R1, the main session only: the line without the text of heredocs that no shell reads, for the hidden program
@@ -2160,7 +2178,8 @@ function assess(command, context = {}) {
   // in the line, so the word push is enough there. rest5 fix round 1: also a command word built in part (`gi$t`, a
   // backtick command, `& (gcm git)`), and the push word counts only as a word of its own (PUSH_WORD), so
   // `$EDITOR push.md` and a path like hook-push-guard.mjs are no push.
-  const hiddenProgram = read.commands.some((c) => c.built);
+  // FRICTION-2612 (finding 466): PowerShell's `$env:CI=1` at the start of the line runs nothing, as the spaced form.
+  const hiddenProgram = hidesProgram(command, read, context.tool, readOpts);
   // IN-12 #10: a loop of reads (`for f in …; do wc -l "$f"; grep -c "git push" "$f"; done`) is unread only because of
   // its keyword header. When every command the reading did follow is a read and nothing else is unsure, the push word
   // is in a pattern or a file name, not a push: no question.

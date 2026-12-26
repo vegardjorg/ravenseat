@@ -911,7 +911,7 @@ function ownerFlagLineDeny(call, why, line = null) {
   const next =
     why === 'quotes'
       ? `I${SINGLE_QUOTES_FIX.slice(1)}.`
-      : `${ready ? `I${ready.slice(1)}. Else ask` : 'Ask'} the owner in chat for a line that names ${shown}, then run the merge once with --owner-said "<their line, word for word>" ` +
+      : `${ready ? `I${ready.slice(1)}. Else ask` : 'Ask'} the owner in chat "Merge ${shown} with ${flag}?" (a plain yes to it is enough, and so is a line that names ${shown}), then run the merge once with --owner-said "<their line, word for word>" ` +
         '(batch several answers into one owner line where you can).' +
         (!ready && plainWords(line?.text) ? " If the owner's line is a no to this call, do not run it." : '');
   // refusal: owner-flag-line

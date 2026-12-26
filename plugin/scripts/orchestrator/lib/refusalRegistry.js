@@ -108,7 +108,7 @@ const REFUSALS = Object.freeze([
   {
     key: 'owner-flag-line',
     file: 'plugin/scripts/orchestrator/lib/approval/ownerCall.js',
-    why: 'a merge --allow-guard / --allow-unreviewed with no owner line to pass on (no --owner-said, a quote that is none of the owner lines, or a line that does not name the task) would keep a dialog: the reason says to ask the owner in chat for a line naming the task and run the merge once with --owner-said',
+    why: 'a merge --allow-guard / --allow-unreviewed with no owner line to pass on (no --owner-said, a quote that is none of the owner lines, or a line that does not name the task) would keep a dialog: the reason gives the question to ask the owner in chat (a plain yes to it is enough) and says to run the merge once with --owner-said',
     aim: 'dialog',
     irreversible: false,
   },

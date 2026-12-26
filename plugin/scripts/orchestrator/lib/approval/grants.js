@@ -266,8 +266,8 @@ function grantDialogOn(value) {
 
 /** GRANT-DIALOG-OPT-1: the line the dialog adds when it asks only because the call grants a protected file. */
 const GRANT_DIALOG_NOTE =
-  'A protected file is granted here, so your chat yes is checked once more in this dialog. A chat line that names the ' +
-  'task id and every granted file, quoted in --owner-said, skips it. To skip this check always: ' +
+  'A protected file is granted here, so your chat yes is checked once more in this dialog. A plain yes to a chat ' +
+  'question that names the task id and every granted file skips it, and so does a chat line that names them. To skip this check always: ' +
   `${NAMES.CLI_NAME} settings set approvals.protectedGrantDialog off.`;
 
 /**
