@@ -558,6 +558,22 @@ const STORE_CHANGED = 'the evidence store changed during the run';
 /** The longest a window counts as live, whatever its run asked for. */
 const WINDOW_MAX_SEC = 24 * 3600;
 const textHash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
+/**
+ * PUSH-HOLDS-CUT-1: the first run file the sealed list names that sealedEntries leaves out, or null: gone, unreadable,
+ * another text than was sealed, or no JSON object. A red run in it is then lost to every reader. `sealed`: the parsed
+ * list; `read(name)` gives the file's text or throws. A line with no hash counts too (its file can never be checked).
+ */
+function brokenSealed(sealed, read) {
+  const ok = (name, seal) => {
+    try {
+      const text = read(name);
+      return textHash(text) === seal?.hash && isObject(JSON.parse(text)); // node-safety-ok: the parse sealedEntries does, so the two agree on what is lost
+    } catch {
+      return false;
+    }
+  };
+  return Object.entries(sealed).find(([name, seal]) => !ok(name, seal))?.[0] ?? null;
+}
 /** A run file's name: not the sealed list, the windows or old notes, not a tmp file of an atomic write. */
 const isRunFileName = (n) => ![SEALED_NAME, WINDOWS_NAME, NOTES_NAME].includes(n) && !n.endsWith('.tmp') && !n.startsWith('.');
 
@@ -1435,13 +1451,50 @@ function ciCheck(runs, { sha, names }) {
 }
 
 /**
+ * PUSH-HOLDS-CUT-1: the red CI runs on exactly `sha` as words, for every workflow in `names`. ciCheck stops at the first
+ * run that is no proof (a pending one may stand before a red one); this reads them all: the newest run per workflow and
+ * event, red by the watch's own rule (lib/ciWatch.js summarize: finished, and not success, skipped or neutral). Pure.
+ */
+function ciRed(runs, { sha, names }) {
+  const CW = require('./ciWatch.js');
+  const want = commandList(names);
+  const newest = new Map();
+  for (const r of Array.isArray(runs) ? runs : []) {
+    if (!isObject(r) || String(r.headSha ?? '').toLowerCase() !== String(sha).toLowerCase() || !CI_EVENTS.has(r.event) || !want.includes(r.workflowName)) continue;
+    const key = `${r.workflowName}:${r.workflowDatabaseId}:${r.event}`;
+    const had = newest.get(key);
+    if (!had || Number(r.databaseId) > Number(had.databaseId)) newest.set(key, r);
+  }
+  const red = [...newest.values()].filter((r) => CW.summarize([r]).red?.length).map((r) => r.workflowName);
+  return [...new Set(red)].map((n) => `the CI run ${n} on ${String(sha).slice(0, 7)} is red`);
+}
+
+/** The words for a red run of each kind (redRuns); a full one stands here only when no full run counts for the setup. */
+const RED_WORDS = { quick: 'the quick gate run', delta: 'the delta run', full: 'a full gate run (other gates, or uncommitted changes)', done: "a task's done command" };
+
+/**
+ * PUSH-HOLDS-CUT-1: every red run in the store on exactly `sha`, as words, whatever its kind, commands, setup, writer or
+ * clean flag: those rules say what may PROVE a tip, and a red run that proves nothing is still a red signal. A later
+ * clean green run of the same kind that ran all the red one's commands clears it (a rerun after a flake). Pure.
+ */
+function redRuns(entries, sha) {
+  const here = (entries ?? []).filter((e) => isObject(e) && !!sha && e.sha === sha);
+  const clears = (g, r) =>
+    g.ok === true && g.clean === true && g.kind === r.kind && (isLegacy(g) || g.writer === WRITER) && g.command_hash === r.command_hash && covers(g, commandList(r.gates));
+  const red = here.filter((r, i) => r.ok !== true && !here.slice(i + 1).some((g) => clears(g, r)));
+  return [...new Set(red.map((r) => `${RED_WORDS[r.kind] ?? 'a recorded run'} on ${String(sha).slice(0, 7)} is red`))];
+}
+
+/**
  * DP-5, the CI proof (push.ciProof, off by default): did every workflow in push.ciProofWorkflows finish green on
  * exactly `sha`? One `gh run list` on the push remote's repo (L1: `git remote get-url <remote>`, lib/ciWatch.js repoOf;
  * a remote it cannot read is no proof) through `gh` (args => { missing, code, out, timedOut }, cli/ghRun.mjs's answer),
  * judged by ciCheck. CIPROOF-PREPUSH-1 (owner 16.12): a red local run on the tip no longer stops it (fix round 1 M2 is
  * reversed): with push.ciProof on, a green CI run on exactly the tip is the proof, so one local load timeout cannot
  * outvote it. Never waits. null when the setting is off. Never throws. An `entries` field from older callers is ignored.
- * @returns {null | { ok: true, names: string[], checks: { name: string, id: number }[] } | { ok: false, why: string }}
+ * PUSH-HOLDS-CUT-1: `red` holds the red runs found (ciRed), and `unread` is true when the answer could not be read whole.
+ * @returns {null | { ok: true, names: string[], checks: { name: string, id: number }[] } |
+ *   { ok: false, why: string, red?: string[], unread?: boolean }}
  */
 function ciProof({ sha, cfg, gh, git = null }) {
   const CW = require('./ciWatch.js');
@@ -1464,13 +1517,14 @@ function ciProof({ sha, cfg, gh, git = null }) {
     r = { code: null };
   }
   const problem = CW.ghProblem(r);
-  if (problem) return { ok: false, why: problem };
+  if (problem) return { ok: false, why: problem, unread: true };
   const runs = CW.parseRuns(r.out);
+  const red = ciRed(runs, { sha, names: s.workflows });
   // dp5b L1: a full page may have cut off an older red run of a required workflow, so it proves nothing.
   if (runs.length >= CW.RUN_LIMIT)
-    return { ok: false, why: `gh returned ${runs.length} runs for ${String(sha).slice(0, 7)}, the limit (${CW.RUN_LIMIT}), so an older red run may be missing` };
+    return { ok: false, red, unread: true, why: `gh returned ${runs.length} runs for ${String(sha).slice(0, 7)}, the limit (${CW.RUN_LIMIT}), so an older red run may be missing` };
   const c = ciCheck(runs, { sha, names: s.workflows });
-  return c.ok ? { ok: true, names: s.workflows, checks: c.checks } : { ok: false, why: c.reason };
+  return c.ok ? { ok: true, names: s.workflows, checks: c.checks } : { ok: false, why: c.reason, red };
 }
 
 /**
@@ -1481,12 +1535,15 @@ function ciProof({ sha, cfg, gh, git = null }) {
  * not asked). `deltaBase` (dp1 r1 #9) is the base when the change is a delta and only the delta run (on that base) is
  * missing, so the hint can say `gates --delta`. Never throws. The board (queue-board/data/tracks.mjs) and ghWrite read
  * it too (dp1 r1 #10), without `gh`, so they never ask GitHub.
+ * PUSH-HOLDS-CUT-1: "missing" only says that nothing proves the tip. `redSignals` (words; only on "missing", left out when
+ * empty) are the red runs known on it all the same (redRuns, ciRed), and `unread` names what could not be read, so a
+ * reader that lets a missing proof pass can still stop on them.
  * @param {{ folder: string, sha: string, cfg: object, git?: ((args: string[]) => string|null) | null,
  *   gh?: ((args: string[]) => { missing?: boolean, code: number|null, out: string, timedOut?: boolean }) | null }} q
  * @returns {{ verdict: 'green'|'red'|'missing'|'off', proof: 'full'|'delta'|'ci'|null, base?: string, tests?: number,
  *   text: string|null, why: string|null, ciWhy: string|null, checks?: object[], deltaBase?: string|null,
  *   flaky?: string[], failing?: string[], repaired?: { base: string, files: string[], line: string },
- *   repairable?: { base: string, files: string[] } }}  flaky: the full run's test files that were green only on the file
+ *   repairable?: { base: string, files: string[] }, redSignals?: string[], unread?: string }}  flaky: the full run's test files that were green only on the file
  *   rerun (rf1, the entry's flaky_files; on a red run the ones that passed while others stayed red), or a red delta
  *   base's; failing: a red full run's failing test files; repaired (RP-1): a delta proof on a red base, its failing files
  *   and repairText's line; repairable (RP-1): only the delta run is missing, on a red base whose failing files all changed
@@ -1539,6 +1596,8 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
     }
     const d = git && deltaProofOn(cfg) ? deltaCheck(entries, { sha, cfg, git }) : null;
     if (!d?.ok) {
+      const ci = typeof gh === 'function' ? ciProof({ sha, cfg, gh, git }) : null;
+      const redSignals = [...redRuns(entries, sha), ...(ci?.red ?? [])];
       const none = {
         verdict: 'missing',
         proof: null,
@@ -1549,8 +1608,9 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
         // RP-1: the newest full run is red, its failing files are known and the change since touches every one of
         // them with tests and docs only: a green delta run on the tip repairs it, no second full run.
         ...(d?.ready && d.readyRed?.length ? { repairable: { base: d.ready, files: d.readyRed } } : {}),
+        ...(redSignals.length ? { redSignals } : {}),
+        ...(ci?.unread ? { unread: 'the CI runs' } : {}),
       };
-      const ci = typeof gh === 'function' ? ciProof({ sha, cfg, gh, git }) : null;
       if (!ci) return none;
       if (!ci.ok) return { ...none, ciWhy: ci.why };
       return {
@@ -1578,7 +1638,7 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
       ...(d.red?.length ? { repaired: { base: d.base, files: d.red, line: repairText({ base: d.base, sha, files: d.red }) } } : {}),
     };
   } catch {
-    return { verdict: 'missing', proof: null, text: null, why: null, ciWhy: null };
+    return { verdict: 'missing', proof: null, text: null, why: null, ciWhy: null, unread: 'the gate evidence' };
   }
 }
 
@@ -2292,6 +2352,9 @@ module.exports = {
   lockHeldByParent,
   parseStore,
   SEALED_NAME,
+  brokenSealed,
+  redRuns,
+  pauseSync,
   readStoreText,
   readStore,
   writeStore,

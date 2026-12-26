@@ -14,8 +14,9 @@
 // word, so the same question after every "push" is friction with no news in it. The owner can stop it for this project.
 // It is state, not a setting: queue.json in the data folder (`controlsDismissed`, ignored by git, like `guidance`), so one
 // person's dismissal never silences a colleague and queue.config.json stays the shared rules. It remembers WHAT was
-// missing: when something else goes missing later, the question is back. The fact never goes: push-check and doctor
-// keep one quiet line that names the undo (`ravenseat controls restore`).
+// missing: with the gates in it no push asks again; a dismissal made while only CI was missing does not cover the gates, so
+// a push asks if those go. The fact never goes: push-check and doctor keep one quiet line that names the undo (`ravenseat
+// controls restore`), and push-check says it in full again when something else goes missing.
 //
 // ciHosts and readDismissal read the disk (a few stats and one small file, cheap enough for a hook).
 // Tested in lib/__tests__/controls.test.ts and __tests__/queueGuidance.test.ts.
@@ -162,7 +163,7 @@ function question({ commits, cli = 'ravenseat' }) {
   return (
     `this push sends ${commits} commit(s) with no gates, so no gate of this project has checked this code. ` +
     '/ravenseat:kickstart adds checks one step at a time. ' +
-    `${DISMISS(cli)} stops this question for this project until something else goes missing (undo: ${RESTORE(cli)}); ` +
+    `${DISMISS(cli)} stops this question for this project (undo: ${RESTORE(cli)}); ` +
     '"push": { "controlsWarning": false } in queue.config.json turns it off for everyone. ' +
     'Push anyway?'
   );

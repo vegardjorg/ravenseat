@@ -124,7 +124,7 @@ const ROWS = Object.freeze([
   // push-check says it on its Controls line, which this setting also turns off.
   row('push.controlsWarning', 'push', 'onoff', 'Ask on push without gates',
     'A push asks first when the project has no gates; push-check also says when there is no CI config, with no question. ' +
-    '`ravenseat controls dismiss` stops the question for this project until something else goes missing (undo: ' +
+    '`ravenseat controls dismiss` stops the question for this project; push-check still names what goes missing later (undo: ' +
     '`ravenseat controls restore`); off here stops the question and the line everywhere.', {
       weakens: offWeakens,
       protects: 'Pushing code that no gate of the project has checked.',
@@ -184,7 +184,7 @@ const ROWS = Object.freeze([
   // question (lib/pushBatch.js fullGateAskOn); gateEvidence.mode off already makes the full gate not required.
   row('push.fullGateAsk', 'push', 'onoff', 'Ask on push without a green full gate',
     'A plain push of the base asks first when no green full gate is recorded on the tip (or it is red). With push mode ' +
-    'per-merge only a red one asks, unless a pre-push run is required. Off: no such ' +
+    'per-merge a missing one asks only when another check is red or cannot be read, unless a pre-push run is required. Off: no such ' +
     'question; the red base and the batch count still ask. gateEvidence.mode off also stops it.', {
       weakens: offWeakens,
       protects: 'Pushing a tip the full gate never passed on, so CI is the first to find it red.',

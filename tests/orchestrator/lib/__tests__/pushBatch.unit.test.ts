@@ -8,6 +8,7 @@
 // The parts against temporary repos, the hook and push-check end to end stay in pushBatch.test.ts.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -425,14 +426,18 @@ describe('the guard question', () => {
   });
   it('unreadState names the first broken check record; a record that is not there is fine', () => {
     const missing = () => Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-    const read = (files: Record<string, string | Error>) =>
-      PB.unreadState('/data', {
-        readFileSync: (f: string) => {
-          const v = files[path.basename(f)] ?? missing();
-          if (v instanceof Error) throw v;
-          return v;
+    const read = (files: Record<string, string | Error>, pause = () => {}) =>
+      PB.unreadState(
+        '/data',
+        {
+          readFileSync: (f: string) => {
+            const v = files[path.basename(f)] ?? missing();
+            if (v instanceof Error) throw v;
+            return v;
+          },
         },
-      });
+        pause,
+      );
     const GOOD = { 'gate-evidence.json': '{"version":1,"entries":[]}', 'base-health.json': '{"current":null,"history":[]}', 'ci-health.json': '{}', 'sealed.json': '{}' };
     expect(read({})).toBeNull();
     expect(read(GOOD)).toBeNull();
@@ -441,6 +446,20 @@ describe('the guard question', () => {
         expect(read({ ...GOOD, [name]: bad }), `${name} ${bad}`).toBe(name);
     // Valid JSON the gate reader finds no entries in.
     expect(read({ ...GOOD, 'gate-evidence.json': '{"version":1}' })).toBe('gate-evidence.json');
+    // A run file the sealed list names: gone, unreadable, another text, or no object (its hash right).
+    const run = '1-a.json';
+    const text = '{"kind":"full","ok":false}';
+    const hash = (t: string) => createHash('sha256').update(t).digest('hex');
+    const sealed = (t: string, seal: unknown = { hash: hash(t), pid: 1 }) => ({ ...GOOD, 'sealed.json': JSON.stringify({ [run]: seal }) });
+    expect(read({ ...sealed(text), [run]: text })).toBeNull();
+    expect(read(sealed(text))).toBe(run);
+    expect(read({ ...sealed(text), [run]: Object.assign(new Error('EACCES'), { code: 'EACCES' }) })).toBe(run);
+    expect(read({ ...sealed(text), [run]: `${text} ` })).toBe(run);
+    for (const bad of ['[]', 'null', '{ cut']) expect(read({ ...sealed(bad), [run]: bad }), bad).toBe(run);
+    expect(read({ ...sealed(text, 'no hash'), [run]: text })).toBe(run);
+    // Read once more: a gate run that ends removes the run files, then the list.
+    const folding: Record<string, string | Error> = sealed(text);
+    expect(read(folding, () => { folding['sealed.json'] = missing(); })).toBeNull();
   });
   it('minTasks 0 turns the count question off but keeps the red-base one', async () => {
     const zero = { ...SETUP, minTasks: 0 };

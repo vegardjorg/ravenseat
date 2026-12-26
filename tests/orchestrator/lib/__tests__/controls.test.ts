@@ -185,6 +185,7 @@ describe('the push question', () => {
   it('offers one command that stops it for this project, and names the undo', () => {
     const q = C.question({ commits: 3 });
     expect(q).toContain('ravenseat controls dismiss');
+    expect(q).not.toContain('something else');
     expect(q).toContain('ravenseat controls restore');
   });
 });

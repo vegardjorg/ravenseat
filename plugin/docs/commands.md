@@ -46,7 +46,7 @@ ravenseat kickstart                 # which checks the project has and one next 
 ravenseat kickstart gates --apply   # sets the checks your project already has as gates
 ravenseat kickstart add             # proposes the next step as a task; it starts only when you approve it
 ravenseat guidance [guided|quiet]   # one switch for advice about CI, gates, lockfiles and the budget; never a guard
-ravenseat controls [dismiss|restore] # no gates or no CI config: dismiss stops the push question about gates and leaves one quiet line, until something else goes missing
+ravenseat controls [dismiss|restore] # no gates or no CI config: dismiss stops the push question about gates and leaves one quiet line in push-check and doctor
 ravenseat instructions [--plan]     # what Claude loads at start, and where each section could go; changes none of your files (--json)
 ravenseat --version                 # the plugin's version
 ```

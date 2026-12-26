@@ -423,8 +423,8 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     p.queueMerge('A-2');
     expect((await ask())?.permissionDecision).toBe('ask');
   }, 240_000);
-  // PUSH-HOLDS-CUT-1, e2e-ok: only the hook joins the setting, the real gate records and the questions.
-  it('per-merge: a hand push with no full gate recorded goes on; a red gate, a broken gate record, a secret or a force still stops', async () => {
+  // e2e-ok: only the hook joins the setting, the real gate records and the questions (PUSH-HOLDS-CUT-1)
+  it('per-merge: a hand push with no full gate recorded goes on; a red gate, delta run or base, a broken gate record, a secret or a force still stops', async () => {
     const p = project({ mode: 'per-merge' }, { extra: { gates: { full: ['node -e "process.exit(1)"'] } } });
     p.env.QUEUE_SECRET_SCANNER = 'builtin';
     p.queueMerge('A-1');
@@ -436,7 +436,20 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     const unread = await p.hook('git push origin main');
     expect(unread?.permissionDecision).toBe('ask');
     expect(unread?.permissionDecisionReason).toContain('gate-evidence.json could not be read');
+    // A red delta run on the tip proves nothing, so the full gate is only "missing"; it is red all the same.
+    const tip = p.g(['rev-parse', 'main']);
+    fs.writeFileSync(store, JSON.stringify({ version: 1, entries: [{ sha: tip, kind: 'delta', writer: 'orchestrator', ok: false, exit: 1, clean: true, gates: [] }] }));
+    const delta = await p.hook('git push origin main');
+    expect(delta?.permissionDecision).toBe('ask');
+    expect(delta?.permissionDecisionReason).toContain(`the delta run on ${tip.slice(0, 7)} is red`);
     fs.rmSync(store);
+    // The base's newest check is red, at an older tip.
+    const health = path.join(p.data, 'base-health.json');
+    fs.writeFileSync(health, JSON.stringify({ current: { tip: 'd'.repeat(40), status: 'red' }, history: [] }));
+    const base = await p.hook('git push origin main');
+    expect(base?.permissionDecision).toBe('ask');
+    expect(base?.permissionDecisionReason).toContain('the newest base check was red, at ddddddd');
+    fs.rmSync(health);
     expect((await p.gates(['--full'])).status).not.toBe(0);
     const red = await p.hook('git push origin main');
     expect(red?.permissionDecision).toBe('ask');

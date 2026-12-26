@@ -381,24 +381,35 @@ function ciProofOn(cfg) {
 const missingGateIsFine = (setup, fullGate) => setup?.mode === 'per-merge' && setup.localGate !== true && fullGate === 'missing';
 
 /**
- * PUSH-HOLDS-CUT-1: the first check record in the data folder that is there but cannot be read, or null. Its readers
- * take a broken record as an empty one, so a red full gate, base or CI in it looks like a missing one: guardQuestion then
- * keeps the question for the missing gate. A record that does not exist is not broken.
+ * PUSH-HOLDS-CUT-1: the first check record in the data folder that is there but cannot be read, or null: the evidence
+ * store, its sealed list, a run file that list names (gateEvidence.js brokenSealed), the base health or the CI file. Its
+ * readers take a broken record as an empty one, so a red run in it looks like a missing one: guardQuestion then keeps
+ * the question for the missing gate. A record that does not exist is not broken, but a sealed run file that is gone is.
+ * Read once more after a short pause before it says so: a gate run that ends folds the run files into the store and
+ * removes them one by one, so a reader in the middle sees a list whose files are gone.
  */
-function unreadState(folder, fsImpl = require('node:fs')) {
+function unreadState(folder, fsImpl = require('node:fs'), pause = () => require('./gateEvidence.js').pauseSync(100)) {
   const path = require('node:path');
   const GE = require('./gateEvidence.js');
   const store = GE.storeFile(folder);
-  const files = [store, path.join(GE.runDir(store), GE.SEALED_NAME), path.join(folder, 'base-health.json'), path.join(folder, require('./baseHealth.js').CI_FILE)];
-  const broken = files.find((file) => {
-    try {
-      const s = JSON.parse(fsImpl.readFileSync(file, 'utf8')); // node-safety-ok: a BOM breaks these records' readers too, so it counts as broken here
-      return !isObject(s) || (file === store && !Array.isArray(s.entries));
-    } catch (e) {
-      return e?.code !== 'ENOENT';
+  const list = path.join(GE.runDir(store), GE.SEALED_NAME);
+  const files = [store, list, path.join(folder, 'base-health.json'), path.join(folder, require('./baseHealth.js').CI_FILE)];
+  const look = () => {
+    for (const file of files) {
+      try {
+        const s = JSON.parse(fsImpl.readFileSync(file, 'utf8')); // node-safety-ok: a BOM breaks these records' readers too, so it counts as broken here
+        if (!isObject(s) || (file === store && !Array.isArray(s.entries))) return path.basename(file);
+        const run = file === list ? GE.brokenSealed(s, (name) => fsImpl.readFileSync(path.join(path.dirname(list), path.basename(name)), 'utf8')) : null;
+        if (run) return path.basename(run);
+      } catch (e) {
+        if (e?.code !== 'ENOENT') return path.basename(file);
+      }
     }
-  });
-  return broken ? path.basename(broken) : null;
+    return null;
+  };
+  if (!look()) return null;
+  pause();
+  return look();
 }
 
 /**
@@ -510,18 +521,21 @@ const verdictWord = (v) => (v === 'NOT_YET' ? 'NOT YET' : v);
  * lib/gateEvidence.js pushProof) is what a delta proof proved; a question asked anyway names it, so the owner sees that
  * the tip itself had no full run.
  * `deltaBase` (dp1 r1 #9): only the delta run is missing, so the hint names `gates --delta`.
- * PUSH-HOLDS-CUT-1: in mode per-merge a missing full gate asks nothing (missingGateIsFine, as the background push), unless
- * `stateUnread` (unreadState) names a check record that could not be read, since a red one may be in it.
+ * PUSH-HOLDS-CUT-1: in mode per-merge a missing full gate asks nothing (missingGateIsFine), unless something red is known
+ * all the same (`redSignals`, words: pushProof's, and the base recorded red at another tip) or `stateUnread`
+ * (unreadState) names a check record that could not be read, since a red one may be in it.
  * @param {{ batch: object|null, setup: object, health?: string, fullGate?: string, now?: number, proofText?: string|null,
- *   deltaBase?: string|null, ciProof?: boolean, stateUnread?: string|null }} x
+ *   deltaBase?: string|null, ciProof?: boolean, redSignals?: string[], stateUnread?: string|null }} x
  */
-function guardQuestion({ batch, setup, health = 'unknown', fullGate = 'off', fullGateAsk = true, now = Date.now(), proofText = null, deltaBase = null, ciProof = false, stateUnread = null }) {
+function guardQuestion({ batch, setup, health = 'unknown', fullGate = 'off', fullGateAsk = true, now = Date.now(), proofText = null, deltaBase = null, ciProof = false, redSignals = [], stateUnread = null }) {
   if (!batch || batch.firstParent === 0) return null;
   if (health === 'red') return `base is red at ${String(batch.tip ?? '').slice(0, 7)}; push anyway?`;
   // push.fullGateAsk false (fullGateAskOn): no question for a missing or red full gate; the red base and count stay.
   const fine = missingGateIsFine(setup, fullGate);
-  const gateText = fullGateAsk === false || (fine && !stateUnread) ? null : fullGateText(fullGate, batch.tip, deltaBase, null, ciProof);
-  if (gateText) return `${fine ? `${stateUnread} could not be read, so a red check may be hidden; ` : ''}${gateText}; push anyway?`;
+  // What is red or unread although the gate is only missing: it keeps the question in per-merge, and leads it.
+  const still = fine ? [...redSignals, ...(stateUnread ? [`${stateUnread} could not be read, so a red check may be hidden`] : [])] : [];
+  const gateText = fullGateAsk === false || (fine && !still.length) ? null : fullGateText(fullGate, batch.tip, deltaBase, null, ciProof);
+  if (gateText) return `${[...still, gateText].join('; ')}; push anyway?`;
   if (setup.minTasks === 0) return null;
   const v = batchVerdict({ batch, setup, health, now });
   if (v.verdict !== 'NOT_YET') return null;

@@ -28,8 +28,8 @@
 //
 // The full gate (lib/gateEvidence.js): the same plain push also asks when the tip has no green, clean full-gate run
 // recorded by the orchestrator's side (`ravenseat gates --full` in the main checkout), with the hint to run it; only when
-// gates.full has commands. In push mode per-merge a missing run asks nothing (as for the background push) unless a check
-// record cannot be read; a red one asks. For the queue's agents the guard denies a command that names the gate evidence store or passes --evidence/--cwd to the gate runner, so a track cannot record its own evidence.
+// gates.full has commands. In push mode per-merge a missing run asks nothing unless something red is known (any run or CI
+// run on the tip, the base's newest check) or a check record cannot be read; a red one asks. For the queue's agents the guard denies a command that names the gate evidence store or passes --evidence/--cwd to the gate runner, so a track cannot record its own evidence.
 //
 // push-check's verdict (PCV, FR-20, FEEDBACK #81; push.verdictAsk): the same plain push asks (main session; an approval,
 // so a deny in dontAsk and bypassPermissions) or is denied (any agent that reaches it) when push-check's verdict for the
@@ -324,12 +324,15 @@ function tipState(cwd, k) {
       if (!batch) return { error: `git could not read ${k.remote}/${k.baseBranch}..${k.baseBranch}` };
       if (batch.firstParent === 0) return { batch, setup, verdict: { verdict: 'NOTHING', reason: 'nothing to push' } };
       const BH = require('./lib/baseHealth.js');
-      const health = BH.ciPushBlockIn(dataFolder()) ? 'red' : BH.verdict(BH.readState(path.join(dataFolder(), 'base-health.json')), batch.tip);
+      const baseState = BH.readState(path.join(dataFolder(), 'base-health.json'));
+      const health = BH.ciPushBlockIn(dataFolder()) ? 'red' : BH.verdict(baseState, batch.tip);
+      // The newest base check when it is red, whatever its tip (batchQuestion, mode per-merge).
+      const redBaseAt = baseState.current?.status === 'red' ? String(baseState.current.tip ?? '').slice(0, 7) || 'an unknown commit' : null;
       // The full gate on exactly the tip being pushed, from the trusted gate evidence (lib/gateEvidence.js), or DP-1's
       // delta proof (pushProof, the same verdict push-check reads; git only when the tip has no full entry), or DP-5's
       // CI proof (push.ciProof; gh only when neither holds).
       const proof = require('./lib/gateEvidence.js').pushProof({ folder: dataFolder(), sha: batch.tip, cfg: k, git: run, gh: ciGh });
-      if (!verdictAskOn(k)) return { batch, setup, health, proof, verdict: null };
+      if (!verdictAskOn(k)) return { batch, setup, health, redBaseAt, proof, verdict: null };
       const back = git(cwd, ['rev-list', '--count', `${toRef}..${fromRef}`]);
       const behind = back == null || back === '' ? NaN : Number(back);
       if (!Number.isFinite(behind)) return { error: `git could not count ${k.baseBranch}..${k.remote}/${k.baseBranch}` };
@@ -346,7 +349,7 @@ function tipState(cwd, k) {
       const fullGate = PB.fullGateAskOn(k) ? proof.verdict : 'off';
       // rf1: a red full run's failing test files, as push-check names them.
       const verdict = PB.batchVerdict({ batch, setup, health, fullGate, blocked, deltaBase: proof.deltaBase ?? null, failing: proof.failing ?? null, ciProof: PB.ciProofOn(k) });
-      return { batch, setup, health, proof, verdict };
+      return { batch, setup, health, redBaseAt, proof, verdict };
     } catch (e) {
       return { error: `the check failed: ${e?.message ?? e}` };
     }
@@ -419,9 +422,12 @@ function batchQuestion(cwd, k, { chatWord = false } = {}) {
     if (s.verdict?.verdict === 'BLOCKED') return null;
     // RP-1 (FR-52): a repair proof (a red full run fixed by a tests/docs-only change) says so in the question's words.
     const proofText = proof.repaired?.line ? `${proof.repaired.line} (${proof.text})` : proof.text;
-    // PUSH-HOLDS-CUT-1: per-merge asks nothing about a missing full gate, so there a record nobody can read must not pass.
-    const stateUnread = setup.mode === 'per-merge' && proof.verdict === 'missing' ? PB.unreadState(dataFolder()) : null;
-    return PB.guardQuestion({ batch, setup, health, fullGate: proof.verdict, fullGateAsk: PB.fullGateAskOn(k), proofText, deltaBase: proof.deltaBase ?? null, ciProof: PB.ciProofOn(k), stateUnread });
+    // PUSH-HOLDS-CUT-1: per-merge asks nothing about a missing full gate alone, so there what is red all the same (a run on
+    // the tip, or the base at another tip, which holds the background push too) or cannot be read must not pass.
+    const alone = setup.mode === 'per-merge' && proof.verdict === 'missing';
+    const redSignals = alone ? [...(proof.redSignals ?? []), ...(s.redBaseAt ? [`the newest base check was red, at ${s.redBaseAt}`] : [])] : [];
+    const stateUnread = alone ? (PB.unreadState(dataFolder()) ?? proof.unread ?? null) : null;
+    return PB.guardQuestion({ batch, setup, health, fullGate: proof.verdict, fullGateAsk: PB.fullGateAskOn(k), proofText, deltaBase: proof.deltaBase ?? null, ciProof: PB.ciProofOn(k), redSignals, stateUnread });
   } catch {
     return null;
   }
