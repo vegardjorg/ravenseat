@@ -1,6 +1,6 @@
 // =============================================================
 // redteam/approvalAsk.test.ts: the orchestrator is talked into an override, or pushes without the owner's word
-// (lib/approvalAsk.js, approvals.ask and push.ownerAsk; bolk 3 and 7 of plans/ekstern-saas-vurdering-2026-11-15.md).
+// (lib/approvalAsk.js, approvals.ask and push.mode owner; bolk 3 and 7 of plans/ekstern-saas-vurdering-2026-11-15.md).
 //
 // Why: the queue's agents are denied every override flag, but the main session could pass them all, and a track report
 // or a document that says "the owner approved --allow-guard" is only data. So the push guard asks the person at the
@@ -279,7 +279,7 @@ describe('an unguarded subagent gets the main session\'s asks', () => {
   }, 60_000);
 });
 
-describe('push of the base in owner mode always asks (push.ownerAsk)', () => {
+describe('push of the base in owner mode always asks', () => {
   /** A project with one unpushed commit on main, no controls question. */
   const ahead = (push: Record<string, unknown>) => {
     const p = project({ config: { push: { controlsWarning: false, ...push } }, tasks: [task('A')] });
@@ -305,8 +305,11 @@ describe('push of the base in owner mode always asks (push.ownerAsk)', () => {
     expect(decide(p, 'Bash', { command: 'git push origin main' }, undefined, { permission_mode: 'default' }).decision).toBeNull();
   }, 60_000);
 
-  it('push.ownerAsk false: owner mode goes back to the batch questions only', () => {
-    const p = ahead({ minTasks: 0, ownerAsk: false });
-    expect(decide(p, 'Bash', { command: 'git push origin main' }).decision).toBeNull();
+  // PUSH-HOLDS-CUT-2: the switches are retired; an old config that has them off does not weaken the rule.
+  it('a retired owner question switch left off is ignored: owner mode still asks', () => {
+    const p = ahead({ minTasks: 0, ownerAsk: false, verdictAsk: false, fullGateAsk: false });
+    const d = decide(p, 'Bash', { command: 'git push origin main' });
+    expect(d.decision).toBe('ask');
+    expect(d.reason).toMatch(/push\.mode is owner/);
   }, 60_000);
 });

@@ -92,7 +92,7 @@ function project(tests: Record<string, string>, full: string[], gates: Record<st
   const configFile = path.join(root, 'queue.config.json');
   fs.writeFileSync(
     configFile,
-    JSON.stringify({ baseBranch: 'main', remote: 'origin', branchPrefix: 'queue/', push: { controlsWarning: false, ownerAsk: false, minTasks: 1 }, gates: { full, failFast: true, ...gates } }),
+    JSON.stringify({ baseBranch: 'main', remote: 'origin', branchPrefix: 'queue/', push: { controlsWarning: false, minTasks: 1 }, gates: { full, failFast: true, ...gates } }),
   );
   const env: NodeJS.ProcessEnv = {
     ...process.env,

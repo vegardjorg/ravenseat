@@ -158,7 +158,7 @@ function project(push: Record<string, unknown>) {
   const commit = (file: string) => {
     fs.writeFileSync(path.join(repo, file), `${file}\n`);
     g(['add', '--', file]);
-    g(['commit', '-q', '-m', `add ${file}`]);
+    g(['commit', '-q', '-m', `add ${file}`, '-m', 'Queue: orchestrator']);
     return tip();
   };
   /** A track: branch queue/<id> from the base tip with one file, and its task in review. */
@@ -300,7 +300,8 @@ describe('JAM-2: ci-health.json is guarded, and the push guard asks while a CI r
   });
 
   it('a plain push of the base branch asks while ci-health.json holds an open CI red, not before', () => {
-    const p = project({ minTasks: 0, ownerAsk: false, controlsWarning: false });
+    // Mode threshold, so nothing but the CI red can ask (owner mode asks every push).
+    const p = project({ mode: 'threshold', minTasks: 0, controlsWarning: false });
     const sha = p.commit('x.txt');
     expect(p.hook('git push origin develop')).toBeNull();
     fs.writeFileSync(

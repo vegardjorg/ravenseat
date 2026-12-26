@@ -179,11 +179,11 @@ describe('the push guard with a missing control', () => {
     expect(a?.reason).not.toContain('no CI config');
     expect(a?.reason).toContain('/ravenseat:kickstart');
     expect(p.push('git push --force origin develop')?.decision).toBe('deny');
-    // push.ownerAsk off: owner mode asks every push of the base (approvalAsk.test.ts); this locks the controls warning alone.
-    p.setConfig({ push: { controlsWarning: false, ownerAsk: false } });
+    // Mode threshold: owner mode asks every push of the base (approvalAsk.test.ts); this locks the controls warning alone.
+    p.setConfig({ push: { controlsWarning: false, mode: 'threshold' } });
     expect(p.push()).toBeNull();
     // PUSH-HOLDS-CUT-1: no CI config is no question of its own; owner mode still needs the owner's word, and only that.
-    p.setConfig({ gates: { quick: [OK_GATE] }, push: { ownerAsk: false } });
+    p.setConfig({ gates: { quick: [OK_GATE] }, push: { mode: 'threshold' } });
     expect(p.push()).toBeNull();
     p.setConfig({ gates: { quick: [OK_GATE] } });
     const word = p.push();
@@ -193,7 +193,7 @@ describe('the push guard with a missing control', () => {
     p.addCi();
     p.setConfig({});
     expect(p.push()?.reason).toContain('with no gates, so');
-    p.setConfig({ gates: { quick: [OK_GATE] }, push: { ownerAsk: false } });
+    p.setConfig({ gates: { quick: [OK_GATE] }, push: { mode: 'threshold' } });
     expect(p.push()).toBeNull();
     // LR-1 item 4: a red quick gate at receive is a fix round (cli/merge/receiveChecks.mjs doneCommandRed exits before
     // receivePackage), so no reviewer, light or full, is prepared for a red delivery.
